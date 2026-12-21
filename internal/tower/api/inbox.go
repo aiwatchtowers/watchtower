@@ -395,6 +395,11 @@ type Approval struct {
 	// other row; additive and optional on the wire.
 	RuleSaved bool   `json:"rule_saved,omitempty"`
 	RuleError string `json:"rule_error,omitempty"`
+	// Surface is the chat surface that proposed the row ("watchman" for the
+	// goal chat); the card's retry note names the chat by it. Omitted when
+	// "": an older tower sends none, and the phone then names the chat by the
+	// tool.
+	Surface string `json:"surface,omitempty"`
 }
 
 // DiffKind is one diff line's kind.

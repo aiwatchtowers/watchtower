@@ -20,21 +20,33 @@ const (
 )
 
 // ErrStopNoExit means the host took the Stop request, but its run had not
-// exited within stopExitWait, so it was not forgotten.
-var ErrStopNoExit = errors.New("the session did not exit after the stop request")
+// exited within stopExitWait, so it was not forgotten. It is the port
+// contract's handlers.ErrStopNoExit (the phone's close reads it as the agent
+// not stopping).
+var ErrStopNoExit = handlers.ErrStopNoExit
 
 // Stop stops a session the owner asked to stop (phone or Desktop): a host
 // Stop request, never a signal of its own, so the host's Exit for it carries
 // requested: true (the Desktop maps it to closedByApp: no PROJ-18 cleanup).
 // Once the exit is reported the run is forgotten. A session not running in
-// this workspace's scope is left as it is (nil).
+// this workspace's scope is left as it is (nil). Its runs still live in an
+// earlier session host (#3134) are stopped there the same way.
 func Stop(ctx context.Context, d Deps, sessionID int64) error {
+	// An earlier host that cannot be asked stops nothing, the primary run
+	// included (fail closed).
+	if _, err := d.legacyLive(ctx); err != nil {
+		return err
+	}
 	c, done, err := d.lease(ctx)
 	if err != nil {
 		return err
 	}
 	err = stopOn(ctx, c, d.scope(), sessionID)
 	done(err)
+	if err != nil {
+		return err
+	}
+	_, err = d.stopLegacyIn(ctx, "", sessionID, 0)
 	return err
 }
 
@@ -107,6 +119,25 @@ func stopLaunchOn(ctx context.Context, c hostStopper, scope string, sessionID in
 	var he *sessionhost.HostError
 	if err := c.Forget(ctx, info.Row, info.Run); err != nil && !errors.As(err, &he) {
 		return fmt.Errorf("forgetting session %d: %w", sessionID, err)
+	}
+	return nil
+}
+
+// forgetLaunchOn forgets the exited record of the session's launch, the
+// Forget a stopLaunchOn that ran out of time did not get to.
+func forgetLaunchOn(ctx context.Context, c hostStopper, scope string, sessionID int64, launch uint64) error {
+	list, err := c.List(ctx)
+	if err != nil {
+		return fmt.Errorf("listing the session host: %w", err)
+	}
+	for _, info := range list {
+		if info.Scope != scope || info.Row != sessionID || info.Launch != launch || !info.Exited {
+			continue
+		}
+		var he *sessionhost.HostError
+		if err := c.Forget(ctx, info.Row, info.Run); err != nil && !errors.As(err, &he) {
+			return fmt.Errorf("forgetting session %d: %w", sessionID, err)
+		}
 	}
 	return nil
 }

@@ -53,18 +53,18 @@ private final class ProbedInputSession: TerminalSessionProcess {
 
 @MainActor
 final class OwnerAsksViewModelTests: XCTestCase {
-    private var pool: DatabasePool!
+    var pool: DatabasePool!
     private var path: String!
     private var defaults: UserDefaults!
     private var folder: URL!
     private var processes: [ProbedInputSession] = []
-    private var center: TerminalCenter!
+    var center: TerminalCenter!
     private var copied: [String] = []
     /// Runs in the pause between an answer's paste and its Return.
     private var onPause: (() async -> Void)?
 
     nonisolated private static let checklist = #"{"checklist":[{"id":"1","text":"Launch"}]}"#
-    nonisolated private static let questions = #"{"questions":[{"id":"a","question":"Flag?","options":[{"label":"Yes"},{"label":"No"}]}]}"#
+    nonisolated static let questions = #"{"questions":[{"id":"a","question":"Flag?","options":[{"label":"Yes"},{"label":"No"}]}]}"#
 
     override func setUpWithError() throws {
         (pool, path) = try TestDatabase.createPool()
@@ -100,7 +100,7 @@ final class OwnerAsksViewModelTests: XCTestCase {
     /// Its sessions' hooks count as having reported this run and every
     /// state read as fresh (no `SessionAgentStateCenter` here), so an
     /// answer may be submitted. The held hint's wait never ends by itself.
-    private func makeVM() -> WorkbenchesViewModel {
+    func makeVM() -> WorkbenchesViewModel {
         let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults, terminalCenter: center)
         vm.asks.hasHookState = { _ in true }
         vm.asks.refreshStates = { true }
@@ -110,7 +110,7 @@ final class OwnerAsksViewModelTests: XCTestCase {
 
     /// A workbench with one shell session row, and an open question ask
     /// filed from it (`session: false` = filed outside the app).
-    private func seed(session: Bool = true) async throws -> (project: Int64, session: TerminalSession, ask: Int64) {
+    func seed(session: Bool = true) async throws -> (project: Int64, session: TerminalSession, ask: Int64) {
         let acme = folder.path
         return try await pool.write { d in
             let p = try TestDatabase.insertWorkbench(d, folder: acme)
@@ -120,23 +120,23 @@ final class OwnerAsksViewModelTests: XCTestCase {
         }
     }
 
-    private func openAsk(_ vm: WorkbenchesViewModel, project: Int64, id: Int64) async throws -> OwnerAsk {
+    func openAsk(_ vm: WorkbenchesViewModel, project: Int64, id: Int64) async throws -> OwnerAsk {
         await vm.asks.load(projectID: project)
         return try XCTUnwrap(vm.asks.openAsks[project]?.first { $0.id == id })
     }
 
-    private func status(_ id: Int64) async throws -> (status: String, answer: String, answeredAt: String) {
+    func status(_ id: Int64) async throws -> (status: String, answer: String, answeredAt: String) {
         try await pool.read { d in
             let row = try XCTUnwrap(Row.fetchOne(d, sql: "SELECT status, answer, answered_at FROM owner_asks WHERE id = ?", arguments: [id]))
             return (row["status"], row["answer"], row["answered_at"])
         }
     }
 
-    private func pick(_ vm: WorkbenchesViewModel, _ askID: Int64) {
+    func pick(_ vm: WorkbenchesViewModel, _ askID: Int64) {
         vm.asks.drafts.update(askID) { $0.picks["a"] = .init(labels: ["Yes"]) }
     }
 
-    private var typed: [[UInt8]] { processes.flatMap(\.inputs) }
+    var typed: [[UInt8]] { processes.flatMap(\.inputs) }
 
     // MARK: - Navigation
 
@@ -204,6 +204,35 @@ final class OwnerAsksViewModelTests: XCTestCase {
         XCTAssertEqual(vm.asks.openAsks[p], [], "the answered ask leaves the open list")
         XCTAssertEqual(vm.asks.answerNotices[askID]?.text, OwnerAsksViewModel.answerSentNote)
         XCTAssertNil(center.answerHints[s.id], "nothing left for the owner to do")
+    }
+
+    /// An ask that changed session after the card was read (a stall restart
+    /// carried it to the replacement, spec 2026-12-08-watchman-held-handover
+    /// §1) is delivered to the session the row names at the write, not the
+    /// card's.
+    func testAnAnswerGoesToTheSessionTheAskHasAtTheWrite() async throws {
+        let (p, s, askID) = try await seed()
+        let acme = folder.path
+        let replacement = try await pool.write { d in
+            try TerminalSessionQueries.create(d, .init(projectID: p, kind: .shell, title: "zsh", folderPath: acme))
+        }
+        center.start(s, fresh: true)
+        center.start(replacement, fresh: true)
+        let vm = makeVM()
+        let ask = try await openAsk(vm, project: p, id: askID)
+        XCTAssertEqual(ask.sessionID, s.id, "the card names the old session")
+        try await pool.write { d in
+            try d.execute(sql: "UPDATE owner_asks SET session_id = ? WHERE id = ?", arguments: [replacement.id, askID])
+        }
+        pick(vm, askID)
+
+        let delivery = await vm.asks.answer(ask)
+
+        XCTAssertEqual(delivery, .submitted)
+        XCTAssertEqual(processes.count, 2)
+        XCTAssertTrue(processes[0].inputs.isEmpty, "nothing typed into the old session")
+        XCTAssertTrue(String(bytes: processes[1].inputs.first ?? [], encoding: .utf8)?.contains("Ask #\(askID) answered") == true,
+                      "the line goes into the replacement")
     }
 
     /// Board #223: Dismiss closes the ask with a dismissal carrying only the
@@ -881,6 +910,49 @@ final class OwnerAsksViewModelTests: XCTestCase {
         XCTAssertEqual(vm.asks.answerNotices[askID]?.text, OwnerAsksViewModel.answerCopiedNote)
         XCTAssertNil(vm.asks.drawerAskIDs[p])
         XCTAssertNotNil(center.keyboardFocusSerial(for: s.id))
+    }
+
+    /// The session is Watchman's, so no terminal is on screen to paste into:
+    /// its Watchman view and the answer's notice say Take back comes first;
+    /// after it the terminal still has the plain hint.
+    func testAnAnswerCopiedForASessionWatchmanHasSaysTakeBackFirst() async throws {
+        let (p, s, askID) = try await seed()
+        center.start(s, fresh: true)
+        processes[0].bracketedPasteMode = false
+        let vm = makeVM()
+        await vm.loadSessions(projectID: p)
+        let state = WatchmanArmedState(arming: .direct(since: nil), ownRow: true, goal: .init(met: 0, total: 1))
+        var watchman = WatchmanCenter(runner: FakeCLIRunner(), armings: [s.id: state])
+        vm.watchman = watchman
+        let ask = try await openAsk(vm, project: p, id: askID)
+        vm.asks.openDrawer(askID: askID, projectID: p)
+        pick(vm, askID)
+
+        let delivery = await vm.asks.answer(ask)
+        XCTAssertEqual(delivery, .copied)
+        XCTAssertEqual(vm.layout(projectID: p).visiblePanes, [.sessionWatchman(s.id)])
+        XCTAssertNil(center.keyboardFocusSerial(for: s.id))
+        let held = "Take back first. Answer copied — paste it into the terminal and press Return"
+        let view = SessionWatchmanView(vm: vm, projectID: p, sessionID: s.id)
+        XCTAssertNoThrow(try view.inspect().find(text: held))
+        let notice = try XCTUnwrap(vm.asks.answerNotices[askID])
+        XCTAssertEqual(vm.asks.noticeText(notice, ask: ask), held)
+        center.answerHints[s.id] = .typed
+        XCTAssertNoThrow(try view.inspect().find(text: "Take back first. " + OwnerAsksViewModel.answerTypedNote))
+        center.answerHints[s.id] = .held
+        // It goes by itself: nothing to take back for.
+        XCTAssertNoThrow(try view.inspect().find(text: OwnerAsksViewModel.answerHeldNote(for: s.kind.agent)))
+        center.answerHints[s.id] = nil
+        center.pasteHints.insert(s.id)
+        XCTAssertNoThrow(try view.inspect().find(text: "Take back first. " + OwnerAsksViewModel.sentNote(into: s.kind.agent)))
+
+        watchman = WatchmanCenter(runner: FakeCLIRunner(), armings: [:])
+        vm.watchman = watchman
+        XCTAssertEqual(vm.asks.noticeText(notice, ask: ask), OwnerAsksViewModel.answerCopiedNote)
+        center.answerHints[s.id] = .copied
+        let hint = SessionLineHint(center: center, session: s, asks: vm.asks)
+        XCTAssertNoThrow(try hint.inspect().find(text: OwnerAsksViewModel.answerCopiedNote))
+        withExtendedLifetime(watchman) {}
     }
 
     func testNoSessionWritesTheAnswerTypesNothingAndSaysTheBriefGetsIt() async throws {

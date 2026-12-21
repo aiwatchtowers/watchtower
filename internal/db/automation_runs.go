@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -58,7 +59,7 @@ const (
 	ErrKindCancelled   = "cancelled"
 	ErrKindBackend     = "backend"
 	// ErrKindInput ends a run whose start-form values are missing or no
-	// longer fit the recipe's form, before its script starts (00221).
+	// longer fit the recipe's form, before its script starts (00250).
 	ErrKindInput = "input"
 )
 
@@ -131,8 +132,25 @@ type AutomationRun struct {
 	NotResumable  bool
 	RandomSeed    int64
 	// InputJSON is the start-form values the run was queued with, a JSON
-	// object (00221); nil = no values were given.
+	// object (00250); nil = no values were given.
 	InputJSON *string
+	// Host and OriginID name the run's origin when the journal shipped it
+	// from the peer host (AOH, NaturalKey [host, origin_id]): Host the
+	// writer host's id and OriginID the run's id there; '' and 0 for this
+	// host's own run.
+	Host     string
+	OriginID int64
+}
+
+// OriginRunID is the run's id on the host that queued it: OriginID for a
+// row shipped from the peer, else ID. Both hosts give the same answer for
+// one run, so a value a script derives from it (trigger.run_id) replays
+// alike on either (AUTO-08 across hosts, Task 21).
+func (r *AutomationRun) OriginRunID() int64 {
+	if r.Host != "" && r.OriginID != 0 {
+		return r.OriginID
+	}
+	return r.ID
 }
 
 // AutomationEventPayload is the event_json shape of a trigger='event' run
@@ -159,7 +177,7 @@ func (p AutomationEventPayload) MarshalJSON() ([]byte, error) {
 const automationRunCols = `id, automation_id, trigger, scheduled_for, event_cycle, event_json, rerun_of, status,
 	waiting_reason, recipe_hash, recipe_snapshot, budget_tokens, budget_minutes, input_tokens, output_tokens,
 	tokens_estimated, reported_cost_usd, active_ms, error, error_kind, summary, queued_at, started_at, finished_at,
-	resume_pending, not_resumable, random_seed, input_json`
+	resume_pending, not_resumable, random_seed, input_json, host, origin_id`
 
 func scanAutomationRun(row interface{ Scan(...any) error }) (*AutomationRun, error) {
 	var (
@@ -170,14 +188,15 @@ func scanAutomationRun(row interface{ Scan(...any) error }) (*AutomationRun, err
 		cost                         sql.NullFloat64
 		queued                       string
 		input                        sql.NullString
+		origin                       sql.NullInt64
 	)
 	if err := row.Scan(&r.ID, &r.AutomationID, &r.Trigger, &scheduled, &cycle, &r.EventJSON, &rerun, &r.Status,
 		&r.WaitingReason, &r.RecipeHash, &r.RecipeSnapshot, &r.BudgetTokens, &r.BudgetMinutes, &r.InputTokens,
 		&r.OutputTokens, &r.TokensEstimated, &cost, &r.ActiveMS, &r.Error, &r.ErrorKind, &r.Summary, &queued,
-		&started, &finished, &r.ResumePending, &r.NotResumable, &r.RandomSeed, &input); err != nil {
+		&started, &finished, &r.ResumePending, &r.NotResumable, &r.RandomSeed, &input, &r.Host, &origin); err != nil {
 		return nil, err
 	}
-	r.EventCycle, r.RerunOf = cycle.String, rerun.Int64
+	r.EventCycle, r.RerunOf, r.OriginID = cycle.String, rerun.Int64, origin.Int64
 	if cost.Valid {
 		r.ReportedCostUSD = &cost.Float64
 	}
@@ -547,7 +566,7 @@ func runExistsTx(q interface {
 // CancelQueuedNotRunnable before claiming, and a dry run of an unconfirmed but
 // parsable recipe must still be claimable (AUTO-06's dry-run exemption).
 func (db *DB) ClaimAutomationRun(runID int64, recipeHash, recipeSnapshot string, budgetTokens, budgetMinutes int, now time.Time) (bool, error) {
-	return db.claimAutomationRun(runID, recipeHash, recipeSnapshot, budgetTokens, budgetMinutes, 0, now)
+	return db.claimAutomationRun(runID, recipeHash, recipeSnapshot, budgetTokens, budgetMinutes, 0, false, now)
 }
 
 // ClaimAutomationRunWithin is ClaimAutomationRun with one more condition in
@@ -555,10 +574,13 @@ func (db *DB) ClaimAutomationRun(runID int64, recipeHash, recipeSnapshot string,
 // running — the daemon executor's maxConcurrentRuns, so a slot count read
 // before the claim cannot go stale. maxRunning ≤ 0 means no global bound.
 func (db *DB) ClaimAutomationRunWithin(runID int64, recipeHash, recipeSnapshot string, budgetTokens, budgetMinutes, maxRunning int, now time.Time) (bool, error) {
-	return db.claimAutomationRun(runID, recipeHash, recipeSnapshot, budgetTokens, budgetMinutes, maxRunning, now)
+	return db.claimAutomationRun(runID, recipeHash, recipeSnapshot, budgetTokens, budgetMinutes, maxRunning, false, now)
 }
 
-func (db *DB) claimAutomationRun(runID int64, recipeHash, recipeSnapshot string, budgetTokens, budgetMinutes, maxRunning int, now time.Time) (bool, error) {
+// claimAutomationRun is the claim; workbenchCap counts only the workbench
+// recipes' running runs against maxRunning (ClaimWorkbenchAutomationRunWithin).
+func (db *DB) claimAutomationRun(runID int64, recipeHash, recipeSnapshot string, budgetTokens, budgetMinutes, maxRunning int,
+	workbenchCap bool, now time.Time) (bool, error) {
 	if err := requireRunTime(now, fmt.Sprintf("claiming automation run %d", runID)); err != nil {
 		return false, err
 	}
@@ -567,13 +589,14 @@ func (db *DB) claimAutomationRun(runID int64, recipeHash, recipeSnapshot string,
 		return false, fmt.Errorf("claiming automation run %d: %w", runID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	//nolint:gosec // G202: globalRunningSQL is one of two package constants; nothing is interpolated.
 	res, err := tx.Exec(`UPDATE automation_runs SET status = 'running', started_at = ?,
 		recipe_hash = ?, recipe_snapshot = ?, budget_tokens = ?, budget_minutes = ?, random_seed = random()
 		WHERE id = ? AND status = 'queued'
 		  AND (SELECT COUNT(*) FROM automation_runs a WHERE a.automation_id = automation_runs.automation_id
 		       AND a.status IN ('running','waiting'))
 		    < (SELECT concurrency FROM automations WHERE id = automation_runs.automation_id)
-		  AND (? <= 0 OR (SELECT COUNT(*) FROM automation_runs g WHERE g.status = 'running') < ?)`,
+		  AND (? <= 0 OR `+globalRunningSQL(workbenchCap)+` < ?)`,
 		formatAutomationTime(now), recipeHash, recipeSnapshot, budgetTokens, budgetMinutes, runID, maxRunning, maxRunning)
 	if err != nil {
 		return false, fmt.Errorf("claiming automation run %d: %w", runID, err)
@@ -665,6 +688,15 @@ func (db *DB) CancelQueuedAutomationRun(runID int64, now time.Time) (bool, error
 // error_kind='cancelled' and closes its open steps in the same transaction.
 // It returns false when the run is already terminal.
 func (db *DB) CancelAutomationRun(runID int64, now time.Time) (bool, error) {
+	return db.CancelAutomationRunFenced(runID, now, nil)
+}
+
+// CancelAutomationRunFenced is CancelAutomationRun with a fence: when set,
+// it is asked once inside the transaction, with the write lock held and
+// before any write, and its error ends the cancel with nothing written,
+// returned wrapped (the CLI's writer-lease recheck on an always-on hub
+// link, AOH spec §6.1, Task 21). It must not touch the database.
+func (db *DB) CancelAutomationRunFenced(runID int64, now time.Time, fence func() error) (bool, error) {
 	what := fmt.Sprintf("cancelling automation run %d", runID)
 	if err := requireRunTime(now, what); err != nil {
 		return false, err
@@ -674,6 +706,11 @@ func (db *DB) CancelAutomationRun(runID int64, now time.Time) (bool, error) {
 		return false, fmt.Errorf("%s: %w", what, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if fence != nil {
+		if err := fence(); err != nil {
+			return false, fmt.Errorf("%s: %w", what, err)
+		}
+	}
 	stamp := formatAutomationTime(now)
 	const active = `id = ? AND status IN ('queued','running','waiting')`
 	if err := closeOpenStepsTx(tx, RunCancelled, stamp, active, runID); err != nil {
@@ -728,9 +765,21 @@ func (db *DB) ResumeAutomationRun(runID int64) error {
 // conditional UPDATE: false (no error) when no slot is free;
 // ErrRunNotActive when the run is not waiting.
 func (db *DB) ResumeAutomationRunIfSlot(runID int64, maxRunning int) (bool, error) {
+	return db.resumeAutomationRunIfSlot(runID, maxRunning, false)
+}
+
+// ResumeWorkbenchAutomationRunIfSlot is ResumeAutomationRunIfSlot whose
+// bound counts only the workbench recipes' running runs: the resume of an
+// executor without the writer lease, as its claims
+// (ClaimWorkbenchAutomationRunWithin).
+func (db *DB) ResumeWorkbenchAutomationRunIfSlot(runID int64, maxRunning int) (bool, error) {
+	return db.resumeAutomationRunIfSlot(runID, maxRunning, true)
+}
+
+func (db *DB) resumeAutomationRunIfSlot(runID int64, maxRunning int, workbenchCap bool) (bool, error) {
 	res, err := db.Exec(`UPDATE automation_runs SET status = 'running', waiting_reason = ''
 		WHERE id = ? AND status = 'waiting'
-		  AND (SELECT COUNT(*) FROM automation_runs r WHERE r.status = 'running') < ?`, runID, maxRunning)
+		  AND `+globalRunningSQL(workbenchCap)+` < ?`, runID, maxRunning)
 	if err != nil {
 		return false, fmt.Errorf("resuming automation run %d: %w", runID, err)
 	}
@@ -792,7 +841,27 @@ type RunFinish struct {
 	// active time the executor measured; pauses excluded).
 	ActiveMS int64
 	Now      time.Time
+	// Card, on a finish that is not succeeded, is one system Inbox card
+	// written in the finish's transaction, so it lands once with the end
+	// or not at all (the connection_unavailable card, ask #2590). nil =
+	// none. Without a key it is a feed output of the run; with one it must
+	// lie in the reserved system namespace (SystemOutputKeyPrefix) and is a
+	// living card, upserted on (automation, key) as a recipe's living card
+	// is (insertAutomationOutputSQL), so a repeat of the same end keeps one
+	// card.
+	Card *AutomationOutput
+	// Fence, when set, is asked once inside the finish's transaction, with
+	// the write lock held and before any write: an error ends the finish
+	// with nothing written and is returned wrapped (the always-on hub's
+	// writer-lease fence, AOH spec §6.1). It must not touch the database.
+	Fence func() error
 }
+
+// SystemOutputKeyPrefix starts the key of a system living card
+// (RunFinish.Card). It is a control character, which a recipe's living key
+// never holds (output.inbox and output.remove refuse one: checkOutputKey),
+// so a recipe can neither collide with, overwrite nor remove such a card.
+const SystemOutputKeyPrefix = "\x1f"
 
 // RunCommit is what a succeeded run commits: the new state (nil = unchanged),
 // its outputs in buffer order and the living keys output.remove deleted. A
@@ -805,8 +874,8 @@ type RunCommit struct {
 }
 
 // FinishAutomationRun ends a running or waiting run with f (else
-// ErrRunNotActive) and, in the same transaction, closes its open steps and
-// commits c. A non-nil c is accepted only with Status == RunSucceeded (else
+// ErrRunNotActive) and, in the same transaction, closes its open steps,
+// writes f.Card and commits c (f.Fence first refuses or lets it). A non-nil c is accepted only with Status == RunSucceeded (else
 // ErrCommitOnFailure, nothing written). Outputs take the run's automation and
 // run ids; a non-zero id that differs is refused, and any failed write rolls
 // the whole finish back (the run stays active, state and outputs unchanged).
@@ -819,15 +888,21 @@ func (db *DB) FinishAutomationRun(runID int64, f RunFinish, c *RunCommit) error 
 		return fmt.Errorf("finishing automation run %d: %w", runID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if f.Fence != nil {
+		if err := f.Fence(); err != nil {
+			return fmt.Errorf("finishing automation run %d: %w", runID, err)
+		}
+	}
 	stamp := formatAutomationTime(f.Now)
 	const active = `id = ? AND status IN ('running','waiting')`
 	if err := closeOpenStepsTx(tx, f.Status, stamp, active, runID); err != nil {
 		return err
 	}
 	var automationID int64
+	var startedAt sql.NullString
 	err = tx.QueryRow(`UPDATE automation_runs SET status = ?, error_kind = ?, error = ?, summary = ?,
-		active_ms = active_ms + ?, waiting_reason = '', finished_at = ? WHERE `+active+` RETURNING automation_id`,
-		f.Status, f.ErrorKind, f.Error, f.Summary, max(f.ActiveMS, 0), stamp, runID).Scan(&automationID)
+		active_ms = active_ms + ?, waiting_reason = '', finished_at = ? WHERE `+active+` RETURNING automation_id, started_at`,
+		f.Status, f.ErrorKind, f.Error, f.Summary, max(f.ActiveMS, 0), stamp, runID).Scan(&automationID, &startedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		if err := runExistsTx(tx, runID); err != nil {
 			return err
@@ -837,13 +912,46 @@ func (db *DB) FinishAutomationRun(runID int64, f RunFinish, c *RunCommit) error 
 	if err != nil {
 		return fmt.Errorf("finishing automation run %d: %w", runID, err)
 	}
+	if f.Card != nil {
+		c = &RunCommit{Outputs: []AutomationOutput{*f.Card}} // validateRunFinish: never with a commit
+	}
 	if c != nil {
 		if err := commitRunTx(tx, automationID, runID, stamp, c); err != nil {
 			return err
 		}
 	}
+	if f.Card != nil && f.Card.OutputKey != "" {
+		if err := reopenSystemCardTx(tx, automationID, runID, f.Card.OutputKey, startedAt, stamp); err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("finishing automation run %d: %w", runID, err)
+	}
+	return nil
+}
+
+// reopenSystemCardTx reopens the system living card key (RunFinish.Card,
+// SystemOutputKeyPrefix) that the owner closed — Done or Dismiss — before
+// the run started: done_at, dismissed_at and read_at are cleared and
+// changed_at moves to the end (the feeds sort open cards by changed_at, so
+// it comes back at the top), so a failure that comes back after the owner
+// closed its card shows again, unread (Task 21 fix round 4; plan's "an Inbox item that offers the
+// sign-in"). A card still open keeps its state (a repeat rewrites it in
+// place: no flood), and one closed while the run was going stays closed:
+// that close answered this failure. Only the system key path does this; a
+// recipe's living card keeps insertAutomationOutputSQL's rule (a same-hash
+// rewrite keeps done and dismissed). A run with no started_at (never the
+// case for a running or waiting run) reopens nothing.
+func reopenSystemCardTx(tx *sql.Tx, automationID, runID int64, key string, startedAt sql.NullString, now string) error {
+	if !startedAt.Valid {
+		return nil
+	}
+	if _, err := tx.Exec(`UPDATE automation_outputs SET done_at = NULL, dismissed_at = NULL, read_at = NULL, changed_at = ?
+		WHERE automation_id = ? AND output_key = ?
+		  AND (julianday(done_at) < julianday(?) OR julianday(dismissed_at) < julianday(?))`,
+		now, automationID, key, startedAt.String, startedAt.String); err != nil {
+		return fmt.Errorf("reopening system card %q of automation run %d: %w", key, runID, err)
 	}
 	return nil
 }
@@ -855,6 +963,14 @@ func validateRunFinish(runID int64, f RunFinish, c *RunCommit) error {
 	}
 	if !terminalRunStatuses[f.Status] {
 		return fmt.Errorf("finishing automation run %d: %q is not a terminal status", runID, f.Status)
+	}
+	if f.Card != nil {
+		if f.Status == RunSucceeded || c != nil || (f.Card.OutputKey != "" && !strings.HasPrefix(f.Card.OutputKey, SystemOutputKeyPrefix)) {
+			return fmt.Errorf("finishing automation run %d as %s: a card goes only with an unsuccessful end, as a feed output or under a system key", runID, f.Status)
+		}
+		if err := validateLivingCommit(runID, &RunCommit{Outputs: []AutomationOutput{*f.Card}}); err != nil {
+			return err
+		}
 	}
 	if c == nil {
 		return nil

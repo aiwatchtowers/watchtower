@@ -408,7 +408,7 @@ func (o *Orchestrator) searchAndSaveFrom(ctx context.Context, query string, star
 		// seenUsers dedupe on the raw id, but everything written to the DB
 		// (EnsureChannel/EnsureUser/db.Message/discoveredChannelIDs) is namespaced.
 		dbMsgs := make([]db.Message, 0, len(result.Messages))
-		plan := o.mediaPlan(ctx) // read once per run, before the page's write transaction
+		plan := o.mediaPlan() // read once per run, before the page's write transaction
 		var writes []slackMediaWrite
 		var lookups []slackFileLookup
 		for _, msg := range result.Messages {
@@ -479,7 +479,7 @@ func (o *Orchestrator) searchAndSaveFrom(ctx context.Context, query string, star
 				SyncedAt:   o.stampSyncedAt(slackTSUnix(msg.Timestamp)),
 			})
 			if plan != nil && plan.isNew(msg.Timestamp) {
-				writes = append(writes, searchMediaWrite(msg, namespacedChannelID, namespacedUserID, plan))
+				writes = append(writes, searchMediaWrite(msg, namespacedChannelID, namespacedUserID))
 				if needsFileLookup(msg) {
 					lookups = append(lookups, slackFileLookup{channelID: namespacedChannelID, ts: msg.Timestamp, threadTS: threadTS.String})
 				}
@@ -558,17 +558,18 @@ func parseSlackTS(ts string) (time.Time, error) {
 	return time.Unix(sec, 0), nil
 }
 
-// searchMediaWrite is a search match's media: its links always replace the
-// stored ones, its images only when the match listed files (a Slack
-// tombstone replaces both, with nothing).
-func searchMediaWrite(m watchtowerslack.SearchMatch, channelID, userID string, plan *slackMediaPlan) slackMediaWrite {
+// searchMediaWrite is a search match's media: its images replace the stored
+// ones only when the match listed files (a Slack tombstone replaces them
+// with nothing); links are never recorded, and a link row an older binary
+// left is dropped either way.
+func searchMediaWrite(m watchtowerslack.SearchMatch, channelID, userID string) slackMediaWrite {
 	replace := slackReplaceLinks
 	if len(m.Files) > 0 || m.Subtype == "tombstone" {
 		replace = slackReplaceAll
 	}
 	return slackMediaWrite{
 		channelID: channelID, ts: m.Timestamp, user: userID,
-		found: slackMediaFound(m.Text, m.Subtype, m.Files, plan.refused), replace: replace,
+		found: slackMediaFound(m.Subtype, m.Files), replace: replace,
 	}
 }
 

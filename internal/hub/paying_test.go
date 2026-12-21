@@ -958,3 +958,20 @@ func TestAMovedRelayIDPaysForItsProver(t *testing.T) {
 		}
 	})
 }
+
+// A PUSH_HEALTH_CHANGED control asks for one re-read (the new push_failure
+// fields ride on the account state); a PAIRING_OPENED control asks for none.
+func TestPushHealthChangedRechecks(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		w := NewPayingWatch(nil)
+		w.Observe(transport.Event{Control: &transport.Control{Kind: transport.PairingOpened, Detail: "s"}}, nil)
+		if len(w.kick) != 0 {
+			t.Fatal("PAIRING_OPENED asked for a re-read")
+		}
+		w.Observe(transport.Event{Control: &transport.Control{Kind: transport.PushHealthChanged, Detail: "phone-a"}}, nil)
+		w.Observe(transport.Event{Control: &transport.Control{Kind: transport.PushHealthChanged, Detail: "phone-a"}}, nil)
+		if len(w.kick) != 1 {
+			t.Fatalf("PUSH_HEALTH_CHANGED queued %d re-reads, want one", len(w.kick))
+		}
+	})
+}

@@ -44,12 +44,12 @@ struct OwnerAskKeyCatcher: NSViewRepresentable {
 
     func makeNSView(context: Context) -> CatcherView {
         let view = CatcherView()
-        update(view)
+        update(view, context: context)
         return view
     }
 
     func updateNSView(_ view: CatcherView, context: Context) {
-        update(view)
+        update(view, context: context)
     }
 
     static func dismantleNSView(_ view: CatcherView, coordinator: ()) {
@@ -61,7 +61,10 @@ struct OwnerAskKeyCatcher: NSViewRepresentable {
         }
     }
 
-    private func update(_ view: CatcherView) {
+    private func update(_ view: CatcherView, context: Context) {
+        // Off with its screen (`.disabled`, the welcome tour over it):
+        // AppKit hands key equivalents to every view in the window.
+        view.isEnabled = context.environment.isEnabled
         view.onKey = onKey
         view.onPress = onPress
         view.onMouseDown = onMouseDown
@@ -111,6 +114,9 @@ struct OwnerAskKeyCatcher: NSViewRepresentable {
         var resizeEdge: CGFloat = 0
         var canHandBack: (() -> Bool)?
         var loan: OwnerAskKeyboardLoan?
+        /// The SwiftUI enabled state it sits in: off, it takes no key and
+        /// no click (the welcome tour covers its screen).
+        var isEnabled = true
         private let ownLoan = OwnerAskKeyboardLoan()
         /// Whether its window takes keys as the key window — not as the main
         /// window behind a key panel (Open Quickly), which AppKit also
@@ -145,7 +151,7 @@ struct OwnerAskKeyCatcher: NSViewRepresentable {
 
         /// Not private: tests call it with the event the monitor would see.
         func clicked(_ event: NSEvent) {
-            guard let window, event.window === window else { return }
+            guard isEnabled, let window, event.window === window else { return }
             let point = event.locationInWindow
             let inside = isInside(point)
             onMouseDown?(inside)
@@ -231,12 +237,12 @@ struct OwnerAskKeyCatcher: NSViewRepresentable {
             return super.performKeyEquivalent(with: event)
         }
 
-        /// In the key window with no sheet up: nothing has the keyboard
+        /// Enabled, in the key window with no sheet up: nothing has the keyboard
         /// (the terminal, Monaco, any field or other view keeps every key),
         /// or read-only text inside the drawer. A click in the drawer gets
         /// here by letting go of the keyboard (`takeKeyboard`).
         func takesKeys(in window: NSWindow) -> Bool {
-            guard window.attachedSheet == nil, isKey(window) else { return false }
+            guard isEnabled, window.attachedSheet == nil, isKey(window) else { return false }
             guard let responder = window.firstResponder, responder !== window else { return true }
             guard let text = responder as? NSTextView, !text.isEditable else { return false }
             return isOwnText(text)

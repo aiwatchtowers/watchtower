@@ -128,12 +128,12 @@ func Validate(in Input, origin string) (Payload, error) {
 	}
 	switch strings.TrimSpace(in.DocType) {
 	case "":
-	case "spec", "plan", "other":
+	case "design", "spec", "plan", "other":
 		if in.Kind != KindReview {
 			return p, fmt.Errorf("doc_type: only a review has a document")
 		}
 	default:
-		return p, fmt.Errorf("doc_type: must be spec, plan or other")
+		return p, fmt.Errorf("doc_type: must be design, spec, plan or other")
 	}
 	return p, nil
 }

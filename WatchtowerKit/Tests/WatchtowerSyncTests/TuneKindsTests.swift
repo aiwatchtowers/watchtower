@@ -1,17 +1,24 @@
 import XCTest
 @testable import WatchtowerSync
 
-/// The Inbox Tune chat over the relay (inbox redesign spec, "Phone Tune over the hub"): its four action kinds, the
+/// The Inbox Tune chat over the relay (inbox redesign spec, "Phone Tune over the hub"): its action kinds, the
 /// `tune_feed` record and the heartbeat's `inbox_tune` capability, as the Go hub's `tuneKinds`, `KindTuneFeed` and
 /// `HeartbeatCapabilities.InboxTune`.
 final class TuneKindsTests: XCTestCase {
     func testKindsAndSliceRoundTrip() throws {
-        let kinds: [ActionKind] = [.tuneStart, .tuneTurn, .tuneCancel, .tuneFeedRequest]
-        XCTAssertEqual(kinds.map(\.rawValue), ["tune_start", "tune_turn", "tune_cancel", "tune_feed_request"])
+        let kinds: [ActionKind] = [.tuneStart, .tuneTurn, .tuneCancel, .tuneFeedRequest, .tuneBranchSelect]
+        XCTAssertEqual(
+            kinds.map(\.rawValue),
+            ["tune_start", "tune_turn", "tune_cancel", "tune_feed_request", "tune_branch_select"]
+        )
         for kind in kinds {
             let data = try JSONEncoder().encode(kind)
             XCTAssertEqual(try JSONDecoder().decode(ActionKind.self, from: data), kind)
-            XCTAssertEqual(ActionEffectKinds.kinds(for: kind.rawValue), ["tune_feed"], kind.rawValue)
+            // A tune_turn also nudges the Watchman's feed and setup records (the hub's nudge table); the console's
+            // orchestrator_chat is gone (#3058).
+            let expected = kind == .tuneTurn
+                ? ["tune_feed", "orchestrator_feed", "orchestrator_setup"] : ["tune_feed"]
+            XCTAssertEqual(ActionEffectKinds.kinds(for: kind.rawValue), expected, kind.rawValue)
         }
         XCTAssertEqual(SliceKind.tuneFeed.rawValue, "tune_feed")
         XCTAssertEqual(SliceKind.tuneFeed.recordName(id: "12"), "tune_feed-12")

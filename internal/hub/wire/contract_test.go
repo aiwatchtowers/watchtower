@@ -45,6 +45,7 @@ type fixture struct {
 	} `json:"encoding"`
 	Heartbeat         []contractCase `json:"heartbeat"`
 	UploadEcho        []contractCase `json:"upload_echo"`
+	WorkbenchUpload   []contractCase `json:"workbench_upload"`
 	TransportSwitched []contractCase `json:"transport_switched"`
 	SwitchRejected    []contractCase `json:"transport_switch_rejected"`
 	Action            []contractCase `json:"action"`
@@ -252,7 +253,7 @@ func TestHubContractFixture_RecordingSwitch(t *testing.T) {
 	require.ElementsMatch(t, []string{"capabilities_on", "capabilities_off", "capabilities_absent",
 		"capabilities_unknown_value", "unknown_capability_key",
 		"hub_kind_mac", "hub_kind_server", "hub_kind_unknown_value", "chat_on", "chat_actions_retry_dismiss", "builtin_always_on", "chat_off_runner_down",
-		"inbox_on", "inbox_policy_off", "stuck_since", "background_ai_organization"}, names(f.Heartbeat))
+		"inbox_on", "inbox_policy_off", "stuck_since", "background_ai_organization", "aoh_link_and_reason"}, names(f.Heartbeat))
 	require.ElementsMatch(t, []string{"failed_not_supported", "failed_expired", "received",
 		"failed_legacy_no_reason"}, names(f.UploadEcho))
 	for _, c := range f.Heartbeat {
@@ -274,6 +275,15 @@ func TestHubContractFixture_RecordingSwitch(t *testing.T) {
 			// #1886: background_ai is optional and travels as the fixture wrote it.
 			bgAI, _ := c.Kit["background_ai"].(string)
 			require.Equal(t, bgAI, hb.BackgroundAI)
+			// AOH Task 31: aoh_reason and aoh_link are optional and travel as written.
+			reason, _ := c.Kit["aoh_reason"].(string)
+			require.Equal(t, reason, hb.AOHReason)
+			if want, ok := c.Kit["aoh_link"].([]any); ok {
+				require.NotNil(t, hb.AOHLink)
+				require.Equal(t, want, []any{hb.AOHLink.WorkspaceLinkID, hb.AOHLink.Role, hb.AOHLink.HostID, hb.AOHLink.PeerHostID})
+			} else {
+				require.Nil(t, hb.AOHLink)
+			}
 			if want, ok := c.Kit["chat"]; ok {
 				// iPhone chat §4.8: the phone shows chat only on an explicit "on".
 				require.NotNil(t, hb.Capabilities)
@@ -328,6 +338,40 @@ func TestHubContractFixture_RecordingSwitch(t *testing.T) {
 				require.Equal(t, c.Kit["reason"], *echo.Reason)
 			}
 			require.Equal(t, c.Kit["keeps_audio"], echo.Status != wire.StatusReceived)
+		})
+	}
+}
+
+// TestHubContractFixture_WorkbenchUpload: the workbench_upload record the
+// phone writes and the hub echoes (phone image paste spec §3): every key the
+// phone wrote kept, the status and the closed reason.
+func TestHubContractFixture_WorkbenchUpload(t *testing.T) {
+	raw, err := os.ReadFile("../../../WatchtowerKit/Tests/Fixtures/link/hub_contract_cases.json")
+	require.NoError(t, err)
+	var f fixture
+	require.NoError(t, json.Unmarshal(raw, &f))
+	require.ElementsMatch(t, []string{"pending", "applied", "failed_not_an_image"}, names(f.WorkbenchUpload))
+	for _, c := range f.WorkbenchUpload {
+		t.Run(c.Name, func(t *testing.T) {
+			var m map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(c.JSON, &m))
+			out, err := wire.Marshal(m)
+			require.NoError(t, err)
+			require.Equal(t, compact(t, c.Expect), string(out))
+			var echo struct {
+				UploadID string  `json:"upload_id"`
+				Status   string  `json:"status"`
+				Reason   *string `json:"reason"`
+			}
+			require.NoError(t, json.Unmarshal(out, &echo))
+			require.NotEmpty(t, echo.UploadID)
+			require.Equal(t, c.Kit["status"], echo.Status)
+			if c.Kit["reason"] == nil {
+				require.Nil(t, echo.Reason, "no reason key")
+			} else {
+				require.NotNil(t, echo.Reason)
+				require.Equal(t, c.Kit["reason"], *echo.Reason)
+			}
 		})
 	}
 }
@@ -588,8 +632,9 @@ func TestHubContractFixture_ActionControl(t *testing.T) {
 	require.NoError(t, err)
 	var f fixture
 	require.NoError(t, json.Unmarshal(raw, &f))
-	require.Equal(t, []string{"ordered_pending", "legacy_pending", "ordered_echo_applied", "unknown_future_key",
-		"automation_run_with_input"}, names(f.Action))
+	require.Equal(t, []string{"ordered_pending", "legacy_pending", "ordered_echo_applied",
+		"session_start_with_images", "unknown_future_key", "session_input_images",
+		"board_target_create_uploads", "automation_run_with_input"}, names(f.Action))
 	require.Equal(t, []string{"skip_to", "resend_from", "transport_switch_rejected",
 		"transport_switched_with_keybox", "unknown_kind"}, names(f.Control))
 	for _, c := range f.Action {

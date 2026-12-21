@@ -2,7 +2,7 @@ import SwiftUI
 import WatchtowerCore
 
 /// The workbench's workspace area with its page screen — Clean Up (board
-/// #1107, spec 2026-10-26-worktree-cleanup-screen §3.1) or Agent Settings
+/// #1107, spec 2026-10-26-worktree-cleanup-screen §3.1) or Project setup
 /// (board #1150) — over it while one is open. The screen covers the area
 /// rather than replacing it: the panes stay in the view tree — hidden, out
 /// of hit-testing and accessibility — so a session's terminal is never
@@ -30,7 +30,7 @@ struct WorkbenchCoveredWorkspace: View {
             .accessibilityHidden(covered)
             switch screen {
             case .cleanUp: CleanupScreenView(vm: vm, project: project)
-            case .agentSettings: AgentSettingsScreen(vm: vm, project: project)
+            case .projectSetup: ProjectSetupScreen(vm: vm, project: project)
             case .decisions: SessionDecisionsScreen(vm: vm, project: project)
             case nil: EmptyView()
             }

@@ -35,8 +35,10 @@ final class MobilePairingModel: Identifiable {
         case starting
         case qr(URL, expires: Date)
         case waiting
-        case sas(code: String, phone: String)
-        case linked(String)
+        /// `deviceID` names the phone for the grants box; `typingRequested`
+        /// is its hello's typing request (false from an older CLI).
+        case sas(code: String, phone: String, deviceID: String, typingRequested: Bool)
+        case linked(phone: String, deviceID: String)
         case refused(String)
         case failed(String)
     }
@@ -85,6 +87,8 @@ final class MobilePairingModel: Identifiable {
 
     nonisolated static func linkQuestion(_ phone: String) -> String { "Link \u{201C}\(phone)\u{201D}?" }
     nonisolated static func linkedTitle(_ phone: String) -> String { "Linked \(phone)" }
+    /// The linked step's grants box (#2865, mockup frame 2).
+    nonisolated static func grantsTitle(_ phone: String) -> String { "What \(phone) may do" }
 
     /// The sentence for a `refused` reason (`wire.Refused*`).
     nonisolated static func refusalText(_ reason: String) -> String {
@@ -115,6 +119,17 @@ final class MobilePairingModel: Identifiable {
     /// screen is not relabelled, the next one is).
     private(set) var relayOnlyWarning: String?
     @ObservationIgnored private let relayOnlyProvider: @MainActor () -> String?
+    /// The phone's row in Settings → Mobile's last read (nil before it has
+    /// one); it reads the settings model, so the sheet follows its refreshes.
+    @ObservationIgnored private let phoneLookup: @MainActor (String) -> MobileSettingsModel.PhoneRow?
+    /// The code step's row, `phoneLookup` when nil. Settings passes one that
+    /// keeps the last good read through a failed one; the linked step's live
+    /// controls never use it, so a failed read there shows "Loading…".
+    @ObservationIgnored private let previewLookup: (@MainActor (String) -> MobileSettingsModel.PhoneRow?)?
+    /// Runs once on `linked`: Settings → Mobile reads the phones again.
+    @ObservationIgnored private let onLinked: @MainActor () async -> Void
+    /// The read `onLinked` started (tests await it).
+    @ObservationIgnored private(set) var linkedRefresh: Task<Void, Never>?
 
     /// What one `sas` line asks: the owner's answer names exactly these.
     struct Question: Equatable {
@@ -130,6 +145,19 @@ final class MobilePairingModel: Identifiable {
     private(set) var question: Question?
 
     var countdownText: String { Self.expiresText(remainingSeconds) }
+
+    /// What the phone gets after Link (only in `.sas`): its stored grants on
+    /// a re-link, a new phone's defaults when Settings has no row for it.
+    var grantsPreview: PairingGrantsPreview? {
+        guard case let .sas(_, _, deviceID, typingRequested) = step else { return nil }
+        return .make(deviceID: deviceID, typingRequested: typingRequested, stored: (previewLookup ?? phoneLookup)(deviceID))
+    }
+
+    /// The linked phone's row (only in `.linked`); nil until Settings has read it ("Loading…").
+    var linkedPhone: MobileSettingsModel.PhoneRow? {
+        guard case let .linked(_, deviceID) = step else { return nil }
+        return phoneLookup(deviceID)
+    }
     /// The code is on screen: the QR shows, with its countdown.
     var showsCode: Bool {
         switch step {
@@ -147,6 +175,7 @@ final class MobilePairingModel: Identifiable {
     @ObservationIgnored private var countdown: Task<Void, Never>?
     @ObservationIgnored private var expiresAt: Date?
     @ObservationIgnored private var phone = ""
+    @ObservationIgnored private var deviceID = ""
     /// The question of the last answer sent, while its outcome is awaited.
     @ObservationIgnored private var answered: Question?
     @ObservationIgnored private var generation = 0
@@ -156,6 +185,9 @@ final class MobilePairingModel: Identifiable {
         streamer: (any HubPairStreaming)?,
         macName: String = "",
         relayOnlyWarning: @escaping @MainActor () -> String? = { nil },
+        phoneLookup: @escaping @MainActor (String) -> MobileSettingsModel.PhoneRow? = { _ in nil },
+        previewLookup: (@MainActor (String) -> MobileSettingsModel.PhoneRow?)? = nil,
+        onLinked: @escaping @MainActor () async -> Void = {},
         now: @escaping () -> Date = { Date() },
         sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) {
@@ -163,6 +195,9 @@ final class MobilePairingModel: Identifiable {
         self.macName = macName
         self.relayOnlyProvider = relayOnlyWarning
         self.relayOnlyWarning = relayOnlyWarning()
+        self.phoneLookup = phoneLookup
+        self.previewLookup = previewLookup
+        self.onLinked = onLinked
         self.now = now
         self.sleep = sleep
     }
@@ -177,6 +212,8 @@ final class MobilePairingModel: Identifiable {
         step = .starting
         qrImage = nil
         phone = ""
+        deviceID = ""
+        linkedRefresh = nil
         question = nil
         answered = nil
         relayMoveWarning = nil
@@ -285,11 +322,16 @@ final class MobilePairingModel: Identifiable {
         let movesToRelay: Bool? // swiftlint:disable:this discouraged_optional_boolean
         /// The waiting request's opaque id (Task 4); a replacement has a new one.
         let request: String?
+        let deviceID: String?
+        /// The phone's hello asks to type (#2865); absent from an older CLI.
+        let typingRequested: Bool? // swiftlint:disable:this discouraged_optional_boolean
 
         enum CodingKeys: String, CodingKey {
             case event, url, name, code, reason, request
             case expiresAt = "expires_at"
             case movesToRelay = "moves_to_relay"
+            case deviceID = "device_id"
+            case typingRequested = "typing_requested"
         }
     }
 
@@ -315,14 +357,18 @@ final class MobilePairingModel: Identifiable {
             // already answered (same code, move and non-empty request) keeps
             // waiting: that answer is still on its way.
             phone = line.name ?? ""
+            deviceID = line.deviceID ?? ""
             let asked = Question(code: line.code ?? "", movesToRelay: line.movesToRelay == true, request: line.request ?? "")
             if case .waiting = step, !asked.request.isEmpty, asked == answered { return }
             countdown?.cancel()
             question = asked
             relayMoveWarning = asked.movesToRelay ? Self.relayMoveWarning(macName) : nil
-            step = .sas(code: asked.code, phone: phone)
+            step = .sas(code: asked.code, phone: phone, deviceID: deviceID, typingRequested: line.typingRequested == true)
         case "linked":
-            finish(.linked(phone))
+            if let id = line.deviceID, !id.isEmpty { deviceID = id }
+            finish(.linked(phone: phone, deviceID: deviceID))
+            guard linkedRefresh == nil else { return }
+            linkedRefresh = Task { [onLinked] in await onLinked() }
         case "refused":
             finish(.refused(line.reason ?? ""))
         default:
@@ -379,8 +425,15 @@ struct HubPairCLIStreamer: HubPairStreaming {
     let binaryPath: String
 
     func startPairing() async throws -> HubPairSession {
+        try await Self.launch(binaryPath: binaryPath, args: Self.args)
+    }
+
+    /// One `watchtower … --json --stream` child as a session: its stdout
+    /// lines, a line to its stdin, its failure once reaped, a stop to its
+    /// group (`aoh accept`, `aoh signin`, `aoh unlink` use it too).
+    static func launch(binaryPath: String, args: [String]) async throws -> HubPairSession {
         let environment = await Constants.resolvedEnvironmentAsync()
-        let process = try CodeCLIProcess.launch(executable: binaryPath, arguments: Self.args, environment: environment)
+        let process = try CodeCLIProcess.launch(executable: binaryPath, arguments: args, environment: environment)
         let output = process.output
         let lines = AsyncStream<String> { continuation in
             let reader = Task.detached {

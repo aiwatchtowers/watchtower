@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -22,16 +23,20 @@ import (
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/chat"
 	"watchtower/internal/chatstore"
+	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/hub/actions/handlers"
+	"watchtower/internal/hub/state"
 	"watchtower/internal/inboxtune"
+	"watchtower/internal/orchestrator"
 	"watchtower/internal/providers"
 	"watchtower/internal/tools"
 )
 
-// The Inbox Tune chat's turns from the phone (inbox redesign spec, "Phone
-// Tune over the hub", ask #1997): each is one composed `watchtower ai query
-// --persist --compose inbox_tuning` child — the path the Mac's Tune panel
+// The composed chats' turns from the phone — Inbox Tune (inbox redesign spec,
+// "Phone Tune over the hub", ask #1997) and Watchman (Watchman mode spec §7):
+// each is one composed `watchtower ai query
+// --persist --compose <context type>` child — the path the Mac's panel
 // runs —, which takes the conversation's turn lock, writes every row of its
 // turn and ends its reply itself. The hub only spawns it, reads its start
 // from its events and can stop it; it is no engine session (CHAT-03 does
@@ -59,13 +64,59 @@ const tunePublishEvery = time.Second
 
 // tuneRunnerConfig is a runner's setup: TuneOptions with the hub's database
 // file, its tracked background (wiring.spawn: the hub's stop waits for the
-// children's readers), the tune_feed nudge and the clock.
+// children's readers), the tune_feed nudge, the clock and the device
+// records a Watchman goal turn's grants are read from (nil = unreadable).
 type tuneRunnerConfig struct {
 	Exe, Workspace, Config, DBPath string
 	Provider                       func() string
 	Spawn                          func(work func()) bool
 	Publish                        func()
 	Now                            func() time.Time
+	Devices                        deviceReader
+}
+
+// deviceReader reads one device record (state.Store.Device).
+type deviceReader interface {
+	Device(id string) (state.Device, bool, error)
+}
+
+// turnGrants are the grants a phone turn of a Watchman goal chat carries,
+// as orchestrator.ParseAccess names, read from the device record at the
+// spawn (a grant revoked while the turn waited is gone): "none" for a
+// device that holds none, "" when the record cannot be read (no
+// --turn-grants: the turn reads only). A device no longer linked
+// (handlers.ErrTuneUnlinked) or whose Chat is now off
+// (handlers.ErrTuneNotAllowed) is refused: no child.
+func turnGrants(devices deviceReader, id string) (string, error) {
+	if devices == nil {
+		return "", nil
+	}
+	d, linked, err := devices.Device(id)
+	if err != nil {
+		log.Printf("hub tune: reading the grants of a phone turn failed (%s)", errClass(err))
+		return "", nil
+	}
+	if !linked {
+		return "", handlers.ErrTuneUnlinked
+	}
+	if !d.ChatAllowed {
+		return "", handlers.ErrTuneNotAllowed
+	}
+	var grants []string
+	if d.TypingAllowed {
+		grants = append(grants, orchestrator.GrantTyping)
+	}
+	// As session_start: the owner's grant, the device's allow and typing.
+	if d.StartSessionsGranted && d.StartSessionsAllowed && d.TypingAllowed {
+		grants = append(grants, orchestrator.GrantStartSessions)
+	}
+	if d.PermissionsAllowed {
+		grants = append(grants, orchestrator.GrantPermissions)
+	}
+	if len(grants) == 0 {
+		return "none", nil
+	}
+	return strings.Join(grants, ","), nil
 }
 
 // tuneRunner is the hub's handlers.TuneRunner and the tune_feed source's
@@ -134,21 +185,71 @@ func newTuneRunner(c tuneRunnerConfig) *tuneRunner {
 	return &tuneRunner{c: c, children: map[tuneKey]*tuneChild{}, notices: map[int64]string{}}
 }
 
+// composedChat is how the hub runs the turns of one composed chat: its usage
+// ledger purpose ("" = the plain chat's) and the tool surface it mounts ("" =
+// none).
+type composedChat struct{ purpose, surface string }
+
+// composedChats are the hub's side of cmd's composeKinds, by context type. A
+// Watchman turn mounts the surface's three tools (watchmangoal.ChatTools) and
+// nothing else, as the Mac's does; the phone answers their cards through
+// inbox_act. Its turn says it is the phone's (ownerTurnChat).
+var composedChats = map[string]composedChat{
+	chatstore.TuneContextType:  {purpose: inboxtune.ChatPurpose, surface: tools.SurfaceInboxTuning},
+	db.WatchmanGoalContextType: {surface: tools.SurfaceWatchman},
+}
+
+// ownerTurnChat reports whether a turn of contextType carries the phone's
+// access (--turn-origin phone, its grants and send time): the Watchman goal
+// chat's, whose session tools write only what the grants allow (spec
+// 2026-12-13-watchman-chat-session-control §4).
+func ownerTurnChat(contextType string) bool {
+	return contextType == db.WatchmanGoalContextType
+}
+
 // TuneArgv is a Tune turn's `watchtower` arguments: the composed turn of
 // conversation t.ConversationID with turn id t.TurnID on the hub's
-// workspace, database and config, with the Tune tools bound to the conversation's folder when
-// withTools is true. The text is never on it: it goes on stdin (CHAT-04).
+// workspace, database and config, with its chat's tools (composedChats) bound
+// to the conversation's context when withTools is true. The text is never on it: it goes on stdin (CHAT-04).
+// An edit or a regenerate adds --edit or --regenerate with its message id.
+// A Watchman goal turn is always the phone's (--turn-origin
+// phone, never the Mac's) with its send time and, when they were read, its
+// grants.
 func TuneArgv(workspace, config, dbPath string, t handlers.TuneTurn, withTools bool) []string {
+	kind := composedChats[t.ContextType]
 	args := []string{"ai", "query", "--prompt-stdin", "--events", "v2", "--persist",
 		"--conversation", strconv.FormatInt(t.ConversationID, 10), "--turn", t.TurnID,
-		"--compose", chatstore.TuneContextType, "--owner-instructions"}
+		"--compose", t.ContextType, "--owner-instructions"}
 	if workspace != "" {
 		args = append(args, "--workspace", workspace)
 	}
-	args = append(args, "--config", config, "--db-path", dbPath, "--purpose", inboxtune.ChatPurpose)
-	if withTools {
-		args = append(args, "--tools", "chat", "--surface", tools.SurfaceInboxTuning,
-			"--context-type", chatstore.TuneContextType, "--context-id", t.Folder)
+	args = append(args, "--config", config, "--db-path", dbPath)
+	if kind.purpose != "" {
+		args = append(args, "--purpose", kind.purpose)
+	}
+	if withTools && kind.surface != "" {
+		args = append(args, "--tools", "chat", "--surface", kind.surface,
+			"--context-type", t.ContextType, "--context-id", t.ContextID)
+	}
+	if ownerTurnChat(t.ContextType) {
+		args = append(args, "--turn-origin", orchestrator.OriginPhone)
+		if t.Grants != "" {
+			args = append(args, "--turn-grants", t.Grants)
+		}
+		// RFC3339Nano: a send time cut to the second ages the turn (TurnOrigin
+		// parses both forms).
+		args = append(args, "--turn-sent-at", t.SentAt.UTC().Format(time.RFC3339Nano))
+	}
+	for _, id := range t.AttachmentIDs {
+		args = append(args, "--attachment", strconv.FormatInt(id, 10))
+	}
+	// An edit or a regenerate of a Watchman goal chat names its message by
+	// id only (#3014 D8b).
+	switch t.Mode {
+	case handlers.TuneModeEdit:
+		args = append(args, "--edit", strconv.FormatInt(t.MessageID, 10))
+	case handlers.TuneModeRegenerate:
+		args = append(args, "--regenerate", strconv.FormatInt(t.MessageID, 10))
 	}
 	return args
 }
@@ -159,17 +260,35 @@ func TuneArgv(workspace, config, dbPath string, t handlers.TuneTurn, withTools b
 // stdin and its stderr reduced to one content-free log line (tuneStderr). The
 // child records its model call's usage itself (`ai query`).
 func (r *tuneRunner) command(t handlers.TuneTurn) (*exec.Cmd, []byte, error) {
-	withTools := r.c.Provider != nil && providers.RunsChild(r.c.Provider())
+	// A Watchman chat's turn always mounts its tools: the child reads the
+	// chat's model pick once, at its start, and drops them there when the
+	// provider it runs on has no CLI child (#3014 D-M4), so the provider
+	// and the tools come from one read. The hub never reads the pick.
+	withTools := r.c.Provider != nil && (chatstore.PicksModel(t.ContextType) || providers.RunsChild(r.c.Provider()))
+	var err error
+	if ownerTurnChat(t.ContextType) {
+		if t.Grants, err = turnGrants(r.c.Devices, t.Device); err != nil {
+			return nil, nil, err
+		}
+	}
 	text := t.Text
+	ownerText := &text
+	if t.Mode == handlers.TuneModeRegenerate {
+		// A regenerate writes no owner row: its text is the prompt only.
+		ownerText = nil
+	}
 	stdin, err := json.Marshal(struct {
 		Prompt    string  `json:"prompt"`
 		OwnerText *string `json:"owner_text"`
-	}{Prompt: text, OwnerText: &text})
+	}{Prompt: text, OwnerText: ownerText})
 	if err != nil {
 		return nil, nil, err
 	}
 	cmd := exec.Command(r.c.Exe, TuneArgv(r.c.Workspace, r.c.Config, r.c.DBPath, t, withTools)...)
-	cmd.Env = aiconsent.OwnerEnv(os.Environ())
+	// The turn is the owner's (a phone turn verified by its grants): a hub
+	// started from an agent's shell must not hand the child the markers the
+	// CLI refuses an owner turn under.
+	cmd.Env = aiconsent.WithoutAgentMarkers(aiconsent.OwnerEnv(os.Environ()))
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stderr = &tuneStderr{conv: t.ConversationID, turn: t.TurnID, logf: log.Printf}
 	return cmd, stdin, nil
@@ -326,7 +445,7 @@ func (r *tuneRunner) read(key tuneKey, c *tuneChild, res chan<- startResult) {
 			r.mu.Unlock()
 			answer(handlers.TuneStart{Started: true, OwnerMessageID: ev.OwnerMessageID})
 		case chat.EventError:
-			answer(handlers.TuneStart{Errored: true, Reason: ev.Reason})
+			answer(handlers.TuneStart{Errored: true, Reason: ev.Reason, Message: ev.Message})
 		case chat.EventSaveError:
 			r.mu.Lock()
 			r.notices[c.conv] = ev.Message

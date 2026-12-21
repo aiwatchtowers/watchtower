@@ -77,7 +77,25 @@ final class WorkbenchesViewModel {
     /// Each workbench's latest methodology call: an older call's answer
     /// (a sheet's load still in flight when a picker changed) is dropped.
     @ObservationIgnored private var methodologyCallSeq: [Int64: Int] = [:]
-    /// Agent Settings → "Your instructions": the owner's texts per workbench,
+    /// Project setup → Worktrees (#2987): the stored cleanup settings, the last
+    /// failed write's error, an add's refusal text and the disk counts, per
+    /// workbench. In memory only; a write replaces the settings with the CLI's
+    /// answer, never an optimistic edit.
+    private(set) var worktreeCleanup: [Int64: WorktreeCleanupSettings] = [:]
+    private(set) var worktreeCleanupErrors: [Int64: String] = [:]
+    private(set) var worktreeCleanupRefusals: [Int64: String] = [:]
+    private(set) var worktreeDisk: [Int64: WorktreeDisk] = [:]
+    /// Sequencing of the Worktrees reads and writes, per workbench; the rules
+    /// are on `loadWorktreeCleanup`. `worktreeLoadSeq`: the screen's latest load
+    /// (owns the disk scan). `worktreeReadSeq`: the latest settings read, a
+    /// load's or a failed write's re-read. `worktreeWriteSeq` and
+    /// `worktreeWritesInFlight`: the latest write and the writes still waiting
+    /// for the CLI.
+    @ObservationIgnored private var worktreeLoadSeq: [Int64: Int] = [:]
+    @ObservationIgnored private var worktreeReadSeq: [Int64: Int] = [:]
+    @ObservationIgnored private var worktreeWriteSeq: [Int64: Int] = [:]
+    @ObservationIgnored private var worktreeWritesInFlight: [Int64: Int] = [:]
+    /// Project setup → "Your instructions": the owner's texts per workbench,
     /// and the last refusal per field (the sheet keeps its draft on one).
     private(set) var instructions: [Int64: OwnerInstructionsState] = [:]
     private(set) var instructionErrors: [Int64: [InstructionField: String]] = [:]
@@ -139,14 +157,31 @@ final class WorkbenchesViewModel {
     /// The agent coach (#1120): the Analytics pane's proposals. AppState
     /// wires its own; nil = a pane without the coach section.
     @ObservationIgnored weak var coach: CoachCenter?
-    /// Watchman (#1823): the session strip's Hand to Watchman / Take back.
+    /// Watchman (#1823): the session strip's Watchman button, and which
+    /// sessions show their Watchman view (`layout`).
     /// AppState wires its own; nil = a strip without it.
-    @ObservationIgnored weak var watchman: WatchmanCenter?
+    @ObservationIgnored weak var watchman: WatchmanCenter? {
+        didSet { watchman?.armingChanged = { [weak self] in self?.keepWatchmanPanes() } }
+    }
 
     /// A session's title on any workbench (the Watchman arm sheet's list).
     func sessionTitle(_ id: Int64) -> String? {
         terminalSessions.values.lazy.flatMap { $0 }.first { $0.id == id }?.title
     }
+    /// The agent browser's panels (#3215), one per session.
+    @ObservationIgnored var browserPanels = AgentBrowserHome.panels
+    /// Takes the keyboard from a terminal that a panel is about to cover.
+    @ObservationIgnored var releaseTerminalKeyboard: @MainActor () -> Void = { TerminalHostAttachment.releaseKeyboard(in: NSApp.keyWindow) }
+    /// Each workbench's **Agent browser** switch: a write in flight outlives the screen.
+    @ObservationIgnored private var browserSwitches: [Int64: BrowserSwitchModel] = [:]
+
+    func browserSwitch(projectID: Int64) -> BrowserSwitchModel {
+        if let model = browserSwitches[projectID] { return model }
+        let model = BrowserSwitchModel(scope: .workbench(projectID), pool: dbPool, runner: cli?.runner)
+        browserSwitches[projectID] = model
+        return model
+    }
+
     /// The Analytics pane's period per workbench (7 days until picked).
     var analyticsPeriod: [Int64: AgentAnalyticsCenter.Period] = [:]
     /// The Analytics pane's agent filter per workbench (All until picked;
@@ -155,6 +190,9 @@ final class WorkbenchesViewModel {
     /// The session (its uuid) whose detail the Analytics pane shows per
     /// workbench; none = the overview.
     var analyticsSession: [Int64: String] = [:]
+    /// The workbenches whose Analytics pane shows the History screen
+    /// (**History…**, #3124); a session detail opened meanwhile wins.
+    var analyticsHistory: Set<Int64> = []
     /// The workbenches whose Analytics pane shows the tuning side panel
     /// (**Tune**, #1517); closed when analytics goes off or the workbench goes.
     var tuningOpen: Set<Int64> = []
@@ -187,6 +225,7 @@ final class WorkbenchesViewModel {
     /// detail open beside the tuning panel goes back to the overview first).
     func showAnalyticsSection(_ id: String, projectID: Int64) {
         analyticsSession[projectID] = nil
+        analyticsHistory.remove(projectID)
         analyticsScroll[projectID] = id
     }
     /// Session cleanup (board #535): the Clean Up screen, the placed
@@ -235,10 +274,32 @@ final class WorkbenchesViewModel {
     @ObservationIgnored lazy var deletingRowsRead: @Sendable () async throws -> [TerminalSession] = { [dbPool] in
         try await dbPool.read { try TerminalSessionQueries.fetchDeleting($0, projectID: nil) }
     }
-    /// Clears a row's delete request for a Resume. A seam for tests.
-    @ObservationIgnored lazy var clearDeleteRequestWrite: @Sendable (Int64) async throws -> Void = { [dbPool] id in
-        try await dbPool.write { try TerminalSessionQueries.clearDeleteRequested($0, id: id) }
+    /// A row's `delete_requested_at` read by id (`exists` false: the row is
+    /// gone). A seam for tests.
+    @ObservationIgnored lazy var deleteMarkRead: @Sendable (Int64) async throws -> (exists: Bool, mark: String?) = { [dbPool] id in
+        try await dbPool.read { try TerminalSessionQueries.deleteRequestMark($0, id: id) }
     }
+    /// The `delete_requested_at` each re-queued row (launch or hub
+    /// reconnect) carried when it was queued: the hub may be deciding a
+    /// close of it, so the cleanup only goes on while the mark is still
+    /// this value (spec 2026-12-12-phone-session-close §5.2). Cleared when
+    /// the row's re-queued run ends.
+    @ObservationIgnored var requeuedMarks: [Int64: String] = [:]
+    /// Clears a row's delete request for a Resume, only while it still
+    /// carries the mark the Resume read; false when it does not (the hub
+    /// marked the row anew). A seam for tests.
+    @ObservationIgnored lazy var clearDeleteRequestWrite: @Sendable (Int64, String) async throws -> Bool = { [dbPool] id, mark in
+        try await dbPool.write { try TerminalSessionQueries.clearDeleteRequested($0, id: id, ifMark: mark) }
+    }
+    /// The DELETE of a re-queued row, only while it still carries the mark
+    /// it was queued with; false when it does not (the hub decided). A seam
+    /// for tests.
+    @ObservationIgnored lazy var commitMarkedDelete: @Sendable (Int64, String) async throws -> Bool = { [dbPool] id, mark in
+        try await dbPool.write { try TerminalSessionQueries.delete($0, id: id, ifMark: mark) }
+    }
+    /// Rows the hub closed (`session_closed`) while their background
+    /// cleanup ran: that run ends without a DELETE, a re-mark or a notice.
+    @ObservationIgnored var closedWhileCleaning: Set<Int64> = []
     /// A deleted session whose background cleanup could not remove
     /// everything: its "Not fully cleaned: …" line (`SessionAutoCleanupOutcome`).
     /// In memory: the next launch cleans the row up again.
@@ -285,13 +346,24 @@ final class WorkbenchesViewModel {
     /// spec 2026-10-26-worktree-cleanup-screen §3.1): page state in memory
     /// only, never a `WorkspacePane` or a `WorkspaceLayout` value.
     var cleanupScreens: [Int64: CleanupScreenState] = [:]
-    /// The workbenches whose Agent Settings screen is open (board #1150):
-    /// in memory only, like `cleanupScreens`; one page screen at a time.
-    var agentSettingsScreens: Set<Int64> = []
+    /// The workbenches whose Project setup screen is open (#2731, Agent
+    /// Settings before it, board #1150): in memory only, like
+    /// `cleanupScreens`; one page screen at a time.
+    var projectSetupScreens: Set<Int64> = []
+    /// The section an open Project setup should scroll to, once
+    /// (`takeProjectSetupSection`).
+    var projectSetupSections: [Int64: ProjectSetupSection] = [:]
+    /// The pane Files took the place of (#2731 §4.1), kept while Files is
+    /// on screen: closing the last file brings it back (`settleFilesPane`).
+    var filesReplacedPanes: [Int64: WorkspacePane] = [:]
+    /// The file tab's ✕ met edits whose save was refused (#2731 §4.1), per
+    /// workbench and code root: the header shows the Files pane's refusal
+    /// dialog for the page's root's (`pendingFileCloseRefusals`).
+    var fileCloseRefusals: [Int64: [CodeRoot: FileCloseRefusals]] = [:]
     /// The workbenches whose Decisions screen is open (board #2640): in
-    /// memory only, like `agentSettingsScreens`.
+    /// memory only, like `projectSetupScreens`.
     var decisionsScreens: Set<Int64> = []
-    /// Agent Settings' unsaved instruction text per workbench and field: it
+    /// Project setup's unsaved instruction text per workbench and field: it
     /// outlives the screen (a workbench switch, Esc, ✕) until Save stores
     /// it, and never shows in another workbench's field.
     var agentSettingsDrafts: [Int64: [InstructionField: String]] = [:]
@@ -341,13 +413,14 @@ final class WorkbenchesViewModel {
     /// own view model (Work on It's status, board #499): the Board reloads at
     /// once instead of at its next poll.
     var boardReloads: [Int64: Int] = [:]
-    /// Workbenches whose Board should switch to Kanban once on screen
-    /// (`editColumnsOnKanban`); the Board takes it (`takeKanbanRequest`).
-    var kanbanRequests: Set<Int64> = []
     /// Each workbench's GitHub repository from its `origin` remote, for the
     /// Session view's PR links; `.some(nil)` = read, not on GitHub.
     var gitHubRepositories: [Int64: URL?] = [:]
     @ObservationIgnored var gitHubRepositoryReads: Set<Int64> = []
+    /// A folder's GitHub repository (`origin`), by folder path: a merge
+    /// card's PR lives in the repository its item was queued for.
+    var folderGitHubRepositories: [String: URL?] = [:]
+    @ObservationIgnored var folderGitHubRepositoryReads: Set<String> = []
     /// `git remote get-url origin` of a folder. A seam for tests.
     @ObservationIgnored var readOriginRemote: (URL) async -> String? = { await GitHubRemote.readOrigin(folder: $0) }
     /// Runs `watchtower terminal title` for a session row; nil without a CLI. A seam for tests.
@@ -547,7 +620,9 @@ final class WorkbenchesViewModel {
     /// or the app quits (`delete_requested_at`, board #1716): they leave
     /// every list and wait for their background cleanup. Off the main actor.
     /// A seam for tests.
-    @ObservationIgnored lazy var commitDeleteRequests: @Sendable ([Int64], Date) async throws -> Void = { [dbPool] ids, at in
+    /// Returns the ids it marked: a row already marked (by the hub, for a
+    /// phone close) is not its to clean up.
+    @ObservationIgnored lazy var commitDeleteRequests: @Sendable ([Int64], Date) async throws -> Set<Int64> = { [dbPool] ids, at in
         try await dbPool.write { db in try TerminalSessionQueries.markDeleteRequested(db, ids: ids, at: at) }
     }
 
@@ -858,6 +933,7 @@ final class WorkbenchesViewModel {
         decisionDiscuss.hiddenSessions = { [weak self] in self?.deletingSessionIDs ?? [] }
         asks.watchedProjectID = { [weak self] in self?.selectedWorkbenchID }
         asks.onLoaded = { [weak self] projectID in self?.openNewAsk(projectID: projectID) }
+        asks.heldState = { [weak self] in self?.watchman?.heldState(sessionID: $0) }
         asks.onDelivered = { [weak self] projectID, sessionID, delivery in
             self?.showAnsweredSession(sessionID, projectID: projectID, delivery: delivery)
         }
@@ -954,6 +1030,7 @@ final class WorkbenchesViewModel {
             codeFiles.forgetRemovedBuffers(workbenchID: id)
             codeFiles.retireWorkbenchRoots(workbenchID: id)
             askLinkTasks.removeValue(forKey: id)?.task.cancel()
+            fileCloseRefusals[id] = nil
             onWorkbenchRemoved?(id)
             // Deleted elsewhere (CLI): never leave its id selected.
             if selectedWorkbenchID == id { selectedWorkbenchID = nil }
@@ -977,6 +1054,14 @@ final class WorkbenchesViewModel {
         } catch {
             switcherError = "Could not load workbenches: \(error.localizedDescription)"
         }
+    }
+
+    /// The workbench on screen last, else (none opened since launch) the one
+    /// with the latest session activity; nil without workbenches.
+    func mostRecentWorkbenchID() async -> Int64? {
+        if let selectedWorkbenchID { return selectedWorkbenchID }
+        await loadSwitcherSummaries()
+        return WorkbenchSwitcherPresentation.ordered(switcherSummaries).first?.id
     }
 
     /// Deletes a project (spec §6.1, Review Focus #5). Order matters: the
@@ -1055,34 +1140,50 @@ final class WorkbenchesViewModel {
     /// A deep link puts its pane on screen the way a panel click does. An
     /// ask's notice (`route.askID`) opens that ask the way a stack row does
     /// (`showAsk`): its session on screen and the drawer on it; an ask gone
-    /// meanwhile falls back to the notice's pane and session.
-    func reveal(_ route: WorkbenchRoute) {
+    /// meanwhile falls back to the notice's pane and session — unless a
+    /// later click in that workbench (a Project link, another row) took over
+    /// while the ask was read. Every route takes its switch ticket here, on
+    /// arrival, so of two notices the later one wins whichever finishes its
+    /// reads first. Returns the route's task when it has one, for tests.
+    @discardableResult
+    func reveal(_ route: WorkbenchRoute) -> Task<Void, Never>? {
         selectedWorkbenchID = route.projectID
+        let ticket = beginSwitch(projectID: route.projectID)
         if let askID = route.askID {
-            Task {
-                guard await !showAsk(askID, projectID: route.projectID) else { return }
-                showPane(of: route)
+            return Task {
+                guard await !showAsk(askID, projectID: route.projectID, ticket: ticket),
+                      isLatestSwitch(ticket, projectID: route.projectID) else { return }
+                await showPane(of: route, ticket: ticket)?.value
             }
-            return
         }
-        showPane(of: route)
+        return showPane(of: route, ticket: ticket)
     }
 
-    private func showPane(of route: WorkbenchRoute) {
+    /// The board, Watchman and Changes branches switch at once (each takes
+    /// its own, later ticket); a terminal one reads first and uses `ticket`.
+    private func showPane(of route: WorkbenchRoute, ticket: Int) -> Task<Void, Never>? {
         switch route.pane {
-        case .board: layout.show(.board)
+        case .board:
+            // The Board itself on screen, as the header's Board tab: no sheet over it.
+            closePageScreen(projectID: route.projectID)
+            layout.show(.board)
+        case .watchman:
+            // The project console is gone (#3058): a stored Watchman route
+            // lands on the Board with Project setup over it, at Watchman.
+            layout.show(.board)
+            openProjectSetup(projectID: route.projectID, section: .watchman)
         case .terminal:
             let projectID = route.projectID
             let sessionID = route.subjectID
-            Task { await revealTerminal(projectID: projectID, sessionID: sessionID) }
+            return Task { await revealTerminal(projectID: projectID, sessionID: sessionID, ticket: ticket) }
         case .review:
             let projectID = route.projectID
             guard let sessionID = route.subjectID else {
-                Task { await revealTerminal(projectID: projectID) }
-                return
+                return Task { await revealTerminal(projectID: projectID, ticket: ticket) }
             }
             showChanges(sessionID: sessionID, projectID: projectID)
         }
+        return nil
     }
 
     /// An answer's line was typed or copied into `sessionID` (spec 2026-10-03
@@ -1094,11 +1195,12 @@ final class WorkbenchesViewModel {
     /// A line the owner must still press or paste (`typed`, `copied`) needs
     /// the terminal; a submitted, held or queued one shows the session in
     /// the mode it was last shown in, and only a terminal takes the keyboard.
+    /// A session Watchman has shows its Watchman view either way.
     func showAnsweredSession(_ sessionID: Int64, projectID: Int64, delivery: SessionLineDelivery.Delivery) {
         beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
         let ownerActs = delivery == .typed || delivery == .copied
-        let pane: WorkspacePane = ownerActs ? .session(sessionID) : updated.pane(forSession: sessionID)
+        let pane = ownerActs ? updated.offered(.session(sessionID)) : updated.pane(forSession: sessionID)
         updated.show(pane)
         setLayout(updated, projectID: projectID)
         guard pane == .session(sessionID) else { return }
@@ -1551,27 +1653,118 @@ final class WorkbenchesViewModel {
         }
     }
 
-    /// The Kanban header row's column write (board #267, #713 AI-14 §1;
+    /// Project setup's Worktrees section (#2987 spec §4.5): reads the settings,
+    /// then the disk counts (lazily, after the settings).
+    ///
+    /// Every Worktrees read and write keeps these rules:
+    /// 1. A successful write's answer is authoritative: its settings always land.
+    /// 2. A settings read (this load's, or a failed write's re-read) lands only
+    ///    if no newer settings read began, no write was in flight when it began
+    ///    and no write began while it ran. A landing read is then newer than
+    ///    every write's outcome.
+    /// 3. A failed write's re-read never touches the error or the refusal.
+    /// 4. The error and the refusal belong to the latest write: a write clears
+    ///    both when it starts and publishes its own failure or refusal only
+    ///    while it is still the latest write. The one other owner is this load,
+    ///    and only when its read lands (rule 2, so it is newer than every write):
+    ///    it clears both on success (an old refusal never sits under an empty
+    ///    field) or shows its own read failure (the section would be blank).
+    /// 5. The `--disk` scan runs only from the latest load and lands only while
+    ///    that load is still the latest; leaving the screen cancels it. The
+    ///    line is "—" while it runs and after a failure.
+    /// No counter is held across an `await` except `worktreeWritesInFlight`,
+    /// which is released on every exit of the write call, cancellation included.
+    func loadWorktreeCleanup(projectID: Int64) async {
+        guard let cli else {
+            worktreeCleanupErrors[projectID] = Self.cliMissingMessage
+            return
+        }
+        let load = (worktreeLoadSeq[projectID] ?? 0) + 1
+        worktreeLoadSeq[projectID] = load
+        switch await readWorktreeSettings(projectID: projectID, cli: cli) {
+        case .success?:
+            worktreeCleanupErrors[projectID] = nil
+            worktreeCleanupRefusals[projectID] = nil
+        case .failure(let error)?:
+            worktreeCleanupErrors[projectID] = Self.boardColumnsMessage(error)
+        case nil:
+            break
+        }
+        guard !Task.isCancelled, worktreeLoadSeq[projectID] == load, worktreeCleanup[projectID] != nil else { return }
+        worktreeDisk[projectID] = nil
+        do {
+            let disk = try await cli.worktreeDisk(projectID: projectID)
+            try Task.checkCancellation()
+            guard worktreeLoadSeq[projectID] == load else { return }
+            worktreeDisk[projectID] = disk
+        } catch is CancellationError {
+            return
+        } catch {
+            // The line stays "—"; the counts are a courtesy, not a setting.
+            if worktreeLoadSeq[projectID] == load { worktreeDisk[projectID] = nil }
+        }
+    }
+
+    /// One settings read under rule 2 of `loadWorktreeCleanup`: on success the
+    /// settings are stored. Returns the outcome when the read lands, nil when
+    /// it was dropped or cancelled. Never touches the error or the refusal.
+    private func readWorktreeSettings(projectID: Int64, cli: WorkbenchCLI) async -> Result<Void, Error>? {
+        let read = (worktreeReadSeq[projectID] ?? 0) + 1
+        worktreeReadSeq[projectID] = read
+        let writesAtStart = worktreeWriteSeq[projectID] ?? 0
+        let noWriteInFlight = (worktreeWritesInFlight[projectID] ?? 0) == 0
+        let outcome: Result<WorktreeCleanupSettings, Error>
+        do {
+            outcome = .success(try await cli.worktreeCleanup(projectID: projectID))
+        } catch is CancellationError {
+            return nil
+        } catch {
+            outcome = .failure(error)
+        }
+        guard !Task.isCancelled, noWriteInFlight, worktreeReadSeq[projectID] == read,
+              (worktreeWriteSeq[projectID] ?? 0) == writesAtStart else { return nil }
+        if case .success(let state) = outcome { worktreeCleanup[projectID] = state }
+        return outcome.map { _ in () }
+    }
+
+    /// One write, under the rules on `loadWorktreeCleanup`. The state becomes
+    /// the CLI's answer; a refusal (its text kept for the add field) writes
+    /// nothing; a failure shows its error, then re-reads the stored settings
+    /// (not the disk), so the screen shows what is stored even if a concurrent
+    /// load was dropped for this write. True when the write was applied.
+    @discardableResult
+    func setWorktreeCleanup(projectID: Int64, change: WorktreeCleanupChange) async -> Bool {
+        guard let cli else {
+            worktreeCleanupErrors[projectID] = Self.cliMissingMessage
+            return false
+        }
+        let seq = (worktreeWriteSeq[projectID] ?? 0) + 1
+        worktreeWriteSeq[projectID] = seq
+        worktreeCleanupErrors[projectID] = nil
+        worktreeCleanupRefusals[projectID] = nil
+        let state: WorktreeCleanupSettings
+        do {
+            worktreeWritesInFlight[projectID, default: 0] += 1
+            defer { worktreeWritesInFlight[projectID, default: 1] -= 1 }
+            state = try await cli.setWorktreeCleanup(projectID: projectID, change: change)
+        } catch is CancellationError {
+            return false
+        } catch {
+            if worktreeWriteSeq[projectID] == seq { worktreeCleanupErrors[projectID] = Self.boardColumnsMessage(error) }
+            _ = await readWorktreeSettings(projectID: projectID, cli: cli)
+            return false
+        }
+        worktreeCleanup[projectID] = state
+        if worktreeWriteSeq[projectID] == seq { worktreeCleanupRefusals[projectID] = state.refused?.message }
+        return state.refused == nil
+    }
+
+    /// Project setup's column write (#2731 §4.3; board #267, #713 AI-14 §1;
     /// `WorkbenchBoardViewModel.editColumns`): Go replaces the whole
     /// definition or refuses it (nothing written).
     func saveBoardColumns(_ def: WorkbenchBoardColumns, projectID: Int64) async throws -> WorkbenchBoardColumns {
         guard let cli else { throw WorkbenchBoardColumnsError.cliUnavailable }
         return try await cli.setBoardColumns(projectID: projectID, def)
-    }
-
-    /// The header menu's Edit Columns on the Kanban: the Board goes on
-    /// screen in Kanban, where the columns are edited (`takeKanbanRequest`).
-    func editColumnsOnKanban(projectID: Int64) {
-        kanbanRequests.insert(projectID)
-        beginSwitch(projectID: projectID)
-        var updated = layout(projectID: projectID)
-        updated.showWorkbenchView(.board)
-        setLayout(updated, projectID: projectID)
-    }
-
-    /// The Board of `projectID` takes a pending switch to Kanban, once.
-    func takeKanbanRequest(projectID: Int64) -> Bool {
-        kanbanRequests.remove(projectID) != nil
     }
 
     /// A refused definition's own message (Go prints it alone on stderr);

@@ -5,7 +5,7 @@ import XCTest
 import WatchtowerCore
 import WatchtowerTestSupport
 
-/// The Agent Settings screen (board #1150) under the title row, on a wide
+/// Project setup (#2731, Agent Settings before it, board #1150) under the title row, on a wide
 /// window, with the CLI's pinned answers: the methodology envelope, an
 /// instructions state with one suggestion, and the Automations section
 /// (#2596) over three folders — `acme-app` (main, Only on This Mac, two
@@ -37,7 +37,7 @@ enum AgentSettingsShotFixtures {
                 .overlay(alignment: .bottom) {
                     Rectangle().fill(Stroke.hairlineColor).frame(height: Stroke.hairline)
                 }
-                AgentSettingsScreen(vm: state.vm, project: state.project, automations: state.automations)
+                ProjectSetupScreen(vm: state.vm, project: state.project, automations: state.automations)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .detailBackground()
@@ -75,20 +75,22 @@ enum AgentSettingsShotFixtures {
         Task { @MainActor [vm] in
             await vm.loadMethodology(projectID: project.id)
             await vm.loadInstructions(projectID: project.id)
+            await vm.loadWorktreeCleanup(projectID: project.id)
             await vm.loadBenchFolders(projectID: project.id)
             if let folders = vm.benchFolders[project.id] {
                 await automations.load(workbenchID: project.id, folders: folders)
             }
         }
         let deadline = Date().addingTimeInterval(5)
-        while vm.methodology[project.id] == nil || vm.instructions[project.id] == nil || automations.rows.count < 3,
+        while vm.methodology[project.id] == nil || vm.instructions[project.id] == nil || vm.worktreeDisk[project.id] == nil
+                || automations.rows.count < 3,
               Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
         }
         XCTAssertNotNil(vm.methodology[project.id], "the methodology state loaded")
         XCTAssertNotNil(vm.instructions[project.id], "the instructions state loaded")
         XCTAssertEqual(automations.rows.count, 3, "every folder's automations state loaded")
-        vm.openAgentSettingsScreen(projectID: project.id)
+        vm.openProjectSetup(projectID: project.id)
         return (vm, project, automations)
     }
 
@@ -111,6 +113,7 @@ enum AgentSettingsShotFixtures {
     private final class Runner: CLIRunnerProtocol, @unchecked Sendable {
         /// `workbench folder automations` per folder id.
         let automations: [Int64: String]
+        private let worktrees = WorktreeShotAnswers()
 
         init(automations: [Int64: String]) { self.automations = automations }
 
@@ -119,6 +122,7 @@ enum AgentSettingsShotFixtures {
                 let id = args.firstIndex(of: "--folder").flatMap { Int64(args[$0 + 1]) } ?? 0
                 return Data((automations[id] ?? "{}").utf8)
             }
+            if args.starts(with: ["workbench", "worktree-cleanup"]) { return try await worktrees.answer(args) }
             if args.first == "instructions" {
                 let id = args.firstIndex(of: "--workbench").flatMap { $0 + 1 < args.count ? Int64(args[$0 + 1]) : nil } ?? 1
                 return Data(AgentSettingsShotFixtures.instructions(id).utf8)

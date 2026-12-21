@@ -220,6 +220,8 @@ type Client struct {
 	// streamHooks drive it (SetStreamJSONHooks).
 	streamJSON  bool
 	streamHooks StreamJSONHooks
+	// userBlocks (SetUserBlocks) are the next Query's file content blocks.
+	userBlocks []json.RawMessage
 	// mcpEnvVars name process environment variables copied into the
 	// watchtower server's env in the mcp-config (SetMCPEnvVars).
 	mcpEnvVars []string
@@ -258,9 +260,16 @@ func (c *Client) SetMaxTurns(n int) { c.maxTurns = n }
 // childEnviron is the child's environment: os.Environ() plus the rich PATH,
 // or, with SetChildEnv, exactly that env (any PATH entry dropped) plus the
 // rich PATH; a gated chat run (chatGated) also keeps its shell in the start
-// folder (claude.KeepStartFolderEnv).
+// folder (claude.KeepStartFolderEnv), gets only the absolute PATH entries
+// (a relative one would run a file of a cd folder) and none of
+// claude.GatedChildEnvDrop (CDPATH, GREP_OPTIONS, MAGIC, POSIXLY_CORRECT),
+// so a leading `cd` and the programs after it run as the Bash gate read them,
+// and GIT_OPTIONAL_LOCKS=0 (git never refreshes .git/index).
 func (c *Client) childEnviron() []string {
-	base := os.Environ()
+	// The stored API key (`aoh llm set-key`) rides only the inherited
+	// environment; a replaced one (a probe, agent()'s allowlist) stays
+	// exactly as its caller built it.
+	base := append(os.Environ(), providers.ChildAPIKeyEnv("claude")...)
 	if c.childEnvSet {
 		base = make([]string, 0, len(c.childEnv)+2)
 		for _, e := range c.childEnv {
@@ -269,11 +278,11 @@ func (c *Client) childEnviron() []string {
 			}
 		}
 	}
-	env := append(base, "PATH="+claude.RichPATH())
 	if c.chatGated() {
-		env = append(env, claude.KeepStartFolderEnv)
+		return append(claude.WithoutEnv(base, slices.Concat(claude.GatedChildEnvDrop, []string{"GIT_OPTIONAL_LOCKS"})),
+			"PATH="+claude.AbsolutePATH(claude.RichPATH()), claude.KeepStartFolderEnv, claude.GitNoOptionalLocksEnv)
 	}
-	return env
+	return append(base, "PATH="+claude.RichPATH())
 }
 
 // GroupKillGrace is how long a CLI child (ConfigureChild, e.g. an
@@ -616,6 +625,22 @@ func (t *turnEnd) result(event streamEvent) *streamEvent {
 	return &event
 }
 
+// outputEnded says whether readErr ends the output normally: EOF, or the
+// close the drain bound's cut caused (closedByCut).
+func (t *turnEnd) outputEnded(ctx context.Context, readErr error, last *streamEvent) bool {
+	return errors.Is(readErr, io.EOF) || t.closedByCut(ctx, readErr, last)
+}
+
+// closedByCut says whether readErr only marks the end of a run the drain
+// bound cut after last, its result. Once WaitDelay passes after the cut,
+// os/exec closes the output pipe under the read (os.ErrClosed) when its
+// copy of stderr is still pending, e.g. a descendant holds it; that close
+// races the group's SIGKILL, which would end the output with EOF. Any
+// other read error, and a run its caller cancelled (ctx), still fails.
+func (t *turnEnd) closedByCut(ctx context.Context, readErr error, last *streamEvent) bool {
+	return last != nil && t.cut.Load() && ctx.Err() == nil && errors.Is(readErr, os.ErrClosed)
+}
+
 // stop disarms the drain bound when the run is over.
 func (t *turnEnd) stop() {
 	if t.drain != nil {
@@ -901,6 +926,11 @@ func externalToolToken(server, tool string) string {
 
 var nonToolNameChars = regexp.MustCompile(`[^A-Za-z0-9_-]`)
 
+// toolTimeout is how long Claude Code lets one call of the watchtower server
+// run. browser_request holds a chat's card open for chat.GateApprovalTimeout,
+// so it must be the longer one (cmd's TestChatMCPConfig_OutlivesTheOwnersCard).
+const toolTimeout = 20 * time.Minute
+
 // ChatMCPConfig renders the chat's mcp-config JSON: the watchtower server
 // (this binary as `mcp --db-path <db>` plus mcpArgs) and every external
 // server. Shared by the one-shot client and the warm `ai session` backend.
@@ -915,6 +945,7 @@ func chatMCPConfig(dbPath string, mcpArgs []string, env map[string]string, ext [
 	watchtower := map[string]any{
 		"command": watchtowerBinary(),
 		"args":    args,
+		"timeout": toolTimeout.Milliseconds(),
 	}
 	if len(env) > 0 {
 		watchtower["env"] = env
@@ -1016,6 +1047,12 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 	textCh := make(chan StreamChunk, 64)
 	errCh := make(chan error, 1)
 	sidCh := make(chan string, 1)
+	blocks := c.userBlocks
+	if blocks != nil {
+		// This run's only (SetUserBlocks). Written only when set: a Client
+		// shared by concurrent queries without files only reads it.
+		c.userBlocks = nil
+	}
 
 	go func() {
 		defer close(textCh)
@@ -1023,6 +1060,11 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 		defer close(sidCh)
 
 		args, promptStdin, payloads := c.buildArgs(systemPrompt, userMessage, "stream-json")
+		if len(blocks) > 0 && !c.streamJSON {
+			// Files go as content blocks of one stream-json input line; only
+			// the input format changes (no connectors, no permission prompts).
+			args, promptStdin = append(args, "--input-format", "stream-json"), ""
+		}
 		name, argv, err := c.queryProgram(args)
 		if err != nil {
 			errCh <- err
@@ -1070,7 +1112,7 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 		cmd.Dir = c.workDir()
 		cmd.Env = c.childEnviron()
 		var in *streamInput
-		if c.streamJSON {
+		if c.streamJSON || len(blocks) > 0 {
 			if in, err = newStreamInput(cmd); err != nil {
 				fail(err)
 				return
@@ -1099,7 +1141,7 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 		if in != nil {
 			// The message goes as a stream-json line; the input stays open
 			// for the permission answers until the result event.
-			if err := in.write(streamUserLine(userMessage)); err != nil {
+			if err := in.write(streamUserLine(userMessage, blocks...)); err != nil {
 				cancelRun()
 				_ = cmd.Wait()
 				fail(classifyError(err, stderrBuf.String()))
@@ -1140,7 +1182,7 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 				fail(errOversizedProtocolLine)
 				return
 			}
-			if errors.Is(readErr, io.EOF) {
+			if end.outputEnded(ctx, readErr, lastResult) {
 				break
 			}
 			if readErr != nil {

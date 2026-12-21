@@ -57,8 +57,15 @@ final class MobileSettingsModel {
         /// side has not applied, its relay mailbox full, its last alert.
         var updatesLine: HubLine?
         var undeliveredLine: HubLine?
+        /// Push failure visible (#2837): the phone's notifications are off,
+        /// and Apple refuses its alerts. Shown above the lines before them.
+        var notificationsOffLine: HubLine?
+        var apnsFailureLine: HubLine?
         var mailboxLine: HubLine?
         var alertsLine: HubLine?
+        /// The phone's own facts (spec 2026-12-12 §3): its work-alerts switch and when the hub last heard from it.
+        var workAlertsLine: HubLine?
+        var inTouchLine: HubLine?
     }
 
     struct KeptRecordings: Equatable {
@@ -139,6 +146,10 @@ final class MobileSettingsModel {
     var busy: Set<Busy> = []
     /// The outcome of the last write that needs saying (a Remove, a refusal).
     private(set) var notice: String?
+    /// The phones of the last read that succeeded: a failed read keeps them
+    /// for the pairing sheet, so a re-linked phone's code step still shows its
+    /// stored grants (#2865). Empty when the hub is off.
+    @ObservationIgnored private var lastReadRows: [PhoneRow] = []
     private(set) var keepAwake: Bool
 
     var pendingAllow: PhoneRow?
@@ -155,6 +166,8 @@ final class MobileSettingsModel {
     var renameText = ""
     /// The pairing sheet while it is up.
     private(set) var pairing: MobilePairingModel?
+    /// The Always-on host section (AOH Task 29); it reads with this screen's refresh.
+    let alwaysOnHost: AlwaysOnHostModel?
 
     @ObservationIgnored private let cli: MobileHubCLI
     @ObservationIgnored private weak var adoption: (any MobileAdoptionSource)?
@@ -177,9 +190,11 @@ final class MobileSettingsModel {
         defaults: UserDefaults = .standard,
         openInFinder: @escaping @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) },
         now: @escaping () -> Date = { Date() },
-        sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+        sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+        alwaysOnHost: AlwaysOnHostModel? = nil
     ) {
         self.cli = MobileHubCLI(runner: cli)
+        self.alwaysOnHost = alwaysOnHost
         self.adoption = adoption
         self.pairStreamer = pairStreamer
         self.retryInQueue = retryRecording
@@ -218,12 +233,14 @@ final class MobileSettingsModel {
         if let adopting = adoption?.adoptionState, adopting.isShown {
             state = .adoption(adopting)
             canLink = false
+            alwaysOnHost?.hide()
             return
         }
         do {
             let status = try await cli.status()
             guard status.state != "off" else {
                 present(status: status, phones: [], jobs: nil)
+                await alwaysOnHost?.load(hubOn: false, iCloud: status.transport == "cloudkit")
                 return
             }
             let phones = try await cli.phones()
@@ -231,6 +248,7 @@ final class MobileSettingsModel {
             // failed recordings and changes nothing else.
             let jobs = try? await cli.recordingJobs()
             present(status: status, phones: phones, jobs: jobs)
+            await alwaysOnHost?.load(hubOn: true, iCloud: status.transport == "cloudkit")
         } catch is CancellationError {
             // The tab went away mid-read: what it shows stays.
         } catch {
@@ -246,9 +264,11 @@ final class MobileSettingsModel {
         guard status.state != "off" else {
             state = .off(reason: status.reason ?? "")
             failedRecordings = []
+            lastReadRows = []
             return
         }
         let rows = rowsFor(phones, status: status)
+        lastReadRows = rows
         state = rows.isEmpty ? .noPhones : .phones(rows)
         failedRecordings = Self.failedRecordings(jobs)
     }
@@ -332,7 +352,7 @@ final class MobileSettingsModel {
                 startSessionsGranted: phone.startSessionsGranted, requests: requests,
                 chat: phone.chatAllowed ?? true
             )
-            return Self.withIndicators(row, phone, hubTransport: status.transport)
+            return Self.withIndicators(row, phone, hubTransport: status.transport, now: now())
         }
     }
 
@@ -459,6 +479,21 @@ final class MobileSettingsModel {
         return rows.first { $0.id == id }
     }
 
+    /// The phone's row in the current list, the id compared without case; nil in any other state.
+    func phoneRow(id: String) -> PhoneRow? {
+        guard case .phones(let rows) = state else { return nil }
+        return rows.first { $0.id.caseInsensitiveCompare(id) == .orderedSame }
+    }
+
+    /// The pairing sheet's phone: the shown row, or after a failed read the
+    /// row of the last read that succeeded.
+    func pairingPhoneRow(id: String) -> PhoneRow? {
+        if case .error = state {
+            return lastReadRows.first { $0.id.caseInsensitiveCompare(id) == .orderedSame }
+        }
+        return phoneRow(id: id)
+    }
+
     // MARK: - Confirmations (today's flow: Allow… asks first, Revoke at once)
 
     func requestAllow(_ phone: PhoneRow) { pendingAllow = phone }
@@ -499,9 +534,14 @@ final class MobileSettingsModel {
 
     func linkPhone() {
         guard canLink, pairing == nil else { return }
+        // The sheet shows the notices of its own writes, not an older one.
+        notice = nil
         pairing = MobilePairingModel(
             streamer: pairStreamer, macName: macName,
             relayOnlyWarning: { [weak self] in self?.relayOnlyCodeWarning },
+            phoneLookup: { [weak self] in self?.phoneRow(id: $0) },
+            previewLookup: { [weak self] in self?.pairingPhoneRow(id: $0) },
+            onLinked: { [weak self] in await self?.load() },
             now: now, sleep: sleep
         )
     }
@@ -511,6 +551,10 @@ final class MobileSettingsModel {
     func pairingDismissed() {
         guard let sheet = pairing else { return }
         pairing = nil
+        // An Allow… asked from the sheet closes with it, not on the tab after.
+        pendingAllow = nil
+        pendingStartSessionsAllow = nil
+        pendingPermissionsAllow = nil
         sheet.cancel()
         Task { await self.load() }
     }

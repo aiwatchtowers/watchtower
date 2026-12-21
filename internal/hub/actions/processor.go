@@ -54,7 +54,7 @@ type Config struct {
 	// that passed the gates (now) and a linked phone's device record (its
 	// seen_at, else updated_at, never later than now). A refused action, an
 	// unlink and a record nobody here holds a key for are no contact.
-	Contact func(at time.Time)
+	Contact func(device string, at time.Time)
 	// Latency takes the hub-side timing stamps (internal/hub/measure); nil
 	// records none. It is called after the deciding transaction committed,
 	// never inside one.
@@ -64,6 +64,12 @@ type Config struct {
 	// key gets its acked epoch while the hub retains it); 0, or nil, the
 	// current one. An explicit epoch (SealControlFor's) wins.
 	EpochFor func(device string) (uint32, error)
+	// HeldEpoch, when set, is the epoch a phone is known to open, to seal an
+	// optional record in (identity.Keyring.PhoneHeldEpoch); ok false, none.
+	// Only the heartbeat copy asks, and seals in exactly that epoch: it
+	// skips a phone with none, where an echo or a control is written in
+	// EpochFor's anyway. nil: EpochFor's epoch, for every phone.
+	HeldEpoch func(device string) (epoch uint32, ok bool, err error)
 }
 
 // Latency is the processor's side of the latency samples (measure.Recorder):
@@ -624,10 +630,10 @@ func (p *Processor) passError(b mailbox, err error, errs []error) []error {
 	return append(errs, err)
 }
 
-// contact tells Config.Contact of a phone contact at at.
-func (p *Processor) contact(at time.Time) {
+// contact tells Config.Contact of device's contact at at.
+func (p *Processor) contact(device string, at time.Time) {
 	if p.cfg.Contact != nil {
-		p.cfg.Contact(at)
+		p.cfg.Contact(device, at)
 	}
 }
 
@@ -795,6 +801,9 @@ func (p *Processor) handle(ctx context.Context, b mailbox, rec transport.Stored,
 	case KindChatAttachment:
 		ps.report.Read++
 		err = p.chatAttachment(ctx, b, record{name: rec.Name, env: rec.Envelope, expect: expectSeq(rec.RecordSeq), at: rec.ServerAt}, opened, rec.AttachmentID, ps)
+	case KindWorkbenchUpload:
+		ps.report.Read++
+		err = p.workbenchUpload(ctx, b, record{name: rec.Name, env: rec.Envelope, expect: expectSeq(rec.RecordSeq), at: rec.ServerAt}, opened, rec.AttachmentID, ps)
 	case kindDevice:
 		if !b.shared && !namesItsSender(opened) { // the shared mailbox checked this above
 			log.Printf("hub: dropped a device record of device %s: sender_mismatch", b.id)

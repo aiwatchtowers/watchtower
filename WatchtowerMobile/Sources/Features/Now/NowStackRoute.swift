@@ -2,7 +2,7 @@ import SwiftUI
 import WatchtowerKit
 
 /// A screen Now's stack pushed, now pushed on the Inbox stack (three tabs spec §2): the next meeting's event (and its
-/// recap, Open recap), an ask, a session, a session's chat and a board target. The Not delivered list is the Inbox's
+/// recap, Open recap), an ask, a session, a session's chat, a board target and the Usage screen (the usage line). The Not delivered list is the Inbox's
 /// own `InboxRoute.notDelivered` (`InboxDestination`).
 enum NowStackScreen: Equatable {
     /// The next-meeting row's event id.
@@ -12,6 +12,7 @@ enum NowStackScreen: Equatable {
     case session(Int64)
     case sessionChat(SessionChatRoute)
     case boardTarget(Int64)
+    case usage
 
     /// The screen a pushed value opens; nil for the Inbox's own routes and anything else.
     static func resolve(_ route: AnyHashable) -> Self? {
@@ -22,6 +23,7 @@ enum NowStackScreen: Equatable {
         case let route as SessionRoute: .session(route.id)
         case let route as SessionChatRoute: .sessionChat(route)
         case let route as BoardTargetRoute: .boardTarget(route.id)
+        case is UsageRoute: .usage
         default: nil
         }
     }
@@ -42,6 +44,7 @@ enum ScreenID {
     static let macs = "screen.macs"
     static let settings = "screen.settings"
     static let macDetail = "screen.macDetail"
+    static let usage = "screen.usage"
 }
 
 /// One `NowStackScreen` drawn.
@@ -63,13 +66,15 @@ struct NowStackDestination: View {
             AskView(replica: replica, drafts: env.askDrafts, answerer: env.askAnswerer, askID: id).accessibilityIdentifier(ScreenID.ask)
         case let .session(id):
             // A permission request's row opens its session (#517).
-            WorkchatView(replica: replica, sessionID: id, store: env.store, requester: env.chatRequests)
+            SessionScreen(replica: replica, sessionID: id, store: env.store, requester: env.chatRequests)
                 .accessibilityIdentifier(ScreenID.session)
         case let .sessionChat(route):
             SessionChatView(replica: replica, route: route, store: env.store, requester: env.chatRequests)
                 .accessibilityIdentifier(ScreenID.sessionChat)
         case let .boardTarget(id):
             BoardTargetDetailView(replica: replica, writer: env.boardWriter, targetID: id).accessibilityIdentifier(ScreenID.boardTarget)
+        case .usage:
+            UsageScreen().accessibilityIdentifier(ScreenID.usage)
         }
     }
 }
@@ -85,6 +90,7 @@ extension View {
             .navigationDestination(for: SessionRoute.self) { NowStackRouteView(route: $0, replica: replica) }
             .navigationDestination(for: SessionChatRoute.self) { NowStackRouteView(route: $0, replica: replica) }
             .navigationDestination(for: BoardTargetRoute.self) { NowStackRouteView(route: $0, replica: replica) }
+            .navigationDestination(for: UsageRoute.self) { NowStackRouteView(route: $0, replica: replica) }
     }
 }
 

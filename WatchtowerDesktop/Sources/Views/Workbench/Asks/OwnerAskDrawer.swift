@@ -75,6 +75,9 @@ struct OwnerAskDrawerHost<Workspace: View>: View {
     let ask: OwnerAsk?
     /// The closed list to show here in place of an ask (#1713).
     var closedList: OwnerAsksViewModel.ClosedListKey?
+    /// The agent browser of the session here (#3215): while its panel is open the
+    /// drawer has the tabs Browser | Asks.
+    var browser: BrowserPanelModel?
     @ViewBuilder let workspace: () -> Workspace
     @State private var liveWidth: Double?
 
@@ -82,21 +85,26 @@ struct OwnerAskDrawerHost<Workspace: View>: View {
         vm: WorkbenchesViewModel,
         ask: OwnerAsk?,
         closedList: OwnerAsksViewModel.ClosedListKey? = nil,
+        browser: BrowserPanelModel? = nil,
         @ViewBuilder workspace: @escaping () -> Workspace
     ) {
         self.vm = vm
         self.ask = ask
         self.closedList = closedList
+        self.browser = browser
         self.workspace = workspace
     }
     @Environment(\.askDrawerCovers) private var outerCovers
+
+    private var hasAsk: Bool { ask != nil || closedList != nil }
+    private var openBrowser: BrowserPanelModel? { browser?.isOpen == true ? browser : nil }
 
     var body: some View {
         let asks = vm.asks
         GeometryReader { geometry in
             let frames = OwnerAskDrawerLayout.frames(
                 total: geometry.size.width, drawerWidth: CGFloat(liveWidth ?? asks.drawerWidth),
-                hasDrawer: ask != nil || closedList != nil, expanded: asks.drawerExpanded
+                hasDrawer: hasAsk || openBrowser != nil, expanded: OwnerAskDrawerExpansion(asks: asks, browser: browser, hasAsk: hasAsk).isExpanded
             )
             let expanded = frames.covers
             ZStack(alignment: .topLeading) {
@@ -110,13 +118,13 @@ struct OwnerAskDrawerHost<Workspace: View>: View {
                     .allowsHitTesting(!expanded)
                     .accessibilityHidden(expanded)
                     .environment(\.askDrawerCovers, OwnerAskDrawerLayout.contentCovered(outer: outerCovers, by: frames))
-                if ask != nil || closedList != nil {
+                if hasAsk || openBrowser != nil {
                     HStack(spacing: 0) {
                         if !expanded { Divider() }
-                        if let ask {
-                            OwnerAskDrawer(vm: vm, ask: ask)
-                        } else if let closedList {
-                            OwnerAskClosedListPane(vm: vm, key: closedList)
+                        if let openBrowser {
+                            BrowserDrawerTabs(vm: vm, browser: openBrowser, hasAsk: hasAsk) { asksPane }
+                        } else {
+                            asksPane
                         }
                     }
                     .frame(width: frames.drawer, height: geometry.size.height)
@@ -133,6 +141,18 @@ struct OwnerAskDrawerHost<Workspace: View>: View {
                     .offset(x: frames.drawerX)
                 }
             }
+        }
+        // What is in front stays there when an ask comes; the browser comes forward when
+        // the last one closes. An ask the owner opened himself is shown by `openAskDrawer`.
+        .onChange(of: ask?.id) { _, id in browser?.asksChanged(hasAsk: id != nil || closedList != nil) }
+        .onChange(of: closedList) { _, list in browser?.asksChanged(hasAsk: list != nil || ask != nil) }
+    }
+
+    @ViewBuilder private var asksPane: some View {
+        if let ask {
+            OwnerAskDrawer(vm: vm, ask: ask)
+        } else if let closedList {
+            OwnerAskClosedListPane(vm: vm, key: closedList)
         }
     }
 }
@@ -152,9 +172,12 @@ struct OwnerAskDrawer: View {
     /// Its embedded chats run a spec review's Discuss threads, so a reply
     /// outlives the drawer; nil (a host without the app state): no threads.
     @Environment(AppState.self) private var appState: AppState?
+    @Environment(\.askDrawerExpansion) private var sharedExpansion
     @State private var scrollTarget: DocumentScrollTarget?
     @State private var showingDiff = false
     @State private var topHeight: CGFloat = 0
+    /// The question layer's height: caps the spec review's questions panel.
+    @State private var layerHeight: CGFloat = 0
     @State private var cursor: Int?
     @State private var fieldFocus: OwnerAskFieldFocus?
     @State private var commentStep: OwnerAskCommentStep?
@@ -186,6 +209,11 @@ struct OwnerAskDrawer: View {
     /// The spec review screen is up (or about to be): its own Send and
     /// Approve answer the ask, so the footer's verdict buttons and the keys
     /// that write the classic draft stand aside.
+    /// The loaded model when it is the shown ask's: on a switch to the
+    /// next ask it is the previous one's until `loadSpecReview` runs, and
+    /// its panel, verdicts and ⌘↩ must not act for the new ask.
+    private var shownSpecReview: SpecReviewModel? { specReview?.ask.id == ask.id ? specReview : nil }
+
     private var showsSpecReview: Bool { specReviewMode == .review || specReviewMode == .loading }
 
     /// Input goes to the draft only while the ask is open and no answer is
@@ -215,7 +243,7 @@ struct OwnerAskDrawer: View {
                         return keys.press(press)
                     },
                     onMouseDown: { [asks, projectID = ask.projectID] inside in asks.setDrawerKeysActive(inside, projectID: projectID) },
-                    resizeEdge: asks.drawerExpanded ? 0 : PanelResizeHandle.thickness,
+                    resizeEdge: (sharedExpansion?.isExpanded ?? asks.drawerExpanded) ? 0 : PanelResizeHandle.thickness,
                     // Back to a closed list keeps the keyboard in the drawer (#1713).
                     canHandBack: { [asks, projectID = ask.projectID] in asks.drawerIsEmpty(projectID: projectID) },
                     loan: asks.keyboardLoan(projectID: ask.projectID),
@@ -300,14 +328,19 @@ struct OwnerAskDrawer: View {
                 }
             }
             Divider()
+            if showsSpecReview, let specReview = shownSpecReview, specReview.hasQuestions {
+                SpecReviewQuestionsPanel(model: specReview, drawerHeight: layerHeight) { questionCard }
+                Divider()
+            }
             OwnerAskAnswerBar(
                 asks: asks,
                 ask: ask,
                 showsVerdicts: !showsSpecReview,
-                specReview: showsSpecReview ? specReview : nil,
+                specReview: showsSpecReview ? shownSpecReview : nil,
                 statusLine: OwnerAskPresentation.askStatusLine(ask, replacedBy: asks.replacements[ask.projectID]?[ask.id])
             )
         }
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { layerHeight = $0 })
     }
 
     /// An item's **Not clear?** (spec 2026-11-27 D1): set only for a kind
@@ -334,6 +367,18 @@ struct OwnerAskDrawer: View {
     /// The notice, the agent's header card and the question card.
     @ViewBuilder
     private var topSections: some View {
+        askHeader
+        if !ask.payload.questions.isEmpty { questionCard }
+    }
+
+    private var questionCard: some View {
+        QuestionPartView(card: ChatQuestionCard(questions: ask.payload.questions), draft: questionDraft)
+            .environment(\.chatUIStyle, DesignKitChatStyle(look: .ask))
+    }
+
+    /// The notice and the agent's header card.
+    @ViewBuilder
+    private var askHeader: some View {
         if let notice = asks.answerNotices[ask.id] {
             noticeRow(notice)
         }
@@ -342,10 +387,6 @@ struct OwnerAskDrawer: View {
             showDiff: ask.kind == .review && ask.previousAskID != nil ? { showingDiff = true } : nil,
             focusAction: focusAction
         )
-        if !ask.payload.questions.isEmpty {
-            QuestionPartView(card: ChatQuestionCard(questions: ask.payload.questions), draft: questionDraft)
-                .environment(\.chatUIStyle, DesignKitChatStyle(look: .ask))
-        }
     }
 
     /// Under the spec review screen a field's ⌘↩ never answers the ask (spec 2026-10-28 §5): only the key catcher
@@ -437,18 +478,15 @@ struct OwnerAskDrawer: View {
         if mode == .loading {
             Color.clear
         } else if let specReview, mode == .review {
-            // The ask's own header and questions sit on Meaning: the answer
-            // the screen sends carries their answers (and the margin
-            // comments made under Read the spec).
-            SpecReviewView(model: specReview, onReadSpec: { showClassic = true }, askContext: { topSections })
+            // The ask's own header sits on Summary, its questions above the
+            // verdicts (`questionLayer`): the answer the screen sends
+            // carries their answers (and the margin comments made under
+            // Read the spec).
+            SpecReviewView(model: specReview, onReadSpec: { showClassic = true }, askContext: { askHeader })
                 .environment(\.specReviewThreads, specReview.threads)
         } else {
             if let specReview, case let .classic(strip?) = mode {
-                SpecReviewStatusView(
-                    model: specReview,
-                    style: .strip,
-                    onOpenFindings: strip == .banner ? { showClassic = false } : nil
-                )
+                SpecReviewDrawerStrip(model: specReview, strip: strip) { showClassic = false }
                 .padding(.horizontal, Spacing.medium)
                 .padding(.vertical, Spacing.regular)
                 Divider()
@@ -505,7 +543,7 @@ struct OwnerAskDrawer: View {
     /// nothing while it is off.
     private func pressAnswerKey(_ shift: Bool) {
         if showsSpecReview {
-            specReview?.pressKey(shift: shift)
+            shownSpecReview?.pressKey(shift: shift)
             return
         }
         asks.pressKey(on: ask, shift: shift)

@@ -1,0 +1,211 @@
+package orchestrator
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/db"
+	"watchtower/internal/fsutil"
+	"watchtower/internal/tools"
+	"watchtower/internal/watchmangoal"
+)
+
+// executing inserts an orchestrator row left executing in conv.
+func (fx *toolFx) executing(conv int64, tool, args string) int64 {
+	fx.t.Helper()
+	return exec(fx.t, fx.d, `INSERT INTO agent_actions (tool, args_json, reason, surface, conversation_id, context_type, context_id,
+		turn_id, status, created_at) VALUES (?, ?, 'asked', 'orchestrator', ?, ?, ?, 't1', 'executing', '2026-12-10T09:00:00Z')`,
+		tool, args, conv, db.OrchestratorContextType, strconv.FormatInt(fx.wb, 10))
+}
+
+// holdLock takes the lock file dir/name/conv.lock until the test ends or the
+// returned func runs.
+func holdLock(t *testing.T, dbDir, dir string, conv int64) func() {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Join(dbDir, dir), 0o700))
+	unlock, err := fsutil.LockFile(context.Background(), filepath.Join(dbDir, dir, strconv.FormatInt(conv, 10)+".lock"))
+	require.NoError(t, err)
+	once := false
+	release := func() {
+		if !once {
+			once = true
+			unlock()
+		}
+	}
+	t.Cleanup(release)
+	return release
+}
+
+// TestOrchestratorSettle_SettledOnlyWhenTurnGone: a row whose turn or apply
+// lock is held is left executing; once both are free it is settled
+// interrupted, once; another surface's executing row is not touched.
+func TestOrchestratorSettle_SettledOnlyWhenTurnGone(t *testing.T) {
+	fx := newToolFx(t)
+	ctx := context.Background()
+	dbDir := filepath.Dir(fx.file)
+	id := fx.executing(fx.conv, "set_project_goal", `{"text":"Ship billing"}`)
+	other := exec(t, fx.d, `INSERT INTO agent_actions (tool, args_json, reason, surface, conversation_id, context_type, context_id,
+		turn_id, status) VALUES ('set_project_goal', '{}', 'asked', 'chat', ?, 'chat', '', 't1', 'executing')`, fx.conv+1000)
+
+	releaseTurn := holdLock(t, dbDir, turnLocksDirName, fx.conv)
+	n, err := SettleInterrupted(ctx, fx.d, dbDir)
+	require.NoError(t, err)
+	assert.Zero(t, n, "the turn is alive")
+	assert.Equal(t, "executing", fx.action(id).Status)
+	releaseTurn()
+
+	releaseApply := holdLock(t, dbDir, ApplyLocksDirName, fx.conv)
+	n, err = SettleInterrupted(ctx, fx.d, dbDir)
+	require.NoError(t, err)
+	assert.Zero(t, n, "an action is running")
+	assert.Equal(t, "executing", fx.action(id).Status)
+	releaseApply()
+
+	n, err = SettleInterrupted(ctx, fx.d, dbDir)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	row := fx.action(id)
+	assert.Equal(t, "failed", row.Status)
+	assert.Equal(t, InterruptedReason, row.Error)
+	n, err = SettleInterrupted(ctx, fx.d, dbDir)
+	require.NoError(t, err)
+	assert.Zero(t, n, "settled once")
+	assert.Equal(t, "executing", fx.action(other).Status)
+
+	// A new turn holding the turn lock settles its own conversation.
+	id = fx.executing(fx.conv, "set_project_goal", `{"text":"Ship billing"}`)
+	holdLock(t, dbDir, turnLocksDirName, fx.conv)
+	n, err = SettleConversation(ctx, fx.d, dbDir, fx.conv)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, "failed", fx.action(id).Status)
+}
+
+// TestOrchestratorSettle_RefusesNoConversationOrRelativeDir: no lock file
+// is made for conversation 0 or under the working directory.
+func TestOrchestratorSettle_RefusesNoConversationOrRelativeDir(t *testing.T) {
+	fx := newToolFx(t)
+	dir := filepath.Dir(fx.file)
+	_, err := SettleConversation(context.Background(), fx.d, dir, 0)
+	require.Error(t, err)
+	t.Chdir(t.TempDir())
+	_, err = SettleConversation(context.Background(), fx.d, ".", fx.conv)
+	require.Error(t, err)
+	_, err = SettleInterrupted(context.Background(), fx.d, "rel")
+	require.Error(t, err)
+	_, statErr := os.Stat(filepath.Join(dir, ApplyLocksDirName, "0.lock"))
+	assert.True(t, os.IsNotExist(statErr))
+	_, statErr = os.Stat(ApplyLocksDirName)
+	assert.True(t, os.IsNotExist(statErr))
+}
+
+// goalExecuting inserts a Watchman goal chat's row of target left executing
+// in conv.
+func (fx *toolFx) goalExecuting(conv, target int64, tool, args string) int64 {
+	fx.t.Helper()
+	return exec(fx.t, fx.d, `INSERT INTO agent_actions (tool, args_json, reason, surface, conversation_id, context_type, context_id,
+		turn_id, status, created_at) VALUES (?, ?, 'asked', 'watchman', ?, ?, ?, 't1', 'executing', '2026-12-10T09:00:00Z')`,
+		tool, args, conv, db.WatchmanGoalContextType, strconv.FormatInt(target, 10))
+}
+
+// TestSettle_WatchmanGoalRowsFailed: a goal chat's rows left executing by a
+// turn that is gone are settled interrupted — the session tools' and, since
+// ask #2543, its own three tools' (they finish inside their Execute under
+// the apply lock), read on the workbench of its target. A settled line is
+// failed for good: no later Apply queues it.
+func TestSettle_WatchmanGoalRowsFailed(t *testing.T) {
+	fx := newToolFx(t)
+	ctx := context.Background()
+	target := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
+	old := newSession(t, fx.d, fx.wb, "billing", target)
+	conv := fx.conv + 50
+	id := fx.goalExecuting(conv, target, "restart_session", fmt.Sprintf(`{"session_id":%d}`, old))
+	closing := fx.goalExecuting(conv, target, "close_session", fmt.Sprintf(`{"session_id":%d}`, old))
+	line := fx.goalExecuting(conv, target, "watchman_agent_line", `{"text":"keep going"}`)
+
+	releaseTurn := holdLock(t, filepath.Dir(fx.file), turnLocksDirName, conv)
+	n, err := SettleInterrupted(ctx, fx.d, filepath.Dir(fx.file))
+	require.NoError(t, err)
+	assert.Zero(t, n, "the turn is alive")
+	releaseTurn()
+
+	n, err = SettleInterrupted(ctx, fx.d, filepath.Dir(fx.file))
+	require.NoError(t, err)
+	assert.Equal(t, 3, n)
+	for _, id := range []int64{id, closing, line} {
+		row := fx.action(id)
+		assert.Equal(t, "failed", row.Status)
+		assert.Equal(t, InterruptedReason, row.Error)
+	}
+	reg := tools.New(fx.d)
+	for _, tl := range watchmangoal.ChatTools(fx.fake.deps().GoalChatDeps()) {
+		require.NoError(t, reg.Register(tl))
+	}
+	_, err = reg.Apply(ctx, line)
+	require.ErrorIs(t, err, tools.ErrBadTransition, "a settled line never runs again")
+	var queued int
+	require.NoError(t, fx.d.QueryRow(`SELECT COUNT(*) FROM session_messages`).Scan(&queued))
+	assert.Zero(t, queued, "nothing typed twice: the settle queues nothing")
+}
+
+// TestSettle_NextTurnSettlesWatchmanGoal: the next goal chat turn settles
+// the rows the previous one left executing (SettleConversation, as `ai
+// query --compose watchman_goal` runs it under the new turn's lock), unless
+// an action holds the apply lock.
+func TestSettle_NextTurnSettlesWatchmanGoal(t *testing.T) {
+	fx := newToolFx(t)
+	ctx := context.Background()
+	dbDir := filepath.Dir(fx.file)
+	target := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
+	conv := fx.conv + 50
+	id := fx.goalExecuting(conv, target, "stop_session", `{"session_id":1}`)
+	line := fx.goalExecuting(conv, target, "watchman_agent_line", `{"text":"keep going"}`)
+
+	releaseApply := holdLock(t, dbDir, ApplyLocksDirName, conv)
+	n, err := SettleConversation(ctx, fx.d, dbDir, conv)
+	require.NoError(t, err)
+	assert.Zero(t, n, "an action is running")
+	releaseApply()
+
+	n, err = SettleConversation(ctx, fx.d, dbDir, conv)
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
+	for _, id := range []int64{id, line} {
+		assert.Equal(t, "failed", fx.action(id).Status)
+		assert.Equal(t, InterruptedReason, fx.action(id).Error)
+	}
+}
+
+// TestWriteTools_GoalChatWithNoProject: a session tool proposed in a goal
+// chat whose target is gone, or moved since the turn was composed, is
+// refused with "this chat has no project" — it never acts on another
+// workbench.
+func TestWriteTools_GoalChatWithNoProject(t *testing.T) {
+	fx := newToolFx(t)
+	ctx := context.Background()
+	target := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
+	stop, ok := fx.reg.Get("stop_session")
+	require.True(t, ok)
+	id := strconv.FormatInt(target, 10)
+	scopeOn := func(hint int64) error {
+		wb, err := tools.ResolveChatWorkbench(ctx, fx.d, db.WatchmanGoalContextType, id, hint)
+		require.NoError(t, err)
+		b := tools.Binding{Surface: tools.SurfaceWatchman, ConversationID: fx.conv + 50, ContextType: db.WatchmanGoalContextType,
+			ContextID: id, WorkbenchID: wb, TurnID: "t1"}
+		return stop.Scope(ctx, fx.d, []byte(`{"session_id":1,"reason":"the owner asked"}`), b)
+	}
+	other, err := fx.d.CreateWorkbench("acme-api", t.TempDir())
+	require.NoError(t, err)
+	_, err = fx.d.Exec(`UPDATE targets SET project_id = ? WHERE id = ?`, other, target)
+	require.NoError(t, err)
+	require.ErrorContains(t, scopeOn(fx.wb), "this chat has no project", "moved since the compose")
+	require.NoError(t, fx.d.DeleteTarget(int(target)))
+	require.ErrorContains(t, scopeOn(0), "this chat has no project", "the target is gone")
+}

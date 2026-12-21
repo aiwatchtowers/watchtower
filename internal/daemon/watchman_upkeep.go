@@ -83,6 +83,16 @@ func (d *Daemon) phaseWatchmanUpkeep(ctx context.Context) {
 	} else if n > 0 {
 		d.logger.Printf("watchman upkeep: %d stall count(s) of taken back or ended sessions dropped", n)
 	}
+	// A Take back's Undo copy lives 38 s (watchman mode spec §4).
+	if _, err := d.db.PruneWatchmanTakebacks(d.watchmanNow()); err != nil {
+		d.logger.Printf("watchman upkeep: %v", err)
+	}
+	// A goal goes with its target; its criteria's history goes here.
+	if n, err := d.db.PruneWatchmanCriterionEvents(); err != nil {
+		d.logger.Printf("watchman upkeep: %v", err)
+	} else if n > 0 {
+		d.logger.Printf("watchman upkeep: %d criterion event(s) of removed goals dropped", n)
+	}
 	arming, err := watchmanact.RefreshSidecar(ctx, d.config.WorkspaceDir(), d.db)
 	if err != nil {
 		d.logger.Printf("watchman upkeep: %v", err)
@@ -136,6 +146,14 @@ func (d *Daemon) watchmanHold(armed bool) {
 	}
 }
 
+// watchmanNow is the upkeep's wall clock (tests replace it).
+func (d *Daemon) watchmanNow() time.Time {
+	if now := d.watchmanUpkeep.now; now != nil {
+		return now()
+	}
+	return time.Now()
+}
+
 // watchmanRecordGap records a watchman_gaps row when the Mac slept between
 // the previous upkeep and this one while something was armed: the wall
 // clock ran watchmanGapMin or more ahead of the monotonic clock. The span is
@@ -147,11 +165,7 @@ func (d *Daemon) watchmanHold(armed bool) {
 // or more) also reads as a sleep and records a false gap.
 func (d *Daemon) watchmanRecordGap(armed bool) {
 	st := &d.watchmanUpkeep
-	now := time.Now
-	if st.now != nil {
-		now = st.now
-	}
-	wall, mono := now().Round(0), d.monoNow() // Round(0): wall-clock arithmetic only
+	wall, mono := d.watchmanNow().Round(0), d.monoNow() // Round(0): wall-clock arithmetic only
 	if st.seen && st.lastArmed {
 		ran := mono - st.lastMono
 		if slept := wall.Sub(st.lastWall) - ran; slept >= watchmanGapMin {

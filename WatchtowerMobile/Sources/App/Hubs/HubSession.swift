@@ -196,19 +196,23 @@ final class HubSession {
     /// The Workbench slices as the Inbox root, the Workbench tab and the tab badge
     /// draw them: one observation for the app's lifetime.
     let workbenchReplica = WorkbenchReplicaModel()
-    /// This hub's AI chats (iPhone chat spec §6): the chat records, the chat sender, the list's search and row
-    /// actions.
+    /// This hub's AI chats (iPhone chat spec §6): the chat records, the sender, the list's search and row actions.
     let chats: ChatsCenter
     /// This hub's Inbox (mobile Inbox spec §7): the tab's tower client over the replica and the outbox.
     let inbox: InboxCenter
+    let watchman: HubWatchman
     /// The chat uploads waiting for their echo (the Kit's uploader keeps no ledger).
     @ObservationIgnored let chatUploads: ChatUploadLedger
+    /// The workbench images uploading for a workchat line, a session start or a new target (`stagedImages`).
+    @ObservationIgnored let workbenchUploads: WorkbenchUploadLedger
     /// Takes settled work alerts out of Notification Center after each successful fetch or engine apply.
     private let alertCleaner: DeliveredAlertCleaner
     /// The sweep's own decode cache: its reads never race the screens' observation over one cache.
     @ObservationIgnored private let alertSweepCache = ReplicaDecodeCache()
     /// The calendar slices as the Apps tab's agenda and the Inbox's meeting row draw them.
     let calendarReplica = CalendarReplicaModel()
+    /// The tower's plan limits and AI spend as the usage line, the Apps tile and the Usage screen draw them.
+    let usageReplica = UsageReplicaModel()
     /// The ordered outbox as the phone shows it (relay client Phase 1): waiting and Not delivered counts, and
     /// whether the outbox's last flush stopped on a refusal. Always empty for a hub on today's path.
     private(set) var outboxBacklog = OutboxBacklog.empty
@@ -273,6 +277,8 @@ final class HubSession {
     /// a call after every successful fetch (the heartbeat checks).
     @ObservationIgnored var onLinkSignal: (@MainActor (LinkSignal) -> Void)?
     @ObservationIgnored var onFetched: (@MainActor () -> Void)?
+    /// `heartbeat`'s stamp moved (`readHeartbeat`), maybe midway through a fetch (#2771).
+    @ObservationIgnored var onHeartbeatMoved: (@MainActor () -> Void)?
     /// A keybox (this phone's `device_grant`) was indexed: a rotation's new
     /// epoch keys, or Remove on the Mac. Fires after unlock, from the
     /// hydrator's `onRecordsApplied`.
@@ -301,9 +307,11 @@ final class HubSession {
     /// When the phone last fetched from the Mac successfully (Settings →
     /// Your Mac → Last sync); nil before the first successful fetch.
     private(set) var lastSyncAt: Date?
-    /// The Mac's heartbeat as the last successful fetch left it in the
-    /// replica; nil before one, or when the replica has none.
-    private(set) var heartbeat: HeartbeatPayload?
+    /// The Mac's heartbeat as the last read left it (`readHeartbeat`, merged with the mailbox stamp, #2771, its only
+    /// writer: settable for `HubSession+LoadProgress`); nil before one, or when the replica's DataZone has none.
+    var heartbeat: HeartbeatPayload?
+    /// When the current load last moved (#2771); its writers and their order are in `HubSession+LoadProgress`.
+    var loadProgressAt: Date?
     /// Why the last fetch failed (multi-hub spec §6.3: the hub's row shows
     /// it); a successful fetch clears it.
     private(set) var lastFetchError: String?
@@ -353,8 +361,8 @@ final class HubSession {
     /// On route `.relay`: since when this session's fetches find the relay unanswered (nil while it answers), on the
     /// session's clock: the start of an outage for the side reader's 60 s rule (sim rule 12) and Now's banner.
     private(set) var relayUnansweredSince: Date?
-    @ObservationIgnored private let hydrator: ReplicaHydrator
-    @ObservationIgnored private let feed: RelayFeed
+    @ObservationIgnored let hydrator: ReplicaHydrator
+    @ObservationIgnored let feed: RelayFeed
     @ObservationIgnored let uploader: RecordingUploader
     /// Open while the app is active: only then may the uploader re-send a
     /// recording it saved before (board #724) — never on a launch into the
@@ -365,10 +373,10 @@ final class HubSession {
     @ObservationIgnored private let energy: EnergyCounter?
     /// Reaches CloudKit before each fetch hydrates; nil for a transport
     /// without an engine (the in-memory demo).
-    @ObservationIgnored private let remoteFetch: (@Sendable (RemoteFetchDepth) async throws -> Void)?
+    @ObservationIgnored private let remoteFetch: (@Sendable (RemoteFetchDepth) async throws -> PullReach)?
     /// Brings the live transport's socket up on the return to the foreground, before its fetch reads (live
     /// link R6); nil for a transport without one.
-    @ObservationIgnored private let wake: (@Sendable () async -> Void)?
+    @ObservationIgnored private let wake: (@Sendable () async -> RelayWakeVerdict?)?
     /// When the app last became active: the start of the next `wake_ms` sample (live link R7).
     @ObservationIgnored var activatedAt: Date?
     /// The serial of the last fetch begun for a return to the foreground: cancelled when the app leaves again.
@@ -393,6 +401,13 @@ final class HubSession {
     /// An engine-run apply was skipped while a fetch waited on CloudKit:
     /// owed if that fetch fails before it hydrates.
     @ObservationIgnored private var applyOwed = false
+    /// `applyPulledPage`: one runs, pages stored meanwhile owe it a round, what it applied counts for the fetch's answer.
+    @ObservationIgnored var pageApplyRunning = false
+    @ObservationIgnored var pageApplyOwed = false
+    @ObservationIgnored var pageApplied = 0
+    /// `peekMailboxHeartbeat`'s own pair, the shape of the two above (never theirs: a relay page owes no data apply).
+    @ObservationIgnored var heartbeatPeekRunning = false
+    @ObservationIgnored var heartbeatPeekOwed = false
     @ObservationIgnored private var bootstrapTask: Task<Void, Never>?
     /// The boot's first fetch, begun as soon as the transport has started
     /// (`beginLaunchFetch`).
@@ -416,9 +431,12 @@ final class HubSession {
     /// Adopts the held recordings of this session's hub
     /// (`adoptHeld`), started by the init; the launch sweep waits for it.
     @ObservationIgnored private(set) var adoption: Task<HeldAdoption, Never>?
+    /// Test seam (board #3119): awaited by the boot right after the launch fetch ended, before its sweeps. A test
+    /// sets it while the launch fetch is held, to act between the two; nil (the app) waits for nothing.
+    @ObservationIgnored var afterLaunchFetch: (@MainActor () async -> Void)?
     /// The boot (seed or engine start, first fetch, recovery) is done.
     @ObservationIgnored private(set) var isBootstrapped = false
-    @ObservationIgnored private var stopped = false
+    @ObservationIgnored private(set) var stopped = false
     /// The phone's key store for this hub (relay client Phase 5): the merge, the offer and the clear go through its
     /// `updateHubLink`. nil without device keys (the session seals nothing).
     @ObservationIgnored private let keyStore: (any PhoneKeyStore)?
@@ -461,7 +479,7 @@ final class HubSession {
     /// of the foreground-return rule. `remoteFetch` replaces the CloudKit
     /// reach of each fetch (tests); nil derives it from a
     /// `CloudKitTransport` (none for any other transport). `wake` replaces
-    /// the live transport's wake on the return to the foreground (tests). `linkedDevice`
+    /// the live transport's wake on the return to the foreground (tests); it returns the socket's verdict, nil when it has none. `linkedDevice`
     /// is the saved link (the demo kind is always `DemoSeed.device`). `keys` is the phone's
     /// E2E key material; nil: the demo pairing on the demo kind, none on
     /// the live backend. Keys whose store holds no device id yet, or whose
@@ -509,7 +527,8 @@ final class HubSession {
         makeRecorder: ((RecordingUploader) throws -> PhoneRecorderController)? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
         remoteFetch: (@Sendable (RemoteFetchDepth) async throws -> Void)? = nil,
-        wake: (@Sendable () async -> Void)? = nil,
+        remoteReach: (@Sendable (RemoteFetchDepth) async throws -> PullReach)? = nil,
+        wake: (@Sendable () async -> RelayWakeVerdict?)? = nil,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         energy: EnergyCounter? = nil,
         startWork: BackgroundWork.Starter? = nil
@@ -551,8 +570,9 @@ final class HubSession {
         // Each fetch reaches CloudKit once (`remoteFetch`); the hydrator and
         // the feed then read what that buffered, so neither pulls on its own.
         // An in-memory stand-in has no engine and gets nil.
-        (self.remoteFetch, self.wake) = (remoteFetch ?? Self.cloudReach(transport), wake ?? liveTransport.map { live in { await live.wake() } })
-        let keyboxSignal = KeyboxSignal()
+        // The chat opens' numbers carry this process's wake (board #3119); kept in the replica until sent.
+        let (openTimings, keyboxSignal) = (SessionChatOpenTimings.app(store: store), KeyboxSignal())
+        (self.remoteFetch, self.wake) = (Self.reach(remoteReach, remoteFetch, else: transport), wake ?? liveTransport.map(Self.wake))
         self.keyboxSignal = keyboxSignal
         // Labelled: a trailing closure would bind to `pull`, the first closure parameter.
         try Self.restartPendingLoad(transport, store)
@@ -564,12 +584,14 @@ final class HubSession {
             transport: secure, store: store, deviceID: device?.deviceID, route: route ?? .cloudKit(.private), now: now)
         self.outbox = outbox
         reportRequests = SessionReportRequester.sending(through: outbox)
-        chatRequests = SessionChatRequester.sending(through: outbox, store: store)
+        chatRequests = SessionChatRequester.sending(through: outbox, store: store, timings: openTimings)
         (overlays, boardWriter, askAnswerer) = Self.makeWriters(outbox: outbox, store: store, drafts: askDrafts, hubID: hubID, route: route)
         sessionStarts = SessionStarter.sending(through: outbox, store: store)
         sessionInputs = SessionInputSender.sending(through: outbox, store: store)
-        (chats, chatUploads) = Self.makeChats(outbox: outbox, secure: secure, hubID: hubID, copyPath: chatCopyPath)
+        (chats, chatUploads) = Self.makeChats(outbox, secure, hubID: hubID, copyPath: chatCopyPath, device: device?.deviceID, route, liveTransport)
+        workbenchUploads = Self.makeWorkbenchUploads(secure, hubID: hubID, route: route, live: liveTransport)
         inbox = InboxCenter(transport: HubTransport(store: store, outbox: outbox))
+        watchman = HubWatchman(store: store, outbox: outbox, now: now, sleep: sleep)
         // An `applied` echo clears the queued row; hydrating right behind it
         // (from what the same fetch buffered) lands the Mac's authoritative
         // change at the same moment.
@@ -594,7 +616,7 @@ final class HubSession {
         if !startsActive {
             recorder.setForeground(false)
         }
-        feed = Self.makeFeed(secure, store, outbox, uploader, chatUploads, hydrateAfterEcho, hubOnRelay)
+        feed = Self.makeFeed(secure, store, outbox, uploader, chatUploads, workbenchUploads, hydrateAfterEcho, hubOnRelay)
         // Sealed like every other write: the hub drops a plaintext `device` record.
         (deviceSettings, alertRegistrar) = Self.makeDeviceSettings(
             secure: secure, defaults: defaults, kind: backend, hubID: hubID, device: device,
@@ -647,22 +669,6 @@ final class HubSession {
                 Task { @MainActor in keyboxSignal.handler?() }
             },
             onTransportMarker: { marker in await signals.marker(marker) }
-        )
-    }
-
-    /// The relay feed: echoes, controls, and a `hub_on_relay` noted in `sighting`.
-    private static func makeFeed(
-        _ secure: SecureTransport,
-        _ store: ReplicaStore,
-        _ outbox: ActionOutbox,
-        _ uploader: RecordingUploader,
-        _ chatUploads: ChatUploadLedger,
-        _ hydrate: @escaping @Sendable () async -> Void,
-        _ sighting: HubOnRelaySighting
-    ) -> RelayFeed {
-        RelayFeed(
-            transport: secure, store: store, outbox: outbox, uploads: uploader, chatUploads: chatUploads, onActionApplied: hydrate,
-            onHubOnRelay: sighting.note
         )
     }
 
@@ -772,19 +778,36 @@ final class HubSession {
         return link.switchedAt != nil || link.leftTransport != nil
     }
 
-    /// A `CloudKitTransport`'s reach for each fetch (`RemoteFetchDepth`);
-    /// nil for any other transport (it has no engine).
+    /// A test's stand-in reach: `reach`, or `fetch` taken as one that always reads (one of them, never both); else
+    /// `transport`'s own reach (`cloudReach`).
+    private static func reach(
+        _ reach: (@Sendable (RemoteFetchDepth) async throws -> PullReach)?,
+        _ fetch: (@Sendable (RemoteFetchDepth) async throws -> Void)?,
+        else transport: any CloudSyncTransport
+    ) -> (@Sendable (RemoteFetchDepth) async throws -> PullReach)? {
+        precondition(reach == nil || fetch == nil, "a stand-in reach is either remoteFetch or remoteReach")
+        if let reach { return reach }
+        guard let fetch else { return cloudReach(transport) }
+        return { @Sendable depth in
+            try await fetch(depth)
+            return .read
+        }
+    }
+
+    /// A live transport's reach for each fetch (`RemoteFetchDepth`), saying whether a full one read every zone
+    /// (board #3119: a throttle or a resync on hold is `.held`); nil for any other transport (it has no engine).
     private static func cloudReach(
         _ transport: any CloudSyncTransport
-    ) -> (@Sendable (RemoteFetchDepth) async throws -> Void)? {
+    ) -> (@Sendable (RemoteFetchDepth) async throws -> PullReach)? {
         let grace = pushEngineGrace
         return (transport as? any LiveTransport).map { cloud in
             { @Sendable depth in
                 switch depth {
                 case .full:
-                    try await cloud.pull()
+                    return try await cloud.pullReporting()
                 case let .push(since, pollOnFallback):
                     try await cloud.fetchForPush(since: since, grace: grace, pollOnFallback: pollOnFallback)
+                    return .read
                 }
             }
         }
@@ -829,6 +852,14 @@ final class HubSession {
         endBootWork = nil
     }
 
+    /// The return a full launch fetch served (board #3119): an activation before the boot ended runs no foreground
+    /// fetch of its own (the boot's loop starts without one), so the launch read is its read. Taken at the read's
+    /// end, so a return during the read counts too; one already marked (left, skipped) is left as it is.
+    private func launchActivation(_ trigger: FetchTrigger, _ depth: RemoteFetchDepth) -> SessionChatOpenTimings.Activation? {
+        guard trigger == .launch, case .full = depth else { return nil }
+        return chatRequests.timings.activation
+    }
+
     /// The launch fetch, begun right after the transport started, so a push
     /// that arrived before it is served by it (`handlePush`). In the
     /// foreground it takes the full reach; a launch into the background for
@@ -869,12 +900,11 @@ final class HubSession {
         await outbox.setFlushReportObserver { [weak self] report in
             Task { @MainActor in self?.outboxBacklog.lastFlushStopped = report.stoppedOn != nil }
         }
-        // Before any fetch, so no applied echo goes unseen: an ask answer's
-        // delivery, a start's session id.
+        // Before any fetch, so no applied echo goes unseen: an ask answer's delivery, a start's session id.
         await outbox.setAppliedObserver(
             Self.appliedObserver(
                 askAnswerer: askAnswerer, sessionStarts: sessionStarts, sessionInputs: sessionInputs, boardWriter: boardWriter,
-                chats: chats, inbox: inbox, overlays: overlays
+                chats: chats, inbox: inbox, watchman: watchman, overlays: overlays
             )
         )
         // The chats' prefetch asks this session whether the hub answers, never a screen.
@@ -932,6 +962,9 @@ final class HubSession {
                 await cloud.setEngineFetchedHandler { [weak self] in
                     Task { @MainActor in await self?.applyBuffered() }
                 }
+                // A relay pull's stored page (#2758), and each new attachment within one (#2771): the load moved.
+                await cloud.setPageBufferedHandler { [weak self] zone in Task { @MainActor in await self?.pageBuffered(zone) } }
+                await cloud.setProgressHandler { [weak self] in Task { @MainActor in self?.noteLoadProgress() } }
                 // A launch into the background on the relay wants no socket: its fetches go over HTTPS, logging in when
                 // they must, and the first activation starts the transport (`setActive`). Read and set with no suspension,
                 // so an activation either finds this owed or came first and starts here.
@@ -949,6 +982,7 @@ final class HubSession {
     /// at once, the launch sweeps, then the safety poll.
     private func bootstrap() async {
         _ = await launchFetchTask?.value
+        await afterLaunchFetch?()
         // An action the Mac never answered within 24 h is failed locally, so
         // the queued count never counts it forever.
         do {
@@ -974,8 +1008,11 @@ final class HubSession {
         // The launch fetch just ran: the safety poll waits a full interval.
         // A light launch (a push launched the app) whose scene turned active
         // during the boot still owes the full fetch: `setActive` could not
-        // start it before the boot ended, so it runs now.
-        restartLoop(firstCycle: fullFetchOwed ? .foreground : nil)
+        // start it before the boot ended, so it runs now. So does a return
+        // that came after the launch read ended (board #3119): no fetch
+        // served it, and its numbers would say `running` until it left.
+        let unserved = isActive && chatRequests.timings.activation?.wakeRead == .running
+        restartLoop(firstCycle: fullFetchOwed || unserved ? .foreground : nil)
     }
 
     /// The device recorder: the microphone, recordings in Application
@@ -1127,20 +1164,29 @@ final class HubSession {
 
     private func performFetch(_ trigger: FetchTrigger, depth: RemoteFetchDepth) async -> FetchOutcome {
         energy?.record(trigger.energyEvent)
+        noteLoadStarted()
         let hydrated: (applied: Int, deleted: Int)
         var remoteError: (any Error)?
         fetchesAwaitingRemote += 1
+        let pageAppliedBefore = pageApplied
+        // The return this fetch reads for: its wake's verdict and read go to it, never to a later one.
+        var activation = trigger == .foreground ? chatRequests.timings.activation : nil
         if trigger == .foreground {
             // The socket is checked first (at most the 300 ms ping; a silent one is dropped, the reads go over HTTPS).
-            if let wake { await Self.untilCancelled(wake) }
+            if let wake { await wakeNoting(wake, for: activation) }
         }
         do {
             // The app left during the wake (`setActive(false)` cancelled this fetch): nothing is read.
             try Task.checkCancellation()
-            try await remoteFetch?(depth)
-            if trigger == .foreground { recordWake() }
+            let reach = try await remoteFetch?(depth) ?? .read
+            activation = activation ?? launchActivation(trigger, depth)
+            if trigger == .foreground || activation != nil {
+                recordWake(activation, reach: reach, trigger: trigger)
+            }
         } catch {
             remoteError = error
+            activation = activation ?? launchActivation(trigger, depth)
+            if let activation, !(error is CancellationError) { chatRequests.timings.noteWakeFailed(activation) }
         }
         fetchesAwaitingRemote -= 1
         // The last fetch off CloudKit settles a skipped engine-run apply:
@@ -1178,6 +1224,7 @@ final class HubSession {
         let fetchedAt = now()
         lastSyncAt = fetchedAt
         lastFetchError = nil
+        loadProgressAt = nil
         sweepDeliveredAlerts(fetchedAt: fetchedAt)
         await postSharedAlerts()
         await adoptOrderedActions()
@@ -1196,7 +1243,7 @@ final class HubSession {
         startOutboxWork(sweep: true)
         readHeartbeat()
         onFetched?()
-        if hydrated.applied + hydrated.deleted + routed > 0 { return .newData }
+        if hydrated.applied + hydrated.deleted + routed + pageApplied - pageAppliedBefore > 0 { return .newData }
         // A relay transport held or stopped by App Attest answers a push with no call and no error: an earlier fetch of
         // this launch took the refusal. The push fetched nothing, and its data waits for the next open.
         if case .push = depth, let relay = await relayAvailability(), relay != .available { return .failed }
@@ -1244,18 +1291,6 @@ final class HubSession {
         onFetched?()
     }
 
-    /// Reads the Mac's heartbeat from the replica into `heartbeat`. A read
-    /// that fails keeps the last one: the fetch itself succeeded.
-    private func readHeartbeat() {
-        do {
-            heartbeat = try store.reader.read { [store] db in
-                try SettingsSnapshot.decode(HeartbeatPayload.self, recordName: HeartbeatPayload.recordName, store: store, from: db)
-            }
-        } catch {
-            Self.logger.error("heartbeat read failed: \(String(describing: error), privacy: .public)")
-        }
-    }
-
     /// Scene phase: the safety poll pauses while the app is not active. On
     /// the return it fetches at once, unless the last successful fetch is
     /// under `SessionCadence.foregroundRefetchAfter(role:)` old (a Control
@@ -1275,6 +1310,7 @@ final class HubSession {
             // The return's wake and reads stop with the app (live link R6): the next return reads again from the
             // stored cursors.
             activatedAt = nil
+            chatRequests.timings.noteLeft()
             if let foreground = foregroundFetch, runningFetch?.serial == foreground {
                 runningFetch?.task.cancel()
                 // The return's full fetch did not finish: it stays owed, so the next return reads in full
@@ -1285,6 +1321,8 @@ final class HubSession {
             return
         }
         activatedAt = now()
+        let activation = chatRequests.timings.noteActivated()
+        noteForegroundLoad()
         startOwedRelay()
         // A relay feed parked while away reads again on the return (relay client Phase 5).
         feedResumeOwed = true
@@ -1299,10 +1337,12 @@ final class HubSession {
         }
         let recent = !fullFetchOwed && (lastSyncAt.map { now().timeIntervalSince($0) < SessionCadence.foregroundRefetchAfter(role: role) } ?? false)
         restartLoop(firstCycle: recent ? nil : .foreground)
+        // No fetch, so no read for the chat opens' numbers: marked, never left looking like one still running.
+        if recent { chatRequests.timings.noteWakeSkipped(activation) }
         if recent, isBootstrapped {
             Task { await applyBuffered() }
-            // No fetch: the socket is still checked, so live events keep coming.
-            if let wake { Task { await wake() } }
+            // The socket is still checked, so live events keep coming.
+            if let wake { Task { await wakeNoting(wake, for: activation) } }
         }
     }
 
@@ -1483,6 +1523,7 @@ final class HubSession {
     /// the Keychain (`keysMerged`).
     func indexStoredRows() {
         do {
+            // A frozen hub still opens its rows (the replica stays readable); its store keeps no chat copy (FEED-06).
             let indexed = try store.indexPending()
             // Slices that sat unopened until a key arrived are seen now, not when they were stored.
             store.stampLatencyEffects(of: indexed, at: Date())
@@ -1508,7 +1549,7 @@ final class HubSession {
     }
 
     /// The one place the phone's link changes (the link flow and unlink):
-    /// Settings, the action outbox and the recording uploader all take the
+    /// Settings, the action outbox, the recording uploader and the chat uploads all take the
     /// new device id, then waiting recordings go out at once. With
     /// `writesAllowed: false` the link stands (Settings still shows it) but
     /// the outbox, the uploader and the Settings toggles get no device, so
@@ -1522,6 +1563,7 @@ final class HubSession {
         let sendingID = writesAllowed ? device?.deviceID : nil
         await outbox.setDeviceID(sendingID)
         await uploader.setDeviceID(sendingID)
+        await chatUploads.setDeviceID(sendingID)
         // The grant the link flow just read may already carry `ordered_actions`.
         await adoptOrderedActions()
         await recorder.uploadPending()
@@ -1576,6 +1618,13 @@ final class HubSession {
     /// queue, then the old row's Dismiss.
     func retry(actionID: String) async throws {
         _ = try await outbox.retry(id: actionID)
+    }
+
+    /// Dismiss on one Not delivered row (one without Retry): only while it is still Not delivered — a row the
+    /// hub's late echo settled keeps its answer, and a row gone already is a no-op (both false).
+    @discardableResult
+    func dismissUndelivered(actionID: String) throws -> Bool {
+        try store.dismissUndelivered(id: actionID)
     }
 
     /// Dismiss All on the Not delivered list.
@@ -1843,111 +1892,6 @@ final class HubSession {
         try Self.persistSeqFloor(floor, in: store)
     }
 
-    /// The replica keeps the hub's envelopes and opens them with the phone's key store; the outbox, the uploader
-    /// and the link flow seal, and the feed opens, through one SecureTransport. Without device keys or a hub
-    /// every seal throws keysUnavailable and the replica refuses every batch. F29: the seq ceiling persists in
-    /// the replica; a wipe carries the old one over (`seqFloor`).
-    private static func sealedStack(
-        transport: any CloudSyncTransport & Sendable,
-        replicaPath: String,
-        keys: PhoneKeys?,
-        seqFloor: UInt64,
-        observesSuspension: Bool,
-        route: HubRoute?
-    ) throws -> (store: ReplicaStore, secure: SecureTransport, keys: any SecureKeyProvider, hasDeviceKeys: Bool) {
-        let wired = try deviceKeys(keys)
-        let phoneKeys = wired?.keys ?? PhoneKeys.unlinked()
-        // The key-less store is in memory: creating its throwaway identity touches no Keychain.
-        let keyDeviceID = try wired?.deviceID ?? phoneKeys.store.identity().deviceID
-        let store = try ReplicaStore(
-            path: replicaPath,
-            opener: EnvelopeReplicaOpener(hubID: phoneKeys.hubID, deviceID: keyDeviceID, keys: phoneKeys.store),
-            observesSuspension: observesSuspension
-        )
-        // The tokens belong to one route's transport store (R12): a session on another route reads its own from the
-        // start and sweeps what that full read did not return. A kill mid-move is healed here too.
-        if let route, try store.adoptRoute(transportKind(of: route).rawValue) {
-            logger.notice("the hub's route changed: the replica re-reads it")
-        }
-        try persistSeqFloor(seqFloor, in: store)
-        let seq = SeqAllocator(
-            load: { max(try store.envelopeSeqCeiling(), seqFloor) },
-            store: { try store.setEnvelopeSeqCeiling($0) }
-        )
-        let keys = try PhoneKeyProvider(store: phoneKeys.store, hubID: phoneKeys.hubID, seq: seq)
-        let secure = SecureTransport(inner: transport, keys: keys, rollback: store)
-        return (store, secure, keys, wired != nil)
-    }
-
-    /// A route return onto a transport store whose cursor is above 0 reports no load by itself (board #1497): a
-    /// pending sweep asks the relay transport for the whole data zone again, unless a load is already running.
-    private static func restartPendingLoad(_ transport: any CloudSyncTransport, _ store: ReplicaStore) throws {
-        guard let relay = transport as? HostedRelayTransport, try store.sweepsAfterFullPull() else { return }
-        try relay.restartDataLoadIfIdle()
-    }
-
-    /// Final review (Phone I-2, Desktop I-1): the floor a wipe carried over is stored in the new replica at
-    /// once, not at its first seal, so a second wipe before any seal (Unlink, then a scan) carries it on
-    /// instead of reading 0. An unreadable stored ceiling is replaced by the floor.
-    private static func persistSeqFloor(_ seqFloor: UInt64, in store: ReplicaStore) throws {
-        guard seqFloor > 0 else { return }
-        let stored: UInt64
-        do {
-            stored = try store.envelopeSeqCeiling()
-        } catch ReplicaStoreError.unreadableSeqCeiling {
-            stored = 0
-        }
-        if stored < seqFloor {
-            try store.setEnvelopeSeqCeiling(seqFloor)
-        }
-    }
-
-    /// Each session seals for, and opens with, its own hub's keys only (the demo runs its Macs on the demo
-    /// pairing): another hub's keys throw. Returns whether the hub's link keys are stored; a hub without them
-    /// has its transport store's queue wiped here, before anything could start its engine.
-    private static func ownHubLink(
-        _ keys: PhoneKeys?, hubID: String, kind: SessionBackend, transportStore: TransportStore?
-    ) throws -> HubLinkPresence {
-        guard kind == .live else { return .present }
-        if let keys, keys.hubID != hubID {
-            throw HubSessionError.keysOfAnotherHub
-        }
-        let presence = linkPresence(keys)
-        if presence == .absent {
-            dropUnsentQueue(of: transportStore)
-        }
-        return presence
-    }
-
-    /// Whether `keys`' hub has its link keys stored; nil keys have none.
-    private static func linkPresence(_ keys: PhoneKeys?) -> HubLinkPresence {
-        guard let keys else { return .absent }
-        do {
-            return try keys.store.hubSigningKey(keys.hubID) != nil ? .present : .absent
-        } catch {
-            logger.warning("hub link keys unreadable: \(String(describing: error), privacy: .public)")
-            return .unknown
-        }
-    }
-
-    /// Empties a key-less hub's transport store before anything could start
-    /// its engine: nothing it holds may reach CloudKit.
-    private static func dropUnsentQueue(of transportStore: TransportStore?) {
-        guard let transportStore else { return }
-        do {
-            try transportStore.wipe()
-        } catch {
-            logger.error("key-less hub's send queue not wiped: \(error.localizedDescription, privacy: .public)")
-        }
-    }
-
-    /// `keys` when they can seal for their hub: the store holds a device id
-    /// (read, never created: F14) and the hub id is a UUID.
-    private static func deviceKeys(_ keys: PhoneKeys?) throws -> (keys: PhoneKeys, deviceID: UUID)? {
-        guard let keys, UUID(uuidString: keys.hubID) != nil, let deviceID = try keys.store.deviceID() else { return nil }
-        return (keys, deviceID)
-    }
-
     /// Asks a CloudKit transport to send its queue now (the unlinked record
     /// before a stop), once the boot has started its engine: it does not
     /// wait for the first fetch, which a slow network can hold for long.
@@ -1959,6 +1903,7 @@ final class HubSession {
     /// Stops the loop for good (tests' teardown; the app never stops).
     func stop() {
         stopped = true
+        chats.closeFiles()
         inbox.stop()
         unlockObserver = nil
         transportStartTask?.cancel()
@@ -2042,6 +1987,13 @@ final class HubSession {
     func freeze(as device: LinkedDevice?) async {
         await shutDown()
         await setLinkedDevice(device, writesAllowed: false)
+        // FEED-06: the kept chats leave with the hub's data; the Mac removed this phone, so none stays readable. The
+        // store keeps none from here on, a fetch still in flight included.
+        do {
+            try store.dropAllKeptChats()
+        } catch {
+            Self.logger.error("kept chats not dropped at the freeze: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     /// The safety poll's next wait for this session's role and work.

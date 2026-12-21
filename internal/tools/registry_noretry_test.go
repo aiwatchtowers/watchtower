@@ -121,13 +121,94 @@ func TestDismissFailed_OnlyAFailedNoRetryRow(t *testing.T) {
 	assert.ErrorIs(t, reg.DismissFailed(999999), ErrNotFound)
 }
 
-// testdata/no_retry_tools.json lists the NoRetry tools, sorted. cmd's
+// TestDismiss_FailedRowOfARemovedTool: a failed row of a retired tool (the
+// project console's, gone in #3058; RetiredTools) is the owner's to dismiss
+// — no Retry can clear it — while the tool stays uncallable: Apply still
+// refuses the row. A pending row of such a tool is not dismissed, and a
+// failed row of a name that is neither registered nor retired fails closed.
+func TestDismiss_FailedRowOfARemovedTool(t *testing.T) {
+	database := openDB(t)
+	reg := New(database)
+	insertTool := func(tool, status string) int64 {
+		res, err := database.Exec(`INSERT INTO agent_actions (tool, args_json, status, error, surface)
+			VALUES (?, '{}', ?, ?, 'orchestrator')`,
+			tool, status, map[bool]string{true: "the host closed"}[status == "failed"])
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	insert := func(status string) int64 { return insertTool("set_project_goal", status) }
+	require.Contains(t, RetiredTools(), "set_project_goal")
+	failed := insert("failed")
+	_, err := reg.Apply(context.Background(), failed)
+	require.ErrorIs(t, err, ErrBadTransition, "the removed tool never runs")
+	assert.Contains(t, err.Error(), "set_project_goal was removed; dismiss the card")
+	stamped, err := reg.Dismiss(failed)
+	require.NoError(t, err)
+	assert.True(t, stamped)
+	row, err := database.GetAgentAction(failed)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", row.Status)
+	assert.Equal(t, "the host closed", row.Error)
+	assert.NotEmpty(t, row.DismissedAt)
+	stamped, err = reg.Dismiss(failed)
+	require.NoError(t, err)
+	assert.False(t, stamped, "a second dismiss is a no-op")
+	_, err = reg.Apply(context.Background(), failed)
+	require.ErrorIs(t, err, ErrBadTransition, "a dismissed row of the removed tool never runs either")
+
+	pending := insert("pending")
+	_, err = reg.Dismiss(pending)
+	require.ErrorIs(t, err, ErrBadTransition)
+
+	unknown := insertTool("never_a_tool", "failed")
+	_, err = reg.Dismiss(unknown)
+	require.ErrorIs(t, err, ErrBadTransition)
+	require.ErrorIs(t, reg.DismissFailed(unknown), ErrBadTransition)
+}
+
+// TestApply_FailedRowOfARetiredToolRefusedBeforeClaim: a Retry of a failed
+// retired tool's row (an older client, `actions apply`) is refused before the
+// claim, like a NoRetry tool's: the row stays failed with its own error, not
+// "unknown tool".
+func TestApply_FailedRowOfARetiredToolRefusedBeforeClaim(t *testing.T) {
+	database := openDB(t)
+	reg := New(database)
+	res, err := database.Exec(`INSERT INTO agent_actions (tool, args_json, status, error, surface)
+		VALUES ('undo', '{}', 'failed', 'the host closed', 'orchestrator')`)
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	_, err = reg.Apply(context.Background(), id)
+	require.ErrorIs(t, err, ErrBadTransition)
+	row, err := database.GetAgentAction(id)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", row.Status)
+	assert.Equal(t, "the host closed", row.Error)
+	assert.Empty(t, row.DismissedAt)
+}
+
+// testdata/no_retry_tools.json lists the NoRetry tools and the retired ones
+// (RetiredTools), sorted. cmd's
 // TestBuildToolRegistry_NoRetryToolsMatchFixture checks it against the real
 // registry; the Swift sets (ChatWire ChatAgentAction.noRetryTools,
 // WatchtowerInterface InboxApprovalModel.noRetryTools) read it in their
 // tests.
 func TestNoRetryToolsFixtureIsSorted(t *testing.T) {
 	raw, err := os.ReadFile("testdata/no_retry_tools.json")
+	require.NoError(t, err)
+	var names []string
+	require.NoError(t, json.Unmarshal(raw, &names))
+	require.NotEmpty(t, names)
+	assert.True(t, slices.IsSorted(names))
+}
+
+// testdata/session_applied_tools.json lists the AppliedBySession tools,
+// sorted; cmd's TestBuildToolRegistry_SessionAppliedToolsMatchFixture checks
+// it against the real registry.
+func TestSessionAppliedToolsFixtureIsSorted(t *testing.T) {
+	raw, err := os.ReadFile("testdata/session_applied_tools.json")
 	require.NoError(t, err)
 	var names []string
 	require.NoError(t, json.Unmarshal(raw, &names))

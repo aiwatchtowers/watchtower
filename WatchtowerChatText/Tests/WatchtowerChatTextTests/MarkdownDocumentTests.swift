@@ -148,4 +148,14 @@ final class MarkdownDocumentTests: XCTestCase {
         _ = render("a", inlines + [.text("!")])
         XCTAssertEqual(builds, 3, "the whole inline run is part of the key")
     }
+
+    /// Every top-level block with its source line; one cmark gives no range
+    /// (prose running straight into a table) is kept, its line unknown.
+    func testParseWithLinesKeepsEveryBlock() {
+        let text = "# T\n\nLead in\n| a | b |\n|---|---|\n| 1 | 2 |\n\nEnd.\n"
+        let blocks = MarkdownDocument.parseWithLines(text)
+        XCTAssertEqual(blocks.map(\.block), MarkdownDocument.parse(text), "nothing dropped")
+        XCTAssertEqual(blocks.first?.line, 1)
+        XCTAssertEqual(blocks.last?.line, 8)
+    }
 }

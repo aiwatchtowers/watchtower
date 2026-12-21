@@ -10,7 +10,7 @@ After a meeting you want one answer: what is waiting for me? Home puts what wait
 
 Home only reads what the app produced, about every 30 seconds, and the Inbox each minute. Two columns at 3 : 2 share their edges: **Waiting for you** over **Workbench** on the left, **Day** beside both on the right. Below sit **Learn Watchtower** left, **Watchman** over **Numbers** right, then a line of links.
 
-Day takes the left column's height and scrolls inside; other blocks fit their content. Below 900 points they stack.
+Day matches the left column's height and scrolls; other blocks fit their content. Below 900 points they stack.
 
 ### Switches you choose
 <!-- learn: none -->
@@ -25,7 +25,7 @@ text: **Waiting for you** on Home lists what is new in the Inbox, a button on ea
 area: communication
 level: basics
 kind: feature
-since: next
+since: 0.30.3
 action: nav:home
 replaces: [home-waiting]
 changed: Waiting for you splits into New and Older, at 7 days.
@@ -37,7 +37,7 @@ text: Dismiss old assistant drafts from Home in one step: **Older**, then **Dism
 area: communication
 level: basics
 kind: feature
-since: next
+since: 0.30.3
 action: nav:home
 -->
 
@@ -67,7 +67,7 @@ text: **Day** on Home draws today's meetings on an hour timeline, with what is u
 area: planning
 level: basics
 kind: feature
-since: next
+since: 0.30.3
 action: nav:home
 replaces: [home-daily-brief]
 changed: Daily brief became Day, with a timeline and Today, Tomorrow and Week.
@@ -80,6 +80,16 @@ Under Today: **Urgent:** from today's brief, **Due today:**, **Overdue:**, the o
 **Week** lists Monday to Sunday with each day's meetings, overlaps and span; click a day to open its timeline in place. A day without meetings says "No meetings" and the next one within 14 days. A failed read says "Couldn't read today's plan." with **Retry**.
 
 ### Workbench
+<!-- learn
+id: home-workbench-summary
+title: See your agents on Home
+text: **Workbench** on Home lists sessions ready to check, each with **Check**, then one line per workbench.
+area: development
+level: basics
+kind: feature
+since: 0.30.3
+action: nav:home
+-->
 
 The **Workbench** block sums up your agents: up to three sessions ready to check, each with **Check** for Branch review, then one line per workbench ("2 running · 1 failed · 4 asks · 3 questions, 1 review", the oldest ask's age amber after 7 days), which opens its **Waiting for you**.
 
@@ -93,7 +103,7 @@ text: **Learn Watchtower** on Home shows three cards about what you haven't trie
 area: setup
 level: basics
 kind: feature
-since: next
+since: 0.30.3
 action: nav:home
 replaces: [home-learn]
 changed: Learn Watchtower is a block on Home again, not a link.
@@ -104,9 +114,19 @@ The block shows three cards you haven't seen ("3 of 12 new to you"). A card's bu
 ### Watchman
 <!-- learn: none -->
 
-The **Watchman** block shows last night ("Night: 4 decisions · 1 unsure") and **Journal ›**, which opens it in the Inbox ([Watchman](watchman.md)). A quiet night says "Quiet night, nothing to decide.", a failed read "Couldn't read last night." with **Retry**. With Watchman off it offers **Turn On**.
+**Watchman** shows last night ("Night: 4 decisions · 1 unsure") and "N merges wait for you". **Journal ›** opens the [journal](watchman.md#read-the-nights-journal). A quiet night says "Quiet night, nothing to decide.", a failed read has **Retry**. **Turn On** opens **Project Setup…** for your last workbench.
 
 ### Numbers
+<!-- learn
+id: home-numbers-week
+title: See this week in numbers
+text: Switch **Numbers** on Home to **Week** for messages, meetings, AI spend and targets, Monday to Sunday.
+area: planning
+level: next
+kind: tip
+since: 0.30.3
+action: nav:home
+-->
 
 **Numbers** counts today, or this week, Monday to Sunday, on **Week**:
 
@@ -125,7 +145,7 @@ The line under the blocks has **Briefing**, **Day plan**, **Catch-Up** and **Dig
 
 ### Data scheduled for deletion
 
-When an account's data is scheduled for deletion ([Revoked access](../concepts/revoked-access.md)), a red banner at the top names it, with **Reconnect** until the deletion starts.
+When an account's data is scheduled for deletion ([Revoked access](../concepts/revoked-access.md)), a red banner at the top names it, with **Reconnect** until the deletion starts. Once after onboarding, a [recovery phrase card](../concepts/privacy.md#the-recovery-phrase-card-on-home) may show at the top too.
 
 ### The Getting ready zone
 
@@ -141,21 +161,20 @@ When every feature is ready or retrying on its own, the zone shrinks to "Everyth
 
 - Click **×** in the Getting ready header to hide it for good.
 - If the tab you were on is turned off or loses its source, you land on Home.
-- The menu beside Home has its own page: [The menu on the left](menu.md).
 
 ## When it's empty or wrong
 
-- **No Getting ready zone.** It shows only while something is preparing or waiting for a source, and is gone after three days or once you hid it.
+- **No Getting ready zone.** Nothing is preparing or waiting for a source, three days passed, or you hid it.
 - **A block is missing.** It has nothing to show: no sessions or asks for Workbench, every card seen for Learn Watchtower.
 - **A link or number is missing.** Its tab is hidden, or its feature or source is off.
 - **No meetings in Day.** Calendar isn't connected, or the events are all-day, cancelled or declined.
 - **Older rows aren't in the Inbox list.** They fold under **Older than 7 days** at the end of **Waiting for you**, on **All**.
-- **"Couldn't read … — see the log."** A block or the links couldn't read the local database; if it persists, check the app log.
+- **"Couldn't read … — see the log."** The local database couldn't be read; if it persists, check the app log.
 
 A tab stays empty? See [A tab is empty](../troubleshooting/tab-is-empty.md).
 
 ## Related
 
-[Workbench](workbench/README.md), [Catch Up](catch-up.md), [Briefings](briefings.md), [Inbox](inbox.md), [Day Plan](day-plan.md), [The menu on the left](menu.md).
+[Workbench](workbench/README.md), [Catch Up](catch-up.md), [Briefings](briefings.md), [Day Plan](day-plan.md), [The menu on the left](menu.md).
 
 For developers: [docs/features/first-run.md](../../features/first-run.md)

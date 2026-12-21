@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -51,14 +54,15 @@ func resetMCPFlags(t *testing.T) {
 	t.Helper()
 	chat, project, chatProject, agent := mcpFlagChat, mcpFlagWorkbench, mcpFlagChatProject, mcpFlagAgent
 	surface, run, runTools, ready := mcpFlagSurface, mcpFlagAutomationRun, mcpFlagAutomationTools, mcpFlagAutomationReadyFile
-	chatWorkbench := mcpFlagChatWorkbench
+	chatWorkbench, chatBrowser := mcpFlagChatWorkbench, mcpFlagChatBrowser
 	t.Cleanup(func() {
 		mcpFlagChat, mcpFlagWorkbench, mcpFlagChatProject, mcpFlagAgent = chat, project, chatProject, agent
 		mcpFlagSurface, mcpFlagAutomationRun, mcpFlagAutomationTools, mcpFlagAutomationReadyFile = surface, run, runTools, ready
-		mcpFlagChatWorkbench = chatWorkbench
+		mcpFlagChatWorkbench, mcpFlagChatBrowser = chatWorkbench, chatBrowser
 	})
 	mcpFlagChat, mcpFlagWorkbench, mcpFlagChatProject, mcpFlagAgent, mcpFlagChatWorkbench = false, 0, 0, "", 0
 	mcpFlagSurface, mcpFlagAutomationRun, mcpFlagAutomationTools, mcpFlagAutomationReadyFile = "main", 0, nil, ""
+	mcpFlagChatBrowser = false
 }
 
 func openMCPTestDB(t *testing.T) *db.DB {
@@ -324,7 +328,7 @@ func TestMCP_SurfaceFlagRejectsUnknown(t *testing.T) {
 	for _, surface := range []string{"x", "automation_edit", "nope", "tuning", "tuning_chat"} {
 		mcpFlagSurface = surface
 		_, err := mcpModeOptions(&config.Config{ActiveWorkspace: "test-ws"}, database, "t1", nil)
-		require.ErrorContains(t, err, "--surface must be one of main, target, automation_editor, inbox_tuning (or automation for an automation run's agent)", surface)
+		require.ErrorContains(t, err, "--surface must be one of main, target, automation_editor, inbox_tuning, watchman (or automation for an automation run's agent)", surface)
 	}
 }
 
@@ -338,6 +342,9 @@ func TestMCPChatOptions_NoChatSurfaceBindsDirectApply(t *testing.T) {
 		if surface == tools.SurfaceInboxTuning {
 			// The inbox Tune chat must name its conversation and context type.
 			mcpFlagConversation, mcpFlagContextType = 7, inboxtune.ContextType
+		}
+		if surface == tools.SurfaceWatchman {
+			mcpFlagConversation, mcpFlagContextType = 7, db.WatchmanGoalContextType
 		}
 		b, err := mcpChatBinding("t1", nil)
 		require.NoError(t, err, surface)
@@ -662,4 +669,69 @@ func TestChatWorkbench_PassedToMCPAndRuntimeB(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, wb, got)
 	assert.False(t, b.DirectApply)
+}
+
+// No tool of a workbench session may change the owner's Watchman settings or
+// limits, or answer a merge for him (spec 2026-12-08-watchman-settings-design
+// §6): an agent would loosen its own guard. Tools carry no table metadata, so
+// this pins two things: no mounted tool names those tables, and only the owner's
+// paths call their writers. The project console's tools went with the console
+// (#3058); its commands.go reads only.
+func TestMCP_NoWatchmanSettingsWrite(t *testing.T) {
+	resetMCPFlags(t)
+	database := openMCPTestDB(t)
+	wb, err := database.CreateWorkbench("acme-web", t.TempDir())
+	require.NoError(t, err)
+	mcpFlagWorkbench = wb
+	opts, err := mcpModeOptions(&config.Config{ActiveWorkspace: "test-ws"}, database, "", nil)
+	require.NoError(t, err)
+	_, ls := localToolNames(t, database, opts)
+	mounted, err := ls.Tools(context.Background())
+	require.NoError(t, err)
+	require.NotEmpty(t, mounted)
+	settings := regexp.MustCompile(`(?i)watchman_(project_settings|extra_limits|settings|limits?|merged)|auto_merge|owner_merge|review_(design|spec|plan)`)
+	for _, tool := range mounted {
+		raw, err := json.Marshal(tool)
+		require.NoError(t, err)
+		assert.NotRegexp(t, settings, string(raw), tool.Name)
+	}
+
+	writers := regexp.MustCompile(`\b(SetWatchmanProjectSetting(If)?|StoreWatchmanReviews|(Add|Delete)WatchmanExtraLimit|(Add|Remove)OwnerLimit|SaveProjectSetup|saveProjectSetupTx|RequestWatchmanOwnerMergeCheck(In)?|RequestOwnerMerge|watchmangoal\.HandOver)\(` +
+		`|(?i:\b(INSERT(\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(\s+OR\s+\w+)?|DELETE\s+FROM)\s+(main\.)?(\\?["'\[\x60])?watchman_(project_settings|extra_limits)\b)` +
+		// A table name on its own is SQL put together from a variable.
+		`|["\x60]watchman_(project_settings|extra_limits)["\x60]`)
+	for _, form := range []string{"INSERT INTO", "INSERT OR REPLACE INTO", "REPLACE INTO", "UPDATE", "UPDATE OR IGNORE", "DELETE FROM", "insert or ignore\n\tinto"} {
+		assert.Regexp(t, writers, form+" watchman_extra_limits")
+	}
+	for _, src := range []string{"DELETE FROM main.watchman_extra_limits", `"DELETE FROM \"watchman_extra_limits\""`,
+		"DELETE FROM 'watchman_extra_limits'", "DELETE FROM `watchman_extra_limits`", `"DELETE FROM " + "watchman_extra_limits"`} {
+		assert.Regexp(t, writers, src)
+	}
+	got := map[string]bool{}
+	for _, dir := range []string{".", "../internal"} {
+		require.NoError(t, filepath.WalkDir(dir, func(path string, e os.DirEntry, err error) error {
+			if err != nil || e.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+			src, err := os.ReadFile(path) //nolint:gosec // G122: a read-only scan of the repository's own sources
+			if err == nil && writers.Match(src) {
+				got[filepath.ToSlash(path)] = true
+			}
+			return err
+		}))
+	}
+	assert.Equal(t, map[string]bool{
+		"watchman_arming.go":                           true, // owner verbs, refused under an agent
+		"watchman_limits.go":                           true,
+		"watchman_settings.go":                         true,
+		"../internal/db/watchman_items.go":             true, // the writers themselves
+		"../internal/db/watchman_owner_merge.go":       true,
+		"../internal/db/watchman_project_settings.go":  true,
+		"../internal/hub/actions/handlers/watchman.go": true, // the owner's iPhone hands over, behind the permissions grant (ask #2337)
+		"../internal/hub/slices/sources/registry.go":   true, // reads only: the change map (ask #2343)
+		"../internal/watchmanact/owner_limits.go":      true,
+		"../internal/watchmanact/settings_commands.go": true, // tower, behind the permissions grant
+		"../internal/watchmangoal/handover.go":         true, // the hand-over sheet's merge and review choices, only those the project lacks
+		"../internal/workbenchfolders/merge.go":        true, // the owner's workbench merge keeps the stricter value
+	}, got)
 }

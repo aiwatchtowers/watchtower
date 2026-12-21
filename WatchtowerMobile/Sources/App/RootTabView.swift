@@ -91,6 +91,8 @@ struct RootTabView: View {
         // that owns the microphone or the screen (`env.recorder`, maybe
         // another hub's) stays on screen across the switch.
         .id(env.activeHubID)
+        // "Session closed" over whatever tab and screen the owner lands on after a close (phone session close).
+        .overlay(alignment: .bottom) { CloseToastOverlay() }
         // A minimized capture keeps a red bar above everything: tap to
         // return to the recorder.
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -156,10 +158,11 @@ struct RootTabView: View {
         tab.badge(waitingCount: env.workbenchReplica.waitingCount, inboxWaiting: inboxBadge)
     }
 
-    /// The Inbox's waiting count while the hub on screen publishes the Inbox.
+    /// The Inbox's waiting count while the hub the tab reads (the hub on screen, or the holder side of its
+    /// workspace) publishes the Inbox.
     private var inboxBadge: Int {
         if let inboxShot { return inboxShot.center.badge(capability: inboxShot.inputs.capability) }
-        let heartbeat = env.workbenchReplica.snapshot.heartbeat
+        let heartbeat = env.inboxSession.workbenchReplica.snapshot.heartbeat
         return env.inbox.badge(capability: heartbeat == nil ? InboxCapability.on : heartbeat?.capabilities?.inbox)
     }
 

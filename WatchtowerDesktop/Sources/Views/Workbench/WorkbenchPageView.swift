@@ -42,7 +42,7 @@ struct WorkbenchPageView: View {
                 cleanupHint(hint)
                 Divider()
             }
-            // The workspace, with a page screen (Clean Up, Agent Settings) over it while open.
+            // The workspace, with a page screen (Clean Up, Project setup) over it while open.
             WorkbenchCoveredWorkspace(vm: vm, project: project)
         }
         // Open Quickly works while this page is on screen (spec §2 decision 3).
@@ -53,6 +53,12 @@ struct WorkbenchPageView: View {
             Task { await vm.codeFiles.switchRoot(to: new, from: old) }
             // The branch menu works on the root on screen (board #565).
             Task { await vm.followGitRoot(new) }
+        }
+        // Files is on the page only while a file is open (#2731 §4.1): the
+        // last one closed anywhere — or a stored Files layout with none —
+        // gives its pane back.
+        .onChange(of: vm.codeFiles.tabs(for: activeRoot).paths.isEmpty, initial: true) { _, empty in
+            if empty { vm.settleFilesPane(project: project) }
         }
         // Hand to Session (⌥⌘↩) from the popover, the Questions tab or Open Quickly.
         .sheet(item: handoffRequest) { request in

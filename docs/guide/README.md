@@ -7,9 +7,13 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 ## Start here
 
 - [Your first week](start/first-week.md) — a short tour of what to try, in the order it pays off, from setup to your first automation
+- [Welcome tour](features/welcome-tour.md) — one screen that shows what is inside, where it runs and how the parts work together, and how to open it again
 - [Set up Watchtower](start/setup.md) — pick your goals, connect sources and get through the two setup screens, and run setup again later
 - [Set up Watchtower for your company](start/company-setup.md) — set your company's apps up once, connect colleagues with one link or code, and what to do when a company changes an app
 - [Join your company's Watchtower and invite colleagues](start/join-a-company.md) — where a colleague finds the company code, and how to send the invitation
+- [Set up an always-on host on a Raspberry Pi](start/always-on-host.md) — keep the briefing, the Inbox and your automations going on a Pi while the Mac is away, and update it
+- [Give the always-on host an AI key](start/always-on-host-ai.md) — an API key or a plan sign-in for the host's own AI runs, and why automations' agent() calls need the sign-in
+- [Sign an account in on the always-on host](start/always-on-host-sign-in.md) — give the host its own Google, Quick Connection and calendar feed sign-ins from your Mac
 
 ## How Watchtower works
 
@@ -36,6 +40,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [The iPhone is not syncing](troubleshooting/iphone-not-syncing.md) — "<tower> · offline", pairing across builds, codes and iCloud
 - [Plan limits and high cost](troubleshooting/plan-limits-or-high-cost.md) — subscription warnings, rate limits and how to spend fewer tokens
 - [An automation run stopped at a limit](troubleshooting/automation-run-limits.md) — what the per-run call, output and session limits mean and what to do when a run cannot finish
+- [Watchtower can't unlock its database](troubleshooting/database-cannot-be-unlocked.md) — after a move to a new Mac, a lost key or an encryption that stopped half-way: the recovery phrase, Check Again, Restore Unencrypted Copy…, and what Start fresh keeps
 - [Known issues](troubleshooting/known-issues.md) — where the app does something other than its screen says, with workarounds
 
 ## Focus
@@ -72,6 +77,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Sessions](features/workbench/sessions.md) — what each session's state means, and how to start, find, resume and clear them
 - [Terminals in a workbench](features/workbench/terminal.md) — open a plain shell where a session works, kept in the sessions list
 - [Folders and sub-sessions](features/workbench/folders.md) — put several repositories on one bench, let an agent start a sub-session in another folder, and merge two benches
+- [Agents working together](features/workbench/agents-together.md) — let a bench's agents find each other, post to channels, claim work and wake a stopped session, and switch waking off
 - [Workchat](features/workbench/workchat.md) — read a session's dialog as a chat, write to the agent, stop it and answer its permission prompts
 - [Session report and analytics](features/workbench/session-report.md) — a session's progress line, its Session view and what its agents cost
 - [Updates and quitting](features/workbench/updates-and-quitting.md) — what keeps running when you update, quit or restart with sessions at work
@@ -80,23 +86,29 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Code viewer](features/workbench/code-viewer.md) — read and edit the folder's files, jump to definitions with Open Quickly, and ask about code
 - [Switching branches](features/workbench/branches.md) — switch, create, fetch and check out branches from a workbench page without losing work
 - [Worktrees and cleanup](features/workbench/worktrees-and-cleanup.md) — an own git worktree per parallel session, and safe removal of what a session leaves behind
+- [Choose how a workbench cleans up](features/workbench/worktree-cleanup-settings.md) — per workbench: what cleanup removes, which folders are caches, and the disk line
 - [Reviewing a spec or plan](features/workbench/spec-review.md) — an independent reviewer checks the document against your idea, the agent fixes what it finds, and you decide the disputes
 - [Discussing a spec review](features/workbench/spec-review-discuss.md) — read a spec's short version first and ask about any finding in place, with the agent that wrote it a question away
 - [Branch review](features/workbench/diff-review.md) — review what a session changed, comment on lines and send the round to the agent
 - [Reviewing a big branch](features/workbench/big-branch-review.md) — chapters at once, danger first, the AI describing each chapter as it goes
 - [Branch reviewer](features/workbench/branch-reviewer.md) — ask an independent, read-only reviewer what breaks on a branch
-- [Methodology](features/workbench/methodology.md) — the workflow file, **Agent Settings…** and the ask guard that shape how agents work
+- [Methodology](features/workbench/methodology.md) — the workflow file, **Project Setup…** and the ask guard that shape how agents work
 - [Your instructions](features/workbench/instructions.md) — standing directions for every agent and AI chat (`remember:` adds one from a chat), a target procedure, and suggestions from what you repeat
 - [Codex](features/workbench/codex.md) — run Codex instead of Claude Code in a workbench
+- [Agent browser](features/workbench/agent-browser.md) — let a session's agent or the main chat work on the websites you allow, in a browser panel inside Watchtower, and step in at any time
 - [Agent analytics](features/agent-analytics.md) — tokens, cost and tool use of the agent sessions in a workbench, on the Analytics view or from the command line
 - [Agent coach](features/agent-coach.md) — weekly suggestions to improve your instructions, prompts and agent settings, each applied only when you accept it
 - [Tuning session](features/tuning-session.md) — press Tune to start an agent session that finds why your agents or Watchtower's prompts cost or fail, and accept the edits it proposes to a prompt, skill or instruction file
 - [Watchman](features/watchman.md) — learns how you decide in a workbench and tests, on your own past decisions, how often a stand-in would choose as you did, then answers for the sessions you hand it
-- [Watchman finishes the target](features/watchman-finish.md) — in a session or target you handed over, Watchman merges approved pull requests, closes tasks that main already covers, starts the next task and tells you when the target is finished
+- [Watchman finishes the target](features/watchman-finish.md) — in a session or target you handed over, Watchman merges approved work (or leaves merging to you), closes tasks that main already covers, starts the next task and tells you when the target is finished
+- [The session's Watchman view](features/watchman-view.md) — in place of the terminal of a session handed over with a goal: a chat with Watchman, the goal's side panel with criteria, decisions and tasks, Progress, and the report when the goal is reached
 
 ## Automations & AI
 
 - [Chats](features/ai-chat.md) — ask the assistant about your work or about Watchtower, from its tab or with ⌘/ over any tab; attach files, organize chats into projects
+- [Lists, links and long pastes in the message box](features/ai-chat-composer.md) — list continuation, link and paste chips in every chat's message box
+- [Artifact edits by passages in Chats](features/ai-chat-artifact-edits.md) — the "Updated" card, approvals, the conflict line while you edit
+- [Helpers and waiting chats in Chats](features/ai-chat-helpers.md) — the helpers of an answer, "Asked by" on approvals, the **WAITING FOR YOU** section of the left panel
 - [Chat projects](features/ai-chat-projects.md) — shared instructions, files and pinned sources for a set of chats
 - [Artifacts in Chats](features/ai-chat-artifacts.md) — documents, drafts, tables and HTML pages the assistant writes: edit, comment, export, present
 - [Writing and changing things from Chats](features/ai-chat-actions.md) — proposals you approve: tasks, Jira, Slack messages, Confluence edits, automation drafts
@@ -126,6 +138,8 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [iPhone: permission prompts and interrupts](features/iphone-agent-prompts.md) — allow or deny a Claude Code permission prompt and interrupt a working agent from your phone
 - [iPhone: AI chat](features/iphone-chat.md) — ask and read your AI chats from the phone; a turn started there is answered by your Mac. Needs Relay, which isn't in the current version of Watchtower for iPhone
 - [iPhone: the workchat](features/iphone-workbench.md) — follow a session's chat, answer what waits on you and write to the agent from your phone, even while it works
+- [iPhone: images](features/iphone-images.md) — paste or attach pictures to a session line, a new session or a new target from your phone
+- [iPhone: close a session](features/iphone-close-session.md) — stop a session and remove its worktree and branch from your phone, when nothing unsaved is left
 - [iPhone: changes that are not delivered](features/iphone-not-delivered.md) — what Waiting to send and Not delivered mean on the phone, Retry and Dismiss All
 - [iPhone: work alerts](features/iphone-alerts.md) — alerts when work stops while you are away from your Mac; tap one to open its ask or session
 - [iPhone: Relay](features/iphone-relay.md) — Relay isn't in the current version of Watchtower for iPhone.
@@ -145,7 +159,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Connect Linear with the assistant](connect/linear.md) — a Linear workspace by sign-in or a personal API key, then the teams to sync
 - [Connect a Quick Connection with the assistant](connect/quick-connections.md) — another tool's MCP server, its key in a secure card, turned on by your confirm
 - [Connect your own Google project with the assistant](connect/own-google-project.md) — the assistant builds your own Google Cloud project for Gmail and Calendar; you copy its secret into a secure card
-- [Set up your company's Slack app with the assistant](connect/company-slack.md) — the company setup in the wizard's order, the company's Slack app created or updated, the link deny list and Publish
+- [Set up your company's Slack app with the assistant](connect/company-slack.md) — the company setup in the wizard's order, the company's Slack app created or updated, and Publish
 - [Set up your company's Google app with the assistant](connect/company-google.md) — the company's Google Cloud project, checked by your sign-in
 - [Set up your company's Atlassian app with the assistant](connect/company-atlassian.md) — the company's Jira and Confluence app in the developer console, checked by your sign-in
 - [Set up your company's Linear app with the assistant](connect/company-linear.md) — the company's Linear OAuth application, checked without a sign-in

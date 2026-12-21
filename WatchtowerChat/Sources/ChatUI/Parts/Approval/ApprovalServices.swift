@@ -5,6 +5,8 @@ import SwiftUI
 public enum ChatApprovalAnswer: Equatable, Sendable {
     /// Approve; `patch` carries the owner's card edits (`actions approve --patch`), nil for a plain approve.
     case approve(patch: String?)
+    /// Approve a browser card with its answer (`BrowserCardProposal`): `--patch` on the Mac, `answer` from the phone.
+    case answer(BrowserCardAnswer)
     case reject
 }
 
@@ -24,6 +26,8 @@ public enum SlackReconnectOutcome: Equatable, Sendable {
 /// The phone's relay verb for an answer (`chat_action_answer` carries no patch).
 public enum ChatApprovalDecision: Sendable, Equatable {
     case approve
+    /// Approve a `browser_grant` card with the option and sites the owner picked (#3215).
+    case answer(BrowserCardAnswer)
     /// Approve with the card's Allow always rule (a chat's built-in call, #2595): `approve` with `always`.
     case approveAlways
     case reject
@@ -120,6 +124,10 @@ public struct ChatApprovalServices {
     /// phone: the relay answer carries no patch.
     public var approveEdited = false
     public var retry: ((ChatAgentAction) -> Void)?
+    /// Reject on a failed row that waits on a Retry (board #1237, `ChatAgentAction.canRejectFailure`): through `decide`
+    /// like a pending Reject. Off where the answering side would not take it (the phone, before its hub says
+    /// `chat_actions`).
+    public var rejectsFailures = true
     /// Dismiss a session call whose outcome is unknown (`ConnectorCallProposal.awaitsDismissal`).
     public var dismiss: ((ChatAgentAction) -> Void)?
     /// Sends a Not delivered press again (`ChatApprovalState.undelivered`, the phone Inbox's outbox).
@@ -142,6 +150,15 @@ public struct ChatApprovalServices {
     public var details: ((ChatAgentAction) -> AnyView?)?
     /// What the app draws in place of the decision row (the Mac's Inbox target button: stuck, creating).
     public var decisionOverride: ((ChatAgentAction) -> AnyView?)?
+    /// The screen's answering side takes a `browser_grant` card's answer (`ChatApprovalAnswer.answer`). Off, the card
+    /// offers Deny and says where to allow (the phone's Inbox: `inbox.act` carries no answer from it).
+    public var answersBrowserGrant = false
+    /// The screen is on the machine with the browser panel: a `browser_signin` card offers Done there, Cancel alone
+    /// anywhere else.
+    public var finishesBrowserSignin = false
+    /// Opens the browser panel of the chat a `browser_signin` card came from (`BrowserCardProposal.instanceKey`); nil
+    /// hides **Open the panel**.
+    public var openBrowserPanel: ((ChatAgentAction) -> Void)?
     /// A card the app marks besides the one the running turn waits on (the Mac's actions under review).
     public var highlighted: ((ChatAgentAction) -> Bool)?
 

@@ -65,8 +65,9 @@ const (
 	InstructionSuggestions     = "instructions.suggest"
 	CoachPropose               = "coach.propose"
 	MediaDescribe              = "media.describe"
-	MediaSummarizeLink         = "media.summarize_link"
 	WatchmanDecide             = "watchman.decide"
+	WatchmanDraft              = "watchman.draft"
+	WatchmanGoalJudge          = "watchman.goal_judge" // its calls are tagged WatchmanJudge in the ledger
 	WatchmanJudge              = "watchman.judge"
 	WatchmanLabel              = "watchman.label"
 	WatchmanProfile            = "watchman.profile"

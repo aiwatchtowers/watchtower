@@ -61,8 +61,8 @@ func TestGoingAwayNudgesTheWorkAlerts(t *testing.T) {
 func TestAnOlderContactNeverLowersTheStamp(t *testing.T) {
 	h := &hubRuntime{}
 	at := time.Unix(1_800_000_000, 0)
-	h.noteContact(at)
-	h.noteContact(at.Add(-time.Minute))
+	h.noteContact("A", at)
+	h.noteContact("A", at.Add(-time.Minute))
 	if got := h.phoneContact(); !got.Equal(at) {
 		t.Fatalf("contact %v, want %v", got, at)
 	}

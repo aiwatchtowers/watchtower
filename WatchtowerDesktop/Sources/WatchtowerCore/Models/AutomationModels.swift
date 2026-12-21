@@ -90,7 +90,7 @@ package struct Automation: FetchableRecord, Identifiable, Equatable, Sendable {
     package let builtinID: String?
     package let overridden: Bool
     package let builtinBaseHash: String
-    /// The start form (`inputs_json`, migration 00222, as the indexer wrote
+    /// The start form (`inputs_json`, migration 00251, as the indexer wrote
     /// it); `[]` without one, or when unreadable.
     package let inputs: [StartFormField]
     /// `inputs_json` could not be read by this build: the form is not "no
@@ -200,7 +200,7 @@ package struct Automation: FetchableRecord, Identifiable, Equatable, Sendable {
         builtinID = row["builtin_id"]
         overridden = row["overridden"] ?? false
         builtinBaseHash = row["builtin_base_hash"] ?? ""
-        // A schema before 00222 has no column: no form.
+        // A schema before 00251 has no column: no form.
         if let fields = StartFormField.decodeList(row["inputs_json"]) {
             inputs = fields
             inputsUnreadable = false
@@ -291,7 +291,7 @@ package struct AutomationRun: FetchableRecord, Identifiable, Equatable, Sendable
     package let startedAt: Date?
     package let finishedAt: Date?
     /// The start form's values the run was queued with (`input_json`,
-    /// migration 00221); nil when none were given (schedule, event, sync,
+    /// migration 00250); nil when none were given (schedule, event, sync,
     /// reply, a recipe without a form).
     package let input: [String: StartFormValue]?
 

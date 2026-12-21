@@ -156,7 +156,7 @@ func (c *Center) rewrite(ctx context.Context, device string, r DeviceRecord) err
 	p := r.Payload
 	c.mu.Lock()
 	defer c.unlock()
-	var asked, typingRevoked, permsRevoked, changed, relayNamed, relayMoved bool
+	var asked, typingRevoked, permsRevoked, changed, relayNamed, relayMoved, notifsFlipped bool
 	var askedName, relayRefused string
 	err := c.st.WithTx(ctx, func(tx *sql.Tx) error {
 		if r.Stands != nil {
@@ -174,11 +174,12 @@ func (c *Center) rewrite(ctx context.Context, device string, r DeviceRecord) err
 			name, storedRelay                       string
 			typingAllowed, typingReq                bool
 			permsAllowed, permsReq, startAllowedNow bool
+			notifsOff                               bool
 		)
 		err := tx.QueryRow(`SELECT name, typing_allowed, typing_requested,
-			permissions_allowed, permissions_requested, start_sessions_allowed, ifnull(relay_device_id, '')
+			permissions_allowed, permissions_requested, start_sessions_allowed, ifnull(relay_device_id, ''), notifications_off
 			FROM devices WHERE device_id = ? COLLATE NOCASE`, device).Scan(
-			&name, &typingAllowed, &typingReq, &permsAllowed, &permsReq, &startAllowedNow, &storedRelay)
+			&name, &typingAllowed, &typingReq, &permsAllowed, &permsReq, &startAllowedNow, &storedRelay, &notifsOff)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil // unlinked meanwhile
 		}
@@ -193,16 +194,20 @@ func (c *Center) rewrite(ctx context.Context, device string, r DeviceRecord) err
 		askedName = newName
 		changed = newName != name || p.StartSessions != startAllowedNow || revokeTyping || revokePerms ||
 			p.TypingRequested != typingReq || permsWanted != permsReq
+		notifsFlipped = notifsOff != (p.NotificationsOff != nil && *p.NotificationsOff)
 		typingRevoked, permsRevoked = revokeTyping, revokePerms
 		// A grant column the phone changed stamps decided_at, as the Swift
 		// setGrant does; a request alone decides nothing.
 		decided := revokeTyping || revokePerms || p.StartSessions != startAllowedNow
 		_, err = tx.Exec(`UPDATE devices SET name = ?, start_sessions_allowed = ?,
-			typing_requested = ?, permissions_requested = ?, work_alerts_off = ?,
+			typing_requested = ?, permissions_requested = ?, work_alerts_off = ?, notifications_off = ?,
+			model = COALESCE(NULLIF(?, ''), model), app_version = COALESCE(NULLIF(?, ''), app_version),
 			typing_allowed = typing_allowed AND NOT ?, permissions_allowed = permissions_allowed AND NOT ?,
 			decided_at = CASE WHEN ? THEN ? ELSE decided_at END
 			WHERE device_id = ? COLLATE NOCASE`,
 			newName, p.StartSessions, p.TypingRequested, permsWanted, p.WorkAlertsOff != nil && *p.WorkAlertsOff,
+			p.NotificationsOff != nil && *p.NotificationsOff,
+			phoneText(p.Model), phoneText(p.AppVersion),
 			revokeTyping, revokePerms,
 			decided, secs(c.now()), device)
 		if err != nil {
@@ -237,6 +242,9 @@ func (c *Center) rewrite(ctx context.Context, device string, r DeviceRecord) err
 	}
 	if changed {
 		c.changed()
+	}
+	if notifsFlipped {
+		c.notifsChanged = append(c.notifsChanged, strings.ToUpper(device))
 	}
 	return nil
 }

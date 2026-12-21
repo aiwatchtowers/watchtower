@@ -95,6 +95,9 @@ CREATE INDEX IF NOT EXISTS idx_messages_user_id ON messages(user_id);
 CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(channel_id, thread_ts);
 CREATE INDEX IF NOT EXISTS idx_messages_ts_unix ON messages(ts_unix);
 CREATE INDEX IF NOT EXISTS idx_messages_channel_ts_unix ON messages(channel_id, ts_unix);
+-- Channel stats read it: live-message counts and latest times per channel and author, without the text (see 00245).
+-- ts, not ts_unix: a query reading a generated column never uses a covering index.
+CREATE INDEX IF NOT EXISTS idx_messages_channel_user_live ON messages(channel_id, user_id, ts) WHERE is_deleted = 0;
 -- Slack inbox detection reads synced_at, an unstamped 0 as the post time (see 00190).
 CREATE INDEX IF NOT EXISTS idx_messages_synced_at ON messages(CASE WHEN synced_at = 0 THEN ts_unix ELSE synced_at END);
 
@@ -438,6 +441,8 @@ CREATE TABLE IF NOT EXISTS targets (
     pr                  TEXT NOT NULL DEFAULT '',  -- project targets: the pull request, a number or URL (00089)
     board_column_id     INTEGER NULL REFERENCES workbench_board_columns(id) ON DELETE SET NULL, -- workbench targets: the board column, of the same workbench and status; NULL = the status's first column (00125)
     workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, -- workbench targets: the folder the work is in; NULL = the home folder; a removed folder is told apart by its row's removed_at (00209)
+    host                TEXT NOT NULL DEFAULT '',  -- AOH: writer host id, '' = this host's own row (aoh 00004)
+    origin_id           INTEGER,                   -- AOH: the row's id on its writer host; NULL = local (aoh 00004)
     CHECK(status != 'in_review' OR project_id IS NOT NULL)  -- in_review exists only on a project board (00086)
 );
 CREATE INDEX IF NOT EXISTS idx_targets_level       ON targets(level);
@@ -451,6 +456,7 @@ CREATE INDEX IF NOT EXISTS idx_targets_updated     ON targets(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_targets_due_unfired ON targets(due_date)
     WHERE notified_at = '' AND due_date != '';
 CREATE INDEX IF NOT EXISTS idx_targets_project     ON targets(project_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_targets_host_origin ON targets(host, origin_id);
 -- One task per create_target action id (00181, AGENT-05); 'action:0' is a
 -- registry-less Execute and stays out. A rebuild of targets recreates it.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_targets_action_source ON targets(source_id)
@@ -821,9 +827,12 @@ CREATE TABLE IF NOT EXISTS pipeline_runs (
     finished_at      TEXT,
     duration_seconds REAL NOT NULL DEFAULT 0,
     cache_read_tokens     INTEGER NOT NULL DEFAULT 0,  -- prompt-cache read tokens (billed cheaper, recorded separately)
-    cache_creation_tokens INTEGER NOT NULL DEFAULT 0   -- prompt-cache creation tokens
+    cache_creation_tokens INTEGER NOT NULL DEFAULT 0,  -- prompt-cache creation tokens
+    host             TEXT NOT NULL DEFAULT '',     -- AOH: writer host id, '' = this host's own row (aoh 00001)
+    origin_id        INTEGER                       -- AOH: the row's id on its writer host; NULL = local (aoh 00001)
 );
 CREATE INDEX IF NOT EXISTS idx_pipeline_runs_pipeline ON pipeline_runs(pipeline);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pipeline_runs_host_origin ON pipeline_runs(host, origin_id);
 CREATE INDEX IF NOT EXISTS idx_pipeline_runs_started ON pipeline_runs(started_at DESC);
 
 -- Pipeline steps — per-step detail within a run
@@ -843,9 +852,12 @@ CREATE TABLE IF NOT EXISTS pipeline_steps (
     period_from      REAL,
     period_to        REAL,
     duration_seconds REAL NOT NULL DEFAULT 0,
-    created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    host             TEXT NOT NULL DEFAULT '',     -- AOH: writer host id, '' = this host's own row (aoh 00004)
+    origin_id        INTEGER                       -- AOH: the row's id on its writer host; NULL = local (aoh 00004)
 );
 CREATE INDEX IF NOT EXISTS idx_pipeline_steps_run ON pipeline_steps(run_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pipeline_steps_host_origin ON pipeline_steps(host, origin_id);
 
 -- Google Calendar calendars
 CREATE TABLE IF NOT EXISTS calendar_calendars (
@@ -2159,7 +2171,9 @@ CREATE TABLE IF NOT EXISTS agent_actions (
     -- When the owner dismissed a session-applied call that failed with an
     -- unknown outcome (it waits on the Inbox badge until then; `actions
     -- dismiss`). '' = not dismissed.
-    dismissed_at    TEXT    NOT NULL DEFAULT ''
+    dismissed_at    TEXT    NOT NULL DEFAULT '',
+    host            TEXT    NOT NULL DEFAULT '',  -- AOH: writer host id, '' = this host's own row (aoh 00009)
+    origin_id       INTEGER                       -- AOH: the row's id on its writer host; NULL = local (aoh 00009)
 );
 CREATE INDEX IF NOT EXISTS idx_agent_actions_conversation ON agent_actions(conversation_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_agent_actions_status ON agent_actions(status);
@@ -2167,6 +2181,19 @@ CREATE INDEX IF NOT EXISTS idx_agent_actions_status ON agent_actions(status);
 -- hash>', 00181, AGENT-05). A rebuild of agent_actions recreates it.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_actions_open_context ON agent_actions(context_type, context_id)
     WHERE context_type = 'automation_output' AND status IN ('pending','approved','executing');
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_actions_host_origin ON agent_actions(host, origin_id);
+-- A settled artifact_edit row keeps no text, its reason included (00248): the
+-- artifact's version holds it. A rebuild of agent_actions recreates the trigger.
+CREATE TRIGGER IF NOT EXISTS agent_actions_artifact_edit_settled
+AFTER UPDATE OF status ON agent_actions
+WHEN NEW.tool = 'artifact_edit' AND NEW.status IN ('applied','failed','rejected')
+BEGIN
+    UPDATE agent_actions SET reason = '', args_json = CASE WHEN json_valid(NEW.args_json) THEN json_object(
+        'key', json_extract(NEW.args_json, '$.key'),
+        'base_version', json_extract(NEW.args_json, '$.base_version'),
+        'edit_count', max(COALESCE(json_array_length(NEW.args_json, '$.edits'), json_extract(NEW.args_json, '$.edit_count'), 0), 1)
+    ) ELSE NEW.args_json END WHERE id = NEW.id;
+END;
 
 -- Owner's standing trust per (tool, chat surface) (migration 00112): no row
 -- = ask; an execute on one surface (e.g. reaction) never covers another.
@@ -2497,7 +2524,8 @@ CREATE TABLE IF NOT EXISTS chat_conversations (
     actual_provider        TEXT NOT NULL DEFAULT '',
     actual_model           TEXT NOT NULL DEFAULT '',
     routing_reason         TEXT NOT NULL DEFAULT '',
-    live_slack_since       INTEGER                              -- chat_messages.id of the first Live Slack turn; NULL = never (00188)
+    live_slack_since       INTEGER,                             -- chat_messages.id of the first Live Slack turn; NULL = never (00188)
+    tail_floor             INTEGER                              -- newest chat_messages.id when the retention sweep last ran: a row at or below it with no parent is a root on purpose, not an older binary's unlinked tail; NULL = none (00238)
 );
 CREATE INDEX IF NOT EXISTS idx_chat_conversations_project ON chat_conversations(project_id);
 
@@ -2521,6 +2549,12 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 CREATE INDEX IF NOT EXISTS idx_chat_messages_conversation ON chat_messages(conversation_id);
 CREATE INDEX IF NOT EXISTS idx_chat_messages_parent ON chat_messages(parent_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_messages_client_key ON chat_messages(conversation_id, client_key) WHERE client_key IS NOT NULL;
+-- A chat's rows are detached before the chat goes: a parent_id chain deeper
+-- than SQLite's trigger depth would otherwise fail its cascade (00242).
+CREATE TRIGGER IF NOT EXISTS chat_conversations_detach_bd BEFORE DELETE ON chat_conversations
+BEGIN
+    UPDATE chat_messages SET parent_id = NULL WHERE conversation_id = OLD.id AND parent_id IS NOT NULL;
+END;
 
 CREATE TABLE IF NOT EXISTS chat_turn_steps (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2535,6 +2569,45 @@ CREATE TABLE IF NOT EXISTS chat_turn_steps (
     started_at   REAL NOT NULL,
     ended_at     REAL,
     UNIQUE(message_id, tool_id)
+);
+
+-- The helpers (short sub-agents) of an answer and the events of each one's feed.
+CREATE TABLE IF NOT EXISTS chat_turn_helpers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    tool_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL DEFAULT '',
+    type TEXT NOT NULL DEFAULT 'Helper',
+    description TEXT NOT NULL DEFAULT '',
+    task TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'running' CHECK(status IN ('running','done','failed','stopped')),
+    result TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    dropped INTEGER NOT NULL DEFAULT 0,
+    extra_sources_json TEXT NOT NULL DEFAULT '[]',   -- sources of steps past the limit, no repeats, at most 200
+    used_live_slack INTEGER NOT NULL DEFAULT 0,
+    started_at REAL NOT NULL,
+    ended_at REAL,
+    UNIQUE(message_id, tool_id)
+);
+
+CREATE TABLE IF NOT EXISTS chat_turn_helper_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    helper_id INTEGER NOT NULL REFERENCES chat_turn_helpers(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    event_key TEXT NOT NULL,          -- "<line uuid>:<block>" or the tool call's id
+    kind TEXT NOT NULL CHECK(kind IN ('text','tool')),
+    text TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    args_json TEXT NOT NULL DEFAULT '{}',
+    ok INTEGER,
+    waiting INTEGER NOT NULL DEFAULT 0,
+    summary TEXT NOT NULL DEFAULT '',
+    sources_json TEXT NOT NULL DEFAULT '[]',
+    started_at REAL NOT NULL,
+    ended_at REAL,
+    UNIQUE(helper_id, event_key)
 );
 
 CREATE TABLE IF NOT EXISTS chat_attachments (
@@ -2565,6 +2638,8 @@ CREATE TABLE IF NOT EXISTS chat_artifacts (
     meta_json       TEXT NOT NULL DEFAULT '{}',
     edited          INTEGER NOT NULL DEFAULT 0,
     created_at      REAL NOT NULL,
+    edit_passages   INTEGER,  -- passages artifact_edit changed; NULL = not made by it (00248)
+    edit_request    TEXT,     -- sha256 of the last edit's arguments; NULL as above
     UNIQUE(conversation_id, artifact_key, version)
 );
 
@@ -2663,7 +2738,28 @@ CREATE TABLE IF NOT EXISTS projects (
     ask_guard_carried_at TEXT NULL, -- when ask_guard_mode was carried over from the folder file; NULL = the owner's pick, or never carried (00133)
     finish_check_carried_at TEXT NULL, -- when finish_check was carried over from the folder file; NULL = the owner's pick, or never carried (00133)
     session_instructions TEXT NULL, -- the owner's instructions for sessions in this workbench; NULL = none (00137)
-    target_procedure TEXT NULL -- the owner's procedure for working a target in this workbench; NULL = none (00137)
+    target_procedure TEXT NULL, -- the owner's procedure for working a target in this workbench; NULL = none (00137)
+    worktree_cleanup TEXT NULL CHECK (worktree_cleanup IS NULL OR worktree_cleanup IN ('remove_merged','caches_only','leave')), -- what happens to a finished session's worktree: remove_merged (remove it once merged, prune caches), caches_only (prune caches, keep the worktree), leave (touch nothing); NULL = remove_merged (00235)
+    agent_browser INTEGER NOT NULL DEFAULT 1 CHECK (agent_browser IN (0,1)) -- the workbench's agent browser switch; 1 = on, the default for existing workbenches too (00247)
+);
+
+-- The cache folders of a workbench's worktree cleanup (00235, #2987). One row
+-- per path: state 'added' = a folder an owner or an agent named as a cache
+-- (a relative path from the worktree root, pruned like a detected cache);
+-- state 'off' = a detected cache kind (path is its name, e.g. node_modules)
+-- the owner switched off, so it is never pruned and counts as work. UNIQUE
+-- keeps the first writer's row, its added_by and its date. session_label is a
+-- snapshot of the agent session's title, not a key; NULL = the owner's row or
+-- an agent with no session. The workbench's delete cascades the rows.
+CREATE TABLE IF NOT EXISTS workbench_cache_folders (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    workbench_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    path          TEXT NOT NULL COLLATE NOCASE, -- added: relative path; off: a cacheKinds name (NOCASE: APFS, so UNIQUE and lookups ignore case)
+    state         TEXT NOT NULL CHECK (state IN ('added','off')),
+    added_by      TEXT NOT NULL CHECK (added_by IN ('owner','agent')),
+    session_label TEXT NULL,                    -- agent rows: the session's title when it was added
+    created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    UNIQUE (workbench_id, path)
 );
 
 -- The folders of a workbench (00209, multi-folder workbench): all equal; the
@@ -2832,6 +2928,7 @@ CREATE TABLE IF NOT EXISTS terminal_sessions (
     delete_requested_at TEXT, -- the owner confirmed the delete and its background cleanup has not finished (Desktop only, 00192); NULL = not deleting
     workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, -- the workbench folder the session was started for (its cwd is that folder or a worktree of it); NULL = a standalone terminal, or a row the Desktop wrote without the CLI (read as the home folder) (00209)
     parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL, -- the session that started this one as a sub-session; NULL = none (00209)
+    launch_gen        INTEGER NOT NULL DEFAULT 0, -- bumped by every launch of the row, in the statement or transaction that reads the conversation id it launches (Desktop open, Start fresh, Go reopen); Start fresh's undo writes only while it still holds the value Start fresh got (00237)
     CHECK (title != '' AND folder_path != ''),
     CHECK (kind <> 'claude' OR claude_session_id IS NOT NULL)
 );
@@ -2869,7 +2966,7 @@ CREATE TABLE IF NOT EXISTS owner_asks (
     chat_asked_at    TEXT NOT NULL DEFAULT '',   -- origin chat only: when it was asked in the terminal; '' otherwise
     withdrawn_at     TEXT NOT NULL DEFAULT '',   -- when it was withdrawn (00107); '' while not, and for asks withdrawn before 00107
     automation_run_id INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL, -- the automation run the ask belongs to (00122); NULL = not an automation's
-    doc_type         TEXT NOT NULL DEFAULT '',   -- review asks: spec | plan | other (00158); '' for any other ask
+    doc_type         TEXT NOT NULL DEFAULT '',   -- review asks: design | spec | plan | other (00158); '' for any other ask
     doc_folder_id    INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, -- review asks: the folder doc_path is relative to; NULL = the home folder (00209)
     CHECK ((kind = 'review') = (doc_path != '')),
     CHECK ((status IN ('answered','delivered')) = (answer != ''))
@@ -2884,7 +2981,10 @@ CREATE INDEX IF NOT EXISTS idx_owner_asks_session ON owner_asks(session_id);
 -- why (typed_not_submitted, not_running, unknown_after_restart, …).
 -- prompt_cleared_at: on a typed_not_submitted row, when the text left the
 -- receiver's prompt; NULL while it may still sit there. The text is never
--- indexed and never leaves the Mac.
+-- indexed and never leaves the Mac. goal_target_id (00234): a Watchman goal
+-- chat's line, typed only while the receiver is still the goal's — handed
+-- over when goal_armed = 1, else in the goal's session tree; NULL for every
+-- other sender.
 CREATE TABLE IF NOT EXISTS session_messages (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
     workbench_id      INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -2896,7 +2996,10 @@ CREATE TABLE IF NOT EXISTS session_messages (
     state             TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','delivering','delivered','failed')),
     reason            TEXT NOT NULL DEFAULT '',
     delivered_at      TEXT, -- when it was delivered (RFC 3339 UTC); NULL otherwise
-    prompt_cleared_at TEXT
+    prompt_cleared_at TEXT,
+    goal_target_id    INTEGER,
+    goal_armed        INTEGER NOT NULL DEFAULT 0,
+    notice            INTEGER NOT NULL DEFAULT 0 -- 1 = the deliverer's notice to a sender: never wakes (00236)
 );
 CREATE INDEX IF NOT EXISTS idx_session_messages_state ON session_messages(state);
 CREATE INDEX IF NOT EXISTS idx_session_messages_to ON session_messages(to_session_id, state);
@@ -3164,7 +3267,7 @@ CREATE TABLE IF NOT EXISTS automations (
     builtin_id          TEXT,                                -- the built-in's id; NULL for an owner row
     overridden          INTEGER NOT NULL DEFAULT 0 CHECK (overridden IN (0,1)), -- 1 = the owner's copy of a built-in
     builtin_base_hash   TEXT NOT NULL DEFAULT '',            -- content hash of the shipped text an owner copy was made from
-    inputs_json         TEXT NOT NULL DEFAULT '[]',          -- the recipe's parsed start form, a JSON array of fields (00222)
+    inputs_json         TEXT NOT NULL DEFAULT '[]',          -- the recipe's parsed start form, a JSON array of fields (00251)
     CHECK ((scope = 'workbench') = (project_id IS NOT NULL)),
     CHECK ((origin = 'builtin') = (builtin_id IS NOT NULL)),
     CHECK (origin = 'owner' OR scope = 'personal')
@@ -3218,14 +3321,17 @@ CREATE TABLE IF NOT EXISTS automation_runs (
     not_resumable     INTEGER NOT NULL DEFAULT 0 CHECK (not_resumable IN (0, 1)),  -- 1 = its replay log is incomplete; a restart ends it (00146)
     random_seed       INTEGER NOT NULL DEFAULT 0,                                    -- the run's Math.random seed, set at claim (00146)
     live_slack        INTEGER NOT NULL DEFAULT 0,                                    -- 1 = the run used Live Slack (00188)
-    input_json        TEXT                                                           -- the start-form values, a JSON object <= 16 KiB; NULL = none given (00221)
+    input_json        TEXT,                                                          -- the start-form values, a JSON object <= 16 KiB; NULL = none given (00250)
+    host              TEXT NOT NULL DEFAULT '',  -- AOH: writer host id, '' = this host's own row (aoh 00001)
+    origin_id         INTEGER                    -- AOH: the row's id on its writer host; NULL = local (aoh 00001)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_runs_host_origin ON automation_runs(host, origin_id);
 CREATE INDEX IF NOT EXISTS idx_automation_runs_automation_status ON automation_runs(automation_id, status);
 CREATE INDEX IF NOT EXISTS idx_automation_runs_status_queued ON automation_runs(status, queued_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_runs_event_cycle ON automation_runs(automation_id, event_cycle)
     WHERE event_cycle IS NOT NULL;
 -- At most one queued run without input per (automation, trigger); reply runs
--- (00149) and runs with start-form input (00221) are never coalesced.
+-- (00149) and runs with start-form input (00250) are never coalesced.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_runs_queued_trigger ON automation_runs(automation_id, trigger)
     WHERE status = 'queued' AND trigger <> 'reply' AND input_json IS NULL;
 CREATE INDEX IF NOT EXISTS idx_automation_runs_rerun_of ON automation_runs(rerun_of);
@@ -3324,8 +3430,11 @@ CREATE TABLE IF NOT EXISTS automation_outputs (
     content_hash  TEXT NOT NULL DEFAULT '',                  -- SHA-256 over {title, body, blocks, priority, link, actions}; '' on rows from before 00182
     written_at    TEXT,                                      -- the last run that wrote this row (backfilled to created_at)
     changed_at    TEXT,                                      -- the last write that changed content_hash (backfilled to created_at); the Inbox order
-    folder_id     INTEGER REFERENCES inbox_folders(id) ON DELETE SET NULL -- CLI/daemon-written: the recipe's explicit Inbox folder; NULL = follow the route (00183)
+    folder_id     INTEGER REFERENCES inbox_folders(id) ON DELETE SET NULL, -- CLI/daemon-written: the recipe's explicit Inbox folder; NULL = follow the route (00183)
+    host          TEXT NOT NULL DEFAULT '',                  -- AOH: writer host id, '' = this host's own row (aoh 00004)
+    origin_id     INTEGER                                    -- AOH: the row's id on its writer host; NULL = local (aoh 00004)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_outputs_host_origin ON automation_outputs(host, origin_id);
 CREATE INDEX IF NOT EXISTS idx_automation_outputs_kind ON automation_outputs(kind, created_at);
 CREATE INDEX IF NOT EXISTS idx_automation_outputs_automation ON automation_outputs(automation_id);
 CREATE INDEX IF NOT EXISTS idx_automation_outputs_run ON automation_outputs(run_id);
@@ -3835,9 +3944,13 @@ BEGIN
     INSERT INTO kb_dirty (source, key) VALUES (OLD.kb_source, OLD.kb_ref)
         ON CONFLICT (source, key) DO UPDATE SET gen = gen + 1;
 END;
+-- A Watchman chat's files (a goal chat's, the project console's) are that
+-- turn's input, not knowledge (00233 #3001, 00240 #3014).
 CREATE TRIGGER IF NOT EXISTS chat_attachments_media AFTER INSERT ON chat_attachments
 WHEN NEW.conversation_id IS NOT NULL
  AND NEW.mime IN ('image/png','image/jpeg','image/gif','image/webp')
+ AND NOT EXISTS (SELECT 1 FROM chat_conversations c
+                 WHERE c.id = NEW.conversation_id AND c.context_type IN ('watchman_goal', 'orchestrator'))
 BEGIN
     INSERT INTO media_items (kind, parent_kind, parent_key, chat_attachment_id, locator, name,
                              media_type, size_bytes, scope, from_owner, content_at)
@@ -3923,10 +4036,22 @@ CREATE TABLE IF NOT EXISTS llm_calls (
     automation_run_id     INTEGER,                             -- automation_runs.id, no FK
     operation_id          TEXT NOT NULL DEFAULT '',
     attempt               INTEGER NOT NULL DEFAULT 0,
-    config_revision       TEXT NOT NULL DEFAULT ''
+    config_revision       TEXT NOT NULL DEFAULT '',
+    host                  TEXT NOT NULL DEFAULT ''             -- AOH: writer host id, '' = this host's own call (aoh 00001)
 );
 CREATE INDEX IF NOT EXISTS idx_llm_calls_at ON llm_calls(at);
 CREATE INDEX IF NOT EXISTS idx_llm_calls_surface_at ON llm_calls(surface, at);
+
+-- Per-day LLM spend kept for good (00244): the daemon rolls every finished
+-- local day (YYYY-MM-DD) of llm_calls into it before the 90-day prune; today
+-- is never written. purpose = the call's purpose, or 'process:<name>' when
+-- empty. cache_write_tokens = 5m + 1h writes; cost_usd = the reported cost
+-- when non-zero, else the estimate. Never deleted from.
+CREATE TABLE llm_daily (
+  day TEXT NOT NULL, surface TEXT NOT NULL, purpose TEXT NOT NULL, calls INTEGER NOT NULL,
+  input_tokens INTEGER NOT NULL, cache_read_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL,
+  output_tokens INTEGER NOT NULL, cost_usd REAL NOT NULL, written_at TEXT NOT NULL,
+  PRIMARY KEY (day, surface, purpose));
 CREATE TABLE ideas_extraction_windows (
     source TEXT NOT NULL CHECK (source IN ('gmail', 'imap', 'jira')),
     account_id INTEGER NOT NULL,
@@ -4139,7 +4264,7 @@ CREATE TABLE IF NOT EXISTS watchman_arming (
     scope    TEXT NOT NULL CHECK (scope IN ('session','target')),
     ref_id   INTEGER NOT NULL,            -- session or target id
     armed_at TEXT NOT NULL,               -- RFC 3339 UTC
-    armed_by TEXT NOT NULL,               -- 'desktop' | 'cli'
+    armed_by TEXT NOT NULL,               -- desktop | cli | phone | orchestrator | watchman
     UNIQUE (scope, ref_id)
 );
 
@@ -4171,12 +4296,14 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     error         TEXT NOT NULL DEFAULT '',
     created_at    TEXT NOT NULL,
     decided_at    TEXT,
-    feedback      TEXT NOT NULL DEFAULT '' CHECK (feedback IN ('','ok','corrected')),  -- written by the Desktop only
+    feedback      TEXT NOT NULL DEFAULT '' CHECK (feedback IN ('','ok','corrected')),  -- the owner's: the Desktop's journal, or the phone (db.WatchmanItemFeedback, same predicate)
     feedback_text TEXT NOT NULL DEFAULT '',
     feedback_at   TEXT,
     check_done_at TEXT,
     owner_done_at TEXT,       -- the owner marked a waiting item done (Desktop only)
     correction_sent_at TEXT,  -- the owner's correction reached a session (Desktop only)
+    feedback_device TEXT NOT NULL DEFAULT '',  -- the phone that judged (hub device id); '' = the Mac (00229)
+    correction_problem TEXT NOT NULL DEFAULT '',  -- why the Mac's courier did not send a phone's correction; Mac-only, while correction_sent_at IS NULL (00229)
     moves         INTEGER,    -- review_code: times its diff moved after the decision (00207)
     approved_head TEXT NOT NULL DEFAULT '',  -- merge: the PR head the review approved (00215)
     fix_reason    TEXT NOT NULL DEFAULT '',  -- merge: why the PR was sent back for a fix
@@ -4184,11 +4311,16 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     fix_requests  INTEGER NOT NULL DEFAULT 0,  -- merge: fix requests so far, at most 3
     fix_requested_at TEXT,  -- merge: when the latest fix was requested; the 6 h wait counts from it (WaitFixWatchmanItem; a refused fix start restarts it per PR head)
     workbench_folder_id INTEGER,  -- merge: the item's repository, read once at queue time from its session (a final item: its target); NULL = the home folder
+    owner_merge_since TEXT,  -- merge: stopped at the owner-merge gate since (00223); NULL = not waiting on the owner
+    owner_merge_card  TEXT,  -- merge: the owner-merge card's facts, JSON {pr, base, branch, title, has_ci, not_landed_at}; cleared with the marker
+    owner_merge_ask   TEXT CHECK (owner_merge_ask IN ('check','settle')),  -- merge: the owner's gesture on the card: 'check' (I merged it) | 'settle' (Settle anyway) | NULL
+    owner_merge_ask_at TEXT,  -- merge: the gesture's token, UTC time + '#' + random hex (unique per write, equality only); a pass clears the gesture only when it still is the token it read
     UNIQUE (ref_kind, ref_id, kind)
 );
 CREATE INDEX IF NOT EXISTS idx_watchman_items_queue ON watchman_items(state, not_before);
 CREATE INDEX IF NOT EXISTS idx_watchman_items_wb ON watchman_items(workbench_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_watchman_items_created ON watchman_items(created_at);
+CREATE INDEX IF NOT EXISTS idx_watchman_items_session ON watchman_items(session_id, state);
 
 -- The stall watch's count per handed session (00212), written only by the
 -- twin worker and pruned with the arming: pings since the last progress (a
@@ -4244,18 +4376,107 @@ CREATE TABLE IF NOT EXISTS watchman_extra_limits (
     kind       TEXT NOT NULL CHECK (kind IN ('command','tool')),
     pattern    TEXT NOT NULL,
     created_at TEXT NOT NULL,
+    added_via  TEXT CHECK (added_via IN ('chat','cli')),   -- 'chat' | 'cli' | NULL for rows from before 00223
     UNIQUE (kind, pattern)
 );
 
--- The owner's instruction for a handed session or target (00211): apart from
+-- A project's Watchman settings (00223); a missing row is the default
+-- (auto_merge: all). Keys and values are validated in Go
+-- (db.WatchmanProjectSettingKeys); auto_merge: 'off' | 'umbrella' | 'all',
+-- an unknown stored value reads as 'off'.
+CREATE TABLE IF NOT EXISTS watchman_project_settings (
+    workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    key          TEXT NOT NULL,
+    value        TEXT NOT NULL,
+    updated_at   TEXT NOT NULL,   -- UTC, fixed-width nanoseconds (sorts as text)
+    PRIMARY KEY (workbench_id, key)
+);
+
+-- The owner's instruction for a handed session or target (00211), or a workbench's project goal (00221): apart from
 -- watchman_arming, so Take back keeps it. The twin reads it only for an armed scope.
 CREATE TABLE IF NOT EXISTS watchman_instructions (
-    scope      TEXT NOT NULL CHECK (scope IN ('session','target')),
-    ref_id     INTEGER NOT NULL,          -- session or target id
+    scope      TEXT NOT NULL CHECK (scope IN ('session','target','workbench')), -- workbench = the project goal (00221)
+    ref_id     INTEGER NOT NULL,          -- session, target or workbench (projects.id) id
     text       TEXT NOT NULL,             -- trimmed, at most 2000 runes
     updated_at TEXT NOT NULL,             -- RFC 3339 UTC
     PRIMARY KEY (scope, ref_id)
 );
+
+-- Watchman mode (00224): the goal and acceptance criteria of a target.
+CREATE TABLE IF NOT EXISTS watchman_goals (
+    target_id      INTEGER PRIMARY KEY REFERENCES targets(id) ON DELETE CASCADE,
+    goal           TEXT NOT NULL,              -- trimmed, 1..500 runes
+    revision       INTEGER NOT NULL DEFAULT 1, -- bumped by every owner write of goal or criteria
+    updated_at     TEXT NOT NULL,              -- RFC 3339 UTC, as every time here unless noted
+    updated_by     TEXT NOT NULL CHECK (updated_by IN ('owner_ui','owner_chat','owner_phone','orchestrator')),
+    judge_due_at   TEXT,                       -- set by a trigger (spec §5); NULL = nothing to judge
+    judge_failures INTEGER NOT NULL DEFAULT 0, -- reset to 0 by a successful run
+    judge_runs_day TEXT,                       -- local date of the counter below
+    judge_runs     INTEGER NOT NULL DEFAULT 0, -- runs on judge_runs_day; cap 12 a day per goal
+    judged_at      TEXT,
+    reached_at     TEXT,                       -- set by goal reached (spec §5), cleared by any owner write of the goal
+    checkin_due_at TEXT,                       -- when the next check-in is due (00239); NULL = not scheduled yet (the claim schedules an armed goal now + interval)
+    checkin_slot   TEXT,                       -- the due time the claim in flight is for (the slot id); NULL when none
+    checkin_failures INTEGER NOT NULL DEFAULT 0, -- failed runs of the current slot; the third skips the slot
+    checkin_at     TEXT,                       -- the last check-in's digest time: at most when its turn read the digest (where the next digest starts, the push's stamp); the next due counts from the reply instead
+    checkin_ask_id INTEGER,                    -- owner_asks id the last check-in filed, no FK; NULL when none
+    checkin_reply_id INTEGER,                  -- chat_messages id of the last check-in's reply, no FK (the push reads it)
+    checkin_armed_at TEXT                      -- the handover the due time belongs to: the arming target row's armed_at, 'sessions' when only rows below arm it; NULL = not armed
+);
+
+CREATE TABLE IF NOT EXISTS watchman_criteria (
+    id        INTEGER PRIMARY KEY,
+    target_id INTEGER NOT NULL REFERENCES watchman_goals(target_id) ON DELETE CASCADE,
+    pos       INTEGER NOT NULL,
+    text      TEXT NOT NULL,                   -- trimmed, 1..300 runes; at most 12 per goal
+    verdict   TEXT NOT NULL DEFAULT 'open' CHECK (verdict IN ('open','met','not_met')),
+    why       TEXT NOT NULL DEFAULT '',
+    evidence  TEXT NOT NULL DEFAULT '[]',      -- JSON [{kind: commit|test|file|review|target, ref, label}]
+    judged_at TEXT,
+    UNIQUE (target_id, pos)
+);
+
+-- The last revision of a goal taken away (00227): a goal set again on the
+-- target starts above it, so a holder of the old revision is stale.
+CREATE TABLE IF NOT EXISTS watchman_cleared_goals (
+    target_id INTEGER PRIMARY KEY REFERENCES targets(id) ON DELETE CASCADE,
+    revision  INTEGER NOT NULL
+);
+
+-- Append-only: a criterion's History and the timeline. No FK: the daemon's
+-- upkeep prunes the events of a goal that is gone.
+CREATE TABLE IF NOT EXISTS watchman_criterion_events (
+    id           INTEGER PRIMARY KEY,
+    target_id    INTEGER NOT NULL,
+    criterion_id INTEGER NOT NULL,
+    at           TEXT NOT NULL,
+    verdict      TEXT NOT NULL,
+    why          TEXT NOT NULL DEFAULT '',
+    evidence     TEXT NOT NULL DEFAULT '[]',
+    by           TEXT NOT NULL CHECK (by IN ('judge','owner_edit'))
+);
+CREATE INDEX IF NOT EXISTS watchman_criterion_events_target ON watchman_criterion_events(target_id, at);
+
+-- What Undo of a Take back restores; one per session, kept 38 s.
+CREATE TABLE IF NOT EXISTS watchman_takebacks (
+    session_id INTEGER PRIMARY KEY,
+    scope      TEXT NOT NULL,                  -- the deleted watchman_arming row
+    ref_id     INTEGER NOT NULL,
+    armed_by   TEXT NOT NULL,
+    taken_at   TEXT NOT NULL                   -- UTC, fixed-width nanoseconds (sorts as text)
+);
+
+-- The trigger below runs for every deleted target.
+CREATE INDEX IF NOT EXISTS idx_chat_conversations_watchman_goal ON chat_conversations(context_id) WHERE context_type = 'watchman_goal';
+
+-- A target's Watchman chat (context_id = the target id) and its queued
+-- drafts go with the target, a workbench's cascade included.
+CREATE TRIGGER IF NOT EXISTS targets_watchman_chat_ad AFTER DELETE ON targets
+BEGIN
+    DELETE FROM chat_conversations WHERE context_type = 'watchman_goal' AND context_id = CAST(OLD.id AS TEXT);
+    DELETE FROM chat_queued_drafts
+    WHERE substr(surface_key, 1, length('watchman_goal.' || OLD.id || '.')) = 'watchman_goal.' || OLD.id || '.';
+END;
 
 -- The owner's "Allow always" rules for a chat's built-in tools (00220). Edit
 -- covers Write/NotebookEdit, Read covers Grep/Glob/LS. pattern: a Bash program
@@ -4266,4 +4487,431 @@ CREATE TABLE IF NOT EXISTS chat_tool_rules (
     pattern    TEXT NOT NULL,
     created_at TEXT NOT NULL,             -- RFC 3339 UTC
     UNIQUE (tool, pattern)
+);
+
+-- Watchman orchestrator (00225): the Now paragraph of a workbench. No writer
+-- since #3058 removed the console; no foreign key, DeleteWorkbench and Merge
+-- handle the row.
+CREATE TABLE IF NOT EXISTS orchestrator_now (
+    workbench_id INTEGER PRIMARY KEY,
+    body         TEXT NOT NULL,
+    trigger      TEXT NOT NULL,
+    built_at     TEXT NOT NULL,
+    error        TEXT,
+    error_at     TEXT,
+    finished_ids TEXT NOT NULL DEFAULT '[]' -- JSON array of the agent sessions finished when the last good build read; one not finished now was resumed
+);
+
+-- What Undo of an orchestrator action restores; one row per action.
+CREATE TABLE IF NOT EXISTS orchestrator_undo (
+    action_id   INTEGER PRIMARY KEY REFERENCES agent_actions(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL,
+    before_json TEXT NOT NULL,
+    after_json  TEXT NOT NULL,
+    undone_at   TEXT
+);
+
+-- The phone's turn keys (turn id hub-<client_key>), apart from the messages so a
+-- resend after a Clear still finds its turn. Deleting the conversation deletes
+-- them; owner_message_id is not a key (the message may be gone).
+CREATE TABLE IF NOT EXISTS orchestrator_turns (
+    turn_id           TEXT PRIMARY KEY,
+    conversation_id   INTEGER NOT NULL REFERENCES chat_conversations(id) ON DELETE CASCADE,
+    owner_message_id  INTEGER NOT NULL,
+    created_at        TEXT NOT NULL,
+    -- The turn's access, read by its MCP child (never from env): origin
+    -- (mac, phone or '' = reads only), grants (JSON), sent_at (RFC 3339, the
+    -- phone's send time; a phone turn older than ten minutes reads only).
+    origin            TEXT NOT NULL DEFAULT '',
+    grants            TEXT NOT NULL DEFAULT '',
+    sent_at           TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_orchestrator_turns_created ON orchestrator_turns(created_at);
+
+-- Who answered an ask from the project's Watchman chat (00226): written in
+-- the answer's own compare-and-set transaction, so a row means the chat's
+-- answer won; the twin's learning sources leave the ask out (D7). action_id
+-- has no foreign key: the provenance outlives a pruned action row.
+CREATE TABLE IF NOT EXISTS orchestrator_answers (
+    ask_id      INTEGER PRIMARY KEY REFERENCES owner_asks(id) ON DELETE CASCADE,
+    action_id   INTEGER NOT NULL,
+    answered_at TEXT NOT NULL
+);
+
+-- One orchestrator chat per workbench (context_id = the workbench id).
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_conversations_orchestrator
+    ON chat_conversations(context_id) WHERE context_type = 'orchestrator';
+
+-- Agent browser grants (00230, rebuilt by 00246). A grant belongs to an
+-- owner ask (a workbench session) or an agent_actions card (a chat), exactly
+-- one, and to one Desktop browser instance: instance_key 'session:N' or
+-- 'chat:N', instance_id the instance's UUID. Only the owner's answer grants
+-- it (the Watchman chat and twin refuse such an ask). domains is the JSON
+-- array asked for; granted_domains (JSON, '' = not decided), cookie_source
+-- and granted_at are written once by the first reader of the answer, while
+-- granted_at = '' and ended_at IS NULL; signin_domains (JSON or '') are hosts
+-- the owner allowed from the panel. ended_at is set when the grant ends
+-- (an open grant has ended_at IS NULL). Stamps are fixed-width UTC
+-- ("2006-01-02T15:04:05.000000000Z"), so they compare as text.
+CREATE TABLE IF NOT EXISTS browser_grants (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    ask_id          INTEGER REFERENCES owner_asks(id) ON DELETE CASCADE,
+    action_id       INTEGER REFERENCES agent_actions(id) ON DELETE CASCADE,
+    instance_key    TEXT NOT NULL CHECK (instance_key GLOB 'session:[0-9]*' OR instance_key GLOB 'chat:[0-9]*'),
+    instance_id     TEXT NOT NULL,
+    domains         TEXT NOT NULL,
+    granted_domains TEXT NOT NULL DEFAULT '',
+    signin_domains  TEXT NOT NULL DEFAULT '',
+    cookie_source   TEXT NOT NULL DEFAULT '' CHECK (cookie_source IN ('','logins','chrome','firefox','none')),
+    created_at      TEXT NOT NULL,
+    granted_at      TEXT NOT NULL DEFAULT '',
+    ended_at        TEXT,
+    CHECK ((ask_id IS NULL) <> (action_id IS NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_browser_grants_ask ON browser_grants(ask_id) WHERE ask_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_browser_grants_action ON browser_grants(action_id) WHERE action_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_browser_grants_instance ON browser_grants(instance_key, ended_at);
+
+-- Agent browser (00231): a browser_login sign-in ask, owner-only like a
+-- grant ask (IsBrowserGrantAsk matches either row).
+CREATE TABLE IF NOT EXISTS browser_sign_ins (
+    ask_id     INTEGER PRIMARY KEY REFERENCES owner_asks(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL
+);
+
+-- Saved browser logins, one row per registrable domain: that domain's
+-- storage state (cookies, localStorage). The newest updated_at wins.
+CREATE TABLE IF NOT EXISTS browser_logins (
+    domain        TEXT PRIMARY KEY,
+    storage_state TEXT NOT NULL,
+    source        TEXT NOT NULL CHECK (source IN ('signin','session','chrome','firefox')),
+    updated_at    TEXT NOT NULL
+);
+
+-- One row per agent browser call: ids and sizes only, never page text
+-- (00230, rebuilt by 00246). ok is NULL while the call runs (a killed CLI
+-- leaves it NULL: "unfinished"); conversation_id is a chat's call, NULL for a
+-- workbench session's.
+CREATE TABLE IF NOT EXISTS browser_audit (
+    id              INTEGER PRIMARY KEY,
+    session_id      INTEGER NOT NULL,
+    conversation_id INTEGER,
+    ask_id          INTEGER,
+    tool            TEXT NOT NULL,
+    host            TEXT NOT NULL DEFAULT '',
+    bytes_out       INTEGER NOT NULL DEFAULT 0,
+    ok              INTEGER CHECK (ok IN (0,1)),
+    created_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_browser_audit_session ON browser_audit(session_id);
+CREATE INDEX IF NOT EXISTS idx_browser_audit_conversation ON browser_audit(conversation_id) WHERE conversation_id IS NOT NULL;
+
+-- Agent browser in chats (00247): the workspace switch for chats bound to no
+-- workbench (a bound chat follows projects.agent_browser). At most one row;
+-- no row = on. Writer: the CLI (`watchtower browser enable|disable --chats`).
+CREATE TABLE IF NOT EXISTS agent_browser_settings (
+    id    INTEGER PRIMARY KEY CHECK (id = 1),
+    chats INTEGER NOT NULL DEFAULT 1 CHECK (chats IN (0,1))
+);
+
+-- Agent bus (#2965): channels, claims and wakes between the sessions of one
+-- workbench. All rows are keyed by the workbench or by a session.
+CREATE TABLE IF NOT EXISTS channel_posts (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    workbench_id    INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    channel         TEXT NOT NULL,
+    from_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
+    text            TEXT NOT NULL,
+    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_channel_posts_channel ON channel_posts(workbench_id, channel, id);
+
+CREATE TABLE IF NOT EXISTS channel_cursors (
+    session_id INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
+    channel    TEXT NOT NULL,
+    last_id    INTEGER NOT NULL,
+    PRIMARY KEY (session_id, channel)
+);
+
+CREATE TABLE IF NOT EXISTS session_claims (
+    workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    key          TEXT NOT NULL,
+    session_id   INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
+    note         TEXT,
+    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    PRIMARY KEY (workbench_id, key)
+);
+
+CREATE TABLE IF NOT EXISTS session_wakes (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id   INTEGER NOT NULL REFERENCES terminal_sessions(id) ON DELETE CASCADE,
+    workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    state        TEXT NOT NULL CHECK (state IN ('waking','resumed','failed')),
+    reason       TEXT,
+    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    finished_at  TEXT,
+    -- (00238) the queued session_messages row the wake was opened for (no
+    -- FK: the row may be pruned; a NULL or missing row lists as an unknown cause)
+    cause_message_id INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_session_wakes_one_waking ON session_wakes(session_id) WHERE state = 'waking';
+CREATE INDEX IF NOT EXISTS idx_session_wakes_day ON session_wakes(workbench_id, created_at);
+
+CREATE TABLE IF NOT EXISTS workbench_bus_settings (
+    workbench_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    agent_wakes  TEXT NOT NULL CHECK (agent_wakes IN ('on','off')),
+    updated_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+
+-- Always-on hub (AOH) hand-back journal (aoh_migrations/00001, its own goose
+-- run recorded in aoh_goose_db_version). handback_log: one row per change of
+-- a journalled table (written by the journal triggers); account_id and
+-- account_source name the local account the row belongs to ('?' = the row
+-- has one that could not be resolved: it waits); shipped_seq is the batch seq
+-- the change was packed into (the batch's own shipped flag says whether it was
+-- saved); payload is NULL until set aside.
+CREATE TABLE IF NOT EXISTS handback_log (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    tbl            TEXT NOT NULL,
+    op             TEXT NOT NULL CHECK (op IN ('upsert','delete')),
+    nkey           TEXT NOT NULL,             -- the row's natural key
+    account_id     INTEGER,
+    account_source TEXT NOT NULL DEFAULT '',  -- slack | google | jira | linear; '' = no account
+    baseline_id    TEXT NOT NULL DEFAULT '',
+    shipped_seq    INTEGER,                   -- NULL = not packed yet
+    payload        TEXT,
+    created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_handback_log_shipped_seq ON handback_log(shipped_seq);
+CREATE INDEX IF NOT EXISTS idx_handback_log_account ON handback_log(account_source, account_id);
+-- A key's latest unpacked log row (Pack) and its late rows (Ship's void check).
+CREATE INDEX IF NOT EXISTS idx_handback_log_key ON handback_log(tbl, nkey, id);
+
+-- The no-echo marker: a row exists only inside an apply transaction.
+CREATE TABLE IF NOT EXISTS handback_applying (
+    id INTEGER PRIMARY KEY CHECK (id = 1)
+);
+
+-- The last batch seq applied per writer host and baseline.
+CREATE TABLE IF NOT EXISTS handback_applied (
+    writer_host TEXT NOT NULL,
+    baseline_id TEXT NOT NULL,
+    applied_seq INTEGER NOT NULL,
+    PRIMARY KEY (writer_host, baseline_id)
+);
+
+-- The peer's account key mapped to this host's account row.
+CREATE TABLE IF NOT EXISTS handback_account_map (
+    account_key    TEXT PRIMARY KEY,
+    account_source TEXT NOT NULL,
+    account_id     INTEGER NOT NULL,
+    generation     INTEGER NOT NULL DEFAULT 1,
+    verified_at    TEXT NOT NULL
+);
+
+-- The relay order (zone_seq, pos) of the change each owner-state row last took.
+CREATE TABLE IF NOT EXISTS handback_row_order (
+    tbl      TEXT NOT NULL,
+    nkey     TEXT NOT NULL,
+    zone_seq INTEGER NOT NULL,
+    pos      INTEGER NOT NULL,
+    PRIMARY KEY (tbl, nkey)
+);
+
+-- AOH journal shipping (aoh_migrations/00003). handback_ship_state: per
+-- baseline the highest seq ever packed (never reused) and the highest saved.
+CREATE TABLE IF NOT EXISTS handback_ship_state (
+    baseline_id  TEXT PRIMARY KEY,
+    reserved_seq INTEGER NOT NULL DEFAULT 0,
+    shipped_seq  INTEGER NOT NULL DEFAULT 0
+);
+
+-- handback_batches: a packed seq, immutable; tags (JSON) fixed at pack time.
+CREATE TABLE IF NOT EXISTS handback_batches (
+    baseline_id TEXT NOT NULL,
+    seq         INTEGER NOT NULL,
+    epoch       INTEGER NOT NULL,
+    host        TEXT NOT NULL,
+    tags        TEXT NOT NULL,
+    shipped     INTEGER NOT NULL DEFAULT 0 CHECK (shipped IN (0, 1)),
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    PRIMARY KEY (baseline_id, seq)
+);
+
+-- handback_batch_rows: a packed seq's rows as they ship (row JSON), with the
+-- journal rows behind each (log_ids) and what the re-check before a save
+-- reads; rows are only ever deleted from a seq.
+CREATE TABLE IF NOT EXISTS handback_batch_rows (
+    baseline_id    TEXT NOT NULL,
+    seq            INTEGER NOT NULL,
+    ord            INTEGER NOT NULL,
+    tbl            TEXT NOT NULL,
+    nkey           TEXT NOT NULL,
+    acct_tag       TEXT NOT NULL,
+    account_id     INTEGER,
+    account_source TEXT NOT NULL DEFAULT '',
+    fenced         INTEGER NOT NULL DEFAULT 0 CHECK (fenced IN (0, 1)), -- 1 = withheld while the lease is lost
+    written_at     TEXT NOT NULL,
+    log_ids        TEXT NOT NULL,
+    row            TEXT NOT NULL,
+    PRIMARY KEY (baseline_id, seq, ord)
+);
+CREATE INDEX IF NOT EXISTS idx_handback_batch_rows_account ON handback_batch_rows(account_source, account_id);
+
+-- handback_skipped: a journalled change that never ships ('oversize', 'fenced_void', 'unresolved_account', 'unresolved_delete_dropped').
+CREATE TABLE IF NOT EXISTS handback_skipped (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    tbl            TEXT NOT NULL,
+    nkey           TEXT NOT NULL,
+    reason         TEXT NOT NULL CHECK (reason IN ('oversize', 'fenced_void', 'unresolved_account', 'unresolved_delete_dropped')),
+    bytes          INTEGER NOT NULL DEFAULT 0,
+    account_id     INTEGER,
+    account_source TEXT NOT NULL DEFAULT '',
+    log_id         INTEGER NOT NULL DEFAULT 0,
+    occurrence     TEXT NOT NULL DEFAULT '',
+    checked_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_handback_skipped_account ON handback_skipped(account_source, account_id);
+CREATE INDEX IF NOT EXISTS idx_handback_skipped_key ON handback_skipped(tbl, nkey, reason);
+
+-- handback_apply_skipped: a peer's row Apply did not write ('row_error', 'orphan', 'task21').
+CREATE TABLE IF NOT EXISTS handback_apply_skipped (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    writer_host    TEXT NOT NULL,
+    baseline_id    TEXT NOT NULL,
+    seq            INTEGER NOT NULL,
+    tbl            TEXT NOT NULL,
+    nkey           TEXT NOT NULL,
+    reason         TEXT NOT NULL CHECK (reason IN ('row_error', 'orphan', 'task21')),
+    detail         TEXT NOT NULL DEFAULT '',
+    account_id     INTEGER,
+    account_source TEXT NOT NULL DEFAULT '',
+    created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_handback_apply_skipped_account ON handback_apply_skipped(account_source, account_id);
+-- Apply looks a parent up by (tbl, nkey, reason) for each child of a skipped row.
+CREATE INDEX IF NOT EXISTS idx_handback_apply_skipped_key ON handback_apply_skipped(tbl, nkey, reason);
+
+-- handback_ship_saving: a seq of this host's own Ship started saving and has not marked shipped (Apply waits on it).
+CREATE TABLE IF NOT EXISTS handback_ship_saving (
+    baseline_id TEXT NOT NULL,
+    seq         INTEGER NOT NULL,
+    PRIMARY KEY (baseline_id, seq)
+);
+
+-- handback_ship_replace: a record (seq, tag) possibly on the relay that lost rows to a fence void; the next Ship overwrites it.
+CREATE TABLE IF NOT EXISTS handback_ship_replace (
+    baseline_id TEXT NOT NULL,
+    seq         INTEGER NOT NULL,
+    tag         TEXT NOT NULL,
+    PRIMARY KEY (baseline_id, seq, tag)
+);
+
+-- handback_account_stall: an account key a peer's waiting batch names that has no local account here (or "unkeyed:<source>:<id>"); shown until verified.
+CREATE TABLE IF NOT EXISTS handback_account_stall (
+    account_key    TEXT PRIMARY KEY,
+    account_source TEXT NOT NULL,
+    writer_host    TEXT NOT NULL,
+    first_seen_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    last_seen_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+-- handback_batch_directory: a packed seq's account directory (journal.BatchAccount JSON) as Pack read it; Ship sends it and never reads a key again. Written by Pack with the seq, deleted by Prune with it.
+CREATE TABLE IF NOT EXISTS handback_batch_directory (
+    baseline_id TEXT NOT NULL,
+    seq         INTEGER NOT NULL,
+    accounts    TEXT NOT NULL,
+    PRIMARY KEY (baseline_id, seq)
+);
+
+-- handback_account_seen: every account key this host ever mapped, as (source, HMAC-SHA256 of the key under handback_host_secret) only — no account id, no plaintext key; a key with no map row but a hash here is gone (a peer's rows naming it are dropped). Written only by accounts.Verify.
+CREATE TABLE IF NOT EXISTS handback_account_seen (
+    account_source TEXT NOT NULL,
+    key_hash       TEXT NOT NULL,
+    PRIMARY KEY (account_source, key_hash)
+) WITHOUT ROWID;
+
+-- handback_host_secret: this host's random secret keying handback_account_seen's hashes; one row, never journalled or rotated. Written only by accounts.Verify (created on its first map).
+CREATE TABLE IF NOT EXISTS handback_host_secret (
+    id     INTEGER PRIMARY KEY CHECK (id = 1),
+    secret BLOB NOT NULL
+);
+
+-- owner_actions: the writer-lease holder's ledger of the owner actions it applied (inserts a host without the lease sent as act/<sender>/<n> peer records); journalled, so it ships with the inserted row. result_id is the inserted row's id (0 when refused), refusal why it was not applied ('' when applied).
+CREATE TABLE IF NOT EXISTS owner_actions (
+    sender     TEXT NOT NULL,
+    n          INTEGER NOT NULL,
+    kind       TEXT NOT NULL,
+    result_id  INTEGER NOT NULL DEFAULT 0,
+    refusal    TEXT NOT NULL DEFAULT '',
+    applied_by TEXT NOT NULL,
+    applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    PRIMARY KEY (sender, n)
+);
+
+-- handback_action_outbox: this host's owner actions (n = act/<self>/<n>, never reused); local is what only this host keeps (a chat idea's conversation and message); saved/saved_at = the act record is in the peer zone, put again a week after (before the relay's retention drops an unanswered one); done/done_at/result_id/refusal = the holder's answer, copied once its owner_actions row is here. Never journalled.
+CREATE TABLE IF NOT EXISTS handback_action_outbox (
+    n          INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind       TEXT NOT NULL,
+    payload    TEXT NOT NULL,
+    local      TEXT NOT NULL DEFAULT '',
+    saved      INTEGER NOT NULL DEFAULT 0,
+    saved_at   TEXT NOT NULL DEFAULT '',
+    done       INTEGER NOT NULL DEFAULT 0,
+    done_at    TEXT NOT NULL DEFAULT '',
+    result_id  INTEGER NOT NULL DEFAULT 0,
+    refusal    TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+-- AOH purge across hosts (aoh_migrations/00007, Task 19). handback_purge_generation: the purge generation a key's next map row starts from (accounts.Verify's floor), keyed like handback_account_seen; written only by the purge runner (internal/aoh/purge), never lowered.
+CREATE TABLE IF NOT EXISTS handback_purge_generation (
+    account_source TEXT NOT NULL,
+    key_hash       TEXT NOT NULL,
+    generation     INTEGER NOT NULL,
+    PRIMARY KEY (account_source, key_hash)
+) WITHOUT ROWID;
+
+-- handback_purge_pending: an account whose map row a purge step deleted (the aoh_purge_capture trigger the journal installs, journal.InstallTriggers), key and generation, until the purge runner's next tick turns it into tags and deletes it.
+CREATE TABLE IF NOT EXISTS handback_purge_pending (
+    account_key    TEXT NOT NULL,
+    account_source TEXT NOT NULL,
+    generation     INTEGER NOT NULL,
+    created_at     TEXT NOT NULL,
+    PRIMARY KEY (account_key, generation)
+) WITHOUT ROWID;
+
+-- handback_map_rekey: guard row accounts.Verify holds around its re-key delete (no purge: the trigger captures nothing).
+CREATE TABLE IF NOT EXISTS handback_map_rekey (
+    one INTEGER PRIMARY KEY CHECK (one = 1)
+);
+
+-- handback_purge_relay: the relay-delete queue of opaque tags ('self': a purge here, the current epoch's row also saves purge/<tag>/<self>; 'peer': own tags of an account the peer's purge record named). Only writer: the purge runner.
+CREATE TABLE IF NOT EXISTS handback_purge_relay (
+    tag          TEXT PRIMARY KEY,
+    origin       TEXT NOT NULL CHECK (origin IN ('self', 'peer')),
+    id_tag       TEXT NOT NULL DEFAULT '',
+    id_epoch     INTEGER NOT NULL DEFAULT 0,
+    generation   INTEGER NOT NULL DEFAULT 0,
+    record_saved INTEGER NOT NULL DEFAULT 0 CHECK (record_saved IN (0, 1)),
+    deleted      INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
+    created_at   TEXT NOT NULL
+) WITHOUT ROWID;
+
+-- handback_purge_peer: the peer's purge records this host handled, by name; pruned after 31 days. Only writer: the purge runner.
+CREATE TABLE IF NOT EXISTS handback_purge_peer (
+    name       TEXT PRIMARY KEY,
+    handled_at TEXT NOT NULL
+) WITHOUT ROWID;
+
+-- handback_watermarks: per projection or sync-cursor key ('[id]' of a projected account row, '[]' for workspace), safe = JSON column -> the furthest value a peer has (shipped from here or applied here; for a sync-cursor key of journal.cursorColumns, #3135, the peer's copy of its cursor columns, the latest shipped or applied; no row, or '{}' under a mark, when the peer holds none), voided_at = cut-off of a fence void not rewound yet ('' none; Pack ships nothing of the key while set). Writers: Pack/Ship void (voided_at), Ship's mark and ProjectCursors (safe), the host runner's rewind (clears voided_at), the account purge.
+CREATE TABLE IF NOT EXISTS handback_watermarks (
+    tbl            TEXT NOT NULL,
+    nkey           TEXT NOT NULL,
+    account_id     INTEGER,
+    account_source TEXT NOT NULL DEFAULT '',
+    safe           TEXT NOT NULL DEFAULT '{}',
+    voided_at      TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (tbl, nkey)
 );

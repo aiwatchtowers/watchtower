@@ -173,3 +173,33 @@ func TestLiveCodexChildOwnCompletionAndResumeTimestamp(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, live.Agents[0].CanOpen)
 }
+
+// LastCompleted keeps the turn's last completed action past its end, while
+// Latest (and the JSON) still drop it; a new turn clears both.
+func TestLiveLastCompletedSurvivesTurnEnd(t *testing.T) {
+	c := liveFile(t, false, assistantRec("a1", "m1", toolUse("t1", "Read", map[string]any{"file_path": "a.go"})), userBlocks("u1", toolResult("t1")), endTurnLine)
+	live, err := LiveOf(c, false, liveNow)
+	require.NoError(t, err)
+	assert.False(t, live.TurnActive)
+	assert.Nil(t, live.Latest)
+	require.NotNil(t, live.LastCompleted())
+	assert.Equal(t, "t1", live.LastCompleted().ID)
+	assert.False(t, live.LastCompleted().CompletedAt.IsZero())
+	raw, err := json.Marshal(live)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"latest":null`)
+
+	codex := codexLiveFixture(t, liveRec("event_msg", map[string]any{"type": "task_started"}), liveRec("response_item", map[string]any{"type": "custom_tool_call", "name": "functions.exec", "call_id": "c1", "input": `await tools.exec_command({cmd:"go test"})`}), liveRec("response_item", map[string]any{"type": "custom_tool_call_output", "call_id": "c1", "output": "ok"}), liveRec("event_msg", map[string]any{"type": "task_complete"}))
+	cl, err := LiveOf(codex, false, liveNow)
+	require.NoError(t, err)
+	assert.False(t, cl.TurnActive)
+	assert.Nil(t, cl.Latest)
+	require.NotNil(t, cl.LastCompleted())
+	assert.Equal(t, "go test", cl.LastCompleted().Summary)
+
+	next := liveFile(t, false, assistantRec("a1", "m1", toolUse("t1", "Read", map[string]any{"file_path": "a.go"})), userBlocks("u1", toolResult("t1")), endTurnLine,
+		`{"type":"user","timestamp":"2026-11-02T12:00:01Z","message":{"content":"next question"}}`)
+	nl, err := LiveOf(next, false, liveNow)
+	require.NoError(t, err)
+	assert.Nil(t, nl.LastCompleted())
+}

@@ -58,6 +58,12 @@ public enum ActionToolCatalog {
             destination: "Ideas",
             alwaysAsks: false
         ),
+        "artifact_edit": ReactionToolInfo(
+            title: "Update artifact",
+            summary: "Changes passages of an artifact in the chat",
+            destination: "Chat",
+            alwaysAsks: false
+        ),
         "remind_me": ReactionToolInfo(
             title: "Remind me",
             summary: "Resurfaces the message later (tomorrow 09:00 unless the message names a time)",
@@ -153,6 +159,19 @@ public enum ActionToolCatalog {
             destination: "Slack",
             alwaysAsks: true
         ),
+        // The agent browser's cards (#3215): filed by Watchtower, answered on their own card.
+        BrowserCardProposal.grantTool: ReactionToolInfo(
+            title: "Open sites in the agent's browser",
+            summary: "Lets the agent open the named sites in its own browser",
+            destination: "Browser",
+            alwaysAsks: true
+        ),
+        BrowserCardProposal.signinTool: ReactionToolInfo(
+            title: "Sign in in the agent's browser",
+            summary: "Waits for you to sign in to a site in the browser panel",
+            destination: "Browser",
+            alwaysAsks: true
+        ),
         // The inbox Tune chat only (FOLDER-02) — local but AlwaysAsk: a
         // route is written only after the owner's Approve.
         "propose_inbox_route": ReactionToolInfo(
@@ -160,6 +179,32 @@ public enum ActionToolCatalog {
             summary: "Sends an automation's Inbox cards, its open past ones included, to a folder",
             destination: "Inbox",
             alwaysAsks: true
+        ),
+        // The Watchman chat only (watchman mode D16), AlwaysAsk.
+        "watchman_goal_set": ReactionToolInfo(
+            title: "Change the goal",
+            summary: "Replaces the goal and the criteria Watchman works to",
+            destination: "Watchman",
+            alwaysAsks: true
+        ),
+        "watchman_instruction_set": ReactionToolInfo(
+            title: "Change the instruction",
+            summary: "Replaces your instruction to Watchman for a target or a session",
+            destination: "Watchman",
+            alwaysAsks: true
+        ),
+        "watchman_agent_line": ReactionToolInfo(
+            title: "Send a line to the agent",
+            summary: "Types one line into a session's agent",
+            destination: "Watchman",
+            alwaysAsks: true
+        ),
+        // The Watchman goal chat's close of one of its sessions (spec 2026-12-13-watchman-chat-session-control §7).
+        "close_session": ReactionToolInfo(
+            title: "Close a session",
+            summary: "Stops a session, removes its worktree and branch when nothing unmerged is lost, and deletes it",
+            destination: "Watchman",
+            alwaysAsks: false
         ),
         // Main chat only (spec 2026-10-16 D5) — External, AlwaysAsk, applied
         // by the chat session itself once approved.

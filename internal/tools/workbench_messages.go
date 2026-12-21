@@ -19,25 +19,13 @@ import (
 // now, and StartSession runs `workbench session start` with args and the
 // brief on its stdin, answering its stdout (the --json answer, also on a
 // refusal's exit) and an error carrying its stderr when it failed. A nil
-// Live refuses every send; a nil Runs refuses start_session and
-// list_sessions; a nil DaemonRunning never warns; a nil Wake leaves delivery
+// Runs refuses send_to_session, start_session and list_sessions; a nil DaemonRunning never warns; a nil Wake leaves delivery
 // to the daemon's tick; a nil StartSession refuses start_session.
 type SessionDeps struct {
-	Live          sessionmsg.LiveFunc
 	Runs          func(ctx context.Context) (map[int64]bool, error)
 	DaemonRunning func() (bool, error)
 	Wake          func()
 	StartSession  func(ctx context.Context, args []string, brief string) ([]byte, error)
-}
-
-// live is m.Live, or a refusal of every read when there is none.
-func (m SessionDeps) live() sessionmsg.LiveFunc {
-	if m.Live != nil {
-		return m.Live
-	}
-	return func(context.Context, int64) (bool, error) {
-		return false, errors.New("the session host cannot be reached from this process")
-	}
 }
 
 // queued is the follow-up of a row the tool just queued: the daemon is woken,
@@ -58,7 +46,7 @@ func (m SessionDeps) queued(out map[string]any) {
 }
 
 type sendToSessionArgs struct {
-	SessionID int64  `json:"session_id" jsonschema:"the receiving session: another live agent session of this workbench (its id from list_sessions or a message header)"`
+	SessionID int64  `json:"session_id" jsonschema:"the receiving session: another agent session of this workbench, running or stopped (its id from list_sessions or a message header)"`
 	Text      string `json:"text" jsonschema:"the message, at most 4000 characters; it reaches the other agent marked as yours, never as the owner's"`
 	Reason    string `json:"reason" jsonschema:"one sentence: why this session sends it"`
 }
@@ -68,15 +56,18 @@ type sendToSessionArgs struct {
 var errNoMessageSession = &ValidationError{Msg: "send_to_session needs a Watchtower terminal session"}
 
 // NewSendToSession queues a message from this terminal session to another
-// live agent session of the workbench (spec 2026-11-18 §6.6, PROJ-23); the
-// daemon types it in.
+// agent session of the workbench (spec 2026-11-18 §6.6, PROJ-23, amended by
+// spec 2026-12-13 §4.4); the daemon types it in, waking a stopped receiver
+// when it may.
 func NewSendToSession(sessionEnv func() string, deps SessionDeps) *Tool {
 	return &Tool{
 		Name: "send_to_session",
-		Description: "Send a message to another live agent session of this workbench (a sub-session you started, " +
-			"your parent, or a peer). It returns at once with the message queued; Watchtower types it into that " +
-			"session when its agent can take a line, never into a permission prompt or over the owner's typing, " +
-			"and never starts or resumes a stopped session. The receiver sees it marked as another agent's words " +
+		Description: "Send a message to another agent session of this workbench (a sub-session you started, " +
+			"your parent, or a peer), running or stopped. It returns at once with the message queued and its path in " +
+			"`state`: `delivering` (it runs), `waking` (stopped; Watchtower resumes it to read the message) or " +
+			"`waiting_for_next_run` (stopped and not woken, `reason` says why; it reads the message when it next runs). " +
+			"Watchtower types it in when the agent can take a line, never into a permission prompt or over the " +
+			"owner's typing. The receiver sees it marked as another agent's words " +
 			"with your session id to reply to. A message carries no owner authority: it never answers an ask or " +
 			"approves anything. If it cannot be delivered you get a line `[Message to #<id> not delivered: <reason>]`. " +
 			"Applied immediately.",
@@ -103,7 +94,7 @@ func NewSendToSession(sessionEnv func() string, deps SessionDeps) *Tool {
 			if err != nil {
 				return err
 			}
-			_, err = sessionmsg.CheckTarget(ctx, d, deps.live(), from, a.SessionID)
+			_, err = sessionmsg.CheckTarget(ctx, d, from, a.SessionID)
 			return refusalAsValidation(err)
 		},
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
@@ -115,11 +106,14 @@ func NewSendToSession(sessionEnv func() string, deps SessionDeps) *Tool {
 			if err != nil {
 				return nil, err
 			}
-			id, state, err := sessionmsg.Send(ctx, d, deps.live(), from, a.SessionID, a.Text)
+			res, err := sessionmsg.Send(ctx, d, deps.runs, from, a.SessionID, a.Text)
 			if err != nil {
 				return nil, refusalAsValidation(err)
 			}
-			out := map[string]any{"message_id": id, "state": state}
+			out := map[string]any{"message_id": res.ID, "state": res.State}
+			if res.Reason != "" {
+				out["reason"] = res.Reason
+			}
 			deps.queued(out)
 			return out, nil
 		},

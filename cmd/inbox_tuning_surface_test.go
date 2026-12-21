@@ -153,7 +153,9 @@ func TestTrustSurfaces_InboxTuningOnlyForMainTools(t *testing.T) {
 }
 
 // TestBuildToolRegistry_NoRetryToolsMatchFixture pins the real registry's
-// NoRetry tools to internal/tools/testdata/no_retry_tools.json, which the
+// NoRetry tools plus the retired ones (tools.RetiredTools: an old failed row
+// of a removed tool shows Dismiss, not Retry) to
+// internal/tools/testdata/no_retry_tools.json, which the
 // Swift sets (ChatWire ChatAgentAction.noRetryTools, WatchtowerInterface
 // InboxApprovalModel.noRetryTools) read in their own tests, so none drifts.
 func TestBuildToolRegistry_NoRetryToolsMatchFixture(t *testing.T) {
@@ -168,8 +170,50 @@ func TestBuildToolRegistry_NoRetryToolsMatchFixture(t *testing.T) {
 			got = append(got, tl.Name)
 		}
 	}
+	got = append(got, tools.RetiredTools()...)
 	slices.Sort(got)
 	raw, err := os.ReadFile("../internal/tools/testdata/no_retry_tools.json")
+	require.NoError(t, err)
+	var want []string
+	require.NoError(t, json.Unmarshal(raw, &want))
+	assert.Equal(t, want, got)
+}
+
+// TestBuildToolRegistry_RetiredToolsStayUnregistered: the retired names stay
+// in the NoRetry contract only; the real registry never registers one, so
+// nothing can call it and Apply refuses its old rows.
+func TestBuildToolRegistry_RetiredToolsStayUnregistered(t *testing.T) {
+	database, err := db.Open(":memory:")
+	require.NoError(t, err)
+	database.SetMaxOpenConns(1)
+	defer database.Close()
+	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, database)
+	require.Len(t, tools.RetiredTools(), 10)
+	for _, name := range tools.RetiredTools() {
+		_, ok := reg.Get(name)
+		assert.False(t, ok, "%s is retired and must stay unregistered", name)
+	}
+}
+
+// TestBuildToolRegistry_SessionAppliedToolsMatchFixture pins the real
+// registry's AppliedBySession tools to internal/tools/testdata/
+// session_applied_tools.json, which db.SessionAppliedTools and the Swift sets
+// (ChatWire ChatAgentAction.sessionAppliedTools, WatchtowerInterface
+// InboxApprovalModel.sessionAppliedTools) are checked against.
+func TestBuildToolRegistry_SessionAppliedToolsMatchFixture(t *testing.T) {
+	database, err := db.Open(":memory:")
+	require.NoError(t, err)
+	database.SetMaxOpenConns(1)
+	defer database.Close()
+	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, database)
+	var got []string
+	for _, tl := range reg.All() {
+		if tl.AppliedBySession {
+			got = append(got, tl.Name)
+		}
+	}
+	slices.Sort(got)
+	raw, err := os.ReadFile("../internal/tools/testdata/session_applied_tools.json")
 	require.NoError(t, err)
 	var want []string
 	require.NoError(t, json.Unmarshal(raw, &want))

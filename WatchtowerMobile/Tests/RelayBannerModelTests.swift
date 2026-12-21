@@ -34,13 +34,15 @@ final class RelayBannerModelTests: XCTestCase {
         request: TransportRequestRecord? = nil,
         pressRefusal: TransportRequestRefusal? = nil,
         lastUpdate: Date? = nil,
+        lastSeen: Date? = nil,
         macName: String = "Work Mac"
     ) throws -> RelayBannerModel? {
         RelayBannerModel.banner(
             availability: try availability ?? available(), phase: phase, unconfirmedPurchase: unconfirmed,
             updateRequired: updateRequired, wasPaying: wasPaying, route: route, relayOnly: relayOnly,
             hubOnRelayAt: hubOnRelayAt, unansweredSince: unansweredFor.map { now.addingTimeInterval(-$0) },
-            request: request, pressRefusal: pressRefusal, lastUpdate: lastUpdate, macName: macName, now: now
+            request: request, pressRefusal: pressRefusal,
+            heartbeat: lastUpdate.map { .stamped(lastSeen ?? $0, dataAt: $0) }, macName: macName, now: now
         )
     }
 
@@ -183,7 +185,7 @@ final class RelayBannerModelTests: XCTestCase {
             availability: try available(), phase: .paying(grace: false, macs: []), unconfirmedPurchase: false, updateRequired: false,
             wasPaying: true, route: session.route, relayOnly: false, hubOnRelayAt: session.hubOnRelayAt,
             unansweredSince: session.relayUnansweredSince, request: session.transportRequest, pressRefusal: nil,
-            lastUpdate: nil, macName: "Work Mac", now: bed.clock.now
+            heartbeat: nil, macName: "Work Mac", now: bed.clock.now
         ))
         XCTAssertEqual(offer.actions, [.switchToICloud], "an hour in, it offers")
         XCTAssertNil(try bed.row()?.link.transportRequest, "and has asked nothing")
@@ -601,6 +603,9 @@ final class RelayBannerModelTests: XCTestCase {
         let clock = RecordingsFormat(calendar: .current, now: now).when(yesterday)
         XCTAssertEqual(try banner(hubOnRelayAt: now, lastUpdate: yesterday)?.secondLine, "Last update from Work Mac: \(clock)")
         XCTAssertNil(try banner(hubOnRelayAt: now, lastUpdate: nil)?.secondLine)
+        // #2771: the Mac seen a moment ago by its mailbox stamp; the update is still yesterday's.
+        XCTAssertEqual(
+            try banner(hubOnRelayAt: now, lastUpdate: yesterday, lastSeen: now)?.secondLine, "Last update from Work Mac: \(clock)")
     }
 
     func testThePhaseDecidesWhetherSubscribeIsTrue() throws {

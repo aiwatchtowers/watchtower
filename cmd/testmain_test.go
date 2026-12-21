@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,10 +17,13 @@ import (
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/aiconsent/aiconsenttest"
 	"watchtower/internal/auditlog"
+	"watchtower/internal/browserwire"
+	"watchtower/internal/browserwire/wiretest"
 	"watchtower/internal/calendar"
 	"watchtower/internal/chat/listenstub"
 	"watchtower/internal/codex"
 	"watchtower/internal/db"
+	"watchtower/internal/dbkey"
 	"watchtower/internal/devpack"
 	"watchtower/internal/externalmcp"
 	"watchtower/internal/extract"
@@ -70,6 +74,14 @@ func TestMain(m *testing.M) {
 	auditlog.SetSinkForTest(func(string) {})
 	// Background AI reads allowed unless a test injects a consent reader.
 	aiconsenttest.AllowByDefault()
+	// No cmd test (nor the test binary run as the CLI) reaches the real
+	// Keychain: no key source unless a test installs a fake store
+	// (withTestKeyStore), so every file a test creates stays plaintext.
+	keyStore = func() *dbkey.Store { return nil }
+	// No cmd test runs the real claude or codex through the workbench
+	// install/removal runner: a test that needs them sets its own fake;
+	// one that forgets gets this error instead of the machine's CLI.
+	workbenchCommandRunner = refuseAgentCLIRunner
 	// The `ai session --listen` stand-in (sync stop's chat tests).
 	if os.Getenv(listenstub.Env) == "1" {
 		listenstub.Main()
@@ -93,6 +105,13 @@ func TestMain(m *testing.M) {
 		if os.Getenv(trustTestPeerEnv) == "1" {
 			ownerconfirm.VerifyPeer = func(context.Context, int) error { return nil }
 		}
+		// The browser call tests' Desktop is their fake, which no signature
+		// check would pass (test binary only).
+		if sock := os.Getenv(testBrowserSockEnv); sock != "" {
+			browserDial = func(ctx context.Context, _ string, h browserwire.Hello) (*browserwire.Client, error) {
+				return wiretest.DialSock(ctx, sock, h)
+			}
+		}
 		// The source-guard Execute test's policy (test binary only; the
 		// shipped CLI reads managed preferences alone).
 		if raw := os.Getenv(testPolicyEnv); raw != "" {
@@ -102,6 +121,16 @@ func TestMain(m *testing.M) {
 				os.Exit(1)
 			}
 			policy.SetReaderForTesting(func() map[string]any { return forced })
+		}
+		// The clock a console turn's compose reads (orchestratorTurnNow),
+		// fixed to stand for a slow compose (test binary only).
+		if raw := os.Getenv(orchestratorTurnNowEnv); raw != "" {
+			at, err := time.Parse(time.RFC3339, raw)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "testmain: %s: %v\n", orchestratorTurnNowEnv, err)
+				os.Exit(1)
+			}
+			orchestratorTurnNow = func() time.Time { return at }
 		}
 		// A composed Tune turn's wait for its turn lock (2 s shipped): the
 		// busy tests answer at once (test binary only).
@@ -123,6 +152,39 @@ func TestMain(m *testing.M) {
 				}
 				defer d.Close()
 				if _, err := d.Exec(`DELETE FROM chat_conversations WHERE id = ?`, aiFlagConversation); err != nil {
+					fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
+					os.Exit(1)
+				}
+			}
+		}
+		// The waiting-daemon test's CLI: a Keychain that stays locked
+		// (test binary only).
+		if os.Getenv(lockedKeychainEnv) == "1" {
+			kc := newFakeKeychain()
+			kc.Fail("GetWrapped", dbkey.ErrLocked)
+			s := dbkey.NewStore(kc)
+			keyStore = func() *dbkey.Store { return s }
+		}
+		// The chat's leaf moved after compose, before the start commit.
+		if leaf := os.Getenv(composeLeafBeforeStartEnv); leaf != "" {
+			composeBeforeStartHook = func() {
+				d, err := db.Open(aiFlagDBPath)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
+					os.Exit(1)
+				}
+				defer d.Close()
+				if _, err := d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`,
+					leaf, aiFlagConversation); err != nil {
+					fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
+					os.Exit(1)
+				}
+			}
+		}
+		// A Watchman note written after compose, before the start commit.
+		if os.Getenv(composeNoteBeforeStartEnv) == "1" {
+			composeBeforeStartHook = func() {
+				if err := writeTestNote(aiFlagDBPath, aiFlagConversation); err != nil {
 					fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
 					os.Exit(1)
 				}
@@ -172,6 +234,9 @@ func TestMain(m *testing.M) {
 	// No cmd test may spawn a real spare worktree prep (the test binary is
 	// the executable); the spare tests run the command in process.
 	workbenchSpareSpawn = func(int64, string) error { return nil }
+	// No cmd test asks the machine's earlier darwin session hosts (#3134);
+	// the tests of that union stub it themselves.
+	cleanupLegacyLive = func(context.Context) ([]int64, error) { return nil, nil }
 	spareStartDelay = 0
 	spareBackground = func(bool) {}
 	// No git a cmd test starts may leave maintenance writing into a
@@ -298,4 +363,55 @@ func removeTestHome(home string) error {
 		names = append(names, e.Name())
 	}
 	return fmt.Errorf("%s still holds %v (%v)", home, names, err)
+}
+
+// refuseAgentCLIRunner is the package's default workbenchCommandRunner under
+// test: claude and codex are refused, anything else (git) runs. The
+// refusal wraps exec.ErrNotFound, so a test sees what a CI runner without
+// the CLI gives it.
+func refuseAgentCLIRunner(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+	if base := filepath.Base(name); base == "claude" || base == "codex" {
+		return nil, fmt.Errorf("a cmd test ran the real %s %v (set a fake workbenchCommandRunner): %w", base, args, exec.ErrNotFound)
+	}
+	return execCommandRunner(ctx, dir, name, args...)
+}
+
+// The guard refuses as a machine without the CLI would (fix round 4,
+// item 7): callers that treat a missing claude as "not installed" see the
+// same error here as on CI.
+func TestRefuseAgentCLIRunnerIsNotFound(t *testing.T) {
+	for _, name := range []string{"claude", "/usr/local/bin/codex"} {
+		_, err := refuseAgentCLIRunner(context.Background(), t.TempDir(), name, "mcp", "get", "x")
+		if !errors.Is(err, exec.ErrNotFound) {
+			t.Fatalf("%s: %v does not wrap exec.ErrNotFound", name, err)
+		}
+	}
+}
+
+// writeTestNote writes a system note into conv and links it under the leaf in
+// the same transaction, as the Watchman note writers do.
+func writeTestNote(path string, conv int64) error {
+	d, err := db.Open(path)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.Exec(`INSERT INTO chat_messages (conversation_id, role, text, status, created_at, turn_id)
+		VALUES (?, 'system', 'watchman note', 'complete', 9, 'note')`, conv)
+	if err != nil {
+		return err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	if err := db.LinkChatRowTx(tx, conv, id, nil); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

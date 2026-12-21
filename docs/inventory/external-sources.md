@@ -125,8 +125,8 @@ spools an image only to `<WorkspaceDir>/tmp/media` (0700), removes it before
 the item's result is written on every path (panics included), sweeps stale
 files at the start of each run, and stores only text in `media_items`
 (title, description, image text, keys, the locator and an error class from
-`db.MediaErrorClasses` — never a URL, query, header or body); a fetched web
-page is read in memory and never stored. Guards added:
+`db.MediaErrorClasses` — never a URL, query, header or body). Since
+2026-12-10 no web page is fetched at all (KB-04 in `knowledge-search.md`). Guards added:
 `TestEXT03_MediaItemsHoldNoBytes` (`internal/extsync/ext03_contract_test.go`:
 a Confluence sync recording an image attachment and its inline image, then
 media passes that download and describe it; no `media_*` column holds the
@@ -146,13 +146,14 @@ AI-specific package: not `internal/jira`, `internal/confluence`,
 directly or transitively. Provider behavior comes in through interfaces
 (`Fetcher`, `Extractor`) and cross-source links through the injected
 `Options.Relink` (cmd wires `doclinks.LinkConfluenceDoc`; nil = no links).
-Since 2026-10-25 the images and links of a page (`Item.Media`, `MediaRef`)
-and an image attachment's own image are recorded through the injected
+Since 2026-10-25 the images of a page (`Item.Media`, `MediaRef`; attachment
+images only since 2026-12-10 — a link or an external `ri:url` image is never
+named, KB-04) and an image attachment's own image are recorded through the injected
 `Options.Media` (`MediaRecorder`, run inside the item's write transaction;
 cmd wires `media.ConfluenceRecorder`; nil = no media), so the engine does
-not import `internal/media` either. `internal/confluence` reads the link
-rules from the leaf `internal/media/linkrule` only, never the media
-pipeline.
+not import `internal/media` either. `internal/confluence` imports no
+`internal/media` package at all (the leaf `linkrule` included since
+2026-12-10, when the converter stopped naming links).
 The Jira key pattern lives in the dependency-free `internal/jirakey`, which
 `internal/jira` re-exports, so the linker does not pull the AI stack either.
 
@@ -163,7 +164,9 @@ their subpackages, `internal/media` included since 2026-10-25) appears; a
 scan floor requires `internal/db` in the list so an empty or failed listing
 cannot pass. Supporting: `TestConfluence_DoesNotImportMediaPipeline`
 (`internal/confluence/deps_test.go`, transitive walk: no `internal/media`
-package but `linkrule`, no `digest`/`codex`/`kb`) and `TestLinkrule_IsLeaf`.
+package of any kind, no `digest`/`codex`/`kb`; a scan floor requires the
+direct imports `internal/extsync` and `internal/jira`, so an empty walk cannot
+pass) and `TestLinkrule_IsLeaf`.
 
 ## EXT-05 — Confluence writes are approved, versioned and bounded
 
@@ -307,6 +310,8 @@ source: it is registered in the KB contract tests (`kbSourceTables` lists
 every Confluence hit's `link` is the page or attachment URL.
 
 ## Changelog
+
+- 2026-12-10 (no-link-fetch, board #1251, spec `docs/superpowers/specs/2026-12-10-no-link-fetch-design.md`, owner approved in ask #1168): no contract change, a supporting guard stricter. Confluence page media are attachment images only (KB-04 in `knowledge-search.md`: links and external `ri:url` images are never named), so `internal/confluence` no longer imports `internal/media/linkrule`; `TestConfluence_DoesNotImportMediaPipeline` now forbids every `internal/media` package and gained a scan floor. EXT-03's extension drops the fetched-page sentence. No guard relaxed.
 
 - 2026-10-25 (images and links become knowledge, board #907, spec `docs/superpowers/specs/2026-10-25-media-knowledge-design.md`, **EXT-03 and EXT-04 extended, owner approved in asks #576 (spec), #590 (security decisions) and #594 (plan)**): EXT-03 covers every source's images through the media pass (temp files under `tmp/media` only, text and error classes only in `media_items`); EXT-04 gains the `Options.Media` seam and `internal/media` joins the forbidden list. Confluence pages now list their `ac:image` and `a href` (`Item.Media`; `MediaUnread` keeps recorded media when the body fell back to a text strip) and an image attachment version is described again (`attachment:v<N>`). Guards added: `TestEXT03_MediaItemsHoldNoBytes`, the `media_*` scan in `TestEXT03_BinariesNeverPersisted`, the `internal/media` entry in `TestEXT04_EngineImportsNoLinkOrAIPackages`, `TestConfluence_DoesNotImportMediaPipeline`, `TestEngine_RecordsPageMediaInWriteTx`, `TestEngine_MediaUnreadKeepsRecordedMedia`, `TestConfluenceRecorder_NewAttachmentVersionRedescribed`. No guard relaxed. Feature note: `docs/features/media-knowledge.md`.
 

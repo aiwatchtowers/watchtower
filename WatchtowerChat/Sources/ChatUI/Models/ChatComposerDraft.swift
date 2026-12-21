@@ -15,6 +15,9 @@ public struct ChatComposerDraft: Equatable {
     /// How many of those are the message's own frozen set, put back ahead of the shell's staged files when it returns
     /// (a queued message; 0 for a field): the shell tells files staged since from its own.
     public var frozenFileCount: Int
+    /// The keys of those frozen sets (`ChatShellFiles.key`): the shell finds exactly the files each put back, also when
+    /// one was already gone and put back none.
+    public var frozenFileKeys: [String]
     /// The `client_key` of a send the engine may have taken, while the draft is exactly that message: a Send of it
     /// (in any composer that absorbs it into an empty field) repeats the key, never starting a second turn.
     public var clientKey: String?
@@ -27,6 +30,7 @@ public struct ChatComposerDraft: Equatable {
         skill: String? = nil,
         hasShellFiles: Bool = false,
         frozenFileCount: Int = 0,
+        frozenFileKeys: [String] = [],
         clientKey: String? = nil
     ) {
         self.text = text
@@ -36,6 +40,7 @@ public struct ChatComposerDraft: Equatable {
         self.skill = skill
         self.hasShellFiles = hasShellFiles
         self.frozenFileCount = frozenFileCount
+        self.frozenFileKeys = frozenFileKeys
         self.clientKey = clientKey
     }
 
@@ -61,6 +66,7 @@ public struct ChatComposerDraft: Equatable {
             skill: mergedSkill,
             hasShellFiles: hasShellFiles || later.hasShellFiles,
             frozenFileCount: frozenFileCount + later.frozenFileCount,
+            frozenFileKeys: frozenFileKeys + later.frozenFileKeys,
             clientKey: keyed.flatMap { $0.skill == mergedSkill ? $0.clientKey : nil }
         )
     }

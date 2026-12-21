@@ -117,7 +117,9 @@ func (d *Daemon) phaseWaitingForMe(ctx context.Context) {
 		d.cancelQueuedBuiltinRuns(waitingForMeID, time.Now())
 		return
 	}
-	d.ensureBuiltinsSwept()
+	if !d.builtinsReady() {
+		return
+	}
 	d.waitingSeen = ""
 	for _, o := range d.builtins.RunSlot(ctx, builtin.SlotWaitingForMe) {
 		switch {
@@ -222,11 +224,29 @@ func (d *Daemon) builtinOn(id string) bool {
 }
 
 // ensureBuiltinsSwept retries the start's sweep of the runs a previous
-// daemon left (sweepBuiltinRuns) before a slot, until it has succeeded.
+// daemon left (sweepBuiltinRuns) until it has succeeded: before a slot, and
+// at the automations executor's first held lease check (AutomationsWriter).
+// The two callers are serialised, so a slot never starts while a sweep
+// that could end its run is still running.
 func (d *Daemon) ensureBuiltinsSwept() {
-	if !d.builtinsSwept {
+	if d.builtinsSwept.Load() {
+		return
+	}
+	d.builtinSweepMu.Lock()
+	defer d.builtinSweepMu.Unlock()
+	if !d.builtinsSwept.Load() {
 		d.sweepBuiltinRuns()
 	}
+}
+
+// builtinsReady runs the deferred sweep (ensureBuiltinsSwept) and reports
+// whether a built-in slot run may start: only once the sweep succeeded. A
+// slot whose sweep failed (a busy database, the lease lost in between) is
+// skipped this cycle and retried at the next; were it run, a later sweep
+// (the executor's held check) would end it as left by a previous daemon.
+func (d *Daemon) builtinsReady() bool {
+	d.ensureBuiltinsSwept()
+	return d.builtinsSwept.Load()
 }
 
 // phaseWatchSlot is the custom-track slot, where phaseCustomTrackScan ran.
@@ -248,7 +268,9 @@ func (d *Daemon) phaseWatchSlot(ctx context.Context) {
 	if d.builtins == nil || d.customTracksPipe == nil {
 		return
 	}
-	d.ensureBuiltinsSwept()
+	if !d.builtinsReady() {
+		return
+	}
 	d.builtins.RunWatchSlot(ctx, builtin.NewWatchGate(d.db, d.customTracksPipe, d.logger))
 }
 
@@ -263,11 +285,12 @@ func (d *Daemon) phaseWatchSlot(ctx context.Context) {
 // slot still runs (it gates itself, and a queued Run Now still runs).
 func (d *Daemon) phaseTrackMyThreads(ctx context.Context, now time.Time, aiOK bool) {
 	if d.builtinOn(trackMyThreadsID) {
-		d.ensureBuiltinsSwept()
-		start := time.Now()
-		for _, o := range d.builtins.RunSlot(ctx, builtin.SlotTracks) {
-			if o.BuiltinID == trackMyThreadsID && slotRunFailed(o) {
-				d.noteTracksFailedAttempt(start)
+		if d.builtinsReady() {
+			start := time.Now()
+			for _, o := range d.builtins.RunSlot(ctx, builtin.SlotTracks) {
+				if o.BuiltinID == trackMyThreadsID && slotRunFailed(o) {
+					d.noteTracksFailedAttempt(start)
+				}
 			}
 		}
 	} else {
@@ -291,7 +314,9 @@ func (d *Daemon) phaseIdeaFinder(ctx context.Context) {
 		d.aiPhase(ctx, "ideas", d.phaseIdeas)
 		return
 	}
-	d.ensureBuiltinsSwept()
+	if !d.builtinsReady() {
+		return
+	}
 	start := time.Now()
 	for _, o := range d.builtins.RunSlot(ctx, builtin.SlotIdeas) {
 		if o.BuiltinID == ideaFinderID && slotRunFailed(o) {
@@ -349,7 +374,8 @@ func (d *Daemon) tracksFailedAttempt() time.Time {
 // (the legacy dispatcher) and claims as before. Active and confirmed, each
 // claimed command is composed by the built-in's recipe (reactionDispatcher).
 // Active but not confirmed, or stopped by the daemon (AUTO-08), or with its
-// row unreadable, the pass still seeds and publishes reaction events but
+// row unreadable, or before the built-in sweep succeeded (builtinsReady),
+// the pass still seeds and publishes reaction events but
 // claims nothing, so those reactions dispatch once it can run again.
 func (d *Daemon) setReactionDispatch() {
 	p := d.reactionCmdPipe
@@ -358,7 +384,13 @@ func (d *Daemon) setReactionDispatch() {
 		p.SetDispatchPaused(false)
 		return
 	}
-	d.ensureBuiltinsSwept()
+	if !d.builtinsReady() {
+		// The sweep failed (it logged why): no dispatch run starts while a
+		// later sweep could end it; claimed nothing, retried next poll.
+		p.SetDispatcher(nil)
+		p.SetDispatchPaused(true)
+		return
+	}
 	a, err := d.db.GetBuiltinAutomation(reactionsID)
 	if err != nil {
 		d.logger.Printf("reaction-commands: reading the Reactions automation, claiming nothing this poll: %v", err)

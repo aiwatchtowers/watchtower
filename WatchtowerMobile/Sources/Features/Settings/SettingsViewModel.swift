@@ -75,7 +75,7 @@ struct SettingsSnapshot: Equatable {
         let versions = try store.kindVersions(kinds, from: db)
         var snapshot = Self()
         snapshot.heartbeat = try cache.value(HeartbeatPayload.recordName, version: versions[.heartbeat] ?? 0) {
-            try decode(HeartbeatPayload.self, recordName: HeartbeatPayload.recordName, store: store, from: db)
+            try ReplicaStore.heartbeat(from: db, store: store)
         }
         if let deviceID {
             let recordName = SliceKind.deviceGrant.recordName(id: deviceID)

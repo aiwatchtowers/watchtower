@@ -199,8 +199,9 @@ func TestWatchmanStatus_JSONKeysPinned(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &raw))
 	require.Len(t, raw.Workbenches, 1)
-	assert.Equal(t, []string{"analytics_on", "backtest", "enabled_at", "estimate", "last_done", "learning", "name", "precedents",
+	assert.Equal(t, []string{"analytics_on", "backtest", "enabled_at", "estimate", "instruction", "last_done", "learning", "name", "precedents",
 		"running", "sleep_window", "sleep_window_pinned", "sources", "workbench"}, mapKeys(raw.Workbenches[0]))
+	assert.Equal(t, `""`, string(raw.Workbenches[0]["instruction"]))
 	assert.Equal(t, "null", string(raw.Workbenches[0]["enabled_at"]))
 	assert.Equal(t, "null", string(raw.Workbenches[0]["learning"]))
 	var est map[string]json.RawMessage
@@ -237,7 +238,7 @@ func TestWatchmanStatus_JSONKeysPinned(t *testing.T) {
 	assert.Equal(t, []string{"done", "written"}, mapKeys(src["ask"]))
 
 	// An armed session: its row carries the session's own instruction.
-	s1, _ := armSession(t, wb, "claude", nil, false)
+	s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
 	_, out, err = armCLI(t, "arm", "--session", strconv.FormatInt(s1, 10), "--instructions-file", instructionFile(t, "ship task 3 only"))
 	require.NoError(t, err, out)
 	out, err = runWatchman(t, "status", "--json")

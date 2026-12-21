@@ -195,6 +195,7 @@ func TestOwnerTurns_InlineDeliveryBesideDraftLeftOut(t *testing.T) {
 		userStr("u8", `Watchman decided "drop the legacy cache now?" as "yes" while I was away. My correction: keep the legacy cache`),
 		userStr("u9", `Watchman decided "a?" while I was away. My correction: x Watchman decided "b?" while I was away. My correction: y`),
 		userStr("u10", "[Message to #release] ship it"),
+		userStr("u11", draft+"[Message from the project's Watchman chat]\ndrop the legacy cache now"),
 	))
 	turns, missing, err := OwnerTurns([]Conversation{{AgentSessionID: "c1", Path: path}})
 	require.NoError(t, err)

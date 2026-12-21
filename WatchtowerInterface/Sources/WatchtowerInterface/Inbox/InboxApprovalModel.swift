@@ -53,7 +53,11 @@ public struct InboxApprovalModel: Equatable, Sendable {
         } else {
             approveNote = grants.permissions ? nil : TowerText.approveOnTheMac
         }
-        canReject = pending && decidable
+        // A failed row that waits on a Retry closes with Reject too (board #1237, Go `Registry.Reject`); Reject
+        // needs no grant.
+        let tool = card.approval?.tool ?? ""
+        let failureRejectable = failed && !Self.noRetryTools.contains(tool) && !Self.sessionAppliedTools.contains(tool)
+        canReject = (pending || failureRejectable) && decidable
         canRetry = failed && mayDecide && card.approval?.superseded != true && decidable
             && !Self.noRetryTools.contains(card.approval?.tool ?? "")
         let editable = card.approval?.editOnMac == true && pending
@@ -66,7 +70,20 @@ public struct InboxApprovalModel: Equatable, Sendable {
     /// a failed row of these tools offers no Retry and the tower refuses one; it offers Dismiss with "Ask Tune to
     /// propose it again." (propose_inbox_route, FOLDER-02). builtin_tool_call (a chat's built-in call, #2595) is
     /// never re-run either: the chat that held it is gone.
-    public static let noRetryTools: Set<String> = ["builtin_tool_call", "propose_inbox_route"]
+    /// The Watchman chat's three (`internal/watchmangoal`) are proposed again in that chat; the goal chat's session
+    /// writes (`internal/orchestrator`) are asked again in that chat. The project console's ten tools are retired (#3058,
+    /// Go `tools.RetiredTools`): nothing can call them, and they stay here so an old failed row shows Dismiss, not a
+    /// Retry the tower refuses.
+    public static let noRetryTools: Set<String> = [
+        "add_hard_limit", "answer_ask", "artifact_edit", "builtin_tool_call", "close_session", "hand_over",
+        "message_session", "move_target", "propose_inbox_route", "restart_session", "set_board_columns", "set_goal", "set_instructions",
+        "set_project_goal", "set_watchman_setting", "start_project_session", "stop_session", "take_back", "undo",
+        "watchman_agent_line", "watchman_goal_set", "watchman_instruction_set"
+    ]
+
+    /// Go `Tool.AppliedBySession` (`internal/tools/testdata/session_applied_tools.json`; ChatWire's
+    /// `ChatAgentAction.sessionAppliedTools`): a failed call is its session's or Dismiss's, never Reject's.
+    public static let sessionAppliedTools: Set<String> = ["claude_ai_connector_call", "builtin_tool_call"]
 
     /// `target` of `card`: a native card's own id, else `a<Approval.actionID>`.
     public static func target(of card: Card) -> String? {

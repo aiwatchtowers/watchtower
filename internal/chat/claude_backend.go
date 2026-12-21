@@ -13,12 +13,16 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
+	"watchtower/internal/agentbrowser"
+	"watchtower/internal/aiconsent"
+	"watchtower/internal/chatdir"
 	"watchtower/internal/claude"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/logredact"
@@ -65,10 +69,18 @@ type ClaudeOptions struct {
 	// built-in that touches files or runs commands never starts without
 	// one (sandboxRequired).
 	Sandbox *ChildSandbox
+	// ForwardHelpers makes the CLI print the lines of a turn's helpers
+	// (sub-agents) too, and keeps every helper inside its turn: the main
+	// chat's warm session only. A CLI that does not know the flag runs
+	// without it (forwardRejected).
+	ForwardHelpers bool
 	// Notice, when set, is the first text of the session's first turn (a
 	// machine without the file sandbox: ai.SandboxlessNotice).
 	Notice string
-	Env    []string // extra environment (tests)
+	// ConversationID is the chat's row id, handed to the child as
+	// agentbrowser.ChatEnv; 0 = none.
+	ConversationID int64
+	Env            []string // extra environment (tests)
 	// Replay renders the history before turnID (BuildReplaySteps output; ""
 	// when there is none). The first turn of every child is prefixed with it:
 	// no Claude session is stored (--no-session-persistence, #604 G11), so a
@@ -188,9 +200,9 @@ type claudeProc struct {
 	stderr    *boundedBuffer
 	served    bool // a turn's message was sent to this child (under b.mu)
 	// interruptDone (under b.mu) is closed once Cancel's interrupt write to
-	// this child returned — written, or failed because the child is gone (a
-	// child that stopped reading fails it once the grace timer kills it). The
-	// next turn's message waits for it, so a late interrupt never reaches the
+	// this child returned — written, or failed and the child is gone (the
+	// grace timer kills a child that stopped reading, whatever turn runs by
+	// then). The next turn waits for it, so a late interrupt never reaches the
 	// child after that message and interrupts the new turn. Nil: none sent.
 	interruptDone chan struct{}
 	sessionID     atomic.Value // string: the latest session id the child reported (see noteSessionID)
@@ -201,6 +213,11 @@ type claudeProc struct {
 	// read, an over-long protocol line); exitOutcome turns it into the
 	// turn's failure.
 	readErr atomic.Value
+	// forwards says the child got forwardHelpersFlag, binary is the CLI it
+	// runs, spoke is set at its first stdout line (forwardRejected).
+	forwards bool
+	binary   cliBinary
+	spoke    atomic.Bool
 }
 
 // readError is what claudeProc.readErr holds.
@@ -329,7 +346,10 @@ func NewClaudeBackend(opts ClaudeOptions) Backend {
 		if gopts.WorkDir == "" {
 			gopts.WorkDir = opts.WorkDir // the child's cwd (defaulted above), recorded on built-in cards
 		}
-		b.gate, b.gateErr = newGate(gopts, turnID, opts.Warn)
+		gopts.Helper = b.tr.HelperByAgent
+		if b.gate, b.gateErr = newGate(gopts, turnID, opts.Warn); b.gate != nil {
+			b.gate.helperCall = b.tr.helperCall
+		}
 	}
 	if opts.ClaudeAI.On {
 		b.statusWaits = map[string]chan mcpStatusAnswer{}
@@ -369,6 +389,9 @@ func claudeArgs(o ClaudeOptions, promptFile, mcpFile string) []string {
 		// denied silently (#2595: every Claude chat child; a session without
 		// a gate denies each request, routeControl).
 		"--permission-prompt-tool", "stdio"}
+	if o.ForwardHelpers {
+		args = append(args, forwardHelpersFlag)
+	}
 	if !o.ClaudeAI.On {
 		// Only the servers in --mcp-config (watchtower + Quick Connections):
 		// never the owner's claude.ai connectors or other auto-loaded servers.
@@ -399,13 +422,37 @@ func claudeArgs(o ClaudeOptions, promptFile, mcpFile string) []string {
 }
 
 // claudeEnv is the child's environment: this process's, a PATH that finds
-// the CLI's own helpers, the shell kept in the start folder
+// the CLI's own helpers (only its absolute entries: a relative one would
+// run a file of a cd folder, #2874), the shell kept in the start folder
 // (claude.KeepStartFolderEnv), the claude.ai mode values, then the extra
-// ClaudeOptions.Env (a later entry of a key wins).
+// ClaudeOptions.Env (a later entry of a key wins), all without any of
+// claude.GatedChildEnvDrop (CDPATH, GREP_OPTIONS, MAGIC, POSIXLY_CORRECT),
+// so a leading cd and the programs after it run as the Bash gate read them,
+// and with GIT_OPTIONAL_LOCKS=0 (git never refreshes .git/index). With
+// ForwardHelpers the CLI runs no helper in the background: one that outlived
+// its turn would have no answer to report to, so the owner's own value of
+// that variable loses. Last comes the chat's own agentbrowser.ChatEnv, which
+// names it to the CLI verbs it runs ("watchtower browser …"): an inherited
+// one is dropped, and so is a terminal session's id, which those verbs would
+// act as (#3215).
 func claudeEnv(o ClaudeOptions) []string {
-	env := append(os.Environ(), "PATH="+claude.RichPATH(), claude.KeepStartFolderEnv)
+	env := append(os.Environ(), providers.ChildAPIKeyEnv("claude")...)
+	env = append(env, "PATH="+claude.AbsolutePATH(claude.RichPATH()), claude.KeepStartFolderEnv)
 	env = append(env, claudeAIEnv(o.ClaudeAI)...)
-	return append(env, o.Env...)
+	drop := slices.Concat(claude.GatedChildEnvDrop,
+		[]string{"GIT_OPTIONAL_LOCKS", agentbrowser.ChatEnv, aiconsent.TerminalSessionEnv})
+	if o.ForwardHelpers {
+		drop = append(drop, noBackgroundTasksEnv)
+	}
+	env = claude.WithoutEnv(append(env, o.Env...), drop)
+	if o.ForwardHelpers {
+		env = append(env, noBackgroundTasksEnv+"=1")
+	}
+	env = append(env, claude.GitNoOptionalLocksEnv)
+	if o.ConversationID > 0 {
+		env = append(env, agentbrowser.ChatEnv+"="+strconv.FormatInt(o.ConversationID, 10))
+	}
+	return env
 }
 
 // Start spawns the warm process.
@@ -636,7 +683,13 @@ func (b *claudeBackend) spawnLocked() (*claudeProc, error) {
 		mcpPath = viaFD(b.opts.MCPConfig)
 	}
 	promptPath = viaFD(b.opts.SystemPrompt)
-	name, args := b.opts.Binary, claudeArgs(b.opts, promptPath, mcpPath)
+	opts := b.opts
+	var binary cliBinary
+	if opts.ForwardHelpers {
+		binary = statCLI(opts.Binary)
+		opts.ForwardHelpers = !noForwardFlag.has(binary)
+	}
+	name, args := opts.Binary, claudeArgs(opts, promptPath, mcpPath)
 	sandbox := b.opts.Sandbox
 	if sandbox == nil {
 		sandbox = b.opts.ClaudeAI.Sandbox
@@ -673,6 +726,7 @@ func (b *claudeBackend) spawnLocked() (*claudeProc, error) {
 		events: make(chan Event, 256), exited: make(chan struct{}), outDone: make(chan struct{}),
 		errDone: make(chan struct{}), stop: make(chan struct{}),
 		stderr: &boundedBuffer{limit: 64 << 10},
+		binary: binary, forwards: opts.ForwardHelpers,
 	}
 	go func() {
 		p.exitOK, p.exitState = child.wait()
@@ -685,6 +739,9 @@ func (b *claudeBackend) spawnLocked() (*claudeProc, error) {
 	}()
 	go b.read(p, child.stdout)
 	b.proc = p
+	if p.forwards {
+		go b.replaceRefusing(p)
+	}
 	if b.catalog != nil {
 		b.watchers.Add(1)
 		go b.watchConnectors(p)
@@ -750,6 +807,7 @@ func (b *claudeBackend) read(p *claudeProc, r io.ReadCloser) {
 			}
 			return
 		}
+		p.spoke.Store(true)
 		if !b.feedLine(p, line) {
 			return
 		}
@@ -888,6 +946,11 @@ func (b *claudeBackend) Turn(ctx context.Context, c Command, emit func(Event)) e
 	b.tr.SetTurnContext(ctx)
 	b.curTurn.Store(c.TurnID)
 	b.tr.startTurn()
+	// A Stop of the last turn may still be letting its calls go: it must not
+	// stop this turn's.
+	if err := b.awaitInterrupt(ctx); err != nil {
+		return err
+	}
 	b.gate.resume()
 	b.active.Store(true)
 	defer b.active.Store(false)
@@ -934,19 +997,34 @@ func (b *claudeBackend) attemptTurn(ctx context.Context, c Command, emit func(Ev
 	if err != nil {
 		return outcome{}, err
 	}
-	p, sent, err := b.send(ctx, line)
+	p, out, err := b.exchange(ctx, c.TurnID, line, emit)
+	if err == nil && out.kind == outcomeExited && forwardRejected(p) {
+		// The CLI refused to start and read nothing: the same message goes to
+		// a child without the flag, once (that child cannot refuse it).
+		p, out, err = b.exchange(ctx, c.TurnID, line, emit)
+	}
 	if err != nil {
 		return outcome{}, err
 	}
-	if !sent { // cancelled before the message reached the child
-		emit(Event{Type: EventTurnDone, TurnID: c.TurnID, Status: StatusInterrupted, SessionID: b.currentSession()})
-		return outcome{kind: outcomeDone}, nil
-	}
-	out := b.await(ctx, p, emit)
-	if withProject {
+	if withProject && p != nil {
 		b.settleProject(out)
 	}
 	return out, nil
+}
+
+// exchange sends one message line and relays the turn's events until an
+// outcome. A cancel that landed before the message reached the child ends the
+// turn as interrupted, with a nil child.
+func (b *claudeBackend) exchange(ctx context.Context, turnID string, line []byte, emit func(Event)) (*claudeProc, outcome, error) {
+	p, sent, err := b.send(ctx, line)
+	if err != nil {
+		return nil, outcome{}, err
+	}
+	if !sent {
+		emit(Event{Type: EventTurnDone, TurnID: turnID, Status: StatusInterrupted, SessionID: b.currentSession()})
+		return nil, outcome{kind: outcomeDone}, nil
+	}
+	return p, b.await(ctx, p, emit), nil
 }
 
 // exitedTerminal is the terminal event of a turn whose child exited without a
@@ -1145,6 +1223,7 @@ func (b *claudeBackend) ensureProcLocked() (*claudeProc, error) {
 		select {
 		case <-b.proc.exited:
 			sweep(b.proc)
+			forwardRejected(b.proc) // remembered: the spawn below leaves the flag out
 		default:
 			return b.proc, nil
 		}
@@ -1181,9 +1260,6 @@ func (b *claudeBackend) replayText(turnID string, current []Attachment) (string,
 // Turn has reached the child: the recorded flag then stops the message from
 // being sent at all (see send).
 func (b *claudeBackend) Cancel() error {
-	// A call waiting for the owner is denied and its row rejected (or
-	// expired, when approved but not yet claimed) before the interrupt.
-	b.gate.halt(false)
 	turn, _ := b.curTurn.Load().(string)
 	req, err := json.Marshal(map[string]any{
 		"type": "control_request", "request_id": "interrupt-" + turn,
@@ -1206,16 +1282,28 @@ func (b *claudeBackend) Cancel() error {
 		prev = p.interruptDone
 		done = make(chan struct{})
 		p.interruptDone = done
+		// Before the gate lets the waiting calls go: the CLI may report a
+		// denied call's helper, or the whole turn, as failed before the
+		// interrupt reaches it. Under b.mu, while the message is in flight:
+		// the mark never outlives this turn (startTurn clears it).
+		b.tr.MarkInterrupted()
 	}
 	b.mu.Unlock()
+	// A call waiting for the owner is denied and its row rejected (or
+	// expired, when approved but not yet claimed) before the interrupt.
+	b.gate.halt(false)
 	if done == nil {
 		return nil // nothing reached the child yet: send will not send it
 	}
-	b.tr.MarkInterrupted()
 	// The interrupt queues behind the message on writeLock, which may be stuck
 	// on a child that stopped reading, so it is written asynchronously; the
 	// grace timer below kills such a child, which also fails the writes. The
-	// next turn's message waits for done (awaitInterrupt).
+	// next turn waits for done (awaitInterrupt).
+	//
+	// settled goes to the first of the two: the finished write, or the timer
+	// that gives up on it. After a kill done closes only once the child is
+	// gone, so the next turn never goes to a dying one.
+	var settled atomic.Bool
 	go func() {
 		defer close(done)
 		if prev != nil {
@@ -1225,10 +1313,16 @@ func (b *claudeBackend) Cancel() error {
 			// stdin is gone: the child cannot be interrupted, only killed;
 			// the turn then ends as interrupted through the exit path.
 			killGroup(p)
+			<-p.exited
+		} else if !settled.CompareAndSwap(false, true) {
+			<-p.exited
 		}
 	}()
 	time.AfterFunc(b.opts.InterruptGrace, func() {
-		if t, _ := b.curTurn.Load().(string); t != turn || !b.active.Load() {
+		// A write still stuck costs the child, whatever turn runs: that turn
+		// waits for it.
+		stuck := settled.CompareAndSwap(false, true)
+		if t, _ := b.curTurn.Load().(string); !stuck && (t != turn || !b.active.Load()) {
 			return
 		}
 		select {
@@ -1339,16 +1433,7 @@ func (e *WorkDirError) Error() string {
 // since the session started). Unlike a *WorkDirError it is never Watchtower's
 // to delete: the owner restores access or reopens the chat. The session maps
 // it to "workbench_folder_unavailable" (retryable once access is back).
-type WorkbenchFolderError struct {
-	Dir string
-	Err error
-}
-
-func (e *WorkbenchFolderError) Error() string {
-	return fmt.Sprintf("The workbench folder %s is unavailable (%v): restore access to it, or reopen the chat.", e.Dir, e.Err)
-}
-
-func (e *WorkbenchFolderError) Unwrap() error { return e.Err }
+type WorkbenchFolderError = chatdir.FolderError
 
 // workDirErrorEvent maps a *WorkDirError or a *WorkbenchFolderError to the
 // protocol error event.

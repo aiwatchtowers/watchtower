@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	"watchtower/internal/aiconsent/aiconsenttest"
 	"watchtower/internal/auditlog"
 	"watchtower/internal/db"
 	"watchtower/internal/gittest"
@@ -20,6 +21,9 @@ import (
 // review tests create (see gittest.DisableBackgroundGit), and keeps the
 // read tests' audit lines out of the machine's unified log.
 func TestMain(m *testing.M) {
+	// Background AI allowed, as on an answered install: tests of the pause
+	// set their own state (aiconsenttest.Use).
+	aiconsenttest.AllowByDefault()
 	gittest.DisableBackgroundGit()
 	auditlog.SetSinkForTest(func(string) {})
 	if err := db.InitTestFileTemplate(); err != nil {

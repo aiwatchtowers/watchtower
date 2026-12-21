@@ -94,6 +94,22 @@ public enum CloudRecordFactory {
         )
     }
 
+    /// `assetFileURL` carries the image on the phone's upload; the hub's write-back passes nil.
+    public static func record(
+        for upload: WorkbenchUploadPayload,
+        modifiedAt: Date,
+        assetFileURL: URL?
+    ) throws -> CloudRecord {
+        CloudRecord(
+            recordName: upload.recordName,
+            zone: .relay,
+            kind: RelayRecordKind.workbenchUpload.rawValue,
+            modifiedAt: modifiedAt,
+            payload: try RelayCoder.makeEncoder().encode(upload),
+            assetFileURL: assetFileURL
+        )
+    }
+
     public static func record(for slice: SliceRecord) -> CloudRecord {
         CloudRecord(
             recordName: slice.recordName,

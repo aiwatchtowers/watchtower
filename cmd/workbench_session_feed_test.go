@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/agentlog"
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/sessionfeed"
 )
@@ -454,4 +455,39 @@ func TestWatchmanSessionFeed_LastDialogueLines(t *testing.T) {
 	assert.Equal(t, []string{"agent: on it"}, got)
 	_, err = watchmanSessionFeed(fx.database)(context.Background(), fx.session+99, 2)
 	require.Error(t, err)
+}
+
+// The judge's test evidence comes from the sessions' transcripts; a session
+// that is gone is left out and costs the others nothing.
+func TestWatchmanTestOutput_FromTranscripts(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1")
+	fx.transcript(t, "conv-1", feedUser("u1", "go"),
+		jsonRec(map[string]any{"type": "assistant", "uuid": "a2", "cwd": "/w", "timestamp": "2026-10-01T10:00:06Z",
+			"message": map[string]any{"id": "m2", "role": "assistant", "content": []map[string]any{{
+				"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": map[string]any{"command": "go test -v ."}}}}}),
+		jsonRec(map[string]any{"type": "user", "uuid": "u2", "timestamp": "2026-10-01T10:00:09Z",
+			"message": map[string]any{"role": "user", "content": []map[string]any{{
+				"type": "tool_result", "tool_use_id": "toolu_1", "content": "--- PASS: TestExport (0.00s)"}}}}))
+	read := watchmanTestOutput(fx.database)
+	got, err := read(context.Background(), []int64{fx.session + 99, fx.session})
+	require.NoError(t, err)
+	require.Len(t, got.Runs, 1)
+	assert.Equal(t, "--- PASS: TestExport (0.00s)", got.Runs[0].Output)
+	assert.Equal(t, "/w", got.Runs[0].Dir)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = read(ctx, []int64{fx.session + 99})
+	require.ErrorIs(t, err, context.Canceled)
+	// A session that cannot be read may have edited the code since.
+	require.NoError(t, fx.database.Close())
+	_, err = read(context.Background(), []int64{fx.session})
+	require.Error(t, err)
+}
+
+func TestWatchmanJudgeDeps_Wired(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1")
+	cfg := &config.Config{ActiveWorkspace: "acme"}
+	d := watchmanJudgeDeps(cfg, fx.database)
+	assert.Equal(t, filepath.Join(cfg.WorkspaceDir(), "watchman-judge.lock"), d.LockPath)
+	assert.True(t, d.Fetch != nil && d.TestOutput != nil && d.Feed != nil && d.ArmedRoots != nil && d.Sync != nil)
 }

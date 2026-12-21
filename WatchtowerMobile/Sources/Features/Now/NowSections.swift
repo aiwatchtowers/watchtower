@@ -24,15 +24,15 @@ extension NowModel {
 }
 
 /// What sits above Waiting for you, in order (the hub switcher and the freshness line are the Inbox's header row):
-/// the Relay banner and the refused Macs' rows, Waiting to send and Not delivered, the background-AI line. Owns the
+/// the Relay banner and the refused Macs' rows, Waiting to send and Not delivered, the background-AI line, the usage line. Owns the
 /// Relay banner's subscription sheet.
 struct NowTopBlocks: View {
     enum Block: Hashable {
-        case relayBanner, outbox, backgroundAI
+        case relayBanner, outbox, backgroundAI, usage
     }
 
     /// The Relay banner above Waiting to send (Phase 1's row stays where it is).
-    static let blocks: [Block] = [.relayBanner, .outbox, .backgroundAI]
+    static let blocks: [Block] = [.relayBanner, .outbox, .backgroundAI, .usage]
 
     @Environment(AppEnvironment.self) private var env
     @State private var showsSubscription = false
@@ -67,6 +67,8 @@ struct NowTopBlocks: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.vertical, Spacing.small)
                     }
+                case .usage:
+                    UsageInboxLine()
                 }
             }
         }
@@ -334,7 +336,7 @@ private struct NowRelayBanner: View {
             unconfirmedPurchase: center?.unconfirmed != nil, updateRequired: center?.updateRequired ?? false,
             wasPaying: center?.wasPaying ?? false, route: session.route, relayOnly: relayOnly(link, session),
             hubOnRelayAt: link?.hubOnRelayAt, unansweredSince: session.relayUnansweredSince, request: link?.transportRequest,
-            pressRefusal: refused[session.hubID], lastUpdate: session.heartbeat?.updatedAt,
+            pressRefusal: refused[session.hubID], heartbeat: session.heartbeat,
             macName: NowHubName.of(links: linking.links, hubID: session.hubID, hubName: session.hubName), now: now,
             link: link, termHold: center?.termHold ?? .none
         )

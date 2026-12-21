@@ -7,8 +7,8 @@ import WatchtowerCore
 
 /// Workchat agents and live steps (#2065), the built views: one shot per
 /// mockup state (`WorkchatAgentsMockShotFixtures`, `workchat-agents-NN-…`),
-/// drawn by the real `WorkchatLiveLine`, `WorkchatAgentsPopover`,
-/// `WorkchatStepsList`, `WorkchatComposer` and ChatUI's feed over fixture
+/// drawn by the real `LiveWorkLine`, `LiveAgentsList`,
+/// `LiveStepsList`, `WorkchatComposer` and ChatUI's feed over fixture
 /// `SessionFeedLive` / `SessionFeedEntry` data equal to the mock's (same
 /// agents, steps, lines and clock). The pane is laid out as
 /// `SessionChatView` lays it out; the 👥 popover, an `NSPopover` that an
@@ -46,7 +46,7 @@ enum WorkchatAgentsShotFixtures {
 
     /// The live snapshot behind a working mock: the open Bash step (with the mock's `· 7 more`), the two working
     /// agents, the turn's eight steps. An unknown badge reads an agents state the CLI could not tell.
-    static func snapshot(_ mock: WorkchatAgentsMock) -> SessionFeedLive? {
+    static func snapshot(_ mock: WorkchatAgentsMock) -> LiveWorkSnapshot? {
         guard !mock.idle else { return nil }
         let steps = self.steps(mock.steps)
         let agents: [SessionLiveAgent]
@@ -57,8 +57,8 @@ enum WorkchatAgentsShotFixtures {
         let unknown: Bool = if case .unknown = mock.badge { true } else { false }
         var current = steps.last
         current?.more = 7
-        return SessionFeedLive(observedAt: now - 1, conversation: "conversation-1", turnAt: now - 72, current: current,
-                               agents: agents, agentsState: unknown ? "unknown" : "known", steps: steps)
+        return LiveWorkSnapshot(observedAt: now - 1, conversation: "conversation-1", startedAt: now - 72, current: current,
+                                agents: agents, agentsState: unknown ? "unknown" : "known", steps: steps)
     }
 
     private static func agent(_ mock: WorkchatAgentsMock.Agent) -> SessionLiveAgent {
@@ -158,7 +158,7 @@ struct WorkchatAgentsRealShot: View {
 
     private var now: Date { WorkchatAgentsShotFixtures.now }
     private var working: Bool { !mock.idle }
-    private var snapshot: SessionFeedLive? { WorkchatAgentsShotFixtures.snapshot(mock) }
+    private var snapshot: LiveWorkSnapshot? { WorkchatAgentsShotFixtures.snapshot(mock) }
     private var done: [SessionFeedSubagent] { WorkchatAgentsShotFixtures.done(mock) }
     private var feedLoaded: Bool {
         switch mock.list {
@@ -198,11 +198,12 @@ struct WorkchatAgentsRealShot: View {
         .detailBackground()
         .overlay(alignment: .bottomTrailing) {
             if listOpen {
-                WorkchatAgentsPopover(
+                LiveAgentsList(
                     list: WorkchatLivePresentation.agentsList(snapshot: snapshot, error: nil, feedLoaded: feedLoaded,
                                                               feedError: feedError, done: done, idle: !working, now: now),
                     agentsMore: snapshot?.agentsMore ?? 0, paneKey: WorkchatAgentsShotFixtures.paneKey, memory: memory
                 ) { _ in }
+                    .popoverSurface()
                     // The NSPopover's own window, which an offscreen render does not draw.
                     .background(Surface.window, in: RoundedRectangle(cornerRadius: Radius.container))
                     .overlay(RoundedRectangle(cornerRadius: Radius.container).strokeBorder(.quaternary, lineWidth: Stroke.hairline))
@@ -213,9 +214,9 @@ struct WorkchatAgentsRealShot: View {
     }
 
     private var liveLine: some View {
-        WorkchatLiveLine(snapshot: snapshot, error: nil, loaded: true, working: working, stateAt: now - 72, done: done,
-                         paneKey: WorkchatAgentsShotFixtures.paneKey, memory: memory, feedLoaded: feedLoaded,
-                         feedError: feedError, onRetry: {}, onOpenAgent: { _ in }, referenceDate: now)
+        LiveWorkLine(snapshot: snapshot, error: nil, loaded: true, working: working, stateAt: now - 72, done: done,
+                     paneKey: WorkchatAgentsShotFixtures.paneKey, memory: memory, feedLoaded: feedLoaded,
+                     feedError: feedError, onRetry: {}, onOpenAgent: { _ in }, referenceDate: now)
     }
 
     private var feed: some View {

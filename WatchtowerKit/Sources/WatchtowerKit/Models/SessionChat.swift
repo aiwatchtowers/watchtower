@@ -117,6 +117,66 @@ public struct SessionChat: SliceMirror, Equatable {
         }
     }
 
+    /// The agent's live line (FEED-05 amended, ask #2453): whether a turn runs, when it started, the tool running
+    /// now and the last one. Only in a live main chat's full payload; absent (nil) in the tail, a subagent's chat,
+    /// a session that is not live, a failed read and an older Mac's payloads, which means "unknown".
+    public struct Activity: Hashable, Sendable, Decodable {
+        /// One tool call of the live line. `summary` cap 200.
+        public struct Action: Hashable, Sendable, Decodable {
+            public let tool: String
+            public let summary: String
+            public let startedAt: Date?
+            /// nil while the call runs.
+            public let completedAt: Date?
+
+            public init(tool: String, summary: String, startedAt: Date? = nil, completedAt: Date? = nil) {
+                self.tool = tool
+                self.summary = summary
+                self.startedAt = startedAt
+                self.completedAt = completedAt
+            }
+
+            public init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                tool = try c.decodeIfPresent(String.self, forKey: .tool) ?? ""
+                summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+                startedAt = try c.decodeIfPresent(Date.self, forKey: .startedAt)
+                completedAt = try c.decodeIfPresent(Date.self, forKey: .completedAt)
+            }
+
+            enum CodingKeys: String, CodingKey {
+                case tool, summary, startedAt, completedAt
+            }
+        }
+
+        public let turnActive: Bool
+        /// When the current (or last) turn started.
+        public let turnAt: Date?
+        /// The tool running now; nil between tools and between turns.
+        public let current: Action?
+        /// The last completed tool, kept past the turn's end.
+        public let latest: Action?
+
+        public init(turnActive: Bool, turnAt: Date? = nil, current: Action? = nil, latest: Action? = nil) {
+            self.turnActive = turnActive
+            self.turnAt = turnAt
+            self.current = current
+            self.latest = latest
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            turnActive = try c.decodeIfPresent(Bool.self, forKey: .turnActive) ?? false
+            turnAt = try c.decodeIfPresent(Date.self, forKey: .turnAt)
+            current = try c.decodeIfPresent(Action.self, forKey: .current)
+            latest = try c.decodeIfPresent(Action.self, forKey: .latest)
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case turnActive, turnAt, current, latest
+        }
+    }
+
     public let sessionID: Int64
     /// nil for the main feed.
     public let agentID: String?
@@ -124,21 +184,29 @@ public struct SessionChat: SliceMirror, Equatable {
     public let live: Bool
     /// Older entries cut by the 300-entry and byte caps.
     public let entriesMore: Int
+    /// A cold open's 40-entry tail: the full chat of the same read follows (`partial` in the payload; absent, so
+    /// false, on the full chat and in an older Mac's payloads).
+    public let partial: Bool
     /// Oldest first.
     public let entries: [Entry]
+    public let activity: Activity?
 
     public init(
         sessionID: Int64,
         agentID: String? = nil,
         live: Bool,
         entriesMore: Int = 0,
-        entries: [Entry]
+        partial: Bool = false,
+        entries: [Entry],
+        activity: Activity? = nil
     ) {
         self.sessionID = sessionID
         self.agentID = agentID
         self.live = live
         self.entriesMore = entriesMore
+        self.partial = partial
         self.entries = entries
+        self.activity = activity
     }
 
     public init(from decoder: Decoder) throws {
@@ -147,14 +215,16 @@ public struct SessionChat: SliceMirror, Equatable {
         agentID = try c.decodeIfPresent(String.self, forKey: .agentID)
         live = try c.decodeIfPresent(Bool.self, forKey: .live) ?? false
         entriesMore = try c.decodeIfPresent(Int.self, forKey: .entriesMore) ?? 0
+        partial = try c.decodeIfPresent(Bool.self, forKey: .partial) ?? false
         entries = try c.decodeIfPresent([Entry].self, forKey: .entries) ?? []
+        activity = try c.decodeIfPresent(Activity.self, forKey: .activity)
     }
 
     // convertFromSnakeCase maps "session_id" -> "sessionId" (lowercase d).
     enum CodingKeys: String, CodingKey {
         case sessionID = "sessionId"
         case agentID = "agentId"
-        case live, entriesMore, entries
+        case live, entriesMore, partial, entries, activity
     }
 
     /// `session_chat-<session id>` or `session_chat-<session id>-<agent id>`.

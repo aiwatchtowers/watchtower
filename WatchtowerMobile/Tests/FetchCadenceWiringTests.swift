@@ -27,7 +27,10 @@ final class FetchCadenceWiringTests: XCTestCase {
     }
 
     /// A booted demo environment whose safety poll waits on its first sleep.
-    private func makeWired(wake: (@Sendable () async -> Void)? = nil) async throws -> Wired {
+    /// `wake` stands in for the live transport's wake, answering `verdict`.
+    private func makeWired(
+        verdict: RelayWakeVerdict? = nil, wake: (@Sendable () async -> Void)? = nil
+    ) async throws -> Wired {
         let sleeper = TickSleeper()
         let clock = MutableClock()
         let remote = RemoteFetchRecorder()
@@ -41,8 +44,8 @@ final class FetchCadenceWiringTests: XCTestCase {
             defaults: defaults,
             recordingsDirectory: try makeRecordingsDirectory(),
             now: { clock.now },
-            remoteFetch: { try await remote.fetch($0) },
-            wake: wake,
+            remoteReach: { try await remote.reaching($0) },
+            wake: wake.map { wake in { await wake(); return verdict } },
             sleep: { try await sleeper.sleep($0) },
             energy: counter
         )
@@ -182,6 +185,76 @@ final class FetchCadenceWiringTests: XCTestCase {
         XCTAssertEqual(sample.transport, .cloudKit)
     }
 
+    /// #3119: the return's wake reaches the chat opens' numbers through the session: `setActive` starts a return,
+    /// the wake's socket verdict and its read land on that return, a recent return marks its read skipped, and leaving
+    /// marks a read that never ended.
+    func testTheReturnsWakeReachesTheChatOpenNumbers() async throws {
+        let wired = try await makeWired(verdict: .retired) {}
+        let timings = wired.env.chatRequests.timings
+
+        // Back at once: the launch fetch is recent, no read runs; the socket is still checked.
+        wired.env.setActive(false)
+        XCTAssertNil(timings.activation, "away: no return in effect")
+        wired.env.setActive(true)
+        let recent = try XCTUnwrap(timings.activation, "setActive starts a return")
+        XCTAssertEqual(recent.wakeRead, .skippedRecent)
+        try await pollBounded({ recent.wakeSocket == .retired }, "the recent return's socket check did not reach it")
+        XCTAssertNil(recent.wakeMs)
+
+        // A full return: the verdict comes back from the wake itself, the read's end lands on the same return.
+        wired.env.setActive(false)
+        wired.clock.advance(SessionCadence.foregroundRefetchAfter(role: .active) + 1)
+        wired.remote.holding = true
+        wired.env.setActive(true)
+        let full = try XCTUnwrap(timings.activation)
+        XCTAssertFalse(full === recent)
+        try await pollBounded({ wired.remote.heldCount == 1 }, "the return did not fetch")
+        XCTAssertEqual(full.wakeSocket, .retired)
+        XCTAssertEqual(full.wakeRead, .running)
+
+        // Leaving while the read runs marks it; its late end changes nothing.
+        wired.env.setActive(false)
+        XCTAssertEqual(full.wakeRead, .left)
+        XCTAssertNil(timings.activation)
+        wired.remote.release()
+
+        // Back once more after the interval: this read ends while the app stays, and says so.
+        wired.clock.advance(SessionCadence.foregroundRefetchAfter(role: .active) + 1)
+        wired.env.setActive(true)
+        let done = try XCTUnwrap(timings.activation)
+        try await pollBounded({ done.wakeRead == .done }, "the read's end did not reach the return")
+        XCTAssertNotNil(done.wakeMs)
+        XCTAssertEqual(full.wakeRead, .left)
+    }
+
+    /// #3119 review round 2: a return whose read a transport held (a CloudKit throttle, a relay resync on hold) is
+    /// marked held, with no `wake_ms` and no R7 sample: the read it claims never ran.
+    func testAHeldReadIsNeverReportedAsDone() async throws {
+        let wired = try await makeWired()
+        let timings = wired.env.chatRequests.timings
+        let samplesBefore = try wired.env.store.wakeSamples(since: .distantPast).count
+        wired.env.setActive(false)
+        wired.clock.advance(SessionCadence.foregroundRefetchAfter(role: .active) + 1)
+        wired.remote.reach = .held
+
+        wired.env.setActive(true)
+        let held = try XCTUnwrap(timings.activation)
+        try await pollBounded({ held.wakeRead != .running }, "the return's read did not end")
+        XCTAssertEqual(held.wakeRead, .held)
+        XCTAssertNil(held.wakeMs)
+        XCTAssertEqual(try wired.env.store.wakeSamples(since: .distantPast).count, samplesBefore, "no R7 sample")
+
+        // The next return that reads every zone says done, with its time.
+        wired.remote.reach = .read
+        wired.env.setActive(false)
+        wired.clock.advance(SessionCadence.foregroundRefetchAfter(role: .active) + 1)
+        wired.env.setActive(true)
+        let read = try XCTUnwrap(timings.activation)
+        try await pollBounded({ read.wakeRead == .done }, "the full read did not reach the return")
+        XCTAssertNotNil(read.wakeMs)
+        XCTAssertEqual(held.wakeRead, .held)
+    }
+
     /// The app leaves again while the return's wake still runs, and that wake does not stop on cancel: the fetch is
     /// cancelled anyway, nothing is read and no `wake_ms` sample is recorded; the next return is not held behind it.
     func testLeavingDuringTheWakeCancelsTheReturnsFetch() async throws {
@@ -201,15 +274,8 @@ final class FetchCadenceWiringTests: XCTestCase {
         wired.env.setActive(false)
         // A push now queues behind the running fetch: it is answered only because leaving ended that fetch.
         let push = Task { await wired.env.handlePush(inForeground: false) }
-        var answered = false
-        for _ in 0..<20_000 where !answered {
-            answered = wired.remote.depths.count > fetchesBefore
-            await Task.yield()
-        }
-        guard answered else {
-            steps.unpark()
-            return XCTFail("the push waited behind the cancelled fetch")
-        }
+        // The `defer` above lets a parked wake go if this wait fails.
+        try await pollBounded({ wired.remote.depths.count > fetchesBefore }, "the push waited behind the cancelled fetch")
         _ = await push.value
         wired.clock.advance(SessionCadence.foregroundRefetchAfter(role: .active) + 1)
         wired.env.setActive(true)
@@ -356,12 +422,7 @@ final class FetchCadenceWiringTests: XCTestCase {
 
         wired.clock.advance(1)
         wired.env.setActive(true)
-        var fetched = false
-        for _ in 0..<20_000 where !fetched {
-            fetched = wired.remote.fullCount == fullBefore + 1
-            await Task.yield()
-        }
-        XCTAssertTrue(fetched, "the return after a cancelled full fetch read nothing")
+        try await pollBounded({ wired.remote.fullCount == fullBefore + 1 }, "the return after a cancelled full fetch read nothing")
     }
 
     func testAQuickReturnAppliesWhatTheEngineBufferedWithoutFetching() async throws {
@@ -410,6 +471,80 @@ final class FetchCadenceWiringTests: XCTestCase {
         _ = await pull.value
 
         XCTAssertEqual(applied, 1, "the fetch's own hydrate, no second apply")
+    }
+
+    // MARK: - Pulled page apply (#2758)
+
+    /// The Mac's heartbeat, saved in the demo hub's name.
+    private func saveHeartbeat(_ wired: Wired, macName: String) async throws {
+        let now = Date()
+        let heartbeat = HeartbeatPayload(
+            updatedAt: now, appVersion: "1.0", hubID: wired.env.hubID, macName: macName, flavor: .default,
+            lastPublishAt: now, lastRelayAt: now, relayBacklog: 0, accounts: [],
+            enabledAt: now, ownerUser: "_owner-acme", sharing: .none
+        )
+        let hub = DemoSeed.hubTransport(inner: wired.transport, seq: DemoSeed.hubSeq(defaults: wired.defaults, now: now))
+        try await hub.save([try CloudRecordFactory.record(for: heartbeat, modifiedAt: now)])
+    }
+
+    func testAPulledPageReachesTheHeartbeatWhileTheFetchStillRuns() async throws {
+        let wired = try await makeWired()
+        var applied = 0
+        wired.env.onFetched = { applied += 1 }
+        let synced = wired.env.lastSyncAt
+        wired.remote.holding = true
+        let pull = Task { await wired.env.refresh(.pull) }
+        try await poll({ wired.remote.heldCount == 1 }, "the pull is not running")
+
+        try await saveHeartbeat(wired, macName: "Pulled Mac")
+        await wired.env.applyPulledPage()
+        XCTAssertEqual(wired.env.heartbeat?.macName, "Pulled Mac", "the stored page is on screen before the pull ends")
+        XCTAssertEqual(applied, 0, "the fetch's end hooks wait for it")
+        XCTAssertEqual(wired.env.lastSyncAt, synced, "the sync time is the fetch's")
+
+        wired.remote.release()
+        _ = await pull.value
+        XCTAssertEqual(applied, 1, "the fetch still ends as before")
+    }
+
+    func testAPulledPageWaitsWhileTheAppIsAway() async throws {
+        let wired = try await makeWired()
+        try await saveHeartbeat(wired, macName: "Pulled Mac")
+        wired.env.setActive(false)
+
+        await wired.env.applyPulledPage()
+
+        XCTAssertNotEqual(wired.env.heartbeat?.macName, "Pulled Mac", "nothing applied in the background; the fetch's end does it")
+    }
+
+    func testAPulledPageWaitsWhileAResyncSweepIsPending() async throws {
+        let wired = try await makeWired()
+        _ = try wired.env.store.adoptRoute("cloudkit")
+        XCTAssertTrue(try wired.env.store.adoptRoute("relay"))
+        try await saveHeartbeat(wired, macName: "Pulled Mac")
+
+        await wired.env.applyPulledPage()
+
+        XCTAssertNotEqual(wired.env.heartbeat?.macName, "Pulled Mac", "a sweep's load waits for its end, not re-read per page")
+    }
+
+    func testAPushWhosePagesLandedMidPullStillReportsNewData() async throws {
+        let wired = try await makeWired()
+        wired.remote.holding = true
+        let push = Task { await wired.env.handlePush(inForeground: true) }
+        try await poll({ wired.remote.heldCount == 1 }, "the push fetch is not running")
+
+        let hub = DemoSeed.hubTransport(inner: wired.transport, seq: DemoSeed.hubSeq(defaults: wired.defaults, now: Date()))
+        try await hub.save([
+            CloudRecordFactory.record(for: SliceRecord(kind: .briefing, id: "paged", modifiedAt: Date(), payload: Data("{}".utf8)))
+        ])
+        try await saveHeartbeat(wired, macName: "Pulled Mac")
+        await wired.env.applyPulledPage()
+        XCTAssertEqual(wired.env.heartbeat?.macName, "Pulled Mac")
+
+        wired.remote.release()
+        let outcome = await push.value
+        XCTAssertEqual(outcome, .newData, "what the page applies took in is the push's data")
     }
 
     // MARK: - Push completion deadline
@@ -519,7 +654,7 @@ final class FetchCadenceWiringTests: XCTestCase {
             startsActive: false,
             uploadRetriesAllowed: false,
             now: { clock.now },
-            remoteFetch: { try await remote.fetch($0) },
+            remoteReach: { try await remote.reaching($0) },
             sleep: { try await sleeper.sleep($0) },
             energy: counter
         )
@@ -530,6 +665,70 @@ final class FetchCadenceWiringTests: XCTestCase {
         return Wired(
             env: env, sleeper: sleeper, clock: clock, remote: remote, counter: counter, transport: transport, defaults: defaults
         )
+    }
+
+    /// #3119 review round 2: the scene turns active before the boot ended, during the full launch fetch. The boot's
+    /// loop then starts without a foreground fetch, so the launch read is that return's read: a chat opened after it
+    /// ended reports done with its time, never running.
+    func testAReturnBeforeTheBootTakesTheLaunchRead() async throws {
+        let launch = try makeBackgroundLaunch()
+        let (env, remote) = (launch.env, launch.remote)
+        let timings = env.chatRequests.timings
+        try await poll({ remote.heldCount == 1 }, "the launch fetch never began")
+        XCTAssertEqual(remote.depths, [.full])
+        env.setActive(true)
+        let activation = try XCTUnwrap(timings.activation)
+        XCTAssertEqual(activation.wakeRead, .running)
+
+        remote.release()
+        await env.waitForBoot()
+        XCTAssertEqual(remote.depths, [.full], "no foreground fetch after the boot: the launch read was the return's")
+        XCTAssertEqual(activation.wakeRead, .done)
+        XCTAssertNotNil(activation.wakeMs)
+        XCTAssertTrue(timings.activation === activation, "a chat opened now takes that return")
+    }
+
+    /// #3119 review round 3: the launch read failed and ended, then the scene turned active before the boot ended. No
+    /// fetch served that return, so the boot's end runs its foreground fetch, which ends it. The boot is held right
+    /// after the launch fetch (`afterLaunchFetch`), so the return always lands in that window (review round 4).
+    func testAReturnAfterTheLaunchReadEndedGetsItsOwnFetch() async throws {
+        let launch = try makeBackgroundLaunch()
+        let (env, remote) = (launch.env, launch.remote)
+        let timings = env.chatRequests.timings
+        let bootHeld = BootGate()
+        env.afterLaunchFetch = { await bootHeld.hold() }
+        addTeardownBlock { @MainActor in bootHeld.open() }
+        try await poll({ remote.heldCount == 1 }, "the launch fetch never began")
+        remote.failing = true
+        remote.release()
+        try await pollBounded({ bootHeld.isHolding }, "the boot never got past the launch fetch")
+        XCTAssertNotNil(env.lastFetchError, "the launch read did not fail")
+        XCTAssertFalse(env.isBootstrapped, "the return must come before the boot ends")
+        remote.failing = false
+        env.setActive(true)
+        let activation = try XCTUnwrap(timings.activation)
+        XCTAssertEqual(activation.wakeRead, .running)
+
+        bootHeld.open()
+        await env.waitForBoot()
+        try await pollBounded({ activation.wakeRead != .running }, "no fetch served the return")
+        XCTAssertEqual(activation.wakeRead, .done)
+        XCTAssertEqual(remote.depths, [.full, .full], "the boot's end ran the return's own fetch")
+    }
+
+    /// The same return when the launch read was held: held, no time.
+    func testAReturnBeforeTheBootTakesAHeldLaunchReadAsHeld() async throws {
+        let launch = try makeBackgroundLaunch()
+        let (env, remote) = (launch.env, launch.remote)
+        remote.reach = .held
+        try await poll({ remote.heldCount == 1 }, "the launch fetch never began")
+        env.setActive(true)
+        let activation = try XCTUnwrap(env.chatRequests.timings.activation)
+
+        remote.release()
+        await env.waitForBoot()
+        XCTAssertEqual(activation.wakeRead, .held)
+        XCTAssertNil(activation.wakeMs)
     }
 
     /// Built in the background: no safety poll after the boot or after a
@@ -735,6 +934,15 @@ final class RemoteFetchRecorder {
         if failing { throw Failure() }
     }
 
+    /// What each fetch says it read (board #3119): `.held` stands in for a throttle or a resync on hold.
+    var reach = PullReach.read
+
+    /// `fetch`, then `reach`.
+    func reaching(_ depth: RemoteFetchDepth) async throws -> PullReach {
+        try await fetch(depth)
+        return reach
+    }
+
     /// Stops holding and lets every held fetch go on.
     func release() {
         holding = false
@@ -770,5 +978,25 @@ final class StepLog {
     func unpark() {
         parkedWake?.resume()
         parkedWake = nil
+    }
+}
+
+/// Holds the boot after its launch fetch until the test opens it: `hold()` suspends (no thread blocked).
+@MainActor
+private final class BootGate {
+    private var opened = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    var isHolding: Bool { !waiters.isEmpty }
+
+    func hold() async {
+        if opened { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        opened = true
+        waiters.forEach { $0.resume() }
+        waiters = []
     }
 }

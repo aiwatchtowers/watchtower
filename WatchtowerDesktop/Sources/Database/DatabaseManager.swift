@@ -12,9 +12,17 @@ final class DatabaseManager: Sendable {
         self.dbPool = pool
     }
 
-    init(path: String) throws {
+    /// Opens the database at `path`. An encrypted file is keyed through
+    /// `keyStore` (spec §5.1): its failures throw as `DatabaseKeyFailure`,
+    /// and a key that does not open the file is `.wrongKey`, or `.damaged`
+    /// when the file cannot be the key's database (`keyDoesNotOpen`).
+    init(path: String, keyStore: DatabaseKeyStore = .shared) throws {
         var config = Configuration()
         config.label = "watchtower"
+        // The key goes first: every later statement on a connection reads
+        // the encrypted file.
+        let key = try keyStore.key(forDatabaseAt: path)
+        let keyed = Self.installKey(key, on: &config)
         config.prepareDatabase { db in
             // M15: match Go CLI pragmas
             try db.execute(sql: "PRAGMA journal_mode = WAL")
@@ -24,9 +32,85 @@ final class DatabaseManager: Sendable {
         // The 5 s busy wait (formerly `PRAGMA busy_timeout = 5000`) plus the
         // write-lock metrics in dblock.jsonl (#527).
         DBLockInstrumentation.install(on: &config, sink: DBLockSink(dbPath: path))
-        dbPool = try DatabasePool(path: path, configuration: config)
+        do {
+            dbPool = try DatabasePool(path: path, configuration: config)
+            try Self.validateSchema(dbPool)
+        } catch let error as DatabaseError where keyed && error.resultCode == .SQLITE_NOTADB {
+            // The first read of a keyed file: the key does not open it. Beside
+            // an unretired swap that is R9, never key loss (spec §6.3).
+            throw Self.keyDoesNotOpen(path: path, key: key ?? Data())
+                .duringEncryption(swapped: DatabaseKeyStore.encryptionSwapped(besideDatabaseAt: path))
+        }
+    }
 
-        // H6 + M16: validate schema version and required tables
+    /// The failure for a keyed file `key` does not open, Go's damaged rule
+    /// (`internal/db/keying.go` `damagedFile`, spec §8.1 O15): `.damaged`
+    /// when its size cannot be a SQLCipher database's, or when the same key
+    /// opens its sibling (`agentlog.db` for `watchtower.db`, and back);
+    /// otherwise `.wrongKey`.
+    static func keyDoesNotOpen(path: String, key: Data) -> DatabaseKeyFailure {
+        let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.int64Value
+        if DatabaseKeyFailure.keyDoesNotOpen(fileSize: size) == .damaged { return .damaged }
+        return siblingOpens(besideDatabaseAt: path, key: key) ? .damaged : .wrongKey
+    }
+
+    /// Whether `key` opens the sibling of the database at `path`: a
+    /// read-only keyed open that reads `sqlite_master` and closes. It changes
+    /// neither database's content; beside a WAL sibling SQLite may still
+    /// create an empty `-wal` and `-shm`. A missing sibling, a plaintext one,
+    /// or any open or read failure is no proof: false.
+    static func siblingOpens(besideDatabaseAt path: String, key: Data) -> Bool {
+        let url = URL(fileURLWithPath: path)
+        let siblingName: String
+        switch url.lastPathComponent {
+        case "watchtower.db": siblingName = "agentlog.db"
+        case "agentlog.db": siblingName = "watchtower.db"
+        default: return false
+        }
+        let sibling = url.deletingLastPathComponent().appendingPathComponent(siblingName).path
+        guard !key.isEmpty, FileManager.default.fileExists(atPath: sibling) else { return false }
+        var config = Configuration()
+        config.label = "watchtower.sibling-probe"
+        config.readonly = true
+        let keyPragma = Self.keyPragma(key)
+        config.prepareDatabase { db in
+            try db.execute(sql: keyPragma)
+            try db.execute(sql: "PRAGMA cipher_compatibility = 4")
+        }
+        do {
+            let probe = try DatabaseQueue(path: sibling, configuration: config)
+            defer { try? probe.close() }
+            _ = try probe.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM sqlite_master") }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// `PRAGMA key` with the raw key in hex, the SQLCipher 4 form Go writes.
+    private static func keyPragma(_ key: Data) -> String {
+        "PRAGMA key = \"x'\(key.map { String(format: "%02x", $0) }.joined())'\""
+    }
+
+    /// Keys every connection of the pool, writer and readers alike, when
+    /// `key` is set: `PRAGMA key` with the raw key, the SQLCipher 4 format
+    /// Go writes, and the Desktop's page cache (spec §5.5). The hex form is
+    /// built once here; the closure holds it for the pool's new connections.
+    /// Returns whether the pool is keyed.
+    private static func installKey(_ key: Data?, on config: inout Configuration) -> Bool {
+        guard let key else { return false }
+        let keyPragma = Self.keyPragma(key)
+        let cachePragma = "PRAGMA cache_size = -\(DatabaseCacheSize.desktopKiB)"
+        config.prepareDatabase { db in
+            try db.execute(sql: keyPragma)
+            try db.execute(sql: "PRAGMA cipher_compatibility = 4")
+            try db.execute(sql: cachePragma)
+        }
+        return true
+    }
+
+    /// H6 + M16: validate schema version and required tables.
+    private static func validateSchema(_ dbPool: DatabasePool) throws {
         try dbPool.read { db in
             let version = try Int.fetchOne(db, sql: "PRAGMA user_version") ?? 0
             guard version >= 3 else {

@@ -1700,6 +1700,39 @@ extension EmbeddedChatEngineTests {
                                compose: "inbox_tuning", emptyHint: "")
     }
 
+    /// A Watchman goal chat's turn (spec 2026-12-13 §4): Go composes it, and
+    /// the surface's flags ride after `--compose` (`--turn-origin mac`).
+    func testComposeArgsFollowTheCompose() async throws {
+        let base = spec()
+        let goal = ChatSurfaceSpec(key: base.key, persistence: base.persistence,
+                                   toolAccess: .actions(surface: "watchman"), ownerInstructions: true,
+                                   systemPrompt: { "" }, historyInPrompt: false, compose: "watchman_goal",
+                                   composeArgs: ["--turn-origin", "mac"], emptyHint: "")
+        let engine = makeEngine(spec: goal)
+        engine.send("stop the docs session")
+        await engine.finished()
+        let persist = try XCTUnwrap(ai.calls.last?.persist)
+        XCTAssertEqual(persist.composeArgs, ["--turn-origin", "mac"])
+        let argv = WatchtowerAIService.persistArgs(persist)
+        let compose = try XCTUnwrap(argv.firstIndex(of: "--compose"))
+        XCTAssertEqual(Array(argv[compose...]), ["--compose", "watchman_goal", "--turn-origin", "mac"])
+        XCTAssertFalse(argv.contains("stop the docs session"), "the owner's text travels on stdin")
+        ai.finish()
+        expectTrue(await waitIdle(engine))
+
+        // A surface with no compose keeps its argv: no compose flag, no compose args.
+        let plain = makeEngine(spec: base)
+        plain.send("hello")
+        await plain.finished()
+        let plainPersist = try XCTUnwrap(ai.calls.last?.persist)
+        XCTAssertEqual(plainPersist.composeArgs, [])
+        let plainArgv = WatchtowerAIService.persistArgs(plainPersist)
+        XCTAssertFalse(plainArgv.contains("--compose"))
+        XCTAssertFalse(plainArgv.contains("--turn-origin"))
+        ai.finish()
+        expectTrue(await waitIdle(plain))
+    }
+
     /// Every other surface keeps its Swift replay and sends no compose flag;
     /// a surface whose history the CLI builds (`historyInPrompt: false`)
     /// sends the text alone.

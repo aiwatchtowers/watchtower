@@ -838,3 +838,23 @@ func TestAuto09_SlotlessBuiltinRunNowWakesThePoll(t *testing.T) {
 	assert.Contains(t, out, "was already queued.")
 	assert.NotContains(t, out, "next sync")
 }
+
+// TestAOHSlotExecutorShipsBeforeAnEffect: the slot executor (built-ins,
+// watch recipes) gets the daemon's ship barrier like the daemon executor
+// (Task 20): on a linked host with no runner to ship, an effect is refused
+// before it is made; with no hub dir there is no barrier.
+func TestAOHSlotExecutorShipsBeforeAnEffect(t *testing.T) {
+	cfg := &config.Config{ActiveWorkspace: "acme"}
+	logger := log.New(io.Discard, "", 0)
+	never := slotExecutorOptions(daemon.New(cfg), logger)
+	assert.Nil(t, never.ShipThrough, "never linked: no barrier")
+	assert.Nil(t, never.EffectLease, "never linked: no effect lease")
+
+	d := daemon.New(cfg)
+	d.UseWorkspaceLink(aohHubDir(t, ""))
+	opts := slotExecutorOptions(d, logger)
+	require.NotNil(t, opts.ShipThrough)
+	require.NotNil(t, opts.EffectLease, "linked: an effect checks the lease")
+	err := opts.ShipThrough(context.Background(), []db.JournalRow{{Table: "agent_actions", ID: 1}}, 0)
+	require.Error(t, err, "linked with no runner: the effect is refused")
+}

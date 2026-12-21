@@ -13,7 +13,10 @@ extension AgentActionCard {
         /// A Slack send the owner can edit: Approve & send once a workspace is chosen and the text is sendable.
         case slack(SlackSendProposal)
         case plain
-        /// No Approve: an unreadable Confluence edit (F7), or a card with no digest to pin (AGENT-07).
+        /// A browser card: its own buttons, each with an answer (`browserButtons`).
+        case browser
+        /// No Approve: an unreadable Confluence edit (F7), a card with no digest to pin (AGENT-07), or one approved
+        /// word for word and cut on its way here (`wholeTextCut`).
         case none
     }
 
@@ -37,13 +40,20 @@ extension AgentActionCard {
 
     public static func pendingApproval(for action: ChatAgentAction, editsSlack: Bool) -> PendingApproval {
         if action.tool == ConnectorCallProposal.tool { return .session }
+        if action.isBrowserCard { return .browser }
         // AGENT-07: an approve pins the digest of the args the owner saw. A card with none (a payload from a daemon
         // that sends no digest) offers no Approve rather than hash its display text.
-        guard action.approveDigest != nil else { return .none }
+        guard action.approveDigest != nil, !wholeTextCut(action) else { return .none }
         // A Slack send still waiting for its workspace on a screen that cannot pick: Go would refuse the approve.
         if slackNeedsPick(action, editsSlack: editsSlack) { return .none }
         if editsSlack, let slack = SlackSendProposal(action: action) { return .slack(slack) }
         return ConfluenceEdit.canApprove(action) ? .plain : .none
+    }
+
+    /// A proposal approved word for word (Watchman's, an artifact edit) whose args did not reach this device
+    /// whole: the digest would pin words the owner never saw.
+    static func wholeTextCut(_ action: ChatAgentAction) -> Bool {
+        ChatAgentAction.wholeTextTools.contains(action.tool) && !action.argsStored && !action.argsComplete
     }
 
     public static func settledOffer(for action: ChatAgentAction) -> SettledOffer {
@@ -51,11 +61,11 @@ extension AgentActionCard {
         return ConnectorCallProposal.awaitsDismissal(action) || action.awaitsNoRetryDismissal ? .dismiss : .none
     }
 
-    /// The line beside Dismiss: what the owner does next for a failed no-retry row (ask Tune again), else check the
+    /// The line beside Dismiss: what the owner does next for a failed no-retry row (ask its chat again), else check the
     /// connector whose call's outcome is unknown.
     public static func dismissNote(for action: ChatAgentAction) -> String {
         if action.tool == BuiltinCallProposal.tool { return BuiltinCallProposal.dismissNote }
-        return action.awaitsNoRetryDismissal ? ChatAgentAction.askAgainNote : ConnectorCallProposal.dismissNote
+        return action.awaitsNoRetryDismissal ? action.askAgainNote : ConnectorCallProposal.dismissNote
     }
 
     /// The settled offer this card draws: none where its capability is not wired (the phone has no Retry or Dismiss).
@@ -70,7 +80,7 @@ extension AgentActionCard {
     }
 
     /// What a row no longer pending draws: its offer, the note that says where to act instead (no grant, an older hub;
-    /// mobile Inbox spec §12.4), or nothing.
+    /// mobile Inbox spec §12.4) or, for a refused artifact edit with no button left, what to do next; or nothing.
     public enum SettledRow: Equatable {
         case offer(SettledOffer)
         case note(String)
@@ -86,7 +96,8 @@ extension AgentActionCard {
         }
         if offered != .none, let note = state?.settledNote { return .note(note) }
         let shown = shownSettledOffer(for: action, services: services, offersRetry: offersRetry)
-        return shown == .none ? .none : .offer(shown)
+        if shown != .none { return .offer(shown) }
+        return action.editWasRefused ? .note(action.askAgainNote) : .none
     }
 
     /// The state line under the row: on a pending row, and on a settled one that offers (or notes) Retry or Dismiss.
@@ -96,6 +107,15 @@ extension AgentActionCard {
         guard let line = state?.line else { return nil }
         if action.isPending { return line }
         return settledRow(for: action, services: services, offersRetry: offersRetry, state: state) == .none ? nil : line
+    }
+
+    /// Whether a row no longer pending draws Reject beside its offer: a failed row that waits on a Retry
+    /// (`ChatAgentAction.canRejectFailure`, board #1237), on a screen that may answer and whose answering side takes it
+    /// (`ChatApprovalServices.rejectsFailures`).
+    public static func offersSettledReject(
+        for action: ChatAgentAction, services: ChatApprovalServices, state: ChatApprovalState?
+    ) -> Bool {
+        services.rejectsFailures && action.canRejectFailure && availability(state) != .hidden
     }
 
     public static func availability(_ state: ChatApprovalState?) -> Availability {
@@ -207,12 +227,19 @@ extension AgentActionCard {
                     if availability != .hidden {
                         if action.tool == BuiltinCallProposal.tool {
                             builtinButtonRow(builtin)
+                        } else if action.isBrowserCard {
+                            browserButtonRow(BrowserCardProposal(action: action))
                         } else {
                             pendingButtons(connector: connector)
                         }
                     }
                 } else {
                     settledButtons
+                    if Self.offersSettledReject(for: action, services: services, state: state) {
+                        style.approvalButton(Self.rejectLabel, prominent: false) { services.decide(action, .reject) }
+                            .help("Close this card without retrying it")
+                            .accessibilityIdentifier("agentAction.rejectFailure")
+                    }
                 }
                 if inFlight { ProgressView().controlSize(.small) }
             }
@@ -264,12 +291,14 @@ extension AgentActionCard {
                 services.decide(action, .approve(patch: nil))
             }
             .accessibilityIdentifier("chat.approval.approve")
+        case .browser:
+            EmptyView() // drawn by `browserButtonRow`
         case .none:
-            EmptyView()
+            if Self.wholeTextCut(action) { approveNoteText(hostText.proposalCut) }
         }
     }
 
-    /// Approve's note in its place (no grant, a draft only the Mac opens).
+    /// Approve's note in its place (no grant, a draft only the Mac opens, a cut Watchman proposal).
     private func approveNoteText(_ note: String) -> some View {
         Text(note).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("agentAction.approveNote")
     }

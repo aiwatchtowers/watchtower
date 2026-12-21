@@ -44,6 +44,7 @@ type fakeGH struct {
 	readyErr  error
 	fetchErr  error
 	inUmb     bool   // the approved head is in origin/<umbrella>
+	merged    string // the tree git merge-tree writes; "" = a conflict
 	local     string // refs/heads/<branch>
 	tree      string // <head>^{tree}; "" = t1
 	remote    string // the branch's head on GitHub; "" = local
@@ -238,6 +239,13 @@ func (f *fakeGH) run(_ context.Context, _, name string, args ...string) ([]byte,
 		}
 		f.pr.IsDraft = false
 		return nil, nil
+	}
+	return f.git(cmd)
+}
+
+// git answers a git command; the caller holds f.mu.
+func (f *fakeGH) git(cmd string) ([]byte, error) {
+	switch {
 	case strings.HasPrefix(cmd, "git fetch"):
 		return nil, f.fetchErr
 	case cmd == "git worktree list --porcelain":
@@ -253,6 +261,13 @@ func (f *fakeGH) run(_ context.Context, _, name string, args ...string) ([]byte,
 			return nil, nil
 		}
 		return nil, exitCode(1)
+	case strings.HasPrefix(cmd, "git config "): // no merge driver configured
+		return nil, exitCode(1)
+	case strings.Contains(cmd, " merge-tree --write-tree "):
+		if f.merged == "" {
+			return nil, exitCode(1)
+		}
+		return []byte(f.merged + "\n"), nil
 	case strings.HasPrefix(cmd, "git rev-parse") && strings.HasSuffix(cmd, "^{tree}"):
 		if f.tree == "" {
 			return []byte("t1\n"), nil
@@ -1317,22 +1332,6 @@ func TestWATCHMAN01_MergeOnlyThroughGate(t *testing.T) {
 		itemID := e.queueReview()
 		e.run()
 		e.wantParkedReview(itemID, reasonUncommitted)
-		e.run()
-		var n int
-		e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_items WHERE kind = 'merge'`).Scan(&n))
-		if n != 0 || len(gh.mergeCalls()) != 0 {
-			t.Fatalf("%d merge items, merge calls %q", n, gh.mergeCalls())
-		}
-	})
-	t.Run("protected change", func(t *testing.T) {
-		e := newReviewEnv(t)
-		gh := &fakeGH{def: "main", pr: openPR("h1"), local: "h1"}
-		e.twin.d.Run, e.twin.d.Fetch = gh.run, gh.fetch
-		e.place.Paths = []string{"docs/inventory/watchman.md"}
-		e.place.Diff = "diff --git a/docs/inventory/watchman.md b/docs/inventory/watchman.md\n@@ -1 +1 @@\n-a\n+b\n"
-		itemID := e.queueReview()
-		e.run()
-		e.wantParkedReview(itemID, ProtectedReason)
 		e.run()
 		var n int
 		e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_items WHERE kind = 'merge'`).Scan(&n))

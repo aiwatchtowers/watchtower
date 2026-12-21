@@ -268,6 +268,8 @@ func TestStatus_Fixture(t *testing.T) {
 	// target's, which armed_sessions does not carry.
 	require.NoError(t, d.SetWatchmanInstruction("session", armed, "ship task 3 only"))
 	require.NoError(t, d.SetWatchmanInstruction("target", 4, "acme group text"))
+	// The enabled workbench has a project goal; the other has none.
+	require.NoError(t, d.SetWatchmanInstruction("workbench", on, "ship the acme importer"))
 
 	git := func(context.Context, string, ...string) ([]byte, error) { return []byte("5\n"), nil }
 	rep, err := Status(context.Background(), d, 0, StatusOptions{Running: true, DaemonRunning: true, Git: git})

@@ -1,7 +1,7 @@
 import WatchtowerKit
-import WatchtowerSync
 import XCTest
 @testable import WatchtowerMobile
+@testable import WatchtowerSync
 
 /// The Not delivered list (relay client Phase 1, mockup 5a): one row per action that never reached the Mac, oldest
 /// first, its one-line summary, its time and why; Retry per row and Dismiss All behind a confirmation.
@@ -52,7 +52,11 @@ final class NotDeliveredModelTests: XCTestCase {
         let allow = try PermissionAnswerParams(requestID: 7, behavior: .allow).wireParams()
         let deny = try PermissionAnswerParams(requestID: 7, behavior: .deny).wireParams()
         let run = try AutomationRunParams(workbenchID: DemoSeed.acmeID, confirmed: true).wireParams()
-        let cases: [(ActionKind, String?, [String: JSONValue], String)] = [
+        let acme = try XCTUnwrap(snapshot.workbench(DemoSeed.acmeID)?.name)
+        func watchman(_ id: Int64) throws -> [String: JSONValue] {
+            try WatchmanSettingsSetParams(requestID: "r", workbenchID: id, autoMerge: .off, goal: nil).wireParams()
+        }
+        let cases: [(ActionKind, String?, [String: JSONValue], String)] = try [
             (.askAnswer, "owner_ask-109", pick, "Answer “Which menu wording?” — Archive Now"),
             (.askAnswer, "owner_ask-110", approve, "Answer “Review the ask guard plan” — Approved"),
             (.askAnswer, "owner_ask-999", pick, "Answer an ask — Archive Now"),
@@ -71,7 +75,39 @@ final class NotDeliveredModelTests: XCTestCase {
             (.permissionAnswer, "terminal_session-12", deny, "Deny a permission request"),
             (.automationRun, "automation-71", run, "Run “Release notes”"),
             (.automationRun, "automation-999", run, "Run an automation"),
+            (.watchmanAct, nil, watchman(DemoSeed.acmeID), "Save Watchman settings for “\(acme)”"),
+            (.watchmanAct, nil, watchman(999), "Save Watchman settings for a workbench"),
+            (.watchmanAct, nil, ["command": .string("watchman.merged")], "Tell Watchman a merge is done"),
+            (.watchmanAct, nil, [:], "A Watchman action"),
+            // The console's taps and its chat turns went with #3058: an older row of theirs still has a line.
+            (.watchmanAct, nil, ["command": .string("orchestrator.undo")], "A Watchman action"),
+            (.tuneTurn, nil, ["context_type": .string("orchestrator"), "context_id": .string("7"), "text": .string("stop #59")],
+             "An action from this iPhone"),
+            (.tuneTurn, nil, ["context_type": .string("session")], "An action from this iPhone"),
             (.boardTargetPriority, "workbench_target-415", [:], "An action from this iPhone")
+        ]
+        for (kind, entity, params, expected) in cases {
+            let row = item("a", kind, entity: entity, params: params)
+            XCTAssertEqual(ActionSummary.text(for: row, snapshot: snapshot), expected, "\(kind.rawValue) \(entity ?? "-")")
+        }
+    }
+
+    func testTheWatchmanModeSummaries() throws {
+        let snapshot = try demoSnapshot(now: now)
+        let edit: [String: JSONValue] = ["target_id": .integer(415), "goal": .string("g"),
+                                         "criteria": .array([.string("c")]), "revision": .integer(1)]
+        let cases: [(ActionKind, String?, [String: JSONValue], String)] = [
+            (.watchmanHandOver, "terminal_session-10", [:], "Hand “Session report” to Watchman"),
+            (.watchmanGoalEdit, "terminal_session-10", edit, "Change Watchman's goal on “Session report”"),
+            (.watchmanInstructionEdit, "terminal_session-10", ["instruction": .string("i")],
+             "Change Watchman's instruction on “Session report”"),
+            (.watchmanTakeBack, "terminal_session-10", [:], "Take back “Session report”"),
+            (.watchmanUndoTakeBack, "terminal_session-999", [:], "Hand a session back to Watchman"),
+            (.watchmanGoalSet, "workbench_target-415", [:], "Set the goal of “Archive Closed Targets Now”"),
+            (.watchmanFeedback, "watchman_item-12", ["verdict": .string("ok"), "text": .string("")],
+             "OK a Watchman decision"),
+            (.watchmanFeedback, "watchman_item-12", ["verdict": .string("corrected"), "text": .string("Drop it")],
+             "Correct a Watchman decision")
         ]
         for (kind, entity, params, expected) in cases {
             let row = item("a", kind, entity: entity, params: params)
@@ -152,6 +188,22 @@ final class NotDeliveredModelTests: XCTestCase {
         XCTAssertEqual(NotDeliveredModel.retryTitle, "Retry")
     }
 
+    /// The Watchman chat retired with #3058: its queued message or tap reads generic and is dismiss-only — Retry would
+    /// send an older tower an action the owner cannot tell apart. A merge tap and a settings save keep Retry.
+    func testRetiredConsoleRowsHaveNoRetry() throws {
+        let model = try model([
+            item("turn", .tuneTurn, entity: nil, params: ["context_type": .string("orchestrator"), "context_id": .string("7")], seq: 1),
+            item("undo", .watchmanAct, entity: nil, params: ["command": .string("orchestrator.undo")], seq: 2),
+            item("refresh", .watchmanAct, entity: nil, params: ["command": .string("orchestrator.now_refresh")], seq: 3),
+            item("merged", .watchmanAct, entity: nil, params: ["command": .string("watchman.merged")], seq: 4),
+            item("save", .watchmanAct, entity: nil, params: ["command": .string("watchman.settings_set")], seq: 5),
+            item("tune", .tuneTurn, entity: nil, params: ["context_type": .string("session")], seq: 6)
+        ])
+        XCTAssertEqual(model.rows.map(\.canRetry), [false, false, false, true, true, true])
+        XCTAssertEqual(model.rows.first?.detail, "Today 12:00 · The Watchman chat is gone — dismiss it")
+        XCTAssertEqual(model.rows[3].detail, "Today 12:00", "a merge tap keeps the plain line")
+    }
+
     func testTheRetryErrors() {
         XCTAssertEqual(NotDeliveredModel.retryErrorText(KeyStoreError.locked), "Unlock your iPhone to retry.")
         XCTAssertEqual(NotDeliveredModel.retryErrorText(ActionOutboxError.notRetryable), "Couldn't retry. Try again.")
@@ -163,5 +215,93 @@ final class NotDeliveredModelTests: XCTestCase {
         XCTAssertFalse(model.toneUses.isEmpty)
         XCTAssertTrue(model.toneUses.allSatisfy { $0.tone != .orange })
         XCTAssertTrue(model.toneUses.contains { $0.element == "dismiss all" && $0.tone == .red && $0.role == .status })
+    }
+}
+
+/// Dismiss on one Not delivered row without Retry (#3058): it removes that row from the replica through the session,
+/// leaves the others, is a no-op on a row gone already, and on a failed write keeps the row with `dismissErrorText`.
+/// Writers of the row: this Dismiss, Dismiss All and a Retry (it deletes the old row) on this phone — whichever runs
+/// first removes it and the later ones find nothing; the hub never writes the phone's overlay.
+@MainActor
+final class NotDeliveredDismissTests: XCTestCase {
+    /// A console message, a console tap and a merge tap, listed under Not delivered on an ordered session.
+    private func listed(_ bed: Bed) async throws -> (session: HubSession, ids: [String]) {
+        let session = try await bed.orderedSession()
+        var ids: [String] = []
+        for (kind, params) in [
+            (ActionKind.tuneTurn, ["context_type": JSONValue.string("orchestrator"), "context_id": .string("7")]),
+            (.watchmanAct, ["command": .string("orchestrator.undo")]),
+            (.watchmanAct, ["command": .string("watchman.merged")])
+        ] {
+            ids.append(try await session.outbox.enqueue(kind: kind, entityRecordName: nil, params: params))
+        }
+        _ = try? await session.outbox.flush()
+        try session.store.markUndelivered(actionIDs: ids, reason: .noAnswer, message: "No answer")
+        XCTAssertEqual(try undelivered(session).map(\.id), ids)
+        return (session, ids)
+    }
+
+    private func undelivered(_ session: HubSession) throws -> [OutboxItem] {
+        OutboxItem.rows(try session.store.pendingActions(), .undelivered)
+    }
+
+    func testDismissingARetiredRowLeavesTheOthersAcrossARelaunch() async throws {
+        let bed = try await Bed.make(self, on: .cloudKit)
+        let (session, ids) = try await listed(bed)
+        XCTAssertEqual(try undelivered(session).map(NotDeliveredModel.retries), [false, false, true])
+
+        XCTAssertNil(NotDeliveredModel.dismissError(ids[0]) { try session.dismissUndelivered(actionID: $0) })
+        XCTAssertEqual(try undelivered(session).map(\.id), [ids[1], ids[2]], "only the dismissed row went")
+
+        try await bed.relaunch(self)
+        let reopened = try bed.session()
+        await reopened.waitForBoot()
+        XCTAssertEqual(try undelivered(reopened).map(\.id), [ids[1], ids[2]], "the dismiss outlives a relaunch")
+        XCTAssertEqual(try undelivered(reopened).map(NotDeliveredModel.retries), [false, true], "the merge keeps Retry")
+    }
+
+    func testDismissingARowGoneAlreadyIsANoOp() async throws {
+        let bed = try await Bed.make(self, on: .cloudKit)
+        let (session, ids) = try await listed(bed)
+        XCTAssertTrue(try session.dismissUndelivered(actionID: ids[1]))
+        XCTAssertFalse(try session.dismissUndelivered(actionID: ids[1]), "the second dismiss finds nothing")
+        XCTAssertNil(NotDeliveredModel.dismissError(ids[1]) { try session.dismissUndelivered(actionID: $0) },
+                     "no error shown for a row gone already")
+        try session.dismissAllUndelivered()
+        XCTAssertNil(NotDeliveredModel.dismissError(ids[0]) { try session.dismissUndelivered(actionID: $0) },
+                     "nor after Dismiss All took it")
+        XCTAssertTrue(try undelivered(session).isEmpty)
+    }
+
+    func testADismissAfterTheHubSettledTheRowKeepsItsAnswer() async throws {
+        let bed = try await Bed.make(self, on: .cloudKit)
+        let (session, ids) = try await listed(bed)
+        // The hub's late refusal settles the row between the list's render and the tap.
+        try session.store.settleFailedAction(id: ids[0], errorMessage: "refused", reason: .conflict, result: nil)
+        XCTAssertFalse(try session.dismissUndelivered(actionID: ids[0]))
+        XCTAssertNil(NotDeliveredModel.dismissError(ids[0]) { try session.dismissUndelivered(actionID: $0) }, "no error")
+        let row = try XCTUnwrap(try session.store.pendingActions().first { $0.id == ids[0] }, "the answer stays")
+        XCTAssertEqual(row.delivery, .settled)
+        XCTAssertEqual(row.errorMessage, "refused")
+    }
+
+    func testAFailedDismissKeepsTheRowWithTheError() async throws {
+        let bed = try await Bed.make(self, on: .cloudKit)
+        let (session, ids) = try await listed(bed)
+        // The replica closed under the write: the delete never runs.
+        session.closeDatabases()
+        let error = NotDeliveredModel.dismissError(ids[0]) { try session.dismissUndelivered(actionID: $0) }
+        XCTAssertEqual(error, NotDeliveredModel.dismissErrorText)
+
+        try await bed.relaunch(self)
+        let reopened = try bed.session()
+        await reopened.waitForBoot()
+        let items = try undelivered(reopened)
+        XCTAssertEqual(items.map(\.id), ids, "the row stays")
+        let model = NotDeliveredModel(
+            items: items, snapshot: reopened.workbenchReplica.snapshot, macName: "", now: Date(), calendar: .current,
+            retrying: [], errors: [ids[0]: try XCTUnwrap(error)])
+        XCTAssertEqual(model.rows.first?.error, "Couldn't dismiss. Try again.", "the message under that row")
+        XCTAssertEqual(model.rows.map(\.canRetry), [false, false, true])
     }
 }

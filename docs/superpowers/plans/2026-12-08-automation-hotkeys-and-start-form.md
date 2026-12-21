@@ -36,12 +36,12 @@
 
 ---
 
-### Task 1: Migrations 00221 + 00222 (planned as 00218), `input_json`, no-coalesce for input runs
+### Task 1: Migrations 00250 + 00251 (planned as 00218), `input_json`, no-coalesce for input runs
 
 Depends on: none
 
 **Files:**
-- Create: `internal/db/migrations/00218_automation_inputs.sql` (recheck the number; 00217 is the last today) — landed as `00221_automation_inputs.sql` (the `automation_runs` rebuild, `input_json`) and `00222_automation_inputs_column.sql` (`automations.inputs_json`)
+- Create: `internal/db/migrations/00218_automation_inputs.sql` (recheck the number; 00217 is the last today) — landed as `migration_00250.go` (the `automation_runs` rebuild, `input_json`; a Go migration so it carries the hub's `host`/`origin_id`) and `00251_automation_inputs_column.sql` (`automations.inputs_json`)
 - Create: `internal/db/automation_inputs_migration_test.go`
 - Modify: `internal/db/automation_runs.go` (`EnqueueRequest`, `enqueueRunTx`, `AutomationRun`, scan, `ErrKindInput`), `internal/db/automations.go` (`Automation.InputsJSON`, `scanAutomation`, `withAutomationDefaults`, `UpsertAutomationIndex`), `internal/db/schema.sql`, schema golden, `WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift`
 - Test: `internal/db/automation_runs_test.go`

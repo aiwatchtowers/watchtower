@@ -50,7 +50,9 @@ func workbenchOf(_ context.Context, d *db.DB, b Binding) (*db.Workbench, error) 
 // PROJ-08). Every other tool runs in a chat as in a chat with no workbench.
 func workbenchArgOf(ctx context.Context, d *db.DB, t *Tool, args json.RawMessage, b Binding) (json.RawMessage, Binding, error) {
 	if !t.AcceptsWorkbenchArg {
-		if !t.needsWorkbench && !t.seesChatWorkbench && KnownChatSurface(b.Surface) {
+		// A goal chat's tools run on its target's workbench (GoalTargetID):
+		// the session tools scope to it.
+		if !t.needsWorkbench && !t.seesChatWorkbench && KnownChatSurface(b.Surface) && b.GoalTargetID == 0 {
 			b.WorkbenchID = 0
 		}
 		return args, b, nil

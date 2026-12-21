@@ -402,6 +402,8 @@ struct WatchtowerApp: App {
             .environment(\.openURL, appState.mainWindowOpenURL)
             // Screen links render only for the screens visible right now.
             .environment(\.markdownNavScreens, appState.visibleHelpScreenIDs)
+            // Inbox cards' link buttons: the same screens plus Settings.
+            .environment(\.inboxCardNavScreens, appState.inboxCardScreenIDs)
             .environment(\.dictationCenter, appState.dictationCenter)
             .onAppear {
                 // Both lines are duplicates of the delegate's launch bootstrap
@@ -479,10 +481,10 @@ struct WatchtowerApp: App {
             // Issue #288: the workbench page's chords, before Navigate.
             WorkbenchCommands(appState: appState)
             // #711: ⌃` Show Terminal / Show Workchat, in the View menu.
-            WorkchatCommands()
+            WorkchatCommands(appState: appState)
             // View → Back (⌘[) and Go to Item (⌘1…⌘9): the Workbench page's
             // and the Chats tab's, one set (spec 2026-10-26 §4, §5.4).
-            ItemShortcutCommands()
+            ItemShortcutCommands(appState: appState)
             // Code navigation, only while a workbench window is key.
             NavigateCommands(appState: appState)
             HelpCommands(appState: appState)

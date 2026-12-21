@@ -24,14 +24,14 @@ func (b *towerBackground) run(fn func()) {
 	}()
 }
 
-// wait returns once every run returned, or after budget.
-func (b *towerBackground) wait(budget time.Duration) {
+// wait returns once every run returned, or after towerBackgroundBudget.
+func (b *towerBackground) wait() {
 	done := make(chan struct{})
 	go func() {
 		b.wg.Wait()
 		close(done)
 	}()
-	t := time.NewTimer(budget)
+	t := time.NewTimer(towerBackgroundBudget)
 	defer t.Stop()
 	select {
 	case <-done:

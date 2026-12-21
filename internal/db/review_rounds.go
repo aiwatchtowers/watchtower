@@ -85,6 +85,21 @@ func (db *DB) LastSentReviewRound(projectID, sessionID int64) (*ReviewRound, err
 		ORDER BY id DESC LIMIT 1`, projectID, sessionID)
 }
 
+// LastSentReviewRoundTx is LastSentReviewRound inside tx (a Watchman park's
+// re-read of the review's key).
+func (db *DB) LastSentReviewRoundTx(tx *sql.Tx, projectID, sessionID int64) (*ReviewRound, error) {
+	r, err := scanReviewRound(tx.QueryRow(`SELECT `+reviewRoundCols+` FROM review_rounds
+		WHERE project_id = ? AND session_id = ? AND status IN ('sent','delivered')
+		ORDER BY id DESC LIMIT 1`, projectID, sessionID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading the last sent review round of session %d: %w", sessionID, err)
+	}
+	return r, nil
+}
+
 // GetReviewRound reads round id of workbench projectID.
 func (db *DB) GetReviewRound(projectID, id int64) (*ReviewRound, error) {
 	r, err := scanReviewRound(db.QueryRow(`SELECT `+reviewRoundCols+` FROM review_rounds

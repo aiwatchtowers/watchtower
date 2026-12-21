@@ -27,7 +27,7 @@ func (s *Store) runPrefixes(st *Started, text string) {
 		st.RememberOutcome, _, st.PrefixErr = s.remember(line, st.ConversationID, st.UserMessageID)
 	}
 	if kind, body, ok := ideas.ParseKnowledgePrefix(text); ok && body != "" {
-		id, err := s.db.CreateIdeaFromChat(kind, body, st.ConversationID, st.UserMessageID)
+		id, _, err := s.db.SaveChatIdea(kind, body, st.ConversationID, st.UserMessageID, s.writer)
 		st.IdeaID = id
 		if st.PrefixErr == nil {
 			st.PrefixErr = err

@@ -31,7 +31,7 @@ var towerRunNowSeq atomic.Int64
 func towerRunNow(t *testing.T, cfg *config.Config, d *db.DB, wake func()) func(target string, input json.RawMessage, origin tower.Origin) api.Response {
 	t.Helper()
 	var r tower.Registry
-	commands.RegisterAll(&r, commands.Deps{Act: towerActDeps(cfg, d, wake, nil)})
+	commands.RegisterAll(&r, commands.Deps{Act: towerActDeps(cfg, d, wake, nil, nil)})
 	tw := tower.New(d, tower.Options{Registry: &r})
 	return func(target string, input json.RawMessage, origin tower.Origin) api.Response {
 		params, err := json.Marshal(api.ActRequest{

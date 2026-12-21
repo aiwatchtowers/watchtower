@@ -164,21 +164,16 @@ func NewServer(database *db.DB, opts ...ServerOption) *Server {
 	return srv
 }
 
-// ServeStdio runs the server over stdio until the context is cancelled or the
-// client disconnects.
-func (srv *Server) ServeStdio(ctx context.Context) error {
-	return srv.s.Run(ctx, &mcpsdk.StdioTransport{})
-}
-
 // jsonResult marshals v to indented JSON and returns it as text content.
-func jsonResult(v any) (*mcpsdk.CallToolResult, any, error) {
+// A marshal failure is a tool-level error result.
+func jsonResult(v any) *mcpsdk.CallToolResult {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
-		return errResult(fmt.Sprintf("marshaling result: %v", err)), nil, nil
+		return errResult(fmt.Sprintf("marshaling result: %v", err))
 	}
 	return &mcpsdk.CallToolResult{
 		Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: string(b)}},
-	}, nil, nil
+	}
 }
 
 // errResult builds a tool-level error result with a human-readable message.

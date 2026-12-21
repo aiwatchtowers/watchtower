@@ -114,7 +114,7 @@ func TestPreClaimFailuresNeverTouchAClaimedRow(t *testing.T) {
 	require.True(t, claimed)
 
 	w.del.init()
-	w.del.deliver(t.Context(), queued[0], map[int64]time.Time{}) // target not running
+	w.del.deliver(t.Context(), queued[0], map[int64]time.Time{}, wakes{}) // target not running
 	assert.Equal(t, "delivering", w.row(t, id).state)
 	assert.Empty(t, w.toSession(t, from))
 }

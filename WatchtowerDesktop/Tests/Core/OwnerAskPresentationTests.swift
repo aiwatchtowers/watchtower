@@ -10,12 +10,13 @@ final class OwnerAskPresentationTests: XCTestCase {
         questions: Bool = false,
         checklist: String = "[]",
         status: String = "open",
-        reason: String = ""
+        reason: String = "",
+        docType: String = ""
     ) throws -> OwnerAsk {
         let payload = #"{"questions":[\#(questions ? Self.question : "")],"checklist":\#(checklist)}"#
         return try OwnerAsk(row: Row([
             "id": 4, "project_id": 1, "level": "full", "origin": "agent", "kind": kind.rawValue, "title": "t", "payload": payload,
-            "status": status, "withdrawn_reason": reason
+            "status": status, "withdrawn_reason": reason, "doc_type": docType
         ]))
     }
 
@@ -36,14 +37,68 @@ final class OwnerAskPresentationTests: XCTestCase {
         XCTAssertEqual(step(two), "Answer 2 questions")
     }
 
-    func testAnswerActionsPerKind() {
-        let labels = { (kind: OwnerAskKind) in OwnerAskPresentation.answerActions(for: kind).map(\.label) }
-        XCTAssertEqual(labels(.review), ["Request changes", "Approve"])
-        XCTAssertEqual(labels(.check), ["Send"])
-        XCTAssertEqual(labels(.question), ["Answer"])
-        XCTAssertEqual(OwnerAskPresentation.answerActions(for: .review).map(\.verdict), [.changes, .approved],
+    func testAnswerActionsPerKind() throws {
+        let labels = { (ask: OwnerAsk) in OwnerAskPresentation.answerActions(for: ask).map(\.label) }
+        XCTAssertEqual(labels(try ask(.review)), ["Request changes", "Approve"])
+        XCTAssertEqual(labels(try ask(.check)), ["Send"])
+        XCTAssertEqual(labels(try ask(.question, questions: true)), ["Answer"])
+        XCTAssertEqual(OwnerAskPresentation.answerActions(for: try ask(.review)).map(\.verdict), [.changes, .approved],
                        "a review's buttons carry the verdict they answer with")
-        XCTAssertEqual(OwnerAskPresentation.answerActions(for: .check).map(\.verdict), [nil])
+        XCTAssertEqual(OwnerAskPresentation.answerActions(for: try ask(.check)).map(\.verdict), [nil])
+    }
+
+    /// Board #1260: a review with questions on a doc that is no spec or
+    /// plan offers Send answer, with no verdict, instead of Approve.
+    func testAnswerActionsOnAVerdictOptionalReview() throws {
+        let actions = OwnerAskPresentation.answerActions(for: try ask(.review, questions: true, docType: "other"))
+        XCTAssertEqual(actions.map(\.label), ["Request changes", "Send answer"])
+        XCTAssertEqual(actions.map(\.verdict), [.changes, nil])
+        XCTAssertEqual(actions.map(\.isPrimary), [false, true], "Send answer is the primary, last")
+        let labels = { (ask: OwnerAsk) in OwnerAskPresentation.answerActions(for: ask).map(\.label) }
+        XCTAssertEqual(labels(try ask(.review, questions: true, docType: "spec")), ["Request changes", "Approve"],
+                       "a spec review always needs a verdict")
+        XCTAssertEqual(labels(try ask(.review, docType: "other")), ["Request changes", "Approve"],
+                       "a review without questions needs a verdict")
+    }
+
+    func testKeyActionOnAVerdictOptionalReview() throws {
+        let key = { (ask: OwnerAsk, shift: Bool) in OwnerAskPresentation.keyAction(for: ask, shift: shift)?.label }
+        let optional = try ask(.review, questions: true, docType: "other")
+        XCTAssertEqual(key(optional, false), "Send answer")
+        XCTAssertEqual(key(optional, true), "Request changes")
+        XCTAssertEqual(key(try ask(.review, docType: "other"), false), "Approve")
+        XCTAssertEqual(key(try ask(.check, checklist: #"[{"text":"Launch"}]"#), false), "Send")
+        XCTAssertEqual(key(try ask(.question, questions: true), false), "Answer")
+    }
+
+    func testBlockerOnAVerdictOptionalReviewNamesUnansweredQuestions() throws {
+        let ask = try ask(.review, questions: true, docType: "other")
+        let actions = OwnerAskPresentation.answerActions(for: ask)
+        var draft = OwnerAskDraft()
+        for action in actions {
+            XCTAssertEqual(OwnerAskPresentation.blocker(ask, draft: draft, with: action), "Answer every question", action.label)
+            XCTAssertFalse(OwnerAskPresentation.canAnswer(ask, draft: draft, with: action, answering: false), action.label)
+        }
+        draft.picks["a"] = .init(labels: ["Yes"])
+        for action in actions {
+            XCTAssertNil(OwnerAskPresentation.blocker(ask, draft: draft, with: action), action.label)
+            XCTAssertTrue(OwnerAskPresentation.canAnswer(ask, draft: draft, with: action, answering: false), action.label)
+        }
+    }
+
+    /// A review's button replaces the draft's verdict, none included;
+    /// another kind's draft is left as it is.
+    func testDraftTakesTheButtonsVerdictOnAReviewOnly() throws {
+        let review = try ask(.review, questions: true, docType: "other")
+        let actions = OwnerAskPresentation.answerActions(for: review)
+        var draft = OwnerAskDraft()
+        draft.verdict = .changes
+        XCTAssertNil(OwnerAskPresentation.draft(draft, for: review, with: try XCTUnwrap(actions.last)).verdict,
+                     "Send answer clears a stale verdict")
+        XCTAssertEqual(OwnerAskPresentation.draft(OwnerAskDraft(), for: review, with: try XCTUnwrap(actions.first)).verdict, .changes)
+        let question = try ask(.question, questions: true)
+        let answer = try XCTUnwrap(OwnerAskPresentation.answerActions(for: question).first)
+        XCTAssertEqual(OwnerAskPresentation.draft(draft, for: question, with: answer), draft)
     }
 
     /// Owner ask #90: ⌘↩ presses the primary button, ⌘⇧↩ a review's
@@ -57,13 +112,13 @@ final class OwnerAskPresentationTests: XCTestCase {
         let check = try ask(.check, checklist: #"[{"text":"Launch"}]"#)
         XCTAssertEqual(key(check, false)?.label, "Send", "the button as the bar shows it")
         XCTAssertNil(key(check, true))
-        let review = OwnerAskPresentation.answerActions(for: .review)
+        let review = OwnerAskPresentation.answerActions(for: try ask(.review))
         XCTAssertEqual(review.map(OwnerAskPresentation.keyLabel), ["⌘⇧↩", "⌘↩"])
     }
 
     func testAQuestionAnswersOnlyOnceEveryQuestionHasAPick() throws {
         let ask = try ask(.question, questions: true)
-        let action = try XCTUnwrap(OwnerAskPresentation.answerActions(for: .question).first)
+        let action = try XCTUnwrap(OwnerAskPresentation.answerActions(for: ask).first)
         var draft = OwnerAskDraft()
         XCTAssertFalse(OwnerAskPresentation.canAnswer(ask, draft: draft, with: action, answering: false))
         draft.picks["a"] = .init(labels: ["Yes"])
@@ -73,8 +128,8 @@ final class OwnerAskPresentationTests: XCTestCase {
     }
 
     func testAReviewNeedsAVerdictWhichItsButtonsGive() throws {
-        let ask = try ask(.review, questions: true)
-        let approve = try XCTUnwrap(OwnerAskPresentation.answerActions(for: .review).last)
+        let ask = try ask(.review, questions: true, docType: "spec")
+        let approve = try XCTUnwrap(OwnerAskPresentation.answerActions(for: ask).last)
         var draft = OwnerAskDraft()
         XCTAssertFalse(draft.isAnswerable(for: ask), "no verdict, no pick")
         XCTAssertFalse(OwnerAskPresentation.canAnswer(ask, draft: draft, with: approve, answering: false),
@@ -84,18 +139,18 @@ final class OwnerAskPresentationTests: XCTestCase {
         XCTAssertTrue(OwnerAskPresentation.canAnswer(ask, draft: draft, with: approve, answering: false))
         let plain = OwnerAskPresentation.AnswerAction(label: "Answer", verdict: nil, isPrimary: true)
         XCTAssertFalse(OwnerAskPresentation.canAnswer(ask, draft: draft, with: plain, answering: false),
-                       "a review is never answered without a verdict")
+                       "a spec review is never answered without a verdict")
     }
 
     func testACheckAnswersWithUnmarkedItems() throws {
         let ask = try ask(.check, checklist: #"[{"text":"Launch"},{"text":"Quit"}]"#)
-        let send = try XCTUnwrap(OwnerAskPresentation.answerActions(for: .check).first)
+        let send = try XCTUnwrap(OwnerAskPresentation.answerActions(for: ask).first)
         XCTAssertTrue(OwnerAskPresentation.canAnswer(ask, draft: OwnerAskDraft(), with: send, answering: false))
     }
 
     func testAClosedAskIsNeverAnswered() throws {
         let ask = try ask(.check, status: "withdrawn", reason: "agent")
-        let send = try XCTUnwrap(OwnerAskPresentation.answerActions(for: .check).first)
+        let send = try XCTUnwrap(OwnerAskPresentation.answerActions(for: ask).first)
         XCTAssertFalse(OwnerAskPresentation.canAnswer(ask, draft: OwnerAskDraft(), with: send, answering: false))
     }
 
@@ -186,7 +241,7 @@ final class OwnerAskPresentationTests: XCTestCase {
 
     func testABrokenItemWithoutANoteBlocksSendAndSaysWhy() throws {
         let ask = try ask(.check, checklist: #"[{"text":"Launch"},{"text":"Quit"}]"#)
-        let send = try XCTUnwrap(OwnerAskPresentation.answerActions(for: .check).first)
+        let send = try XCTUnwrap(OwnerAskPresentation.answerActions(for: ask).first)
         var draft = OwnerAskDraft()
         draft.checks["1"] = .broken
         XCTAssertFalse(OwnerAskPresentation.canAnswer(ask, draft: draft, with: send, answering: false))
@@ -224,7 +279,7 @@ final class OwnerAskPresentationTests: XCTestCase {
 
     func testAnUnpickedQuestionSaysWhy() throws {
         let ask = try ask(.question, questions: true)
-        let action = try XCTUnwrap(OwnerAskPresentation.answerActions(for: .question).first)
+        let action = try XCTUnwrap(OwnerAskPresentation.answerActions(for: ask).first)
         XCTAssertEqual(OwnerAskPresentation.blocker(ask, draft: OwnerAskDraft(), with: action), "Answer every question")
     }
 

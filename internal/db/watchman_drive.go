@@ -120,9 +120,24 @@ func (db *DB) WatchmanTargetBusy(targetID int64) (bool, error) {
 // session host's to say): the start path keeps one live session per nearest
 // armed target and its subtree (D3).
 func (db *DB) WatchmanTargetSessions(targetID int64) ([]int64, error) {
-	rows, err := db.Query(watchmanTreeCTE+` SELECT ts.id FROM terminal_sessions ts
+	return readSessionIDs(context.Background(), db, watchmanTreeCTE+` SELECT ts.id FROM terminal_sessions ts
 		WHERE ts.target_id IN (SELECT id FROM down) AND ts.finished_at IS NULL AND ts.`+NotDeletingSQL+` AND ts.kind <> 'shell'
 		ORDER BY ts.id`, targetID)
+}
+
+// WatchmanSubtreeSessionsIn is every agent session bound to targetID or
+// anywhere in its subtree, finished ones included (a finished session runs
+// again when its parent wakes it or the owner opens it: whether a run is
+// live is the session host's to say), read through q. A row being deleted
+// (#1716) is left out.
+func WatchmanSubtreeSessionsIn(ctx context.Context, q Querier, targetID int64) ([]int64, error) {
+	return readSessionIDs(ctx, q, watchmanTreeCTE+` SELECT ts.id FROM terminal_sessions ts
+		WHERE ts.target_id IN (SELECT id FROM down) AND ts.`+NotDeletingSQL+` AND ts.kind <> 'shell'
+		ORDER BY ts.id`, targetID)
+}
+
+func readSessionIDs(ctx context.Context, q Querier, query string, targetID int64) ([]int64, error) {
+	rows, err := q.QueryContext(ctx, query, targetID)
 	if err != nil {
 		return nil, fmt.Errorf("reading the sessions of target %d: %w", targetID, err)
 	}
@@ -338,7 +353,7 @@ const watchmanSettleableSQL = `kind = 'merge' AND outcome != 'merged' AND (state
 // false when it already reads merged or a live pass holds it.
 func SettleWatchmanMergedTx(ctx context.Context, tx *sql.Tx, id int64, choice, rationale string, now time.Time) (bool, error) {
 	res, err := tx.ExecContext(ctx, `UPDATE watchman_items SET state = 'done', outcome = 'merged', choice = ?, rationale = ?,
-			lease_until = NULL, not_before = NULL, decided_at = ?
+			lease_until = NULL, not_before = NULL, decided_at = ?, `+dropOwnerMerge+`
 		WHERE id = ? AND `+watchmanSettleableSQL, choice, rationale, wmTime(now), id, wmTime(now))
 	if err != nil {
 		return false, fmt.Errorf("settling merge item %d merged: %w", id, err)
@@ -354,7 +369,7 @@ func SettleWatchmanMergedTx(ctx context.Context, tx *sql.Tx, id int64, choice, r
 // a live pass holds it.
 func SettleWatchmanMergeClosedTx(ctx context.Context, tx *sql.Tx, id int64, now time.Time) (bool, error) {
 	res, err := tx.ExecContext(ctx, `UPDATE watchman_items SET state = 'done', outcome = 'parked', park_reason = ?,
-			lease_until = NULL, not_before = NULL, decided_at = ?
+			lease_until = NULL, not_before = NULL, decided_at = ?, `+dropOwnerMerge+`
 		WHERE id = ? AND `+watchmanSettleableSQL, WatchmanParkPRClosed, wmTime(now), id, wmTime(now))
 	if err != nil {
 		return false, fmt.Errorf("settling merge item %d closed: %w", id, err)

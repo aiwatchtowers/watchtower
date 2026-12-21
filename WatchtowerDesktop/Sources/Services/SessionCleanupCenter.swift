@@ -203,6 +203,11 @@ enum SessionCleanupPhase: Equatable {
 final class SessionCleanupCenter {
     nonisolated static let terminalSessionVariable = "WATCHTOWER_TERMINAL_SESSION_ID"
 
+    /// Marks a session cleanup no owner asked for (#2987 §3.1): Go then
+    /// keeps what the workbench's worktree cleanup mode keeps. Only the
+    /// placed session's exit cleanup passes it.
+    nonisolated static let automaticFlag = "--automatic"
+
     private(set) var phases: [SessionCleanupScope: SessionCleanupPhase] = [:]
     /// Per scope, the streamed run's rows and stage (spec §7).
     private(set) var progresses: [SessionCleanupScope: SessionCleanupProgress] = [:]
@@ -340,12 +345,15 @@ final class SessionCleanupCenter {
     /// Ignored while the scope applies. Returns the run's serial when its
     /// outcome became the scope's phase (compare `latestRun(for:)` to tell
     /// it from a later run's); nil when it was ignored, superseded or
-    /// cancelled.
+    /// cancelled. `automatic`: the plan obeys the workbench's cleanup mode
+    /// (`automaticFlag`).
     @discardableResult
-    func planCleanup(sessionID: Int64, workbenchID: Int64, closingSession: Bool = false) async -> Int? {
+    func planCleanup(
+        sessionID: Int64, workbenchID: Int64, closingSession: Bool = false, automatic: Bool = false
+    ) async -> Int? {
         var live = liveSessionIDs()
         if closingSession { live.remove(sessionID) }
-        let args = Self.cleanupArguments(sessionID: sessionID, workbenchID: workbenchID, live: live)
+        let args = Self.cleanupArguments(sessionID: sessionID, workbenchID: workbenchID, live: live, automatic: automatic)
         return await runPlan(.session(sessionID), args: args)
     }
 
@@ -394,13 +402,17 @@ final class SessionCleanupCenter {
     /// before the CLI starts, with no suspension between: false gives the
     /// slot back and runs nothing (false returned, the scope's phase
     /// cleared). The placed cleanup marks its row busy there, not while it
-    /// waits behind a background cleanup (board #1716).
+    /// waits behind a background cleanup (board #1716). `automatic`: Go
+    /// re-reads the workbench's cleanup mode and keeps what it keeps
+    /// (`automaticFlag`).
     func applyCleanup(
-        sessionID: Int64, workbenchID: Int64, items: [String], onSlot: () -> Bool = { true }
+        sessionID: Int64, workbenchID: Int64, items: [String], automatic: Bool = false, onSlot: () -> Bool = { true }
     ) async -> Bool {
         guard !items.isEmpty else { return true }
         return await runApply(.session(sessionID), workbenchID: workbenchID, onSlot: onSlot) { [self] in
-            Self.cleanupArguments(sessionID: sessionID, workbenchID: workbenchID, live: liveSessionIDs(), applying: items)
+            Self.cleanupArguments(
+                sessionID: sessionID, workbenchID: workbenchID, live: liveSessionIDs(), applying: items, automatic: automatic
+            )
         }
     }
 
@@ -852,14 +864,20 @@ final class SessionCleanupCenter {
     }
 
     /// `workbench cleanup --session S --workbench W [--live-session L]…
-    /// [--apply --item K…] --json [--stream]`. Values travel as
-    /// `--flag=value`, so a key is never read as a flag.
+    /// [--apply --item K…] [--automatic] --json [--stream]`. Values travel
+    /// as `--flag=value`, so a key is never read as a flag.
     nonisolated static func cleanupArguments(
-        sessionID: Int64, workbenchID: Int64, live: Set<Int64>, applying items: [String]? = nil, stream: Bool = false
+        sessionID: Int64,
+        workbenchID: Int64,
+        live: Set<Int64>,
+        applying items: [String]? = nil,
+        automatic: Bool = false,
+        stream: Bool = false
     ) -> [String] {
         var args = ["workbench", "cleanup", "--session=\(sessionID)", "--workbench=\(workbenchID)"]
         args += live.sorted().map { "--live-session=\($0)" }
         if let items { args += ["--apply"] + items.map { "--item=\($0)" } }
+        if automatic { args.append(automaticFlag) }
         return args + ["--json"] + (stream ? ["--stream"] : [])
     }
 

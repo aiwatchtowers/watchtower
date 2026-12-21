@@ -79,20 +79,7 @@ struct CodeFilesPaneView: View {
         .task(id: tabs.active) {
             if let active = tabs.active { files.buffer(for: root, relPath: active).loadIfNeeded() }
         }
-        .confirmationDialog(
-            refusals.count == 1 ? "“\(Self.name(refusals[0].path))” has edits that could not be saved"
-                : "\(refusals.count) tabs have edits that could not be saved",
-            isPresented: Binding(get: { !refusals.isEmpty }, set: { if !$0 { refusals = [] } }),
-            titleVisibility: .visible
-        ) {
-            Button("Close and Discard Edits", role: .destructive) {
-                files.discardAndClose(refusals.map(\.path), root: root)
-                refusals = []
-            }
-            Button("Cancel", role: .cancel) { refusals = [] }
-        } message: {
-            Text(refusals.map { "\(Self.name($0.path)): \($0.reason)" }.joined(separator: "\n"))
-        }
+        .codeCloseRefusals($refusals) { files.discardAndClose($0, root: root) }
     }
 
     private var inspectorShown: Binding<Bool> {
@@ -152,6 +139,31 @@ struct CodeFilesPaneView: View {
     }
 
     static func name(_ path: String) -> String { (path as NSString).lastPathComponent }
+}
+
+extension View {
+    /// Tabs whose save was refused on close (the Files pane's tab ✕, the
+    /// header's file tab ✕): their reasons, then Close and Discard Edits
+    /// (`discard` gets their paths) or Cancel. Either clears `refusals`.
+    func codeCloseRefusals(
+        _ refusals: Binding<[CodeFilesCenter.Refusal]>, discard: @escaping ([String]) -> Void
+    ) -> some View {
+        let list = refusals.wrappedValue
+        return confirmationDialog(
+            list.count == 1 ? "“\(CodeFilesPaneView.name(list[0].path))” has edits that could not be saved"
+                : "\(list.count) tabs have edits that could not be saved",
+            isPresented: Binding(get: { !list.isEmpty }, set: { if !$0 { refusals.wrappedValue = [] } }),
+            titleVisibility: .visible
+        ) {
+            Button("Close and Discard Edits", role: .destructive) {
+                discard(list.map(\.path))
+                refusals.wrappedValue = []
+            }
+            Button("Cancel", role: .cancel) { refusals.wrappedValue = [] }
+        } message: {
+            Text(list.map { "\(CodeFilesPaneView.name($0.path)): \($0.reason)" }.joined(separator: "\n"))
+        }
+    }
 }
 
 /// Over the Files pane once a worktree with unsaved edits was removed

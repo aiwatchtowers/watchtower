@@ -26,11 +26,20 @@ struct CommentableDocumentText: View {
     var trackedRects: Binding<[NSRange: CGRect]> = .constant([:])
     var textExtent: Binding<CGRect?> = .constant(nil)
     var highlightRanges: [NSRange] = []
-    /// Saves a comment on `range`; returns whether it was saved (the composer
-    /// then closes and clears). On false the composer stays open with the
-    /// text and a generic note; the host's own error line says why. nil
-    /// offers no commenting: the text is only selectable.
+    /// `DocumentTextView.fitsContent` / `fittedHeight`, passed through.
+    var fitsContent = false
+    var fittedHeight: Binding<CGFloat?>?
+    /// Saves a comment on `range`; returns whether it was saved. The saved
+    /// text is then cleared (by the host when it passes `isHostSaving`) and
+    /// the composer closes, unless more was typed or it was opened on another
+    /// passage meanwhile. On false it stays open with the text and a generic
+    /// note (none while `isHostSaving`); the host's own error line says why.
+    /// nil offers no commenting: the text is only selectable.
     let onComment: ((_ body: String, _ range: NSRange) async -> Bool)?
+    /// The host's own "a comment is being saved", read live, for a host whose
+    /// save can outlive this view. Such a host clears `composerText` itself.
+    /// nil: the view keeps both.
+    var isHostSaving: (() -> Bool)?
     var onOpenLink: ((URL) -> Void)?
     let onClick: (Int) -> Void
 
@@ -40,6 +49,8 @@ struct CommentableDocumentText: View {
     @State private var composeRange = NSRange(location: 0, length: 0)
     @State private var composeContentID = ""
     @State private var composeError: String?
+    /// Counts the composer's openings.
+    @State private var composeID = 0
     @State private var buttonOrigin: CGPoint?
     @State private var containerSize = CGSize.zero
 
@@ -60,6 +71,8 @@ struct CommentableDocumentText: View {
                 textExtent: textExtent,
                 highlightRanges: highlightRanges,
                 onOpenLink: onOpenLink,
+                fitsContent: fitsContent,
+                fittedHeight: fittedHeight,
                 onClick: onClick
             )
             .overlay(alignment: .topLeading) { commentButton(in: geo.size) }
@@ -96,6 +109,7 @@ struct CommentableDocumentText: View {
         composeRange = selection
         composeContentID = contentID
         composeError = nil
+        composeID += 1
         buttonOrigin = SelectionCommentPlacement.origin(
             selection: selectionRect, container: containerSize, button: Self.buttonSize
         )
@@ -132,9 +146,11 @@ struct CommentableDocumentText: View {
 
     static let closedNote = "Comments can't be added now; your text is kept."
 
-    private var canSave: Bool {
-        onComment != nil && !saving && !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    var canSave: Bool {
+        onComment != nil && !saving && !isSavingInHost && !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+
+    private var isSavingInHost: Bool { isHostSaving?() ?? false }
 
     private func save() {
         guard canSave else { return }
@@ -146,15 +162,15 @@ struct CommentableDocumentText: View {
             composeError = Self.closedNote
             return
         }
-        let (body, range) = (composerText, composeRange)
+        let (body, range, opening) = (composerText, composeRange, composeID)
         saving = true
         Task {
-            // A failed save keeps the composer open with the typed text.
-            if await onComment(body, range) {
-                composerText = ""
-                composing = false
-            } else {
-                composeError = "Could not save the comment."
+            let saved = await onComment(body, range)
+            if saved, isHostSaving == nil, composerText == body { composerText = "" }
+            switch SelectionCommentSave.next(saved: saved, stillSaving: isSavingInHost, text: composerText,
+                                             sameComposer: composeID == opening) {
+            case .close: composing = false
+            case .stay(let error): composeError = error
             }
             saving = false
         }

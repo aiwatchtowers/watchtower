@@ -1,0 +1,6 @@
+{
+  "id": 9,
+  "kind": "review",
+  "answer": {"answers": [{"id": "1", "labels": ["Option A"], "other": ""}], "checklist": [], "comments": [], "note": "", "verdict": ""},
+  "line": "Ask #9 answered (review: answered) — read it with get_ask 9 using the watchtower-workbench skill."
+}

@@ -82,6 +82,10 @@ final class GoldenRoundTripTests: XCTestCase {
         try assertRoundTrip(ChatReviewerThreadRequest.self, golden: "ChatReviewerThreadRequest")
     }
 
+    func testChatSelectBranchRequestRoundTrip() throws {
+        try assertRoundTrip(ChatSelectBranchRequest.self, golden: "ChatSelectBranchRequest")
+    }
+
     func testChatSetModelRequestRoundTrip() throws {
         try assertRoundTrip(ChatSetModelRequest.self, golden: "ChatSetModelRequest")
     }
@@ -268,6 +272,22 @@ final class GoldenRoundTripTests: XCTestCase {
 
     func testUndoRelevanceResultRoundTrip() throws {
         try assertRoundTrip(UndoRelevanceResult.self, golden: "UndoRelevanceResult")
+    }
+
+    func testWatchmanMergedRequestRoundTrip() throws {
+        try assertRoundTrip(WatchmanMergedRequest.self, golden: "WatchmanMergedRequest")
+    }
+
+    func testWatchmanMergedResultRoundTrip() throws {
+        try assertRoundTrip(WatchmanMergedResult.self, golden: "WatchmanMergedResult")
+    }
+
+    func testWatchmanSettingsSetRequestRoundTrip() throws {
+        try assertRoundTrip(WatchmanSettingsSetRequest.self, golden: "WatchmanSettingsSetRequest")
+    }
+
+    func testWatchmanSettingsSetResultRoundTrip() throws {
+        try assertRoundTrip(WatchmanSettingsSetResult.self, golden: "WatchmanSettingsSetResult")
     }
 
     func testWorkOnResultRoundTrip() throws {

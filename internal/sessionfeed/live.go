@@ -48,7 +48,17 @@ type Live struct {
 	Steps           []LiveAction `json:"steps"`
 	StepsMore       int          `json:"steps_more"`
 	inspectedAgents int
+	// lastDone is the turn's last completed action, kept past the turn's
+	// end (Latest is not); see LastCompleted.
+	lastDone *LiveAction
 }
+
+// LastCompleted is the last action the newest turn completed, nil when it
+// completed none. Unlike Latest it survives the turn's end, for a reader
+// that shows "last: …" once the agent stopped; Latest and the JSON stay as
+// they are.
+func (l *Live) LastCompleted() *LiveAction { return l.lastDone }
+
 type LiveAction struct {
 	ID          string    `json:"id"`
 	Tool        string    `json:"tool"`
@@ -56,6 +66,9 @@ type LiveAction struct {
 	StartedAt   time.Time `json:"started_at"`
 	CompletedAt time.Time `json:"completed_at"`
 	More        int       `json:"more"`
+	// Detail is toolDetail of an open Claude call, for a reader that redacts
+	// it. Codex's summaries are command lines or names, so it has none.
+	Detail string `json:"-"`
 }
 type LiveAgent struct {
 	Ref       SubagentRef `json:"ref"`
@@ -150,6 +163,7 @@ func (r *liveReader) reset(at time.Time) {
 	r.live.TurnActive = true
 	r.live.Current = nil
 	r.live.Latest = nil
+	r.live.lastDone = nil
 	r.open = nil
 	r.steps = nil
 	r.stepIdx = nil
@@ -184,6 +198,8 @@ func (r *liveReader) complete(id string, at time.Time) {
 		if a.ID == id {
 			a.CompletedAt = at
 			r.live.Latest = &a
+			done := a
+			r.live.lastDone = &done
 			r.open = append(r.open[:i], r.open[i+1:]...)
 			return
 		}
@@ -229,7 +245,7 @@ func (r *liveReader) claudeLine(line []byte) {
 	}
 	for _, b := range blocks {
 		if b.Type == "tool_use" {
-			r.start(LiveAction{ID: b.ID, Tool: b.Name, Summary: toolSummary(b.Name, b.Input), StartedAt: at})
+			r.start(LiveAction{ID: b.ID, Tool: b.Name, Summary: toolSummary(b.Name, b.Input), Detail: toolDetail(b.Name, b.Input), StartedAt: at})
 			if b.Name == "Agent" || b.Name == "Task" {
 				var in struct {
 					Description string `json:"description"`

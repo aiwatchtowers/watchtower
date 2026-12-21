@@ -1,0 +1,22 @@
+[
+  {"case": "the granted host", "cookie_domain": "example.com", "granted": ["example.com"], "sent": true},
+  {"case": "a domain cookie of the granted host", "cookie_domain": ".example.com", "granted": ["example.com"], "sent": true},
+  {"case": "a host under the granted one", "cookie_domain": "app.example.com", "granted": ["example.com"], "sent": true},
+  {"case": "a domain cookie under the granted one", "cookie_domain": ".app.example.com", "granted": ["example.com"], "sent": true},
+  {"case": "a parent's domain cookie", "cookie_domain": ".example.com", "granted": ["app.example.com"], "sent": true},
+  {"case": "a far parent's domain cookie", "cookie_domain": ".example.com", "granted": ["a.b.example.com"], "sent": true},
+  {"case": "a parent's host-only cookie", "cookie_domain": "example.com", "granted": ["app.example.com"], "sent": false},
+  {"case": "a sibling's host-only cookie", "cookie_domain": "login.example.com", "granted": ["app.example.com"], "sent": false},
+  {"case": "a sibling's domain cookie", "cookie_domain": ".login.example.com", "granted": ["app.example.com"], "sent": false},
+  {"case": "another site's", "cookie_domain": ".example.net", "granted": ["app.example.com"], "sent": false},
+  {"case": "a name that only ends alike", "cookie_domain": ".ample.com", "granted": ["example.com"], "sent": false},
+  {"case": "a top level", "cookie_domain": ".com", "granted": ["example.com"], "sent": false},
+  {"case": "a public suffix", "cookie_domain": ".co.uk", "granted": ["example.co.uk"], "sent": false},
+  {"case": "a shared host's suffix", "cookie_domain": ".github.io", "granted": ["acme.github.io"], "sent": false},
+  {"case": "the parent of one of two grants", "cookie_domain": ".example.com", "granted": ["example.net", "app.example.com"], "sent": true},
+  {"case": "written in capitals", "cookie_domain": ".Example.COM", "granted": ["app.example.com"], "sent": true},
+  {"case": "the encoded form of a name", "cookie_domain": ".b\u00fccher.example", "granted": ["app.xn--bcher-kva.example"], "sent": true},
+  {"case": "no domain", "cookie_domain": "", "granted": ["example.com"], "sent": false},
+  {"case": "a dot alone", "cookie_domain": ".", "granted": ["example.com"], "sent": false},
+  {"case": "no grant", "cookie_domain": ".example.com", "granted": [], "sent": false}
+]

@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/agentreport"
+	"watchtower/internal/db"
 	"watchtower/internal/tools"
 )
 
@@ -98,7 +99,7 @@ func TestGetAgentSession_LanesFoldIntoTotals(t *testing.T) {
 	seg := func(start, end, cat, class string) map[string]any {
 		return map[string]any{"start": start, "end": end, "category": cat, "tool_class": class, "verb": "go test"}
 	}
-	f.deps.AgentSession = func(context.Context, int64, string) (any, error) {
+	f.deps.AgentSession = func(context.Context, *db.DB, int64, string) (any, error) {
 		return map[string]any{
 			"session": map[string]any{"uuid": "s-1"},
 			"time":    map[string]any{"model_ms": 3000},
@@ -200,7 +201,7 @@ func TestReportShaping_RealReportTypes(t *testing.T) {
 	}
 	det := &agentreport.SessionDetail{Session: agentreport.SessionRow{UUID: "s-1"},
 		Lanes: []agentreport.Lane{{Segments: segs}}}
-	f.deps.AgentSession = func(context.Context, int64, string) (any, error) { return det, nil }
+	f.deps.AgentSession = func(context.Context, *db.DB, int64, string) (any, error) { return det, nil }
 	reg := tools.New(f.d)
 	for _, tl := range ReadTools(f.deps) {
 		require.NoError(t, reg.Register(tl))

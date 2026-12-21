@@ -143,12 +143,12 @@ struct EmbeddedChatFeed<Accessory: View> {
     /// The newest reply while another process still writes it.
     private var runningElsewhereID: Int64? {
         guard engine.turnHeldElsewhere else { return nil }
-        return engine.messages.last { $0.message.isAssistant }?.id
+        return engine.newestReply?.id
     }
 
     func context(follows: Bool) -> ChatFeedContext {
         let items = Dictionary(engine.messages.map { ($0.id, $0) }) { _, last in last }
-        let lastAssistantID = engine.messages.last { $0.message.isAssistant }?.id
+        let lastAssistantID = engine.newestReply?.id
         var context = ChatFeedContext(
             // A reply another process still writes is running too (no
             // answerable question card); the composer's Stop stays the
@@ -157,6 +157,9 @@ struct EmbeddedChatFeed<Accessory: View> {
             partActions: partActions(lastAssistantID: lastAssistantID),
             rowActions: rowActions
         )
+        // A surface holding its turns (a pick being stored) answers no card and offers no Edit or Regenerate — the
+        // engine would refuse them — yet runs nothing, so no stopped reply shows "Thinking…".
+        context.holdsTurns = engine.spec.holdsTurns()
         context.caption = { message in items[message.id].flatMap(Self.caption) }
         context.messageAccessory = { message in
             items[message.id].map { AnyView(extras(for: $0, lastAssistantID: lastAssistantID)) }
@@ -173,11 +176,23 @@ struct EmbeddedChatFeed<Accessory: View> {
         return context
     }
 
-    /// Copy only: an embedded chat has no Edit, Regenerate, branches or quoting.
+    /// Copy, and quoting on the Watchman chats (a selected passage of a reply, through the feed's quote chip). Edit,
+    /// Regenerate and the version switcher only where the chat branches (`spec.branches`: the Watchman goal chat,
+    /// #3014 D7b); the row hides Edit and Regenerate while a turn runs and turns the switcher off.
     private var rowActions: ChatRowActions {
+        let engine = engine
         var actions = ChatRowActions(copy: Self.copy)
-        actions.allowsEdit = false
-        actions.allowsRegenerate = false
+        actions.allowsEdit = engine.spec.branches
+        actions.allowsRegenerate = engine.spec.branches
+        if engine.spec.branches {
+            actions.edit = { engine.beginEditing(messageID: $0.id) }
+            actions.regenerate = { engine.regenerate(replyID: $0) }
+            actions.selectBranch = { id in Task { await engine.selectBranch(messageID: id) } }
+        }
+        if engine.spec.quotes {
+            let engine = engine
+            actions.quote = { engine.addQuote($0) }
+        }
         return actions
     }
 
@@ -192,16 +207,22 @@ struct EmbeddedChatFeed<Accessory: View> {
             openArtifact: openArtifact
         )
         actions.reviewActions = { engine.reviewActions(messageID: $0) }
-        actions.canRetry = { id in Self.offersRetry(engine: engine, messageID: id, lastAssistantID: lastAssistantID) }
+        actions.canRetry = { id in Self.retryEnabled(engine: engine, messageID: id, lastAssistantID: lastAssistantID) }
         actions.offersContinue = false
         actions.showsSources = false
         return actions
     }
 
     /// Retry sits on the last failed reply only, and only while nothing runs
-    /// — here or in another process (`turnHeldElsewhere`).
+    /// — here or in another process (`turnHeldElsewhere`). A surface holding its turns keeps the offer (its label
+    /// reads "Not saved") and only turns the Retry control off (`retryEnabled`).
     static func offersRetry(engine: EmbeddedChatEngine, messageID: Int64, lastAssistantID: Int64?) -> Bool {
         engine.canRetry && !engine.isBusy && !engine.turnHeldElsewhere && messageID == lastAssistantID
+    }
+
+    /// The Retry control is live: offered and the surface holds no turns (a pick being stored).
+    static func retryEnabled(engine: EmbeddedChatEngine, messageID: Int64, lastAssistantID: Int64?) -> Bool {
+        offersRetry(engine: engine, messageID: messageID, lastAssistantID: lastAssistantID) && !engine.spec.holdsTurns()
     }
 
     /// "model · time" under a row.
@@ -230,6 +251,7 @@ struct EmbeddedChatFeed<Accessory: View> {
                 } else if Self.offersRetry(engine: engine, messageID: item.id, lastAssistantID: lastAssistantID) {
                     Text(Self.notSavedLine).font(.caption).foregroundStyle(.secondary)
                     Button("Retry") { engine.retry() }.controlSize(.small)
+                        .disabled(engine.spec.holdsTurns())
                 } else {
                     Text(Self.stoppedLine).font(.caption).foregroundStyle(.secondary)
                 }
@@ -242,8 +264,11 @@ struct EmbeddedChatFeed<Accessory: View> {
         }
         accessory(item)
         if item.message.isAssistant, let feed = engine.actionFeed {
+            // Only the newest reply takes the unattached cards: the chat's turns are read for that row alone.
+            let takesUnattached = item.id == lastAssistantID
             EmbeddedChatActionCards(feed: feed, turnID: item.message.turnID,
-                                    takesUnattached: item.id == lastAssistantID, messages: engine.messages)
+                                    takesUnattached: takesUnattached, messages: engine.messages,
+                                    chatTurnIDs: takesUnattached ? engine.chatTurnIDs : nil)
         }
         if engine.reviewedMessageID == item.id {
             ChatActionReviewView(actions: engine.reviewedActions)
@@ -316,6 +341,9 @@ struct EmbeddedChatComposer: View {
     @Bindable var engine: EmbeddedChatEngine
     let placeholder: String
     var dictationTargetID: String?
+    /// Where the field keeps its pasted-text chips across a rebuild (#2833 D8); nil: the dictation target, else
+    /// this engine.
+    var chipsKey: String?
     var density: ChatDensity = .regular
     var onEscape: (() -> Void)?
     var autoFocus = false
@@ -323,9 +351,21 @@ struct EmbeddedChatComposer: View {
     /// (the "Not clear?" chat's first turn that never started): the status
     /// line leaves it out, so it shows once.
     var hidesError = false
+    /// A pasted file that could not be written to a temp file (a surface that takes files).
+    @State private var pasteError: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
+            if !engine.visibleQuotes.isEmpty {
+                QuoteBatchView(
+                    quotes: engine.visibleQuotes,
+                    onEditComment: { engine.editQuoteComment(id: $0, comment: $1) },
+                    onRemove: { engine.removeQuote(id: $0) }
+                )
+            }
+            if engine.editing != nil {
+                editingLine
+            }
             composerBar
             if let line = engine.builtinsNeedClaudeLine {
                 Text(line)
@@ -337,30 +377,93 @@ struct EmbeddedChatComposer: View {
         }
     }
 
+    /// "Editing your message" with Cancel (Esc too): the next Send replaces that message with a new version.
+    private var editingLine: some View {
+        HStack(spacing: Spacing.small) {
+            Text(ChatComposerModel.editingLine)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Button("Cancel") { engine.cancelEditing() }
+                .buttonStyle(.kitQuiet)
+                .font(.caption)
+        }
+        .padding(.horizontal, Spacing.medium)
+        .accessibilityIdentifier("chat.composer.editing")
+    }
+
     private var composerBar: some View {
-        ChatComposerBar(
+        let tray = engine.chatAttachmentTray
+        let caps = tray == nil ? nil : Self.capabilities(for: engine)
+        return ChatComposerBar(
             status: Self.status(of: engine, hidesError: hidesError),
             onCancelQueued: { engine.cancelQueued() },
             input: ChatComposerField(
                 text: $engine.draft,
                 isStreaming: engine.isBusy,
                 config: ChatComposerFieldConfig(
-                    placeholder: placeholder,
+                    placeholder: engine.visibleQuotes.isEmpty ? placeholder : ChatComposerModel.quotePlaceholder,
                     maxHeight: density.composerMaxHeight,
                     dictationTargetID: dictationTargetID,
-                    autoFocus: autoFocus
+                    attachUnavailableReason: caps?.attachUnavailableReason,
+                    pdfUnavailableReason: caps?.pdfUnavailableReason,
+                    // The Watchman chats send a message of files only (#3014 B1); every other surface needs words.
+                    // Quotes alone are a message (the main chat's Send rule), and so is an edit of a message with
+                    // files, which keeps them (#3014 D7b).
+                    hasPendingContent: !engine.visibleQuotes.isEmpty || engine.editKeepsFiles,
+                    filesNeedText: engine.spec.filesNeedText,
+                    autoFocus: autoFocus,
+                    // A file attaching or being removed holds Send, as does a surface holding its turns (the
+                    // engine refuses both meanwhile).
+                    sendBlocked: (tray?.isBusy ?? false) || engine.spec.holdsTurns(),
+                    chipsKey: chipsKey ?? dictationTargetID ?? "embedded.\(ObjectIdentifier(engine))"
                 ),
                 onSend: { engine.sendDraft() },
                 // Nothing stops a turn whose rows or end are being written.
                 onStop: engine.isFinishing ? nil : { engine.stop() },
-                onEscape: escape
+                onEscape: escape,
+                attachments: tray?.attachments ?? [],
+                attachmentProgress: tray.map {
+                    AttachmentProgress(importing: $0.importing, removing: $0.removing,
+                                       sendWaits: $0.isWaitingForAttachments)
+                } ?? AttachmentProgress(),
+                attachmentError: tray == nil ? nil : pasteError,
+                onAttachFiles: tray.map { tray in { urls in Self.attach(urls, to: tray) } },
+                onPasteData: tray.map { tray in { data, name in await attachPasted(data, name: name, to: tray) } },
+                onRemoveAttachment: tray.map { tray in { id in Task { await tray.removeAttachment(id) } } }
             )
         )
         .macComposerStyle()
     }
 
-    /// Esc: the surface's own (close the ⌘/ panel), else Stop.
+    /// What the next turn's provider takes, once `ai models` was read (nil before: every file is offered, the
+    /// turn's own refusal names what it cannot take, as the main chat does).
+    private static func capabilities(for engine: EmbeddedChatEngine) -> ProviderCapabilities? {
+        let catalog = AIModelCatalog.shared
+        guard catalog.isLoaded else { return nil }
+        return catalog.capabilities(for: engine.nextTurnProvider)
+    }
+
+    private static func attach(_ urls: [URL], to tray: ChatAttachmentTray) {
+        Task {
+            for url in urls { await tray.attach(.path(url.path)) }
+        }
+    }
+
+    /// A pasted image or long text becomes a file, as in the main chat (`ChatAttachmentTray.attachPasted`).
+    private func attachPasted(_ data: Data, name: String, to tray: ChatAttachmentTray) async -> Bool {
+        do {
+            let taken = try await tray.attachPasted(data, name: name)
+            pasteError = nil
+            return taken
+        } catch {
+            pasteError = ChatAttachmentTray.pasteFailedLine(error)
+            return false
+        }
+    }
+
+    /// Esc: leaves an edit first, else the surface's own (close the ⌘/ panel), else Stop.
     private func escape() {
+        if engine.editing != nil { engine.cancelEditing(); return }
         if let onEscape { onEscape() } else { engine.stop() }
     }
 
@@ -368,7 +471,8 @@ struct EmbeddedChatComposer: View {
         if engine.isQueued { return .queued }
         if engine.isApplyingChanges { return .finishing }
         if hidesError { return nil }
-        return engine.bannerError.map { .error($0) }
+        // The tray's line (a refused file, files that expired) when no failure of the chat itself shows.
+        return (engine.bannerError ?? engine.chatAttachmentTray?.notice).map { .error($0) }
     }
 }
 
@@ -427,10 +531,14 @@ struct EmbeddedChatActionCards: View {
     /// Every card of the chat, settled ones too, in their order: a surface whose rows carry no turn to hang a card
     /// under (the spec review thread) still shows past decisions and their rule lines on reopen.
     var takesAll = false
+    /// The turns of the chat's rows on every version (`EmbeddedChatEngine.chatTurnIDs`, #3014 D7b): a proposal of
+    /// none of them has no row yet and hangs under the newest reply; one of a version not shown stays with it. Nil
+    /// reads the turns of `messages`.
+    var chatTurnIDs: Set<String>?
 
     var body: some View {
         let unattached = takesUnattached
-            ? AgentActionFeed.unattached(rows: feed.rows, messageTurnIDs: Set(messages.map(\.message.turnID)))
+            ? AgentActionFeed.unattached(rows: feed.rows, messageTurnIDs: chatTurnIDs ?? Set(messages.map(\.message.turnID)))
             : []
         let cards = takesAll ? feed.rows : (turnID.isEmpty ? [] : feed.cards(forTurn: turnID)) + unattached
         ForEach(cards) { action in

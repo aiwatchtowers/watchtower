@@ -20,6 +20,9 @@ struct IdeaCreateSheet: View {
     @State private var title: String = ""
     @State private var essence: String = ""
     @State private var createError: String?
+    /// The last create went to the always-on hub: the sheet stays, cleared,
+    /// and says so, instead of closing on a row that is not here yet.
+    @State private var queued = false
     /// The row is being written (board #670): Create, Cancel and Esc wait.
     @State private var isCreating = false
 
@@ -106,6 +109,10 @@ struct IdeaCreateSheet: View {
                 Label(createError, systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundStyle(.orange)
+            } else if queued {
+                Label(InboxNewIdeaRow.queuedText, systemImage: "clock")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             Spacer()
             Button("Create", action: create)
@@ -133,8 +140,15 @@ struct IdeaCreateSheet: View {
         isCreating = true
         Task {
             defer { isCreating = false }
-            guard await vm.createManual(kind: kind.rawValue, title: title, essence: essence) != nil else {
+            guard let id = await vm.createManual(kind: kind.rawValue, title: title, essence: essence) else {
                 createError = vm.errorMessage ?? "Couldn't create the idea."
+                return
+            }
+            guard id != IdeasViewModel.queuedID else {
+                createError = nil
+                title = ""
+                essence = ""
+                queued = true
                 return
             }
             dismiss()

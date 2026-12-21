@@ -81,6 +81,19 @@ public enum SliceKind: String, Codable, CaseIterable, Sendable {
     /// the chat's messages with their parts, whether a reply runs and whether it is this phone's, its proposals and
     /// the last save notice. Written only while the phone watches it and holds the `chat` grant.
     case tuneFeed = "tune_feed"
+    /// Watchman's side of one session, `watchman_session-<session id>`: whether it is handed over, its target's goal
+    /// with the criteria, and the merge setting.
+    case watchmanSession = "watchman_session"
+    /// A workbench's Watchman log, `orchestrator_feed-<workbench id>` (orchestrator spec §6.6): the Watchman day
+    /// groups and the merge cards. Published under `workbench_only` too.
+    case orchestratorFeed = "orchestrator_feed"
+    /// A workbench's project setup, `orchestrator_setup-<workbench id>`: instructions, procedure, columns, the goal
+    /// and the Watchman settings (`WatchmanSetup` reads its Watchman part).
+    case orchestratorSetup = "orchestrator_setup"
+    // `orchestrator_chat` (the console chat) is retired (#3058): a record an older Mac left reads as an unknown kind,
+    // stored but never surfaced.
+    /// `usage-tower`: plan limits and AI spend; only under `allowed`.
+    case usage
 
     public func recordName(id: String) -> String {
         "\(rawValue)-\(id)"

@@ -2,8 +2,10 @@ package linkscan
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"sort"
+	"strconv"
 	"testing"
 	"time"
 
@@ -429,18 +431,213 @@ func TestScanSources_MediaLinksConfluenceURLInKeys(t *testing.T) {
 	require.Len(t, links, 1)
 }
 
-// A link summary is a page's own words: it never creates a link, and the
-// scan still moves past it.
+// A link row an older binary left described (RecordMedia and FinishMedia
+// refuse links now, so it is inserted by direct SQL) never creates a link,
+// and the scan still moves past it.
 func TestScanSources_MediaIgnoresLinkSummaries(t *testing.T) {
 	ctx := context.Background()
 	d := db.OpenTestDB(t)
 	seedSite(t, d)
-	seedDescribedMedia(t, d, "link", "url:https://example.com/a", "ABC-1 "+pageURL+"1001",
-		"The page says ABC-1 is tracked at "+pageURL+"1001", "")
+	exec(t, d, `INSERT INTO messages (channel_id, ts, user_id, text) VALUES ('1:C1', '1758000100.000200', '1:U2', 'see the page')`)
+	p := db.MediaParent{Kind: "slack", SlackChannelID: "1:C1", SlackTS: "1758000100.000200"}
+	_, err := d.Exec(`INSERT INTO media_items (slack_channel_id, slack_ts, parent_kind, parent_key, scope, content_at,
+			kind, locator, status, title, body, image_text, keys_json, kb_source, kb_ref, described_at)
+		VALUES (?, ?, 'slack', ?, ?, '2025-09-16T00:00:00Z', 'link', 'url:https://example.com/a', 'ok', ?, ?, ?, ?, 'slack', ?, ?)`,
+		p.SlackChannelID, p.SlackTS, p.Key(), p.Scope(), "ABC-1 "+pageURL+"1001",
+		"The page says ABC-1 is tracked at "+pageURL+"1001", "ABC-1 "+pageURL+"1001", `["ABC-1"]`,
+		"slack:1:C1:1758000100.000200", time.Now().UTC().Format("2006-01-02T15:04:05Z"))
+	require.NoError(t, err)
 
 	st, err := scan(ctx, d, scanOptions{batch: 1000, now: time.Now().Add(2 * time.Second)})
 	require.NoError(t, err)
 	assert.Zero(t, st.Linked)
 	assert.Zero(t, linkCount(t, d))
 	assert.NotEmpty(t, cursors(t, d)["media"], "the cursor moved past the link row")
+}
+
+// slackMsg is one Slack message of the incremental-scan fixtures. Each one
+// opens its own thread, so it renders into its own knowledge ref and a
+// missed or extra link shows up in the doc_links set.
+type slackMsg struct{ channel, ts, text string }
+
+// slackTS returns a Slack ts i seconds after base.
+func slackTS(base int64, i int) string {
+	return fmt.Sprintf("%d.000100", base+int64(i))
+}
+
+func insertSlack(t *testing.T, d *db.DB, msgs ...slackMsg) {
+	t.Helper()
+	for _, m := range msgs {
+		require.NoError(t, d.UpsertMessage(db.Message{ChannelID: m.channel, TS: m.ts, UserID: "1:U1", Text: m.text,
+			ThreadTS: sql.NullString{String: m.ts, Valid: true}}))
+	}
+}
+
+func tombstoneSlack(t *testing.T, d *db.DB, msgs ...slackMsg) {
+	t.Helper()
+	keys := make([]db.SlackMessageKey, 0, len(msgs))
+	for _, m := range msgs {
+		keys = append(keys, db.SlackMessageKey{ChannelID: m.channel, TS: m.ts})
+	}
+	n, err := d.TombstoneSlackMessages(keys)
+	require.NoError(t, err)
+	require.Equal(t, len(msgs), n)
+}
+
+// linkSet is every doc_links row as "from_kind|from_ref|to_kind|to_ref", sorted.
+func linkSet(t *testing.T, d *db.DB) []string {
+	t.Helper()
+	rows, err := d.Query(`SELECT from_kind || '|' || from_ref || '|' || to_kind || '|' || to_ref FROM doc_links ORDER BY 1`)
+	require.NoError(t, err)
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		require.NoError(t, rows.Scan(&s))
+		out = append(out, s)
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
+// slackLink is the linkSet entry of m linking page (a page id on site c1).
+func slackLink(m slackMsg, page string) string {
+	return "slack|" + kb.SlackDocRef(m.channel, m.ts, 0) + "|" + doclinks.ToConfluencePage + "|c1:" + page
+}
+
+// tinyBudget runs one batch of three rows per call, like a daemon pass whose
+// budget is spent by its first batch.
+var tinyBudget = scanOptions{batch: 3, budget: time.Nanosecond}
+
+// scanOnce runs one budget-limited call.
+func scanOnce(t *testing.T, d *db.DB) scanStats {
+	t.Helper()
+	opt := tinyBudget
+	opt.now = time.Now()
+	st, err := scan(context.Background(), d, opt)
+	require.NoError(t, err)
+	return st
+}
+
+// scanToEnd repeats budget-limited calls until the scan has caught up.
+func scanToEnd(t *testing.T, d *db.DB) {
+	t.Helper()
+	for range 100 {
+		if !scanOnce(t, d).Incomplete {
+			return
+		}
+	}
+	t.Fatal("the scan must converge")
+}
+
+// backfillLinks is the link set one unlimited scan from empty cursors makes
+// over the database's current rows. It clears doc_links and the cursors
+// first, so it is the reference a scan with no history would produce.
+func backfillLinks(t *testing.T, d *db.DB) []string {
+	t.Helper()
+	exec(t, d, `DELETE FROM doc_links`)
+	exec(t, d, `DELETE FROM ext_link_state`)
+	st, err := scan(context.Background(), d, scanOptions{batch: 1000, now: time.Now()})
+	require.NoError(t, err)
+	require.False(t, st.Incomplete)
+	return linkSet(t, d)
+}
+
+// Rows written between budget-limited calls (three per call) end in the same
+// doc_links set as one unlimited scan from empty cursors over the final rows.
+// A message tombstoned before the cursor reaches it links nothing either way;
+// one tombstoned and restored before the cursor reaches it is a live row
+// again and links either way.
+func TestScanSources_IncrementalEqualsBackfill(t *testing.T) {
+	d := db.OpenTestDB(t)
+	seedSite(t, d)
+	base := time.Now().Add(-2 * time.Hour).Unix()
+	msg := func(i int, text string) slackMsg { return slackMsg{"1:C1", slackTS(base, i), text} }
+
+	linked1 := msg(1, "spec "+pageURL+"1001")
+	linked2 := msg(2, "<"+pageURL+"1002/Plan|Plan>")
+	foreign := msg(3, "https://other.atlassian.net/wiki/spaces/X/pages/5")
+	plain := msg(4, "no link here")
+	insertSlack(t, d, linked1, linked2, foreign, plain)
+	scanOnce(t, d)
+
+	tombstoned := msg(5, "gone "+pageURL+"1003")
+	healed := msg(6, "back "+pageURL+"1004")
+	linked3 := msg(7, "again "+pageURL+"1001")
+	insertSlack(t, d, tombstoned, healed, linked3)
+	tombstoneSlack(t, d, tombstoned, healed)
+	insertSlack(t, d, healed) // a later fetch returns it: live again, same rowid
+	scanOnce(t, d)
+
+	var batch3 []slackMsg
+	for i := 8; i < 15; i++ {
+		batch3 = append(batch3, msg(i, fmt.Sprintf("n%d %s%d", i, pageURL, 2000+i)))
+	}
+	insertSlack(t, d, batch3...)
+	scanOnce(t, d)
+	scanToEnd(t, d)
+
+	incremental := linkSet(t, d)
+	want := []string{slackLink(linked1, "1001"), slackLink(linked2, "1002"), slackLink(healed, "1004"),
+		slackLink(linked3, "1001")}
+	for i, m := range batch3 {
+		want = append(want, slackLink(m, strconv.Itoa(2008+i)))
+	}
+	sort.Strings(want)
+	assert.Equal(t, want, incremental, "foreign host, plain text and the tombstone link nothing")
+	assert.Equal(t, backfillLinks(t, d), incremental)
+}
+
+// An edit that adds a link to a message the cursor has already passed is not
+// linked: an upsert keeps the row's rowid (SEARCHIDX-01), so the rowid cursor
+// never returns to it. The same holds for a message tombstoned before the
+// cursor reached it and restored after. Only a scan from empty cursors (a
+// restored older file) picks either up.
+func TestScanSources_EditAfterCursorIsNotRelinked(t *testing.T) {
+	d := db.OpenTestDB(t)
+	seedSite(t, d)
+	base := time.Now().Add(-2 * time.Hour).Unix()
+	edited := slackMsg{"1:C1", slackTS(base, 1), "draft, link to follow"}
+	healed := slackMsg{"1:C1", slackTS(base, 2), "see " + pageURL + "1002"}
+	insertSlack(t, d, edited, healed)
+	tombstoneSlack(t, d, healed)
+	var rowidBefore int64
+	require.NoError(t, d.QueryRow(`SELECT rowid FROM messages WHERE ts = ?`, edited.ts).Scan(&rowidBefore))
+	scanToEnd(t, d)
+	require.Empty(t, linkSet(t, d))
+
+	edited.text = "final: " + pageURL + "1001"
+	insertSlack(t, d, edited, healed)
+	var rowidAfter int64
+	require.NoError(t, d.QueryRow(`SELECT rowid FROM messages WHERE ts = ?`, edited.ts).Scan(&rowidAfter))
+	require.Equal(t, rowidBefore, rowidAfter, "an upsert keeps the rowid")
+
+	scanToEnd(t, d)
+	assert.Empty(t, linkSet(t, d), "the cursor is past both rows")
+
+	assert.Equal(t, []string{slackLink(edited, "1001"), slackLink(healed, "1002")}, backfillLinks(t, d),
+		"a scan from empty cursors links both")
+}
+
+// A Slack cursor above MAX(rowid) (an older file restored under a newer
+// cursor) restarts at rowid 0 and, call by call, ends with the same set as a
+// backfill.
+func TestScanSources_CursorPastMaxRowidRestarts(t *testing.T) {
+	d := db.OpenTestDB(t)
+	seedSite(t, d)
+	base := time.Now().Add(-2 * time.Hour).Unix()
+	var msgs []slackMsg
+	for i := range 8 {
+		msgs = append(msgs, slackMsg{"1:C1", slackTS(base, i), fmt.Sprintf("n%d %s%d", i, pageURL, 3000+i)})
+	}
+	insertSlack(t, d, msgs...)
+	var maxRowid int64
+	require.NoError(t, d.QueryRow(`SELECT MAX(rowid) FROM messages`).Scan(&maxRowid))
+	exec(t, d, `INSERT INTO ext_link_state (from_kind, cursor) VALUES ('slack', ?)`, strconv.FormatInt(maxRowid+100, 10))
+
+	scanToEnd(t, d)
+	restarted := linkSet(t, d)
+	assert.Len(t, restarted, len(msgs))
+	assert.Equal(t, strconv.FormatInt(maxRowid, 10), cursors(t, d)["slack"])
+	assert.Equal(t, backfillLinks(t, d), restarted)
 }

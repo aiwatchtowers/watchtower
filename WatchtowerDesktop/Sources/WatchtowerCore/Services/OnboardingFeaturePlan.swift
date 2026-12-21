@@ -13,7 +13,7 @@ package enum OnboardingGoal: String, CaseIterable, Sendable {
 package enum OnboardingFeaturePlan {
     /// Toggleable features onboarding switches on whatever the goals are:
     /// Attention detection is mechanical (no AI) and Knowledge search spends AI
-    /// only on images and links; the chat leans on Knowledge search, Inbox and
+    /// only on images; the chat leans on Knowledge search, Inbox and
     /// Catch-Up on Attention detection
     /// (owner decision 2026-10-03, #283). Settings → Features still toggles
     /// both. The registry's core entries (targets, chat) need no entry

@@ -113,8 +113,11 @@ package final class CompanyConnectDriver: ConnectCompanyDriving, ConnectSecretCo
     }
 
     /// The keys a `company_draft` save takes: any vendor's call carries the
-    /// company name, the services and the deny list; the rest are the vendor's.
-    package static let commonKeys: Set<String> = ["company", "services", "deny_hosts"]
+    /// company name and the services; the rest are the vendor's.
+    package static let commonKeys: Set<String> = ["company", "services"]
+    /// Keys still taken but ignored, and never named to the agent: `deny_hosts`
+    /// (the removed link deny list), which an older agent skill may send.
+    package static let ignoredKeys: Set<String> = ["deny_hosts"]
     package static func vendorKeys(_ v: CompanyVendor) -> Set<String> {
         switch v {
         // `settings_link` is the older name of `app_id`: either takes the id or a link to the app.
@@ -145,7 +148,6 @@ package final class CompanyConnectDriver: ConnectCompanyDriving, ConnectSecretCo
             wizard.confirmServices()
         }
         if let name = fields["company"] { wizard.setCompanyName(name) }
-        if let hosts = fields["deny_hosts"] { applyDenyHosts(Self.list(hosts).map { $0.lowercased() }) }
         guard await wizard.saveNow() else { return .failure(.failed(wizard.storageProblem ?? openFailed)) }
         return .success(())
     }
@@ -153,7 +155,7 @@ package final class CompanyConnectDriver: ConnectCompanyDriving, ConnectSecretCo
     /// Everything wrong with a save's shape.
     private static func refusal(_ v: CompanyVendor, _ fields: [String: String]) -> ConnectDriverError? {
         let allowed = commonKeys.union(vendorKeys(v))
-        if let key = fields.keys.sorted().first(where: { !allowed.contains($0) }) {
+        if let key = fields.keys.sorted().first(where: { !allowed.contains($0) && !ignoredKeys.contains($0) }) {
             return .badArgs("\(key) is not a \(v.rawValue) draft field (\(allowed.sorted().joined(separator: ", ")))")
         }
         if let services = fields["services"], let bad = list(services).first(where: { CompanyVendor(rawValue: $0) == nil }) {
@@ -162,9 +164,6 @@ package final class CompanyConnectDriver: ConnectCompanyDriving, ConnectSecretCo
         // Values for a vendor mean the company uses it: a services list without it contradicts them.
         if let services = fields["services"], !list(services).contains(v.rawValue), fields.keys.contains(where: vendorKeys(v).contains) {
             return .badArgs("\(v.rawValue) values come with a services list that leaves \(v.rawValue) out")
-        }
-        if let hosts = fields["deny_hosts"], list(hosts).contains(where: { !CompanySetupWizardModel.isHostName($0.lowercased()) }) {
-            return .badArgs(CompanySetupWizardModel.denyInvalid)
         }
         if let on = fields["confluence"], on != "true", on != "false" { return .badArgs("confluence is true or false") }
         if fields["app_id"] != nil, fields["settings_link"] != nil {
@@ -207,17 +206,6 @@ package final class CompanyConnectDriver: ConnectCompanyDriving, ConnectSecretCo
         let wanted = Set(names.compactMap(CompanyVendor.init(rawValue:)))
         for v in CompanyVendor.allCases where wanted.contains(v) != wizard.ticked.contains(v) {
             wizard.toggle(v)
-        }
-    }
-
-    /// The deny list becomes exactly `hosts` (each already a host name).
-    private func applyDenyHosts(_ hosts: [String]) {
-        for host in wizard.draft.denyHosts where !hosts.contains(host) {
-            wizard.removeHost(host)
-        }
-        for host in hosts where !wizard.draft.denyHosts.contains(host) {
-            wizard.hostField = host
-            wizard.addHost()
         }
     }
 

@@ -17,6 +17,12 @@ import (
 type Origin struct {
 	Transport string // "socket" | "hub"
 	Device    string
+	// Grants are the hub grants the calling device holds (wire names, such
+	// as "permissions"). The transport sets them, never the request; a hub
+	// caller without them holds no grants, so a command that checks them
+	// refuses it. Call itself does not enforce Spec.Grant. Unused on the
+	// socket.
+	Grants []string
 	// Desktop reports whether the caller is the signed Watchtower Desktop
 	// (nil error), checked once per socket connection: the owner gestures
 	// of AGENT-07 run over the socket only for it. nil (the hub, a test
@@ -60,6 +66,11 @@ type Options struct {
 	// daemon's one-connection pool); nil means the write handle. Writes and
 	// the ledger always use the write handle.
 	ReadDB *db.DB
+	// Holder says whether this host holds the always-on hub's writer lease
+	// now (the daemon's gate: true without a workspace link); nil means
+	// always. Spec.Replicated writes from the hub ask it before they run
+	// and again inside their write transaction, right before the write.
+	Holder func() bool
 }
 
 // Tower runs commands against one database.

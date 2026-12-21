@@ -8,7 +8,8 @@ exactly as before. Nothing else changes for contributors.
 
 - The `gate` job in `.github/workflows/ci.yml` runs `scripts/ci-pick-runner.sh`
   (tests: `scripts/tests/test-ci-pick-runner.sh`). It lists the repository's
-  runners with the `RUNNER_STATUS_TOKEN` secret and outputs each job class's
+  runners and its organization's (*Organization runners* below) with the
+  `RUNNER_STATUS_TOKEN` secret and outputs each job class's
   `runs-on`: `linux` and `macos` → `[self-hosted, wt-general]` while a
   `wt-general` runner is online, else `ubuntu-24.04` / `macos-26`;
   `swifttest` (Swift Test) → `[self-hosted, wt-swift]` while `wt-swift` is
@@ -108,13 +109,27 @@ covers them; Mobile App stays in the cloud.
    It creates the standard user `ci`, installs swiftlint with Homebrew if it
    is missing, accepts the Xcode license (`/Applications/Xcode.app`; another
    one with `--xcode <path>`), downloads actions/runner (pinned version,
-   checksum checked), registers the nine runners and installs their
+   checksum checked), registers the six runners and installs their
    LaunchAgents (in `~ci/Library/LaunchAgents`, loaded only by `ci`'s login,
    into its Aqua session). Your own `xcode-select` choice is not touched: the
-   runners use `DEVELOPER_DIR`. Running it again is safe; it removes every
-   other runner folder in `ci`'s home (`ci` is for these runners only), so
-   run it while no job is running. It never starts or restarts a runner:
-   after running it again, log `ci` out and in (step 3).
+   runners use `DEVELOPER_DIR`. Running it again is safe: with no arguments
+   each runner stays registered where it already is (a repository, or the
+   organization — *Organization runners*), and the script stops if the runners
+   are split between two places; it moves runners only when asked to with
+   `--move` (`--org ORG --move` or `--repo OWNER/NAME --move`), and stops
+   rather than register a new runner folder somewhere other than the runners
+   it leaves in place. It removes every other runner folder in `ci`'s home
+   (`ci` is for these runners only), so run it while no job is running.
+   Before it changes anything it gets every token it needs from GitHub and
+   stops, with no runner changed, if one is refused; it gets them again right
+   before the runners change, since installing the tools can outlast a
+   token's hour. On a first install (no `ci` user yet) only the destination is
+   checked that early: the registration token and the `--runnergroup`, before
+   the fork PR policy is set or anything is installed. The rest (the plan and
+   a remove token for each place a runner leaves) is checked after the tools
+   are installed, right before the runners change; a refusal there leaves the
+   `ci` user and the tools in place, and no runner changed. It never starts or
+   restarts a runner: after running it again, log `ci` out and in (step 3).
 
 3. **Log in as `ci` once and leave it logged in.** Turn on Fast User
    Switching (System Settings → Control Center → Fast User Switching), pick
@@ -136,9 +151,12 @@ covers them; Mobile App stays in the cloud.
    re-run the workflow, which picks again.
 
 5. **Create the token the picker reads.** A fine-grained personal access
-   token: resource owner `aiwatchtowers`, repository access *Only select
-   repositories* → `watchtower`, repository permission **Administration:
-   Read-only** (GITHUB_TOKEN cannot list runners). If the organization
+   token (not a classic one: every CI run reads the secret, so it gets
+   read-only rights and nothing else): resource owner `aiwatchtowers`,
+   repository access *Only select repositories* → `watchtower`, repository
+   permission **Administration: Read-only** (GITHUB_TOKEN cannot list
+   runners). For organization runners it also needs the organization
+   permission (*Organization runners*, step 5). If the organization
    requires approval for fine-grained tokens, approve it under the
    organization's Settings → Personal access tokens. Then:
 
@@ -151,7 +169,9 @@ covers them; Mobile App stays in the cloud.
    set the secret again.
 
 6. **Fork PRs wait for approval.** The picker never sends a fork PR to the
-   Mac, but a fork PR could edit `ci.yml` to ask for `self-hosted` directly.
+   Mac, but a fork PR could edit `ci.yml` to ask for `self-hosted` directly
+   (this approval, not the picker, is the guard; for organization runners see
+   *Organization runners*, step 3).
    The setup script (step 2) therefore requires approval before any outside
    contributor's workflow runs (the repository default only asks for
    first-time contributors), and stops if it cannot. By hand:
@@ -169,19 +189,188 @@ covers them; Mobile App stays in the cloud.
    Idle. Push a branch: the gate's *pick* step logs
    `runs-on: linux=["self-hosted","wt-general"] …`.
 
+## Organization runners
+
+Registered with `--org`, the same six runners serve every repository of the
+organization that their runner group admits, so a private repository uses
+them too (self-hosted minutes are free; the Free plan's hosted minutes for
+private repositories run out). The picker lists both the repository's and the
+organization's runners: GitHub's repository runner list holds only the runners
+registered to that repository, not the organization's. An organization runner
+counts only when its runner group admits the repository (*How the picker
+checks the group* below); otherwise the job would queue for a runner it may
+not use until GitHub drops it after 24 hours.
+
+**Who shares them (owner decision, ask #2721).** The six runners are shared
+at organization level by the public `aiwatchtowers/watchtower` and the
+private `aiwatchtowers/nightwatch`, and by no other repository. The owner
+accepts the residual risk: a fork PR job that someone approved runs as `ci`
+on the Mac, where `ci`'s home holds the private repository's checkouts
+(`_work`) next to the public one's, so an approved fork job could read them.
+The picker is no guard here: a fork PR can change its own copy of `ci.yml` to
+ask for `self-hosted` directly and never run the picker. The guard is the
+manual approval of every outside contributor's fork PR run (step 3): read a
+fork PR's workflow and script changes before approving it.
+
+One-time steps for the owner, in order:
+
+1. **Give `gh` the organization scope** (the runner tokens of an organization
+   need `admin:org` and an organization admin). This is for the interactive
+   setup only, never for a secret:
+
+   ```sh
+   gh auth refresh -h github.com -s admin:org
+   ```
+
+2. **Limit the runner group to the two repositories, before the move.**
+   Organization Settings → Actions → Runner groups → the group the runners
+   join (Default, or the one `--runnergroup` names): *Repository access* →
+   **Selected repositories** → `watchtower` and `nightwatch` only. Never *All
+   repositories*: that hands the Mac to every repository the organization
+   ever gets. Turn on *Allow public repositories* (`watchtower` is public; by
+   default a group serves private repositories only). Leave the group's
+   workflow access at *All workflows*: the picker does not count a group
+   restricted to selected workflows.
+
+3. **Fork PRs wait for approval, in the repository and the organization.**
+   The setup script (step 4) sets *Require approval for all external
+   contributors* on `--repo` (default `aiwatchtowers/watchtower`; for an
+   organization other than `aiwatchtowers` the script stops unless `--repo`
+   names its public repository) and stops if it cannot. For a repository
+   target it sets that repository's. For an organization target it also sets the organization's own
+   policy (`PUT /orgs/{org}/actions/permissions/fork-pr-contributor-approval`);
+   a failure there is only a warning, because the public repository's own
+   setting is in place. Check both by hand: the repository's under Settings →
+   Actions → General, the organization's under Organization Settings →
+   Actions → General → *Approval for running fork pull request workflows from
+   contributors*. `nightwatch` is private: its forks run workflows only if
+   *Run workflows from fork pull requests* is on for it; keep it off.
+
+4. **Move the runners to the organization**, while no job runs:
+
+   ```sh
+   scripts/ci-runner/setup-mac-runner.sh --org aiwatchtowers --move
+   ```
+
+   Before it changes anything, the script gets the organization's
+   registration token and a remove token for every place a runner is leaving
+   (each runner folder's `.runner` records where it is registered), and, with
+   `--runnergroup <group>`, checks the group exists; any refusal stops it
+   with no runner changed. Then it moves one runner at a time: unregistered
+   from the repository, registered again to the organization in the same
+   folder. So `actions-runner-swift`'s warm `_work` stays. GitHub is asked
+   about the registration the folder's `.runner` records (its `agentName` and
+   `agentId`), not the folder's name. A runner that is running a job
+   (GitHub's runner list says `busy`), or whose state GitHub does not give (a
+   failed or truncated answer, or runners of that name but none with the
+   recorded id), is not moved: it stays at the repository, and the summary
+   names it. If that leaves the runners on two
+   targets, the summary says so: a run with no `--org`/`--repo` refuses to
+   continue while they are split, and a run naming the target needs `--move`
+   to finish the move, so run the same `--move` command again when it is
+   idle. A runner GitHub lists nowhere at its old place (a stale
+   registration) is not unregistered there (there is nothing to remove): its
+   local registration is dropped and the folder is registered to the new
+   target. The idle check and the unregistering are a few seconds apart: a job
+   GitHub assigns in between is killed, so run a move when CI is quiet. A
+   failure part way leaves at most one runner unregistered; the runners moved
+   before it are registered to the organization but, like every moved runner,
+   stopped until `ci` logs in again. The final summary, and the note a
+   failure prints, give each runner the run touched one line with what was
+   done to it (moved, removed, unregistered and not registered again, left
+   busy, its folder not deleted, …); a failure note also says how to
+   restore: fix the cause, run the same command again (it registers the
+   unregistered one), and log `ci` out and in. A runner GitHub could not be
+   told about stays listed at its old place, and its line says so; delete it
+   under that repository's Settings → Actions → Runners. `--runnergroup <group>` puts the
+   moved runners in another group than Default. Later runs need no `--org`:
+   with no arguments the runners stay where they are registered, and a run
+   that names another target without `--move` leaves them where they are and
+   says so. To move them back: `--repo aiwatchtowers/watchtower --move`.
+
+5. **Set `RUNNER_STATUS_TOKEN` in both repositories.** A fine-grained
+   personal access token (or a GitHub App's installation token), resource
+   owner `aiwatchtowers`, with read-only rights only:
+   - organization permission **Self-hosted runners: Read-only**: the
+     organization's runner groups, their runners and repositories (the
+     group check below);
+   - repository access *Only select repositories* → `watchtower` and
+     `nightwatch`, repository permission **Administration: Read-only**: the
+     repositories' own runner lists (*Metadata: Read-only*, which comes with
+     it, covers the visibility lookup).
+
+   Never a classic token and never `admin:org` for this secret: every CI run
+   reads it, and `admin:org` could re-register the runners. One token may
+   serve both repositories:
+
+   ```sh
+   gh secret set RUNNER_STATUS_TOKEN --repo aiwatchtowers/watchtower
+   gh secret set RUNNER_STATUS_TOKEN --repo aiwatchtowers/nightwatch
+   ```
+
+   A token that can read neither list keeps CI in the cloud; one that cannot
+   read the runner group leaves the organization runners out.
+
+   **Renewing RUNNER_STATUS_TOKEN.** A fine-grained token expires (30 days
+   by default, at most a year), and the jobs then run in the cloud without
+   failing. The picker reports trouble as a warning annotation on the run's
+   summary page:
+   - *Runner picker could not list all runners*: a runner listing failed and
+     at least one job class found no Mac. The annotation names the cause and
+     the classes; renew the token when it says so (HTTP 401, 403 or 404). On
+     a timeout, a 5xx or another bad answer, check the token only if the
+     warning repeats. A token with only one of the two permissions fails one
+     listing on every run, so it warns whenever a class falls back, even if
+     the Mac is just offline.
+   - *RUNNER_STATUS_TOKEN expires soon* (or *has expired*): fewer than 14
+     days are left. A token without an expiry never warns.
+
+   To renew, create the token again with the same two permissions as
+   above (or regenerate it under *Settings → Developer settings → Personal
+   access tokens → Fine-grained tokens*) and run both `gh secret set`
+   commands.
+
+6. **Log `ci` out and in** (*One-time setup*, step 3): the moved runners'
+   LaunchAgents were stopped and installed again under new names, and only
+   `ci`'s login starts them (the script's closing message names them).
+
+7. **Check:** organization Settings → Actions → Runners lists
+   `wt-mac-general-1..5` and `wt-mac-swift` as Idle, the repository's own
+   runner list is empty, and a push's *pick* step logs
+   `runs-on: linux=["self-hosted","wt-general"] …` in both repositories.
+
+**How the picker checks the group.** It reads the organization's runner
+groups (`GET /orgs/{org}/actions/runner-groups`) and, only for a group that
+admits the repository, that group's runners
+(`GET …/runner-groups/{id}/runners`), so no runner counts unchecked. A group
+admits it only on exact values: `restricted_to_workflows` must be `false`
+(missing, `null` or `true` never counts); a public repository needs
+`allows_public_repositories` to be `true`; visibility `all` admits every
+repository, `private` only private and internal ones, `selected` only the
+repositories that `GET …/runner-groups/{id}/repositories` lists, and any
+other visibility none. The repository's visibility comes from the event
+(`REPO_VISIBILITY` in the workflows) or the repository API. Anything it
+cannot verify (a failed call, a page that does not parse) leaves those
+runners out (the cloud); the repository's own runners need no group check.
+All the picker's API calls share one `PICK_TIMEOUT` (20 s).
+
 ## Day to day
 
 - **Stop using the Mac for CI:** log out of `ci` (or shut the Mac down);
   runs go to the cloud from the next push. To remove the runners:
   `scripts/ci-runner/setup-mac-runner.sh --uninstall` (the `ci` user stays;
-  `sudo sysadminctl -deleteUser ci` removes it and its caches).
+  `sudo sysadminctl -deleteUser ci` removes it and its caches). It first gets
+  a remove token for every place a runner is registered (`admin:org` for the
+  organization's) and stops, with nothing removed, if one is refused.
 - **Disk:** `ci` keeps the Go build cache, golangci-lint's cache and the Kit's
   SwiftPM build in its home. To reclaim space, delete `~ci/Library/Caches` as
   root while no job runs; the next run rebuilds. An earlier setup's Swift Test
   `.build` (~11 GB) under `actions-runner-swift` and phone DerivedData
   (`~ci/Library/Developer/Xcode/DerivedData`) can go the same way.
-- **Cache trim:** all runners share `ci`'s Go build cache and golangci-lint
-  cache, and Go itself only drops entries unused for 5 days, which let the
+- **Cache trim:** runners share `ci`'s Go build cache for builds and tests.
+  Go Lint puts its checkout-specific build archives in `RUNNER_TEMP` for the
+  job. The runners also share golangci-lint's analysis cache. Go itself only
+  drops entries unused for 5 days, which let the
   Go cache grow to 170 GB. A LaunchDaemon
   (`/Library/LaunchDaemons/dev.watchtower.ci-cache-trim.plist`, runs as `ci`)
   starts `~ci/bin/trim-ci-caches.sh` every hour; the script trims at most once
@@ -192,16 +381,43 @@ covers them; Mobile App stays in the cloud.
   job that still needs a removed entry rebuilds it. Log, capped at 500 lines:
   `~ci/Library/Logs/ci-cache-trim.log` (errors in `ci-cache-trim.err`). It is
   installed, and the script refreshed, by re-running
-  `scripts/ci-runner/setup-mac-runner.sh`; `--uninstall` removes the daemon
+  `scripts/ci-runner/setup-mac-runner.sh` with no arguments (the runners stay
+  registered where they are); `--uninstall` removes the daemon
   and the script. To run it now: `sudo launchctl kickstart
   system/dev.watchtower.ci-cache-trim` (it still waits a day since the
   last trim: delete `~ci/Library/Logs/ci-cache-trim.stamp` to force one).
 - **Logs:** each runner logs to
   `~ci/Library/Logs/actions.runner.aiwatchtowers-watchtower.wt-mac-<name>/`
+  (`actions.runner.aiwatchtowers.wt-mac-<name>/` for organization runners)
   and to `_diag/` inside its folder.
 - **Xcode:** the Mac runs whatever Xcode `--xcode` points at (the setup
   script prints its version); the cloud runs Xcode 26.4.1. Keep them on the
   same Swift version, or a Mac-only failure may be a toolchain difference.
+
+## When GitHub has no runner to give
+
+A hosted job that no runner takes ends after about 15 minutes as `cancelled`
+("The job was not acquired by Runner of type hosted even after multiple
+attempts"), and the CI run turns red. `.github/workflows/rerun-unacquired.yml`
+then runs `scripts/ci-rerun-unacquired.sh`, which reruns the run's failed jobs:
+
+- only when every job that did not succeed or skip was lost that way. One real
+  failure, or a run somebody or a newer push cancelled, is left alone;
+- only for this repository's branches (no fork pull requests), and only while
+  the run is the latest for its branch and event and its commit is the branch's
+  latest: rerunning an older run would cancel the newer one;
+- up to attempt 4 of the run, attempts you start yourself included. After that
+  it stays red: rerun it by hand once there are runners;
+- only for CI. Rerun a red **Release** run yourself.
+
+Jobs that already passed are not repeated, the Dedupe gate among them, so a
+rerun keeps its choice of runners: a job lost in the cloud waits in the cloud
+again even if the Mac has come online since. The run "Rerun unacquired jobs"
+in the Actions tab says why it did or did not rerun; it does not fail on its own
+account (its Linux job can still miss a runner), and a broken checkout or a
+failing script only leaves a warning. A GET that fails is tried up to 3 times; the rerun request is sent once. An annotation
+text the script does not know (GitHub rewording its message) leaves a warning
+instead of a quiet "no".
 
 ## Known trade-offs
 

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -178,7 +179,7 @@ func (g *tuneRunnerRig) marked(turn, name string) bool {
 }
 
 func (g *tuneRunnerRig) start(conv int64, turn string) (handlers.TuneStart, error) {
-	return g.r.Start(context.Background(), handlers.TuneTurn{ConversationID: conv, Folder: "7", TurnID: turn, Text: "secret words",
+	return g.r.Start(context.Background(), handlers.TuneTurn{ConversationID: conv, ContextType: "inbox_tuning", ContextID: "7", TurnID: turn, Text: "secret words",
 		Device: "phone-A"})
 }
 
@@ -198,9 +199,10 @@ func TestTuneRunner_StartReadByEventsNotExitStatus(t *testing.T) {
 	release()
 	g.r.waitConversation(5)
 	for name, want := range map[string]handlers.TuneStart{
-		"hub-error-conversation_busy": {Errored: true, Reason: "conversation_busy"},
-		"hub-error-":                  {Errored: true},
-		"hub-die-1":                   {},
+		"hub-error-conversation_busy":      {Errored: true, Reason: "conversation_busy", Message: "refused"},
+		"hub-error-attachment_unsupported": {Errored: true, Reason: "attachment_unsupported", Message: "refused"},
+		"hub-error-":                       {Errored: true, Message: "refused"},
+		"hub-die-1":                        {},
 	} {
 		st, err := g.start(6, name)
 		if err != nil || st != want {
@@ -326,7 +328,7 @@ func TestTuneRunner_ChildStderrNeverReachesTheLog(t *testing.T) {
 		t.Fatalf("a silent child logged %q", logged.String())
 	}
 	g := newTuneRunnerRig(t)
-	cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: 5, Folder: "7", TurnID: "hub-K", Text: "x"})
+	cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: 5, ContextType: "inbox_tuning", ContextID: "7", TurnID: "hub-K", Text: "x"})
 	if _, ok := cmd.Stderr.(*tuneStderr); err != nil || !ok {
 		t.Fatalf("the child's stderr is %T (%v)", cmd.Stderr, err)
 	}
@@ -620,7 +622,7 @@ func TestTuneRunner_ChildUsesTheHubsWorkspace(t *testing.T) {
 		o.Tune = &TuneOptions{Exe: "/opt/hub/watchtower", Workspace: "zenith", Config: "/hub/config.yaml", Provider: func() string { return "claude" }}
 	})
 	t.Setenv("HOME", t.TempDir()) // a different default config: never read
-	cmd, _, err := r.w.tune.command(handlers.TuneTurn{ConversationID: 5, Folder: "7", TurnID: "hub-K", Text: "x"})
+	cmd, _, err := r.w.tune.command(handlers.TuneTurn{ConversationID: 5, ContextType: "inbox_tuning", ContextID: "7", TurnID: "hub-K", Text: "x"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -629,7 +631,7 @@ func TestTuneRunner_ChildUsesTheHubsWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := append([]string{"/opt/hub/watchtower"}, TuneArgv("zenith", "/hub/config.yaml", dbPath,
-		handlers.TuneTurn{ConversationID: 5, Folder: "7", TurnID: "hub-K"}, true)...)
+		handlers.TuneTurn{ConversationID: 5, ContextType: "inbox_tuning", ContextID: "7", TurnID: "hub-K"}, true)...)
 	if !slices.Equal(cmd.Args, want) {
 		t.Fatalf("argv %q\nwant %q", cmd.Args, want)
 	}
@@ -644,7 +646,7 @@ func TestTuneRunner_ChildUsesTheHubsWorkspace(t *testing.T) {
 func TestChat04_TuneTurnArgvCarriesNoContent(t *testing.T) {
 	g := newTuneRunnerRig(t)
 	text := "the owner's private words"
-	cmd, stdin, err := g.r.command(handlers.TuneTurn{ConversationID: 5, Folder: "7", TurnID: "hub-K", Text: text})
+	cmd, stdin, err := g.r.command(handlers.TuneTurn{ConversationID: 5, ContextType: "inbox_tuning", ContextID: "7", TurnID: "hub-K", Text: text})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -662,7 +664,7 @@ func TestChat04_TuneTurnArgvCarriesNoContent(t *testing.T) {
 
 func TestTuneTurn_DraftOnlyOnARuntimeBProvider(t *testing.T) {
 	g := newTuneRunnerRig(t)
-	turn := handlers.TuneTurn{ConversationID: 5, Folder: "7", TurnID: "hub-K", Text: "x"}
+	turn := handlers.TuneTurn{ConversationID: 5, ContextType: "inbox_tuning", ContextID: "7", TurnID: "hub-K", Text: "x"}
 	for provider, tools := range map[string]bool{"claude": true, "codex": true, "ollama": false} {
 		g.r.c.Provider = func() string { return provider }
 		cmd, _, err := g.r.command(turn)
@@ -677,11 +679,105 @@ func TestTuneTurn_DraftOnlyOnARuntimeBProvider(t *testing.T) {
 	}
 }
 
+// A Watchman chat's turn mounts its own surface, bound to the chat's target,
+// and has no Tune purpose. It mounts its tools under every configured
+// provider: the child decides from the chat's model pick, read once at its
+// start, and drops them on a provider with no CLI child (#3014 D-M4).
+func TestTuneRunner_WatchmanTurnArgv(t *testing.T) {
+	g := newTuneRunnerRig(t)
+	for provider, tools := range map[string]bool{"claude": true, "codex": true, "ollama": true} {
+		g.r.c.Provider = func() string { return provider }
+		cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: 5, ContextType: "watchman_goal", ContextID: "31", TurnID: "hub-K", Text: "x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		argv := strings.Join(cmd.Args, " ")
+		if !strings.Contains(argv, "--compose watchman_goal") || strings.Contains(argv, "--purpose") ||
+			strings.Contains(argv, "--tools chat --surface watchman --context-type watchman_goal --context-id 31") != tools ||
+			strings.Contains(argv, "--tools") != tools {
+			t.Errorf("%s: argv %q", provider, argv)
+		}
+	}
+	if got := slices.Sorted(maps.Keys(composedChats)); !slices.Equal(got, slices.Sorted(slices.Values(chatstore.ComposedContextTypes))) {
+		t.Fatalf("the hub runs %v, the chat store lists %v", got, chatstore.ComposedContextTypes)
+	}
+}
+
+// TestTuneArgv_NeverWatchmanOrigin: the hub runs the owner's turns (phone),
+// never a check-in: no TuneTurn shape gets --turn-origin watchman or
+// --checkin, which only the daemon's check-in spawn passes (#3048 §6).
+func TestTuneArgv_NeverWatchmanOrigin(t *testing.T) {
+	sent := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	var turns []handlers.TuneTurn
+	for _, ct := range slices.Sorted(maps.Keys(composedChats)) {
+		for _, grants := range []string{"", "none", "typing,start_sessions,permissions"} {
+			turns = append(turns,
+				handlers.TuneTurn{ConversationID: 5, ContextType: ct, ContextID: "31", TurnID: "hub-K", Text: "x", Grants: grants, SentAt: sent},
+				handlers.TuneTurn{ConversationID: 5, ContextType: ct, ContextID: "31", TurnID: "hub-K", Text: "x", Grants: grants,
+					SentAt: sent, Device: "d1", AttachmentIDs: []int64{4, 5}})
+		}
+	}
+	for _, turn := range turns {
+		for _, withTools := range []bool{true, false} {
+			argv := TuneArgv("ws", "/hub/config.yaml", "/hub/watchtower.db", turn, withTools)
+			for i, a := range argv {
+				if a == "--turn-origin" && i+1 < len(argv) && argv[i+1] == "watchman" {
+					t.Errorf("%s tools=%v: argv %q passes the check-in origin", turn.ContextType, withTools, argv)
+				}
+				if a == "--checkin" || strings.HasPrefix(a, "--checkin=") || strings.HasPrefix(a, "--turn-origin=") {
+					t.Errorf("%s tools=%v: argv %q", turn.ContextType, withTools, argv)
+				}
+			}
+		}
+	}
+}
+
+// TestTuneTurn_ModesMapToFlags: an edit and a regenerate of a Watchman goal
+// chat name their message on argv by id only (#3014 D8b, CHAT-04); an edit's
+// new text rides stdin as owner_text, a regenerate's prompt rides stdin with
+// no owner_text (it writes no owner row); a send adds neither flag.
+func TestTuneTurn_ModesMapToFlags(t *testing.T) {
+	g := newTuneRunnerRig(t)
+	for _, c := range []struct {
+		mode, flag string
+		owner      bool
+	}{
+		{"", "", true},
+		{handlers.TuneModeSend, "", true},
+		{handlers.TuneModeEdit, "--edit 41", true},
+		{handlers.TuneModeRegenerate, "--regenerate 41", false},
+	} {
+		text := "the owner's private words"
+		cmd, stdin, err := g.r.command(handlers.TuneTurn{ConversationID: 5, ContextType: "watchman_goal", ContextID: "31", TurnID: "hub-K",
+			Text: text, Mode: c.mode, MessageID: 41})
+		if err != nil {
+			t.Fatal(err)
+		}
+		argv := strings.Join(cmd.Args, " ")
+		if strings.Contains(argv, "private") {
+			t.Fatalf("%s: argv carries the text: %q", c.mode, argv)
+		}
+		if c.flag != "" && !strings.HasSuffix(argv, " "+c.flag) {
+			t.Errorf("%s: argv %q lacks %q", c.mode, argv, c.flag)
+		}
+		if c.flag == "" && (strings.Contains(argv, "--edit") || strings.Contains(argv, "--regenerate")) {
+			t.Errorf("a send: argv %q", argv)
+		}
+		var q struct {
+			Prompt    string  `json:"prompt"`
+			OwnerText *string `json:"owner_text"`
+		}
+		if err := json.Unmarshal(stdin, &q); err != nil || q.Prompt != text || (q.OwnerText != nil) != c.owner {
+			t.Errorf("%s: stdin %s (%v)", c.mode, stdin, err)
+		}
+	}
+}
+
 func TestBGAI02_TuneChildIsOwner(t *testing.T) {
 	g := newTuneRunnerRig(t)
 	t.Setenv(aiconsent.EnvOrigin, "background")
 	t.Setenv(aiconsent.EnvAdmitted, "1")
-	cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: 5, Folder: "7", TurnID: "hub-K", Text: "x"})
+	cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: 5, ContextType: "inbox_tuning", ContextID: "7", TurnID: "hub-K", Text: "x"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -873,6 +969,34 @@ func (r *tuneRunner) abandon(conv int64) {
 	for _, c := range r.children {
 		if c.conv == conv {
 			_ = c.stdout.Close()
+		}
+	}
+}
+
+// TestTuneRunner_ChildDropsAgentMarkers: a hub started from an agent's shell
+// hands an owner turn's child none of the agent markers (the CLI refuses an
+// owner turn under them); the rest of its environment stays.
+func TestTuneRunner_ChildDropsAgentMarkers(t *testing.T) {
+	for _, name := range aiconsent.AgentEnvMarkers {
+		t.Setenv(name, "1")
+	}
+	t.Setenv("WATCHTOWER_TEST_KEEP", "kept")
+	g := newTuneRunnerRig(t)
+	g.r.c.Devices = fakeDevices{linked: true, d: state.Device{ChatAllowed: true, TypingAllowed: true}}
+	for _, kind := range []string{"orchestrator", "watchman_goal", "inbox_tuning"} {
+		cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: 5, ContextType: kind, ContextID: "7", TurnID: "hub-K",
+			Text: "x", Device: "dev-1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, kv := range cmd.Env {
+			name, _, _ := strings.Cut(kv, "=")
+			if slices.Contains(aiconsent.AgentEnvMarkers, name) {
+				t.Fatalf("%s child carries %s", kind, kv)
+			}
+		}
+		if !slices.Contains(cmd.Env, "WATCHTOWER_TEST_KEEP=kept") {
+			t.Fatalf("%s child lost the rest of its environment", kind)
 		}
 	}
 }

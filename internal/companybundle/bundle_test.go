@@ -245,8 +245,8 @@ func TestParse_DenyHostsRejectsNonHosts(t *testing.T) {
 			t.Errorf("%q: err = %v, want damaged", h, err)
 		}
 	}
-	// An accepted list is already in linkrule's normalized form, so it can
-	// only add hosts to media.RefusedHosts, never be dropped from it.
+	// An accepted list is already in linkrule's normalized form: no entry
+	// changes or is dropped under NormalizeHostSet.
 	ok := []string{"Intranet.Example.com", " wiki.example.com", "xn--exmple-cua.example.com", "a-b.example.co.uk"}
 	raw, _ := json.Marshal(map[string]any{"v": 1, "company": "Acme", "link_deny_hosts": ok})
 	b, err := ParseJSON(raw, OriginLink)

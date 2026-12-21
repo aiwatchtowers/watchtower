@@ -1,0 +1,16 @@
+{
+  "target_id": 4, "met": 1, "total": 2, "merged": 0, "tasks": 1, "running": 1, "rounds_today": 1,
+  "decisions": 2, "corrections": 0,
+  "items": [
+    {
+      "target_id": 6, "title": "Cache", "stage": "review", "blocked": false, "now": "Run tests",
+      "since_change_ns": 3600000000000, "session_id": 9,
+      "rounds": [{"start": "2026-12-10T08:00:00Z", "sent_back": false}],
+      "serves": [11, 13],
+      "changes": {"pr": 42, "pr_state": "open", "branch": "feature/cache", "additions": 212, "deletions": 38,
+                  "commits": ["a41c2f0", "9b0e1d3"]}
+    }
+  ],
+  "timeline": [{"at": "2026-12-10T08:00:00Z", "kind": "status", "text": "Cache: Code → Review", "ref": "target:6"}],
+  "root_session_id": 9, "root_now": "Run tests"
+}

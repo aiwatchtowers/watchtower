@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -306,6 +307,10 @@ func TestChatHistory_RefusesSessionDecisionDiscussChats(t *testing.T) {
 	assertIsolatedChatRefused(t, "session_decision_discuss")
 }
 
+func TestChatHistory_RefusesWatchmanChats(t *testing.T) {
+	assertIsolatedChatRefused(t, "watchman_goal")
+}
+
 // TestHistoryUnreadable_GoMatchesTheSharedList (#2595 final review M-3):
 // boundConversation's isolated list is the shared fixture's, which the
 // Swift copy (EmbeddedChatReplay.historyUnreadableContextTypes) is checked
@@ -331,4 +336,136 @@ func TestHistoryUnreadable_GoMatchesTheSharedList(t *testing.T) {
 	for _, ct := range fixture.ContextTypes {
 		assertIsolatedChatRefused(t, ct)
 	}
+}
+
+// seedSiblingAnswers gives a chat a question with two answers: the first
+// made plan v1, the regenerated second plan v2 and notes v1.
+func seedSiblingAnswers(t *testing.T, d *db.DB) (conv, first, second int64) {
+	t.Helper()
+	conv, ids := seedChatConversation(t, d, "make a plan", "first answer")
+	_, err := d.Exec(`UPDATE chat_messages SET parent_id = ? WHERE id = ?`, ids[0], ids[1])
+	require.NoError(t, err)
+	res, err := d.Exec(`INSERT INTO chat_messages (conversation_id, parent_id, role, text, created_at) VALUES (?, ?, 'assistant', 'second answer', 200)`, conv, ids[0])
+	require.NoError(t, err)
+	second, err = res.LastInsertId()
+	require.NoError(t, err)
+	for i, a := range []struct {
+		message int64
+		key     string
+		version int
+		content string
+	}{{ids[1], "plan", 1, "first"}, {second, "plan", 2, "the second"}, {second, "notes", 1, "n"}} {
+		_, err := d.Exec(`INSERT INTO chat_artifacts (conversation_id, message_id, artifact_key, version, kind, title, content, created_at)
+			VALUES (?, ?, ?, ?, 'document', 'T', ?, ?)`, conv, a.message, a.key, a.version, a.content, i)
+		require.NoError(t, err)
+	}
+	return conv, ids[1], second
+}
+
+func showAnswer(t *testing.T, d *db.DB, conv, leaf int64) {
+	t.Helper()
+	_, err := d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, leaf, conv)
+	require.NoError(t, err)
+}
+
+// TestCurrentChatArtifact_Branches: the tools follow the answer shown, and a
+// version named by number opens on any branch.
+func TestCurrentChatArtifact_Branches(t *testing.T) {
+	d := openDB(t)
+	reg := chatHistoryRegistry(t, d)
+	conv, first, second := seedSiblingAnswers(t, d)
+	listed := func() []string {
+		out := []string{}
+		for _, x := range callChatRead(t, reg, "list_chat_artifacts", conv, `{}`)["artifacts"].([]any) {
+			a := x.(map[string]any)
+			out = append(out, fmt.Sprintf("%v v%v of %v, %v chars", a["key"], a["version"], a["versions"], a["chars"]))
+		}
+		return out
+	}
+
+	showAnswer(t, d, conv, second)
+	assert.Equal(t, []string{"plan v2 of 2, 10 chars", "notes v1 of 1, 1 chars"}, listed())
+	assert.Equal(t, "the second", callChatRead(t, reg, "get_chat_artifact", conv, `{"key":"plan"}`)["content"])
+
+	showAnswer(t, d, conv, first)
+	assert.Equal(t, []string{"plan v1 of 2, 5 chars"}, listed())
+	assert.Equal(t, "first", callChatRead(t, reg, "get_chat_artifact", conv, `{"key":"plan"}`)["content"])
+	assert.Equal(t, "the second", callChatRead(t, reg, "get_chat_artifact", conv, `{"key":"plan","version":2}`)["content"])
+
+	_, err := reg.CallRead(context.Background(), "get_chat_artifact", json.RawMessage(`{"key":"notes"}`),
+		Binding{Surface: "main", ConversationID: conv})
+	var ve *ValidationError
+	require.ErrorAs(t, err, &ve)
+	assert.Contains(t, ve.Msg, `no current version of artifact "notes"`)
+	assert.Contains(t, ve.Msg, "another answer")
+	assert.Equal(t, "n", callChatRead(t, reg, "get_chat_artifact", conv, `{"key":"notes","version":1}`)["content"])
+}
+
+// TestListChatArtifacts_DescriptionMatchesScope: what the model reads about
+// both tools names the rule they follow.
+func TestListChatArtifacts_DescriptionMatchesScope(t *testing.T) {
+	for _, tool := range []*Tool{NewListChatArtifacts(), NewGetChatArtifact()} {
+		schema, err := json.Marshal(tool.InputSchema)
+		require.NoError(t, err)
+		assert.Contains(t, tool.Description, "current", tool.Name)
+		for _, old := range []string{"latest", "every branch"} {
+			assert.NotContains(t, tool.Description, old, tool.Name)
+			assert.NotContains(t, string(schema), old, tool.Name)
+		}
+	}
+	assert.Contains(t, NewListChatArtifacts().Description, "version count (answers not shown included)")
+	schema, err := json.Marshal(NewGetChatArtifact().InputSchema)
+	require.NoError(t, err)
+	assert.Contains(t, string(schema), "0 = the current one")
+}
+
+// TestGetChatArtifact_OneSnapshot: the version and the count come from one
+// state of the chat while another process adds and removes the artifact.
+func TestGetChatArtifact_OneSnapshot(t *testing.T) {
+	d, err := db.Open(filepath.Join(t.TempDir(), "chat.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = d.Close() })
+	reg := chatHistoryRegistry(t, d)
+	conv, _ := seedChatConversation(t, d, "q", "a")
+	done, stop := make(chan error, 1), make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-stop:
+				done <- nil
+				return
+			default:
+			}
+			for _, q := range []string{`INSERT INTO chat_artifacts (conversation_id, message_id, artifact_key, version, kind, content, created_at)
+				SELECT conversation_id, MAX(id), 'plan', 1, 'document', 'text', 1 FROM chat_messages WHERE conversation_id = ?`,
+				`DELETE FROM chat_artifacts WHERE conversation_id = ?`} {
+				if _, err := d.Exec(q, conv); err != nil {
+					done <- err
+					return
+				}
+			}
+		}
+	}()
+	for i := range 250 {
+		args := []string{`{"key":"plan"}`, `{"key":"plan","version":1}`}[i%2]
+		out, err := reg.CallRead(context.Background(), "get_chat_artifact", json.RawMessage(args), Binding{Surface: "main", ConversationID: conv})
+		if err != nil {
+			assert.ErrorContains(t, err, "no artifact \"plan\" in this chat")
+			continue
+		}
+		raw, err := json.Marshal(out)
+		require.NoError(t, err)
+		assert.Contains(t, string(raw), `"versions":1`)
+	}
+	close(stop)
+	require.NoError(t, <-done)
+}
+
+// One description serves every chat, with and without artifact_edit, so it
+// says when to use the tool and what to do without it.
+func TestGetChatArtifact_DescriptionHasOneRule(t *testing.T) {
+	desc := NewGetChatArtifact().Description
+	assert.Contains(t, desc, "To change a part of it, use artifact_edit if your artifact rules name it; its old_text must match this text exactly.")
+	assert.Contains(t, desc, "Otherwise, or to rewrite nearly all of it, emit it again in full with the same key and these attributes.")
+	assert.NotContains(t, desc, "To revise it, emit it again in full")
 }

@@ -1197,8 +1197,11 @@ final class AutomationsViewModelTests: XCTestCase {
         await untilObserved { sleeper.intervals.count == 2 }
         gate.release()
 
-        // The restarted loop's read reaches the gate after the held one
-        // resumed; it is held there, so the list is the first read's.
+        // A read bumps the generation when it STARTS, so the next loop's read
+        // must not start before the released one is applied, or it would drop
+        // it. Wait for the apply; then the woken loop's read is held at the
+        // gate, unapplied, and the list can only be the first read's.
+        await untilObserved { !vm.items.isEmpty }
         sleeper.wake()
         await untilObserved { gate.holdCount == 2 }
         XCTAssertEqual(vm.items.map(\.automation.name), ["Notes"])

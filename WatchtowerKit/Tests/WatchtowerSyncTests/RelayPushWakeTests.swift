@@ -76,6 +76,78 @@ final class RelayPushWakeTests: XCTestCase {
         XCTAssertNotNil(found, "the source's hub id is the spelling the alert store keys on")
     }
 
+    /// A hub adopted from the Swift hub links with its id in lower case; the inline push's id is the envelope's
+    /// UUID in upper case. The extension finds the material anyway and keeps the link's spelling.
+    func testALowerCaseLinkFindsTheAlertMaterial() throws {
+        guard case .inline(let hubID, _) = try XCTUnwrap(wake.alertSource(for: alertBody(sealed("alertPush")))) else {
+            return XCTFail("expected an inline source")
+        }
+        let linked = E2EFixtureKeys.hubIDString.lowercased()
+        XCTAssertNotEqual(hubID, linked, "the fixture must have letters for this to test anything")
+        let backend = FakeKeychainBackend()
+        let material = AlertMaterial(epochs: [], hubSigningKey: Data(repeating: 7, count: 32))
+        backend.plant("alert.\(linked)", try JSONEncoder().encode(material), group: "TEAM.alerts")
+        XCTAssertNil(try KeychainPhoneKeyStore.alertMaterial(hubID, backend: backend, alertGroup: "TEAM.alerts"),
+                     "the exact read misses: this is the bug")
+        let found = try XCTUnwrap(KeychainPhoneKeyStore.alertMaterial(anySpellingOf: hubID, backend: backend, alertGroup: "TEAM.alerts"))
+        XCTAssertEqual(found.hubID, linked)
+        XCTAssertEqual(found.material, material)
+        // The extension puts the matched spelling into the notification: tap routing and the sweep key on it.
+        let payload = WorkAlertPayload(
+            event: .ask, key: "ask-1", workbenchID: 1, workbenchName: "w", sessionID: 2, askID: 3, requestID: nil,
+            title: "t", body: "b", quick: false)
+        XCTAssertEqual(WorkAlertContent(payload: payload, hubID: found.hubID).userInfo[WorkAlertContent.Key.hub], linked)
+    }
+
+    func testACloudKitRefReadsOnlyItsExactSpelling() throws {
+        let upper = E2EFixtureKeys.hubIDString.uppercased()
+        let backend = FakeKeychainBackend()
+        let material = AlertMaterial(epochs: [], hubSigningKey: Data(repeating: 4, count: 32))
+        backend.plant("alert.\(upper.lowercased())", try JSONEncoder().encode(material), group: "TEAM.alerts")
+        let ref = AlertRecordRef(hubID: upper, wireName: "w", zoneName: "z", ownerName: "o")
+        XCTAssertNil(try KeychainPhoneKeyStore.alertMaterial(for: .fetchRecord(ref), backend: backend, alertGroup: "TEAM.alerts"))
+        let inline = try XCTUnwrap(KeychainPhoneKeyStore.alertMaterial(
+            for: .inline(hubID: upper, envelope: Data()), backend: backend, alertGroup: "TEAM.alerts"))
+        XCTAssertEqual(inline.hubID, upper.lowercased())
+    }
+
+    func testTheExactSpellingWinsOverAnother() throws {
+        let upper = E2EFixtureKeys.hubIDString.uppercased()
+        let backend = FakeKeychainBackend()
+        let exact = AlertMaterial(epochs: [], hubSigningKey: Data(repeating: 1, count: 32))
+        let other = AlertMaterial(epochs: [], hubSigningKey: Data(repeating: 2, count: 32))
+        backend.plant("alert.\(upper)", try JSONEncoder().encode(exact), group: "TEAM.alerts")
+        backend.plant("alert.\(upper.lowercased())", try JSONEncoder().encode(other), group: "TEAM.alerts")
+        let found = try XCTUnwrap(KeychainPhoneKeyStore.alertMaterial(anySpellingOf: upper, backend: backend, alertGroup: "TEAM.alerts"))
+        XCTAssertEqual(found.hubID, upper)
+        XCTAssertEqual(found.material, exact)
+    }
+
+    func testAnUndecodableSpellingDoesNotHideAGoodOne() throws {
+        let upper = E2EFixtureKeys.hubIDString.uppercased()
+        let backend = FakeKeychainBackend()
+        let good = AlertMaterial(epochs: [], hubSigningKey: Data(repeating: 3, count: 32))
+        backend.plant("alert.\(upper)", Data("not json".utf8), group: "TEAM.alerts")
+        backend.plant("alert.\(upper.lowercased())", try JSONEncoder().encode(good), group: "TEAM.alerts")
+        let found = try XCTUnwrap(KeychainPhoneKeyStore.alertMaterial(anySpellingOf: upper, backend: backend, alertGroup: "TEAM.alerts"))
+        XCTAssertEqual(found.material, good)
+    }
+
+    func testOnlyAnUndecodableItemStillThrowsCorrupt() {
+        let backend = FakeKeychainBackend()
+        backend.plant("alert.\(E2EFixtureKeys.hubIDString)", Data("not json".utf8), group: "TEAM.alerts")
+        XCTAssertThrowsError(try KeychainPhoneKeyStore.alertMaterial(
+            anySpellingOf: E2EFixtureKeys.hubIDString, backend: backend, alertGroup: "TEAM.alerts")) { error in
+            guard case KeyStoreError.corrupt = error else { return XCTFail("expected corrupt, got \(error)") }
+        }
+    }
+
+    func testNoSpellingFindsNothing() throws {
+        let backend = FakeKeychainBackend()
+        XCTAssertNil(try KeychainPhoneKeyStore.alertMaterial(
+            anySpellingOf: E2EFixtureKeys.hubIDString, backend: backend, alertGroup: "TEAM.alerts"))
+    }
+
     func testBrokenPushesAreNotAlerts() throws {
         let good = try sealed("alertPush")
         var otherSender = good

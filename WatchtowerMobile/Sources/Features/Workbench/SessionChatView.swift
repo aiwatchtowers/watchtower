@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerKit
 import WatchtowerSync
@@ -66,7 +67,7 @@ struct SessionChatView: View {
 
     /// The chat's subagents, built once per render for the button and the sheet.
     private var agents: WorkchatAgents? {
-        viewModel.chat.map { WorkchatAgents(entries: $0.entries, sessionID: viewModel.sessionID) }
+        viewModel.chat.map { WorkchatAgents(entries: $0.entries, sessionID: viewModel.sessionID, isKept: viewModel.keptAt != nil) }
     }
 
     private var waiting: some View {
@@ -87,23 +88,35 @@ struct SessionChatView: View {
     }
 
     private func feed(_ chat: SessionChat) -> some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: Spacing.medium) {
-                if let earlier = viewModel.earlierText {
-                    ChatBubble(role: .watchtower, text: earlier)
-                }
-                let entries = WorkchatAgents.dialog(chat.entries)
-                if entries.isEmpty {
-                    ChatBubble(role: .watchtower, text: "No messages yet")
-                }
-                ForEach(entries) { entry in
-                    WorkchatEntryRow(entry: entry)
-                }
+        BubbleFeed {
+            if let keptAt = viewModel.keptAt {
+                KeptChatCaption(keptAt: keptAt, waitingTooLong: viewModel.waitingTooLong).bottomUpItem()
             }
-            .padding(.horizontal, Spacing.large)
-            .padding(.vertical, Spacing.regular)
+            let entries = WorkchatAgents.dialog(chat.entries)
+            WorkchatEntryRow.feedItems(entries) { viewModel.newestBubbleAppeared() }
+            if entries.isEmpty {
+                ChatBubble(role: .watchtower, text: "No messages yet")
+                    .onAppear { viewModel.newestBubbleAppeared() }
+                    .bottomUpItem()
+            }
+            if let earlier = viewModel.earlierText {
+                ChatBubble(role: .watchtower, text: earlier).bottomUpItem()
+            }
         }
-        .defaultScrollAnchor(.bottom)
+    }
+}
+
+/// A session's bubbles, opened at the newest one and kept there (`BottomUpScroll`). The items are listed newest first,
+/// each with `.bottomUpItem()`.
+struct BubbleFeed<Items: View>: View {
+    @ViewBuilder let items: () -> Items
+
+    var body: some View {
+        BottomUpScroll {
+            LazyVStack(alignment: .leading, spacing: Spacing.medium) { items() }
+                .padding(.horizontal, Spacing.large)
+                .padding(.vertical, Spacing.regular)
+        }
     }
 }
 
@@ -111,6 +124,34 @@ struct SessionChatView: View {
 enum SessionChatText {
     static let asking = "Asking your tower…"
     static let tooLong = "Your tower has not sent this chat yet. Is it awake?"
+
+    /// Under a kept copy: when the tower wrote it.
+    static func keptAsOf(_ keptAt: Date, now: Date) -> String {
+        "as of \(LastSeen.phrase(keptAt, now: now))"
+    }
+}
+
+/// The "as of" line under the phone's kept copy of a chat, shown until the
+/// tower's fresh one replaces it; past the wait limit with no fresh one, the
+/// "Is it awake?" hint under it (the kept chat stays).
+struct KeptChatCaption: View {
+    let keptAt: Date
+    let waitingTooLong: Bool
+
+    var body: some View {
+        VStack(spacing: Spacing.compact) {
+            TimelineView(.everyMinute) { context in
+                Text(SessionChatText.keptAsOf(keptAt, now: context.date))
+            }
+            if waitingTooLong {
+                Text(SessionChatText.tooLong)
+            }
+        }
+        .font(TypeScale.meta)
+        .foregroundStyle(.secondary)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+    }
 }
 
 /// The route of a subagent marker.

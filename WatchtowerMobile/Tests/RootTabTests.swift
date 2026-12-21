@@ -47,7 +47,7 @@ final class RootTabTests: XCTestCase {
     }
 
     func testSettingsIsAnAppsTile() {
-        XCTAssertEqual(AppsRoute.allCases, [.calendar, .recordings, .macs, .settings])
+        XCTAssertEqual(AppsRoute.allCases, [.calendar, .recordings, .macs, .settings, .usage])
         XCTAssertFalse(RootTabView.Tab.allCases.map(\.rawValue).contains("more"), "More is gone")
     }
 

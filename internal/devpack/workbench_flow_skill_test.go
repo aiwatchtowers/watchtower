@@ -34,7 +34,7 @@ func TestFlowSkillShipsWithMarkerAndName(t *testing.T) {
 	content := string(body)
 	assert.Equal(t, "watchtower-flow", name)
 	assert.True(t, HasMarker(content), "the preset carries %s (DEV-04)", MarkerKey)
-	assert.Contains(t, content, "\n"+MarkerKey+": v15\n")
+	assert.Contains(t, content, "\n"+MarkerKey+": v16\n")
 	assert.Contains(t, content, "\nname: watchtower-flow\n")
 	assert.Contains(t, content, "\ndescription: Use in a folder bound to a Watchtower workbench")
 	s := flowSkill()
@@ -76,11 +76,14 @@ func TestFlowSkill_SectionsMovedVerbatimFromV8(t *testing.T) {
 func TestWorkbenchSkill_CoreSectionsUnchangedFromV8(t *testing.T) {
 	v8, core := v8Skill(t), string(mustCore())
 	for _, heading := range []string{"Setup", "Images", "Keeping the board in step with git", "Blocked, or an owner decision is needed", "Board language"} {
-		assert.Equal(t, skillSection(t, v8, heading), skillSection(t, core, heading), heading)
+		// Spec 2026-12-17: Setup, Images and the git section are served on
+		// demand; the agent gets them word for word, from the guide.
+		assert.Equal(t, skillSection(t, v8, heading), skillSection(t, DeliveredWorkbenchSkill(), heading), heading)
 	}
 	for _, gone := range []string{"## Features, specs and plans", "## Working a group", "## Running a plan", "## Comment discipline",
 		"`in_review` means agents are reviewing"} {
 		assert.NotContains(t, core, gone, "the methodology lives in the preset")
+		assert.NotContains(t, DeliveredWorkbenchSkill(), gone, "the methodology lives in the preset, not in the guide")
 	}
 }
 
@@ -101,6 +104,7 @@ func TestWorkbenchSkill_FolderRulesAndConditionalChecks(t *testing.T) {
 	}
 	assert.Contains(t, skillSection(t, core, "Finishing a session"), "With the finish check on (the default)")
 	assert.Contains(t, skillSection(t, core, "Tools"), "`in_review` (the work is being reviewed)")
+	assert.Contains(t, ToolReference(t), "`in_review` (the work is being reviewed)")
 }
 
 func mustCore() []byte { _, b := WorkbenchSkill(); return b }
@@ -110,12 +114,13 @@ func mustFlow() []byte { _, b := FlowSkill(); return b }
 // has something to compare them with.
 func TestFlowSkill_SpecReviewRules(t *testing.T) {
 	features := skillSection(t, string(mustFlow()), "Features, specs and plans")
-	for _, want := range []string{"doc_type", "## Decisions", "docs/design/mockups/", "**Spec:**"} {
+	for _, want := range []string{"doc_type", "## Decisions", "docs/design/mockups/", "**Spec:**",
+		"with `doc_type: design`: a Markdown file that links it", "The order is design, spec, plan"} {
 		assert.Contains(t, features, want)
 	}
 	_, body := WorkbenchSkill()
 	ask := skillSection(t, string(body), "Asking the owner")
-	for _, want := range []string{"doc_type: spec | plan | other", "refused", "independent reviewer", "reviewer's findings"} {
+	for _, want := range []string{"doc_type: design | spec | plan | other", "refused", "independent reviewer", "reviewer's findings"} {
 		assert.Contains(t, ask, want)
 	}
 }

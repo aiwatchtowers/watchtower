@@ -182,9 +182,10 @@ func buildQuerier(cfg *config.Config, opts transport.Options) ai.Provider {
 // events). On a tool-bearing chat surface (--tools chat) it wires tools two
 // ways: a provider with an MCP child gets the MCP args on its client; one
 // without (ollama) gets the runtime-B in-process tool loop (agentloop)
-// instead. All get the owner's Quick Connections except on the automation
-// editor. It
-// returns a cleanup to run after the query drains (closing the tool-loop's
+// instead. All get the owner's Quick Connections (quickConnectionsOn). A
+// narrow surface (tools.NarrowSurface) gets its own tools over the MCP child
+// and nothing else: no Quick Connection, no built-in, no folder, no runtime
+// B. It returns a cleanup to run after the query drains (closing the tool-loop's
 // DB, if one was opened); the cleanup is a no-op otherwise.
 func newQueryClient(cfg *config.Config, dbPath string, opts transport.Options) (ai.Provider, func(), error) {
 	return newQueryClientWith(cfg, dbPath, opts, aiFlagTools)
@@ -196,6 +197,11 @@ func newQueryClient(cfg *config.Config, dbPath string, opts transport.Options) (
 func newQueryClientWith(cfg *config.Config, dbPath string, opts transport.Options, toolSet string) (ai.Provider, func(), error) {
 	if err := aiconsent.Check(context.Background()); err != nil {
 		return nil, func() {}, err // BGAI-01, as newAIClientWithModel
+	}
+	narrow := toolSet != toolsConnect && tools.NarrowSurface(queryChatSurface())
+	if narrow && opts.ReadFolder != "" {
+		// A folder brings the provider's own file tools.
+		return nil, func() {}, fmt.Errorf("the %s chat reads no folder", queryChatSurface())
 	}
 	// A connect run is never routed: no automatic fallback mid-setup (agent
 	// connect spec §8); a quota or provider failure surfaces as the turn's
@@ -252,6 +258,9 @@ func newQueryClientWith(cfg *config.Config, dbPath string, opts transport.Option
 			// provider (AGENT-04).
 			return nil, noop, errors.New("the Inbox's Tune chat needs Claude or Codex — pick one in Settings → System → AI")
 		}
+		if narrow {
+			return nil, noop, fmt.Errorf("the %s chat's tools need Claude or Codex — pick one in Settings → System → AI", aiFlagSurface)
+		}
 		database, err := db.Open(dbPath)
 		if err != nil {
 			return nil, noop, err
@@ -281,9 +290,13 @@ func newQueryClientWith(cfg *config.Config, dbPath string, opts transport.Option
 			opts.ExternalMCP = loadExternalMCPServersWith(cfg, dbPath, quickConnectionEnv(cfg.AI.Provider))
 		}
 	}
+	// A draft-only turn of a narrow chat has no tool at all: not even the
+	// read-only Watchtower server any other turn without --tools gets.
+	opts.NoMCP = narrow && toolSet != "chat"
 	q := buildQuerier(cfg, opts)
-	if gate := wiringFor(cfg.AI.Provider).queryChatGate; aiFlagTools == "chat" && gate != nil && ai.ChatBuiltinsOn() {
-		// The chat's built-ins behind the owner's card (#2595).
+	if gate := wiringFor(cfg.AI.Provider).queryChatGate; aiFlagTools == "chat" && !narrow && gate != nil && ai.ChatBuiltinsOn() {
+		// The chat's built-ins behind the owner's card (#2595); a narrow
+		// surface has none, so none can ask.
 		gated, closeGate, err := gate(q, queryGateWiring{cfg: cfg, dbPath: dbPath, readFolder: opts.ReadFolder, warn: os.Stderr})
 		if err != nil {
 			return nil, noop, err
@@ -371,12 +384,23 @@ func queryReserveCapable(cfg *config.Config, dbPath, toolSet, surface, readFolde
 	}
 }
 
+// queryChatSurface is the chat `ai query` runs for: a composed turn's own
+// surface, also when it runs draft-only and --surface names none, else
+// --surface.
+func queryChatSurface() string {
+	if kind, ok := composeKinds[aiFlagCompose]; ok {
+		return kind.Surface
+	}
+	return aiFlagSurface
+}
+
 // quickConnectionsOn reports whether a chat surface mounts the owner's Quick
 // Connections: every chat surface does (the owner reversed D11 in asks #2068
-// and #2078). The QC-02 per-tool allowlist and the organization's policy still
-// bound what an external server may offer, writes included.
+// and #2078) but a narrow one, which has only its named tools (ask #2332).
+// The QC-02 per-tool allowlist and the organization's policy still bound what
+// an external server may offer, writes included.
 func quickConnectionsOn(surface string) bool {
-	return tools.KnownChatSurface(surface)
+	return tools.KnownChatSurface(surface) && !tools.NarrowSurface(surface)
 }
 
 // loadExternalMCPServers reads the owner's enabled external MCP connections

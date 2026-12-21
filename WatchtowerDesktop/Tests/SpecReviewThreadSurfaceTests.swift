@@ -4,8 +4,8 @@ import GRDB
 import WatchtowerCore
 import WatchtowerTestSupport
 
-/// A Discuss thread on a spec review item (spec 2026-11-08 §3): draft-only
-/// (AGENT-04), the reviewer's folder and the `spec_review.discuss` purpose on
+/// A Discuss thread on a spec review item (spec 2026-11-08 §3): a tool-mode
+/// chat since #2595 (writes wait on allow / deny cards), the reviewer's folder and the `spec_review.discuss` purpose on
 /// every turn, a reply's blocks handed over, and an orphaned item readable
 /// only.
 @MainActor
@@ -29,10 +29,11 @@ final class SpecReviewThreadSurfaceTests: XCTestCase {
 
     private func context(
         provider: AIProvider = .claude,
+        itemKey: String = "da:abc",
         orphaned: Bool = false,
         onReply: @escaping @MainActor (String?, SpecReviewProposedFinding?) -> Void = { _, _ in }
     ) -> SpecReviewThreadContext {
-        SpecReviewThreadContext(workbenchID: 3, rootAskID: 7, askID: 9, itemKey: "da:abc",
+        SpecReviewThreadContext(workbenchID: 3, rootAskID: 7, askID: 9, itemKey: itemKey,
                                 data: "```document\nMuting lasts a day.\n```",
                                 provider: provider, isOrphaned: { orphaned }, onReply: onReply)
     }
@@ -53,6 +54,38 @@ final class SpecReviewThreadSurfaceTests: XCTestCase {
         let done = await eventually { !engine.isStreaming }
         XCTAssertTrue(done)
         await engine.finished()
+    }
+
+    /// A chapter (`hd:…`) or the whole document (`doc`) is a part of the
+    /// document, not a reviewer's finding (spec 2026-12-08 §4); a finding's
+    /// prompt stays as it was.
+    func testDocumentPartPromptSaysItIsNotAFinding() {
+        for key in ["hd:49a25f9feefa", SpecReviewThreadKey.documentKey] {
+            let prompt = SpecReviewThreadSurface.buildSystemPrompt(context: context(itemKey: key), capabilities: .none)
+            XCTAssertTrue(prompt.contains("part of the document"), key)
+            XCTAssertFalse(prompt.contains("the reviewer did"), key)
+            XCTAssertTrue(prompt.contains("Add to review"), key)
+        }
+        let finding = SpecReviewThreadSurface.buildSystemPrompt(context: context(itemKey: "ag:abc"), capabilities: .none)
+        XCTAssertTrue(finding.contains("the reviewer did"))
+        XCTAssertFalse(finding.contains("part of the document"))
+    }
+
+    /// Fix's hidden conclusion turn runs in the thread's tool mode (#2595), so
+    /// its prompt forbids tools: an allow card in a folded thread would stall it.
+    func testConclusionPromptForbidsTools() {
+        XCTAssertTrue(SpecReviewModel.conclusionPrompt.contains("Do not call any tool."))
+    }
+
+    /// Every section header occurs once, whatever the thread is about.
+    func testPromptSectionsOccurOnce() {
+        for key in ["ag:abc", "hd:49a25f9feefa", SpecReviewThreadKey.documentKey] {
+            let prompt = SpecReviewThreadSurface.buildSystemPrompt(context: context(itemKey: key), capabilities: .none)
+            for header in ["=== READING THE FOLDER ===", "=== REVIEW DATA ===", "=== ASKING THE AUTHOR ===",
+                           "=== PROPOSING A FINDING ===", "=== RESPONSE RULES ==="] {
+                XCTAssertEqual(prompt.components(separatedBy: header).count - 1, 1, "\(key): \(header)")
+            }
+        }
     }
 
     func testMainToolModeAndPurpose() async throws {
@@ -105,7 +138,7 @@ final class SpecReviewThreadSurfaceTests: XCTestCase {
         await turn(engine, ai, "Why?", reply: "Because.")
         await turn(engine, ai, "And?", reply: "That's all.")
         XCTAssertNil(ai.calls.first?.readFolderAskID)
-        XCTAssertTrue(ai.calls.first?.systemPrompt?.contains("You cannot read any file") ?? false)
+        XCTAssertTrue(ai.calls.first?.systemPrompt?.contains("You cannot read the folder's files") ?? false)
         let notices = engine.messages.filter { $0.message.role == "system" }.map(\.message.text)
         XCTAssertEqual(notices, [SpecReviewThreadSurface.cannotReadFilesNotice])
     }
@@ -130,7 +163,7 @@ final class SpecReviewThreadSurfaceTests: XCTestCase {
         XCTAssertEqual(ai.calls.map(\.readFolderAskID), [nil, nil])
         XCTAssertNil(ai.calls.first?.readFolder)
         let system = try XCTUnwrap(ai.calls.first?.systemPrompt)
-        XCTAssertTrue(system.contains("You cannot read any file"))
+        XCTAssertTrue(system.contains("You cannot read the folder's files"))
         XCTAssertFalse(system.contains("Read, Grep, Glob and LS"))
         let notices = engine.messages.filter { $0.message.role == "system" }.map(\.message.text)
         XCTAssertEqual(notices, [SpecReviewThreadSurface.cannotReadFilesNotice])
@@ -168,7 +201,7 @@ final class SpecReviewThreadSurfaceTests: XCTestCase {
         AIModelCatalog.shared.replaceProviders([])
         let spec = SpecReviewThreadSurface.spec(context: context(), conversationID: 1, dbPool: dbManager.dbPool)
         XCTAssertNil(spec.runOptions().readFolderAskID, "no row read yet: no folder")
-        XCTAssertTrue(spec.systemPrompt().contains("You cannot read any file"), "the prompt says what the turn had")
+        XCTAssertTrue(spec.systemPrompt().contains("You cannot read the folder's files"), "the prompt says what the turn had")
     }
 
     func testOrphanRefusesNewTurns() async throws {

@@ -371,3 +371,52 @@ func TestIdeas01_ChatPrefixedTurnsConsumedNotRendered(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, plain, floor)
 }
+
+// TestIdeas01_FreshInstall_RunMakesTheRow: production never seeds the
+// workspace row, so Run creates it before consolidating; the floor write
+// keeps its strict error (TestIdeas01_NoWorkspaceRow_ErrorsAndRollsBack) and
+// lands here. The row starts its floors at the top, as 00050/00154 seeded
+// them: material from before the row (a chat turn, a digest topic) is never
+// mined, material after it is.
+func TestIdeas01_FreshInstall_RunMakesTheRow(t *testing.T) {
+	d := newTestDB(t) // deliberately NO seedWorkspace: the fresh install
+	conv := seedChatConversation(t, d, "old chat", "general")
+	oldTurn := seedChatTurn(t, d, conv, "user", "what about the budget?", time.Now().Add(-time.Hour))
+	seedDigestTopicIdeas(t, d, "C0", "history",
+		[]digest.IdeaCandidate{{Text: "old idea", By: "Ann", MessageTS: "0.1"}}, nil)
+
+	gen := &fakeGen{reply: func(string) (string, error) { return `{"ops":[]}`, nil }}
+	cfg := testCfg()
+	cfg.Ideas.Enabled = true
+	p := New(d, cfg, gen, testLogger())
+	_, err := p.Run(context.Background())
+	require.NoError(t, err)
+	assert.Zero(t, gen.calls, "history before the row is not mined")
+	chatFloor, err := d.GetIdeasChatFloor()
+	require.NoError(t, err)
+	assert.Equal(t, oldTurn, chatFloor)
+
+	topicID := seedDigestTopicIdeas(t, d, "C1", "general",
+		[]digest.IdeaCandidate{{Text: "try X", By: "Ann", MessageTS: "1.1"}}, nil)
+	_, err = p.Run(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, 1, gen.calls)
+	dFloor, _, _, err := d.GetIdeasFloors()
+	require.NoError(t, err)
+	assert.Equal(t, topicID, dFloor)
+}
+
+// On a fresh install the stream digests pass makes the workspace row before
+// it writes: the digests it writes sit above the stream floor, so the Run
+// after it mines them.
+func TestIdeas01_FreshInstall_StreamDigestsMakeTheRowFirst(t *testing.T) {
+	d := newTestDB(t) // deliberately NO seedWorkspace: the fresh install
+	p := New(d, testCfg(), &fakeGen{reply: func(string) (string, error) { return `{"ops":[]}`, nil }}, testLogger())
+	require.NoError(t, p.RunStreamDigests(context.Background()))
+	var n int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM workspace`).Scan(&n))
+	assert.Equal(t, 1, n, "the row is there before any digest is written")
+	_, stream, _, err := d.GetIdeasFloors()
+	require.NoError(t, err)
+	assert.Zero(t, stream)
+}

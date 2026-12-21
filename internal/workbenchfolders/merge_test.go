@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -48,6 +50,10 @@ func workbenchKeyedColumns(t *testing.T, d *db.DB) []string {
 	return out
 }
 
+// TestMergeCoversEveryWorkbenchKeyedTable lists the tables keyed by a
+// workbench id column. The Watchman project goal (watchman_instructions,
+// scope 'workbench') is keyed by scope/ref_id instead, so it is not in the
+// list: Merge carries it in its own step, moveWatchmanGoal (#2727 §2).
 func TestMergeCoversEveryWorkbenchKeyedTable(t *testing.T) {
 	d := testDB(t)
 	covered := map[string]bool{}
@@ -475,6 +481,11 @@ func TestMergeIsAllOrNothing(t *testing.T) {
 	bs := strconv.FormatInt(b, 10)
 	_, err := d.Exec(`INSERT INTO agent_actions (tool, args_json, context_type, context_id) VALUES ('update_target', '{}', 'project', ?)`, bs)
 	require.NoError(t, err)
+	setGoal(t, d, a, "A's goal")
+	setGoal(t, d, b, "B's goal")
+	require.NoError(t, d.SetWorktreeCleanupMode(ctx, b, db.CleanupLeave))
+	_, _, err = d.AddCacheFolder(ctx, b, db.CacheFolderRow{Path: ".derived", State: db.CacheFolderAdded, AddedBy: db.CacheAddedByOwner})
+	require.NoError(t, err)
 	t.Cleanup(func() { mergeStepHook = nil })
 	// The same bench is merged again and again, failing one table later
 	// each time: every earlier table had moved when it fails.
@@ -482,7 +493,7 @@ func TestMergeIsAllOrNothing(t *testing.T) {
 	for _, t := range mergeTables {
 		steps = append(steps, t.table)
 	}
-	steps = append(steps, chatContextsStep)
+	steps = append(steps, chatContextsStep, watchmanGoalStep)
 	for _, step := range steps {
 		mergeStepHook = func(table string) error {
 			if table == step {
@@ -500,6 +511,9 @@ func TestMergeIsAllOrNothing(t *testing.T) {
 		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM workbench_board_columns WHERE project_id = ?`, b), step)
 		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = ?`, rollupTrigger), step)
 		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM agent_actions WHERE context_type = 'project' AND context_id = ?`, bs), step)
+		assert.Equal(t, map[int64]string{a: "A's goal", b: "B's goal"}, goalRows(t, d), step)
+		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM workbench_cache_folders WHERE workbench_id = ?`, b), step)
+		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM projects WHERE id = ? AND worktree_cleanup IS NULL`, a), step)
 	}
 }
 
@@ -716,4 +730,583 @@ func TestMergePinsWatchmanItemsToBsHome(t *testing.T) {
 	moved, err = d.WatchmanFinalFolderMoved(ctx, item)
 	require.NoError(t, err)
 	assert.False(t, moved, "no false folder drift after the merge")
+}
+
+// D15: a merge never loosens a project's Watchman setting — the survivor
+// keeps the stricter auto_merge of the two; with one row only, it survives
+// (no row is all, the loosest).
+func TestMergeWorkbench_WatchmanSettingsStricterWins(t *testing.T) {
+	ctx := context.Background()
+	const fromAt, intoAt = "2026-12-09T09:00:00.000000000Z", "2026-12-09T10:00:00.000000000Z"
+	for _, tc := range []struct {
+		name       string
+		from, into string // "-" = no row; "" is a stored empty value
+		want       string // "-" = no row on the survivor
+		wantAt     string // the survivor row's updated_at: the winner's own
+	}{
+		{"from stricter", "off", "all", "off", fromAt},
+		{"into stricter", "all", "umbrella", "umbrella", intoAt},
+		{"from umbrella into all", "umbrella", "all", "umbrella", fromAt},
+		{"equal", "umbrella", "umbrella", "umbrella", intoAt},
+		{"only from", "off", "-", "off", fromAt},
+		{"only into", "-", "umbrella", "umbrella", intoAt},
+		{"only from, all is dropped (ask #2360)", "all", "-", "-", ""},
+		{"garbled from reads off", "bogus", "all", "off", fromAt},
+		{"empty into reads off", "umbrella", "", "off", intoAt},
+		{"neither", "-", "-", "-", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := testDB(t)
+			a := bench(t, d, "acme-web", dir(t, "acme-web"))
+			b := bench(t, d, "tools", dir(t, "tools"))
+			for _, r := range []struct {
+				wb    int64
+				v, at string
+			}{{b, tc.from, fromAt}, {a, tc.into, intoAt}} {
+				if r.v == "-" {
+					continue
+				}
+				_, err := d.Exec(`INSERT INTO watchman_project_settings (workbench_id, key, value, updated_at)
+					VALUES (?, 'auto_merge', ?, ?)`, r.wb, r.v, r.at)
+				require.NoError(t, err)
+			}
+			_, err := Merge(ctx, d, b, a, nil)
+			require.NoError(t, err)
+			s, err := db.WatchmanEffectiveSettings(d, a)
+			require.NoError(t, err)
+			if tc.want == "-" {
+				assert.Equal(t, db.WatchmanSetting{Value: "all", Source: "default"}, s.Values["auto_merge"])
+			} else {
+				assert.Equal(t, db.WatchmanSetting{Value: tc.want, Source: "project"}, s.Values["auto_merge"])
+				var at string
+				require.NoError(t, d.QueryRow(`SELECT updated_at FROM watchman_project_settings WHERE workbench_id = ? AND key = 'auto_merge'`, a).Scan(&at))
+				assert.Equal(t, tc.wantAt, at, "a merge is not a save: LastSaved must not move")
+			}
+			assert.Zero(t, countRows(t, d, `SELECT COUNT(*) FROM watchman_project_settings WHERE workbench_id = ?`, b))
+		})
+	}
+}
+
+// setGoal stores workbench wb's Watchman project goal.
+func setGoal(t *testing.T, d *db.DB, wb int64, text string) {
+	t.Helper()
+	require.NoError(t, d.SetWatchmanInstruction("workbench", wb, text))
+}
+
+// goalRows is every workbench goal row as ref_id -> text.
+func goalRows(t *testing.T, d *db.DB) map[int64]string {
+	t.Helper()
+	rows, err := d.Query(`SELECT ref_id, text FROM watchman_instructions WHERE scope = 'workbench'`)
+	require.NoError(t, err)
+	defer rows.Close()
+	out := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var text string
+		require.NoError(t, rows.Scan(&id, &text))
+		out[id] = text
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
+// #2727 §2: B's goal moves to an A that has none.
+func TestMergeMovesTheWatchmanGoal(t *testing.T) {
+	ctx := context.Background()
+	d := testDB(t)
+	a := bench(t, d, "acme", dir(t, "acme"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	setGoal(t, d, b, "Ship the importer.")
+	_, err := d.Exec(`UPDATE watchman_instructions SET updated_at = '2026-01-01T00:00:00Z'`)
+	require.NoError(t, err)
+
+	rep, err := Merge(ctx, d, b, a, nil)
+	require.NoError(t, err)
+	assert.Equal(t, GoalMoved, rep.GoalMerged)
+	assert.Equal(t, map[int64]string{a: "Ship the importer."}, goalRows(t, d))
+	var updated string
+	require.NoError(t, d.QueryRow(`SELECT updated_at FROM watchman_instructions WHERE scope = 'workbench' AND ref_id = ?`, a).Scan(&updated))
+	assert.NotEqual(t, "2026-01-01T00:00:00Z", updated, "the move stamps updated_at")
+}
+
+// #2727 §2: when both have a goal, A's row holds A's text, a blank line, the
+// label and B's text; B's row is gone.
+func TestMergeAppendsTheWatchmanGoal(t *testing.T) {
+	ctx := context.Background()
+	d := testDB(t)
+	a := bench(t, d, "acme", dir(t, "acme"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	setGoal(t, d, a, "Finish the ticket: green CI, merged PR.")
+	setGoal(t, d, b, "Keep the CLI flags stable.")
+	_, err := d.Exec(`UPDATE watchman_instructions SET updated_at = '2026-01-01T00:00:00Z'`)
+	require.NoError(t, err)
+
+	rep, err := Merge(ctx, d, b, a, nil)
+	require.NoError(t, err)
+	assert.Equal(t, GoalAppended, rep.GoalMerged)
+	assert.Equal(t, map[int64]string{a: "Finish the ticket: green CI, merged PR.\n\nFrom workbench tools:\nKeep the CLI flags stable."}, goalRows(t, d))
+	var updated string
+	require.NoError(t, d.QueryRow(`SELECT updated_at FROM watchman_instructions WHERE scope = 'workbench' AND ref_id = ?`, a).Scan(&updated))
+	assert.NotEqual(t, "2026-01-01T00:00:00Z", updated, "the append stamps updated_at")
+}
+
+// Neither bench has a goal: no row, nothing reported; A's own goal stays
+// as it was when B has none.
+func TestMergeWithoutAWatchmanGoal(t *testing.T) {
+	ctx := context.Background()
+	d := testDB(t)
+	a := bench(t, d, "acme", dir(t, "acme"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	rep, err := Merge(ctx, d, b, a, nil)
+	require.NoError(t, err)
+	assert.Empty(t, rep.GoalMerged)
+	assert.Empty(t, goalRows(t, d))
+
+	c := bench(t, d, "infra", dir(t, "infra"))
+	setGoal(t, d, a, "A's goal")
+	rep, err = Merge(ctx, d, c, a, nil)
+	require.NoError(t, err)
+	assert.Empty(t, rep.GoalMerged)
+	assert.Equal(t, map[int64]string{a: "A's goal"}, goalRows(t, d))
+}
+
+// #2727 §2: goals that together are over 2000 characters refuse the merge
+// with goal_too_long before anything is written — targets, folders and both
+// goals are as before; nothing is truncated.
+func TestMergeRefusedWhenTheGoalsAreTooLong(t *testing.T) {
+	ctx := context.Background()
+	d := testDB(t)
+	a := bench(t, d, "acme", dir(t, "acme"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	tid := insertTarget(t, d, b, "work", "todo", 0, 0)
+	goalA, goalB := strings.Repeat("a", 1000), strings.Repeat("b", 1000)
+	setGoal(t, d, a, goalA)
+	setGoal(t, d, b, goalB)
+
+	_, err := Merge(ctx, d, b, a, nil)
+	var r *Refusal
+	require.ErrorAs(t, err, &r)
+	assert.Equal(t, CodeGoalTooLong, r.Code)
+	assert.Equal(t, "goal_too_long: The Watchman goals of acme and tools together are longer than 2000 characters — shorten one of them, then merge", r.Error())
+	_, err = d.GetWorkbench(b)
+	require.NoError(t, err, "B is still there")
+	assert.Equal(t, b, readTarget(t, d, tid).project.Int64, "the target did not move")
+	assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM workbench_folders WHERE workbench_id = ?`, b))
+	assert.Equal(t, map[int64]string{a: goalA, b: goalB}, goalRows(t, d))
+}
+
+// The limit counts characters, not bytes: an appended goal of exactly 2000
+// characters (multi-byte ones included) merges.
+func TestMergeAppendsAGoalOfExactlyTheLimit(t *testing.T) {
+	ctx := context.Background()
+	d := testDB(t)
+	a := bench(t, d, "acme", dir(t, "acme"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	label := "\n\nFrom workbench tools:\n"
+	goalA := strings.Repeat("я", 1000)
+	goalB := strings.Repeat("b", db.WatchmanInstructionMaxRunes-1000-len(label))
+	setGoal(t, d, a, goalA)
+	setGoal(t, d, b, goalB)
+
+	rep, err := Merge(ctx, d, b, a, nil)
+	require.NoError(t, err)
+	assert.Equal(t, GoalAppended, rep.GoalMerged)
+	assert.Equal(t, map[int64]string{a: goalA + label + goalB}, goalRows(t, d))
+}
+
+// mergeSetting merges bench b into a, whose rows of key are from and into
+// ("-" = none), and returns the survivor's row as stored ("-" = none).
+func mergeSetting(t *testing.T, key, from, into string) (value, at string) {
+	t.Helper()
+	d := testDB(t)
+	a := bench(t, d, "acme-web", dir(t, "acme-web"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	for _, r := range []struct {
+		wb    int64
+		v, at string
+	}{{b, from, "from"}, {a, into, "into"}} {
+		if r.v == "-" {
+			continue
+		}
+		_, err := d.Exec(`INSERT INTO watchman_project_settings (workbench_id, key, value, updated_at) VALUES (?, ?, ?, ?)`, r.wb, key, r.v, r.at)
+		require.NoError(t, err)
+	}
+	_, err := Merge(context.Background(), d, b, a, nil)
+	require.NoError(t, err)
+	assert.Zero(t, countRows(t, d, `SELECT COUNT(*) FROM watchman_project_settings WHERE workbench_id = ?`, b))
+	err = d.QueryRow(`SELECT value, updated_at FROM watchman_project_settings WHERE workbench_id = ? AND key = ?`, a, key).Scan(&value, &at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "-", ""
+	}
+	require.NoError(t, err)
+	return value, at
+}
+
+// A review the owner kept on either bench stays his after the merge.
+func TestMerge_StricterReviews(t *testing.T) {
+	for _, key := range db.WatchmanReviewKeys {
+		for _, tc := range []struct{ from, into, want, wantAt string }{
+			{"me", "watchman", "me", "from"},
+			{"watchman", "me", "me", "into"},
+			{"me", "me", "me", "into"},
+			{"watchman", "watchman", "watchman", "into"},
+			{"bogus", "watchman", "me", "from"}, // an unlisted value reads me
+		} {
+			t.Run(key+" "+tc.from+" into "+tc.into, func(t *testing.T) {
+				value, at := mergeSetting(t, key, tc.from, tc.into)
+				assert.Equal(t, tc.want, value)
+				assert.Equal(t, tc.wantAt, at)
+			})
+		}
+	}
+}
+
+// The surviving project's owner never chose: the merged-in bench's
+// "watchman" does not choose for him, its "me" does.
+func TestMerge_LoneWatchmanReviewIsDropped(t *testing.T) {
+	for _, key := range db.WatchmanReviewKeys {
+		for from, want := range map[string]string{"watchman": "-", "me": "me", "bogus": "bogus"} {
+			t.Run(key+" "+from, func(t *testing.T) {
+				value, _ := mergeSetting(t, key, from, "-")
+				assert.Equal(t, want, value)
+			})
+		}
+		t.Run(key+" only into", func(t *testing.T) {
+			value, _ := mergeSetting(t, key, "-", "watchman")
+			assert.Equal(t, "watchman", value, "the survivor's own choice stands")
+		})
+	}
+	// "Watchman merges everything" does not choose for him either (ask
+	// #2360); a stricter lone choice still moves.
+	for from, want := range map[string]string{"all": "-", "umbrella": "umbrella", "off": "off"} {
+		value, _ := mergeSetting(t, "auto_merge", from, "-")
+		assert.Equal(t, want, value, "lone auto_merge %q", from)
+	}
+	value, _ := mergeSetting(t, "auto_merge", "-", "all")
+	assert.Equal(t, "all", value, "the survivor's own choice stands")
+}
+
+// The orchestrator chat is keyed by the bare workbench id: a merge moves it
+// when the surviving bench has none and otherwise drops the merged bench's,
+// with its pending actions rejected (never a card that acts on the wrong
+// project).
+func TestMerge_OrchestratorChat(t *testing.T) {
+	ctx := context.Background()
+	setup := func(t *testing.T, fromChat, intoChat bool) (d *db.DB, from, into, fromConv, intoConv, fromAction int64) {
+		t.Helper()
+		d = testDB(t)
+		into = bench(t, d, "acme", dir(t, "acme"))
+		from = bench(t, d, "tools", dir(t, "tools"))
+		chat := func(wb int64) int64 {
+			res, err := d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+				VALUES ('', ?, ?, 0, 0)`, db.OrchestratorContextType, strconv.FormatInt(wb, 10))
+			require.NoError(t, err)
+			id, err := res.LastInsertId()
+			require.NoError(t, err)
+			_, err = d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at) VALUES (?, 'user', 'hi', 1)`, id)
+			require.NoError(t, err)
+			require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+				return db.InsertOrchestratorTurnTx(tx, "hub-"+strconv.FormatInt(wb, 10), id, 1, db.OrchestratorTurnAccess{}, time.Now())
+			}))
+			return id
+		}
+		if fromChat {
+			fromConv = chat(from)
+		}
+		if intoChat {
+			intoConv = chat(into)
+		}
+		res, err := d.Exec(`INSERT INTO agent_actions (tool, args_json, surface, context_type, context_id, status)
+			VALUES ('stop_session', '{}', 'orchestrator', 'orchestrator', ?, 'pending')`, strconv.FormatInt(from, 10))
+		require.NoError(t, err)
+		fromAction, err = res.LastInsertId()
+		require.NoError(t, err)
+		_, err = d.ExecContext(ctx, `INSERT INTO orchestrator_now (workbench_id, body, trigger, built_at, finished_ids)
+			VALUES (?, 'from now', 't', ?, '[]')`, from, time.Now().UTC().Format(time.RFC3339))
+		require.NoError(t, err)
+		_, err = d.ExecContext(ctx, `INSERT INTO orchestrator_now (workbench_id, body, trigger, built_at, finished_ids)
+			VALUES (?, 'into now', 't', ?, '[]')`, into, time.Now().UTC().Format(time.RFC3339))
+		require.NoError(t, err)
+		return d, from, into, fromConv, intoConv, fromAction
+	}
+	convContext := func(t *testing.T, d *db.DB, conv int64) (string, bool) {
+		var s string
+		err := d.QueryRow(`SELECT context_id FROM chat_conversations WHERE id = ?`, conv).Scan(&s)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", false
+		}
+		require.NoError(t, err)
+		return s, true
+	}
+
+	t.Run("only from has a chat", func(t *testing.T) {
+		d, from, into, fromConv, _, action := setup(t, true, false)
+		report, err := Merge(ctx, d, from, into, nil)
+		require.NoError(t, err)
+		got, ok := convContext(t, d, fromConv)
+		require.True(t, ok)
+		assert.Equal(t, strconv.FormatInt(into, 10), got)
+		var status, actCtx, reason string
+		require.NoError(t, d.QueryRow(`SELECT status, context_id, error FROM agent_actions WHERE id = ?`, action).Scan(&status, &actCtx, &reason))
+		assert.Equal(t, "rejected", status, "an open action is closed, not moved: its approval hash omits the bench")
+		assert.Equal(t, strconv.FormatInt(from, 10), actCtx)
+		assert.Contains(t, reason, "was merged into")
+		assert.Contains(t, report.ClosedActions, action)
+		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, fromConv))
+		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM orchestrator_turns WHERE conversation_id = ?`, fromConv))
+		assert.Equal(t, 0, countRows(t, d, `SELECT COUNT(*) FROM orchestrator_now WHERE workbench_id = ?`, from))
+		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM orchestrator_now WHERE workbench_id = ?`, into))
+	})
+
+	t.Run("both have one", func(t *testing.T) {
+		d, from, into, fromConv, intoConv, action := setup(t, true, true)
+		report, err := Merge(ctx, d, from, into, nil)
+		require.NoError(t, err)
+		assert.Contains(t, report.ClosedActions, action)
+		_, ok := convContext(t, d, fromConv)
+		assert.False(t, ok, "from's chat is deleted")
+		got, ok := convContext(t, d, intoConv)
+		require.True(t, ok)
+		assert.Equal(t, strconv.FormatInt(into, 10), got)
+		assert.Equal(t, 0, countRows(t, d, `SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?`, fromConv))
+		assert.Equal(t, 0, countRows(t, d, `SELECT COUNT(*) FROM orchestrator_turns WHERE conversation_id = ?`, fromConv))
+		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM orchestrator_turns WHERE conversation_id = ?`, intoConv))
+		var status string
+		require.NoError(t, d.QueryRow(`SELECT status FROM agent_actions WHERE id = ?`, action).Scan(&status))
+		assert.Equal(t, "rejected", status)
+		assert.Equal(t, 0, countRows(t, d, `SELECT COUNT(*) FROM orchestrator_now WHERE workbench_id = ?`, from))
+		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM orchestrator_now WHERE workbench_id = ?`, into))
+	})
+}
+
+// The agent bus (00236): a claim both benches hold stays with the surviving
+// bench's holder; the merged bench's other claims move.
+func TestMerge_ClaimsKeepIntosHolder(t *testing.T) {
+	d := testDB(t)
+	a := bench(t, d, "acme-web", dir(t, "acme-web"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	sa, sb := seedSession(t, d, homeOf(t, d, a)), seedSession(t, d, homeOf(t, d, b))
+	_, err := d.Exec(`UPDATE terminal_sessions SET finished_at = '2026-11-01T00:00:00.000Z' WHERE id IN (?, ?)`, sa, sb)
+	require.NoError(t, err)
+	for _, r := range []struct {
+		wb, sess int64
+		key      string
+	}{{a, sa, "migration:00232"}, {b, sb, "migration:00232"}, {b, sb, "port:8080"}} {
+		_, err := d.Exec(`INSERT INTO session_claims (workbench_id, key, session_id) VALUES (?, ?, ?)`, r.wb, r.key, r.sess)
+		require.NoError(t, err)
+	}
+
+	_, err = Merge(context.Background(), d, b, a, nil)
+	require.NoError(t, err)
+
+	var holder int64
+	require.NoError(t, d.QueryRow(`SELECT session_id FROM session_claims WHERE workbench_id = ? AND key = 'migration:00232'`, a).Scan(&holder))
+	assert.Equal(t, sa, holder)
+	assert.Equal(t, 2, countRows(t, d, `SELECT COUNT(*) FROM session_claims WHERE workbench_id = ?`, a))
+	assert.Zero(t, countRows(t, d, `SELECT COUNT(*) FROM session_claims WHERE workbench_id = ?`, b))
+}
+
+// The stricter wake switch wins; no row counts as on.
+func TestMerge_WakeSwitchKeepsOff(t *testing.T) {
+	for _, tc := range []struct{ from, into, want string }{
+		{"off", "on", "off"},
+		{"on", "off", "off"},
+		{"on", "on", "on"},
+		{"off", "-", "off"},
+		{"on", "-", "on"},
+		{"-", "off", "off"},
+	} {
+		d := testDB(t)
+		a := bench(t, d, "acme-web", dir(t, "acme-web"))
+		b := bench(t, d, "tools", dir(t, "tools"))
+		for _, r := range []struct {
+			wb int64
+			v  string
+		}{{b, tc.from}, {a, tc.into}} {
+			if r.v == "-" {
+				continue
+			}
+			_, err := d.Exec(`INSERT INTO workbench_bus_settings (workbench_id, agent_wakes) VALUES (?, ?)`, r.wb, r.v)
+			require.NoError(t, err)
+		}
+		_, err := Merge(context.Background(), d, b, a, nil)
+		require.NoError(t, err)
+		var got string
+		require.NoError(t, d.QueryRow(`SELECT agent_wakes FROM workbench_bus_settings WHERE workbench_id = ?`, a).Scan(&got))
+		assert.Equal(t, tc.want, got, "from %s into %s", tc.from, tc.into)
+	}
+}
+
+// The agent bus (00236): once both benches' posts share a channel, a cursor
+// past a session's own newest post must not hide the other bench's older
+// posts; a channel only one side had keeps its cursor.
+func TestMerge_ChannelCursorsRewindToMovedPosts(t *testing.T) {
+	d := testDB(t)
+	a := bench(t, d, "acme-web", dir(t, "acme-web"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	sa, sb := seedSession(t, d, homeOf(t, d, a)), seedSession(t, d, homeOf(t, d, b))
+	_, err := d.Exec(`UPDATE terminal_sessions SET finished_at = '2026-11-01T00:00:00.000Z' WHERE id IN (?, ?)`, sa, sb)
+	require.NoError(t, err)
+	post := func(wb int64, channel string) int64 {
+		res, err := d.Exec(`INSERT INTO channel_posts (workbench_id, channel, text) VALUES (?, ?, 'x')`, wb, channel)
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	bOld := post(b, "bench")
+	aNew := post(a, "bench")
+	bLater := post(b, "bench")
+	aOnly := post(a, "group:ui")
+	for _, c := range []struct {
+		sess    int64
+		channel string
+		last    int64
+	}{{sa, "bench", aNew}, {sb, "bench", bLater}, {sa, "group:ui", aOnly}} {
+		_, err := d.Exec(`INSERT INTO channel_cursors (session_id, channel, last_id) VALUES (?, ?, ?)`, c.sess, c.channel, c.last)
+		require.NoError(t, err)
+	}
+
+	_, err = Merge(context.Background(), d, b, a, nil)
+	require.NoError(t, err)
+
+	cursor := func(sess int64, channel string) int64 {
+		var last int64
+		require.NoError(t, d.QueryRow(`SELECT last_id FROM channel_cursors WHERE session_id = ? AND channel = ?`, sess, channel).Scan(&last))
+		return last
+	}
+	// A's session read up to its own post: B's older post is unread again.
+	assert.Equal(t, bOld-1, cursor(sa, "bench"))
+	// B's session read up to B's later post: A's oldest post is aNew, so its
+	// cursor drops to just before it.
+	assert.Equal(t, aNew-1, cursor(sb, "bench"))
+	// A channel only A had posts in is unchanged.
+	assert.Equal(t, aOnly, cursor(sa, "group:ui"))
+	assert.Equal(t, 4, countRows(t, d, `SELECT COUNT(*) FROM channel_posts WHERE workbench_id = ?`, a))
+}
+
+// TestMergeMovesTheCacheFolders: B's cache folder rows move to A; on a path
+// both store (without case) A's row stays.
+func TestMergeMovesTheCacheFolders(t *testing.T) {
+	ctx := context.Background()
+	d := testDB(t)
+	a := bench(t, d, "acme", dir(t, "acme"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	add := func(wb int64, path, by, label string) {
+		t.Helper()
+		_, _, err := d.AddCacheFolder(ctx, wb, db.CacheFolderRow{Path: path, State: db.CacheFolderAdded, AddedBy: by, SessionLabel: label})
+		require.NoError(t, err)
+	}
+	add(a, ".cache", db.CacheAddedByOwner, "")
+	add(b, ".Cache", db.CacheAddedByAgent, "B's session")
+	add(b, ".derived-mobile", db.CacheAddedByAgent, "Phone tabs")
+	require.NoError(t, d.SetCacheKindOff(ctx, b, "node_modules", true))
+
+	_, err := Merge(ctx, d, b, a, nil)
+	require.NoError(t, err)
+
+	s, err := d.WorktreeCleanup(ctx, a)
+	require.NoError(t, err)
+	got := map[string]db.CacheFolderRow{}
+	for _, r := range s.Rows {
+		got[r.Path] = r
+	}
+	require.Len(t, got, 3)
+	assert.Equal(t, db.CacheAddedByOwner, got[".cache"].AddedBy, "the survivor's row wins a shared path")
+	assert.Empty(t, got[".cache"].SessionLabel)
+	assert.Equal(t, "Phone tabs", got[".derived-mobile"].SessionLabel, "B's own rows move")
+	assert.Equal(t, db.CacheFolderOff, got["node_modules"].State, "B's switched-off kind moves")
+	assert.Zero(t, countRows(t, d, `SELECT COUNT(*) FROM workbench_cache_folders WHERE workbench_id = ?`, b))
+}
+
+// TestMergeKeepsTheStricterWorktreeCleanup: the merged bench gets the mode
+// that removes less, whichever bench had it (NULL = remove_merged).
+func TestMergeKeepsTheStricterWorktreeCleanup(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name       string
+		from, into db.WorktreeCleanupMode // "" = NULL
+		want       db.WorktreeCleanupMode
+	}{
+		{"from stricter", db.CleanupLeave, db.CleanupCachesOnly, db.CleanupLeave},
+		{"into stricter", db.CleanupCachesOnly, db.CleanupLeave, db.CleanupLeave},
+		{"from over NULL", db.CleanupCachesOnly, "", db.CleanupCachesOnly},
+		{"NULL from keeps into", "", db.CleanupCachesOnly, db.CleanupCachesOnly},
+		{"both NULL", "", "", db.CleanupRemoveMerged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := testDB(t)
+			a := bench(t, d, "acme", dir(t, "acme"))
+			b := bench(t, d, "tools", dir(t, "tools"))
+			for wb, m := range map[int64]db.WorktreeCleanupMode{b: tc.from, a: tc.into} {
+				if m != "" {
+					require.NoError(t, d.SetWorktreeCleanupMode(ctx, wb, m))
+				}
+			}
+			_, err := Merge(ctx, d, b, a, nil)
+			require.NoError(t, err)
+			s, err := d.WorktreeCleanup(ctx, a)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, s.Mode)
+		})
+	}
+}
+
+// TestMergeCacheFoldersOwnerRowWins: on a path both benches store, the
+// owner's row survives whichever bench had it; with the same writer the
+// surviving bench's row does.
+func TestMergeCacheFoldersOwnerRowWins(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name             string
+		intoBy, fromBy   string
+		wantBy, wantFrom string // wantFrom: the label of the winning row
+	}{
+		{"survivor agent, merged owner", db.CacheAddedByAgent, db.CacheAddedByOwner, db.CacheAddedByOwner, "from"},
+		{"survivor owner, merged agent", db.CacheAddedByOwner, db.CacheAddedByAgent, db.CacheAddedByOwner, "into"},
+		{"both agent", db.CacheAddedByAgent, db.CacheAddedByAgent, db.CacheAddedByAgent, "into"},
+		{"both owner", db.CacheAddedByOwner, db.CacheAddedByOwner, db.CacheAddedByOwner, "into"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := testDB(t)
+			a := bench(t, d, "acme", dir(t, "acme"))
+			b := bench(t, d, "tools", dir(t, "tools"))
+			_, _, err := d.AddCacheFolder(ctx, a, db.CacheFolderRow{Path: ".cache", State: db.CacheFolderAdded, AddedBy: tc.intoBy, SessionLabel: "into"})
+			require.NoError(t, err)
+			_, _, err = d.AddCacheFolder(ctx, b, db.CacheFolderRow{Path: ".Cache", State: db.CacheFolderAdded, AddedBy: tc.fromBy, SessionLabel: "from"})
+			require.NoError(t, err)
+
+			_, err = Merge(ctx, d, b, a, nil)
+			require.NoError(t, err)
+			s, err := d.WorktreeCleanup(ctx, a)
+			require.NoError(t, err)
+			require.Len(t, s.Rows, 1)
+			assert.Equal(t, tc.wantBy, s.Rows[0].AddedBy)
+			assert.Equal(t, tc.wantFrom, s.Rows[0].SessionLabel)
+		})
+	}
+}
+
+// TestMergeCacheFoldersOwnerOffBeatsAgentAdd: the merged bench's owner 'off'
+// row beats the survivor's agent 'added' row on the same name, so the kind
+// stays switched off and no agent can remove it.
+func TestMergeCacheFoldersOwnerOffBeatsAgentAdd(t *testing.T) {
+	ctx := context.Background()
+	d := testDB(t)
+	a := bench(t, d, "acme", dir(t, "acme"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	_, _, err := d.AddCacheFolder(ctx, a, db.CacheFolderRow{Path: "node_modules", State: db.CacheFolderAdded, AddedBy: db.CacheAddedByAgent})
+	require.NoError(t, err)
+	require.NoError(t, d.SetCacheKindOff(ctx, b, "node_modules", true))
+
+	_, err = Merge(ctx, d, b, a, nil)
+	require.NoError(t, err)
+	removed, err := d.RemoveCacheFolder(ctx, a, "node_modules", true)
+	require.NoError(t, err)
+	assert.False(t, removed)
+	s, err := d.WorktreeCleanup(ctx, a)
+	require.NoError(t, err)
+	require.Len(t, s.Rows, 1)
+	assert.Equal(t, db.CacheFolderOff, s.Rows[0].State)
+	assert.Equal(t, db.CacheAddedByOwner, s.Rows[0].AddedBy)
 }

@@ -63,6 +63,13 @@ final class ActionHeadlineTests: XCTestCase {
         XCTAssertEqual(headline(remind), "\(ActionToolCatalog.title(for: "remind_me")) · garbage")
     }
 
+    /// The goal chat's close has a title of its own, and no reason means the title is the headline.
+    func testCloseSessionHasATitle() {
+        XCTAssertEqual(ActionToolCatalog.title(for: "close_session"), "Close a session")
+        let close = ChatAgentAction(id: 5, tool: "close_session", argsJSON: #"{"session_id":12}"#)
+        XCTAssertEqual(ActionHeadline.headline(for: close, proposal: nil, home: nil), "Close a session")
+    }
+
     func testSettledAndFailure() {
         for status in ["applied", "rejected", "failed"] {
             XCTAssertTrue(ActionHeadline.isSettled(ChatAgentAction(id: 1, tool: "create_target", status: status)), status)

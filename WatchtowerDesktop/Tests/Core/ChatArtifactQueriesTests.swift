@@ -101,6 +101,73 @@ final class ChatArtifactQueriesTests: XCTestCase {
         XCTAssertNil(try dbQueue.read { try ChatArtifactQueries.latest($0, conversationID: conversationID, key: "q3") })
     }
 
+    // MARK: - The visible branch
+
+    private struct CurrentCase: Decodable {
+        struct Message: Decodable {
+            let id: Int64
+            let parent: Int64?
+            let role: String
+        }
+        struct Artifact: Decodable {
+            let key: String
+            let version: Int
+            let message: Int64
+            let edited: Bool
+        }
+        struct Want: Decodable {
+            let key: String
+            let version: Int
+        }
+        let name: String
+        let messages: [Message]
+        let leaf: Int64?
+        let artifacts: [Artifact]
+        let want: [Want]
+    }
+
+    /// The trees Go reads too (`TestCurrentChatArtifacts_Cases`): the last of `versions` is the current version.
+    func testCurrentVersionCases() throws {
+        let file = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()  // …/Tests/Core
+            .deletingLastPathComponent()  // …/Tests
+            .deletingLastPathComponent()  // …/WatchtowerDesktop
+            .deletingLastPathComponent()  // the repository
+            .appendingPathComponent("internal/db/testdata/current_artifacts_cases.json")
+        let cases = try JSONDecoder().decode([CurrentCase].self, from: Data(contentsOf: file))
+        XCTAssertEqual(cases.count, 9)
+        for item in cases {
+            let queue = try TestDatabase.create()
+            try queue.write { db in
+                let conversation = try TestDatabase.insertChatConversation(db)
+                for message in item.messages {
+                    try db.execute(sql: """
+                        INSERT INTO chat_messages (id, conversation_id, parent_id, role, text, turn_id, created_at)
+                        VALUES (?, ?, ?, ?, 'x', '', 1)
+                        """, arguments: [message.id, conversation, message.parent, message.role])
+                }
+                try db.execute(sql: "UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?",
+                               arguments: [item.leaf, conversation])
+                for artifact in item.artifacts {
+                    try db.execute(sql: """
+                        INSERT INTO chat_artifacts (conversation_id, message_id, artifact_key, version, kind, title, content,
+                                                    meta_json, edited, created_at)
+                        VALUES (?, ?, ?, ?, 'document', 'Plan', 'body', '{}', ?, 1)
+                        """, arguments: [conversation, artifact.message, artifact.key, artifact.version, artifact.edited])
+                }
+                let want = Dictionary(uniqueKeysWithValues: item.want.map { ($0.key, $0.version) })
+                for (key, all) in Dictionary(grouping: item.artifacts, by: \.key) {
+                    let versions = try ChatArtifactQueries.versions(db, conversationID: conversation, key: key).map(\.version)
+                    XCTAssertEqual(versions.last, want[key], "\(item.name): \(key)")
+                    XCTAssertEqual(versions, versions.sorted(), "\(item.name): \(key)")
+                    XCTAssertEqual(try ChatArtifactQueries.highestVersion(db, conversationID: conversation, key: key),
+                                   all.map(\.version).max(), "\(item.name): \(key) counts every branch")
+                }
+                XCTAssertNil(try ChatArtifactQueries.highestVersion(db, conversationID: conversation, key: "no such key"))
+            }
+        }
+    }
+
     // MARK: - Kept artifacts (chat knowledge)
 
     private func kept(_ key: String = "q3") throws -> Int? {

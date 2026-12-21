@@ -89,6 +89,9 @@ type workbenchMergeJSON struct {
 	// a failed one keeps them where they were, still shown).
 	ImagesOK    bool   `json:"images_ok"`
 	ImagesError string `json:"images_error"`
+	// What became of the merged bench's Watchman goal: "moved",
+	// "appended", or "" when it had none (spec #2727 §2).
+	GoalMerged string `json:"goal_merged"`
 	// The surviving bench's re-index (index_ok, index_error, index_skipped).
 	workbenchIndexJSON
 }
@@ -102,15 +105,9 @@ var mergeLiveSessions = func(cfg *config.Config, database *db.DB) workbenchfolde
 		if err != nil {
 			return 0, err //nolint:wrapcheck // advisory: any error falls back to the database count
 		}
-		if _, err := os.Stat(socket); errors.Is(err, fs.ErrNotExist) {
-			return 0, nil
-		}
-		c, err := sessionhost.Dial(ctx, socket)
-		if err != nil {
-			return 0, err //nolint:wrapcheck // advisory, as above
-		}
-		defer func() { _ = c.Close() }()
-		list, err := c.List(ctx)
+		// The host's live rows and those still live in an earlier darwin
+		// host (#3134); no host at all is none.
+		live, err := sessionhost.ScopeLiveRows(ctx, socket, sessionhost.Scope(cfg.DBPath()))
 		if err != nil {
 			return 0, err //nolint:wrapcheck // advisory, as above
 		}
@@ -131,9 +128,9 @@ var mergeLiveSessions = func(cfg *config.Config, database *db.DB) workbenchfolde
 		if err := rows.Err(); err != nil {
 			return 0, err //nolint:wrapcheck // advisory, as above
 		}
-		scope, n := sessionhost.Scope(cfg.DBPath()), 0
-		for _, info := range list {
-			if info.Scope == scope && !info.Exited && ofBench[info.Row] {
+		n := 0
+		for row := range live {
+			if ofBench[row] {
 				n++
 			}
 		}
@@ -182,7 +179,7 @@ func runWorkbenchMerge(cmd *cobra.Command, _ []string) error {
 	}
 	// After the commit (spec §6.13): the data is whole in A whatever fails
 	// from here on.
-	out := workbenchMergeJSON{OK: true, MovedFolders: []folderJSON{}, Targets: rep.Targets,
+	out := workbenchMergeJSON{OK: true, MovedFolders: []folderJSON{}, Targets: rep.Targets, GoalMerged: rep.GoalMerged,
 		Reinstall: mergeReinstallJSON{OK: true, Failed: []mergeFailedJSON{}}}
 	for _, path := range rep.Reinstall {
 		if rerr := mergeReinstall(ctx, cfg, from, into, path); rerr != nil {
@@ -220,6 +217,13 @@ func runWorkbenchMerge(cmd *cobra.Command, _ []string) error {
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Merged workbench %d %q into %d %q: %d targets and %d folders moved.\n",
 		from.ID, from.Name, into.ID, into.Name, rep.Targets, len(rep.MovedFolders))
+	switch rep.GoalMerged {
+	case workbenchfolders.GoalMoved:
+		fmt.Fprintf(cmd.OutOrStdout(), "The Watchman goal of %q is now %q's.\n", from.Name, into.Name)
+	case workbenchfolders.GoalAppended:
+		fmt.Fprintf(cmd.OutOrStdout(), "The Watchman goal of %q was appended to %q's, under \"From workbench %s:\".\n",
+			from.Name, into.Name, from.Name)
+	}
 	return nil
 }
 

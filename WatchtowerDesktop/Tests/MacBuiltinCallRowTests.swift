@@ -36,9 +36,46 @@ final class MacBuiltinCallRowTests: XCTestCase {
         XCTAssertEqual(InboxRowActionsContent.ActionButton.viewCall.press, .edit, "it opens the native card")
     }
 
+    /// Board #1237: a failed row that waits on a Retry also offers Reject, which closes it; an approved row (Retry
+    /// only), a no-retry tool's failure (Dismiss), a session call's and a settled failure offer no Reject.
+    func testFailedRowOffersRejectBesideRetry() {
+        XCTAssertEqual(MacAgentActionCard.rowButtons(for: row("create_jira_issue", status: "failed"), sessionHolds: false),
+                       [.retry, .reject])
+        XCTAssertEqual(MacAgentActionCard.rowButtons(
+            for: row("create_jira_issue", status: "failed"), sessionHolds: false, offersRetry: false), [.reject])
+        XCTAssertEqual(MacAgentActionCard.rowButtons(for: row("create_jira_issue", status: "approved"), sessionHolds: false),
+                       [.retry])
+        XCTAssertEqual(MacAgentActionCard.rowButtons(for: row("propose_inbox_route", status: "failed"), sessionHolds: false),
+                       [.dismiss])
+        XCTAssertEqual(MacAgentActionCard.rowButtons(for: row(ConnectorCallProposal.tool, status: "failed"),
+                                                     sessionHolds: false), [])
+        let settled = AgentAction(id: 8, tool: "send_slack_message", argsJSON: "{}", status: "failed",
+                                  dismissedAt: "2026-12-08T09:00:00Z")
+        XCTAssertEqual(MacAgentActionCard.rowButtons(for: settled, sessionHolds: false), [])
+    }
+
     func testApprovedBuiltinCallOffersNoRetry() {
         XCTAssertEqual(MacAgentActionCard.rowButtons(
             for: row(ChatAgentAction.builtinToolCallTool, status: "approved"), sessionHolds: false), [])
+    }
+}
+
+/// A Watchman proposal is approved word for word, and the Inbox row cuts its summary to two lines: Approve stays on the
+/// native card that Edit… opens, which shows the stored text whole.
+@MainActor
+final class MacWatchmanRowTests: XCTestCase {
+    func testPendingRowOpensTheCardInsteadOfApproving() {
+        for tool in ChatAgentAction.watchmanTools {
+            let row = AgentAction(id: 8, tool: tool, external: true, argsJSON: #"{"text":"Run the tests"}"#, status: "pending")
+            XCTAssertEqual(MacAgentActionCard.rowButtons(for: row, sessionHolds: false), [.reject, .edit], tool)
+            XCTAssertEqual(ChatUI.AgentActionCard.pendingApproval(for: row, editsSlack: true), .plain, tool)
+        }
+    }
+
+    func testPendingArtifactEditRowOpensTheCardInsteadOfApproving() {
+        let row = AgentAction(id: 8, tool: "artifact_edit", argsJSON: #"{"old_text":"June 5"}"#, status: "pending")
+        XCTAssertEqual(MacAgentActionCard.rowButtons(for: row, sessionHolds: false), [.reject, .edit])
+        XCTAssertEqual(ChatUI.AgentActionCard.pendingApproval(for: row, editsSlack: true), .plain)
     }
 }
 

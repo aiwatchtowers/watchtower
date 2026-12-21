@@ -5,8 +5,8 @@ import WatchtowerChatText
 import WatchtowerDesign
 
 /// The Mac's text view in the shared composer field (unified chat spec §6.1, D10): Enter sends, Shift+Enter a new
-/// line, Esc and ↑ in an empty field go to their closures, ⌘V of an image, a PDF, Finder files or a long text is
-/// offered as an attachment, and the `@`/`/` picker gets its keys first. It grows with its text up to `maxHeight`.
+/// line, Esc and ↑ in an empty field go to their closures, ⌘V of an image, a PDF or Finder files is attached, and the
+/// `@`/`/` picker gets its keys first. It grows with its text up to `maxHeight`.
 struct ChatComposerTextInput: View {
     @Binding var text: String
     @Binding var height: CGFloat
@@ -16,7 +16,6 @@ struct ChatComposerTextInput: View {
     var onArrowUpWhenEmpty: (() -> Void)?
     var onPasteData: ((Data, String) async -> Bool)?
     var onAttachFiles: (([URL]) -> Void)?
-    var onLongTextPaste: ((LongPaste) -> Void)?
     var onInlinePaste: ((InlinePaste) async -> String?)?
     var onInlinePasteDropped: ((String) -> Void)?
     var livePastes: [Int: PasteKind] = [:]
@@ -27,6 +26,8 @@ struct ChatComposerTextInput: View {
     var focusRequest: UUID?
     /// Each new value pastes the clipboard into the field (the paperclip's "Paste …" item, #2201 §4).
     var pasteRequest: UUID?
+    /// The field's chips (#2833): nil keeps the text view without them.
+    var chips: ComposerChipWiring?
     let onSubmit: () -> Void
 
     /// The placeholder sits over the text view's first glyph (its line padding plus a point).
@@ -49,7 +50,6 @@ struct ChatComposerTextInput: View {
                 onArrowUpWhenEmpty: onArrowUpWhenEmpty,
                 onPasteData: onPasteData,
                 onAttachFiles: onAttachFiles,
-                onLongTextPaste: onLongTextPaste,
                 onInlinePaste: onInlinePaste,
                 onInlinePasteDropped: onInlinePasteDropped,
                 livePastes: livePastes,
@@ -61,10 +61,26 @@ struct ChatComposerTextInput: View {
                 pasteRequest: pasteRequest,
                 onSubmit: onSubmit
             )
+            .chips(chips)
             .frame(height: height)
         }
         .accessibilityIdentifier("chat.composer.field")
     }
+}
+
+/// What the field hands the Mac text view for its chips (#2833 §4.5); the phone's view takes `ComposerFieldWiring`.
+struct ComposerChipWiring {
+    var state: Binding<ComposerFieldState>
+    /// The Workchat's text tokens' texts, for their popover.
+    var livePasteTexts: [Int: String] = [:]
+    /// Over the limit: attach text chip N as a file. nil: the field takes no files.
+    var onAttachChip: ((Int) -> Void)?
+    /// The Workchat only: ⌘Z of a token's Remove or Expand gives its text back (`ChatComposerFieldConfig.restorePaste`).
+    var onRestorePaste: ((Int, String) -> Void)?
+    /// The last edit made outside the text view that ⌘Z should undo.
+    var outsideEdit: ComposerOutsideEdit?
+    /// `ChatComposerFieldConfig.overLimit`: also offers the popover's Attach as file.
+    var hostOverLimit = false
 }
 
 // MARK: - Auto-expanding native text input
@@ -82,8 +98,6 @@ public struct ExpandingTextInput: NSViewRepresentable {
     var onPasteData: ((Data, String) async -> Bool)?
     /// Files copied in Finder (the drop/paperclip path).
     var onAttachFiles: (([URL]) -> Void)?
-    /// A long text paste, after it was inserted: the inserted text.
-    var onLongTextPaste: ((LongPaste) -> Void)?
     /// Set: a pasted image or long text goes in as the token it returns (#2065 §6, `ComposerPasteRoute`).
     var onInlinePaste: ((InlinePaste) async -> String?)?
     var onInlinePasteDropped: ((String) -> Void)?
@@ -102,6 +116,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
     /// Each new value makes the text view first responder and pastes into it, as ⌘V would.
     var pasteRequest: UUID?
     var onSubmit: () -> Void
+    var chips: ComposerChipWiring?
 
     private let minHeight: CGFloat = 20
 
@@ -113,7 +128,6 @@ public struct ExpandingTextInput: NSViewRepresentable {
         onArrowUpWhenEmpty: (() -> Void)? = nil,
         onPasteData: ((Data, String) async -> Bool)? = nil,
         onAttachFiles: (([URL]) -> Void)? = nil,
-        onLongTextPaste: ((LongPaste) -> Void)? = nil,
         onInlinePaste: ((InlinePaste) async -> String?)? = nil,
         onInlinePasteDropped: ((String) -> Void)? = nil,
         livePastes: [Int: PasteKind] = [:],
@@ -132,7 +146,6 @@ public struct ExpandingTextInput: NSViewRepresentable {
         self.onArrowUpWhenEmpty = onArrowUpWhenEmpty
         self.onPasteData = onPasteData
         self.onAttachFiles = onAttachFiles
-        self.onLongTextPaste = onLongTextPaste
         self.onInlinePaste = onInlinePaste
         self.onInlinePasteDropped = onInlinePasteDropped
         self.livePastes = livePastes
@@ -143,6 +156,13 @@ public struct ExpandingTextInput: NSViewRepresentable {
         self.focusRequest = focusRequest
         self.pasteRequest = pasteRequest
         self.onSubmit = onSubmit
+    }
+
+    /// The same text view over the field's chips.
+    func chips(_ wiring: ComposerChipWiring?) -> Self {
+        var copy = self
+        copy.chips = wiring
+        return copy
     }
 
     public func makeNSView(context: Context) -> NSScrollView {
@@ -168,11 +188,12 @@ public struct ExpandingTextInput: NSViewRepresentable {
         textView.drawsBackground = false
         textView.onPasteData = onPasteData
         textView.onAttachFiles = onAttachFiles
-        textView.onLongTextPaste = onLongTextPaste
         textView.onInlinePaste = onInlinePaste
         textView.onInlinePasteDropped = onInlinePasteDropped
         textView.livePastes = livePastes
         textView.onOptionArrowDown = onOptionArrowDown
+        textView.takesKeyboard = context.environment.isEnabled
+        wireChips(textView, context: context)
 
         scrollView.documentView = textView
         scrollView.hasVerticalScroller = true
@@ -193,10 +214,10 @@ public struct ExpandingTextInput: NSViewRepresentable {
     }
 
     /// Next run-loop turn (the view is in its window by then): first
-    /// responder, caret at the end.
+    /// responder, caret at the end; nothing in a disabled field.
     private static func focus(_ textView: NSTextView) {
         DispatchQueue.main.async { [weak textView] in
-            guard let textView, let window = textView.window else { return }
+            guard let textView, let window = textView.window, textView.acceptsFirstResponder else { return }
             window.makeFirstResponder(textView)
             textView.setSelectedRange(NSRange(location: textView.string.utf16.count, length: 0))
         }
@@ -207,13 +228,31 @@ public struct ExpandingTextInput: NSViewRepresentable {
         guard let textView = scrollView.documentView as? PastingTextView else { return }
         textView.onPasteData = onPasteData
         textView.onAttachFiles = onAttachFiles
-        textView.onLongTextPaste = onLongTextPaste
         textView.onInlinePaste = onInlinePaste
         textView.onInlinePasteDropped = onInlinePasteDropped
         textView.livePastes = livePastes
         textView.onOptionArrowDown = onOptionArrowDown
-        if textView.string != text {
-            textView.string = text
+        textView.takesKeyboard = context.environment.isEnabled
+        wireChips(textView, context: context)
+        let outside = chips?.outsideEdit
+        if let outside, outside.reset, outside.id != context.coordinator.outsideEdit {
+            // Another draft took the field: its text as it is, nothing to undo back into the last one, and no popover
+            // of the last one's chips.
+            textView.leaveDraft()
+            if textView.string != text { textView.string = text }
+            textView.clearUndoStack()
+            DispatchQueue.main.async {
+                context.coordinator.recalculateHeight(textView)
+            }
+        } else if textView.string != text {
+            if let outside, outside.id != context.coordinator.outsideEdit {
+                // The field already holds this text: the delegate's write back is skipped.
+                context.coordinator.applyingOutside = true
+                textView.applyOutside(text, wake: outside.wake)
+                context.coordinator.applyingOutside = false
+            } else {
+                textView.string = text
+            }
             DispatchQueue.main.async {
                 context.coordinator.recalculateHeight(textView)
             }
@@ -222,7 +261,18 @@ public struct ExpandingTextInput: NSViewRepresentable {
             context.coordinator.focusRequest = focusRequest
             if focusRequest != nil { Self.focus(textView) }
         }
+        context.coordinator.outsideEdit = outside?.id
         Self.takePasteRequest(pasteRequest, seen: &context.coordinator.pasteRequest, into: textView)
+    }
+
+    private func wireChips(_ textView: PastingTextView, context: Context) {
+        textView.fieldState = chips?.state
+        textView.livePasteTexts = chips?.livePasteTexts ?? [:]
+        textView.onAttachChip = chips?.onAttachChip
+        textView.hostOverLimit = chips?.hostOverLimit ?? false
+        textView.onRestorePaste = chips?.onRestorePaste
+        textView.openURL = context.environment.openURL
+        textView.chipStyle = context.environment.chatUIStyle
     }
 
     /// A `pasteRequest` other than the last one `seen` pastes into `textView` on the next turn; true when it does.
@@ -238,7 +288,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
     /// Next run-loop turn (out of the view update the request came in): first responder, then the paste.
     private static func paste(into textView: NSTextView) {
         DispatchQueue.main.async { [weak textView] in
-            guard let textView else { return }
+            guard let textView, textView.acceptsFirstResponder else { return }
             textView.window?.makeFirstResponder(textView)
             textView.paste(nil)
         }
@@ -255,11 +305,18 @@ public struct ExpandingTextInput: NSViewRepresentable {
         var focusRequest: UUID?
         /// The last `pasteRequest` seen: only a new one pastes.
         var pasteRequest: UUID?
+        /// The last outside edit applied (`ComposerChipWiring.outsideEdit`).
+        var outsideEdit: UUID?
+        /// An outside edit is being applied: its text is the binding's already.
+        var applyingOutside = false
+        /// Shift held for the Return being handled; tests set it.
+        var shiftDown: () -> Bool = { NSApp.currentEvent?.modifierFlags.contains(.shift) == true }
 
         init(_ parent: ExpandingTextInput) {
             self.parent = parent
             focusRequest = parent.focusRequest
             pasteRequest = parent.pasteRequest
+            outsideEdit = parent.chips?.outsideEdit?.id
         }
 
         deinit {
@@ -268,7 +325,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
 
         public func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
-            parent.text = textView.string
+            if !applyingOutside { parent.text = textView.string }
             recalculateHeight(textView)
         }
 
@@ -306,14 +363,20 @@ public struct ExpandingTextInput: NSViewRepresentable {
             // never intercept one (controller note: IME must not trigger the
             // picker or send).
             guard !textView.hasMarkedText() else { return false }
+            // A disabled field sends and edits nothing.
+            if let pasting = textView as? PastingTextView, !pasting.takesKeyboard { return true }
             if let handler = parent.onPickerKey, let key = Self.pickerKey(for: sel) {
                 let result = handler(key, textView.string, textView.selectedRange().location)
                 if let edit = result.edit { apply(edit, to: textView) }
                 if result.consumed { return true }
             }
+            if let pasting = textView as? PastingTextView, let list = listEdit(for: sel, in: textView) {
+                pasting.breakUndoCoalescing()
+                pasting.applyUndoably(list.text, selection: list.selection)
+                return true
+            }
             if sel == #selector(NSResponder.insertNewline(_:)) {
-                let event = NSApp.currentEvent
-                if event?.modifierFlags.contains(.shift) == true {
+                if shiftDown() {
                     textView.insertNewlineIgnoringFieldEditor(nil)
                     return true
                 }
@@ -330,6 +393,23 @@ public struct ExpandingTextInput: NSViewRepresentable {
                 return true
             }
             return false
+        }
+
+        /// ⇧Return on a list line continues the list; Tab and ⇧Tab on one indent and outdent it (§4.4). nil: the
+        /// key's stock behaviour.
+        private func listEdit(for sel: Selector, in textView: NSTextView) -> ComposerTextEdit? {
+            let text = textView.string
+            let selection = textView.selectedRange()
+            switch sel {
+            case #selector(NSResponder.insertNewline(_:)) where shiftDown():
+                return ComposerLists.newline(text: text, selection: selection)
+            case #selector(NSResponder.insertTab(_:)):
+                return ComposerLists.indent(text: text, selection: selection)
+            case #selector(NSResponder.insertBacktab(_:)):
+                return ComposerLists.outdent(text: text, selection: selection)
+            default:
+                return nil
+            }
         }
 
         func recalculateHeight(_ textView: NSTextView) {

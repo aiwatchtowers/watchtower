@@ -22,7 +22,9 @@ import (
 // codex for a model answer never belongs here: it records.
 var knownNonLLMExec = map[string]string{
 	"hub.(*tuneRunner).command":          "spawns the daemon's own `watchtower ai query --persist --compose inbox_tuning` child for a phone Tune turn; the child records its model call itself (ai query's usage), so the hub records nothing (no double count)",
+	"cmd.execCheckinSpawner":             "spawns the daemon's own `watchtower ai query --checkin` child for a Watchman check-in; the child records its model call itself (purpose watchman.checkin), so the spawner records nothing (no double count)",
 	"agentfiles.WorktreeRoots":           "git worktree list",
+	"agentbrowser.runCommand":            "runs macOS `security find-generic-password` to read a browser's Safe Storage key for the cookie import, no model call",
 	"auth.IsCertTrusted":                 "security verify-cert on the local TLS certificate",
 	"auth.OpenBrowser":                   "opens the OAuth URL in the browser (open / xdg-open)",
 	"auth.TrustCert":                     "security import / add-trusted-cert of the local TLS certificate",
@@ -36,6 +38,7 @@ var knownNonLLMExec = map[string]string{
 	"claude.loginShellWhich":             "login shell `which claude`",
 	"claude.readLoginShellEnvUntil":      "login shell `env -0`",
 	"claude.loginShellPATHUntil":         "login shell `echo $PATH` for the usage reader, bounded by the poll",
+	"claude.AuthRoute":                   "claude auth status --json: the CLI's own sign-in state for the always-on host's llm_route, no model call",
 	"claude.usageProcess":                "claude -p get_usage control request: Claude Code's own usage read, no turn, no model call",
 	"claudesession.SystemProcs.Start":    "ps -o lstart",
 	"cmd.runSubSessionStart":             "starts this binary's `workbench session start --parent` for a sub-session; the child agent's model calls record in its own process",
@@ -59,7 +62,7 @@ var knownNonLLMExec = map[string]string{
 	"codex.loginShellWhich":              "login shell `which codex`",
 	"codex.appServerProcess":             "codex app-server for hook trust and quota reads, no model call",
 	"daemon.runPSLocaleIndependent":      "ps -p",
-	"externalmcp.discoveryTransport":     "starts an owner Quick Connection's MCP server to list its tools",
+	"externalmcp.stdioTransport":         "starts an owner Quick Connection's MCP server (a tool server, not an LLM) to list its tools",
 	"extract.(*Extractor).runPDFHelper":  "our own PDF helper executable",
 	"extract.(*helperOCR).run":           "the Vision OCR helper",
 	"extract.runCodesign":                "codesign --verify of the OCR helper",

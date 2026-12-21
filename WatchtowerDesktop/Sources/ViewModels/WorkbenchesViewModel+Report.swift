@@ -169,6 +169,7 @@ extension WorkbenchesViewModel {
     /// on screen on that session's detail.
     func showSessionAnalytics(_ uuid: String, projectID: Int64) {
         analyticsSession[projectID] = uuid
+        analyticsHistory.remove(projectID)
         beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
         updated.showWorkbenchView(.analytics)
@@ -194,5 +195,31 @@ extension WorkbenchesViewModel {
         defer { gitHubRepositoryReads.remove(project.id) }
         let remote = await readOriginRemote(URL(fileURLWithPath: project.folderPath, isDirectory: true))
         gitHubRepositories[project.id] = .some(remote.flatMap(GitHubRemote.repositoryURL(remote:)))
+    }
+
+    /// A merge card's PR page (#2731): the repository of the folder its
+    /// item was queued for (its session's, a final item's target's, else the
+    /// home folder), never a guess — PR numbers are per repository. The
+    /// folder comes with the card from the same journal read, so a requeued
+    /// item never pairs its new PR with its old repository. Nil (no Open PR)
+    /// while that folder's remote is unread, when the folder is gone (empty),
+    /// or off GitHub.
+    func pullRequestURL(folder: String?, number: Int) -> URL? {
+        guard let folder, case let repository?? = folderGitHubRepositories[folder] else { return nil }
+        return GitHubRemote.pullRequestURL(repository: repository, number: Int64(number))
+    }
+
+    /// Reads the `origin` of each merge card's folder once, keyed by folder
+    /// path, so a read never undoes an earlier one's; a reread with every
+    /// remote known reads nothing. A gone folder (empty) is never read.
+    func loadMergeRepositories(_ merges: [WatchmanOwnerMerge]) async {
+        let folders = Set(merges.map(\.folder).filter { !$0.isEmpty })
+        for folder in folders.sorted() {
+            guard folderGitHubRepositories[folder] == nil, folderGitHubRepositoryReads.insert(folder).inserted
+            else { continue }
+            let remote = await readOriginRemote(URL(fileURLWithPath: folder, isDirectory: true))
+            folderGitHubRepositoryReads.remove(folder)
+            folderGitHubRepositories[folder] = .some(remote.flatMap(GitHubRemote.repositoryURL(remote:)))
+        }
     }
 }

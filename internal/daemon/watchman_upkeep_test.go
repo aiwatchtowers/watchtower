@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/watchmanact"
+	"watchtower/internal/watchmangoal"
 )
 
 // fakeAwake records keep-awake holds and releases.
@@ -297,4 +299,41 @@ func TestWatchmanUpkeep_PrunesStallRows(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, st, "a session not handed over loses its count")
 	assert.Contains(t, logs.String(), "1 stall count(s)")
+}
+
+// The upkeep drops the Undo copies past their 38 s and the criterion events
+// of goals that are gone; a fresh copy and a live goal's events stay.
+func TestUpkeep_PrunesOldTakebacks(t *testing.T) {
+	d, database, logs, clk := newUpkeepDaemon(t)
+	d.SetWatchmanAwake((&fakeAwake{}).hold)
+	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	old := upkeepSession(t, database, wb, t.TempDir())
+	fresh := upkeepSession(t, database, wb, t.TempDir())
+	require.NoError(t, database.WithTx(func(tx *sql.Tx) error {
+		for id, age := range map[int64]time.Duration{old: db.WatchmanTakebackKeep + time.Second, fresh: db.WatchmanTakebackKeep - time.Second} {
+			if err := db.SaveWatchmanTakebackTx(tx, id, db.WatchmanTakeback{Scope: "session", RefID: id, ArmedBy: "desktop", TakenAt: clk.wall.Add(-age)}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	res, err := database.Exec(`INSERT INTO targets (text, period_start, period_end, project_id) VALUES ('acme', '2026-11-01', '2026-11-30', ?)`, wb)
+	require.NoError(t, err)
+	target, err := res.LastInsertId()
+	require.NoError(t, err)
+	_, err = watchmangoal.Set(context.Background(), database, watchmangoal.SetRequest{TargetID: target, Goal: "ship it", Criteria: []string{"a"}, By: "owner_ui"})
+	require.NoError(t, err)
+	_, err = database.Exec(`INSERT INTO watchman_criterion_events (target_id, criterion_id, at, verdict, by) VALUES (?, 99, '2026-11-18T00:00:00Z', 'open', 'owner_edit')`, target+50)
+	require.NoError(t, err)
+
+	d.phaseWatchmanUpkeep(context.Background())
+	var left int64
+	require.NoError(t, database.QueryRow(`SELECT session_id FROM watchman_takebacks`).Scan(&left))
+	assert.Equal(t, fresh, left)
+	var copies, events int
+	require.NoError(t, database.QueryRow(`SELECT (SELECT COUNT(*) FROM watchman_takebacks), (SELECT COUNT(*) FROM watchman_criterion_events)`).Scan(&copies, &events))
+	assert.Equal(t, 1, copies)
+	assert.Equal(t, 1, events, "only the live goal's event stays")
+	assert.Contains(t, logs.String(), "1 criterion event(s)")
 }

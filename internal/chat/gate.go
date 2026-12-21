@@ -51,6 +51,10 @@ type ConnectorCall struct {
 	// else the CLI's description, else a fixed text — the protocol has no
 	// title.
 	Reason string
+	// AskedBy says which helper of the answer asked, in one plain line; ""
+	// when the chat itself did. The model wrote it: it is shown, never
+	// decided on and never logged.
+	AskedBy string
 	// Input is the request's input byte for byte: what runs unless the
 	// owner edits it.
 	Input json.RawMessage
@@ -66,12 +70,17 @@ type BuiltinCall struct {
 	// Cwd is the chat's folder the call runs in ("" when it has none).
 	Cwd string
 	// AlwaysKey and AlwaysLabel are the Allow always rule the card offers
-	// (connectorpolicy.AlwaysKey; "" = none); TouchesCredentials marks a
-	// call naming Watchtower's or the assistant's credentials.
+	// (connectorpolicy.AlwaysKey; "" = none); AlwaysKeys is every rule it
+	// offers (several for a compound Bash line, AlwaysKey its first), all
+	// saved on one Allow always press; TouchesCredentials marks a call naming
+	// Watchtower's or the assistant's credentials.
 	AlwaysKey, AlwaysLabel string
+	AlwaysKeys             []string
 	TouchesCredentials     bool
 	// Reason is the policy's line for the card ("runs a command").
 	Reason string
+	// AskedBy is ConnectorCall's: the helper that asked, "" for the chat.
+	AskedBy string
 }
 
 // ActionSink is the gate's view of the agent_actions registry. The
@@ -136,7 +145,11 @@ type GateOptions struct {
 	// built-in card as the folder the call runs in — apart from Builtin's
 	// folder grants. The warm backend fills it from its own WorkDir; ""
 	// records Builtin.Cwd.
-	WorkDir         string
+	WorkDir string
+	// Helper finds the helper the CLI calls agentID: its id (the Agent call)
+	// and its description. The warm backend fills it from its translator;
+	// nil (a one-shot run) knows none, so each is "a helper".
+	Helper          func(agentID string) (helperID, description string, ok bool)
 	ApprovalTimeout time.Duration    // default GateApprovalTimeout
 	PollInterval    time.Duration    // default 1 s
 	Now             func() time.Time // default time.Now
@@ -227,6 +240,9 @@ type gate struct {
 	// decided.
 	catalog *connectorCatalog
 	refresh func(p *claudeProc)
+	// helperCall, when set, completes what Helper knows of a request's
+	// helper (ClaudeTranslator.helperCall).
+	helperCall func(c helperCall, req permissionRequest, waits bool) helperCall
 
 	wg sync.WaitGroup // every request goroutine; Add only while !closed
 
@@ -468,17 +484,20 @@ func (g *gate) ask(p *claudeProc, req permissionRequest, w *gateWait, d connecto
 	if g.settledByStop(p, req, w) {
 		return
 	}
-	turn := g.turnID()
+	turn, askedBy := g.turnID(), g.askedBy(req)
 	var id int64
 	var err error
 	if g.builtinCall(req.policyCall()) {
 		id, err = g.opts.Sink.ProposeBuiltinCall(context.Background(), BuiltinCall{
 			TurnID: turn, Tool: req.ToolName, Input: req.Input, Cwd: g.workDir(),
-			AlwaysKey: d.AlwaysKey, AlwaysLabel: d.AlwaysLabel, TouchesCredentials: d.TouchesCredentials,
-			Reason: builtinCallReason(d),
+			AlwaysKey: d.AlwaysKey, AlwaysKeys: d.AlwaysKeys, AlwaysLabel: d.AlwaysLabel,
+			TouchesCredentials: d.TouchesCredentials,
+			Reason:             builtinCallReason(d), AskedBy: askedBy,
 		})
 	} else {
-		id, err = g.opts.Sink.ProposeConnectorCall(context.Background(), connectorCall(turn, req))
+		call := connectorCall(turn, req)
+		call.AskedBy = askedBy
+		id, err = g.opts.Sink.ProposeConnectorCall(context.Background(), call)
 	}
 	if err == nil && id <= 0 {
 		err = fmt.Errorf("invalid action id %d", id)
@@ -490,9 +509,9 @@ func (g *gate) ask(p *claudeProc, req permissionRequest, w *gateWait, d connecto
 	}
 	// A one-shot run's child (StreamGate) has no event stream: its card
 	// shows from the row alone.
-	if p.events != nil {
+	if wait, ok := g.waitEvent(turn, req, id); ok && p.events != nil {
 		select {
-		case p.events <- toolWaitEvent(turn, req.ToolUseID, id):
+		case p.events <- wait:
 		case <-w.stop:
 		case <-p.exited:
 		case <-p.stop:

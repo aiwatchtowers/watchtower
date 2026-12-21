@@ -137,6 +137,17 @@ package enum CLIRunnerError: LocalizedError {
         return false
     }
 
+    /// One line for an error line on screen: the first line the CLI wrote,
+    /// else its exit code; for any other error, its description's first line.
+    package static func line(_ error: Error) -> String {
+        guard case let Self.nonZeroExit(code, stderr) = error else {
+            let text = error.localizedDescription
+            return text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
+        }
+        return stderr.split(whereSeparator: \.isNewline).first.map(String.init)
+            ?? (code == -1 ? "timed out" : "exit code \(code)")
+    }
+
     /// Throws `modelCommandNeedsOrigin` when `args` run a model command.
     package static func refuseModelCommand(_ args: [String]) throws {
         if let path = ModelCommands.match(args) { throw modelCommandNeedsOrigin(path) }
@@ -283,6 +294,17 @@ package struct ProcessCLIRunner: CLIRunnerProtocol {
     ) async throws -> CLICapturedResult {
         try CLIRunnerError.refuseModelCommand(args)
         return try await capture(args: args, environment: environment, stdin: nil, timeout: timeout)
+    }
+
+    /// `capture` with the child's whole environment and `stdin` given: a
+    /// secret on stdin (`RecoveryCLIRunner`'s phrase) with the environment
+    /// the caller built. Never for a model command.
+    package func capture(
+        args: [String], environment: [String: String], stdin: Data, timeout: TimeInterval
+    ) async throws -> CLICapturedResult {
+        try CLIRunnerError.refuseModelCommand(args)
+        return try await capture(
+            args: args, environment: environment, stdin: Optional(stdin), timeout: Optional(timeout))
     }
 
     /// The generic entries' shared path: a model command is refused before

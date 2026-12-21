@@ -19,6 +19,12 @@ const WatchmanWaitingClause = `state = 'done' AND owner_done_at IS NULL AND ((ou
 	` OR (kind = 'handover' AND outcome = 'answered' AND error != '' AND error NOT IN ('` +
 	WatchmanStartPending + `', '` + WatchmanStartClaimed + `')))`
 
+// WatchmanDecidedClause is the WHERE clause of a finished twin decision
+// (alias-free columns), as the journal counts them: not a pending, waiting,
+// owner-marked-done, owner-first, superseded or check item.
+const WatchmanDecidedClause = `state = 'done' AND kind != 'check' AND outcome NOT IN ('owner_first', 'superseded')` +
+	` AND NOT (outcome IN ('parked', 'handed') AND owner_done_at IS NOT NULL) AND NOT (` + WatchmanWaitingClause + `)`
+
 // WatchmanWaitingForLearning counts the queued items of workbenchID that
 // wait for its learning to end (spec 2026-11-21 §3, D5): every kind but
 // permission (parked to the owner at once) and stall, on a workbench
@@ -78,8 +84,7 @@ func WatchmanNightStart(t time.Time, loc *time.Location) time.Time {
 // nights in loc. It is nil while Watchman was never turned on and has no
 // item, and when it has no item and its enable time does not read (no card
 // rather than an Inbox that fails). The newest night counts its finished
-// twin decisions the way the journal does: not pending, waiting,
-// owner-marked-done, owner-first, superseded or check items.
+// twin decisions (WatchmanDecidedClause).
 func WatchmanJournalSummaryTx(ctx context.Context, tx *sql.Tx, loc *time.Location) (*WatchmanJournalSummary, error) {
 	var newest, enabled sql.NullString
 	if err := tx.QueryRowContext(ctx, `SELECT MAX(created_at) FROM watchman_items`).Scan(&newest); err != nil {
@@ -109,32 +114,9 @@ func WatchmanJournalSummaryTx(ctx context.Context, tx *sql.Tx, loc *time.Locatio
 	}
 	y, m, d := s.NightStart.Date()
 	end := time.Date(y, m, d+1, 12, 0, 0, 0, loc)
-	rows, err := tx.QueryContext(ctx, `SELECT state, outcome, kind, unsure, owner_done_at IS NOT NULL,
-		(`+WatchmanWaitingClause+`) FROM watchman_items WHERE created_at >= ? AND created_at < ?`,
-		wmTime(s.NightStart), wmTime(end))
-	if err != nil {
-		return nil, fmt.Errorf("reading the newest watchman night: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var state, outcome, kind string
-		var unsure, ownerDone, waits bool
-		if err := rows.Scan(&state, &outcome, &kind, &unsure, &ownerDone, &waits); err != nil {
-			return nil, fmt.Errorf("reading the newest watchman night: %w", err)
-		}
-		switch {
-		case state != "done", waits:
-		case (outcome == "parked" || outcome == "handed") && ownerDone:
-		case outcome == "owner_first" || outcome == "superseded":
-		case kind == "check":
-		default:
-			s.Decided++
-			if unsure {
-				s.Unsure++
-			}
-		}
-	}
-	if err := rows.Err(); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(unsure), 0) FROM watchman_items
+		WHERE created_at >= ? AND created_at < ? AND `+WatchmanDecidedClause, wmTime(s.NightStart), wmTime(end)).
+		Scan(&s.Decided, &s.Unsure); err != nil {
 		return nil, fmt.Errorf("reading the newest watchman night: %w", err)
 	}
 	return s, nil

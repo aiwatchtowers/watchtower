@@ -273,9 +273,10 @@ func (db *DB) TerminalAgentCwd(id int64) (AgentCwd, error) {
 	return AgentCwd{Path: cwd.String, At: parsedStampOrZero(cwdAt), RunStart: parsedStampOrZero(runStart)}, nil
 }
 
-// TerminalDeleteRequestedAt is row id's delete_requested_at (board #1716,
-// the Desktop's only): the moment the owner's delete took effect, when the
-// row's terminal had ended; "" when the row is not being deleted.
+// TerminalDeleteRequestedAt is row id's delete_requested_at (board #1716;
+// read by the Desktop and by the hub's phone close, which re-reads its row
+// after a DELETE that wrote nothing): the moment a delete took effect;
+// "" when the row is not being deleted.
 // ErrTerminalSessionNotFound when there is no such row.
 func (db *DB) TerminalDeleteRequestedAt(ctx context.Context, id int64) (string, error) {
 	var at sql.NullString
@@ -287,6 +288,60 @@ func (db *DB) TerminalDeleteRequestedAt(ctx context.Context, id int64) (string, 
 		return "", fmt.Errorf("reading terminal session %d delete request: %w", id, err)
 	}
 	return at.String, nil
+}
+
+// MarkTerminalDeleteRequested is the phone close's mark (phone session close
+// spec §4.3 step 5, PROJ-17 amendment): row id's delete_requested_at becomes
+// stamp only while no mark is set, so whoever marks first — the Desktop's
+// delete or this close — wins. False when the row is missing or already
+// marked. stamp is unique per close (RFC 3339 with nanoseconds): the clear
+// and the DELETE below act only on it.
+func (db *DB) MarkTerminalDeleteRequested(ctx context.Context, id int64, stamp string) (bool, error) {
+	res, err := db.ExecContext(ctx,
+		`UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ? AND delete_requested_at IS NULL`, stamp, id)
+	if err != nil {
+		return false, fmt.Errorf("marking terminal session %d closing: %w", id, err)
+	}
+	return rowsChanged(res, fmt.Sprintf("marking terminal session %d closing", id))
+}
+
+// ClearTerminalDeleteRequested takes back the phone close's mark: only while
+// row id still carries stamp, so a mark another writer put there stays.
+func (db *DB) ClearTerminalDeleteRequested(ctx context.Context, id int64, stamp string) error {
+	_, err := db.ExecContext(ctx,
+		`UPDATE terminal_sessions SET delete_requested_at = NULL WHERE id = ? AND delete_requested_at = ?`, id, stamp)
+	if err != nil {
+		return fmt.Errorf("clearing the close mark of terminal session %d: %w", id, err)
+	}
+	return nil
+}
+
+// DeleteMarkedTerminalSession deletes row id of a clean phone close, only
+// while it still carries the close's stamp. False when the mark was cleared
+// or replaced meanwhile (a Mac Resume), or the row is gone.
+func (db *DB) DeleteMarkedTerminalSession(ctx context.Context, id int64, stamp string) (bool, error) {
+	res, err := db.ExecContext(ctx, `DELETE FROM terminal_sessions WHERE id = ? AND delete_requested_at = ?`, id, stamp)
+	if err != nil {
+		return false, fmt.Errorf("deleting closed terminal session %d: %w", id, err)
+	}
+	return rowsChanged(res, fmt.Sprintf("deleting closed terminal session %d", id))
+}
+
+// DeleteMarkedChildlessTerminalSession is DeleteMarkedTerminalSession for
+// the Watchman's close_session: the row goes only while it still carries
+// stamp and no agent row (a row being deleted included) names it as its
+// parent, checked in the same statement, so a sub-session launched after the
+// close's own check keeps the row (deleting it would set the child's parent
+// to NULL and cut it off the tree). False when a child holds it, the mark
+// was cleared or replaced, or the row is gone. The phone close keeps
+// DeleteMarkedTerminalSession: its semantics do not change.
+func (db *DB) DeleteMarkedChildlessTerminalSession(ctx context.Context, id int64, stamp string) (bool, error) {
+	res, err := db.ExecContext(ctx, `DELETE FROM terminal_sessions WHERE id = ? AND delete_requested_at = ?
+		AND NOT EXISTS (SELECT 1 FROM terminal_sessions c WHERE c.parent_session_id = terminal_sessions.id AND c.kind <> 'shell')`, id, stamp)
+	if err != nil {
+		return false, fmt.Errorf("deleting closed terminal session %d: %w", id, err)
+	}
+	return rowsChanged(res, fmt.Sprintf("deleting closed terminal session %d", id))
 }
 
 // runStartExpr is the row's run mark stamp, agent_turns' since; NULL when
@@ -322,21 +377,25 @@ func (db *DB) SetTerminalSessionAITitle(id int64, title string) (bool, error) {
 // conversation (Claude Code or Codex) it now runs — the SessionStart hook
 // after /clear or a resume that switched conversations, so the Desktop's next relaunch
 // resumes it. The same column write as the Desktop's
-// `TerminalSessionQueries.replaceClaudeSessionID`; false when the row is not
+// `TerminalSessionQueries.replaceClaudeSessionID` but for the run's mark
+// (below); false when the row is not
 // that project's agent row or already holds sessionID. The new conversation
 // has its own transcript, so the turn order measured in the old one goes,
 // and so do the background agent count (agent_background and
 // agent_background_at) its Stop snapshotted, its agent turns (agent_turns),
 // its chat question (chat_question, chat_question_at) and the old transcript's
 // path (agent_transcript_path; the switch's SessionStart stores the new one).
-// The working directory (agent_cwd, agent_cwd_at) stays: the same process
-// switched conversations, it did not move.
+// The working directory (agent_cwd, agent_cwd_at) and the run's mark
+// (agent_turns' since) stay: the same process switched conversations, it
+// did not move or start a new run (the agent bus reads the mark as "the
+// row ran", agentbus.ReasonNotStarted). The Desktop's Start fresh drops
+// the mark too: its conversation has not run yet.
 func (db *DB) SetTerminalClaudeSessionID(id, workbenchID int64, sessionID string) (bool, error) {
 	res, err := db.Exec(`UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = NULL,
 		agent_turn_end = NULL, agent_tool_run = 0,
 		agent_background = NULL, agent_background_at = NULL, agent_background_shells = NULL,
 		chat_question = NULL, chat_question_at = NULL,
-		agent_turns = NULL
+		agent_turns = CASE WHEN `+runStartExpr+` IS NOT NULL THEN json_object('since', `+runStartExpr+`) END
 		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND claude_session_id IS NOT ?`,
 		sessionID, id, workbenchID, sessionID)
 	if err != nil {
@@ -1155,13 +1214,33 @@ const launchErrorRunes = 60
 // later run writes over it as over any failure. ErrTerminalSessionNotFound
 // when the row is gone.
 func (db *DB) SetTerminalSessionLaunchError(ctx context.Context, id int64, reason string, at time.Time) error {
+	return db.setLaunchError(ctx, id, reason, at, false)
+}
+
+// SetTerminalSessionWakeLaunchError is SetTerminalSessionLaunchError for an
+// automatic launch (the agent bus's wake): finished_at stays, so a finished
+// sub-session whose wake failed is still finished and keeps the
+// parent-only wake rule (agentbus.Wakeable).
+func (db *DB) SetTerminalSessionWakeLaunchError(ctx context.Context, id int64, reason string, at time.Time) error {
+	return db.setLaunchError(ctx, id, reason, at, true)
+}
+
+// setLaunchError is the launch error write; keepFinished leaves
+// finished_at as it is (else it is cleared).
+func (db *DB) setLaunchError(ctx context.Context, id int64, reason string, at time.Time, keepFinished bool) error {
 	if r := []rune(reason); len(r) > launchErrorRunes {
 		reason = string(r[:launchErrorRunes])
 	}
 	stamp := AgentStateStamp(at)
-	res, err := db.ExecContext(ctx, `UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = ?,
+	query := `UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = ?,
 		agent_failed_at = ?, agent_error = ?, finished_at = NULL
-		WHERE id = ?`, stamp, stamp, reason, id)
+		WHERE id = ?`
+	if keepFinished {
+		query = `UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = ?,
+		agent_failed_at = ?, agent_error = ?
+		WHERE id = ?`
+	}
+	res, err := db.ExecContext(ctx, query, stamp, stamp, reason, id)
 	if err != nil {
 		return fmt.Errorf("recording the launch error of terminal session %d: %w", id, err)
 	}

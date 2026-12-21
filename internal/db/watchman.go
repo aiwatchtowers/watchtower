@@ -73,6 +73,11 @@ type WatchmanBacktestRow struct {
 
 func wmTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
+// wmNanoTime is t in UTC with fixed-width nanoseconds: unlike RFC3339Nano it
+// keeps trailing zeros, so two values compare as text in time order. Used
+// where one second is too coarse (a settings save, an owner's gesture).
+func wmNanoTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000000Z") }
+
 // UpsertWatchmanPrecedents inserts or updates precedents keyed by
 // (workbench_id, source, source_key) inside tx; a row never moves to
 // another workbench.
@@ -199,11 +204,34 @@ func (db *DB) WatchmanWorkbenches() ([]int64, error) {
 // EnableWatchmanWorkbench turns Watchman on for a workbench. Enabling again
 // keeps the first estimate (the learning progress's denominator).
 func (db *DB) EnableWatchmanWorkbench(id int64, at time.Time, estimatedDecisions int) error {
-	if _, err := db.Exec(`INSERT OR IGNORE INTO watchman_workbenches (workbench_id, enabled_at, estimated_decisions) VALUES (?, ?, ?)`,
-		id, wmTime(at), estimatedDecisions); err != nil {
-		return fmt.Errorf("enabling watchman on workbench %d: %w", id, err)
+	return db.WithTx(func(tx *sql.Tx) error {
+		_, err := enableWatchmanTx(tx, id, at, estimatedDecisions)
+		return err
+	})
+}
+
+func enableWatchmanTx(tx *sql.Tx, id int64, at time.Time, estimatedDecisions int) (inserted bool, err error) {
+	res, err := tx.Exec(`INSERT OR IGNORE INTO watchman_workbenches (workbench_id, enabled_at, estimated_decisions) VALUES (?, ?, ?)`,
+		id, wmTime(at), estimatedDecisions)
+	if err != nil {
+		return false, fmt.Errorf("enabling watchman on workbench %d: %w", id, err)
 	}
-	return nil
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// TurnOnWatchmanTx turns Watchman and Agent analytics on for a workbench;
+// the results are what was off until now.
+func TurnOnWatchmanTx(tx *sql.Tx, id int64, at time.Time, estimatedDecisions int) (watchman, analytics bool, err error) {
+	if watchman, err = enableWatchmanTx(tx, id, at, estimatedDecisions); err != nil {
+		return false, false, err
+	}
+	res, err := tx.Exec(`UPDATE projects SET agent_analytics = 1 WHERE id = ? AND agent_analytics = 0`, id)
+	if err != nil {
+		return false, false, fmt.Errorf("turning agent analytics on for workbench %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	return watchman, n > 0, err
 }
 
 // MarkWatchmanLearned records that every source finished its backfill.
@@ -405,6 +433,28 @@ func wmTwinAnswered(a string) string {
 		AND (w.outcome IN ` + wmTwinWrote + ` OR (w.outcome IN ('parked','handed') AND ` + wmTwinNoteAnswer(a) + `)))`
 }
 
+// wmOrchestratorAnswered is true for ask a (alias) the project's Watchman
+// chat answered (answer_ask on the orchestrator surface, D7): the answer is
+// the chat's wording, not the owner's own, so it is no source to learn
+// from. The proof is the orchestrator_answers row answer_ask writes in the
+// compare-and-set that stored the answer (RecordOrchestratorAnswerTx), not
+// the action's status: an executing row may have lost to the owner, and a
+// row reclaimed as failed after a crash may have won.
+func wmOrchestratorAnswered(a string) string {
+	return `EXISTS (SELECT 1 FROM orchestrator_answers o WHERE o.ask_id = ` + a + `.id)`
+}
+
+// RecordOrchestratorAnswerTx marks ask askID as answered by the project's
+// Watchman chat's action actionID. Called only inside the transaction whose
+// compare-and-set stored the chat's answer (askanswer.AnswerRequest.Also).
+func RecordOrchestratorAnswerTx(tx *sql.Tx, askID, actionID int64, at string) error {
+	if _, err := tx.Exec(`INSERT INTO orchestrator_answers (ask_id, action_id, answered_at) VALUES (?, ?, ?)`,
+		askID, actionID, at); err != nil {
+		return fmt.Errorf("recording the chat's answer to ask %d: %w", askID, err)
+	}
+	return nil
+}
+
 // wmTwinNoteAnswer is true when ask a's answer is a park or hand-back text
 // where the twin writes one (watchmanact.textAnswer): it starts the note of
 // a check or of another kind's ask without questions, or the first
@@ -456,7 +506,8 @@ var (
 		WHERE a.project_id = ? AND a.status IN ('answered','delivered')
 			AND a.automation_run_id IS NULL AND s.automation_run_id IS NULL
 			AND (s.id IS NULL OR s.` + NotDeletingSQL + `)
-			AND NOT ` + wmTwinAnswered("a") + ``
+			AND NOT ` + wmTwinAnswered("a") + `
+			AND NOT ` + wmOrchestratorAnswered("a") + ``
 	wmReviewSQL = `
 		SELECT COALESCE(strftime(` + wmAtFormat + `, r.sent_at), '') AS wm_at, c.id*4 AS wm_id, '' AS wm_sub, 'comment' AS kind, c.id AS rid,
 			COALESCE(c.path, '') AS path, c.quote, c.lens, c.body, r.outcome, '' AS header, '' AS patch, '' AS lstatus,

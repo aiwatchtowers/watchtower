@@ -119,7 +119,8 @@ public struct BoardCommentReplyParams: ActionParams {
 }
 
 /// `board_target_create`, no entity. `text` at most 200, `intent` at most
-/// 4000; `parentID` nil for a top-level target.
+/// 4000; `parentID` nil for a top-level target. `uploadIDs` names up to four
+/// `workbench_upload` images for the target; nil (no images) leaves the key out.
 public struct BoardTargetCreateParams: ActionParams {
     public static let actionKind = ActionKind.boardTargetCreate
 
@@ -128,26 +129,36 @@ public struct BoardTargetCreateParams: ActionParams {
     public let text: String
     public let intent: String
     public let priority: WorkbenchTargetPriority
+    public let uploadIDs: [String]?
 
     public init(
-        workbenchID: Int64, parentID: Int64? = nil, text: String, intent: String, priority: WorkbenchTargetPriority
+        workbenchID: Int64,
+        parentID: Int64? = nil,
+        text: String,
+        intent: String,
+        priority: WorkbenchTargetPriority,
+        uploadIDs: [String]? = nil
     ) {
         self.workbenchID = workbenchID
         self.parentID = parentID
         self.text = text
         self.intent = intent
         self.priority = priority
+        self.uploadIDs = uploadIDs
     }
 
     enum CodingKeys: String, CodingKey {
         case workbenchID = "workbenchId"
         case parentID = "parentId"
         case text, intent, priority
+        case uploadIDs = "uploadIds"
     }
 }
 
 /// `session_start`, entity: the target id. `brief` replaces the Mac's
 /// "Work on it" brief, honoured only from a device allowed to type.
+/// `uploadIDs` names up to four `workbench_upload` images for the first
+/// prompt, under the same rule; nil (no images) leaves the key out.
 public struct SessionStartParams: ActionParams {
     public static let actionKind = ActionKind.sessionStart
 
@@ -169,29 +180,42 @@ public struct SessionStartParams: ActionParams {
     /// Bring the workbench window forward on the Mac.
     public let bringForward: Bool
     public let brief: String?
+    public let uploadIDs: [String]?
 
-    public init(workbenchID: Int64, mode: Mode, planFirst: Bool, bringForward: Bool, brief: String? = nil) {
+    public init(
+        workbenchID: Int64, mode: Mode, planFirst: Bool, bringForward: Bool, brief: String? = nil, uploadIDs: [String]? = nil
+    ) {
         self.workbenchID = workbenchID
         self.mode = mode
         self.planFirst = planFirst
         self.bringForward = bringForward
         self.brief = brief
+        self.uploadIDs = uploadIDs
     }
 
     enum CodingKeys: String, CodingKey {
         case workbenchID = "workbenchId"
         case mode, planFirst, bringForward, brief
+        case uploadIDs = "uploadIds"
     }
 }
 
-/// `session_input`, entity: the session id. `text` at most 4000 (PROJ-16).
+/// `session_input`, entity: the session id. `text` at most 4000 with the images' paths (PROJ-16); it may be empty
+/// when `uploadIDs` names the line's images (`workbench_upload`). No images: the key is left out.
 public struct SessionInputParams: ActionParams {
     public static let actionKind = ActionKind.sessionInput
 
     public let text: String
+    public let uploadIDs: [String]?
 
-    public init(text: String) {
+    public init(text: String, uploadIDs: [String]? = nil) {
         self.text = text
+        self.uploadIDs = uploadIDs
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case text
+        case uploadIDs = "uploadIds"
     }
 }
 
@@ -212,6 +236,19 @@ public struct SessionFinishRequestParams: ActionParams {
 public struct SessionStopParams: ActionParams {
     public static let actionKind = ActionKind.sessionStop
     public init() {}
+}
+
+/// `session_close`, entity: the session id. The hub cleans the session up and deletes it; the outcome is in the
+/// applied echo's result (`SessionCloseResult`). `stop` is true when the confirmation the owner tapped said the
+/// agent would be stopped: without it the hub refuses a session whose agent started since, stopping nothing.
+public struct SessionCloseParams: ActionParams {
+    public static let actionKind = ActionKind.sessionClose
+
+    public let stop: Bool
+
+    public init(stop: Bool) {
+        self.stop = stop
+    }
 }
 
 /// `session_report_request`, entity: the session id.
@@ -262,17 +299,133 @@ public struct SessionChatRequestParams: ActionParams {
     /// The subagent marker's tool_use id (the CLI's `--subagent` selector);
     /// sent with `subagentID` or not at all.
     public let toolUseID: String?
+    /// The numbers of the phone's last finished chat open, sent once so the
+    /// Mac's log holds them (additive; an older hub ignores the key).
+    public let lastOpen: SessionChatOpenTiming?
 
-    public init(sessionID: Int64, subagentID: String? = nil, toolUseID: String? = nil) {
+    public init(sessionID: Int64, subagentID: String? = nil, toolUseID: String? = nil, lastOpen: SessionChatOpenTiming? = nil) {
         self.sessionID = sessionID
         self.subagentID = subagentID
         self.toolUseID = toolUseID
+        self.lastOpen = lastOpen
     }
 
     enum CodingKeys: String, CodingKey {
         case sessionID = "sessionId"
         case subagentID = "subagentId"
         case toolUseID = "toolUseId"
+        case lastOpen
+    }
+}
+
+/// How one chat screen open went on the phone, in whole milliseconds (spec
+/// 2026-12-08 Part 1): integers and one enum, no text. A nil number did not
+/// happen (no record yet, the screen stayed open).
+public struct SessionChatOpenTiming: Codable, Hashable, Sendable {
+    /// Where the chat the screen drew came from.
+    public enum Source: String, Codable, Hashable, Sendable {
+        case replica
+        case kept
+    }
+
+    /// Screen open to the first record (`chat` non-nil).
+    public var tapToRecordMs: Int?
+    /// Decoding that record.
+    public var decodeMs: Int?
+    /// Screen open to the first appearance of the newest bubble.
+    public var firstFrameMs: Int?
+    /// Screen open to its close, when it closed before the first frame.
+    public var abandonedMs: Int?
+    public var source: Source
+    // The fields below say where the open's time went (board #3119); each is additive and optional, an older hub
+    // ignores them, an older phone never sends them.
+    /// The app process's age at the tap: a small one is an open right after a launch (a relaunch, or the open
+    /// launched the app). iOS may start ("prewarm") the process long before the user opens the app, so read it beside
+    /// `launchAgeMs`.
+    public var processAgeMs: Int?
+    /// Time from this process's first return to the foreground (the launch the user saw) to the tap.
+    public var launchAgeMs: Int?
+    /// The numbers were measured by an earlier app process than the one that sends them: that process died before
+    /// its next request (they waited in the replica). Absent from an older phone and from a same-process send.
+    public var carriedOver: Bool? // swiftlint:disable:this discouraged_optional_boolean
+    /// Requests for this chat the phone did not queue between the screen's open and its first frame (or close),
+    /// because one it queued earlier still waited in the outbox (nil: none).
+    public var requestsSkipped: Int?
+    /// The app's return to the foreground in effect at the tap, when it came at most a minute before: the time from
+    /// it to the tap.
+    public var sinceActiveMs: Int?
+    /// That return's read of every zone ("wake: all zones read"), when it ended before the open was recorded; how
+    /// the read stood is `wakeRead`.
+    public var wakeMs: Int?
+    /// How that return's read of every zone stood when the open was recorded.
+    public var wakeRead: WakeRead?
+    /// What that return's socket check found (hosted relay only; nil while it ran or with no socket).
+    public var wakeSocket: WakeSocket?
+
+    /// The read of every zone on the app's return.
+    public enum WakeRead: String, Codable, Hashable, Sendable {
+        /// It ended: `wakeMs` says how long it took.
+        case done
+        /// Still running when the open's first frame came (or the open closed).
+        case running
+        /// It failed: the reads went no further.
+        case failed
+        /// None ran: the last sync was recent, only the socket was checked.
+        case skippedRecent = "skipped_recent"
+        /// It ended without reading every zone: the transport held a read (a CloudKit throttle or no engine, a relay
+        /// resync on hold). No `wakeMs`.
+        case held
+        /// The app left before it ended.
+        case left
+    }
+
+    /// The socket check of the app's return (live link R6).
+    public enum WakeSocket: String, Codable, Hashable, Sendable {
+        /// The socket answered the ping and was kept.
+        case pong
+        /// No pong in time: the socket was retired and a second one dialled.
+        case retired
+        /// No pong in time, the socket already being replaced: the reconnect loop was told to dial now.
+        case replaced
+        /// No live socket: the reconnect loop was told to dial now.
+        case noSocket = "no_socket"
+    }
+
+    public init(
+        tapToRecordMs: Int? = nil,
+        decodeMs: Int? = nil,
+        firstFrameMs: Int? = nil,
+        abandonedMs: Int? = nil,
+        source: Source,
+        processAgeMs: Int? = nil,
+        launchAgeMs: Int? = nil,
+        carriedOver: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
+        requestsSkipped: Int? = nil,
+        sinceActiveMs: Int? = nil,
+        wakeMs: Int? = nil,
+        wakeRead: WakeRead? = nil,
+        wakeSocket: WakeSocket? = nil
+    ) {
+        self.tapToRecordMs = tapToRecordMs
+        self.decodeMs = decodeMs
+        self.firstFrameMs = firstFrameMs
+        self.abandonedMs = abandonedMs
+        self.source = source
+        self.processAgeMs = processAgeMs
+        self.launchAgeMs = launchAgeMs
+        self.carriedOver = carriedOver
+        self.requestsSkipped = requestsSkipped
+        self.sinceActiveMs = sinceActiveMs
+        self.wakeMs = wakeMs
+        self.wakeRead = wakeRead
+        self.wakeSocket = wakeSocket
+    }
+
+    /// The same numbers, marked as carried over by a later process.
+    public func carriedOverByLaterProcess() -> Self {
+        var carried = self
+        carried.carriedOver = true
+        return carried
     }
 }
 

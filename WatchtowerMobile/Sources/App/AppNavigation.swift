@@ -16,8 +16,11 @@ struct MacDetailRoute: Hashable {
 
 /// An Apps tile's screen, pushed on the Apps stack (three tabs spec §3), in the tiles' order.
 enum AppsRoute: Hashable, CaseIterable {
-    case calendar, recordings, macs, settings
+    case calendar, recordings, macs, settings, usage
 }
+
+/// The Usage screen pushed on the Inbox stack from the usage line (the Apps tile pushes `AppsRoute.usage`).
+struct UsageRoute: Hashable {}
 
 /// The selected tab and each tab's stack, owned by `AppEnvironment` so a
 /// screen outside the tab (the recorder's "See recordings") can route.
@@ -49,11 +52,31 @@ final class AppNavigation {
     private(set) var visibleAlertScreen: AlertDestination?
 
     /// The alert screen on top: the visible workchat or ask form, else the screen the last alert tap pushed while it
-    /// is still the top of the Workbench tab.
+    /// is still the top of the Workbench tab. A session screen on top that is not an alert screen (the Watchman chat,
+    /// no permission card) is not one, even when an alert tap pushed it.
     var alertOnScreen: AlertDestination? {
         if let visibleAlertScreen { return visibleAlertScreen }
+        guard visibleSessionScreen == nil else { return nil }
         guard tab == .workbench, let openedAlert, workbenchPath.count == openedAlert.depth else { return nil }
         return openedAlert.destination
+    }
+
+    /// The session screen on top, in either mode (workchat or Watchman chat), however it was opened. Unlike
+    /// `visibleAlertScreen` it does not quiet the session's alerts: the Watchman chat draws no permission card, so a
+    /// permission request for it still needs its banner. The workbench list reads it so it does not push the same
+    /// session a second time (`WorkbenchView.opensForClose`).
+    private(set) var visibleSessionScreen: AlertDestination?
+
+    /// The session screen on top for the close double-push guard: the one that says so, else the alert screen.
+    var sessionScreenOnTop: AlertDestination? { visibleSessionScreen ?? alertOnScreen }
+
+    func sessionScreenAppeared(_ screen: AlertDestination) {
+        visibleSessionScreen = screen
+    }
+
+    /// Clears only its own screen, as `screenDisappeared`.
+    func sessionScreenDisappeared(_ screen: AlertDestination) {
+        if visibleSessionScreen == screen { visibleSessionScreen = nil }
     }
 
     func screenAppeared(_ screen: AlertDestination) {
@@ -106,6 +129,11 @@ final class AppNavigation {
         appsPath = NavigationPath([AppsRoute.recordings])
     }
 
+    /// The Inbox stack back at its root: the tab moved to another hub's Inbox (`AppEnvironment.applyRoles`).
+    func resetInbox() {
+        inboxPath = NavigationPath()
+    }
+
     /// Every stack this object owns back at its root, the tab kept: a hub
     /// switch (multi-hub spec §5.6), which also rebuilds the tab tree.
     func resetStacks() {
@@ -115,5 +143,6 @@ final class AppNavigation {
         workbenchPath = NavigationPath()
         openedAlert = nil
         visibleAlertScreen = nil
+        visibleSessionScreen = nil
     }
 }

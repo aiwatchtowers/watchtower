@@ -50,7 +50,10 @@ type hubPhoneJSON struct {
 	StartSessionsGranted bool   `json:"start_sessions_granted"`
 	// ChatAllowed is the owner's chat grant (on by default; the Desktop
 	// reads a missing key as on).
-	ChatAllowed          bool   `json:"chat_allowed"`
+	ChatAllowed bool `json:"chat_allowed"`
+	// NotificationsOff is the phone's notification permission being off, as its
+	// device record says (false when on, unknown or from an older phone).
+	NotificationsOff     bool   `json:"notifications_off"`
 	Ordered              bool   `json:"ordered"`
 	LastAppliedActionSeq uint64 `json:"last_applied_action_seq"`
 	Transport            string `json:"transport"`
@@ -60,6 +63,11 @@ type hubPhoneJSON struct {
 	// Paying is whether the relay lists the phone as paying; null unless
 	// the hub runs on the relay and knows the account state.
 	Paying *bool `json:"paying"`
+	// ApnsFailure and ApnsFailureAt: why APNs refuses alerts to the phone and
+	// since when (RFC 3339, to the minute), "" when it does not or the status
+	// does not know (the status file's apns_failures).
+	ApnsFailure   *string `json:"apns_failure"`
+	ApnsFailureAt *string `json:"apns_failure_at"`
 	// Undelivered is what this Mac's side holds of the phone's actions: the
 	// held ones, plus one for an open gap (a resend asked for).
 	Undelivered *int `json:"undelivered"`
@@ -72,6 +80,13 @@ type hubPhoneJSON struct {
 	// Keys is the key scheme of the phone's relay lane in the current epoch:
 	// "ephemeral" when the epoch holds a relay-key row for it, else "static".
 	Keys string `json:"keys"`
+	// Model and AppVersion are the phone's own (left out when it never said);
+	// LastContactAt (RFC 3339 UTC) its last contact the hub stored (left out
+	// when unknown). WorkAlertsOff is its "When work stops" switch being off.
+	Model         string `json:"model,omitempty"`
+	AppVersion    string `json:"app_version,omitempty"`
+	LastContactAt string `json:"last_contact_at,omitempty"`
+	WorkAlertsOff bool   `json:"work_alerts_off"`
 }
 
 // hubUnlinkJSON is `hub unlink --json` (pinned keys).
@@ -118,6 +133,9 @@ type (
 		// Request names the waiting request (opaque; a replacement has a
 		// new one even when it drew the same code).
 		Request string `json:"request"`
+		// TypingRequested: the phone's hello asks to type into sessions
+		// (always present, #2865).
+		TypingRequested bool `json:"typing_requested"`
 	}
 	hubPairLinked struct {
 		Event    string `json:"event"`
@@ -222,6 +240,9 @@ func runHubStatus(cmd *cobra.Command, _ []string) error {
 		line += "\n" + hubNoICloudLine
 	}
 	out := hubStatusJSON{Status: s, Recordings: rec, KeptRecordings: kept, Name: hub.DisplayName(dir), Transcriber: hubTranscriberSeen(dir)}
+	var aohNote string
+	out.AOHRemoved, aohNote = aohHubStatusNote(dir, s.AOH)
+	line += aohNote
 	out.Epoch, out.EpochAgeDays = hubEpochFacts(dir, time.Now())
 	return hubPrint(cmd, asJSON, out, line)
 }
@@ -271,6 +292,9 @@ type hubStatusJSON struct {
 	// null when the sidecar or its epochs cannot be read.
 	Epoch        *uint32 `json:"epoch"`
 	EpochAgeDays *int    `json:"epoch_age_days"`
+	// AOHRemoved: this host was an always-on host removed from the
+	// workspace (AOH Task 35, aoh-removed.json).
+	AOHRemoved bool `json:"aoh_removed,omitempty"`
 }
 
 // hubEpochFacts reads the current epoch and its age from the sidecar
@@ -388,6 +412,8 @@ func hubPhoneRows(cmd *cobra.Command, st *state.Store, dir string, devices []sta
 			p.Paying = &paying
 		}
 		if serr == nil {
+			f := status.ApnsFailures[d.ID] // nil map (unknown) reads as none
+			p.ApnsFailure, p.ApnsFailureAt = &f.Reason, &f.At
 			full := slices.Contains(status.MailboxFullPhones, d.ID)
 			p.MailboxFull = &full
 		}
@@ -425,8 +451,17 @@ func hubPhone(d state.Device, active string) hubPhoneJSON {
 		TypingAllowed: d.TypingAllowed, TypingRequested: d.TypingRequested,
 		PermissionsAllowed: d.PermissionsAllowed, PermissionsRequested: d.PermissionsRequested,
 		StartSessionsAllowed: d.StartSessionsAllowed, StartSessionsGranted: d.StartSessionsGranted,
-		ChatAllowed: d.ChatAllowed, Ordered: d.Ordered, LastAppliedActionSeq: d.LastAppliedActionSeq, Transport: tr,
+		NotificationsOff: d.NotificationsOff, ChatAllowed: d.ChatAllowed, Ordered: d.Ordered, LastAppliedActionSeq: d.LastAppliedActionSeq, Transport: tr,
+		Model: d.Model, AppVersion: d.AppVersion, LastContactAt: rfc3339OrEmpty(d.LastContactAt), WorkAlertsOff: d.WorkAlertsOff,
 	}
+}
+
+// rfc3339OrEmpty is t in RFC 3339 UTC, "" for the zero time.
+func rfc3339OrEmpty(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
 }
 
 func runHubUnlink(cmd *cobra.Command, args []string) error {
@@ -718,7 +753,7 @@ func pairStream(cmd *cobra.Command, c *hub.ControlClient) error {
 				continue // another phone while this one waits for the owner
 			}
 			line := hubPairSAS{Event: a.Event, DeviceID: a.DeviceID, Name: a.Name, Code: a.Code, MovesToRelay: a.MovesToRelay,
-				Request: a.Request}
+				Request: a.Request, TypingRequested: a.TypingRequested}
 			if device != "" && line == shown {
 				continue
 			}

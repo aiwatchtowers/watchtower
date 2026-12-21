@@ -80,8 +80,10 @@ func IsInboxReplyTool(name string) bool { return slices.Contains(inboxReplyTools
 
 // Binding is where a proposal came from: the chat surface, conversation and
 // turn the Desktop passed to the chat-mode server. TurnIDFunc, when set, is
-// read at propose time and wins over TurnID — a warm `ai session` spans many
-// turns and publishes the running one through a turn file (spec §1.2).
+// read once at the start of every registry call (live) into TurnID and wins
+// over it — a warm `ai session` spans many turns and publishes the running
+// one through a turn file (spec §1.2). TurnID is empty or stale in a live
+// chat, so a tool reads the turn from the Binding of its call, after live.
 //
 // WorkbenchID binds the session to one workbench (`watchtower mcp --workbench
 // N`): every call first checks the workbench still exists, and workbench tools
@@ -102,8 +104,10 @@ type Binding struct {
 	ContextType    string
 	ContextID      string
 	TurnID         string
-	TurnIDFunc     func() string
-	WorkbenchID    int64
+	// TurnIDFunc is read once per registry call (live) into TurnID; "" (a
+	// turn file gone or unreadable) means no turn.
+	TurnIDFunc  func() string
+	WorkbenchID int64
 	// WorkbenchIDFunc, when set, is read once at the start of every registry
 	// call (ListFor, Propose, CallRead, WorkbenchAlive) and wins over
 	// WorkbenchID: a chat re-resolves its workbench per call, so one deleted
@@ -111,6 +115,11 @@ type Binding struct {
 	// (a failed read) fails the call: a bound chat never runs unbound, where
 	// it could name another workbench.
 	WorkbenchIDFunc func() (int64, error)
+	// GoalTargetID is the target T of a Watchman goal chat (context
+	// watchman_goal/T), 0 on every other binding: set by live and bindingOf
+	// from the context, never from a flag. The chat's workbench is T's
+	// (ResolveChatWorkbench).
+	GoalTargetID int64
 	// TerminalSessionID is the terminal_sessions row of the Desktop session
 	// the MCP server runs in (WATCHTOWER_TERMINAL_SESSION_ID); 0 = none. Filled
 	// only by `mcp --workbench`; a tuning proposal cites it as evidence.
@@ -136,11 +145,46 @@ type Binding struct {
 	// child's gate). ProposeSessionCall requires it and stores it on the row;
 	// only that token claims, finishes or cancels the row. Unused elsewhere.
 	SessionToken string
+	// TurnGate, when set, is asked before any write call is admitted: nil
+	// lets it through, an error refuses it and writes nothing. The
+	// Watchman goal chat sets it from its turn's origin and grants (spec
+	// 2026-12-13-watchman-chat-session-control §4); reads never pass it.
+	TurnGate func(tool string, args json.RawMessage) error
+	// AskOnly files every write this binding admits as a pending card the
+	// owner approves, whatever trust row or grant exists. Set only for a
+	// Watchman check-in turn (orchestrator.Access.AsksOnly, #3048 D4); not
+	// persisted — the owner's later Apply does not need it.
+	AskOnly bool
+	// BeforeEffect, set only by the automations executor for a run's call,
+	// runs in Apply right before an External tool's Execute, after the row
+	// is claimed executing: the run's begun record ships and the writer
+	// lease is checked there (spec §6.3, Task 20). An error leaves the
+	// effect unmade and the row failed with EffectNotMadePrefix (or
+	// EffectNeverMadePrefix when no attempt passed it yet). It gets
+	// the claimed row's id. Not persisted: a later Apply of the row (the
+	// owner's) runs without it.
+	BeforeEffect func(ctx context.Context, actionID int64) error
+	// Fence, set by the automations executor with BeforeEffect, is asked
+	// inside the transaction of Apply's write of the claimed row's end
+	// after Execute (db.TransitionAgentActionFenced): an error — the run's
+	// writer lease moved — writes nothing, the row stays executing and the
+	// holder settles it. A failure before Execute (the effect not made) is
+	// written unfenced: it is true whoever reads it. agent_actions ships
+	// whoever holds the lease, so a fenced run's late write would otherwise
+	// land over the holder's settle. Asked for External tools only (the
+	// rows a settle may write). Not persisted.
+	Fence func() error
 }
 
-// live is b with WorkbenchIDFunc read into WorkbenchID: the binding one
-// registry call runs under. Its error fails that call.
+// live is b with TurnIDFunc read into TurnID and WorkbenchIDFunc into
+// WorkbenchID: the binding one registry call runs under, so the bound check,
+// the stored row and Execute see one read of the running turn. The workbench
+// read's error fails that call.
 func (b Binding) live() (Binding, error) {
+	b.GoalTargetID = goalTargetOf(b.ContextType, b.ContextID)
+	if b.TurnIDFunc != nil {
+		b.TurnID, b.TurnIDFunc = b.TurnIDFunc(), nil
+	}
 	if b.WorkbenchIDFunc == nil {
 		return b, nil
 	}
@@ -152,12 +196,35 @@ func (b Binding) live() (Binding, error) {
 	return b, nil
 }
 
-// turnID is the turn a proposal attaches to right now.
-func (b Binding) turnID() string {
-	if b.TurnIDFunc != nil {
-		return b.TurnIDFunc()
+// EffectNotMadePrefix starts the error of a row whose External effect was
+// not made because Binding.BeforeEffect refused it: the effect certainly
+// did not happen on that attempt. It speaks for the last attempt only — an
+// earlier one may have landed — so a keyed retry still looks its effect up.
+const EffectNotMadePrefix = "not made: "
+
+// EffectNeverMadePrefix is EffectNotMadePrefix (it starts with it, so a
+// "not made" check matches both) for a refusal that speaks for every
+// attempt so far: the barrier refused the row's first attempt, or a retry
+// of a row whose every earlier attempt it had refused. No attempt reached
+// the effect, so a retry has nothing to look up (effectMayHaveLanded).
+const EffectNeverMadePrefix = EffectNotMadePrefix + "never attempted: "
+
+// effectMayHaveLanded reports whether an earlier attempt of call's row may
+// have made its effect: false on a first attempt and on a retry whose row
+// failed EffectNeverMadePrefix. A keyed retry looks its effect up only when
+// this is true.
+func effectMayHaveLanded(d *db.DB, call Call) (bool, error) {
+	if !call.Retry {
+		return false, nil
 	}
-	return b.TurnID
+	row, err := d.GetAgentAction(call.ActionID)
+	if err != nil {
+		return false, err
+	}
+	if row == nil {
+		return false, fmt.Errorf("action #%d not found", call.ActionID)
+	}
+	return !strings.HasPrefix(row.Error, EffectNeverMadePrefix), nil
 }
 
 // Call is what Execute receives: the recorded row id (0 for RunDirect), the
@@ -200,6 +267,17 @@ type Tool struct {
 	// RetryAction) refuses such a row and no card offers it; the tool's own
 	// Execute refuses Call.Retry, which covers `actions apply`.
 	NoRetry bool
+	// NeedsWriterLease marks a tool whose Execute inserts a row into a table
+	// the always-on hub journals under a bare id (create_track → tracks,
+	// create_idea → ideas, remind_me → reminders): only the writer lease's
+	// holder may pick such an id, or the two hosts' rows collide. The owner's
+	// approve or retry of such a row on a host without the lease is refused
+	// not_holder with nothing written, even for a row that is never
+	// journalled itself (owner ask #2739). TestAOHInsertToolsNeedTheWriterLease
+	// (internal/aoh/journal) checks the flag against the rows the tools
+	// insert; TestActionsWriterLeaseToolsAreClassified (cmd) makes every
+	// write tool say whether it is one.
+	NeedsWriterLease bool
 	// Surfaces lists the chat surfaces that may see the tool; empty = every
 	// surface.
 	Surfaces []string
@@ -243,6 +321,22 @@ type Tool struct {
 	// approval is of the resolved action, not of a string that gets
 	// re-interpreted at apply time. Optional; nil leaves args unchanged.
 	Normalize func(ctx context.Context, d *db.DB, args json.RawMessage) (json.RawMessage, error)
+	// NormalizeBound is Normalize for what depends on the binding (the
+	// stored value a chat's setup edit starts from, read in the bound
+	// workbench): it runs once in Propose, after Scope, and its args are the
+	// ones stored and executed. Optional.
+	NormalizeBound func(ctx context.Context, d *db.DB, args json.RawMessage, b Binding) (json.RawMessage, error)
+	// AskFirst is asked in Propose after the args are normalized: true, or
+	// an error, records the row pending (a Confirm card) whatever the trust
+	// says, so a write toward less control waits for the owner's tap.
+	// Optional.
+	AskFirst func(ctx context.Context, d *db.DB, args json.RawMessage, b Binding) (bool, error)
+	// ApplyLock, when set, is taken by Apply before it claims the row
+	// executing and let go once the outcome is recorded: whoever settles
+	// the tool's executing rows under the same lock never meets one whose
+	// apply is alive. An error claims nothing (the row stays approved).
+	// Optional.
+	ApplyLock func(ctx context.Context, d *db.DB, row *db.AgentAction) (unlock func(), err error)
 
 	// ValidateBinding runs the argument checks that depend on where the call
 	// comes from (create_target's parent_id, accepted on the inbox surface
@@ -270,6 +364,13 @@ type Tool struct {
 	// Ready is what must hold before a row may be approved — e.g. the owner
 	// picked one of several pinned candidates. Optional.
 	Ready func(args json.RawMessage) error
+	// Settle, on an External tool that can look its own effect up, tells
+	// whether a stranded call (an automation run stopped with the row
+	// executing: AOH Task 20) made its effect: landed with the result, or
+	// not found (yet: the stopped holder may still make it, so that is
+	// settled outcome_unknown too). An error means it cannot tell. nil: a
+	// keyless tool, whose stranded call is settled outcome_unknown.
+	Settle func(ctx context.Context, d *db.DB, call Call) (result any, landed bool, err error)
 	// AppliedBySession marks a row only the live chat session that proposed
 	// it may run (claude_ai_connector_call, #737): the call itself is the
 	// CLI's pending permission request, so nothing else can perform it. Such
@@ -280,6 +381,14 @@ type Tool struct {
 	// ExpireSessionCall (each bound to the row's session token), and
 	// ExpireSessionCalls fails what a dead session left behind.
 	AppliedBySession bool
+	// OwnerCard marks a card Watchtower files itself for the owner
+	// (browser_grant, browser_signin): never listed and refused by Propose,
+	// so no model files one; the owner's approve and reject run as usual.
+	OwnerCard bool
+	// WaitsForOwner marks a tool whose call blocks until the owner answers
+	// (browser_request): mcp.Server.ServeStdio ends such a call as soon as its
+	// client leaves, while every other call runs to its end.
+	WaitsForOwner bool
 
 	// resolved is InputSchema prepared for validation. Unexported: a tool
 	// author declares the schema, the registry prepares it once in Register
@@ -368,7 +477,28 @@ var (
 	// it outside its chat session (Apply, `actions apply`). Wrapped after the
 	// tool name: "claude_ai_connector_call runs only in …".
 	ErrSessionApplied = errors.New("runs only in the chat session that proposed it")
+	// ErrPermanentFailure marks an Execute error no Retry can fix (a Slack
+	// send pinned to a workspace that is disabled or removed): Apply lands
+	// such a row as a settled failure (failed and dismissed), so it never
+	// waits on the owner. Wrap the cause with Permanent.
+	ErrPermanentFailure = errors.New("a failure no retry can fix")
 )
+
+// permanentError is Permanent's wrapper: its text is the cause's own.
+type permanentError struct{ err error }
+
+func (e permanentError) Error() string        { return e.err.Error() }
+func (e permanentError) Unwrap() error        { return e.err }
+func (e permanentError) Is(target error) bool { return target == ErrPermanentFailure }
+
+// Permanent marks err as a failure no Retry can fix (ErrPermanentFailure),
+// keeping its text; nil stays nil.
+func Permanent(err error) error {
+	if err == nil {
+		return nil
+	}
+	return permanentError{err: err}
+}
 
 // Registry holds the tools and the DB the proposal rows live in.
 type Registry struct {
@@ -380,7 +510,35 @@ type Registry struct {
 	// beforeClaim, nil outside tests, runs in apply between its read of the
 	// row and its claim: the seam a test lands another Apply in.
 	beforeClaim func(id int64)
+	// fence, set on a copy by Fenced, is asked inside the transaction of
+	// every decision write (propose's insert, approve, reject, dismiss and
+	// Apply's claim), never Apply's end; nil on New's registry.
+	fence func() error
 }
+
+// Fenced returns a copy of the registry whose decision writes ask fence
+// inside their transaction, under the write lock, and write nothing when it
+// errs (db.WithWriteFence): the always-on hub's writer-lease re-check of an
+// Inbox decision made outside the tower call's Ctx.Write. Propose's insert,
+// Approve*, Reject*, Dismiss and Apply's claim are fenced. Apply's end is
+// not: a row this host claimed under the lease records what its Execute did
+// even when the lease moved meanwhile — nothing but an automation run's
+// stranded auto row is ever settled by the holder, so a refused end would
+// leave an owner-approved row executing for good. Only Binding.Fence (an
+// automation run's) fences the end. The tool's own Execute is not fenced. A
+// nil fence returns r itself.
+func (r *Registry) Fenced(fence func() error) *Registry {
+	if fence == nil {
+		return r
+	}
+	c := *r
+	c.fence = fence
+	return &c
+}
+
+// wdb is the handle of the registry's decision writes: fenced on a Fenced
+// copy, the plain handle otherwise.
+func (r *Registry) wdb() *db.DB { return r.db.WithWriteFence(r.fence) }
 
 // New creates a registry backed by d.
 func New(d *db.DB) *Registry {
@@ -429,13 +587,13 @@ func (r *Registry) Get(name string) (*Tool, bool) {
 }
 
 // List returns the tools visible on surface, in registration order. An
-// AppliedBySession tool is never listed: no MCP server or tool loop offers it
-// to a model on any surface.
+// AppliedBySession or OwnerCard tool is never listed: no MCP server or tool
+// loop offers it to a model on any surface.
 func (r *Registry) List(surface string) []*Tool {
 	var out []*Tool
 	for _, name := range r.order {
 		t := r.tools[name]
-		if visibleOn(t, surface) && !t.AppliedBySession {
+		if visibleOn(t, surface) && !t.AppliedBySession && !t.OwnerCard {
 			out = append(out, t)
 		}
 	}
@@ -480,15 +638,30 @@ func (r *Registry) ListFor(b Binding) ([]*Tool, error) {
 }
 
 // visibleOn reports whether surface may see t; a surface-less tool is visible
-// everywhere.
+// everywhere. On a narrow surface (narrowSurfaces) only the row's names are,
+// whatever t.Surfaces says.
 func visibleOn(t *Tool, surface string) bool {
+	if NarrowSurface(surface) {
+		return SurfaceAllows(surface, t.Name)
+	}
 	return len(t.Surfaces) == 0 || slices.Contains(t.Surfaces, surface)
 }
 
-// VisibleOn reports whether surface may see t (a surface-less tool is
-// visible everywhere) — the check Propose makes, for a caller that wants it
+// VisibleOn reports whether surface may see t (visibleOn) — the check Propose makes, for a caller that wants it
 // before paying for the call's arguments.
 func (t *Tool) VisibleOn(surface string) bool { return visibleOn(t, surface) }
+
+// NeedsWriterLease reports whether action id's tool is a
+// Tool.NeedsWriterLease tool. A missing row or an unknown tool is false: the
+// decision that follows reports those as it always does.
+func (r *Registry) NeedsWriterLease(id int64) (bool, error) {
+	row, err := r.db.GetAgentAction(id)
+	if err != nil || row == nil {
+		return false, err
+	}
+	t, ok := r.Get(row.Tool)
+	return ok && t.NeedsWriterLease, nil
+}
 
 // All returns every registered tool in registration order.
 func (r *Registry) All() []*Tool {
@@ -584,7 +757,7 @@ func TrustSurfaces(t *Tool) []string {
 		return out
 	}
 	for _, s := range t.Surfaces {
-		if s == WorkbenchSurface || s == InboxSurface || (s == SurfaceInboxTuning && isInboxTuningOwnTool(t)) {
+		if s == WorkbenchSurface || s == InboxSurface || (s == SurfaceInboxTuning && isInboxTuningOwnTool(t)) || !visibleOn(t, s) {
 			continue
 		}
 		out = append(out, s)
@@ -647,7 +820,7 @@ func (r *Registry) propose(ctx context.Context, name string, args json.RawMessag
 	if session && !t.AppliedBySession {
 		return Receipt{}, fmt.Errorf("%s is not a session-applied tool", t.Name)
 	}
-	if !session && t.AppliedBySession {
+	if t.OwnerCard || !session && t.AppliedBySession {
 		// Worded like any tool the surface does not offer: the model was
 		// never shown this one.
 		return Receipt{}, &ValidationError{Msg: fmt.Sprintf("%s is not available on the %s surface", t.Name, b.Surface)}
@@ -656,7 +829,7 @@ func (r *Registry) propose(ctx context.Context, name string, args json.RawMessag
 	if err != nil {
 		return Receipt{}, err
 	}
-	trust, auto, err := r.resolveTrust(t, args, b)
+	trust, auto, err := r.resolveTrust(ctx, t, args, b)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -701,7 +874,7 @@ func (r *Registry) insertProposal(row db.AgentAction) (int64, error) {
 	case row.ContextType == db.InboxItemContextType && IsInboxReplyTool(row.Tool):
 		id, err = r.db.InsertInboxReplyProposal(row, inboxReplyTools)
 	default:
-		return r.db.InsertAgentAction(row)
+		return r.wdb().InsertAgentAction(row)
 	}
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w", row.Tool, err)
@@ -729,7 +902,7 @@ func (r *Registry) Approve(ctx context.Context, id int64, patch json.RawMessage)
 // rewritten in between.
 func (r *Registry) ApproveSeen(ctx context.Context, id int64, patch json.RawMessage, seenArgsSHA256 string) (bool, error) {
 	return r.approveSeen(ctx, id, patch, seenArgsSHA256, func(row *db.AgentAction, args json.RawMessage) (bool, error) {
-		return r.db.ApproveAgentActionWithArgs(row.ID, row.ArgsJSON, string(args))
+		return r.wdb().ApproveAgentActionWithArgs(row.ID, row.ArgsJSON, string(args))
 	})
 }
 
@@ -747,7 +920,7 @@ func (r *Registry) approveSeen(ctx context.Context, id int64, patch json.RawMess
 	if row.Status != "pending" {
 		return false, nil
 	}
-	if _, err := r.automationWorkbench(bindingOf(row)); err != nil {
+	if _, err := r.automationWorkbench(bindingOf(r.db, row)); err != nil {
 		return false, err
 	}
 	if seenArgsSHA256 != "" && !strings.EqualFold(seenArgsSHA256, ArgsSHA256(row.ArgsJSON)) {
@@ -789,12 +962,41 @@ func (r *Registry) revisedArgs(ctx context.Context, row *db.AgentAction, t *Tool
 	return args, nil
 }
 
-// Reject is the owner's decline of a pending row (`watchtower actions
-// reject`, the Desktop's and the phone's Reject): pending → rejected in one
-// guarded update. False (no error) means the row was not pending — another
-// decision, or the chat's gate, got there first.
+// Reject is the owner's decline (the Desktop's and the phone's Reject,
+// `watchtower actions reject` on the owner's Confirm): pending → rejected,
+// and failed → rejected for a row that waits on a Retry (board #1237: the
+// owner's way to close a failure they will not retry; its error is kept) —
+// in one guarded update. A failed row of a NoRetry or session-applied tool
+// is not Reject's (Dismiss, or its session, settles it), nor a dismissed
+// one. Closing a failed row is an owner gesture (AGENT-07): a caller that
+// is not the owner's own press uses RejectPending. False (no error) means
+// the row was in no such state — another decision, or the chat's gate, got
+// there first.
 func (r *Registry) Reject(id int64) (bool, error) {
-	return r.db.TransitionAgentAction(id, []string{"pending"}, "rejected", "", "")
+	from := []string{"pending"}
+	row, err := r.db.GetAgentAction(id)
+	if err != nil {
+		return false, fmt.Errorf("reading action #%d: %w", id, err)
+	}
+	if row != nil && row.Status == "failed" && r.failureAwaitsRetry(row.Tool) {
+		from = append(from, "failed")
+	}
+	return r.wdb().RejectAgentAction(id, from)
+}
+
+// RejectPending is Reject of a pending row only: the decline that stays
+// open under an AI agent's markers (AGENT-07). False (no error) means the
+// row was not pending.
+func (r *Registry) RejectPending(id int64) (bool, error) {
+	return r.wdb().RejectAgentAction(id, []string{"pending"})
+}
+
+// failureAwaitsRetry is whether a failed row of tool waits on the owner's
+// Retry: a registered tool's, not a NoRetry tool's, not a session-applied
+// call's. An unregistered tool fails closed, like dismissFailed.
+func (r *Registry) failureAwaitsRetry(tool string) bool {
+	t, ok := r.Get(tool)
+	return ok && !t.NoRetry && !t.AppliedBySession
 }
 
 // approveWithArgs lands the (possibly edited) args and the approval in one
@@ -845,9 +1047,23 @@ func (r *Registry) admitProposal(ctx context.Context, t *Tool, args json.RawMess
 	if err := directApplyGate(t, b); err != nil {
 		return nil, b, err
 	}
+	// Before anything decodes or rewrites the arguments.
+	if err := refuseRepeatedKeys(args); err != nil {
+		return nil, b, err
+	}
 	args, b, err = workbenchArgOf(ctx, r.db, t, args, b)
 	if err != nil {
 		return nil, b, err
+	}
+	if b.TurnGate != nil {
+		if err := b.TurnGate(t.Name, args); err != nil {
+			return nil, b, &ValidationError{Msg: err.Error()}
+		}
+	} else if b.Surface == SurfaceWatchman {
+		// The goal chat writes only inside an owner's turn whose origin was
+		// read, its three watchman_* tools included (ask #2543; cmd's
+		// checkedChatBinding sets its gate).
+		return nil, b, &ValidationError{Msg: "this turn's origin is unknown, so it only reads"}
 	}
 	if t.ValidateBinding != nil {
 		if err := t.ValidateBinding(b, args); err != nil {
@@ -863,6 +1079,16 @@ func (r *Registry) admitProposal(ctx context.Context, t *Tool, args json.RawMess
 	}
 	if err := t.scope(ctx, r.db, args, b); err != nil {
 		return nil, b, err
+	}
+	if t.NormalizeBound != nil {
+		bound, err := t.NormalizeBound(ctx, r.db, args, b)
+		if err != nil {
+			return nil, b, err
+		}
+		if !json.Valid(bound) {
+			return nil, b, fmt.Errorf("normalize: tool %q returned invalid JSON", t.Name)
+		}
+		args = bound
 	}
 	if t.AcceptsWorkbenchArg && KnownChatSurface(b.Surface) {
 		// A chat row keeps the chat's context, not the workbench's
@@ -957,16 +1183,28 @@ func directApplyGate(t *Tool, b Binding) error {
 
 // resolveTrust decides how this one call runs. External is always ask —
 // including a ProposeUnderDirectApply tool in a direct-apply session, which is
-// therefore recorded pending and waits for the owner's Approve:
+// therefore recorded pending and waits for the owner's Approve, and so is a
+// call the tool's AskFirst answers true for (or fails on), whatever follows:
 // SetTrust refuses `execute` for an external tool, but db.SetToolTrust does
 // not, and a trust row keyed by tool NAME outlives a tool later being marked
 // External — the read side decides too (AGENT-03). DirectApply is execute for
 // this call only; the stored trust row is not consulted or changed. An
-// AlwaysAsk tool is ask on the same grounds as External. Otherwise the row
+// AlwaysAsk tool is ask on the same grounds as External, and so is every
+// call of an AskOnly binding (a Watchman check-in). Otherwise the row
 // for the binding's own surface decides: an execute set for another surface
 // does not apply here. The automation surface has its own order
 // (resolveAutomationTrust); auto reports that an automation grant decided.
-func (r *Registry) resolveTrust(t *Tool, args json.RawMessage, b Binding) (trust Trust, auto bool, err error) {
+func (r *Registry) resolveTrust(ctx context.Context, t *Tool, args json.RawMessage, b Binding) (trust Trust, auto bool, err error) {
+	if t.AskFirst != nil {
+		// An error asks too: a write that cannot tell whether it loosens
+		// waits for the owner rather than running.
+		if ask, err := t.AskFirst(ctx, r.db, args, b); ask || err != nil {
+			return TrustAsk, false, nil //nolint:nilerr // an error is an answer here: the owner's Approve
+		}
+	}
+	if b.AskOnly {
+		return TrustAsk, false, nil
+	}
 	if b.Surface == AutomationSurface {
 		return r.resolveAutomationTrust(t, args, b)
 	}
@@ -1058,7 +1296,7 @@ func newProposalRow(t *Tool, args json.RawMessage, trust Trust, b Binding) db.Ag
 	row := db.AgentAction{
 		Tool: t.Name, External: t.External, ArgsJSON: string(args), Reason: reasonOf(args),
 		Surface: b.Surface, ConversationID: b.ConversationID,
-		ContextType: ctxType, ContextID: ctxID, TurnID: b.turnID(),
+		ContextType: ctxType, ContextID: ctxID, TurnID: b.TurnID,
 		Status: "pending", TrustAtCreate: string(trust), SessionToken: b.SessionToken,
 	}
 	if trust == TrustExecute {
@@ -1067,13 +1305,31 @@ func newProposalRow(t *Tool, args json.RawMessage, trust Trust, b Binding) db.Ag
 	return row
 }
 
-// bindingOf rebuilds the binding a stored row was proposed under.
-func bindingOf(row *db.AgentAction) Binding {
+// goalTargetOf is Binding.GoalTargetID of a binding with this context: T
+// of watchman_goal/T, else 0 (an id that does not parse included).
+func goalTargetOf(contextType, contextID string) int64 {
+	if contextType != db.WatchmanGoalContextType {
+		return 0
+	}
+	id, _ := parseRowID(contextID)
+	return id
+}
+
+// bindingOf rebuilds the binding a stored row was proposed under. A
+// Watchman goal chat's row (context watchman_goal/T) gets its goal and reads
+// its workbench through T when the binding goes live, as the chat's own
+// binding does (ResolveChatWorkbench, no hint: the target's workbench now).
+func bindingOf(d *db.DB, row *db.AgentAction) Binding {
 	b := Binding{
 		Surface: row.Surface, ConversationID: row.ConversationID,
 		ContextType: row.ContextType, ContextID: row.ContextID, TurnID: row.TurnID,
 	}
 	switch row.ContextType {
+	case db.WatchmanGoalContextType:
+		b.GoalTargetID = goalTargetOf(row.ContextType, row.ContextID)
+		b.WorkbenchIDFunc = func() (int64, error) {
+			return ResolveChatWorkbench(context.Background(), d, row.ContextType, row.ContextID, 0)
+		}
 	case WorkbenchContextType:
 		// A malformed id leaves WorkbenchID 0, which every workbench tool refuses.
 		b.WorkbenchID, _ = strconv.ParseInt(row.ContextID, 10, 64)
@@ -1109,6 +1365,50 @@ func (t *Tool) scope(ctx context.Context, d *db.DB, args json.RawMessage, b Bind
 	return t.Scope(ctx, d, args, b)
 }
 
+// refuseRepeatedKeys refuses arguments where one object, at any depth, has
+// the same key twice. Go's decoder keeps the last value and the app's the
+// first, so the owner could approve one text and another would be written.
+// Text that is not JSON passes: prepareProposalArgs refuses it.
+func refuseRepeatedKeys(args json.RawMessage) error {
+	type level struct {
+		keys    map[string]bool // nil in an array
+		wantKey bool
+	}
+	var open []level
+	dec := json.NewDecoder(bytes.NewReader(args))
+	dec.UseNumber()
+	for {
+		tok, err := dec.Token()
+		if err != nil { // the end, or not JSON
+			return nil //nolint:nilerr // invalid JSON is refused by its own check
+		}
+		delim, _ := tok.(json.Delim)
+		if delim == '}' || delim == ']' {
+			open = open[:len(open)-1]
+			continue
+		}
+		if n := len(open); n > 0 && open[n-1].keys != nil {
+			top := &open[n-1]
+			if top.wantKey {
+				key, _ := tok.(string)
+				if top.keys[key] {
+					return &ValidationError{Msg: fmt.Sprintf("the key %q is given twice in one object; give each key once", key)}
+				}
+				top.keys[key] = true
+				top.wantKey = false
+				continue
+			}
+			top.wantKey = true // after this value
+		}
+		switch delim {
+		case '{':
+			open = append(open, level{keys: map[string]bool{}, wantKey: true})
+		case '[':
+			open = append(open, level{})
+		}
+	}
+}
+
 // prepareProposalArgs validates a write-tool call's arguments (JSON, schema,
 // the tool's own Validate) and returns them after the tool's Normalize — the
 // exact args that get persisted and later executed.
@@ -1142,7 +1442,7 @@ func (r *Registry) prepareProposalArgs(ctx context.Context, t *Tool, args json.R
 // as approved, so stamp decided_at the way an owner approval would, then
 // apply it under live, the binding it was proposed under.
 func (r *Registry) applyTrusted(ctx context.Context, id int64, live Binding) (Receipt, error) {
-	if _, err := r.finishTransition(id, []string{"approved"}, "approved", "", ""); err != nil {
+	if _, err := r.finishTransition(id, []string{"approved"}, "approved", "", "", nil); err != nil {
 		return Receipt{}, err
 	}
 	applied, err := r.apply(ctx, id, live)
@@ -1152,7 +1452,14 @@ func (r *Registry) applyTrusted(ctx context.Context, id int64, live Binding) (Re
 		// the action id and the row's own status, not be told the
 		// proposal was never recorded, which risks a duplicate re-propose.
 		if row, rerr := r.db.GetAgentAction(id); rerr == nil && row != nil {
-			return receiptFor(row), nil
+			rc := receiptFor(row)
+			if row.Status == "approved" {
+				// Never claimed (an ApplyLock not taken): nothing ran, and
+				// the model learns why, not a bare "approved". Error stays
+				// empty: it belongs to a failed status (receiptFor).
+				rc.Message = fmt.Sprintf("Action #%d is approved but did not run: %v", id, err)
+			}
+			return rc, nil
 		}
 		return Receipt{}, err
 	}
@@ -1166,7 +1473,8 @@ func (r *Registry) applyTrusted(ctx context.Context, id int64, live Binding) (Re
 // bypassed by calling a write through the read path. b reaches Execute as
 // Call.Binding, so a read can scope itself (list_targets in a workbench session).
 // A CompanyData tool also passes the session's read budget and writes one
-// audit line (callCompanyRead, READ-01..02).
+// audit line (callCompanyRead, READ-01..02). A narrow surface reads only
+// through the tools its row names; the other surfaces check at the listing.
 func (r *Registry) CallRead(ctx context.Context, name string, args json.RawMessage, b Binding) (any, error) {
 	t, ok := r.Get(name)
 	if !ok {
@@ -1174,6 +1482,9 @@ func (r *Registry) CallRead(ctx context.Context, name string, args json.RawMessa
 	}
 	if t.Access != AccessRead {
 		return nil, ErrNotReadable
+	}
+	if !SurfaceAllows(b.Surface, t.Name) {
+		return nil, &ValidationError{Msg: fmt.Sprintf("%s is not available on the %s surface", t.Name, b.Surface)}
 	}
 	b, err := b.live()
 	if err != nil {
@@ -1217,6 +1528,10 @@ func (r *Registry) Apply(ctx context.Context, id int64) (*db.AgentAction, error)
 	return r.apply(ctx, id, Binding{})
 }
 
+// applyClaimHook, when set (tests only), runs between apply's read of the
+// row and its claim: another apply interleaving there.
+var applyClaimHook func(id int64)
+
 // apply is Apply; live is the binding of an inline apply (applyTrusted), whose
 // process-only Agent the stored row cannot carry. A later Apply has none.
 func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.AgentAction, error) {
@@ -1242,15 +1557,27 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	if row.Status == "failed" && row.DismissedAt != "" {
 		return nil, fmt.Errorf("%w: #%d is closed (%s); a fresh proposal is", ErrBadTransition, id, row.Error)
 	}
-	// A NoRetry tool's failed row is never run again, and its claim takes
-	// only `approved`: an Apply that read `approved` before another Apply
-	// failed the row must not re-run it (Call.Retry is false off that read).
+	// A NoRetry or retired tool's failed row is never run again, and its
+	// claim takes only `approved`: an Apply that read `approved` before
+	// another Apply failed the row must not re-run it (Call.Retry is false off
+	// that read). A retired tool's row is refused here, before the claim, so
+	// its own error stays.
 	claimFrom := []string{"approved", "failed"}
-	if known, ok := r.Get(row.Tool); ok && known.NoRetry {
+	if r.NeverRetried(row.Tool) {
 		if row.Status == "failed" {
+			if _, registered := r.Get(row.Tool); !registered {
+				return nil, fmt.Errorf("%w: #%d failed and %s was removed; dismiss the card", ErrBadTransition, id, row.Tool)
+			}
 			return nil, fmt.Errorf("%w: #%d failed and %s is never retried; a fresh proposal is", ErrBadTransition, id, row.Tool)
 		}
 		claimFrom = []string{"approved"}
+	}
+	if known, ok := r.Get(row.Tool); ok && known.ApplyLock != nil {
+		unlock, err := known.ApplyLock(ctx, r.db, row)
+		if err != nil {
+			return nil, fmt.Errorf("#%d: %w", id, err)
+		}
+		defer unlock()
 	}
 	if r.beforeClaim != nil {
 		r.beforeClaim(id)
@@ -1260,7 +1587,16 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	// would wipe a prior failure's text before the retry has even started —
 	// the audit trail (rows are never deleted) would lose the very thing it
 	// exists to keep if the retry then died mid-execute.
-	claimed, err := r.db.TransitionAgentAction(id, claimFrom, "executing", "", row.Error)
+	//
+	// The claim also requires the error read above: a retry decides from it
+	// whether an earlier attempt can have made the effect
+	// (EffectNeverMadePrefix), so another apply that claimed, ran and failed
+	// the row since this read makes this claim lose instead of acting on a
+	// stale "never attempted".
+	if applyClaimHook != nil {
+		applyClaimHook(id)
+	}
+	claimed, err := r.wdb().ClaimAgentAction(id, claimFrom, row.Error)
 	if err != nil {
 		return nil, err
 	}
@@ -1270,42 +1606,98 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	from := []string{"executing"}
 	t, ok := r.Get(row.Tool)
 	if !ok {
-		return r.finishTransition(id, from, "failed", "", "unknown tool "+row.Tool)
+		return r.finishTransition(id, from, "failed", "", "unknown tool "+row.Tool, nil)
 	}
-	call := Call{ActionID: id, Args: json.RawMessage(row.ArgsJSON), Binding: bindingOf(row), Retry: row.Status == "failed"}
+	call := Call{ActionID: id, Args: json.RawMessage(row.ArgsJSON), Binding: bindingOf(r.db, row), Retry: row.Status == "failed"}
+	// A goal chat's row reads its workbench through its target now.
+	if call.Binding, err = call.Binding.live(); err != nil {
+		return r.recordFailure(id, from, nil, err)
+	}
 	call.Binding.Agent = live.Agent
 	call.Binding.TerminalSessionID = live.TerminalSessionID
+	call.Binding.BeforeEffect = live.BeforeEffect
+	call.Binding.Fence = live.Fence
 	// Re-scope against the stored binding: a retried or late-applied workbench
 	// row — an automation run's included, its workbench resolved from the run —
 	// must still belong to a live workbench and touch only its rows.
 	if call.Binding, err = r.automationWorkbench(call.Binding); err != nil {
-		return r.recordFailure(id, from, err)
+		return r.recordFailure(id, from, nil, err)
 	}
 	// A chat's workbench tool row names its workbench in its pinned args:
 	// a workbench deleted since the propose fails here, before Execute.
 	if call.Args, call.Binding, err = workbenchArgOf(ctx, r.db, t, call.Args, call.Binding); err != nil {
-		return r.recordFailure(id, from, err)
+		return r.recordFailure(id, from, nil, err)
 	}
 	if err := r.WorkbenchAlive(ctx, call.Binding); err != nil {
-		return r.recordFailure(id, from, err)
+		return r.recordFailure(id, from, nil, err)
 	}
 	if err := t.scope(ctx, r.db, call.Args, call.Binding); err != nil {
-		return r.recordFailure(id, from, err)
+		return r.recordFailure(id, from, nil, err)
+	}
+	if t.External && call.Binding.BeforeEffect != nil {
+		if err := call.Binding.BeforeEffect(ctx, id); err != nil {
+			// Never made by any attempt when this is the first one, or every
+			// earlier one was refused here too; otherwise an earlier attempt
+			// may have landed and only this one is known not made.
+			prefix := EffectNotMadePrefix
+			if !call.Retry || strings.HasPrefix(row.Error, EffectNeverMadePrefix) {
+				prefix = EffectNeverMadePrefix
+			}
+			return r.recordFailure(id, from, nil, fmt.Errorf("%s%w", prefix, err))
+		}
+	}
+	// Before Execute a failure is written as it is (the effect certainly
+	// was not made: true whoever reads it); after it, the end of an effect
+	// that may have been made is fenced (Binding.Fence).
+	// Only an automation run's External effect's end is fenced: it is the
+	// one a stranded-row settle may write on the new holder; another row is
+	// never settled. A Fenced registry's fence (an owner-approved row) is
+	// not asked here: its claim was fenced, and the end of a claimed row
+	// records what happened, so it must land — refused, the row would stay
+	// executing with nothing to settle it.
+	fence := live.Fence
+	if !t.External {
+		fence = nil
 	}
 	result, execErr := t.Execute(ctx, r.db, call)
 	if execErr != nil {
-		return r.recordFailure(id, from, execErr)
+		var re ResultError
+		if errors.As(execErr, &re) {
+			if raw, err := json.Marshal(re.FailureResult()); err == nil {
+				return r.recordFailureResult(id, from, fence, execErr, string(raw))
+			}
+		}
+		return r.recordFailure(id, from, fence, execErr)
 	}
 	resultJSON, err := json.Marshal(result)
 	if err != nil {
 		resultJSON = []byte("{}")
 	}
-	return r.finishTransition(id, from, "applied", string(resultJSON), "")
+	return r.finishTransition(id, from, "applied", string(resultJSON), "", fence)
 }
 
-// recordFailure lands a claimed row in `failed` with cause as its error.
-func (r *Registry) recordFailure(id int64, from []string, cause error) (*db.AgentAction, error) {
-	row, dbErr := r.finishTransition(id, from, "failed", "", cause.Error())
+// ResultError is an Execute error that carries a result too: a typed
+// refusal the caller acts on (which screen to open). The failed row keeps
+// it in result_json and its receipt in Result.
+type ResultError interface {
+	error
+	FailureResult() any
+}
+
+// recordFailure lands a claimed row in `failed` with cause as its error; a
+// permanent cause (ErrPermanentFailure) lands it settled — failed and
+// dismissed, so it never waits on the owner (board #1237). fence is the
+// binding's (Binding.Fence), nil outside an automation run.
+func (r *Registry) recordFailure(id int64, from []string, fence func() error, cause error) (*db.AgentAction, error) {
+	return r.recordFailureResult(id, from, fence, cause, "")
+}
+
+// recordFailureResult is recordFailure with the failure's result.
+func (r *Registry) recordFailureResult(id int64, from []string, fence func() error, cause error, resultJSON string) (*db.AgentAction, error) {
+	if errors.Is(cause, ErrPermanentFailure) {
+		return r.settleFailure(id, from, fence, cause)
+	}
+	row, dbErr := r.finishTransition(id, from, "failed", resultJSON, cause.Error(), fence)
 	if dbErr != nil {
 		// finishTransition's own CAS can lose a race too (something else
 		// moved the row out of `executing` while Execute was still running) —
@@ -1316,6 +1708,56 @@ func (r *Registry) recordFailure(id int64, from []string, cause error) (*db.Agen
 	return row, nil
 }
 
+// settleFailure is recordFailure for a permanent cause: db.SettleAgentAction,
+// then the row re-read; a lost race is ErrBadTransition, as finishTransition's.
+// fence, when set (Binding.Fence), is asked inside the settle's transaction,
+// as finishTransition asks it.
+func (r *Registry) settleFailure(id int64, from []string, fence func() error, cause error) (*db.AgentAction, error) {
+	var ok bool
+	var err error
+	if fence == nil {
+		ok, err = r.db.SettleAgentAction(id, from, cause.Error())
+	} else {
+		ok, err = r.settleFenced(id, from, cause.Error(), fence)
+	}
+	if err == nil && !ok {
+		err = fmt.Errorf("%w: #%d changed state before it could be marked failed", ErrBadTransition, id)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("recording failure %q: %w", cause, err)
+	}
+	row, err := r.db.GetAgentAction(id)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil {
+		return nil, ErrNotFound
+	}
+	return row, nil
+}
+
+// settleFenced is db.SettleAgentAction with fence asked inside its
+// transaction before the write: an error writes nothing and is returned.
+func (r *Registry) settleFenced(id int64, from []string, reason string, fence func() error) (bool, error) {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return false, fmt.Errorf("settling agent action %d: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fence(); err != nil {
+		return false, fmt.Errorf("settling agent action %d: %w", id, err)
+	}
+	closed, notify, err := r.db.SettleAgentActionsTx(tx, []int64{id}, from, reason)
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("settling agent action %d: %w", id, err)
+	}
+	notify()
+	return len(closed) == 1, nil
+}
+
 // finishTransition moves id from one of `from` to `to` and re-reads the row.
 // A lost race — the row was no longer in `from` when the UPDATE ran — is
 // reported as ErrBadTransition rather than silently returning stale state; a
@@ -1323,8 +1765,10 @@ func (r *Registry) recordFailure(id int64, from []string, cause error) (*db.Agen
 // ErrNotFound. Apply must never return (nil, nil). Since Apply claims the row
 // as `executing` first, nothing but another claim can take it away mid-flight:
 // an owner reject that lands while Execute runs simply does not match.
-func (r *Registry) finishTransition(id int64, from []string, to, resultJSON, errMsg string) (*db.AgentAction, error) {
-	ok, err := r.db.TransitionAgentAction(id, from, to, resultJSON, errMsg)
+//
+// fence, when set (Binding.Fence), is asked inside the write's transaction.
+func (r *Registry) finishTransition(id int64, from []string, to, resultJSON, errMsg string, fence func() error) (*db.AgentAction, error) {
+	ok, err := r.db.TransitionAgentActionFenced(id, from, to, resultJSON, errMsg, fence)
 	if err != nil {
 		return nil, err
 	}
@@ -1358,6 +1802,12 @@ func receiptFor(row *db.AgentAction) Receipt {
 	default:
 		rc.Error = row.Error
 		rc.Message = fmt.Sprintf("Action #%d failed (%s): %s", row.ID, row.Tool, row.Error)
+		if row.Status == "failed" && row.ResultJSON != "" {
+			var result any
+			if json.Unmarshal([]byte(row.ResultJSON), &result) == nil {
+				rc.Result = result
+			}
+		}
 	}
 	return rc
 }

@@ -293,6 +293,15 @@ package struct WorkbenchBoardKanban {
         )
     }
 
+    /// Project setup's Board rows (#2731 §4.3), from the stored definition
+    /// rather than the board on screen: every status in board order,
+    /// Dismissed included, a hidden one as its implicit column (its menu
+    /// offers Show); no cards.
+    package static func editorColumns(_ def: WorkbenchBoardColumns) -> [Column] {
+        BoardColumnLayout.slots(def, occupiedStatuses: Set(BoardColumnsDraft.statuses), showDismissed: true)
+            .map { column($0, cards: [], showDone: true) }
+    }
+
     /// `slot` filled with `cards`; each done column keeps its own `doneCap`.
     private static func column(_ slot: BoardColumnSlot, cards: [Card], showDone: Bool) -> Column {
         func make(_ shown: [Card], hiddenCount: Int) -> Column {

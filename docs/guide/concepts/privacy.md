@@ -1,13 +1,13 @@
 # Privacy
 
-Watchtower has no account, no cloud service and no analytics of its own. Three things leave your Mac: requests to the sources you connect (and to the public pages their links point to), the text sent to your AI provider, and, only if you turn it on, encrypted data for your iPhone through your own iCloud. This page answers each in turn.
+Watchtower has no account, no cloud service and no analytics of its own. Three things leave your Mac: requests to the sources you connect (never to the pages their links point to), the text sent to your AI provider, and, only if you turn it on, encrypted data for your iPhone through your own iCloud. If you link an [always-on host](../start/always-on-host.md), your workspace also goes to that machine, end-to-end encrypted on the way. This page answers each in turn.
 
 ## What stays on your Mac
 
-- **All synced data and AI results.** The database lives in `~/.local/share/watchtower/<workspace>/watchtower.db`, next to Memory's notes and the search index. Meeting recordings are in `~/Library/Application Support/Watchtower/recordings`.
+- **All synced data and AI results.** The database lives in `~/.local/share/watchtower/<workspace>/watchtower.db`, encrypted ([below](#your-database-is-locked-to-this-mac)), next to Memory's notes and the search index. Meeting recordings are in `~/Library/Application Support/Watchtower/recordings`.
 - **Sign-ins.** OAuth tokens for Slack, Google, Jira and Linear, and Atlassian API tokens, are stored as separate files in that folder, readable only by your user. Quick Connection secrets are the same, and so are [company setups](../start/company-setup.md) (folder `company/`), which hold your company's app ids and the Google and Atlassian app secrets but no one's sign-in.
 - **Meeting transcription.** Audio is captured and transcribed on the Mac. The speech models are downloaded once, on first use, then run locally. Recording audio is deleted after 30 days (**Settings → Meetings → Delete audio after N days**); transcript text is kept.
-- **Knowledge search.** The index is local; only its image descriptions and link summaries use AI (below).
+- **Knowledge search.** The index is local; only its image descriptions use AI (below).
 - **Mechanical features.** Attention detection and Subscription plan limits make no AI calls.
 
 Removing an account deletes its sign-in file. **Delete an account's data when its access ends** (**Settings → System**, under **Privacy**) is off by default. Turned on, a revoked account's synced data is deleted after a notice (72 hours unless your organization sets another), and so is a removed Slack workspace's. Turned off, synced data stays on this Mac until you delete it with **Reset All Data…**. Either way, briefings, recaps, ideas, memory, chats and meeting transcripts are kept: they mix several sources. See [Revoked access deletes an account's data](revoked-access.md).
@@ -15,6 +15,69 @@ Removing an account deletes its sign-in file. **Delete an account's data when it
 In **Settings → System**, **Reset & Regenerate…** deletes the AI-generated data (raw Slack data, config and profile stay) and **Reset All Data…** removes the config, the database folder, preferences and caches, then quits.
 
 Reset All Data leaves your meeting recordings in `~/Library/Application Support/Watchtower/recordings`, an older version's iPhone-sync folder next to them (`MobileHub`, with any `set-aside-<time>` folder in it) and anything already in iCloud. The Mac's iPhone-sync keys go with the database folder. If an older version's keys were not handed over yet, they stay in your Keychain under `com.watchtower` until the hand-over finishes; Reset All Data does not remove them. Delete the recordings by hand. To clear iPhone data, turn off **Mobile sync** and remove the phone before you reset.
+
+## Your database is locked to this Mac
+<!-- learn
+id: privacy-database-encrypted
+title: Your database is locked to this Mac
+text: Watchtower's database is encrypted with a key that stays in this Mac's Keychain, so a copied folder shows nothing.
+area: setup
+level: next
+kind: feature
+since: next
+-->
+
+Your database is encrypted, `watchtower.db` and `agentlog.db` alike: a new one from the start, one from an earlier version once, at the first launch after the update ([below](#your-existing-database-is-encrypted-once)). The key lives in this Mac's Keychain, wrapped by the Mac's Secure Enclave: it never leaves the Mac, is not in iCloud, and Watchtower keeps no copy. **Settings → System → Database** says **Encrypted · the key stays on this Mac**.
+
+- **What a copy shows.** A copy of the folder on a USB stick, in a synced folder, in a support bundle or made by an agent is ciphertext; `sqlite3` cannot open it either. To look inside on this Mac, use `watchtower db shell` ([Command line](../reference/cli.md#database-and-its-key)).
+- **What it does not cover.** Until that first launch, a database from an earlier version stays unencrypted (**Not encrypted yet.**). Files beside the database, such as logs, recordings and Memory's notes, are as [below](#what-watchtower-keeps-outside-its-database), and copies made earlier, such as backups or folders you copied, keep what they held.
+- **Getting it back.** The only way to open the database on another Mac is a **recovery phrase**, and only if you made one. There is no escrow, no iCloud copy and no key file Watchtower writes on its own. A copy of the folder **with** the phrase is readable, so keep the phrase like a password. Without one, a lost key (a new Mac, an erased macOS, a deleted Keychain item) means starting fresh: see [Watchtower can't unlock its database](../troubleshooting/database-cannot-be-unlocked.md).
+
+### Your existing database is encrypted once
+<!-- learn
+id: privacy-existing-database-encrypted
+title: Your existing database gets encrypted
+text: After the update Watchtower encrypts your database once at launch; then delete the unencrypted backups it lists.
+area: setup
+level: next
+kind: feature
+since: next
+-->
+
+The first time the app opens after this update, it encrypts a database an earlier version made. The splash says **Encrypting your database — <size>, <m:ss>** and **This happens once, after this update.** Watchtower writes an encrypted copy, checks it, and swaps it in; the unencrypted file is made unreadable and deleted only after the copy opens with its key.
+
+**Skip for now** appears after 15 seconds: Watchtower opens unencrypted and tries again at the next launch. Once the database is encrypted, older versions of Watchtower can't read it.
+
+When it is done, a notice at the top of the window says **Your database is now encrypted, and its key stays on this Mac. Before you replace this Mac, prepare to move to the new one.** **Prepare to move to a new Mac…** opens the recovery phrase sheet ([Move Watchtower to a new Mac](#move-watchtower-to-a-new-mac)). The notice comes back at each launch until you choose it or close it with ✕.
+
+- **Plaintext backups.** Older unencrypted copies of the database in its folder, such as a `watchtower.db.bak-…` you made, stay readable. The notice lists them (**Older unencrypted copies of your database are still in its folder: …**) and offers **Delete N plaintext backups (<size>)…**, which asks first (**Cancel** is the default) and deletes them from this Mac for good. In a terminal: `watchtower db plaintext-copies` lists them, `watchtower db plaintext-copies --delete <name>` deletes one.
+- **History is not scrubbed.** Time Machine backups made earlier, APFS local snapshots, freed disk blocks and copies of the folder you made keep the unencrypted data they held. To delete Time Machine's copies, see [Watchtower stays out of Time Machine](#watchtower-stays-out-of-time-machine).
+- **When it can't finish**, the app opens unencrypted and a notice says why: not enough free disk space (**… it needs <N> free, <M> available.**), **Some Claude Code sessions started before this update keep the database open; restart them to finish encryption.**, a disk that **can't swap files safely**, or a failure, which it tries again at the next launch (after 3 failed attempts, after the next update).
+- **On a Mac without the app**, run `watchtower db encrypt` once yourself: see [Headless host](../features/headless-host.md#on-a-mac-without-the-app). A Linux host stays unencrypted.
+
+### The recovery phrase card on Home
+<!-- learn: none -->
+
+Right after onboarding on a new install, a card at the top of Home says **Your Watchtower data is locked to this Mac. Create a recovery phrase so you can move it to a new Mac.** **Create Recovery Phrase…** opens **Settings → System → Database** with the phrase sheet open; **Not Now** hides it for good. It never shows once a recovery phrase exists, after an unlock with one, or on an install from before encryption; only a new key after Start fresh brings it back once.
+
+### Move Watchtower to a new Mac
+<!-- learn
+id: privacy-move-to-new-mac
+title: Move Watchtower to a new Mac
+text: Make a recovery phrase on the old Mac, move with Migration Assistant, then enter the phrase on the new one.
+area: setup
+level: next
+kind: tip
+since: next
+-->
+
+Migration Assistant carries your Watchtower data and sign-ins; the recovery phrase carries the key.
+
+1. On the old Mac, open **Settings → System → Database**, choose **Prepare to move to a new Mac…**, then **Create Recovery Phrase**. Write the phrase down or save it in your password manager: Watchtower shows it once. **Copy** marks it private on the clipboard and clears it after two minutes if it is still there.
+2. Move with Migration Assistant, Mac to Mac. Not from a Time Machine backup: it holds no Watchtower data.
+3. Open Watchtower on the new Mac. It says **Watchtower can't unlock its database on this Mac.** Choose **Enter recovery phrase…**, type the phrase, press **Unlock**, then **Continue**. Your accounts keep working; nothing syncs again.
+4. Pair your iPhone again in **Settings → Mobile**.
+5. Back in **Settings → System → Database**, make a new phrase (**Prepare to move to a new Mac…** → **Replace Recovery Phrase**) or choose **Forget Recovery Phrase…**. The old phrase still opens copies of the folder made before.
 
 ## Watchtower stays out of Time Machine
 <!-- learn
@@ -60,7 +123,7 @@ Every AI feature sends the relevant text to the provider you chose in [AI provid
 - **Chats:** your question plus whatever the assistant reads to answer it, such as messages, mail, tickets or memory notes. It reads them through Watchtower's local tools, and what a tool returns is sent to the provider. With [Live Slack](sources-and-accounts.md#live-slack-through-your-claude-or-chatgpt-account) on, the assistant can also read Slack through your Claude or ChatGPT account's own Slack connector; what it reads that way stays in that chat and is not kept anywhere else.
 - **Asking with ⌘/:** the same as Chats, plus a short note on the tab you are on, its empty-state status line and the selected item's title. The note is sent with that message only and is not stored.
 - **Automations:** a confirmed automation sends data to the provider on its own schedule whenever its recipe calls `llm()` or `agent()`.
-- **Knowledge search:** new images (strong model) and the text of public pages that synced Slack or Confluence links point to (light model). See [Images and links](../features/search-and-knowledge.md#images-and-links).
+- **Knowledge search:** new images (strong model). Links are never opened, so no page behind a link is sent. See [Images](../features/search-and-knowledge.md#images).
 - **Agent coach:** the numbers from a workbench's **Analytics**, your Watchtower prompts, skills, instruction files and allow rules, your spec and code review findings and comments, and the lines you sent to agents and chats.
 - **Tuning session:** a workbench session, so the **Workbench sessions** entry below covers it.
 - **Workbench sessions:** run by Claude Code or Codex in your folder, so they go to that agent's provider. Anything that agent reads or writes is its provider's concern.
@@ -71,7 +134,7 @@ With **Ollama / Local** on a server on your own machine, the text never leaves i
 
 Slack is read-only. The assistant sends or edits something only after you approve it, unless you gave a confirmed automation an automatic grant for that action. A Quick Connection (an outside tool server you add) receives what the assistant sends it when you use it in chat, and what a confirmed automation sends it through `mcp()` on its schedule.
 
-Other network traffic: calls to each source's own service, Knowledge search opening public links like a browser visit (the site sees your Mac's address; a tracking link can tell its author), a version check against GitHub every 6 hours, a read of your Claude plan limits from Anthropic using Claude Code's sign-in, and a read of your Codex limits through the Codex tool's own sign-in.
+Other network traffic: calls to each source's own service (Watchtower never opens a link found in your messages or pages), a version check against GitHub every 6 hours, a read of your Claude plan limits from Anthropic using Claude Code's sign-in, and a read of your Codex limits through the Codex tool's own sign-in.
 
 ## What goes to iCloud
 <!-- learn
@@ -90,7 +153,7 @@ When it is on, your Mac publishes a trimmed view of its data to your own iCloud 
 
 It is end-to-end encrypted.
 
-Records are sealed with keys held only by your Mac and your paired phones, so iCloud holds ciphertext. A few payload-free alert signals are the exception. Relay isn't in the current version of Watchtower for iPhone. Over Relay, the same sealed records go through the relay, and a work alert reaches the phone as a push that carries only an encrypted envelope: the relay and Apple's push service see the word **Watchtower**, never the alert's title or text. The Mac keeps its keys in a file readable only by your user, `~/.local/share/watchtower/.hub/identity.key`. An older version kept them in the Keychain; the update moves them into that file and then deletes the Keychain items.
+Records are sealed with keys held only by your Mac and your paired phones, so iCloud holds ciphertext. A few payload-free alert signals are the exception. Relay is the paid alternative to iCloud: it carries the same sealed records in under a second. Relay isn't in the current version of Watchtower for iPhone. Over Relay, a work alert reaches the phone as a push that carries only an encrypted envelope: the relay and Apple's push service see the word **Watchtower**, never the alert's title or text. The Mac keeps its keys in a file readable only by your user, `~/.local/share/watchtower/.hub/identity.key`. An older version kept them in the Keychain; the update moves them into that file and then deletes the Keychain items.
 
 **Diagnostics** in **Settings → Mobile** shows how long the Mac took to apply phone actions. Those timings hold no content, are kept for 7 days on the Mac and never leave it.
 
@@ -157,8 +220,10 @@ A company's configuration profile can restrict sources, iPhone sync, Quick Conne
 A [headless host](../features/headless-host.md) keeps the same promise: everything it sends your phone is end-to-end encrypted, and the relay carries only ciphertext. Its key is a file in `~/.local/share/watchtower/.hub`, readable only by your user, as on the Mac: keep the box's disk and your account to yourself. A few things differ from the Mac app.
 
 - **No audit line in a system log on Linux.** There the content-free read line described above is not written. The read limits still hold.
+- **No database encryption on Linux.** The database is a plain file: keep the box's disk to yourself.
 - **No organization policy on Linux.** A configuration profile exists only on macOS, so nothing is managed on a Linux host.
 - **The service holds no secret.** Its logs carry ids, counts and errors, as Watchtower's logs do on the Mac.
+- **An always-on host holds a copy of your workspace.** An [always-on host](../start/always-on-host.md) keeps its own sign-ins; no token is copied from the Mac. Watchtower does not encrypt its database with a key of its own, so keep the machine somewhere you trust, or encrypt its disk. Removing it erases its keys and sign-ins, not the data it synced.
 
 ## Related
 

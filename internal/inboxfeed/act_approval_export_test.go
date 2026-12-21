@@ -100,6 +100,72 @@ func TestRetryAction_NoRetryToolFailedIsUnsupported(t *testing.T) {
 	}
 }
 
+// A failed row of a retired tool (tools.RetiredTools, the project console's,
+// #3058) is refused like a NoRetry one, before anything claims it, and the
+// reason says the tool was removed and the card is dismissed (no chat
+// proposes it again): the row stays failed with its own error.
+func TestRetryAction_RetiredToolFailedIsUnsupported(t *testing.T) {
+	d, _, reg := approvalRig(t, nil)
+	if _, err := d.Exec(`UPDATE agent_actions SET tool = 'set_project_goal', surface = 'orchestrator', status = 'failed', error = 'the host closed' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	_, _, run, err := RetryAction(d, reg, 1, actNow)
+	var r *ActionRefusal
+	if !errors.As(err, &r) || r.Code != api.CodeUnsupported || r.Reason != "this tool was removed; dismiss the card." || run {
+		t.Fatalf("a failed retired row was retried: run %v err %v", run, err)
+	}
+	row, err := d.GetAgentAction(1)
+	if err != nil || row.Status != "failed" || row.Error != "the host closed" {
+		t.Fatalf("the refusal changed the row: %+v %v", row, err)
+	}
+}
+
+// The refusal names the chat by the row's surface, not the tool's: the same
+// tool fails in the goal chat and on an old project console row (#3058
+// removed the console; its rows stay).
+func TestRetryAction_NoRetryNamesTheToolsChat(t *testing.T) {
+	for _, c := range []struct{ surface, want string }{
+		{tools.SurfaceWatchman, "ask Watchman to do it again."},
+		{"orchestrator", reasonNoRetry},
+	} {
+		t.Run(c.surface, func(t *testing.T) {
+			d, _, reg := approvalRig(t, nil)
+			tl := &tools.Tool{Name: "both_chats", Access: tools.AccessWrite, NoRetry: true,
+				Surfaces:    []string{tools.SurfaceWatchman, tools.SurfaceInboxTuning},
+				InputSchema: &jsonschema.Schema{Type: "object"},
+				Validate:    func(context.Context, *db.DB, json.RawMessage) error { return nil },
+				Execute:     func(context.Context, *db.DB, tools.Call) (any, error) { return nil, nil }}
+			if err := reg.Register(tl); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := d.Exec(`UPDATE agent_actions SET tool = 'both_chats', surface = ?, status = 'failed', error = 'stale' WHERE id = 1`,
+				c.surface); err != nil {
+				t.Fatal(err)
+			}
+			_, _, _, err := RetryAction(d, reg, 1, actNow)
+			var r *ActionRefusal
+			if !errors.As(err, &r) || r.Reason != c.want {
+				t.Fatalf("refusal = %v, want %q", err, c.want)
+			}
+		})
+	}
+}
+
+// TestRetryNote_BySurface: the note a failed no-retry row carries follows
+// the row's surface; today's note stays for every other one.
+func TestRetryNote_BySurface(t *testing.T) {
+	for surface, want := range map[string]string{
+		tools.SurfaceWatchman: "ask Watchman to do it again.",
+		"orchestrator":        "ask Tune to propose it again.",
+		"inbox_tuning":        "ask Tune to propose it again.",
+		"":                    "ask Tune to propose it again.",
+	} {
+		if got := noRetryReason(surface); got != want {
+			t.Errorf("surface %q: %q, want %q", surface, got, want)
+		}
+	}
+}
+
 func TestDismissAction_OnlyAnUnknownOutcomeAndTwiceIsAlready(t *testing.T) {
 	d, _, reg := approvalRig(t, nil)
 	if err := reg.Register(tools.NewClaudeAIConnectorCall()); err != nil {
@@ -147,5 +213,21 @@ func TestRetryAction_SettledRowIsChanged(t *testing.T) {
 	}
 	if actionStatusOf(t, d, 1) != "failed" {
 		t.Fatal("the refusal changed the row")
+	}
+}
+
+// A failed artifact edit is asked of its own chat again, not of Tune.
+func TestRetryAction_ArtifactEditNamesTheChat(t *testing.T) {
+	d, _, reg := approvalRig(t, nil)
+	if err := reg.Register(tools.NewArtifactEdit()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE agent_actions SET tool = 'artifact_edit', surface = 'main', status = 'failed', error = 'disk full' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	_, _, run, err := RetryAction(d, reg, 1, actNow)
+	var r *ActionRefusal
+	if !errors.As(err, &r) || r.Code != api.CodeUnsupported || r.Reason != "ask the chat to edit the artifact again." || run {
+		t.Fatalf("run %v err %v", run, err)
 	}
 }

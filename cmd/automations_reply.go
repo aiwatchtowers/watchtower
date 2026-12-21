@@ -49,6 +49,9 @@ func runAutomationsReply(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	if err := aohRecipeRefusal(a); err != nil {
+		return err
+	}
 	if reason := notRunnableReason(a); reason != "" {
 		return fmt.Errorf("automation %d cannot run: %s", a.ID, reason)
 	}

@@ -15,6 +15,7 @@ public enum TowerCommand: String, CaseIterable, Sendable {
     case chatNew = "chat.new"
     case chatReplyFinish = "chat.reply.finish"
     case chatReviewerThread = "chat.reviewer_thread"
+    case chatSelectBranch = "chat.select_branch"
     case chatSetModel = "chat.set_model"
     case chatSetTitle = "chat.set_title"
     case dayplanAdd = "dayplan.add"
@@ -68,6 +69,8 @@ public enum TowerCommand: String, CaseIterable, Sendable {
     case tracksRestore = "tracks.restore"
     case tracksStop = "tracks.stop"
     case tracksSubItems = "tracks.sub_items"
+    case watchmanMerged = "watchman.merged"
+    case watchmanSettingsSet = "watchman.settings_set"
     case watchmanUndoRelevance = "watchman.undo_relevance"
 
     /// True for a read: it carries no request_id and is never ledgered.
@@ -84,6 +87,7 @@ public enum TowerCommand: String, CaseIterable, Sendable {
         case .chatNew: false
         case .chatReplyFinish: false
         case .chatReviewerThread: false
+        case .chatSelectBranch: false
         case .chatSetModel: false
         case .chatSetTitle: false
         case .dayplanAdd: false
@@ -137,6 +141,8 @@ public enum TowerCommand: String, CaseIterable, Sendable {
         case .tracksRestore: false
         case .tracksStop: false
         case .tracksSubItems: false
+        case .watchmanMerged: false
+        case .watchmanSettingsSet: false
         case .watchmanUndoRelevance: false
         }
     }

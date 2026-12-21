@@ -113,3 +113,27 @@ func TestModelTiers_NoCodexModels(t *testing.T) {
 	_, known := Cost("gpt-5.6-sol", "", 1, 1, 0, 0, 0)
 	assert.False(t, known, "the LLM ledger's Cost never prices a Codex model")
 }
+
+func TestPricing_RatesBothTables(t *testing.T) {
+	r, known := Rates("claude-opus-5-5")
+	assert.True(t, known)
+	usd, _ := Cost("claude-opus-5-5", "", 100, 200, 300, 400, 500)
+	assert.InDelta(t, usd, 100*r.Input+200*r.Output+300*r.CacheRead+400*r.CacheWrite5m+500*r.CacheWrite1h, 1e-12)
+	assert.InDelta(t, 2*r.Input, r.CacheWrite1h, 1e-15)
+
+	r, known = Rates("gpt-6-sol")
+	assert.True(t, known)
+	usd, _ = CodexCost("gpt-6-sol", 100, 200, 300, 400)
+	assert.InDelta(t, usd, 100*r.Input+200*r.Output+300*r.CacheRead+400*r.CacheWrite5m, 1e-12)
+	assert.Equal(t, r.CacheWrite5m, r.CacheWrite1h)
+
+	r, known = Rates("gpt-5.4") // no published write rate: the input rate
+	assert.True(t, known)
+	assert.Equal(t, r.Input, r.CacheWrite5m)
+
+	_, known = Rates("claude-haiku-4-5-20251001") // an alias
+	assert.True(t, known)
+	r, known = Rates("acme-x")
+	assert.False(t, known)
+	assert.Zero(t, r)
+}

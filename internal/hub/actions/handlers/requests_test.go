@@ -226,3 +226,21 @@ func TestRequestKindsAreRegisteredWithNudges(t *testing.T) {
 		}
 	}
 }
+
+// The watch's timing starts at the dispatcher's receipt, not after the
+// handler's own database work.
+func TestChatRequestWatchCarriesTheDispatcherReceipt(t *testing.T) {
+	r := newReqEnv(t)
+	r.windows.published[7] = true
+	a := r.request("session_chat_request", id(7), nil)
+	a.Action.CreatedAt = wire.Time{Time: r.now.Add(-2 * time.Second)}
+	a.ReceivedAt = r.now.Add(-300 * time.Millisecond)
+	wantOutcome(t, r.h.sessionChatRequest(context.Background(), a), wire.StatusApplied, "")
+	w := r.watches.Active(r.now)
+	if len(w) != 1 || !w[0].ReceivedAt.Equal(a.ReceivedAt) || !w[0].RequestedAt.Equal(a.Action.CreatedAt.Time) {
+		t.Fatalf("watches %+v", w)
+	}
+	if !w[0].Expires.Equal(r.now.Add(ChatWatchLength - 2*time.Second)) {
+		t.Fatalf("expiry %v moved off the handler's clock", w[0].Expires)
+	}
+}

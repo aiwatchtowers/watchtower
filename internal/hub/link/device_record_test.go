@@ -502,3 +502,116 @@ func TestFILES01_DeviceRecordRelayIDLogsNoNames(t *testing.T) {
 		t.Error("a relay key or id reached the log")
 	}
 }
+
+// notificationsOffOf is p's stored notifications_off.
+func (r *rig) notificationsOffOf(p phone) bool {
+	r.t.Helper()
+	d, ok, err := r.st.Device(p.id.String())
+	if err != nil || !ok {
+		r.t.Fatalf("device %v %v", ok, err)
+	}
+	return d.NotificationsOff
+}
+
+func TestDeviceRecordNotificationsOff(t *testing.T) {
+	r := newRig(t)
+	p := r.linkPhone()
+	on, off := true, false
+	r.rewriteRecord(p, func(d *wire.DevicePayload) { d.NotificationsOff = &on })
+	if !r.notificationsOffOf(p) {
+		t.Fatal("true not stored")
+	}
+	r.rewriteRecord(p, func(d *wire.DevicePayload) { d.NotificationsOff = &off })
+	if r.notificationsOffOf(p) {
+		t.Fatal("false did not clear it")
+	}
+}
+
+func TestDeviceRecordWithoutNotificationsOff(t *testing.T) {
+	r := newRig(t)
+	p := r.linkPhone()
+	if r.notificationsOffOf(p) {
+		t.Fatal("a fresh link starts on")
+	}
+	on := true
+	r.rewriteRecord(p, func(d *wire.DevicePayload) { d.NotificationsOff = &on })
+	// A record from a phone that predates the field (or whose permission is
+	// not known) clears the flag: the hub never keeps a stale "off".
+	r.rewriteRecord(p, nil)
+	if r.notificationsOffOf(p) {
+		t.Fatal("an absent key did not clear it")
+	}
+}
+
+// TestNotificationsOffFlipNotifiesOnceAndOnlyOnAFlip: a rewrite where only the
+// flag flips calls the seam once; an identical rewrite calls nothing; the flip
+// back calls it again.
+func TestNotificationsOffFlipNotifiesOnceAndOnlyOnAFlip(t *testing.T) {
+	r := newRig(t)
+	p := r.linkPhone()
+	var got []string
+	r.c.OnNotificationsOffChanged(func(d string) { got = append(got, d) })
+	on, off := true, false
+	setOn := func(d *wire.DevicePayload) { d.NotificationsOff = &on }
+	setOff := func(d *wire.DevicePayload) { d.NotificationsOff = &off }
+	r.rewriteRecord(p, nil)
+	if len(got) != 0 {
+		t.Fatalf("an unchanged absent flag notified: %v", got)
+	}
+	r.rewriteRecord(p, setOn)
+	if len(got) != 1 || got[0] != strings.ToUpper(p.id.String()) {
+		t.Fatalf("the flip: %v", got)
+	}
+	r.rewriteRecord(p, setOn)
+	if len(got) != 1 {
+		t.Fatalf("an identical rewrite notified: %v", got)
+	}
+	r.rewriteRecord(p, setOff)
+	if len(got) != 2 {
+		t.Fatalf("the flip back: %v", got)
+	}
+}
+
+// TestDeviceRecordWritesModelAndVersion: a device record's model and app
+// version replace the stored ones (#2865).
+func TestDeviceRecordWritesModelAndVersion(t *testing.T) {
+	r := newRig(t)
+	p := r.linkPhone(withFacts("iPhone 17", "0.30.0"))
+	r.rewriteRecord(p, func(d *wire.DevicePayload) { d.Model, d.AppVersion = "iPhone 18 Pro", "0.31.0" })
+	d, ok, err := r.st.Device(p.id.String())
+	if err != nil || !ok || d.Model != "iPhone 18 Pro" || d.AppVersion != "0.31.0" {
+		t.Fatalf("model %q version %q (ok %v, %v)", d.Model, d.AppVersion, ok, err)
+	}
+}
+
+// TestDeviceRecordEmptyAppVersionKeepsStored: an older phone's record names
+// no app version (nor model): the stored ones stay while the rest of the
+// record (its work-alerts switch) still lands.
+func TestDeviceRecordEmptyAppVersionKeepsStored(t *testing.T) {
+	r := newRig(t)
+	p := r.linkPhone(withFacts("iPhone 17", "0.30.0"))
+	off := true
+	r.rewriteRecord(p, func(d *wire.DevicePayload) { d.WorkAlertsOff = &off })
+	d, ok, err := r.st.Device(p.id.String())
+	if err != nil || !ok || d.Model != "iPhone 17" || d.AppVersion != "0.30.0" || !d.WorkAlertsOff {
+		t.Fatalf("model %q version %q work alerts off %v (ok %v, %v)", d.Model, d.AppVersion, d.WorkAlertsOff, ok, err)
+	}
+}
+
+// TestPhoneFactsAreCleaned: a model or app version with a bidi override or a
+// line break, from the hello or a device record, is stored clean and clipped
+// as a phone name is, so the Mac's "In touch" line shows it as text (#2865).
+func TestPhoneFactsAreCleaned(t *testing.T) {
+	r := newRig(t)
+	p := r.linkPhone(withFacts("iPhone"+string(rune(0x202e))+" 17", "0.30\n.0"))
+	d, ok, err := r.st.Device(p.id.String())
+	if err != nil || !ok || d.Model != "iPhone 17" || d.AppVersion != "0.30 .0" {
+		t.Fatalf("hello: model %q version %q (ok %v, %v)", d.Model, d.AppVersion, ok, err)
+	}
+	long := strings.Repeat("x", 3*wire.MaxMacNameLength)
+	r.rewriteRecord(p, func(d *wire.DevicePayload) { d.Model, d.AppVersion = string(rune(0x2066))+long, "\u0007" })
+	d, ok, err = r.st.Device(p.id.String())
+	if err != nil || !ok || d.Model != wire.ClipMacName(long) || d.AppVersion != "0.30 .0" {
+		t.Fatalf("record: model %q version %q (ok %v, %v)", d.Model, d.AppVersion, ok, err)
+	}
+}

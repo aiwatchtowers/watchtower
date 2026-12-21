@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -28,6 +29,7 @@ func TestActionsContract_MatchesSharedFixtures(t *testing.T) {
 		assert.Equal(t, want, ActionsContract(surface), surface)
 	}
 	assert.Empty(t, ActionsContract("meeting"), "a draft-only surface gets no actions contract (AGENT-04)")
+	assert.Empty(t, ActionsContract("watchman"), "internal/watchmangoal composes that chat's rules")
 }
 
 func TestActionsContract_ListsEveryWriteToolOfTheSurface(t *testing.T) {
@@ -151,5 +153,24 @@ func TestActionsContract_InboxTuningGolden(t *testing.T) {
 	}
 	for _, other := range []string{"watchtower-action", "propose_tuning_edit"} {
 		assert.NotContains(t, block, other)
+	}
+}
+
+// The browser cards are write tools of the chat surfaces that only Watchtower
+// files (tools.Tool.OwnerCard): no contract block names them, or the model
+// would propose a grant itself. Swift's twin is
+// AgentToolsContractTests.testContractPinBrowserCardsAreNotProposable.
+func TestActionsContractPin_BrowserCardsAreNotProposable(t *testing.T) {
+	raw, err := os.ReadFile("../agentbrowser/testdata/chat_cards.json")
+	require.NoError(t, err)
+	var cards struct {
+		Tools []string `json:"tools"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &cards))
+	require.Equal(t, []string{"browser_grant", "browser_signin"}, cards.Tools)
+	for _, surface := range []string{"main", "target", "automation_editor", "inbox_tuning"} {
+		for _, tool := range cards.Tools {
+			assert.NotContains(t, ActionsContract(surface), tool, surface)
+		}
 	}
 }

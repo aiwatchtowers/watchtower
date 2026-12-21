@@ -46,11 +46,14 @@ final class RelayPayloadTests: XCTestCase {
                 "board_comment_add", "board_comment_reply", "board_target_create",
                 "session_start", "session_input", "session_input_cancel",
                 "session_finish_request", "session_stop", "session_report_request",
-                "permission_answer", "session_interrupt", "session_chat_request", "automation_run",
+                "permission_answer", "session_interrupt", "session_chat_request", "automation_run", "session_close",
                 "chat_new", "chat_turn", "chat_cancel", "chat_feed_request", "chat_page", "chat_search", "chat_read",
                 "chat_branch_select", "chat_manage", "chat_action_answer",
-                "chat_entity_search", "chat_skills_list", "inbox_act",
-                "tune_start", "tune_turn", "tune_cancel", "tune_feed_request"
+                "chat_entity_search", "chat_skills_list", "inbox_act", "watchman_act",
+                "tune_start", "tune_turn", "tune_cancel", "tune_feed_request", "tune_branch_select",
+                "watchman_hand_over", "watchman_take_back", "watchman_undo_take_back", "watchman_goal_set",
+                "watchman_goal_edit", "watchman_instruction_edit",
+                "watchman_goal_draft", "watchman_chat_start", "watchman_feedback"
             ]
         )
     }
@@ -64,7 +67,7 @@ final class RelayPayloadTests: XCTestCase {
         let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         let cases = try XCTUnwrap(root["action_effect_kinds"] as? [[String: Any]])
         let hubTune = Set(cases.compactMap { $0["action_kind"] as? String }.filter { $0.hasPrefix("tune_") })
-        let tune: [ActionKind] = [.tuneStart, .tuneTurn, .tuneCancel, .tuneFeedRequest]
+        let tune: [ActionKind] = [.tuneStart, .tuneTurn, .tuneCancel, .tuneFeedRequest, .tuneBranchSelect]
         XCTAssertEqual(Set(tune.map(\.rawValue)), hubTune)
         XCTAssertEqual(Set(ActionKind.allCases.filter { $0.rawValue.hasPrefix("tune_") }), Set(tune))
     }

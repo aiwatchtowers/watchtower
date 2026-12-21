@@ -28,6 +28,12 @@ import (
 var chatKinds = []hubslices.Kind{hubslices.KindChatList, hubslices.KindChatFeed, hubslices.KindChatPage, hubslices.KindChatSearch,
 	hubslices.KindTuneFeed}
 
+// grantKinds are the kinds a chat-grant change republishes: the chat kinds
+// and the work alert, whose check-in alert carries the report's text only
+// while every phone holds the grant. A watch-driven chat event leaves the
+// alert alone (no visible change, and a pass writes the alert ledger).
+var grantKinds = append(slices.Clone(chatKinds), hubslices.KindAskAlert)
+
 // chatTickEvery is how often the chat timer looks at what time alone
 // changes (a watch or request ending, a lease going stale, a grant or the
 // capability changing in the sidecar): every slice it changes is
@@ -146,10 +152,14 @@ type chatTimer struct {
 	tune      *sources.ChatWatches
 	held      func(conv int64) (bool, error)
 	fresh     func(nowMS int64) ([]int64, error)
-	grant     func() (bool, error)
+	grant     func() (string, error) // state.Store.ChatGrantState
 	available func() (bool, string)
 	now       func() time.Time
 	publish   func(kinds ...hubslices.Kind)
+	// grantMoved (nil = publish) takes the chat kinds when the grant moved
+	// without a control op (the last chat phone removed): past a kind's
+	// failure backoff, as OpAllow does.
+	grantMoved func(kinds ...hubslices.Kind)
 
 	primed                bool
 	lastChat, lastCap     string
@@ -170,22 +180,26 @@ func (c *chatTimer) check() {
 	if fresh, err := c.fresh(now.UnixMilli()); err == nil {
 		c.lastLeases = fmt.Sprint(fresh)
 	}
+	grant := c.lastGrant
 	if g, err := c.grant(); err == nil {
-		c.lastGrant = fmt.Sprint(g)
+		grant = g
 	}
-	chat := fmt.Sprintf("%v\x00%v\x00%q\x00%s\x00%s\x00%s", c.watches.ActiveFeeds(now), pages, searches, c.lastLeases, c.lastGrant,
+	chat := fmt.Sprintf("%v\x00%v\x00%q\x00%s\x00%s\x00%s", c.watches.ActiveFeeds(now), pages, searches, c.lastLeases, grant,
 		c.tuneLocks(now))
 	on, reason := c.available()
 	capSig := fmt.Sprint(on, reason)
 	if c.primed {
-		if chat != c.lastChat {
+		switch {
+		case grant != c.lastGrant && c.grantMoved != nil:
+			c.grantMoved(grantKinds...)
+		case chat != c.lastChat:
 			c.publish(chatKinds...)
 		}
 		if capSig != c.lastCap {
 			c.publish(hubslices.KindHeartbeat, hubslices.KindTuneFeed)
 		}
 	}
-	c.primed, c.lastChat, c.lastCap = true, chat, capSig
+	c.primed, c.lastChat, c.lastCap, c.lastGrant = true, chat, capSig, grant
 }
 
 // tuneLocks is each watched Tune chat with its turn lock's state (a failed

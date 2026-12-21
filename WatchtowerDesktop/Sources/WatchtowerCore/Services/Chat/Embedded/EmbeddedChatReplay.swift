@@ -19,7 +19,7 @@ package enum EmbeddedChatReplay {
     /// `internal/tools/testdata/history_unreadable_context_types.json`.
     package static let historyUnreadableContextTypes: Set<String> = [
         "code_question", "spec_review_thread", "owner_ask_explain", "session_decision_discuss",
-        "analytics_tuning", "inbox_tuning", "review_reviewer"
+        "analytics_tuning", "inbox_tuning", "review_reviewer", "watchman_goal"
     ]
     package static let header =
         "=== CONVERSATION SO FAR (replayed from Watchtower's history; the earlier model session is not available) ==="

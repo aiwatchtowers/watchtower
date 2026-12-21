@@ -148,6 +148,18 @@ func (db *DB) SwapOwnerInstruction(f InstructionField, before, body string) (boo
 // it is still before ("" = NULL), in one statement; false when it was not,
 // ErrWorkbenchNotFound when there is no such workbench.
 func (db *DB) SwapWorkbenchInstruction(id int64, f InstructionField, before, body string) (bool, error) {
+	var ok bool
+	err := db.WithTx(func(tx *sql.Tx) error {
+		var err error
+		ok, err = SwapWorkbenchInstructionTx(tx, id, f, before, body)
+		return err
+	})
+	return ok, err
+}
+
+// SwapWorkbenchInstructionTx is SwapWorkbenchInstruction inside the caller's
+// transaction, so an undo row can commit with the write.
+func SwapWorkbenchInstructionTx(tx *sql.Tx, id int64, f InstructionField, before, body string) (bool, error) {
 	if !f.valid() || f == InstructionChat {
 		return false, fmt.Errorf("unknown instruction field %q", f)
 	}
@@ -156,14 +168,14 @@ func (db *DB) SwapWorkbenchInstruction(id int64, f InstructionField, before, bod
 		col = "session_instructions"
 	}
 	what := fmt.Sprintf("setting workbench %d %s instruction", id, f)
-	res, err := db.Exec(`UPDATE projects SET `+col+` = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
+	res, err := tx.Exec(`UPDATE projects SET `+col+` = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
 		WHERE id = ? AND COALESCE(`+col+`, '') = ?`, methodologyValue(body), id, before)
 	ok, err := swapped(res, err, what)
 	if err != nil || ok {
 		return ok, err
 	}
 	var exists bool
-	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?)`, id).Scan(&exists); err != nil {
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?)`, id).Scan(&exists); err != nil {
 		return false, fmt.Errorf("%s: %w", what, err)
 	}
 	if !exists {

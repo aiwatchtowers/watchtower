@@ -56,7 +56,10 @@ const (
 	reasonLabelFailed    = "the hard-limit check did not answer"
 	reasonNoTarget       = "the session has no target to continue on"
 	reasonParkForMorning = "the twin left this handover for the morning"
-	refusedPrefix        = "the AI provider refused: "
+	// reasonBrowserGrant parks a browser grant ask (BROWSER-04): only the
+	// owner answers it, so the twin leaves it open, with no model call.
+	reasonBrowserGrant = "a browser grant is the owner's alone"
+	refusedPrefix      = "the AI provider refused: "
 	// pendingStart is a "Continue" handover's error until its next session
 	// started: written with the answer, claimed as startingMark by a start,
 	// cleared when it succeeds, back to pending when it fails (retried by
@@ -81,7 +84,6 @@ var limitReasons = map[watchman.HardLimit]string{
 	watchman.LimitTag:           "a tag",
 	watchman.LimitTestFlight:    "a TestFlight upload",
 	watchman.LimitOutward:       "a message outside the workbench",
-	watchman.LimitInventory:     "approving an inventory contract or a guard test",
 	watchman.LimitUnreadable:    "a command that cannot be read",
 	watchman.LimitSendPack:      "a git send-pack",
 	watchman.LimitForcePush:     "a force push",
@@ -156,6 +158,9 @@ func (t *Twin) handle(ctx context.Context, it db.WatchmanItem) {
 		j.finishAlone(j.outcome(OutcomeOwnerFirst))
 		return
 	}
+	if !j.notBrowserGrant(ctx) {
+		return
+	}
 	if it.Attempts > MaxAttempts {
 		j.park(ctx, failedReason(it.Error))
 		return
@@ -175,6 +180,41 @@ func (t *Twin) handle(ctx context.Context, it db.WatchmanItem) {
 	default:
 		j.decideQuestion(ctx, p)
 	}
+}
+
+// notBrowserGrant is false when the item's ask asks for a browser grant
+// (BROWSER-04), after parking it with its ask left open: the twin never
+// answers one, and never calls a model for it. A failed check fails the
+// attempt (retried); the last attempt parks with the ask left open too, so
+// an unknown ask is never read as "not a grant" nor answered with the
+// failure. Both parks of an open ask recheck it open in their transaction
+// (keepAskOpen): an owner who answered meanwhile is journalled owner_first
+// (WATCHMAN-02).
+func (j *job) notBrowserGrant(ctx context.Context) bool {
+	grant, err := j.t.d.DB.IsBrowserGrantAsk(ctx, j.it.RefID)
+	// Only an ask still open is rechecked: a handover beside the twin's own
+	// answer (j.answered) has a closed ask the owner never answered.
+	keepOpen := j.ask != nil && j.ask.Status == "open" && !j.answered
+	switch {
+	case err != nil:
+		// Presetting j.parked is load-bearing: it routes fail's last attempt
+		// to finishParked (the ask left open) instead of j.park, which would
+		// answer a possible grant ask with the failure.
+		o := j.outcome(OutcomeParked)
+		o.ParkReason = failedReason(watchman.Clip(err.Error(), errorTextLimit))
+		j.parked = &o
+		j.keepAskOpen = keepOpen
+		j.fail(ctx, err)
+		return false
+	case grant:
+		o := j.outcome(OutcomeParked)
+		o.ParkReason = reasonBrowserGrant
+		j.parked = &o
+		j.keepAskOpen = keepOpen
+		j.finishParked(ctx, o)
+		return false
+	}
+	return true
 }
 
 // closeHeld settles a held handover the lease took because its ask no
@@ -207,12 +247,9 @@ func (j *job) closeHeld(ctx context.Context, ask *db.OwnerAsk, err error) {
 // learning, it closes owner_first, superseded or goes with no model call
 // (handle, closeHeld for a held handover). A handover beside the twin's own
 // earlier answer is not: it would be decided, so it waits for the learning.
-// A read error is not closed (the item stays queued).
-func (t *Twin) ownerClosed(it db.WatchmanItem) bool {
-	if it.RefKind != "ask" {
-		return false
-	}
-	ask, err := t.d.DB.GetOwnerAskByID(it.RefID)
+// ask and err are the lease filter's one read of the ask (readLeaseAsk); a
+// read error is not closed (the item stays queued).
+func (t *Twin) ownerClosed(it db.WatchmanItem, ask *db.OwnerAsk, err error) bool {
 	switch {
 	case errors.Is(err, db.ErrAskNotFound):
 		return true
@@ -250,10 +287,41 @@ func (j *job) checkText(p asks.Payload) string {
 	return strings.Join(parts, "\n")
 }
 
+// factText is what the contract detector reads of an ask: its raw fields,
+// one line each — title, summary, changes, each question, option label and
+// option description, each focus text. Wider than checkText (options and
+// changes are read: a contract they name is still a fact), and never the
+// display text (AskSituation's " (recommended)" and ": " would read as
+// clause breaks to ProtectedDoc's no-change rule).
+func (j *job) factText(p asks.Payload) string {
+	lines := []string{j.ask.Title, j.ask.Summary, j.ask.Changes}
+	for _, q := range p.Questions {
+		lines = append(lines, q.Question)
+		for _, o := range q.Options {
+			lines = append(lines, o.Label, o.Description)
+		}
+	}
+	for _, f := range p.Focus {
+		lines = append(lines, f.Text)
+	}
+	return strings.Join(lines, "\n")
+}
+
 // decideQuestion is a question ask: parked by the Go table or the label
-// before the model, decided, parked by either after it, then answered.
+// before the model, decided, parked by either after it, then answered. An
+// ask naming a behavior contract or a guard test carries the contract fact
+// line and the owner choice.
 func (j *job) decideQuestion(ctx context.Context, p asks.Payload) {
-	if !j.decide(ctx, p, watchman.Item{Options: questionOptions(p)}) {
+	dir, err := j.t.sessionInventoryDir(ctx, j.it)
+	unresolved := errors.Is(err, errDocFolderUnresolved)
+	if unresolved {
+		log.Printf("watchman twin: item %d: %v", j.it.ID, err)
+	} else if err != nil {
+		j.fail(ctx, err)
+		return
+	}
+	fact := askFact(dir, !unresolved, j.factText(p))
+	if !j.decide(ctx, p, watchman.Item{Options: withOwner(questionOptions(p), fact)}, fact) {
 		return
 	}
 	ans, err := answerFromDecision(p, *j.dec)
@@ -268,7 +336,7 @@ func (j *job) decideQuestion(ctx context.Context, p asks.Payload) {
 // decideHandover is a finish handover: continue in a new session on the
 // item's target, park it for the morning, or accept it as done.
 func (j *job) decideHandover(ctx context.Context, p asks.Payload) {
-	if !j.decide(ctx, p, watchman.Item{Category: watchman.CategoryFinish, Options: HandoverOptions}) {
+	if !j.decide(ctx, p, watchman.Item{Category: watchman.CategoryFinish, Options: HandoverOptions}, "") {
 		return
 	}
 	switch j.dec.Choice {
@@ -298,19 +366,27 @@ func (j *job) decideHandover(ctx context.Context, p asks.Payload) {
 
 // decide runs the checks around the model: the Go table and the label call
 // on the question (either parks), the model, the same two on question +
-// choice, then a hand-back. It returns true with j.dec set when the caller
-// answers with the choice; false when the item was parked, handed, queued
-// again or lost.
-func (j *job) decide(ctx context.Context, p asks.Payload, it watchman.Item) bool {
+// choice, then a hand-back. fact, the contract fact line ("" when none), is
+// the item's Fact: it leads the model's situation, never the label call's
+// text or the precedent search; with it the owner choice — the whole reply,
+// or one question's answer of several — parks the item before any mapping.
+// It returns true with j.dec set when the caller answers with the choice;
+// false when the item was parked, handed, queued again or lost.
+func (j *job) decide(ctx context.Context, p asks.Payload, it watchman.Item, fact string) bool {
 	text, situation := j.checkText(p), j.situation(p)
 	if l, ok := watchman.AskParkedBy(text); ok {
 		j.park(ctx, askLimitReason(l))
 		return false
 	}
-	if j.labelParks(ctx, watchman.Redact(text)) {
+	if j.labelParks(ctx, watchman.Redact(text)) || j.reviewLeftToOwner(ctx) {
 		return false
 	}
-	it.WorkbenchID, it.Situation, it.DecidedBefore = j.it.WorkbenchID, situation, j.now()
+	if it.Situation != "" { // the goal's criteria not met, for the model only; first, past any clip
+		it.Situation += "\n\n"
+	}
+	it.Situation += situation
+	it.WorkbenchID, it.DecidedBefore = j.it.WorkbenchID, j.now()
+	it.Fact, it.Contract = fact, fact != ""
 	it.ItemID, it.SessionID = j.it.ID, j.it.SessionID
 	dec, err := j.t.d.Decide(ctx, it)
 	if err != nil {
@@ -318,6 +394,10 @@ func (j *job) decide(ctx context.Context, p asks.Payload, it watchman.Item) bool
 		return false
 	}
 	j.dec = &dec
+	if fact != "" && (isOwner(dec.Choice) || answersOwner(p, dec.Choice)) {
+		j.park(ctx, reasonGoalLeavesToOwner)
+		return false
+	}
 	if l, ok := watchman.AskParkedBy(text + "\n" + dec.Choice); ok {
 		j.park(ctx, askLimitReason(l))
 		return false
@@ -389,10 +469,19 @@ func providerRefused(f *providers.Failure) bool {
 }
 
 // park answers the ask "Parked for the owner: <reason>" (a permission
-// prompt: denies it, decided by watchman) and finishes the item parked; an
-// ask that takes no text answer (a review), or a diff review with no ask,
-// keeps waiting for the owner, the item finished parked all the same.
+// prompt: denies it, decided by watchman) and finishes the item parked; a
+// review — of a document (its ask takes no text answer) or of a diff (no
+// ask) — keeps waiting for the owner, the item finished parked all the same
+// and the session told (finishParked). A document review whose spec review
+// is busy (queued, running or its author loop open: a loop that reopened
+// meanwhile, or a spec or plan review with questions, which parks before
+// decideReviewDoc's busy check) is released instead (loopReopened), every
+// ReleaseBackoff, and decided again once the loop ends.
 func (j *job) park(ctx context.Context, reason string) {
+	if j.it.Kind == "review_doc" && j.loopReopened() {
+		j.release()
+		return
+	}
 	o := j.outcome(OutcomeParked)
 	o.ParkReason = reason
 	j.parked = &o
@@ -400,8 +489,8 @@ func (j *job) park(ctx context.Context, reason string) {
 		j.closePermission(ctx, false, o)
 		return
 	}
-	if j.ask == nil { // a diff review: no ask to answer
-		j.finishAlone(o)
+	if j.ask == nil || j.it.Kind == "review_doc" {
+		j.finishParked(ctx, o)
 		return
 	}
 	var p asks.Payload

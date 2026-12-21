@@ -60,8 +60,9 @@ package enum OwnerAskAnswerProblem: Equatable, Sendable {
 
 extension OwnerAskAnswer {
     /// The first rule Go's reader would refuse this answer to an ask of
-    /// `kind` with `payload` for; nil when `get_ask` will read it.
-    package func problem(kind: OwnerAskKind, payload: OwnerAskPayload) -> OwnerAskAnswerProblem? {
+    /// `kind`, `docType` (the stored `doc_type`) and `payload` for; nil when
+    /// `get_ask` will read it.
+    package func problem(kind: OwnerAskKind, docType: String, payload: OwnerAskPayload) -> OwnerAskAnswerProblem? {
         if let index = checklist.firstIndex(where: { $0.state == .broken && Self.isBlank($0.note) }) {
             return .brokenWithoutNote(index: index)
         }
@@ -70,7 +71,9 @@ extension OwnerAskAnswer {
             let empty = verdict == nil && answers.isEmpty && checklist.isEmpty && comments.isEmpty
             return empty ? nil : .dismissalWithAnswer
         }
-        if kind == .review && verdict == nil { return .verdictRequired }
+        if kind == .review && verdict == nil && !OwnerAsk.verdictOptional(kind: kind, docType: docType, payload: payload) {
+            return .verdictRequired
+        }
         if kind != .review && verdict != nil { return .verdictNotAllowed }
         if kind != .review && !comments.isEmpty { return .commentsNotAllowed }
         if let index = comments.firstIndex(where: { Self.isBlank($0.body) }) { return .commentBodyRequired(index: index) }

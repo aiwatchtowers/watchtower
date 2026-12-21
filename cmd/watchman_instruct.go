@@ -13,7 +13,8 @@ import (
 )
 
 // The owner's instruction for a handed session or target (tuning spec §2,
-// #2140): `watchman instruct` sets it, armed or not; `watchman arm
+// #2140), or a workbench's project goal (#2707), which the target's and the
+// session's refine: `watchman instruct` sets it, armed or not; `watchman arm
 // --instructions-file` sets it with the arming. Both are owner verbs
 // (AGENT-07). The twin reads it only for an armed scope and it never lifts
 // a hard limit (WATCHMAN-01, -04).
@@ -21,6 +22,7 @@ import (
 var (
 	watchmanInstructFlagSession  int64
 	watchmanInstructFlagTarget   int64
+	watchmanInstructFlagBench    int64
 	watchmanInstructFlagTextFile string
 	watchmanInstructFlagJSON     bool
 )
@@ -28,15 +30,17 @@ var (
 func init() {
 	instruct := &cobra.Command{
 		Use:   "instruct",
-		Short: "Set the instruction Watchman follows for a session or a target",
+		Short: "Set the instruction Watchman follows for a session, a target or a workbench",
 		Long: "Sets the instruction for --session N or --target N from --text-file F (`-` = stdin), handed to Watchman " +
-			"or not: the next hand-over starts from it. An empty file clears it. The text is trimmed and clipped to " +
-			"2000 characters; it never lifts a hard limit.",
+			"or not: the next hand-over starts from it. --workbench N sets the project goal, which a target's and a " +
+			"session's instruction refine (a workbench is instructed, never armed). An empty file clears it. The text " +
+			"is trimmed and clipped to 2000 characters; it never lifts a hard limit.",
 		Args: cobra.NoArgs,
 		RunE: runWatchmanInstruct,
 	}
 	instruct.Flags().Int64Var(&watchmanInstructFlagSession, "session", 0, "terminal session id")
 	instruct.Flags().Int64Var(&watchmanInstructFlagTarget, "target", 0, "target id")
+	instruct.Flags().Int64Var(&watchmanInstructFlagBench, "workbench", 0, "workbench id (the project goal)")
 	instruct.Flags().StringVar(&watchmanInstructFlagTextFile, "text-file", "", "file with the instruction (- = stdin; empty = clear)")
 	instruct.Flags().BoolVar(&watchmanInstructFlagJSON, "json", false, "print JSON")
 	watchmanCmd.AddCommand(instruct)
@@ -53,32 +57,41 @@ type watchmanInstructJSON struct {
 	Error        string `json:"error"`
 }
 
-// watchmanInstructionMaxBytes bounds an instruction file: a bigger one is
-// refused with nothing written; within it the stored text is clipped to
-// db.WatchmanInstructionMaxRunes.
-const watchmanInstructionMaxBytes = 64 << 10
-
-// readWatchmanInstruction reads an instruction file (`-` = stdin), trimmed
-// and clipped as it is stored.
-func readWatchmanInstruction(cmd *cobra.Command, path string) (string, error) {
+// readWatchmanFile reads what (an instruction, a goal file) from path (`-` =
+// stdin), at most db.WatchmanInstructionMaxBytes: a bigger one is refused.
+func readWatchmanFile(cmd *cobra.Command, path, what string) ([]byte, error) {
 	var r io.Reader
 	if path == "-" {
 		r = cmd.InOrStdin()
 	} else {
 		f, err := os.Open(path)
 		if err != nil {
-			return "", fmt.Errorf("reading the instruction: %w", err)
+			return nil, fmt.Errorf("reading the %s: %w", what, err)
 		}
 		defer f.Close()
 		r = f
 	}
-	b, err := io.ReadAll(io.LimitReader(r, watchmanInstructionMaxBytes+1))
+	b, err := io.ReadAll(io.LimitReader(r, db.WatchmanInstructionMaxBytes+1))
 	if err != nil {
-		return "", fmt.Errorf("reading the instruction: %w", err)
+		return nil, fmt.Errorf("reading the %s: %w", what, err)
 	}
 	// Refused, not cut: a cut could leave only blanks, which would clear.
-	if len(b) > watchmanInstructionMaxBytes {
-		return "", fmt.Errorf("the instruction is over %d KiB; Watchman keeps at most %d characters", watchmanInstructionMaxBytes>>10, db.WatchmanInstructionMaxRunes)
+	if len(b) > db.WatchmanInstructionMaxBytes {
+		return nil, fmt.Errorf("the %s is over %d KiB; Watchman keeps at most %d characters of an instruction",
+			what, db.WatchmanInstructionMaxBytes>>10, db.WatchmanInstructionMaxRunes)
+	}
+	return b, nil
+}
+
+// readWatchmanInstruction reads an instruction file (`-` = stdin), trimmed
+// and clipped as it is stored.
+func readWatchmanInstruction(cmd *cobra.Command, path string) (string, error) {
+	b, err := readWatchmanFile(cmd, path, "instruction")
+	if err != nil {
+		return "", err
+	}
+	if err := db.ValidWatchmanInstruction(string(b)); err != nil {
+		return "", err
 	}
 	return db.ClipWatchmanInstruction(string(b)), nil
 }
@@ -111,12 +124,16 @@ func watchmanInstruct(cmd *cobra.Command, out *watchmanInstructJSON) error {
 	if err := refuseUnderAgent("set a Watchman instruction"); err != nil {
 		return err
 	}
-	if !exactlyOne(watchmanInstructFlagSession != 0, watchmanInstructFlagTarget != 0) {
-		return errors.New("name exactly one of --session N or --target N")
+	if !exactlyOne(watchmanInstructFlagSession != 0, watchmanInstructFlagTarget != 0, watchmanInstructFlagBench != 0) {
+		return errors.New("name exactly one of --session N, --target N or --workbench N")
 	}
-	out.Scope, out.RefID = "session", watchmanInstructFlagSession
-	if watchmanInstructFlagTarget != 0 {
+	switch {
+	case watchmanInstructFlagTarget != 0:
 		out.Scope, out.RefID = "target", watchmanInstructFlagTarget
+	case watchmanInstructFlagBench != 0:
+		out.Scope, out.RefID = "workbench", watchmanInstructFlagBench
+	default:
+		out.Scope, out.RefID = "session", watchmanInstructFlagSession
 	}
 	if watchmanInstructFlagTextFile == "" {
 		return errors.New("--text-file is required (an empty file clears the instruction)")
@@ -134,20 +151,32 @@ func watchmanInstruct(cmd *cobra.Command, out *watchmanInstructJSON) error {
 		return fmt.Errorf("opening database: %w", err)
 	}
 	defer database.Close()
-	if out.Scope == "session" {
-		if _, err := database.GetTerminalSession(out.RefID); errors.Is(err, db.ErrTerminalSessionNotFound) {
-			return fmt.Errorf("there is no session %d", out.RefID)
-		} else if err != nil {
-			return err
-		}
-	} else if _, err := database.WatchmanTargetWorkbench(out.RefID); errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("there is no target %d", out.RefID)
-	} else if err != nil {
+	if err := watchmanInstructRefExists(database, out.Scope, out.RefID); err != nil {
 		return err
 	}
 	if err := database.SetWatchmanInstruction(out.Scope, out.RefID, text); err != nil {
-		return err
+		// A workbench is checked inside the write's transaction: one merged
+		// or deleted since is refused, never written (spec #2727 §2).
+		return noWorkbench(err, out.RefID)
 	}
 	out.Instructions = text
 	return nil
+}
+
+// watchmanInstructRefExists refuses an instruction for a session or target
+// that is not there (a workbench: SetWatchmanInstruction).
+func watchmanInstructRefExists(database *db.DB, scope string, id int64) error {
+	var err error
+	switch scope {
+	case "session":
+		if _, err = database.GetTerminalSession(id); errors.Is(err, db.ErrTerminalSessionNotFound) {
+			return fmt.Errorf("there is no session %d", id)
+		}
+	case "target":
+		if _, err = database.WatchmanTargetWorkbench(id); errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("there is no target %d", id)
+		}
+	}
+	// A workbench is checked by the write itself, inside its transaction.
+	return err
 }

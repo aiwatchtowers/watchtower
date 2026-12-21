@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -232,6 +233,34 @@ func TestInboxAct_PatchFromTheHubIsNotPermitted(t *testing.T) {
 	}
 }
 
+// BROWSER-04: the Mac's press on a browser card is the owner's answer, and is
+// stored as such though the card's buttons do not say so.
+func TestInboxAct_BrowserCardAnswerIsTheOwners(t *testing.T) {
+	d, _, reg := approvalRig(t, nil)
+	if err := reg.Register(tools.NewBrowserGrantCard()); err != nil {
+		t.Fatal(err)
+	}
+	args := `{"hosts":["example.com"],"reason":"r","instance_key":"chat:1"}`
+	id, err := d.InsertAgentAction(db.AgentAction{Tool: db.BrowserGrantCardTool, Surface: "main", ArgsJSON: args})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw := actTower(d, actNow, ActDeps{Registry: reg, Background: func(fn func()) { fn() }})
+	patch := api.ActParams{ApprovalVerb: api.ApprovalApprove, ArgsSHA256: tools.ArgsSHA256(args),
+		Patch: json.RawMessage(`{"answer":{"answers":[{"id":"access","labels":["Allow, no cookies"],"other":""}]}}`)}
+	resp := callAct(t, tw, actParams(t, fmt.Sprintf("a%d", id), api.ActApproval, patch), socket)
+	if res := actResult(t, resp); res.Status != "applied" {
+		t.Fatalf("result %+v, want applied", res)
+	}
+	row, err := d.GetAgentAction(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(row.ArgsJSON, `"answered_by":"owner"`) {
+		t.Errorf("args %s, want the owner's mark", row.ArgsJSON)
+	}
+}
+
 func TestInboxAct_RejectAndRetryAndDismiss(t *testing.T) {
 	d, _, reg := approvalRig(t, nil)
 	tw := actTower(d, actNow, ActDeps{Registry: reg})
@@ -254,6 +283,36 @@ func TestInboxAct_RejectAndRetryAndDismiss(t *testing.T) {
 	resp := callAct(t, tw, actParams(t, "a1", api.ActApproval, api.ActParams{ApprovalVerb: api.ApprovalDismiss}), socket)
 	if resp.Status != api.StatusRefused || resp.Refusal.Code != api.CodeChanged {
 		t.Errorf("dismiss of a call that is not a session call: %s %+v, want changed", resp.Status, resp.Refusal)
+	}
+}
+
+// TestInboxAct_RejectClosesAFailedRow (board #1237): Reject on a failed
+// approval card closes it — rejected, the error kept — and a second press
+// answers already; a settled (dismissed) failure is refused changed.
+func TestInboxAct_RejectClosesAFailedRow(t *testing.T) {
+	d, _, reg := approvalRig(t, nil)
+	tw := actTower(d, actNow, ActDeps{Registry: reg})
+	if _, err := d.Exec(`UPDATE agent_actions SET status = 'failed', error = 'boom' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	reject := func() api.Response {
+		return callAct(t, tw, actParams(t, "a1", api.ActApproval, api.ActParams{ApprovalVerb: api.ApprovalReject}), socket)
+	}
+	if res := actResult(t, reject()); res.Already {
+		t.Errorf("reject of a failed row %+v, want a write", res)
+	}
+	row, _ := d.GetAgentAction(1)
+	if row.Status != "rejected" || row.Error != "boom" {
+		t.Errorf("row %s %q, want rejected with its error", row.Status, row.Error)
+	}
+	if res := actResult(t, reject()); !res.Already {
+		t.Errorf("second reject %+v, want already", res)
+	}
+	if _, err := d.Exec(`UPDATE agent_actions SET status = 'failed', dismissed_at = '2026-12-04T09:00:00Z' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if resp := reject(); resp.Status != api.StatusRefused || resp.Refusal.Code != api.CodeChanged {
+		t.Errorf("reject of a settled failure: %s %+v, want changed", resp.Status, resp.Refusal)
 	}
 }
 

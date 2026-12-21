@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 
 	"watchtower/internal/db"
@@ -372,25 +371,10 @@ func (s scope) refs() []string {
 	return out
 }
 
-// prRef is the PR-cache key of a target's pr value (a number, #number or a
-// pull request URL) and the number, when one can be read. A value that holds
-// no number keys by its text, so it still shows (as unknown) in the report.
-func prRef(raw string) (string, sql.NullInt64) {
-	s := strings.TrimPrefix(strings.TrimSpace(raw), "#")
-	digits := s
-	if i := strings.LastIndex(s, "/pull/"); i >= 0 {
-		digits = s[i+len("/pull/"):]
-		if j := strings.IndexFunc(digits, func(r rune) bool { return r < '0' || r > '9' }); j >= 0 {
-			digits = digits[:j]
-		}
-	}
-	if n, err := strconv.ParseInt(digits, 10, 64); err == nil && n > 0 {
-		return "pr:" + strconv.FormatInt(n, 10), sql.NullInt64{Int64: n, Valid: true}
-	}
-	return "pr:" + s, sql.NullInt64{}
-}
+// prRef is the PR-cache key of a target's pr value (db.PRCacheRef).
+func prRef(raw string) (string, sql.NullInt64) { return db.PRCacheRef(raw) }
 
-func branchRef(branch string) string { return "branch:" + branch }
+func branchRef(branch string) string { return db.BranchCacheRef(branch) }
 
 // SessionRefs is the PR-cache keys of session sessionID's report: the PRs
 // and branches ('pr:<n>' | 'branch:<name>') its in-scope targets carry, then

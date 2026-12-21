@@ -150,10 +150,11 @@ struct UpdateAvailableView: View {
                 .buttonStyle(.kitPrimary)
             }
 
-        case .downloading(let progress):
+        case let .downloading(progress, received, expected):
             HStack {
-                ProgressView(value: progress)
-                Text(Copy.downloading)
+                ProgressView(value: UpdateDownloadProgress.barValue(progress: progress, expected: expected))
+                Text(Copy.downloading(received: received, expected: expected))
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
 
@@ -189,7 +190,10 @@ struct UpdateAvailableView: View {
                     Spacer()
                     putOffButton(Copy.close)
                     Button(Copy.retry) {
-                        Task { await service.checkForUpdates() }
+                        Task {
+                            await service.retryAfterError()
+                            await installIfReady()
+                        }
                     }
                     .buttonStyle(.kitSecondary)
                 }
@@ -264,6 +268,10 @@ struct UpdateAvailableView: View {
     /// install", where the row says what to finish first.
     private func downloadAndInstall() async {
         await service.downloadUpdate()
+        await installIfReady()
+    }
+
+    private func installIfReady() async {
         guard case .readyToInstall = service.state, !appState.meetingRecorderCenter.isBusy else { return }
         await service.install()
     }

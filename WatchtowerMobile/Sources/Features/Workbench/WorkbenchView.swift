@@ -1,10 +1,16 @@
 import SwiftUI
+import WatchtowerKit
+import WatchtowerSync
 
 /// The Workbench tab, level 2: a title switcher over the workbenches, New
 /// session (the start sheet with a target picker), the branch (the board counts
 /// beside it on Board only, #1788) and the Sessions | Board segment. Sessions lists
-/// the workbench's sessions split as Now splits them, with the closed asks folded at
-/// the end. On Board, + opens New target.
+/// the workbench's sessions split as Now splits them, the Watchman's merge cards on
+/// top and the closed asks folded at the end (#3058). On Board, + opens New target;
+/// the switcher's Project Setup… opens the project's setup.
+/// A session row's long press offers Close Session… (phone session close,
+/// mockup screen 6); a close the tower kept or refused opens its session to
+/// show the kept card or the refusal.
 struct WorkbenchView: View {
     enum Segment: String, CaseIterable, Identifiable {
         case sessions = "Sessions"
@@ -25,13 +31,36 @@ struct WorkbenchView: View {
     @State private var addingTarget = false
     @State private var startingSession = false
     @State private var openSession: SessionRoute?
+    @State private var openSetup = false
+    /// The session whose Close Session… waits for the confirmation, and the confirmation shown.
+    @State private var closingSession: Int64?
+    @State private var closeShown: SessionActionsModel.CloseConfirmation?
+    @State private var sendError: String?
+    /// The workbench's `orchestrator_feed` record: its merge cards stand on top of Sessions.
+    @State private var feed: WatchmanFeedSource?
 
-    /// `segment` is for the screenshot tour; the app always opens Sessions.
-    init(replica: WorkbenchReplicaModel, writer: BoardWriter, workbenchID: Int64, segment: Segment = .sessions) {
+    /// A feed record in hand instead of the replica's (the shots and the tests).
+    private let givenFeed: WatchmanFeedSource?
+    /// The switcher's items drawn on the screen as well as in the title menu (tests only: a hosted `Menu` never shows
+    /// its items, so a test taps them here, wired to this view's own selection and Project setup).
+    private let inlineSwitcher: Bool
+
+    /// `segment` and `feed` are for the screenshot tour and the tests; the app always opens Sessions over the replica.
+    init(
+        replica: WorkbenchReplicaModel,
+        writer: BoardWriter,
+        workbenchID: Int64,
+        segment: Segment = .sessions,
+        feed: WatchmanFeedSource? = nil,
+        inlineSwitcher: Bool = false
+    ) {
         self.replica = replica
         self.writer = writer
         _workbenchID = State(initialValue: workbenchID)
         _segment = State(initialValue: segment)
+        givenFeed = feed
+        self.inlineSwitcher = inlineSwitcher
+        _feed = State(initialValue: feed)
     }
 
     var body: some View {
@@ -45,6 +74,9 @@ struct WorkbenchView: View {
                     description: Text("It was removed on your tower.")
                 )
             }
+        }
+        .safeAreaInset(edge: .top) {
+            if inlineSwitcher { VStack(alignment: .leading) { switcherItems } }
         }
         .navigationBarTitleDisplayMode(.inline)
         // Another workbench, or the last automation removed, leaves no Automations segment.
@@ -68,13 +100,99 @@ struct WorkbenchView: View {
             }
         }
         .sheet(isPresented: $addingTarget) {
-            NewBoardTargetSheet(replica: replica, writer: writer, workbenchID: workbenchID)
+            NewBoardTargetSheet(replica: replica, writer: writer, images: env.activeSession.stagedImages(workbenchID: workbenchID))
         }
         .sheet(isPresented: $startingSession) {
             StartSessionSheet(workbenchID: workbenchID, target: nil, fixed: false) { openSession = SessionRoute(id: $0) }
         }
         .navigationDestination(item: $openSession) { route in
-            WorkchatView(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
+            SessionScreen(replica: replica, sessionID: route.id, store: env.store, requester: env.chatRequests)
+        }
+        .navigationDestination(isPresented: $openSetup) {
+            ProjectSetupScreen(replica: replica, workbenchID: workbenchID)
+        }
+        .task(id: workbenchID) { feed = givenFeed ?? WatchmanFeedSource(store: env.store, workbenchID: workbenchID) }
+        .closeConfirmation(
+            $closeShown,
+            current: { [closingSession] in closeConfirmation(closingSession) },
+            onConfirm: { [closingSession] item in close(closingSession, stop: item.stopsAgent) }
+        )
+        .alert("Couldn't send", isPresented: Binding(get: { sendError != nil }, set: { if !$0 { sendError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(sendError ?? "")
+        }
+        .onChange(of: env.sessionStarts.sessionToOpen(pending: replica.snapshot.pending, workbenchID: workbenchID), initial: true) {
+            openNextClose()
+        }
+        // The next queued close result waits for the screen on top to go.
+        .onChange(of: openSession) { if openSession == nil { openNextClose() } }
+    }
+
+    private func openNextClose() {
+        if let route = Self.nextCloseOpen(
+            env.sessionStarts, pending: replica.snapshot.pending, workbenchID: workbenchID,
+            open: openSession, onScreen: env.navigation.sessionScreenOnTop
+        ) {
+            openSession = route
+        }
+    }
+
+    /// One step of the list's close opens: the session to push for the next close result `workbenchID`'s list sent,
+    /// marking it handled. While the list's own push shows another session, the next result stays queued (pushing it
+    /// would replace that screen and its card); the list asks again once that screen goes.
+    static func nextCloseOpen(
+        _ starter: SessionStarter, pending: [PendingAction], workbenchID: Int64, open: SessionRoute?, onScreen: AlertDestination?
+    ) -> SessionRoute? {
+        guard let id = starter.sessionToOpen(pending: pending, workbenchID: workbenchID) else { return nil }
+        // Its own screen on top already shows the result: handled, so backing out to the list does not push it again.
+        if case let .session(_, onScreenID)? = onScreen, onScreenID == id {
+            starter.opened(id)
+            return nil
+        }
+        if let open, open.id != id { return nil }
+        let pushes = opensForClose(id, open: open, onScreen: onScreen)
+        starter.opened(id)
+        return pushes ? SessionRoute(id: id) : nil
+    }
+
+    /// Whether the list pushes `sessionID` to show how its close ended (kept, refused): not when that session is
+    /// already on screen, or a second copy would stack on it.
+    static func opensForClose(_ sessionID: Int64, open: SessionRoute?, onScreen: AlertDestination?) -> Bool {
+        if open?.id == sessionID { return false }
+        if case let .session(_, id)? = onScreen, id == sessionID { return false }
+        return true
+    }
+
+    /// A session row's actions, as its workchat builds them; nil once the session is gone.
+    private func actions(_ sessionID: Int64, now: Date) -> SessionActionsModel? {
+        SessionActionsModel.current(sessionID, snapshot: replica.snapshot, env: env, now: now)
+    }
+
+    private func closeConfirmation(_ sessionID: Int64?) -> SessionActionsModel.CloseConfirmation? {
+        sessionID.flatMap { actions($0, now: .now)?.closeConfirmation }
+    }
+
+    /// The long press on a session row.
+    private func listMenu(_ sessionID: Int64) -> [WorkchatMenuItem] {
+        actions(sessionID, now: .now).map(WorkchatModel.listMenu) ?? []
+    }
+
+    /// Close Session… on a row's long press: the confirmation as the session reads now.
+    private func askClose(_ sessionID: Int64) {
+        closingSession = sessionID
+        closeShown = closeConfirmation(sessionID)
+    }
+
+    /// The id comes from the render that showed the dialog; `stop` from the confirmation the owner tapped.
+    private func close(_ sessionID: Int64?, stop: Bool) {
+        guard let id = sessionID else { return }
+        Task {
+            do {
+                try await env.sessionStarts.close(sessionID: id, stop: stop, listWorkbenchID: workbenchID)
+            } catch {
+                sendError = BoardWriteText.sendError(error)
+            }
         }
     }
 
@@ -91,13 +209,15 @@ struct WorkbenchView: View {
         )
     }
 
+    private var switcherItems: WorkbenchSwitcherItems {
+        WorkbenchSwitcherItems(
+            workbenches: replica.snapshot.orderedWorkbenches, selection: $workbenchID, openSetup: $openSetup,
+            hasWorkbench: replica.snapshot.workbench(workbenchID) != nil)
+    }
+
     private var switcher: some View {
         Menu {
-            Picker("Workbench", selection: $workbenchID) {
-                ForEach(replica.snapshot.orderedWorkbenches) { workbench in
-                    Text(workbench.name).tag(workbench.id)
-                }
-            }
+            switcherItems
         } label: {
             HStack(spacing: Spacing.small) {
                 Text(replica.snapshot.workbench(workbenchID)?.name ?? "Workbench")
@@ -144,12 +264,19 @@ struct WorkbenchView: View {
         }
     }
 
-    /// Sessions (spec §5.5, mockup 2; #1788): one card per section, the
-    /// older fold, then the closed asks. A `ScrollView`, so each row is its own
-    /// link.
+    /// Sessions (spec §5.5, mockup 2; #1788): the Watchman's merge cards, one
+    /// card per section, the older fold, then the closed asks. A `ScrollView`,
+    /// so each row is its own link.
     private func sessions(_ menu: WorkbenchMenuModel) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
+                // A record of the workbench switched from never shows on this one.
+                let record = feed?.record.flatMap { $0.workbenchID == menu.id ? $0 : nil }
+                let merges = WatchmanMergeRow.rows(record, taps: env.watchmanChat.taps)
+                if !merges.isEmpty {
+                    let client = env.watchmanChat
+                    WatchmanMergeCards(rows: merges) { params in Task { await client.tap(params) } }
+                }
                 if !menu.unattachedAsks.isEmpty {
                     SectionHeader("Asks", count: menu.unattachedAsks.count, tone: .waitingForYou)
                     WaitingStack(asks: menu.unattachedAsks)
@@ -159,11 +286,11 @@ struct WorkbenchView: View {
                 }
                 ForEach(menu.sections) { section in
                     SectionHeader(section.title, count: section.rows.count, tone: section.tone)
-                    SessionCard(rows: section.rows)
+                    SessionCard(rows: section.rows, menu: listMenu) { askClose($0) }
                 }
                 if let older = menu.olderLabel {
                     DisclosureGroup(older, isExpanded: $showOlder) {
-                        SessionCard(rows: menu.older)
+                        SessionCard(rows: menu.older, menu: listMenu) { askClose($0) }
                     }
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -199,9 +326,11 @@ struct WorkbenchView: View {
 
 /// A section's sessions on one card (mockup 2): the state mark, the title,
 /// the Mac's caption and the time, rows split by hairlines; each opens its
-/// workchat.
+/// workchat; a long press offers what `menu` gives the row (Close Session…).
 private struct SessionCard: View {
     let rows: [SessionRowModel]
+    let menu: (Int64) -> [WorkchatMenuItem]
+    let onClose: (Int64) -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -213,8 +342,37 @@ private struct SessionCard: View {
                     PhoneStateRow(icon: row.icon, title: row.title, metaItems: row.panelMetaItems, time: row.time)
                 }
                 .buttonStyle(.plain)
+                .contextMenu {
+                    ForEach(menu(row.id), id: \.self) { item in
+                        Button(item.title, systemImage: item.systemImage, role: item.isDestructive ? .destructive : nil) {
+                            if item == .close { onClose(row.id) }
+                        }
+                    }
+                }
             }
         }
         .card(padding: PhoneStateRow.plateInsets)
+    }
+}
+
+/// The switcher menu's items: the workbench list, then Project Setup… for the current workbench (the gear on the
+/// Watchman segment went with the segment, #3058).
+struct WorkbenchSwitcherItems: View {
+    static let projectSetupItem = "Project Setup…"
+
+    let workbenches: [Workbench]
+    @Binding var selection: Int64
+    @Binding var openSetup: Bool
+    let hasWorkbench: Bool
+
+    var body: some View {
+        Picker("Workbench", selection: $selection) {
+            ForEach(workbenches) { workbench in
+                Text(workbench.name).tag(workbench.id)
+            }
+        }
+        Divider()
+        Button(Self.projectSetupItem, systemImage: "gearshape") { openSetup = true }
+            .disabled(!hasWorkbench)
     }
 }

@@ -97,6 +97,7 @@ final class LiveSlack01GuardTests: XCTestCase {
         "IdeaChatSurface.swift": "Discuss-an-idea chat, never mined",
         "DatabaseManager.swift": "table list of the database",
         "LearnQueries.swift": "an existence signal, no text",
+        "SecretaryProfileQueries.swift": "MAX(id) for a new workspace row's ideas chat floor, a number with no text",
         "ChatModels.swift": "row types and comments",
         "CodeQuestionContext.swift": "comment only",
         "MeetingChatSurface.swift": "meeting chat surface wiring",
@@ -109,7 +110,13 @@ final class LiveSlack01GuardTests: XCTestCase {
         // Reads its own `inbox_tuning` conversations' titles for the picker (the
         // composed `ai query` child writes the title); never Live Slack
         // (claude.ai connectors and Codex apps are main-surface only).
-        "InboxTuningChatSurface.swift": "Inbox Tune chat, its own conversations' titles for the picker"
+        "InboxTuningChatSurface.swift": "Inbox Tune chat, its own conversations' titles for the picker",
+        // The goal chat's id and which messages are Watchman's notes (ids and
+        // `client_key` only, never message text); the panel only names the column.
+        "WatchmanGoalQueries.swift": "the goal chat's id and Watchman's note keys, no text",
+        "WatchmanGoalPanel.swift": "comment only",
+        "BrowserIdentity.swift": "a chat's type and binding by id, to decide whether it may have a browser; no message text",
+        "BrowserHost.swift": "only watches the table for a deleted chat, no message text"
     ]
 
     /// A new Swift file that touches the chat tables must either apply the mark
@@ -118,7 +125,8 @@ final class LiveSlack01GuardTests: XCTestCase {
         let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let sources = tests.deletingLastPathComponent().appendingPathComponent("Sources")
         let walker = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
-        let tables = ["chat_messages", "chat_conversations", "chat_turn_steps", "chat_artifacts"]
+        let tables = ["chat_messages", "chat_conversations", "chat_turn_steps", "chat_artifacts",
+                      "chat_turn_helpers", "chat_turn_helper_events"]
         var unknown: [String] = []
         var seen: Set<String> = []
         for case let url as URL in walker where url.pathExtension == "swift" {

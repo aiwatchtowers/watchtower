@@ -23,6 +23,25 @@ var credentialMarkers = []string{
 	"find-generic-password",
 }
 
+// markerExemptions lists, per exact module-relative path, the markers that
+// file may name. Only the agent browser's Keychain reader may name
+// find-generic-password (it reads a browser's Safe Storage key for the cookie
+// import; owner approved in ask #2441), and TestPlanUsage01_BrowserKeychainServicesOnly
+// pins that file to literal browser services. Every Claude marker stays banned
+// everywhere.
+var markerExemptions = map[string][]string{
+	browserKeychainFile: {"find-generic-password"},
+}
+
+func markerExempt(rel, marker string) bool {
+	for _, m := range markerExemptions[rel] {
+		if m == marker {
+			return true
+		}
+	}
+	return false
+}
+
 // credentialMarkerHits reports "path: marker" for every non-test .go file
 // under root and every .swift file under root/swiftDirs that contains a
 // marker. Directories named testdata, node_modules or vendor, or starting with
@@ -58,9 +77,10 @@ func credentialMarkerHits(root string, swiftDirs []string) ([]string, error) {
 			if err != nil {
 				return err
 			}
+			slashRel := filepath.ToSlash(rel)
 			for _, m := range credentialMarkers {
-				if strings.Contains(string(b), m) {
-					hits = append(hits, filepath.ToSlash(rel)+": "+m)
+				if strings.Contains(string(b), m) && !markerExempt(slashRel, m) {
+					hits = append(hits, slashRel+": "+m)
 				}
 			}
 			return nil
@@ -111,6 +131,10 @@ func TestPlanUsage01_NoClaudeCredentialReader(t *testing.T) {
 		"WatchtowerDesktop/Sources/.build/x.swift": all,
 		"WatchtowerDesktop/Sources/vendor/v.swift": all,
 		"WatchtowerDesktop/Sources/App/notes.txt":  all,
+		// The exemption covers this exact path and only find-generic-password.
+		"internal/agentbrowser/keychain.go":   all,
+		"internal/agentbrowser/other.go":      "package agentbrowser // find-generic-password",
+		"x/internal/agentbrowser/keychain.go": "package agentbrowser // find-generic-password",
 	} {
 		p := filepath.Join(synthetic, filepath.FromSlash(rel))
 		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o700))
@@ -118,9 +142,17 @@ func TestPlanUsage01_NoClaudeCredentialReader(t *testing.T) {
 	}
 	hits, err := credentialMarkerHits(synthetic, []string{"WatchtowerDesktop/Sources"})
 	require.NoError(t, err)
-	want := []string{"WatchtowerDesktop/Sources/App/a.swift: find-generic-password", "tools/t.go: api/oauth/usage"}
+	want := []string{
+		"WatchtowerDesktop/Sources/App/a.swift: find-generic-password",
+		"tools/t.go: api/oauth/usage",
+		"internal/agentbrowser/other.go: find-generic-password",
+		"x/internal/agentbrowser/keychain.go: find-generic-password",
+	}
 	for _, m := range credentialMarkers {
 		want = append(want, "internal/a/a.go: "+m)
+		if m != "find-generic-password" {
+			want = append(want, "internal/agentbrowser/keychain.go: "+m)
+		}
 	}
 	sort.Strings(want)
 	require.Equal(t, want, hits, "the scan must see every marker in ordinary source and nothing in skipped places")

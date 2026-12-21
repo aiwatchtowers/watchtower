@@ -1,19 +1,6 @@
 import SwiftUI
 import WatchtowerCore
 
-/// The Settings window's tabs. `AppState.settingsTab` holds the selection so
-/// an in-app link can open Settings on a given tab.
-enum SettingsTab: Hashable {
-    case general, connections, features, meetings, system, mobile, profile
-}
-
-/// A section inside a Settings tab that an in-app link can scroll to.
-enum SettingsAnchor: Hashable {
-    case instructions
-    /// Profile → Watchman (Home's Watchman tile Turn On).
-    case watchman
-}
-
 struct SettingsView: View {
     @Environment(AppState.self) private var appState
 

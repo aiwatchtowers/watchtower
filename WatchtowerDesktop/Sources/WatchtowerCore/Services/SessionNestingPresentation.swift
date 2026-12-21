@@ -58,6 +58,14 @@ package enum SessionNestingPresentation {
         return folders.folder(folderID)?.name
     }
 
+    /// The folder chip's name on a bench of one folder: the folder path's
+    /// last component, the workbench's name for an empty or root path.
+    package static func homeFolderName(folderPath: String, fallback: String) -> String {
+        let trimmed = folderPath.hasSuffix("/") ? String(folderPath.dropLast()) : folderPath
+        let last = (trimmed as NSString).lastPathComponent
+        return last.isEmpty || last == "/" ? fallback : last
+    }
+
     /// A child's session strip (§6.5): `📁 hub › ⑂ export-api › ⎇
     /// wt/export-api ●`; `worktree` nil for a session in its folder, `●`
     /// only while the branch has uncommitted changes.

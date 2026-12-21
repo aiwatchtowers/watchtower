@@ -39,6 +39,7 @@ struct ActionStripView: View {
                     makeTuneChat: { folderID in try await appState.makeInboxTuningChat(folderID: folderID) },
                     onOpenAutomationRun: { runID in appState.openAutomationRun(runID: runID) },
                     onOpenAutomation: { id in appState.openAutomationRun(automationID: id, runID: nil) },
+                    onOpenBrowserPanel: { appState.openBrowserPanel(for: $0) },
                     onCardAction: { command in Task { await appState.perform(command) } },
                     dayPane: { dayPane($0, vm: vm) },
                     ideas: appState.ideasViewModel,
@@ -70,6 +71,12 @@ struct ActionStripView: View {
                     artifactMenu: appState.inboxArtifactMenu,
                     onReadWatchmanStatus: { await appState.watchmanCenter?.load() },
                     watchmanJournal: appState.watchmanJournal,
+                    watchmanPullRequestURL: { [weak workbenches = appState.workbenchesViewModel] folder, number in
+                        workbenches?.pullRequestURL(folder: folder, number: number)
+                    },
+                    onLoadMergeRepositories: { [weak workbenches = appState.workbenchesViewModel] merges in
+                        await workbenches?.loadMergeRepositories(merges)
+                    },
                     watchmanDaemon: appState.watchmanCenter?.daemon ?? .unknown,
                     watchmanLearning: appState.watchmanCenter?.lastStatus?.learningPercents ?? [:],
                     onOpenAISettings: {
@@ -202,6 +209,8 @@ struct ActionStripActionsView: View {
     var onOpenAutomationRun: ((Int64) -> Void)?
     /// The Automation segment's **Open in Automations** (an automation id); nil (tests) hides it.
     var onOpenAutomation: ((Int64) -> Void)?
+    /// A `browser_signin` card's **Open the panel**; nil (tests) hides it.
+    var onOpenBrowserPanel: ((AgentAction) -> Void)?
     /// A press on a card's buttons (`InboxCardCommand`).
     var onCardAction: (InboxCardCommand) -> Void = { _ in }
     /// The Your day card's pane (`ActionStripView.dayPane`); nil shows its title.
@@ -257,6 +266,10 @@ struct ActionStripActionsView: View {
     var onReadWatchmanStatus: () async -> Void = {}
     /// The Watchman entry's journal (spec 2026-11-16 §10); nil before the database opens.
     var watchmanJournal: WatchmanJournalViewModel?
+    /// A merge card's Open PR from its checkout's `origin` (#3058).
+    var watchmanPullRequestURL: (_ folder: String, _ number: Int) -> URL? = { _, _ in nil }
+    /// Reads the `origin` of each merge card's folder once.
+    var onLoadMergeRepositories: ([WatchmanOwnerMerge]) async -> Void = { _ in }
     /// `watchman status`'s `daemon_running`.
     var watchmanDaemon: WatchmanDaemonState = .unknown
     /// `watchman status`'s learning percent of each workbench still learning.
@@ -274,7 +287,7 @@ struct ActionStripActionsView: View {
     /// settable at init so a design shot can open it.
     @State var tuneOpen = false
     @State private var newIdea = InboxNewIdeaDraft()
-    @Environment(\.markdownNavScreens) private var navScreens
+    @Environment(\.inboxCardNavScreens) private var navScreens
     @State private var backfillRange = InboxIdeaBackfillRange(from: Date(), to: Date())
     /// Proposals whose recipe card's **Edit…** was pressed: Needs approval
     /// draws their native card, with its argument editor, in its place.
@@ -568,7 +581,9 @@ struct ActionStripActionsView: View {
         case let .builtinNotice(notice)?: pane(.builtinNotice(notice))
         case .watchman?:
             if let watchmanJournal {
-                WatchmanJournalView(model: watchmanJournal, readStatus: onReadWatchmanStatus)
+                WatchmanJournalView(model: watchmanJournal, readStatus: onReadWatchmanStatus,
+                                    pullRequestURL: watchmanPullRequestURL,
+                                    loadRepositories: onLoadMergeRepositories)
                     .onChange(of: watchmanDaemon, initial: true) { _, daemon in
                         watchmanJournal.daemon = daemon
                     }
@@ -848,6 +863,7 @@ struct ActionStripActionsView: View {
             onOpen: onOpen,
             onApproveEdited: { patch in Task { await vm.approve(action.id, shownArgs: action.argsJSON, patch: patch) } },
             onApproveAlways: { Task { await vm.approveAlways(action.id, shownArgs: action.argsJSON) } },
+            onOpenBrowserPanel: onOpenBrowserPanel,
             workbenchName: { [names = vm.workbenchNames] in names[$0] },
             onReconnectSlack: onReconnectSlack,
             reconnectSlackWait: reconnectSlackWait,

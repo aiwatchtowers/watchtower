@@ -50,15 +50,38 @@ package struct ChatQueryPersist: Equatable, Sendable {
     /// CLI refuses the turn (reason `stale_retry`, nothing written) when a
     /// newer reply is in the conversation once it holds the turn lock.
     package let expectReply: Int64?
+    /// The surface's flags after `--compose` (`ChatSurfaceSpec.composeArgs`).
+    package let composeArgs: [String]
+    /// `--attachment <id>` per id: the draft's pending files the turn links to
+    /// its owner message (only ids on argv, CHAT-04); empty adds no flag.
+    package let attachmentIDs: [Int64]
+    /// `--edit <id>` (with `compose`, a Watchman goal chat, #3014 D4b): the owner message this turn replaces with
+    /// `ownerText` (on stdin, never argv); the CLI refuses an id off the active path (`stale_retry`, nothing written).
+    package let edit: Int64?
+    /// `--regenerate <id>` (with `compose`): the reply this turn replaces with a new one under the same owner, no
+    /// `ownerText`. `edit`, `regenerate` and `expectReply` are mutually exclusive (the CLI refuses two).
+    package let regenerate: Int64?
 
     package init(
-        conversationID: Int64, turnID: String, ownerText: String?, compose: String? = nil, expectReply: Int64? = nil
+        conversationID: Int64,
+        turnID: String,
+        ownerText: String?,
+        compose: String? = nil,
+        expectReply: Int64? = nil,
+        composeArgs: [String] = [],
+        attachmentIDs: [Int64] = [],
+        edit: Int64? = nil,
+        regenerate: Int64? = nil
     ) {
         self.conversationID = conversationID
         self.turnID = turnID
         self.ownerText = ownerText
         self.compose = compose
         self.expectReply = expectReply
+        self.composeArgs = composeArgs
+        self.attachmentIDs = attachmentIDs
+        self.edit = edit
+        self.regenerate = regenerate
     }
 }
 

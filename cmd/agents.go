@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -24,8 +25,13 @@ var (
 	flagAgentsWorkbench int64
 	flagAgentsJSON      bool
 	flagAgentsAgent     string
+	flagAgentsBy        string
 	// agentsClaudeDir is a test seam; ~/.claude, never CLAUDE_CONFIG_DIR.
 	agentsClaudeDir = agentlog.DefaultClaudeDir
+	// agentsHistoryNow is `agents history`'s clock, a test seam.
+	agentsHistoryNow = time.Now
+	// agentsHistoryZone is the zone of its days, weeks and months, a test seam.
+	agentsHistoryZone = func() *time.Location { return time.Local }
 )
 
 func init() {
@@ -50,6 +56,13 @@ func init() {
 	report.MarkFlagsMutuallyExclusive("since", "days")
 	_ = report.MarkFlagRequired("workbench")
 	agentsCmd.AddCommand(report)
+	history := &cobra.Command{Use: "history", Short: "Agent spend per day, week or month, with the tuning markers", RunE: runAgentsHistory}
+	history.Flags().Int64Var(&flagAgentsWorkbench, "workbench", 0, "workbench id (0 = every workbench)")
+	history.Flags().StringVar(&flagAgentsBy, "by", "", "bucket: day (30), week (26, from Monday) or month (12)")
+	history.Flags().StringVar(&flagAgentsAgent, "agent", agentreport.AgentAll, "the agent's sessions only: all, claude or codex")
+	history.Flags().BoolVar(&flagAgentsJSON, "json", false, "print JSON")
+	_ = history.MarkFlagRequired("by")
+	agentsCmd.AddCommand(history)
 	rootCmd.AddCommand(agentsCmd)
 }
 
@@ -133,7 +146,7 @@ func runAgentsEnable(cmd *cobra.Command, _ []string) error {
 
 // enableAgentAnalytics turns analytics on for a workbench and runs the
 // one-time move of the analytics rows out of watchtower.db (#849); the daemon
-// imports the history. `agents enable` and `watchman learn --start` share it.
+// imports the history.
 func enableAgentAnalytics(cmd *cobra.Command, database *db.DB, al *agentlogdb.DB, alPath string, workbenchID int64) error {
 	if err := database.SetWorkbenchAgentAnalytics(workbenchID, true); err != nil {
 		return err
@@ -284,7 +297,8 @@ func runAgentsReport(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	ov, det, err := agentsReportValue(cfg, flagAgentsWorkbench, since, now, flagAgentsSession, flagAgentsAgent)
+	// Only the JSON carries the spend block; the plain text never prints it.
+	ov, det, err := agentsReportValue(cfg, flagAgentsWorkbench, since, now, flagAgentsSession, flagAgentsAgent, flagAgentsJSON)
 	if err != nil {
 		return err
 	}
@@ -308,24 +322,93 @@ func runAgentsReport(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
+// runAgentsHistory prints the agents' spend per bucket in the local zone.
+// It reads only: no move of the analytics rows, no rollup (the daemon
+// writes the daily tables), so a finished day the daemon has not rolled up
+// yet shows as empty until it does.
+func runAgentsHistory(cmd *cobra.Command, _ []string) error {
+	cfg, err := workspaceConfigFromFlags()
+	if err != nil {
+		return err
+	}
+	database, al, _, err := openAgentsDBs(cfg)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	defer al.Close()
+	h, err := agentreport.BuildHistory(database, al, flagAgentsWorkbench, flagAgentsBy, flagAgentsAgent, agentsHistoryNow(), agentsHistoryZone())
+	if err != nil {
+		return err
+	}
+	out := cmd.OutOrStdout()
+	if flagAgentsJSON {
+		return writeJSON(out, h)
+	}
+	for _, b := range h.Buckets {
+		c := b.Cost
+		fmt.Fprintf(out, "%s  %d sessions  $%.2f", b.Start, b.Sessions, c.Work+c.Instructions+c.Tooling+c.Output+c.NotMeasured)
+		if b.OwnAIUSD != nil {
+			fmt.Fprintf(out, "  own AI $%.2f", *b.OwnAIUSD)
+		}
+		fmt.Fprintln(out)
+	}
+	return nil
+}
+
 // agentsReportValue is `agents report`'s value: one session's detail when
 // session is set, else the workbench's overview from since (zero = the whole
-// retention) for agent (all, claude or codex). The tuning session's report reads
-// (tuningDeps) call it too, so both read the same JSON.
-func agentsReportValue(cfg *config.Config, wb int64, since, now time.Time, session, agent string) (*agentreport.Overview, *agentreport.SessionDetail, error) {
-	lang := agentreport.LangOf(cfg.Digest.Language)
+// retention) for agent (all, claude or codex), over the workspace's database;
+// spend says whether the overview gets its spend block (AddSpend).
+func agentsReportValue(cfg *config.Config, wb int64, since, now time.Time, session, agent string, spend bool) (*agentreport.Overview, *agentreport.SessionDetail, error) {
 	database, al, _, err := openAgentsDBs(cfg)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer database.Close()
 	defer al.Close()
+	return agentsReportFrom(cfg, database, al, wb, since, now, session, agent, spend)
+}
+
+// agentsReportOn is agentsReportValue over database — a handle the caller
+// already holds, opened from any path (`mcp --db-path`) — and the agent
+// analytics file at alPath, which the caller derives from the same logical
+// path it opened (agentlogdb.PathFor), as `agents report` does from the
+// configured one. The tuning session's report reads (tuningDeps) call it
+// with their tool's own database, so both read the same JSON from the same
+// files. It always adds the spend block: get_agent_report returns every
+// section, spend included, when none is asked.
+func agentsReportOn(cfg *config.Config, database *db.DB, alPath string, wb int64, since, now time.Time, session, agent string) (*agentreport.Overview, *agentreport.SessionDetail, error) {
+	al, err := agentlogdb.Open(alPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer al.Close()
+	return agentsReportFrom(cfg, database, al, wb, since, now, session, agent, true)
+}
+
+// agentsReportFrom builds the report; spend adds the overview's spend block,
+// whose reads (8 weeks of events, every workbench's cost, llm_calls) only the
+// paths that emit it pay for, and whose failure only they see.
+func agentsReportFrom(cfg *config.Config, database *db.DB, al *agentlogdb.DB, wb int64, since, now time.Time, session, agent string, spend bool) (*agentreport.Overview, *agentreport.SessionDetail, error) {
+	lang := agentreport.LangOf(cfg.Digest.Language)
 	if session != "" {
 		det, err := agentreport.BuildSession(database, al, wb, session, now, lang)
 		return nil, det, err
 	}
 	ov, err := agentreport.BuildOverview(database, al, wb, since, now, lang, agent)
-	return ov, nil, err
+	if err != nil {
+		return nil, nil, err
+	}
+	if !spend {
+		return ov, nil, nil
+	}
+	// The spend block is the report's own (the coach's overviews skip it);
+	// its weeks and the own-AI cutoff follow the owner's local midnight.
+	if err := ov.AddSpend(context.Background(), database, al, since, now, time.Local); err != nil {
+		return nil, nil, err
+	}
+	return ov, nil, nil
 }
 
 func reportDur(ms int64) string {

@@ -340,6 +340,9 @@ package struct SpecReviewRow: FetchableRecord, Equatable, Sendable {
     package var attempt: Int
     package var result: SpecReviewResult?
     package var resultUnreadable: Bool
+    /// Which stored result this row read (the hash of its JSON, this
+    /// process only): a re-run that stores another result changes it.
+    package var resultFingerprint: Int
     /// The author loop (migration 00160): who drives it, the round, the open
     /// items, the ledger and why it ended. Malformed JSON reads as `[]` with
     /// `loopUnreadable` set.
@@ -365,6 +368,7 @@ package struct SpecReviewRow: FetchableRecord, Equatable, Sendable {
         dropped = row["dropped"]
         attempt = row["attempt"]
         let json: String = row["result"]
+        resultFingerprint = json.hashValue
         if json.isEmpty {
             result = nil
             resultUnreadable = false

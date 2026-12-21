@@ -4,7 +4,7 @@ import WatchtowerCore
 /// One instruction field: an optional grey global text above, the editable
 /// text with its `n / limit` counter and Save, and the pointer to the
 /// coach, which now makes the suggestions (#1120). Shared by Settings → System and the workbench's
-/// Agent Settings; the owner of the view holds the draft and does the CLI call.
+/// Project setup; the owner of the view holds the draft and does the CLI call.
 struct InstructionFieldBlock: View {
     let title: String
     let caption: String

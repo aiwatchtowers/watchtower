@@ -14,6 +14,7 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	"watchtower/internal/gittest"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/secure"
 	"watchtower/internal/hub/state"
@@ -29,6 +30,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
 		os.Exit(1)
 	}
+	gittest.DisableBackgroundGit() // watchman_test.go makes repositories
 	os.Exit(m.Run())
 }
 
@@ -119,6 +121,7 @@ func newEnv(t *testing.T) *env {
 		DesktopHost:     func() bool { return e.desktop },
 		Clipboard:       func(s string) error { e.clip = append(e.clip, s); return nil },
 		WakeAutomations: func() { e.woken++ },
+		SessionClose:    func(context.Context, CloseRequest) (CloseResult, error) { return CloseResult{}, nil },
 	})
 	return e
 }

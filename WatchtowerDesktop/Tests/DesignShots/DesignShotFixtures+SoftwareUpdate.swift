@@ -12,7 +12,8 @@ enum SoftwareUpdateShotFixtures {
         [
             shot("update-window-available", minimum: nil),
             shot("update-window-required", minimum: "0.30.0"),
-            shot("update-window-required-downloading", minimum: "0.30.0", then: .downloading(progress: 0.4)),
+            shot("update-window-required-downloading", minimum: "0.30.0",
+                 then: .downloading(progress: 0.4, received: 60_150_000, expected: 120_300_000)),
             shot("update-window-required-error", minimum: "0.30.0",
                  then: .error("Download failed: The network connection was lost.")),
             shot("update-window-required-ready", minimum: "0.30.0",

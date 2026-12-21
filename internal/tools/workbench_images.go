@@ -79,6 +79,23 @@ func (in *ingestedImages) attach(tx *sql.Tx, workbenchID, targetID int64, paths 
 	return nil
 }
 
+// IngestTargetImages is ingestImages for the hub's board_target_create (images
+// sent from the phone): call it before the write transaction, Attach inside
+// it, and Undo when it failed.
+func IngestTargetImages(d *db.DB, store workbenchfiles.Store, workbenchID int64, paths []string) (*ingestedImages, error) {
+	return ingestImages(d, store, workbenchID, paths)
+}
+
+// Attach is attach: see IngestTargetImages.
+func (in *ingestedImages) Attach(tx *sql.Tx, workbenchID, targetID int64, paths []string) error {
+	return in.attach(tx, workbenchID, targetID, paths)
+}
+
+// Undo is undo: see IngestTargetImages.
+func (in *ingestedImages) Undo(d *db.DB, workbenchID int64, writeErr error) error {
+	return in.undo(d, workbenchID, writeErr)
+}
+
 // undo removes, after the write failed with writeErr, the copies this call
 // created that no row names — never a copy it merely reused, which another
 // session may be attaching right now. It returns the error to report:

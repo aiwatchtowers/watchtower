@@ -24,6 +24,8 @@ extension ChatToolCatalog {
             return arg("key").map { "Proposing an update to \($0)" } ?? "Proposing a Jira issue update"
         case "create_idea":
             return "Saving an idea"
+        case "artifact_edit":
+            return "Updating an artifact"
         case "create_track":
             return arg("text").map { "Proposing a track: \($0)" } ?? "Proposing a track"
         case "dismiss_tracks":
@@ -67,6 +69,7 @@ extension ChatToolCatalog {
         case "assign_linear_issue": return "person.crop.circle.badge.plus"
         case "update_linear_issue": return "square.and.pencil"
         case "create_idea": return "lightbulb"
+        case "artifact_edit": return "doc.badge.gearshape"
         case "create_track": return "binoculars"
         case "dismiss_tracks": return "archivebox"
         case "remind_me": return "alarm"

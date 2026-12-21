@@ -2,6 +2,7 @@
   "seed": [
     "INSERT INTO workspace (id, name, inbox_last_processed_ts) VALUES ('T1', 'acme', 1794816000)",
     "INSERT INTO channels (id, name, type) VALUES ('C1', 'general', 'public')",
+    "INSERT INTO orchestrator_now (workbench_id, body, trigger, built_at) VALUES (1, 'Now', 'ask_opened', '2026-12-10T12:00:00Z')",
     "INSERT INTO digests (id, channel_id, period_from, period_to, type, summary, model) VALUES (5, 'C1', 1, 2, 'channel', 's', 'm')",
     "INSERT INTO decision_reads (digest_id, decision_idx) VALUES (5, 0)",
     "INSERT INTO user_analyses (user_id, period_from, period_to) VALUES ('U1', 1, 2)",
@@ -54,6 +55,7 @@
         "CAST(inbox_last_processed_ts AS INTEGER)": 0
       }
     ],
+    "orchestrator_now": [],
     "projects": [
       {
         "id": 1

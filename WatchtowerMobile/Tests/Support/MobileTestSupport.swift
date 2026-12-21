@@ -4,6 +4,7 @@ import GRDB
 import Observation
 import os
 import WatchtowerE2ETesting
+import WatchtowerHostedRelay
 import WatchtowerSync
 import XCTest
 @testable import WatchtowerMobile
@@ -140,6 +141,18 @@ extension XCTestCase {
         }
     }
 
+    /// Ends `session` before a test opens another one on the same replica,
+    /// with the waits of `AppRoot.performRouteMove` that reach the replica,
+    /// in its order. `stop()` alone leaves its
+    /// background writes running, and the replica has no busy timeout: a
+    /// write of the new session then fails with "database is locked".
+    @MainActor
+    func endBeforeReopening(_ session: HubSession) async {
+        await session.waitForFetches()
+        await session.shutDown()
+        session.closeDatabases()
+    }
+
     /// `reader` was closed (#216): a read fails as on a closed connection,
     /// not with the disk I/O error of one left open on deleted files.
     func assertClosed(_ reader: (any DatabaseReader)?, file: StaticString = #filePath, line: UInt = #line) {
@@ -165,31 +178,29 @@ extension XCTestCase {
         await clock.untilParked()
     }
 
-    /// `poll`, bounded: at most `maxYields` yields (no wall clock), then the test fails instead of hanging.
+    /// `poll`, bounded, so a condition that never holds fails the test instead of hanging it: `awaitBounded`
+    /// on the main actor, then `XCTFail(message)` and a thrown `CancellationError` when it ran out.
     @MainActor
     func pollBounded(
         _ condition: () -> Bool,
         _ message: @autoclosure () -> String = "condition not met",
         maxYields: Int = 100_000,
+        maxSleeps: Int = pollMaxSleeps,
+        sleep: () async -> Void = pollSleepStep,
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws {
-        for _ in 0..<maxYields {
-            if condition() { return }
-            await Task.yield()
-        }
-        if !condition() {
-            XCTFail(message(), file: file, line: line)
-            throw CancellationError()
-        }
+        if await awaitBounded(maxYields: maxYields, maxSleeps: maxSleeps, sleep: sleep, until: condition) { return }
+        XCTFail(message(), file: file, line: line)
+        throw CancellationError()
     }
 
     /// Yields the main actor until `condition` holds: the environment's
     /// bootstrap and the observations deliver asynchronously (main-queue
     /// jobs queued before each yield run first), so tests must yield to let
-    /// them land. No wall-clock cap: a condition that never holds hangs the
-    /// run until the CI step's timeout (the phone suite has no per-test
-    /// watchdog). `message`, `file` and `line` are unused, kept so the call
+    /// them land. No cap of its own: a condition that never holds hangs the
+    /// test until `make mobile-test`'s per-test limit (`MOBILE_TEST_LIMIT`)
+    /// fails it, and a run without that limit until the CI step's timeout. `message`, `file` and `line` are unused, kept so the call
     /// sites still name what they wait for.
     @MainActor
     func poll(
@@ -256,7 +267,7 @@ enum TestPhone {
         try ReplicaStore(path: path, opener: opener(pairing), observesSuspension: observesSuspension)
     }
 
-    private static func opener(_ pairing: Pairing) throws -> EnvelopeReplicaOpener {
+    static func opener(_ pairing: Pairing) throws -> EnvelopeReplicaOpener {
         let keys = try keys(pairing)
         return EnvelopeReplicaOpener(hubID: keys.hubID, deviceID: try keys.store.identity().deviceID, keys: keys.store)
     }
@@ -522,4 +533,177 @@ func untilCancelled() async {
 func sleepUntilCancelled() async throws {
     await untilCancelled()
     throw CancellationError()
+}
+
+/// The demo replica with its hub: what a test saves or deletes through
+/// `hub` reaches `store` at the next `sync()` (board #2713, the kept chats).
+struct DemoReplica {
+    let store: ReplicaStore
+    let hub: SecureTransport
+    let hydrator: ReplicaHydrator
+
+    /// `opener` nil is the demo phone's own; a `SpyOpener` counts and refuses opens. `keptChatsClock` nil is the
+    /// real clock.
+    @MainActor
+    static func make(
+        _ test: XCTestCase, now: Date, opener: (any ReplicaOpening)? = nil, keptChatsClock: (@Sendable () -> Date)? = nil
+    ) async throws -> Self {
+        let store: ReplicaStore
+        if opener != nil || keptChatsClock != nil {
+            store = try ReplicaStore(
+                path: test.makeReplicaPath(), opener: opener ?? TestPhone.opener(.demo), keptChatsClock: keptChatsClock ?? Date.init)
+        } else {
+            store = try test.makePoolStore(.demo)
+        }
+        let transport = InMemoryCloudTransport()
+        let hub = TestPhone.hub(over: transport, .demo)
+        try await DemoSeed.load(into: hub, now: now)
+        let replica = Self(store: store, hub: hub, hydrator: ReplicaHydrator(transport: transport, store: store))
+        try await replica.sync()
+        return replica
+    }
+
+    func sync() async throws {
+        _ = try await hydrator.hydrateOnce()
+    }
+
+    /// The hub deletes a chat's record; its kept copy stays.
+    func deleteChat(_ recordName: String) async throws {
+        try await hub.delete(recordNames: [recordName], in: .data)
+        try await sync()
+    }
+
+    /// The hub writes session 11's chat as a cold open's tail: only `e5`, the rest counted, `partial` set.
+    func sendPartialChat(now: Date) async throws {
+        var json = DemoSeed.sessionChatPayload(now: now)
+        let entries = json["entries"] as? [[String: Any]] ?? []
+        json["entries"] = Array(entries.suffix(1))
+        json["entries_more"] = entries.count - 1
+        json["partial"] = true
+        try await hub.save([DemoSeed.record(kind: .sessionChat, id: 11, json: json, modifiedAt: now)])
+        try await sync()
+    }
+
+    /// The hub writes session 11's chat again with one more entry (`e6`).
+    func resendChat(now: Date) async throws {
+        var json = DemoSeed.sessionChatPayload(now: now)
+        let added: [String: Any] = ["id": "e6", "kind": "agent", "at": DemoSeed.JSON.stamp(now), "text": "Tests pass."]
+        json["entries"] = (json["entries"] as? [[String: Any]] ?? []) + [added]
+        try await hub.save([DemoSeed.record(kind: .sessionChat, id: 11, json: json, modifiedAt: now)])
+        try await sync()
+    }
+}
+
+/// The demo phone's opener, counting the opens of each wire name and refusing those of `refused` as an epoch whose
+/// keys were dropped does (`SecureTransportError.keysUnavailable`).
+final class SpyOpener: ReplicaOpening, @unchecked Sendable {
+    private let wrapped: any ReplicaOpening
+    private let lock = NSLock()
+    private var opens: [String: Int] = [:]
+    private var refused: Set<String> = []
+
+    init() throws {
+        let keys = try TestPhone.keys(.demo)
+        wrapped = EnvelopeReplicaOpener(hubID: keys.hubID, deviceID: try keys.store.identity().deviceID, keys: keys.store)
+    }
+
+    func opens(of wireName: String) -> Int { lock.withLock { opens[wireName] ?? 0 } }
+    func dropKeys(of wireName: String) { lock.withLock { _ = refused.insert(wireName) } }
+
+    func verify(wireName: String, envelope: Data) throws -> EnvelopeHeader {
+        try wrapped.verify(wireName: wireName, envelope: envelope)
+    }
+
+    func open(wireName: String, envelope: Data) throws -> InnerFrame {
+        let refuse = lock.withLock {
+            opens[wireName, default: 0] += 1
+            return refused.contains(wireName)
+        }
+        if refuse { throw SecureTransportError.keysUnavailable }
+        return try wrapped.open(wireName: wireName, envelope: envelope)
+    }
+
+    func fixedName(_ wireName: String) -> (kind: String, plainName: String)? { wrapped.fixedName(wireName) }
+
+    func openOwnRelay(wireName: String, envelope: Data) throws -> InnerFrame {
+        try wrapped.openOwnRelay(wireName: wireName, envelope: envelope)
+    }
+
+    func openKeybox(wireName: String, envelope: Data) throws -> Keybox {
+        try wrapped.openKeybox(wireName: wireName, envelope: envelope)
+    }
+}
+
+extension ReplicaStore {
+    /// The wire name a chat's kept copy is bound to.
+    func keptWireName(_ recordName: String) throws -> String? {
+        try reader.read { try String.fetchOne($0, sql: "SELECT wire_name FROM kept_chats WHERE record_name = ?", arguments: [recordName]) }
+    }
+
+    /// Drops a chat's kept copy, so the screen has nothing to fall back to.
+    func dropKept(_ recordName: String) async throws {
+        let row = try await reader.read {
+            try Row.fetchOne($0, sql: "SELECT epoch, seq FROM kept_chats WHERE record_name = ?", arguments: [recordName])
+        }
+        let stamp = try XCTUnwrap(row, "no kept copy of \(recordName)")
+        try dropKeptChat(recordName: recordName, epoch: UInt32(stamp["epoch"] as Int64), seq: stamp["seq"])
+    }
+}
+
+extension MacReachability {
+    /// Asleep with data as old as the last contact.
+    static func asleep(lastSeen: Date) -> Self { .asleep(lastSeen: lastSeen, dataAt: lastSeen) }
+}
+
+extension HeartbeatPayload {
+    /// Acme Mac's heartbeat seen at `updatedAt`, its data from `dataAt` (the same time when nil).
+    static func stamped(_ updatedAt: Date, dataAt: Date? = nil) -> Self {
+        Self(
+            updatedAt: updatedAt, appVersion: "1", hubID: "hub", macName: "Acme Mac", flavor: .default,
+            lastPublishAt: dataAt ?? updatedAt, lastRelayAt: nil, relayBacklog: 0, accounts: [],
+            enabledAt: updatedAt, ownerUser: "", sharing: .none, dataUpdatedAt: dataAt)
+    }
+}
+
+/// A relay socket that never opens: every op goes over HTTPS.
+struct NoSocketDialer: RelaySocketDialer {
+    func dial(_ url: URL, headers: [String: String]) async throws -> any RelaySocket {
+        throw URLError(.cannotConnectToHost)
+    }
+}
+
+/// The sleeping phase's step, and how many of them `awaitBounded` takes by default. With the 100,000 yields
+/// before them (about 1.6 s on an idle machine) a condition that never holds gives up after about 15 s plus the
+/// sleeps' overshoot (measured: 18 s with 12 ms per step). `make mobile-test` fails a test at 120 s
+/// (`MOBILE_TEST_LIMIT`), so the budget stays under it on a machine four times slower (about 80 s), where the
+/// wait is also four times as patient in real time.
+let pollMaxSleeps = 1_500
+
+func pollSleepStep() async {
+    try? await Task.sleep(for: .milliseconds(10))
+}
+
+/// Waits until `condition` holds, bounded; false when it ran out. Two phases: up to `maxYields` plain yields (the
+/// fast path: work on the same actor lands within a few), then up to `maxSleeps` calls of `sleep` (by default
+/// 10 ms of real time), which give the cooperative pool and the background threads actual time: work that runs
+/// off the actor does not advance with yields, and on a slow or paused CI machine 100,000 of them ran out while
+/// the work was only slow. The second phase counts sleeps, not elapsed time, so one long pause of the process costs
+/// one step and cannot use the budget up. The condition runs on the caller's actor and is looked at once more
+/// after the last sleep. For a transport fake or another place off the main actor; tests use `pollBounded`.
+func awaitBounded(
+    maxYields: Int = 100_000,
+    maxSleeps: Int = pollMaxSleeps,
+    sleep: () async -> Void = pollSleepStep,
+    isolation: isolated (any Actor)? = #isolation,
+    until condition: () -> Bool
+) async -> Bool {
+    for _ in 0..<maxYields {
+        if condition() { return true }
+        await Task.yield()
+    }
+    for _ in 0..<maxSleeps {
+        if condition() { return true }
+        await sleep()
+    }
+    return condition()
 }

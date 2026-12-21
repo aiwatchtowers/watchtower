@@ -76,9 +76,19 @@ var cliExcludedCommands = map[string]string{
 	"code search":                  "the workbench folder's own files, not synced company data",
 	"ai query":                     "its tool reads pass the registry gate in its MCP child",
 	"workbench session-feed":       "the owner's own agent session dialog",
+	"workbench channel read":       "posts of the workbench's own agents, not source data",
 	"targets note list":            "the owner's own notes",
 	"tools call":                   "reads through the registry gate, which budgets and logs each call",
 	"chat-rules list":              "the owner's own Allow always rules (settings), not synced content",
+	"workbench claim list":         "the session agents' own coordination keys, notes and titles, no synced company data",
+	"browser open":                 "a web page the owner granted, not synced content; the agent browser audits each call itself (browser_audit)",
+	"browser read":                 "a web page the owner granted, not synced content; the agent browser audits each call itself (browser_audit)",
+	"browser act":                  "a web page the owner granted, not synced content; the agent browser audits each call itself (browser_audit)",
+	"browser eval":                 "a web page the owner granted, not synced content; the agent browser audits each call itself (browser_audit)",
+	"browser screenshot":           "a web page the owner granted, not synced content; the agent browser audits each call itself (browser_audit)",
+	"browser login":                "a web page the owner granted, not synced content; the agent browser audits each call itself (browser_audit)",
+	"browser log":                  "the agent browser's own audit rows (tool, host, bytes, ok), no synced content",
+	"workbench wakes list":         "the workbench's own session wakes (ids, titles, states, reasons), no synced company data",
 }
 
 func TestCLIAudit_ExcludedCommandsAreDecided(t *testing.T) {
@@ -149,6 +159,7 @@ var cliNoContentCommands = map[string]bool{
 	"actions trust":                   true,
 	"agents disable":                  true,
 	"agents enable":                   true,
+	"agents history":                  true,
 	"agents report":                   true,
 	"agents scan":                     true,
 	"agents stats":                    true,
@@ -161,6 +172,13 @@ var cliNoContentCommands = map[string]bool{
 	"ai session":                      true,
 	"ai test":                         true,
 	"ai which":                        true,
+	"aoh accept":                      true, // Link codes, the SAS and phone names only.
+	"aoh accounts":                    true, // Account and connection names and states, like google accounts.
+	"aoh link":                        true, // Link codes, the SAS and phone names only.
+	"aoh llm set-key":                 true,
+	"aoh signin":                      true, // A sign-in flow's status, like connections oauth.
+	"aoh status":                      true, // The host's status block: states, reasons, host and account names, like hub status.
+	"aoh unlink":                      true, // The removal's steps and the removed host's name and time, like aoh status.
 	"auth check-cert":                 true,
 	"auth login":                      true,
 	"auth logout":                     true,
@@ -188,6 +206,9 @@ var cliNoContentCommands = map[string]bool{
 	"automations validate":            true,
 	"automations wake":                true,
 	"backfill status":                 true,
+	"browser disable":                 true,
+	"browser enable":                  true,
+	"browser status":                  true,
 	"caldav add":                      true,
 	"caldav add-ics":                  true,
 	"caldav list":                     true,
@@ -245,8 +266,15 @@ var cliNoContentCommands = map[string]bool{
 	"day-plan check-conflicts":        true,
 	"day-plan reset":                  true,
 	"db compact":                      true,
+	"db encrypt":                      true, // File names, sizes and the key id only.
+	"db key recovery create":          true, // The phrase it prints is the owner's secret, not synced content.
+	"db key recovery forget":          true,
+	"db key recovery unlock":          true,
+	"db key status":                   true, // Key metadata only, never key bytes.
 	"db lockstats":                    true,
 	"db migrate":                      true,
+	"db plaintext-copies":             true, // File names and sizes only.
+	"db start-fresh":                  true, // Prints the set-aside file names only.
 	"db wipe-llm":                     true,
 	"diagnostics":                     true, // kinds, counts, states and error classes only (DIAG-01)
 	"dictate clean":                   true,
@@ -448,14 +476,21 @@ var cliNoContentCommands = map[string]bool{
 	"watchman arm":                    true, // arming state and the arm sheet's estimate only
 	"watchman backtest":               true,
 	"watchman disarm":                 true,
+	"watchman goal draft":             true, // a draft of the owner's own target or session text; writes nothing
+	"watchman goal get":               true, // the owner's goal and criteria, the judge's verdicts on the session's own work
+	"watchman goal set":               true, // as goal get
 	"watchman instruct":               true, // the owner's own instruction, echoed back
 	"watchman learn":                  true,
 	"watchman limits add":             true, // the owner's own extra limits
 	"watchman limits list":            true,
 	"watchman limits remove":          true,
+	"watchman merged":                 true, // a status line with the item's id only
 	"watchman profile":                true,
 	"watchman profile set":            true,
 	"watchman profile unpin":          true,
+	"watchman progress":               true, // the session's board targets, criteria and Watchman decisions, as workbench board and asks, and the agents' open tool calls
+	"watchman settings get":           true, // the owner's own settings
+	"watchman settings set":           true, // the owner's own settings and goal before the save
 	"watchman status":                 true,
 	"workbench ask-guard":             true,
 	"workbench asks":                  true,
@@ -487,6 +522,9 @@ var cliNoContentCommands = map[string]bool{
 	"workbench list":                   true,
 	"workbench merge":                  true, // folder paths and names, counts
 	"workbench message dismiss":        true, // prints an id only
+	"workbench channel post":           true, // prints an id only
+	"workbench claim release":          true, // prints the agent-chosen key and a state only
+	"workbench claim take":             true, // prints the agent-chosen key and a state only
 	"workbench message send":           true, // prints an id and a state only
 	"workbench methodology":            true,
 	"workbench outside-touch":          true, // hook: prints a repository root of the owner's, never content
@@ -510,14 +548,18 @@ var cliNoContentCommands = map[string]bool{
 	"workbench session-target":         true,
 	"workbench session-state":          true,
 	"workbench session ensure-install": true, // prints ok and a flag only
+	"workbench session resume":         true, // prints an id and a flag only
 	"workbench session start":          true,
 	"workbench session stop":           true,
 	"workbench spec-review run":        true, // detached reviewer child: prints nothing, writes only the DB
 	"workbench spec-review reveal":     true, // hidden, called by the Desktop: prints nothing, writes only the loop row
 	"workbench spec-review start":      true, // prints a status line only
 	"workbench show":                   true,
+	"workbench wakes off":              true, // prints an id and a flag only
+	"workbench wakes on":               true, // prints an id and a flag only
 	"workbench target add":             true,
 	"workbench watchman-guard":         true, // PreToolUse hook: a deny line only
+	"workbench worktree-cleanup":       true, // the workbench's cleanup settings, folder paths, session names and sizes: no synced content
 	"workbench worktree create":        true,
 	"workbench worktree ensure":        true,
 	"workbench worktree forget":        true,

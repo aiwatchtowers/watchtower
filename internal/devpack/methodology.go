@@ -14,8 +14,8 @@ import (
 )
 
 // v8CoreSHA256 and v9CoreSHA256 are the digests of the single-file v8 and v9
-// watchtower-workbench skills we shipped, v10CoreSHA256 … v25CoreSHA256 of
-// the v10 … v25 cores (testdata/watchtower-workbench-v8.md … -v25.md, pinned by
+// watchtower-workbench skills we shipped, v10CoreSHA256 … v30CoreSHA256 of
+// the v10 … v30 cores (testdata/watchtower-workbench-v8.md … -v30.md, pinned by
 // TestShippedCoreDigestsAreTheFixtures). A copy with these exact bytes and no
 // sidecar (a crash between the write and the sidecar) is ours: spec
 // 2026-10-15 §4.3 "the shipped bytes".
@@ -38,6 +38,11 @@ const (
 	v23CoreSHA256 = "05a8ed5f5c2ff1932e06514b4ee996187c8040b50ea9ec807ff4f5379c8dc19e"
 	v24CoreSHA256 = "307b106b4d0c2bdabec9f9297ed1142b30b050ad096d36f7c52bee653c3e3523"
 	v25CoreSHA256 = "0f1ab682a7d263f95129d099e6f0590f22d0e92e5e8e4f9402d1841cbefdbd19"
+	v26CoreSHA256 = "58852494833ae14b22bcc62d19df72e5cb84bad801224f0899c6fa89af92e306"
+	v27CoreSHA256 = "dcaf4f7947a58fad5f1b06bba4a3bf821f42f8597c6fc8f6e54b358919a025c9"
+	v28CoreSHA256 = "3d2298470bd8dd3f2c9140e3fed8ce6e94166d4d057b3ac0fe1817bd07c9fcad"
+	v29CoreSHA256 = "e3d39e750ece508cc79ccdfc4df6e8e87281bbe5b46d3183a081442aa409fc83"
+	v30CoreSHA256 = "06150181ce26f91e09b6b61f5656fb0c7b26a590dbb1113b636e0044e4a7f563"
 )
 
 // The exclude lines of the preset in each agent's skills directory.
@@ -47,7 +52,7 @@ const (
 )
 
 // adoptShippedSingleFile records the digest beside a core skill in skillsDir
-// that is byte-identical to a v8 … v25 we shipped but has no sidecar, so
+// that is byte-identical to a v8 … v26 we shipped but has no sidecar, so
 // the upgrade takes it as ours.
 func adoptShippedSingleFile(skillsDir string) error {
 	dir := filepath.Join(skillsDir, WorkbenchSkillName)
@@ -69,7 +74,8 @@ func adoptShippedSingleFile(skillsDir string) error {
 		digest == v16CoreSHA256 || digest == v17CoreSHA256 || digest == v18CoreSHA256 ||
 		digest == v19CoreSHA256 || digest == v20CoreSHA256 || digest == v21CoreSHA256 ||
 		digest == v22CoreSHA256 || digest == v23CoreSHA256 || digest == v24CoreSHA256 ||
-		digest == v25CoreSHA256 {
+		digest == v25CoreSHA256 || digest == v26CoreSHA256 || digest == v27CoreSHA256 ||
+		digest == v28CoreSHA256 || digest == v29CoreSHA256 || digest == v30CoreSHA256 {
 		return writeShippedDigest(dir, digest)
 	}
 	return nil

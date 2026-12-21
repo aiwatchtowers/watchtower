@@ -1,0 +1,7 @@
+Verdict: changes requested
+
+Answers:
+- Which storage do we take? → Other: none of these
+- Which platforms ship first? → Mac
+
+Note: Rewrite the options section first.

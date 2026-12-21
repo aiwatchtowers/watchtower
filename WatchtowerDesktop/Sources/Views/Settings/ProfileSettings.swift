@@ -46,12 +46,9 @@ struct ProfileSettings: View {
                 SkillsSettingsSection()
                 Section("Instructions") { InstructionsSettingsSection() }
                     .id(SettingsAnchor.instructions)
-                if let watchman = appState.watchmanCenter {
-                    Section(WatchmanSettingsCopy.sectionTitle) { WatchmanSettingsSection(center: watchman) }
-                        .id(SettingsAnchor.watchman)
-                }
                 AssistantToolsSettingsSection()
                 ChatToolRulesSection()
+                if let pool = appState.databaseManager?.dbPool { ChatBrowserSettingsSection(pool: pool) }
                 ClaudeAIConnectorsSection(
                     model: appState.claudeAIConnectors, lockedOff: !appState.managedPolicy.policy.claudeAIToolsAllowed
                 )
@@ -60,7 +57,8 @@ struct ProfileSettings: View {
         }
         .formStyle(.grouped)
         .onChange(of: appState.settingsAnchor, initial: true) {
-            guard let anchor = appState.settingsAnchor else { return }
+            // Only this tab's anchor: another tab's waits for that tab.
+            guard let anchor = appState.settingsAnchor, anchor == .instructions else { return }
             Task {
                 // The sections appear after the profile loads.
                 try? await Task.sleep(for: .milliseconds(250))

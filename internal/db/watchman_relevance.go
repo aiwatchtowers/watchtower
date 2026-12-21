@@ -21,6 +21,11 @@ func (db *DB) WatchmanArmedAncestor(targetID int64) (int64, error) {
 	return watchmanArmedAncestorOn(context.Background(), db, targetID)
 }
 
+// WatchmanArmedAncestorIn is WatchmanArmedAncestor read through q.
+func WatchmanArmedAncestorIn(ctx context.Context, q Querier, targetID int64) (int64, error) {
+	return watchmanArmedAncestorOn(ctx, q, targetID)
+}
+
 // watchmanArmedAncestorOn is WatchmanArmedAncestor read through q (a write
 // transaction re-reads it in its own snapshot). The walk has no fixed depth:
 // it carries the ids it visited (",id,id,") and stops, flagged, on the first
@@ -45,6 +50,29 @@ func watchmanArmedAncestorOn(ctx context.Context, q Querier, targetID int64) (in
 		return 0, nil
 	}
 	return near.Int64, nil
+}
+
+// WatchmanArmedAncestorSince is when the nearest armed one of targetID and
+// its ancestors (WatchmanArmedAncestor) was armed, read through q; zero when
+// none is.
+func WatchmanArmedAncestorSince(ctx context.Context, q Querier, targetID int64) (time.Time, error) {
+	near, err := watchmanArmedAncestorOn(ctx, q, targetID)
+	if err != nil || near == 0 {
+		return time.Time{}, err
+	}
+	var at string
+	err = q.QueryRowContext(ctx, `SELECT armed_at FROM watchman_arming WHERE scope = 'target' AND ref_id = ?`, near).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("reading the arming of target %d: %w", near, err)
+	}
+	since, err := time.Parse(time.RFC3339Nano, at)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("reading the arming of target %d: %w", near, err)
+	}
+	return since, nil
 }
 
 // WatchmanArmedWorkbench is a workbench with an armed target: ArmedAt is the

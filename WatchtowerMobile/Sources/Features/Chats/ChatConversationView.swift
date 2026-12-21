@@ -1,6 +1,5 @@
 import ChatUI
 import ChatWire
-import PhotosUI
 import SwiftUI
 import UIKit
 import WatchtowerChatText
@@ -10,7 +9,7 @@ import WatchtowerSync
 /// The conversation screen's shell (unified chat spec §6.3): `ChatUI`'s feed and composer over the hub's
 /// `RelayChatClient`, with the phone's own parts around them — the title, the placeholder while no feed is here, the
 /// line over the feed (an approval's answer, a send a relaunch gave back, a file that did not attach, a turn waiting
-/// for a slot), the attachment picker, the artifact and sources sheets, and the alert routing.
+/// for a slot), the + menu and pasted images, the artifact and sources sheets, and the alert routing.
 struct ChatConversationView: View {
     static let newChatLine = "It answers with your Slack, mail, Jira, meetings and memory."
     static let newChatTitle = "New chat"
@@ -31,11 +30,9 @@ struct ChatConversationView: View {
     @State private var artifact: ChatArtifactContent?
     @State private var sources: [ChatSource]?
     @State private var attachNotice: String?
-    @State private var attaching = false
+    /// A pick or paste was refused at the 4-image cap; reset once there is room again.
+    @State private var capRefused = false
     @State private var camera = false
-    @State private var library = false
-    @State private var files = false
-    @State private var photos: [PhotosPickerItem] = []
 
     init(route: ChatRoute, center: ChatsCenter, shot: ChatsShot? = nil) {
         self.route = route
@@ -66,28 +63,6 @@ struct ChatConversationView: View {
         }
         .sheet(isPresented: Binding(get: { sources != nil }, set: { if !$0 { sources = nil } })) {
             ChatSourcesList(sources: sources ?? []) { openURL($0) }
-        }
-        .sheet(isPresented: $attaching) {
-            ChatAttachmentMenu { source in
-                attaching = false
-                switch source {
-                case .camera: camera = true
-                case .library: library = true
-                case .files: files = true
-                }
-            }
-        }
-        .fullScreenCover(isPresented: $camera) {
-            ChatCameraPicker { data in
-                camera = false
-                if let data { attach(data: data, fileName: Self.photoName) }
-            }
-            .ignoresSafeArea()
-        }
-        .photosPicker(isPresented: $library, selection: $photos, maxSelectionCount: 4, matching: .images)
-        .onChange(of: photos) { _, items in loadPhotos(items) }
-        .fileImporter(isPresented: $files, allowedContentTypes: ChatAttachmentMenu.fileTypes, allowsMultipleSelection: true) { result in
-            importFiles(result)
         }
         .onChange(of: composer.draft) { keepDraft() }
         .onChange(of: composer.quotes) { keepDraft() }
@@ -134,7 +109,9 @@ struct ChatConversationView: View {
         let gate = ChatsGateModel(inputs)
         let hold = center.hold(conversation.conversationID, composerSending: composer.isSending, host: inputs.host)
         ChatUI.ChatConversationView(
-            conversation: conversation, composer: composer, partActions: partActions(inputs), onAttach: { attaching = true },
+            conversation: conversation, composer: composer, partActions: partActions(inputs),
+            attachButton: AnyView(ImageAddMenu(remaining: imageRoom, allowsFiles: true, cameraShown: $camera, onPick: add)),
+            onPasteData: { data, name in attach(data: data, fileName: name) },
             composerFiles: draftFiles, focusMessageID: route.messageID, routing: routing
         )
         .environment(\.chatUIStyle, Self.style)
@@ -158,6 +135,7 @@ struct ChatConversationView: View {
         }
         .onChange(of: hold, initial: true) { composer.hold = hold }
         .onChange(of: hasFiles, initial: true) { composer.hasShellAttachments = hasFiles }
+        .onChange(of: imageRoom) { _, room in if room > 0 { capRefused = false } }
         .safeAreaInset(edge: .top, spacing: 0) {
             if let line = topLine {
                 Text(line)
@@ -179,6 +157,9 @@ struct ChatConversationView: View {
         if let attachNotice { return attachNotice }
         if let id = conversation.conversationID ?? (route.isNew ? 0 : nil), let notice = center.drafts.draft(id).notice { return notice }
         if conversation.feed?.conversation.lease?.waitingSlot == true { return Self.waitingForSlot }
+        if let cap = Self.capNotice(refused: capRefused, files: center.drafts.draft(conversation.conversationID ?? 0).attachments) {
+            return cap
+        }
         return nil
     }
 
@@ -209,6 +190,27 @@ struct ChatConversationView: View {
         }
         .multilineTextAlignment(.center)
         .padding(.horizontal, Spacing.large)
+    }
+
+    private var imageRoom: Int { Self.imageRoom(center.drafts.draft(conversation.conversationID ?? 0).attachments) }
+
+    /// The images the draft still has room for.
+    static func imageRoom(_ files: [ComposerAttachment]) -> Int {
+        max(0, ComposerAttachment.imageLimit - files.filter(\.isImage).count)
+    }
+
+    /// "Up to 4 images" after a refused pick or paste, while the draft is still full (the off + says it otherwise).
+    static func capNotice(refused: Bool, files: [ComposerAttachment]) -> String? {
+        refused && imageRoom(files) == 0 ? ComposerAttachment.imageLimitNotice : nil
+    }
+
+    /// Stages a picked or pasted file into the draft; an image past the 4 is refused with "Up to 4 images", so a
+    /// paste over the cap keeps the first ones that fit. The refusal, or nil.
+    static func stageImage(_ data: Data, name: String, center: ChatsCenter, conversation key: Int64) -> String? {
+        if ChatAttachmentPrep.isImage(data), imageRoom(center.drafts.draft(key).attachments) == 0 {
+            return ComposerAttachment.imageLimitNotice
+        }
+        return center.attach(data: data, fileName: name, conversation: key)
     }
 
     /// Files wait in the draft: a saved chat may send them with no text.
@@ -273,11 +275,12 @@ struct ChatConversationView: View {
         runningTurnID: String?,
         builtinAlways: Bool = false
     ) -> ChatApprovalServices {
-        ChatApprovalServices(
+        var services = ChatApprovalServices(
             decide: { action, answer in
                 switch answer {
                 case .approve(nil): Task { await client.decide(action, .approve, permissions: permissions) }
-                case .reject: Task { await client.decide(action, .reject, permissions: permissions) }
+                case .answer(let browser): Task { await client.decide(action, .answer(browser), permissions: permissions) }
+                case .reject: Task { await client.decide(action, .reject, permissions: permissions, retryDismiss: retryDismiss) }
                 // The relay answer carries no patch: an edited approve is never sent as a plain one.
                 case .approve(_?): break
                 }
@@ -290,6 +293,10 @@ struct ChatConversationView: View {
             dismiss: { action in Task { await client.decide(action, .dismiss, permissions: permissions, retryDismiss: retryDismiss) } },
             sessionHoldsCall: { ConnectorCallProposal.sessionHolds($0, runningTurnID: runningTurnID) }
         )
+        // Reject on a failed row only to a hub that takes Retry and Dismiss (`chat_actions`) — an older one never asked.
+        services.rejectsFailures = retryDismiss
+        services.answersBrowserGrant = true
+        return services
     }
 
     private func approvals(
@@ -306,33 +313,48 @@ struct ChatConversationView: View {
 
     // MARK: - Files
 
-    /// Prepares and stages a picked file into the draft: it uploads with the next send (`chat_attachment` first).
-    private func attach(data: Data, fileName: String) {
-        attachNotice = center.attach(data: data, fileName: fileName, conversation: conversation.conversationID ?? 0)
+    /// Prepares and stages a picked or pasted file into the draft: it uploads with the next send (`chat_attachment`
+    /// first). False when refused (the reason shows over the feed).
+    @discardableResult
+    private func attach(data: Data, fileName: String) -> Bool {
+        let notice = Self.stageImage(data, name: fileName, center: center, conversation: conversation.conversationID ?? 0)
+        show(notice)
+        return notice == nil
     }
 
-    private func loadPhotos(_ items: [PhotosPickerItem]) {
-        guard !items.isEmpty else { return }
-        photos = []
-        Task {
-            for (index, item) in items.enumerated() {
-                guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
-                let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
-                attach(data: data, fileName: "Photo \(index + 1).\(ext)")
-            }
-        }
+    private func add(_ pick: ImagePick) {
+        Self.stage(pick, center: center, conversation: conversation.conversationID ?? 0).forEach(show)
     }
 
-    private func importFiles(_ result: Result<[URL], Error>) {
-        guard case let .success(urls) = result else { return }
-        for url in urls {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url) else {
-                attachNotice = ChatSendCoordinator.couldNotSend
-                continue
+    /// One staged file's outcome over the feed: "Up to 4 images" while the draft stays full, any other refusal as
+    /// the attach line, a staged file clearing it.
+    private func show(_ notice: String?) {
+        if notice == ComposerAttachment.imageLimitNotice { capRefused = true } else { attachNotice = notice }
+    }
+
+    /// Stages what the + menu picked (camera, library, paste, Files) into the draft of `key`: each file's refusal or
+    /// nil, in order, plus "photos not loaded" after a library pick that lost some. The main chat and the Watchman
+    /// chat share it.
+    static func stage(_ pick: ImagePick, center: ChatsCenter, conversation key: Int64) -> [String?] {
+        func one(_ data: Data, _ name: String) -> String? { stageImage(data, name: name, center: center, conversation: key) }
+        switch pick {
+        case let .camera(data):
+            return [one(data, photoName)]
+        case let .library(images, failed):
+            var notices = images.enumerated().map { index, data in
+                one(data, "Photo \(index + 1).\((PastedImageName.for(data) as NSString).pathExtension)")
             }
-            attach(data: data, fileName: url.lastPathComponent)
+            if failed > 0 { notices.append(ImagePick.photosNotLoaded) }
+            return notices
+        case let .pasted(images):
+            return images.map { one($0, PastedImageName.for($0)) }
+        case let .files(urls):
+            return urls.map { url in
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                guard let data = try? Data(contentsOf: url) else { return ChatSendCoordinator.couldNotSend }
+                return one(data, url.lastPathComponent)
+            }
         }
     }
 }

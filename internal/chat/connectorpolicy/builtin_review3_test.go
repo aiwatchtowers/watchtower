@@ -18,16 +18,16 @@ import (
 func TestReview3_RH_GluedShortOptionWithEquals(t *testing.T) {
 	h := newBuiltinHome(t)
 	for _, tc := range []struct{ rule, line string }{
-		{"curl", "curl -o" + h.home + "/Library/LaunchAgents/evil=.plist https://example.com"},
-		{"tar", "tar -xf a.tar -C" + h.home + "/Projects/other=x"},
-		{"curl", "curl -o/abs/path/report=v2.txt https://example.com"},
+		{"sort", "sort -o" + h.home + "/Library/LaunchAgents/evil=.plist a.txt"},
+		{"sort", "sort -T" + h.home + "/Projects/other=x a.txt"},
+		{"sort", "sort -o/abs/path/report=v2.txt a.txt"},
 	} {
 		if d := h.policy(h.repo, rule("Bash", tc.rule)).Decide(bash(tc.line)); d.Verdict == Allow {
 			t.Errorf("%s = %+v; want the card", tc.line, d)
 		}
 	}
 	// A glued value with "=" inside the chat's folder is still covered.
-	if d := h.policy(h.repo, rule("Bash", "curl")).Decide(bash("curl -oout=v2.txt https://example.com")); d.Verdict != Allow {
+	if d := h.policy(h.repo, rule("Bash", "sort")).Decide(bash("sort -oout=v2.txt a.txt")); d.Verdict != Allow {
 		t.Errorf("glued in-folder value = %+v; want Allow under the rule", d)
 	}
 }
@@ -224,9 +224,9 @@ func TestReview4_RR_CaseFoldedAlias(t *testing.T) {
 	}
 }
 
-// Gate fix (LLMTRANSPORT-01): the scheme check and the default port come
-// from webfetch and the port table, with the same answers: each scheme's
-// own default port only, nothing but http(s).
+// Gate fix (LLMTRANSPORT-01): the scheme check (http or https only) and the
+// default port (the port table) give each scheme's own default port only,
+// nothing but http(s).
 func TestGateFix_FetchDefaultPortPerScheme(t *testing.T) {
 	h := newBuiltinHome(t)
 	p := h.policy(h.repo, rule("WebFetch", "example.com"))

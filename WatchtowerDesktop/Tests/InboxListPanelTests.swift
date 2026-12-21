@@ -239,15 +239,14 @@ final class InboxListPanelTests: XCTestCase {
     }
 
     func testHomeMoreOpensOlder() async throws {
-        let saved = UserDefaults.standard.object(forKey: ActionStripViewModel.folderKey)
-        defer { UserDefaults.standard.set(saved, forKey: ActionStripViewModel.folderKey) }
-        UserDefaults.standard.set(ActionStripViewModel.storedValue(.needsApproval), forKey: ActionStripViewModel.folderKey)
+        let defaults = try defaults()
+        defaults.set(ActionStripViewModel.storedValue(.needsApproval), forKey: ActionStripViewModel.folderKey)
         let (manager, path) = try TestDatabase.createDatabaseManager()
         paths.append(path)
         let tower = try FeedCaseTransport.serving(try InboxListFeeds.olderFold(), pool: manager.dbPool)
         let appState = AppState.isolated()
         appState.databaseManager = manager
-        appState.initActionStrip(dbPool: manager.dbPool)
+        appState.initActionStrip(dbPool: manager.dbPool, defaults: defaults)
         let vm = try XCTUnwrap(appState.actionStripViewModel)
         await vm.follow(tower)
         XCTAssertEqual(vm.listFilter, .needsApproval)
@@ -257,7 +256,7 @@ final class InboxListPanelTests: XCTestCase {
         XCTAssertEqual(appState.selectedDestination, .inbox)
         XCTAssertEqual(vm.listFilter, .all, "All on screen")
         XCTAssertTrue(vm.olderOpen)
-        XCTAssertEqual(UserDefaults.standard.string(forKey: ActionStripViewModel.folderKey), "needs-approval",
+        XCTAssertEqual(defaults.string(forKey: ActionStripViewModel.folderKey), "needs-approval",
                        "the owner's saved filter is not overwritten")
         XCTAssertNoThrow(try panel(vm).inspect().find(text: Self.olderTitles[0]))
     }

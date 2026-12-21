@@ -56,7 +56,7 @@ type Automation struct {
 	PermissionsJSON   string
 	OutputsJSON       string
 	// InputsJSON is the recipe's parsed start form, a JSON array of fields
-	// ("[]" when it has none; 00222).
+	// ("[]" when it has none; 00251).
 	InputsJSON       string
 	RecipeText       string
 	ContentHash      string

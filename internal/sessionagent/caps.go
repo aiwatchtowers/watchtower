@@ -75,6 +75,10 @@ type Caps struct {
 	// scratchpad, <TMPDIR>/claude-<uid>/<slug>/<session uuid>/ (§2b).
 	// Claude Code's; Codex has neither.
 	ClaudeSessionFiles bool `json:"claude_session_files"`
+	// Wake: a direct message may resume a stopped session of this agent (agent
+	// bus, spec 2026-12-13-agent-bus-design). Claude Code's; Codex is not woken
+	// in v1.
+	Wake bool `json:"wake"`
 }
 
 // TakesLineWhileWorking reports whether a line may go into the session while

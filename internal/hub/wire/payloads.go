@@ -146,6 +146,14 @@ type HeartbeatAccount struct {
 	Status string `json:"status"`
 }
 
+// HeartbeatStamp is the heartbeat's copy in a relay phone's mailbox (#2771,
+// record and kind "heartbeat", sealed hub → phone): only the stamp of the
+// data zone's Heartbeat, so a phone that reads its mailbox's tail first learns
+// the Mac is alive before it catches the data tail up.
+type HeartbeatStamp struct {
+	UpdatedAt Time `json:"updated_at"`
+}
+
 // Heartbeat is the hub's liveness record (record name "heartbeat").
 type Heartbeat struct {
 	UpdatedAt     Time               `json:"updated_at"`
@@ -173,6 +181,29 @@ type Heartbeat struct {
 	// (BackgroundAI* values, #1886); absent from an older hub and when the
 	// hub reports none.
 	BackgroundAI string `json:"background_ai,omitempty"`
+	// AOHReason is why the always-on hub needs the owner (the first reason
+	// of its status block, AOH Task 26: format_mismatch, relay_unavailable,
+	// clock_unsynced, llm_route_refused, llm_login_expired, needs_relay,
+	// account_unmapped, reseeding, removed_suspected); absent when none and
+	// from a hub with no always-on link.
+	AOHReason string `json:"aoh_reason,omitempty"`
+	// AOHLink is the hub's finished always-on link (AOH Task 31): what the
+	// phone pairs its two hubs into one workspace by; absent with no
+	// finished link and from an older hub.
+	AOHLink *HeartbeatAOHLink `json:"aoh_link,omitempty"`
+}
+
+// HeartbeatAOHLink is the heartbeat's aoh_link. HostID and PeerHostID are
+// the link's host ids (aoh.json's hub_id: the ids the peer zone's lease
+// names its holder and last writer by), not the heartbeat's hub_id. The
+// phone forms a workspace only from two of its hubs that name each other
+// under one WorkspaceLinkID, one primary and one aoh.
+type HeartbeatAOHLink struct {
+	WorkspaceLinkID string `json:"workspace_link_id"`
+	// Role is this hub's role in the link: primary | aoh.
+	Role       string `json:"role"`
+	HostID     string `json:"host_id"`
+	PeerHostID string `json:"peer_host_id"`
 }
 
 // The heartbeat's background_ai values: allowed runs; paused is the owner's
@@ -279,6 +310,10 @@ type DevicePayload struct {
 	// WorkAlertsOff is the phone's "When work stops" switch being off (true or
 	// absent, protocol §5.5): the hub sends this phone no relay alert.
 	WorkAlertsOff *bool `json:"work_alerts_off,omitempty"`
+	// NotificationsOff is the phone's iOS notification permission being off
+	// (true; absent means on or unknown): the hub stores it and serves it
+	// through `hub phones`, it never gates a push on it.
+	NotificationsOff *bool `json:"notifications_off,omitempty"`
 }
 
 // DeviceHello is the plain payload of a hello, sealed to the hub's key.

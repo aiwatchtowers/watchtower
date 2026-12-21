@@ -51,7 +51,7 @@ struct TrayMenuView: View {
                 _ = appState.updateService.presentUpdateWindow?()
             },
             syncNowAction: {
-                Task { await appState.daemonManager.syncNow() }
+                Task { await appState.syncNowFromTray() }
             },
             syncPauseError: appState.syncPauseError,
             pauseAction: {

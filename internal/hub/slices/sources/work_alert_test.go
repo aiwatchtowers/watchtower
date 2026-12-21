@@ -21,6 +21,7 @@ import (
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/transport"
 	"watchtower/internal/hub/transport/memfake"
+	"watchtower/internal/policy"
 
 	"github.com/rivo/uniseg"
 )
@@ -57,6 +58,7 @@ type alertRig struct {
 	enabledAt time.Time
 	kr        *identity.Keyring
 	tr        *memfake.Fake
+	chatText  bool // the phone may read goal-chat text (WorkAlertConfig.ChatText)
 }
 
 func newAlertRig(t *testing.T) *alertRig {
@@ -118,6 +120,7 @@ func (r *alertRig) setLive(ids ...int64) {
 func (r *alertRig) source() slices.Source {
 	return WorkAlert(WorkAlertConfig{
 		DB: r.d, Store: r.st, Away: r.away, Now: r.clock,
+		ChatText: func() (bool, error) { return r.chatText, nil },
 		Live: func() Liveness {
 			r.mu.Lock()
 			defer r.mu.Unlock()
@@ -994,4 +997,248 @@ func dumpText(tx *sql.Tx, q string, b *strings.Builder) error {
 		b.WriteString(s + "\n")
 	}
 	return rows.Err()
+}
+
+// ---- a goal Watchman reached ----
+
+// goal seeds a goal on a new target of project, reached at `at`, with a
+// session on a sub-target.
+func (r *alertRig) goal(project int64, at time.Time) (target, session int64) {
+	const ins = `INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id, parent_id)
+		VALUES ('t', 'custom', 'project', '2026-12-01', '2026-12-01', 'chat', ?, ?)`
+	target = execID(r.t, r.d, ins, project, nil)
+	sub := execID(r.t, r.d, ins, project, target)
+	session = r.session(project)
+	execID(r.t, r.d, `UPDATE terminal_sessions SET target_id = ?, title = 'Export' WHERE id = ?`, sub, session)
+	execID(r.t, r.d, `INSERT INTO watchman_goals (target_id, goal, revision, updated_at, updated_by, reached_at) VALUES (?, 'secret goal text', 1, ?, 'owner_ui', ?)`,
+		target, dbStamp(at), at.UTC().Format(time.RFC3339))
+	return target, session
+}
+
+// The alert reads watchman_goals, so a write there feeds ask_alert.
+func TestWorkAlertGoalTableFeedsTheAlert(t *testing.T) {
+	for _, k := range ChangeTables["watchman_goals"] {
+		if k == slices.KindAskAlert {
+			return
+		}
+	}
+	t.Fatalf("watchman_goals feeds %v", ChangeTables["watchman_goals"])
+}
+
+func TestWorkAlertGoalReachedPushesOnce(t *testing.T) {
+	r := newAlertRig(t)
+	wb := r.workbench("acme")
+	target, session := r.goal(wb, r.clock())
+	key := "goal-" + strconv.FormatInt(target, 10) + "-" + strconv.FormatInt(r.clock().UnixMilli(), 10)
+	got := r.alerts()
+	if len(got) != 1 || got[0].Key != key || got[0].Event != eventSessionStopped || got[0].Body != "Goal reached" ||
+		got[0].Title != "acme · Export" || got[0].SessionID == nil || *got[0].SessionID != session {
+		t.Fatalf("alerts %+v, want %s of session %d", got, key, session)
+	}
+	p := r.publisher()
+	r.cycle(p)
+	r.advance(time.Minute)
+	r.cycle(p)
+	if saved := r.savedAlerts(); !equalStrings(saved, []string{"ask_alert-" + key}) || r.signals() != 1 {
+		t.Fatalf("saved %v, %d signals", saved, r.signals())
+	}
+	// The session goes to Undo: the goal is still reached, the alert names no session.
+	r.hidden[session] = true
+	if got := r.alerts(); len(got) != 1 || got[0].SessionID != nil {
+		t.Fatalf("alerts %+v", got)
+	}
+	// The owner edits the goal: it is open again.
+	execID(t, r.d, `UPDATE watchman_goals SET reached_at = NULL`)
+	if got := r.keys(); len(got) != 0 {
+		t.Fatalf("alerts %v of an open goal", got)
+	}
+}
+
+func TestWorkAlertGoalReachedGates(t *testing.T) {
+	r := newAlertRig(t)
+	wb := r.workbench("acme")
+	r.goal(wb, r.enabledAt.Add(-time.Minute)) // before the hub was on
+	if got := r.keys(); len(got) != 0 {
+		t.Fatalf("alerts %v", got)
+	}
+	r.setAway(false)
+	r.goal(wb, r.clock())
+	if got := r.keys(); len(got) != 0 {
+		t.Fatalf("alerts at the Mac: %v", got)
+	}
+	r.advance(time.Minute)
+	r.setAway(true)
+	if got := r.keys(); len(got) != 1 {
+		t.Fatalf("alerts after leaving: %v, want the goal", got)
+	}
+}
+
+// The push of a reached goal fails: the goal stays reached and the next
+// publish sends it.
+func TestWorkAlertGoalReachedFailedPushIsRetried(t *testing.T) {
+	r := newAlertRig(t)
+	target, _ := r.goal(r.workbench("acme"), r.clock())
+	key := "ask_alert-goal-" + strconv.FormatInt(target, 10) + "-" + strconv.FormatInt(r.clock().UnixMilli(), 10)
+	p := r.publisher()
+	r.tr.FailNext("save", transport.ErrUnavailable)
+	_, _ = p.Cycle(context.Background(), []slices.Kind{slices.KindAskAlert})
+	if got := r.savedAlerts(); len(got) != 0 {
+		t.Fatalf("saved %v through a failed save", got)
+	}
+	r.advance(10 * time.Minute)
+	r.cycle(p)
+	if got := r.savedAlerts(); !equalStrings(got, []string{key}) {
+		t.Fatalf("saved %v, want %s", got, key)
+	}
+}
+
+// ---- a Watchman check-in report ----
+
+// checkin stamps goal's last check-in at `at` with a reply of text in a chat
+// message (replyID 0 = the reply's row is missing).
+func (r *alertRig) checkin(goal int64, at time.Time, text string) {
+	r.t.Helper()
+	r.chatText = true
+	conv := execID(r.t, r.d, `INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at) VALUES ('', ?, ?, 1, 1)`,
+		db.WatchmanGoalContextType, strconv.FormatInt(goal, 10))
+	reply := execID(r.t, r.d, `INSERT INTO chat_messages (conversation_id, role, text, created_at) VALUES (?, 'assistant', ?, 1)`, conv, text)
+	execID(r.t, r.d, `UPDATE watchman_goals SET checkin_at = ?, checkin_reply_id = ? WHERE target_id = ?`, at.UTC().Format(time.RFC3339), reply, goal)
+}
+
+func TestWorkAlert_CheckinPushesOnce(t *testing.T) {
+	r := newAlertRig(t)
+	wb := r.workbench("acme")
+	target, session := r.goal(wb, r.clock().Add(-30*24*time.Hour))
+	at := r.clock()
+	r.checkin(target, at, "\n  \nAll on track\nsecond line")
+	key := "checkin-" + strconv.FormatInt(target, 10) + "-" + strconv.FormatInt(at.UnixMilli(), 10)
+	got := r.alerts()
+	if len(got) != 1 || got[0].Key != key || got[0].Event != eventSessionStopped || got[0].Body != "All on track" ||
+		got[0].SessionID == nil || *got[0].SessionID != session {
+		t.Fatalf("alerts %+v, want %s of session %d", got, key, session)
+	}
+	if again := r.keys(); !equalStrings(again, []string{key}) {
+		t.Fatalf("second read %v, want the same key", again)
+	}
+	// A report older than WorkAlertLifetime pushes nothing.
+	r.advance(WorkAlertLifetime + time.Hour)
+	if got := r.keys(); len(got) != 0 {
+		t.Fatalf("alerts %v of an old check-in", got)
+	}
+}
+
+func TestWorkAlert_CheckinWithoutItsReplyIsNoAlert(t *testing.T) {
+	r := newAlertRig(t)
+	wb := r.workbench("acme")
+	target, _ := r.goal(wb, r.clock().Add(-30*24*time.Hour))
+	r.checkin(target, r.clock(), "report")
+	execID(t, r.d, `DELETE FROM chat_messages`)
+	if got := r.keys(); len(got) != 0 {
+		t.Fatalf("alerts %v of a deleted chat", got)
+	}
+}
+
+// The report's text reaches the push only where the phone may read the goal
+// chat (the chat grant, chat on, MobileSync allowed); otherwise, with a
+// whitespace-only reply, or a Live Slack reply, the body is generic.
+func TestWorkAlert_CheckinBodyIsGatedLikeTheGoalChat(t *testing.T) {
+	r := newAlertRig(t)
+	wb := r.workbench("acme")
+	target, _ := r.goal(wb, r.clock().Add(-30*24*time.Hour))
+	r.checkin(target, r.clock(), "secret first line\nmore")
+	body := func() string {
+		t.Helper()
+		got := r.alerts()
+		if len(got) != 1 {
+			t.Fatalf("alerts %+v", got)
+		}
+		return got[0].Body
+	}
+	if b := body(); b != "secret first line" {
+		t.Fatalf("allowed: body %q", b)
+	}
+	r.chatText = false
+	if b := body(); b != checkinGenericBody {
+		t.Fatalf("gated: body %q", b)
+	}
+	r.chatText = true
+	execID(t, r.d, `UPDATE chat_messages SET text = ' ' || char(10) || '  '`)
+	if b := body(); b != checkinGenericBody {
+		t.Fatalf("blank reply: body %q", b)
+	}
+	execID(t, r.d, `UPDATE chat_messages SET text = 'live text'`)
+	execID(t, r.d, `UPDATE chat_conversations SET live_slack_since = (SELECT MIN(id) FROM chat_messages)`)
+	if b := body(); b != checkinGenericBody {
+		t.Fatalf("live slack reply: body %q", b)
+	}
+}
+
+// The check-in text goes into the one record every phone receives, so it
+// needs every linked phone to hold the chat grant (not one of them).
+func TestConfig_GoalChatTextNeedsEveryPhone(t *testing.T) {
+	r := newAlertRig(t)
+	link := func(id string) {
+		t.Helper()
+		if err := r.st.WithTx(context.Background(), func(tx *sql.Tx) error {
+			return state.LinkDevice(tx, state.Device{ID: id, Name: "p", Scope: "private", LinkedAt: r.clock()})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const a, b = "AAAAAAAA-0000-4000-8000-000000000002", "BBBBBBBB-0000-4000-8000-000000000002"
+	link(a)
+	link(b)
+	c := Config{Store: r.st, Mode: policy.MobileAllowed, Tune: &TuneFeedOptions{Available: func() bool { return true }}}
+	text := func() bool {
+		t.Helper()
+		ok, err := c.goalChatText()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if !text() {
+		t.Fatal("two phones with the grant: text allowed")
+	}
+	if err := r.st.WithTx(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE devices SET chat_allowed = 0 WHERE device_id = ?`, b)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if text() {
+		t.Fatal("one phone without the grant: generic body")
+	}
+}
+
+// A parent goal's report opens a session that shows that goal, never one
+// under a child goal that shows the child's chat (#3048 codex 8); with no
+// such session the alert opens the goal itself.
+func TestWorkAlert_CheckinOfAParentGoalSkipsAChildGoalsSession(t *testing.T) {
+	r := newAlertRig(t)
+	wb := r.workbench("acme")
+	parent, own := r.goal(wb, r.clock().Add(-30*24*time.Hour))
+	execID(t, r.d, `UPDATE watchman_goals SET reached_at = NULL WHERE target_id = ?`, parent)
+	if err := r.d.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: parent, ArmedAt: r.clock().Add(-time.Hour), ArmedBy: "desktop"}); err != nil {
+		t.Fatal(err)
+	}
+	child := execID(t, r.d, `INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id, parent_id)
+		VALUES ('c', 'custom', 'project', '2026-12-01', '2026-12-01', 'chat', ?, ?)`, wb, parent)
+	execID(t, r.d, `INSERT INTO watchman_goals (target_id, goal, revision, updated_at, updated_by) VALUES (?, 'child goal', 1, ?, 'owner_ui')`,
+		child, dbStamp(r.clock()))
+	if err := r.d.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: child, ArmedAt: r.clock().Add(-time.Hour), ArmedBy: "desktop"}); err != nil {
+		t.Fatal(err)
+	}
+	other := r.session(wb)
+	execID(t, r.d, `UPDATE terminal_sessions SET target_id = ?, title = 'Child', last_active_at = '2099-01-01T00:00:00Z' WHERE id = ?`, child, other)
+	execID(t, r.d, `UPDATE terminal_sessions SET last_active_at = '2000-01-01T00:00:00Z' WHERE id = ?`, own)
+	r.checkin(parent, r.clock(), "All on track")
+	got := r.alerts()
+	if len(got) != 1 || got[0].SessionID == nil || *got[0].SessionID != own {
+		t.Fatalf("alerts %+v, want session %d (not the child goal's %d)", got, own, other)
+	}
+	r.hidden[own] = true
+	if got := r.alerts(); len(got) != 1 || got[0].SessionID != nil {
+		t.Fatalf("alerts %+v, want the goal itself", got)
+	}
 }

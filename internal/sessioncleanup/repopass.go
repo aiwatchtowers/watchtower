@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"watchtower/internal/db"
 )
 
 // The repository pass (#2402 §2, owner decision in ask #1850): after the
@@ -47,10 +49,17 @@ var claudeWorktreesDir = filepath.Join(".claude", "worktrees")
 type passRepo struct {
 	key string // its git common dir, the cleanup lock's key
 	// folder is a live bench folder in it (symlink-resolved) and
-	// workbenchID that folder's workbench: the sweep evaluates through
-	// them, and a re-check fails once the folder left that bench.
-	folder      string
-	workbenchID int64
+	// workbenchIDs[0] that folder's workbench: the sweep evaluates through
+	// them, and a re-check fails once the folder left that bench. The rest
+	// of workbenchIDs are the other workbenches with a live folder in the
+	// repository, in workbench order: a worktree no session recorded
+	// follows all of them (Request.repoWorkbenches, #2987 D12).
+	folder       string
+	workbenchIDs []int64
+	// incomplete: a workbench's folders, or a folder's repository, could
+	// not be read at discovery, so workbenchIDs may miss one of this
+	// repository (Request.repoIncomplete).
+	incomplete bool
 	// id is the common dir's directory as Stat saw it at discovery: every
 	// hold of the lock checks the repository is still that one (#2414 fix
 	// round 4).
@@ -183,7 +192,8 @@ func passFailure(items []Item) string {
 // failure (repositoryPass says so).
 func (ad AutoDeps) passRepos(ctx context.Context, wbs []int64, out *AutoResult) []passRepo {
 	var repos []passRepo
-	seen := map[string]bool{}
+	seen := map[string]int{} // key → its index in repos, -1 = left out
+	incomplete := false      // a workbench may be missing from some repository's list
 	for _, wb := range wbs {
 		folders, err := ad.Deps.DB.BenchFolders(ctx, wb)
 		if ctx.Err() != nil {
@@ -191,6 +201,7 @@ func (ad AutoDeps) passRepos(ctx context.Context, wbs []int64, out *AutoResult) 
 		}
 		if err != nil {
 			out.RepoFailed++
+			incomplete = true
 			ad.logf("session cleanup: workbench %d: reading its folders: %v", wb, err)
 			continue
 		}
@@ -205,22 +216,32 @@ func (ad AutoDeps) passRepos(ctx context.Context, wbs []int64, out *AutoResult) 
 				folder := resolvePath(f)
 				if note, ok := unlocked[folder]; ok && unsweptNote(folder) == "" {
 					out.RepoFailed++
+					incomplete = true
 					ad.logf("session cleanup: workbench %d: %s", wb, note)
 				}
 				continue
 			}
-			if seen[keys[0]] {
+			if i, ok := seen[keys[0]]; ok {
+				if i >= 0 && !slices.Contains(repos[i].workbenchIDs, wb) {
+					repos[i].workbenchIDs = append(repos[i].workbenchIDs, wb)
+				}
 				continue
 			}
-			seen[keys[0]] = true
+			seen[keys[0]] = -1
 			id, err := os.Stat(keys[0])
 			if err != nil {
 				out.RepoFailed++
 				ad.logf("session cleanup: workbench %d: its repository %s could not be read: %v", wb, keys[0], err)
 				continue
 			}
-			repos = append(repos, passRepo{key: keys[0], folder: resolvePath(f), workbenchID: wb, id: id})
+			seen[keys[0]] = len(repos)
+			repos = append(repos, passRepo{key: keys[0], folder: resolvePath(f), workbenchIDs: []int64{wb}, id: id})
 		}
+	}
+	// Which repository a failed workbench or folder belongs to is unknown:
+	// every one is marked (fail closed, #2987).
+	for i := range repos {
+		repos[i].incomplete = incomplete
 	}
 	return repos
 }
@@ -280,7 +301,8 @@ func (ad AutoDeps) passRepository(ctx context.Context, rp passRepo) ([]Item, err
 func (ad AutoDeps) passBatch(ctx context.Context, rp passRepo, live []int64, st *passState) ([]Item, bool, error) {
 	ctx = withBackgroundWrites(ctx, rp.key)
 	d := ad.tryingDeps()
-	r := Request{Sweep: true, WorkbenchID: rp.workbenchID, LiveSessions: live, NoSize: true, NoTerminate: true,
+	r := Request{Sweep: true, WorkbenchID: rp.workbenchIDs[0], repoWorkbenches: rp.workbenchIDs,
+		repoIncomplete: rp.incomplete, keepWorktrees: true, LiveSessions: live, NoSize: true, NoTerminate: true,
 		PruneBuilds: true, repoPass: true, folder: rp.folder, allOwners: true, liveNow: ad.liveIDs,
 		repoKey: rp.key, scope: &repoScope{bench: []string{rp.folder}, locked: []string{rp.key},
 			keyID: map[string]os.FileInfo{rp.key: rp.id}},
@@ -392,7 +414,7 @@ func (st *passState) take(b *builder) []string {
 	for st.next < len(st.order) && len(roots) < sweepBatch {
 		root := st.order[st.next]
 		st.next++
-		if w, ok := b.listedWorktree(root); ok && !b.sessionWorksIn(w) {
+		if w, ok := b.listedWorktree(root); ok && !b.sessionWorksIn(w) && !b.leftAlone(w) {
 			roots = append(roots, root)
 		}
 	}
@@ -406,8 +428,16 @@ func (b *builder) sessionWorksIn(w worktree) bool {
 	return reason != ""
 }
 
+// leftAlone: worktree w's cleanup mode (settingsOf) is leave — the
+// repository pass drops it: no removal, no prune, no item (#2987).
+func (b *builder) leftAlone(w worktree) bool {
+	mode, _ := b.settingsOf(w)
+	return mode == db.CleanupLeave
+}
+
 // passCandidates are the linked worktrees under the main checkout's
-// .claude/worktrees that no session works in and that have been idle for
+// .claude/worktrees that no session works in, whose mode is not leave
+// (leftAlone), and that have been idle for
 // idleFor, the oldest activity first. A worktree whose activity cannot be
 // measured is not idle (left out). A prunable one is never a candidate
 // (fix round 2, R2-1): git calls a worktree prunable whenever it cannot
@@ -424,7 +454,7 @@ func (b *builder) passCandidates(ctx context.Context) []string {
 	var list []worktree
 	for _, w := range b.repo.worktrees {
 		if w.Bare || w.Main || w.Prunable || w.Root == under || !pathWithin(w.Root, under) ||
-			b.repo.adminDirs[w.Root] == "" || b.sessionWorksIn(w) {
+			b.repo.adminDirs[w.Root] == "" || b.sessionWorksIn(w) || b.leftAlone(w) {
 			continue
 		}
 		list = append(list, w)
@@ -438,7 +468,7 @@ func (b *builder) passCandidates(ctx context.Context) []string {
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			t, err := lastActivity(ctx, b.deps, w.Root, b.repo.adminDirs[w.Root])
+			t, err := lastActivity(ctx, b.deps, b.cacheSet(w), w.Root, b.repo.adminDirs[w.Root])
 			at[i], idle[i] = t, err == nil && now.Sub(t) >= idleFor
 		})
 	}

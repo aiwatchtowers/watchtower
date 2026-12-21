@@ -1,6 +1,6 @@
 # Set up your company's Slack app with the assistant
 
-Press **Connect with Claude** (or Codex) beside **Set up for my company** in **Connections** and the assistant runs the company setup: one vendor page after another in the setup wizard's order (Slack, [Google](company-google.md), [Atlassian](company-atlassian.md), [Linear](company-linear.md), [Microsoft 365](company-microsoft.md)), then the link deny list and Publish on this page. It drives the same draft as the wizard, so you can leave the panel and finish in the wizard, or the other way round. **Agent** steps are the assistant's, **You** steps are yours, **You only** steps are clicks it must leave to you.
+Press **Connect with Claude** (or Codex) beside **Set up for my company** in **Connections** and the assistant runs the company setup: one vendor page after another in the setup wizard's order (Slack, [Google](company-google.md), [Atlassian](company-atlassian.md), [Linear](company-linear.md), [Microsoft 365](company-microsoft.md)), then Publish on this page. It drives the same draft as the wizard, so you can leave the panel and finish in the wizard, or the other way round. **Agent** steps are the assistant's, **You** steps are yours, **You only** steps are clicks it must leave to you.
 
 ## What you get
 
@@ -29,13 +29,12 @@ A Slack problem never ends the run: the other vendor pages go on, and only Publi
 
 Run this last, after the Microsoft 365 page.
 
-1. **Agent:** Ask the customer for the link deny list: hosts whose links Watchtower never fetches or reads on its own to add to knowledge, such as the intranet (`intranet.example.com`, no `https://` or path). Save them with `company_draft`, or none.
-2. **Agent:** Call `company_draft`. Every service the company uses is checked, or skipped by the customer; Atlassian also needs the customer's three ticks; when Slack is part of the setup, its app is ready. A company without Slack publishes without it: no token, and the result is `no_slack`. Read the company name to the customer and save a change with `company_draft`.
-3. **Agent:** Call `company_publish`. The panel shows a confirm card: Publish writes the connect link and code to the Slack app's About page, which the whole company sees.
-4. **You:** Read the card and press its confirm button, or decline. A decline writes nothing.
-5. **Agent:** With Slack in the setup, after the confirm, open [api.slack.com/apps](https://api.slack.com/apps), scroll to **Your App Configuration Tokens** and stop there. Call `request_secret` with kind `slack_config_token`. Without Slack, skip to step 7.
-6. **You only:** Press **Generate Token** for the app's workspace, copy the access token into the card, leave Slack's page, then press **Send**.
-7. **Check:** While `company_publish` (or `request_secret`) says `waiting`, call it again. On `ok` or `no_slack`, tell the customer the link, the code and the profile wait on the wizard's Publish page, and **Connect this Mac** connects what they have not signed in to yet. On `cancelled`, `declined`, `timeout` or a failure, tell the customer the reason and stop at [If something goes wrong](#if-something-goes-wrong).
+1. **Agent:** Call `company_draft`. Every service the company uses is checked, or skipped by the customer; Atlassian also needs the customer's three ticks; when Slack is part of the setup, its app is ready. A company without Slack publishes without it: no token, and the result is `no_slack`. Read the company name to the customer and save a change with `company_draft`.
+2. **Agent:** Call `company_publish`. The panel shows a confirm card: Publish writes the connect link and code to the Slack app's About page, which the whole company sees.
+3. **You:** Read the card and press its confirm button, or decline. A decline writes nothing.
+4. **Agent:** With Slack in the setup, after the confirm, open [api.slack.com/apps](https://api.slack.com/apps), scroll to **Your App Configuration Tokens** and stop there. Call `request_secret` with kind `slack_config_token`. Without Slack, skip to step 6.
+5. **You only:** Press **Generate Token** for the app's workspace, copy the access token into the card, leave Slack's page, then press **Send**.
+6. **Check:** While `company_publish` (or `request_secret`) says `waiting`, call it again. On `ok` or `no_slack`, tell the customer the link, the code and the profile wait on the wizard's Publish page, and **Connect this Mac** connects what they have not signed in to yet. On `cancelled`, `declined`, `timeout` or a failure, tell the customer the reason and stop at [If something goes wrong](#if-something-goes-wrong).
 
 ## If something goes wrong
 
@@ -48,8 +47,7 @@ The assistant's panel always offers **Set up by hand**, which opens the setup wi
 - **"Another setup is already running on this Mac."** Wait for it, then run the Slack step again.
 - **The update card was declined.** The app was not changed. Create a new app, or run the step again.
 - **"Publish waits for the Slack step: finish it, or skip it."** Run the Slack step again, or skip Slack in the wizard.
-- **"That is not a host name."** Enter a deny-list host like `intranet.example.com`, without `https://` or a path.
-- **"The configuration token has expired, so the link is not on the Slack page yet."** Your setup is kept. Run Publish steps 5–6 again with a fresh token.
+- **"The configuration token has expired, so the link is not on the Slack page yet."** Your setup is kept. Run Publish steps 4–5 again with a fresh token.
 - **"That configuration token is for another Slack workspace than the company's app."** Generate one in the app's workspace and run Publish again.
 - **"Paste a configuration token to write the link to the Slack page."** The token was missing. Run Publish again.
 - **"Could not reach Slack. Your setup is kept."** Check the network and run Publish again.

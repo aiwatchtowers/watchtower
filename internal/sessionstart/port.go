@@ -41,6 +41,7 @@ type Port struct {
 func NewPort(d Deps, client *sessionhost.Client) *Port { return newPort(d, client) }
 
 var _ handlers.SessionPort = (*Port)(nil)
+var _ handlers.LaunchForgetter = (*Port)(nil)
 
 // OpenPort makes sure a host answers (starting one when none does) and
 // returns the port on a fresh delivery connection; Close it with the hub.
@@ -93,8 +94,27 @@ func (p *Port) Close() error {
 // Live reads the session from the host's list, this workspace's scope only.
 func (p *Port) Live(ctx context.Context, sessionID int64) (handlers.LiveRun, bool, error) {
 	info, ok, err := p.find(ctx, sessionID)
-	if err != nil || !ok {
+	if err != nil {
 		return handlers.LiveRun{}, false, err
+	}
+	if !ok || info.Exited {
+		// A run still live in an earlier session host (#3134) is the
+		// session's live run (StopLaunch stops it there; typing into it is
+		// not offered: Deliver and Interrupt read the primary host only).
+		lr, lok, lerr := p.d.legacyRunOf(ctx, sessionID)
+		if lerr != nil {
+			return handlers.LiveRun{}, false, lerr
+		}
+		if lok {
+			info, ok = lr.Info, true
+			// Each host numbers a row's launches from 1: an earlier host's
+			// launch is tagged with that host, so StopLaunch never stops a
+			// run of another host that carries the same number.
+			info.Launch = p.d.tagLegacyLaunch(lr)
+		}
+	}
+	if !ok {
+		return handlers.LiveRun{}, false, nil
 	}
 	l := handlers.LiveRun{SessionID: sessionID, Run: info.Launch, Agent: info.Agent, Exited: info.Exited}
 	if info.StartedAtMs > 0 {
@@ -125,6 +145,21 @@ func (p *Port) RunsWithPrompts(ctx context.Context) (runs map[int64]time.Time, p
 		if errors.Is(err, errPortClosed) {
 			return nil, nil, err
 		}
+		if !hostAbsent(err) {
+			// A primary host that is there but does not answer is not "no
+			// run": the error stays as it was, and the caller (cleanup's
+			// LiveRows) refuses it (fail closed).
+			return nil, nil, fmt.Errorf("%w: %w", ErrHostNotRunning, err)
+		}
+		// No primary host: the earlier hosts' live runs (#3134) are still
+		// live; none there keeps ErrHostNotRunning.
+		legacy, lerr := p.d.legacyLive(ctx)
+		if lerr != nil {
+			return nil, nil, lerr
+		}
+		if len(legacy) > 0 {
+			return withLegacyRuns(nil, legacy), map[int64]bool{}, nil
+		}
 		return nil, nil, fmt.Errorf("%w: %w", ErrHostNotRunning, err)
 	}
 	list, err := c.List(ctx)
@@ -133,7 +168,11 @@ func (p *Port) RunsWithPrompts(ctx context.Context) (runs map[int64]time.Time, p
 		return nil, nil, fmt.Errorf("listing the session host: %w", err)
 	}
 	runs, prompts = liveRunSnapshot(list, p.d.scope())
-	return runs, prompts, nil
+	legacy, err := p.d.legacyLive(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return withLegacyRuns(runs, legacy), prompts, nil
 }
 
 func liveRunSnapshot(list []sessionhost.SessionInfo, scope string) (runs map[int64]time.Time, prompts map[int64]bool) {
@@ -291,21 +330,60 @@ func (p *Port) Start(ctx context.Context, r handlers.StartRequest) (handlers.Sta
 
 // Stop is a host Stop request (Stop).
 func (p *Port) Stop(ctx context.Context, sessionID int64) error {
+	// An earlier host that cannot be asked stops nothing (Stop).
+	if _, err := p.d.legacyLive(ctx); err != nil {
+		return err
+	}
 	c, err := p.control.get(ctx)
 	if err != nil {
 		return err
 	}
 	err = stopOn(ctx, c, p.d.scope(), sessionID)
 	p.control.done(c, err)
+	if err != nil {
+		return err
+	}
+	_, err = p.d.stopLegacyIn(ctx, "", sessionID, 0)
 	return err
 }
 
 // StopLaunch is Stop for the one launch the caller observed: a run that is
-// gone or relaunched since is ErrRunChanged, nothing stopped.
+// gone or relaunched since is ErrRunChanged, nothing stopped. A launch Live
+// read in an earlier host (tagged legacyLaunch) is stopped there only.
 func (p *Port) StopLaunch(ctx context.Context, sessionID int64, launch uint64) error {
+	if p.closed.Load() {
+		return errPortClosed
+	}
+	if socket, n, ok := p.d.untagLegacyLaunch(launch); ok {
+		if socket == "" {
+			return ErrRunChanged // that host is no longer asked
+		}
+		stopped, err := p.d.stopLegacyIn(ctx, socket, sessionID, n)
+		if err != nil {
+			return err
+		}
+		if !stopped {
+			return ErrRunChanged
+		}
+		return nil
+	}
 	c, err := p.control.get(ctx)
 	if err != nil {
 		return err
+	}
+	list, err := c.List(ctx)
+	if err != nil {
+		p.control.done(c, err)
+		return fmt.Errorf("listing the session host: %w", err)
+	}
+	if info, ok := findRun(list, p.d.scope(), sessionID); !ok || info.Exited {
+		p.control.done(c, nil)
+		if launch != 0 {
+			return ErrRunChanged // this host's launch is gone
+		}
+		// Nothing live here: the row's runs in an earlier host (#3134).
+		_, lerr := p.d.stopLegacyIn(ctx, "", sessionID, 0)
+		return lerr
 	}
 	err = stopLaunchOn(ctx, c, p.d.scope(), sessionID, launch)
 	if errors.Is(err, ErrRunChanged) {
@@ -313,6 +391,19 @@ func (p *Port) StopLaunch(ctx context.Context, sessionID int64, launch uint64) e
 	} else {
 		p.control.done(c, err)
 	}
+	return err
+}
+
+// ForgetLaunch drops the session's exited launch from the host
+// (handlers.LaunchForgetter): a launch gone, or still running, is left as it
+// is, and a run the host already forgot is not an error.
+func (p *Port) ForgetLaunch(ctx context.Context, sessionID int64, launch uint64) error {
+	c, err := p.control.get(ctx)
+	if err != nil {
+		return err
+	}
+	err = forgetLaunchOn(ctx, c, p.d.scope(), sessionID, launch)
+	p.control.done(c, err)
 	return err
 }
 

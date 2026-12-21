@@ -60,6 +60,19 @@ final class WatchmanJournalCopyTests: XCTestCase {
                                                           waiting: 0))
         XCTAssertEqual(parts.decisions, "Night: 4 decisions")
         XCTAssertEqual(parts.unsure, "1 unsure")
+        XCTAssertNil(parts.merges, "no merges part at 0")
+    }
+
+    /// Home's merges part (#3058): singular or plural, nil at 0.
+    func testHomeRowMergesPart() {
+        func merges(_ count: Int) -> String? {
+            var counts = WatchmanNightCounts(start: date("2026-11-16T12:00:00Z"), decided: 4, unsure: 1, waiting: 0)
+            counts.merges = count
+            return Copy.homeRowParts(counts).merges
+        }
+        XCTAssertNil(merges(0))
+        XCTAssertEqual(merges(1), "1 merge waits for you")
+        XCTAssertEqual(merges(3), "3 merges wait for you")
     }
 
     func testGapLine() {
@@ -115,7 +128,7 @@ final class WatchmanJournalCopyTests: XCTestCase {
         XCTAssertEqual(Copy.daemonStopped, "Watchman is not running — the daemon is stopped")
         XCTAssertEqual(Copy.retry, "Retry")
         XCTAssertTrue(Copy.readFailed.contains("nothing was lost"))
-        XCTAssertTrue(Copy.emptyHint.contains("Hand to Watchman"))
+        XCTAssertTrue(Copy.emptyHint.contains("Use Watchman on a session strip"))
         XCTAssertEqual(Copy.deciding("Store the window per workbench?\nmore"), "Deciding: Store the window per workbench?")
 
         let created = date("2026-11-17T05:12:00Z")

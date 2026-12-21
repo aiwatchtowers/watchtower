@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 
 /// What the composer may do now.
@@ -12,13 +13,14 @@ enum ComposerMode: Equatable {
 }
 
 /// The composer's visible state: the placeholder, whether the field takes
-/// text, and whether Send is live (text to send, not already sending).
+/// text, and whether Send is live (text or images to send, every image
+/// uploaded, not already sending).
 struct ComposerBarModel: Equatable {
     let placeholder: String
     let isFieldEnabled: Bool
     let canSend: Bool
 
-    init(text: String, mode: ComposerMode, isSending: Bool = false) {
+    init(text: String, mode: ComposerMode, isSending: Bool = false, hasImages: Bool = false, imagesReady: Bool = true) {
         switch mode {
         case .message:
             placeholder = "Message the session…"
@@ -30,7 +32,8 @@ struct ComposerBarModel: Equatable {
             placeholder = reason
             isFieldEnabled = false
         }
-        canSend = isFieldEnabled && !isSending && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        canSend = isFieldEnabled && !isSending && imagesReady && (hasText || hasImages)
     }
 }
 
@@ -38,7 +41,9 @@ struct ComposerBarModel: Equatable {
 /// `WorkchatComposer` at phone size (mockups 3, 4, 8): a hairline on top, a
 /// `Fill.card` field with a hairline at `Radius.pill`, growing to five
 /// lines, and a round Send (accent when live, on the card fill when not)
-/// in a 44 pt hit area; an optional `note` under it. Goes in
+/// in a 44 pt hit area; an optional `note` under it. With `images`, a round
+/// + left of the field and the staged images inside it, above the text
+/// (phone images mockups 3, 4). Goes in
 /// `.safeAreaInset(edge: .bottom, spacing: 0)`.
 ///
 ///     WorkchatComposerBar(text: $draft, mode: .message, isSending: model.isSending) { send() }
@@ -47,16 +52,53 @@ struct WorkchatComposerBar: View {
     let mode: ComposerMode
     var isSending = false
     var note: String?
+    var images: StagedImages?
+    /// Library photos on their way into `images`: Send waits for them.
+    var loadingPhotos: Binding<Bool> = .constant(false)
     let onSend: () -> Void
 
     var body: some View {
-        let model = ComposerBarModel(text: text, mode: mode, isSending: isSending)
-        let field = RoundedRectangle(cornerRadius: Radius.pill, style: .continuous)
+        let model = ComposerBarModel(
+            text: text, mode: mode, isSending: isSending,
+            hasImages: images?.images.isEmpty == false,
+            imagesReady: !loadingPhotos.wrappedValue && images?.canSend ?? true
+        )
         VStack(alignment: .leading, spacing: Spacing.compact) {
+            HStack(alignment: .bottom, spacing: Spacing.regular) {
+                if let images {
+                    ImageAddMenu(remaining: images.remaining, allowsFiles: false, loading: loadingPhotos) { images.add($0) }
+                        .disabled(!model.isFieldEnabled)
+                        .frame(minHeight: PhoneMetrics.minTouch)
+                }
+                field(model)
+            }
+            if let notice = images?.refusal ?? images?.limitMessage {
+                Text(notice)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, Spacing.small)
+            }
+            if let note {
+                Text(note)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, Spacing.small)
+            }
+        }
+        .padding(.horizontal, Spacing.medium)
+        .padding(.vertical, Spacing.regular)
+        .background(alignment: .top) {
+            Divider()
+        }
+        .background(Color(.systemBackground), ignoresSafeAreaEdges: .bottom)
+    }
+
+    private func field(_ model: ComposerBarModel) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.pill, style: .continuous)
+        return VStack(alignment: .leading, spacing: 0) {
+            if let images { WorkbenchImageStrip(images: images).padding(.leading, Spacing.compact) }
             HStack(alignment: .bottom, spacing: Spacing.small) {
-                TextField(model.placeholder, text: $text, axis: .vertical)
-                    .font(TypeScale.rowTitle)
-                    .lineLimit(1...5)
+                PastingTextField(text: $text, placeholder: model.placeholder, lineLimit: 1...5, onPasteImages: pasteImages)
                     .disabled(!model.isFieldEnabled)
                     .padding(.vertical, Spacing.regular)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -76,20 +118,12 @@ struct WorkchatComposerBar: View {
                 .accessibilityLabel("Send")
             }
             .padding(.leading, Spacing.medium)
-            .background(Fill.card, in: field)
-            .overlay(field.strokeBorder(Stroke.hairlineColor, lineWidth: Stroke.hairline))
-            if let note {
-                Text(note)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, Spacing.small)
-            }
         }
-        .padding(.horizontal, Spacing.medium)
-        .padding(.vertical, Spacing.regular)
-        .background(alignment: .top) {
-            Divider()
-        }
-        .background(Color(.systemBackground), ignoresSafeAreaEdges: .bottom)
+        .background(Fill.card, in: shape)
+        .overlay(shape.strokeBorder(Stroke.hairlineColor, lineWidth: Stroke.hairline))
+    }
+
+    private var pasteImages: (([Data]) -> Void)? {
+        images.map { images in { images.add(.pasted($0)) } }
     }
 }

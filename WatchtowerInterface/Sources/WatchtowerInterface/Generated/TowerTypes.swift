@@ -254,6 +254,7 @@ public struct Approval: Codable, Hashable, Sendable {
     public var actionID: Int64?
     public var ruleSaved: Bool?
     public var ruleError: String?
+    public var surface: String?
 
     public init(
         tool: String,
@@ -280,7 +281,8 @@ public struct Approval: Codable, Hashable, Sendable {
         needsWorkspace: Bool? = nil,
         actionID: Int64? = nil,
         ruleSaved: Bool? = nil,
-        ruleError: String? = nil
+        ruleError: String? = nil,
+        surface: String? = nil
     ) {
         self.tool = tool
         self.title = title
@@ -307,6 +309,7 @@ public struct Approval: Codable, Hashable, Sendable {
         self.actionID = actionID
         self.ruleSaved = ruleSaved
         self.ruleError = ruleError
+        self.surface = surface
     }
 
     enum CodingKeys: String, CodingKey {
@@ -335,6 +338,7 @@ public struct Approval: Codable, Hashable, Sendable {
         case actionID = "action_id"
         case ruleSaved = "rule_saved"
         case ruleError = "rule_error"
+        case surface
     }
 
     public init(from decoder: Decoder) throws {
@@ -364,6 +368,7 @@ public struct Approval: Codable, Hashable, Sendable {
         self.actionID = try container.decodeIfPresent(Int64.self, forKey: .actionID)
         self.ruleSaved = try container.decodeIfPresent(Bool.self, forKey: .ruleSaved)
         self.ruleError = try container.decodeIfPresent(String.self, forKey: .ruleError)
+        self.surface = try container.decodeIfPresent(String.self, forKey: .surface)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -395,6 +400,7 @@ public struct Approval: Codable, Hashable, Sendable {
         try container.encodeIfPresent(self.actionID, forKey: .actionID)
         try container.encodeIfPresent(self.ruleSaved, forKey: .ruleSaved)
         try container.encodeIfPresent(self.ruleError, forKey: .ruleError)
+        try container.encodeIfPresent(self.surface, forKey: .surface)
     }
 }
 
@@ -1150,6 +1156,28 @@ public struct ChatReviewerThreadRequest: Codable, Hashable, Sendable {
     }
 }
 
+public struct ChatSelectBranchRequest: Codable, Hashable, Sendable {
+    public var requestID: String
+    public var conversationID: Int64
+    public var messageID: Int64
+
+    public init(
+        requestID: String,
+        conversationID: Int64,
+        messageID: Int64
+    ) {
+        self.requestID = requestID
+        self.conversationID = conversationID
+        self.messageID = messageID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
+        case conversationID = "conversation_id"
+        case messageID = "message_id"
+    }
+}
+
 public struct ChatSetModelRequest: Codable, Hashable, Sendable {
     public var requestID: String
     public var conversationID: Int64
@@ -1201,18 +1229,22 @@ public struct ChatSetTitleRequest: Codable, Hashable, Sendable {
 public struct CreatedResult: Codable, Hashable, Sendable {
     public var id: Int64
     public var updatedAt: String?
+    public var pendingAction: Int64?
 
     public init(
         id: Int64,
-        updatedAt: String? = nil
+        updatedAt: String? = nil,
+        pendingAction: Int64? = nil
     ) {
         self.id = id
         self.updatedAt = updatedAt
+        self.pendingAction = pendingAction
     }
 
     enum CodingKeys: String, CodingKey {
         case id
         case updatedAt = "updated_at"
+        case pendingAction = "pending_action"
     }
 }
 
@@ -2523,6 +2555,7 @@ public enum RefusalCode: Codable, Hashable, Sendable {
     case replyWaiting
     case notPermitted
     case unsupported
+    case notHolder
     /// A value this build does not know (sent by a newer Watchtower).
     case unknown(String)
 
@@ -2534,6 +2567,7 @@ public enum RefusalCode: Codable, Hashable, Sendable {
         case "reply_waiting": self = .replyWaiting
         case "not_permitted": self = .notPermitted
         case "unsupported": self = .unsupported
+        case "not_holder": self = .notHolder
         default: self = .unknown(rawValue)
         }
     }
@@ -2546,6 +2580,7 @@ public enum RefusalCode: Codable, Hashable, Sendable {
         case .replyWaiting: "reply_waiting"
         case .notPermitted: "not_permitted"
         case .unsupported: "unsupported"
+        case .notHolder: "not_holder"
         case .unknown(let value): value
         }
     }
@@ -3014,6 +3049,91 @@ public struct WatchRequest: Codable, Hashable, Sendable {
 
 public struct WatchResponse: Codable, Hashable, Sendable {
     public init() {}
+}
+
+public struct WatchmanMergedRequest: Codable, Hashable, Sendable {
+    public var requestID: String
+    public var item: Int64
+    public var anyway: Bool
+
+    public init(
+        requestID: String,
+        item: Int64,
+        anyway: Bool
+    ) {
+        self.requestID = requestID
+        self.item = item
+        self.anyway = anyway
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
+        case item
+        case anyway
+    }
+}
+
+public struct WatchmanMergedResult: Codable, Hashable, Sendable {
+    public var requested: Bool
+
+    public init(requested: Bool) {
+        self.requested = requested
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case requested
+    }
+}
+
+public struct WatchmanSettingsSetRequest: Codable, Hashable, Sendable {
+    public var requestID: String
+    public var workbenchID: Int64
+    public var key: String?
+    public var value: String?
+    public var settings: [String: String]?
+    public var goal: String?
+
+    public init(
+        requestID: String,
+        workbenchID: Int64,
+        key: String? = nil,
+        value: String? = nil,
+        settings: [String: String]? = nil,
+        goal: String? = nil
+    ) {
+        self.requestID = requestID
+        self.workbenchID = workbenchID
+        self.key = key
+        self.value = value
+        self.settings = settings
+        self.goal = goal
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
+        case workbenchID = "workbench_id"
+        case key
+        case value
+        case settings
+        case goal
+    }
+}
+
+public struct WatchmanSettingsSetResult: Codable, Hashable, Sendable {
+    public var prev: [String: String]
+
+    public init(prev: [String: String]) {
+        self.prev = prev
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case prev
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.prev = try container.decodeIfPresent([String: String].self, forKey: .prev) ?? [:]
+    }
 }
 
 public struct WorkOnResult: Codable, Hashable, Sendable {

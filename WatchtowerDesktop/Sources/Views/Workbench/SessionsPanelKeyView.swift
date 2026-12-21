@@ -42,11 +42,13 @@ struct SessionsPanelKeyView: NSViewRepresentable {
     func makeNSView(context: Context) -> KeyView {
         let view = KeyView()
         view.handledRequest = keyboardRequest
+        view.isEnabled = context.environment.isEnabled
         bindCallbacks(view)
         return view
     }
 
     func updateNSView(_ view: KeyView, context: Context) {
+        view.isEnabled = context.environment.isEnabled
         bindCallbacks(view)
         view.applyKeyboardRequest(keyboardRequest)
     }
@@ -100,6 +102,9 @@ struct SessionsPanelKeyView: NSViewRepresentable {
         var isKey: @MainActor (NSWindow) -> Bool = { $0.isKeyWindow || !$0.isVisible }
         /// Whether a sheet is up; a seam for tests.
         var hasSheet: @MainActor (NSWindow) -> Bool = { $0.attachedSheet != nil }
+        /// The SwiftUI enabled state it sits in: off (the welcome tour
+        /// covers its screen), it neither takes nor holds the keyboard.
+        var isEnabled = true
         private var clickMonitor: Any?
         private var responderObservation: NSKeyValueObservation?
         private weak var observedWindow: NSWindow?
@@ -124,15 +129,15 @@ struct SessionsPanelKeyView: NSViewRepresentable {
             return resigned
         }
 
-        /// Whether the panel has the keyboard: first responder of the key
-        /// window, no sheet up.
+        /// Whether the panel has the keyboard: enabled, first responder of
+        /// the key window, no sheet up.
         func holdsPanelKeyboard() -> Bool {
-            guard let window, window.firstResponder === self else { return false }
+            guard isEnabled, let window, window.firstResponder === self else { return false }
             return isKey(window) && !hasSheet(window)
         }
 
         func takePanelKeyboard() {
-            guard let window, !hasSheet(window) else { return }
+            guard isEnabled, let window, !hasSheet(window) else { return }
             // The owner's later choice: a terminal focus still pending in
             // this window gives way.
             TerminalContainerView.panelClaimedKeyboard(in: window)
@@ -272,7 +277,7 @@ struct SessionsPanelKeyView: NSViewRepresentable {
         /// the group header) is decided by what the click hits, not by the
         /// hover state, which lags behind a click that just scrolled.
         func clickTakesPanelKeyboard(_ event: NSEvent) -> Bool {
-            guard let window, event.window === window,
+            guard isEnabled, let window, event.window === window,
                   convert(bounds, to: nil).contains(event.locationInWindow) else { return false }
             return !Self.isInsideListRow(window.contentView?.hitTest(event.locationInWindow))
         }

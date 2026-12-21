@@ -21,6 +21,9 @@ func TestProcessRole(t *testing.T) {
 		{"workbench check", nil, "hook:check"},
 		{"workbench watchman-guard", nil, "hook:watchman-guard"},
 		{"workbench cleanup", nil, "cli:workbench cleanup"},
+		{"browser open", []string{"browser", "open", "example.com"}, "cli:browser"},
+		{"browser log", nil, "cli:browser"},
+		{"browser", nil, "cli:browser"},
 		{"sync stop", []string{"sync", "stop", "--daemon"}, "cli:sync stop"},
 		{"", nil, "cli"},
 	} {
@@ -72,6 +75,7 @@ func TestSurfaceFor(t *testing.T) {
 		{"cli:workbench review overview", nil, "workbench"},
 		{"cli:workbench", nil, "workbench"},
 		{"cli:terminal open", nil, "workbench"},
+		{"cli:browser", []string{"browser", "open", "example.com"}, "workbench"},
 		{"hook:ask-guard", nil, "workbench"},
 		{"hook:session-state", nil, "workbench"},
 		{"daemon", []string{"sync", "--daemon"}, "watchtower"},

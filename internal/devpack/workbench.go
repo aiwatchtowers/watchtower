@@ -33,6 +33,10 @@ const (
 	// WorkbenchSkillName is the skill's directory name inside the workbench
 	// folder's .claude/skills and the frontmatter name it carries.
 	WorkbenchSkillName = "watchtower-workbench"
+	// BrowserSkillName is the agent browser's skill (agent browser §12): a
+	// third skill beside the core and the preset, installed whatever the
+	// preset is, with the allow line that lets the agent run its CLI.
+	BrowserSkillName = "watchtower-browser"
 	// WorkbenchMCPServerName is the name the workbench's MCP server is
 	// registered under in Claude Code's local scope for the folder.
 	WorkbenchMCPServerName = "watchtower-workbench"
@@ -60,6 +64,7 @@ var (
 var workbenchExcludeLines = []string{
 	".claude/skills/" + WorkbenchSkillName + "/",
 	flowExcludeLine,
+	".claude/skills/" + BrowserSkillName + "/",
 	".claude/settings.local.json",
 }
 
@@ -121,6 +126,12 @@ type WorkbenchInstallReport struct {
 	Flow             SkillStatus
 	SingleFileLayout bool
 
+	// Browser is what became of the watchtower-browser skill: installed,
+	// updated, unchanged, or drifted/foreign (the owner's, kept).
+	// BrowserPermissionChanged: its allow line was added or repaired.
+	Browser                  SkillStatus
+	BrowserPermissionChanged bool
+
 	HookChanged bool
 	// CleanupPermissionChanged: the cleanup allow rule (PROJ-04, session
 	// cleanup §10) was added or repaired; reported apart from the hooks.
@@ -146,7 +157,9 @@ type WorkbenchInstallReport struct {
 // StateForeign. CurrentMCP and LegacyMCP say which registration MCP stands
 // for, so a report can name each one that is there.
 type WorkbenchStatus struct {
-	Skill          SkillStatus
+	Skill SkillStatus
+	// Flow is the watchtower-flow preset's state ("missing" without one).
+	Flow           SkillStatus
 	Hook           bool // the SessionStart hook (the brief)
 	StopHook       bool // the Stop hook (the board drift check, PROJ-07)
 	StateHooks     bool // every session state hook (stateHookSpecs: the core four, SubagentStop/Start, PreToolUse, PostToolUseFailure)
@@ -158,6 +171,10 @@ type WorkbenchStatus struct {
 	// CleanupPermission: the permissions.allow rule letting the agent run
 	// `watchtower workbench cleanup` (PROJ-04, session cleanup §10).
 	CleanupPermission bool
+	// Browser is the watchtower-browser skill's state; BrowserPermission
+	// says its allow line is in settings.local.json.
+	Browser           SkillStatus
+	BrowserPermission bool
 	MCP               bool // CurrentMCP || LegacyMCP
 	ClaudeFound       bool
 
@@ -183,11 +200,39 @@ func WorkbenchSkill() (name string, body []byte) {
 	return WorkbenchSkillName, b
 }
 
+//go:embed workbenchguide/watchtower-workbench.md
+var workbenchGuide []byte
+
+// WorkbenchGuide returns the sections of the watchtower-workbench skill that
+// its body leaves out. They are never installed into a folder: the agent reads
+// them on demand through load_skill's section, from the same binary that wrote
+// the skill, so the two always match.
+func WorkbenchGuide() []byte { return workbenchGuide }
+
 // workbenchSkill wraps WorkbenchSkill in the pack's Skill shape, so the
 // workbench install reuses the same DEV-04 decision (installSkill/planFor) as
 // the pack.
 func workbenchSkill() Skill {
 	name, body := WorkbenchSkill()
+	sum := sha256.Sum256(body)
+	return Skill{Name: name, Content: string(body), SHA256: hex.EncodeToString(sum[:])}
+}
+
+// BrowserSkill returns the embedded watchtower-browser skill. The chat copy
+// (internal/skills/shipped/watchtower-browser/SKILL.md) holds the same bytes.
+func BrowserSkill() (name string, body []byte) {
+	b, err := workbenchSkillFS.ReadFile(path.Join("workbenchskill", BrowserSkillName, "SKILL.md"))
+	if err != nil {
+		// An embed failure is a build-time defect, not a runtime condition.
+		panic("devpack: reading embedded browser skill: " + err.Error())
+	}
+	return BrowserSkillName, b
+}
+
+// browserSkill wraps BrowserSkill in the pack's Skill shape: the same DEV-04
+// decision and PROJ-04 ownership rules as the other two skills, no overlay.
+func browserSkill() Skill {
+	name, body := BrowserSkill()
 	sum := sha256.Sum256(body)
 	return Skill{Name: name, Content: string(body), SHA256: hex.EncodeToString(sum[:])}
 }
@@ -315,12 +360,15 @@ func InstallWorkbench(ctx context.Context, o WorkbenchInstallOptions) (Workbench
 func installWorkbenchFiles(ctx context.Context, o WorkbenchInstallOptions, rep *WorkbenchInstallReport, hadLegacyHooks bool) []error {
 	var errs []error
 	var err error
-	if err = skillDirsInside(o.Folder, o.skillsDir(), o.coreSkill(), o.flowSkill(), legacySkill()); err != nil {
+	if err = skillDirsInside(o.Folder, o.skillsDir(), o.coreSkill(), o.flowSkill(), browserSkill(), legacySkill()); err != nil {
 		errs = append(errs, err)
 	} else {
 		var pairErrs []error
 		rep.Skill, rep.Flow, rep.SingleFileLayout, pairErrs = installSkillPair(o.skillsDir(), o)
 		errs = append(errs, pairErrs...)
+		if rep.Browser, err = installSkill(o.skillsDir(), browserSkill()); err != nil {
+			errs = append(errs, err)
+		}
 		if rep.LegacySkill, err = removeSkill(o.skillsDir(), legacySkill()); err != nil {
 			errs = append(errs, err)
 		}
@@ -331,6 +379,11 @@ func installWorkbenchFiles(ctx context.Context, o WorkbenchInstallOptions, rep *
 	var hookErr error
 	if rep.HookChanged, rep.CleanupPermissionChanged, hookErr = installWorkbenchHooks(o); hookErr != nil {
 		errs = append(errs, hookErr)
+	}
+	// The allow line goes in whatever became of the skill; a malformed file
+	// is already reported by the hook step.
+	if rep.BrowserPermissionChanged, err = InstallBrowserPermission(o.Folder, o.Bin); err != nil && !bothMalformed(hookErr, err) {
+		errs = append(errs, err)
 	}
 	if hadLegacyHooks {
 		stillLegacy, err := HasLegacyHooks(o.Folder, o.WorkbenchID)
@@ -393,6 +446,9 @@ func removeWorkbenchSettings(o WorkbenchInstallOptions) []error {
 	if _, err := RemoveCleanupPermission(o.Folder); err != nil && !bothMalformed(startErr, err) && !refusedFileReported(errs, err) {
 		errs = append(errs, err)
 	}
+	if _, err := RemoveBrowserPermission(o.Folder); err != nil && !bothMalformed(startErr, err) && !refusedFileReported(errs, err) {
+		errs = append(errs, err)
+	}
 	return errs
 }
 
@@ -415,11 +471,11 @@ func refusedFileReported(reported []error, err error) bool {
 // and the pre-rename one —, unless the skills directory leads outside the
 // folder: then nothing is removed and that refusal is returned (PROJ-04).
 func removeWorkbenchSkills(o WorkbenchInstallOptions) error {
-	if err := skillDirsInside(o.Folder, o.skillsDir(), o.coreSkill(), o.flowSkill(), legacySkill()); err != nil {
+	if err := skillDirsInside(o.Folder, o.skillsDir(), o.coreSkill(), o.flowSkill(), browserSkill(), legacySkill()); err != nil {
 		return err
 	}
 	var errs []error
-	for _, s := range []Skill{o.coreSkill(), o.flowSkill(), legacySkill()} {
+	for _, s := range []Skill{o.coreSkill(), o.flowSkill(), browserSkill(), legacySkill()} {
 		if _, err := removeSkill(o.skillsDir(), s); err != nil {
 			errs = append(errs, err)
 		}
@@ -443,6 +499,14 @@ func StatusWorkbench(ctx context.Context, o WorkbenchInstallOptions) (WorkbenchS
 		errs = append(errs, err)
 	} else if o.OverlaysUnread {
 		ps.Skill = keptState(ps.Skill)
+	}
+	if ps.Flow, err = statusSkill(o.skillsDir(), o.flowSkill()); err != nil {
+		errs = append(errs, err)
+	} else if o.OverlaysUnread {
+		ps.Flow = keptState(ps.Flow)
+	}
+	if ps.Browser, err = statusSkill(o.skillsDir(), browserSkill()); err != nil {
+		errs = append(errs, err)
 	}
 	if ps.LegacySkill, err = statusLegacySkill(o.skillsDir()); err != nil {
 		errs = append(errs, err)
@@ -517,6 +581,9 @@ func statusHooks(o WorkbenchInstallOptions, ps *WorkbenchStatus) []error {
 		errs = append(errs, err)
 	}
 	if ps.CleanupPermission, err = HasCleanupPermission(o.Folder); err != nil && !bothMalformed(startErr, err) {
+		errs = append(errs, err)
+	}
+	if ps.BrowserPermission, err = HasBrowserPermission(o.Folder); err != nil && !bothMalformed(startErr, err) {
 		errs = append(errs, err)
 	}
 	// Its only possible failure is the malformed file already reported above.
@@ -673,37 +740,84 @@ func unregisterWorkbenchMCP(ctx context.Context, o WorkbenchInstallOptions) erro
 }
 
 // removeMCPRegistration removes the local registration named server when
-// `claude mcp get` finds it; removed reports that it did. A failed removal
-// names the command to run by hand.
+// `claude mcp get` finds it; removed reports that it did.
 func removeMCPRegistration(ctx context.Context, o WorkbenchInstallOptions, server string) (bool, error) {
 	registered, err := mcpRegistered(ctx, o, server)
 	if err != nil || !registered {
 		return false, err
 	}
-	if out, err := o.Run(ctx, o.Folder, "claude", "mcp", "remove", "--scope", "local", server); err != nil {
-		return false, fmt.Errorf("claude mcp remove %s: %w: %s — run it yourself: %s",
-			server, err, bytes.TrimSpace(out), mcpRemoveCommand(o, server))
+	if err := mcpRemove(ctx, o, server); err != nil {
+		return false, err
 	}
 	return true, nil
 }
 
+// mcpRemove runs `claude mcp remove` for the local registration named
+// server; a failure names the command to run by hand.
+func mcpRemove(ctx context.Context, o WorkbenchInstallOptions, server string) error {
+	if out, err := o.Run(ctx, o.Folder, "claude", "mcp", "remove", "--scope", "local", server); err != nil {
+		return fmt.Errorf("claude mcp remove %s: %w: %s — run it yourself: %s",
+			server, err, bytes.TrimSpace(out), mcpRemoveCommand(o, server))
+	}
+	return nil
+}
+
 // mcpRegistered asks `claude mcp get` in the folder: exit 0 means
-// registered, a non-zero exit means not registered. `mcp get` health-checks
+// registered, a non-zero exit means not registered (the workbench server's
+// paths; the old browser entry's is strict, mcpGet). `mcp get` health-checks
 // the server, so it loads settings: --setting-sources project,local skips the
 // user-level ones (the TCC isolation of every claude run of ours) and still
 // sees the local-scope registration; "" would hide it.
 func mcpRegistered(ctx context.Context, o WorkbenchInstallOptions, server string) (bool, error) {
+	_, on, err := mcpGet(ctx, o, server, false)
+	return on, err
+}
+
+// mcpGet is mcpRegistered with what the CLI printed for a server it has.
+// strict counts a non-zero exit as "not registered" only when the output is
+// the CLI's not-found line for server (mcpNotFound), and any other failure is
+// an error, never "absent".
+func mcpGet(ctx context.Context, o WorkbenchInstallOptions, server string, strict bool) ([]byte, bool, error) {
 	out, err := o.Run(ctx, o.Folder, "claude", "--setting-sources", "project,local", "mcp", "get", server)
 	switch {
 	case err == nil:
-		return true, nil
+		return out, true, nil
 	case errors.Is(err, exec.ErrNotFound):
-		return false, ErrClaudeNotFound
-	case errors.Is(err, ErrCommandExit):
-		return false, nil
+		return nil, false, ErrClaudeNotFound
+	case errors.Is(err, ErrCommandExit) && (!strict || mcpNotFound(out, server)):
+		return nil, false, nil
 	default:
-		return false, fmt.Errorf("claude mcp get %s: %w: %s", server, err, bytes.TrimSpace(out))
+		return nil, false, fmt.Errorf("claude mcp get %s: %w: %s", server, err, bytes.TrimSpace(out))
 	}
+}
+
+// mcpNotFound reports whether out is `claude mcp get`'s answer for a
+// server it does not have, naming server itself: today's CLI (`No MCP
+// server named "x"`) or the older wording (`No MCP server found with name:
+// x`). Another server's name in the line is no match.
+func mcpNotFound(out []byte, server string) bool {
+	for _, lead := range []string{"No MCP server named ", "No MCP server found with name: ", "No MCP server found with name "} {
+		if bytes.Contains(out, []byte(lead+`"`+server+`"`)) {
+			return true
+		}
+		// Unquoted, the name must end there: "x-old" is another server.
+		for rest := out; ; {
+			i := bytes.Index(rest, []byte(lead+server))
+			if i < 0 {
+				break
+			}
+			rest = rest[i+len(lead)+len(server):]
+			if len(rest) == 0 || !mcpNameByte(rest[0]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// mcpNameByte is a byte a server name may continue with.
+func mcpNameByte(b byte) bool {
+	return b == '-' || b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
 }
 
 // goneExcludeLines are those of lines whose path no longer exists. A

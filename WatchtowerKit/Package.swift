@@ -47,6 +47,10 @@ let package = Package(
         // generated Sources/WatchtowerRelayProto/relay.pb.swift: moving this
         // pin means `make relay-proto` again (VERSION line 2 must match).
         .package(url: "https://github.com/apple/swift-protobuf", exact: "1.39.0"),
+        // The tower interface's Swift side (Foundation only, no dependencies):
+        // the rules the Mac and the phone share, such as what counts as a
+        // twin decision (`WatchmanTwinDecision`).
+        .package(path: "../WatchtowerInterface"),
     ],
     targets: [
         .target(
@@ -60,6 +64,7 @@ let package = Package(
             dependencies: [
                 "WatchtowerSync",
                 .product(name: "GRDB", package: "GRDB.swift"),
+                .product(name: "WatchtowerInterface", package: "WatchtowerInterface"),
             ],
             // The session capability rows, a copy of Go's
             // internal/sessionagent/agent_capabilities.json

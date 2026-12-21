@@ -14,7 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"watchtower/internal/automations"
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/db"
 	"watchtower/internal/tools"
 )
@@ -59,7 +59,7 @@ CLI face for inspection and recovery.`,
 var actionsListCmd = &cobra.Command{Use: "list", Short: "List proposed actions", RunE: runActionsList}
 var actionsShowCmd = &cobra.Command{Use: "show <id>", Short: "Show one action", Args: cobra.ExactArgs(1), RunE: runActionsShow}
 var actionsApproveCmd = &cobra.Command{Use: "approve <id>", Short: "Approve a pending action and execute it", Args: cobra.ExactArgs(1), RunE: runActionsApprove}
-var actionsRejectCmd = &cobra.Command{Use: "reject <id>", Short: "Reject a pending action", Args: cobra.ExactArgs(1), RunE: runActionsReject}
+var actionsRejectCmd = &cobra.Command{Use: "reject <id>", Short: "Reject a pending action, or close a failed one instead of retrying it", Args: cobra.ExactArgs(1), RunE: runActionsReject}
 var actionsDismissCmd = &cobra.Command{Use: "dismiss <id>", Short: "Dismiss a chat-session call whose outcome is unknown, or a failed action that is never retried",
 	Args: cobra.ExactArgs(1), RunE: runActionsDismiss}
 var actionsApplyCmd = &cobra.Command{Use: "apply <id>", Short: "Retry an approved or failed action", Args: cobra.ExactArgs(1), RunE: runActionsApply}
@@ -149,9 +149,9 @@ func init() {
 		"approve and apply the proposal in the same press")
 	actionsListCmd.Flags().StringVar(&actionsFlagStatus, "status", "", "filter by status")
 	actionsListCmd.Flags().Int64Var(&actionsFlagConversation, "conversation", 0, "filter by chat conversation id")
-	actionsToolsCmd.Flags().StringVar(&actionsFlagSurface, "surface", "", "filter by surface (main|target|automation_editor|inbox_tuning|reaction|project|automation)")
+	actionsToolsCmd.Flags().StringVar(&actionsFlagSurface, "surface", "", "filter by surface (main|target|automation_editor|inbox_tuning|watchman|reaction|project|automation)")
 	actionsTrustCmd.Flags().StringVar(&actionsFlagSurface, "surface", "",
-		"set the trust on this surface only: main|target|reaction|automation (default: every surface the tool is on but automation)")
+		"set the trust on this surface only: main|target|reaction|automation|orchestrator|watchman (default: every surface the tool is on but automation)")
 }
 
 // actionJSON is the wire shape of one row. Field names are load-bearing:
@@ -368,8 +368,8 @@ func buttonStateExit(err error) error {
 	return err
 }
 
-// decideOrExplain moves a pending row to to; a row in another state is an
-// error naming its status.
+// decideOrExplain moves a pending row (or, for a reject, a failed one) to
+// to; a row in another state is an error naming its status.
 func decideOrExplain(reg *tools.Registry, database *db.DB, id int64, to string, warn io.Writer) error {
 	ok, err := decide(reg, id, to, warn)
 	if err != nil || ok {
@@ -399,6 +399,12 @@ func decideAndMaybeApply(cmd *cobra.Command, idArg, to string, execute bool) err
 		return err
 	}
 	defer database.Close()
+	var fence func() error
+	if to == "approved" || (to == "" && execute) {
+		if reg, fence, err = withInsertFence(reg, id); err != nil {
+			return err
+		}
+	}
 	if execute {
 		applyHere, err := mayApplyHere(reg, database, id, to)
 		if err != nil {
@@ -413,7 +419,10 @@ func decideAndMaybeApply(cmd *cobra.Command, idArg, to string, execute bool) err
 			return err
 		}
 	case execute:
-		if env.Warning, err = prepareApply(database, id); err != nil {
+		// --force's reclaim of an interrupted row is a write too: fenced
+		// like the claim, so a lease lost since withInsertFence leaves the
+		// row as it was and the refusal's "nothing was written" stays true.
+		if env.Warning, err = prepareApply(database.WithWriteFence(fence), id); err != nil {
 			return err
 		}
 	}
@@ -458,6 +467,41 @@ func decideAndMaybeApply(cmd *cobra.Command, idArg, to string, execute bool) err
 	return nil
 }
 
+// errAOHInsertWaits refuses an approve or apply whose tool inserts a row
+// the always-on hub journals under a bare id, on a linked host that does
+// not hold the writer lease (owner ask #2739).
+var errAOHInsertWaits = errors.New("refused: this creates a track, reminder or idea, which waits until this Mac has " +
+	"taken work back from the always-on host — approve it again then; nothing was written")
+
+// withInsertFence fences reg's decision and claim of action id on the
+// writer lease when its tool inserts a row the always-on hub journals under
+// a bare id (tools.Tool.NeedsWriterLease: a track, an idea, a reminder) —
+// a chat or workbench proposal too, whose own row is never journalled
+// (#2728): only the lease's holder may pick that id (owner ask #2739). The
+// lease is asked once here, before any write, and again inside each
+// write's transaction (aohWriterRefusal reads files only); the refusal
+// writes nothing, so the row stays pending (a failed row failed) for a
+// press once this Mac holds the lease again. An unlinked install, and any
+// other tool, are unchanged. The fence is returned too (nil when none is
+// needed) for the writes outside reg: apply --force's reclaim.
+func withInsertFence(reg *tools.Registry, id int64) (*tools.Registry, func() error, error) {
+	needs, err := reg.NeedsWriterLease(id)
+	if err != nil || !needs {
+		return reg, nil, err
+	}
+	fence := func() error {
+		r := aohWriterRefusal()
+		if r == errAOHWriting { //nolint:errorlint // the bare refusal; an unreadable link keeps its own words
+			return errAOHInsertWaits
+		}
+		return r
+	}
+	if err := fence(); err != nil {
+		return reg, nil, err
+	}
+	return reg.Fenced(fence), fence, nil
+}
+
 // mayApplyHere is whether this command may run row id itself. A
 // session-applied row (claude_ai_connector_call, #737) runs only in the chat
 // session that proposed it: approve stops at `approved` (the session claims
@@ -481,14 +525,10 @@ func mayApplyHere(reg *tools.Registry, database *db.DB, id int64, to string) (bo
 	return false, nil
 }
 
-// agentEnvMarkers are the variables an AI coding agent's shell carries:
-// Claude Code sets CLAUDECODE=1; Codex sets CODEX_THREAD_ID on every command
-// it runs and CODEX_SANDBOX when it runs one sandboxed; a Watchtower
-// workbench terminal hands its agent tools.TerminalSessionEnv (a plain shell
-// terminal does not get it); a child an automation run starts carries
-// automations.RunEnvMarker.
-var agentEnvMarkers = []string{"CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", tools.TerminalSessionEnv,
-	automations.RunEnvMarker}
+// agentEnvMarkers are the variables an AI coding agent's shell carries
+// (aiconsent.AgentEnvMarkers: the list the hub strips from an owner turn's
+// child, so the refusal and the strip never drift).
+var agentEnvMarkers = aiconsent.AgentEnvMarkers
 
 // refuseUnderAgent keeps the owner's decision the owner's (AGENT-07): an
 // agent that can run `watchtower` could otherwise approve or apply its own
@@ -518,24 +558,31 @@ func refuseUnderAgent(verb string) error {
 
 // decide records the owner's decision through the registry: an approval
 // merges --patch and checks the tool is ready to run; a rejection is
-// Registry.Reject, pending → rejected (the only other decision).
+// Registry.RejectPending, or Registry.Reject once the owner confirmed
+// closing a failed row that waits on a Retry (the only other decision).
 func decide(reg *tools.Registry, id int64, to string, warn io.Writer) (bool, error) {
 	if to != "approved" {
-		return reg.Reject(id)
+		if actionsRejectFailed {
+			return reg.Reject(id)
+		}
+		return reg.RejectPending(id)
 	}
 	var ok bool
-	var err error
+	patch, err := reg.OwnerPatch(id, json.RawMessage(actionsFlagPatch))
+	if err != nil {
+		return false, err
+	}
 	if actionsFlagAlways {
 		// Allow always (#2595): the approve lands first, the rule with it in
 		// one transaction; a refused approve saves no rule, and a rule that
 		// cannot be saved still allows the call once (exit 0).
 		var ruleErr error
-		ok, ruleErr, err = reg.ApproveSeenAlways(context.Background(), id, json.RawMessage(actionsFlagPatch), actionsFlagArgsSHA256)
+		ok, ruleErr, err = reg.ApproveSeenAlways(context.Background(), id, patch, actionsFlagArgsSHA256)
 		if ruleErr != nil {
 			fmt.Fprintf(warn, "rule not saved: %v\n", ruleErr)
 		}
 	} else {
-		ok, err = reg.ApproveSeen(context.Background(), id, json.RawMessage(actionsFlagPatch), actionsFlagArgsSHA256)
+		ok, err = reg.ApproveSeen(context.Background(), id, patch, actionsFlagArgsSHA256)
 	}
 	if errors.Is(err, tools.ErrNotFound) {
 		return false, nil // reported below as "no action #N", like any other miss
@@ -589,8 +636,45 @@ func checkAlwaysRule(idArg string) error {
 	return nil
 }
 
+// runActionsReject declines a pending row — open under an AI agent, as it
+// only reduces activity — or closes a failed one that waits on a Retry
+// (board #1237), which is an owner gesture like `actions dismiss` (AGENT-07):
+// refused under an agent, and otherwise run only on the owner's Confirm.
 func runActionsReject(cmd *cobra.Command, args []string) error {
+	actionsRejectFailed = false
+	if id, err := parseActionID(args[0]); err == nil {
+		if failed, err := actionIsFailed(id); err != nil {
+			return err
+		} else if failed {
+			if err := refuseUnderAgent("close a failed action"); err != nil {
+				return err
+			}
+			if err := confirmWithOwner("close a failed action", actionConfirmDetail(args[0])); err != nil {
+				return err
+			}
+			actionsRejectFailed = true
+		}
+	}
 	return decideAndMaybeApply(cmd, args[0], "rejected", false)
+}
+
+// actionsRejectFailed is set by runActionsReject once the owner confirmed
+// closing a failed row: only then does decide take failed → rejected.
+var actionsRejectFailed bool
+
+// actionIsFailed reports whether action id is failed (false when it is
+// gone: the usual path reports that).
+func actionIsFailed(id int64) (bool, error) {
+	database, err := openDBFromConfig()
+	if err != nil {
+		return false, err
+	}
+	defer database.Close()
+	row, err := database.GetAgentAction(id)
+	if err != nil {
+		return false, fmt.Errorf("reading action #%d: %w", id, err)
+	}
+	return row != nil && row.Status == "failed", nil
 }
 
 // runActionsDismiss acknowledges a claude.ai connector call whose session

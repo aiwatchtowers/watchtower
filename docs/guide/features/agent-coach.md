@@ -56,7 +56,7 @@ Open a workbench's **Analytics** (analytics must be on for it). From the top:
 
 Home shows the newest suggestion as **Coach suggests**, with the change itself, **Accept**, **Decline** and **Open in Analytics**. A change longer than four lines shows its first four and offers only **Open in Analytics** and **Decline**, so you never accept a change you cannot see whole.
 
-Your repeated directions to agents and chats come through the coach too. Settings → System → Workbench and a workbench's **Agent Settings…** have a line pointing to Analytics instead of their own suggestion list.
+Your repeated directions to agents and chats come through the coach too. Settings → System → Workbench and a workbench's **Project Setup…** have a line pointing to Analytics instead of their own suggestion list.
 
 ## Using it
 

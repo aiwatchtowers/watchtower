@@ -56,6 +56,8 @@ func TestClassifyDoc(t *testing.T) {
 		{"", "docs/superpowers/specs/x-design.md", Spec},
 		{"", "docs/superpowers/plans/x.md", Plan},
 		{"", "x-design.md", Spec},
+		{"design", "x-design.md", Design},
+		{"", "docs/design/mockups/x.md", Other}, // a design is never read off the path
 		{"", "README.md", Other},
 		{"bogus", "docs/superpowers/plans/x.md", Plan},
 		{"bogus", "README.md", Other},
@@ -64,6 +66,18 @@ func TestClassifyDoc(t *testing.T) {
 		if got := ClassifyDoc(c.explicit, c.path); got != c.want {
 			t.Errorf("ClassifyDoc(%q,%q) = %q, want %q", c.explicit, c.path, got, c.want)
 		}
+	}
+}
+
+// Board #1260: a decision document under specs/ is a spec unless the agent
+// passes doc_type other — which ask_owner's doc_type text tells it to.
+func TestClassifyDocTakesASpecsPathAsSpec(t *testing.T) {
+	const path = "docs/superpowers/specs/decision.md"
+	if got := ClassifyDoc("", path); got != Spec {
+		t.Errorf("ClassifyDoc(\"\", %q) = %q, want spec", path, got)
+	}
+	if got := ClassifyDoc("other", path); got != Other {
+		t.Errorf("ClassifyDoc(\"other\", %q) = %q, want other", path, got)
 	}
 }
 

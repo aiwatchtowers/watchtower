@@ -4,7 +4,7 @@ import SwiftUI
 /// mark (a glyph on a disc) or the live dot, the caption, and a time. A
 /// working session counts up in m:ss (h:mm:ss past an hour) from
 /// `stateAt`; a waiting one shows its age ("1m") with the caption in its
-/// tone, semibold; with the Mac away (`asOf`, its last contact) the line is
+/// tone, semibold; with the Mac away (`asOf`, its data's time) the line is
 /// "as of 12 min ago" and stops counting.
 ///
 /// The model is built with `now`: the screen wraps the line in a

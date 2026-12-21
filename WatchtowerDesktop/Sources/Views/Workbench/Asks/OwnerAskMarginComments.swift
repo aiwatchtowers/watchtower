@@ -30,6 +30,8 @@ struct OwnerAskMarginComments: View {
     @Binding var active: String?
     let setBody: (UUID, String) -> Void
     let remove: (UUID) -> Void
+    /// The cards' "N / P" hint: off where N / P do not step (chapter pages).
+    var stepHint = true
     @State private var heights: [String: CGFloat] = [:]
 
     private static let estimatedHeight: CGFloat = 64
@@ -69,18 +71,31 @@ struct OwnerAskMarginComments: View {
     }
 
     private func measured(_ comment: OwnerAskMarginComment) -> some View {
-        card(comment)
+        OwnerAskMarginCommentCard(comment: comment, active: $active, setBody: setBody, remove: remove, stepHint: stepHint)
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { heights[comment.id] = $0 })
     }
+}
 
-    private func card(_ comment: OwnerAskMarginComment) -> some View {
+/// One margin comment's card: its passage, then the draft's editor (with
+/// Remove) or a stored comment rendered as Markdown. Also listed on its own
+/// under a spec review chapter that has no text.
+struct OwnerAskMarginCommentCard: View {
+    let comment: OwnerAskMarginComment
+    @Binding var active: String?
+    let setBody: (UUID, String) -> Void
+    let remove: (UUID) -> Void
+    /// The "N / P" hint on the passage: only where N / P move between
+    /// comments (the review body); off elsewhere.
+    var stepHint = true
+
+    var body: some View {
         let isActive = comment.id == active
-        return VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             Text(comment.anchor.quote)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
-                .help("N / P: next / previous comment, with no field focused")
+                .help(stepHint ? "N / P: next / previous comment, with no field focused" : "")
             if let draftID = comment.draftID {
                 // Labelled: which closure parameter it is reads at a glance.
                 // swiftlint:disable trailing_closure

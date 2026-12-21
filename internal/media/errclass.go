@@ -8,7 +8,6 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
-	"watchtower/internal/media/webfetch"
 )
 
 // ErrorClasses are the only values a media_items.error column holds.
@@ -59,14 +58,10 @@ func ClassifyError(err error) string {
 		return "canceled"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
-	case errors.Is(err, webfetch.ErrRefused):
-		return "refused"
-	case errors.Is(err, webfetch.ErrNotFound), errors.Is(err, ErrGone):
+	case errors.Is(err, ErrGone):
 		return "not_found"
-	case errors.Is(err, webfetch.ErrTooLarge), errors.Is(err, ErrTooLarge):
+	case errors.Is(err, ErrTooLarge):
 		return "too_large"
-	case errors.Is(err, webfetch.ErrUnsupported):
-		return "unsupported"
 	case errors.Is(err, ErrBadOutput):
 		return "bad_output"
 	case errors.As(err, &model):

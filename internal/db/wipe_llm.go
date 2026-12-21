@@ -28,6 +28,8 @@ var wipeLLMStatements = []string{
 	`DELETE FROM feedback`,
 	`DELETE FROM decision_reads`,
 	`DELETE FROM user_interactions`,
+	// The Now paragraphs are AI-written (00225).
+	`DELETE FROM orchestrator_now`,
 }
 
 // WipeLLMData deletes all AI-generated data in one transaction

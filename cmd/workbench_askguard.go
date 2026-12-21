@@ -130,8 +130,10 @@ func init() {
 // under a wider matcher), an unreadable input, a bad id, no config, a locked
 // or missing database, a deleted workbench (a leftover hook), even a panic —
 // prints nothing and the tool runs: the guard never traps a turn (PROJ-13).
-// Once the workbench is found it denies by the workbench's ask guard mode
-// (askToolReasonFor): strict always, soft only while the owner is away, off never.
+// A database key failure is a missing or locked database here: nothing on
+// stdout or stderr either. Once the workbench is found it denies by the
+// workbench's ask guard mode (askToolReasonFor): strict always, soft only
+// while the owner is away, off never.
 func runAskGuardHook(stdin io.Reader, stdout io.Writer, rawID string) {
 	defer func() { _ = recover() }()
 	ctx, cancel := context.WithTimeout(context.Background(), askGuardInputWait)
@@ -168,17 +170,19 @@ func runCodexAskGuard(cmd *cobra.Command) {
 		runCodexStopHook(ctx, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), true)
 		return
 	}
-	runCodexAskGuardHook(cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+	runCodexAskGuardHook(cmd.InOrStdin(), cmd.OutOrStdout())
 }
 
 // runCodexAskGuardHook is runAskGuardHook for Codex: on its row, a
 // request_user_input is denied by the ask guard mode (askToolReasonFor), with
 // the present or the away reason by the owner's presence in this session (read within
 // askGuardReadBudget). Another tool, no row, or a failure before the denial
-// prints nothing on stdout, so the tool runs (PROJ-13).
-func runCodexAskGuardHook(stdin io.Reader, stdout, stderr io.Writer) {
+// (a missing, locked or unreadable database, a bad row, unreadable input)
+// prints nothing on stdout or stderr, so the tool runs (PROJ-13). The Stop
+// path (runCodexStopHook) keeps its stderr lines.
+func runCodexAskGuardHook(stdin io.Reader, stdout io.Writer) {
 	defer func() { _ = recover() }()
-	row, in, ok := readCodexHook(stdin, stderr, "ask guard skipped", askGuardInputWait, hookStdinLimit, openAskGuardDB)
+	row, in, ok := readCodexHook(stdin, io.Discard, "ask guard skipped", askGuardInputWait, hookStdinLimit, openAskGuardDB)
 	if !ok || in.ToolName != codexAskGuardTool {
 		return
 	}
@@ -199,8 +203,9 @@ func runCodexAskGuardHook(stdin io.Reader, stdout, stderr io.Writer) {
 // conversation claudeID in workbench rawID, "" when the workbench does not
 // exist or cannot be read, or when its ask guard mode lets the tool run (off,
 // or soft with the owner here): the tool runs. It only reads: db.OpenExisting
-// (query_only, never creating or migrating) under askGuardBusyTimeout. A var
-// for tests.
+// (query_only, never creating or migrating) under askGuardBusyTimeout; a
+// database that does not open, a key failure included, prints nothing
+// (PROJ-13). A var for tests.
 var askGuardToolReason = func(rawID, claudeID string) string {
 	id, err := strconv.ParseInt(strings.TrimSpace(rawID), 10, 64)
 	if err != nil || id <= 0 {
