@@ -178,7 +178,7 @@ package enum AgentFixtures {
             wireAgent: "opencode",
             session: true,
             llm: false,
-            launchViaCLI: false,
+            launchViaCLI: true,
             assistantConnectors: false,
             sessionCaps: ["analytics": false, "analytics_context": false, "app_session_id": true, "background_tasks": false, "claude_session_files": false, "compressed_transcript": false, "elicitation": false, "idle_signal": false, "launch_hooks": false, "midturn_input": false, "permission_wait": false, "phone_input": false, "registry_probe": false, "subagent_feed": false],
             failureSignal: "none",

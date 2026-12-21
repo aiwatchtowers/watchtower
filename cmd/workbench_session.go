@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"strconv"
@@ -19,6 +20,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionstart"
@@ -425,12 +427,14 @@ func sessionStartDeps(cfg *config.Config, database *db.DB) sessionstart.Deps {
 		d.CLIPath = bin
 	}
 	d.DefaultAgent = func() agentkind.Kind { return agentkind.Kind(cfg.Workbench.DefaultAgent) }
-	d.CodexArgs = func(_ context.Context, workbenchID int64) (devpack.LaunchArgs, error) {
+	d.LaunchArgs = func(_ context.Context, agent agentkind.Kind, workbenchID int64) (devpack.LaunchArgs, error) {
 		bin, err := workbenchExecutable()
 		if err != nil {
 			return devpack.LaunchArgs{}, fmt.Errorf("determining the watchtower binary path: %w", err)
 		}
-		return codex.CodexLaunchArgs(cfg, bin, workbenchID, codexFindBinary) //nolint:wrapcheck // devpack's own errors (ErrCodexNotFound) are matched
+		overrides := map[harness.ID]harness.Override{codex.ID: {Binary: codexFindBinary}}
+		maps.Copy(overrides, launchArgsOverrides)
+		return cliLaunchArgs(harness.ID(agent), harness.Env{Config: cfg, Overrides: overrides}, bin, workbenchID)
 	}
 	d.Integrate = installWorktreeIntegration
 	d.InstallFiles = installWorktreeFiles

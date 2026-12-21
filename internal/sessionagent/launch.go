@@ -13,12 +13,13 @@ const (
 	// reads it, and `env -u` drops it before the agent runs.
 	FirstPromptEnv = "WATCHTOWER_FIRST_PROMPT"
 	// LaunchScriptEnv carries the /bin/sh script a launch-args agent's start
-	// runs (Caps.LaunchHooks: Codex).
+	// runs (harness.Caps.LaunchViaCLI). It carries Codex's name since Codex
+	// was the only one.
 	LaunchScriptEnv = "WATCHTOWER_CODEX_COMMAND"
 )
 
-// LaunchArgs is how an agent whose hooks arrive with its launch flags
-// (Caps.LaunchHooks) starts for a workbench terminal session, as `workbench
+// LaunchArgs is how an agent the CLI resolves (harness.Caps.LaunchViaCLI)
+// starts for a workbench terminal session, as `workbench
 // launch-args` resolved it: Binary with Args, with PathPrepend put in front
 // of PATH so a node shim finds node next to it.
 type LaunchArgs = harness.LaunchArgs
@@ -27,14 +28,15 @@ type LaunchArgs = harness.LaunchArgs
 type Start struct {
 	// SessionID is the id the app chose for a new session (Caps.AppSessionID),
 	// or the stored id a resume reopens; "" for a new session of an agent
-	// that mints its own. The caller has checked it is a lowercase canonical
-	// UUID: it is interpolated into a shell command.
+	// that mints its own. The caller has checked its
+	// format (harness.ValidSessionID): it is interpolated into a shell
+	// command.
 	SessionID string
 	// Prompt is a new session's first prompt; nil for none.
 	Prompt *string
 	Resume bool
 	// Binary is `workbench launch-args`' resolution for an agent with
-	// Caps.LaunchHooks; nil when there is none.
+	// harness.Caps.LaunchViaCLI; nil when there is none.
 	Binary *LaunchArgs
 }
 

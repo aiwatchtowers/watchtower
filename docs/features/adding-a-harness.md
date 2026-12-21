@@ -61,6 +61,19 @@ change beyond its capability row.
    hashes read the exact lines).
 5. **Start**: a launch command, a not-found reason and message, and a wire
    value for the phone.
+   An agent whose session id is not a UUID declares its format
+   (`SessionProfile.SessionID`, a prefix and a count of characters): every
+   check (`harness.ValidSessionID`) and every new id, Go and Swift, follow
+   it. An agent that needs files of its own before it starts implements
+   `harness.SessionPreparer`: `sessionstart` and `workbench launch-args
+   --row N` (the Desktop's starts) both call it for a start and a resume,
+   under the row's lock (`<workspace>/sessions/<row>/prepare.lock`), and the
+   entries it returns join the process's environment, never its command
+   line. A refused prepare starts nothing and leaves the row as it was. The
+   daemon's start removes the folders of deleted rows
+   (`sessionstart.SweepSessionDirs`). Until its hooks map tool calls for the
+   guard, the module sets `Caps.Unguarded` and Watchman takes none of its
+   sessions.
 6. **Schema**: nothing. Since migration 00232 `terminal_sessions.kind`
    names no agent; the kind validator that `internal/harness/all` installs
    (`db.ValidateKind`) admits every registered module with a session and

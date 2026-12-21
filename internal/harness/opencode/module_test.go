@@ -3,6 +3,9 @@ package opencode
 import (
 	"errors"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -36,11 +39,11 @@ func TestOpenCodeModuleInfo(t *testing.T) {
 	c := h.Caps()
 	assert.False(t, c.Quota)
 	assert.False(t, c.AssistantConnectors)
-	assert.False(t, c.LaunchViaCLI, "S2 brings the launch")
+	assert.True(t, c.LaunchViaCLI)
 	assert.Equal(t, caps.Capabilities{}, c.LLM, "L1 and L2 bring the transport")
 	assert.True(t, c.Session.AppSessionID)
 	assert.False(t, c.Session.PermissionWait, "P4")
-	assert.False(t, c.Session.LaunchHooks, "Codex's launch-args path reads it")
+	assert.False(t, c.Session.LaunchHooks, "the hook side (S2 part C) flips it")
 	assert.False(t, c.Session.Analytics, "A1 flips it")
 	assert.NotNil(t, c.Session.StateEvents, "the registry JSON carries a list, never null")
 	assert.Equal(t, harness.PhoneCaps{}, c.Session.Phone())
@@ -51,19 +54,67 @@ func TestOpenCodeModuleInfo(t *testing.T) {
 	assert.False(t, has[harness.PlanUsage](h))
 	assert.False(t, has[harness.Analytics](h))
 	assert.False(t, has[harness.Launcher](h))
-	assert.False(t, has[harness.CLILauncher](h))
+	assert.True(t, has[harness.CLILauncher](h))
+	assert.True(t, has[harness.SessionPreparer](h))
 }
 
-// Until S2 brings the launch, a start never runs a bare `opencode`: it ends
-// 127, the not-found path, and its prompt is still carried for the refusal.
+const testSession = "ses_0123456789abcdefghijABCDEF"
+
+// With no binary a start never runs a bare `opencode`: it ends 127, the
+// not-found path, and its prompt is still carried for the refusal.
 func TestOpenCodeLaunchRefused(t *testing.T) {
 	prompt := "hello"
-	cmd := adapter{}.LaunchCommand(sessionagent.Start{SessionID: "7d3c1e8a-0000-4000-8000-000000000001", Prompt: &prompt})
+	cmd := adapter{}.LaunchCommand(sessionagent.Start{SessionID: testSession, Prompt: &prompt})
 	assert.Equal(t, "exit 127", cmd.Command)
 	assert.False(t, cmd.Runs)
 	assert.Equal(t, &prompt, cmd.Prompt)
 	assert.Nil(t, adapter{}.LaunchCommand(sessionagent.Start{Prompt: &prompt, Resume: true}).Prompt, "a resume takes no prompt")
 	assert.Equal(t, "agent_not_found", adapter{}.NotFoundReason())
+}
+
+// The start command is run by a real /bin/sh with a stub in place of the
+// binary: what the stub got is what OpenCode gets.
+func TestOpenCodeLaunchCommand(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "it's here")
+	require.NoError(t, os.Mkdir(dir, 0o755))
+	bin := filepath.Join(dir, "opencode")
+	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nprintf '[%s]' \"$@\"\nprintf '\\n%s|%s|%s|%s\\n' \"${WATCHTOWER_FIRST_PROMPT-unset}\" \"${WATCHTOWER_CODEX_COMMAND-unset}\" \"${WATCHTOWER_LAUNCH_NOTICE-unset}\" \"${PATH%%:*}\"\n"), 0o755))
+	la, err := module{}.CLILaunchArgs(harness.Env{Overrides: map[harness.ID]harness.Override{ID: {Binary: func() (string, error) { return bin, nil }}}}, "/w", 7)
+	require.NoError(t, err)
+	run := func(s sessionagent.Start, env ...string) string {
+		s.SessionID, s.Binary = testSession, &la
+		c := adapter{}.LaunchCommand(s)
+		require.True(t, c.Runs)
+		cmd := exec.Command("/bin/sh", "-c", c.Command)
+		cmd.Env = append(append([]string{"PATH=/usr/bin:/bin"}, c.Env...), env...)
+		if c.Prompt != nil {
+			cmd.Env = append(cmd.Env, sessionagent.FirstPromptEnv+"="+*c.Prompt)
+		}
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		return string(out)
+	}
+	tail := "\nunset|unset|unset|" + dir + "\n"
+	assert.Equal(t, "[--standalone][-s]["+testSession+"]"+tail, run(sessionagent.Start{Resume: true}))
+	assert.Equal(t, "[--standalone][-s]["+testSession+"]"+tail, run(sessionagent.Start{}))
+	prompt := `fix "$HOME" it's $(id)`
+	assert.Equal(t, "[--standalone][-s]["+testSession+"][-p]["+prompt+"]"+tail, run(sessionagent.Start{Prompt: &prompt}))
+	dashed := "--help me"
+	assert.Equal(t, "[--standalone][-s]["+testSession+"][-p][ --help me]"+tail, run(sessionagent.Start{Prompt: &dashed}))
+	assert.Equal(t, "line 3 `id` %s\n[--standalone][-s]["+testSession+"]"+tail,
+		run(sessionagent.Start{Resume: true}, harness.LaunchNoticeEnv+"=line 3 `id` %s"))
+}
+
+func TestOpenCodeLaunchArgsWithoutBinary(t *testing.T) {
+	_, err := module{}.CLILaunchArgs(harness.Env{Overrides: map[harness.ID]harness.Override{ID: {Binary: func() (string, error) { return "", nil }}}}, "/w", 7)
+	assert.ErrorIs(t, err, harness.ErrBinaryNotFound)
+}
+
+func TestOpenCodeSessionID(t *testing.T) {
+	assert.True(t, harness.ValidSessionID(ID, testSession))
+	for _, bad := range []string{"", "7d3c1e8a-0000-4000-8000-000000000001", testSession + "'", "ses_../../../../../../../../x"} {
+		assert.False(t, harness.ValidSessionID(ID, bad), bad)
+	}
 }
 
 // What later tasks bring answers "nothing here", never a made-up state.

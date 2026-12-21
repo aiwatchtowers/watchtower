@@ -1322,6 +1322,12 @@ func startChatEngine(ctx context.Context, cfg *config.Config, logger *log.Logger
 	} else if n > 0 {
 		logger.Printf("chat: removed %d work folder(s) of deleted chats", n)
 	}
+	// The folders of deleted sessions: nothing removes them at the delete.
+	if n, err := sessionstart.SweepSessionDirs(ctx, write, ws); err != nil {
+		logger.Printf("sessions: the session folder sweep failed (%s)", chatStartClass(err))
+	} else if n > 0 {
+		logger.Printf("sessions: removed %d folder(s) of deleted sessions", n)
+	}
 	// chat.sock lives until stop, not until ctx: the hub stops first.
 	srvCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	served := make(chan struct{})

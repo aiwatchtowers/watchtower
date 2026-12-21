@@ -292,8 +292,6 @@ cmd/workbench_resync.go | ident printCodexInstallBody | 1
 cmd/workbench_resync.go | ident resyncCodex | 2
 cmd/workbench_resync.go | ident resyncCodexJSON | 4
 cmd/workbench_resync.go | import watchtower/internal/harness/codex | 1
-cmd/workbench_session.go | ident CodexArgs | 1
-cmd/workbench_session.go | ident CodexLaunchArgs | 1
 cmd/workbench_session.go | ident codex | 1
 cmd/workbench_session.go | ident codexFindBinary | 1
 cmd/workbench_session.go | import watchtower/internal/harness/codex | 1
@@ -931,11 +929,9 @@ internal/sessionhost/session.go | ident CodexPermissionPrompt | 1
 internal/sessionstart/launch.go | ident codex | 2
 internal/sessionstart/port.go | ident CodexPermissionPrompt | 2
 internal/sessionstart/start.go | ident Claude | 1
-internal/sessionstart/start.go | ident CodexArgs | 3
 internal/sessionstart/start.go | ident ErrCodexNotFound | 1
-internal/sessionstart/start.go | ident claudeID | 8
+internal/sessionstart/start.go | ident claudeID | 7
 internal/sessionstart/start.go | ident codex | 9
-internal/sessionstart/start.go | ident codexArgs | 4
 internal/slackconnector/slackconnector.go | ident ClaudeServer | 3
 internal/slackconnector/slackconnector.go | ident ClaudeStepPrefix | 1
 internal/slackconnector/slackconnector.go | ident ClaudeToolPrefix | 1

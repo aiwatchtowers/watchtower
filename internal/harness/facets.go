@@ -84,6 +84,40 @@ func HookEvents() []string {
 		HookPermissionWait, HookSessionState, HookOutsideTouch}
 }
 
+// SessionPreparer is a module whose sessions need files of their own on disk
+// before the agent starts. Both launch paths call it for every start and
+// resume: sessionstart before the run reaches the session host, and
+// `workbench launch-args --row N` for a start the Desktop makes.
+type SessionPreparer interface {
+	// PrepareSession writes what the session needs and returns the NAME=value
+	// entries its process starts with. It may run again for the same row, and
+	// at the same time in another process. An error refuses the launch; its
+	// text carries no content of the owner's files.
+	PrepareSession(ctx context.Context, s PrepareInput) (env []string, err error)
+}
+
+// LaunchNoticeEnv is a PrepareSession entry for the person, not the agent: a
+// line the start command prints before the agent runs and then unsets.
+const LaunchNoticeEnv = "WATCHTOWER_LAUNCH_NOTICE"
+
+// PrepareInput is one session about to start.
+type PrepareInput struct {
+	// Workspace is the folder the session folders live under: the one that
+	// holds the database.
+	Workspace string
+	Row       int64
+	// SessionID is the row's agent session id (ValidSessionID).
+	SessionID string
+	// Folder is the folder the agent starts in.
+	Folder string
+	// HookBinary is the watchtower binary the agent's hooks and its workbench
+	// MCP server run; MCPArgs is that server's arguments.
+	HookBinary string
+	MCPArgs    []string
+	// SkillDirs are skill folders the agent reads beyond the owner's own.
+	SkillDirs []string
+}
+
 // Feed reads the agent's transcripts into the Workchat feed.
 type Feed interface {
 	// TranscriptDir is the root the agent's session transcripts live under

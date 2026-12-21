@@ -536,7 +536,7 @@ enum AgentRegistryBundled {
           "analytics_context": false,
           "claude_session_files": false
         },
-        "launch_via_cli": false,
+        "launch_via_cli": true,
         "assistant_connectors": false,
         "quota": false
       },
@@ -594,7 +594,11 @@ enum AgentRegistryBundled {
         "env_scrub": [],
         "path_probe_dirs": [
           ".opencode/bin/"
-        ]
+        ],
+        "session_id": {
+          "prefix": "ses_",
+          "random": 26
+        }
       },
       "plan_usage": {
         "has_usage": false,

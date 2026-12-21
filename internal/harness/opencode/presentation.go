@@ -1,6 +1,8 @@
 package opencode
 
 import (
+	"path/filepath"
+
 	"watchtower/internal/config"
 	"watchtower/internal/harness"
 )
@@ -16,6 +18,7 @@ func (module) Presentation() harness.Presentation {
 			SettingsDirs:     []string{".opencode"},
 			EnvScrub:         []string{},
 			PathProbeDirs:    []string{nativeDir + "/"},
+			SessionID:        &sessionIDFormat,
 		},
 		Copy: harness.Copy{
 			NotInstalled:     adapter{}.NotFoundMessage(),
@@ -36,4 +39,25 @@ func (module) Presentation() harness.Presentation {
 	}
 }
 
-var _ harness.Presenter = module{}
+// sessionIDFormat is OpenCode's session id: `ses_` and 26 characters of
+// 0-9A-Za-z.
+var sessionIDFormat = harness.SessionIDFormat{Prefix: "ses_", Random: 26}
+
+// CLILaunchArgs is `workbench launch-args --agent opencode`: the binary, its
+// folder for PATH (the npm shim finds node next to it), and the flags of a
+// session of its own process (--standalone; L0). The workbench's tools and
+// the plugin come from the config folder PrepareSession writes, not from
+// here.
+func (module) CLILaunchArgs(e harness.Env, _ string, _ int64) (harness.LaunchArgs, error) {
+	path, _ := setup{}.Binary(e)
+	if path == "" {
+		return harness.LaunchArgs{}, harness.ErrBinaryNotFound
+	}
+	return harness.LaunchArgs{Binary: path, PathPrepend: filepath.Dir(path), Args: []string{"--standalone"},
+		SessionFlag: "-s", PromptFlag: "-p"}, nil
+}
+
+var (
+	_ harness.Presenter   = module{}
+	_ harness.CLILauncher = module{}
+)

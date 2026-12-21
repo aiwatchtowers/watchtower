@@ -281,7 +281,7 @@ func recordHookAgentState(h harness.Harness, stdin io.Reader, stderr io.Writer, 
 	default:
 		err = recordAgentEvent(database, rowID, workbenchID, in, agentStateWrite{state: state, at: at, turn: turn})
 	}
-	recordSessionLedger(database, stderr, rowID, workbenchID, in.SessionID, in.Cwd, at, turn.lock)
+	recordSessionLedger(database, stderr, rowID, workbenchID, h.ID(), in.SessionID, in.Cwd, at, turn.lock)
 	return err
 }
 
@@ -381,7 +381,7 @@ func recordCodexHookState(h harness.Harness, stderr io.Writer, row db.TerminalSe
 	if _, clearErr := database.ClearAgentWatchIssue(rowID); clearErr != nil {
 		err = errors.Join(err, clearErr)
 	}
-	recordSessionLedger(database, stderr, rowID, workbenchID, in.SessionID, in.Cwd, at, turn.lock)
+	recordSessionLedger(database, stderr, rowID, workbenchID, h.ID(), in.SessionID, in.Cwd, at, turn.lock)
 	return err
 }
 
@@ -414,7 +414,7 @@ func recordCodexPrompt(database *db.DB, rowID, workbenchID int64, in hookEvent, 
 // (codexBackgroundCount) and its SubagentStart records the turn only.
 func recordAgentTurn(database *db.DB, rowID, workbenchID int64, in hookEvent, at time.Time, agent agentkind.Kind,
 	lock hookLockWait) error {
-	if !terminal.IsSessionID(in.SessionID) {
+	if !harness.ValidSessionID(harness.ID(agent), in.SessionID) {
 		return fmt.Errorf("the hook input carries no session id (%q)", briefClip(in.SessionID, 40))
 	}
 	start := in.Event == "SubagentStart"
@@ -869,19 +869,28 @@ func stopEndsToolRun(row *db.TerminalSession, turn hookTurn) bool {
 // `claude -p` the agent starts inherits the env var but has its own session
 // id, and must not move the row. nil, nil when the row is gone (deleted while
 // its terminal ran) or belongs to another workbench, kind or conversation;
-// a codex row with no id yet matches no conversation (spec I6).
+// a codex row with no id yet matches no conversation (spec I6). An id that is
+// no session id at all — neither a UUID nor, for the row's agent, its own
+// format — is an error.
 func hookSessionRow(database *db.DB, rowID, workbenchID int64, sessionID string) (*db.TerminalSession, error) {
-	if !terminal.IsSessionID(sessionID) {
-		return nil, fmt.Errorf("the hook input carries no session id (%q)", briefClip(sessionID, 40))
+	noID := func() error {
+		return fmt.Errorf("the hook input carries no session id (%q)", briefClip(sessionID, 40))
 	}
 	row, err := database.GetTerminalSession(rowID)
 	if errors.Is(err, db.ErrTerminalSessionNotFound) {
+		if !slices.ContainsFunc(harness.All(), func(h harness.Harness) bool { return harness.ValidSessionID(h.ID(), sessionID) }) {
+			return nil, noID()
+		}
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if row.WorkbenchID.Int64 != workbenchID || !agentkind.IsAgent(row.Kind) || row.AgentSessionID.String != sessionID {
+	own := harness.ValidSessionID(harness.ID(row.Kind), sessionID)
+	if !own && !terminal.IsSessionID(sessionID) {
+		return nil, noID()
+	}
+	if !own || row.WorkbenchID.Int64 != workbenchID || !agentkind.IsAgent(row.Kind) || row.AgentSessionID.String != sessionID {
 		return nil, nil
 	}
 	return row, nil

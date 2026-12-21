@@ -6,13 +6,17 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/harness"
+	"watchtower/internal/harness/opencode"
+	"watchtower/internal/harness/opencode/opencodetest"
 )
 
 const launchArgsTestBin = "/Users/example/Library/Application Support/Watchtower/bin/watchtower"
@@ -44,7 +48,7 @@ func runLaunchArgs(t *testing.T, args ...string) (string, int) {
 	rootCmd.SetArgs(append([]string{"workbench", "launch-args"}, args...))
 	err := rootCmd.Execute()
 	rootCmd.SetArgs(nil)
-	launchArgsFlagAgent, launchArgsFlagWorkbench, launchArgsFlagJSON = "", 0, false
+	launchArgsFlagAgent, launchArgsFlagWorkbench, launchArgsFlagRow, launchArgsFlagJSON = "", 0, 0, false
 	code := 0
 	if err != nil {
 		code = 1
@@ -172,4 +176,91 @@ func TestLaunchArgs_EveryLaunchViaCLIModuleHasLauncher(t *testing.T) {
 		_, ok := harness.As[harness.CLILauncher](h)
 		assert.Equal(t, h.Caps().LaunchViaCLI, ok, h.ID())
 	}
+}
+
+// preparedLaunchRow is a workspace database with a session of an agent that
+// needs files of its own (harness.SessionPreparer), whose binary exists, and
+// the arguments that launch it. HOME and the owner's config are temp folders.
+func preparedLaunchRow(t *testing.T, kind string) (database *db.DB, workspace string, row int64, args []string) {
+	t.Helper()
+	setupLaunchArgs(t, "", noFind(t))
+	opencodetest.KnownProvider(t)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("OPENCODE_CONFIG_DIR", "")
+	bin := writeFakeCodex(t)
+	launchArgsOverrides[opencode.ID] = harness.Override{Binary: func() (string, error) { return bin, nil }}
+	var path string
+	database = openAgentsTestMain(t, &path)
+	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
+		VALUES (?, ?, 'acme', ?, ?)`, wb, kind, t.TempDir(), openCodeSession)
+	require.NoError(t, err)
+	row, err = res.LastInsertId()
+	require.NoError(t, err)
+	return database, filepath.Dir(path), row, []string{"--agent", string(opencode.ID), "--workbench", strconv.FormatInt(wb, 10), "--json"}
+}
+
+const openCodeSession = "ses_0123456789ABCDEFGHIJKLMNOP"
+
+// --row writes the session's files for the id the row holds and answers its
+// environment; the row is only read. A second launch answers the same.
+func TestLaunchArgs_PrepareEnvForRow(t *testing.T) {
+	database, ws, row, args := preparedLaunchRow(t, string(opencode.ID))
+	before, err := database.GetTerminalSession(row)
+	require.NoError(t, err)
+	args = append(args, "--row", strconv.FormatInt(row, 10))
+	dir := filepath.Join(ws, "sessions", strconv.FormatInt(row, 10), string(opencode.ID))
+	for range 2 {
+		out, code := runLaunchArgs(t, args...)
+		require.Equal(t, 0, code, out)
+		la := decodeLaunchArgs(t, out)
+		assert.Equal(t, []string{"OPENCODE_CONFIG_DIR=" + dir, "WATCHTOWER_SESSION_ID=" + openCodeSession}, la.Env)
+		assert.Equal(t, "-s", la.SessionFlag)
+		assert.Equal(t, "-p", la.PromptFlag)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "opencode.json"))
+	require.NoError(t, err)
+	assert.Contains(t, string(data), launchArgsTestBin, "the workbench server runs the watchtower binary")
+	after, err := database.GetTerminalSession(row)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
+
+// Files that cannot be written, a row that is not there and a row of another
+// agent or workbench are exit 1 with the reason the Desktop reads, and write
+// nothing.
+func TestLaunchArgs_PrepareFailureExits1(t *testing.T) {
+	refused := func(t *testing.T, args ...string) {
+		t.Helper()
+		out, code := runLaunchArgs(t, args...)
+		assert.Equal(t, 1, code, args)
+		assert.JSONEq(t, `{"error":"prepare_failed"}`, out, args)
+	}
+	t.Run("the folder cannot be made", func(t *testing.T) {
+		_, ws, row, args := preparedLaunchRow(t, string(opencode.ID))
+		require.NoError(t, os.WriteFile(filepath.Join(ws, "sessions"), nil, 0o600))
+		refused(t, append(args, "--row", strconv.FormatInt(row, 10))...)
+	})
+	t.Run("another row", func(t *testing.T) {
+		_, ws, row, args := preparedLaunchRow(t, "claude")
+		refused(t, append(args, "--row", strconv.FormatInt(row, 10))...)
+		refused(t, append(args, "--row", "999")...)
+		assert.NoDirExists(t, filepath.Join(ws, "sessions"))
+	})
+	t.Run("another workbench", func(t *testing.T) {
+		_, ws, row, _ := preparedLaunchRow(t, string(opencode.ID))
+		refused(t, "--agent", string(opencode.ID), "--workbench", "77", "--json", "--row", strconv.FormatInt(row, 10))
+		assert.NoDirExists(t, filepath.Join(ws, "sessions"))
+	})
+}
+
+// An agent with session files of its own is not launched without its row: it
+// would run without the workbench's tools and plugin.
+func TestLaunchArgs_PreparedAgentNeedsRow(t *testing.T) {
+	_, ws, _, args := preparedLaunchRow(t, string(opencode.ID))
+	out, code := runLaunchArgs(t, args...)
+	assert.Equal(t, 2, code)
+	assert.Empty(t, out)
+	assert.NoDirExists(t, filepath.Join(ws, "sessions"))
 }
