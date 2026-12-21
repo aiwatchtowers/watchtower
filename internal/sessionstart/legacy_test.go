@@ -440,7 +440,7 @@ func TestRunsWithoutThePrimaryHost(t *testing.T) {
 	legacy := w.legacyHost()
 	id := w.existingSession(w.target("Ship it"))
 	w.legacyRun(legacy, id)
-	absent := filepath.Join(t.TempDir(), "absent.sock")
+	absent := filepath.Join(filepath.Dir(w.socket), "absent.sock") // a t.TempDir path can pass the 104-byte socket limit
 
 	d := w.legacyDeps(legacy)
 	d.Socket = absent
