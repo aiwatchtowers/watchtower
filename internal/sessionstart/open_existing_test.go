@@ -148,6 +148,13 @@ func TestPhoneStartRefusesAnUnknownDefaultAgent(t *testing.T) {
 	}
 }
 
+// A start that names an agent no harness registers is refused with the
+// agents there are, read from the registry.
+func TestStartRefusesAnUnknownNamedAgent(t *testing.T) {
+	_, err := startAgent(Deps{}, "sample-agent")
+	assert.EqualError(t, err, `agent must be `+agentkind.Choices("or")+`, got "sample-agent"`)
+}
+
 // An unknown configured default only refuses a new session: open_existing
 // with a stopped session of a known agent reopens it — the stored agent is
 // what runs, so the default is never read (spec P1, #2850).

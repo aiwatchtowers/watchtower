@@ -709,7 +709,7 @@ func startAgent(d Deps, name string) (agentkind.Kind, error) {
 	if name != "" {
 		k, ok := agentkind.Parse(name)
 		if !ok {
-			return "", fmt.Errorf("agent must be claude or codex, got %q", name)
+			return "", fmt.Errorf("agent must be %s, got %q", agentkind.Choices("or"), name)
 		}
 		agent = k
 	} else if d.DefaultAgent != nil {

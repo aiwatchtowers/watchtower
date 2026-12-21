@@ -28,11 +28,11 @@ const (
 	// npmPackage is the v2 package; `opencode-ai` is the v1 line and is
 	// never offered (L0-11).
 	npmPackage = "@opencode/cli"
-	// callTimeout bounds one CLI call, and a whole AuthStatus: the Desktop
-	// gives `agents --json`, which asks every module, 10 s in all.
+	// callTimeout bounds one CLI call (spec P15); the caller's context
+	// bounds an AuthStatus as a whole.
 	callTimeout = 5 * time.Second
-	// pipeGrace bounds the wait for a call's output once it exited or was
-	// killed.
+	// pipeGrace bounds the wait for a call's output once it exited (a child
+	// it left can hold the output open) or was killed.
 	pipeGrace = time.Second
 )
 
@@ -42,24 +42,30 @@ var pathKey = config.AgentPathKey(string(ID))
 // setup finds, installs and signs in to the OpenCode CLI.
 type setup struct{}
 
-// Binary is agents.opencode.path when it names a file, else the Env's
-// finder (findBinary by default); "" when none finds it.
-func (setup) Binary(e harness.Env) (string, string) {
+// Binary is agents.opencode.path when it is an absolute path of a file, else
+// the Env's finder (findBinary by default); "" when none finds it. OpenCode
+// 1 is passed over at both, as if it were not installed. A relative path is
+// passed over too: run starts the CLI from another folder than the caller's.
+func (s setup) Binary(e harness.Env) (string, string) {
+	return s.binary(context.Background(), e), bareName
+}
+
+func (setup) binary(ctx context.Context, e harness.Env) string {
 	if e.Config != nil {
-		if p := e.Config.AgentPath(string(ID)); p != "" {
-			if info, err := os.Stat(p); err == nil && !info.IsDir() {
-				return p, bareName
+		if p := e.Config.AgentPath(string(ID)); filepath.IsAbs(p) {
+			if info, err := os.Stat(p); err == nil && !info.IsDir() && !isV1(ctx, p) {
+				return p
 			}
 		}
 	}
 	if o, ok := e.Overrides[ID]; ok && o.Binary != nil {
 		p, err := o.Binary()
 		if err != nil {
-			return "", bareName
+			return ""
 		}
-		return p, bareName
+		return p
 	}
-	return findBinary(), bareName
+	return findBinary(ctx)
 }
 
 // InstallRecipe is the npm package and the vendor's installer. Homebrew's
@@ -76,40 +82,46 @@ func (setup) LoginArgv() []string { return []string{"opencode", "auth", "login"}
 // but OpenCode's own free ones (a key in the environment or the config, a
 // local server) is too, else signed out. A call that fails, hangs
 // (callTimeout) or answers in a shape this version does not know is
-// unknown, never a guess. No credential is read: only how many
-// integrations there are and the models' provider names. Every call runs
+// unknown, never a guess. No credential is read: only the integrations' ids
+// and the models' provider names. Every call runs
 // --standalone, so none starts or joins OpenCode's shared background
 // service (P9).
 func (s setup) AuthStatus(ctx context.Context, e harness.Env) harness.AuthState {
-	bin, _ := s.Binary(e)
+	bin := s.binary(ctx, e)
 	if bin == "" {
 		return harness.AuthNotInstalled
 	}
-	ctx, cancel := callContext(ctx)
-	defer cancel()
-	out, err := run(ctx, bin, "--version")
-	if err != nil {
-		return harness.AuthUnknown
-	}
-	major, ok := majorVersion(out)
+	major, ok := versions.major(ctx, bin)
 	if !ok {
 		return harness.AuthUnknown
 	}
 	if major < 2 {
 		return harness.AuthNotInstalled
 	}
-	out, err = run(ctx, bin, "auth", "list", "--format", "json", "--standalone")
+	return authState(ctx, func(ctx context.Context, args ...string) ([]byte, error) { return run(ctx, bin, args...) })
+}
+
+// authState asks the CLI through call, which bounds each call itself.
+func authState(ctx context.Context, call func(ctx context.Context, args ...string) ([]byte, error)) harness.AuthState {
+	out, err := call(ctx, "auth", "list", "--format", "json", "--standalone")
 	if err != nil {
 		return harness.AuthUnknown
 	}
-	var integrations []struct{} // the count only
+	var integrations []struct {
+		ID string `json:"id"`
+	}
 	if json.Unmarshal(out, &integrations) != nil || integrations == nil {
 		return harness.AuthUnknown
+	}
+	for _, i := range integrations {
+		if i.ID == "" {
+			return harness.AuthUnknown // null, an error, or another shape
+		}
 	}
 	if len(integrations) > 0 {
 		return harness.AuthSignedIn
 	}
-	out, err = run(ctx, bin, "models", "--standalone")
+	out, err = call(ctx, "models", "--standalone")
 	if err != nil {
 		return harness.AuthUnknown
 	}
@@ -127,6 +139,66 @@ func majorVersion(out []byte) (int, bool) {
 	}
 	n, err := strconv.Atoi(string(m[1]))
 	return n, err == nil
+}
+
+// versionKey is one installed file: an upgrade in place changes its size or
+// its modification time, and one behind a symlink its resolved path.
+type versionKey struct {
+	path  string
+	size  int64
+	mtime int64
+}
+
+// versionCache remembers the major version each binary answered.
+type versionCache struct {
+	mu     sync.Mutex
+	majors map[versionKey]int
+}
+
+var versions = &versionCache{majors: map[versionKey]int{}}
+
+// major is bin's major version, asked once per installed file; false when
+// the call fails or its answer is no version, which is not remembered.
+func (c *versionCache) major(ctx context.Context, bin string) (int, bool) {
+	key, keyed := keyOf(bin)
+	if keyed {
+		c.mu.Lock()
+		n, ok := c.majors[key]
+		c.mu.Unlock()
+		if ok {
+			return n, true
+		}
+	}
+	out, err := run(ctx, bin, "--version")
+	if err != nil {
+		return 0, false
+	}
+	n, ok := majorVersion(out)
+	if ok && keyed {
+		c.mu.Lock()
+		c.majors[key] = n
+		c.mu.Unlock()
+	}
+	return n, ok
+}
+
+func keyOf(bin string) (versionKey, bool) {
+	path, err := filepath.EvalSymlinks(bin)
+	if err != nil {
+		return versionKey{}, false
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return versionKey{}, false
+	}
+	return versionKey{path: path, size: info.Size(), mtime: info.ModTime().UnixNano()}, true
+}
+
+// isV1 reports a binary that says it is older than OpenCode 2; one whose
+// version cannot be read is not (AuthStatus calls that unknown).
+func isV1(ctx context.Context, bin string) bool {
+	n, ok := versions.major(ctx, bin)
+	return ok && n < 2
 }
 
 // modelLine is one line of `opencode models`: provider/model.
@@ -183,6 +255,9 @@ func run(ctx context.Context, bin string, args ...string) ([]byte, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // it exited 0; only a child it left held the output open
+	}
 	return out.Bytes(), err
 }
 
@@ -218,26 +293,29 @@ func loginShellPATH(shell string) string {
 }
 
 // findBinary is the installed `opencode`; "" when there is none.
-func findBinary() string {
+func findBinary(ctx context.Context) string {
 	home, _ := os.UserHomeDir()
-	return lookup(searchDirs(os.Getenv("PATH"), home), loginPATH)
+	return lookup(ctx, searchDirs(os.Getenv("PATH"), home), loginPATH)
 }
 
-// lookup is the first executable `opencode` in dirs, then in the login
-// shell's PATH, which it asks for only when dirs have none.
-func lookup(dirs []string, shellPATH func() string) string {
-	if p := lookIn(dirs); p != "" {
+// lookup is the first executable `opencode` in dirs that is not OpenCode 1,
+// then in the login shell's PATH, which it asks for only when dirs have
+// none.
+func lookup(ctx context.Context, dirs []string, shellPATH func() string) string {
+	if p := lookIn(ctx, dirs); p != "" {
 		return p
 	}
-	return lookIn(absolute(shellPATH()))
+	return lookIn(ctx, absolute(shellPATH()))
 }
 
-func lookIn(dirs []string) string {
+func lookIn(ctx context.Context, dirs []string) string {
 	for _, dir := range dirs {
 		p := filepath.Join(dir, bareName)
-		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
-			return p
+		info, err := os.Stat(p)
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 || isV1(ctx, p) {
+			continue
 		}
+		return p
 	}
 	return ""
 }

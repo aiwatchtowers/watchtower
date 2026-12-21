@@ -95,8 +95,9 @@ package enum OnboardingAgentCheck {
     /// tested in parallel, each through the executable Go located.
     package static func run(_ probes: OnboardingAgentProbes) async -> OnboardingAgentCheckResult {
         var result = OnboardingAgentCheckResult()
+        let offered = OnboardingAgentChoice.offered
         let configured = probes.configuredProvider?.trimmingCharacters(in: .whitespaces) ?? ""
-        if !configured.isEmpty, Agent(rawValue: configured) == nil {
+        if !configured.isEmpty, !offered.contains(where: { $0.rawValue == configured }) {
             let answer = await probes.test(nil, nil)
             result.otherProvider = AIModelCatalog.fallbackDisplayName(configured)
             if !answer.ok {
@@ -105,7 +106,7 @@ package enum OnboardingAgentCheck {
             if answer.ok { return result }
         }
         let outcomes = await withTaskGroup(of: AgentOutcome.self) { group in
-            for agent in Agent.allCases {
+            for agent in offered {
                 group.addTask { await check(agent, probes) }
             }
             var all: [AgentOutcome] = []

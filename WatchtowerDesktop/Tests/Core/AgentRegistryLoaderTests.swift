@@ -94,7 +94,7 @@ final class AgentRegistryLoaderTests: XCTestCase {
         let outcome = await loader(registry, runner: runner).load()
         XCTAssertEqual(outcome, .cli)
         XCTAssertEqual(registry.row("codex")?.displayName, "Codex Next")
-        XCTAssertEqual(runner.calls.map(\.args), [["agents", "--json"]])
+        XCTAssertEqual(runner.calls.map(\.args), [["agents", "--json", "--skip-auth"]])
         XCTAssertEqual(runner.calls.first?.timeout, AgentRegistryLoader.timeout)
         XCTAssertTrue(logged.isEmpty)
     }

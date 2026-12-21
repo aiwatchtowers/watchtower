@@ -9,6 +9,13 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
     /// kind's adapter's `AgentSetup` (LLMTRANSPORT-01, ask #1211).
     package typealias Agent = AgentKind
 
+    /// The agents the section offers, in the registry's order: those that
+    /// run both a workbench session and Watchtower's own AI. Any other would
+    /// get a tile whose check can only fail.
+    package static var offered: [Agent] {
+        AgentRegistry.shared.sessionRows.filter(\.roles.llm).map { Agent(registryID: $0.id) }
+    }
+
     package enum Status: Equatable, Sendable {
         case checking
         /// `ai test --provider <agent>` answered.
@@ -152,7 +159,7 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
     package var otherProviderFailure: String?
 
     package init(
-        statuses: [Agent: Status] = Dictionary(uniqueKeysWithValues: Agent.allCases.map { ($0, Status.checking) }),
+        statuses: [Agent: Status] = Dictionary(uniqueKeysWithValues: Self.offered.map { ($0, Status.checking) }),
         otherProvider: String? = nil,
         otherProviderFailure: String? = nil
     ) {
@@ -174,8 +181,8 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
     /// first installed, else the first one the policy allows.
     package mutating func applyDefault(configured: String?) {
         guard !picked else { return }
-        let allowed = Agent.allCases.filter { status($0) != .forbidden }
-        if let configured, let agent = Agent(rawValue: configured), allowed.contains(agent) {
+        let allowed = Self.offered.filter { status($0) != .forbidden }
+        if let configured, let agent = allowed.first(where: { $0.rawValue == configured }) {
             selected = agent
             return
         }
@@ -276,13 +283,13 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
     }
 
     package var isChecking: Bool {
-        checkInFlight || Agent.allCases.contains { status($0) == .checking }
+        checkInFlight || Self.offered.contains { status($0) == .checking }
     }
 
     /// Neither CLI is on this Mac (the policy may leave one out).
     package var noneInstalled: Bool {
-        Agent.allCases.allSatisfy { status($0) == .notInstalled || status($0) == .forbidden }
-            && Agent.allCases.contains { status($0) == .notInstalled }
+        Self.offered.allSatisfy { status($0) == .notInstalled || status($0) == .forbidden }
+            && Self.offered.contains { status($0) == .notInstalled }
     }
 
     // MARK: Copy

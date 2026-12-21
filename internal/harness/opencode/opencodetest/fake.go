@@ -22,11 +22,13 @@ type Script map[string]Step
 
 // Step is one answer: the text of both streams, then the exit code. Hang
 // writes them and never exits; a child process of its own hangs with it
-// (WaitHang, Hang.WaitGone).
+// (WaitHang, Hang.WaitGone). LeaveChild exits as scripted and leaves a child
+// that holds both streams open (WaitChildGone).
 type Step struct {
 	Stdout, Stderr string
 	Exit           int
 	Hang           bool
+	LeaveChild     bool
 }
 
 const (
@@ -36,8 +38,8 @@ const (
 )
 
 // FakeBinary writes a fake `opencode` with script and returns its path. A
-// hanging call that is still alive when the test ends is killed with its
-// whole process group and waited for.
+// call that is still alive when the test ends, or left a child, is killed
+// with its whole process group and waited for.
 func FakeBinary(t testing.TB, script Script) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -56,15 +58,17 @@ func FakeBinary(t testing.TB, script Script) string {
 			}
 		}
 		fmt.Fprintf(&b, "%s)\n/bin/cat \"$dir/%d.out\"\n/bin/cat \"$dir/%d.err\" >&2\n", quote(argv), n, n)
-		if step.Hang {
+		if step.Hang || step.LeaveChild {
 			// The fake and its child hold the FIFO open while they live, so
 			// its end of file means both are gone.
 			b.WriteString(`echo $$ > "$dir/` + pidFile + `"
 exec 3<> "$dir/` + aliveFile + `"
 /bin/sleep 100000 &
 echo $$ >&3
-wait
 `)
+		}
+		if step.Hang {
+			b.WriteString("wait\n")
 		}
 		fmt.Fprintf(&b, "exit %d ;;\n", step.Exit)
 	}
@@ -114,13 +118,46 @@ func WaitHang(t testing.TB, bin string) *Hang {
 // WaitGone returns once the hanging call and its child have both exited.
 func (h *Hang) WaitGone() { _, _ = io.Copy(io.Discard, h.alive) }
 
-// reap kills the hanging call of the fake in dir, when one is still alive.
+// WaitChildGone returns once the child a finished LeaveChild call of the
+// fake at bin left behind has exited; it fails when no such call ran.
+func WaitChildGone(t testing.TB, bin string) {
+	t.Helper()
+	dir := filepath.Dir(bin)
+	if _, err := os.Stat(filepath.Join(dir, pidFile)); err != nil {
+		t.Fatalf("fake opencode: no call left a child: %v", err)
+	}
+	// Non-blocking, so the open itself does not wait for a writer.
+	fd, err := syscall.Open(filepath.Join(dir, aliveFile), syscall.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatalf("fake opencode: %v", err)
+	}
+	defer func() { _ = syscall.Close(fd) }()
+	drain(t, fd)
+}
+
+// drain reads fd, waiting, until no process holds its other end.
+func drain(t testing.TB, fd int) {
+	if err := syscall.SetNonblock(fd, false); err != nil {
+		t.Errorf("fake opencode: %v", err)
+		return
+	}
+	buf := make([]byte, 64)
+	for {
+		n, err := syscall.Read(fd, buf)
+		if errors.Is(err, syscall.EINTR) || n > 0 {
+			continue
+		}
+		return
+	}
+}
+
+// reap kills the call of the fake in dir, when a process of it is still alive.
 // The FIFO tells: while a process of the call holds it, the recorded pid is
 // that call's and cannot have been reused.
 func reap(t testing.TB, dir string) {
 	b, err := os.ReadFile(filepath.Join(dir, pidFile))
 	if err != nil {
-		return // no Hang step ran
+		return // no Hang or LeaveChild step ran
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
 	if err != nil {
@@ -147,16 +184,7 @@ func reap(t testing.TB, dir string) {
 	if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil {
 		_ = syscall.Kill(pid, syscall.SIGKILL) // not a group of its own
 	}
-	if err := syscall.SetNonblock(fd, false); err != nil {
-		return
-	}
-	for {
-		n, err := syscall.Read(fd, buf)
-		if errors.Is(err, syscall.EINTR) || n > 0 {
-			continue
-		}
-		return
-	}
+	drain(t, fd)
 }
 
 // quote single-quotes s for /bin/sh.

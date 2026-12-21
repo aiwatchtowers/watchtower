@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -69,6 +70,11 @@ func TestOpenCodeAuthStatus(t *testing.T) {
 		{"not JSON", opencodetest.Step{Stdout: "No authenticated integrations\n"}, nil, harness.AuthUnknown},
 		{"JSON of another shape", opencodetest.Step{Stdout: `{"integrations":[]}`}, nil, harness.AuthUnknown},
 		{"a list of something else", opencodetest.Step{Stdout: `[1]`}, nil, harness.AuthUnknown},
+		{"a null entry", opencodetest.Step{Stdout: `[null]`}, nil, harness.AuthUnknown},
+		{"an error entry", opencodetest.Step{Stdout: `[{"error":"no service"}]`}, nil, harness.AuthUnknown},
+		{"an entry with an empty id", opencodetest.Step{Stdout: `[{"id":""}]`}, nil, harness.AuthUnknown},
+		{"one good entry and one error", opencodetest.Step{Stdout: `[{"id":"anthropic"},{"error":"x"}]`}, nil, harness.AuthUnknown},
+		{"answered, but a child keeps its output open", opencodetest.Step{Stdout: one, LeaveChild: true}, nil, harness.AuthSignedIn},
 		{"null", opencodetest.Step{Stdout: "null"}, nil, harness.AuthUnknown},
 		{"no output", opencodetest.Step{}, nil, harness.AuthUnknown},
 		{"empty list, free models only", signedOut, &opencodetest.Step{Stdout: freeOnly}, harness.AuthSignedOut},
@@ -88,6 +94,9 @@ func TestOpenCodeAuthStatus(t *testing.T) {
 			bin := opencodetest.FakeBinary(t, script)
 			assert.Equal(t, tc.want, setup{}.AuthStatus(t.Context(), envFor(bin)))
 			assert.Equal(t, calls, opencodetest.Calls(t, bin), "every call stays off the shared service")
+			if tc.auth.LeaveChild {
+				opencodetest.WaitChildGone(t, bin)
+			}
 		})
 	}
 	t.Run("no binary", func(t *testing.T) {
@@ -123,8 +132,7 @@ func TestOpenCodeAuthStatusHangIsUnknownAndReaped(t *testing.T) {
 	}
 }
 
-// A call, and the whole sign-in check, has 5 s, which ends it the way a
-// cancel does.
+// A call has 5 s, which ends it the way a cancel does.
 func TestOpenCodeCallTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := callContext(t.Context())
@@ -133,6 +141,34 @@ func TestOpenCodeCallTimeout(t *testing.T) {
 		<-ctx.Done()
 		assert.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
 		assert.Equal(t, 5*time.Second, time.Since(start))
+	})
+}
+
+// The 5 s are each call's own (spec P15): two calls of 4 s each still give
+// an answer, and only the caller's context bounds the whole.
+func TestOpenCodeAuthBudgetIsPerCall(t *testing.T) {
+	slow := func(ctx context.Context, args ...string) ([]byte, error) {
+		ctx, cancel := callContext(ctx)
+		defer cancel()
+		select {
+		case <-time.After(4 * time.Second):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if args[0] == "auth" {
+			return []byte("[]"), nil
+		}
+		return []byte("anthropic/claude-x\n"), nil
+	}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		assert.Equal(t, harness.AuthSignedIn, authState(t.Context(), slow))
+		assert.Equal(t, 8*time.Second, time.Since(start))
+	})
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+		defer cancel()
+		assert.Equal(t, harness.AuthUnknown, authState(ctx, slow))
 	})
 }
 
@@ -168,6 +204,7 @@ func TestOpenCodeBinary(t *testing.T) {
 	dir := t.TempDir()
 	configured := filepath.Join(dir, "configured")
 	require.NoError(t, os.WriteFile(configured, nil, 0o700))
+	t.Chdir(dir) // where the relative path names the file
 	withPath := func(p string) harness.Env {
 		e := envFor("/found/opencode")
 		e.Config = &config.Config{Agents: map[string]config.AgentConfig{string(ID): {Path: p}}}
@@ -180,6 +217,7 @@ func TestOpenCodeBinary(t *testing.T) {
 		"configured":                  {withPath(configured), configured},
 		"configured file is gone":     {withPath(filepath.Join(dir, "gone")), "/found/opencode"},
 		"configured path is a folder": {withPath(dir), "/found/opencode"},
+		"configured path is relative": {withPath("configured"), "/found/opencode"},
 		"nothing configured":          {envFor("/found/opencode"), "/found/opencode"},
 		"nothing found":               {envFor(""), ""},
 	} {
@@ -203,19 +241,101 @@ func TestOpenCodeLookup(t *testing.T) {
 	asked := 0
 	shell := func() string { asked++; return "/nonexistent:" + shellDir }
 
-	assert.Empty(t, lookup([]string{onPath, native}, shell))
+	assert.Empty(t, lookup(t.Context(), []string{onPath, native}, shell))
 	want := put(shellDir)
-	assert.Equal(t, want, lookup([]string{onPath, native}, shell))
+	assert.Equal(t, want, lookup(t.Context(), []string{onPath, native}, shell))
 	assert.Equal(t, 2, asked)
 	want = put(native)
-	assert.Equal(t, want, lookup([]string{onPath, native}, shell))
+	assert.Equal(t, want, lookup(t.Context(), []string{onPath, native}, shell))
 	want = put(onPath)
-	assert.Equal(t, want, lookup([]string{onPath, native}, shell))
+	assert.Equal(t, want, lookup(t.Context(), []string{onPath, native}, shell))
 	assert.Equal(t, 2, asked, "found without the shell")
 
 	require.NoError(t, os.Chmod(want, 0o600))
-	assert.Equal(t, filepath.Join(native, "opencode"), lookup([]string{onPath, native}, shell), "not executable")
+	assert.Equal(t, filepath.Join(native, "opencode"), lookup(t.Context(), []string{onPath, native}, shell), "not executable")
 	assert.Equal(t, append([]string{"/a", "/b"}, native), searchDirs("/a:rel::/b", home)[:3], "PATH, then the native folder")
+}
+
+// lookupEnv finds opencode the way findBinary does, in dirs only.
+func lookupEnv(configured string, dirs ...string) harness.Env {
+	return harness.Env{
+		Config: &config.Config{Agents: map[string]config.AgentConfig{string(ID): {Path: configured}}},
+		Overrides: map[harness.ID]harness.Override{ID: {Binary: func() (string, error) {
+			return lookup(context.Background(), dirs, func() string { return "" }), nil
+		}}},
+	}
+}
+
+// OpenCode 1 is no install anywhere it can be found: the search, and a
+// configured path, go on to the next binary, and with none left nothing is
+// found. A binary whose version cannot be read is kept.
+func TestOpenCodeBinarySkipsV1(t *testing.T) {
+	fake := func(version string) (bin, dir string) {
+		bin = opencodetest.FakeBinary(t, opencodetest.Script{
+			versionCall: {Stdout: version}, authCall: {Stdout: `[{"id":"anthropic"}]`}})
+		return bin, filepath.Dir(bin)
+	}
+	v1Bin, v1Dir := fake("1.19.6\n")
+	v2Bin, v2Dir := fake("opencode v2.5.1\n")
+	oddBin, oddDir := fake("dev build\n")
+	failing := opencodetest.FakeBinary(t, opencodetest.Script{versionCall: {Stdout: "1.19.6\n", Exit: 1}})
+	for name, tc := range map[string]struct {
+		env  harness.Env
+		want string
+		auth harness.AuthState
+	}{
+		"v1 only":               {lookupEnv("", v1Dir), "", harness.AuthNotInstalled},
+		"v1 first, v2 later":    {lookupEnv("", v1Dir, v2Dir), v2Bin, harness.AuthSignedIn},
+		"configured v1":         {lookupEnv(v1Bin, v2Dir), v2Bin, harness.AuthSignedIn},
+		"configured v1 only":    {lookupEnv(v1Bin), "", harness.AuthNotInstalled},
+		"configured v2":         {lookupEnv(v2Bin, v1Dir), v2Bin, harness.AuthSignedIn},
+		"unreadable version":    {lookupEnv("", oddDir, v2Dir), oddBin, harness.AuthUnknown},
+		"configured unreadable": {lookupEnv(oddBin, v2Dir), oddBin, harness.AuthUnknown},
+		"failed version call":   {lookupEnv("", filepath.Dir(failing), v2Dir), failing, harness.AuthUnknown},
+	} {
+		got, _ := setup{}.Binary(tc.env)
+		assert.Equal(t, tc.want, got, name)
+		assert.Equal(t, tc.auth, setup{}.AuthStatus(t.Context(), tc.env), name)
+	}
+	assert.Equal(t, []string{versionCall}, opencodetest.Calls(t, v1Bin), "the version is asked once")
+	// The login shell is asked when the folders hold only OpenCode 1.
+	assert.Equal(t, v2Bin, lookup(t.Context(), []string{v1Dir}, func() string { return v2Dir }))
+}
+
+// The remembered version is the file's: an upgrade in place, through a
+// symlink too, is found without a restart.
+func TestOpenCodeVersionFollowsAnUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	require.NoError(t, os.Symlink(target, filepath.Join(dir, "opencode")))
+	install := func(version string, at time.Time) {
+		require.NoError(t, os.WriteFile(target, []byte("#!/bin/sh\necho "+version+"\n"), 0o700))
+		require.NoError(t, os.Chtimes(target, at, at))
+	}
+	find := func() string { return lookup(t.Context(), []string{dir}, func() string { return "" }) }
+	at := time.Unix(1_700_000_000, 0)
+	link := filepath.Join(dir, "opencode")
+
+	install("1.19.6", at)
+	assert.Empty(t, find())
+	install("2.19.6", at.Add(time.Second)) // same size
+	assert.Equal(t, link, find(), "another mtime")
+	install("1.9.6", at.Add(time.Second))
+	assert.Empty(t, find(), "another size")
+}
+
+// Several readers may look at once (agents --json asks the modules
+// concurrently).
+func TestOpenCodeBinaryConcurrent(t *testing.T) {
+	bin := opencodetest.FakeBinary(t, opencodetest.Script{versionCall: v2})
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			got, _ := setup{}.Binary(lookupEnv(bin))
+			assert.Equal(t, bin, got)
+		})
+	}
+	wg.Wait()
 }
 
 // The login shell's PATH is its last printed line: a profile's banner is
@@ -230,6 +350,12 @@ func TestOpenCodeLoginShellPATH(t *testing.T) {
 	write("echo /x\nexit 1\n")
 	assert.Empty(t, loginShellPATH(shell))
 	assert.Empty(t, loginShellPATH(filepath.Join(t.TempDir(), "none")))
+
+	// A profile that starts a background job: its output stays open.
+	bg := opencodetest.FakeBinary(t, opencodetest.Script{
+		"-l -c /usr/bin/printenv PATH": {Stdout: "/x:/y\n", LeaveChild: true}})
+	assert.Equal(t, "/x:/y", loginShellPATH(bg))
+	opencodetest.WaitChildGone(t, bg)
 }
 
 func TestOpenCodeInstallAndLogin(t *testing.T) {
