@@ -27,8 +27,8 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     /// How long after it something the page does counts as the owner's.
     static let gestureWindow: TimeInterval = 1
 
-    /// Whether a foreign page is shown.
-    var isOnForeignPage: Bool { isForeign(shown) }
+    /// Whether a foreign page is shown, or an empty one that it went to.
+    var isOnForeignPage: Bool { foreign != nil }
 
     /// What the blocked page stands for; nil when another page is shown.
     private(set) var blockedURL: URL?
@@ -39,6 +39,10 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
 
     /// The address of the page that is there; nil before the first.
     private(set) var shown: URL?
+
+    /// The foreign page that is there. An empty page it went to is still its own: what
+    /// runs in there runs as the foreign site.
+    private var foreign: URL?
 
     /// Counts what happened to the main frame, for a command that waits for it.
     struct Loads {
@@ -158,6 +162,9 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     private var lastMain: URL?
     /// A page that was let through and is not there yet.
     private var underWay: URL?
+    /// The page asked for last, when it can be asked for again: a plain GET. A form that is
+    /// sent, say, is not, for nobody asked for the same address without its content.
+    private var repeatable: URL?
     /// The app's own page on its way, and the address it stands for.
     private var notice: (page: WKNavigation?, kind: Notice, url: URL)?
     private enum Notice { case blocked, closed }
@@ -190,8 +197,8 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         let rules = try await compile("grant-\(grant.id)-\(UUID().uuidString)", grant.domains)
         return { [self] in
             (domains, ownerGestureAt) = (grant.domains, nil)
-            (asked, lastMain, underWay, notice) = (nil, nil, nil, nil)
-            (shown, blockedURL, closedURL) = (nil, nil, nil)
+            forgetPage()
+            lastMain = nil
             (frames, scriptRan) = ([], false)
             ends(.lost)
             scripts = (0, scripts.pages + 1)
@@ -223,15 +230,15 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
 
     /// The owner's turn is over: a foreign page, shown or on its way, ends before this
     /// returns, with its frames and sockets, and the closed page takes its place. When
-    /// a page of the grant was already on its way, that one loads instead. A page of
-    /// the grant stays as it is.
+    /// a page of the grant was already on its way, that one loads instead, if a plain
+    /// request asks for it. A page of the grant stays as it is.
     func wheelReturned() {
         guard let instance, instance.closed == nil, !ownerMayRoam else { return }
         let view = instance.webView
         // The view has the address of what is loading, but not from the moment it is let through.
         let pages = [underWay, view.url, shown].compactMap { $0 }.filter(Self.isWeb)
-        guard let foreign = pages.first(where: { !isGranted($0) }) else { return }
-        let next = pages.first.flatMap { isGranted($0) ? $0 : nil }
+        guard let foreign = pages.first(where: { !isGranted($0) }) ?? foreign else { return }
+        let next = pages.first.flatMap { isGranted($0) && $0 == repeatable ? $0 : nil }
         replacements += 1
         view.stopLoading()
         endPage(of: view)
@@ -240,9 +247,17 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         if let next { load(next) } else { showClosed(foreign, in: view) }
     }
 
+    /// Ends a page that came although it may not be shown.
+    private func block(_ url: URL, in view: WKWebView) {
+        view.stopLoading()
+        endPage(of: view)
+        forgetPage()
+        showBlocked(url, in: view)
+    }
+
     private func forgetPage() {
-        (asked, underWay, notice) = (nil, nil, nil)
-        (shown, blockedURL, closedURL) = (nil, nil, nil)
+        (asked, underWay, repeatable, notice) = (nil, nil, nil, nil)
+        (shown, foreign, blockedURL, closedURL) = (nil, nil, nil, nil)
     }
 
     /// Ends the page and shows it anew, with all that ran in it gone: for one that
@@ -332,6 +347,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         coming = view.load(URLRequest(url: url)).map { Coming(page: $0, url: url, isAgain: isAgain) }
         // As WebKit spells it, which is how the delegate gets it.
         asked = (view.url ?? url, page)
+        repeatable = asked?.url
     }
 
     // MARK: - Where a page may go
@@ -391,7 +407,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         loads.begun += 1
         if isForeign(url) { foreignLoads += 1 }
         let course = Self.course(action, from: page)
-        if course != .move { underWay = url }
+        if course != .move { (underWay, repeatable) = (url, Self.isPlain(action.request) ? url : nil) }
         if isAsked, coming?.course == nil {
             coming?.course = course
         } else if coming?.course != nil, course != .move, !isRedirect {
@@ -403,6 +419,10 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         case .move: break
         case .unclear: loads.unclear = (url, .now)
         }
+    }
+
+    private static func isPlain(_ request: URLRequest) -> Bool {
+        request.httpMethod ?? "GET" == "GET" && request.httpBody == nil && request.httpBodyStream == nil
     }
 
     private enum Course { case load, move, unclear }
@@ -552,14 +572,18 @@ extension BrowserBoundary: WKNavigationDelegate {
         guard webView === instance?.webView else { return }
         loads.committed += 1
         (frames, scriptRan) = ([], scripts.running > 0)
-        (shown, underWay) = (webView.url, nil)
         // The page before it may still commit after the app's own was asked for.
         let notice = notice.flatMap { navigation != nil && navigation === $0.page ? $0 : nil }
+        (shown, underWay) = (notice == nil ? committed(in: webView) : URL(string: "about:blank"), nil)
+        if isForeign(shown) { foreign = shown } else if notice != nil || shown.map(Self.isWeb) == true { foreign = nil }
         blockedURL = notice?.kind == .blocked ? notice?.url : nil
         closedURL = notice?.kind == .closed ? notice?.url : nil
-        // Let through while the owner had the wheel, and come after it returned.
-        if let shown, Self.isWeb(shown), !mayLoad(shown, inMainFrame: true) { return wheelReturned() }
-        instance?.didShow(webView.url)
+        if let shown, Self.isWeb(shown), !mayLoad(shown, inMainFrame: true) {
+            // Let through while the owner had the wheel, and come after it returned; or no
+            // longer to be opened though he has it.
+            return ownerMayRoam ? block(shown, in: webView) : wheelReturned()
+        }
+        instance?.didShow(shown)
         guard let coming else { return }
         if coming.page === navigation { return ends(.shown) }
         // When the page before it comes a second time, WebKit drops the one asked for
@@ -567,6 +591,24 @@ extension BrowserBoundary: WKNavigationDelegate {
         guard coming.isOvertaken else { return }
         if coming.isAgain { return ends(.lost) }
         load(coming.url, isAgain: true)
+    }
+
+    /// The address of the page that has just committed. `url` of the view is not it when
+    /// another page was asked for between WebKit's commit and this call: it names that one,
+    /// and goes on to when WebKit then drops that load, of which it tells nobody. The entry
+    /// of the history is of the page that is there, except for the app's own pages; WebKit's
+    /// private word agrees. Where they do not, the page counts as foreign if any of them is.
+    private func committed(in view: WKWebView) -> URL? {
+        let entry = view.backForwardList.currentItem?.url
+        let word = Self.committedURL(of: view)
+        if let entry, entry == (word ?? view.url) { return entry }
+        return [entry, word, view.url].compactMap { $0 }.first { isForeign($0) } ?? word ?? view.url
+    }
+
+    /// Not public; nil without it.
+    private static func committedURL(of view: WKWebView) -> URL? {
+        let name = "_committedURL"
+        return view.responds(to: NSSelectorFromString(name)) ? view.value(forKey: name) as? URL : nil
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation?, withError error: Error) {
@@ -619,6 +661,7 @@ extension BrowserBoundary: WKUIDelegate {
         ends(.lost)
         webView.load(navigationAction.request)
         asked = (webView.url ?? url, page)
+        repeatable = Self.isPlain(navigationAction.request) ? asked?.url : nil
         return nil
     }
 

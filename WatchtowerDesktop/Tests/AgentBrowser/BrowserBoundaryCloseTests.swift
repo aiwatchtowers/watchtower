@@ -24,11 +24,11 @@ final class BrowserBoundaryCloseTests: XCTestCase {
         page.proxy.serveSocket(socket)
         page.proxy.serve("accounts.example.net/frame", .html(opensSocket))
         try await page.visitForeign("start<iframe src='/frame'></iframe>")
-        await eventually("the frame lives") { page.proxy.openSockets.count == 1 }
+        let socket = await page.socketOpens(after: 0)
 
-        page.instance.wheel.giveBack()
+        page.giveBack()
         XCTAssertEqual(try page.boundary.frames.count, 0)
-        await eventually("the frame is gone") { page.proxy.openSockets.isEmpty }
+        await page.socketEnds(socket)
         try await page.assertClosed()
         XCTAssertEqual(count("accounts.example.net/frame"), 1, "it does not load again")
         XCTAssertEqual(count("accounts.example.net/in"), 1)
@@ -39,15 +39,15 @@ final class BrowserBoundaryCloseTests: XCTestCase {
     func testSocketOfAForeignPageEndsBeforeTheNextPageIsThere() async throws {
         page.proxy.serveSocket(socket)
         try await page.visitForeign(opensSocket)
-        await eventually("the socket is open") { page.proxy.openSockets.count == 1 }
+        let socket = await page.socketOpens(after: 0)
         page.proxy.serve("allowed.example.com/start?q=1", .init(body: "<!doctype html>next", held: true))
         try page.go("http://allowed.example.com/start?q=1#part")
         await eventually("it is on its way") { count("allowed.example.com/start?q=1") == 1 }
 
-        page.instance.wheel.giveBack()
+        page.giveBack()
         let old = try await page.text("typeof old")
         XCTAssertEqual(old, "undefined", "the page that was shown still runs")
-        await eventually("the socket is gone") { page.proxy.openSockets.isEmpty }
+        await page.socketEnds(socket)
         await eventually("it is asked for again") { count("allowed.example.com/start?q=1") == 2 }
         page.proxy.release()
         await page.shown("http://allowed.example.com/start?q=1#part")
@@ -55,6 +55,57 @@ final class BrowserBoundaryCloseTests: XCTestCase {
         XCTAssertEqual(text, "next")
         XCTAssertNil(try page.boundary.closedURL)
         XCTAssertNil(page.instance.closed)
+    }
+
+    /// A form that the foreign page sends to a granted host is not sent again, and no other
+    /// request takes its place, in the page or in a window of its own.
+    func testFormOnItsWayIsNotSentAgain() async throws {
+        for target in ["_self", "_blank"] {
+            let form = "allowed.example.com/form\(target)"
+            page.proxy.serve(form, .init(body: "<!doctype html>done", held: true))
+            try await page.visitForeign("<form id=f method=post target=\(target) action='http://\(form)'><input name=a value=1></form>")
+            try await page.run("f.submit()")
+            await eventually("the form is on its way, \(target)") { page.proxy.requests.contains("POST " + form) }
+            page.giveBack()
+            try await page.assertClosed()
+            page.proxy.release()
+            // What it may still ask for has had its time.
+            try await page.show("/start")
+            try await page.settle()
+            XCTAssertEqual(page.proxy.requests.filter { $0.hasSuffix(form) }, ["POST " + form], target)
+        }
+    }
+
+    /// The foreign page went to an empty one, which is still its own: a socket or a frame
+    /// in it ends as well.
+    func testEmptyPageOfAForeignOneEnds() async throws {
+        page.proxy.serveSocket(socket)
+        page.proxy.serve("accounts.example.net/frame", .html(opensSocket))
+        let frame = "const f = document.createElement('iframe'); f.src = 'http://accounts.example.net/frame'; document.body.append(f)"
+        for script in ["window.old = new WebSocket('ws://accounts.example.net/socket')", frame] {
+            let last = page.lastSocket
+            try await page.visitForeign()
+            try await page.run("location.href = 'about:blank'")
+            await page.shown("about:blank")
+            try await page.run(script)
+            let socket = await page.socketOpens(after: last, script)
+            page.giveBack()
+            await page.socketEnds(socket)
+            try await page.assertClosed()
+        }
+    }
+
+    /// The blocked page took the place of the foreign one: it stays, and nothing of the
+    /// other is left.
+    func testBlockedPageAfterAForeignOneStays() async throws {
+        page.proxy.serveSocket(socket)
+        try await page.visitForeign(opensSocket)
+        let socket = await page.socketOpens(after: 0)
+        try page.go("http://127.0.0.1/")
+        try await page.assertBlocked("127.0.0.1")
+        page.giveBack()
+        await page.socketEnds(socket)
+        try await page.assertBlocked("127.0.0.1")
     }
 
     /// The end of the page is not a crash, which the second within a minute is not
