@@ -91,9 +91,19 @@ final class NotificationsViewModel {
         let writesBefore = writesStarted
         do {
             let answer: NotificationsState = try await tower.perform(.notificationsGet) { _ in NotificationsGetRequest() }
-            // A write started meanwhile shows a newer edit, and its own
-            // answer (or the re-read after it) will settle the state.
-            guard writesInFlight == 0, writesStarted == writesBefore else { return }
+            // A write started meanwhile shows a newer edit: this answer is
+            // dropped, and the state is read again once the last write
+            // lands, so a change this read carried (a phone's edit) is not
+            // lost under the write's answer. A write that already ended
+            // gets the re-read now.
+            guard writesInFlight == 0, writesStarted == writesBefore else {
+                if writesInFlight > 0 {
+                    rereadAfterWrites = true
+                } else {
+                    await load()
+                }
+                return
+            }
             state = answer
             loadError = nil
             refreshError = nil

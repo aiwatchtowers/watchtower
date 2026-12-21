@@ -175,6 +175,34 @@ final class NotificationsViewModelTests: XCTestCase {
         XCTAssertEqual(vm.writeError, refusal)
     }
 
+    /// A watch read that lands while a write is in flight is dropped, and
+    /// the state is read again once the write lands: a phone's edit that
+    /// read carried shows, not the write's older answer.
+    func testWatchReadDroppedDuringAWriteIsRedone() async throws {
+        let fake = NotificationsShotFixtures.tower(try state())
+        // The write's answer predates the phone's edit of briefing.decision.
+        fake.next(.notificationsSetRoute, .ok(NotificationsShotFixtures.writeJSON(try state(.briefingReady))))
+        let tower = HoldFirstAnswerTower(fake, command: .notificationsSetRoute)
+        let vm = NotificationsViewModel(tower: tower, defaults: defaults)
+        await vm.load()
+
+        let write = Task { await vm.setRoute(NotificationKind.briefingReady.rawValue, .mac, false) }
+        let sent = await settles { fake.calls(.notificationsSetRoute).count == 1 }
+        XCTAssertTrue(sent, "the edit never went out")
+        // The phone edits briefing.decision; its watch event reads it now.
+        fake.always(.notificationsGet, .ok(NotificationsShotFixtures.json(try state(.briefingReady, .briefingDecision))))
+        await vm.load()
+        XCTAssertEqual(vm.kindChip(try kind(vm, .briefingDecision), .mac), .on, "the read was not dropped mid-write")
+
+        tower.open()
+        await write.value
+
+        XCTAssertEqual(vm.kindChip(try kind(vm, .briefingDecision), .mac), .off, "the dropped read was not redone")
+        XCTAssertEqual(vm.kindChip(try kind(vm, .briefingReady), .mac), .off)
+        XCTAssertEqual(fake.calls(.notificationsGet).count, 3)
+        XCTAssertNil(vm.writeError)
+    }
+
     func testPauseAllSetsBoth() async throws {
         let (vm, tower) = await model()
         var answer = NotificationsShotFixtures.state()
