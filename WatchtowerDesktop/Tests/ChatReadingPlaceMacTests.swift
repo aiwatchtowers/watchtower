@@ -484,6 +484,27 @@ final class ChatReadingPlaceMacTests: XCTestCase {
         }
     }
 
+    /// The session is open in two panes over one store: the second opens at a far place while the reader's page loads.
+    func testAnotherPaneNeverSilencesTheReadersPage() async throws {
+        let runner = SessionRunner(tail: 61...100, pages: [61: 41...60, 41: 21...40, 21: 1...20])
+        runner.pagesFail = true
+        let (vm, _) = try await sessionChat(runner)
+        vm.isTabOnScreen = { true }
+        let first = await bench.open(SessionChatView(vm: vm, sessionID: 5, projectID: 1))
+        let height = try first.scroll.frame.height
+        try await bench.scrollUp(first, by: 60, of: 200)
+        XCTAssertEqual(runner.page.asked, 1)
+        bench.store.keep(record("m\(WorkchatFeedAdapter.messageID("e25"))", newest: "m1"), for: "session:5")
+        let second = await bench.open(SessionChatView(vm: vm, sessionID: 5, projectID: 1))
+        runner.page.release()
+        await bench.settle()
+        XCTAssertNotNil(vm.feedStores[5]?.earlierPageError)
+        XCTAssertLessThan(try first.scroll.frame.height, height - 10, "the reader's bar, with its Retry")
+        XCTAssertEqual(runner.page.asked, 1)
+        await bench.close(second)
+        await bench.close(first)
+    }
+
     // MARK: - The Tune chat's cards
 
     /// A reader in the cards under a reply being written has read all of it; the cards are no part of it (P7b).

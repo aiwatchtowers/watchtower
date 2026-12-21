@@ -700,8 +700,7 @@ struct SessionChatView: View {
             if let anchor = window.loadEarlier(entries: entries) { earlierAnchor = anchor }
             return
         }
-        // A page that failed quietly offers no Retry: this ask is the first the reader makes for it.
-        pageEarlier(retry: !store.tellsEarlierPageError)
+        pageEarlier(retry: false)
     }
 
     /// The page a reading place further back asks for. The feed stands at its end until the place comes, so nothing is
@@ -726,15 +725,12 @@ struct SessionChatView: View {
     /// the next one. `quietly`: the reading place asks, so a failure shows
     /// nothing, unless the reader joins the read or was told of one before.
     private func pageEarlier(retry: Bool, quietly: Bool = false) {
-        if !quietly {
-            store.tellEarlierPageError(true)
-        } else if pagingTask == nil, store.earlierPageError == nil {
-            store.tellEarlierPageError(false)
-        }
-        guard pagingTask == nil else { return }
+        store.askEarlierPage(quietly: quietly)
+        guard pagingTask == nil else { return store.earlierPageAskEnded() }
         let top = dialogEntries.first?.id
         pagingTask = Task {
             let result = await Self.pageEarlier(store: store, retry: retry) { vm.isTabOnScreen() }
+            store.earlierPageAskEnded()
             pagingTask = nil
             guard !Task.isCancelled else { return }
             pagingStalled = result == .stalled
@@ -795,8 +791,9 @@ struct SessionChatView: View {
     }
 
     /// The feed's loading row: entries the window hides, or an earlier page
-    /// to read. A failed page drops the row (its bar's Retry reads it), so a
-    /// layout pass never asks for it again.
+    /// to read. A failure the reader is told of (`pageFailed`) drops the row
+    /// (its bar's Retry reads it), so a layout pass never asks for it again.
+    /// One nobody was told of keeps the row: it is how the reader asks.
     static func hasEarlier(windowHasEarlier: Bool, hasEarlierPage: Bool, pageFailed: Bool) -> Bool {
         windowHasEarlier || (hasEarlierPage && !pageFailed)
     }

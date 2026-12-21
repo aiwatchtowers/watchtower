@@ -22,8 +22,8 @@ package final class SessionFeedStore: ObservableObject {
     /// which an `--after` read clears). Until `retryEarlierPage()` the page
     /// is not asked for again, so a layout pass never respawns the CLI.
     @Published package private(set) var earlierPageError: String?
-    /// False while only the feed's reading place asked for that page: the pane shows no error then, and the reader's
-    /// own ask at the top reads the page again.
+    /// False while only the feed's reading place asked for that page (`askEarlierPage`): the pane shows no error then,
+    /// and the reader's own ask at the top reads the page again.
     @Published package private(set) var tellsEarlierPageError = true
     /// Every subagent marker read so far, from the feed's `subagents` list and
     /// the `subagent` entries; never part of `entries` by the list.
@@ -61,6 +61,8 @@ package final class SessionFeedStore: ObservableObject {
     private var before = ""
     /// An earlier page is being read; another ask is a no-op meanwhile.
     package private(set) var loadingEarlierPage = false
+    /// The panes' asks for earlier pages that have not ended, those whose read has not started included.
+    private var earlierPageAsks = 0
     /// An earlier page is held: a later tail read (cursor still empty) must
     /// not move `before` back to the tail.
     private var heldEarlierPage = false
@@ -211,10 +213,26 @@ package final class SessionFeedStore: ObservableObject {
         }
     }
 
-    /// The pane is about to ask for the earlier page, or joins the read of it: whether a failure is shown.
-    package func tellEarlierPageError(_ tells: Bool) {
-        // The feed asks on every measurement of a short content: no publish without a change.
-        if tellsEarlierPageError != tells { tellsEarlierPageError = tells }
+    /// A pane asks for earlier pages, before its read of them starts; `earlierPageAskEnded()` follows each ask.
+    /// `quietly`: its feed's reading place asks, not the reader. The panes of a session share this store, so a quiet
+    /// ask makes a failure untold only when no other ask is on its way and no failure is held. The reader's ask makes
+    /// it told at any time, and an untold failure from before goes with it: that page is read again.
+    package func askEarlierPage(quietly: Bool) {
+        if !quietly {
+            if !tellsEarlierPageError {
+                // First the error, so the pane never shows the old one.
+                earlierPageError = nil
+                tellsEarlierPageError = true
+            }
+        } else if earlierPageAsks == 0, earlierPageError == nil, tellsEarlierPageError {
+            tellsEarlierPageError = false
+        }
+        earlierPageAsks += 1
+    }
+
+    /// The pane's batch of earlier pages ended, or it joined the one it already runs.
+    package func earlierPageAskEnded() {
+        earlierPageAsks -= 1
     }
 
     /// The owner's Retry after a failed earlier page: reads it again.

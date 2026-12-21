@@ -706,10 +706,16 @@ final class ChatConversationModelTests: XCTestCase {
             let first = Task { await conversation.loadEarlier(quietly: !isReaderFirst) }
             guard case .page? = await client.nextOp() else { return XCTFail("chat_page") }
             let asked = pagesAsked
-            let second = Task { await conversation.loadEarlier(quietly: isReaderFirst) }
-            for _ in 0..<20 { await Task.yield() }
+            var second: Task<ChatEarlierOutcome, Never>?
+            // From this signal to its wait for the page the second caller never leaves the main actor.
+            await withCheckedContinuation { joins in
+                second = Task { @MainActor in
+                    joins.resume()
+                    return await conversation.loadEarlier(quietly: isReaderFirst)
+                }
+            }
             await gate.release()
-            let outcomes = await [first.value, second.value]
+            let outcomes = await [first.value, second?.value]
             XCTAssertEqual(outcomes, [.failed, .failed])
             XCTAssertEqual(pagesAsked, asked, "one page for both")
             XCTAssertEqual(conversation.notice, "No.", "reader first: \(isReaderFirst)")
