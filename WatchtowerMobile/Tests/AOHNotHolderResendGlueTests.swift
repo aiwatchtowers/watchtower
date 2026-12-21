@@ -1,0 +1,388 @@
+import Foundation
+import WatchtowerInterface
+import WatchtowerKit
+import XCTest
+@testable import WatchtowerMobile
+@testable import WatchtowerSync
+
+/// AOH Task 31: a press the hub refused `not_holder` (it wrote nothing) is sent once to the hub that holds the
+/// lease now; a lease still naming the refusing hub is read again until it moves or the press's time is up, then
+/// the refusal stands with its Retry. Writers of the press: only the hub the resend reaches; the refusing hub has
+/// nothing to undo, so no race between the two.
+@MainActor
+final class AOHNotHolderResendGlueTests: XCTestCase {
+    private let request = ActRequest(
+        requestID: "req-aoh", target: DemoSeed.Inbox.waitingForMe, verb: .ref,
+        params: ActParams(refKind: .inboxItem, refID: 301, refVerb: .resolve)
+    )
+
+    private func workspace() async throws -> AOHWorkspaceFixture {
+        let fixture = try AOHWorkspaceFixture(self, defaults: try makeDefaults())
+        try await fixture.publishHeartbeats()
+        return fixture
+    }
+
+    /// The holder's feed as drawn: a resend goes only to a hub whose feed shows the pressed card.
+    private func showCards(on session: HubSession) {
+        session.inbox.apply(DemoSeed.Inbox.feed(now: Date()))
+    }
+
+    private func queuedInboxActs(_ session: HubSession) -> Int {
+        ((try? session.store.pendingActions()) ?? []).filter { $0.action.kind == .inboxAct }.count
+    }
+
+    func testARefusalOnTheTowerIsSentToTheHostHoldingTheLease() async throws {
+        let fixture = try await workspace()
+        fixture.lease(holder: AOHWorkspaceFixture.piHost, lastWriter: AOHWorkspaceFixture.piHost)
+        await fixture.env.refreshWorkspace()
+        showCards(on: fixture.host)
+        let request = request
+        let resend = Task { await fixture.env.resendNotHolder(from: AOHWorkspaceFixture.tower, { _ in request }, createdAt: fixture.now) }
+        addTeardownBlock { resend.cancel() }
+        try await poll({ self.queuedInboxActs(fixture.host) == 1 }, "the press queued on the host")
+        XCTAssertEqual(queuedInboxActs(fixture.tower), 0, "the refusing tower gets nothing")
+    }
+
+    /// The lease read still names the tower (the move is on its way): read again, then send to the new holder.
+    func testALeaseStillOnTheRefusingHubIsReadAgainUntilItMoves() async throws {
+        let fixture = try await workspace()
+        fixture.lease(holder: AOHWorkspaceFixture.towerHost, lastWriter: AOHWorkspaceFixture.towerHost)
+        await fixture.env.refreshWorkspace()
+        showCards(on: fixture.host)
+        var pauses = 0
+        fixture.env.aohRecheckPause = { @MainActor in
+            pauses += 1
+            fixture.lease(holder: AOHWorkspaceFixture.piHost, lastWriter: AOHWorkspaceFixture.piHost)
+        }
+        let request = request
+        let resend = Task { await fixture.env.resendNotHolder(from: AOHWorkspaceFixture.tower, { _ in request }, createdAt: fixture.now) }
+        addTeardownBlock { resend.cancel() }
+        try await poll({ self.queuedInboxActs(fixture.host) == 1 }, "sent once the lease moved")
+        XCTAssertEqual(pauses, 1)
+    }
+
+    /// The lease never moves and the press's time is up: the refusal stands (no write anywhere).
+    func testALeaseThatNeverMovesSettlesTheRefusal() async throws {
+        let fixture = try await workspace()
+        fixture.lease(holder: AOHWorkspaceFixture.towerHost, lastWriter: AOHWorkspaceFixture.towerHost)
+        await fixture.env.refreshWorkspace()
+        let created = fixture.now
+        fixture.now = created.addingTimeInterval(AOHOverlayMatcher.expiry + 1)
+        fixture.lease(holder: AOHWorkspaceFixture.towerHost, lastWriter: AOHWorkspaceFixture.towerHost)
+        let resent = await fixture.env.resendNotHolder(from: AOHWorkspaceFixture.tower, { [request] _ in request }, createdAt: created)
+        XCTAssertFalse(resent)
+        XCTAssertEqual(queuedInboxActs(fixture.host), 0)
+        XCTAssertEqual(queuedInboxActs(fixture.tower), 0)
+    }
+
+    /// Card ids are each host's own: a holder whose feed lacks the pressed card (or shows it as another content)
+    /// gets nothing, and the refusal stands with its Retry where it was pressed.
+    func testAHolderWithoutThePressedCardGetsNothing() async throws {
+        let fixture = try await workspace()
+        fixture.lease(holder: AOHWorkspaceFixture.piHost, lastWriter: AOHWorkspaceFixture.piHost)
+        await fixture.env.refreshWorkspace()
+        let resent = await fixture.env.resendNotHolder(from: AOHWorkspaceFixture.tower, { [request] _ in request }, createdAt: fixture.now)
+        XCTAssertFalse(resent, "no card on the holder")
+
+        showCards(on: fixture.host)
+        let other = ActRequest(
+            requestID: "req-other", target: DemoSeed.Inbox.waitingForMe, verb: .ref,
+            params: ActParams(contentHash: "another-content", refKind: .inboxItem, refID: 301, refVerb: .resolve)
+        )
+        let resentOther = await fixture.env.resendNotHolder(from: AOHWorkspaceFixture.tower, { _ in other }, createdAt: fixture.now)
+        XCTAssertFalse(resentOther, "the same id drawn as other content is another card")
+        XCTAssertEqual(queuedInboxActs(fixture.host), 0)
+        XCTAssertEqual(queuedInboxActs(fixture.tower), 0)
+    }
+
+    /// A row press carries no content hash: it goes only to a holder whose card holds the same ref (inbox item ids
+    /// are the same on both hosts), and a press naming nothing it acts on is never sent.
+    func testARowPressGoesOnlyToAHolderWhoseCardHoldsTheRef() async throws {
+        let fixture = try await workspace()
+        fixture.lease(holder: AOHWorkspaceFixture.piHost, lastWriter: AOHWorkspaceFixture.piHost)
+        await fixture.env.refreshWorkspace()
+        showCards(on: fixture.host)
+        let center = fixture.host.inbox
+        XCTAssertTrue(center.carries(request))
+        let otherRef = ActRequest(
+            requestID: "req-ref", target: DemoSeed.Inbox.waitingForMe, verb: .ref,
+            params: ActParams(refKind: .inboxItem, refID: 999_999, refVerb: .resolve)
+        )
+        XCTAssertFalse(center.carries(otherRef), "another item under the same card id")
+        let bare = ActRequest(requestID: "req-bare", target: DemoSeed.Inbox.waitingForMe, verb: .ref, params: ActParams())
+        XCTAssertFalse(center.carries(bare), "a press naming nothing is never sent on")
+        let approval = ActRequest(
+            requestID: "req-appr", target: DemoSeed.Inbox.waitingForMe, verb: .approval,
+            params: ActParams(approvalVerb: .approve, argsSHA256: "other-args")
+        )
+        XCTAssertFalse(center.carries(approval), "a card with no such approval")
+
+        // Agent actions are each host's own (`(host, origin_id)`): the holder's `a<id>` with the same arguments' hash
+        // is still another action, so an approval is never carried.
+        let sameArgs = ActRequest(
+            requestID: "req-appr-2", target: DemoSeed.Inbox.slackProposal, verb: .approval,
+            params: ActParams(approvalVerb: .approve, argsSHA256: "args-101")
+        )
+        XCTAssertNotNil(center.feed?.cards.first { $0.id == DemoSeed.Inbox.slackProposal }, "the demo feed holds the approval card")
+        XCTAssertFalse(center.carries(sameArgs), "an approval is never sent to another hub")
+    }
+
+    /// A live approval press refused `not_holder` is never handed to the resend: its refusal shows here, with Retry.
+    func testTheCenterNeverHandsAnApprovalToTheHook() async throws {
+        let hub = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
+        let center = try await startedInboxCenter(hub)
+        var hooked = 0
+        center.resendNotHolder = { _, _ in
+            hooked += 1
+            return true
+        }
+        let approval = ActRequest(
+            requestID: "", target: DemoSeed.Inbox.slackProposal, verb: .approval,
+            params: ActParams(approvalVerb: .approve, argsSHA256: "args-101")
+        )
+        let press = Task { await center.press { ActRequest(requestID: $0, target: approval.target, verb: approval.verb, params: approval.params) } }
+        try await poll({ hub.requests.count == 1 }, "pressed")
+        hub.transport.settle(actionID: "act-1", .refused(code: .notHolder, sentence: "Another host holds the workspace."))
+        _ = await press.value
+        XCTAssertEqual(hooked, 0)
+        guard case .refused? = center.rowState(InboxPress.row(of: approval)) else {
+            return XCTFail("the refusal stands on the card")
+        }
+    }
+
+    /// The resend carries a request_id derived from the refused press's, never a fresh one: a second send of it (a
+    /// relaunch's reroute of the same refused row) is the same request in the holder's tower ledger.
+    func testTheResendKeepsTheRefusedPressRequestID() async throws {
+        let hub = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
+        let center = try await startedInboxCenter(hub)
+        var resent: ActRequest?
+        center.resendNotHolder = { build, _ in
+            resent = build("fresh-id-from-the-holder-client")
+            return true
+        }
+        let request = request
+        let press = Task { await center.press { ActRequest(requestID: $0, target: request.target, verb: request.verb, params: request.params) } }
+        try await poll({ hub.requests.count == 1 }, "pressed")
+        let original = try XCTUnwrap(hub.requests.first?.requestID)
+        hub.transport.settle(actionID: "act-1", .refused(code: .notHolder, sentence: "Another host holds the workspace."))
+        _ = await press.value
+        XCTAssertEqual(resent?.requestID, "\(original):resend")
+        XCTAssertEqual(resent?.params, request.params)
+        XCTAssertEqual(InboxPress.resent(request, requestID: original)("x").requestID, resent?.requestID, "the reroute's id is the same")
+    }
+
+    /// A live press sent on to the holder dismisses this hub's failed `not_holder` row for it, whether the row
+    /// landed while the resend ran or after it: a relaunch then finds no row and sends nothing on again.
+    func testALiveResendDismissesTheRefusedRowSoARelaunchSendsNothing() async throws {
+        let hub = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
+        let center = try await startedInboxCenter(hub)
+        var dismissed: [String] = []
+        center.use(dismiss: { dismissed.append($0) }, retryUndelivered: { _ in })
+        let request = request
+        var hooked = 0
+        var duringResend: PendingAction?
+        center.resendNotHolder = { _, _ in
+            hooked += 1
+            // The refused row lands while the resend runs: `reroute` skips it, the press's row being in flight.
+            if let row = duringResend { center.receive(InboxReplicaSnapshot(actions: [row])) }
+            return true
+        }
+        let press = Task { await center.press { ActRequest(requestID: $0, target: request.target, verb: request.verb, params: request.params) } }
+        try await poll({ hub.requests.count == 1 }, "pressed")
+        let original = try XCTUnwrap(hub.requests.first?.requestID)
+        duringResend = try refusedRow(id: "act-1", requestID: original)
+        hub.transport.settle(actionID: "act-1", .refused(code: .notHolder, sentence: "Another host holds the workspace."))
+        _ = await press.value
+        XCTAssertEqual(hooked, 1)
+        XCTAssertEqual(dismissed, ["act-1"], "the row that landed during the resend goes")
+        XCTAssertTrue(center.actions.isEmpty)
+
+        // The same row read again (an observation that ran before the dismiss): dismissed, never sent on.
+        let late = try refusedRow(id: "act-late", requestID: original)
+        center.receive(InboxReplicaSnapshot(actions: [late]))
+        XCTAssertEqual(dismissed, ["act-1", "act-late"])
+        XCTAssertEqual(hooked, 1, "a row of a press already sent on is not sent again")
+
+        // A relaunch: a fresh center over the replica with the dismissed rows gone sends nothing.
+        let relaunched = try await startedInboxCenter(FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date())))
+        var relaunchHooked = 0
+        relaunched.resendNotHolder = { _, _ in
+            relaunchHooked += 1
+            return true
+        }
+        relaunched.receive(InboxReplicaSnapshot(actions: [duringResend, late].compactMap { $0 }.filter { !dismissed.contains($0.id) }))
+        XCTAssertEqual(relaunchHooked, 0)
+    }
+
+    /// The holder's outbox could not queue the resend (a local write failure there): nothing reached the holder, so
+    /// the refusing hub's failed row stays, with its refusal and Retry, never dismissed.
+    func testAResendTheHolderCouldNotQueueKeepsTheRefusedRow() async throws {
+        let source = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
+        let holder = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
+        let center = try await startedInboxCenter(source)
+        let holderCenter = try await startedInboxCenter(holder)
+        holder.fail(true)
+        var dismissed: [String] = []
+        center.use(dismiss: { dismissed.append($0) }, retryUndelivered: { _ in })
+        var duringResend: PendingAction?
+        var resent: [Bool] = []
+        center.resendNotHolder = { build, _ in
+            if let row = duringResend { center.receive(InboxReplicaSnapshot(actions: [row])) }
+            let sent = await holderCenter.press(build, isResend: true)
+            resent.append(sent)
+            return sent
+        }
+        let request = request
+        let press = Task { await center.press { ActRequest(requestID: $0, target: request.target, verb: request.verb, params: request.params) } }
+        try await poll({ source.requests.count == 1 }, "pressed")
+        duringResend = try refusedRow(id: "act-1", requestID: try XCTUnwrap(source.requests.first?.requestID))
+        source.transport.settle(actionID: "act-1", .refused(code: .notHolder, sentence: "Another host holds the workspace."))
+        _ = await press.value
+        XCTAssertEqual(resent, [false], "nothing was queued on the holder")
+        XCTAssertTrue(holder.requests.isEmpty)
+        XCTAssertEqual(dismissed, [], "the refusing hub's row is the only record of the press: it stays")
+        XCTAssertEqual(center.actions.map(\.id), ["act-1"])
+        guard case .refused? = center.rowState(InboxPress.row(of: request)) else {
+            return XCTFail("the refusal stands on the refusing hub's row")
+        }
+    }
+
+    /// A live press this hub refused, sent on to a holder that queued it and settled it with `settlement`.
+    private struct Resent {
+        let center: InboxCenter
+        let holder: InboxCenter
+        let original: String
+        let sent: [Bool]
+        let dismissed: [String]
+    }
+
+    private func resentAndSettled(_ settlement: InboxActSettlement) async throws -> Resent {
+        let source = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
+        let holder = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
+        let center = try await startedInboxCenter(source)
+        let holderCenter = try await startedInboxCenter(holder)
+        var dismissed: [String] = []
+        center.use(dismiss: { dismissed.append($0) }, retryUndelivered: { _ in })
+        var duringResend: PendingAction?
+        var resent: [Bool] = []
+        center.resendNotHolder = { build, _ in
+            if let row = duringResend { center.receive(InboxReplicaSnapshot(actions: [row])) }
+            let sent = await holderCenter.press(build, isResend: true)
+            resent.append(sent)
+            return sent
+        }
+        let request = request
+        let press = Task { await center.press { ActRequest(requestID: $0, target: request.target, verb: request.verb, params: request.params) } }
+        try await pollBounded({ source.requests.count == 1 }, "pressed")
+        let original = try XCTUnwrap(source.requests.first?.requestID)
+        duringResend = try refusedRow(id: "act-1", requestID: original)
+        source.transport.settle(actionID: "act-1", .refused(code: .notHolder, sentence: "Another host holds the workspace."))
+        try await pollBounded({ holder.requests.count == 1 }, "sent to the holder")
+        holder.transport.settle(actionID: "act-1", settlement)
+        _ = await press.value
+        return Resent(center: center, holder: holderCenter, original: original, sent: resent, dismissed: dismissed)
+    }
+
+    /// The holder queued and applied the resend: it counts as sent, so the refusing hub shows no refusal (a Retry
+    /// there would send the press a second time) and its failed row goes.
+    func testAResendTheHolderAppliedLeavesNoRefusal() async throws {
+        let run = try await resentAndSettled(.applied(result: nil))
+        XCTAssertEqual(run.sent, [true], "the holder queued it")
+        XCTAssertEqual(run.dismissed, ["act-1"])
+        XCTAssertNil(run.center.rowState(InboxPress.row(of: request)), "no refusal and no Retry: the holder applied it")
+    }
+
+    /// The lease moved again while the resend ran (the Mac came back) and the holder refused it `not_holder` too: it
+    /// wrote nothing there, so it does not count as sent. The refusing hub keeps its row with Retry; the holder's own
+    /// failed row goes when it lands, so a relaunch does not send the press on from there as well.
+    func testAResendRefusedNotHolderKeepsTheRefusedRow() async throws {
+        let run = try await resentAndSettled(.refused(code: .notHolder, sentence: "Another host holds the workspace."))
+        XCTAssertEqual(run.sent, [false], "the holder wrote nothing")
+        XCTAssertEqual(run.dismissed, [], "the press's record stays")
+        guard case .refused? = run.center.rowState(InboxPress.row(of: request)) else {
+            return XCTFail("the refusal stands where it was pressed")
+        }
+
+        var dismissed: [String] = []
+        var sentOn = 0
+        run.holder.use(dismiss: { dismissed.append($0) }, retryUndelivered: { _ in })
+        run.holder.resendNotHolder = { _, _ in
+            sentOn += 1
+            return true
+        }
+        run.holder.receive(InboxReplicaSnapshot(actions: [try refusedRow(id: "act-resend", requestID: "\(run.original):resend")]))
+        XCTAssertEqual(dismissed, ["act-resend"])
+        for _ in 0 ..< 20 { await Task.yield() }
+        XCTAssertEqual(sentOn, 0, "never sent on from the holder")
+    }
+
+    private func refusedRow(id: String, requestID: String) throws -> PendingAction {
+        let pressed = ActRequest(requestID: requestID, target: request.target, verb: request.verb, params: request.params)
+        let at = Date()
+        return PendingAction(
+            id: id,
+            action: ActionRequestPayload(
+                id: id, kind: .inboxAct, entityID: nil, params: try HubTransport.wireParams(pressed),
+                createdAt: at, deviceID: "phone"
+            ),
+            entityRecordName: nil, createdAt: at, state: .failed, errorMessage: "Another host holds the workspace.",
+            reason: .notSupported, result: ["code": .string("not_holder")], echoStatus: nil, actionSeq: nil, epoch: nil,
+            delivery: nil, undeliveredReason: nil
+        )
+    }
+
+    /// The tap's time bounds the lease recheck: the center passes the time the owner pressed, not the refusal's.
+    func testTheCenterPassesThePressTime() async throws {
+        let hub = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
+        let center = try await startedInboxCenter(hub)
+        let pressed = Date(timeIntervalSince1970: 1_000)
+        center.pressClock = { pressed }
+        var passed: Date?
+        center.resendNotHolder = { _, at in
+            passed = at
+            return true
+        }
+        let request = request
+        let press = Task { await center.press { _ in request } }
+        try await poll({ hub.requests.count == 1 }, "pressed")
+        hub.transport.settle(actionID: "act-1", .refused(code: .notHolder, sentence: "Another host holds the workspace."))
+        _ = await press.value
+        XCTAssertEqual(passed, pressed)
+    }
+
+    /// A hub outside any workspace never resends: its refusal shows as it is.
+    func testNoWorkspaceNoResend() async throws {
+        let fixture = try AOHWorkspaceFixture(self, defaults: try makeDefaults())
+        try await fixture.publishHeartbeats(towerLinked: false, hostLinked: false)
+        let resent = await fixture.env.resendNotHolder(from: AOHWorkspaceFixture.tower, { [request] _ in request }, createdAt: fixture.now)
+        XCTAssertFalse(resent)
+    }
+
+    /// The center's hook: a `not_holder` refusal goes to `resendNotHolder` and the row stays busy, never refused;
+    /// a resent press refused again settles where it is (one resend per press).
+    func testTheCenterHandsNotHolderToTheHookOnce() async throws {
+        let hub = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
+        let center = try await startedInboxCenter(hub)
+        var hooked = 0
+        center.resendNotHolder = { _, _ in
+            hooked += 1
+            return true
+        }
+        let request = request
+        let press = Task { await center.press { _ in request } }
+        try await poll({ hub.requests.count == 1 }, "pressed")
+        hub.transport.settle(actionID: "act-1", .refused(code: .notHolder, sentence: "Another host holds the workspace."))
+        _ = await press.value
+        XCTAssertEqual(hooked, 1)
+        XCTAssertNil(center.rowState(InboxPress.row(of: request)), "the resend owns the outcome: no refusal here")
+
+        let again = Task { await center.press({ _ in request }, isResend: true) }
+        try await poll({ hub.requests.count == 2 }, "the resent press")
+        hub.transport.settle(actionID: "act-2", .refused(code: .notHolder, sentence: "Another host holds the workspace."))
+        _ = await again.value
+        XCTAssertEqual(hooked, 1, "a resend is never sent on")
+        guard case .refused? = center.rowState(InboxPress.row(of: request)) else {
+            return XCTFail("the second refusal stands on the row")
+        }
+    }
+}

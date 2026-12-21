@@ -42,8 +42,6 @@ func checkQueryPersist() error {
 		return errors.New("--persist needs --conversation")
 	case aiFlagTurn == "":
 		return errors.New("--persist needs --turn")
-	case len(aiFlagAttachments) > 0 && aiFlagCompose == db.OrchestratorContextType:
-		return errors.New("--attachment: the Watchman console takes no files")
 	}
 	return nil
 }
@@ -68,13 +66,13 @@ type queryTurn interface {
 	Done() bool
 }
 
-// orchestratorStoreOptions are a console turn's Store options: its key
+// orchestratorStoreOptions are a goal chat turn's Store options: its key
 // records the clock its compose judged the turn's age on
 // (orchestratorTurnClock), where the MCP child judges it again. Only the
 // key: the Store keeps the real clock for the streamed rows' flush cadence,
 // step durations and updated_at.
 func orchestratorStoreOptions() []chatstore.Option {
-	if aiFlagCompose != db.OrchestratorContextType || orchestratorTurnClock.IsZero() {
+	if !ownerTurnCompose(aiFlagCompose) || orchestratorTurnClock.IsZero() {
 		return nil
 	}
 	return []chatstore.Option{chatstore.WithOrchestratorTurnTime(orchestratorTurnClock)}
@@ -86,16 +84,35 @@ func beginQueryPersist(ctx context.Context, cfg *config.Config, dbPath string, w
 	if err != nil {
 		return nil, fmt.Errorf("--persist: opening the database: %w", err)
 	}
-	store := chatstore.New(database, db.ChatLeaseDesktop, "", orchestratorStoreOptions()...)
+	opts := orchestratorStoreOptions()
+	if composedAnchor.Row != 0 {
+		opts = append(opts, chatstore.WithTreeAnchor(composedAnchor))
+	}
+	if aiQueryRetryWithoutText {
+		opts = append(opts, chatstore.WithRetryWithoutText())
+	}
+	if aiFlagExpectReply != 0 && aiFlagCompose == db.WatchmanGoalContextType {
+		opts = append(opts, chatstore.WithExpectReply(aiFlagExpectReply))
+	}
+	if form := composeTurnForm(); form != (chatstore.TurnForm{}) {
+		opts = append(opts, chatstore.WithTurnForm(form, composedFormFrom))
+	}
+	if aiFlagCheckin != "" {
+		opts = append(opts, chatstore.WithCheckin(checkinKey()))
+	}
+	store := chatstore.New(database, db.ChatLeaseDesktop, "", opts...)
 	var et *chatstore.EmbeddedTurn
-	if aiFlagCompose == db.OrchestratorContextType {
-		et, err = store.BeginOrchestratorTurn(ctx, aiFlagConversation, aiQueryOwnerText, aiFlagTurn, cfg.AI.Provider,
-			orchestratorTurnAccess(), aiFlagExpectReply)
+	if ownerTurnCompose(aiFlagCompose) {
+		et, err = store.BeginOrchestratorTurnWithFiles(ctx, aiFlagConversation, aiQueryOwnerText, aiFlagTurn, cfg.AI.Provider,
+			orchestratorTurnAccess(), aiFlagAttachments)
 	} else {
 		et, err = store.BeginEmbeddedWithFiles(ctx, aiFlagConversation, aiQueryOwnerText, aiFlagTurn, cfg.AI.Provider, aiFlagAttachments)
 	}
 	if err != nil {
 		_ = database.Close()
+		if errors.Is(err, chatstore.ErrConsoleRetired) {
+			return nil, err // no save failure: the chat takes no turns (#3058)
+		}
 		return nil, fmt.Errorf("--persist: your message wasn't sent because it couldn't be saved: %w", err)
 	}
 	if aiFlagCompose != "" {

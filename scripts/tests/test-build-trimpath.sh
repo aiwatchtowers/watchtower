@@ -1,6 +1,6 @@
 #!/bin/bash
 # Every Go entry point the repo owns builds with -trimpath (#2403): the Makefile's
-# GOFLAGS, the two build scripts, the three workflows and the tracked Claude Code env.
+# GOFLAGS, the two build scripts, the workflows and the tracked Claude Code env.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -39,6 +39,12 @@ for t in lint lint-diff; do
 done
 awk '/^  go-lint:/{f=1;next} f&&/^  [a-z]/{f=0} f' "$ROOT/.github/workflows/ci.yml" | grep -Eq '^      GOFLAGS: -trimpath=false$' || note_fail "ci.yml go-lint job does not disable trimpath"
 
+# The lint job does not go through lint-go.sh: its GC settings match by hand.
+lint_job=$(awk '/^  go-lint:/{f=1;next} f&&/^  [a-z]/{f=0} f' "$ROOT/.github/workflows/ci.yml")
+for kv in GOGC=400 GOMEMLIMIT=6GiB; do
+    grep -Eq "^      ${kv%%=*}: ${kv#*=}\$" <<<"$lint_job" || note_fail "ci.yml go-lint job does not set $kv"
+done
+
 # Two checkout paths share the normal cache. Each lint invocation gets its own
 # temporary cache and removes it even when the linter exits with an error.
 fixture=$(mktemp -d "${TMPDIR:-/tmp}/watchtower-lint-test.XXXXXXXX")
@@ -50,6 +56,7 @@ cat > "$fixture/bin/golangci-lint" <<'STUB'
 set -euo pipefail
 printf '%s\n' "$GOCACHE" > "$PWD/cache"
 printf '%s\n' "$@" > "$PWD/args"
+printf '%s %s\n' "${GOGC:-}" "${GOMEMLIMIT:-}" > "$PWD/gc"
 test "$GOFLAGS" = "-mod=readonly -trimpath=false"
 touch "$GOCACHE/archive"
 if [ "${LINT_TEST_SIGNAL:-}" = TERM ]; then
@@ -61,12 +68,17 @@ STUB
 chmod +x "$fixture/bin/golangci-lint"
 run_lint() (
     cd "$fixture/$1"
+    unset GOGC GOMEMLIMIT
+    if [ -n "${LINT_TEST_GOGC:-}" ]; then export GOGC="$LINT_TEST_GOGC"; fi
     PATH="$fixture/bin:$PATH" TMPDIR="$fixture" GOCACHE="$fixture/shared" \
         GOFLAGS=-mod=readonly LINT_TEST_EXIT="$2" \
         LINT_TEST_SIGNAL="${LINT_TEST_SIGNAL:-}" bash "$ROOT/scripts/lint-go.sh" --new-from-rev origin/main ./...
 )
 
+LINT_TEST_GOGC=50 run_lint checkout-a 0 || note_fail "lint with a caller's GOGC failed"
+[ "$(cat "$fixture/checkout-a/gc")" = "50 6GiB" ] || note_fail "lint dropped the caller's GOGC"
 run_lint checkout-a 0 || note_fail "lint success did not return zero"
+[ "$(cat "$fixture/checkout-a/gc")" = "400 6GiB" ] || note_fail "lint does not set its GC limits"
 status=0
 run_lint checkout-b 7 || status=$?
 [ "$status" -eq 7 ] || note_fail "lint failure lost exit status $status"

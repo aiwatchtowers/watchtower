@@ -129,6 +129,11 @@ final class AppNavigation {
         appsPath = NavigationPath([AppsRoute.recordings])
     }
 
+    /// The Inbox stack back at its root: the tab moved to another hub's Inbox (`AppEnvironment.applyRoles`).
+    func resetInbox() {
+        inboxPath = NavigationPath()
+    }
+
     /// Every stack this object owns back at its root, the tab kept: a hub
     /// switch (multi-hub spec §5.6), which also rebuilds the tab tree.
     func resetStacks() {

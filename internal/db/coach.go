@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -590,4 +591,49 @@ func (db *DB) FirstRoundReviewComments(workbenchID int64, since, until time.Time
 		return 0, 0, fmt.Errorf("counting first-round review comments: %w", err)
 	}
 	return sum, rounds, nil
+}
+
+// CoachDecision is one decided coach proposal, as agents history marks it
+// (spec §5): WorkbenchID 0 = global.
+type CoachDecision struct {
+	ID, WorkbenchID int64
+	Title, Status   string
+	DecidedAt       time.Time
+}
+
+// CoachDecisions returns the accepted and rolled-back proposals of the
+// workbench and the global ones (workbench_id NULL; workbenchID 0 = the
+// global ones only), oldest decided_at first. A row without decided_at is
+// left out.
+func (db *DB) CoachDecisions(workbenchID int64) ([]CoachDecision, error) {
+	rows, err := db.Query(`SELECT id, COALESCE(workbench_id, 0), title, status, decided_at FROM coach_proposals
+		WHERE status IN ('accepted', 'rolled_back') AND (workbench_id = ? OR workbench_id IS NULL)`, workbenchID)
+	if err != nil {
+		return nil, fmt.Errorf("listing coach decisions: %w", err)
+	}
+	defer rows.Close()
+	var out []CoachDecision
+	for rows.Next() {
+		var c CoachDecision
+		var decided string
+		if err := rows.Scan(&c.ID, &c.WorkbenchID, &c.Title, &c.Status, &decided); err != nil {
+			return nil, fmt.Errorf("listing coach decisions: %w", err)
+		}
+		if c.DecidedAt, err = parseCoachStamp(decided); err != nil {
+			return nil, fmt.Errorf("parsing coach decision %d decided_at: %w", c.ID, err)
+		}
+		if !c.DecidedAt.IsZero() {
+			out = append(out, c)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing coach decisions: %w", err)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].DecidedAt.Equal(out[j].DecidedAt) {
+			return out[i].DecidedAt.Before(out[j].DecidedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
 }

@@ -510,9 +510,14 @@ public struct ChatComposerField: View {
 
     /// A message may carry only attachments (unless the surface's files need text), or only pending content.
     private var canSend: Bool {
+        Self.canSend(text: text, hasAttachments: !attachments.isEmpty, config: config)
+    }
+
+    /// Send's and Return's verdict (`canSend`), apart from the view.
+    static func canSend(text: String, hasAttachments: Bool, config: ChatComposerFieldConfig) -> Bool {
         guard !config.sendBlocked else { return false }
         return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || (!attachments.isEmpty && !config.filesNeedText) || config.hasPendingContent
+            || (hasAttachments && !config.filesNeedText) || config.hasPendingContent
     }
 
     private var buttonMode: ComposerButtonMode {

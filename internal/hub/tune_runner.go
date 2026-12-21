@@ -65,7 +65,7 @@ const tunePublishEvery = time.Second
 // tuneRunnerConfig is a runner's setup: TuneOptions with the hub's database
 // file, its tracked background (wiring.spawn: the hub's stop waits for the
 // children's readers), the tune_feed nudge, the clock and the device
-// records an orchestrator turn's grants are read from (nil = unreadable).
+// records a Watchman goal turn's grants are read from (nil = unreadable).
 type tuneRunnerConfig struct {
 	Exe, Workspace, Config, DBPath string
 	Provider                       func() string
@@ -80,7 +80,7 @@ type deviceReader interface {
 	Device(id string) (state.Device, bool, error)
 }
 
-// turnGrants are the grants a phone turn of the orchestrator chat carries,
+// turnGrants are the grants a phone turn of a Watchman goal chat carries,
 // as orchestrator.ParseAccess names, read from the device record at the
 // spawn (a grant revoked while the turn waited is gone): "none" for a
 // device that holds none, "" when the record cannot be read (no
@@ -193,21 +193,28 @@ type composedChat struct{ purpose, surface string }
 // composedChats are the hub's side of cmd's composeKinds, by context type. A
 // Watchman turn mounts the surface's three tools (watchmangoal.ChatTools) and
 // nothing else, as the Mac's does; the phone answers their cards through
-// inbox_act.
+// inbox_act. Its turn says it is the phone's (ownerTurnChat).
 var composedChats = map[string]composedChat{
 	chatstore.TuneContextType:  {purpose: inboxtune.ChatPurpose, surface: tools.SurfaceInboxTuning},
 	db.WatchmanGoalContextType: {surface: tools.SurfaceWatchman},
-	// A console turn from the phone always says so (TuneArgv: --turn-origin
-	// phone), so its tools write only what the device's grants allow.
-	db.OrchestratorContextType: {purpose: orchestrator.ChatPurpose, surface: tools.SurfaceOrchestrator},
+}
+
+// ownerTurnChat reports whether a turn of contextType carries the phone's
+// access (--turn-origin phone, its grants and send time): the Watchman goal
+// chat's, whose session tools write only what the grants allow (spec
+// 2026-12-13-watchman-chat-session-control §4).
+func ownerTurnChat(contextType string) bool {
+	return contextType == db.WatchmanGoalContextType
 }
 
 // TuneArgv is a Tune turn's `watchtower` arguments: the composed turn of
 // conversation t.ConversationID with turn id t.TurnID on the hub's
 // workspace, database and config, with its chat's tools (composedChats) bound
 // to the conversation's context when withTools is true. The text is never on it: it goes on stdin (CHAT-04).
-// An orchestrator turn is always the phone's (--turn-origin phone, never the
-// Mac's) with its send time and, when they were read, its grants.
+// An edit or a regenerate adds --edit or --regenerate with its message id.
+// A Watchman goal turn is always the phone's (--turn-origin
+// phone, never the Mac's) with its send time and, when they were read, its
+// grants.
 func TuneArgv(workspace, config, dbPath string, t handlers.TuneTurn, withTools bool) []string {
 	kind := composedChats[t.ContextType]
 	args := []string{"ai", "query", "--prompt-stdin", "--events", "v2", "--persist",
@@ -224,7 +231,7 @@ func TuneArgv(workspace, config, dbPath string, t handlers.TuneTurn, withTools b
 		args = append(args, "--tools", "chat", "--surface", kind.surface,
 			"--context-type", t.ContextType, "--context-id", t.ContextID)
 	}
-	if t.ContextType == db.OrchestratorContextType {
+	if ownerTurnChat(t.ContextType) {
 		args = append(args, "--turn-origin", orchestrator.OriginPhone)
 		if t.Grants != "" {
 			args = append(args, "--turn-grants", t.Grants)
@@ -236,6 +243,14 @@ func TuneArgv(workspace, config, dbPath string, t handlers.TuneTurn, withTools b
 	for _, id := range t.AttachmentIDs {
 		args = append(args, "--attachment", strconv.FormatInt(id, 10))
 	}
+	// An edit or a regenerate of a Watchman goal chat names its message by
+	// id only (#3014 D8b).
+	switch t.Mode {
+	case handlers.TuneModeEdit:
+		args = append(args, "--edit", strconv.FormatInt(t.MessageID, 10))
+	case handlers.TuneModeRegenerate:
+		args = append(args, "--regenerate", strconv.FormatInt(t.MessageID, 10))
+	}
 	return args
 }
 
@@ -245,23 +260,35 @@ func TuneArgv(workspace, config, dbPath string, t handlers.TuneTurn, withTools b
 // stdin and its stderr reduced to one content-free log line (tuneStderr). The
 // child records its model call's usage itself (`ai query`).
 func (r *tuneRunner) command(t handlers.TuneTurn) (*exec.Cmd, []byte, error) {
-	withTools := r.c.Provider != nil && providers.RunsChild(r.c.Provider())
+	// A Watchman chat's turn always mounts its tools: the child reads the
+	// chat's model pick once, at its start, and drops them there when the
+	// provider it runs on has no CLI child (#3014 D-M4), so the provider
+	// and the tools come from one read. The hub never reads the pick.
+	withTools := r.c.Provider != nil && (chatstore.PicksModel(t.ContextType) || providers.RunsChild(r.c.Provider()))
 	var err error
-	if t.ContextType == db.OrchestratorContextType {
+	if ownerTurnChat(t.ContextType) {
 		if t.Grants, err = turnGrants(r.c.Devices, t.Device); err != nil {
 			return nil, nil, err
 		}
 	}
 	text := t.Text
+	ownerText := &text
+	if t.Mode == handlers.TuneModeRegenerate {
+		// A regenerate writes no owner row: its text is the prompt only.
+		ownerText = nil
+	}
 	stdin, err := json.Marshal(struct {
 		Prompt    string  `json:"prompt"`
 		OwnerText *string `json:"owner_text"`
-	}{Prompt: text, OwnerText: &text})
+	}{Prompt: text, OwnerText: ownerText})
 	if err != nil {
 		return nil, nil, err
 	}
 	cmd := exec.Command(r.c.Exe, TuneArgv(r.c.Workspace, r.c.Config, r.c.DBPath, t, withTools)...)
-	cmd.Env = aiconsent.OwnerEnv(os.Environ())
+	// The turn is the owner's (a phone turn verified by its grants): a hub
+	// started from an agent's shell must not hand the child the markers the
+	// CLI refuses an owner turn under.
+	cmd.Env = aiconsent.WithoutAgentMarkers(aiconsent.OwnerEnv(os.Environ()))
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stderr = &tuneStderr{conv: t.ConversationID, turn: t.TurnID, logf: log.Printf}
 	return cmd, stdin, nil

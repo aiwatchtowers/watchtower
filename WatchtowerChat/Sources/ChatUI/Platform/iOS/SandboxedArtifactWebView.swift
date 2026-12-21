@@ -19,15 +19,20 @@ public struct SandboxedArtifactWebView: UIViewRepresentable {
 
     /// Runs in every frame, in the app's content world (which runs with page JavaScript off): a click on a link out of
     /// the page is stopped before WebKit activates the link and preconnects to its host. In-page `#` links work.
-    /// An SVG link's `href` is an object; an address that does not parse counts as out of the page.
+    /// Covers HTML, SVG (the attribute and its animated value) and MathML links; an address that does not parse counts as
+    /// out of the page. Attributes are read through the prototype: a form's named fields can shadow its own methods.
     static let deadLinks = """
     (() => {
-      const leaves = n => {
-        if (n.localName !== "a" && n.localName !== "area") return false;
-        const href = n.href?.baseVal ?? n.href ?? "";
-        return !URL.canParse(href, n.baseURI) || new URL(href, n.baseURI).protocol !== "about:";
+      const read = Element.prototype.getAttributeNS;
+      const targets = n => {
+        if (!(n instanceof Element)) return [];
+        if (n.localName !== "a" && n.localName !== "area" && !(n instanceof MathMLElement)) return [];
+        const animated = n instanceof SVGElement ? n.href?.animVal || null : null;
+        return [read.call(n, null, "href"), read.call(n, "http://www.w3.org/1999/xlink", "href"), animated]
+          .filter(value => value !== null).map(value => [value || n.baseURI, n.baseURI]);
       };
-      const stop = e => { if (e.composedPath().some(leaves)) e.preventDefault(); };
+      const leaves = ([target, base]) => !URL.canParse(target, base) || new URL(target, base).protocol !== "about:";
+      const stop = e => { if (e.composedPath().flatMap(targets).some(leaves)) e.preventDefault(); };
       for (const type of ["click", "auxclick"]) window.addEventListener(type, stop, true);
     })();
     """

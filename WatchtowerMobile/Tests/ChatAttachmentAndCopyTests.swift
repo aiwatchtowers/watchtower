@@ -315,7 +315,7 @@ final class PhoneArtifactChat05ScanTests: XCTestCase {
                 guard file.pathExtension == "swift" else { continue }
                 scanned += 1
                 let source = try String(contentsOf: file, encoding: .utf8)
-                guard source.contains("NSSelectorFromString") || source.contains("Selector((") else { continue }
+                guard ["NSSelectorFromString", "Selector((", "Selector(\""].contains(where: source.contains) else { continue }
                 let macOnly = source.hasPrefix("#if os(macOS)") && !source.contains("\n#else")
                 XCTAssertTrue(macOnly, "\(file.lastPathComponent) looks up a selector by name on the phone")
             }

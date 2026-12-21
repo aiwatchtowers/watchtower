@@ -71,12 +71,23 @@ type ChatDeleteRequest struct {
 }
 
 // ChatSetModelRequest is chat.set_model: an embedded chat's provider and
-// model (the code question's pick), leaving its routing mode alone.
+// model (the code question's pick), leaving its routing mode alone. A
+// Watchman goal chat takes provider "" as Auto (provider and model cleared)
+// and only a provider that runs tools; any other chat refuses "".
 type ChatSetModelRequest struct {
 	WriteParams
 	ConversationID int64  `json:"conversation_id"`
 	Provider       string `json:"provider"`
 	Model          string `json:"model,omitempty"`
+}
+
+// ChatSelectBranchRequest is chat.select_branch: a Watchman goal chat shows
+// message MessageID's branch, its leaf moved to the newest leaf under it
+// (#3014 D5b). Any other chat is refused not_found.
+type ChatSelectBranchRequest struct {
+	WriteParams
+	ConversationID int64 `json:"conversation_id"`
+	MessageID      int64 `json:"message_id"`
 }
 
 // ChatContextRequest is chat.context: a new automation's draft chat becomes

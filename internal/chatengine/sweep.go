@@ -36,7 +36,7 @@ func (e *Engine) sweep(adopted map[int64]bool) error {
 		if adopted[l.ConversationID] {
 			continue
 		}
-		if _, err := e.c.DB.MarkChatTurnSessionLost(l.ConversationID, l.TurnID); err != nil {
+		if _, err := e.c.DB.MarkChatTurnSessionLost(l.ConversationID, l.TurnID, e.c.Clock()); err != nil {
 			return err
 		}
 		if err := e.c.DB.WithTx(func(tx *sql.Tx) error {

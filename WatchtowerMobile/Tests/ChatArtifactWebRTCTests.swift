@@ -89,30 +89,42 @@ final class PhoneArtifactWebRTCTests: XCTestCase {
         let control = try await HitCounter.start()
         defer { control.stop() }
         let plain = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let staying = StayOnPage()
+        plain.navigationDelegate = staying
         plain.loadHTMLString(Self.clickPage(control.base), baseURL: nil)
         await control.firstHit()
+        withExtendedLifetime(staying) {}
         XCTAssertEqual(counter.hits, 0, "no page script's link click reached a server")
     }
 
     /// #3347 (CHAT-05): a click on a link in the page's own markup needs no page script and would preconnect too. Each
     /// link is clicked from the app's content world with `click()`, the event a tap ends in; the control clicks the same
-    /// markup in a plain web view and does connect. `rel=preconnect` hints in the markup, which need no click, connect
-    /// to nothing either. In-page links still work.
+    /// markup in a plain web view that cancels the navigation, and does connect. `rel=preconnect` hints in the markup,
+    /// which need no click, connect to nothing either (their control only loads them). In-page links still work.
     func testNoLinkInTheMarkupReachesTheNetwork() async throws {
         let counter = try await HitCounter.start()
         defer { counter.stop() }
         let webView = try await Self.hostedViewer(html: Self.linkPage(counter.base, hints: true))
         _ = await result(of: webView) // no title: returns once the page and its frame have loaded
         let clicked = try await webView.evaluateJavaScript(Self.clickLinks, in: nil, contentWorld: .defaultClient) as? String
-        XCTAssertEqual(clicked, "plain,area,open:none,closed:none,frame:empty,svg:false,svg-here:true,#here")
+        XCTAssertEqual(clicked, "plain,area,open:none,closed:none,frame:empty,svg:false,moving:false,math:false,svg-here:true,bare:true,#here")
 
         let control = try await HitCounter.start()
         defer { control.stop() }
         let plain = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let staying = StayOnPage()
+        plain.navigationDelegate = staying
         plain.loadHTMLString(Self.linkPage(control.base), baseURL: nil)
         _ = await result(of: plain)
         _ = try await plain.evaluateJavaScript("document.getElementById('plain').click()", in: nil, contentWorld: .defaultClient)
         await control.firstHit()
+        withExtendedLifetime(staying) {}
+
+        let hinted = try await HitCounter.start()
+        defer { hinted.stop() }
+        let hints = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        hints.loadHTMLString(Self.linkPage(hinted.base, hints: true), baseURL: nil)
+        await hinted.firstHit()
         XCTAssertEqual(counter.hits, 0, "no link in the markup reached a server")
     }
 
@@ -125,13 +137,16 @@ final class PhoneArtifactWebRTCTests: XCTestCase {
         <div id="open"><template shadowrootmode="open"><a href="\(base)/open">x</a></template></div>
         <div id="closed"><template ShadowRootMode=closed><a href="\(base)/closed">x</a></template></div>
         <iframe srcdoc="<a href='\(base)/framed'>x</a>"></iframe>
-        <svg><a id="svg" href="\(base)/svg"><text>x</text></a><a id="svg-here" href="#svg-here"><text>x</text></a></svg>
+        <svg><a id="svg" href="\(base)/svg"><text>x</text></a><a id="svg-here" href="#svg-here"><text>x</text></a>
+        <a id="moving" href="#x"><set attributeName="href" to="\(base)/moving" begin="0s" fill="freeze"/><text>x</text></a></svg>
+        <form><input name="getAttributeNS"><input name="localName"><math><mi id="math" href="\(base)/math">x</mi></math></form>
+        <a id="bare" name="bare">x</a>
         <a id="here" href="#here">x</a>
         </body></html>
         """
     }
 
-    /// Clicks every link; an SVG link reports whether its click went through, a shadow host reports `none` when its template stayed inert, and WebKit drops
+    /// Clicks every link; the dispatched clicks report whether they went through, a shadow host reports `none` when its template stayed inert, and WebKit drops
     /// `srcdoc` from a page without JavaScript, so its frame is empty.
     private static let clickLinks = """
     (() => {
@@ -143,7 +158,7 @@ final class PhoneArtifactWebRTCTests: XCTestCase {
       const framed = frames[0].document.querySelector("a");
       if (framed) framed.click();
       done.push("frame:" + (framed ? "link" : "empty"));
-      for (const id of ["svg", "svg-here"]) {
+      for (const id of ["svg", "moving", "math", "svg-here", "bare"]) {
         const click = new MouseEvent("click", { bubbles: true, cancelable: true });
         done.push(id + ":" + document.getElementById(id).dispatchEvent(click));
       }
@@ -187,6 +202,13 @@ final class PhoneArtifactWebRTCTests: XCTestCase {
             if let web = webView(in: child) { return web }
         }
         return nil
+    }
+}
+
+/// Cancels every navigation away from the page, so a connection a click makes is WebKit's preconnect.
+private final class StayOnPage: NSObject, WKNavigationDelegate {
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        action.request.url?.scheme == "about" ? .allow : .cancel
     }
 }
 

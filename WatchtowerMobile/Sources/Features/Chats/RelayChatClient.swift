@@ -377,7 +377,7 @@ final class RelayChatClient: ChatClient {
             return await request(op, ChatEntitySearchParams(query: query, kinds: kinds))
         case .skillsList:
             return await request(op, ChatSkillsListParams())
-        case .project, .artifact, .attach(_, .path), .attachDiscard, .shutdown, .warm, .retireSessions:
+        case .project, .artifact, .attach(_, .path), .attachDiscard, .shutdown, .warm, .retireSessions, .chatHelper:
             // Answered by localAnswer; listed so a new operation is a compile error here.
             return unsupported
         }
@@ -401,8 +401,8 @@ final class RelayChatClient: ChatClient {
         case .manage(_, .move, _, _), .manage(_, .archive, _, _), .manage(_, .discard, _, _), .project, .artifact,
              .attach(_, .path), .shutdown:
             return unsupported
-        case .warm, .retireSessions:
-            // The tower's own session pool; the hub carries neither.
+        case .warm, .retireSessions, .chatHelper:
+            // The tower's own session pool, and the helpers only the Mac shows; the hub carries none of them.
             return unsupported
         default:
             return nil
@@ -434,10 +434,8 @@ final class RelayChatClient: ChatClient {
         } else {
             []
         }
-        // A queued message's files restored beside newer pills can pass the cap: refused, the draft kept.
-        if files.filter(\.isImage).count > ComposerAttachment.imageLimit {
-            return .refused(code: "too_many_images", message: ComposerAttachment.imageLimitNotice)
-        }
+        // A queued message's files restored beside newer pills can pass a cap: refused, the draft kept.
+        if let over = ComposerAttachment.overCap(files) { return over }
         let draft = request.draft.map { draft in ChatDraft(text: draft.text, quotes: draft.quoteDrafts) }
         let send = ChatSendCoordinator.Request(
             conversationID: request.conversationID, mode: mode, messageID: request.messageID, text: request.text,
@@ -454,6 +452,9 @@ final class RelayChatClient: ChatClient {
                 userMessageID: started.userMessageID, assistantMessageID: started.assistantMessageID, turnID: started.turnID,
                 conversationID: request.conversationID == 0 ? conversation : nil
             )))
+        case .refused(.attachmentMissing, _):
+            center?.drafts.dropSent(files, frozenKey: frozenKey)
+            return .refused(code: "attachment_missing", message: TuneChatClient.filesExpiredLine)
         case let .refused(reason, message):
             return Self.refusal(reason, message)
         case .lost:
@@ -524,7 +525,7 @@ final class RelayChatClient: ChatClient {
         defer { answering.remove(action.id) }
         let fingerprint = Self.fingerprint(status: action.status, error: action.error, dismissedAt: action.dismissedAt)
         let params = ChatActionAnswerParams(actionID: action.id, decision: Self.wire(decision), argsSHA256: digest,
-                                            always: decision == .approveAlways ? true : nil)
+                                            always: decision == .approveAlways ? true : nil, answer: Self.browserAnswer(decision))
         switch await sender.request(params) {
         case .applied:
             break
@@ -541,7 +542,12 @@ final class RelayChatClient: ChatClient {
     /// takes them.
     static func mayAnswer(_ action: ChatAgentAction, _ decision: ChatApprovalDecision, retryDismiss: Bool) -> Bool {
         switch decision {
-        case .approve: action.isPending && action.approveDigest != nil
+        // A browser card never goes as a plain approve: its answer carries the owner's option (#3215).
+        case .approve: action.isPending && action.approveDigest != nil && !action.isBrowserCard
+        // The phone answers a grant card it can read; a sign-in is done on the Mac.
+        case .answer:
+            action.tool == BrowserCardProposal.grantTool && action.isPending && action.approveDigest != nil
+                && BrowserCardProposal(action: action) != nil
         // Only where the card offers a rule: a built-in call whose args reached this phone readable.
         case .approveAlways:
             action.isPending && action.approveDigest != nil && BuiltinCallProposal(action: action)?.alwaysLabel != nil
@@ -551,9 +557,14 @@ final class RelayChatClient: ChatClient {
         }
     }
 
+    /// The option and sites of a browser card's answer; nil (no key on the wire) for every other decision.
+    private static func browserAnswer(_ decision: ChatApprovalDecision) -> BrowserCardAnswer? {
+        if case .answer(let answer) = decision { answer } else { nil }
+    }
+
     static func wire(_ decision: ChatApprovalDecision) -> ChatActionDecision {
         switch decision {
-        case .approve, .approveAlways: .approve
+        case .approve, .approveAlways, .answer: .approve
         case .reject: .reject
         case .retry: .retry
         case .dismiss: .dismiss
@@ -574,7 +585,7 @@ final class RelayChatClient: ChatClient {
         approvalCard(ChatApprovalPayload(id: action.id, tool: action.tool, title: "", argsDisplay: action.argsJSON,
                                          argsSHA256: action.argsSHA256, status: action.status, error: action.error,
                                          turnID: action.turnID, argsComplete: action.argsComplete,
-                                         dismissedAt: action.dismissedAt),
+                                         dismissedAt: action.dismissedAt, interrupted: action.isInterrupted),
                      permissions: permissions, host: host, retryDismiss: retryDismiss)
     }
 

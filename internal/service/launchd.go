@@ -140,10 +140,17 @@ func (i Installer) installLaunchd(ctx context.Context, u Unit) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	loadedIn, _ := i.launchdLoadedIn(ctx)
+	loadedIn, running := i.launchdLoadedIn(ctx)
 	switch {
+	case loadedIn != "" && !changed && !running:
+		// Loaded with this plist but stopped (the daemon stopped itself,
+		// say on a database key failure): started again where it is
+		// loaded, so `service install` is the restart the key hint names.
+		if err := i.launchctl(ctx, "kickstart", loadedIn+"/"+LaunchdLabel); err != nil {
+			return Status{}, err
+		}
 	case loadedIn != "" && !changed:
-		// Loaded with this plist already: nothing to do, in whichever domain.
+		// Loaded with this plist and running: nothing to do, in whichever domain.
 	case loadedIn != "":
 		if err := i.launchctl(ctx, "bootout", loadedIn+"/"+LaunchdLabel); err != nil {
 			return Status{}, err

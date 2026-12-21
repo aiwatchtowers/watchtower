@@ -36,6 +36,31 @@ final class InboxCardLinkPolicyTests: XCTestCase {
         XCTAssertNil(InboxCardLinkPolicy.route(try url("file:///etc/hosts"), navScreens: ["home"]))
     }
 
+    /// The Always-on host card link (AOH UI spec §4) opens Settings → Mobile
+    /// at the section, when the card's screen set has `settings`.
+    func testKnownSettingsLinkRoutesToTheMobileTab() throws {
+        let link = try url("watchtower-nav://settings/mobile#always-on-host")
+        XCTAssertEqual(InboxCardLinkPolicy.route(link, navScreens: ["home", "settings"]),
+                       .settings(tab: .mobile, anchor: .alwaysOnHost))
+        XCTAssertEqual(InboxCardLinkPolicy.route(try url("WATCHTOWER-NAV://settings/mobile#always-on-host"),
+                                                 navScreens: ["settings"]),
+                       .settings(tab: .mobile, anchor: .alwaysOnHost))
+        XCTAssertTrue(InboxCardLinkPolicy.permits(link, navScreens: ["settings"]))
+        // Chat and Markdown's screen set has no `settings`: refused there.
+        XCTAssertNil(InboxCardLinkPolicy.route(link, navScreens: ["home"]))
+    }
+
+    /// Any other Settings link is refused like an unknown screen: no button.
+    func testOtherSettingsLinksAreRefused() throws {
+        for text in ["watchtower-nav://settings", "watchtower-nav://settings/mobile",
+                     "watchtower-nav://settings/mobile#phones", "watchtower-nav://settings/profile#always-on-host",
+                     "watchtower-nav://settings/profile#instructions", "watchtower-nav://settings/mobile/x#always-on-host",
+                     "watchtower-nav://settings/Mobile#always-on-host"] {
+            XCTAssertNil(InboxCardLinkPolicy.route(try url(text), navScreens: ["settings"]), text)
+            XCTAssertFalse(InboxCardLinkPolicy.permits(try url(text), navScreens: ["settings"]), text)
+        }
+    }
+
     func testRefusesOtherSchemes() throws {
         for text in ["file:///etc/hosts", "smb://example.com/share", "javascript:alert(1)",
                      "mailto:a@example.com", "slack://channel?id=C1", "notes/today.md", "https://"] {

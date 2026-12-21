@@ -17,6 +17,7 @@ package ideas
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"time"
 
@@ -167,6 +168,12 @@ func (p *Pipeline) language() string {
 // other" principle carried over from the pre-split Run. Returns all pass errors, so a provider wait cannot hide an ordinary cause.
 func (p *Pipeline) RunStreamDigests(ctx context.Context) error {
 	p.lastPromptNote = ""
+	// The workspace row (and its ideas floors, at the top of their tables)
+	// is made before this run writes stream digests: made after, by Run, its
+	// stream floor would start past them and they would never be mined.
+	if err := p.db.EnsureWorkspaceRow(); err != nil {
+		return fmt.Errorf("ideas: %w", err)
+	}
 	return errors.Join(p.runEmailDigests(ctx), p.runJiraDigests(ctx, time.Time{}), p.runLinearDigests(ctx))
 }
 
@@ -187,6 +194,11 @@ func (p *Pipeline) RunWith(ctx context.Context, opts RunOptions) (proposed int, 
 	p.lastPromptNote = ""
 	if p.cfg != nil && !p.cfg.Ideas.Enabled {
 		return 0, nil
+	}
+	// The floor writes keep their strict "no workspace row" error (IDEA-01);
+	// a fresh install has no row until something makes it, so make it here.
+	if err := p.db.EnsureWorkspaceRow(); err != nil {
+		return 0, fmt.Errorf("ideas: %w", err)
 	}
 	proposed, _, err = p.consolidate(ctx, time.Time{}, time.Time{}, nil, opts.Prompt)
 	return proposed, err

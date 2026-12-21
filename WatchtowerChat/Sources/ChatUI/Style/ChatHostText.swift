@@ -12,19 +12,27 @@ public struct ChatHostText: Equatable, Sendable {
     public var builtinCallCut: String
     /// A Watchman proposal whose args reached this device clipped: no Approve here.
     public var proposalCut: String
+    /// A `browser_grant` card on a screen that sends no answer: where to allow it.
+    public var browserGrantElsewhere: String
+    /// A `browser_signin` card on a screen without the browser panel: where to sign in.
+    public var browserSigninElsewhere: String
 
     public init(
         messageCut: String,
         artifactCut: String,
         chooseSlackWorkspace: String,
         builtinCallCut: String = "This call is too long to show in full here — answer it where it is shown whole.",
-        proposalCut: String = "This proposal is too long to show in full here — answer it where it is shown whole."
+        proposalCut: String = "This proposal is too long to show in full here — answer it where it is shown whole.",
+        browserGrantElsewhere: String = "Answer in the agent's chat to allow.",
+        browserSigninElsewhere: String = "Sign in where the agent's browser is open."
     ) {
         self.messageCut = messageCut
         self.artifactCut = artifactCut
         self.chooseSlackWorkspace = chooseSlackWorkspace
         self.builtinCallCut = builtinCallCut
         self.proposalCut = proposalCut
+        self.browserGrantElsewhere = browserGrantElsewhere
+        self.browserSigninElsewhere = browserSigninElsewhere
     }
 
     /// The lines with the machine's name in a sentence ("Acme Mac", "your tower").
@@ -34,7 +42,8 @@ public struct ChatHostText: Equatable, Sendable {
             artifactCut: "This artifact is cut here; the whole text is on \(hostName).",
             chooseSlackWorkspace: "Choose a workspace on \(hostName) before approving",
             builtinCallCut: "This call is too long to show in full here — answer it on \(hostName).",
-            proposalCut: "This proposal is too long to show in full here — answer it on \(hostName)."
+            proposalCut: "This proposal is too long to show in full here — answer it on \(hostName).",
+            browserGrantElsewhere: "To allow, answer in the agent's chat or on \(hostName)."
         )
     }
 

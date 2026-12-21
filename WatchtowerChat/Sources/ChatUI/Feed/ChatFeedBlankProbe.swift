@@ -51,7 +51,7 @@ struct ChatFeedBlankProbe: ViewModifier {
     /// Feeds the check its geometry and the newest count without invalidating the view.
     final class Box {
         var viewport: CGRect = .zero
-        var items: [CGRect] = []
+        let shown = ChatFeedShownItems()
         var messageCount = 0
         /// The trigger of the last check while the feed stayed on screen; nil after it left.
         var lastTrigger: Trigger?
@@ -66,6 +66,8 @@ struct ChatFeedBlankProbe: ViewModifier {
     /// The conversation: the follow's id or the context's when the feed has one (Workchat's window and the phone's
     /// snapshots move their first message on every append), else the first message's id.
     let conversation: Int64?
+    /// The conversation the feed's items are drawn for (`ChatFeedContext.shownConversationID`).
+    let itemsConversation: Int64?
     let messageCount: Int
     let follows: Bool
     let anchorsBottom: Bool
@@ -83,7 +85,7 @@ struct ChatFeedBlankProbe: ViewModifier {
                     .onAppear { box.viewport = geo.frame(in: .global) }
                     .onChange(of: geo.frame(in: .global)) { _, frame in box.viewport = frame }
             })
-            .onPreferenceChange(ChatFeedItemFramesKey.self) { frames in box.items = frames }
+            .modifier(ChatFeedItemsReader(shown: box.shown, conversation: itemsConversation))
             .onChange(of: messageCount, initial: true) { _, count in box.messageCount = count }
             .onAppActivation { activations += 1 }
             .onDisappear { box.lastTrigger = nil }
@@ -91,6 +93,7 @@ struct ChatFeedBlankProbe: ViewModifier {
                 let event = Self.event(from: box.lastTrigger, lastEvent: box.lastEvent, to: trigger)
                 box.lastTrigger = trigger
                 box.lastEvent = event
+                hooks?.started?(event)
                 try? await Task.sleep(for: hooks?.delay ?? Self.delay)
                 guard !Task.isCancelled else { return }
                 check(event)
@@ -109,12 +112,13 @@ struct ChatFeedBlankProbe: ViewModifier {
     }
 
     private func check(_ event: Event) {
+        hooks?.checked?(event)
         // A pane too small to hold a row past the feed's margins (collapsed, or still animating in) is not checked.
         guard box.messageCount > 0, box.viewport.width > 0, box.viewport.height >= Self.minimumViewport else {
             return
         }
         let report = Report(event: event, messageCount: box.messageCount, follows: follows,
-                            anchorsBottom: anchorsBottom, compact: compact, viewport: box.viewport, items: box.items)
+                            anchorsBottom: anchorsBottom, compact: compact, viewport: box.viewport, items: box.shown.frames)
         (hooks?.sink ?? ChatFeedBlankLog.write)(report)
     }
 
@@ -127,22 +131,68 @@ struct ChatFeedBlankProbe: ViewModifier {
     }
 }
 
-/// The global frames of the feed's laid-out items, for `ChatFeedBlankProbe`.
+/// A laid-out item of the feed: its global frame, and the conversation it was drawn for.
+struct ChatFeedItem: Equatable {
+    var conversation: Int64?
+    var frame: CGRect
+}
+
+extension [ChatFeedItem] {
+    /// The frames of the items drawn for `conversation`. After a switch macOS 26 keeps some rows of the last
+    /// conversation in the lazy stack, hidden, and they go on publishing: a blank feed would pass for a full one.
+    func frames(of conversation: Int64?) -> [CGRect] {
+        compactMap { $0.conversation == conversation ? $0.frame : nil }
+    }
+}
+
+/// What a blank check reads: the items last published, and the conversation on screen. They are matched when the check
+/// looks: a switch to a conversation that lays nothing out may publish nothing new.
+final class ChatFeedShownItems {
+    fileprivate var published: [ChatFeedItem] = []
+    fileprivate var conversation: Int64?
+
+    var frames: [CGRect] { published.frames(of: conversation) }
+}
+
+/// Keeps `shown` up to date with the items inside; `changed` runs after each change.
+struct ChatFeedItemsReader: ViewModifier {
+    let shown: ChatFeedShownItems
+    let conversation: Int64?
+    var changed: () -> Void = {}
+
+    func body(content: Content) -> some View {
+        content
+            .onPreferenceChange(ChatFeedItemFramesKey.self) { items in
+                shown.published = items
+                shown.conversation = conversation
+                changed()
+            }
+            .onChange(of: conversation, initial: true) { _, conversation in
+                shown.conversation = conversation
+                changed()
+            }
+    }
+}
+
+/// The feed's laid-out items, for `ChatFeedBlankProbe`.
 struct ChatFeedItemFramesKey: PreferenceKey {
-    static let defaultValue: [CGRect] = []
-    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
+    static let defaultValue: [ChatFeedItem] = []
+    static func reduce(value: inout [ChatFeedItem], nextValue: () -> [ChatFeedItem]) {
         value.append(contentsOf: nextValue())
     }
 }
 
 /// Publishes an item's global frame, only inside a `ChatFeedView` (its rows also draw in panes with no probe).
 private struct ChatFeedItemFrame: ViewModifier {
+    /// Handed to the row, not read from the environment: that also changes for a row the stack has dropped.
+    let conversation: Int64?
     @Environment(\.chatFeedMeasuresItems) private var measures
 
     func body(content: Content) -> some View {
         if measures {
             content.background(GeometryReader { geo in
-                Color.clear.preference(key: ChatFeedItemFramesKey.self, value: [geo.frame(in: .global)])
+                Color.clear.preference(key: ChatFeedItemFramesKey.self,
+                                       value: [ChatFeedItem(conversation: conversation, frame: geo.frame(in: .global))])
             })
         } else {
             content
@@ -151,8 +201,8 @@ private struct ChatFeedItemFrame: ViewModifier {
 }
 
 extension View {
-    func chatFeedItemFrame() -> some View {
-        modifier(ChatFeedItemFrame())
+    func chatFeedItemFrame(of conversation: Int64?) -> some View {
+        modifier(ChatFeedItemFrame(conversation: conversation))
     }
 }
 
@@ -160,6 +210,25 @@ extension View {
 struct ChatFeedBlankHooks {
     var delay: Duration
     var sink: (ChatFeedBlankProbe.Report) -> Void
+    /// A probe check started (its event decided, its wait begun), on the main actor in trigger order.
+    var started: ((ChatFeedBlankProbe.Event) -> Void)?
+    /// A probe check's wait ended and it looked at the feed, whether or not it wrote a report.
+    var checked: ((ChatFeedBlankProbe.Event) -> Void)?
+    /// A repair check (`ChatFollowingScroll`) ended.
+    var repairChecked: ((RepairCheck) -> Void)?
+
+    /// What a repair check saw and left behind.
+    struct RepairCheck {
+        var following: Bool
+        var viewport: CGRect
+        var items: [CGRect]
+        /// The feed is blank and follows: the spell goes on.
+        var blank: Bool
+        /// A repair is pending.
+        var pending: Bool
+        /// The spell's budget has a jump left.
+        var canRepair: Bool
+    }
 }
 
 private struct ChatFeedBlankHooksKey: EnvironmentKey {

@@ -52,7 +52,7 @@ type saveWire struct {
 // call with secure.ErrUnsealed when a record did not come from the Sealer or
 // carries an asset file outside Options.AssetDir. Per item, before any I/O,
 // it refuses an envelope over the relay's 1 MiB with
-// transport.ErrRecordTooLarge and an asset in a pairing zone with
+// transport.ErrRecordTooLarge and an asset in a pairing or peer zone with
 // transport.ErrForbidden (the relay allows none there).
 //
 // The rest goes in consecutive save requests of at most saveRequestBudget
@@ -103,8 +103,8 @@ func (t *Transport) Save(ctx context.Context, items []transport.SaveItem) ([]tra
 		}
 		n := saveCost(w)
 		if p := r.AssetPath(); p != "" {
-			if isPairZone(r.Zone()) {
-				out[i] = transport.Outcome{Refused: fmt.Errorf("relay: attachment in a pairing zone: %w", transport.ErrForbidden)}
+			if isPairZone(r.Zone()) || isPeerZone(r.Zone()) {
+				out[i] = transport.Outcome{Refused: fmt.Errorf("relay: attachment in a pairing or peer zone: %w", transport.ErrForbidden)}
 				continue
 			}
 			f, err := t.openAsset(p)
@@ -166,7 +166,7 @@ func (t *Transport) saveChunks(ctx context.Context, chunks [][]saveWire, assets 
 			h := len(c) / 2
 			chunks = append([][]saveWire{c[:h], c[h:]}, chunks...)
 		case errors.Is(err, transport.ErrRecordTooLarge):
-			out[c[0].item] = transport.Outcome{Refused: fmt.Errorf("relay: save: %w", err)}
+			out[c[0].item] = transport.Outcome{Refused: fmt.Errorf("relay: save: %w", err), RelayNow: errRelayNow(err)}
 		default:
 			if f := t.observed(); f != nil {
 				// A whole-call refusal names every zone of the refused
@@ -199,7 +199,7 @@ func (t *Transport) saveChunk(ctx context.Context, c []saveWire, assets []*os.Fi
 			if err != nil {
 				err = fmt.Errorf("item %d: upload: %w", s.item, err)
 				if errors.Is(err, transport.ErrRecordTooLarge) {
-					out[s.item] = transport.Outcome{Refused: fmt.Errorf("relay: save: %w", err)}
+					out[s.item] = transport.Outcome{Refused: fmt.Errorf("relay: save: %w", err), RelayNow: errRelayNow(err)}
 					continue
 				}
 				return nil, err
@@ -221,5 +221,12 @@ func (t *Transport) saveChunk(ctx context.Context, c []saveWire, assets []*os.Fi
 		t.rereadZones(zones)
 		return zones, err
 	}
-	return nil, saveOutcomes(resp.GetSave(), index, out)
+	if err := saveOutcomes(resp.GetSave(), index, out); err != nil {
+		return nil, err
+	}
+	now := relayTime(resp.GetRelayNowMs())
+	for _, i := range index {
+		out[i].RelayNow = now
+	}
+	return nil, nil
 }

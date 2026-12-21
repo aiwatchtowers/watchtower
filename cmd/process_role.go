@@ -31,18 +31,18 @@ func roleFor(args []string) string {
 
 // processRole maps a command path below the root ("" for the root itself)
 // and the raw args to a role: "daemon" (sync --daemon), "mcp",
-// "mcp:browser" (the agent browser's server, mcp --browser),
-// "hook:<subcommand>", "cli:<command path>", or "cli" for the root.
+// "hook:<subcommand>", "cli:browser" (every `browser` verb),
+// "cli:<command path>", or "cli" for the root.
 func processRole(path string, args []string) string {
 	switch {
 	case path == "sync" && daemonFlag(args):
 		return "daemon"
-	case path == "mcp" && boolFlag(args, "--browser"):
-		return "mcp:browser"
 	case path == "mcp":
 		return "mcp"
 	case hookCommands[path]:
 		return "hook:" + path[strings.LastIndexByte(path, ' ')+1:]
+	case path == "browser", strings.HasPrefix(path, "browser "):
+		return "cli:browser"
 	case path == "":
 		return "cli"
 	}
@@ -89,7 +89,7 @@ func flagValue(args []string, name string) string {
 
 // surfaceFor is the ledger surface (llm_calls.surface) of a process's calls
 // that name none in their context: the AI chat commands and chat MCP
-// servers are "chat", workbench commands, the workbench and browser MCP
+// servers are "chat", workbench and browser commands, the workbench and browser MCP
 // servers and the agent hooks are "workbench", and everything else — the daemon, an
 // automation's agent() server, other commands — is "watchtower".
 func surfaceFor(role string, args []string) string {
@@ -106,7 +106,7 @@ func surfaceFor(role string, args []string) string {
 			}
 			return "chat"
 		}
-	case role == "mcp:browser", strings.HasPrefix(role, "cli:workbench"), strings.HasPrefix(role, "cli:terminal"),
+	case role == "cli:browser", strings.HasPrefix(role, "cli:workbench"), strings.HasPrefix(role, "cli:terminal"),
 		strings.HasPrefix(role, "hook:"):
 		return "workbench"
 	}

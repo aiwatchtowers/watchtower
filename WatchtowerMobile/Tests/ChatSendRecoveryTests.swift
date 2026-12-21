@@ -449,6 +449,156 @@ final class ChatSendRecoveryTests: XCTestCase {
         XCTAssertEqual(try recorder.params(ChatTurnParams.self).first?.attachmentIDs, [5])
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "the plaintext goes once the hub holds the file")
     }
+
+    // MARK: - #3015: the draft's files across a relaunch
+
+    /// A refusal on chat 7 after its file reached the hub (501): the pill stays uploaded in the draft.
+    private func refusedAfterTheUpload(_ center: ChatsCenter, reason: ActionReason = .conversationBusy) async throws {
+        let composer = composer(center, ChatRoute(id: 7), text: "Read this")
+        XCTAssertNil(center.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: 7))
+        let send = Task { await composer.send() }
+        try await poll({ self.uploads.count == 1 }, "upload sent")
+        var echo = try XCTUnwrap(uploads.first)
+        echo.status = .applied
+        echo.attachmentID = 501
+        center.sending.receiveUpload(echo)
+        try await poll({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "turn sent")
+        var snapshot = center.snapshot
+        snapshot.failures = [RecordingChatSender.actionID(1): ChatActionFailure(reason: reason, message: "This chat is answering on the Mac.")]
+        center.apply(snapshot)
+        await send.value
+    }
+
+    private var uploads: [ChatAttachmentUploadPayload] = []
+    private var recordingUploads: ChatUploads { ChatUploads { [weak self] payload, _ in self?.uploads.append(payload) } }
+
+    /// A file the hub holds survives a relaunch as its pill, uploaded under its id: the next send names it, no upload.
+    func testAnUploadedFileSurvivesARelaunch() async throws {
+        let first = center(uploads: recordingUploads)
+        try await refusedAfterTheUpload(first)
+        XCTAssertEqual(first.drafts.draft(7).attachments.map(\.state), [.uploaded(501)])
+        XCTAssertTrue(try copy.outgoing().sends.isEmpty, "the refused send is no longer kept")
+
+        let second = center(uploads: recordingUploads)
+        XCTAssertEqual(second.drafts.draft(7).attachments.map(\.name), ["notes.md"])
+        XCTAssertEqual(second.drafts.draft(7).attachments.map(\.state), [.uploaded(501)])
+        let composer = composer(second, ChatRoute(id: 7), text: "Read this again")
+        let send = Task { await composer.send() }
+        try await poll({ (try? self.recorder.params(ChatTurnParams.self).count) == 2 }, "second turn sent")
+        XCTAssertEqual(try recorder.params(ChatTurnParams.self).last?.attachmentIDs, [501])
+        XCTAssertEqual(uploads.count, 1, "no second upload")
+        second.receiveApplied(applied(2, .chatTurn, ["user_message_id": .integer(6)]))
+        await send.value
+        XCTAssertTrue(second.drafts.draft(7).attachments.isEmpty)
+        XCTAssertTrue(center().drafts.draft(7).attachments.isEmpty, "an applied send's files do not come back after a relaunch")
+    }
+
+    /// #3015: after a relaunch the hub refuses the kept file as gone (`attachment_missing`): its pill goes with the
+    /// expired line; the text stays.
+    func testAKeptFileTheHubDroppedGoesWithTheExpiredLine() async throws {
+        try await refusedAfterTheUpload(center(uploads: recordingUploads))
+        let second = center(uploads: recordingUploads)
+        let composer = composer(second, ChatRoute(id: 7), text: "Read this again")
+        let send = Task { await composer.send() }
+        try await poll({ (try? self.recorder.params(ChatTurnParams.self).count) == 2 }, "second turn sent")
+        var snapshot = second.snapshot
+        snapshot.failures = [RecordingChatSender.actionID(2): ChatActionFailure(reason: .attachmentMissing, message: "An attached file is gone")]
+        second.apply(snapshot)
+        await send.value
+        XCTAssertTrue(second.drafts.draft(7).attachments.isEmpty, "the gone pill goes")
+        XCTAssertEqual(composer.line, TuneChatClient.filesExpiredLine)
+        XCTAssertEqual(composer.draft, "Read this again")
+        XCTAssertTrue(center().drafts.draft(7).attachments.isEmpty, "and stays gone after another relaunch")
+    }
+
+    /// A staged file not uploaded yet survives a relaunch while its plaintext does; one whose plaintext went does not;
+    /// a removed pill stays removed.
+    func testAStagedFileSurvivesARelaunchWhileItsPlaintextDoes() throws {
+        let first = center()
+        XCTAssertNil(first.attach(data: Data("kept".utf8), fileName: "kept.md", conversation: 7))
+        XCTAssertNil(first.attach(data: Data("gone".utf8), fileName: "gone.md", conversation: 7))
+        XCTAssertNil(first.attach(data: Data("removed".utf8), fileName: "removed.md", conversation: 7))
+        let files = first.drafts.draft(7).attachments
+        first.removeAttachment(files[2].id, conversation: 7)
+        ChatAttachmentPrep.discard(files[1].file)
+
+        let second = center()
+        XCTAssertEqual(second.drafts.draft(7).attachments.map(\.name), ["kept.md"])
+        XCTAssertEqual(second.drafts.draft(7).attachments.map(\.state), [.ready])
+        XCTAssertEqual(second.drafts.draft(7).attachments.first?.file, files[0].file)
+    }
+
+    /// Chat 7 sent "Read this" with notes.md (uploaded as 501), its turn kept with an id, later.md added meanwhile; then
+    /// the app is killed before the applied echo.
+    private func killedAfterTheTurnLeft() async throws {
+        let first = center(uploads: recordingUploads)
+        let composer = composer(first, ChatRoute(id: 7), text: "Read this")
+        XCTAssertNil(first.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: 7))
+        _ = Task { await composer.send() }
+        try await poll({ self.uploads.count == 1 }, "upload sent")
+        var echo = try XCTUnwrap(uploads.first)
+        echo.status = .applied
+        echo.attachmentID = 501
+        first.sending.receiveUpload(echo)
+        try await poll({ (try? self.copy.outgoing().sends.first?.turnActionID) != nil }, "turn kept")
+        XCTAssertNil(first.attach(data: Data("later".utf8), fileName: "later.md", conversation: 7))
+    }
+
+    /// The turn was applied while the app was dead (gone from the outbox): the sent file does not come back as a pill
+    /// (the next send would carry a consumed id); the one added meanwhile stays.
+    func testATurnAppliedWhileDeadTakesItsFilesAlong() async throws {
+        try await killedAfterTheTurnLeft()
+        let second = center()
+        second.apply(ChatsSnapshot())
+        XCTAssertEqual(second.drafts.draft(7).attachments.map(\.name), ["later.md"])
+        XCTAssertEqual(center().drafts.draft(7).attachments.map(\.name), ["later.md"], "and after another relaunch")
+    }
+
+    /// The turn is still in the outbox at the relaunch and its echo comes later: the same.
+    func testARecoveredTurnAppliedLaterTakesItsFilesAlong() async throws {
+        try await killedAfterTheTurnLeft()
+        let turn = try XCTUnwrap(try copy.outgoing().sends.first?.turnActionID)
+        let second = center()
+        var snapshot = ChatsSnapshot()
+        snapshot.queued = try queuedTurn(turn, conversation: 7, text: "Read this")
+        second.apply(snapshot)
+        var echo = ActionRequestPayload(id: turn, kind: .chatTurn, entityID: nil, createdAt: ChatFixture.now)
+        echo.status = .applied
+        second.receiveApplied(echo)
+        XCTAssertEqual(second.drafts.draft(7).attachments.map(\.name), ["later.md"])
+        XCTAssertEqual(center().drafts.draft(7).attachments.map(\.name), ["later.md"], "and after another relaunch")
+    }
+
+    /// The turn the app was killed after came back refused as `attachment_missing`: the text comes back with the expired
+    /// line, the sent file does not (it would be refused again); the one added meanwhile stays.
+    func testATurnRefusedForGoneFilesWhileDeadGivesTheTextBackWithoutThem() async throws {
+        try await killedAfterTheTurnLeft()
+        let turn = try XCTUnwrap(try copy.outgoing().sends.first?.turnActionID)
+        let second = center()
+        var snapshot = ChatsSnapshot()
+        snapshot.failures = [turn: ChatActionFailure(reason: .attachmentMissing, message: "An attached file is gone")]
+        second.apply(snapshot)
+        XCTAssertEqual(second.drafts.draft(7).text, "Read this")
+        XCTAssertEqual(second.drafts.draft(7).notice, TuneChatClient.filesExpiredLine)
+        XCTAssertEqual(second.drafts.draft(7).attachments.map(\.name), ["later.md"])
+    }
+
+    /// Killed mid-upload with a pill added during the send: the kept send and the kept pills come back once each, the
+    /// later pill after the send's own.
+    func testAKillMidUploadGivesEachPillBackOnce() async throws {
+        let first = center(uploads: recordingUploads)
+        let composer = composer(first, ChatRoute(id: 7), text: "Read this")
+        XCTAssertNil(first.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: 7))
+        _ = Task { await composer.send() }
+        try await poll({ self.uploads.count == 1 }, "upload sent")
+        XCTAssertNil(first.attach(data: Data("later".utf8), fileName: "later.md", conversation: 7))
+
+        let second = center()
+        second.apply(ChatsSnapshot())
+        XCTAssertEqual(second.drafts.draft(7).text, "Read this")
+        XCTAssertEqual(second.drafts.draft(7).attachments.map(\.name), ["notes.md", "later.md"])
+        XCTAssertTrue(second.drafts.draft(7).attachments.allSatisfy { $0.state == .ready })
+    }
 }
 
 /// The prefetch asks the hub session whether the hub answers (fix round 1), needs a fresh record to free its slot,

@@ -27,6 +27,9 @@ struct TuneStartParams: ActionParams {
 
 /// `tune_turn`: one owner message. The hub's turn id is `hub-<clientKey>`, so a resend with the same key answers
 /// the first turn (`already: true`). Applied result: `conversation_id`, `turn_id`, `owner_message_id`, `already`.
+/// A Watchman goal chat also edits an owner message (`mode` edit, `messageID` the message, `text` its new words) or
+/// regenerates a reply (`mode` regenerate, `messageID` the reply, no text, no files) (#3014 D8b); a plain send
+/// carries neither key, as before, so a tower without modes reads it unchanged.
 struct TuneTurnParams: ActionParams {
     static let actionKind = ActionKind.tuneTurn
 
@@ -36,18 +39,57 @@ struct TuneTurnParams: ActionParams {
     let clientKey: String
     /// The Watchman chat's uploaded files (`chat_attachment` ids); nil, and the key absent, when none.
     let attachmentIDs: [Int64]?
+    /// `edit` or `regenerate`; nil, and the key absent, for a send.
+    let mode: String?
+    /// The edited owner message or the regenerated reply; nil for a send.
+    let messageID: Int64?
+    /// The Watchman goal chat's model pick for this turn (#3014 D-M5); the key is absent without one. The hub stores
+    /// it before it spawns the turn.
+    let routing: ChatRouting?
 
     enum CodingKeys: String, CodingKey {
         case conversationID = "conversationId"
         case text, clientKey
         case attachmentIDs = "attachmentIds"
+        case mode
+        case messageID = "messageId"
+        case routing
     }
 
-    init(conversationID: Int64, text: String, clientKey: String, attachmentIDs: [Int64] = []) {
+    init(
+        conversationID: Int64,
+        text: String,
+        clientKey: String,
+        attachmentIDs: [Int64] = [],
+        mode: ChatTurnMode = .send,
+        messageID: Int64? = nil,
+        routing: ChatRouting? = nil
+    ) {
+        self.routing = routing
         self.conversationID = conversationID
         self.text = text
         self.clientKey = clientKey
         self.attachmentIDs = attachmentIDs.isEmpty ? nil : attachmentIDs
+        self.mode = mode == .send ? nil : mode.rawValue
+        self.messageID = mode == .send ? nil : messageID
+    }
+
+    /// The turn's mode: a send when the key is absent.
+    var turnMode: ChatTurnMode { mode.flatMap(ChatTurnMode.init(rawValue:)) ?? .send }
+}
+
+/// `tune_branch_select`: a Watchman goal chat shows the branch `messageID` is on (the Mac's branch switcher, #3014
+/// D8b). Idempotent; never refused mid-turn (the running turn's branch stays its own). Any other chat is `not_found`.
+/// Applied result: none.
+struct TuneBranchSelectParams: ActionParams {
+    static let actionKind = ActionKind.tuneBranchSelect
+
+    let conversationID: Int64
+    let messageID: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case conversationID = "conversationId"
+        case messageID = "messageId"
     }
 }
 
@@ -93,16 +135,31 @@ struct TuneFeed: SliceMirror {
         let status: String
         /// The reply that proposed it.
         let messageID: Int64
+        /// A goal chat row's outcome line; "" for any other row and from a tower one version behind.
+        let line: String
+        /// What an applied goal chat goal or instruction write replaced, as the Mac card's "Was:" row (Go clips it to
+        /// 512 bytes, "…" when cut); "" for any other row, when nothing was replaced and from a tower one version behind.
+        let previous: String
         /// A pending proposal's Needs approval card as the Inbox draws it (Go `inbox.Card` JSON in the record's
         /// `card` string, `folder_id` 0), so the strip can approve it before the phone's Inbox holds that card
         /// (#2985); nil once decided, past the newest ten, dropped for the record's budget, or undecodable.
         let carriedCard: InboxCard?
 
-        init(actionID: Int64, tool: String, status: String, messageID: Int64, card: String? = nil) {
+        init(
+            actionID: Int64,
+            tool: String,
+            status: String,
+            messageID: Int64,
+            line: String = "",
+            previous: String = "",
+            card: String? = nil
+        ) {
             self.actionID = actionID
             self.tool = tool
             self.status = status
             self.messageID = messageID
+            self.line = line
+            self.previous = previous
             carriedCard = Self.decodeCard(card, actionID: actionID)
         }
 
@@ -113,6 +170,8 @@ struct TuneFeed: SliceMirror {
                 tool: c.decode(String.self, forKey: .tool),
                 status: c.decode(String.self, forKey: .status),
                 messageID: c.decode(Int64.self, forKey: .messageID),
+                line: c.decodeIfPresent(String.self, forKey: .line) ?? "",
+                previous: c.decodeIfPresent(String.self, forKey: .previous) ?? "",
                 card: c.decodeIfPresent(String.self, forKey: .card)
             )
         }
@@ -131,7 +190,7 @@ struct TuneFeed: SliceMirror {
 
         enum CodingKeys: String, CodingKey {
             case actionID = "actionId"
-            case tool, status
+            case tool, status, line, previous
             case messageID = "messageId"
             case card
         }
@@ -153,6 +212,19 @@ struct TuneFeed: SliceMirror {
     let notice: String?
     /// Older messages were cut to fit the record.
     let more: Bool
+    /// A Watchman goal chat on a tower that edits, regenerates and switches branches (#3014 D8b): the only gate for
+    /// those controls. False from an older tower and for any other chat, whose `siblings` (`{1,1}` there) never
+    /// turn them on.
+    let branches: Bool
+    /// The reply the running turn writes, while `running` (a goal chat's turn on a tower that names it); nil otherwise.
+    let runningMessageID: Int64?
+    /// The shown rows that are Watchman notes or goal reports, no turn's answer: no Regenerate or Retry on them, and a
+    /// trailing one does not hide Retry on the newest failed reply. Empty from an older tower and for any other chat.
+    let notes: Set<Int64>
+    /// A Watchman goal chat's model pick as its next turn runs it (#3014 D-M5), and the models it may pick from; nil
+    /// from an older tower and for any other chat, which show no pill.
+    let routing: ChatRouting?
+    let models: [ChatList.Model]?
 
     init(
         feed: ChatFeed,
@@ -162,8 +234,15 @@ struct TuneFeed: SliceMirror {
         startedBy: String?,
         proposals: [Proposal],
         notice: String?,
-        more: Bool
+        more: Bool,
+        branches: Bool = false,
+        runningMessageID: Int64? = nil,
+        notes: Set<Int64> = [],
+        routing: ChatRouting? = nil,
+        models: [ChatList.Model]? = nil
     ) {
+        self.routing = routing
+        self.models = models
         self.feed = feed
         self.running = running
         self.stoppable = stoppable
@@ -172,6 +251,9 @@ struct TuneFeed: SliceMirror {
         self.proposals = proposals
         self.notice = notice
         self.more = more
+        self.branches = branches
+        self.runningMessageID = runningMessageID
+        self.notes = notes
     }
 
     /// The running turn's id when it is the hub's and was sent from `deviceID`: only then does this phone show Stop (the hub
@@ -193,12 +275,18 @@ struct TuneFeed: SliceMirror {
         proposals = try c.decodeIfPresent([Proposal].self, forKey: .proposals) ?? []
         notice = try c.decodeIfPresent(String.self, forKey: .notice)
         more = try c.decodeIfPresent(Bool.self, forKey: .more) ?? false
+        branches = try c.decodeIfPresent(Bool.self, forKey: .branches) ?? false
+        runningMessageID = try c.decodeIfPresent(Int64.self, forKey: .runningMessageID)
+        notes = Set(try c.decodeIfPresent([Int64].self, forKey: .notes) ?? [])
+        routing = try c.decodeIfPresent(ChatRouting.self, forKey: .routing)
+        models = try c.decodeIfPresent([ChatList.Model].self, forKey: .models)
     }
 
     enum CodingKeys: String, CodingKey {
         case feed, running, stoppable
         case turnID = "turnId"
-        case startedBy, proposals, notice, more
+        case startedBy, proposals, notice, more, branches, notes, routing, models
+        case runningMessageID = "runningMessageId"
     }
 
     /// `tune_feed-<conversation id>`.

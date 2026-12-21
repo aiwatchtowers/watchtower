@@ -70,24 +70,45 @@ func scanAgentAction(row interface{ Scan(dest ...any) error }) (*AgentAction, er
 
 // InsertAgentAction records a proposal. Status defaults to pending and
 // trust_at_create to ask unless the caller sets them (the execute path
-// inserts as approved).
-func (db *DB) InsertAgentAction(a AgentAction) (int64, error) {
+// inserts as approved). with runs in the same transaction, after the insert:
+// its error leaves neither row, and the approval hook waits for the commit.
+func (db *DB) InsertAgentAction(a AgentAction, with ...func(tx *sql.Tx, id int64) error) (int64, error) {
 	if a.Status == "" {
 		a.Status = "pending"
 	}
 	if a.TrustAtCreate == "" {
 		a.TrustAtCreate = "ask"
 	}
-	res, err := db.Exec(`INSERT INTO agent_actions
+	var id int64
+	insert := func(exec func(string, ...any) (sql.Result, error)) error {
+		res, err := exec(`INSERT INTO agent_actions
 		(tool, external, args_json, reason, surface, conversation_id, context_type, context_id,
 		 turn_id, status, trust_at_create, session_token)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.Tool, a.External, a.ArgsJSON, a.Reason, a.Surface, a.ConversationID, a.ContextType, a.ContextID,
-		a.TurnID, a.Status, a.TrustAtCreate, a.SessionToken)
-	if err != nil {
-		return 0, fmt.Errorf("inserting agent action: %w", err)
+			a.Tool, a.External, a.ArgsJSON, a.Reason, a.Surface, a.ConversationID, a.ContextType, a.ContextID,
+			a.TurnID, a.Status, a.TrustAtCreate, a.SessionToken)
+		if err != nil {
+			return err
+		}
+		id, err = res.LastInsertId()
+		return err
 	}
-	id, err := res.LastInsertId()
+	var err error
+	if len(with) == 0 {
+		err = insert(db.execW)
+	} else {
+		err = db.WithTx(func(tx *sql.Tx) error {
+			if err := insert(tx.Exec); err != nil {
+				return err
+			}
+			for _, fn := range with {
+				if err := fn(tx, id); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
 	if err != nil {
 		return 0, fmt.Errorf("inserting agent action: %w", err)
 	}
@@ -184,8 +205,91 @@ func (db *DB) ListAgentActions(f AgentActionFilter) ([]AgentAction, error) {
 // moves again (a NoRetry failure, a settled session call, a row
 // SettleAgentActionsTx closed): it matches no transition.
 func (db *DB) TransitionAgentAction(id int64, from []string, to, resultJSON, errMsg string) (bool, error) {
+	tail, args, err := transitionAgentActionArgs(id, from, to, resultJSON, errMsg)
+	if err != nil {
+		return false, err
+	}
+	res, err := db.execW(transitionAgentActionSQL+tail, args...)
+	if err != nil {
+		// A retry's claim of an Inbox button's older row while a newer
+		// proposal of the button is open: typed, the UPDATE changed nothing.
+		if open := db.openProposalAfterViolation(id, err); open != 0 {
+			return false, &ErrButtonNewerProposalOpen{ID: open}
+		}
+		return false, fmt.Errorf("transitioning agent action %d to %s: %w", id, to, err)
+	}
+	return db.actionChangedIf(id, res, transitionNotifies(from, to))
+}
+
+// ClaimAgentAction is Apply's claim: it moves the row from one of `from` to
+// `executing` only while its error is still seenError, the one the caller
+// read and decided from (and keeps that error). A retry decides from the
+// row's error whether an earlier attempt can have made its effect (AOH Task
+// 20, tools.EffectNeverMadePrefix); the writers of a failed row's error —
+// another Apply's claim and end, `actions apply --force`'s reclaim and the
+// settle pass — all run between that read and this claim only by changing
+// the error or the status, so a claim decided from a stale read loses.
+func (db *DB) ClaimAgentAction(id int64, from []string, seenError string) (bool, error) {
+	tail, args, err := transitionAgentActionArgs(id, from, "executing", "", seenError)
+	if err != nil {
+		return false, err
+	}
+	res, err := db.execW(transitionAgentActionSQL+tail+" AND error = ?", append(args, seenError)...)
+	if err != nil {
+		if open := db.openProposalAfterViolation(id, err); open != 0 {
+			return false, &ErrButtonNewerProposalOpen{ID: open}
+		}
+		return false, fmt.Errorf("claiming agent action %d: %w", id, err)
+	}
+	return db.actionChangedIf(id, res, transitionNotifies(from, "executing"))
+}
+
+// TransitionAgentActionFenced is TransitionAgentAction with a fence asked
+// inside the write's transaction, with the write lock held and before the
+// UPDATE: an error ends it with nothing written, returned wrapped (the
+// always-on hub's writer-lease fence on an automation run's result write,
+// AOH Task 20: agent_actions ships whoever holds the lease, so a fenced
+// run must not write it at all). fence must not touch the database. nil
+// fence = TransitionAgentAction.
+func (db *DB) TransitionAgentActionFenced(id int64, from []string, to, resultJSON, errMsg string, fence func() error) (bool, error) {
+	if fence == nil {
+		return db.TransitionAgentAction(id, from, to, resultJSON, errMsg)
+	}
+	tail, args, err := transitionAgentActionArgs(id, from, to, resultJSON, errMsg)
+	if err != nil {
+		return false, err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return false, fmt.Errorf("transitioning agent action %d to %s: %w", id, to, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fence(); err != nil {
+		return false, fmt.Errorf("transitioning agent action %d to %s: %w", id, to, err)
+	}
+	res, err := tx.Exec(transitionAgentActionSQL+tail, args...)
+	if err != nil {
+		return false, fmt.Errorf("transitioning agent action %d to %s: %w", id, to, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("transitioning agent action %d to %s: %w", id, to, err)
+	}
+	return db.actionChangedIf(id, res, transitionNotifies(from, to))
+}
+
+// transitionAgentActionSQL is the head of a transition's UPDATE; the
+// status list of transitionAgentActionArgs closes it.
+const transitionAgentActionSQL = `UPDATE agent_actions SET status = ?, result_json = ?, error = ?,
+		decided_at = CASE WHEN ? != '' THEN ? ELSE decided_at END,
+		applied_at = CASE WHEN ? != '' THEN ? ELSE applied_at END
+		WHERE id = ? AND status IN (`
+
+// transitionAgentActionArgs is the tail of transitionAgentActionSQL for
+// from (its placeholders, then the settled-row guard: a dismissed failed
+// row matches no transition) and the UPDATE's arguments.
+func transitionAgentActionArgs(id int64, from []string, to, resultJSON, errMsg string) (string, []any, error) {
 	if len(from) == 0 {
-		return false, fmt.Errorf("transition to %s: no source statuses", to)
+		return "", nil, fmt.Errorf("transition to %s: no source statuses", to)
 	}
 	now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
 	decided, applied := "", ""
@@ -195,31 +299,23 @@ func (db *DB) TransitionAgentAction(id int64, from []string, to, resultJSON, err
 	case "applied", "failed":
 		applied = now
 	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(from)), ",")
 	args := []any{to, resultJSON, errMsg, decided, decided, applied, applied, id}
 	for _, s := range from {
 		args = append(args, s)
 	}
-	res, err := db.Exec(`UPDATE agent_actions SET status = ?, result_json = ?, error = ?,
-		decided_at = CASE WHEN ? != '' THEN ? ELSE decided_at END,
-		applied_at = CASE WHEN ? != '' THEN ? ELSE applied_at END
-		WHERE id = ? AND status IN (`+placeholders+`) AND NOT (status = 'failed' AND dismissed_at != '')`, args...)
-	if err != nil {
-		// A retry's claim of an Inbox button's older row while a newer
-		// proposal of the button is open: typed, the UPDATE changed nothing.
-		if open := db.openProposalAfterViolation(id, err); open != 0 {
-			return false, &ErrButtonNewerProposalOpen{ID: open}
-		}
-		return false, fmt.Errorf("transitioning agent action %d to %s: %w", id, to, err)
-	}
-	// Only a transition that can touch an open approval notifies: one whose
-	// source or target is pending/failed. approved→executing (Apply's
-	// claim) and executing→applied never do.
+	return strings.TrimSuffix(strings.Repeat("?,", len(from)), ",") +
+		") AND NOT (status = 'failed' AND dismissed_at != '')", args, nil
+}
+
+// transitionNotifies: only a transition that can touch an open approval
+// notifies — one whose source or target is pending/failed.
+// approved→executing (Apply's claim) and executing→applied never do.
+func transitionNotifies(from []string, to string) bool {
 	notify := approvalStatus(to)
 	for _, f := range from {
 		notify = notify || approvalStatus(f)
 	}
-	return db.actionChangedIf(id, res, notify)
+	return notify
 }
 
 // SettleAgentActionsTx closes, inside tx, each row of ids still in one of
@@ -273,7 +369,7 @@ func approvalStatus(s string) bool { return s == "pending" || s == "failed" }
 // row is not such a row (or is gone).
 func (db *DB) DismissAgentAction(id int64, errMsg string) (bool, error) {
 	now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
-	res, err := db.Exec(`UPDATE agent_actions SET dismissed_at = ?
+	res, err := db.execW(`UPDATE agent_actions SET dismissed_at = ?
 		WHERE id = ? AND status = 'failed' AND error = ? AND dismissed_at = ''`, now, id, errMsg)
 	if err != nil {
 		return false, fmt.Errorf("dismissing agent action %d: %w", id, err)
@@ -287,7 +383,7 @@ func (db *DB) DismissAgentAction(id int64, errMsg string) (bool, error) {
 // another edit that landed first. False means the row moved on (or is gone).
 func (db *DB) ApproveAgentActionWithArgs(id int64, oldArgs, newArgs string) (bool, error) {
 	now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
-	res, err := db.Exec(`UPDATE agent_actions SET status = 'approved', args_json = ?, decided_at = ?
+	res, err := db.execW(`UPDATE agent_actions SET status = 'approved', args_json = ?, decided_at = ?
 		WHERE id = ? AND status = 'pending' AND args_json = ?`, newArgs, now, id, oldArgs)
 	if err != nil {
 		return false, fmt.Errorf("approving agent action %d with edits: %w", id, err)
@@ -332,6 +428,9 @@ func (db *DB) ApproveAgentActionWithRule(id int64, oldArgs, newArgs string, rule
 		return false, nil, fmt.Errorf("approving agent action %d: %w", id, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := db.askWriteFence(); err != nil {
+		return false, nil, fmt.Errorf("approving agent action %d: %w", id, err)
+	}
 	now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
 	res, err := tx.Exec(`UPDATE agent_actions SET status = 'approved', args_json = ?, decided_at = ?
 		WHERE id = ? AND status = 'pending' AND args_json = ?`, newArgs, now, id, oldArgs)

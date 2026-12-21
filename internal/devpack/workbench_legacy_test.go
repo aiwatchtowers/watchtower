@@ -158,9 +158,10 @@ func assertLegacyHooksReplaced(t *testing.T, folder string, rep WorkbenchInstall
 		t.Fatalf("PROJ-04: the owner's \"model\" changed: %#v → %#v", before["model"], after["model"])
 	}
 	// The owner's allow rules stay, in order; the install appends exactly
-	// its cleanup rule (PROJ-04, session cleanup §10).
+	// its cleanup rule (PROJ-04, session cleanup §10) and its browser rule
+	// (agent browser §12).
 	beforePerms := before["permissions"].(map[string]any)
-	wantAllow := append(append([]any{}, beforePerms["allow"].([]any)...), cleanupAllowRule(legacyBin))
+	wantAllow := append(append([]any{}, beforePerms["allow"].([]any)...), cleanupAllowRule(legacyBin), browserAllowRule(legacyBin))
 	wantPerms := map[string]any{"allow": wantAllow}
 	if !reflect.DeepEqual(after["permissions"], wantPerms) {
 		t.Fatalf("PROJ-04: the owner's \"permissions\" changed: %#v → %#v", before["permissions"], after["permissions"])

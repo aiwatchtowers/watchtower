@@ -20,7 +20,7 @@ text: Paste a long text or link into any chat and it shows as a chip; click it t
 area: assistant
 level: next
 kind: tip
-since: next
+since: 0.32.0
 action: nav:chat
 -->
 

@@ -99,7 +99,7 @@ final class SessionChatViewTests: XCTestCase {
         var now = observed + 1
         let toggle = {
             SessionChatView.toggleSteps(memory: memory, pane: "session-1") {
-                WorkchatLivePresentation.stepsSlot(snapshot: live, error: nil, working: true, now: now)
+                WorkchatLivePresentation.stepsSlot(snapshot: LiveWorkSnapshot(live), error: nil, working: true, now: now)
             }
         }
         XCTAssertTrue(toggle(), "a fresh list toggles")

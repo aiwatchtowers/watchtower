@@ -36,6 +36,17 @@ final class HeartbeatPayloadTests: XCTestCase {
         return try RelayCoder.makeDecoder().decode(HeartbeatPayload.self, from: data)
     }
 
+    /// AOH Task 31: a damaged or partial `aoh_link` (an unknown role, a missing id) reads as no link — the hub shows
+    /// alone — never as a failed heartbeat.
+    func testAOHLinkDamagedReadsAsNone() throws {
+        let good = try decode(#""aoh_link":{"workspace_link_id":"l","role":"primary","host_id":"a","peer_host_id":"b"},"#)
+        XCTAssertEqual(good.aohLink, HeartbeatAOHLink(workspaceLinkID: "l", role: .primary, hostID: "a", peerHostID: "b"))
+        XCTAssertNil(try decode(#""aoh_link":{"workspace_link_id":"l","role":"boss","host_id":"a","peer_host_id":"b"},"#).aohLink)
+        XCTAssertNil(try decode(#""aoh_link":{"workspace_link_id":"l","role":"aoh"},"#).aohLink)
+        XCTAssertNil(try decode(#""aoh_link":7,"#).aohLink)
+        XCTAssertNil(try decode("").aohLink)
+    }
+
     func testBackgroundAIKeyIsOptional() throws {
         XCTAssertNil(try decode(backgroundAI: nil).backgroundAI)
         XCTAssertNil(try decode(backgroundAI: "later").backgroundAI)

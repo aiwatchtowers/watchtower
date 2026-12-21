@@ -56,9 +56,9 @@ var NudgeTable = map[string][]slices.Kind{
 	// folders' counts and a past brief day's read state.
 	"inbox_act": {slices.KindInboxCard, slices.KindInboxFolder, slices.KindInboxBriefDay},
 	// Watchman's journal card in the Inbox reads the items a gesture moves;
-	// the console's taps move its setup, feed and chat records.
+	// a settings change or a merge moves the setup and feed records.
 	"watchman_act": {slices.KindInboxCard, slices.KindInboxFolder,
-		slices.KindOrchestratorFeed, slices.KindOrchestratorSetup, slices.KindOrchestratorChat},
+		slices.KindOrchestratorFeed, slices.KindOrchestratorSetup},
 	// The composer's pickers answer in the echo: nothing to republish
 	// (EchoOnlyKinds).
 	"chat_entity_search": {},
@@ -66,9 +66,10 @@ var NudgeTable = map[string][]slices.Kind{
 	// The Inbox Tune chat (#2427): every kind moves the sheet's record.
 	"tune_start": {slices.KindTuneFeed},
 	"tune_turn": {slices.KindTuneFeed,
-		slices.KindOrchestratorFeed, slices.KindOrchestratorSetup, slices.KindOrchestratorChat},
-	"tune_cancel":       {slices.KindTuneFeed},
-	"tune_feed_request": {slices.KindTuneFeed},
+		slices.KindOrchestratorFeed, slices.KindOrchestratorSetup},
+	"tune_cancel":        {slices.KindTuneFeed},
+	"tune_feed_request":  {slices.KindTuneFeed},
+	"tune_branch_select": {slices.KindTuneFeed},
 	// Watchman mode: a hand-over, or a goal edit of a session armed on no
 	// target, may also make a target and bind the session to it.
 	"watchman_hand_over":        {slices.KindWatchmanSession, "terminal_session", "workbench", "workbench_target"},

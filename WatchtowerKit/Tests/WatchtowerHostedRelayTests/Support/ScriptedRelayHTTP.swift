@@ -177,14 +177,17 @@ final class ScriptedRelayHTTP: RelayHTTP, @unchecked Sendable {
 /// A `ManualRelayClock` that also records every sleep it is asked for and
 /// knows which sleeps are still waiting.
 final class RecordingRelayClock: RelayClock, @unchecked Sendable {
-    private struct State {
-        var sleeps: [Duration] = []
-        var nextID = 0
-        var waiting: [Int: Duration] = [:]
+    /// What `sleep` was asked for so far; also the first of the two reads of `settled`.
+    struct Record {
+        fileprivate var sleeps: [Duration] = []
+        fileprivate var nextID = 0
+        fileprivate var waiting: [Int: Duration] = [:]
+        fileprivate var holding: Duration?
+        fileprivate var held: [CheckedContinuation<Void, Never>] = []
     }
 
     let manual = ManualRelayClock()
-    private let recorded = OSAllocatedUnfairLock(initialState: State())
+    private let recorded = OSAllocatedUnfairLock(initialState: Record())
 
     var sleeps: [Duration] {
         recorded.withLock { $0.sleeps }
@@ -201,8 +204,44 @@ final class RecordingRelayClock: RelayClock, @unchecked Sendable {
             state.waiting[state.nextID] = duration
             return state.nextID
         }
-        defer { _ = recorded.withLock { $0.waiting.removeValue(forKey: id) } }
-        try await manual.sleep(for: duration)
+        do {
+            defer { _ = recorded.withLock { $0.waiting.removeValue(forKey: id) } }
+            try await manual.sleep(for: duration)
+        } catch {
+            await holdIfAsked(duration)
+            throw error
+        }
+    }
+
+    /// The next sleep of `duration` that is cancelled does not return until `releaseHeld()`: a `deadline` whose body
+    /// has finished waits for its timer, so its caller goes on only then.
+    func holdNextCancelled(_ duration: Duration) {
+        recorded.withLock { $0.holding = duration }
+    }
+
+    /// Cancelled sleeps held now (`holdNextCancelled`).
+    var heldCount: Int {
+        recorded.withLock { $0.held.count }
+    }
+
+    func releaseHeld() {
+        let all = recorded.withLock { state in
+            defer { state.held = [] }
+            return state.held
+        }
+        for continuation in all { continuation.resume() }
+    }
+
+    private func holdIfAsked(_ duration: Duration) async {
+        await withCheckedContinuation { continuation in
+            let held = recorded.withLock { state in
+                guard state.holding == duration else { return false }
+                state.holding = nil
+                state.held.append(continuation)
+                return true
+            }
+            if !held { continuation.resume() }
+        }
     }
 
     /// Suspends until a sleep matching `match` waits on the manual clock (and
@@ -211,9 +250,8 @@ final class RecordingRelayClock: RelayClock, @unchecked Sendable {
     func waitForSleep(where match: @escaping (Duration) -> Bool) async -> Duration {
         var found: Duration?
         await spin {
-            let waiting = self.recorded.withLock { Array($0.waiting.values) }
-            found = waiting.first(where: match)
-            return found != nil && self.manual.sleeperCount >= waiting.count
+            found = self.settled(self.record)?.first(where: match)
+            return found != nil
         }
         return found ?? .zero
     }
@@ -230,9 +268,21 @@ final class RecordingRelayClock: RelayClock, @unchecked Sendable {
     /// Suspends until exactly `count` sleeps of `duration` wait, each registered on the manual clock.
     func waitForSleeps(_ duration: Duration, count: Int) async {
         await spin {
-            let waiting = self.recorded.withLock { Array($0.waiting.values) }
-            return waiting.filter { $0 == duration }.count == count && self.manual.sleeperCount >= waiting.count
+            self.settled(self.record)?.filter { $0 == duration }.count == count
         }
+    }
+
+    var record: Record {
+        recorded.withLock { $0 }
+    }
+
+    /// The sleeps waiting in `before`, when each is registered on the manual clock; nil when one began or ended since.
+    /// The list and the manual clock's count are read under two locks: between them a resumed sleep can end and the
+    /// next one register, and the count would then vouch for the ended sleep. So the list must not have changed.
+    func settled(_ before: Record) -> [Duration]? {
+        let registered = manual.sleeperCount
+        let unchanged = recorded.withLock { $0.nextID == before.nextID && $0.waiting.count == before.waiting.count }
+        return unchanged && registered >= before.waiting.count ? Array(before.waiting.values) : nil
     }
 }
 

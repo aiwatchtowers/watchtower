@@ -214,6 +214,23 @@ type Card struct {
 	Approval *Approval `json:"approval,omitempty"`
 	// Legacy is set on legacy cards only.
 	Legacy *LegacySection `json:"legacy,omitempty"`
+	// ApprovalGroup is set on an open (pending or failed) proposal of one
+	// external agent's personal targets (`watchtower mcp --targets`): the
+	// cards of one group share its Key, and the Mac's Approve all sends
+	// their ids in one approve_all. Omitted on every other card.
+	ApprovalGroup *ApprovalGroup `json:"approval_group,omitempty"`
+}
+
+// ApprovalGroup is the group of an external agent's proposals a card
+// belongs to.
+type ApprovalGroup struct {
+	// Key is the agent's connection id (agent_actions.context_id of an
+	// mcp_targets row): one `watchtower mcp --targets` process.
+	Key string `json:"key"`
+	// Client is the MCP client's name the proposals carry ("Claude Code"),
+	// for the group's header only — never part of a key or a check; "" when
+	// the client sent none.
+	Client string `json:"client"`
 }
 
 // CardAutomation is the automation behind an artifact card.
@@ -391,6 +408,11 @@ type Approval struct {
 	// other row; additive and optional on the wire.
 	RuleSaved bool   `json:"rule_saved,omitempty"`
 	RuleError string `json:"rule_error,omitempty"`
+	// Surface is the chat surface that proposed the row ("watchman" for the
+	// goal chat); the card's retry note names the chat by it. Omitted when
+	// "": an older tower sends none, and the phone then names the chat by the
+	// tool.
+	Surface string `json:"surface,omitempty"`
 }
 
 // DiffKind is one diff line's kind.
@@ -564,10 +586,33 @@ const (
 	ApprovalReject  ApprovalVerb = "reject"
 	ApprovalRetry   ApprovalVerb = "retry"
 	ApprovalDismiss ApprovalVerb = "dismiss"
+	// ApprovalApproveAll approves and applies one agent's proposals
+	// (ActParams.Items, one ApprovalGroup) oldest first; the act's target is
+	// one of them (a<id>).
+	ApprovalApproveAll ApprovalVerb = "approve_all"
 )
 
 // EnumValues lists every ApprovalVerb.
-func (ApprovalVerb) EnumValues() []string { return []string{"approve", "reject", "retry", "dismiss"} }
+func (ApprovalVerb) EnumValues() []string {
+	return []string{"approve", "reject", "retry", "dismiss", "approve_all"}
+}
+
+// ApproveAllItem is one proposal of an approve_all: its agent_actions id and
+// the SHA-256 of the args its card drew (Approval.ArgsSHA256).
+type ApproveAllItem struct {
+	ID         int64  `json:"id"`
+	ArgsSHA256 string `json:"args_sha256"`
+}
+
+// ApproveAllResult is one proposal's outcome in an approve_all: status
+// applied, failed or applying (its tool still running, or run in the
+// background over the hub), with the row's error or the refusal's sentence
+// when failed.
+type ApproveAllResult struct {
+	ID     int64  `json:"id"`
+	Status string `json:"status"`
+	Error  string `json:"error,omitempty"`
+}
 
 // ActRequest is one Inbox write (inbox.act).
 type ActRequest struct {
@@ -602,6 +647,9 @@ type ActParams struct {
 	// (Registry.ApproveSeenAlways). Refused on any other verb and on a row
 	// whose card offers no rule.
 	Always bool `json:"always,omitempty"`
+	// Items are approve_all's proposals, each with the args digest its card
+	// drew; refused on any other verb.
+	Items []ApproveAllItem `json:"items,omitempty"`
 }
 
 // ActResult answers inbox.act.
@@ -616,4 +664,10 @@ type ActResult struct {
 	// Note is a line for the owner about what was not done here, such as
 	// a watch that starts only from the Mac.
 	Note string `json:"note,omitempty"`
+	// Applied and Failed count an approve_all's proposals by outcome (one
+	// still applying counts in neither); Results is each one's outcome, in
+	// the order they were applied (oldest first). Unset on any other verb.
+	Applied int                `json:"applied,omitempty"`
+	Failed  int                `json:"failed,omitempty"`
+	Results []ApproveAllResult `json:"results,omitempty"`
 }

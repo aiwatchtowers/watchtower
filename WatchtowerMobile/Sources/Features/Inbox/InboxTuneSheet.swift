@@ -14,6 +14,8 @@ enum TuneText {
     static let button = "Tune"
     static let close = "Close"
     static let placeholder = "Tell me what to change…"
+    /// The quiet line at the top of a chat whose record holds only its newest messages (`TuneFeed.more`).
+    static let earlierOnTower = "Earlier messages are on your tower"
 
     /// A proposal's kind, as its status line names it.
     static func tool(_ tool: String) -> String {
@@ -38,9 +40,12 @@ enum TuneText {
         }
     }
 
-    /// "Route rule · Done".
+    /// "Route rule · Done"; a goal chat row's outcome line under it, then what a goal or instruction write replaced
+    /// as the Mac card's "Was:" row (`ActionSummaryLines`).
     static func proposalLine(_ proposal: TuneFeed.Proposal) -> String {
-        "\(tool(proposal.tool)) · \(status(proposal.status))"
+        let head = "\(tool(proposal.tool)) · \(status(proposal.status))"
+        let was = proposal.previous.isEmpty ? "" : "Was: \(proposal.previous)"
+        return [head, proposal.line, was].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 }
 
@@ -103,6 +108,28 @@ enum InboxTuneProposals {
     }
 }
 
+/// A chat that carries proposals (the Inbox Tune sheet, a Watchman goal chat) and the hub its proposals' cards are
+/// looked up and decided on: the hub whose chats made it, the tower on screen (`AppEnvironment.proposalChat`). Never
+/// the Inbox the tab follows (`AppEnvironment.inboxSession`), which is the always-on host's while it holds the lease
+/// (codex #7): the chat and workbench `agent_actions` behind the proposals never ship to the host (they are the
+/// Mac's, as the phone's grants are), and the host numbers its own actions, so a lookup there misses or finds another
+/// action under the same id. Taken once, when the sheet or the chat opens, and kept for its life: a hub switched or
+/// a lease moved while it is open never splits the proposals from their cards.
+struct ProposalChat: Identifiable {
+    let session: InboxTuneSession
+    let chats: ChatsCenter
+    let inbox: InboxCenter
+    var id: UUID { session.id }
+}
+
+extension AppEnvironment {
+    /// A chat with proposals on the hub on screen (`ProposalChat`): `make` opens it on that hub's chats.
+    func proposalChat(_ make: (ChatsCenter) -> InboxTuneSession) -> ProposalChat {
+        let hub = activeSession
+        return ProposalChat(session: make(hub.chats), chats: hub.chats, inbox: hub.inbox)
+    }
+}
+
 /// The screenshot tour's Tune sheet: its gate and Inbox inputs (no hub behind it).
 struct InboxTuneShot {
     let gate: ChatsGateInputs
@@ -112,7 +139,8 @@ struct InboxTuneShot {
 /// The Tune sheet (inbox redesign spec, "Phone Tune over the hub"): `ChatUI`'s feed and composer over
 /// `TuneChatClient` — "Tune Inbox", Close leading, "Tell me what to change…"; no paperclip, routing pill, pickers,
 /// regenerate or edit; Stop only on this phone's own turn; the proposals strip; Send held with "Waiting for your Mac…"
-/// while the Mac is away. A reply that ends after the sheet closed is in the record when it opens again (no push).
+/// while the Mac is away (the Watchman goal chat has the paperclip and the model pill). A reply that ends after the
+/// sheet closed is in the record when it opens again (no push).
 struct InboxTuneSheet: View {
     @Environment(\.dismiss) private var dismiss
     let session: InboxTuneSession
@@ -225,11 +253,26 @@ struct TuneChatPane<Header: View>: View {
                     .padding(.horizontal, Spacing.large)
             }
             proposals(tune?.proposals ?? [], inputs: inputs)
+            // Editing a message (the Watchman chat): Cancel Edit puts back what the field held before, as the Mac's
+            // editing line does.
+            if session.composer.editing != nil {
+                HStack {
+                    Text(ChatComposerModel.editingLine)
+                    Spacer()
+                    Button(InboxTuneSession.cancelEditLabel) { session.cancelEdit() }
+                        .disabled(!session.canCancelEdit)
+                        .accessibilityIdentifier("tune.composer.cancelEdit")
+                }
+                .font(TypeScale.meta)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, Spacing.large)
+            }
             // Labelled: a trailing closure would bind to `onAttach` (the paperclip), not to Send.
             let send = { session.send() }
             if takesFiles {
                 ChatComposerView(
                     model: session.composer, field: session.fieldConfig, attachButton: attachButton,
+                    routing: session.routing.showsPill ? session.routing : nil,
                     onPasteData: { data, name in stage(data, name) }, shellFiles: draftFiles, onSend: send
                 )
             } else {
@@ -237,6 +280,7 @@ struct TuneChatPane<Header: View>: View {
             }
         }
         .onChange(of: session.composer.draft) { session.keepDraft() }
+        .onChange(of: session.composer.quotes) { session.keepDraft() }
         .onChange(of: session.currentHold) { session.updateHold() }
         .onChange(of: files.isEmpty, initial: true) { _, empty in session.composer.hasShellAttachments = takesFiles && !empty }
         .onChange(of: ChatConversationView.imageRoom(files)) { _, room in if room > 0 { capRefused = false } }
@@ -312,7 +356,7 @@ struct TuneChatPane<Header: View>: View {
 struct InboxTuneInlineButton: View {
     @Environment(AppEnvironment.self) private var env
     let folderID: Int64?
-    @State private var session: InboxTuneSession?
+    @State private var chat: ProposalChat?
 
     var body: some View {
         let replica = env.workbenchReplica.snapshot
@@ -321,15 +365,16 @@ struct InboxTuneInlineButton: View {
         ZStack {
             if InboxTune.showsButton(heartbeat: replica.heartbeat, grant: grant), let folderID {
                 Button {
-                    session = env.chats.tuneSession(folderID: folderID, deviceID: env.linkedDevice?.deviceID)
+                    let deviceID = env.linkedDevice?.deviceID
+                    chat = env.proposalChat { $0.tuneSession(folderID: folderID, deviceID: deviceID) }
                 } label: {
                     Label(TuneText.button, systemImage: "slider.horizontal.3")
                 }
                 .frame(minHeight: PhoneMetrics.minTouch)
             }
         }
-        .sheet(item: $session) { session in
-            InboxTuneSheet(session: session, chats: env.chats, inbox: env.inbox)
+        .sheet(item: $chat) { chat in
+            InboxTuneSheet(session: chat.session, chats: chat.chats, inbox: chat.inbox)
         }
     }
 }

@@ -137,11 +137,12 @@ final class WatchmanCenter {
     /// `setup(workbench:)`. AppState wires the database; nil: the read fails
     /// with its line.
     @ObservationIgnored var readProjectRows: (@Sendable (Int64) async throws -> WatchmanProjectRows?)?
-    /// One per workbench, so a draft and a running Save outlive the view.
+    /// One per workbench, so a running save outlives the view.
     @ObservationIgnored private var setups: [Int64: WatchmanProjectSetupModel] = [:]
 
-    /// The strip menu's Journal: the workbench's Watchman tab
-    /// (`AppState.openWatchmanConsole`). nil: the item is off.
+    /// The strip menu's Journal and a goal-less session's Journal ›: the
+    /// Inbox's journal narrowed to that session
+    /// (`AppState.openWatchmanJournal(session:)`). nil: the item is off.
     @ObservationIgnored var openJournal: ((_ session: Int64) -> Void)?
     /// Reads the goal a session's or a target's sheet opens with (`WatchmanGoalQueries`;
     /// `shown`: the one its Watchman view shows). AppState wires the
@@ -154,7 +155,7 @@ final class WatchmanCenter {
     /// Sheets whose check after a workbench merge failed: their next Reload
     /// checks again.
     @ObservationIgnored var readTrayStandings: (@Sendable () async throws -> [Int64: WatchmanTrayStanding])?
-    /// The sheet's Project settings: the workbench's Watchman pane. nil: no link.
+    /// The sheet's Project settings: the workbench's Project setup at Watchman. nil: no link.
     @ObservationIgnored var openProjectSettings: ((_ workbench: Int64) -> Void)?
     /// Reads what a session's Watchman view shows (`WatchmanSessionSnapshot`);
     /// nil from it: the session has no goal (the phase-2 look). AppState
@@ -1278,7 +1279,7 @@ final class WatchmanCenter {
     }
 
     /// The sheet's Project settings: closes it and opens the project's
-    /// Watchman pane; what was typed waits for the scope's next sheet. An
+    /// Project setup at Watchman; what was typed waits for the scope's next sheet. An
     /// instruction the owner did not change is read afresh there.
     func leaveForProjectSettings(token: UUID, instruction: String) {
         guard !confirming, let request = sheet, request.token == token, let goal = request.goal,

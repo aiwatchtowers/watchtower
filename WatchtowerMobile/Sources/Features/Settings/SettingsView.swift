@@ -23,6 +23,7 @@ struct SettingsView: View {
                 }
                 .disabled(true)
                 unlinkSection
+                legalSection
             }
             .padding(.horizontal, Spacing.large)
             .padding(.bottom, Spacing.wide)
@@ -309,7 +310,51 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: - Legal
+
+    /// Terms and Privacy outside the paywall, so a subscriber (who no longer sees it) and an
+    /// iCloud-only user still reach them (guideline 5.1.1(i)). Empty build settings hide a row.
+    @ViewBuilder private var legalSection: some View {
+        let config = RelayConfig.from(bundle: .main)
+        if config.termsURL != nil || config.privacyURL != nil {
+            SettingsCard(title: "Legal") {
+                if let url = config.termsURL { legalRow(RelaySubscriptionModel.termsTitle, url) }
+                if let url = config.privacyURL { legalRow(RelaySubscriptionModel.privacyTitle, url) }
+            }
+        }
+    }
+
+    private func legalRow(_ title: String, _ url: URL) -> some View {
+        Link(destination: url) {
+            SettingsRow(title: title) { Image(systemName: "arrow.up.right").font(TypeScale.badge) }
+        }
+        .buttonStyle(.plain)
+    }
+
     // MARK: - Notifications
+
+    /// Whether the permission line shows: only while iOS notifications are off for the app.
+    static func showsNotificationsOffLine(_ settings: DeviceSettings) -> Bool {
+        settings.notificationsOff == true
+    }
+
+    /// The line and its button (the approved mockup): the alerts switch below it cannot show anything while this is on.
+    private var notificationsOffLine: some View {
+        VStack(alignment: .leading, spacing: Spacing.compact) {
+            Text(WorkAlertsCopy.notificationsOff)
+                .font(.subheadline) // the mockup's 15 pt line over its 16 pt button
+                .foregroundStyle(PhoneTone.waitingForYou.color)
+            Button(WorkAlertsCopy.openSettings) {
+                if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            }
+            .font(TypeScale.rowTitle)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, Spacing.small)
+        .accessibilityElement(children: .contain)
+    }
 
     private var notificationsSection: some View {
         let alerts = Binding(
@@ -317,6 +362,9 @@ struct SettingsView: View {
             set: { value in Task { await env.setWorkAlerts(value) } }
         )
         return SettingsCard(title: "Notifications", footer: WorkAlertsCopy.footer(anyShared: env.anyHubShared)) {
+            if Self.showsNotificationsOffLine(env.deviceSettings) {
+                notificationsOffLine
+            }
             switchRow(WorkAlertsCopy.title, isOn: alerts)
         }
     }
