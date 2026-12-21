@@ -8,6 +8,8 @@ struct TargetsListView: View {
     @State private var showCreateSheet = false
     @State private var searchText = ""
     @State private var pendingDeleteTarget: Target?
+    /// The open Move to… sheet: its targets read once, when it opens.
+    @State private var moving: TargetMovePickerModel?
 
     /// The second way in, under the primary "New target" (R11).
     static let reactionHint = "React with an emoji in Slack to turn a message into a target."
@@ -95,6 +97,7 @@ struct TargetsListView: View {
                 .keyboardShortcut("n", modifiers: .command)
                 .hidden()
         }
+        .sheet(item: $moving, content: moveSheet)
         .confirmationDialog(
             pendingDeleteTarget.map { target in
                 let label = target.text.count > 60
@@ -481,9 +484,29 @@ struct TargetsListView: View {
                 }
             }
         }
+        Button("Move to…") {
+            // A failed read opens no sheet: its banner says why.
+            if let candidates = vm.moveCandidates() {
+                moving = TargetMovePickerModel(moving: target.id, candidates: candidates)
+            }
+        }
+        if target.parentId != nil {
+            Button("Move to Top Level") { Task { await vm.move(target.id, under: nil) } }
+        }
         Divider()
         Button("Delete…", role: .destructive) {
             pendingDeleteTarget = target
+        }
+    }
+
+    /// Move to…'s sheet over `model` (read when the menu item was chosen,
+    /// never here); its pick is `TargetsViewModel.move`.
+    @ViewBuilder
+    private func moveSheet(_ model: TargetMovePickerModel) -> some View {
+        if let viewModel {
+            TargetMoveSheet(model: model) { parent in
+                Task { await viewModel.move(model.movingID, under: parent) }
+            }
         }
     }
 

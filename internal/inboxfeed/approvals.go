@@ -3,6 +3,7 @@ package inboxfeed
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -108,7 +109,23 @@ func (s *snapshot) approvalCard(a approval, folder int64) api.Card {
 	if isOlder(approvalStamp(o), s.olderThan) {
 		c.WaitingOlder = 1
 	}
+	c.ApprovalGroup = approvalGroupOf(o)
 	return c
+}
+
+// approvalGroupOf is an open proposal's Approve all group: one `watchtower
+// mcp --targets` connection's (its context id), named by the client the
+// stored args carry (display only); nil for every other row, a row of
+// another surface or tool under that context included (tools.TargetsGroupRow).
+func approvalGroupOf(o db.OpenApproval) *api.ApprovalGroup {
+	if o.Kind != db.ApprovalKindAction || !tools.TargetsGroupRow(o.Surface, o.Tool, o.ContextType, o.ContextID) {
+		return nil
+	}
+	var args struct {
+		Client string `json:"client"`
+	}
+	_ = json.Unmarshal([]byte(o.ArgsJSON), &args) // unreadable args: no client name, still the group
+	return &api.ApprovalGroup{Key: o.ContextID, Client: args.Client}
 }
 
 // approvalStamp is the time an open approval is aged by: a reminder's
