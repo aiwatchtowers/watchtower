@@ -8,6 +8,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"watchtower/internal/db"
@@ -67,6 +68,9 @@ type NotifyRule interface {
 	Mode(ctx context.Context) string
 	Snapshot(ctx context.Context) NotifyRule
 }
+
+// unmappedEventLogged keeps the unmapped-event line to one per process.
+var unmappedEventLogged atomic.Bool
 
 // KindOfEvent is the notification kind of a work alert's event ("" for an
 // event the catalog has no kind of). A reached goal and a check-in travel as
@@ -280,6 +284,11 @@ func (s *workAlertSource) Items(ctx context.Context) ([]slices.Item, error) {
 			decide = !published
 		}
 		if decide && !c.Notify.Phone(ctx, KindOfEvent(cand.event), stamp).Deliver {
+			if KindOfEvent(cand.event) == "" && unmappedEventLogged.CompareAndSwap(false, true) {
+				// An event with no kind is not_capable, so muted for good:
+				// a new event that KindOfEvent misses is said once.
+				log.Printf("hub: work alert of event %s muted: it has no notification kind (unmapped_event)", cand.event)
+			}
 			keys = append(keys, mutedKey(cand.key))
 			muted[cand.key] = true
 			continue
