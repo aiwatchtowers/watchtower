@@ -234,6 +234,25 @@ final class HostedRelaySessionTests: HostedRelayScenarioCase {
         XCTAssertEqual(tally.dials, 1, "no dial after the end")
     }
 
+    /// A session built after a reset dials only once the old session's end finished: the device never has both sockets.
+    func testASessionAfterAnEndedOneDialsOnlyOnceItEnded() async throws {
+        let (phone, tally, _) = try await paired(macs: [])
+        let (ended, endedSink) = AsyncStream<Void>.makeStream()
+        let previous = Task { for await _ in ended {} }
+        let session = HostedRelaySession(client: phone, after: previous)
+        let owner = Probe()
+        probes.append((session, owner))
+        let attach = Task { await session.attach(owner: ObjectIdentifier(owner), zones: []) { owner.record($0) } }
+
+        for _ in 0..<1_000 { await Task.yield() }
+        XCTAssertEqual(tally.dials, 0, "no dial while the old session is ending")
+
+        endedSink.finish()
+        await attach.value
+        await waitUntilLive(session)
+        XCTAssertEqual(tally.dials, 1)
+    }
+
     func testAReconnectResubscribesTheUnion() async throws {
         let relay = try requireFake("displaces the phone's socket (fake only, R15)")
         let (phone, tally, macs) = try await paired(macs: [1, 3])

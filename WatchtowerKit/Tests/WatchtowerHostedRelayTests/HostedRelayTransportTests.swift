@@ -1147,6 +1147,27 @@ class HostedRelayTransportTests: HostedRelayScenarioCase {
         XCTAssertFalse(try savedNames().contains(["u2"]), "no save after a failed upload")
     }
 
+    /// A phone whose account deletion is pending (#3349): its client refuses every register before sending it, so a
+    /// transport's start, an account op and a direct register all reach the relay with none.
+    func testABlockedRegisterSendsNothing() async throws {
+        let (mac, _) = try await hub()
+        // The same phone in a new process: not registered here yet.
+        let blocked: @Sendable () -> Bool = { true }
+        let phone = try await makeClient(kind: .phone, seed: 2, register: false, registrationBlocked: blocked)
+        let (transport, _) = try await makeTransport(phone, mac: mac, store: TransportStore.inMemory())
+        let before = try opNames().filter { $0 == "register" }.count
+
+        await transport.start()
+        do {
+            _ = try await phone.registerIfNeeded()
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertEqual(error as? RelayRegistrationBlocked, RelayRegistrationBlocked())
+        }
+
+        XCTAssertEqual(try opNames().filter { $0 == "register" }.count, before, "no register reached the relay")
+    }
+
     /// A `.retryLater` at `start()` leaves no socket; the first successful pull after the deadline dials it.
     func testARetryLaterAtStartDialsAfterTheDeadline() async throws {
         _ = try requireFake(Self.needsClock)

@@ -180,6 +180,11 @@ public final class KeychainRelayIdentity: AppAttestKeyStore, @unchecked Sendable
         lock.withLock { retired = true }
     }
 
+    /// `retire()` ran on this instance.
+    public var isRetired: Bool {
+        lock.withLock { retired }
+    }
+
     /// Removes the identity after the relay deleted the account: the App Attest key id, the account id (in either
     /// format), the key, then the deletion marker. The first failure throws and leaves the marker, so the next start
     /// repeats the wipe; missing items are fine. The key goes after the ids: while it is there a repeat still gets

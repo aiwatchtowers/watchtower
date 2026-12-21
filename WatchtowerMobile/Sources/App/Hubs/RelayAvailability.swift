@@ -73,6 +73,8 @@ final class SharedRelaySession: @unchecked Sendable {
     /// The one identity instance the session and every account call use, so their Keychain writes take one lock and
     /// `reset()` retires them all; a new one after `reset()`.
     private var identity: KeychainRelayIdentity?
+    /// The last reset's ending of the old session: the next session dials only after it (one socket per device).
+    private var ending: Task<Void, Never>?
 
     /// `parts` is called only for a configured origin, at most once. Parts that cannot be built (a build
     /// without its Keychain group) leave the relay off, logged: the app still boots on CloudKit.
@@ -126,7 +128,21 @@ final class SharedRelaySession: @unchecked Sendable {
     ) throws -> (session: HostedRelaySession, identity: KeychainRelayIdentity) {
         let identity = currentIdentity(parts)
         if let built { return (built, identity) }
-        let signer = try identity.signer()
+        // While a deletion is pending an existing key still serves (the deletion call and its retry log in with it),
+        // but none is created: a marker with no key is the sign to finish the wipe.
+        let blocked = Self.registrationBlocked { try identity.deletionMarker() }
+        let signer: any RelaySigner
+        if blocked {
+            guard let existing = try identity.existingSigner() else { throw RelayRegistrationBlocked() }
+            signer = existing
+        } else {
+            signer = try identity.signer()
+        }
+        // Every register of this client (a transport's start, an account op) asks again: no register once the
+        // identity is retired or while a deletion is pending.
+        let registrationBlocked: @Sendable () -> Bool = {
+            identity.isRetired || Self.registrationBlocked { try identity.deletionMarker() }
+        }
         let client = HostedRelayClient(
             origin: origin,
             signer: signer,
@@ -134,9 +150,10 @@ final class SharedRelaySession: @unchecked Sendable {
             attestor: RelayAttestor(attest: parts.attest, keys: identity, clock: parts.clock),
             http: parts.http,
             sockets: parts.sockets,
-            clock: parts.clock
+            clock: parts.clock,
+            registrationBlocked: registrationBlocked
         )
-        let session = HostedRelaySession(client: client)
+        let session = HostedRelaySession(client: client, after: ending)
         built = session
         self.signer = signer
         return (session, identity)
@@ -202,10 +219,9 @@ final class SharedRelaySession: @unchecked Sendable {
 
     /// Ends the built session and retires its identity: a call still in flight on them stores no Keychain item and
     /// opens no socket, and the next use builds a new session over a new identity (a new `relay_auth` key once the
-    /// wipe removed the old one).
+    /// wipe removed the old one). The old session ends in the background; the new one dials only after it ended.
     func reset() {
-        let session = lock.withLock { retireBuilt() }
-        if let session { Task { await session.end() } }
+        lock.withLock { retireBuilt() }
     }
 
     /// `reset()`, then removes the relay identity (`KeychainRelayIdentity.wipe()`): the attest key id, the account id,
@@ -213,22 +229,27 @@ final class SharedRelaySession: @unchecked Sendable {
     /// while `.off`. Throws the first failure, the marker kept.
     func wipe() throws {
         guard case .available = availability, let parts else { return }
-        let (session, wiped) = lock.withLock {
-            let session = retireBuilt()
-            return (session, Result { try currentIdentity(parts).wipe() })
+        let wiped = lock.withLock {
+            retireBuilt()
+            return Result { try currentIdentity(parts).wipe() }
         }
-        if let session { Task { await session.end() } }
         try wiped.get()
     }
 
-    /// Forgets the built session, its signer and its identity, the identity retired; the session to end. Under `lock`.
-    private func retireBuilt() -> HostedRelaySession? {
-        let session = built
+    /// Forgets the built session, its signer and its identity, the identity retired, and starts the session's end;
+    /// the next session dials only after it (`ending`). Under `lock`.
+    private func retireBuilt() {
         identity?.retire()
+        if let session = built {
+            let prior = ending
+            ending = Task {
+                await prior?.value
+                await session.end()
+            }
+        }
         built = nil
         signer = nil
         identity = nil
-        return session
     }
 
     /// The device record's relay fields for `hubID` and `deviceID`, signed by this phone's `relay_auth` key (the
@@ -275,6 +296,8 @@ struct HostedRelayLinkOps: RelayLinkOps {
     }
 
     private func register() async throws {
+        // A deletion is pending (or cannot be ruled out): no new account for a link.
+        guard !relay.registrationBlocked() else { throw RelayRegistrationFailed(refusal: .unreachable) }
         guard let account = try relay.account() else { throw HostedRelayPairing.Refusal.unreachable }
         do {
             _ = try await account.accountID()

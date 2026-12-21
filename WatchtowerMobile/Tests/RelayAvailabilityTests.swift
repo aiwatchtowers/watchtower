@@ -158,4 +158,51 @@ final class RelayAvailabilityTests: XCTestCase {
         XCTAssertNil(bed.item("relay.account"))
         XCTAssertEqual(bed.store.accountTokens, [], "no purchase without an account")
     }
+
+    /// With a marker and no key, nothing creates one: the session is not built and a Mac link registers nothing, so
+    /// "a marker with no key" still says to finish the wipe.
+    @MainActor
+    func testAMarkerWithNoKeyBuildsNothing() async throws {
+        let bed = AccountBed()
+        try bed.relay.setDeletionMarker(marker)
+
+        XCTAssertThrowsError(try bed.relay.session()) { XCTAssertEqual($0 as? RelayRegistrationBlocked, RelayRegistrationBlocked()) }
+        do {
+            _ = try await HostedRelayLinkOps(relay: bed.relay).accountState()
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertNotNil(error as? RelayRegistrationFailed, "\(error)")
+        }
+
+        XCTAssertEqual(bed.ops, [])
+        XCTAssertNil(bed.item("relay.auth"))
+        XCTAssertNil(bed.item("relay.account"))
+        XCTAssertNotNil(bed.item("relay.deletePending"))
+    }
+
+    /// With a marker and a key, the session is built over that key (the deletion call logs in with it), but no client
+    /// registers: not a new session's (a transport's start), nor a retired one's.
+    @MainActor
+    func testAMarkerWithAKeyBuildsButNeverRegisters() async throws {
+        let bed = AccountBed()
+        _ = try await bed.register()
+        let key = bed.item("relay.auth")
+        let old = try XCTUnwrap(try bed.relay.session()).client
+        try bed.relay.setDeletionMarker(marker)
+        bed.relay.reset()
+        let before = bed.ops.count
+
+        let client = try XCTUnwrap(try bed.relay.session()).client
+        for registering in [client, old] {
+            do {
+                _ = try await registering.register()
+                XCTFail("expected a refusal")
+            } catch {
+                XCTAssertEqual(error as? RelayRegistrationBlocked, RelayRegistrationBlocked())
+            }
+        }
+
+        XCTAssertEqual(Array(bed.ops.dropFirst(before)), [])
+        XCTAssertEqual(bed.item("relay.auth"), key)
+    }
 }

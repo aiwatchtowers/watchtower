@@ -238,6 +238,24 @@ final class RelayPushRegistrarTests: XCTestCase {
         XCTAssertEqual(wire.sent.map(\.token), [tokenHex, tokenHex, "0102", "0102"])
     }
 
+    /// A marker written after the send was queued and before it started: the send asks again and nothing reaches the
+    /// relay.
+    func testAMarkerWrittenBeforeTheSendStartsSendsNothing() async throws {
+        let bed = AccountBed()
+        _ = try await bed.register()
+        let registrar = RelayPushRegistrar.live(relay: bed.relay, environment: .sandbox)
+        registrar.foreground()
+        let before = bed.ops.count
+
+        registrar.tokenArrived(token)
+        XCTAssertNotNil(registrar.sending, "queued")
+        try bed.relay.setDeletionMarker(RelayDeletionMarker(pressedAt: Date(), origin: bed.fake.origin, toldMacs: []))
+        await settled(registrar)
+
+        XCTAssertEqual(Array(bed.ops.dropFirst(before)), [])
+        XCTAssertEqual(registrar.state, .idle)
+    }
+
     // MARK: - A background launch
 
     /// A push launch stays frugal, as the account center's does: nothing goes out until the app is first active.

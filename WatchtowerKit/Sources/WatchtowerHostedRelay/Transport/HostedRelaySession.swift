@@ -53,6 +53,8 @@ public actor HostedRelaySession {
     private var opening = false
     /// `end()` ran: no socket opens again.
     private var ended = false
+    /// The ending of the session this one replaces: the first dial waits for it, so the old socket is closed first.
+    private var previous: Task<Void, Never>?
     private var socketReader: Task<Void, Never>?
     private var accountRead: Task<Void, Never>?
     /// The zone set last handed to the connection, and whether a hand-over is in flight.
@@ -85,12 +87,20 @@ public actor HostedRelaySession {
         self.init(client: client, mirror: nil)
     }
 
+    /// A session that replaces an ended one: it dials only once `previous` (the old session's `end()`) finished, so
+    /// the device never has the old socket and the new one at once.
+    public init(client: HostedRelayClient, after previous: Task<Void, Never>?) {
+        self.init(client: client, mirror: nil, after: previous)
+    }
+
     init(
         client: HostedRelayClient,
         mirror: AsyncStream<HostedRelayEvent>.Continuation?,
+        after previous: Task<Void, Never>? = nil,
         probe: @escaping @Sendable (HostedRelayConnection) async -> RelayWakeVerdict = { await $0.wake() }
     ) {
         self.client = client
+        self.previous = previous
         self.mirror = mirror
         self.probe = probe
         (events, sink) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(Self.eventBuffer))
@@ -264,6 +274,14 @@ public actor HostedRelaySession {
     private func open() async {
         guard !opening else { return }
         opening = true
+        if let previous {
+            await previous.value
+            self.previous = nil
+        }
+        guard !ended, !owners.isEmpty else {
+            opening = false
+            return
+        }
         let zones = union()
         let connection = await client.connect(zones: zones)
         opening = false

@@ -3,6 +3,12 @@ import os
 import SwiftProtobuf
 import WatchtowerRelayProto
 
+/// A register the app refused before sending it (`HostedRelayClient` `registrationBlocked`): a deletion of this
+/// phone's account is pending, or its identity was retired. Nothing went to the relay.
+public struct RelayRegistrationBlocked: Error, Equatable {
+    public init() {}
+}
+
 /// One device's view of the hosted relay over HTTPS: register and login with
 /// App Attest, then ops on a session (the Go client `internal/hub/transport/relay/client`,
 /// same retry numbers; relay `proto/README.md`). The session token lives in
@@ -27,6 +33,8 @@ public actor HostedRelayClient {
     let socketURL: URL
     private let signer: any RelaySigner
     private let kind: Relay_V1_DeviceKind
+    /// Asked before every register: true refuses it with `RelayRegistrationBlocked`, nothing sent.
+    private let registrationBlocked: (@Sendable () -> Bool)?
     /// Also `vouchHub`'s (`HostedRelayClient+Ops.swift`).
     let attestor: RelayAttestor
     /// Also the transport's blob uploads and downloads (`HostedRelayTransport+Attachments.swift`).
@@ -59,8 +67,10 @@ public actor HostedRelayClient {
         sockets: any RelaySocketDialer,
         clock: any RelayClock,
         backoff: @escaping @Sendable (Int) -> Duration = { HostedRelayClient.defaultBackoff($0) },
+        registrationBlocked: (@Sendable () -> Bool)? = nil,
         onGoingAway: (@Sendable () -> Void)? = nil
     ) {
+        self.registrationBlocked = registrationBlocked
         self.origin = origin
         self.opURL = origin.url.appendingPathComponent("v1/op")
         self.socketURL = Self.socketURL(origin.url)
@@ -101,6 +111,7 @@ public actor HostedRelayClient {
     /// `clientDataHash`, then `register`. Keeps the phone's account id. Concurrent callers share the register in
     /// flight (#2488).
     public func register() async throws -> String {
+        if registrationBlocked?() == true { throw RelayRegistrationBlocked() }
         if let registerTask {
             registerJoiners += 1
             defer { registerJoiners -= 1 }

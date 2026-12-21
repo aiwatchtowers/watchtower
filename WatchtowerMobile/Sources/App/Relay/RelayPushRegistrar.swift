@@ -111,6 +111,11 @@ final class RelayPushRegistrar {
               let environment, hasIdentity(), !registrationBlocked() else { return }
         let started = generation
         sending = Task {
+            // Asked again as the send starts: a marker written, a wipe or a reset since it was queued sends nothing.
+            guard started == generation, hasIdentity(), !registrationBlocked() else {
+                sending = nil
+                return
+            }
             do {
                 try await send(token, environment)
                 if started == generation {
