@@ -60,6 +60,9 @@ gets every kind it can show. The test notification is not a kind and ignores eve
 - **`notification_events`** (`key` PK, `kind_id`, `title`, `body`, `deeplink`, `created_at`) is the outbox of
   Mac-detected notices. `created_at` is `notify.EventTimeLayout` (UTC, milliseconds, fixed width, so text order is
   time order). Every `Emit` prunes rows older than 7 days (`OutboxRetention`) in the same transaction.
+- **Always-on hub** (`internal/aoh/journal`): `notification_routes` and `notification_settings` are `Config` (the
+  primary's choices travel in the config record); `notification_events` is `HostLocal` (each host's hub pushes the
+  notices it detected itself).
 
 `internal/notify/store.go` reads and writes them: `Load`, `SetRoute`, `SetCategory` (every capable kind of the category;
 locked kinds are skipped for the Mac), `ApplySettings` (`SettingsPatch`, validated by `ValidatePatch`: values in range,
