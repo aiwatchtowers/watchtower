@@ -21,6 +21,7 @@ import (
 // a same-package record* helper that does). A function that runs claude or
 // codex for a model answer never belongs here: it records.
 var knownNonLLMExec = map[string]string{
+	"acpkit.(*Conn).spawn":               "starts a harness module's ACP agent and runs no turn itself; recording a turn's usage is owed by the module's LLM facet (OpenCode: task L1)",
 	"hub.(*tuneRunner).command":          "spawns the daemon's own `watchtower ai query --persist --compose inbox_tuning` child for a phone Tune turn; the child records its model call itself (ai query's usage), so the hub records nothing (no double count)",
 	"agentfiles.WorktreeRoots":           "git worktree list",
 	"agentbrowser.systemRequirements":    "node --version probe for the agent browser's requirements, no model call",
