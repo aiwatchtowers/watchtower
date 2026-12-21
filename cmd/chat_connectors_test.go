@@ -107,7 +107,7 @@ func TestChatConnectorsJSONRefusesABrokenFile(t *testing.T) {
 
 // TestChatConnectorsJSONGolden: the Go connector-file fixture as `chat
 // connectors --json` prints it — the document the Desktop's
-// AssistantConnectorsListTests decode (cmd/testdata/chat_connectors.json,
+// AssistantConnectorsListTests decode (cmd/testdata/chat_connectors.golden.json,
 // rewritten with -update).
 func TestChatConnectorsJSONGolden(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "watchtower.db")
@@ -121,7 +121,7 @@ func TestChatConnectorsJSONGolden(t *testing.T) {
 	chatConnectorsCmd.SetOut(&buf)
 	t.Cleanup(func() { chatConnectorsCmd.SetOut(nil) })
 	require.NoError(t, runChatConnectors(chatConnectorsCmd, nil))
-	golden := filepath.Join("testdata", "chat_connectors.json")
+	golden := filepath.Join("testdata", "chat_connectors.golden.json")
 	if *updateSessionReportGolden {
 		require.NoError(t, os.WriteFile(golden, buf.Bytes(), 0o644))
 	}

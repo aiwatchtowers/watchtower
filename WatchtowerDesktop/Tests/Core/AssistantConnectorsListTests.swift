@@ -3,7 +3,7 @@ import WatchtowerCore
 
 /// The Desktop reads the assistant connector list from `watchtower chat
 /// connectors --json` (#737, harness modules Task 10): Go's golden
-/// `cmd/testdata/chat_connectors.json` (the connector-file fixture as the
+/// `cmd/testdata/chat_connectors.golden.json` (the connector-file fixture as the
 /// CLI prints it) decodes here.
 @MainActor
 final class AssistantConnectorsListTests: XCTestCase {
@@ -24,7 +24,7 @@ final class AssistantConnectorsListTests: XCTestCase {
             .deletingLastPathComponent() // Tests
             .deletingLastPathComponent() // WatchtowerDesktop
             .deletingLastPathComponent() // repo root
-            .appendingPathComponent("cmd/testdata/chat_connectors.json")
+            .appendingPathComponent("cmd/testdata/chat_connectors.golden.json")
     }
 
     private static var copy: AssistantConnectorsCopy {

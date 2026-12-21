@@ -3,7 +3,7 @@ import Foundation
 /// The owner's assistant connectors as `watchtower chat connectors --json`
 /// prints them (#737, spec D2; harness modules Task 10): the list the main
 /// chat's session last wrote, which Go alone reads and writes. Pinned by
-/// Go's golden `cmd/testdata/chat_connectors.json`. Keys this type does not
+/// Go's golden `cmd/testdata/chat_connectors.golden.json`. Keys this type does not
 /// know are ignored, and a status other than the five it knows reads as
 /// `failed`, as Go writes it.
 package struct AssistantConnectorsList: Decodable, Equatable, Sendable {
