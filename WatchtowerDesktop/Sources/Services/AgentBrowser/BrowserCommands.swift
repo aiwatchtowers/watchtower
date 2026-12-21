@@ -20,6 +20,8 @@ final class BrowserCommands: BrowserCommandHandler {
     static let wheelWait: Duration = .seconds(60)
     /// Right before an event of the agent's (a seam for tests).
     var beforeInput: () -> Void = {}
+    /// After a second in vain for the end of keys that had come (a seam for tests).
+    var waitedInVain: () -> Void = {}
     /// Where a sign-in starts (a seam for tests, which have no https).
     var signinAddress: (String) -> URL? = { URL(string: "https://\($0)/") }
     /// How long a command may take. The CLI waits 5 s longer.
@@ -713,6 +715,7 @@ final class BrowserCommands: BrowserCommandHandler {
                     guard isRight else { throw Self.gone }
                     // It went to a frame of another origin, or the page dropped its listeners.
                     typing.waitsForEnd = false
+                    waitedInVain()
                     return
                 }
             } else {
