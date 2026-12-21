@@ -580,16 +580,29 @@ final class BrowserCommandTests: XCTestCase {
         XCTAssertEqual(answer.text("url"), "http://allowed.example.com/spa/detail")
     }
 
-    /// The page is held up for a second before it sets its timer, as on a busy Mac: the
+    /// The page is held up for two seconds before it sets its timer, as on a busy Mac: the
     /// address changes later than `lateAddress` after the click, by the app's clock.
     func testLateAddressIsWaitedForByThePagesClock() async throws {
         let browser = try await fixture(window: true)
         try await browser.open(html: """
-            <button onclick="const end = performance.now() + 1000; while (performance.now() < end) {}
+            <button onclick="const end = performance.now() + 2000; while (performance.now() < end) {}
             setTimeout(() => history.pushState({}, '', '/spa/detail'), 1500)">Details</button>
             """)
         _ = try await browser.read()
         let answer = try await browser.act("o1")
+        XCTAssertEqual(answer["changed"], .bool(true), answer.line)
+        XCTAssertEqual(answer.text("url"), "http://allowed.example.com/spa/detail")
+    }
+
+    /// The same for a page that acts on the key's release, which comes after the press.
+    func testLateAddressAfterAKeyIsWaitedForByThePagesClock() async throws {
+        let browser = try await fixture(window: true)
+        try await browser.open(html: """
+            <input onkeyup="if (event.key !== 'Enter') return; const end = performance.now() + 2000;
+            while (performance.now() < end) {} setTimeout(() => history.pushState({}, '', '/spa/detail'), 1500)">
+            """)
+        _ = try await browser.read()
+        let answer = try await browser.act("o1", "press", "Enter")
         XCTAssertEqual(answer["changed"], .bool(true), answer.line)
         XCTAssertEqual(answer.text("url"), "http://allowed.example.com/spa/detail")
     }

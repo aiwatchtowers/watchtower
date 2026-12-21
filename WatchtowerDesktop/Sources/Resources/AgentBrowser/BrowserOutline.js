@@ -463,8 +463,24 @@ const hear = event => {
   else if (event.composedPath().includes(aim)) record.taken += 1;
 };
 
+// How it is with the time a page has, after a click or a key, to change its address by
+// itself: null until one is heard, false while that time runs, true when it is up. A
+// timer of the page's own thread, set once the page's listeners are done: however late
+// the page runs, a shorter timer that those listeners set comes before it. The last of
+// the click, the key down and the key up counts: a page may act on any of them.
+const late = { isOver: null, time: 0, turn: 0 };
+const hearAct = event => {
+  if (!event.isTrusted) return;
+  late.isOver = false;
+  const turn = late.turn += 1;
+  setTimeout(() => setTimeout(() => { if (turn === late.turn) late.isOver = true; }, late.time), 0);
+};
+
 // Now, so before any listener of the page, which may keep an event to itself.
-const hearKeys = () => { for (const kind of ['keydown', 'keyup']) addEventListener(kind, hear, true); };
+const hearKeys = () => {
+  for (const kind of ['keydown', 'keyup']) addEventListener(kind, hear, true);
+  for (const kind of ['click', 'keydown', 'keyup']) addEventListener(kind, hearAct, true);
+};
 hearKeys();
 
 // `document.open` takes every listener of a page away, so they are added again
@@ -521,18 +537,6 @@ const select = (ref, wanted) => {
 const activity = { last: performance.now(), count: 0 };
 let isWatching = false;
 
-// How it is with the time a page has, after a click or a key, to change its address by
-// itself: null until one is heard, false while that time runs, true when it is up. A
-// timer of the page's own thread, set once the page's listeners are done: however late
-// the page runs, a shorter timer that those listeners set comes before it.
-const late = { isOver: null, time: 0, turn: 0 };
-const hearAct = event => {
-  if (!event.isTrusted) return;
-  late.isOver = false;
-  const turn = late.turn += 1;
-  setTimeout(() => setTimeout(() => { if (turn === late.turn) late.isOver = true; }, late.time), 0);
-};
-
 // Counts what changes from now on; answers how often and for how long nothing has.
 // `start` begins anew, before an action; `lateTime` is the time for a late address, in ms.
 const quiet = (start, lateTime) => {
@@ -549,8 +553,7 @@ const quiet = (start, lateTime) => {
     activity.last = performance.now();
     [late.isOver, late.time] = [null, lateTime];
     late.turn += 1;
-    // Again each time, as `listen` does: `document.open` takes them away.
-    for (const kind of ['click', 'keydown']) addEventListener(kind, hearAct, true);
+    hearKeys(); // Again each time, as `listen` does: `document.open` takes them away.
   }
   return { id, count: activity.count, quiet: performance.now() - activity.last, isLateOver: late.isOver };
 };

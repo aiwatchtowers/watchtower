@@ -158,9 +158,10 @@ struct BrowserSettle {
         let document: String
         let count: Int
         let quiet: Duration
-        /// Whether `lateAddress` is up, by the page's clock; nil when the page has
-        /// heard no click or key, as when a frame took it.
-        let isLateOver: Bool?
+        /// Whether the page heard a click or a key; not when a frame took it.
+        let isActHeard: Bool
+        /// Whether `lateAddress` is up since then, by the page's clock.
+        let isLateOver: Bool
     }
 
     /// Taken before the action; `watched` is what `activity` said then, nil when the
@@ -187,7 +188,9 @@ struct BrowserSettle {
         }
         guard let now = value as? [String: Any], let document = now["id"] as? String, let count = now["count"] as? Int,
               let quiet = now["quiet"] as? Double, let quiet = Int(exactly: quiet.rounded()) else { return nil }
-        return Activity(document: document, count: count, quiet: .milliseconds(quiet), isLateOver: now["isLateOver"] as? Bool)
+        let isLateOver = now["isLateOver"] as? Bool
+        return Activity(document: document, count: count, quiet: .milliseconds(quiet),
+                        isActHeard: isLateOver != nil, isLateOver: isLateOver == true)
     }
 
     /// A window the page asked for since, to a host that may not open.
@@ -250,7 +253,7 @@ struct BrowserSettle {
             let hasMoved = hasMoved
             guard let seen = try await Self.activity(run, start: false, limit: ContinuousClock.now.duration(to: end)) else { continue }
             (last, isSeen) = (seen, true)
-            let isLateOver = seen.isLateOver ?? (start.duration(to: .now) >= Self.lateAddress)
+            let isLateOver = seen.isActHeard ? seen.isLateOver : start.duration(to: .now) >= Self.lateAddress
             let mayStillMove = mayMove && !hasMoved && !isLateOver
             if seen.quiet >= Self.quiet, !mayStillMove { break }
         }
