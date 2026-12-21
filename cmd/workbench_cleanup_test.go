@@ -24,6 +24,7 @@ import (
 	"watchtower/internal/fsutil"
 	"watchtower/internal/gitbin"
 	"watchtower/internal/sessioncleanup"
+	"watchtower/internal/sessionstart"
 	"watchtower/internal/workbenchgit"
 )
 
@@ -663,9 +664,37 @@ func TestWorkbenchDelete_CleansPlacedWorktreesKeepsDirtyOnes(t *testing.T) {
 	clean := f.placedSession("c")
 	dirty := f.placedSession("d")
 	require.NoError(t, os.WriteFile(filepath.Join(dirty, "README.md"), []byte("edited\n"), 0o644))
+	// The rows' own folders (the agent's config) go after the delete; a
+	// running one's stays (sessionDirRuns).
+	var dbFile string
+	require.NoError(t, f.database.QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&dbFile))
+	rows, err := f.database.Query(`SELECT id FROM terminal_sessions WHERE project_id = ? AND agent_session_id LIKE 'p-%' ORDER BY id`, f.wb)
+	require.NoError(t, err)
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		require.NoError(t, rows.Scan(&id))
+		ids = append(ids, id)
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
+	require.Len(t, ids, 2)
+	sessionFolder := func(id int64) string {
+		return filepath.Join(filepath.Dir(dbFile), "sessions", strconv.FormatInt(id, 10))
+	}
+	for _, id := range ids {
+		require.NoError(t, os.MkdirAll(filepath.Join(sessionFolder(id), "opencode"), 0o700))
+	}
+	prevRuns := sessionDirRuns
+	sessionDirRuns = func(*config.Config, *db.DB) sessionstart.LiveRows {
+		return func(context.Context) (map[int64]time.Time, error) { return map[int64]time.Time{ids[1]: {}}, nil }
+	}
+	t.Cleanup(func() { sessionDirRuns = prevRuns })
 
 	out, _, err := runWorkbench(t, "delete", strconv.FormatInt(f.wb, 10), "--json")
 	require.NoError(t, err, out)
+	assert.NoDirExists(t, sessionFolder(ids[0]))
+	assert.DirExists(t, sessionFolder(ids[1]), "its launch still runs")
 	var res struct {
 		KeptWorktrees []string `json:"kept_worktrees"`
 	}

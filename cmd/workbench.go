@@ -484,6 +484,12 @@ func statusAge(since string, now time.Time) string {
 	}
 }
 
+// sessionDirRuns is the session host's running rows for a delete's
+// sessionstart.RemoveSessionDirs; a seam for tests.
+var sessionDirRuns = func(cfg *config.Config, database *db.DB) sessionstart.LiveRows {
+	return sessionstart.HostRuns(sessionStartDeps(cfg, database))
+}
+
 func runWorkbenchDelete(cmd *cobra.Command, args []string) error {
 	id, err := parseWorkbenchID(args[0])
 	if err != nil {
@@ -545,11 +551,20 @@ func runWorkbenchDelete(cmd *cobra.Command, args []string) error {
 	for _, h := range hints {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", h)
 	}
+	sessions, sessionsErr := database.WorkbenchSessionIDs(cmd.Context(), id)
 	chats, err := database.DeleteWorkbenchChats(id)
 	if err != nil {
 		return err
 	}
 	releasePlacement() // the row is gone: a prep that takes the lock now marks nothing ready
+	// Its sessions went with it: their own folders (an agent's config, which
+	// may hold provider keys) go now, a running one's at a later daemon sweep.
+	if sessionsErr == nil {
+		sessionsErr = sessionstart.RemoveSessionDirs(cmd.Context(), database, filepath.Dir(cfg.DBPath()), sessions, sessionDirRuns(cfg, database))
+	}
+	if sessionsErr != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: removing the workbench's session folders failed: %v (the daemon removes them later)\n", sessionsErr)
+	}
 	// Its code questions, spec review threads and "Not clear?" chats went
 	// with it: their own chat-work folders go now (only theirs). A CLI run
 	// does not wait for a chat still running in one (the daemon's start-up

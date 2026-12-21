@@ -317,6 +317,28 @@ func (db *DB) ClearTerminalDeleteRequested(ctx context.Context, id int64, stamp 
 	return nil
 }
 
+// WorkbenchSessionIDs is every session row of workbench workbenchID, by id
+// (the rows its delete takes with it).
+func (db *DB) WorkbenchSessionIDs(ctx context.Context, workbenchID int64) ([]int64, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id FROM terminal_sessions WHERE project_id = ? ORDER BY id`, workbenchID)
+	if err != nil {
+		return nil, fmt.Errorf("listing the sessions of workbench %d: %w", workbenchID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("listing the sessions of workbench %d: %w", workbenchID, err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing the sessions of workbench %d: %w", workbenchID, err)
+	}
+	return ids, nil
+}
+
 // DeleteMarkedTerminalSession deletes row id of a clean phone close, only
 // while it still carries the close's stamp. False when the mark was cleared
 // or replaced meanwhile (a Mac Resume), or the row is gone.

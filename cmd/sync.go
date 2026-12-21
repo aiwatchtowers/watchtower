@@ -1283,6 +1283,31 @@ const chatEngineCloseBudget = 10 * time.Second
 // database that cannot be opened leaves the chat off (nil engine: the hub
 // then says runner_down); a socket another process serves leaves the engine
 // to the hub alone.
+// sessionDirSweepEvery is how often the daemon removes the own folders of
+// sessions deleted since (a Desktop delete, a delete whose host could not
+// say, a crash mid-delete).
+const sessionDirSweepEvery = 10 * time.Minute
+
+// sweepSessionDirs runs sessionstart.SweepSessionDirs now and then every
+// period until ctx ends. A failed sweep is logged by class and retried at
+// the next period.
+func sweepSessionDirs(ctx context.Context, d *db.DB, ws string, live sessionstart.LiveRows, logger *log.Logger, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		if n, err := sessionstart.SweepSessionDirs(ctx, d, ws, live); err != nil {
+			logger.Printf("sessions: the session folder sweep failed (%s)", chatStartClass(err))
+		} else if n > 0 {
+			logger.Printf("sessions: removed %d folder(s) of deleted sessions", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
 func startChatEngine(ctx context.Context, cfg *config.Config, logger *log.Logger) (*chatengine.Engine, func()) {
 	ws, dbPath := cfg.WorkspaceDir(), cfg.DBPath()
 	write, read, err := chatengine.OpenHandles(dbPath)
@@ -1322,14 +1347,16 @@ func startChatEngine(ctx context.Context, cfg *config.Config, logger *log.Logger
 	} else if n > 0 {
 		logger.Printf("chat: removed %d work folder(s) of deleted chats", n)
 	}
-	// The folders of deleted sessions: nothing removes them at the delete.
-	if n, err := sessionstart.SweepSessionDirs(ctx, write, ws); err != nil {
-		logger.Printf("sessions: the session folder sweep failed (%s)", chatStartClass(err))
-	} else if n > 0 {
-		logger.Printf("sessions: removed %d folder(s) of deleted sessions", n)
-	}
 	// chat.sock lives until stop, not until ctx: the hub stops first.
 	srvCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	// The folders of deleted sessions: the Go deletes remove their own, this
+	// takes the Desktop's and what a crash left, now and every period, until
+	// the stop (before write closes).
+	swept := make(chan struct{})
+	go func() {
+		defer close(swept)
+		sweepSessionDirs(srvCtx, write, ws, sessionstart.HostRuns(sessionStartDeps(cfg, write)), logger, sessionDirSweepEvery)
+	}()
 	served := make(chan struct{})
 	if l, err := chatengine.Listen(chatengine.SocketPath(ws, os.TempDir())); err != nil {
 		logger.Printf("chat: chat.sock not served (%s)", chatStartClass(err))
@@ -1346,6 +1373,7 @@ func startChatEngine(ctx context.Context, cfg *config.Config, logger *log.Logger
 	return eng, func() {
 		cancel()
 		<-served
+		<-swept
 		// Detach, never Close: the sessions and their turns run on; only
 		// chat_shutdown (the owner's stops) ends them.
 		closeCtx, done := context.WithTimeout(context.Background(), chatEngineCloseBudget)
@@ -1453,7 +1481,8 @@ type watchmanPort interface {
 	StopLaunch(context.Context, int64, uint64) error
 }
 
-// watchmanStarts is the twin's three session closures over port: start (a
+// watchmanStarts is the twin's three session closures over port, whose
+// starts are Watchman's (sessionstart.WithWatchmanStart): start (a
 // session for a target with a brief), stop (one launch of a session; a run
 // that changed maps to watchmanact.ErrRunChanged) and startIn (a start at a
 // place: directory, agent and workbench folder).
@@ -1461,7 +1490,7 @@ func watchmanStarts(port watchmanPort) (start func(context.Context, int64, int64
 	stop func(context.Context, int64, uint64) error,
 	startIn func(context.Context, watchmanact.StartPlace) (int64, error)) {
 	start = func(ctx context.Context, workbenchID, targetID int64, brief string) (int64, error) {
-		res, err := port.Start(ctx, handlers.StartRequest{Workbench: workbenchID, Target: &targetID, Brief: brief})
+		res, err := port.Start(sessionstart.WithWatchmanStart(ctx), handlers.StartRequest{Workbench: workbenchID, Target: &targetID, Brief: brief})
 		return res.SessionID, err
 	}
 	stop = func(ctx context.Context, sessionID int64, launch uint64) error {
@@ -1472,7 +1501,7 @@ func watchmanStarts(port watchmanPort) (start func(context.Context, int64, int64
 		return err
 	}
 	startIn = func(ctx context.Context, p watchmanact.StartPlace) (int64, error) {
-		res, err := port.Start(ctx, handlers.StartRequest{Workbench: p.WorkbenchID, Target: &p.TargetID, Brief: p.Brief, Dir: p.Dir, Agent: p.Agent, FolderID: p.FolderID})
+		res, err := port.Start(sessionstart.WithWatchmanStart(ctx), handlers.StartRequest{Workbench: p.WorkbenchID, Target: &p.TargetID, Brief: p.Brief, Dir: p.Dir, Agent: p.Agent, FolderID: p.FolderID})
 		return res.SessionID, err
 	}
 	return start, stop, startIn

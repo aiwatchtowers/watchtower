@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -329,6 +330,15 @@ func (p *Port) ForgetLaunch(ctx context.Context, sessionID int64, launch uint64)
 	p.control.done(c, err)
 	return err
 }
+
+// RemoveSessionFolder removes the deleted session's own folder
+// (handlers.SessionFolderRemover, RemoveSessionDirs): a row still there or a
+// launch still running keeps it.
+func (p *Port) RemoveSessionFolder(ctx context.Context, sessionID int64) error {
+	return RemoveSessionDirs(ctx, p.d.DB, filepath.Dir(p.d.DBPath), []int64{sessionID}, p.Runs)
+}
+
+var _ handlers.SessionFolderRemover = (*Port)(nil)
 
 // find is the session's run in this scope on the control connection.
 func (p *Port) find(ctx context.Context, sessionID int64) (sessionhost.SessionInfo, bool, error) {
