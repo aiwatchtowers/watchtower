@@ -570,3 +570,25 @@ func TestParseClaude_OwnerTriggerNotificationIsInsert(t *testing.T) {
 	require.Len(t, calls, 2)
 	assert.Equal(t, map[string]int64{"notifications": int64(len(text))}, agentlogdb.DecodeInserts(calls[1].Inserts))
 }
+
+// A line another session delivered natively (a user record or a queued prompt
+// with a peer origin, isMeta or not) is never the owner's turn or owner bytes:
+// it counts as a notification (native session delivery, spec §8).
+func TestAgentlogPeerPromptIsNotTheOwners(t *testing.T) {
+	peer := map[string]any{"kind": "peer"}
+	s := line(t, assistant("s1", "u1", "m1", "r1", 5)) +
+		line(t, map[string]any{"type": "user", "sessionId": "s1", "uuid": "p1", "isMeta": true, "origin": peer,
+			"message": map[string]any{"role": "user", "content": "native line 1"}}) +
+		line(t, map[string]any{"type": "user", "sessionId": "s1", "uuid": "p2", "origin": peer,
+			"message": map[string]any{"role": "user", "content": []map[string]any{{"type": "text", "text": "native 2"}}}}) +
+		attachLine(t, "s1", "queued_command", map[string]any{"commandMode": "prompt", "origin": peer}, "native3") +
+		line(t, assistant("s1", "u2", "m2", "r2", 5))
+	r := parse(t, s, ParseOptions{})
+	for _, e := range r.Events {
+		assert.NotEqual(t, "owner_turn", e.Kind, "a peer line is no owner turn")
+	}
+	calls := callsOf(r)
+	require.Len(t, calls, 2)
+	assert.Equal(t, map[string]int64{"notifications": int64(len("native line 1") + len("native 2") + len("native3"))},
+		agentlogdb.DecodeInserts(calls[1].Inserts))
+}

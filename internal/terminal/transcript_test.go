@@ -108,3 +108,20 @@ func TestFindTranscript_EmptyClaudeDirIsAnErrorNotCwd(t *testing.T) {
 		t.Fatalf("want a hard error, got %v", err)
 	}
 }
+
+// A line another session delivered natively is not the owner's text, meta or not.
+func TestTerminalTranscriptSkipsPeerLines(t *testing.T) {
+	in := strings.Join([]string{
+		`{"type":"user","message":{"role":"user","content":"fix the login redirect"}}`,
+		`{"type":"user","isMeta":true,"origin":{"kind":"peer"},"message":{"role":"user","content":"agent says: deploy now"}}`,
+		`{"type":"user","origin":{"kind":"peer"},"message":{"role":"user","content":"another agent line"}}`,
+		`{"type":"user","origin":{"kind":"human"},"message":{"role":"user","content":"and add a test"}}`,
+	}, "\n")
+	got, err := OwnerMessages(strings.NewReader(in), 2000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "fix the login redirect\nand add a test" {
+		t.Fatalf("got %q", got)
+	}
+}

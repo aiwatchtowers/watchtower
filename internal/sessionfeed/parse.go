@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"watchtower/internal/agentfiles"
+	"watchtower/internal/peerorigin"
 )
 
 const (
@@ -117,6 +118,7 @@ type record struct {
 	IsMeta      bool            `json:"isMeta"`
 	IsSidechain bool            `json:"isSidechain"`
 	IsCompact   bool            `json:"isCompactSummary"`
+	Origin      json.RawMessage `json:"origin"`
 	Attachment  json.RawMessage `json:"attachment"`
 	Message     struct {
 		ID      string          `json:"id"`
@@ -284,7 +286,17 @@ func (st *state) handle(rec record, decodeErr error) {
 
 // handleUser appends the owner-side entry of a user record, if it has one.
 func (st *state) handleUser(rec record, at time.Time) {
-	if rec.IsMeta || rec.IsCompact || rec.IsSidechain != st.sidechain {
+	if rec.IsCompact || rec.IsSidechain != st.sidechain {
+		return
+	}
+	if peerorigin.IsPeer(rec.Origin) { // meta or not: a native line, never the owner's
+		if e, ok := peerRecordEntry(rec); ok && !st.sidechain {
+			e.At, e.Conversation = at, st.conv
+			st.res.Entries = append(st.res.Entries, e)
+		}
+		return
+	}
+	if rec.IsMeta {
 		return
 	}
 	// one decode of the content for all three readers
@@ -315,30 +327,75 @@ func (st *state) handleUser(rec record, at time.Time) {
 // a user record would have produced. Other origins and meta records are not
 // owner lines.
 func (st *state) queuedOwnerEntry(rec record) (Entry, bool) {
-	if rec.IsMeta || rec.IsSidechain != st.sidechain {
+	if rec.IsSidechain != st.sidechain {
 		return Entry{}, false
 	}
 	var att struct {
-		Type        string `json:"type"`
-		CommandMode string `json:"commandMode"`
-		Origin      *struct {
-			Kind string `json:"kind"`
-		} `json:"origin"`
-		IsMeta bool            `json:"isMeta"`
-		Prompt json.RawMessage `json:"prompt"`
+		Type        string          `json:"type"`
+		CommandMode string          `json:"commandMode"`
+		Origin      json.RawMessage `json:"origin"`
+		IsMeta      bool            `json:"isMeta"`
+		Prompt      json.RawMessage `json:"prompt"`
 	}
-	if json.Unmarshal(rec.Attachment, &att) != nil || att.Type != "queued_command" ||
-		att.CommandMode != "prompt" || att.IsMeta || (att.Origin != nil && att.Origin.Kind != "human") {
+	if json.Unmarshal(rec.Attachment, &att) != nil || att.Type != "queued_command" || att.CommandMode != "prompt" {
 		return Entry{}, false
 	}
 	text, ok := userText(att.Prompt)
 	if !ok {
 		return Entry{}, false
 	}
+	if peerorigin.IsPeer(att.Origin) { // a native line taken mid-turn
+		return peerEntry(rec.UUID, att.Origin, text)
+	}
+	var kind struct {
+		Kind string `json:"kind"`
+	}
+	if len(att.Origin) > 0 && string(att.Origin) != "null" {
+		if json.Unmarshal(att.Origin, &kind) != nil || kind.Kind != "human" {
+			return Entry{}, false
+		}
+	}
+	if rec.IsMeta || att.IsMeta {
+		return Entry{}, false
+	}
 	return classifyUserText(rec.UUID, text)
 }
 
+// peerRecordEntry is the entry of a user record Claude wrote for a message
+// from another session (a native delivery). The line is classified as a
+// pasted one is; text that no marker knows is another agent's line, and
+// nothing a peer record gives is ever an owner entry.
+func peerRecordEntry(rec record) (Entry, bool) {
+	c, _, ok := decodeUserContent(rec.Message.Content)
+	if !ok {
+		return Entry{}, false
+	}
+	return peerEntry(rec.UUID, rec.Origin, strings.Join(c.texts, "\n"))
+}
+
+func peerEntry(uuid string, origin json.RawMessage, text string) (Entry, bool) {
+	line, ok := peerorigin.Unwrap(origin, text)
+	if !ok {
+		return Entry{}, false
+	}
+	e, ok := classifyUserText(uuid, line)
+	if ok && e.Kind == KindOwner {
+		e.Kind = KindPeer
+		e.Peer = &PeerRef{Direction: PeerIn, Kind: PeerMessage, Title: unknownPeerTitle}
+	}
+	return e, ok
+}
+
+// unknownPeerTitle names the sender of a native line no marker identifies.
+const unknownPeerTitle = "another session"
+
 func userEntry(rec record) (Entry, bool) {
+	if peerorigin.IsPeer(rec.Origin) {
+		return peerRecordEntry(rec)
+	}
+	if rec.IsMeta {
+		return Entry{}, false
+	}
 	if es := userEntries(rec); len(es) > 0 {
 		return es[0], true
 	}

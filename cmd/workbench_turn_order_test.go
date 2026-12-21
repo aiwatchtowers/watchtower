@@ -172,3 +172,24 @@ func TestInterruptedTurnEnd(t *testing.T) {
 	_, _, ok := interruptedTurnEnd(filepath.Join(t.TempDir(), "gone.jsonl"), "toolu_B", 0)
 	assert.False(t, ok, "a missing transcript is unreadable")
 }
+
+// A line another session delivered natively opens a turn, as the agent
+// answers it as one; meta without a peer origin still does not.
+func TestPeerRecordOpensATurn(t *testing.T) {
+	for _, tc := range []struct {
+		name, line string
+		want       bool
+	}{
+		{"peer record, meta", `{"type":"user","isMeta":true,"origin":{"kind":"peer"},"message":{"role":"user","content":"look at the build"}}`, true},
+		{"peer record, blocks", `{"type":"user","isMeta":true,"origin":{"kind":"peer"},"message":{"role":"user","content":[{"type":"text","text":"look"}]}}`, true},
+		{"peer record, not meta", `{"type":"user","origin":{"kind":"peer"},"message":{"role":"user","content":"look"}}`, true},
+		{"meta, human origin", `{"type":"user","isMeta":true,"origin":{"kind":"human"},"message":{"role":"user","content":"caveat"}}`, false},
+		{"meta, no origin", `{"type":"user","isMeta":true,"message":{"role":"user","content":"skill body"}}`, false},
+		{"meta, task notification", `{"type":"user","isMeta":true,"origin":{"kind":"task-notification"},"message":{"role":"user","content":"done"}}`, false},
+		{"peer compact summary", `{"type":"user","isCompactSummary":true,"origin":{"kind":"peer"},"message":{"role":"user","content":"s"}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, opensUserTurn([]byte(tc.line)))
+		})
+	}
+}

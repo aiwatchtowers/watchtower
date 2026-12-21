@@ -203,3 +203,19 @@ func TestLiveLastCompletedSurvivesTurnEnd(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, nl.LastCompleted())
 }
+
+func TestLiveTurnResetsOnAPeerRecord(t *testing.T) {
+	c := liveFile(t, false, assistantRec("a1", "m1", toolUse("t1", "Read", map[string]any{"file_path": "/repo/file.go"})), userBlocks("u1", toolResult("t1")))
+	live, err := LiveOf(c, false, liveNow)
+	require.NoError(t, err)
+	require.NotNil(t, live.Latest)
+	f, err := os.OpenFile(c.Path, os.O_APPEND|os.O_WRONLY, 0600)
+	require.NoError(t, err)
+	_, err = f.WriteString(`{"type":"user","isMeta":true,"origin":{"kind":"peer"},"timestamp":"2026-11-02T12:00:01Z","message":{"role":"user","content":"look at the build"}}` + "\n")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	next, err := LiveOf(c, false, liveNow)
+	require.NoError(t, err)
+	assert.Nil(t, next.Latest)
+	assert.Nil(t, next.Current)
+}

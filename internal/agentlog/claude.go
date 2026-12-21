@@ -12,6 +12,7 @@ import (
 
 	"watchtower/internal/agentfiles"
 	"watchtower/internal/agentlogdb"
+	"watchtower/internal/peerorigin"
 )
 
 // ParserVersion is stamped on a Claude transcript's agent_log_files row;
@@ -50,6 +51,7 @@ type claudeRecord struct {
 	GitBranch          string          `json:"gitBranch"`
 	RequestID          string          `json:"requestId"`
 	IsMeta             bool            `json:"isMeta"`
+	Origin             json.RawMessage `json:"origin"` // a peer's native line carries {"kind":"peer"}
 	IsSidechain        bool            `json:"isSidechain"`
 	IsAPIError         bool            `json:"isApiErrorMessage"`
 	APIErrorStatus     json.RawMessage `json:"apiErrorStatus"`
@@ -455,6 +457,11 @@ func (p *claudeParser) apiCall(rec claudeRecord, off int64) {
 
 func (p *claudeParser) user(rec claudeRecord, off int64) {
 	if rec.IsCompactSummary || rec.Message.Role != "user" {
+		return
+	}
+	if peerorigin.IsPeer(rec.Origin) { // another session's line: a notification insert, never the owner's turn
+		_, size := userText(rec.Message.Content)
+		p.insert(rec.SessionID, InsertNotifications, size)
 		return
 	}
 	if rec.IsMeta { // text the harness added: an insert, never a turn
