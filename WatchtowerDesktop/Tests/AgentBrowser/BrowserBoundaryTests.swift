@@ -398,13 +398,18 @@ final class BrowserBoundaryTests: XCTestCase {
     }
 
     /// What a crash between compiling and removing left there goes at the next start.
+    /// CI runs the suite in several processes that share this store: only this
+    /// test's own lists count, another process may be compiling its own.
     func testLeftoverRuleListIsRemoved() async throws {
         let store = try XCTUnwrap(WKContentRuleListStore.default())
         let json = try XCTUnwrap(BrowserRules.json(["allowed.example.com"], blockMedia: false))
-        _ = try await store.compileContentRuleList(forIdentifier: "grant-0-left", encodedContentRuleList: json)
+        let leftovers = (0..<2).map { "grant-\($0)-\(UUID().uuidString)" }
+        for name in leftovers {
+            _ = try await store.compileContentRuleList(forIdentifier: name, encodedContentRuleList: json)
+        }
         await BrowserRules.clean()
         let left = await store.availableIdentifiers() ?? []
-        XCTAssertEqual(left.filter { $0.hasPrefix("grant-") }, [])
+        XCTAssertEqual(left.filter(leftovers.contains), [])
     }
 }
 
