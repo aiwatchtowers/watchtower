@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"slices"
 	"strings"
 	"time"
@@ -117,7 +118,8 @@ func (s *cookieReader) grantState(ctx context.Context, d decision) (StorageState
 
 // importCookies reads the chosen browser's cookies of d's domains under
 // keychainDeadline. A failure (a refused or unanswered Keychain, an
-// unknown cookie format, a profile that cannot be read) is an empty state
+// unknown cookie format, files macOS does not let Watchtower read, a
+// profile without cookies or one that cannot be read) is an empty state
 // and a note naming the kind of failure only.
 func (s *cookieReader) importCookies(ctx context.Context, d decision) (StorageState, string) {
 	ctx, cancel := context.WithDeadline(ctx, s.now().Add(keychainDeadline))
@@ -142,6 +144,11 @@ func (s *cookieReader) importCookies(ctx context.Context, d decision) (StorageSt
 		why = "Chrome's key is not in the Keychain"
 	case errors.Is(err, ErrUnknownCookieVersion):
 		why = "the cookies use a format this version does not read"
+	case errors.Is(err, fs.ErrPermission):
+		why = "macOS does not let Watchtower read its files; to allow it, turn on Watchtower in " +
+			"System Settings → Privacy & Security → Full Disk Access, then grant the browser again"
+	case errors.Is(err, fs.ErrNotExist):
+		why = "the profile used last has no cookies file"
 	default:
 		why = "its profile could not be read"
 	}
