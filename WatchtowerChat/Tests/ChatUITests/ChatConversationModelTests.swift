@@ -753,9 +753,77 @@ final class ChatConversationModelTests: XCTestCase {
         await conversation.followFocus()
         XCTAssertEqual(conversation.focusMessageID, 30, "the copy judges nothing")
         XCTAssertEqual(pagesAsked, 2)
+        // The view's own task, started by the first id our paging moved; then the copy sent again.
+        await conversation.followFocus()
+        conversation.store.apply(.keptCopy(chat(61...62)))
+        await conversation.followFocus()
+        XCTAssertEqual(conversation.focusMessageID, 30)
+        XCTAssertEqual(pagesAsked, 2, "no news from the Mac")
         conversation.store.apply(.snapshot(chat(25...70)))
         await conversation.followFocus()
         XCTAssertEqual(conversation.focusMessageID, 30, "found")
+        XCTAssertEqual(pagesAsked, 2)
+    }
+
+    /// On the phone the feed of the branch the Mac went to may be on its way: the bound waits for it.
+    func testAHeldPageThenAnEmptyOneOfAPhonesFeedWaitsForTheNextFeed() async {
+        conversation.focusPatience = 30
+        conversation.focusMessageID = 30
+        conversation.store.apply(.snapshot(chat(61...62)))
+        for _ in 0..<5 {
+            respond(page: 41...60)
+            client.respond { _ in .applied(.page(ChatPage(messages: [], hasMore: false))) }
+        }
+        await conversation.followFocus()
+        XCTAssertEqual(conversation.focusMessageID, 30)
+        XCTAssertEqual(pagesAsked, 4)
+        await conversation.followFocus()
+        XCTAssertEqual(pagesAsked, 4, "no news from the Mac")
+        conversation.store.apply(.snapshot(chat(25...70)))
+        await conversation.followFocus()
+        XCTAssertEqual(conversation.focusMessageID, 30, "found")
+        XCTAssertEqual(pagesAsked, 4)
+    }
+
+    /// Each snapshot takes the message its page was asked before away: no page was empty, so nothing is counted.
+    func testSnapshotsDuringThePagesDoNotGiveTheHitUp() async {
+        conversation.focusMessageID = 50
+        conversation.store.apply(.snapshot(chat(61...62)))
+        let snapshots: [ClosedRange<Int64>] = [71...72, 61...62, 71...72, 61...62]
+        let gates = snapshots.map { _ in Gate() }
+        gates.forEach { respond(page: 1...2, gate: $0) }
+        respond(page: 41...60)
+        let search = Task { await conversation.followFocus() }
+        for (gate, snapshot) in zip(gates, snapshots) {
+            guard case .page? = await client.nextOp() else { return XCTFail("chat_page") }
+            conversation.store.apply(.snapshot(chat(snapshot)))
+            await gate.release()
+        }
+        await search.value
+        XCTAssertEqual(conversation.focusMessageID, 50)
+        XCTAssertEqual(conversation.messages.first?.id, 41)
+        XCTAssertEqual(pagesAsked, 5)
+    }
+
+    /// The second hit's own call finds the first one's running and leaves the search to it.
+    func testAHitChosenDuringAnothersPageIsSearchedForWhenThatPageFails() async {
+        conversation.store.apply(.snapshot(chat(61...62)))
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return .refused(code: "no_answer", message: "Try again.")
+        }
+        respond(page: 41...60)
+        conversation.focusMessageID = 50
+        let search = Task { await conversation.followFocus() }
+        guard case .page? = await client.nextOp() else { return XCTFail("chat_page") }
+        conversation.focusMessageID = 45
+        await conversation.followFocus()
+        XCTAssertEqual(pagesAsked, 1)
+        await gate.release()
+        await search.value
+        XCTAssertEqual(conversation.focusMessageID, 45)
+        XCTAssertEqual(conversation.messages.first?.id, 41, "its page is loaded")
         XCTAssertEqual(pagesAsked, 2)
     }
 

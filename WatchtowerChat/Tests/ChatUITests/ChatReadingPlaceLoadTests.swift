@@ -405,6 +405,37 @@ final class ChatReadingPlaceLoadTests: HostedFeedTestCase {
         XCTAssertEqual(pagesAsked, 0)
     }
 
+    /// Over the real screen, whose task starts again on every first id it sees: the copy's page moves it back, the empty
+    /// page before that one puts it where it was.
+    func testTheScreenDoesNotPageAKeptCopyAgainByItsOwnPaging() throws {
+        fresh(focusPatience: 30)
+        let gate = Gate()
+        for _ in 0..<10 {
+            client.respond { op in
+                guard case .page(_, 241) = op else {
+                    await gate.wait()
+                    return .applied(.page(ChatPage(messages: [], hasMore: false)))
+                }
+                return .applied(.page(ChatPage(messages: (181...240).map(Self.message), hasMore: true)))
+            }
+        }
+        model.store.apply(.keptCopy(chat(241...300, hasMore: true)))
+        let screen = ChatConversationView(conversation: model, composer: composer, partActions: ChatPartActions(),
+                                          attachButton: nil, onPasteData: nil, composerFiles: nil, focusMessageID: 140)
+        let feed = try host(screen, frames: Frames())
+        land(feed)
+        XCTAssertEqual(model.messages.first?.id, 181, "the screen has seen the copy's page")
+        Task { await gate.release() }
+        land(feed)
+        XCTAssertEqual(model.messages.first?.id, 241)
+        XCTAssertEqual(pagesAsked, 2)
+        XCTAssertEqual(model.focusMessageID, 140, "it waits for the Mac's feed")
+        model.store.apply(.snapshot(chat(131...300, hasMore: true)))
+        land(feed)
+        XCTAssertEqual(pagesAsked, 2)
+        XCTAssertGreaterThan(feed.fromEnd, 0, "the feed went to the hit")
+    }
+
     func testAHitWithNothingLoadedIsNotJudged() throws {
         model.focusMessageID = 140
         model.store.apply(.snapshot(chat([], hasMore: true)))

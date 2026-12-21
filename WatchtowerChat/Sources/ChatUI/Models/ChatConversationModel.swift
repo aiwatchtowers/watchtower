@@ -51,6 +51,7 @@ public final class ChatConversationModel {
     /// whose answer was lost goes again with the same key, and the composer's queue looks again.
     public var reachability: ChatReachability = .connected {
         didSet {
+            if reachability == .connected, oldValue != .connected { towerNews += 1 }
             if reachability == .connected { resumeWaiters(.reconnected) }
             if reachability != oldValue { onQueueSignal?(.reachabilityChanged) }
         }
@@ -72,7 +73,10 @@ public final class ChatConversationModel {
     public var focusMessageID: Int64? {
         didSet {
             // The same message chosen again keeps its wait, with a full patience.
-            if focusMessageID != oldValue { isFocusWaiting = false }
+            if focusMessageID != oldValue {
+                isFocusWaiting = false
+                pagesHeldAt = nil
+            }
             startFocusDeadline()
         }
     }
@@ -88,6 +92,13 @@ public final class ChatConversationModel {
     /// The focus waits for a feed or the reconnect; false while its page is on its way.
     @ObservationIgnored private var isFocusWaiting = false
     @ObservationIgnored private var isFollowingFocus = false
+    /// Counts what lets a waiting focus page again: a feed the tower sent, a reconnect.
+    @ObservationIgnored private var towerNews = 0
+    /// The `towerNews` at which paging led the focus into a wait: until more comes it asks for no page, whatever our
+    /// own paging did to the first message.
+    @ObservationIgnored private var pagesHeldAt: Int?
+    /// Empty pages that took the older ones away.
+    @ObservationIgnored private var rollbacks = 0
     /// The page on its way: a second caller waits for the same answer.
     @ObservationIgnored private var earlierLoad: Task<ChatEarlierOutcome, Never>?
     private var ownTurnID: String?
@@ -261,10 +272,15 @@ public final class ChatConversationModel {
     /// the turn's state from it.
     private func watchTurn() {
         store.onApply = { [weak self] in
+            self?.countTowerFeed()
             self?.followRunningReply()
             self?.tellMessages()
             self?.onQueueSignal?(.feedChanged)
         }
+    }
+
+    private func countTowerFeed() {
+        if store.lastWasSnapshot, !store.isKeptCopy { towerNews += 1 }
     }
 
     /// Keeps `stoppedReply`: without a lease in a whole read, or once the lease went, the newest reply is over. A reply
@@ -391,6 +407,7 @@ public final class ChatConversationModel {
         guard !page.messages.isEmpty else {
             // The message the page was asked before left the active branch (another device switched it): the pages
             // stitched so far belong to the old branch, so they go and the feed's own `hasMore` decides again.
+            if !earlier.isEmpty { rollbacks += 1 }
             dropEarlier()
             return .replaced
         }
@@ -448,50 +465,70 @@ public final class ChatConversationModel {
     /// first loaded message. A copy kept from before the opening, or on the phone a feed whose newest message is older
     /// than it, judges nothing: the focus waits for the next feed. A page refused offline waits for the reconnect; a
     /// failed one gives the focus up. Both waits share one deadline, `focusPatience` after the focus was set; a page on
-    /// its way has its client's own limit. Called whenever `focusKey` changes; a call while one runs leaves it to that one.
+    /// its way has its client's own limit. Called whenever `focusKey` changes; a call while one runs leaves it to that one, which goes on
+    /// with the focus as it is then.
     public func followFocus() async {
-        guard let focus = focusMessageID, conversationID != nil, !isFollowingFocus else { return }
+        guard conversationID != nil, !isFollowingFocus else { return }
         isFollowingFocus = true
         defer { isFollowingFocus = false }
-        var retriedOffline = false
-        var paged: [Int64?: Int] = [:]
-        while focusMessageID == focus {
-            isFocusWaiting = false
+        var search = FocusSearch(focus: nil, rollbacks: rollbacks)
+        while let focus = focusMessageID {
+            if focus != search.focus { search = FocusSearch(focus: focus, rollbacks: rollbacks) }
             switch judge(focus) {
             case .found:
+                isFocusWaiting = false
                 return
             case .waits:
                 return waitForFocus()
             case .missing:
                 return abandonFocus()
             case .inEarlierPage:
-                let first = messages.first?.id
-                let wasKeptCopy = showsKeptCopy
-                let outcome = await loadEarlier()
-                guard focusMessageID == focus else { return }
-                switch outcome {
-                case .offline:
-                    // Back already: ask again now, the reconnect's call found this one running. Once: a client that
-                    // still refuses is left to its next reconnect.
-                    if reachability == .connected, !retriedOffline {
-                        retriedOffline = true
-                        continue
-                    }
-                    return focusPatience == nil ? abandonFocus() : waitForFocus()
-                case .failed:
-                    return abandonFocus()
-                case .loaded, .nothing, .replaced:
-                    // The copy may be of a branch the tower has left: only the tower's feed tells.
-                    if showsKeptCopy, outcome != .loaded { return waitForFocus() }
-                    paged[first, default: 0] += 1
-                    let next = messages.first?.id
-                    // An empty page took the older ones away: from the same message once more, not for ever.
-                    if paged[next, default: 0] > 1 { return abandonFocus() }
-                    guard next == first else { continue }
-                    if !wasKeptCopy { return abandonFocus() }
-                }
+                if pagesHeldAt == towerNews { return waitForFocus() }
+                isFocusWaiting = false
+                guard await pageBack(&search) else { return }
             }
         }
+    }
+
+    /// One focus's search within a `followFocus` run: `rollbacks` as it began.
+    private struct FocusSearch {
+        let focus: Int64?
+        let rollbacks: Int
+        var retriedOffline = false
+    }
+
+    /// Loads the page before the first message for `search`; false once the focus waits or is given up.
+    private func pageBack(_ search: inout FocusSearch) async -> Bool {
+        let first = messages.first?.id
+        let wasKeptCopy = showsKeptCopy
+        let outcome = await loadEarlier()
+        // Another hit was chosen meanwhile, and its own call left it to this run.
+        guard focusMessageID == search.focus else { return true }
+        switch outcome {
+        case .offline:
+            // Back already: ask again now, the reconnect's call found this one running. Once: a client that still
+            // refuses is left to its next reconnect.
+            if reachability == .connected, !search.retriedOffline {
+                search.retriedOffline = true
+                return true
+            }
+            waitForNewsOrGiveUp()
+        case .failed:
+            abandonFocus()
+        case .loaded, .nothing, .replaced:
+            if showsKeptCopy, outcome != .loaded {
+                // The copy may be of a branch the tower has left: only the tower's feed tells.
+                waitForNews()
+            } else if rollbacks - search.rollbacks > 1 {
+                // Once more from where the feed begins, not for ever.
+                waitForNewsOrGiveUp()
+            } else if messages.first?.id != first || wasKeptCopy {
+                return true
+            } else {
+                abandonFocus()
+            }
+        }
+        return false
     }
 
     private enum FocusJudgement { case found, waits, missing, inEarlierPage }
@@ -509,6 +546,18 @@ public final class ChatConversationModel {
     private func waitForFocus() {
         if isFocusOverdue { return abandonFocus() }
         isFocusWaiting = true
+    }
+
+    /// Paging leads no further by itself: waits for the tower's feed or the reconnect.
+    private func waitForNews() {
+        pagesHeldAt = towerNews
+        waitForFocus()
+    }
+
+    /// Under a feed the tower sent, a search with no patience (the Mac) waits for nothing more.
+    private func waitForNewsOrGiveUp() {
+        if focusPatience == nil { return abandonFocus() }
+        waitForNews()
     }
 
     /// One deadline per focus. It ends a wait only: a search whose pages are answered goes on past it.
