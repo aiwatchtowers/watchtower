@@ -30,6 +30,11 @@ final class NotificationsViewModel {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let locale: Locale
+    @ObservationIgnored private let phones: (any NotificationRouting)?
+    /// The routes store's phone count as of the last `load()` (fresher than
+    /// the answer's while the screen stays open: pairing does not touch the
+    /// notification tables).
+    private var storePhones = PhoneCount.unread
     /// The last read failed: the next failure is not logged again.
     @ObservationIgnored private var loadFailing = false
     /// Writes started so far: an answer or a rollback lands only while its
@@ -51,16 +56,20 @@ final class NotificationsViewModel {
     /// The one category whose iPhone delivery a `workbench_only` policy keeps.
     static let agentsCategory = "agents"
 
-    /// `locale` words the captions' times (the user's time format).
+    /// `locale` words the captions' times (the user's time format);
+    /// `phones` is the routes store, for its phone count (nil: the answer's
+    /// count only).
     init(
         tower: (any TowerSending)?,
         defaults: UserDefaults = .standard,
         locale: Locale = .current,
+        phones: (any NotificationRouting)? = nil,
         now: @escaping () -> Date = Date.init
     ) {
         self.tower = tower
         self.defaults = defaults
         self.locale = locale
+        self.phones = phones
         self.now = now
     }
 
@@ -70,6 +79,7 @@ final class NotificationsViewModel {
     /// `refreshError`; with nothing shown yet it sets `loadError`. The first
     /// failure of a run of failures is logged.
     func load() async {
+        if let phones { storePhones = phones.phoneCount }
         guard let tower else {
             if state == nil { loadError = Self.towerMissing }
             return
@@ -228,20 +238,32 @@ final class NotificationsViewModel {
         return settings.pausedMac ? Self.pausedMacOnly : Self.pausedPhonesOnly
     }
 
-    var phonesCaption: String {
-        switch state?.linkedPhones ?? 0 {
-        case 0: "No iPhone linked"
-        case 1: "1 iPhone linked"
-        case let count: "\(count) iPhones linked"
+    /// iPhones linked: the store's count when it has one, else the last
+    /// answer's; nil while unknown (the store's last count failed).
+    var linkedPhones: Int? {
+        switch storePhones {
+        case .known(let count): count
+        case .unknown: nil
+        case .unread: state?.linkedPhones
         }
     }
 
-    /// The last notice that could not be handed to the iPhone, while one is
-    /// linked; nil once a later one went through (the service removes the
-    /// key). An earlier day's failure carries its date. Times follow the
-    /// user's format (`locale`).
+    /// Nil while the count is unknown: a failed count is not "none".
+    var phonesCaption: String? {
+        switch linkedPhones {
+        case nil: nil
+        case 0: "No iPhone linked"
+        case 1: "1 iPhone linked"
+        case let count?: "\(count) iPhones linked"
+        }
+    }
+
+    /// The last notice that could not be handed to the iPhone, unless no
+    /// iPhone is linked (an unknown count still shows it); nil once a later
+    /// one went through (the service removes the key). An earlier day's
+    /// failure carries its date. Times follow the user's format (`locale`).
     var emitFailureCaption: String? {
-        guard (state?.linkedPhones ?? 0) > 0,
+        guard linkedPhones.map({ $0 > 0 }) ?? true,
               let failedAt = defaults.object(forKey: NotificationService.lastEmitFailureKey) as? Date
         else { return nil }
         let style: Date.FormatStyle = Calendar.current.isDate(failedAt, inSameDayAs: now())

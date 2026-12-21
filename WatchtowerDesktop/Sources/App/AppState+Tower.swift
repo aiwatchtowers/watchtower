@@ -40,7 +40,7 @@ extension AppState {
     /// The Notifications rail item's model (`notificationsViewModel`, built
     /// once): tower-only, no database (plan Task 11).
     func makeNotificationsViewModel() -> NotificationsViewModel {
-        NotificationsViewModel(tower: screenTower)
+        NotificationsViewModel(tower: screenTower, phones: NotificationRoutesStore.shared)
     }
 
     /// The notification gate reads its rules from `dbPool` (re-read on the
@@ -73,12 +73,19 @@ extension AppState {
             },
             changes: {
                 let events = await tower.watch(.notificationsWatch)
+                let phones = NotificationRoutesStore.shared.phoneCountChanges()
                 return AsyncStream { continuation in
                     let task = Task {
                         for await _ in events { continuation.yield() }
                         continuation.finish()
                     }
-                    continuation.onTermination = { _ in task.cancel() }
+                    let phoneTask = Task {
+                        for await _ in phones { continuation.yield() }
+                    }
+                    continuation.onTermination = { _ in
+                        task.cancel()
+                        phoneTask.cancel()
+                    }
                 }
             },
             sendTest: {

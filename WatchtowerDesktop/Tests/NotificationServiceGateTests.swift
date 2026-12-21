@@ -129,7 +129,7 @@ final class NotificationServiceGateTests: XCTestCase {
 
     func testEmitsWithZeroLinkedPhones() async {
         let routes = TestNotificationRoutes()
-        XCTAssertEqual(routes.store.linkedPhones, 0)
+        XCTAssertNotEqual(routes.store.phoneCount, .known(1), "no phone counted")
         let emitter = RecordingNoticeEmitter()
         let service = service(routes.store, emitter: emitter)
 

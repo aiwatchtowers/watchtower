@@ -8,7 +8,7 @@ import WatchtowerInterface
 package protocol NotificationRouting: Sendable {
     func decision(_ kind: NotificationKind, _ device: NotificationDevice, now: Date) -> NotificationDecision
     /// iPhones linked to the hub, for the screen's caption only (deviation 4).
-    var linkedPhones: Int { get }
+    var phoneCount: PhoneCount { get }
     var reminderMinutes: Int { get }
     /// When the old preferences were imported (the database's, never the
     /// overlay's); nil until then.
@@ -22,6 +22,15 @@ package protocol NotificationRouting: Sendable {
 extension NotificationRouting {
     /// A test's fixed rules are known from the start.
     package func waitUntilLoaded(timeout: Duration) async -> Bool { true }
+}
+
+/// How many iPhones the hub has linked, as the Mac last counted them.
+package enum PhoneCount: Equatable, Sendable {
+    /// Not counted yet.
+    case unread
+    case known(Int)
+    /// The last count failed: neither "none" nor a number may be shown.
+    case unknown
 }
 
 /// Reads the notification tables (`notification_settings`,
@@ -95,7 +104,8 @@ package final class NotificationRoutesStore: NotificationRouting {
         var settings = NotificationSettingsSnapshot.defaults
         var routes: [String: NotificationRoute] = [:]
         var overlay: Snapshot?
-        var linkedPhones = 0
+        var phoneCount = PhoneCount.unread
+        var phoneWatchers: [UUID: AsyncStream<Void>.Continuation] = [:]
         var failing = false
         /// The last read started and the newest one applied: a read that
         /// finishes after a newer one never overwrites it.
@@ -134,8 +144,20 @@ package final class NotificationRoutesStore: NotificationRouting {
                                         calendar: .autoupdatingCurrent, settings: settings, routes: routes)
     }
 
-    package var linkedPhones: Int {
-        state.withLock { $0.linkedPhones }
+    package var phoneCount: PhoneCount {
+        state.withLock { $0.phoneCount }
+    }
+
+    /// One element each time `phoneCount` changes (a phone linked or
+    /// unlinked, a count that failed), so an open screen re-reads.
+    package func phoneCountChanges() -> AsyncStream<Void> {
+        let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let id = UUID()
+        state.withLock { $0.phoneWatchers[id] = continuation }
+        continuation.onTermination = { [weak self] _ in
+            self?.state.withLock { $0.phoneWatchers[id] = nil }
+        }
+        return stream
     }
 
     package var reminderMinutes: Int {
@@ -256,9 +278,20 @@ package final class NotificationRoutesStore: NotificationRouting {
         state.withLock { $0.overlay ?? ($0.settings, $0.routes) }
     }
 
+    /// Counts the linked phones through `notifications.get`; a failed read
+    /// makes the count unknown, never zero.
     private func readLinkedPhones(_ tower: TowerClient) async {
         let answer: NotificationsState? = await tower.readAside(.notificationsGet, params: NotificationsGetRequest())
-        guard let answer else { return }
-        state.withLock { $0.linkedPhones = answer.linkedPhones }
+        setPhoneCount(answer.map { .known($0.linkedPhones) } ?? .unknown)
+    }
+
+    /// Sets the count and tells the watchers when it changed.
+    package func setPhoneCount(_ count: PhoneCount) {
+        let watchers = state.withLock { state -> [AsyncStream<Void>.Continuation] in
+            guard state.phoneCount != count else { return [] }
+            state.phoneCount = count
+            return Array(state.phoneWatchers.values)
+        }
+        watchers.forEach { $0.yield() }
     }
 }

@@ -9,7 +9,8 @@ import WatchtowerInterface
 struct NotificationsScreenHooks {
     /// True when macOS has notifications turned off for Watchtower.
     let permissionDenied: () async -> Bool
-    /// One element per `notifications.watch` change (another screen, the phone).
+    /// One element per `notifications.watch` change (another screen, the
+    /// phone) and per change of the routes store's phone count.
     let changes: () async -> AsyncStream<Void>
     /// Asks for permission and sends the test push; false when refused.
     let sendTest: () async -> Bool

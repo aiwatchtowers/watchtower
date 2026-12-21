@@ -218,6 +218,32 @@ final class NotificationsViewModelTests: XCTestCase {
         XCTAssertEqual(two.phonesCaption, "2 iPhones linked")
     }
 
+    /// The routes store's count wins over the answer's (fresher while the
+    /// screen stays open); an unknown count hides the linked caption but
+    /// keeps the emit-failure warning.
+    func testPhoneCountFromTheStore() async throws {
+        let store = NotificationRoutesStore(read: { (.defaults, [:]) }, log: { _ in })
+        store.setPhoneCount(.known(3))
+        defaults.set(Date(), forKey: NotificationService.lastEmitFailureKey)
+        let vm = NotificationsViewModel(
+            tower: NotificationsShotFixtures.tower(NotificationsShotFixtures.state(linkedPhones: 0)),
+            defaults: defaults, phones: store)
+
+        await vm.load()
+        XCTAssertEqual(vm.phonesCaption, "3 iPhones linked")
+        XCTAssertNotNil(vm.emitFailureCaption)
+
+        store.setPhoneCount(.unknown)
+        await vm.load()
+        XCTAssertNil(vm.phonesCaption, "a failed count is not \"No iPhone linked\"")
+        XCTAssertNotNil(vm.emitFailureCaption, "the warning stays while the count is unknown")
+
+        store.setPhoneCount(.unread)
+        await vm.load()
+        XCTAssertEqual(vm.phonesCaption, "No iPhone linked", "not counted yet: the answer's count")
+        XCTAssertNil(vm.emitFailureCaption)
+    }
+
     /// A fixed local noon, so "today" never crosses midnight mid-test.
     private static func noon() throws -> Date {
         try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 20, hour: 12)))
