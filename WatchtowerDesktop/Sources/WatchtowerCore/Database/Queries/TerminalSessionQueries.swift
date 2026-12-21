@@ -5,6 +5,8 @@ package enum TerminalSessionQueryError: LocalizedError, Equatable {
     case emptyTitle
     case notFound(Int64)
     case missingSessionID
+    /// A kind no session row has: Go's refusal word for word
+    /// (`AgentKind.unsupportedRefusal`), the one string every hub sends.
     case unsupportedKind(String)
 
     package var errorDescription: String? {
@@ -12,7 +14,7 @@ package enum TerminalSessionQueryError: LocalizedError, Equatable {
         case .emptyTitle: "A session needs a name."
         case let .notFound(id): "Terminal session \(id) no longer exists."
         case .missingSessionID: "A Claude Code session needs a session id."
-        case let .unsupportedKind(raw): TerminalSession.Kind.unsupportedMessage(raw)
+        case let .unsupportedKind(raw): AgentKind.unsupportedRefusal(raw)
         }
     }
 }
@@ -90,8 +92,10 @@ package enum TerminalSessionQueries {
     /// A workbench row records its folder (00209): the given one, else the
     /// home folder; a standalone terminal none.
     package static func create(_ db: Database, _ new: NewSession) throws -> TerminalSession {
-        if case let .unsupported(raw) = new.kind {
-            throw TerminalSessionQueryError.unsupportedKind(raw)
+        // The kind is checked against the agent registry before any row
+        // exists: an id no session row has is refused, never stored.
+        if new.kind.isUnsupported {
+            throw TerminalSessionQueryError.unsupportedKind(new.kind.rawValue)
         }
         if new.kind.agent?.session.caps.appSessionID == true, new.agentSessionID?.isEmpty ?? true {
             throw TerminalSessionQueryError.missingSessionID

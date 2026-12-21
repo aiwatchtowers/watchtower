@@ -592,7 +592,7 @@ final class HostRestartStepTests: XCTestCase {
 
     /// F5: a relaunch whose check fails says why in the pane and leaves the list.
     func testACodexRowWhoseCheckFailsShowsItsReason() async throws {
-        center.codexRolloutExists = { _, _, _ in false }
+        center.rolloutExists = { _, _, _ in false }
         vm.resolveAgentHome = { _ in nil }
         let row = try await sessionRow(kind: .codex)
         await launch(listing: [run(row.id, pid: 5150)])

@@ -11,6 +11,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	harnesspkg "watchtower/internal/harness"
+	"watchtower/internal/harness/claude"
 )
 
 // connectorsFixture is the pinned sidecar the Desktop decodes (Task 15).
@@ -592,4 +595,15 @@ func flagValue(args []string, flag string) string {
 		}
 	}
 	return ""
+}
+
+// TestClaudeAIServerPrefixMatchesTheConnectorsCopy ties the prefix the
+// sidecar strips to the claude module's connectors copy, which the Desktop
+// reads from the registry: a drift would show every name with the prefix.
+func TestClaudeAIServerPrefixMatchesTheConnectorsCopy(t *testing.T) {
+	p, ok := harnesspkg.As[harnesspkg.Presenter](claude.New())
+	require.True(t, ok)
+	connectors := p.Presentation().Connectors
+	require.NotNil(t, connectors)
+	assert.Equal(t, claudeAIServerPrefix, connectors.ServerPrefix)
 }

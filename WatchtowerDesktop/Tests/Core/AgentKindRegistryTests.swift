@@ -3,11 +3,33 @@ import GRDB
 @testable import WatchtowerCore
 import WatchtowerTestSupport
 
-/// A7b — adding an agent kind is uniform and fails at compile or test time:
-/// `AgentKind` lists exactly Go's kinds (`internal/sessionagent/agent_capabilities.json`),
-/// and a kind this build does not know (a newer Mac or CLI wrote it) is shown
-/// as not supported, never fetched as an error, run as a shell or as Claude Code.
+/// A7b — adding an agent kind is uniform and fails at test time: the
+/// decoded agent registry lists exactly Go's kinds (the generated
+/// `AgentFixtures` and `internal/sessionagent/agent_capabilities.json`), and
+/// a kind this build does not know (a newer Mac or CLI wrote it) is shown as
+/// not supported, never fetched as an error, run as a shell or as Claude Code.
 final class AgentKindRegistryTests: XCTestCase {
+    /// The decoded registry's session rows are the generated fixture's, in
+    /// its order, with its names and default agent.
+    func testDecodedRegistryEqualsTheGeneratedFixture() throws {
+        XCTAssertEqual(AgentKind.allCases.map(\.rawValue), AgentFixtures.sessionKinds)
+        XCTAssertEqual(AgentKind.defaultAgent.rawValue, AgentFixtures.defaultAgent)
+        XCTAssertEqual(AgentRegistry.bundled.rows.map(\.id), AgentFixtures.rows.map(\.id))
+        for fixture in AgentFixtures.rows {
+            let row = try XCTUnwrap(AgentRegistry.bundled.rows.first { $0.id == fixture.id }, fixture.id)
+            XCTAssertEqual(row.displayName, fixture.displayName, fixture.id)
+            XCTAssertEqual(row.productName, fixture.productName, fixture.id)
+            XCTAssertEqual(row.tag, fixture.tag, fixture.id)
+            XCTAssertEqual(row.tint, fixture.tint, fixture.id)
+            XCTAssertEqual(row.icon, fixture.icon, fixture.id)
+            XCTAssertEqual(row.wireAgent, fixture.wireAgent, fixture.id)
+            XCTAssertEqual(row.roles.session && row.session != nil, fixture.session, fixture.id)
+            XCTAssertEqual(row.caps.launchViaCLI, fixture.launchViaCLI, fixture.id)
+            XCTAssertEqual(row.launch?.binary, fixture.launchBinary, fixture.id)
+            XCTAssertEqual(row.copy.permissionPrompt, fixture.permissionPrompt, fixture.id)
+        }
+    }
+
     static let goFixture = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent() // Core
         .deletingLastPathComponent() // Tests
@@ -131,7 +153,7 @@ final class AgentKindRegistryTests: XCTestCase {
         )
         let row = SessionSwitcherPresentation.rows([session], liveIDs: [], statuses: [:], now: Date())[0]
         XCTAssertEqual(row.caption, SessionSwitcherPresentation.unsupportedCaption)
-        XCTAssertEqual(row.agentTag, "gemini", "the tag names the stored kind, not Claude Code")
+        XCTAssertEqual(row.agentTag, "unknown agent gemini", "the tag names the stored kind, not Claude Code")
         XCTAssertNil(TerminalSessionPolicy.reopenLabel(session), "no Start or Resume for a kind this build cannot run")
         XCTAssertFalse(TerminalSessionPolicy.needsTitle(session, attempts: 0))
         XCTAssertFalse(AgentChoicePresentation.deleteSessionMessage(session.kind).contains("Claude"))

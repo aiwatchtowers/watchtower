@@ -166,12 +166,14 @@ package enum SessionSwitcherPresentation {
         /// workbench session; a standalone terminal shows its plain caption.
         package var showsStateLabel: Bool { session.projectID != nil }
 
-        /// "Codex" on a Codex session (board #399), the stored kind on a
-        /// kind this build does not know (A7b); Claude Code rows and shells
-        /// carry no tag, so a Claude-only list looks as before.
+        /// The agent's name on a session of any agent but the registry's
+        /// default (board #399), "unknown agent <id>" on a kind this build
+        /// does not know (A7b, spec P1); the default agent's rows and shells
+        /// carry no tag, so a default-only list looks as before.
         package var agentTag: String? {
-            if session.kind.isUnsupported { return session.kind.rawValue }
-            return session.kind == .codex ? AgentKind.codex.displayName : nil
+            if session.kind.isUnsupported { return AgentKind.unknownLabel(session.kind.rawValue) }
+            guard let agent = session.kind.agent, agent != .primary else { return nil }
+            return agent.displayName
         }
     }
 

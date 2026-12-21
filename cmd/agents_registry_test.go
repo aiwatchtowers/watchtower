@@ -72,6 +72,8 @@ func TestAgentsJSONDefaults(t *testing.T) {
 		V               int    `json:"v"`
 		DefaultAgent    string `json:"default_agent"`
 		DefaultProvider string `json:"default_provider"`
+		PrimaryAgent    string `json:"primary_agent"`
+		PrimaryProvider string `json:"primary_provider"`
 		Harnesses       []struct {
 			ID string `json:"id"`
 		} `json:"harnesses"`
@@ -80,6 +82,9 @@ func TestAgentsJSONDefaults(t *testing.T) {
 	assert.Equal(t, 1, d.V)
 	assert.Equal(t, "codex", d.DefaultAgent)
 	assert.Equal(t, "codex", d.DefaultProvider)
+	// The primary agent and provider are the registry's, never the config's.
+	assert.Equal(t, string(harness.DefaultID), d.PrimaryAgent)
+	assert.Equal(t, config.DefaultAIProvider, d.PrimaryProvider)
 	assert.Len(t, d.Harnesses, len(harness.All()))
 
 	out, err = runAgentsRegistryCmd(t, "{not yaml", "--json")

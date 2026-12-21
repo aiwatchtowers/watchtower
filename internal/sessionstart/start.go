@@ -22,6 +22,7 @@ import (
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
@@ -80,7 +81,7 @@ type Deps struct {
 	// Shell is the owner's login shell ("" = $SHELL, else FallbackShell).
 	Shell string
 	// DefaultAgent is `workbench.default_agent` for a start that names no
-	// agent (nil = Claude).
+	// agent (nil or "" = Claude; an id no agent kind has refuses the start).
 	DefaultAgent func() agentkind.Kind
 	// CodexArgs is `workbench launch-args --agent codex` for the workbench;
 	// devpack.ErrCodexNotFound when there is no codex binary. nil = Codex
@@ -615,9 +616,14 @@ func begin(ctx context.Context, d Deps, r handlers.StartRequest) (st *newStart, 
 			return nil, nil, res, fmt.Errorf("the start directory %q is not an existing absolute directory", r.Dir)
 		}
 	}
-	agent, err := startAgent(d, r.Agent)
-	if err != nil {
-		return nil, nil, res, err
+	// A named agent is checked at once; the configured default only when a
+	// new session starts — open_existing reopens the stored agent, which
+	// reopen checks itself.
+	var agent agentkind.Kind
+	if r.Agent != "" {
+		if agent, err = startAgent(d, r.Agent); err != nil {
+			return nil, nil, res, err
+		}
 	}
 	wb, err := loadWorkbench(ctx, d.DB, r.Workbench, r.FolderID)
 	if err != nil {
@@ -652,6 +658,12 @@ func begin(ctx context.Context, d Deps, r handlers.StartRequest) (st *newStart, 
 		if found {
 			defer release()
 			res, err = reopen(ctx, d, existing)
+			return nil, nil, res, err
+		}
+	}
+	if agent == "" {
+		if agent, err = startAgent(d, ""); err != nil {
+			release()
 			return nil, nil, res, err
 		}
 	}
@@ -701,7 +713,13 @@ func startAgent(d Deps, name string) (agentkind.Kind, error) {
 		}
 		agent = k
 	} else if d.DefaultAgent != nil {
-		if k, ok := agentkind.Parse(string(d.DefaultAgent())); ok {
+		if def := string(d.DefaultAgent()); def != "" {
+			k, ok := agentkind.Parse(def)
+			if !ok {
+				// harness.Resolve's lookup error: an unknown configured
+				// default is refused, never run as Claude Code (spec P1).
+				return "", harness.Unknown(harness.ID(def))
+			}
 			agent = k
 		}
 	}

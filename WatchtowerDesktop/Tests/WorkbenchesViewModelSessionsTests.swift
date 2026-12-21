@@ -408,8 +408,8 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
                                       defaults: defaults, terminalCenter: center)
         vm.titleService = { _ in .init(title: "", written: false) }
         vm.resolveAgentHome = { _ in URL(fileURLWithPath: "/Users/example/.codex") }
-        center.codexLaunchArgs = { _ in
-            CodexLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "/Users/example/bin", args: [])
+        center.agentLaunchArgs = { _, _ in
+            AgentLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "/Users/example/bin", args: [])
         }
         vm.readDefaultAgent = { .codex }
         await vm.reload()

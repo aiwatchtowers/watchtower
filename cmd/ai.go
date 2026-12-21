@@ -135,7 +135,7 @@ var aiWhichCmd = &cobra.Command{
 	Use:               "which",
 	PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
 	Short:             "Print the agent CLI binary watchtower would run",
-	Long:              "Prints {\"provider\",\"path\",\"found\"} for --provider claude|codex: the configured claude_path/codex_path when it is an executable file, else the same lookup every spawn uses. Read-only: no request, no auth read, no config write.",
+	Long:              "Prints {\"provider\",\"path\",\"found\"} for --provider claude|codex: the configured agents.<id>.path (else the legacy claude_path/codex_path) when it is an executable file, else the same lookup every spawn uses. Read-only: no request, no auth read, no config write.",
 	RunE:              runAIWhich,
 }
 

@@ -52,7 +52,7 @@ The existing `planUsage.showInMenuBar` toggle/default controls both provider cou
 
 The main window's bottom status line (`StatusBarView`) shows the same `PlansPresentation.menuBar` text regardless of the menu bar toggle (hidden only when the feature is off or no provider has numbers); a click opens Usage → Plans.
 
-The popup keeps each provider's loading/error/empty/busy state, all current quota rows and independent refresh/retry actions. Quota/navigation actions open Plans. Claude notifications retain the existing once-per-kind/window ledger, pause handling and navigation route; Codex adds no system notifications. The persisted tab raw value remains `Claude plan`, displayed as **Plans**.
+The popup keeps each provider's loading/error/empty/busy state, all current quota rows and independent refresh/retry actions. Quota/navigation actions open Plans. Claude notifications retain the existing once-per-kind/window ledger, pause handling and navigation route; Codex adds no system notifications. Which rows notify comes from the registry (`plan_usage.notify`), but v1 supports only one notifying row: the ledger key stays `<kind>|<limit_key>|<resets_at>` (PLANUSAGE-03) and names no provider, so a second notifying row would share keys with the first. The persisted tab raw value remains `Claude plan`, displayed as **Plans**.
 
 ## CLI
 

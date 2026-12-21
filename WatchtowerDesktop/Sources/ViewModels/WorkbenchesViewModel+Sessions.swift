@@ -1109,6 +1109,17 @@ extension WorkbenchesViewModel {
     /// and the bench folder it starts in (Go's start only, `startInGo`).
     typealias SessionPlacing = (project: Workbench, choice: WorktreeChoice, targetText: String?, folder: StartFolder)
 
+    /// Why a new session of `agent` is refused before anything is written,
+    /// nil when it may start. An agent no registry row has (an unknown
+    /// `workbench.default_agent`) is refused by name before the policy reads
+    /// it: never run as another (spec P1); then an agent the organization's
+    /// policy forbids (#608). `createAndActivate` checks every start with it;
+    /// the hand-off sheet asks it before it closes.
+    func newSessionRefusal(agent: AgentKind) -> String? {
+        guard agent.isKnown else { return AgentChoicePresentation.unknownDefaultAgentRefusal(agent) }
+        return ConnectionTest.policyRefusal(provider: agent.rawValue, policy: managedPolicy())
+    }
+
     /// The created row, or nil when it could not be written (the error is
     /// reported already).
     @discardableResult
@@ -1152,8 +1163,8 @@ extension WorkbenchesViewModel {
         // phone, drift Fix, an automation's session()): an agent the
         // organization's policy forbids (#608) is never started — nor counts
         // as a start, so the start in flight stays the latest (#1190).
-        if let agent = new.kind.agent,
-           let refusal = ConnectionTest.policyRefusal(provider: agent.rawValue, policy: managedPolicy()) {
+        // `case .agent`, not `kind.agent`: that one hides an unknown agent.
+        if case let .agent(agent) = new.kind, let refusal = newSessionRefusal(agent: agent) {
             reportStartError(refusal, projectID: new.projectID, ticket: ticket)
             throw TargetStartError.failed(refusal)
         }
@@ -1597,7 +1608,7 @@ extension WorkbenchesViewModel {
             let row = plan.row
             await ensureInstallBeforeLaunch(row)
             let mode = await center.launch(
-                row, fresh: fresh, prompt: prompt, codexResume: plan.codexResume, setup: setup
+                row, fresh: fresh, prompt: prompt, resume: plan.resume, setup: setup
             )
             // Keyed by the mode, whatever the agent (spec 2026-10-12 §7).
             switch mode {
@@ -1793,7 +1804,7 @@ extension WorkbenchesViewModel {
     /// not go in.
     private func rowToLaunch(
         _ row: TerminalSession, fresh: Bool, center: TerminalCenter, ticket: Int?
-    ) async -> (row: TerminalSession, codexResume: Bool?)? { // swiftlint:disable:this discouraged_optional_boolean
+    ) async -> (row: TerminalSession, resume: Bool?)? { // swiftlint:disable:this discouraged_optional_boolean
         guard let agent = row.kind.agent, !agent.session.caps.appSessionID else { return (row, nil) }
         guard !fresh, row.agentSessionID != nil || row.transcriptPath != nil else { return (row, false) }
         // The stored rollout path needs no home. Past it, never reset an id

@@ -44,23 +44,70 @@ package enum AgentChoicePresentation {
         return "Start a \(defaultAgent.displayName) session for this target"
     }
 
-    /// Why an agent's entry is disabled.
+    /// Why an agent's entry is disabled: `agents.<id>.path`, the key every
+    /// writer writes (`AgentPathConfig.key(for:)`), names where to point
+    /// Watchtower at it — not the row's `path_key`, which an older CLI may
+    /// spell as a legacy key. An agent whose row has no path setting gets no
+    /// key.
     package static func notInstalledHint(_ agent: AgentKind) -> String {
-        switch agent {
-        case .claude: "Claude Code was not found. Install it, or set claude_path in Watchtower's config."
-        case .codex: "Codex was not found. Install it, or set codex_path in Watchtower's config."
+        guard agent.row?.setup.pathKey.isEmpty == false else { return "\(agent.displayName) was not found." }
+        let key = AgentPathConfig.key(for: agent.rawValue)
+        return "\(agent.displayName) was not found. Install it, or set \(key) in Watchtower's config."
+    }
+
+    /// The agent the standalone terminal menu starts: the primary agent when
+    /// it runs without a workbench, else the first that does (a
+    /// `launch_via_cli` agent resolves each start through its workbench);
+    /// nil when none does. Never the owner's configured default.
+    package static var standaloneAgent: AgentKind? {
+        let runsStandalone = { (agent: AgentKind) in agent.row?.caps.launchViaCLI == false }
+        if runsStandalone(.primary) { return .primary }
+        return AgentKind.allCases.first(where: runsStandalone)
+    }
+
+    /// The CLI path field Settings → Workbench shows for the default agent
+    /// beside a local AI server (the cloud AI settings show the primary
+    /// agent's and Codex's, a local server none): any session agent but the
+    /// primary whose row has a path setting gets one, for the row's id
+    /// (`ConfigService.agentPath(_:)`, saved to `agents.<id>.path`) and
+    /// labelled with its name. The same rows `ConfigService` reads paths for.
+    package struct PathField: Equatable, Sendable {
+        package let id: String
+        package let label: String
+    }
+
+    @MainActor
+    package static func workbenchPathField(_ agent: AgentKind) -> PathField? {
+        guard agent != .primary, let row = agent.row, !row.setup.pathKey.isEmpty else { return nil }
+        return PathField(id: row.id, label: ProviderSettingsCopy.path(named: row.displayName))
+    }
+
+    /// Settings' Default Agent choices: every session agent, plus the
+    /// configured value when no row has it, so the picker shows it as
+    /// "unknown agent <id>" instead of an empty selection.
+    package static func defaultAgentChoices(current: AgentKind) -> [AgentKind] {
+        let known = AgentKind.allCases
+        return known.contains(current) ? known : known + [current]
+    }
+
+    /// A start refused because the configured default agent is one this
+    /// version has no row for: never run as another agent.
+    package static func unknownDefaultAgentRefusal(_ agent: AgentKind) -> String {
+        "The default agent \"\(agent.rawValue)\" is unknown to this version of Watchtower. "
+            + "Pick another in Settings → System → Workbench."
+    }
+
+    /// Delete Session's confirmation: the agent's own record stays, in its
+    /// row's words. A shell keeps the primary agent's wording it always had.
+    package static func deleteSessionMessage(_ kind: TerminalSession.Kind) -> String {
+        switch kind {
+        case let .agent(agent): agent.row?.copy.delete ?? unsupportedDeleteMessage
+        case .shell: AgentKind.primary.row?.copy.delete ?? unsupportedDeleteMessage
+        case .unsupported: unsupportedDeleteMessage
         }
     }
 
-    /// Delete Session's confirmation: the agent's own record stays. A
-    /// Claude Code row (and a shell) keeps the wording it always had.
-    package static func deleteSessionMessage(_ kind: TerminalSession.Kind) -> String {
-        switch kind {
-        case .agent(.codex): "Its process stops and it leaves the list. Codex's own session file is kept."
-        case .agent(.claude), .shell: "Its process stops and it leaves the list. Claude Code's own transcript is kept."
-        case .unsupported: "It leaves the list. Its agent's own session record is kept."
-        }
-    }
+    private static let unsupportedDeleteMessage = "It leaves the list. Its agent's own session record is kept."
 
     private static func choice(_ agent: AgentKind, title: String, available: Bool) -> AgentChoice {
         AgentChoice(

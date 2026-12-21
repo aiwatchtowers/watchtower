@@ -120,7 +120,7 @@ final class LLMTransportGuardTests: XCTestCase {
     )
 
     /// Returns "<file> | <func> | <what>" → count for one source file.
-    private static func hits(in source: String, file: String) -> [String: Int] {
+    static func hits(in source: String, file: String) -> [String: Int] {
         var out: [String: Int] = [:]
         var lexer = Lexer()
         var scopes = ScopeStack()
@@ -319,20 +319,20 @@ final class LLMTransportGuardTests: XCTestCase {
             .deletingLastPathComponent() // repository root
     }
 
-    /// The session adapters (`SessionAgent`, the twin of Go's
+    /// The session adapter (`SessionAgent`, the twin of Go's
     /// `internal/sessionagent` in the Go guard's `adapterDirs`): the only
     /// place outside the decoders where an agent kind maps to its start
-    /// command, transcript lookup and capability row.
+    /// command, transcript lookup and capability row. The per-agent adapters
+    /// are gone (#2850): `DataSessionAgent` reads the registry row and
+    /// names no agent.
     private static let capabilityFiles: Set<String> = [
-        "WatchtowerDesktop/Sources/WatchtowerCore/SessionAgent/SessionAgent.swift",
-        "WatchtowerDesktop/Sources/WatchtowerCore/SessionAgent/ClaudeSessionAgent.swift",
-        "WatchtowerDesktop/Sources/WatchtowerCore/SessionAgent/CodexSessionAgent.swift"
+        "WatchtowerDesktop/Sources/WatchtowerCore/SessionAgent/SessionAgent.swift"
     ]
 
     nonisolated(unsafe) private static var cachedHits: [String: Int]?
 
     /// Scans both source trees once per test run.
-    private static func repoHits() throws -> [String: Int] {
+    static func repoHits() throws -> [String: Int] {
         if let cachedHits { return cachedHits }
         for file in capabilityFiles {
             XCTAssertTrue(

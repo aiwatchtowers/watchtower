@@ -22,7 +22,9 @@ var agentsEnv = func(cfg *config.Config) harness.Env { return harness.Env{Config
 
 func init() {
 	agentsCmd.Long = "Without a subcommand, lists the registered agents (harness modules). --json prints one JSON\n" +
-		"document {v, default_agent, default_provider, harnesses[]}: each module's descriptive row, roles,\n" +
+		"document {v, default_agent, default_provider, primary_agent, primary_provider, harnesses[]}:\n" +
+		"default_* are the configured defaults, primary_* the first registered session agent and LLM\n" +
+		"provider whatever the config says; then each module's descriptive row, roles,\n" +
 		"capability rows, setup (whether its binary is found, where, install, login, sign-in state),\n" +
 		"session profile, launch recipe, plan-usage row, copy and tool classes. A config that cannot be\n" +
 		"read leaves the defaults; nothing opens the database."

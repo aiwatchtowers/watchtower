@@ -56,7 +56,7 @@ final class PlansPresentationTests: XCTestCase {
         XCTAssertEqual(PlansPresentation.errorText("token_expired", provider: .claude), signIn)
         XCTAssertEqual(PlansPresentation.errorText("http_401", provider: .claude), signIn)
         let stored = PlanUsageStatus(state: "stale", reason: "token_expired", plan: "max", fetchedAt: now.addingTimeInterval(-60),
-                                     lastError: "", limits: [], breakdown: [])
+                                     lastError: "", limits: [], breakdown: [], provider: .claude)
         let card = try PlansPresentation.card(provider: .claude, status: stored, error: nil, refreshing: false, now: now)
         XCTAssertEqual(card.summary, signIn)
     }

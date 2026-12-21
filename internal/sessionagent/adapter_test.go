@@ -100,11 +100,13 @@ func TestSessionAgent_CapsFixtureMatchesAdapters(t *testing.T) {
 	require.NoError(t, json.Unmarshal(capabilitiesJSON, &top))
 	require.NoError(t, json.Unmarshal(top["agents"], &fx.Agents))
 	for name := range top {
-		// "v", "default_agent", "default_provider" and "harnesses" are the
+		// "v", "default_agent", "default_provider", "primary_agent",
+		// "primary_provider" and "harnesses" are the
 		// static `agents --json` document (internal/harness/agentsjson,
 		// TestGenAgentsUpToDate pins them).
 		switch name {
-		case "agents", "comment", "kinds", "v", "default_agent", "default_provider", "harnesses":
+		case "agents", "comment", "kinds", "v", "default_agent", "default_provider", "primary_agent", "primary_provider",
+			"harnesses":
 		default:
 			t.Errorf("unknown top-level key %q", name)
 		}

@@ -78,7 +78,7 @@ final class SessionControlTests: XCTestCase {
         }
         workbenchID = try XCTUnwrap(session.projectID)
         center.start(session, fresh: true,
-                     codex: kind == .codex ? CodexLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "", args: []) : nil)
+                     launchArgs: kind == .codex ? AgentLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "", args: []) : nil)
         XCTAssertTrue(center.liveIDs.contains(session.id))
         return session.id
     }

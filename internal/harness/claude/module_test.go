@@ -63,6 +63,30 @@ func TestModule_LaunchRecipeIsTodaysNewSessionCommand(t *testing.T) {
 	assert.Equal(t, adapter{}.LaunchCommand(sessionagent.Start{SessionID: id}).Command, got)
 }
 
+// The recipe's resume argv and positional prompt rebuild today's resume
+// and first-prompt commands (the Desktop fills the recipe the same way,
+// ClaudeLaunchArgvGoldenTests).
+func TestModule_LaunchRecipeIsTodaysResumeAndPromptCommand(t *testing.T) {
+	r := module{}.LaunchRecipe()
+	const id = "7d3c1e8a-0000-4000-8000-000000000001"
+	fill := func(words []string) string {
+		out := make([]string, len(words))
+		for i, a := range words {
+			a = strings.ReplaceAll(a, harness.PlaceholderSessionID, id)
+			out[i] = strings.ReplaceAll(a, harness.PlaceholderResumeID, id)
+		}
+		return strings.Join(out, " ")
+	}
+	assert.Equal(t, adapter{}.LaunchCommand(sessionagent.Start{SessionID: id, Resume: true}).Command,
+		"exec "+r.Binary+" "+fill(r.ResumeArgs))
+	require.Equal(t, harness.PromptPositional, r.Prompt)
+	prompt := "-fix it"
+	want := adapter{}.LaunchCommand(sessionagent.Start{SessionID: id, Prompt: &prompt})
+	env := sessionagent.FirstPromptEnv
+	assert.Equal(t, want.Command,
+		"exec /bin/sh -c 'exec env -u "+env+" "+r.Binary+" "+fill(r.Args)+` "$`+env+`"'`)
+}
+
 func TestModule_ClassifyFailure(t *testing.T) {
 	typed := providers.WithFailure("claude", providers.Quota, assert.AnError)
 	assert.Equal(t, providers.Quota, module{}.ClassifyFailure(typed).Category)

@@ -118,7 +118,7 @@ struct TrayMenuView: View {
 
     private var plansScreen: PlansScreenPresentation {
         appState.planUsageCenter?.screenPresentation ??
-            PlansScreenPresentation(claude: nil, codex: nil, refreshing: Set(PlanUsageProvider.allCases), now: .now)
+            PlansScreenPresentation(statuses: [:], refreshing: Set(PlanUsageProvider.allCases), now: .now)
     }
 
     private func openPlans() {
