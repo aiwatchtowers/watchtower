@@ -521,8 +521,21 @@ const select = (ref, wanted) => {
 const activity = { last: performance.now(), count: 0 };
 let isWatching = false;
 
+// How it is with the time a page has, after a click or a key, to change its address by
+// itself: null until one is heard, false while that time runs, true when it is up. A
+// timer of the page's own thread, set once the page's listeners are done: however late
+// the page runs, a shorter timer that those listeners set comes before it.
+const late = { isOver: null, time: 0, turn: 0 };
+const hearAct = event => {
+  if (!event.isTrusted) return;
+  late.isOver = false;
+  const turn = late.turn += 1;
+  setTimeout(() => setTimeout(() => { if (turn === late.turn) late.isOver = true; }, late.time), 0);
+};
+
 // Counts what changes from now on; answers how often and for how long nothing has.
-const quiet = start => {
+// `start` begins anew, before an action; `lateTime` is the time for a late address, in ms.
+const quiet = (start, lateTime) => {
   if (!isWatching) {
     isWatching = true;
     const note = () => {
@@ -532,8 +545,14 @@ const quiet = start => {
     new MutationObserver(note).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
     for (const kind of ['input', 'change']) call(document, 'addEventListener', kind, note, true);
   }
-  if (start) activity.last = performance.now();
-  return { id, count: activity.count, quiet: performance.now() - activity.last };
+  if (start) {
+    activity.last = performance.now();
+    [late.isOver, late.time] = [null, lateTime];
+    late.turn += 1;
+    // Again each time, as `listen` does: `document.open` takes them away.
+    for (const kind of ['click', 'keydown']) addEventListener(kind, hearAct, true);
+  }
+  return { id, count: activity.count, quiet: performance.now() - activity.last, isLateOver: late.isOver };
 };
 
 // Where the page's own tags take styles and scripts from: origins, in the order of the
