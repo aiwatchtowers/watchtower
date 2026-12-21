@@ -274,6 +274,10 @@ exit 0
   inbox(text: string) {
     return this.emit("session.inbox.enqueued", { sessionID: OWN, inboxID: "inb", item: { type: "user", payload: { text }, delivery: "steer" } })
   }
+  // step begins an assistant message, as L0-2 shows it.
+  step(assistantMessageID: string) {
+    return this.emit("session.step.started", { sessionID: OWN, assistantMessageID, agent: "build" })
+  }
   child() {
     return this.emit("session.created", { sessionID: CHILD, parentID: OWN }, 0)
   }
@@ -564,6 +568,31 @@ test("the owner's own message ends stop_hook_active", async () => {
   assert.equal((await w.bell.nth("ask-guard-stop", 2)).input.stop_hook_active, false)
 })
 
+test("our re-prompt is known again when the host changed its whitespace", async () => {
+  await w.start()
+  w.set("out", "ask-guard-stop", block("File an ask.\n\nThen stop."))
+  const prompted = w.nextPrompt()
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 1)
+  await prompted
+  await w.inbox("File an ask.\r\n\r\nThen  stop.\n")
+  await w.emit("session.execution.started", { sessionID: OWN }, 2)
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 3)
+  assert.equal((await w.bell.nth("ask-guard-stop", 2)).input.stop_hook_active, true)
+})
+
+test("a message that failed before its first text leaves no last_assistant_message", async () => {
+  await w.start()
+  await w.step("msg_1")
+  await w.text("msg_1", 0, "Which one?")
+  await w.step("msg_1")
+  await w.text("msg_1", 1, "A or B")
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 1)
+  assert.equal((await w.bell.nth("ask-guard-stop")).input.last_assistant_message, "Which one?\n\nA or B")
+  await w.step("msg_2")
+  await w.emit("session.execution.failed", { sessionID: OWN, error: { type: "x" } }, 2)
+  assert.equal((await w.bell.nth("ask-guard-stop", 2)).input.last_assistant_message, "")
+})
+
 test("last_assistant_message is every text block of the last message", async () => {
   await w.start()
   await w.text("msg_1", 0, "an earlier step")
@@ -673,6 +702,62 @@ test("ask guard re-prompt fails late: no idle over a new turn or a child's permi
   assert.deepEqual(await failsAfter(5, () => w.emit("session.execution.started", { sessionID: OWN }, 6)), ["working"])
   assert.match(w.lines("plugin.log")[0], /re-prompt failed/)
   assert.deepEqual(await failsAfter(7, () => w.emit("permission.asked", { id: "per_1", sessionID: CHILD })), ["approval"])
+})
+
+test("ask guard re-prompt fails after the next one went out: stop_hook_active stays", async () => {
+  await w.start()
+  w.set("out", "ask-guard-stop", block("File an ask")) // the same text both times
+  w.promptFails = true
+  let fail = () => {}
+  w.promptAnswer = new Promise((r) => (fail = r))
+  let prompted = w.nextPrompt()
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 1)
+  await prompted
+  w.promptAnswer = new Promise(() => {})
+  prompted = w.nextPrompt()
+  await w.emit("session.execution.started", { sessionID: OWN }, 2)
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 3)
+  await prompted
+  fail()
+  await new Promise((r) => setImmediate(r))
+  assert.match(w.lines("plugin.log")[0], /re-prompt failed/)
+  await w.emit("session.execution.started", { sessionID: OWN }, 4)
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 5)
+  assert.equal((await w.bell.nth("ask-guard-stop", 3)).input.stop_hook_active, true)
+})
+
+test("a permission request stops the running stop guard: no re-prompt, the guard runs again after the reply", async () => {
+  await w.start()
+  await w.bell.nth("session-state")
+  await w.child()
+  await w.emit("session.execution.succeeded", { sessionID: CHILD }, 1)
+  await w.clock.drained()
+  w.hold("ask-guard-stop")
+  w.set("out", "ask-guard-stop", block("late"))
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 5)
+  await w.bell.nth("ask-guard-stop")
+  const gone = w.gone()
+  await w.emit("permission.asked", { id: "per_1", sessionID: CHILD })
+  assert.equal((await w.bell.nth("session-state", 2)).input.state, "approval")
+  await gone
+  await w.clock.drained()
+  assert.deepEqual(w.prompts, [])
+  for (const kind of ["hold", "alive", "out"] as const) w.unset(kind, "ask-guard-stop")
+  await w.emit("permission.replied", { sessionID: CHILD, requestID: "per_1" })
+  await w.bell.nth("ask-guard-stop", 2)
+})
+
+test("a permission request drops a stop guard that has not started", async () => {
+  w.set("hold", "session-state")
+  await w.start()
+  await w.bell.nth("session-state") // hello hangs
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 1)
+  await w.emit("permission.asked", { id: "per_1", sessionID: OWN })
+  w.unset("hold", "session-state")
+  w.clock.advance(5_000)
+  assert.equal((await w.bell.nth("session-state", 2)).input.state, "approval")
+  await w.clock.drained()
+  assert.equal(w.bell.of("ask-guard-stop").length, 0)
 })
 
 test("a new turn stops the guards of the last one and never gets their re-prompt", async () => {
@@ -937,6 +1022,25 @@ test("a new subscription that replays events: each is logged once, a gap stays a
   fs.rmdirSync(w.eventLog)
   await emit(22, 23)
   assert.deepEqual(logged(), [23])
+})
+
+test("replayed events change no state: the old turn's end and the child's old start", async () => {
+  await w.start()
+  await w.bell.nth("session-state")
+  await w.child()
+  await w.emit("session.execution.started", { sessionID: OWN }, 10)
+  await w.emit("session.execution.started", { sessionID: CHILD }, 1)
+  await w.emit("session.execution.succeeded", { sessionID: CHILD }, 2) // below the parent's: each session counts for itself
+  await w.endStream()
+  await w.clock.armed(1_000)
+  await w.clock.drained()
+  w.clock.advance(1_000)
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 9)
+  await w.emit("session.execution.started", { sessionID: CHILD }, 1)
+  await w.clock.drained()
+  assert.equal(w.bell.of("ask-guard-stop").length, 0)
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 11)
+  await w.bell.nth("ask-guard-stop")
 })
 
 test("the event stream keeps failing: five tries, one log line, no more", async () => {

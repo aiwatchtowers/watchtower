@@ -256,18 +256,21 @@ export default {
     // was queued, or it needs none any more.
     let ended: { type: string; data: Obj; guarded: boolean } | undefined
     let guard: AbortController | undefined
-    // The text of our last re-prompt, until a stop guard has passed or the
+    // Our last re-prompt, until a stop guard has passed or the
     // owner writes: the turns in between are its continuation, also the one a
     // background child's result starts.
-    let reprompted: string | undefined
+    let reprompted: { text: string } | undefined
     let lastMessage: unknown
     let lastText = ""
 
+    function dropGuard() {
+      guard?.abort()
+      jobs = jobs.filter((j) => j.kind !== "stop")
+    }
     function turnStarted(type: string, data: Obj) {
       ended = undefined
       lastText = ""
-      guard?.abort()
-      jobs = jobs.filter((j) => j.kind !== "stop")
+      dropGuard()
       settle(type, data)
     }
     // settle brings the row to what is true now that something has ended.
@@ -301,13 +304,13 @@ export default {
       })
     }
     // Not awaited: the turn it starts sends its own state through the queue.
-    // cancel: a new turn has started since.
+    // cancel: a new turn or a permission request has come since.
     function reprompt(reason: string, turn: NonNullable<typeof ended>, cancel: AbortSignal) {
-      reprompted = reason
+      const own = (reprompted = { text: reason })
       const failed = (e: unknown) => {
-        reprompted = undefined
+        if (reprompted === own) reprompted = undefined
         log(`reprompt:${reason}`, `turn ended unguarded: the re-prompt failed (${errorText(e)}); the guard said: ${reason}`)
-        if (!cancel.aborted && !stop.signal.aborted && waits.size === 0) setState(turn.type, turn.data, "idle")
+        if (!cancel.aborted && !stop.signal.aborted) setState(turn.type, turn.data, "idle")
       }
       try {
         Promise.resolve(ctx.session.prompt({ sessionID: SESSION_ID, text: reason })).catch(failed)
@@ -366,12 +369,22 @@ export default {
 
     // ---- events ----
 
+    // The last durable seq handled, by session: a new subscription may replay
+    // events. Apart from logSeq, so that a replay can still fill a failed write.
+    const seen = new Map<string, number>()
+    const words = (v: unknown) => (text(v) ? v.trim().split(/\s+/).join(" ") : undefined)
+
     function onEvent(ev: any) {
       const type = ev?.type
       const data = ev?.data
       const id = data?.sessionID
       if (!text(type) || !text(id)) return
-      if (id === SESSION_ID && ev.durable?.seq !== undefined) appendEvent(ev)
+      const seq = ev.durable?.seq
+      if (id === SESSION_ID && seq !== undefined) appendEvent(ev)
+      if (ours(id) && seq !== undefined) {
+        if (seq <= (seen.get(id) ?? -1)) return
+        seen.set(id, seq)
+      }
 
       const child = children.get(id)
       if (child && (type === "session.execution.started" || child.silent)) {
@@ -390,13 +403,15 @@ export default {
           break
         }
         case "session.inbox.enqueued":
-          if (id === SESSION_ID && data.item?.type === "user" && data.item.payload?.text !== reprompted) reprompted = undefined
+          // The host may have changed the whitespace of our re-prompt.
+          if (id === SESSION_ID && data.item?.type === "user" && words(data.item.payload?.text) !== words(reprompted?.text)) reprompted = undefined
           break
+        case "session.step.started":
         case "session.text.ended":
-          if (id !== SESSION_ID || !text(data.text)) break
+          if (id !== SESSION_ID) break
           if (data.assistantMessageID !== lastMessage) lastText = ""
           lastMessage = data.assistantMessageID
-          lastText = (lastText ? `${lastText}\n\n${data.text}` : data.text).slice(-TEXT_CAP)
+          if (type === "session.text.ended" && text(data.text)) lastText = (lastText ? `${lastText}\n\n${data.text}` : data.text).slice(-TEXT_CAP)
           break
         case "session.tool.success":
         case "session.tool.failed":
@@ -405,6 +420,7 @@ export default {
         case "permission.asked":
           if (!ours(id) || !text(data.id) || waits.has(data.id)) break
           waits.set(data.id, id)
+          dropGuard() // no re-prompt in front of an open request
           setState(type, data, "approval")
           if (ended) ended.guarded = false // the row leaves waiting: guard again after this
           break
@@ -432,7 +448,7 @@ export default {
     }
 
     // A stream that ends is opened again; SUBSCRIBE_TRIES in a row without an
-    // event end it for good. The tool and permission hooks go on without it.
+    // event end it for good (a stream that had events counts as the first). The tool and permission hooks go on without it.
     let retry: any
     void (async () => {
       let why = ""
