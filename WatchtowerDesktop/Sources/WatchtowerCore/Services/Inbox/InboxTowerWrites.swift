@@ -36,6 +36,28 @@ package struct InboxTowerWrites: Sendable {
         return Self.outcome(outcome)
     }
 
+    /// How an Approve all ended: Go's answer (its counts and each
+    /// proposal's outcome), or the sentence of a refusal or a lost answer.
+    package enum ApproveAllOutcome: Equatable, Sendable {
+        case answered(ActResult)
+        case failed(String)
+    }
+
+    /// Approve all on one agent's proposals `items` (`inbox.act approval
+    /// approve_all`, card `target` one of them).
+    package func approveAll(target: String, items: [ApproveAllItem]) async -> ApproveAllOutcome {
+        let params = ActParams(approvalVerb: .approveAll, items: items)
+        let outcome: TowerActOutcome<ActResult> = await client.act(.inboxAct, key: Self.key(target, .approval, params)) {
+            ActRequest(requestID: $0, target: target, verb: .approval, params: params)
+        }
+        switch outcome {
+        case .ok(let result): return .answered(result)
+        case .refused(let refusal): return .failed(refusal.sentence)
+        case .unknown: return .failed(TowerText.didntConfirmMac)
+        case .failed(let failure): return .failed(failure.sentence)
+        }
+    }
+
     /// The client's answer as a row's outcome. Every `down` failure counts as
     /// may-have-landed (it may come after the request went out); a version
     /// failure or an unencodable request counts as never sent.

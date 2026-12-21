@@ -10,7 +10,7 @@ text: After a move, choose **Enter recovery phrase…** and type the phrase you 
 area: setup
 level: next
 kind: tip
-since: next
+since: 0.35.0
 -->
 
 - **The key that opens it stays on the Mac that created it. Enter the recovery phrase you made on your old Mac.** with **Enter recovery phrase…**, **Start fresh** and **Quit**: the folder has a recovery file.

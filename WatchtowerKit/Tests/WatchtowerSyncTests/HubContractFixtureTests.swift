@@ -114,7 +114,7 @@ final class HubContractFixtureTests: XCTestCase {
     }
 
     /// `inbox_act`'s idempotency and grant per verb, pinned for the Go hub's dispatcher and the phone alike: the
-    /// rows are well formed, every verb is listed, and exactly approve, retry, every press and Run Now are not
+    /// rows are well formed, every verb is listed, and exactly approve, approve_all, retry, every press and Run Now are not
     /// idempotent (the hub answers outcome_unknown for those after a stop; the phone never re-sends them).
     func testInboxActIdempotency() throws {
         XCTAssertEqual(ActionKind.inboxAct.rawValue, "inbox_act")
@@ -126,11 +126,11 @@ final class HubContractFixtureTests: XCTestCase {
             let grant = try XCTUnwrap(row["grant"] as? String, verb)
             XCTAssertTrue(["", "permissions", "typing"].contains(grant), verb)
             let approval = row["approval_verb"] as? String
-            let nonIdempotent = verb == "press" || verb == "run_now" || approval == "approve" || approval == "retry"
+            let nonIdempotent = verb == "press" || verb == "run_now" || ["approve", "approve_all", "retry"].contains(approval ?? "")
             XCTAssertEqual(idempotent, !nonIdempotent, "\(verb) \(approval ?? "")")
             // ask #1349: typing for a Reply; permissions for the other owner gestures; none for the rest.
             let reply = verb == "reply_propose" || (verb == "press" && row["action_kind"] as? String == "reply")
-            let owner = verb == "press" || ["approve", "retry", "dismiss"].contains(approval ?? "")
+            let owner = verb == "press" || ["approve", "approve_all", "retry", "dismiss"].contains(approval ?? "")
                 || row["ref_verb"] as? String == "make_task"
             XCTAssertEqual(grant, reply ? "typing" : owner ? "permissions" : "", verb)
             verbs.insert(verb)

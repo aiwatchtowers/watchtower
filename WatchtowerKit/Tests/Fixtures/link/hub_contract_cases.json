@@ -2818,6 +2818,12 @@
     },
     {
       "verb": "approval",
+      "approval_verb": "approve_all",
+      "idempotent": false,
+      "grant": "permissions"
+    },
+    {
+      "verb": "approval",
       "approval_verb": "dismiss",
       "idempotent": true,
       "grant": "permissions"

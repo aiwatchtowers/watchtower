@@ -2025,5 +2025,95 @@
         "agent_actions": []
       }
     }
+  },
+  {
+    "name": "approval_approve_all_two_agents",
+    "seed": [
+      "INSERT INTO agent_actions (id, tool, args_json, reason, status, surface, context_type, context_id, created_at) VALUES (1, 'update_personal_target', '{\"target_id\":12,\"client\":\"Claude Code\"}', 'r', 'pending', 'targets', 'mcp_targets', 'conn-a', '2026-11-16T09:00:00Z'), (2, 'update_personal_target', '{\"target_id\":13,\"client\":\"Codex\"}', 'r', 'pending', 'targets', 'mcp_targets', 'conn-b', '2026-11-16T09:01:00Z'), (3, 'create_target', '{\"text\":\"Fix\"}', 'r', 'pending', '', '', '', '2026-11-16T09:02:00Z')"
+    ],
+    "now": "2026-11-16T10:00:00Z",
+    "call": {
+      "request_id": "00000000-0000-4000-8000-000000000059",
+      "target": "a1",
+      "verb": "approval",
+      "params": {
+        "approval_verb": "approve_all",
+        "items": [
+          {
+            "id": 1,
+            "args_sha256": "x1"
+          },
+          {
+            "id": 2,
+            "args_sha256": "x2"
+          }
+        ]
+      }
+    },
+    "swift": null,
+    "expect": {
+      "status": "refused",
+      "code": "changed",
+      "sentence": "Couldn't approve them all: these changes are not all from one agent — look again.",
+      "rows": {
+        "agent_actions": [
+          {
+            "id": 1,
+            "status": "pending"
+          },
+          {
+            "id": 2,
+            "status": "pending"
+          },
+          {
+            "id": 3,
+            "status": "pending"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "approval_approve_all_no_group",
+    "seed": [
+      "INSERT INTO agent_actions (id, tool, args_json, reason, status, surface, context_type, context_id, created_at) VALUES (1, 'update_personal_target', '{\"target_id\":12,\"client\":\"Claude Code\"}', 'r', 'pending', 'targets', 'mcp_targets', 'conn-a', '2026-11-16T09:00:00Z'), (2, 'update_personal_target', '{\"target_id\":13,\"client\":\"Codex\"}', 'r', 'pending', 'targets', 'mcp_targets', 'conn-b', '2026-11-16T09:01:00Z'), (3, 'create_target', '{\"text\":\"Fix\"}', 'r', 'pending', '', '', '', '2026-11-16T09:02:00Z')"
+    ],
+    "now": "2026-11-16T10:00:00Z",
+    "call": {
+      "request_id": "00000000-0000-4000-8000-000000000060",
+      "target": "a3",
+      "verb": "approval",
+      "params": {
+        "approval_verb": "approve_all",
+        "items": [
+          {
+            "id": 3,
+            "args_sha256": "x3"
+          }
+        ]
+      }
+    },
+    "swift": null,
+    "expect": {
+      "status": "refused",
+      "code": "unsupported",
+      "sentence": "Couldn't approve them all: this card doesn't offer that here.",
+      "rows": {
+        "agent_actions": [
+          {
+            "id": 1,
+            "status": "pending"
+          },
+          {
+            "id": 2,
+            "status": "pending"
+          },
+          {
+            "id": 3,
+            "status": "pending"
+          }
+        ]
+      }
+    }
   }
 ]
