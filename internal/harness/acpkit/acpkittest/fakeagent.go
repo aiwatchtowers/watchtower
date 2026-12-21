@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -36,21 +37,19 @@ func Main(scenario string) {
 	os.Exit(0)
 }
 
-// Tether ends this process with the test that it belongs to. A process that the
-// test starts with the environment of a Fake, and that is no fake, calls it
-// itself.
+// Tether ends this process with the test that it belongs to: it exits, and
+// nothing else, once the test holds the lock or its files are gone. A process
+// that the test starts with the environment of a Fake, and that is no fake,
+// calls it itself.
 func Tether() {
 	life, err := os.Open(filepath.Join(os.Getenv(envDir), lifeFile))
 	if err != nil {
-		panic(err) // the test is over
+		os.Exit(1) // the test is over and took its files; nothing to say
 	}
 	go func() {
 		for syscall.Flock(int(life.Fd()), syscall.LOCK_SH) == syscall.EINTR {
 		}
 		runtime.KeepAlive(life)
-		if syscall.Getpgrp() == os.Getpid() {
-			_ = syscall.Kill(0, syscall.SIGKILL) // the group this process leads
-		}
 		os.Exit(1)
 	}()
 }
@@ -78,9 +77,11 @@ func outlive() {
 const grandchild = "a grandchild"
 
 func runGrandchild() {
-	fmt.Fprintf(report(), "grandchild %d\n", os.Getpid())
+	fifo := report()
+	fmt.Fprintf(fifo, "grandchild %d\n", os.Getpid())
 	os.NewFile(3, "ready").Close()
 	outlive()
+	runtime.KeepAlive(fifo) // its finalizer would close the report, and the test would see the end of the agent
 }
 
 func spawnGrandchild(newSession bool) {
@@ -160,6 +161,11 @@ type inbound struct {
 			Text string `json:"text"`
 		} `json:"prompt"`
 	} `json:"params"`
+	Result struct { // of the host's answer to a request
+		Outcome struct {
+			OptionID string `json:"optionId"`
+		} `json:"outcome"`
+	} `json:"result"`
 
 	line string
 }
@@ -206,11 +212,11 @@ func (a *fakeAgent) play(m inbound, steps []string) {
 			a.send(`{"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":%q,"toolCall":%s,"options":[`+
 				`{"optionId":"once","kind":"allow_once","name":"Allow once"},{"optionId":"always","kind":"allow_always","name":"Always allow"},`+
 				`{"optionId":"reject","kind":"reject_once","name":"Reject"}]}}`, m.Params.SessionID, rest)
-			line := ""
-			for !strings.Contains(line, `"id":0,`) {
-				line = a.receive().line
+			var reply inbound
+			for string(reply.ID) != "0" {
+				reply = a.receive()
 			}
-			if strings.Contains(line, `"optionId":"once"`) {
+			if reply.Result.Outcome.OptionID == "once" {
 				a.play(m, permitted)
 			} else {
 				a.play(m, declined)
@@ -255,8 +261,31 @@ func (a *fakeAgent) options() string {
 	return "[" + strings.Join(all, ",") + "]"
 }
 
+// oddities are the words that has asks for, all of them: a scenario with
+// another word is a typo, and fails at once.
+var oddities = []string{
+	"ok", "boolid", "burst", "child", "closesstdout", "cutoff", "deaf", "dies", "dropsmode", "endless", "eof",
+	"escaped", "garbage", "grandchild", "hangsup", "hasty", "intrusive", "lastanswer", "lasterror", "noanswer",
+	"nofiles", "nohttp", "noimage", "nooptions", "noresult", "notrpc", "nullid", "nulloptions", "oddid",
+	"respelled", "rpcerror", "silent", "silentsession", "stderr", "stuckoptions", "talkative", "v2",
+}
+
+// checkScenario panics for a scenario that is neither one of turns nor a "+"
+// list of oddities.
+func checkScenario(scenario string) {
+	if _, ok := turns[scenario]; ok {
+		return
+	}
+	for word := range strings.SplitSeq(scenario, "+") {
+		if !slices.Contains(oddities, word) {
+			panic(fmt.Sprintf("acpkittest: unknown word %q in the scenario %q", word, scenario))
+		}
+	}
+}
+
 // runAgent serves scenario, a "+" list of oddities, until its stdin ends.
 func runAgent(scenario string) {
+	checkScenario(scenario)
 	a := &fakeAgent{scenario: scenario, in: bufio.NewReader(os.Stdin), fifo: report(), mode: "build", model: "small", effort: "low", usr1: make(chan os.Signal, 1)}
 	signal.Notify(a.usr1, syscall.SIGUSR1)
 	fmt.Fprintf(a.fifo, "agent %d\n", os.Getpid())

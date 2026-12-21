@@ -2,12 +2,17 @@ package acpkittest
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 )
@@ -160,5 +165,91 @@ func TestACPKitTestStaysInTests(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// The only process of a fake opens the report and dies before it writes a line:
+// the test reads the end all the same, instead of waiting for the next one.
+func TestACPKitTestReportEndsWithoutALine(t *testing.T) {
+	f := New(t)
+	w, err := os.OpenFile(filepath.Join(f.dir, reportFile), os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	for line := range f.Lines {
+		t.Errorf("line %q", line)
+	}
+}
+
+// The cleanup of a test returns once every process that holds the report is
+// gone, not before. The one here is no process: it holds the report and ends
+// when it gets the lock, and says so before it lets go. Whoever does not wait
+// sees it too early, which is a race, so the check is as likely to catch that as
+// the scheduler lets it.
+func TestACPKitTestCleanupWaitsForTheFakes(t *testing.T) {
+	var ended atomic.Bool
+	t.Cleanup(func() { // after the one of the Fake
+		if !ended.Load() {
+			t.Error("the cleanup returned while a holder of the report was still there")
+		}
+	})
+	f := New(t)
+	life, err := os.Open(filepath.Join(f.dir, lifeFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	holding := make(chan struct{})
+	go func() {
+		defer life.Close()
+		report, err := os.OpenFile(filepath.Join(f.dir, reportFile), os.O_WRONLY, 0)
+		if err != nil {
+			panic(err)
+		}
+		close(holding)
+		_ = syscall.Flock(int(life.Fd()), syscall.LOCK_SH)
+		for range 100000 {
+			_ = syscall.Getppid() // some work, as a process has before it ends
+		}
+		ended.Store(true)
+		_ = report.Close()
+	}()
+	<-holding
+}
+
+// A scenario with a word that no fake knows is not one that quietly does
+// nothing: it panics and says which.
+func TestACPKitTestUnknownScenarioWord(t *testing.T) {
+	for scenario, word := range map[string]string{"permision": "permision", "grandchild+escapd": "escapd", "text+deaf": "text", "+deaf": ""} {
+		cmd := exec.Command(self())
+		cmd.Env = append(os.Environ(), EnvScenario+"="+scenario)
+		out, err := cmd.CombinedOutput()
+		if !errors.As(err, new(*exec.ExitError)) || !strings.Contains(string(out), `unknown word "`+word+`" in the scenario "`+scenario+`"`) {
+			t.Errorf("%s: %v, %q", scenario, err, out)
+		}
+	}
+}
+
+// The words that the fake asks for are all known.
+func TestACPKitTestOdditiesAreComplete(t *testing.T) {
+	src, err := os.ReadFile("fakeagent.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range regexp.MustCompile(`has\("(\w+)"\)`).FindAllStringSubmatch(string(src), -1) {
+		if !slices.Contains(oddities, m[1]) {
+			t.Errorf("has(%q) is no word of oddities", m[1])
+		}
+	}
+}
+
+// Only a test is left to see that an unknown file is no reason for a trace: its
+// fake exits at once and says nothing.
+func TestACPKitTestFakeOfAFinishedTestIsQuiet(t *testing.T) {
+	cmd := exec.Command(self())
+	cmd.Env = append(os.Environ(), EnvScenario+"=ok", envDir+"="+filepath.Join(t.TempDir(), "gone"))
+	out, err := cmd.CombinedOutput()
+	if !errors.As(err, new(*exec.ExitError)) || len(out) > 0 {
+		t.Errorf("fake = %v, %q", err, out)
 	}
 }

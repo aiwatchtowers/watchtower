@@ -10,10 +10,10 @@
 //
 // No fake outlives the test process. Each one, the grandchild too, waits for a
 // file lock (life) that the test process holds. It gets the lock in t.Cleanup,
-// or when the process dies, however that happens, and then kills the process
-// group it leads. Whoever starts the fake makes that group (acpkit
-// does) and kills it first in the normal case; a fake in somebody else's group
-// ends only itself.
+// or when the process dies, however that happens, and then ends itself. Only
+// itself: it never signals a group, so no process of anybody else can be hit.
+// Whoever starts the fake kills its group first in the normal case (acpkit
+// does).
 package acpkittest
 
 import (
@@ -39,8 +39,11 @@ const (
 )
 
 // Command is the command line of a fake agent that plays scenario (see Main).
-// It can run any number of times, with any environment and more arguments. When
-// the test ends, every process of it does too, and is waited for.
+// It can run any number of times, with any environment and more arguments. The
+// caller starts it and must Wait for it: when the test ends, every process of
+// it ends too, and the cleanup waits until each that has opened its report is
+// gone, but it cannot reap them. One that has not opened it yet ends quietly
+// at its start, with no wait.
 func Command(t *testing.T, scenario string) []string {
 	t.Helper()
 	f := newFake(t, true)
@@ -55,7 +58,8 @@ func Command(t *testing.T, scenario string) []string {
 type Fake struct {
 	// Lines are "agent <pid>" and "grandchild <pid>" at the start of each, and
 	// "got <line>" for all the agent reads. It is closed once the processes of
-	// the first run are gone. A full channel holds the agent up.
+	// the first run are gone; also when the only one dies before it writes a
+	// line. A full channel holds the agent up.
 	Lines <-chan string
 
 	dir string
@@ -84,13 +88,24 @@ func newFake(t *testing.T, again bool) *Fake {
 	if err := syscall.Mkfifo(filepath.Join(dir, reportFile), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// No EOF before a fake has the report open. O_RDWR does not wait for one.
-	ours := open(reportFile, os.O_RDWR)
-	report := open(reportFile, os.O_RDONLY)
+	// A run after a run must not end the report: ours is a writer until the
+	// cleanup. Otherwise the reader waits for the first writer, and then for
+	// the end of all of them.
+	var ours *os.File
+	if again {
+		ours = open(reportFile, os.O_RDWR)
+	}
 
 	lines := make(chan string, 1024)
+	opened := make(chan struct{})
 	go func() {
 		defer close(lines)
+		report, err := os.OpenFile(filepath.Join(dir, reportFile), os.O_RDONLY, 0)
+		close(opened)
+		if err != nil {
+			t.Error(err)
+			return
+		}
 		defer report.Close()
 		r := bufio.NewReader(report)
 		for {
@@ -98,15 +113,20 @@ func newFake(t *testing.T, again bool) *Fake {
 			if err != nil {
 				return
 			}
-			if !again {
-				_ = ours.Close()
-			}
 			lines <- strings.TrimSuffix(line, "\n")
 		}
 	}()
 	t.Cleanup(func() {
 		_ = life.Close()
-		_ = ours.Close()
+		// A reader that waits for a writer gets one that leaves at once: no
+		// fake is coming, or none that opens the report any more.
+		if w, err := os.OpenFile(filepath.Join(dir, reportFile), os.O_RDWR, 0); err == nil {
+			<-opened
+			_ = w.Close()
+		}
+		if ours != nil {
+			_ = ours.Close()
+		}
 		for range lines { //nolint:revive // until every fake is gone
 		}
 	})

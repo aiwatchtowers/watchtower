@@ -48,6 +48,6 @@ var (
 	}
 	declined = []string{
 		shellDone + `,"status":"failed","content":[{"type":"content","content":{"type":"text","text":"The user declined this tool call"}}],"rawOutput":{"metadata":{},"error":"The user declined this tool call"}}`,
-		`answer {"stopReason":"cancelled","_meta":{}}`,
+		`answer {"stopReason":"cancelled","usage":{"inputTokens":3771,"outputTokens":46,"totalTokens":4858,"thoughtTokens":17,"cachedReadTokens":1024},"_meta":{}}`,
 	}
 )

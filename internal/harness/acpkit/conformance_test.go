@@ -3,6 +3,8 @@ package acpkit
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 
 	"watchtower/internal/ai"
@@ -29,6 +31,7 @@ func TestACPKitConformance(t *testing.T) {
 		cancel   bool // after the first chunk, and the grace is over at once
 		chunks   []string
 		stop     string // reason
+		child    bool   // the agent reports a process of its own group
 		usage    string
 		update   string
 		err      func(*testing.T, error) // nil: none
@@ -44,6 +47,7 @@ func TestACPKitConformance(t *testing.T) {
 		},
 		{
 			scenario: "permission", name: "permission without a gate", stop: "cancelled",
+			usage:  `{"inputTokens":3771,"outputTokens":46,"totalTokens":4858,"thoughtTokens":17,"cachedReadTokens":1024}`,
 			chunks: []string{"|", shell, "-call-1:shell:false:The user declined this tool call"},
 		},
 		{
@@ -58,7 +62,7 @@ func TestACPKitConformance(t *testing.T) {
 				t.Errorf("Prompt = %v, want the end of ctx", err)
 			}
 		}},
-		{scenario: "grandchild", chunks: []string{"Hello"}, stop: "end_turn"},
+		{scenario: "grandchild", chunks: []string{"Hello"}, stop: "end_turn", child: true},
 	} {
 		if row.name == "" {
 			row.name = row.scenario
@@ -102,11 +106,22 @@ func TestACPKitConformance(t *testing.T) {
 				t.Errorf("Prompt = %v", e.err)
 			}
 
+			if row.cancel {
+				// The cancel went unheeded and the Conn ends the agent by itself;
+				// Close would signal the group too and hide that it did not.
+				<-c.done
+				if signalled != c.cmd.Process.Pid {
+					t.Errorf("before Close the group signalled is %d, want the agent's, %d", signalled, c.cmd.Process.Pid)
+				}
+			}
 			_ = c.Close() // tells of the crash again
 			if signalled != c.cmd.Process.Pid {
 				t.Errorf("the group signalled is %d, want the agent's, %d", signalled, c.cmd.Process.Pid)
 			}
-			w.gone()
+			reported := w.gone()
+			if row.child != slices.ContainsFunc(reported, func(line string) bool { return strings.HasPrefix(line, "grandchild ") }) {
+				t.Errorf("report = %q, want a grandchild: %v", reported, row.child)
+			}
 		})
 	}
 }
