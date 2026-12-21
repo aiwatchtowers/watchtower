@@ -68,9 +68,11 @@ cd "$ROOT"
 # profiles are merged into the one percentage the gate checks. internal/db
 # runs the same way (DB_SHARDS) when one process runs it all; it is CPU-bound
 # on a 4-vCPU runner (316 s alone, 233 s as three slices on one, 2026-11-10),
-# hence SPREAD_PKG across the shards.
+# hence SPREAD_PKG across the shards. Six cmd slices, not four: on the Mac
+# runners beside other work a fourth took 800-1 200 s (2026-12-21), up to the
+# 20 min -timeout below, against ~260 s on a quiet one.
 CMD_PKG=watchtower/cmd
-CMD_SHARDS="${CMD_SHARDS:-4}"
+CMD_SHARDS="${CMD_SHARDS:-6}"
 SPREAD_PKG=watchtower/internal/db
 DB_SHARDS="${DB_SHARDS:-3}"
 
@@ -113,7 +115,7 @@ else
 # CI seconds per package (go-test log, 2026-11-18, the unsharded run on the
 # owner's Mac runner, GOMAXPROCS=8: "ok <pkg> <s>s"; packages under 15 s take
 # the default, their median rounded up). CMD_WEIGHT is cmd's share in the same
-# units: the seconds of its CMD_SHARDS (4) slices added up (4 x ~260 s, the
+# units: the seconds of its slices added up (4 x ~260 s when it ran as four, the
 # way the other packages' seconds add up as they share -p). Only the balance
 # hangs on it. It is the heaviest, so shard 1, alone there (2026-11-19 on the
 # Mac: ~250 s of test step in each of the three shards).
