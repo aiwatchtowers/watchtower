@@ -140,12 +140,12 @@ func (s *Session) Prompt(ctx context.Context, blocks []ContentBlock, out chan<- 
 		var to chan<- ai.StreamChunk
 		var next ai.StreamChunk
 		var more <-chan struct{}
+		if over && hurry && giveUp == nil {
+			giveUp = c.after(c.grace) // also for a backlog that makes no chunks
+		}
 		switch {
 		case len(st.chunks) > 0:
 			to, next = out, st.chunks[0]
-			if over && hurry && giveUp == nil {
-				giveUp = c.after(c.grace)
-			}
 		case !over || c.waiting(t):
 			more = t.more
 		case !closed:
@@ -213,7 +213,12 @@ func (c *Conn) result(ctx context.Context, t *turn, p *pending, raw json.RawMess
 	case ctxErr != nil && (lost || t.late):
 		err = promptError(errors.Join(ctxErr, err))
 	case lost && err == nil:
-		err = promptError(context.Cause(c.life))
+		// The ctx error and the cause, as on the other paths; Close alone is ErrClosed.
+		cause := context.Cause(c.life)
+		if e := c.life.Err(); !errors.Is(cause, e) && !errors.Is(cause, ErrClosed) {
+			cause = errors.Join(e, cause)
+		}
+		err = promptError(cause)
 	}
 	return res, err
 }

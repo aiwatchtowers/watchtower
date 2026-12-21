@@ -101,6 +101,9 @@ func (e *RPCError) Error() string { return fmt.Sprintf("acp error %d: %s", e.Cod
 // is SIGKILLed nothing here runs: the agent then only sees its stdin end
 // (no other process holds the write end, it is close-on-exec), and a child
 // of the agent that ignores that outlives it.
+//
+// The caller always calls Close, also after the agent is gone: Close is what
+// releases the Conn's context, a child of the ctx of Start.
 type Conn struct {
 	cmd    *exec.Cmd
 	stdin  *os.File
@@ -155,7 +158,8 @@ type pending struct {
 // Start runs the agent and shakes hands. ctx is the whole life of the
 // process, not only of the handshake: its end closes the Conn. Nothing else
 // bounds the handshake, so a caller that will not wait for a silent agent
-// cancels ctx.
+// cancels ctx. The caller must call Close on the Conn it gets, also after the
+// agent is gone: only Close releases the context the Conn derives from ctx.
 func Start(ctx context.Context, s Spec) (*Conn, error) {
 	c := newConn(s)
 	if err := c.run(ctx, s); err != nil {

@@ -365,7 +365,7 @@ func TestACPKitPromptBurst(t *testing.T) {
 
 // expire replaces the waits of Prompt: the test ends the one it receives.
 func expire(c *Conn) <-chan chan time.Time {
-	waits := make(chan chan time.Time)
+	waits := make(chan chan time.Time, 4) // a wait the test does not take must not hold Prompt up
 	c.after = func(time.Duration) <-chan time.Time {
 		over := make(chan time.Time)
 		waits <- over
@@ -490,28 +490,58 @@ func TestACPKitConsumerStopsReading(t *testing.T) {
 		}
 	})
 	// The end of the agent alone ends nothing.
-	for name, want := range map[string]error{"the host closes after the agent's exit": ErrClosed, "the ctx of Start ends after it": context.Canceled} {
+	custom := errors.New("the host went away")
+	for name, want := range map[string][]error{"the host closes after the agent's exit": {ErrClosed}, "the ctx of Start ends after it": {context.Canceled, custom}} {
 		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
 			c, err := Start(ctx, newWatch(t).spec("ok"))
 			if err != nil {
 				t.Fatal(err)
 			}
+			t.Cleanup(func() { _ = c.Close() })
 			waits := expire(c)
 			_, end := begin(t.Context(), session(t, c), script(say("a"), say("b"), endTurn, "exit 0"))
 			<-c.done
 			spinUntil(func() bool { return inFlight(c) == 0 })
-			if errors.Is(want, ErrClosed) {
+			if errors.Is(want[0], ErrClosed) {
 				_ = c.Close()
 			} else {
-				cancel()
+				cancel(custom)
 			}
 			close(<-waits)
-			if e := <-end; !errors.Is(e.err, want) || errors.Is(e.err, ErrCrashed) {
-				t.Errorf("Prompt = %v, want %v", e.err, want)
+			e := <-end
+			for _, w := range want {
+				if !errors.Is(e.err, w) {
+					t.Errorf("Prompt = %v, want %v", e.err, w)
+				}
+			}
+			if errors.Is(e.err, ErrCrashed) {
+				t.Errorf("Prompt = %v, the agent's end is not the reason", e.err)
 			}
 		})
+	}
+}
+
+// The consumer's Grace begins when the turn is over and ctx has ended, also
+// when what is left makes no chunk to wait on.
+func TestACPKitGraceForABacklogWithoutChunks(t *testing.T) {
+	w := newWatch(t)
+	c := start(t, w, "ok")
+	var waits atomic.Int32
+	c.after = func(time.Duration) <-chan time.Time {
+		waits.Add(1)
+		return make(chan time.Time) // never ends
+	}
+	thought := `{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"hm"}}`
+	ctx, cancel := context.WithCancel(t.Context())
+	_, end := begin(ctx, session(t, c), script("await session/cancel", thought, thought, `answer {"stopReason":"cancelled"}`))
+	w.until("session/prompt")
+	cancel()
+	<-end
+	// One wait for the agent's answer to the cancel, one for the consumer.
+	if n := waits.Load(); n != 2 {
+		t.Errorf("%d waits began, want 2", n)
 	}
 }
 
@@ -574,7 +604,7 @@ func TestACPKitUpdateBeforeThePrompt(t *testing.T) {
 	c := start(t, w, "ok")
 	s, s2, s3 := session(t, c), session(t, c), session(t, c)
 	late := `raw {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":` + say("late") + `}}`
-	begin(t.Context(), s3, script("signal", late, "exit 0"))
+	begin(t.Context(), s3, script("signal", late, "signal", "exit 0"))
 	w.until("session/prompt")
 	begin(t.Context(), s2, script(strings.Repeat("x", 1<<20)))
 	spinUntil(func() bool { return inFlight(c) == 2 }) // its write holds up the next one
@@ -584,6 +614,12 @@ func TestACPKitUpdateBeforeThePrompt(t *testing.T) {
 		defer c.mu.Unlock()
 		return c.turns["s"] != nil
 	})
+	if err := syscall.Kill(w.agent, syscall.SIGUSR1); err != nil {
+		t.Fatal(err)
+	}
+	// The agent stays up until the update is handled: its exit would free
+	// the blocked write, and s's request with it.
+	spinUntil(func() bool { return c.Ignored() > 0 })
 	if err := syscall.Kill(w.agent, syscall.SIGUSR1); err != nil {
 		t.Fatal(err)
 	}
