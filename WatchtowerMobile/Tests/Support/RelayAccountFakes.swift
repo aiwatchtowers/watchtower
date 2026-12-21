@@ -303,26 +303,33 @@ final class AccountBed {
     let relay: SharedRelaySession
     let store = FakeSubscriptionStore()
     let defaults: UserDefaults
+    private let keychain: any KeychainBackend
     var targets: [FakeLapseTarget] = []
     private var sink: AsyncStream<HostedRelayEvent>.Continuation?
     /// Times the events stream was asked for.
     private(set) var eventStreams = 0
     /// `hasIdentity` throws, as on a locked Keychain at launch.
     var identityLocked = false
+    /// The center's flags belong to the relay (as in the app). Off, a test plants flags with no relay named.
+    var boundToOrigin = false
 
     private struct KeychainLocked: Error {}
 
-    init(sharing other: AccountBed? = nil) {
-        let clock = other?.clock ?? ManualRelayClock(now: Date())
+    /// `movedFrom`: the same phone (Keychain, defaults) in a build that talks to another relay (#3357).
+    init(sharing other: AccountBed? = nil, movedFrom old: AccountBed? = nil) {
+        let clock = other?.clock ?? old?.clock ?? ManualRelayClock(now: Date())
         self.clock = clock
-        fake = other?.fake ?? FakeHostedRelay(attest: .off, clock: clock)
+        fake = other?.fake ?? FakeHostedRelay(
+            origin: old == nil ? "https://relay.example.com" : "https://production.example.com", attest: .off, clock: clock)
+        let keychain = old?.keychain ?? InMemoryKeychainBackend()
+        self.keychain = keychain
         let http = SubmitGateHTTP(inner: fake.http)
         self.http = http
         let parts = RelayParts(
-            attest: attest, keychain: InMemoryKeychainBackend(), keychainGroup: nil, http: http, sockets: fake.sockets, clock: clock
+            attest: attest, keychain: keychain, keychainGroup: nil, http: http, sockets: fake.sockets, clock: clock
         )
         relay = SharedRelaySession(config: RelayConfig.parse(fake.origin)) { parts }
-        defaults = UserDefaults(suiteName: "relay-account-\(UUID().uuidString)") ?? .standard
+        defaults = old?.defaults ?? UserDefaults(suiteName: "relay-account-\(UUID().uuidString)") ?? .standard
     }
 
     /// A center over this phone. A new one is a relaunch: its refused set and its state start empty.
@@ -334,7 +341,7 @@ final class AccountBed {
             if self?.identityLocked == true { throw KeychainLocked() }
             return try live.hasIdentity()
         }
-        let link = RelayAccountLink(hasIdentity: hasIdentity, account: live.account) { [weak self] in
+        let link = RelayAccountLink(origin: boundToOrigin ? live.origin : nil, hasIdentity: hasIdentity, account: live.account) { [weak self] in
             self?.eventStreams += 1
             return stream
         }
