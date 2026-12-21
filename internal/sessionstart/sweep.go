@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"watchtower/internal/db"
-	"watchtower/internal/fsutil"
 )
 
 // LiveRows is the rows whose launch runs on the session host (Port.Runs).
@@ -144,7 +143,7 @@ func sessionDirs(ctx context.Context, d *db.DB, workspace string, only []int64, 
 		if _, running := runs[row]; running {
 			continue
 		}
-		ok, err := removeSessionDir(root, dir, row)
+		ok, err := removeSessionDir(root, row)
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -156,23 +155,32 @@ func sessionDirs(ctx context.Context, d *db.DB, workspace string, only []int64, 
 }
 
 // removeSessionDir removes gone row's folder when no launch holds its lock.
-func removeSessionDir(root *os.Root, dir string, row int64) (bool, error) {
+func removeSessionDir(root *os.Root, row int64) (bool, error) {
 	name := strconv.FormatInt(row, 10)
 	lock := filepath.Join(name, "prepare.lock")
 	if info, err := root.Lstat(lock); err == nil && info.Mode()&fs.ModeSymlink != 0 {
 		_ = root.Remove(lock) // no launch holds a link
 	}
-	// Made here without following a link, so the shared TryLockFile below
-	// opens our own file, never one a link names.
+	// Opened without following a link, and that same descriptor is locked:
+	// a link put there after the open is never what the lock is taken on.
 	f, err := root.OpenFile(lock, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return false, fmt.Errorf("the lock of session %d: %w", row, err)
 	}
-	_ = f.Close()
-	unlock, ok, err := fsutil.TryLockFile(filepath.Join(dir, lock))
-	if err != nil || !ok {
-		return false, err
+	defer func() { _ = f.Close() }()
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if !errors.Is(err, syscall.EINTR) {
+			break
+		}
 	}
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return false, nil // a launch holds it
+	}
+	if err != nil {
+		return false, fmt.Errorf("locking the folder of session %d: %w", row, err)
+	}
+	unlock := func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }
 	defer unlock()
 	if err := root.RemoveAll(name); err != nil {
 		return false, fmt.Errorf("removing the folder of session %d: %w", row, err)

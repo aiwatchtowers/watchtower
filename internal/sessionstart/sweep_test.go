@@ -231,15 +231,23 @@ func TestSessionDirs_RowsReadBeforeTheRuns(t *testing.T) {
 	ws := filepath.Dir(w.dbPath)
 	row := w.existingSession(w.target("Starting"))
 	require.NoError(t, os.MkdirAll(filepath.Join(w.sessionDir(row), "opencode"), 0o700))
+	// An already-orphaned folder, so the sweep has a gone row and reads the
+	// host at all.
+	const orphan = 9001
+	require.NoError(t, os.MkdirAll(w.sessionDir(orphan), 0o700))
+	called := false
 	live := func(context.Context) (map[int64]time.Time, error) {
+		called = true
 		_, err := w.db.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, row)
 		require.NoError(t, err)
 		return noRuns(context.Background())
 	}
 	n, err := SweepSessionDirs(context.Background(), w.db, ws, live)
 	require.NoError(t, err)
-	assert.Zero(t, n)
+	require.True(t, called, "the host was read")
+	assert.Equal(t, 1, n)
 	assert.DirExists(t, w.sessionDir(row), "left for the next sweep")
+	assert.NoDirExists(t, filepath.Dir(w.sessionDir(orphan)), "only the orphan goes")
 }
 
 // A host that accepts and never answers gives up after HostRunsTimeout:

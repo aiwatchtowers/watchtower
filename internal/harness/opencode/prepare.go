@@ -64,16 +64,9 @@ func (module) PrepareSession(ctx context.Context, s harness.PrepareInput) ([]str
 	if info, lerr := os.Lstat(lock); lerr == nil && info.Mode()&fs.ModeSymlink != 0 {
 		_ = os.Remove(lock) // never ours
 	}
-	// The lock file is made here without following a link, so the shared
-	// LockFile below opens our own file, never one a link names.
-	lf, err := os.OpenFile(lock, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	unlock, err := lockNoFollow(lockCtx, lock)
 	if err != nil {
-		return nil, fmt.Errorf("opencode session: the launch lock: %w", errClean(err))
-	}
-	_ = lf.Close()
-	unlock, err := fsutil.LockFile(lockCtx, lock)
-	if err != nil {
-		return nil, fmt.Errorf("opencode session: waiting for another launch of it: %w", errClean(err))
+		return nil, err
 	}
 	defer unlock()
 	dir = filepath.Join(dir, bareName)
@@ -89,6 +82,39 @@ func (module) PrepareSession(ctx context.Context, s harness.PrepareInput) ([]str
 		env = append(env, harness.LaunchNoticeEnv+"="+strings.Join(notices, " "))
 	}
 	return env, nil
+}
+
+// lockPoll is how often lockNoFollow tries the lock another launch holds.
+const lockPoll = 25 * time.Millisecond
+
+// lockNoFollow takes the exclusive flock on the file it opens at path
+// without following a link: the descriptor checked is the one locked, so a
+// link put there after the check is never what the lock is taken on. It
+// waits for another holder until ctx ends.
+func lockNoFollow(ctx context.Context, path string) (func(), error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("opencode session: the launch lock: %w", errClean(err))
+	}
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() {
+				_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+				_ = f.Close()
+			}, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			_ = f.Close()
+			return nil, fmt.Errorf("opencode session: the launch lock: %w", errClean(err))
+		}
+		select {
+		case <-ctx.Done():
+			_ = f.Close()
+			return nil, fmt.Errorf("opencode session: waiting for another launch of it: %w", ctx.Err())
+		case <-time.After(lockPoll):
+		}
+	}
 }
 
 // writeSessionFiles writes dir's content, under the session's lock.
