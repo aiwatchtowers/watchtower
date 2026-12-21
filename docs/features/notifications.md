@@ -191,8 +191,9 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
   is a `PhoneCount` (`unread`, `known(n)`, `unknown`): a failed count is unknown, never zero. The store also stamps
   the Mac's zone: when a good `notifications.get` answers a `quiet_tz` other than `TimeZone.current`, and on
   `NSSystemTimeZoneDidChange` (observed while the store runs, stopped by `stop()`), it sends `set_settings` with only
-  `quiet_tz`; each zone goes once per run, and a stamp that did not land is logged, not retried (an unsigned dev
-  build's socket refuses the Mac's writes: the stamp fails open, one log line). Saving quiet hours on the screen
+  `quiet_tz`; a zone that landed is not sent again in the run, and a stamp that did not land (the hub unreachable,
+  or an unsigned dev build's socket refusing the Mac's writes) fails open and is tried again on the next pass (the
+  60 s backstop, a watch re-read, a zone change), logged once per run of failures for that zone. Saving quiet hours on the screen
   carries the zone too, so a fresh install stamps at once. The app wires the
   importer (first, so its overlay is in place before the store's first read), the store and the emitter through one
   call, `NotificationRoutesLauncher.start`; a second start stops the previous importer.
