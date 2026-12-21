@@ -120,8 +120,8 @@ func prepareLaunchRow(ctx context.Context, cfg *config.Config, bin, agent string
 	if row.Kind != agent || row.WorkbenchID.Int64 != workbenchID {
 		return nil, fmt.Errorf("terminal session %d is not a %s session of workbench %d", rowID, agent, workbenchID)
 	}
-	return sessionstart.PrepareSession(ctx, agent, harness.PrepareInput{Workspace: filepath.Dir(cfg.DBPath()), Row: rowID, //nolint:wrapcheck // says what failed
-		SessionID: row.AgentSessionID.String, Folder: row.FolderPath, HookBinary: bin}, workbenchID)
+	return sessionstart.PrepareSession(ctx, agent, row.FolderPath, harness.PrepareInput{Workspace: filepath.Dir(cfg.DBPath()), Row: rowID, //nolint:wrapcheck // says what failed
+		SessionID: row.AgentSessionID.String, HookBinary: bin, LoginEnv: loginShellEnv}, workbenchID)
 }
 
 var (

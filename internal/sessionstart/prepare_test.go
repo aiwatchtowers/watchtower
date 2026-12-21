@@ -2,6 +2,7 @@ package sessionstart
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/providers/caps"
 	"watchtower/internal/sessionhost"
+	"watchtower/internal/workbenchfolders"
 )
 
 // preparedDeps are deps of a start of an agent with session files of its own.
@@ -61,16 +63,32 @@ func TestStartPreparesTheSession(t *testing.T) {
 	w := newWorld(t)
 	d := w.preparedDeps()
 	tid := w.target("Ship it")
+	// The owner's config folder is named in the login profile only.
+	owner := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(owner, "opencode.json"), []byte(`{"model":"acme/m1"}`), 0o600))
+	d.LoginEnv = func() map[string]string { return map[string]string{"OPENCODE_CONFIG_DIR": owner} }
 	res, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
 	require.NoError(t, err)
 	id := w.row(res.SessionID).claudeID
 	require.True(t, harness.ValidSessionID(opencode.ID, id), id)
 	require.False(t, IsValidSessionID(id))
+	// Watchtower's skills in the folder are read even when OpenCode's
+	// .claude compat is off; a missing skills folder is left out.
+	skills := filepath.Join(w.row(res.SessionID).folder, ".claude", "skills")
+	require.NoError(t, os.MkdirAll(skills, 0o755))
 
 	require.NoError(t, Finish(context.Background(), d, res.SessionID, "folder", "", false))
 	info := w.launched(res.SessionID)
 	dir := w.sessionDir(res.SessionID)
-	assert.FileExists(t, filepath.Join(dir, "opencode.json"))
+	var cfg struct {
+		Model  string   `json:"model"`
+		Skills []string `json:"skills"`
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "opencode.json"))
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(data, &cfg))
+	assert.Equal(t, "acme/m1", cfg.Model)
+	assert.Equal(t, []string{skills}, cfg.Skills)
 	assert.Equal(t, dir+"\n"+id, w.stubFile("env", res.SessionID))
 	assert.Equal(t, "--standalone\n-s\n"+id+"\n-p\n"+WorkOnPrompt(tid, false, true), w.stubFile("argv", res.SessionID))
 	assert.Equal(t, id, w.row(res.SessionID).claudeID)
@@ -123,11 +141,11 @@ func TestPrepareSessionBesideAStart(t *testing.T) {
 	res, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it")), Place: "folder"})
 	require.NoError(t, err)
 	r := w.row(res.SessionID)
-	in := harness.PrepareInput{Workspace: filepath.Dir(w.dbPath), Row: res.SessionID, SessionID: r.claudeID, Folder: r.folder, HookBinary: d.CLIPath}
+	in := harness.PrepareInput{Workspace: filepath.Dir(w.dbPath), Row: res.SessionID, SessionID: r.claudeID, HookBinary: d.CLIPath}
 	var wg sync.WaitGroup
 	errs := make([]error, 4)
 	for i := range errs {
-		wg.Go(func() { _, errs[i] = PrepareSession(context.Background(), r.kind, in, w.wb) })
+		wg.Go(func() { _, errs[i] = PrepareSession(context.Background(), r.kind, r.folder, in, w.wb) })
 	}
 	finish := Finish(context.Background(), d, res.SessionID, "folder", "", false)
 	wg.Wait()
@@ -151,7 +169,7 @@ func TestPrepareSessionBesideAStart(t *testing.T) {
 func TestPrepareSession_NothingForTheOthers(t *testing.T) {
 	ws := t.TempDir()
 	for _, agent := range []string{"", "shell", "claude", "codex"} {
-		env, err := PrepareSession(t.Context(), agent, harness.PrepareInput{Workspace: ws, Row: 1}, 1)
+		env, err := PrepareSession(t.Context(), agent, ws, harness.PrepareInput{Workspace: ws, Row: 1}, 1)
 		require.NoError(t, err, agent)
 		assert.Empty(t, env, agent)
 	}
@@ -172,4 +190,31 @@ func TestStartRefusesAnUnknownProvider(t *testing.T) {
 	var n int
 	require.NoError(t, w.db.QueryRow(`SELECT count(*) FROM terminal_sessions`).Scan(&n))
 	assert.Zero(t, n)
+}
+
+// A start Watchman makes never runs an agent whose tool calls nothing checks
+// against its limits: refused before the row exists, the agent named, and no
+// other agent picked, whether it was asked for by name or is the default. The
+// same start by the owner runs.
+func TestWatchmanStartRefusesAnUnguardedAgent(t *testing.T) {
+	w := newWorld(t)
+	d := w.preparedDeps()
+	watchman := WithWatchmanStart(context.Background())
+	for _, agent := range []string{"", string(opencode.ID)} {
+		_, err := Begin(watchman, d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it " + agent)), Agent: agent, Place: "folder"})
+		var refusal *workbenchfolders.Refusal
+		require.ErrorAs(t, err, &refusal, agent)
+		assert.Equal(t, CodeAgentUnguarded, refusal.Code)
+		assert.Contains(t, err.Error(), "OpenCode")
+	}
+	var n int
+	require.NoError(t, w.db.QueryRow(`SELECT count(*) FROM terminal_sessions`).Scan(&n))
+	assert.Zero(t, n)
+	assert.NoDirExists(t, filepath.Join(filepath.Dir(w.dbPath), "sessions"))
+
+	res, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("By hand")), Place: "folder"})
+	require.NoError(t, err)
+	assert.Equal(t, string(opencode.ID), w.row(res.SessionID).kind)
+	assert.False(t, IsWatchmanStart(context.Background()))
+	assert.True(t, IsWatchmanStart(watchman))
 }

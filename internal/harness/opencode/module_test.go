@@ -79,7 +79,7 @@ func TestOpenCodeLaunchCommand(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "it's here")
 	require.NoError(t, os.Mkdir(dir, 0o755))
 	bin := filepath.Join(dir, "opencode")
-	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nprintf '[%s]' \"$@\"\nprintf '\\n%s|%s|%s|%s\\n' \"${WATCHTOWER_FIRST_PROMPT-unset}\" \"${WATCHTOWER_CODEX_COMMAND-unset}\" \"${WATCHTOWER_LAUNCH_NOTICE-unset}\" \"${PATH%%:*}\"\n"), 0o755))
+	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nprintf '[%s]' \"$@\"\nprintf '\\n%s|%s|%s|%s\\n' \"${WATCHTOWER_FIRST_PROMPT-unset}\" \"${WATCHTOWER_CODEX_COMMAND-unset}\" \"${WATCHTOWER_LAUNCH_NOTICE-unset}\" \"${PATH%%:*}\"\nprintf '%s|%s|%s\\n' \"${WATCHTOWER_LAUNCH_EXPORTS-unset}\" \"${OPENCODE_CONFIG_DIR-unset}\" \"${WATCHTOWER_SESSION_ID-unset}\"\n"), 0o755))
 	la, err := module{}.CLILaunchArgs(harness.Env{Overrides: map[harness.ID]harness.Override{ID: {Binary: func() (string, error) { return bin, nil }}}}, "/w", 7)
 	require.NoError(t, err)
 	run := func(s sessionagent.Start, env ...string) string {
@@ -95,7 +95,7 @@ func TestOpenCodeLaunchCommand(t *testing.T) {
 		require.NoError(t, err, string(out))
 		return string(out)
 	}
-	tail := "\nunset|unset|unset|" + dir + "\n"
+	tail := "\nunset|unset|unset|" + dir + "\nunset|unset|unset\n"
 	assert.Equal(t, "[--standalone][-s]["+testSession+"]"+tail, run(sessionagent.Start{Resume: true}))
 	assert.Equal(t, "[--standalone][-s]["+testSession+"]"+tail, run(sessionagent.Start{}))
 	prompt := `fix "$HOME" it's $(id)`
@@ -104,6 +104,33 @@ func TestOpenCodeLaunchCommand(t *testing.T) {
 	assert.Equal(t, "[--standalone][-s]["+testSession+"][-p][ --help me]"+tail, run(sessionagent.Start{Prompt: &dashed}))
 	assert.Equal(t, "line 3 `id` %s\n[--standalone][-s]["+testSession+"]"+tail,
 		run(sessionagent.Start{Resume: true}, harness.LaunchNoticeEnv+"=line 3 `id` %s"))
+	exports := harness.LaunchExportsEnv + "=export OPENCODE_CONFIG_DIR='/w/it'\\''s' WATCHTOWER_SESSION_ID=" + testSession
+	assert.Equal(t, "[--standalone][-s]["+testSession+"]\nunset|unset|unset|"+dir+"\nunset|/w/it's|"+testSession+"\n",
+		run(sessionagent.Start{Resume: true}, exports))
+}
+
+// A login profile that exports OpenCode's config folder runs before the
+// start command; the session's own values, passed under Watchtower's name,
+// are exported after it, so the profile's never reach OpenCode.
+func TestOpenCodeLaunchAfterALoginProfile(t *testing.T) {
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skip("no zsh to read a login profile")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "opencode")
+	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s|%s|%s' \"$OPENCODE_CONFIG_DIR\" \"$WATCHTOWER_SESSION_ID\" \"${WATCHTOWER_LAUNCH_EXPORTS-unset}\"\n"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".zprofile"),
+		[]byte("export OPENCODE_CONFIG_DIR=/profile/opencode WATCHTOWER_SESSION_ID=ses_profile\n"), 0o644))
+	la, err := module{}.CLILaunchArgs(harness.Env{Overrides: map[harness.ID]harness.Override{ID: {Binary: func() (string, error) { return bin, nil }}}}, "/w", 7)
+	require.NoError(t, err)
+	c := adapter{}.LaunchCommand(sessionagent.Start{SessionID: testSession, Binary: &la, Resume: true})
+	cmd := exec.Command(zsh, "-l", "-c", c.Command)
+	cmd.Env = append([]string{"PATH=/usr/bin:/bin", "HOME=" + dir, "ZDOTDIR=" + dir,
+		harness.LaunchExportsEnv + "=export OPENCODE_CONFIG_DIR=/ours/opencode WATCHTOWER_SESSION_ID=" + testSession}, c.Env...)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	assert.Equal(t, "/ours/opencode|"+testSession+"|unset", string(out))
 }
 
 func TestOpenCodeLaunchArgsWithoutBinary(t *testing.T) {

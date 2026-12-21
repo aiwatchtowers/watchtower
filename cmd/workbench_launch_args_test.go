@@ -211,17 +211,34 @@ func TestLaunchArgs_PrepareEnvForRow(t *testing.T) {
 	require.NoError(t, err)
 	args = append(args, "--row", strconv.FormatInt(row, 10))
 	dir := filepath.Join(ws, "sessions", strconv.FormatInt(row, 10), string(opencode.ID))
+	// The owner's config folder named in the login profile only is read;
+	// the folder's Watchtower skills are named.
+	owner := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(owner, "opencode.json"), []byte(`{"model":"acme/m1"}`), 0o600))
+	orig := loginShellEnv
+	loginShellEnv = func() map[string]string { return map[string]string{"OPENCODE_CONFIG_DIR": owner} }
+	t.Cleanup(func() { loginShellEnv = orig })
+	skills := filepath.Join(before.FolderPath, ".agents", "skills")
+	require.NoError(t, os.MkdirAll(skills, 0o755))
 	for range 2 {
 		out, code := runLaunchArgs(t, args...)
 		require.Equal(t, 0, code, out)
 		la := decodeLaunchArgs(t, out)
-		assert.Equal(t, []string{"OPENCODE_CONFIG_DIR=" + dir, "WATCHTOWER_SESSION_ID=" + openCodeSession}, la.Env)
+		assert.Equal(t, []string{harness.LaunchExportsEnv + "=export OPENCODE_CONFIG_DIR='" + dir +
+			"' WATCHTOWER_SESSION_ID='" + openCodeSession + "'"}, la.Env)
 		assert.Equal(t, "-s", la.SessionFlag)
 		assert.Equal(t, "-p", la.PromptFlag)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "opencode.json"))
 	require.NoError(t, err)
 	assert.Contains(t, string(data), launchArgsTestBin, "the workbench server runs the watchtower binary")
+	var cfg struct {
+		Model  string   `json:"model"`
+		Skills []string `json:"skills"`
+	}
+	require.NoError(t, json.Unmarshal(data, &cfg))
+	assert.Equal(t, "acme/m1", cfg.Model)
+	assert.Equal(t, []string{skills}, cfg.Skills)
 	after, err := database.GetTerminalSession(row)
 	require.NoError(t, err)
 	assert.Equal(t, before, after)

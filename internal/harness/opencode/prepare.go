@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -16,10 +17,13 @@ import (
 
 	"watchtower/internal/fsutil"
 	"watchtower/internal/harness"
+	"watchtower/internal/sessionagent"
 )
 
 const (
 	configDirEnv = "OPENCODE_CONFIG_DIR"
+	lockName     = "prepare.lock"
+	linkedName   = "linked.json"
 	sessionIDEnv = "WATCHTOWER_SESSION_ID"
 	// tempMark is in the name of every file fsutil.WriteFileAtomic writes
 	// before its rename.
@@ -35,7 +39,7 @@ var writeFile = fsutil.WriteFileAtomic
 
 // PrepareSession writes the session's OpenCode config folder,
 // <workspace>/sessions/<row>/opencode (spec P9): links to the owner's global
-// config entries, the plugin, then opencode.json last, so a config never
+// config entries, the plugin, then the config files, so a config never
 // names a plugin that is not there. Two launchers of one row take turns
 // (prepare.lock) and write the same content; one that died half-way is
 // repaired by the next. The plugin's events.jsonl and plugin.log are never
@@ -56,17 +60,24 @@ func (module) PrepareSession(ctx context.Context, s harness.PrepareInput) ([]str
 	}
 	lockCtx, cancel := context.WithTimeout(ctx, lockWait)
 	defer cancel()
-	unlock, err := fsutil.LockFile(lockCtx, filepath.Join(dir, "prepare.lock"))
+	lock := filepath.Join(dir, lockName)
+	if info, lerr := os.Lstat(lock); lerr == nil && info.Mode()&fs.ModeSymlink != 0 {
+		_ = os.Remove(lock) // never ours; LockFile refuses one that stays
+	}
+	unlock, err := fsutil.LockFile(lockCtx, lock)
 	if err != nil {
 		return nil, fmt.Errorf("opencode session: waiting for another launch of it: %w", errClean(err))
 	}
 	defer unlock()
 	dir = filepath.Join(dir, bareName)
-	notices, err := writeSessionFiles(dir, ownerConfigDir(), s)
+	notices, err := writeSessionFiles(dir, ownerConfigDir(s.LoginEnv), s)
 	if err != nil {
 		return nil, fmt.Errorf("opencode session: %w", err)
 	}
-	env := []string{configDirEnv + "=" + dir, sessionIDEnv + "=" + s.SessionID}
+	// Exported by the start command after the login profile, which may set
+	// either name itself.
+	env := []string{harness.LaunchExportsEnv + "=export " + configDirEnv + "=" + sessionagent.ShellQuote(dir) +
+		" " + sessionIDEnv + "=" + sessionagent.ShellQuote(s.SessionID)}
 	if len(notices) > 0 {
 		env = append(env, harness.LaunchNoticeEnv+"="+strings.Join(notices, " "))
 	}
@@ -89,7 +100,11 @@ func writeSessionFiles(dir, owner string, s harness.PrepareInput) (notices []str
 			return nil, err
 		}
 	}
-	unread, err := linkOwnerEntries(owner, dir, ownNames)
+	made, err := linkedFolders(filepath.Join(filepath.Dir(dir), linkedName), owner)
+	if err != nil {
+		return nil, err
+	}
+	unread, err := linkOwnerEntries(owner, dir, ownNames, made)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +117,10 @@ func writeSessionFiles(dir, owner string, s harness.PrepareInput) (notices []str
 				ownerPlugins = ""
 			}
 		}
-		unread, err = linkOwnerEntries(ownerPlugins, plugins, []string{pluginName})
+		for i := range made {
+			made[i] = filepath.Join(made[i], pluginsDir)
+		}
+		unread, err = linkOwnerEntries(ownerPlugins, plugins, []string{pluginName}, made)
 		if err != nil {
 			return nil, err
 		}
@@ -113,17 +131,51 @@ func writeSessionFiles(dir, owner string, s harness.PrepareInput) (notices []str
 	if err := writeFile(filepath.Join(own, "index.ts"), plugin, 0o600); err != nil {
 		return nil, fmt.Errorf("installing the plugin: %w", errClean(err))
 	}
-	cfg, more := ownerConfig(owner)
+	docs, more := ownerConfig(owner)
 	notices = append(notices, more...)
-	data, more, err := sessionConfig(cfg, s)
-	if err != nil {
-		return nil, err
+	docs, more = sessionConfig(docs, s)
+	notices = append(notices, more...)
+	// The first file goes last: OpenCode is started only when all are there.
+	for _, d := range slices.Backward(docs) {
+		var out bytes.Buffer
+		if json.Indent(&out, d.cfg.raw(), "", "  ") != nil {
+			// No cause: encoding/json quotes what it could not take.
+			return nil, errors.New("the session's config could not be made")
+		}
+		out.WriteByte('\n')
+		if err := writeFile(filepath.Join(dir, d.name), out.Bytes(), 0o600); err != nil {
+			return nil, fmt.Errorf("writing the config: %w", errClean(err))
+		}
 	}
-	notices = append(notices, more...)
-	if err := writeFile(filepath.Join(dir, configName), data, 0o600); err != nil {
-		return nil, fmt.Errorf("writing the config: %w", errClean(err))
+	if len(docs) == 1 { // the owner's second file is gone
+		if err := os.Remove(filepath.Join(dir, ownerConfigFiles[1])); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("removing an old config: %w", errClean(err))
+		}
 	}
 	return notices, nil
+}
+
+// linkedFolders is every owner folder this session was ever linked to, with
+// owner added to the record at path before any link to it is made: a link to
+// one of them is ours, any other is not. A record that cannot be read
+// counts as none: at worst an old link stays.
+func linkedFolders(path, owner string) ([]string, error) {
+	var folders []string
+	if data, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(data, &folders)
+	}
+	if owner == "" || slices.Contains(folders, owner) {
+		return folders, nil
+	}
+	folders = append(folders, owner)
+	data, err := json.Marshal(folders)
+	if err == nil {
+		err = writeFile(path, data, 0o600)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("recording the config folder: %w", errClean(err))
+	}
+	return folders, nil
 }
 
 // ensureDir makes dir a private folder of the owner's own: created 0700, or
@@ -163,15 +215,16 @@ func ensureDir(dir string) error {
 	return nil
 }
 
-// removeTemps drops the temp files a launcher that died left in dir; one of
-// opencode.json holds what the config does.
+// removeTemps drops the temp files a launcher that died left in dir; one of a
+// config file holds what the config does.
 func removeTemps(dir string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return fmt.Errorf("reading the session folder: %w", errClean(err))
 	}
 	for _, e := range entries {
-		if e.Type().IsRegular() && (strings.HasPrefix(e.Name(), configName+tempMark) || strings.HasPrefix(e.Name(), "index.ts"+tempMark)) {
+		if e.Type().IsRegular() && (strings.HasPrefix(e.Name(), configName+tempMark) ||
+			strings.HasPrefix(e.Name(), configName+"c"+tempMark) || strings.HasPrefix(e.Name(), "index.ts"+tempMark)) {
 			if err := os.Remove(filepath.Join(dir, e.Name())); err != nil {
 				return fmt.Errorf("removing an unfinished file: %w", errClean(err))
 			}
@@ -180,15 +233,39 @@ func removeTemps(dir string) error {
 	return nil
 }
 
-// sessionConfig is the session's opencode.json: cfg (the owner's) with the
-// workbench MCP server, the plugin, the skill folders and, when the owner
-// set no permissions, a question before a command or a file change (P14:
-// OpenCode's own default allows both). A key of the owner's in a shape
-// OpenCode does not take is replaced where ours goes, and a line says so.
-func sessionConfig(cfg object, s harness.PrepareInput) (data []byte, notices []string, err error) {
+// sessionConfig is the session's config files: docs (the owner's) with the
+// workbench MCP server, the plugin and the skill folders in the last one,
+// which wins, and defaultAsk where addDefaultAsk puts it. A key of the
+// owner's in a shape OpenCode does not take is replaced where ours goes, and
+// a line says so.
+func sessionConfig(docs []document, s harness.PrepareInput) ([]document, []string) {
+	switch len(docs) {
+	case 0:
+		docs = []document{{name: configName}}
+	case 1:
+		docs[0].name = configName
+	}
+	var notices []string
 	bad := func(key string) {
 		notices = append(notices, `"`+key+`" in your OpenCode config is not in the form OpenCode reads, so this session starts without it.`)
 	}
+	ours := quoteJSON("./" + pluginsDir + "/" + pluginName)
+	for i, d := range docs {
+		// An entry of that path means the owner's own plugin, which the
+		// session's folder has no link to.
+		raw, there := d.cfg.get("plugins")
+		plugins, ok := parseList(raw)
+		plugins = slices.DeleteFunc(plugins, func(p json.RawMessage) bool { return bytes.Equal(p, ours) })
+		if i == len(docs)-1 {
+			if there && !ok {
+				bad("plugins")
+			}
+			docs[i].cfg = d.cfg.set("plugins", listJSON(append(plugins, ours)))
+		} else if ok {
+			docs[i].cfg = d.cfg.set("plugins", listJSON(plugins))
+		}
+	}
+	last := &docs[len(docs)-1].cfg
 	sub := func(o object, key, name string) object {
 		raw, ok := o.get(key)
 		if !ok {
@@ -201,72 +278,51 @@ func sessionConfig(cfg object, s harness.PrepareInput) (data []byte, notices []s
 		}
 		return v
 	}
-	list := func(key string, add ...string) error {
-		var items []json.RawMessage
-		if raw, ok := cfg.get(key); ok {
-			if json.Unmarshal(raw, &items) != nil {
-				bad(key)
-				items = nil
-			}
-		}
-		for _, a := range add {
-			v, err := json.Marshal(a)
-			if err != nil {
-				return err
-			}
-			kept := items[:0]
-			for _, it := range items {
-				if !bytes.Equal(it, v) {
-					kept = append(kept, it)
-				}
-			}
-			items = append(kept, v)
-		}
-		raw, err := json.Marshal(items)
-		cfg = cfg.set(key, raw)
-		return err
+	command := []json.RawMessage{quoteJSON(s.HookBinary)}
+	for _, a := range s.MCPArgs {
+		command = append(command, quoteJSON(a))
 	}
-	server, err := json.Marshal(map[string]any{"type": "local", "command": append([]string{s.HookBinary}, s.MCPArgs...)})
-	if err != nil {
-		return nil, nil, errors.New("the workbench server's entry could not be made")
-	}
-	mcp := sub(cfg, "mcp", "mcp")
-	servers, err := sub(mcp, "servers", "mcp.servers").set(mcpName, server).MarshalJSON()
-	if err != nil {
-		return nil, nil, errConfig
-	}
-	rawMCP, err := mcp.set("servers", servers).MarshalJSON()
-	if err != nil {
-		return nil, nil, errConfig
-	}
-	cfg = cfg.set("mcp", rawMCP)
-	if err := list("plugins", "./"+pluginsDir+"/"+pluginName); err != nil {
-		return nil, nil, errConfig
-	}
+	server := object{{"type", quoteJSON("local")}, {"command", listJSON(command)}}
+	mcp := sub(*last, "mcp", "mcp")
+	servers := sub(mcp, "servers", "mcp.servers").set(mcpName, server.raw())
+	*last = last.set("mcp", mcp.set("servers", servers.raw()).raw())
 	if len(s.SkillDirs) > 0 {
-		if err := list("skills", s.SkillDirs...); err != nil {
-			return nil, nil, errConfig
+		var skills []json.RawMessage
+		if raw, there := last.get("skills"); there {
+			var ok bool
+			if skills, ok = ownerSkills(raw); !ok {
+				bad("skills")
+			}
 		}
+		for _, dir := range s.SkillDirs {
+			skills = append(skills, quoteJSON(dir))
+		}
+		*last = last.set("skills", listJSON(skills))
 	}
-	if _, ok := cfg.get("permissions"); !ok {
-		cfg = cfg.set("permissions", json.RawMessage(defaultAsk))
-	}
-	raw, err := cfg.MarshalJSON()
-	if err != nil {
-		return nil, nil, errConfig
-	}
-	var out bytes.Buffer
-	if json.Indent(&out, raw, "", "  ") != nil {
-		return nil, nil, errConfig
-	}
-	out.WriteByte('\n')
-	return out.Bytes(), notices, nil
+	return docs, append(notices, addDefaultAsk(docs)...)
 }
 
-// errConfig carries no cause: encoding/json quotes what it could not take.
-var errConfig = errors.New("the session's config could not be made")
-
-const defaultAsk = `[{"action":"shell","resource":"*","effect":"ask"},` +
-	`{"action":"edit","resource":"*","effect":"ask"},{"action":"write","resource":"*","effect":"ask"}]`
+// ownerSkills is the owner's "skills" as a list: OpenCode also takes the
+// first version's {"paths": […], "urls": […]}.
+func ownerSkills(raw json.RawMessage) ([]json.RawMessage, bool) {
+	if items, ok := parseList(raw); ok {
+		return items, true
+	}
+	o, off := parseObject(raw)
+	if off >= 0 {
+		return nil, false
+	}
+	var all []json.RawMessage
+	for _, key := range []string{"paths", "urls"} {
+		if v, there := o.get(key); there {
+			items, ok := parseList(v)
+			if !ok {
+				return nil, false
+			}
+			all = append(all, items...)
+		}
+	}
+	return all, true
+}
 
 var _ harness.SessionPreparer = module{}

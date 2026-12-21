@@ -127,16 +127,20 @@ package struct DataSessionAgent: SessionAgent {
     /// `script` for launch arguments with a session flag: `<binary>
     /// <launch-args…> <session flag> '<id>' [<prompt flag> "$PROMPT"]`, a new
     /// session and a resume alike, after the prepared files' notice line, if
-    /// any (`TerminalLaunch.launchNoticeEnv`).
+    /// any (`TerminalLaunch.launchNoticeEnv`), and their exports, evaluated
+    /// after the login profile so it cannot replace them
+    /// (`TerminalLaunch.launchExportsEnv`).
     private static func flagScript(_ launch: AgentLaunchArgs, start: AgentStart) -> String {
         let quote = TerminalLaunch.shellQuote
         let notice = "\"$\(TerminalLaunch.launchNoticeEnv)\""
         var words = ["exec", "env", "-u", TerminalLaunch.firstPromptEnv, "-u", TerminalLaunch.agentCommandEnv,
-                     "-u", TerminalLaunch.launchNoticeEnv, quote(launch.binary)] + launch.args.map(quote)
+                     "-u", TerminalLaunch.launchNoticeEnv, "-u", TerminalLaunch.launchExportsEnv,
+                     quote(launch.binary)] + launch.args.map(quote)
         words += [quote(launch.sessionFlag), quote(start.sessionID ?? "")]
         if start.newPrompt != nil { words += [quote(launch.promptFlag), "\"$\(TerminalLaunch.firstPromptEnv)\""] }
         let path = launch.pathPrepend.isEmpty ? "" : "PATH=\(quote(launch.pathPrepend)):\"$PATH\" "
-        return "[ -z \(notice) ] || printf '%s\\n' \(notice); " + path + words.joined(separator: " ")
+        return "[ -z \(notice) ] || printf '%s\\n' \(notice); eval \"$\(TerminalLaunch.launchExportsEnv)\"; "
+            + path + words.joined(separator: " ")
     }
 
     package func isValidSessionID(_ id: String) -> Bool {

@@ -58,6 +58,10 @@ package struct TerminalLaunch: Equatable, Sendable {
     /// A line for the owner that the start prints before the agent runs and
     /// then unsets (Go `harness.LaunchNoticeEnv`).
     package static let launchNoticeEnv = "WATCHTOWER_LAUNCH_NOTICE"
+    /// Shell text `export NAME='value' …` of prepared session files that the
+    /// start evaluates after the login profile and then unsets (Go
+    /// `harness.LaunchExportsEnv`).
+    package static let launchExportsEnv = "WATCHTOWER_LAUNCH_EXPORTS"
     /// The first prompt of a new `claude` session.
     package static let firstPromptEnv = "WATCHTOWER_FIRST_PROMPT"
 

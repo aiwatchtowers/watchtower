@@ -100,6 +100,12 @@ type SessionPreparer interface {
 // line the start command prints before the agent runs and then unsets.
 const LaunchNoticeEnv = "WATCHTOWER_LAUNCH_NOTICE"
 
+// LaunchExportsEnv is a PrepareSession entry of shell text, `export
+// NAME='value' …`, that the start command evaluates after the login profile
+// and then unsets: values a profile must not replace reach the agent under
+// their own names this way.
+const LaunchExportsEnv = "WATCHTOWER_LAUNCH_EXPORTS"
+
 // PrepareInput is one session about to start.
 type PrepareInput struct {
 	// Workspace is the folder the session folders live under: the one that
@@ -108,14 +114,16 @@ type PrepareInput struct {
 	Row       int64
 	// SessionID is the row's agent session id (ValidSessionID).
 	SessionID string
-	// Folder is the folder the agent starts in.
-	Folder string
 	// HookBinary is the watchtower binary the agent's hooks and its workbench
 	// MCP server run; MCPArgs is that server's arguments.
 	HookBinary string
 	MCPArgs    []string
 	// SkillDirs are skill folders the agent reads beyond the owner's own.
 	SkillDirs []string
+	// LoginEnv is the environment of the owner's login shell, which the
+	// session's shell has too (nil, or a nil map when it could not be read:
+	// this process's environment stands for it).
+	LoginEnv func() map[string]string
 }
 
 // Feed reads the agent's transcripts into the Workchat feed.

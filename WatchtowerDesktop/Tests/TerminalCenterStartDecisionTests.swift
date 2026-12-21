@@ -554,6 +554,9 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         XCTAssertFalse(launch.args.joined().contains("My 'data'"))
         XCTAssertFalse(lastScript.contains("My 'data'"))
         XCTAssertTrue(lastScript.hasSuffix(#"'--own' '-s' '\#(preparedID)' '-p' "$WATCHTOWER_FIRST_PROMPT""#), lastScript)
+        // Exports are evaluated after the login profile, so it cannot replace them.
+        XCTAssertTrue(lastScript.contains(#"; eval "$WATCHTOWER_LAUNCH_EXPORTS"; "#), lastScript)
+        XCTAssertTrue(lastScript.contains(" -u WATCHTOWER_LAUNCH_EXPORTS "), lastScript)
 
         processes.last?.onExit?(0)
         await center.launch(row, fresh: false)

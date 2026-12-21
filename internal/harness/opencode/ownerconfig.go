@@ -9,7 +9,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -28,7 +30,7 @@ const (
 	maxOwnerConfig = 4 << 20
 )
 
-// ownerConfigFiles are the owner's config files, the later one winning.
+// ownerConfigFiles are the owner's config files, in the order OpenCode reads them.
 var ownerConfigFiles = []string{configName, "opencode.jsonc"}
 
 // ownNames are the session folder's own files: an owner's entry of such a
@@ -40,11 +42,22 @@ func ownName(name string, own []string) bool {
 	return slices.ContainsFunc(own, func(o string) bool { return strings.EqualFold(o, name) })
 }
 
-// ownerConfigDir is OpenCode's global config folder:
+// ownerConfigDir is OpenCode's global config folder, as the session's shell
+// would find it (loginEnv, see harness.PrepareInput.LoginEnv): an absolute
+// OPENCODE_CONFIG_DIR that is no Watchtower session's folder, else
 // $XDG_CONFIG_HOME/opencode when absolute, else ~/.config/opencode; "" when
 // there is no home folder.
-func ownerConfigDir() string {
-	if v := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(v) {
+func ownerConfigDir(loginEnv func() map[string]string) string {
+	get := os.Getenv
+	if loginEnv != nil {
+		if m := loginEnv(); m != nil {
+			get = func(name string) string { return m[name] }
+		}
+	}
+	if v := get(configDirEnv); filepath.IsAbs(v) && !sessionFolder(v) {
+		return filepath.Clean(v)
+	}
+	if v := get("XDG_CONFIG_HOME"); filepath.IsAbs(v) {
 		return filepath.Join(v, bareName)
 	}
 	home, err := os.UserHomeDir()
@@ -54,12 +67,31 @@ func ownerConfigDir() string {
 	return filepath.Join(home, ".config", bareName)
 }
 
+// sessionFolder reports a path that is, or links to, a session's config
+// folder, <workspace>/sessions/<row>/opencode: a process started inside a
+// session inherits it as OPENCODE_CONFIG_DIR.
+func sessionFolder(path string) bool {
+	is := func(p string) bool {
+		p = filepath.Clean(p)
+		row := filepath.Dir(p)
+		_, err := strconv.ParseInt(filepath.Base(row), 10, 64)
+		return strings.EqualFold(filepath.Base(p), bareName) && err == nil &&
+			filepath.Base(filepath.Dir(row)) == "sessions"
+	}
+	if is(path) {
+		return true
+	}
+	real, err := filepath.EvalSymlinks(path)
+	return err == nil && is(real)
+}
+
 // linkOwnerEntries makes dir's links to the entries of owner match what is
-// there now, leaving out own. A link of ours whose entry is gone goes;
-// whatever else is in dir stays, also in place of a link. A missing owner
-// folder has no entries. unread reports an owner folder that could not be
+// there now, leaving out own. A link of ours (to the entry of its own name in
+// one of made, the owner folders the session was linked to) whose entry is
+// gone goes; whatever else is in dir stays, also in place of a link. A
+// missing owner folder has no entries. unread reports an owner folder that could not be
 // listed: its links are left as they are.
-func linkOwnerEntries(owner, dir string, own []string) (unread bool, err error) {
+func linkOwnerEntries(owner, dir string, own, made []string) (unread bool, err error) {
 	var entries []os.DirEntry
 	if owner != "" {
 		entries, err = os.ReadDir(owner)
@@ -91,8 +123,7 @@ func linkOwnerEntries(owner, dir string, own []string) (unread bool, err error) 
 			delete(want, name)
 			continue
 		}
-		// Ours always points at an entry of the link's own name.
-		if !filepath.IsAbs(target) || filepath.Base(target) != name {
+		if !slices.ContainsFunc(made, func(from string) bool { return target == filepath.Join(from, name) }) {
 			delete(want, name)
 			continue
 		}
@@ -122,10 +153,19 @@ func errClean(err error) error {
 	return err
 }
 
-// ownerConfig is the owner's config files merged (nil: none that can be
-// read) and a line for each that could not be used. A line names the file
-// and the position, never its content.
-func ownerConfig(dir string) (cfg object, notices []string) {
+// document is one config file of the session. OpenCode reads two in a folder,
+// opencode.json and opencode.jsonc, as separate documents and joins them
+// itself: a list from both keeps both, a rule keeps its place.
+type document struct {
+	name string
+	cfg  object
+}
+
+// ownerConfig is the owner's config files that can be used, in OpenCode's
+// order, and a line for each that cannot. A line names the file and the
+// position, never its content. What leaves the owner's folder with a
+// relative path names it in full: the session's copy is in another place.
+func ownerConfig(dir string) (docs []document, notices []string) {
 	if dir == "" {
 		return nil, nil
 	}
@@ -144,16 +184,96 @@ func ownerConfig(dir string) (cfg object, notices []string) {
 		if len(bytes.TrimSpace(plain)) == 0 {
 			continue // an empty file sets nothing
 		}
-		o, off := parseObject(plain)
-		if off >= 0 {
+		if _, off := parseObject(plain); off >= 0 {
 			line, col := position(data, off)
 			notices = append(notices, fmt.Sprintf("%s is not valid JSON at line %d, column %d, so this session starts without the settings in it.",
 				displayPath(path), line, col))
 			continue
 		}
-		cfg = mergeObjects(cfg, o)
+		cfg, _ := parseObject(rebaseFileRefs(plain, dir))
+		docs = append(docs, document{name, rebasePaths(cfg, dir)})
 	}
-	return cfg, notices
+	return docs, notices
+}
+
+var fileRef = regexp.MustCompile(`\{file:[^}]+\}`)
+
+// rebaseFileRefs rewrites the {file:…} references that leave dir. OpenCode
+// replaces them in the text of the file, before it reads the JSON.
+func rebaseFileRefs(src []byte, dir string) []byte {
+	return fileRef.ReplaceAllFunc(src, func(ref []byte) []byte {
+		path, ok := outside(string(ref[len("{file:"):len(ref)-1]), dir)
+		if !ok || strings.ContainsAny(path, "}\"\\") {
+			return ref
+		}
+		return []byte("{file:" + path + "}")
+	})
+}
+
+// outside is relative path p in full when it leaves dir.
+func outside(p, dir string) (string, bool) {
+	if filepath.IsAbs(p) || strings.HasPrefix(p, "~") {
+		return "", false
+	}
+	if rel := filepath.Clean(p); rel != ".." && !strings.HasPrefix(rel, "../") {
+		return "", false
+	}
+	return filepath.Join(dir, p), true
+}
+
+// rebasePaths rewrites the plugins and references that leave dir, the keys
+// OpenCode resolves against the config file's folder ("skills" and
+// "instructions" it looks for in the project).
+func rebasePaths(cfg object, dir string) object {
+	path := func(raw json.RawMessage) json.RawMessage {
+		var p string
+		if json.Unmarshal(raw, &p) == nil {
+			if abs, ok := outside(p, dir); ok {
+				return quoteJSON(abs)
+			}
+		}
+		return raw
+	}
+	// entry is a path alone or in member key of an object.
+	entry := func(raw json.RawMessage, key string) json.RawMessage {
+		o, off := parseObject(raw)
+		if off >= 0 {
+			return path(raw)
+		}
+		if p, ok := o.get(key); ok {
+			return o.set(key, path(p)).raw()
+		}
+		return raw
+	}
+	for _, key := range []string{"plugin", "plugins"} {
+		raw, _ := cfg.get(key)
+		items, ok := parseList(raw)
+		if !ok {
+			continue
+		}
+		for i, it := range items {
+			if pair, ok := parseList(it); ok && len(pair) > 0 { // [path, options]
+				pair[0] = path(pair[0])
+				items[i] = listJSON(pair)
+			} else {
+				items[i] = entry(it, "package")
+			}
+		}
+		cfg = cfg.set(key, listJSON(items))
+	}
+	for _, key := range []string{"reference", "references"} {
+		raw, ok := cfg.get(key)
+		if !ok {
+			continue
+		}
+		if refs, off := parseObject(raw); off < 0 {
+			for i := range refs {
+				refs[i].raw = entry(refs[i].raw, "path")
+			}
+			cfg = cfg.set(key, refs.raw())
+		}
+	}
+	return cfg
 }
 
 // readOwnerFile reads a regular file of a sane size (a link to one too).
@@ -316,39 +436,35 @@ func (o object) set(key string, raw json.RawMessage) object {
 	return append(o, member{key, raw})
 }
 
-func (o object) MarshalJSON() ([]byte, error) {
-	var b bytes.Buffer
-	b.WriteByte('{')
+// raw is o as JSON, its values as they were written.
+func (o object) raw() json.RawMessage {
+	parts := make([][]byte, len(o))
 	for i, m := range o {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		key, err := json.Marshal(m.key)
-		if err != nil {
-			return nil, err
-		}
-		b.Write(key)
-		b.WriteByte(':')
-		b.Write(m.raw)
+		parts[i] = slices.Concat(quoteJSON(m.key), []byte{':'}, m.raw)
 	}
-	b.WriteByte('}')
-	return b.Bytes(), nil
+	return slices.Concat([]byte{'{'}, bytes.Join(parts, []byte{','}), []byte{'}'})
 }
 
-// mergeObjects is a with b's members over it, object by object.
-func mergeObjects(a, b object) object {
-	for _, m := range b {
-		if old, ok := a.get(m.key); ok {
-			if oa, off := parseObject(old); off < 0 {
-				if ob, off := parseObject(m.raw); off < 0 {
-					if raw, err := mergeObjects(oa, ob).MarshalJSON(); err == nil {
-						a = a.set(m.key, raw)
-						continue
-					}
-				}
-			}
-		}
-		a = a.set(m.key, m.raw)
+// parseList reads raw as a JSON array; false for anything else, null too.
+func parseList(raw json.RawMessage) (items []json.RawMessage, ok bool) {
+	return items, json.Unmarshal(raw, &items) == nil && items != nil
+}
+
+// listJSON is items as a JSON array, each as it was written.
+func listJSON(items []json.RawMessage) json.RawMessage {
+	parts := make([][]byte, len(items))
+	for i, it := range items {
+		parts[i] = it
 	}
-	return a
+	return slices.Concat([]byte{'['}, bytes.Join(parts, []byte{','}), []byte{']'})
+}
+
+// quoteJSON is s as a JSON string with no character escaped that need not
+// be: OpenCode replaces {file:…} and {env:…} before it reads the JSON.
+func quoteJSON(s string) json.RawMessage {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(s) // a string always encodes
+	return bytes.TrimSpace(b.Bytes())
 }

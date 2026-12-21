@@ -91,7 +91,8 @@ const loginCommand = `exec /bin/sh -c 'eval "$` + sessionagent.LaunchScriptEnv +
 // (s.Binary), TerminalLaunch's twin for an agent with a session flag. A new
 // session and a resume take the same `-s <id>`: OpenCode continues the
 // session or creates it under that id. PrepareSession's notice line is
-// printed first and unset. With no binary the start exits 127, the not-found
+// printed first and unset; its exports are evaluated after the login
+// profile, so a profile's OPENCODE_CONFIG_DIR never replaces the session's. With no binary the start exits 127, the not-found
 // path: a bare `opencode` would run without the workbench's tools.
 func (adapter) LaunchCommand(s sessionagent.Start) sessionagent.LaunchCommand {
 	var prompt *string
@@ -106,12 +107,12 @@ func (adapter) LaunchCommand(s sessionagent.Start) sessionagent.LaunchCommand {
 		return sessionagent.LaunchCommand{Command: "exit 127", Prompt: prompt}
 	}
 	notice := `"$` + harness.LaunchNoticeEnv + `"`
-	script := `[ -z ` + notice + ` ] || printf '%s\n' ` + notice + `; `
+	script := `[ -z ` + notice + ` ] || printf '%s\n' ` + notice + `; eval "$` + harness.LaunchExportsEnv + `"; `
 	if s.Binary.PathPrepend != "" {
 		script += "PATH=" + sessionagent.ShellQuote(s.Binary.PathPrepend) + `:"$PATH" `
 	}
 	words := []string{"exec", "env", "-u", sessionagent.FirstPromptEnv, "-u", sessionagent.LaunchScriptEnv,
-		"-u", harness.LaunchNoticeEnv, sessionagent.ShellQuote(s.Binary.Binary)}
+		"-u", harness.LaunchNoticeEnv, "-u", harness.LaunchExportsEnv, sessionagent.ShellQuote(s.Binary.Binary)}
 	for _, a := range s.Binary.Args {
 		words = append(words, sessionagent.ShellQuote(a))
 	}

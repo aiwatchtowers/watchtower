@@ -88,6 +88,9 @@ type Deps struct {
 	// devpack.ErrCodexNotFound when the agent has no binary. nil = an agent
 	// launched that way cannot be (not found).
 	LaunchArgs func(ctx context.Context, agent agentkind.Kind, workbenchID int64) (devpack.LaunchArgs, error)
+	// LoginEnv is the owner's login shell environment for an agent's session
+	// files (harness.PrepareInput.LoginEnv); nil reads this process's.
+	LoginEnv func() map[string]string
 	// Integrate installs the workbench integration in a worktree a start
 	// just made (`workbench worktree create`'s install: the skill, the
 	// hooks and its own `claude mcp add`); nil installs nothing.
@@ -625,6 +628,9 @@ func begin(ctx context.Context, d Deps, r handlers.StartRequest) (st *newStart, 
 		if agent, err = startAgent(d, r.Agent); err != nil {
 			return nil, nil, res, err
 		}
+		if err = checkGuarded(ctx, agent); err != nil {
+			return nil, nil, res, err
+		}
 	}
 	wb, err := loadWorkbench(ctx, d.DB, r.Workbench, r.FolderID)
 	if err != nil {
@@ -663,7 +669,10 @@ func begin(ctx context.Context, d Deps, r handlers.StartRequest) (st *newStart, 
 		}
 	}
 	if agent == "" {
-		if agent, err = startAgent(d, ""); err != nil {
+		if agent, err = startAgent(d, ""); err == nil {
+			err = checkGuarded(ctx, agent)
+		}
+		if err != nil {
 			release()
 			return nil, nil, res, err
 		}
@@ -728,6 +737,39 @@ func startAgent(d Deps, name string) (agentkind.Kind, error) {
 		return "", err //nolint:wrapcheck // the policy's own sentence is the message
 	}
 	return agent, nil
+}
+
+// CodeAgentUnguarded refuses a start Watchman makes of an agent whose tool
+// calls nothing checks against Watchman's limits (harness.Caps.Unguarded).
+const CodeAgentUnguarded = "agent_unguarded"
+
+type watchmanStartKey struct{}
+
+// WithWatchmanStart marks ctx as a start Watchman makes, not the owner: one
+// of an Unguarded agent is refused (checkGuarded).
+func WithWatchmanStart(ctx context.Context) context.Context {
+	return context.WithValue(ctx, watchmanStartKey{}, true)
+}
+
+// IsWatchmanStart reports whether ctx carries WithWatchmanStart.
+func IsWatchmanStart(ctx context.Context) bool {
+	v, _ := ctx.Value(watchmanStartKey{}).(bool)
+	return v
+}
+
+// checkGuarded refuses Watchman's start of an Unguarded agent, the agent
+// named; it never picks another one. The owner's starts are not checked.
+func checkGuarded(ctx context.Context, agent agentkind.Kind) error {
+	if !IsWatchmanStart(ctx) || !agent.Unguarded() {
+		return nil
+	}
+	name := agent.DisplayName()
+	if name == "" {
+		name = string(agent)
+	}
+	return &workbenchfolders.Refusal{Code: CodeAgentUnguarded, Detail: fmt.Sprintf(
+		"Watchman can't start a %s session: nothing checks %s's tool calls against Watchman's limits. Start it yourself, or set another agent.",
+		name, name)}
 }
 
 // launchArgs is `launch-args` for the launch of an agent it answers for
@@ -1294,8 +1336,8 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row int64, d
 		failed("the launch could not be built")
 		return "", err
 	}
-	env, err := PrepareSession(ctx, m.Agent, harness.PrepareInput{Workspace: filepath.Dir(d.DBPath), Row: row,
-		SessionID: m.SessionID, Folder: dir, HookBinary: d.CLIPath}, wb)
+	env, err := PrepareSession(ctx, m.Agent, dir, harness.PrepareInput{Workspace: filepath.Dir(d.DBPath), Row: row,
+		SessionID: m.SessionID, HookBinary: d.CLIPath, LoginEnv: d.LoginEnv}, wb)
 	if err != nil {
 		failed("the session's files could not be prepared: " + err.Error())
 		return "", fmt.Errorf("session %d did not launch: %w", row, err)

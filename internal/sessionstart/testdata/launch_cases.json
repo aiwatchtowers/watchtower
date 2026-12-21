@@ -857,7 +857,7 @@
       "dir" : "/work/acme",
       "env" : [
         "WATCHTOWER_TERMINAL_SESSION_ID=7",
-        "WATCHTOWER_CODEX_COMMAND=[ -z \"$WATCHTOWER_LAUNCH_NOTICE\" ] || printf '%s\\n' \"$WATCHTOWER_LAUNCH_NOTICE\"; PATH='/opt/o'\\''code/bin':\"$PATH\" exec env -u WATCHTOWER_FIRST_PROMPT -u WATCHTOWER_CODEX_COMMAND -u WATCHTOWER_LAUNCH_NOTICE '/opt/o'\\''code/bin/opencode' '--standalone' '-s' 'ses_0123456789ABCDEFGHIJKLMNOP'"
+        "WATCHTOWER_CODEX_COMMAND=[ -z \"$WATCHTOWER_LAUNCH_NOTICE\" ] || printf '%s\\n' \"$WATCHTOWER_LAUNCH_NOTICE\"; eval \"$WATCHTOWER_LAUNCH_EXPORTS\"; PATH='/opt/o'\\''code/bin':\"$PATH\" exec env -u WATCHTOWER_FIRST_PROMPT -u WATCHTOWER_CODEX_COMMAND -u WATCHTOWER_LAUNCH_NOTICE -u WATCHTOWER_LAUNCH_EXPORTS '/opt/o'\\''code/bin/opencode' '--standalone' '-s' 'ses_0123456789ABCDEFGHIJKLMNOP'"
       ],
       "executable" : "/bin/zsh",
       "row" : 7
@@ -894,7 +894,7 @@
       "dir" : "/work/acme",
       "env" : [
         "WATCHTOWER_TERMINAL_SESSION_ID=7",
-        "WATCHTOWER_CODEX_COMMAND=[ -z \"$WATCHTOWER_LAUNCH_NOTICE\" ] || printf '%s\\n' \"$WATCHTOWER_LAUNCH_NOTICE\"; PATH='/opt/o'\\''code/bin':\"$PATH\" exec env -u WATCHTOWER_FIRST_PROMPT -u WATCHTOWER_CODEX_COMMAND -u WATCHTOWER_LAUNCH_NOTICE '/opt/o'\\''code/bin/opencode' '--standalone' '-s' 'ses_0123456789ABCDEFGHIJKLMNOP' '-p' \"$WATCHTOWER_FIRST_PROMPT\"",
+        "WATCHTOWER_CODEX_COMMAND=[ -z \"$WATCHTOWER_LAUNCH_NOTICE\" ] || printf '%s\\n' \"$WATCHTOWER_LAUNCH_NOTICE\"; eval \"$WATCHTOWER_LAUNCH_EXPORTS\"; PATH='/opt/o'\\''code/bin':\"$PATH\" exec env -u WATCHTOWER_FIRST_PROMPT -u WATCHTOWER_CODEX_COMMAND -u WATCHTOWER_LAUNCH_NOTICE -u WATCHTOWER_LAUNCH_EXPORTS '/opt/o'\\''code/bin/opencode' '--standalone' '-s' 'ses_0123456789ABCDEFGHIJKLMNOP' '-p' \"$WATCHTOWER_FIRST_PROMPT\"",
         "WATCHTOWER_FIRST_PROMPT= -s 'x'",
         "WATCHTOWER_WORKTREE_SETUP=npm ci && echo 'ready'"
       ],
@@ -932,7 +932,7 @@
       "dir" : "/work/acme",
       "env" : [
         "WATCHTOWER_TERMINAL_SESSION_ID=7",
-        "WATCHTOWER_CODEX_COMMAND=[ -z \"$WATCHTOWER_LAUNCH_NOTICE\" ] || printf '%s\\n' \"$WATCHTOWER_LAUNCH_NOTICE\"; PATH='/opt/o'\\''code/bin':\"$PATH\" exec env -u WATCHTOWER_FIRST_PROMPT -u WATCHTOWER_CODEX_COMMAND -u WATCHTOWER_LAUNCH_NOTICE '/opt/o'\\''code/bin/opencode' '--standalone' '-s' 'ses_0123456789ABCDEFGHIJKLMNOP'"
+        "WATCHTOWER_CODEX_COMMAND=[ -z \"$WATCHTOWER_LAUNCH_NOTICE\" ] || printf '%s\\n' \"$WATCHTOWER_LAUNCH_NOTICE\"; eval \"$WATCHTOWER_LAUNCH_EXPORTS\"; PATH='/opt/o'\\''code/bin':\"$PATH\" exec env -u WATCHTOWER_FIRST_PROMPT -u WATCHTOWER_CODEX_COMMAND -u WATCHTOWER_LAUNCH_NOTICE -u WATCHTOWER_LAUNCH_EXPORTS '/opt/o'\\''code/bin/opencode' '--standalone' '-s' 'ses_0123456789ABCDEFGHIJKLMNOP'"
       ],
       "executable" : "/bin/zsh",
       "row" : 7
