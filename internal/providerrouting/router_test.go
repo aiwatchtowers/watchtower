@@ -433,3 +433,23 @@ func TestCanceledRecoveryReleasesLeaseBeforeReturn(t *testing.T) {
 		t.Fatal(state, err)
 	}
 }
+
+// TestRunNotesHostOutcome: every attempt's outcome reaches the AOH's host
+// reason (Task 26): a refused route sets it, a later success clears it.
+func TestRunNotesHostOutcome(t *testing.T) {
+	providers.NoteHostOutcome("claude", nil)
+	t.Cleanup(func() { providers.NoteHostOutcome("claude", nil) })
+	r := Router{Allowed: func(string) error { return nil }}
+	req := Request{Preferred: "claude", Profile: providers.BatchText}
+	refused := providers.TerminalFailure("claude", providers.FailureDetail{}, 403, errors.New("stub"))
+	_, _ = r.Run(context.Background(), req, func(context.Context, Attempt) (Result, error) { return Result{}, refused })
+	if got := providers.LastHostReason("claude", ""); got != providers.ReasonRouteRefused {
+		t.Fatalf("after a refused route: %q", got)
+	}
+	if _, err := r.Run(context.Background(), req, func(context.Context, Attempt) (Result, error) { return Result{}, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got := providers.LastHostReason("claude", ""); got != "" {
+		t.Fatalf("after a success: %q", got)
+	}
+}

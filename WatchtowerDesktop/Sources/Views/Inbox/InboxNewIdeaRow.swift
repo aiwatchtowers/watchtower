@@ -27,6 +27,11 @@ struct InboxNewIdeaRow: View {
 
     @State private var isCreating = false
     @State private var createError: String?
+    /// The last create went to the always-on hub (no row here yet): said
+    /// in the row until the next create, so a cleared form is not a lost one.
+    @State private var queued = false
+
+    static let queuedText = "Queued for your always-on hub"
 
     /// ⌘Return creates.
     static let createShortcut = KeyboardShortcut(.return, modifiers: .command)
@@ -55,6 +60,10 @@ struct InboxNewIdeaRow: View {
                     Label(createError, systemImage: "exclamationmark.triangle")
                         .font(.caption)
                         .foregroundStyle(Tone.warning)
+                } else if queued {
+                    Label(Self.queuedText, systemImage: "clock")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("Cancel", action: onCancel)
@@ -70,7 +79,8 @@ struct InboxNewIdeaRow: View {
         .card()
     }
 
-    /// Creates the idea; the draft is cleared only once the row exists.
+    /// Creates the idea; the draft is cleared only once the row exists or
+    /// went to the always-on hub (then the row says it was queued).
     func create() async {
         guard draft.canCreate, !isCreating else { return }
         isCreating = true
@@ -84,6 +94,8 @@ struct InboxNewIdeaRow: View {
         }
         createError = nil
         draft = InboxNewIdeaDraft()
-        await onCreated(id)
+        let wentToHub = id == IdeasViewModel.queuedID
+        queued = wentToHub
+        if !wentToHub { await onCreated(id) }
     }
 }

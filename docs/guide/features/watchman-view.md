@@ -8,7 +8,39 @@ A handed session used to show a terminal you were not meant to type in. The view
 ## How it works
 <!-- learn: none -->
 ### The chat
-Talk to Watchman about the goal: ask how far it is, or ask it to change the goal, the criteria, its instruction, or to send the agent a line. Each change is a card that runs only when you press **Approve**; a line to the agent is typed only while Watchtower runs on this Mac. Each decision Watchman makes shows in the chat as one line with **OK** and **Correct…**, as in the journal. The line under the chat says what the agent is doing now. Attach a screenshot, a PDF or a text file as in any chat: the paperclip, drag and drop, or paste on the Mac; the photo button or paste on the phone. A file goes with a message, so type a line too: Send stays off for files alone.
+<!-- learn
+id: watchman-view-chat-edit
+title: Edit and regenerate in the goal chat
+text: Press **Edit** on your message or **Regenerate** on an answer in the goal chat, then flip between versions.
+area: assistant
+level: next
+kind: feature
+since: 0.33.0
+-->
+Talk to Watchman about the goal: ask how far it is, or ask it to change the goal, the criteria or its instruction. By default it acts right away, with no card to approve, and the chat shows what it did and what it replaced ("Was: …"). A tool you unchecked under **Watchman** in **Run without approval in:** (Settings → Profile → Assistant tools), or that was already set that way, still waits for **Approve**. Attach a screenshot, a PDF or a text file as in any chat: the paperclip, drag and drop, or paste on the Mac; **+** (Photo Library, Camera, Files) or paste on the phone. A message can be files alone.
+
+The chat works like any chat: quote part of an answer into your next message, **Edit** a message of yours, **Regenerate** an answer, and flip between versions with the arrows. On the phone the same controls show once your Mac is updated; the phone shows the last 60 messages and says "Earlier messages are on your tower" above them, so an older message can be edited only on the Mac.
+
+The pill under the message field picks who answers: **Auto** (the provider in Settings) or **Claude** or **Codex**. The pick is saved for this chat at once and applies from the next message, also one sent from the phone. If it can't be saved, the pill keeps the old pick and a line says why.
+
+### What the chat does to the goal's sessions
+<!-- learn
+id: watchman-view-session-control
+title: Let Watchman run the goal's sessions
+text: Ask the chat to stop, restart, start or close a session under the goal, or to answer its question.
+area: development
+level: power
+kind: feature
+since: 0.33.0
+-->
+It sees the goal's sessions, including sub-sessions and finished ones, and can **stop**, **restart**, **start**, **close** and message them, and answer their questions. It touches only sessions under this goal, and it does not start a session handed to Watchman: hand it over from its own strip (see [Watchman](watchman.md#hand-a-session-to-watchman)). A line to an agent is typed into the session and sent when the session can take it. Taking the session back from Watchman before then drops the line, or leaves it typed but not sent if the take-back lands during the paste; taking the session back does not cancel a message to a session still under the goal. Such a message is not promised to arrive: it fails if the session is not running when its turn comes, or after 24 hours held, and it can end up typed in the prompt but not sent. The chat is not told: text left in the session's prompt was typed but not sent, while an empty prompt can still mean the line is waiting its turn. A restarted sub-session keeps its parent; one started without a target cannot be restarted, so ask for a new one.
+
+**Close** never loses unmerged work: a branch or worktree with unmerged work stays, and so does the session's row until you close it again. A session with sub-sessions keeps its row until they are gone, and a close is refused while one of them is running or still starting.
+
+On the iPhone the chat needs the phone's grants. Messaging, stopping, closing a session and sending the agent a line need typing. Starting or restarting needs starting sessions and typing. Answering a question, and changing the goal or the instruction, need permissions. Without the grant that step is refused.
+
+### Decisions in the chat
+Each decision Watchman makes shows in the chat as one line with **OK** and **Correct…**, as in the journal. The line under the chat says what the agent is doing now.
 
 ### The side panel
 - **Goal**, with its target's link. The line under it ("Working", the criteria met, the tasks merged) opens Progress.

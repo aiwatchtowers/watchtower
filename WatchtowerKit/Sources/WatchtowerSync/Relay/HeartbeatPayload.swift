@@ -49,6 +49,11 @@ public struct HeartbeatPayload: Codable, Equatable, Sendable {
     /// Whether background AI runs on the hub's Mac (#1886); nil from an older hub and for a value this build does
     /// not know.
     public let backgroundAI: BackgroundAIStatus?
+    /// Why the always-on host needs the owner (AOH Task 26: `llm_route_refused`, `reseeding`, …); nil when none and
+    /// from a hub with no always-on link. Kept as the hub wrote it: the phone maps the values it knows.
+    public let aohReason: String?
+    /// The hub's finished always-on link (AOH Task 31); nil with none and from an older hub.
+    public let aohLink: HeartbeatAOHLink?
 
     /// Whether the phone offers recording: on unless the hub says `off` (an older hub, an absent key and an
     /// unknown value read as on).
@@ -82,6 +87,8 @@ public struct HeartbeatPayload: Codable, Equatable, Sendable {
         case capabilities
         case stuckSince
         case backgroundAI = "backgroundAi"
+        case aohReason
+        case aohLink
     }
 
     public init(
@@ -101,7 +108,9 @@ public struct HeartbeatPayload: Codable, Equatable, Sendable {
         capabilities: HeartbeatCapabilities? = nil,
         stuckSince: Date? = nil,
         backgroundAI: BackgroundAIStatus? = nil,
-        dataUpdatedAt: Date? = nil
+        dataUpdatedAt: Date? = nil,
+        aohReason: String? = nil,
+        aohLink: HeartbeatAOHLink? = nil
     ) {
         self.updatedAt = updatedAt
         self.dataUpdatedAt = dataUpdatedAt ?? updatedAt
@@ -120,6 +129,8 @@ public struct HeartbeatPayload: Codable, Equatable, Sendable {
         self.capabilities = capabilities
         self.stuckSince = stuckSince
         self.backgroundAI = backgroundAI
+        self.aohReason = aohReason
+        self.aohLink = aohLink
     }
 
     public init(from decoder: Decoder) throws {
@@ -142,6 +153,38 @@ public struct HeartbeatPayload: Codable, Equatable, Sendable {
         stuckSince = try c.decodeIfPresent(Date.self, forKey: .stuckSince)
         // A value a newer hub adds reads as absent, never as a failed heartbeat.
         backgroundAI = (try? c.decodeIfPresent(String.self, forKey: .backgroundAI)).flatMap(BackgroundAIStatus.init(rawValue:))
+        aohReason = try? c.decodeIfPresent(String.self, forKey: .aohReason)
+        // A damaged or partial link reads as none: the hub then shows alone, never a failed heartbeat.
+        aohLink = try? c.decodeIfPresent(HeartbeatAOHLink.self, forKey: .aohLink)
+    }
+}
+
+/// The heartbeat's `aoh_link` (AOH Task 31): what the phone pairs two of its hubs into one workspace by. `hostID`
+/// and `peerHostID` are the link's host ids — the ids the peer zone's lease names its holder and last writer by —
+/// not the heartbeat's `hub_id`.
+public struct HeartbeatAOHLink: Codable, Equatable, Sendable {
+    public enum Role: String, Codable, Equatable, Sendable {
+        case primary
+        case aoh
+    }
+
+    public let workspaceLinkID: String
+    public let role: Role
+    public let hostID: String
+    public let peerHostID: String
+
+    enum CodingKeys: String, CodingKey {
+        case workspaceLinkID = "workspaceLinkId"
+        case role
+        case hostID = "hostId"
+        case peerHostID = "peerHostId"
+    }
+
+    public init(workspaceLinkID: String, role: Role, hostID: String, peerHostID: String) {
+        self.workspaceLinkID = workspaceLinkID
+        self.role = role
+        self.hostID = hostID
+        self.peerHostID = peerHostID
     }
 }
 

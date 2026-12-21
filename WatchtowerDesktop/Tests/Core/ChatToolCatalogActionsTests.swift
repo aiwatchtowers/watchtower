@@ -49,6 +49,12 @@ final class ChatToolCatalogActionsTests: XCTestCase {
                        "Setting a reminder for 2026-10-01T09:00")
     }
 
+    func testArtifactEditLabelAndIcon() {
+        XCTAssertEqual(ChatToolCatalog.label(name: "artifact_edit", args: #"{"key":"q4-plan","base_version":3}"#),
+                       "Updating an artifact")
+        XCTAssertEqual(ChatToolCatalog.icon(name: "artifact_edit"), "doc.badge.gearshape")
+    }
+
     func testMalformedArgsStillLabelTheTool() {
         XCTAssertEqual(ChatToolCatalog.label(name: "transition_jira_issue", args: "not json"), "Proposing an issue transition")
     }

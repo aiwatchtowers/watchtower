@@ -40,7 +40,7 @@ extension AppState {
         ensureChatViewModels()
         guard let chatViewModel else { return }
         resumeLastChatIfUnopened()
-        chatViewModel.composer.draft = HelpChatPrefill.merge(draft: chatViewModel.composer.draft, prefill: prefill)
+        chatViewModel.prefillComposer(prefill)
         isHelpChatShown = true
     }
 

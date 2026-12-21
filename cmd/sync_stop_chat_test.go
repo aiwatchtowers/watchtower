@@ -27,6 +27,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/daemon"
 	"watchtower/internal/db"
+	"watchtower/internal/platform"
 	"watchtower/internal/tower"
 )
 
@@ -48,8 +49,8 @@ func (o *orderLog) get() []string {
 	return append([]string(nil), o.steps...)
 }
 
-// shortSocketTempDir points TMPDIR (os.TempDir, the socket fallback's root) at a
-// short folder: a socket path has at most 103 bytes.
+// shortSocketTempDir points TMPDIR (platform.SocketTempDir, the socket
+// fallback's root) at a short folder: a socket path has at most 103 bytes.
 func shortSocketTempDir(t *testing.T) string {
 	t.Helper()
 	d, err := os.MkdirTemp("/tmp", "wts")
@@ -64,7 +65,7 @@ func shortSocketTempDir(t *testing.T) string {
 // op is recorded.
 func fakeChatSock(t *testing.T, cfg *config.Config, order *orderLog) {
 	t.Helper()
-	path := chatengine.SocketPath(cfg.WorkspaceDir(), os.TempDir())
+	path := chatengine.SocketPath(cfg.WorkspaceDir(), platform.SocketTempDir())
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 	l, err := net.Listen("unix", path)
 	require.NoError(t, err)
@@ -294,7 +295,7 @@ func TestSyncDaemon_StartRemovesStoppedMarker(t *testing.T) {
 	origChat, origHub := startChatEngineFn, startGoHubFn
 	t.Cleanup(func() { startChatEngineFn, startGoHubFn = origChat, origHub })
 	markedAtChat := true
-	startChatEngineFn = func(context.Context, *config.Config, *log.Logger) (*chatengine.Engine, func()) {
+	startChatEngineFn = func(context.Context, *config.Config, func() bool, *log.Logger) (*chatengine.Engine, func()) {
 		_, markedAtChat, _ = daemon.ReadStoppedMarker(cfg.WorkspaceDir())
 		return nil, func() {}
 	}

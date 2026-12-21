@@ -335,11 +335,13 @@ extension ChatsGateInputs {
             )
         }
         let session = env.activeSession
-        return Self(
+        var inputs = Self(
             replica: env.workbenchReplica.snapshot, deviceID: env.linkedDevice?.deviceID, route: session.route,
             refusal: center.refusal, list: snapshot.list, mac: env.macReachability(now: now),
             relayUnreachable: session.relayUnansweredSince != nil
         )
+        inputs.aohHolds = env.aohPair?.contains(session.hubID) == true && env.aohHolds
+        return inputs
     }
 
     /// The live hub's inputs from the Workbench replica: its heartbeat, this phone's grant, or why it did not read.

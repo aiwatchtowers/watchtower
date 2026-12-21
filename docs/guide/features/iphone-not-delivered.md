@@ -44,7 +44,9 @@ since: 0.26.4
 
 ### Retry or dismiss
 <!-- learn: none -->
-Each row in the **Not delivered** list has **Retry**, which sends that change again, after anything you did since. While it runs the button is off. If it fails, the reason shows under that row: "Unlock your iPhone to retry." or "Couldn't retry. Try again."
+Most rows in the **Not delivered** list have **Retry**, which sends that change again, after anything you did since. While it runs the button is off. If it fails, the reason shows under that row: "Unlock your iPhone to retry." or "Couldn't retry. Try again."
+
+A row that can't be sent again has its own **Dismiss** instead, which removes only that row. That is a session close ("Close it again from the session") or a message to the retired Watchman chat ("The Watchman chat is gone — dismiss it"). Dismiss leaves a late answer from your tower untouched; a refused close shows on the session screen. If dismissing fails, "Couldn't dismiss. Try again." shows under that row.
 
 **Dismiss All** drops every listed change for good, after you confirm ("Dismiss 2 actions? They won't be sent."). If that fails, the phone says "Couldn't dismiss. Try again."
 

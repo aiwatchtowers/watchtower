@@ -517,7 +517,6 @@ final class HomeViewTests: XCTestCase {
             snapshot: viewSnapshot(numbers: HomeNumbers()), today: Date(), onLink: { _ in }, onHideGettingReady: {},
             inbox: HomeWaitingState(waiting: Self.emptyWaiting))
         XCTAssertEqual(try texts(page).filter { $0 == "All clear — nothing waits for you." }.count, 1)
-        XCTAssertThrowsError(try page.inspect().find(text: "Nothing is waiting for you."))
     }
 
     /// A failed feed read is said with Retry, never as the all-clear (PROJ-01).

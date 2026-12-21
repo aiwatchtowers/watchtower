@@ -17,6 +17,8 @@
 #   noread (never reads stdin, so a large turn blocks the writer)
 #   error_once (the first user message ever ends in an error result)
 #   error_always (every user message ends in an error result)
+#   no_forward_flag (a CLI older than --forward-subagent-text: refuses to start
+#     with it, else normal; the twin's $FAKE_REFUSE_LATE is Go only)
 #   gate (every user message runs the can_use_tool requests in the file
 #     $FAKE_CLAUDE_GATE_REQUESTS, one JSON line each with "request_id",
 #     "tool_name", then "input" right before a closing "tool_use_id": each is
@@ -53,6 +55,11 @@ if [ "$FAKE_MODE" = "stubborn" ]; then
   echo $$ > "$FAKE_PID"
   sh -c 'echo $$; exec sleep 86400' > "$FAKE_CHILD_FIFO" &
   while :; do sleep 1; done
+fi
+if [ "$FAKE_MODE" = "no_forward_flag" ]; then
+  for a in "$@"; do
+    [ "$a" = "--forward-subagent-text" ] && { echo "error: unknown option '--forward-subagent-text'" >&2; exit 1; }
+  done
 fi
 if [ "$FAKE_MODE" = "noread" ]; then
   while :; do sleep 1; done

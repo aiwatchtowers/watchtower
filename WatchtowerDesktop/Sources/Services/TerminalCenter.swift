@@ -178,6 +178,10 @@ final class TerminalCenter {
     /// (`liveIDs`), stopped by the pane's Stop, a close and Start fresh
     /// (`stopLiveHostRuns`), left running by an update's quit.
     private(set) var extraHostRuns: [Int64: [SessionHostSessionInfo]] = [:]
+    /// Rows a relaunch was refused for because their live run is in an
+    /// earlier session host (#3134): the pane offers the Stop of that run
+    /// (`stopLiveHostRuns`), which clears the row here.
+    var earlierHostRows: Set<Int64> = []
     /// Sessions whose last prompt went to the clipboard: the terminal pane
     /// shows the ⌘V hint until the owner dismisses it or the next delivery.
     var clipboardHints: Set<Int64> = []
@@ -282,6 +286,15 @@ final class TerminalCenter {
     /// a launch it cannot make ends with the reason in the pane
     /// (`HostedTerminalSession`).
     @ObservationIgnored private var sessionHostClient: SessionHostClient?
+    /// The session hosts at the sockets of earlier builds (#3134, owner ask
+    /// #2687): `/tmp`'s and the app's TMPDIR's
+    /// (`SessionHostPaths.legacySocketPaths`). A run one still holds blocks
+    /// a relaunch of its row, Start fresh stops it there, and placement
+    /// counts it. Only asked, never started (no CLI path).
+    @ObservationIgnored var legacySessionHosts: [SessionHostClient] = []
+    /// Whether something may serve a legacy socket: no file, or a file
+    /// nothing listens on, is no host. A seam for tests.
+    @ObservationIgnored var legacyHostListens: (String) -> Bool = { SessionHostPaths.socketListens($0) }
     @ObservationIgnored var shell: () -> String? = { ProcessInfo.processInfo.environment["SHELL"] }
     /// Whether Claude Code has a transcript for a session id. A seam for tests.
     @ObservationIgnored var transcriptExists: (String) -> Bool = { ClaudeTranscript.exists(sessionID: $0) }
@@ -294,6 +307,18 @@ final class TerminalCenter {
     /// `watchtower workbench launch-args` for a Codex session of a workbench
     /// (`WorkbenchCLI.launchArgs`); nil when there is no CLI to ask.
     @ObservationIgnored var codexLaunchArgs: ((_ workbenchID: Int64) async throws -> CodexLaunchArgs)?
+    /// Start fresh's row hooks per row (#2965), taken by the row's next
+    /// hosted launch: refused because another run older than Start fresh
+    /// holds the row (`stillOwns`), that launch stops the run, `reclaim`s
+    /// the conversation and goes once more, and a second refusal runs the
+    /// `undo` (`HostedTerminalSession.FreshStart`).
+    /// The caller drops an entry no launch took.
+    @ObservationIgnored var freshStartHooks: [Int64: FreshStartHooks] = [:]
+    struct FreshStartHooks {
+        let stillOwns: @MainActor () async -> Bool
+        let reclaim: @MainActor () async -> Bool
+        let undo: @MainActor () async -> Void
+    }
     /// Codex launches waiting for their `launch-args`, by row; a close
     /// meanwhile drops the entry, and the launch then starts nothing.
     @ObservationIgnored private var pendingLaunches: [Int64: Int] = [:]
@@ -917,6 +942,13 @@ final class TerminalCenter {
         setup: String?
     ) {
         wire(process, session: session, startedAt: now())
+        if let hooks = freshStartHooks.removeValue(forKey: session.id), let hosted = process as? HostedTerminalSession {
+            let id = session.id
+            hosted.freshStart = .init(stillOwns: hooks.stillOwns, stopLive: { [weak self] run in
+                guard let self else { return Self.stopCancelledReason }
+                return await stopLiveHostRuns(of: id, only: run)
+            }, reclaim: hooks.reclaim, undo: hooks.undo)
+        }
         let runMarked = !droppedRunMarkers.contains(session.id)
         process.start(.make(shell: shell(), folder: session.folderPath, mode: mode, rowID: session.id, codex: codex, setup: setup,
                             automationRunID: runMarked ? session.automationRunID : nil,
@@ -1075,7 +1107,7 @@ final class TerminalCenter {
         strayStops = Task {
             await withTaskGroup(of: Void.self) { group in
                 for info in strays {
-                    group.addTask { @MainActor in await self.stopStray(info, host: host) }
+                    group.addTask { @MainActor in _ = await self.stopStray(info, host: host) }
                 }
             }
         }
@@ -1090,24 +1122,39 @@ final class TerminalCenter {
 
     /// Stops a hosted run nothing here shows — its row is gone, or the
     /// owner stopped a row's other run (`stopLiveHostRuns`) — the way
-    /// `close` stops a session, then forgets it in the host.
-    func stopStray(_ info: SessionHostSessionInfo, host: SessionHostClient) async {
+    /// `close` stops a session, then forgets it in the host. A cancelled
+    /// stop (Start fresh's retry under Keep Sessions and Quit, PROJ-20)
+    /// leaves a live run alone: cancelled before the hang-up it signals
+    /// nothing, and cancelled during the grace it never kills; it forgets
+    /// only a run that is gone. A run still alive after the kill and its
+    /// reap polls is not forgotten either. True only when the run is
+    /// confirmed gone (exited, or no pid to signal); false when it left the
+    /// run alone or the run outlived the kill.
+    @discardableResult
+    func stopStray(_ info: SessionHostSessionInfo, host: SessionHostClient) async -> Bool {
         let pid = pid_t(info.pid)
         if pid > 0 {
+            if Task.isCancelled { return false }
             signaller.signal(pid, SIGHUP)
             var waited: Duration = .zero
-            while waited < Self.killGrace, signaller.isAlive(pid) {
+            while waited < Self.killGrace, signaller.isAlive(pid), !Task.isCancelled {
                 await signaller.sleep(Self.pollStep)
                 waited += Self.pollStep
             }
+            if Task.isCancelled, signaller.isAlive(pid) { return false }
             if signaller.isAlive(pid) {
                 signaller.signal(pid, SIGKILL)
                 for _ in 0..<Self.reapPolls where signaller.isAlive(pid) {
                     await signaller.sleep(Self.pollStep)
                 }
             }
+            if signaller.isAlive(pid) {
+                NSLog("TerminalCenter: run %@ of session %lld is still alive after the kill", info.run, info.row)
+                return false
+            }
         }
         await forgetReaped(info, host: host)
+        return true
     }
 
     /// The group is gone, but the host may not have reaped the child yet

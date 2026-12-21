@@ -327,6 +327,23 @@ func (db *DB) DeleteMarkedTerminalSession(ctx context.Context, id int64, stamp s
 	return rowsChanged(res, fmt.Sprintf("deleting closed terminal session %d", id))
 }
 
+// DeleteMarkedChildlessTerminalSession is DeleteMarkedTerminalSession for
+// the Watchman's close_session: the row goes only while it still carries
+// stamp and no agent row (a row being deleted included) names it as its
+// parent, checked in the same statement, so a sub-session launched after the
+// close's own check keeps the row (deleting it would set the child's parent
+// to NULL and cut it off the tree). False when a child holds it, the mark
+// was cleared or replaced, or the row is gone. The phone close keeps
+// DeleteMarkedTerminalSession: its semantics do not change.
+func (db *DB) DeleteMarkedChildlessTerminalSession(ctx context.Context, id int64, stamp string) (bool, error) {
+	res, err := db.ExecContext(ctx, `DELETE FROM terminal_sessions WHERE id = ? AND delete_requested_at = ?
+		AND NOT EXISTS (SELECT 1 FROM terminal_sessions c WHERE c.parent_session_id = terminal_sessions.id AND c.kind <> 'shell')`, id, stamp)
+	if err != nil {
+		return false, fmt.Errorf("deleting closed terminal session %d: %w", id, err)
+	}
+	return rowsChanged(res, fmt.Sprintf("deleting closed terminal session %d", id))
+}
+
 // runStartExpr is the row's run mark stamp, agent_turns' since; NULL when
 // agent_turns is NULL or not JSON (json_extract would fail on it).
 const runStartExpr = `CASE WHEN json_valid(agent_turns) THEN json_extract(agent_turns, '$.since') END`
@@ -360,21 +377,25 @@ func (db *DB) SetTerminalSessionAITitle(id int64, title string) (bool, error) {
 // conversation (Claude Code or Codex) it now runs — the SessionStart hook
 // after /clear or a resume that switched conversations, so the Desktop's next relaunch
 // resumes it. The same column write as the Desktop's
-// `TerminalSessionQueries.replaceClaudeSessionID`; false when the row is not
+// `TerminalSessionQueries.replaceClaudeSessionID` but for the run's mark
+// (below); false when the row is not
 // that project's agent row or already holds sessionID. The new conversation
 // has its own transcript, so the turn order measured in the old one goes,
 // and so do the background agent count (agent_background and
 // agent_background_at) its Stop snapshotted, its agent turns (agent_turns),
 // its chat question (chat_question, chat_question_at) and the old transcript's
 // path (agent_transcript_path; the switch's SessionStart stores the new one).
-// The working directory (agent_cwd, agent_cwd_at) stays: the same process
-// switched conversations, it did not move.
+// The working directory (agent_cwd, agent_cwd_at) and the run's mark
+// (agent_turns' since) stay: the same process switched conversations, it
+// did not move or start a new run (the agent bus reads the mark as "the
+// row ran", agentbus.ReasonNotStarted). The Desktop's Start fresh drops
+// the mark too: its conversation has not run yet.
 func (db *DB) SetTerminalClaudeSessionID(id, workbenchID int64, sessionID string) (bool, error) {
 	res, err := db.Exec(`UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = NULL,
 		agent_turn_end = NULL, agent_tool_run = 0,
 		agent_background = NULL, agent_background_at = NULL, agent_background_shells = NULL,
 		chat_question = NULL, chat_question_at = NULL,
-		agent_turns = NULL
+		agent_turns = CASE WHEN `+runStartExpr+` IS NOT NULL THEN json_object('since', `+runStartExpr+`) END
 		WHERE id = ? AND project_id = ? AND kind IN `+agentkind.SQLKinds()+` AND claude_session_id IS NOT ?`,
 		sessionID, id, workbenchID, sessionID)
 	if err != nil {
@@ -1193,13 +1214,33 @@ const launchErrorRunes = 60
 // later run writes over it as over any failure. ErrTerminalSessionNotFound
 // when the row is gone.
 func (db *DB) SetTerminalSessionLaunchError(ctx context.Context, id int64, reason string, at time.Time) error {
+	return db.setLaunchError(ctx, id, reason, at, false)
+}
+
+// SetTerminalSessionWakeLaunchError is SetTerminalSessionLaunchError for an
+// automatic launch (the agent bus's wake): finished_at stays, so a finished
+// sub-session whose wake failed is still finished and keeps the
+// parent-only wake rule (agentbus.Wakeable).
+func (db *DB) SetTerminalSessionWakeLaunchError(ctx context.Context, id int64, reason string, at time.Time) error {
+	return db.setLaunchError(ctx, id, reason, at, true)
+}
+
+// setLaunchError is the launch error write; keepFinished leaves
+// finished_at as it is (else it is cleared).
+func (db *DB) setLaunchError(ctx context.Context, id int64, reason string, at time.Time, keepFinished bool) error {
 	if r := []rune(reason); len(r) > launchErrorRunes {
 		reason = string(r[:launchErrorRunes])
 	}
 	stamp := AgentStateStamp(at)
-	res, err := db.ExecContext(ctx, `UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = ?,
+	query := `UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = ?,
 		agent_failed_at = ?, agent_error = ?, finished_at = NULL
-		WHERE id = ?`, stamp, stamp, reason, id)
+		WHERE id = ?`
+	if keepFinished {
+		query = `UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = ?,
+		agent_failed_at = ?, agent_error = ?
+		WHERE id = ?`
+	}
+	res, err := db.ExecContext(ctx, query, stamp, stamp, reason, id)
 	if err != nil {
 		return fmt.Errorf("recording the launch error of terminal session %d: %w", id, err)
 	}

@@ -11,6 +11,11 @@ func DataZone(hub string) string { return "data/" + hub }
 // MailboxZone is one phone's mailbox with the hub, relay/<hub>/<phone>.
 func MailboxZone(hub, phone string) string { return "relay/" + hub + "/" + phone }
 
+// PeerZone is the zone a workspace's hubs share, peer/<workspace link>: its
+// hubs that are host members save, delete and read; phones and demoted hubs
+// only read (PeerZones).
+func PeerZone(workspaceLinkID string) string { return "peer/" + workspaceLinkID }
+
 // PairZone is a pairing slot's zone, pair/<slot>.
 func PairZone(slot string) string { return "pair/" + slot }
 

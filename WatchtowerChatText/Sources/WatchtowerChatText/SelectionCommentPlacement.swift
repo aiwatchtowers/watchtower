@@ -45,3 +45,21 @@ public enum SelectionCommentCheck {
         openedOn == current ? nil : staleMessage
     }
 }
+
+/// What a selection composer does once its save came back. Pure.
+public enum SelectionCommentSave: Equatable {
+    case close
+    case stay(error: String?)
+
+    public static let failedMessage = "Could not save the comment."
+
+    /// - Parameters:
+    ///   - saved: the comment was stored.
+    ///   - stillSaving: nothing was stored because an earlier save is under way.
+    ///   - text: the composer's text now, the stored one already cleared.
+    ///   - sameComposer: it is still the composer the save was pressed in, not one opened on another passage since.
+    public static func next(saved: Bool, stillSaving: Bool, text: String, sameComposer: Bool) -> Self {
+        guard saved else { return .stay(error: stillSaving ? nil : failedMessage) }
+        return sameComposer && text.isEmpty ? .close : .stay(error: nil)
+    }
+}

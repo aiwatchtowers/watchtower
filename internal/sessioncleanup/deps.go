@@ -286,6 +286,10 @@ type Store interface {
 	// session's destructive step (Request.Quiet).
 	SessionActivityOf(ctx context.Context, id int64) (SessionActivity, bool, error)
 
+	// WorktreeCleanup is the workbench's worktree cleanup settings: its
+	// mode and its cache folder rows (#2987), read as one snapshot.
+	WorktreeCleanup(ctx context.Context, workbenchID int64) (db.WorktreeCleanupSettings, error)
+
 	// WorktreeLastSeen is the newest sighting of a worktree root in any
 	// session's ledger; false = none recorded.
 	WorktreeLastSeen(ctx context.Context, root string) (time.Time, bool, error)

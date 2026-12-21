@@ -112,6 +112,7 @@ extension ChatAgentAction {
             argsSHA256: approval?.argsSHA256 ?? "",
             argsComplete: approval?.argsComplete ?? false,
             reason: approval?.reason ?? "",
+            surface: approval?.surface ?? "",
             status: approval?.status ?? "pending",
             resultJSON: Self.ruleOutcomeJSON(approval),
             error: approval?.error ?? ""

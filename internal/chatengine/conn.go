@@ -23,6 +23,10 @@ const (
 	clientCLI = "cli"
 )
 
+// clientPhone is the Client kind of a feed filtered for the phone, which
+// reaches the engine through the hub and never over chat.sock.
+const clientPhone = "phone"
+
 // verifyBudget bounds a hello's peer checks (codesign runs twice at most).
 const verifyBudget = 15 * time.Second
 

@@ -22,6 +22,12 @@ const DetachEnvKey = "WATCHTOWER_DAEMON_DETACHED"
 type processIdentity struct {
 	startTime time.Time
 	comm      string
+	// bootKey names the process independently of the wall clock: the boot
+	// it runs in and its start in ticks since that boot. Only the Linux
+	// reader supplies one (empty elsewhere): there a start time is boot
+	// time plus ticks, and boot time moves with every wall-clock step — a
+	// Pi has no RTC, so its first NTP step can move it by days.
+	bootKey string
 }
 
 // readProcessIdentity reads pid's actual identity from the OS. A package
@@ -84,6 +90,13 @@ const pidFileFormatTag = "kstart"
 // goes through WritePID, never spells this out itself.
 const PidFileFormatTag = pidFileFormatTag
 
+// pidFileBootPrefix starts a tagged pid file's optional fourth field,
+// "boot=<bootKey>", written where the reader supplies a bootKey (Linux). A
+// reader that knows it compares boot keys exactly instead of start times;
+// one that does not (an older build) reads the first three fields only, and
+// the Desktop's livePID reads the pid alone.
+const pidFileBootPrefix = "boot="
+
 // WritePID atomically writes the current process ID and its own OS-recorded
 // start time to path, tagged (see pidFileFormatTag) when that start time is
 // known to be accurate. It creates parent directories as needed. The start
@@ -103,15 +116,18 @@ func WritePID(path string) error {
 
 	pid := os.Getpid()
 	startUnix := time.Now().Unix()
-	tag := ""
+	tag, bootKey := "", ""
 	if ident, err := readProcessIdentity(pid); err == nil {
 		startUnix = ident.startTime.Unix()
-		tag = pidFileFormatTag
+		tag, bootKey = pidFileFormatTag, ident.bootKey
 	}
 
 	content := fmt.Sprintf("%d %d", pid, startUnix)
 	if tag != "" {
 		content = fmt.Sprintf("%s %s", content, tag)
+		if bootKey != "" {
+			content = fmt.Sprintf("%s %s%s", content, pidFileBootPrefix, bootKey)
+		}
 	}
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
@@ -125,7 +141,7 @@ func WritePID(path string) error {
 }
 
 // ReadPID reads the PID from path. Returns 0, nil if the file does not exist.
-// Supports both legacy "PID" and new "PID TIMESTAMP [TAG]" formats.
+// Supports both legacy "PID" and new "PID TIMESTAMP [TAG [boot=KEY]]" formats.
 func ReadPID(path string) (int, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -148,22 +164,23 @@ func ReadPID(path string) (int, error) {
 // readPIDWithStart reads the PID, start timestamp, and format tag. Returns
 // a zero startTime if the file uses the oldest (timestamp-less) legacy
 // format; tagged is true only when a third field exactly matching
-// pidFileFormatTag follows the timestamp (see WritePID/identifyProcess).
-func readPIDWithStart(path string) (pid int, startTime time.Time, tagged bool, err error) {
+// pidFileFormatTag follows the timestamp (see WritePID/identifyProcess);
+// bootKey is the "boot=" field after the tag, empty when absent.
+func readPIDWithStart(path string) (pid int, startTime time.Time, tagged bool, bootKey string, err error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return 0, time.Time{}, false, nil
+			return 0, time.Time{}, false, "", nil
 		}
-		return 0, time.Time{}, false, fmt.Errorf("reading pid file: %w", err)
+		return 0, time.Time{}, false, "", fmt.Errorf("reading pid file: %w", err)
 	}
 	fields := strings.Fields(string(data))
 	if len(fields) == 0 {
-		return 0, time.Time{}, false, fmt.Errorf("parsing pid file: empty")
+		return 0, time.Time{}, false, "", fmt.Errorf("parsing pid file: empty")
 	}
 	pid, err = strconv.Atoi(fields[0])
 	if err != nil {
-		return 0, time.Time{}, false, fmt.Errorf("parsing pid file: %w", err)
+		return 0, time.Time{}, false, "", fmt.Errorf("parsing pid file: %w", err)
 	}
 	if len(fields) >= 2 {
 		if ts, parseErr := strconv.ParseInt(fields[1], 10, 64); parseErr == nil {
@@ -172,8 +189,14 @@ func readPIDWithStart(path string) (pid int, startTime time.Time, tagged bool, e
 	}
 	if len(fields) >= 3 && fields[2] == pidFileFormatTag {
 		tagged = true
+		if len(fields) >= 4 {
+			bootKey, _ = strings.CutPrefix(fields[3], pidFileBootPrefix)
+			if bootKey == fields[3] {
+				bootKey = "" // an unknown fourth field
+			}
+		}
 	}
-	return pid, startTime, tagged, nil
+	return pid, startTime, tagged, bootKey, nil
 }
 
 // processState classifies what resolveProcess concluded about a pid file's
@@ -241,7 +264,7 @@ const legacyStartTolerance = 2 * time.Second
 // lenient about processUnknown; a caller about to SIGNAL a process must
 // not be — see FindConfirmedProcess). A missing file is processNone.
 func resolveProcess(path string, removeStale bool) (int, processState, error) {
-	pid, startTime, tagged, err := readPIDWithStart(path)
+	pid, startTime, tagged, bootKey, err := readPIDWithStart(path)
 	if err != nil {
 		return 0, processGone, err
 	}
@@ -278,7 +301,7 @@ func resolveProcess(path string, removeStale bool) (int, processState, error) {
 		return pid, processConfirmedSame, nil
 	}
 
-	switch identifyProcess(pid, startTime, tagged) {
+	switch identifyProcess(pid, startTime, tagged, bootKey) {
 	case processReused:
 		dropStale()
 		return 0, processReused, nil
@@ -346,11 +369,16 @@ func removeStalePIDFile(path string) {
 // same process's kernel start against itself rather than against a
 // wall-clock write time.
 //
+// When the pid file carries a bootKey (its "boot=" field), that alone
+// decides, exactly and free of the wall clock: equal to the reader's is the
+// same process, another key a reused pid or a pid file from an earlier boot,
+// and no key on the reader's side (boot_id unreadable here) processUnknown.
+//
 // Returns processUnknown, never a guess, when the identity read itself
 // fails — the read failing is a different kind of "I don't know" than "I
 // looked and it doesn't match" (resolveProcess re-checks liveness before
 // trusting this verdict — see its own doc comment).
-func identifyProcess(pid int, storedStart time.Time, tagged bool) processState {
+func identifyProcess(pid int, storedStart time.Time, tagged bool, storedBootKey string) processState {
 	ident, err := readProcessIdentity(pid)
 	if err != nil {
 		return processUnknown
@@ -359,6 +387,20 @@ func identifyProcess(pid int, storedStart time.Time, tagged bool) processState {
 	commMatches := ident.comm == "" || strings.Contains(ident.comm, "watchtower")
 	if !commMatches {
 		return processReused
+	}
+
+	if storedBootKey != "" {
+		switch ident.bootKey {
+		case storedBootKey:
+			return processConfirmedSame
+		case "":
+			// The writer saw boot_id, this reader does not (/proc/sys
+			// masked here): the start times may sit on either side of a
+			// clock step, so do not judge.
+			return processUnknown
+		default:
+			return processReused
+		}
 	}
 
 	if tagged {
@@ -482,6 +524,18 @@ func PeekProcess(path string) (pid int, state PeekState, err error) {
 	default:
 		return 0, PeekNone, nil
 	}
+}
+
+// RemoveOwnPID removes the PID file only while it still names this process
+// (os.Getpid()): a successor daemon that has since claimed the file keeps it.
+// A missing or unreadable file is left as it is. While this process runs its
+// pid cannot be reused, so the pid alone identifies it.
+func RemoveOwnPID(path string) {
+	pid, _, _, _, err := readPIDWithStart(path)
+	if err != nil || pid != os.Getpid() {
+		return
+	}
+	RemovePID(path)
 }
 
 // RemovePID removes the PID file. It is a no-op if the file does not exist.

@@ -22,7 +22,10 @@ struct SessionWatchmanView: View {
                 WatchmanSessionView(vm: vm, center: watchman, projectID: projectID, sessionID: sessionID, state: state)
                     .id(sessionID)
             } else {
-                WatchmanLegacyPane(state: state) { vm.showTargetOnBoard($0, projectID: projectID) }
+                WatchmanLegacyPane(state: state,
+                                   openJournal: vm.watchman?.openJournal.map { open in { open(sessionID) } }) {
+                    vm.showTargetOnBoard($0, projectID: projectID)
+                }
             }
         }
     }

@@ -79,12 +79,18 @@ func checkTurnFiles(q ai.Provider, files []chat.Attachment) error {
 // discards a file right after it.
 var pendingQueryFiles = chatstore.PendingAttachments
 
+// editedQueryFiles reads the files an edit sends again (a var so a test can
+// run a delete between this read and the check).
+var editedQueryFiles = chatstore.MessageAttachments
+
 // precheckQueryFiles reads the --attachment ids' pending rows read-only and
 // checks them against q, before the turn is written: a file that is no
 // pending file of the chat is the attachment_missing refusal, a file q
 // cannot take the attachment_unsupported one (nothing written either way).
+// An edit sends the edited message's files again, so they are checked with
+// the new ones (#3014 D4b).
 func precheckQueryFiles(ctx context.Context, dbPath string, q ai.Provider) error {
-	if len(aiFlagAttachments) == 0 {
+	if len(aiFlagAttachments) == 0 && aiFlagEdit == 0 {
 		return nil
 	}
 	database, err := db.Open(dbPath)
@@ -92,15 +98,44 @@ func precheckQueryFiles(ctx context.Context, dbPath string, q ai.Provider) error
 		return fmt.Errorf("--attachment: opening the database: %w", err)
 	}
 	defer func() { _ = database.Close() }()
-	files, err := pendingQueryFiles(ctx, database, aiFlagConversation, aiFlagAttachments)
-	if err != nil {
-		return composeNotFound(err)
+	// A file named twice is sent once (chatstore.UniqueIDs), so it counts
+	// once against the turn's size cap.
+	ids := chatstore.UniqueIDs(aiFlagAttachments)
+	var files []chat.Attachment
+	if len(ids) > 0 {
+		if files, err = pendingQueryFiles(ctx, database, aiFlagConversation, ids); err != nil {
+			return composeNotFound(err)
+		}
+	}
+	if aiFlagEdit != 0 {
+		resent, err := editedQueryFiles(ctx, database, aiFlagConversation, aiFlagEdit)
+		if err != nil {
+			return fmt.Errorf("--edit: %w", err)
+		}
+		files = append(resent, files...)
 	}
 	if err := checkTurnFiles(q, files); err != nil {
 		// A discard between the read and the check removes the row and its
-		// file: the file is then gone, not unsupported.
-		if _, again := chatstore.PendingAttachments(ctx, database, aiFlagConversation, aiFlagAttachments); errors.Is(again, chatstore.ErrAttachmentMissing) {
-			return composeNotFound(again)
+		// file: the file is then gone, not unsupported. So does a delete of
+		// the chat (its files go with it): not_found, as the start would
+		// answer.
+		// A failed lookup decides nothing: its error is returned, never
+		// a refusal.
+		ok, lookupErr := chatstore.New(database, db.ChatLeaseDesktop, "").ConversationAttachable(ctx, aiFlagConversation)
+		if lookupErr != nil {
+			return fmt.Errorf("--attachment: rechecking the chat: %w", lookupErr)
+		}
+		if !ok {
+			return composeNotFound(chatstore.ErrConversationGone)
+		}
+		if len(ids) > 0 {
+			_, again := chatstore.PendingAttachments(ctx, database, aiFlagConversation, ids)
+			if errors.Is(again, chatstore.ErrAttachmentMissing) {
+				return composeNotFound(again)
+			}
+			if again != nil {
+				return fmt.Errorf("--attachment: rechecking the files: %w", again)
+			}
 		}
 		var refused *chat.AttachmentError
 		if errors.As(err, &refused) {

@@ -51,9 +51,11 @@ type realClock struct{}
 func (realClock) Now() time.Time                         { return time.Now() }
 func (realClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
-// Error is a protocol error response.
+// Error is a protocol error response; RelayNowMs is the answer's
+// relay_now_ms (0 when the relay sent none).
 type Error struct {
-	E *relayv1.Error
+	E          *relayv1.Error
+	RelayNowMs int64
 }
 
 func (e *Error) Error() string {
@@ -371,9 +373,9 @@ func errorOf(resp *relayv1.Response) error {
 		return nil
 	}
 	if e.GetCode() == relayv1.ErrorCode_ERROR_CODE_UNSUPPORTED_VERSION {
-		return fmt.Errorf("%w: %w", ErrUnsupportedVersion, &Error{E: e})
+		return fmt.Errorf("%w: %w", ErrUnsupportedVersion, &Error{E: e, RelayNowMs: resp.GetRelayNowMs()})
 	}
-	return &Error{E: e}
+	return &Error{E: e, RelayNowMs: resp.GetRelayNowMs()}
 }
 
 // invalidate forgets token if it is still the current one, so the next use logs in again.

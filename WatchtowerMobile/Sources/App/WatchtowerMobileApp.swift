@@ -386,8 +386,13 @@ struct WatchtowerMobileApp: App {
             // root it builds later finds the gates already open. Each
             // activation sends the kept unlink farewells again
             // (`AppRoot.becameActive`); a background launch never does.
+            // The first activation also marks the launch the user saw
+            // (`AppProcess.launchAge`, board #3119) here, at the app's own
+            // scene: the root tabs that also mark it are not mounted during
+            // onboarding or before a Mac is linked.
             .onChange(of: scenePhase, initial: true) {
                 if scenePhase == .active {
+                    AppProcess.noteActivated()
                     appDelegate.sceneBecameActive()
                     becameActive()
                 }

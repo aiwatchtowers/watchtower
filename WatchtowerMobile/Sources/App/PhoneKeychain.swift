@@ -1,6 +1,7 @@
 import Foundation
 import os
 import Security
+import WatchtowerKit
 import WatchtowerSync
 
 /// Why the phone's Keychain store could not be set up.
@@ -37,6 +38,13 @@ enum PhoneKeychain {
             privateGroup: try privateGroup(in: info),
             alertGroup: try alertGroup(in: info)
         ))
+    }
+
+    /// The workspace key ring (`AOHWorkspaceKeys`), in the private group with the other secrets.
+    static func workspaceKeyRing(bundle: Bundle = .main) throws -> AOHWorkspaceKeyRingStore {
+        AOHWorkspaceKeyRingStore(
+            backend: SecItemKeychainBackend(), group: try privateGroup(in: bundle.infoDictionary ?? [:])
+        )
     }
 
     static func privateGroup(in info: [String: Any]) throws -> String {

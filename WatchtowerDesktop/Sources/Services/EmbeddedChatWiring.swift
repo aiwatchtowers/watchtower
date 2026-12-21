@@ -83,7 +83,8 @@ final class EmbeddedChatEngineFactory {
             store = MemoryEmbeddedChatStore()
         case .database(let conversationID):
             if let dbPool = pool.value, let writes = pool.writes {
-                store = DatabaseEmbeddedChatStore(dbPool: dbPool, writes: writes, conversationID: conversationID)
+                store = DatabaseEmbeddedChatStore(dbPool: dbPool, writes: writes, conversationID: conversationID,
+                                                  branches: spec.branches)
             } else {
                 // Unreachable while ids come from this pool; if it ever is
                 // not, the chat shows an error instead of crashing the app.
@@ -142,15 +143,14 @@ final class EmbeddedChatEngineFactory {
     /// chat (spec 2026-11-28 §4), the ask explain chat, which holds the
     /// ask's and the folder's text (spec 2026-11-24), a session decision's
     /// Discuss chat (board #2640), and a target's Watchman chat, which
-    /// repeats its sessions' text (board #2732), and the project console's
-    /// chat, which repeats the project's sessions and setup (board #2731).
+    /// repeats its sessions' text (board #2732).
     /// The Go readers filter the same context types (`ListChatTurnsForIdeas`, the kb chat-artifact
     /// source, `get_chat_history`). Remember still applies, as in every chat
     /// with the owner's instructions.
     static func savesKnowledge(contextType: String) -> Bool {
         ![CodeQuestionList.contextType, SpecReviewThreadKey.contextType, ReviewerSurface.contextType,
           InboxTuningChatSurface.contextType, AskExplainKey.contextType,
-          SessionDecisionDiscussKey.contextType, "watchman_goal", OrchestratorChatSurface.contextType].contains(contextType)
+          SessionDecisionDiscussKey.contextType, WatchmanChatSurface.contextType].contains(contextType)
     }
 
     @MainActor
