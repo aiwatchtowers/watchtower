@@ -8,6 +8,7 @@ import (
 
 	"watchtower/internal/hub/alerts"
 	"watchtower/internal/hub/secure"
+	"watchtower/internal/hub/slices"
 	"watchtower/internal/hub/state"
 	"watchtower/internal/logcanary"
 	notifyrules "watchtower/internal/notify"
@@ -433,4 +434,31 @@ func TestNoticePush_MaxEmitFieldsFit(t *testing.T) {
 			t.Errorf("%s: push sealed=%v key=%q", k.ID, p.Sealed(), p.Key())
 		}
 	}
+}
+
+// TestChangeTables_NotificationTablesWakeTheAlerts: an emit (the outbox) and
+// a rule change wake the ask_alert source, so a notice is decided at its
+// first sight and a Pause applies to the next pass; the rule tables also
+// refresh the notification_settings record.
+func TestChangeTables_NotificationTablesWakeTheAlerts(t *testing.T) {
+	for table, want := range map[string][]slices.Kind{
+		"notification_events":   {slices.KindAskAlert},
+		"notification_routes":   {slices.KindAskAlert, slices.KindNotificationSettings},
+		"notification_settings": {slices.KindAskAlert, slices.KindNotificationSettings},
+	} {
+		for _, k := range want {
+			if !containsKind(ChangeTables[table], k) {
+				t.Errorf("%s does not feed %s: %v", table, k, ChangeTables[table])
+			}
+		}
+	}
+}
+
+func containsKind(ks []slices.Kind, k slices.Kind) bool {
+	for _, x := range ks {
+		if x == k {
+			return true
+		}
+	}
+	return false
 }
