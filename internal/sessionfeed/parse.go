@@ -390,9 +390,11 @@ func peerEntry(uuid string, origin json.RawMessage, text string, wrapped bool) (
 	if !ok || line == "" {
 		return Entry{}, false
 	}
-	if m := crossSessionPattern.FindStringSubmatch(line); m != nil {
-		if line = strings.TrimSpace(m[1]); line == "" {
-			return Entry{}, false
+	if peerorigin.IsCrossSession(origin) { // only a record the harness wrote for it, never a line that looks so
+		if m := crossSessionPattern.FindStringSubmatch(line); m != nil {
+			if line = strings.TrimSpace(m[1]); line == "" {
+				return Entry{}, false
+			}
 		}
 	}
 	e, ok := classifyUserText(uuid, line)

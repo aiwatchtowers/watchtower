@@ -32,20 +32,43 @@ func IsPeer(origin json.RawMessage) bool {
 // a message from another session.
 func IsOwnSubagent(origin json.RawMessage) bool {
 	o := decode(origin)
-	return o.Kind == kindPeer && (o.SenderTaskID != "" || o.Handback)
+	return o.Kind == kindPeer && (present(o.SenderTaskID) || o.handback())
 }
 
+// IsCrossSession reports whether a peer origin is Claude's own SendMessage
+// from another session: it carries a message id, as every such record does.
+func IsCrossSession(origin json.RawMessage) bool {
+	o := decode(origin)
+	return o.Kind == kindPeer && present(o.MsgID)
+}
+
+// originFields reads the kind on its own; every other field is kept raw, so
+// one of an unexpected type never hides the kind.
 type originFields struct {
-	Kind         string `json:"kind"`
-	SenderTaskID string `json:"senderTaskId"`
-	Handback     bool   `json:"handback"`
+	Kind         string          `json:"-"`
+	SenderTaskID json.RawMessage `json:"senderTaskId"`
+	Handback     json.RawMessage `json:"handback"`
+	MsgID        json.RawMessage `json:"msg_id"`
+}
+
+func (o originFields) handback() bool { return string(o.Handback) == "true" }
+
+// present is a field that is there, not null and not an empty string.
+func present(raw json.RawMessage) bool {
+	s := strings.TrimSpace(string(raw))
+	return s != "" && s != "null" && s != `""`
 }
 
 func decode(origin json.RawMessage) originFields {
 	var o originFields
-	if len(origin) == 0 || json.Unmarshal(origin, &o) != nil {
-		return originFields{}
+	var k struct {
+		Kind json.RawMessage `json:"kind"`
 	}
+	if len(origin) == 0 || json.Unmarshal(origin, &k) != nil {
+		return o
+	}
+	_ = json.Unmarshal(origin, &o) // fields are raw: this does not fail on a type
+	_ = json.Unmarshal(k.Kind, &o.Kind)
 	return o
 }
 

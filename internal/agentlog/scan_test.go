@@ -860,7 +860,7 @@ func TestScan_ReparseTurnsAPeerRecordFromOwnerToNotification(t *testing.T) {
 		"timestamp": "2026-10-01T10:00:09.000Z", "isMeta": true, "origin": peer,
 		"message": map[string]any{"role": "user", "content": "Another Claude session sent a message:\nnative line\n\nThis came from another Claude session."}}))
 	f.scan()
-	_, err := f.al.Exec(`UPDATE agent_log_files SET parser_version = ?`, ParserVersion-1)
+	_, err := f.al.Exec(`UPDATE agent_log_files SET parser_version = 5`) // the last version before the peer turn
 	require.NoError(t, err)
 	_, err = f.al.Exec(`UPDATE agent_log_events SET trigger = 'owner' WHERE kind = 'owner_turn'`) // what the old build stored
 	require.NoError(t, err)
@@ -869,5 +869,29 @@ func TestScan_ReparseTurnsAPeerRecordFromOwnerToNotification(t *testing.T) {
 	var trig string
 	require.NoError(t, f.al.QueryRow(`SELECT COUNT(*), MAX(trigger) FROM agent_log_events WHERE kind = 'owner_turn'`).Scan(&n, &trig))
 	assert.Equal(t, 1, n, "the same key: replaced, not added")
+	assert.Equal(t, "notification", trig)
+}
+
+// The common real case: a file fully read at version 5 stored its isMeta peer
+// record as an insert only (no turn row). The unchanged file is reread under
+// version 6 and gains exactly one notification turn.
+func TestScan_RescanAddsTheTurnRowOfAPeerRecordReadAtV5(t *testing.T) {
+	f := newFixture(t)
+	peer := map[string]any{"kind": "peer", "from": "unknown", "verifiedPeerPid": 4242}
+	a := assistant("s1", "u1", "m1", "r1", 5)
+	a["cwd"] = f.folder
+	f.write(f.folder, "s1.jsonl", line(t, a)+line(t, map[string]any{"type": "user", "sessionId": "s1", "uuid": "p1", "cwd": f.folder,
+		"timestamp": "2026-10-01T10:00:09.000Z", "isMeta": true, "origin": peer,
+		"message": map[string]any{"role": "user", "content": "Another Claude session sent a message:\nnative line\n\nThis came from another Claude session."}}))
+	f.scan()
+	_, err := f.al.Exec(`UPDATE agent_log_files SET parser_version = 5`)
+	require.NoError(t, err)
+	_, err = f.al.Exec(`DELETE FROM agent_log_events WHERE kind = 'owner_turn'`) // what v5 stored: none
+	require.NoError(t, err)
+	f.scan()
+	var n int
+	var trig string
+	require.NoError(t, f.al.QueryRow(`SELECT COUNT(*), MAX(trigger) FROM agent_log_events WHERE kind = 'owner_turn'`).Scan(&n, &trig))
+	assert.Equal(t, 1, n)
 	assert.Equal(t, "notification", trig)
 }

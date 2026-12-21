@@ -218,6 +218,9 @@ func (r *liveReader) claudeLine(line []byte) {
 			if e.Kind == KindOwner || e.Kind == KindAskAnswer || e.Kind == KindWatchtower || e.Kind == KindPeer {
 				r.reset(at)
 			}
+		} else if peerorigin.IsOwnSubagent(rec.Origin) { // a hand-back wakes the session: a new turn, no dialog entry
+			r.recognized = true
+			r.reset(at)
 		}
 		var blocks []block
 		if json.Unmarshal(rec.Message.Content, &blocks) == nil {

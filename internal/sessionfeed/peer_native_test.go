@@ -189,3 +189,18 @@ func TestFeedShowsCrossSessionMessageWithoutTheTag(t *testing.T) {
 		assert.Equal(t, "please check the docs", res.Entries[0].Text, name)
 	}
 }
+
+// Only Claude's own SendMessage (origin with a msg_id) loses its tag; a native
+// line that merely is or contains such a tag stays verbatim.
+func TestFeedCrossSessionTagStrippedOnlyForItsOwnOrigin(t *testing.T) {
+	const tag = `<cross-session-message from="uds:/tmp/x/peer.sock">hi</cross-session-message>`
+	res := parseStr(t, peerUserRec("u1", tag)+peerQueuedRec("q1", tag), 0) // realPeerOrigin has no msg_id
+	require.Len(t, res.Entries, 2)
+	for _, e := range res.Entries {
+		assert.Equal(t, tag, e.Text, e.ID)
+	}
+	own := map[string]any{"kind": "peer", "name": "peer", "msg_id": "m1"}
+	res = parseStr(t, peerUserWith("u2", own, peerEnvelope(tag)), 0)
+	require.Len(t, res.Entries, 1)
+	assert.Equal(t, "hi", res.Entries[0].Text)
+}

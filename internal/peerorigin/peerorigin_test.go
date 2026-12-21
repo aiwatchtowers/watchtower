@@ -62,3 +62,33 @@ func TestIsOwnSubagent(t *testing.T) {
 		}
 	}
 }
+
+// An optional field of an unexpected type never hides the peer kind.
+func TestOddFieldTypesKeepThePeerKind(t *testing.T) {
+	cases := map[string]bool{ // origin -> IsOwnSubagent
+		`{"kind":"peer","senderTaskId":42}`:                  true,
+		`{"kind":"peer","senderTaskId":{"a":1}}`:             true,
+		`{"kind":"peer","senderTaskId":null}`:                false,
+		`{"kind":"peer","handback":"yes"}`:                   false,
+		`{"kind":"peer","handback":1,"from":["x"]}`:          false,
+		`{"kind":"peer","senderTaskId":"","handback":"yes"}`: false,
+	}
+	for origin, own := range cases {
+		assert.True(t, IsPeer(json.RawMessage(origin)), origin)
+		assert.Equal(t, own, IsOwnSubagent(json.RawMessage(origin)), origin)
+	}
+}
+
+func TestIsCrossSession(t *testing.T) {
+	cases := map[string]bool{
+		`{"kind":"peer","name":"p","msg_id":"m1"}`: true,
+		`{"kind":"peer","msg_id":""}`:              false,
+		`{"kind":"peer","msg_id":null}`:            false,
+		`{"kind":"peer","from":"unknown"}`:         false,
+		`{"kind":"human","msg_id":"m1"}`:           false,
+		``:                                         false,
+	}
+	for origin, want := range cases {
+		assert.Equal(t, want, IsCrossSession(json.RawMessage(origin)), origin)
+	}
+}

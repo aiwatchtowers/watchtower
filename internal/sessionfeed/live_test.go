@@ -219,3 +219,34 @@ func TestLiveTurnResetsOnAPeerRecord(t *testing.T) {
 	assert.Nil(t, next.Latest)
 	assert.Nil(t, next.Current)
 }
+
+// An own subagent's hand-back wakes an idle session: its user record opens a
+// turn although the feed shows nothing for it; the queued attachment form
+// does not reset the live turn (ruling R7).
+func TestLiveTurnResetsOnAHandBackRecordNotOnItsAttachment(t *testing.T) {
+	const handBack = `{"kind":"peer","senderTaskId":"task-1","handback":true}`
+	for name, tc := range map[string]struct {
+		rec   string
+		reset bool
+	}{
+		"user record": {`{"type":"user","isMeta":true,"origin":` + handBack + `,"timestamp":"2026-11-02T12:00:01Z","message":{"role":"user","content":"Another Claude session sent a message:\n<agent-message from=\"helper\">done</agent-message>\n\nThis came from another Claude session — not typed by your user."}}`, true},
+		"attachment":  {`{"type":"attachment","timestamp":"2026-11-02T12:00:01Z","attachment":{"type":"queued_command","commandMode":"prompt","isMeta":true,"origin":` + handBack + `,"prompt":"<agent-message from=\"helper\">done</agent-message>"}}`, false},
+	} {
+		c := liveFile(t, false, assistantRec("a1", "m1", toolUse("t1", "Read", map[string]any{"file_path": "/repo/file.go"})), userBlocks("u1", toolResult("t1")))
+		live, err := LiveOf(c, false, liveNow)
+		require.NoError(t, err, name)
+		require.NotNil(t, live.Latest, name)
+		f, err := os.OpenFile(c.Path, os.O_APPEND|os.O_WRONLY, 0600)
+		require.NoError(t, err)
+		_, err = f.WriteString(tc.rec + "\n")
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		next, err := LiveOf(c, false, liveNow)
+		require.NoError(t, err, name)
+		if tc.reset {
+			assert.Nil(t, next.Latest, name)
+		} else {
+			assert.NotNil(t, next.Latest, name)
+		}
+	}
+}
