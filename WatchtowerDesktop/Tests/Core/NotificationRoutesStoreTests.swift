@@ -377,9 +377,9 @@ final class NotificationRoutesStoreTests: XCTestCase {
         XCTAssertTrue(sent, "sent \(transport.setSettings.map(\.quietTZ))")
     }
 
-    /// A refused stamp (an unsigned dev build's socket) is logged once, not
-    /// retried for the same zone, and the store goes on: the count lands
-    /// and decisions still come.
+    /// A refused stamp (an unsigned dev build's socket) is logged once, and
+    /// the store goes on: the count lands and decisions still come. Later
+    /// passes try again, and the refusals that follow stay quiet.
     @MainActor
     func testFailedStampLogsOnceAndLeavesTheStoreUsable() async throws {
         let transport = NotificationsTowerTransport(linkedPhones: 2, quietTZ: nil, refuseSetSettings: true)
@@ -396,14 +396,47 @@ final class NotificationRoutesStoreTests: XCTestCase {
         let stampLines = lines.withLock { $0 }.filter { $0.contains("time zone") }
         XCTAssertEqual(stampLines.count, 1, "\(lines.withLock { $0 })")
 
-        // Same zone again (a change notice that kept it): no second send.
+        // Later passes (a change notice that kept the zone) try again; every
+        // retry is refused, and none of them logs.
+        let retried = await settles {
+            center.post(name: .NSSystemTimeZoneDidChange, object: nil)
+            return transport.refusedSetSettings >= 3
+        }
+        XCTAssertTrue(retried, "a failed stamp was not retried: \(transport.setSettings.count) sent")
+        XCTAssertEqual(lines.withLock { $0 }.filter { $0.contains("time zone") }.count, 1,
+                       "repeated refusals logged again: \(lines.withLock { $0 })")
+        XCTAssertEqual(store.decision(.briefingReady, .mac, now: noon), NotificationDecision(deliver: true, reason: .ok))
+    }
+
+    /// A stamp that failed once (the hub unreachable at launch) is sent
+    /// again on a later pass and lands; the failure logged once.
+    @MainActor
+    func testFailedStampIsRetriedOnALaterPass() async throws {
+        let transport = NotificationsTowerTransport(linkedPhones: 2, quietTZ: nil, refuseSetSettingsTimes: 1)
+        let center = NotificationCenter()
+        let lines = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let store = try stampingStore(transport, zone: Zone("Europe/Berlin"), center: center, lines: lines)
+        defer { store.stop() }
+
+        let refused = await settles { transport.refusedSetSettings == 1 }
+        XCTAssertTrue(refused, "the first stamp was never sent")
+        let logged = await settles { lines.withLock { $0 }.contains { $0.contains("time zone") } }
+        XCTAssertTrue(logged, "\(lines.withLock { $0 })")
+
+        // A later pass (here a change notice that kept the zone) stamps.
+        let landed = await settles {
+            center.post(name: .NSSystemTimeZoneDidChange, object: nil)
+            return transport.quietTZ == "Europe/Berlin"
+        }
+        XCTAssertTrue(landed, "the retry never landed: \(transport.setSettings.map(\.quietTZ))")
+        // Once landed, the zone is not sent again.
+        let sent = transport.setSettings.count
         for _ in 0..<50 {
             center.post(name: .NSSystemTimeZoneDidChange, object: nil)
             await Task.yield()
         }
-        XCTAssertEqual(transport.setSettings.count, 1, "a failed stamp is not retried for the same zone")
+        XCTAssertEqual(transport.setSettings.count, sent, "a landed zone was sent again")
         XCTAssertEqual(lines.withLock { $0 }.filter { $0.contains("time zone") }.count, 1)
-        XCTAssertEqual(store.decision(.briefingReady, .mac, now: noon), NotificationDecision(deliver: true, reason: .ok))
     }
 
     /// A stamp that hangs never holds the phone count back: the count lands
@@ -451,6 +484,8 @@ private final class NotificationsTowerTransport: TowerTransport, @unchecked Send
         var getCalls = 0
         var quietTZ: String?
         var setSettings: [NotificationsSetSettingsRequest] = []
+        var refusalsLeft = 0
+        var refused = 0
         var watched: [String] = []
         var watches: [AsyncThrowingStream<ChangedEvent, Error>.Continuation] = []
         var closed = 0
@@ -459,7 +494,6 @@ private final class NotificationsTowerTransport: TowerTransport, @unchecked Send
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let linkedPhones: Int?
     private let refuseGet: Bool
-    private let refuseSetSettings: Bool
     private let holdSetSettings: HeldGate?
 
     init(
@@ -467,18 +501,25 @@ private final class NotificationsTowerTransport: TowerTransport, @unchecked Send
         refuseGet: Bool = false,
         quietTZ: String? = nil,
         refuseSetSettings: Bool = false,
+        refuseSetSettingsTimes: Int = 0,
         holdSetSettings: HeldGate? = nil
     ) {
         self.linkedPhones = linkedPhones
         self.refuseGet = refuseGet
-        self.refuseSetSettings = refuseSetSettings
         self.holdSetSettings = holdSetSettings
-        state.withLock { $0.quietTZ = quietTZ }
+        state.withLock { state in
+            state.quietTZ = quietTZ
+            state.refusalsLeft = refuseSetSettings ? Int.max : refuseSetSettingsTimes
+        }
     }
 
     var getCalls: Int { state.withLock { $0.getCalls } }
     /// Every `notifications.set_settings` request, in order.
     var setSettings: [NotificationsSetSettingsRequest] { state.withLock { $0.setSettings } }
+    /// How many `notifications.set_settings` were refused.
+    var refusedSetSettings: Int { state.withLock { $0.refused } }
+    /// `quiet_tz` as the last taken stamp left it.
+    var quietTZ: String? { state.withLock { $0.quietTZ } }
     var openWatches: Int { state.withLock { $0.watches.count - $0.closed } }
     var watchedCommands: [String] { state.withLock { $0.watched } }
 
@@ -507,7 +548,13 @@ private final class NotificationsTowerTransport: TowerTransport, @unchecked Send
                                                   from: try XCTUnwrap(request.params).data)
             state.withLock { $0.setSettings.append(params) }
             await holdSetSettings?.pass()
-            if refuseSetSettings {
+            let refuse = state.withLock { state -> Bool in
+                guard state.refusalsLeft > 0 else { return false }
+                state.refusalsLeft -= 1
+                state.refused += 1
+                return true
+            }
+            if refuse {
                 return Response(id: request.id, status: .refused,
                                 refusal: Refusal(code: .notPermitted, sentence: "not the Desktop"))
             }

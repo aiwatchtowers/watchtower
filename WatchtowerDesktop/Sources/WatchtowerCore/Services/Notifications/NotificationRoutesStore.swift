@@ -85,10 +85,11 @@ package enum NotificationQueries {
 /// It also stamps the Mac's time zone into `quiet_tz`, so a hub on another
 /// host reads the quiet hours in it: after a good `notifications.get` whose
 /// `quiet_tz` is not this Mac's zone, and again when the zone changes
-/// (`NSSystemTimeZoneDidChange`). Each zone is sent once per run: a stamp
-/// that did not land (an unsigned dev build's socket refuses the Mac's
-/// writes) is logged and not retried until the zone changes or the app
-/// starts again; the store goes on deciding as before.
+/// (`NSSystemTimeZoneDidChange`). A zone that landed is not sent again in
+/// the run. A stamp that did not land (the hub unreachable, or an unsigned
+/// dev build's socket refusing the Mac's writes) is tried again on the next
+/// pass (the backstop, a watch re-read, a zone change) and logged once per
+/// run of failures for that zone; the store goes on deciding as before.
 package final class NotificationRoutesStore: NotificationRouting {
     package typealias Snapshot = (NotificationSettingsSnapshot, [String: NotificationRoute])
     package typealias Read = @Sendable () throws -> Snapshot
@@ -132,8 +133,12 @@ package final class NotificationRoutesStore: NotificationRouting {
         /// `quiet_tz` as the tower last answered or took it; nil while not
         /// stamped or not read.
         var stampedZone: String?
-        /// The zone the last stamp was sent for: a zone goes once per run.
+        /// The zone of the stamp in flight or landed: it is not sent again.
+        /// A failed send clears it, so a later pass tries again.
         var stampSent: String?
+        /// The zone whose failed stamp was logged: further failures for it
+        /// stay quiet until one lands or the zone changes.
+        var stampFailureLogged: String?
 
         /// Marks the rules known; returns the waiters to wake.
         mutating func markLoaded() -> [AsyncStream<Void>.Continuation] {
@@ -334,14 +339,14 @@ package final class NotificationRoutesStore: NotificationRouting {
     }
 
     /// Sends this Mac's zone as `quiet_tz` unless the tower already has it
-    /// or this zone was already sent in this run. A stamp that did not land
-    /// is logged, not retried: the next zone change or launch tries again.
+    /// or this zone's stamp is in flight or landed. A stamp that did not
+    /// land is tried again on the next pass.
     private func stampZone(_ tower: some TowerSending) async {
         if let zone = zoneToStamp() { await sendStamp(zone, tower) }
     }
 
-    /// This Mac's zone when it is to be stamped (marked sent for this run),
-    /// else nil.
+    /// This Mac's zone when it is to be stamped (marked sent until the send
+    /// fails), else nil.
     private func zoneToStamp() -> String? {
         let zone = zone()
         return state.withLock { state -> String? in
@@ -356,9 +361,20 @@ package final class NotificationRoutesStore: NotificationRouting {
             let result: NotificationsWriteResult = try await tower.perform(.notificationsSetSettings) { id in
                 NotificationsSetSettingsRequest(requestID: id, quietTZ: zone)
             }
-            state.withLock { $0.stampedZone = result.state.settings.quietTZ }
+            state.withLock { state in
+                state.stampedZone = result.state.settings.quietTZ
+                state.stampFailureLogged = nil
+            }
         } catch {
-            log("couldn't stamp the Mac's time zone for quiet hours, the hub keeps the last one: \(error)")
+            let first = state.withLock { state -> Bool in
+                if state.stampSent == zone { state.stampSent = nil }
+                guard state.stampFailureLogged != zone else { return false }
+                state.stampFailureLogged = zone
+                return true
+            }
+            if first {
+                log("couldn't stamp the Mac's time zone for quiet hours, the hub keeps the last one: \(error)")
+            }
         }
     }
 
