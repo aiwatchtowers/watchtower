@@ -74,9 +74,8 @@ func (m RegisterRouteMsg) complete(want string) bool {
 }
 
 // nativeResult is what became of a line given to a lineRoute.
-type nativeResult int //nolint:unused // Task 2 (#3436) returns it
+type nativeResult int
 
-//nolint:unused // Task 2 (#3436) returns them
 const (
 	nativeSent    nativeResult = iota // the agent has the line
 	nativeNotSent                     // it certainly has not
@@ -84,7 +83,7 @@ const (
 )
 
 // lineRoute gives one line to a run through its agent's own channel.
-type lineRoute interface { //nolint:unused // Task 2 (#3436) implements it
+type lineRoute interface {
 	Send(ctx context.Context, text string) nativeResult
 }
 
