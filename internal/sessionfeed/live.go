@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"watchtower/internal/peerorigin"
 	"watchtower/internal/rollout"
 )
 
@@ -211,12 +212,15 @@ func (r *liveReader) claudeLine(line []byte) {
 		return
 	}
 	at, _ := time.Parse(time.RFC3339Nano, rec.Timestamp)
-	if rec.Type == "user" && !rec.IsMeta && !rec.IsCompact {
+	if rec.Type == "user" && (!rec.IsMeta || peerorigin.IsPeer(rec.Origin)) && !rec.IsCompact {
 		if e, ok := userEntry(rec); ok {
 			r.recognized = true
 			if e.Kind == KindOwner || e.Kind == KindAskAnswer || e.Kind == KindWatchtower || e.Kind == KindPeer {
 				r.reset(at)
 			}
+		} else if peerorigin.IsOwnSubagent(rec.Origin) { // a hand-back wakes the session: a new turn, no dialog entry
+			r.recognized = true
+			r.reset(at)
 		}
 		var blocks []block
 		if json.Unmarshal(rec.Message.Content, &blocks) == nil {

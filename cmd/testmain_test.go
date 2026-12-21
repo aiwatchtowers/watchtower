@@ -30,6 +30,7 @@ import (
 	"watchtower/internal/gittest"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/policy"
+	"watchtower/internal/sessionhost"
 )
 
 // TestMain installs the db schema template cache before running tests and
@@ -282,6 +283,14 @@ func TestMain(m *testing.M) {
 	if err := os.Unsetenv("CODEX_HOME"); err != nil {
 		fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
 		os.Exit(1)
+	}
+	// A suite run inside a workbench session holds that run's channel: no
+	// hook under test may register at the owner's session host.
+	for _, name := range []string{sessionhost.RunTokenEnv, sessionhost.RunHostSocketEnv, claudeSocketEnv, claudeTokenEnv, codexSocketEnv} {
+		if err := os.Unsetenv(name); err != nil {
+			fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
+			os.Exit(1)
+		}
 	}
 	// No cmd test writes a real Time Machine exclusion (BACKUP-01); the
 	// backup_exclude tests record the calls through this seam.
