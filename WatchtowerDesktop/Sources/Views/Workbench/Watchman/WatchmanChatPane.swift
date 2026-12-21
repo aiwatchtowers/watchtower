@@ -59,8 +59,12 @@ struct WatchmanChatPane: View {
         }
         context.systemRow = { message in AnyView(systemRow(message)) }
         context.focusMessageID = model.focusMessage
-        context.onFocusApplied = { model.focusMessage = nil }
-        context.onFocusAbandoned = { model.focusMessage = nil }
+        // A decision chosen since then stays.
+        let clearFocus = { [model, focus = model.focusMessage] in
+            if model.focusMessage == focus { model.focusMessage = nil }
+        }
+        context.onFocusApplied = clearFocus
+        context.onFocusAbandoned = clearFocus
         return context
     }
 

@@ -176,12 +176,24 @@ final class ChatReadingPlaceStoreTests: XCTestCase {
         XCTAssertEqual(second.record(for: "chat:3")?.item, "other")
     }
 
-    func testANegativeDistanceIsClampedToZero() {
+    /// The view's top may be in the gap above the row. Further away only a corrupt value is.
+    func testANegativeDistanceIsKeptUpToTheWidestGap() {
         let store = makeStore()
-        var negative = record()
-        negative.hidden = -4
-        store.keep(negative, for: "chat:1")
-        XCTAssertEqual(store.record(for: "chat:1")?.hidden, 0)
+        for (hidden, kept) in [(-4.0, -4.0), (-5_000, -100)] {
+            var negative = record()
+            negative.hidden = hidden
+            store.keep(negative, for: "chat:1")
+            XCTAssertEqual(store.record(for: "chat:1")?.hidden, kept)
+        }
+    }
+
+    func testACorruptDistanceOnDiskIsBoundedToo() {
+        let json = #"{"chat:1":{"item":"m1","hidden":-5000,"newest":"m9","atEnd":false,"savedAt":0},"#
+            + #""chat:2":{"item":"m1","hidden":-7,"newest":"m9","atEnd":false,"savedAt":0}}"#
+        defaults.set(Data(json.utf8), forKey: key)
+        let store = makeStore()
+        XCTAssertEqual(store.record(for: "chat:1")?.hidden, -100)
+        XCTAssertEqual(store.record(for: "chat:2")?.hidden, -7)
     }
 
     func testClosingTwiceLeavesASuccessorsRecords() {

@@ -11,6 +11,7 @@ import WatchtowerChatText
 struct SessionChatView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.workchatHighlightProbe) private var highlightProbe
+    @Environment(\.workchatAnchorProbe) private var anchorProbe
     let vm: WorkbenchesViewModel
     let sessionID: Int64
     let projectID: Int64
@@ -514,8 +515,10 @@ struct SessionChatView: View {
         context.hasEarlier = Self.hasEarlier(windowHasEarlier: window.hasEarlier(total: total),
                                              hasEarlierPage: store.hasEarlierPage,
                                              pageFailed: store.earlierPageError != nil)
+        context.earlierPageFailed = store.hasEarlierPage && store.earlierPageError != nil
         context.rowActions.loadEarlier = loadEarlier
         context.focusMessageID = earlierAnchor
+        anchorProbe?(earlierAnchor)
         var follow = ChatFeedFollow(conversationID: sessionID)
         follow.anchorsBottom = true
         follow.loadsEarlierAtTop = Self.loadsEarlierAtTop(pagingStalled: pagingStalled)
@@ -709,7 +712,8 @@ struct SessionChatView: View {
             return .loaded
         }
         guard store.hasEarlierPage else { return .nothing }
-        pageEarlier(retry: false)
+        // The store keeps a failed page's error after its pane is gone: each opening tries that page once more.
+        pageEarlier(retry: store.earlierPageError != nil)
         await pagingTask?.value
         return dialogEntries.first?.id == entries.first?.id ? .failed : .loaded
     }

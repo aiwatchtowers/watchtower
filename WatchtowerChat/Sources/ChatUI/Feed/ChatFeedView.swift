@@ -96,6 +96,9 @@ public struct ChatFeedContext {
     /// Loads the page before the first loaded message, for a reading place further back (the host's
     /// `ChatConversationModel.loadEarlier`); nil: the feed cannot page, and a place not loaded keeps its record.
     public var loadEarlierPage: (@MainActor () async -> ChatEarlierOutcome)?
+    /// There is an earlier page whose last read failed, so the host offers no row for it (`hasEarlier` is false). For a
+    /// reading place it is there: the opening asks for it again, and a place not found keeps its record.
+    public var earlierPageFailed = false
     /// Whether the reader can see the feed. Out of sight a feed with a `readingPlace` moves and keeps nothing; back in
     /// sight it goes to its place as if it had just opened.
     public var isInSight = true

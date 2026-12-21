@@ -107,7 +107,8 @@ struct InboxTuningPanel: View {
         var context = feed.context(follows: true)
         context.header = AnyView(header)
         let rows = context.footer
-        context.footer = AnyView(VStack(alignment: .leading, spacing: Spacing.cozy) {
+        // Each of them is an item of the feed: a stack of all would be taken for the reply being written, its first.
+        context.footer = AnyView(Group {
             rows
             // A turn that stored no reply still shows what it proposed.
             cards(orphans)

@@ -111,6 +111,23 @@ final class ChatFeedReadingPlaceTests: HostedFeedTestCase {
         XCTAssertFalse(try isFollowing(again), "\"Jump to latest\" shows")
     }
 
+    func testAPlaceInTheGapBetweenTwoRowsOpensAtTheSameText() throws {
+        for follow in [Follow.anchored, .embedded] {
+            let store = try makeStore()
+            let first = try open(source(Self.messages(1...60), store), follow)
+            let row = try leaveAbove(first)
+            // The gap above the row is wider than this.
+            let viewTop = first.window.frame.height - (first.window.contentView?.frame.height ?? 0)
+            scroll(first, up: viewTop + 6 - row.top)
+            rest()
+            let top = try XCTUnwrap(first.top(row.id))
+            XCTAssertEqual(top, viewTop + 6, accuracy: 1)
+            XCTAssertEqual(store.record(for: "a")?.item, row.id, "\(follow): the view's top is in the gap above it")
+            close(first)
+            try assertTop(row.id, top, in: try open(source(Self.messages(1...60), store), follow), "\(follow)")
+        }
+    }
+
     func testTheFirstFrameIsAlreadyAtThePlace() throws {
         let long = Self.messages(1...9) + [Self.reply(10, lines: 400), ChatUIFixtures.message(11, role: "user", text: "Next")]
         for (messages, up) in [(long, CGFloat(3_000)), (Self.messages(1...200), 5_000)] {

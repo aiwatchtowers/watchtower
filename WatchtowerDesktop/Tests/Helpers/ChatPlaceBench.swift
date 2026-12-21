@@ -112,14 +112,6 @@ final class ChatPlaceBench {
         await rest()
     }
 
-    /// Scrolls up and stops with a message at the top. A place does not tell how much of the gap above a row was in view,
-    /// so a feed left there opens with the row itself at the top.
-    func scrollUpToAMessage(_ screen: Screen, of key: String) async throws {
-        try await scrollUp(screen)
-        if store.record(for: key)?.hidden == 0 { try await scrollUp(screen, by: 1, of: 30) }
-        XCTAssertGreaterThan(try XCTUnwrap(store.record(for: key), key).hidden, 0, key)
-    }
-
     func type(_ text: String, in screen: Screen) async throws {
         try screen.field.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
         await settle()

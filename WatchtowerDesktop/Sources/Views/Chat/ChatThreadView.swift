@@ -13,8 +13,6 @@ struct ChatThreadView: View {
     @Bindable var chatVM: ChatViewModel
     @Environment(AppState.self) private var appState
     let ownerName: String
-    /// An open helper covers the thread: nobody reads the chat under it.
-    var isUnderHelper = false
     @State private var windowInSight = true
 
     var body: some View {
@@ -50,9 +48,12 @@ struct ChatThreadView: View {
         if let id = chatVM.conversationID, let store = appState.readingPlaceStore {
             context.readingPlace = ChatReadingPlace(key: ChatReadingPlaceKey.conversation(id), store: store)
         }
-        context.isInSight = ChatFeedSight.isInSight(window: windowInSight, underHelper: isUnderHelper)
-        // Shown once: a later opening of the chat goes to its reading place.
-        context.onFocusApplied = { [conversation = chatVM.conversation] in conversation.focusMessageID = nil }
+        // An open helper covers the thread (`ChatHelperCover`): nobody reads the chat under it.
+        context.isInSight = ChatFeedSight.isInSight(window: windowInSight, underHelper: chatVM.openedHelper != nil)
+        // Shown once: a later opening of the chat goes to its reading place. A hit chosen since then stays.
+        context.onFocusApplied = { [conversation = chatVM.conversation, focus = context.focusMessageID] in
+            if conversation.focusMessageID == focus { conversation.focusMessageID = nil }
+        }
         return context
     }
 

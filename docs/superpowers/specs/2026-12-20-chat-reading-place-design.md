@@ -61,7 +61,7 @@ The calls below are the author's, not the owner's; the review is where to correc
 
 ### 5.1 What is stored
 
-`ChatReadingPlaceRecord`: `item` (row name, e.g. the message id; the entry id in a phone session chat), `hidden` (points of that row above the view's top, ≥ 0), `newest` (the newest row's name at that time), `atEnd` (the feed was at its end and no turn was running), `savedAt`. No message text, title or chat name.
+`ChatReadingPlaceRecord`: `item` (row name, e.g. the message id; the entry id in a phone session chat), `hidden` (points of that row above the view's top; below 0 when the top is in the gap above the row, −100 at most), `newest` (the newest row's name at that time), `atEnd` (the feed was at its end and no turn was running), `savedAt`. No message text, title or chat name.
 
 `ChatReadingPlaceStore` (ChatUI, Foundation only) holds the records of one scope in memory and writes them as one JSON value under one `UserDefaults` key:
 
@@ -131,8 +131,8 @@ Known gap of #3251: when a feed is covered, its rows report that they left and `
 The host tells the feed whether it can be seen, in `ChatFeedContext.isInSight`:
 
 - **iPhone:** the scene is active and the screen is not covered by another.
-- **Mac:** the feed's own window is visible, not minimised, not wholly covered (`occlusionState`, the test `UIVisibilityCenter` uses for the whole app), and the app is not hidden. It is the feed's window, not any window: the chat may be covered while another window of the app shows.
-- **Under a helper:** on the chat-finish branch the main chat's feed stays mounted under an open helper, transparent and disabled. SwiftUI does not report it as gone, so the host says it.
+- **Mac:** the feed's own window is visible, not minimised, not wholly covered (`occlusionState`, the test `UIVisibilityCenter` uses for the whole app), and the app is not hidden. A closed window is not visible, whether or not AppKit tells of its occlusion. It is the feed's window, not any window: the chat may be covered while another window of the app shows.
+- **Under a helper:** on the chat-finish branch the main chat's feed stays mounted under an open helper, transparent and disabled. SwiftUI does not report it as gone, so `ChatThreadView` says it: it reads `chatVM.openedHelper`.
 
 While it is out of sight the feed captures nothing, and neither a new row nor a started turn scrolls it. When it comes back, it goes through §5.4 as if it had just opened. So an agent that writes while the window is covered does not mark its text as seen; if nothing came, nothing moves. `jumpToEnd` still works out of sight and drops the place: the helper's Show button closes the helper and leads to the card.
 

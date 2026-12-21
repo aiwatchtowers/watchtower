@@ -105,7 +105,9 @@ private final class ChatFeedWindowProbeView: NSView {
         reading.center.removeObserver(self)
         guard let window else { return }
         let ofWindow = [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification,
-                        NSWindow.didDeminiaturizeNotification]
+                        NSWindow.didDeminiaturizeNotification,
+                        // A closed window need not tell of its occlusion; one shown again becomes key.
+                        NSWindow.willCloseNotification, NSWindow.didBecomeKeyNotification]
         for name in ofWindow {
             reading.center.addObserver(self, selector: #selector(changed), name: name, object: window)
         }
@@ -115,7 +117,7 @@ private final class ChatFeedWindowProbeView: NSView {
         changed()
     }
 
-    /// On the next turn: AppKit may tell in the middle of a view update.
+    /// On the next turn: AppKit may tell in the middle of a view update, and of a closing before the window is gone.
     @objc private func changed() {
         guard !isScheduled else { return }
         isScheduled = true

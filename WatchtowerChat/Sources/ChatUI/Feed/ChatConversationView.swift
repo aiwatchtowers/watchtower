@@ -108,7 +108,10 @@ extension ChatConversationModel {
         context.follow = follow
         context.isWaitingForSlot = conversation.feed?.conversation.lease?.waitingSlot == true
         context.loadEarlierPage = { await conversation.loadEarlier() }
-        context.onFocusAbandoned = { conversation.abandonFocus() }
+        // A hit chosen since then is not this one.
+        context.onFocusAbandoned = { [focus = conversation.focusMessageID] in
+            if conversation.focusMessageID == focus { conversation.abandonFocus() }
+        }
         context.provisional = provisional(of: composer)
         return context
     }

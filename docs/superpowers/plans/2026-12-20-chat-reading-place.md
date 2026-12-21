@@ -427,7 +427,6 @@ enum ChatReadingPlaceKey {
 }
 extension AppState { var readingPlaces: ChatReadingPlaceStores { get } }   // scope: databaseManager.dbPool.path
 extension View { func feedInSight(_ inSight: Binding<Bool>) -> some View } // the feed's own window
-extension ChatThreadView { var isUnderHelper: Bool { get set } }            // init parameter, default false
 enum ChatFeedSight { static func isInSight(window: Bool, underHelper: Bool) -> Bool }   // window && !underHelper
 ```
 
@@ -437,14 +436,14 @@ enum ChatFeedSight { static func isInSight(window: Bool, underHelper: Bool) -> B
   - `testTwoWorkspacesDoNotMix`.
   - `testInSightFollowsTheFeedsOwnWindow`: a table over (visible, minimised, `occlusionState` has `.visible`, app hidden) → only (true, false, true, false) is in sight; a second visible window does not change it.
   - `testACoveredWindowKeepsThePlace`: hosted feed, the probe says covered, 5 rows and a started turn come: the same record; uncovered: the old text is in view.
-  - `testAnOpenHelperKeepsThePlaceOfTheChatUnderIt` (§5.7): a hosted `ChatThreadView` with a visible window; `isUnderHelper` goes true, 5 rows and a started turn come: the text in view and the record are unchanged; it goes false: the old text is in view.
+  - `testAnOpenHelperKeepsThePlaceOfTheChatUnderIt` (§5.7): a hosted `ChatThreadView` in the real `ChatHelperCover` with a visible window; `chatVM.openHelper` opens a helper, 5 rows and a started turn come: the text in view and the record are unchanged; the helper closes: the old text is in view. `testAnOpenHelperPutsTheMainChatOutOfSight`: the same path in the main chat and in the ⌘/ panel; a scroll under the helper is not captured, one after it closes is.
   - `testRemoveEverythingClosesTheStores`: `removeEverything`'s order is `closeAll()` first; a feed still on screen writes nothing after it. Inject the directories; never touch the real preferences.
   - `testTypingStopsALateJumpOnEveryScreen`: the main chat, an embedded chat, the session chat, each over its real view: a place 2 pages back, a letter typed in the screen's own field, then the page comes: no row in view moves.
   - `testQuittingWritesThePlace`: the app's terminate path calls `flushAll()`.
 
   In `ChatViewModelShellTests`: `testASearchHitIsClearedOnceShown` and `testASearchHitGivenUpIsCleared`, for `open(_ hit:)` and for `reviewActions`.
 - [ ] **Step 2: Run** `make test-swift FILTER='ChatReadingPlaceMacTests|ChatViewModelShellTests'`. Expected: the build fails on the missing names.
-- [ ] **Step 3: Implement.** Warn session #532 before `ChatThreadView.swift`. `EmbeddedChatFeed.context(follows:)` sets the key for every embedded chat in one place, plus `liveReplyName`; `SessionChatView` sets `focusIsPager` when the focus is `earlierAnchor`, and its `loadEarlierPage` wraps the window's and the store's paging. `ChatThreadView` sets `isInSight` from `ChatFeedSight`. The helper itself is on the chat-finish branch (`ChatHelperCover` in `ChatView.swift`). Whichever of the two lands second passes "a helper is open" as `isUnderHelper` in `ChatView` and adds `testAnOpenHelperPutsTheMainChatOutOfSight` over the real `ChatView` state; if this branch is first, session #532 is told so in writing before the merge, and the PR names it. The window probe listens to occlusion, miniaturise and app hide notifications; it does not poll.
+- [ ] **Step 3: Implement.** Warn session #532 before `ChatThreadView.swift`. `EmbeddedChatFeed.context(follows:)` sets the key for every embedded chat in one place, plus `liveReplyName`; `SessionChatView` sets `focusIsPager` when the focus is `earlierAnchor`, and its `loadEarlierPage` wraps the window's and the store's paging. `ChatThreadView` sets `isInSight` from `ChatFeedSight`. It reads "a helper is open" from `chatVM.openedHelper` itself, so the hosts of the cover (`ChatView`, `HelpChatPanel`) pass nothing. The window probe listens to occlusion, miniaturise, close, become-key and app hide notifications; it does not poll.
 - [ ] **Step 4: Run** the same command, `make test-swift FILTER='EmbeddedChat|SessionFeedWindowTests|SessionChatViewTests|WorkbenchesFeedStoreTests|RunAutomationShortcutTests'`, `make lint-swift`. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(desktop): every kept chat on the Mac opens where it was left`.
 

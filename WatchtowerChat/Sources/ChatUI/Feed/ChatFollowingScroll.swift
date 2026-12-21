@@ -167,7 +167,7 @@ struct ChatFollowingScroll: View {
                 guard case let .message(message, _) = row else { return nil }
                 return .init(id: message.id, writtenAt: message.createdAt)
             },
-            hasEarlier: context.hasEarlier, isTurnRunning: context.isTurnRunning, liveReplyName: context.liveReplyName,
+            hasEarlier: context.hasEarlier || context.earlierPageFailed, isTurnRunning: context.isTurnRunning, liveReplyName: context.liveReplyName,
             hasOrderedIDs: follow.hasOrderedIDs
         )
     }

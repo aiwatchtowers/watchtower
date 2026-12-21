@@ -4,13 +4,18 @@ import Foundation
 public struct ChatReadingPlaceRecord: Codable, Equatable, Sendable {
     /// The row's name (a message id; the entry id in a phone session chat).
     public var item: String
-    /// Points of that row above the view's top, at least 0.
+    /// Points of that row above the view's top. Less than 0 when the view's top is in the gap above the row: the row
+    /// starts that far below it (`widestGap` at most).
     public var hidden: Double
     /// The newest row's name when this was captured.
     public var newest: String
     /// The feed was at its end and no turn was running.
     public var atEnd: Bool
     public var savedAt: Date
+
+    /// The most that can be above a row and is no row: the feed's margin, the loading row, the spacing. It bounds a
+    /// corrupt record too.
+    static let widestGap: Double = 100
 
     public init(item: String, hidden: Double, newest: String, atEnd: Bool, savedAt: Date) {
         self.item = item
@@ -57,7 +62,14 @@ public final class ChatReadingPlaceStore {
         self.schedule = schedule
         // A value that does not decode is treated as empty; the next write replaces it.
         records = defaults.data(forKey: key)
-            .flatMap { try? JSONDecoder().decode([String: ChatReadingPlaceRecord].self, from: $0) } ?? [:]
+            .flatMap { try? JSONDecoder().decode([String: ChatReadingPlaceRecord].self, from: $0) }?
+            .mapValues(Self.bounded) ?? [:]
+    }
+
+    private static func bounded(_ record: ChatReadingPlaceRecord) -> ChatReadingPlaceRecord {
+        var record = record
+        record.hidden = max(-ChatReadingPlaceRecord.widestGap, record.hidden)
+        return record
     }
 
     public static func defaultsKey(scope: String) -> String { "chat.readingPlaces.\(scope)" }
@@ -68,9 +80,7 @@ public final class ChatReadingPlaceStore {
         guard !closed else { return }
         // A non-finite distance cannot be encoded, and one such record would stop every later write.
         guard record.hidden.isFinite else { return }
-        var record = record
-        record.hidden = max(0, record.hidden)
-        records[key] = record
+        records[key] = Self.bounded(record)
         if records.count > Self.limit,
            let oldest = records.min(by: { $0.value.savedAt < $1.value.savedAt })?.key {
             records[oldest] = nil

@@ -319,7 +319,8 @@ final class BottomUpPlace {
         return distance(frame, from: offset) / viewHeight
     }
 
-    /// The named row at the top of the view and how many points of it are above the view; only names in `names` count:
+    /// The named row at the top of the view and how many points of it are above the view, less than 0 when the view's
+    /// top is in the gap above the row; only names in `names` count:
     /// macOS 26 keeps hidden rows of the previous conversation that still report frames. When a footer item fills the
     /// view it is the `newest` row, all of it above (`wholeRow`), laid out or not. Any other view without a row is one
     /// the lazy stack has not filled yet: nil.
@@ -329,7 +330,7 @@ final class BottomUpPlace {
         let rows = named.compactMap { name, id in names.contains(name) ? frames[id].map { (name: name, frame: $0) } : nil }
         let inView = rows.filter { $0.frame.minY < top && $0.frame.maxY > offset }
         if let row = inView.max(by: { $0.frame.minY < $1.frame.minY }) {
-            return (row.name, max(0, row.frame.maxY - top))
+            return (row.name, max(-ChatReadingPlaceRecord.widestGap, row.frame.maxY - top))
         }
         guard names.contains(newest) else { return nil }
         let isUnderNewest = rows.contains { $0.name == newest && $0.frame.minY >= top }
@@ -530,11 +531,6 @@ final class BottomUpPlace {
     /// its place or the feed leaves (`stopLanding`). A view with no height yet lands as soon as it has one.
     @discardableResult
     func show(_ name: String, hidden: CGFloat, onLanding: ((Landing) -> Void)? = nil) -> Bool {
-        var hidden = hidden
-        // The view's top is in the gap above the row, which a place does not tell: a feed that is there stays.
-        if hidden == 0, let offset, let top = placeNow(at: offset).onScreen.first, top.name == name {
-            hidden = min(0, top.frame.maxY - offset - viewHeight)
-        }
         self.onLanding = nil
         willJump(toEnd: false)
         wanted = (name, hidden)

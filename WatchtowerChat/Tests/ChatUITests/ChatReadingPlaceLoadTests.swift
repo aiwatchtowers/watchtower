@@ -16,6 +16,7 @@ final class ChatReadingPlaceLoadTests: HostedFeedTestCase {
     private var modelClock = ManualClock()
     private var model: ChatConversationModel!
     private var composer: ChatComposerModel!
+    private var earlierPageFailed = false
 
     override func tearDown() {
         suites.forEach { UserDefaults().removePersistentDomain(forName: $0) }
@@ -32,12 +33,14 @@ final class ChatReadingPlaceLoadTests: HostedFeedTestCase {
         let model: ChatConversationModel
         let composer: ChatComposerModel
         let place: ChatReadingPlace?
+        let earlierPageFailed: Bool
         let clock: ChatPlaceClock
         let frames: Frames
 
         var body: some View {
             var context = model.feedContext(composer: composer, partActions: ChatPartActions())
             context.readingPlace = place
+            context.earlierPageFailed = earlierPageFailed
             context.onFocusApplied = { [model] in model.focusMessageID = nil }
             context.messageHeader = HostedFeedTestCase.marks(frames)
             return ChatFeedView(messages: model.messages, context: context, reader: model.readerSignals(of: composer))
@@ -80,7 +83,8 @@ final class ChatReadingPlaceLoadTests: HostedFeedTestCase {
     private func open(_ store: ChatReadingPlaceStore?) throws -> Hosted {
         let frames = Frames()
         let place = store.map { ChatReadingPlace(key: "a", store: $0) }
-        return try host(ModelFeed(model: model, composer: composer, place: place, clock: clock, frames: frames), frames: frames)
+        return try host(ModelFeed(model: model, composer: composer, place: place, earlierPageFailed: earlierPageFailed,
+                                  clock: clock, frames: frames), frames: frames)
     }
 
     private func close(_ feed: Hosted) {
@@ -224,6 +228,21 @@ final class ChatReadingPlaceLoadTests: HostedFeedTestCase {
         try assertAtPlace("m200", in: again)
     }
 
+    /// The host takes its "Load earlier messages" row away after a failed page: the page is there all the same.
+    func testAFailedPageWithNoRowToOfferItKeepsTheRecord() throws {
+        let store = try makeStore()
+        keep(200, newest: 300, in: store)
+        client.respond { _ in .refused(code: "internal", message: "") }
+        model.store.apply(.snapshot(chat(241...300, hasMore: false)))
+        earlierPageFailed = true
+        let feed = try open(store)
+        land(feed)
+        XCTAssertEqual(pagesAsked, 1, "the opening asks once")
+        hand.advance(5)
+        settle()
+        XCTAssertEqual(store.record(for: "a")?.item, "m200")
+    }
+
     func testAPageThatAddsNothingEndsTheLoading() throws {
         let store = try makeStore()
         keep(200, newest: 300, in: store)
@@ -346,6 +365,16 @@ final class ChatReadingPlaceLoadTests: HostedFeedTestCase {
     }
 
     // MARK: - A search hit further back
+
+    func testGivingUpAHitLeavesANewerOne() {
+        model.focusMessageID = 30
+        let context = model.feedContext(composer: composer, partActions: ChatPartActions())
+        model.focusMessageID = 50
+        context.onFocusAbandoned?()
+        XCTAssertEqual(model.focusMessageID, 50)
+        model.feedContext(composer: composer, partActions: ChatPartActions()).onFocusAbandoned?()
+        XCTAssertNil(model.focusMessageID)
+    }
 
     func testADeletedHitIsGivenUp() throws {
         serve(Array(1...300).filter { $0 != 55 })

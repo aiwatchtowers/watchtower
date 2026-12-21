@@ -1,8 +1,9 @@
 import AppKit
-import ChatUI
+@testable import ChatUI
 import ChatWire
 import GRDB
 import SwiftUI
+import ViewInspector
 import XCTest
 @testable import WatchtowerDesktop
 @testable import WatchtowerCore
@@ -40,7 +41,7 @@ final class ChatReadingPlaceMacTests: XCTestCase {
             let screen = await bench.open(surface.view)
             XCTAssertEqual(try screen.offset, 0, accuracy: 1, "\(kind)")
             XCTAssertEqual(try bench.keptKeys(), [], "\(kind)")
-            try await bench.scrollUpToAMessage(screen, of: surface.key)
+            try await bench.scrollUp(screen)
             XCTAssertEqual(try bench.keptKeys(), [surface.key], "\(kind)")
             let left = try screen.texts
             XCTAssertFalse(left.isEmpty, "\(kind)")
@@ -183,13 +184,43 @@ final class ChatReadingPlaceMacTests: XCTestCase {
         XCTAssertFalse(ChatFeedSight.isInSight(window: false, underHelper: false))
     }
 
+    /// `willCloseNotification` comes while the window is still visible, and closing need not change its occlusion.
+    func testAClosedWindowIsOutOfSightUntilItIsShownAgain() async throws {
+        let seen = Seen(), center = NotificationCenter()
+        let reading = ChatFeedWindowReading(center: center, window: {
+            .init(isVisible: $0.isVisible, isMiniaturized: false, isUncovered: true)
+        }, isAppHidden: { false })
+        let screen = await bench.open(SeenView(seen: seen).environment(\.chatFeedWindowReading, reading))
+        let window = screen.window
+        // The closing alone reaches the probe: AppKit may also tell of the occlusion here.
+        let closing = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: nil) {
+            center.post(name: $0.name, object: $0.object)
+        }
+        defer { NotificationCenter.default.removeObserver(closing) }
+        func show() async {
+            window.alphaValue = 0
+            window.orderFrontRegardless()
+            XCTAssertTrue(window.isVisible)
+            center.post(name: NSWindow.didBecomeKeyNotification, object: window)
+            await bench.settle()
+        }
+        XCTAssertFalse(seen.inSight, "never shown")
+        for _ in 0..<2 {
+            await show()
+            XCTAssertTrue(seen.inSight, "shown")
+            window.close()
+            await bench.settle()
+            XCTAssertFalse(seen.inSight, "closed")
+        }
+    }
+
     func testACoveredWindowKeepsThePlace() async throws {
         for kind in Surface.Kind.allCases {
             let bench = try ChatPlaceBench(pool: pool)
             defer { bench.close() }
             let surface = try await surface(kind)
             let screen = await bench.open(surface.view)
-            try await bench.scrollUpToAMessage(screen, of: surface.key)
+            try await bench.scrollUp(screen)
             let left = try screen.texts
             let kept = try XCTUnwrap(bench.store.record(for: surface.key), "\(kind)")
 
@@ -208,23 +239,65 @@ final class ChatReadingPlaceMacTests: XCTestCase {
     }
 
     func testAnOpenHelperKeepsThePlaceOfTheChatUnderIt() async throws {
-        let vm = mainChat(messages: 1...40)
-        let helper = Helper()
-        let screen = await bench.open(UnderHelper(vm: vm, helper: helper))
+        let vm = mainChat(messages: 1...40, client: helperClient())
+        let screen = await bench.open(underHelper(vm))
         try await bench.scrollUp(screen)
         let left = try screen.texts
         let kept = try XCTUnwrap(bench.store.record(for: "chat:7"))
 
-        helper.isOpen = true
-        await bench.settle()
+        try await openHelper(vm)
         vm.conversation.store.apply(.snapshot(Self.feed(1...45, running: true)))
         await bench.rest()
+        XCTAssertNotNil(vm.openedHelper)
         try assertUnmoved(screen, from: left, "under the helper")
         XCTAssertEqual(bench.store.record(for: "chat:7"), kept)
 
-        helper.isOpen = false
+        vm.closeHelper()
         await bench.rest()
         try assertUnmoved(screen, from: left, "the helper closed")
+    }
+
+    func testAnOpenHelperPutsTheMainChatOutOfSight() async throws {
+        for isPanel in [false, true] {
+            let bench = try ChatPlaceBench(pool: pool)
+            defer { bench.close() }
+            let vm = mainChat(messages: 1...40, client: helperClient())
+            let screen = await bench.open(isPanel ? AnyView(HelpChatPanel(chatVM: vm)) : AnyView(underHelper(vm)))
+            try await bench.scrollUp(screen)
+            let kept = try XCTUnwrap(bench.store.record(for: "chat:7"))
+            let left = try screen.texts
+
+            try await openHelper(vm)
+            await bench.rest()
+            try await bench.scrollUp(screen, by: 2)
+            XCTAssertNotEqual(try screen.texts, left, "the covered feed itself has moved")
+            XCTAssertEqual(bench.store.record(for: "chat:7"), kept, "nothing is captured of it, panel \(isPanel)")
+
+            vm.closeHelper()
+            await bench.rest()
+            try assertUnmoved(screen, from: left, "back in sight, panel \(isPanel)")
+            try await bench.scrollUp(screen, by: 1)
+            XCTAssertNotEqual(bench.store.record(for: "chat:7"), kept, "captured again, panel \(isPanel)")
+        }
+    }
+
+    private func underHelper(_ vm: ChatViewModel) -> some View {
+        ChatHelperCover(chatVM: vm) { ChatThreadView(chatVM: vm, ownerName: "Sam") }
+    }
+
+    private func helperClient() -> RecordingChatClient {
+        let client = RecordingChatClient()
+        client.answer = { op in
+            guard case .chatHelper = op else { return nil }
+            return .applied(.helper(ChatHelperPage(task: "Compare the regions", status: "running", events: [], nextSeq: 0)))
+        }
+        return client
+    }
+
+    private func openHelper(_ vm: ChatViewModel) async throws {
+        vm.openHelper(3)
+        await bench.settle()
+        XCTAssertNotNil(try XCTUnwrap(vm.openedHelper).feed.page)
     }
 
     // MARK: - The end of the app and of its data
@@ -323,6 +396,93 @@ final class ChatReadingPlaceMacTests: XCTestCase {
         try assertUnmoved(screen, from: before)
     }
 
+    // MARK: - A session's older entries
+
+    /// The place is among the entries held, before the newest 120 that the pane shows first.
+    func testAPlaceBeforeTheSessionsWindowIsReached() async throws {
+        let runner = SessionRunner(tail: 1...150)
+        let (vm, _) = try await sessionChat(runner)
+        bench.store.keep(record("m\(WorkchatFeedAdapter.messageID("e11"))", newest: "m1"), for: "session:5")
+        var told = 0
+        var anchors: [Int64] = []
+        let view = SessionChatView(vm: vm, sessionID: 5, projectID: 1).environment(\.workchatAnchorProbe) {
+            told += 1
+            if let anchor = $0 { anchors.append(anchor) }
+        }
+        let screen = await bench.open(view)
+        XCTAssertEqual(try screen.top, 11)
+        XCTAssertEqual(try XCTUnwrap(try screen.texts[11]), -10, accuracy: 30)
+        let reached = try screen.texts
+        await bench.rest()
+        try assertUnmoved(screen, from: reached)
+        XCTAssertGreaterThan(told, 0)
+        XCTAssertEqual(anchors, [], "the window grew for the place, not for a reader at its top")
+        XCTAssertEqual(runner.page.asked, 0, "all of them were held")
+    }
+
+    /// The store outlives the pane and keeps the page's error. Each opening asks for the page once.
+    func testAFailedPageKeepsTheSessionsPlaceForTheNextOpening() async throws {
+        let runner = SessionRunner(tail: 61...100, pages: [61: 41...60, 41: 21...40, 21: 1...20])
+        runner.page.release()
+        runner.pagesFail = true
+        let (vm, _) = try await sessionChat(runner)
+        vm.isTabOnScreen = { true }
+        let kept = record("m\(WorkchatFeedAdapter.messageID("e25"))", newest: "m1")
+        bench.store.keep(kept, for: "session:5")
+        for opening in 1...2 {
+            let screen = await bench.open(SessionChatView(vm: vm, sessionID: 5, projectID: 1))
+            XCTAssertEqual(runner.page.asked, opening)
+            XCTAssertNotNil(vm.feedStores[5]?.earlierPageError)
+            XCTAssertEqual(try screen.offset, 0, accuracy: 1)
+            await bench.rest()
+            XCTAssertEqual(runner.page.asked, opening, "one try for each opening")
+            XCTAssertEqual(bench.store.record(for: "session:5"), kept, "opening \(opening)")
+            await bench.close(screen)
+            XCTAssertEqual(bench.store.record(for: "session:5"), kept, "opening \(opening), closed")
+        }
+
+        runner.pagesFail = false
+        let screen = await bench.open(SessionChatView(vm: vm, sessionID: 5, projectID: 1))
+        XCTAssertEqual(try screen.top, 25)
+        XCTAssertEqual(runner.page.asked, 4, "two pages lead to it")
+        XCTAssertNil(vm.feedStores[5]?.earlierPageError)
+    }
+
+    // MARK: - The Tune chat's cards
+
+    /// A reader in the cards under a reply being written has read all of it; the cards are no part of it (P7b).
+    func testATuneCardThatFillsTheViewGivesTheEndOfTheReply() async throws {
+        let ai = ScriptedAIService()
+        let chat = try await tuneChat(ai)
+        XCTAssertTrue(chat.engine.send("Make the brief quieter"))
+        let asked = await eventually { ai.calls.count == 1 }
+        XCTAssertTrue(asked)
+        ai.emit(.text("Message 77. A short reply."), call: 0)
+        let conversation = chat.conversationID
+        try await pool.write { db in
+            for n in 1...8 {
+                _ = try TestDatabase.insertAgentAction(
+                    db, surface: InboxTuningChatSurface.surface, conversationID: conversation,
+                    contextType: InboxTuningChatSurface.contextType, contextID: "1", turnID: "interrupted-\(n)")
+            }
+        }
+        await chat.refreshCards()
+        let vm = ActionStripViewModel(dbPool: pool, cliRunner: FakeCLIRunner())
+        let screen = await bench.open(InboxTuningPanel(chat: chat, vm: vm) {})
+        let reply = try XCTUnwrap(chat.engine.messages.last)
+        XCTAssertTrue(reply.message.isAssistant && chat.engine.isBusy, "it is being written")
+        XCTAssertEqual(try screen.texts, [:], "the cards alone fill the view")
+
+        try await bench.scrollUp(screen, by: 1, of: 60)
+        XCTAssertEqual(try screen.texts, [:])
+        let kept = try XCTUnwrap(bench.store.record(for: "chat:\(conversation)"))
+        XCTAssertEqual(kept.item, ChatFeedLayout.rowID(reply.id))
+        XCTAssertEqual(kept.hidden, BottomUpPlace.wholeRow, "all of the reply, not a part of the cards")
+        ai.emit(.turnComplete("Message 77. A short reply."), .done, call: 0)
+        ai.finish(call: 0)
+        await chat.engine.finished()
+    }
+
     private func assertThePage(
         _ page: HeldAnswer,
         on screen: ChatPlaceBench.Screen,
@@ -355,6 +515,23 @@ final class ChatReadingPlaceMacTests: XCTestCase {
         XCTAssertTrue(WatchmanFeed.hasNoRow(0, loaded: loaded, shown: loaded), "gone")
         XCTAssertFalse(WatchmanFeed.hasNoRow(5, loaded: loaded, shown: loaded), "it may still come")
         XCTAssertFalse(WatchmanFeed.hasNoRow(5, loaded: [], shown: []), "not loaded yet")
+    }
+
+    func testANewerWatchmanDecisionOutlastsAnOlderOnesCallbacks() async throws {
+        let (pane, model, _) = try await watchmanPane()
+        func context() throws -> ChatFeedContext {
+            try pane.environment(bench.appState).inspect().find(ChatUI.ChatFeedView.self).actualView().context
+        }
+        let ids = try XCTUnwrap(pane.chat.engine.messages.prefix(2).map(\.id))
+        for callback in [\ChatFeedContext.onFocusApplied, \.onFocusAbandoned] {
+            model.focusMessage = ids[0]
+            let older = try context()
+            model.focusMessage = ids[1]
+            older[keyPath: callback]?()
+            XCTAssertEqual(model.focusMessage, ids[1])
+            try context()[keyPath: callback]?()
+            XCTAssertNil(model.focusMessage, "its own callback clears it")
+        }
     }
 
     // MARK: - Screens
@@ -407,19 +584,29 @@ final class ChatReadingPlaceMacTests: XCTestCase {
     }
 
     private func tuneSurface() async throws -> Surface {
+        let chat = try await tuneChat(ScriptedAIService())
+        let vm = ActionStripViewModel(dbPool: pool, cliRunner: FakeCLIRunner())
+        return embeddedSurface("chat:\(chat.conversationID)", chat.engine, InboxTuningPanel(chat: chat, vm: vm) {})
+    }
+
+    private func tuneChat(_ ai: ScriptedAIService) async throws -> InboxTuningChat {
         let pool = try XCTUnwrap(pool)
         let conversation = try await InboxTuningChatSurface.latestOrNewConversation(dbPool: pool, writes: .fake(pool), folderID: 1)
         try await seedMessages(in: conversation.id)
         let chat = InboxTuningChat(folderID: 1, conversation: conversation, dbPool: pool, writes: .fake(pool),
-                                   center: try center(), decideTools: { true }, feedRevision: nil, remember: nil,
+                                   center: try center(ai), decideTools: { true }, feedRevision: nil, remember: nil,
                                    backstopWait: {}, now: { Date(timeIntervalSince1970: 1_791_417_600) })
         addTeardownBlock { @MainActor in chat.close() }
         await chat.refreshCards()
-        let vm = ActionStripViewModel(dbPool: pool, cliRunner: FakeCLIRunner())
-        return embeddedSurface("chat:\(conversation.id)", chat.engine, InboxTuningPanel(chat: chat, vm: vm) {})
+        return chat
     }
 
     private func watchmanSurface() async throws -> Surface {
+        let (pane, _, chat) = try await watchmanPane()
+        return embeddedSurface("chat:70", chat.engine, pane)
+    }
+
+    private func watchmanPane() async throws -> (WatchmanChatPane, WatchmanSessionViewModel, WatchmanChat) {
         let pool = try XCTUnwrap(pool)
         try await seedConversation(70, type: "watchman_goal", context: "4")
         let chat = WatchmanChat(targetID: 4, conversationID: 70, dbPool: pool, center: try center(), writes: .fake(pool),
@@ -433,14 +620,15 @@ final class ChatReadingPlaceMacTests: XCTestCase {
             now: { Date(timeIntervalSince1970: 1_796_900_000) },
             calendar: Calendar(identifier: .gregorian)))
         let pane = WatchmanChatPane(chat: chat, model: model, actions: WatchmanSessionActions(), state: .unarmed)
-        return embeddedSurface("chat:70", chat.engine, pane)
+        return (pane, model, chat)
     }
 
     // MARK: - Fixtures
 
     private static let sightNotifications: [(Notification.Name, ofApp: Bool)] = [
         (NSWindow.didChangeOcclusionStateNotification, false), (NSWindow.didMiniaturizeNotification, false),
-        (NSWindow.didDeminiaturizeNotification, false), (NSApplication.didHideNotification, true),
+        (NSWindow.didDeminiaturizeNotification, false), (NSWindow.willCloseNotification, false),
+        (NSWindow.didBecomeKeyNotification, false), (NSApplication.didHideNotification, true),
         (NSApplication.didUnhideNotification, true)
     ]
 
@@ -453,24 +641,18 @@ final class ChatReadingPlaceMacTests: XCTestCase {
         var body: some View { Color.clear.feedInSight($seen.inSight) }
     }
 
-    @MainActor
-    @Observable
-    final class Helper { var isOpen = false }
-
-    private struct UnderHelper: View {
-        let vm: ChatViewModel
-        let helper: Helper
-        var body: some View { ChatThreadView(chatVM: vm, ownerName: "Sam", isUnderHelper: helper.isOpen) }
-    }
-
     nonisolated private static func paragraph(_ id: Int) -> String {
         "Message \(id). " + String(repeating: "A sentence of the conversation. ", count: 8)
     }
 
     nonisolated private static func messages(_ ids: ClosedRange<Int>) -> [ChatFeed.Message] {
         ids.map { id in
-            ChatFeed.Message(id: Int64(id), role: id.isMultiple(of: 2) ? "user" : "assistant", text: paragraph(id),
-                             createdAt: Date(timeIntervalSince1970: 1_800_000_000 + Double(id)))
+            let at = Date(timeIntervalSince1970: 1_800_000_000 + Double(id))
+            // The first answer has a helper to open.
+            let helpers = id == 1 ? [ChatFeed.Helper(id: 3, toolID: "tool-3", step: 0, type: "Explore", description: "Helper",
+                                                     status: "done", startedAt: at, endedAt: at, rev: "1")] : []
+            return ChatFeed.Message(id: Int64(id), role: id.isMultiple(of: 2) ? "user" : "assistant", text: paragraph(id),
+                                    createdAt: at, helpers: helpers)
         }
     }
 
@@ -496,10 +678,10 @@ final class ChatReadingPlaceMacTests: XCTestCase {
         ChatReadingPlaceRecord(item: item, hidden: 10, newest: newest, atEnd: false, savedAt: Date(timeIntervalSince1970: 1_800_000_000))
     }
 
-    private func center() throws -> EmbeddedChatCenter {
+    private func center(_ ai: ScriptedAIService = ScriptedAIService()) throws -> EmbeddedChatCenter {
         let pool = try XCTUnwrap(pool)
         return EmbeddedChatCenter(idleTTL: 300, clock: Date.init) { spec, _ in
-            makeSurfaceEngine(spec, dbPool: pool, ai: ScriptedAIService())
+            makeSurfaceEngine(spec, dbPool: pool, ai: ai)
         }
     }
 
@@ -550,7 +732,7 @@ final class ChatReadingPlaceMacTests: XCTestCase {
         let vm = WorkbenchesViewModel(dbPool: pool, cli: nil, defaults: defaults, terminalCenter: center)
         let store = SessionFeedStore(sessionID: 5, runner: runner)
         await store.refresh()
-        XCTAssertEqual(store.entries.count, 40)
+        XCTAssertEqual(store.entries.count, runner.tail.count)
         vm.feedStores[5] = store
         // The session runs: its screen has a composer.
         let row = TerminalSession(id: 5, projectID: 1, kind: .claude, title: "Plan", titleSource: .auto, targetID: nil,
@@ -567,10 +749,11 @@ final class ChatReadingPlaceMacTests: XCTestCase {
     /// A session's feed: its tail, the pages before it (held until `page` is released), and what came after.
     @MainActor
     private final class SessionRunner: CLIRunnerProtocol {
-        private let tail: ClosedRange<Int>
+        let tail: ClosedRange<Int>
         /// By the entry each comes before.
         private let pages: [Int: ClosedRange<Int>]
         let page = HeldAnswer()
+        var pagesFail = false
         var after: ClosedRange<Int>?
 
         init(tail: ClosedRange<Int>, pages: [Int: ClosedRange<Int>] = [:]) {
@@ -581,6 +764,7 @@ final class ChatReadingPlaceMacTests: XCTestCase {
         func run(args: [String]) async throws -> Data {
             if let flag = args.firstIndex(of: "--before"), let entry = Int(args[flag + 1].dropFirst()) {
                 await page.wait()
+                if pagesFail { throw CLIRunnerError.nonZeroExit(code: 1, stderr: "boom") }
                 return feed(try XCTUnwrap(pages[entry]))
             }
             if args.contains("--after") { return feed(after) }

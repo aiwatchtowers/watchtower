@@ -378,6 +378,24 @@ final class BottomUpPlaceTests: XCTestCase {
         XCTAssertEqual(topmost.hidden, 40)
     }
 
+    /// Negative: the row's top is that far below the view's top.
+    func testATopInTheGapAboveARowIsToldAndShownAgain() throws {
+        let place = openRows(3, offset: 8)
+        let topmost = try XCTUnwrap(place.topmost(among: ["row0", "row1", "row2"], newest: "row0"))
+        XCTAssertEqual(topmost.name, "row2")
+        XCTAssertEqual(topmost.hidden, -8)
+        for offset in [CGFloat(0), 40] {
+            let again = openRows(3, offset: offset)
+            XCTAssertTrue(again.show("row2", hidden: topmost.hidden))
+            XCTAssertEqual(again.offset, 8)
+        }
+    }
+
+    func testTheGapHasALimit() throws {
+        let place = openRows(3, offset: 250)
+        XCTAssertEqual(try XCTUnwrap(place.topmost(among: ["row0", "row1", "row2"], newest: "row0")).hidden, -100)
+    }
+
     /// macOS 26 keeps hidden rows of the previous conversation that still report frames.
     func testARowOfThePreviousChatIsNotTheTopmost() throws {
         let place = openRows(3, offset: 0)
