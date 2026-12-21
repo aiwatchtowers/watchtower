@@ -850,19 +850,17 @@ final class BrowserCommandGuardTests: XCTestCase {
         _ = try await browser.read()
         let inner = try await browser.act("o2", "type", "some words")
         XCTAssertNil(inner.error, inner.line)
-        // The keys go in 32 parts of one, 17 of up to 16 and the last. A part whose keys are
-        // looked for in vain costs a whole second before the next: one may, not each. A
-        // loaded Mac makes every gap longer, but hardly ten of them that long.
+        // The keys go in 50 parts. One that waits in vain costs a second: one may, not each.
         browser.host.commands.budget = { _ in .seconds(30) }
-        var (events, waits, last) = (0, 0, ContinuousClock.now)
+        var (events, waits) = (0, 0)
+        browser.host.commands.waitedInVain = { waits += 1 }
         let text = String(repeating: "pear ", count: 60)
         let answer = try await type(text, in: browser, atKey: [2: "inner.remove()"]) {
-            if last.duration(to: .now) >= .seconds(1) { waits += 1 }
-            (events, last) = (events + 1, .now)
+            events += 1
         }
         XCTAssertNil(answer.error, answer.line)
         XCTAssertEqual(events, 1 + text.count, "the click and each key")
-        XCTAssertLessThan(waits, 10, "the typing waited for keys that had come")
+        XCTAssertLessThanOrEqual(waits, 1, "the typing waited for keys that had come")
         let frames = try await browser.text("document.querySelectorAll('iframe').length")
         XCTAssertEqual(frames, "0", "the frame went while the text was typed")
         let value = try await browser.text("document.querySelector('input').value")
