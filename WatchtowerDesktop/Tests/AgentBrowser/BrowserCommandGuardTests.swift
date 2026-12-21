@@ -609,10 +609,13 @@ final class BrowserCommandGuardTests: XCTestCase {
 
     /// Types, and runs a script in the page right before the key of that number is
     /// sent: the page gets the two in that order.
-    private func type(_ text: String, in browser: BoundaryFixture, atKey scripts: [Int: String]) async throws -> CommandAnswer {
+    private func type(
+        _ text: String, in browser: BoundaryFixture, atKey scripts: [Int: String], onKey: @escaping () -> Void = {}
+    ) async throws -> CommandAnswer {
         let view = browser.view
         var events = -1 // The click comes first.
         browser.host.commands.beforeInput = {
+            onKey()
             events += 1
             if let script = scripts[events] { view.evaluateJavaScript("{ \(script) }; 0") }
         }
@@ -847,12 +850,19 @@ final class BrowserCommandGuardTests: XCTestCase {
         _ = try await browser.read()
         let inner = try await browser.act("o2", "type", "some words")
         XCTAssertNil(inner.error, inner.line)
-        // The keys go in 32 + 17 parts, and the frame is gone from the second on. A wait of
-        // a second for each part would pass the budget; one wait in all does not come near it.
-        browser.host.commands.budget = { _ in .seconds(40) }
+        // The keys go in 32 parts of one, 17 of up to 16 and the last. A part whose keys are
+        // looked for in vain costs a whole second before the next: one may, not each. A
+        // loaded Mac makes every gap longer, but hardly ten of them that long.
+        browser.host.commands.budget = { _ in .seconds(30) }
+        var (events, waits, last) = (0, 0, ContinuousClock.now)
         let text = String(repeating: "pear ", count: 60)
-        let answer = try await type(text, in: browser, atKey: [2: "inner.remove()"])
+        let answer = try await type(text, in: browser, atKey: [2: "inner.remove()"]) {
+            if last.duration(to: .now) >= .seconds(1) { waits += 1 }
+            (events, last) = (events + 1, .now)
+        }
         XCTAssertNil(answer.error, answer.line)
+        XCTAssertEqual(events, 1 + text.count, "the click and each key")
+        XCTAssertLessThan(waits, 10, "the typing waited for keys that had come")
         let frames = try await browser.text("document.querySelectorAll('iframe').length")
         XCTAssertEqual(frames, "0", "the frame went while the text was typed")
         let value = try await browser.text("document.querySelector('input').value")

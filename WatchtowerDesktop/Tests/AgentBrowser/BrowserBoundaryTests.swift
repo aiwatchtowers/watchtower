@@ -180,10 +180,11 @@ final class BrowserBoundaryTests: XCTestCase {
         // process may be slow to start.
         var state = ""
         for _ in 0..<1000 where !["/video interactive", "/video complete"].contains(state) {
-            // A script the new page overtakes ends with an error, which is no answer yet.
+            // A script the new page overtakes ends with an error, which is no answer yet;
+            // the fixture's own says that the page is stuck.
             do {
                 state = try await page.text("location.pathname + ' ' + document.readyState")
-            } catch {
+            } catch where !(error is BrowserWire.Failure) {
                 state = "\(error)"
             }
             try await Task.sleep(for: .milliseconds(10))

@@ -652,10 +652,11 @@ final class BrowserCommandTests: XCTestCase {
 
     func testScreenshotWritesFileNotLine() async throws {
         let browser = try await fixture(window: true)
+        browser.host.commands.budget = { _ in .seconds(30) } // A loaded Mac takes long over a large picture.
         browser.view.setFrameSize(NSSize(width: 3840, height: 2160))
         try await browser.open(html: "<body style='background: linear-gradient(red, blue)'>")
         let answer = try await browser.command("screenshot")
-        XCTAssertNil(answer.error)
+        XCTAssertNil(answer.error, answer.line)
         XCTAssertLessThan(answer.line.utf8.count, 1024)
         let path = answer.text("path")
         XCTAssertEqual(path, browser.grantFolder + "/shot-1.png")
@@ -663,8 +664,7 @@ final class BrowserCommandTests: XCTestCase {
         XCTAssertEqual(Array(data.prefix(4)), [0x89, 0x50, 0x4E, 0x47])
         XCTAssertGreaterThanOrEqual(NSBitmapImageRep(data: data)?.pixelsWide ?? 0, 3840)
         XCTAssertEqual(try Self.mode(path), 0o600)
-        // Only the name matters now: a small picture, for a second large one may take a
-        // loaded Mac longer than the command's time.
+        // Only the name matters now, so a small one.
         browser.view.setFrameSize(NSSize(width: 320, height: 200))
         let second = try await browser.command("screenshot")
         XCTAssertNil(second.error, second.line)
