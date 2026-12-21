@@ -27,6 +27,7 @@ class HostedFeedTestCase: XCTestCase {
         var readingPlace: ChatReadingPlace?
         var isInSight = true
         var focusIsPager = false
+        var hasOrderedIDs = true
         var liveReplyName: String?
         var edits = 0
         /// Told each time a view reads `edits`.
@@ -116,6 +117,7 @@ class HostedFeedTestCase: XCTestCase {
                 following.liveMessageID = source.live
                 following.onFollowingChange = { [source] in source.onFollowing($0) }
                 following.focusIsPager = source.focusIsPager
+                following.hasOrderedIDs = source.hasOrderedIDs
                 context.follow = following
             }
             if let footer = source.footer { context.footer = lines(footer) }

@@ -40,6 +40,8 @@ struct InboxTuningPanel: View {
     var catalog: AIModelCatalog = .shared
     /// The artifact a reply's card opened, in the embedded chats' sheet.
     @State private var artifact: ChatArtifactContent?
+    @State private var isInSight = true
+    @Environment(AppState.self) private var appState: AppState?
 
     private var engine: EmbeddedChatEngine { chat.engine }
     private var toolsState: InboxTuningToolsState { .of(toolsAvailable: chat.toolsAvailable, catalog: catalog) }
@@ -53,6 +55,7 @@ struct InboxTuningPanel: View {
                                 onClose: onClose, leading: listToggle)
             Divider()
             ChatUI.ChatFeedView(messages: feed.messages, context: feedContext, reader: engine.readerSignals)
+                .feedInSight($isInSight)
             if !isEmpty, toolsState == .off { noToolsCard.padding(.horizontal, Spacing.medium) }
             if let error = chat.loadError {
                 Label(error, systemImage: "exclamationmark.triangle")
@@ -95,6 +98,8 @@ struct InboxTuningPanel: View {
         }, openArtifact: { artifact = $0 })
         feed.showsEmptyState = false
         feed.runningElsewhereLine = InboxTuningTexts.answeringFromIPhone
+        feed.readingPlaces = appState?.readingPlaceStore
+        feed.isInSight = isInSight
         return feed
     }
 

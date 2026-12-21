@@ -39,6 +39,7 @@ struct SessionChatView: View {
     @State private var pagingTask: Task<Void, Never>?
     /// The last batch hit its cap with earlier pages left (`EarlierBatch.stalled`).
     @State private var pagingStalled = false
+    @State private var isInSight = true
     /// An artifact card opened from the feed.
     @State private var artifact: ChatArtifactContent?
     /// The agent's highlighted spans: their paths' lookups and what a click does.
@@ -520,13 +521,21 @@ struct SessionChatView: View {
         follow.loadsEarlierAtTop = Self.loadsEarlierAtTop(pagingStalled: pagingStalled)
         follow.onFollowingChange = followingChanged
         follow.focusIsPager = true
+        // An entry's message id is a hash of its name.
+        follow.hasOrderedIDs = false
         context.follow = follow
+        context.isInSight = isInSight
+        context.readingPlace = appState.readingPlaceStore.map {
+            ChatReadingPlace(key: ChatReadingPlaceKey.session(sessionID), store: $0)
+        }
+        context.loadEarlierPage = loadEarlierPage
         context.onFocusApplied = { earlierAnchor = nil }
         context.footer = AnyView(pending)
         let messages = workchatFeed.messages
         // Only a feed with messages is the open's adapter step: a permission card or an ask can render it empty first.
         if !messages.isEmpty { store.openTrace?.mark(.adapter) }
         return ChatUI.ChatFeedView(messages: messages, context: context, reader: workchat?.readerSignals ?? .none)
+            .feedInSight($isInSight)
             .macChatStyle(hooks: .app, look: .workchat)
             // The first non-empty paint: on appear, or when the first message arrives after it.
             .onAppear { if !messages.isEmpty { store.openTrace?.mark(.paint) } }
@@ -689,6 +698,20 @@ struct SessionChatView: View {
             return
         }
         pageEarlier(retry: false)
+    }
+
+    /// The page a reading place further back asks for. The feed stands at its end until the place comes, so nothing is
+    /// anchored; a reader who scrolls up meanwhile gets the anchor of any other page.
+    private func loadEarlierPage() async -> ChatEarlierOutcome {
+        let entries = dialogEntries
+        if window.hasEarlier(total: entries.count) {
+            loadEarlier()
+            return .loaded
+        }
+        guard store.hasEarlierPage else { return .nothing }
+        pageEarlier(retry: false)
+        await pagingTask?.value
+        return dialogEntries.first?.id == entries.first?.id ? .failed : .loaded
     }
 
     /// Reads the store's earlier pages (again, for the owner's Retry) in one

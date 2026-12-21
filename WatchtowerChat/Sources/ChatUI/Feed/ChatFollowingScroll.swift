@@ -167,7 +167,8 @@ struct ChatFollowingScroll: View {
                 guard case let .message(message, _) = row else { return nil }
                 return .init(id: message.id, writtenAt: message.createdAt)
             },
-            hasEarlier: context.hasEarlier, isTurnRunning: context.isTurnRunning, liveReplyName: context.liveReplyName
+            hasEarlier: context.hasEarlier, isTurnRunning: context.isTurnRunning, liveReplyName: context.liveReplyName,
+            hasOrderedIDs: follow.hasOrderedIDs
         )
     }
 
@@ -334,10 +335,13 @@ struct ChatFollowingScroll: View {
         box.place.onReaderScroll = { [weak reading, abandoned = context.onFocusAbandoned] in
             if reading?.reader(.scrolled) == true { abandoned?() }
         }
-        switch reading.change(from: old.shown, to: shown, at: place, isOpening: old == new) {
+        let answer = reading.change(from: old.shown, to: shown, at: place, isOpening: old == new)
+        switch answer {
         case .asUsual: handle(change, proxy: proxy)
         case .nothing: break
-        case .end: handle(.switchedConversation, proxy: proxy)
+        case .end:
+            handle(.switchedConversation, proxy: proxy)
+            measureWhereItStands(proxy)
         case let .focus(id): handle(.jumpToMessage(id), proxy: proxy)
         case let .place(item, hidden):
             standAtPlace(proxy) {
@@ -346,6 +350,9 @@ struct ChatFollowingScroll: View {
             }
         case .here: standAtPlace(proxy) {}
         }
+        // The pager's focus holds the text over a page. The feed held it or went elsewhere, so the focus is done with; kept,
+        // it would be a jump at some later change.
+        if answer != .asUsual, follow.focusIsPager, loadedFocus != nil { context.onFocusApplied?() }
     }
 
     private func standAtPlace(_ proxy: ScrollViewProxy, going go: () -> Void) {
@@ -353,7 +360,12 @@ struct ChatFollowingScroll: View {
         box.tracker.restartTracking(following: false)
         sync()
         go()
-        // A place at the end is followed, and a jump that moves nothing brings no measurement of its own.
+        measureWhereItStands(proxy)
+    }
+
+    /// A jump that moves nothing brings no measurement of its own. Without one a place at the end is not followed, and a
+    /// feed at its end takes the reader's first step up for its own growth and undoes it.
+    private func measureWhereItStands(_ proxy: ScrollViewProxy) {
         box.place.whenSettled { measure(distance: box.distance, viewportHeight: box.viewport.height, proxy: proxy) }
     }
 

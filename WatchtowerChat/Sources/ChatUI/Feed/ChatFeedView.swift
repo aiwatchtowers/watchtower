@@ -191,6 +191,9 @@ public struct ChatFeedFollow {
     /// `ChatFeedContext.focusMessageID` is the pager's, which holds the text while a page loads, and no search hit: an
     /// opening feed goes to its reading place all the same.
     public var focusIsPager = false
+    /// Message ids grow with time. Off (a session's entries are named by a hash), a loaded id says nothing of how far
+    /// back the feed reaches.
+    public var hasOrderedIDs = true
 
     public init(conversationID: Int64?, liveMessageID: Int64? = nil) {
         self.conversationID = conversationID

@@ -24,6 +24,7 @@ final class ChatFeedPlace {
         let hasEarlier: Bool
         let isTurnRunning: Bool
         let liveReplyName: String?
+        var hasOrderedIDs = true
     }
 
     enum Answer: Equatable {
@@ -265,7 +266,7 @@ final class ChatFeedPlace {
         if let name = new.liveReplyName, !rows.contains(where: { $0.name == name }) {
             rows.append(.init(name: name, id: nil, writtenAt: now))
         }
-        return .init(rows: rows, hasEarlier: new.hasEarlier, focus: new.focus, now: now)
+        return .init(rows: rows, hasEarlier: new.hasEarlier, focus: new.focus, now: now, hasOrderedIDs: new.hasOrderedIDs)
     }
 }
 

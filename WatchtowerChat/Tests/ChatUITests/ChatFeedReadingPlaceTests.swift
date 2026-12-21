@@ -411,6 +411,51 @@ final class ChatFeedReadingPlaceTests: HostedFeedTestCase {
         }
     }
 
+    /// The page a reader asked for comes when nobody sees the feed: their text holds by itself, so the pager's focus is
+    /// answered there and then, and is no jump on the return.
+    func testThePagersFocusOutOfSightIsLetGo() throws {
+        for wasInSight in [false, true] {
+            let store = try makeStore()
+            let feed = try open(source(Self.messages(41...100), store))
+            feed.source.focusIsPager = true
+            feed.source.hasOrderedIDs = false
+            var applied = 0
+            feed.source.onFocusApplied = { [weak source = feed.source] in applied += 1; source?.focus = nil }
+            let place = try leaveAbove(feed)
+            if !wasInSight {
+                feed.source.isInSight = false
+                settle()
+            }
+            feed.source.isInSight = false
+            feed.source.messages = Self.messages(1...100)
+            feed.source.focus = 41
+            rest()
+            XCTAssertEqual(applied, 1)
+            try assertTop(place.id, place.top, in: feed, "the page came")
+            feed.source.isInSight = true
+            rest()
+            try assertTop(place.id, place.top, in: feed, "back in sight")
+            feed.source.messages.append(live(101))
+            rest()
+            try assertTop(place.id, place.top, in: feed, "a later row")
+            XCTAssertEqual(applied, 1)
+        }
+    }
+
+    /// A chat is built before its window is known to be in view, so it goes to its end twice. The reader's first step up
+    /// (a Page Up, a wheel's click) is theirs all the same.
+    func testTheFirstStepAfterTheChatCameIntoSightIsKept() throws {
+        let source = source(Self.messages(1...60), try makeStore())
+        source.isInSight = false
+        let feed = try open(source)
+        source.isInSight = true
+        settle()
+        XCTAssertEqual(feed.fromEnd, 0, accuracy: 1)
+        scroll(feed, up: 120)
+        settle()
+        XCTAssertEqual(feed.fromEnd, 120, accuracy: 1)
+    }
+
     func testJumpToTheEndOutOfSightDropsThePlace() throws {
         let store = try makeStore()
         let feed = try open(source(Self.messages(1...60), store))

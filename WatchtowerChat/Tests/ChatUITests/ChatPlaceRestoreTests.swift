@@ -202,6 +202,20 @@ final class ChatPlaceRestoreTests: XCTestCase {
         XCTAssertEqual(opening.hold, .none)
     }
 
+    /// A session chat's ids are hashes: a smaller one loaded does not mean that the place is past.
+    func testIdsWithoutOrderDoNotStopTheLoading() {
+        var restore = restore(record())
+        var input = input([row(2, at: -60), row(5, at: -60)], hasEarlier: true)
+        input.hasOrderedIDs = false
+        XCTAssertEqual(restore.step(input), .loadEarlier)
+        restore.paged(.loaded)
+        input.rows.insert(row(1, at: -60), at: 0)
+        XCTAssertEqual(restore.step(input), .loadEarlier)
+        restore.paged(.loaded)
+        input.rows.insert(row(3, at: -60), at: 0)
+        XCTAssertEqual(restore.step(input), place)
+    }
+
     func testAPageThatFailsOrIsRefusedOfflineKeepsTheRecord() {
         for outcome in [ChatEarlierOutcome.failed, .offline, .replaced, .nothing] {
             var restore = loading()

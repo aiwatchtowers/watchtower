@@ -18,6 +18,8 @@ struct ChatPlaceRestore {
         var focus: Int64?
         /// When the feed asks: a place loading in pages is gone to only within `jumpWindow` of the opening.
         var now: Date
+        /// `ChatFeedFollow.hasOrderedIDs`.
+        var hasOrderedIDs = true
     }
 
     /// How long after the opening a place that pages bring may still move the feed.
@@ -188,11 +190,11 @@ struct ChatPlaceRestore {
     }
 
     /// No page can bring the place: none is earlier, enough are loaded, or the loaded ones reach back past it (ids
-    /// grow with time).
+    /// grow with time, where they have an order).
     private func isFarEnough(_ input: Input) -> Bool {
         let ids = input.rows.compactMap(\.id)
         guard input.hasEarlier, ids.count < Self.loadLimit else { return true }
-        guard let item = recordID, let first = ids.first else { return false }
+        guard input.hasOrderedIDs, let item = recordID, let first = ids.first else { return false }
         return first < item
     }
 
