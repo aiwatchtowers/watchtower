@@ -573,6 +573,9 @@ type hold struct {
 func (s *Server) Hold(op string) (release func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.holds[op] != nil {
+		panic("relaytest: Hold(" + op + ") while a Hold of it is active; release the first")
+	}
 	h := &hold{open: make(chan struct{})}
 	s.holds[op] = h
 	return func() {

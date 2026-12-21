@@ -51,3 +51,17 @@ func TestDeleteAccount(t *testing.T) {
 		t.Fatalf("the hub's account state after the window: %v, %v", st, err)
 	}
 }
+
+// A second Hold of an op while one is active is a test bug (the first gate
+// would be lost with its parked request): it panics.
+func TestHoldTwicePanics(t *testing.T) {
+	srv := relaytest.Start(t)
+	release := srv.Hold("changes")
+	defer release()
+	defer func() {
+		if recover() == nil {
+			t.Fatal("a second Hold(changes) did not panic")
+		}
+	}()
+	srv.Hold("changes")
+}
