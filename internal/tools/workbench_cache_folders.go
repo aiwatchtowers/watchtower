@@ -63,7 +63,7 @@ func (r CacheFolderRules) complete() bool {
 // refuses any field not listed here.
 type setCacheFolderArgs struct {
 	Action string `json:"action" jsonschema:"add or remove"`
-	Path   string `json:"path" jsonschema:"the folder, relative to the worktree root, like .derived or app/.cache"`
+	Path   string `json:"path" jsonschema:"relative to the worktree root, like .derived or app/.cache"`
 	Reason string `json:"reason" jsonschema:"one sentence: why this folder is (or is no longer) a cache"`
 }
 
@@ -90,13 +90,11 @@ type cacheFolderRemoveResult struct {
 func NewSetCacheFolder(rules CacheFolderRules) *Tool {
 	return &Tool{
 		Name: SetCacheFolderTool,
-		Description: "Add a folder to this workbench's cache list, or remove one an agent added. Watchtower's " +
-			"automatic worktree cleanup deletes the listed folders in a finished session's worktree, so add only a " +
-			"folder your build regenerates. The path is relative to the worktree root; git must ignore it and track " +
-			"nothing in it. Returns {path, added_by, session, added_at, existing} for an add (existing: true when " +
-			"the path was already listed; the first writer's row stands) and {removed} for a remove (false when the " +
-			"path was not on the list). A refusal's text says why. Detected folders and rows the owner added are " +
-			"changed only by the owner, in Project setup. Applied immediately.",
+		Description: "Add a folder to this workbench's cache list, or remove one an agent added. Worktree cleanup " +
+			"deletes listed folders in a finished session's worktree, so add only one your build regenerates; git " +
+			"must ignore it and track nothing in it. Add returns {path, added_by, session, added_at, existing} " +
+			"(existing: already listed, the first row stands); remove returns {removed} (false: not listed). " +
+			"Detected folders and the owner's rows are the owner's, in Project setup. Applied immediately.",
 		InputSchema: mustSchema[setCacheFolderArgs](SetCacheFolderTool),
 		Access:      AccessWrite,
 		Surfaces:    sessionToolSurfaces,

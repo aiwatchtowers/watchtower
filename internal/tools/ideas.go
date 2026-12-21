@@ -13,9 +13,9 @@ import (
 
 type listIdeasArgs struct {
 	Kind   string `json:"kind,omitempty" jsonschema:"filter by kind: idea, decision, or note"`
-	Status string `json:"status,omitempty" jsonschema:"filter by status: proposed, active, rejected, not_now, converted, dropped, merged, superseded, or reversed"`
+	Status string `json:"status,omitempty" jsonschema:"proposed, active, rejected, not_now, converted, dropped, merged, superseded or reversed"`
 	Query  string `json:"query,omitempty" jsonschema:"substring match against title, essence, or mention quotes"`
-	Limit  int    `json:"limit,omitempty" jsonschema:"max results, 0 = default (50), capped at 200"`
+	Limit  int    `json:"limit,omitempty" jsonschema:"0 = default (50), at most 200"`
 }
 
 type getIdeaArgs struct {
