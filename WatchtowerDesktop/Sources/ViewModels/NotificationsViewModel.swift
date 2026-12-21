@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import WatchtowerCore
 import WatchtowerInterface
 
@@ -16,6 +17,9 @@ final class NotificationsViewModel {
     private(set) var state: NotificationsState?
     /// Why the last read failed while there is nothing to show.
     private(set) var loadError: String?
+    /// Set when a read failed while a state is on screen (the screen keeps
+    /// it, now possibly stale); cleared by the next good read.
+    private(set) var refreshError: String?
     /// Why the last write did not land, for a `WriteErrorBanner`.
     var writeError: String?
     /// macOS has notifications turned off for Watchtower (the screen asks
@@ -26,12 +30,17 @@ final class NotificationsViewModel {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let locale: Locale
+    /// The last read failed: the next failure is not logged again.
+    @ObservationIgnored private var loadFailing = false
+
+    private static let logger = Logger(subsystem: "com.watchtower.desktop", category: "notifications")
 
     static let pausedMacOnly = "Paused on this Mac only. Turn off, then on, to pause everywhere."
     static let pausedPhonesOnly = "Paused on iPhones only."
     static let phoneLimited = "Your organization limits iPhone notifications to agent alerts."
     static let quietEqual = "Pick different start and end times."
     static let towerMissing = "Couldn't reach Watchtower's background service."
+    static let refreshFailed = "Couldn't refresh notification settings."
     /// The one category whose iPhone delivery a `workbench_only` policy keeps.
     static let agentsCategory = "agents"
 
@@ -50,8 +59,9 @@ final class NotificationsViewModel {
 
     // MARK: - Reading
 
-    /// Reads the rules. A failed read keeps what is shown; with nothing
-    /// shown yet it sets `loadError`.
+    /// Reads the rules. A failed read keeps what is shown and sets
+    /// `refreshError`; with nothing shown yet it sets `loadError`. The first
+    /// failure of a run of failures is logged.
     func load() async {
         guard let tower else {
             if state == nil { loadError = Self.towerMissing }
@@ -61,8 +71,18 @@ final class NotificationsViewModel {
             let answer: NotificationsState = try await tower.perform(.notificationsGet) { _ in NotificationsGetRequest() }
             state = answer
             loadError = nil
+            refreshError = nil
+            loadFailing = false
         } catch {
-            if state == nil { loadError = error.localizedDescription }
+            if !loadFailing {
+                Self.logger.error("notifications.get failed: \(error.localizedDescription, privacy: .public)")
+            }
+            loadFailing = true
+            if state == nil {
+                loadError = error.localizedDescription
+            } else {
+                refreshError = Self.refreshFailed
+            }
         }
     }
 

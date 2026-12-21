@@ -68,6 +68,34 @@ final class NotificationsViewModelTests: XCTestCase {
         XCTAssertEqual(tower.calls(.notificationsGet).count, 2, "the state is read again")
     }
 
+    /// A failed re-read keeps the screen and says it may be stale; the next
+    /// good read clears the line (rule §9: no swallowed read).
+    func testFailedRefreshKeepsTheStateAndShowsALine() async throws {
+        let (vm, tower) = await model()
+        tower.next(.notificationsGet, .failed("Watchtower isn't running."))
+
+        await vm.load()
+
+        XCTAssertNotNil(vm.state, "the last answer stays on screen")
+        XCTAssertNil(vm.loadError)
+        XCTAssertEqual(vm.refreshError, "Couldn't refresh notification settings.")
+
+        await vm.load()
+        XCTAssertNil(vm.refreshError, "a good read clears the line")
+    }
+
+    func testFailedFirstReadSetsLoadErrorNotRefreshError() async throws {
+        let tower = FakeScreenTower()
+        tower.always(.notificationsGet, .failed("Watchtower isn't running."))
+        let vm = NotificationsViewModel(tower: tower, defaults: defaults)
+
+        await vm.load()
+
+        XCTAssertNil(vm.state)
+        XCTAssertNotNil(vm.loadError)
+        XCTAssertNil(vm.refreshError)
+    }
+
     func testSuccessfulSetTakesTheAnswer() async throws {
         let (vm, tower) = await model()
         var answer = NotificationsShotFixtures.state()

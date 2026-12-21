@@ -204,6 +204,40 @@ final class LegacyNotificationImporterTests: XCTestCase {
         XCTAssertTrue(tower.calls.isEmpty)
     }
 
+    /// Rule §9: a failed read is logged, once per run of failures; a good
+    /// read starts a new run.
+    func testFailedReadsAreLoggedOncePerRun() async {
+        let store = makeStore()
+        let tower = FakeScreenTower()
+        tower.always(.notificationsSetSettings, .failed("Watchtower isn't running."))
+        struct Unreadable: Error {}
+        let database = database
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let lines = OSAllocatedUnfairLock(initialState: [String]())
+        // Reads 1, 2, 4 and 5 fail; read 3 succeeds (its import write fails).
+        let importer = LegacyNotificationImporter(
+            store: store, tower: tower, defaults: defaults,
+            log: { line in lines.withLock { $0.append(line) } },
+            read: {
+                let count = reads.withLock { $0 += 1; return $0 }
+                if count != 3 { throw Unreadable() }
+                return (database.withLock { $0 }, [:])
+            }
+        )
+
+        await importer.attempt()
+        await importer.attempt()
+        XCTAssertEqual(lines.withLock { $0.count }, 1, "the second failure in a row is not logged")
+        await importer.attempt()
+        await importer.attempt()
+        await importer.attempt()
+
+        XCTAssertEqual(reads.withLock { $0 }, 5)
+        XCTAssertEqual(lines.withLock { $0.count }, 2, "a good read starts a new run")
+        XCTAssertTrue(lines.withLock { $0 }.allSatisfy { $0.contains("unreadable") })
+        XCTAssertFalse(importer.isDone)
+    }
+
     func testSuccessfulImportSetsTheSeenFlag() async throws {
         let store = makeStore()
         let tower = FakeScreenTower()

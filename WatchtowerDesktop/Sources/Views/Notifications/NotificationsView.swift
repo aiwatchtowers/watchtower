@@ -45,6 +45,7 @@ struct NotificationsView: View {
                     WriteErrorBanner(message: error) { vm.writeError = nil }
                 }
                 if let state = vm.state {
+                    if let error = vm.refreshError { extraCaption(error, tone: Tone.warning) }
                     generalCard(state.settings)
                     byKind(state)
                 } else if let error = vm.loadError {
