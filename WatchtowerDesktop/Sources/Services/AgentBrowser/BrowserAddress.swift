@@ -17,7 +17,7 @@ enum BrowserAddress {
               let host = url.host(percentEncoded: false).flatMap(BrowserDomain.key) else { return false }
         // A browser reads a host whose last label is a number as an IPv4 address.
         guard host.contains("."), let first = host.split(separator: ".").last?.first, first.isLetter else { return false }
-        return !closedNames.contains { host.hasSuffix("." + $0) }
+        return !closedNames.contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
     /// Whether `url` names a port that is not its scheme's own. WebKit drops that

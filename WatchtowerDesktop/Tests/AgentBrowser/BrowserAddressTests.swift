@@ -12,7 +12,7 @@ final class BrowserAddressTests: XCTestCase {
         let address: String
         let isPublic: Bool
         /// WebKit sends an image request for it through the proxy when nothing stops it.
-        /// It never sends one for this Mac itself: for those the filters are the check.
+        /// It never sends one for this Mac itself: `testNothingReachesThisMac` is for those.
         var isSent = true
     }
 
@@ -48,6 +48,8 @@ final class BrowserAddressTests: XCTestCase {
         Row(address: "http://a.lan/", isPublic: false),
         Row(address: "http://a.home/", isPublic: false),
         Row(address: "http://a.home.arpa/", isPublic: false),
+        Row(address: "http://home.arpa/", isPublic: false),
+        Row(address: "http://home.arpa./", isPublic: false),
         Row(address: "ftp://example.net/", isPublic: false, isSent: false),
         Row(address: "file:///etc/hosts", isPublic: false, isSent: false)
     ]
@@ -85,14 +87,71 @@ final class BrowserAddressTests: XCTestCase {
         }
     }
 
+    /// Requests for this Mac itself, to the port the proxy listens on: they go past the
+    /// proxy and arrive at it. The rules stop them, and not only for their port.
+    func testNothingReachesThisMac() async throws {
+        let port = try XCTUnwrap(proxy.port)
+        let real = try await BrowserRules.compile("grant-0-\(UUID().uuidString)", [])
+        let anyPort = try await Self.rulesForAnyPort()
+        for name in ["localhost", "127.0.0.1"] {
+            for (label, list) in [("free", nil), ("real", real), ("anyport", anyPort)] {
+                let mac = "\(name):\(port)/\(label)"
+                let site = "cdn.example.net/\(name)-\(label)"
+                let otherPort = "cdn.example.net:8443/\(name)-\(label)"
+                for kind in ["image", "frame"] { proxy.serve("\(site)-\(kind)", .redirect("http://\(mac)-\(kind)-redirect")) }
+                let view = try await page(under: list, """
+                    <img src='http://\(mac)-image'><iframe src='http://\(mac)-frame'></iframe>
+                    <img src='http://\(site)-image'><iframe src='http://\(site)-frame'></iframe><img src='http://\(otherPort)'>
+                    <script>
+                    const socket = new WebSocket('ws://\(mac)-socket');
+                    Promise.all([
+                        fetch('http://\(mac)-fetch').catch(() => 0),
+                        new Promise(done => { socket.onopen = socket.onerror = done })
+                    ]).then(() => { document.title = 'ended' });
+                    </script>
+                    """)
+                // The images and the frames have ended with the loading of the page.
+                await eventually("the fetch and the socket end") { view.title == "ended" }
+                for kind in ["image", "frame"] {
+                    XCTAssertTrue(proxy.requests.contains("GET \(site)-\(kind)"), "\(site)-\(kind): \(proxy.log)")
+                }
+                for kind in ["image", "frame", "fetch", "socket", "image-redirect", "frame-redirect"] {
+                    XCTAssertEqual(proxy.requests.contains("GET \(mac)-\(kind)"), list == nil, "\(mac)-\(kind): \(proxy.log)")
+                }
+                // The copy does let another port in.
+                XCTAssertEqual(proxy.requests.contains("GET \(otherPort)"), label != "real", "\(otherPort): \(proxy.log)")
+            }
+        }
+    }
+
+    /// The rules as they are, but for any port.
+    private static func rulesForAnyPort() async throws -> WKContentRuleList {
+        let end = #"\.?/"#
+        var changed = 0
+        let rules = try ruleObjects().map { rule in
+            guard let filter = rule["trigger"]?["url-filter"] as? String, filter.hasSuffix(end) else { return rule }
+            changed += 1
+            var rule = rule
+            rule["trigger"]?["url-filter"] = filter.dropLast(end.count) + #"\.?(:[0-9]+)?/"#
+            return rule
+        }
+        XCTAssertEqual(changed, 2 + BrowserAddress.closedNames.count, "the public sites and each closed name")
+        let json = try XCTUnwrap(String(data: JSONSerialization.data(withJSONObject: rules), encoding: .utf8))
+        let store = try XCTUnwrap(WKContentRuleListStore.default())
+        let identifier = "grant-0-\(UUID().uuidString)"
+        let list = try await store.compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: json)
+        try await store.removeContentRuleList(forIdentifier: identifier)
+        return try XCTUnwrap(list)
+    }
+
     // MARK: - A page
 
-    private func page(under rules: WKContentRuleList?) async throws -> WKWebView {
+    private func page(under rules: WKContentRuleList?, _ html: String = "<p>x</p>") async throws -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = proxy.dataStore()
         if let rules { configuration.userContentController.add(rules) }
         let view = WKWebView(frame: .zero, configuration: configuration)
-        view.loadHTMLString("<p>x</p>", baseURL: try BoundaryFixture.url("http://page.example.com/"))
+        view.loadHTMLString(html, baseURL: try BoundaryFixture.url("http://page.example.com/"))
         await eventually("the page is shown") { view.url?.host() == "page.example.com" && !view.isLoading }
         return view
     }
@@ -128,13 +187,16 @@ final class BrowserAddressTests: XCTestCase {
     private typealias Rule = (filter: NSRegularExpression, blocks: Bool)
 
     private static func rules() throws -> [Rule] {
-        let json = try XCTUnwrap(BrowserRules.json([], blockMedia: false))
-        let rules = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: [String: Any]]])
-        return try rules.map {
+        try ruleObjects().map {
             let filter = try XCTUnwrap($0["trigger"]?["url-filter"] as? String)
             // WebKit's filters do not tell cases apart either.
             return (try NSRegularExpression(pattern: filter, options: .caseInsensitive), $0["action"]?["type"] as? String == "block")
         }
+    }
+
+    private static func ruleObjects() throws -> [[String: [String: Any]]] {
+        let json = try XCTUnwrap(BrowserRules.json([], blockMedia: false))
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: [String: Any]]])
     }
 
     /// The last rule that matches decides.

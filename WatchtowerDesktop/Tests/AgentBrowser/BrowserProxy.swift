@@ -51,6 +51,10 @@ final class BrowserProxy: @unchecked Sendable {
         }
     }
 
+    /// Where it listens on this Mac. WebKit sends a request for this Mac past the proxy;
+    /// one for this port arrives here all the same and is written down.
+    var port: UInt16? { listener.port?.rawValue }
+
     /// A store kept in memory whose every connection goes through this proxy.
     @MainActor
     func dataStore() -> WKWebsiteDataStore {
