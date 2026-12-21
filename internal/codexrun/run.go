@@ -55,7 +55,7 @@ type Options struct {
 type runner struct {
 	after func(time.Duration) <-chan time.Time
 	sigs  chan os.Signal // SIGHUP and SIGTERM: stop
-	ints  chan os.Signal // SIGINT, read only until a screen runs
+	ints  chan os.Signal // SIGINT, read only until a screen runs: it may be old later
 	env   []string
 }
 
@@ -114,7 +114,10 @@ func Run(ctx context.Context, args []string, o Options) (exitCode int) {
 }
 
 // finish waits for the end of the session, ends what is left of it and
-// returns codex-run's exit code.
+// returns codex-run's exit code. One cause can end several processes (a
+// hang-up reaches the whole group), so a fixed order says why the session
+// ends, not what was seen first: a stop signal, the screen's own end, and
+// only then a lost app-server.
 func (r *runner) finish(server, screen *proc, socket string, restore func()) int {
 	var sig os.Signal
 	select {
@@ -122,12 +125,15 @@ func (r *runner) finish(server, screen *proc, socket string, restore func()) int
 	case <-server.done:
 	case sig = <-r.sigs:
 	}
-	lost := false
 	if sig == nil {
-		sig, lost = r.ending(screen)
+		select {
+		case sig = <-r.sigs:
+		default:
+		}
 	}
-	serverFailed := server.ended() && server.cmd.ProcessState.ExitCode() > 0
 	screenEnded := screen.ended()
+	lost := sig == nil && !screenEnded
+	failed := sig == nil && server.ended() && serverFailed(server.cmd.ProcessState)
 
 	send := sig
 	if send == nil {
@@ -141,30 +147,19 @@ func (r *runner) finish(server, screen *proc, socket string, restore func()) int
 		reportServer(server, ", so the session was stopped; resume it to go on")
 		return 1
 	}
-	if sig == nil && serverFailed {
+	if failed {
 		reportServer(server, "")
 	}
 	return screen.exitCode()
 }
 
-// ending says why the session ends. One cause can end several processes (a
-// hang-up or a Ctrl-C reaches the whole group), so what comes first here
-// wins, not what was seen first: a stop signal, the screen's own end or an
-// interrupt that is ending it, and only then a lost app-server.
-func (r *runner) ending(screen *proc) (sig os.Signal, lost bool) {
-	select {
-	case sig := <-r.sigs:
-		return sig, false
-	default:
+// serverFailed tells an app-server that broke from one that ended well or by
+// a signal that ends the whole session.
+func serverFailed(s *os.ProcessState) bool {
+	if ws, ok := s.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return !slices.Contains([]syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP}, ws.Signal())
 	}
-	select {
-	case <-screen.done:
-		return nil, false
-	case <-r.ints:
-		return nil, false
-	default:
-		return nil, true
-	}
+	return s.ExitCode() > 0
 }
 
 // reportServer prints the app-server's end and the last of its output on the

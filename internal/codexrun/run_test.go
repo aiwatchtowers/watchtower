@@ -309,6 +309,25 @@ func TestCodexRunInterrupted(t *testing.T) {
 		}
 		r.noTrace(server, screen)
 	})
+	t.Run("and the app-server is lost later", func(t *testing.T) {
+		r := newRig(t)
+		server, screen, _ := r.up(nil, launchArgs...)
+		if err := syscall.Kill(-r.cmd.Process.Pid, syscall.SIGINT); err != nil {
+			t.Fatal(err)
+		}
+		screen.expect("signal interrupt")
+		server.expect("signal interrupt")
+		server.send("exit", "9")
+		screen.expect("signal terminated")
+		screen.send("exit", "7")
+		if code := r.wait(); code != 1 {
+			t.Errorf("exit code = %d, want 1", code)
+		}
+		if out := r.stderr(); !strings.Contains(out, "app-server ended (exit code 9), so the session was stopped") {
+			t.Errorf("printed %q, want the lost app-server", out)
+		}
+		r.noTrace(server, screen)
+	})
 }
 
 // idleRunner is a runner whose clock never moves, with signals already waiting.
@@ -349,8 +368,9 @@ func TestNoCodexStartsAfterAWaitingSignal(t *testing.T) {
 	}
 }
 
-// Both processes ended, or the interrupt that ended them is waiting: the
-// order in which finish sees it must not matter.
+// Several ends and signals can be there at once: the order in which finish
+// sees them must not matter. An interrupt never explains a lost app-server,
+// as it may be an old one.
 func TestFinishWhenMoreThanOneThingHappened(t *testing.T) {
 	const lost = "echo last words >&2; exit 9"
 	for _, c := range []struct {
@@ -358,13 +378,16 @@ func TestFinishWhenMoreThanOneThingHappened(t *testing.T) {
 		server, screen string
 		waiting        []syscall.Signal
 		code           int
-		says           bool
+		says           string // how the reported app-server ended, "" for no report
 	}{
-		{"server failed", lost, "exit 7", nil, 7, true},
-		{"server ended well", "echo x; exit 0", "exit 7", nil, 7, false},
-		{"server killed", "echo x; kill -INT $$", "kill -INT $$", nil, 130, false},
-		{"stop waiting", lost, "exit 7", []syscall.Signal{syscall.SIGTERM}, 7, false},
-		{"interrupt waiting, screen not reaped yet", "kill -INT $$", "exec sleep 600", []syscall.Signal{syscall.SIGINT}, 143, false},
+		{"server failed", lost, "exit 7", nil, 7, "exit code 9"},
+		{"server ended well", "echo x; exit 0", "exit 7", nil, 7, ""},
+		{"server crashed", "echo last words >&2; kill -KILL $$", "exit 7", nil, 7, "signal: killed"},
+		{"server interrupted", "echo x; kill -INT $$", "kill -INT $$", nil, 130, ""},
+		{"server terminated", "echo x; kill -TERM $$", "exit 7", nil, 7, ""},
+		{"server hung up", "echo x; kill -HUP $$", "exit 7", nil, 7, ""},
+		{"stop waiting", lost, "exit 7", []syscall.Signal{syscall.SIGTERM}, 7, ""},
+		{"interrupt waiting, screen not reaped yet", "echo last words >&2; kill -INT $$", "exec sleep 600", []syscall.Signal{syscall.SIGINT}, 1, "signal: interrupt"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			errFile, err := os.CreateTemp(t.TempDir(), "stderr")
@@ -397,8 +420,9 @@ func TestFinishWhenMoreThanOneThingHappened(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if said := strings.Contains(string(b), "exit code 9") && strings.HasSuffix(string(b), "last words\n"); said != c.says || !c.says && len(b) > 0 {
-				t.Errorf("printed %q, want a report: %t", b, c.says)
+			said := strings.Contains(string(b), "("+c.says+")") && strings.HasSuffix(string(b), "last words\n")
+			if c.says == "" && len(b) > 0 || c.says != "" && !said {
+				t.Errorf("printed %q, want a report of %q", b, c.says)
 			}
 		})
 	}
