@@ -20,6 +20,8 @@ struct ChatPlaceRestore {
         var now: Date
         /// `ChatFeedFollow.hasOrderedIDs`.
         var hasOrderedIDs = true
+        /// The store still holds the record the feed opened with, and the feed's own next capture will not replace it.
+        var isRecordKept = true
     }
 
     /// How long after the opening a place that pages bring may still move the feed.
@@ -47,6 +49,8 @@ struct ChatPlaceRestore {
         case waitingForFocus
         /// The place is in an earlier page: pages are loaded until it comes.
         case loading
+        /// The 3 s passed first: the pages go on loading for the next opening, and nothing moves in this one.
+        case loadingForNextOpening
         /// The feed is open; rows written before the opening may still come.
         case open
         case over
@@ -71,8 +75,10 @@ struct ChatPlaceRestore {
     /// The reader left while the focus was loading: the host lets it go.
     private(set) var abandonsFocus = false
     var isLoading: Bool {
-        if case .loading = phase { return true }
-        return false
+        switch phase {
+        case .loading, .loadingForNextOpening: true
+        case .opening, .waitingForFocus, .open, .over: false
+        }
     }
 
     init(record: ChatReadingPlaceRecord?, openedAt: Date) {
@@ -91,6 +97,8 @@ struct ChatPlaceRestore {
             return goToFocus(input)
         case .loading:
             return load(input)
+        case .loadingForNextOpening:
+            return loadForNextOpening(input)
         case .open:
             return answerNewRows(input.rows)
         case .over:
@@ -112,7 +120,7 @@ struct ChatPlaceRestore {
 
     /// The page last asked for answered.
     mutating func paged(_ outcome: ChatEarlierOutcome) {
-        guard case .loading = phase else { return }
+        guard isLoading else { return }
         isPaging = false
         switch outcome {
         case .loaded:
@@ -127,7 +135,7 @@ struct ChatPlaceRestore {
         if case .waitingForFocus = phase {
             abandonsFocus = true
             hold = .unfinished
-        } else if case .loading = phase {
+        } else if isLoading {
             // A late page moves nothing; a letter leaves the place unreached, so its record stays.
             hold = act == .typed ? .unfinished : .none
         } else if act == .typed {
@@ -163,8 +171,8 @@ struct ChatPlaceRestore {
 
     private mutating func load(_ input: Input) -> Step {
         guard isInTime(input) else {
-            stop(.unfinished)
-            return .stay
+            phase = .loadingForNextOpening
+            return loadForNextOpening(input)
         }
         // A live message may have come with the last page.
         if let place = place(in: newest(of: input.rows)) {
@@ -173,6 +181,20 @@ struct ChatPlaceRestore {
             hold = .none
             return place
         }
+        return askUnlessFarEnough(input)
+    }
+
+    /// The reader reads the end by now. The record stays until its place is found missing.
+    private mutating func loadForNextOpening(_ input: Input) -> Step {
+        // With the record given up nobody opens at its place any more.
+        guard input.isRecordKept, place(in: newest(of: input.rows)) == nil else {
+            stop(.unfinished)
+            return .stay
+        }
+        return askUnlessFarEnough(input)
+    }
+
+    private mutating func askUnlessFarEnough(_ input: Input) -> Step {
         if isFarEnough(input) {
             // Deleted, on another branch or too far back: the next capture replaces the record.
             stop(.none)

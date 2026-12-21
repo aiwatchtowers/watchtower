@@ -262,9 +262,76 @@ final class ChatPlaceRestoreTests: XCTestCase {
         XCTAssertEqual(late.hold, .unfinished)
         var stillPaging = loading()
         stillPaging.paged(.loaded)
-        XCTAssertEqual(stillPaging.step(input(rows(40...160), hasEarlier: true, at: 3.1)), .stay, "no more pages either")
+        XCTAssertEqual(stillPaging.step(input(rows(40...160), hasEarlier: true, at: 3.1)), .loadEarlier, "for the next opening")
         XCTAssertEqual(stillPaging.hold, .unfinished)
         XCTAssertEqual(stillPaging.step(input(rows(1...160), at: 4)), .stay)
+    }
+
+    /// The page asked for in time answered after the 3 s, with the place still further back.
+    private func loadingLate() -> ChatPlaceRestore {
+        var restore = loading()
+        restore.paged(.loaded)
+        XCTAssertEqual(restore.step(input(rows(90...160), hasEarlier: true, at: 3.1)), .loadEarlier)
+        XCTAssertEqual(restore.hold, .unfinished)
+        return restore
+    }
+
+    func testAfterThreeSecondsThePagesGoOnUpToThePlace() {
+        var restore = loadingLate()
+        XCTAssertEqual(restore.step(input(rows(90...160), hasEarlier: true, at: 4)), .wait, "one page at a time")
+        restore.paged(.loaded)
+        XCTAssertEqual(restore.step(input(rows(40...160), hasEarlier: true, at: 5)), .loadEarlier)
+        restore.paged(.loaded)
+        XCTAssertEqual(restore.step(input(rows(2...160), hasEarlier: true, at: 6)), .stay, "the place is loaded: no jump, no page")
+        XCTAssertEqual(restore.hold, .unfinished, "the record stays")
+        XCTAssertEqual(restore.step(input(rows(1...160) + [row(161, at: -1)], hasEarlier: true, at: 7)), .stay, "nor for a missed row")
+    }
+
+    func testAfterThreeSecondsAPlaceThatIsNotThereGivesItsRecordUp() {
+        for (why, stop) in [
+            ("300 loaded", input(rows(4...303), hasEarlier: true, at: 5)),
+            ("nothing earlier", input(rows(40...160), at: 5)),
+            ("the first id is older than the item", input(rows(1...2) + rows(40...160), hasEarlier: true, at: 5))
+        ] {
+            var restore = loadingLate()
+            restore.paged(.loaded)
+            XCTAssertEqual(restore.step(stop), .stay, why)
+            XCTAssertEqual(restore.hold, .none, "\(why): the next capture replaces the record")
+            XCTAssertEqual(restore.step(input(rows(1...160), hasEarlier: true, at: 6)), .stay, why)
+        }
+    }
+
+    func testAfterThreeSecondsTheReaderOrAPageThatFailsEndsTheLoading() {
+        for act in [ChatPlaceRestore.ReaderAct.scrolled, .sent, .typed, .jumped] {
+            var restore = loadingLate()
+            restore.reader(act)
+            restore.paged(.loaded)
+            XCTAssertEqual(restore.step(input(rows(40...160), hasEarlier: true, at: 5)), .stay, "\(act)")
+            XCTAssertEqual(restore.hold, act == .typed ? .unfinished : .none, "\(act)")
+        }
+        for outcome in [ChatEarlierOutcome.failed, .offline, .replaced, .nothing] {
+            var restore = loadingLate()
+            restore.paged(outcome)
+            XCTAssertEqual(restore.step(input(rows(40...160), hasEarlier: true, at: 5)), .stay, "\(outcome)")
+            XCTAssertEqual(restore.hold, .unfinished, "\(outcome)")
+        }
+    }
+
+    func testAfterThreeSecondsNoPageIsAskedForARecordGivenUp() {
+        var restore = loadingLate()
+        restore.paged(.loaded)
+        var givenUp = input(rows(40...160), hasEarlier: true, at: 16)
+        givenUp.isRecordKept = false
+        XCTAssertEqual(restore.step(givenUp), .stay)
+        XCTAssertEqual(restore.step(input(rows(40...160), hasEarlier: true, at: 17)), .stay, "for good")
+    }
+
+    /// The clock was set back: the reader reads the end all the same.
+    func testAPlaceThatIsLateStaysLate() {
+        var restore = loadingLate()
+        restore.paged(.loaded)
+        XCTAssertEqual(restore.step(input(rows(1...160), at: 1)), .stay)
+        XCTAssertEqual(restore.hold, .unfinished)
     }
 
     func testTheReadersActEndsTheLoading() {

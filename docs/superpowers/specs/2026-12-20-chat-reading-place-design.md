@@ -108,7 +108,7 @@ It runs when a feed is mounted, when its conversation changes, and when it comes
 5. `item` is not loaded and there are earlier messages → show the end, load earlier pages through the existing `loadEarlier`, and go to the place once it is loaded. Stop when 300 messages are loaded, there are no earlier ones, or, in a chat whose ids are ordered, the first loaded id is already older than `item` (the message was deleted or is on another branch).
 6. Otherwise → stay at the end.
 
-A restore that is loading pages ends without moving anything when the reader scrolls, sends, types in the composer or presses "Jump to latest", or when 3 s have passed since the opening. Pages already asked for may still arrive; they do not move the view.
+A restore that is loading pages ends without moving anything when the reader scrolls, sends, types in the composer or presses "Jump to latest". A page already asked for may still arrive; it does not move the view. When 3 s have passed since the opening, the view does not move any more either, but the pages go on loading, one at a time, for the next opening (C6), up to the stops of rule 5. This loading also ends at once when the chat is left or goes out of sight, when a page fails or brings nothing, and when the record is given up (C8, or another capture that replaces it).
 
 A turn that starts moves a reader above the end only when the reader sent it (C9).
 

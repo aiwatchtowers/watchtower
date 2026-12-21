@@ -225,5 +225,119 @@ final class ChatFeedPlaceTests: XCTestCase {
         XCTAssertEqual(changed.store.record(for: "a"), old)
         XCTAssertNil(changed.store.record(for: "b"))
     }
+
+    // MARK: - Pages after the 3 s
+
+    /// A host's pages, each answered by hand.
+    @MainActor
+    private final class Pages {
+        private(set) var asked = 0
+        private var waiting: [CheckedContinuation<ChatEarlierOutcome, Never>] = []
+
+        func load() async -> ChatEarlierOutcome {
+            asked += 1
+            return await withCheckedContinuation { waiting.append($0) }
+        }
+
+        func answer(_ outcome: ChatEarlierOutcome) {
+            waiting.forEach { $0.resume(returning: outcome) }
+            waiting = []
+            turn()
+        }
+
+        /// Lets an answer reach the feed.
+        func turn() {
+            for _ in 0..<5 { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        }
+
+        func waitForPage(_ number: Int, line: UInt = #line) {
+            let deadline = Date().addingTimeInterval(10)
+            while asked < number, Date() < deadline { turn() }
+            XCTAssertEqual(asked, number, line: line)
+        }
+    }
+
+    /// The place, message 2, is further back than the rows from 6 on; the page before 5 was asked for after the 3 s.
+    private func loadingLate() throws -> (bench: Bench, pages: Pages) {
+        let bench = try bench()
+        bench.feed.leave()
+        let pages = Pages()
+        bench.feed.loadPage = { await pages.load() }
+        XCTAssertEqual(bench.feed.change(from: nil, to: shown(bench, from: 6, hasEarlier: true), at: bench.place, isOpening: true), .end)
+        pages.waitForPage(1)
+        clock.advance(3.1)
+        XCTAssertEqual(bench.feed.change(from: shown(bench, from: 6, hasEarlier: true), to: shown(bench, from: 5, hasEarlier: true),
+                                         at: bench.place, isOpening: false), .asUsual)
+        pages.answer(.loaded)
+        pages.waitForPage(2)
+        return (bench, pages)
+    }
+
+    func testPagesAfterThreeSecondsStopWhenThePlaceIsLeft() throws {
+        let stops: [(String, (Bench) -> Void)] = [
+            ("scrolled", { $0.feed.reader(.scrolled) }),
+            ("sent", { $0.feed.reader(.sent) }),
+            ("typed", { $0.feed.reader(.typed) }),
+            ("jumped", { $0.feed.reader(.jumped) }),
+            ("left", { $0.feed.leave() }),
+            ("15 s at the end", { _ in self.clock.advance(15) }),
+            ("another feed of the chat kept its place", { bench in
+                bench.store.keep(.init(item: "m8", hidden: 0, newest: "m9", atEnd: false, savedAt: self.clock.date), for: "a")
+            }),
+            ("the host dropped the place", { $0.feed.forget() })
+        ]
+        for (why, stop) in stops {
+            let (bench, pages) = try loadingLate()
+            stop(bench)
+            pages.answer(.loaded)
+            XCTAssertEqual(pages.asked, 2, why)
+            guard why != "left" else { continue }
+            XCTAssertEqual(bench.feed.change(from: shown(bench, from: 5, hasEarlier: true), to: shown(bench, from: 4, hasEarlier: true),
+                                             at: bench.place, isOpening: false), .asUsual, why)
+            pages.turn()
+            XCTAssertEqual(pages.asked, 2, "\(why): nor for new rows")
+        }
+    }
+
+    func testPagesAfterThreeSecondsStopWithTheChat() throws {
+        for isOtherChat in [true, false] {
+            let (bench, pages) = try loadingLate()
+            let place = ChatReadingPlace(key: isOtherChat ? "b" : "a", store: bench.store)
+            _ = bench.feed.change(from: shown(bench, from: 5, hasEarlier: true),
+                                  to: shown(bench, key: place.key, from: 5, hasEarlier: true, isInSight: isOtherChat),
+                                  at: place, isOpening: false)
+            pages.answer(.loaded)
+            XCTAssertEqual(pages.asked, 2, "other chat: \(isOtherChat)")
+        }
+    }
+
+    /// The 15 s ended while the feed was being laid out: its capture waits a moment more, the pages do not.
+    func testNoPageIsAskedForBetweenTheFifteenSecondsAndTheirCapture() throws {
+        let (bench, pages) = try loadingLate()
+        // They count from the opening, 3.1 s ago.
+        clock.advance(11.8)
+        let rows = shown(bench, from: 5, hasEarlier: true)
+        XCTAssertEqual(bench.feed.change(from: rows, to: rows, at: bench.place, isOpening: false), .asUsual)
+        clock.advance(0.15)
+        XCTAssertEqual(bench.store.record(for: "a"), old, "not captured yet")
+        _ = bench.feed.change(from: rows, to: shown(bench, from: 4, hasEarlier: true), at: bench.place, isOpening: false)
+        pages.answer(.loaded)
+        XCTAssertEqual(pages.asked, 2)
+        rest()
+        XCTAssertEqual(bench.kept, "m5")
+    }
+
+    func testAPageThatBringsThePlaceAfterThreeSecondsMovesNothing() throws {
+        let (bench, pages) = try loadingLate()
+        XCTAssertEqual(bench.feed.change(from: shown(bench, from: 5, hasEarlier: true), to: shown(bench, hasEarlier: true),
+                                         at: bench.place, isOpening: false), .asUsual)
+        XCTAssertFalse(bench.feed.isLanding)
+        pages.answer(.loaded)
+        XCTAssertEqual(pages.asked, 2)
+        rest()
+        XCTAssertEqual(bench.store.record(for: "a"), old)
+        clock.advance(15)
+        XCTAssertEqual(bench.kept, "m5", "15 s at the end replace it")
+    }
 }
 #endif

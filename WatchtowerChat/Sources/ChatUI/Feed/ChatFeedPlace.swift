@@ -74,6 +74,8 @@ final class ChatFeedPlace {
     private var place: ChatReadingPlace?
     /// The opening under way or done; nil for a feed nobody sees.
     private var restore: ChatPlaceRestore?
+    /// The record `restore` opened with.
+    private var openedRecord: ChatReadingPlaceRecord?
     /// The hold the keeper was given last: it may end an unfinished one by itself.
     private var hold = ChatReadingPlaceKeeper.Hold.none
     /// The row the feed is on its way to. Until it is there nothing is captured, whatever the restore allows then.
@@ -160,7 +162,8 @@ final class ChatFeedPlace {
         let openedAt = now()
         opening += 1
         content.isFreshAtHit = false
-        restore = ChatPlaceRestore(record: place.store.record(for: place.key), openedAt: openedAt)
+        openedRecord = place.store.record(for: place.key)
+        restore = ChatPlaceRestore(record: openedRecord, openedAt: openedAt)
         let step = restore?.step(input(new, at: openedAt))
         var answer = answer(step, isFresh: isFresh)
         // The same feed back in sight, and nothing moved it. In a tall footer the place does not tell how far down the
@@ -299,7 +302,10 @@ final class ChatFeedPlace {
         if let name = new.liveReplyName, !rows.contains(where: { $0.name == name }) {
             rows.append(.init(name: name, id: nil, writtenAt: now))
         }
-        return .init(rows: rows, hasEarlier: new.hasEarlier, focus: new.focus, now: now, hasOrderedIDs: new.hasOrderedIDs)
+        // The keeper ends an unfinished hold by itself after 15 s at the end, a moment before it captures.
+        let isRecordKept = keeper.hold != .none && place.map { $0.store.record(for: $0.key) } == openedRecord
+        return .init(rows: rows, hasEarlier: new.hasEarlier, focus: new.focus, now: now, hasOrderedIDs: new.hasOrderedIDs,
+                     isRecordKept: isRecordKept)
     }
 }
 

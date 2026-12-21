@@ -325,6 +325,127 @@ final class ChatReadingPlaceLoadTests: HostedFeedTestCase {
         XCTAssertEqual(store.record(for: "a")?.item, "m200", "the record stays")
     }
 
+    /// Where the rows in view are.
+    private func rowsInView(_ feed: Hosted) -> [String: CGFloat] {
+        shown(feed, from: viewTop(feed), to: feed.window.frame.height).mapValues(\.minY)
+    }
+
+    private func assertStill(_ before: [String: CGFloat], in feed: Hosted, _ why: String = "", line: UInt = #line) throws {
+        XCTAssertFalse(before.isEmpty, why, line: line)
+        for (id, top) in before {
+            XCTAssertEqual(try XCTUnwrap(feed.top(id), "\(why) \(id)", line: line), top, accuracy: 2, "\(why) \(id) stays", line: line)
+        }
+    }
+
+    func testPagesGoOnAfterThreeSecondsAndServeTheNextOpening() throws {
+        let store = try makeStore()
+        keep(100, newest: 300, in: store)
+        let first = Gate(), second = Gate()
+        for gate in [first, second] {
+            client.respond { op in
+                await gate.wait()
+                return Self.page(op, of: Array(1...300))
+            }
+        }
+        serve(Array(1...300))
+        model.store.apply(.snapshot(chat(241...300, hasMore: true)))
+        let feed = try open(store)
+        land(feed)
+        let before = rowsInView(feed)
+        hand.advance(3.1)
+        Task { await first.release() }
+        land(feed)
+        XCTAssertEqual(pagesAsked, 2, "asked for after the 3 s")
+        try assertStill(before, in: feed)
+        assertAtEnd(feed)
+
+        let shown = try XCTUnwrap(model.feed)
+        model.store.apply(.snapshot(ChatFeed(conversation: shown.conversation, messages: shown.messages + [live(301)], hasMore: true)))
+        land(feed)
+        assertAtEnd(feed, "a new message is followed")
+        XCTAssertTrue(isShown("m301", in: feed))
+        let followed = rowsInView(feed)
+        Task { await second.release() }
+        land(feed)
+        XCTAssertEqual(model.messages.first?.id, 61)
+        XCTAssertEqual(pagesAsked, 3, "the page with message 100 is the last")
+        try assertStill(followed, in: feed)
+        assertAtEnd(feed)
+        hand.advance(5)
+        settle()
+        XCTAssertEqual(store.record(for: "a")?.item, "m100", "the record stays")
+        close(feed)
+
+        let again = try open(store)
+        land(again)
+        XCTAssertEqual(pagesAsked, 3, "the pages are there")
+        try assertAtPlace("m100", in: again)
+    }
+
+    func testPagesAfterThreeSecondsStopAtThreeHundred() throws {
+        let store = try makeStore()
+        keep(100, newest: 500, in: store)
+        let gate = Gate()
+        serve(Array(1...500), gate: gate)
+        model.store.apply(.snapshot(chat(441...500, hasMore: true)))
+        let feed = try open(store)
+        land(feed)
+        let before = rowsInView(feed)
+        hand.advance(3.1)
+        Task { await gate.release() }
+        land(feed)
+        XCTAssertEqual(pagesAsked, 4)
+        XCTAssertEqual(model.messages.count, 300)
+        try assertStill(before, in: feed)
+        assertAtEnd(feed)
+        hand.advance(1)
+        settle()
+        XCTAssertEqual(store.record(for: "a")?.atEnd, true, "the next capture replaces the record")
+    }
+
+    func testPagesAfterThreeSecondsStopWhenTheReaderActsOrStays() throws {
+        for act in ["scrolled", "sent", "typed", "stayed"] {
+            fresh()
+            let store = try makeStore()
+            keep(20, newest: 300, in: store)
+            let first = Gate(), second = Gate()
+            for gate in [first, second] {
+                client.respond { op in
+                    await gate.wait()
+                    return Self.page(op, of: Array(1...300))
+                }
+            }
+            serve(Array(1...300))
+            model.store.apply(.snapshot(chat(241...300, hasMore: true)))
+            let feed = try open(store)
+            land(feed)
+            hand.advance(3.1)
+            Task { await first.release() }
+            land(feed)
+            XCTAssertEqual(pagesAsked, 2, act)
+            switch act {
+            case "scrolled": scroll(feed, up: 300)
+            case "sent": model.countOwnSend()
+            case "typed": composer.typedDraft = "x"
+            default: hand.advance(15)
+            }
+            land(feed)
+            let before = rowsInView(feed)
+            Task { await second.release() }
+            land(feed)
+            XCTAssertEqual(model.messages.first?.id, 121, "\(act): the page on its way came")
+            XCTAssertEqual(pagesAsked, 2, "\(act): no further page")
+            try assertStill(before, in: feed, act)
+            if act == "stayed" { XCTAssertEqual(store.record(for: "a")?.atEnd, true) }
+            // The reader's own paging at the top goes on from there.
+            Task { await model.loadEarlier() }
+            land(feed)
+            XCTAssertEqual(model.messages.first?.id, 61, act)
+            XCTAssertEqual(pagesAsked, 3, "\(act): only the reader's page")
+            close(feed)
+        }
+    }
+
     func testSomeoneElsesTurnDuringALoadMovesNobody() throws {
         let store = try makeStore()
         keep(200, newest: 300, in: store)

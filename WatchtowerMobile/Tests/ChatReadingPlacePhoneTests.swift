@@ -558,6 +558,33 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         }
     }
 
+    /// On a slow link the pages come after the 3 s: they move nothing, and the next opening finds them on the phone.
+    func testPagesThatComeLateServeTheNextOpening() async throws {
+        keep("m145", hidden: 30, newest: "m200", for: "chat:7")
+        let chat = mainChat(Self.messages[180..<200], hasMore: true)
+        let names = Self.names(141...200)
+        let (window, _) = try await openScreen(chat.view, rows: names)
+        let before = try top(names)
+        clock.advance(4)
+        chat.publish(page: Self.messages[160..<180], hasMore: true)
+        await settle()
+        chat.publish(page: Self.messages[140..<160], hasMore: true)
+        await settle()
+        try assertTop(names, is: before.item, before.hidden, "after the 3 s")
+        XCTAssertEqual(store.record(for: "chat:7")?.item, "m145")
+        XCTAssertEqual(recorder.sent.filter { $0.kind == .chatPage }.count, 2)
+        window.rootViewController = nil
+        await settle()
+
+        let again = WatchtowerMobile.ChatConversationView(
+            route: ChatRoute(id: 7, messageID: nil), center: chat.center,
+            shot: ChatsShot(center: chat.center, heartbeat: ChatFixture.heartbeat(), route: .hostedRelay(macDeviceID: "mac"),
+                            grant: ChatFixture.grant(chat: true)))
+        try await openScreen(again, rows: names)
+        try assertTop(names, is: "m145", 30)
+        XCTAssertEqual(recorder.sent.filter { $0.kind == .chatPage }.count, 2, "no page is asked for again")
+    }
+
     func testASearchHitIsUsedOnce() async throws {
         let chat = mainChat(Self.messages[100..<200], hit: 120)
         let names = Self.names(101...200)
