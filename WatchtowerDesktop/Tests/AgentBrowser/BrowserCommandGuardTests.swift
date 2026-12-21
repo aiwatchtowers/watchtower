@@ -306,6 +306,28 @@ final class BrowserCommandGuardTests: XCTestCase {
         XCTAssertEqual(answer.text("title"), "Endless")
     }
 
+    /// The agent's click sends a form and the page then hangs. The page that answers
+    /// nothing is ended, and the form on its way is not sent again, nor is another
+    /// request sent to its address in its place.
+    func testFormOnItsWayIsNotSentAgainAfterATimeout() async throws {
+        let browser = try await fixture(html: """
+            <form method=post action=/sent><button name=a value=1 onclick="setTimeout(() => { for (;;) {} }, 100)">Send</button></form>
+            """)
+        let form = "allowed.example.com/sent"
+        browser.proxy.serve(form, .init(body: "<!doctype html>sent", held: true))
+        _ = try await browser.read()
+        browser.host.commands.budget = { _ in .seconds(3) }
+        let sent = try await browser.act("o1")
+        XCTAssertTrue(browser.proxy.requests.contains("POST " + form), sent.line)
+        let late = try await browser.command("eval", ["js": "1"])
+        XCTAssertEqual(late.error?.code, .timeout, late.line)
+        XCTAssertEqual(late.error?.message, BrowserCommands.endedNotLoaded)
+        await eventually("the page has ended") { !browser.view.isLoading && browser.view.url?.path() != "/sent" }
+        browser.proxy.release()
+        try await browser.show("/start")
+        XCTAssertEqual(browser.proxy.requests.filter { $0.hasSuffix(form) }, ["POST " + form], "\(browser.proxy.log)")
+    }
+
     func testActWhoseTimeIsUpDoesNotAct() async throws {
         let browser = try await fixture(html: Self.clicks)
         _ = try await browser.read()

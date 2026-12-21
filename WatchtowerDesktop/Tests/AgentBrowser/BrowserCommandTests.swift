@@ -52,7 +52,7 @@ final class BrowserCommandTests: XCTestCase {
     func testOpenWaitsForItsOwnPageWhileTheEmptyOneComes() async throws {
         let browser = try await fixture()
         for turn in 1...10 {
-            XCTAssertTrue(try browser.boundary.restartPage())
+            XCTAssertEqual(try browser.boundary.restartPage(), .loadedAgain)
             let answer = try await browser.open(html: "<title>Own \(turn)</title>", at: "/own\(turn)")
             XCTAssertEqual(answer.text("title"), "Own \(turn)", answer.line)
             try await browser.run("location.replace('about:blank')")

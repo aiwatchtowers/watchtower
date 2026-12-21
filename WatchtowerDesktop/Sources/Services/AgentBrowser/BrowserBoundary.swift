@@ -221,7 +221,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
             throw BrowserWire.Failure(.noGrant, "these are not the domains of the grant in force")
         }
         guard scriptRan else { return }
-        guard restartPage() else {
+        guard restartPage() != .cannot else {
             throw BrowserWire.Failure(.failed, "this macOS does not let Watchtower close the page before a sign-in")
         }
     }
@@ -260,27 +260,42 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         (shown, foreign, blockedURL, closedURL) = (nil, nil, nil, nil)
     }
 
-    /// Ends the page and shows it anew, with all that ran in it gone: for one that
-    /// answers nothing, or that a script of the agent ran in. False where this
-    /// macOS cannot.
-    func restartPage() -> Bool {
-        guard canEndPage, let instance, instance.closed == nil else { return false }
-        reopenPage(in: instance.webView)
-        return true
+    /// What `restartPage` did.
+    enum Restart: Equatable {
+        /// This macOS cannot end the page, or the browser is closed: nothing happened.
+        case cannot
+        /// The page ended and loads anew.
+        case loadedAgain
+        /// The page ended and an empty one took its place: loading it anew would send a
+        /// different request, or a form a second time.
+        case ended
     }
 
-    private func reopenPage(in view: WKWebView) {
+    /// Ends the page and shows it anew, with all that ran in it gone: for one that
+    /// answers nothing, or that a script of the agent ran in.
+    @discardableResult
+    func restartPage() -> Restart {
+        guard canEndPage, let instance, instance.closed == nil else { return .cannot }
+        return reopenPage(in: instance.webView)
+    }
+
+    private func reopenPage(in view: WKWebView) -> Restart {
         // The page on its way and the one shown.
         let pages = [view.url, shown].compactMap { $0 }.filter(Self.isWeb)
         let refused = pages.first { !mayLoad($0, inMainFrame: true) } ?? (view.url.map(Self.isWeb) == true ? nil : blockedURL)
+        // Only a plain request is asked for again: a form on its way, say, is not sent
+        // twice, and no other request takes its place. An empty page does instead.
+        let isRepeatable = repeatable != nil
         view.stopLoading()
         endPage(of: view)
         forgetPage()
         if let refused {
             showBlocked(refused, in: view)
-        } else if let page = pages.first ?? URL(string: "about:blank") {
-            load(page)
+            return .loadedAgain
         }
+        let page = isRepeatable ? pages.first : nil
+        if let next = page ?? URL(string: "about:blank") { load(next) }
+        return page == nil && !pages.isEmpty ? .ended : .loadedAgain
     }
 
     // MARK: - The end of a page
@@ -575,6 +590,7 @@ extension BrowserBoundary: WKNavigationDelegate {
         // The page before it may still commit after the app's own was asked for.
         let notice = notice.flatMap { navigation != nil && navigation === $0.page ? $0 : nil }
         (shown, underWay) = (notice == nil ? committed(in: webView) : URL(string: "about:blank"), nil)
+        // An empty page stays the foreign one's, Back to it too: WebKit keeps it in that site's process.
         if isForeign(shown) { foreign = shown } else if notice != nil || shown.map(Self.isWeb) == true { foreign = nil }
         blockedURL = notice?.kind == .blocked ? notice?.url : nil
         closedURL = notice?.kind == .closed ? notice?.url : nil

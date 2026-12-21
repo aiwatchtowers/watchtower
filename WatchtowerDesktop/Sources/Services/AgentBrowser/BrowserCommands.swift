@@ -281,6 +281,11 @@ final class BrowserCommands: BrowserCommandHandler {
         }
     }
 
+    /// A page that answered nothing was ended but not loaded again. The spec has no
+    /// wording for this case.
+    static let endedNotLoaded =
+        "the page did not answer in time and was ended; it was not loaded again, so that a form is not sent twice"
+
     /// A page that answers nothing would hold every later call up as well: it is
     /// loaded again. Not while a sign-in is open or the owner has the wheel, who may
     /// be at work in it.
@@ -294,8 +299,14 @@ final class BrowserCommands: BrowserCommandHandler {
             _ = try await ping.script("return 1")
             return failure
         } catch let late as Failure where late.code == .timeout {
-            guard !isOwners, run.boundary.restartPage() else { return failure }
-            return Failure(.timeout, "the page did not answer in time and was loaded again", notRun: failure.notRun)
+            guard !isOwners else { return failure }
+            switch run.boundary.restartPage() {
+            case .cannot: return failure
+            case .loadedAgain:
+                return Failure(.timeout, "the page did not answer in time and was loaded again", notRun: failure.notRun)
+            case .ended:
+                return Failure(.timeout, Self.endedNotLoaded, notRun: failure.notRun)
+            }
         } catch {
             return failure
         }
