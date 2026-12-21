@@ -65,7 +65,7 @@ Slack (several workspaces), Gmail and Google Calendar (several accounts), Outloo
 
 ## Privacy
 
-Watchtower has no account, no cloud service and no analytics of its own. Synced data, AI results, sign-ins, the search index and meeting transcription stay on your Mac. Data leaves it only:
+Watchtower has no account, no cloud service and no analytics of its own. Synced data, AI results, sign-ins, the search index and meeting transcription stay on your Mac. The app's database is encrypted, and its key stays in this Mac's Keychain. Data leaves your Mac only:
 
 - as prompts to the AI provider you pick (none at all with a local Ollama-compatible server);
 - as writes you approve: a Slack message, a Jira change, a Confluence edit;

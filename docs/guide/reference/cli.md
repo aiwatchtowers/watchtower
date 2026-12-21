@@ -27,7 +27,7 @@ text: Run `watchtower db shell` to query the encrypted database read-only; `sqli
 area: development
 level: power
 kind: tip
-since: next
+since: 0.35.0
 -->
 
 The database is encrypted with a key bound to this Mac ([Privacy](../concepts/privacy.md#your-database-is-locked-to-this-mac)), so `sqlite3` cannot read it. These commands work on it.
@@ -125,6 +125,10 @@ This keeps an agent that was talked into running such a command from going ahead
 | `watchtower agents enable\|disable\|scan\|stats\|history\|report` | [Agent analytics](../features/agent-analytics.md) |
 | `watchtower coach status\|proposals\|accept\|decline\|rollback\|run` | [Agent coach](../features/agent-coach.md) |
 | `watchtower code index\|search` | Symbol index and text search for a workbench folder |
+| `watchtower browser enable\|disable --workbench <id>` or `--chats` | The [agent browser](../features/workbench/agent-browser.md) switch of one workbench, or of the main chat. Yours alone: a coding agent's shell is refused |
+| `watchtower browser status [--workbench <id>] [--json]` | The switches, whether Watchtower runs, and the live grants |
+| `watchtower browser log --session <id>` or `--chat <id>` | The browser calls of one terminal session or chat: time, site, bytes, result. Never page text |
+| `watchtower browser open <url>`, `read`, `act <ref> click\|type\|press\|select [text]`, `eval <js>`, `screenshot`, `login <host>` | The agent's own steps, run inside a workbench session or the main chat on the sites you allowed; each takes `--json`. `read` takes `--mode outline\|aria\|text\|tables\|links`, `--find`, `--offset` and `--max-chars`. Exit codes: 1 error, 2 the agent can fix it (for example ask for the site), 3 Watchtower is not running |
 
 ## Headless host
 
