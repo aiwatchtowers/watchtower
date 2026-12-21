@@ -191,7 +191,7 @@ final class BrowserBoundaryGrantTests: XCTestCase {
     /// The page is loaded again inside the boundary; the second crash ends the grant.
     func testCrashReloadsInsideTheBoundary() async throws {
         try await open()
-        try await page.show("/start", "<img src='http://other.example.net/img'>")
+        try await page.show("/start", "<img src='http://192.0.2.1/img'>")
         let view = page.view
         view.navigationDelegate?.webViewWebContentProcessDidTerminate?(view)
         await eventually("it is loaded again") { page.proxy.requests.filter { $0 == "GET allowed.example.com/start" }.count == 2 }
