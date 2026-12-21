@@ -101,15 +101,15 @@ final class ChatPlaceBench {
 
     // MARK: - What the reader does
 
-    /// Scrolls up as a wheel does, in steps, until the feed has noted where the reader stands.
-    func scrollUp(_ screen: Screen, by steps: Int = 5, of points: CGFloat = 120) async throws {
+    /// Scrolls up as a wheel does, in steps; `resting`: until the feed has noted where the reader stands.
+    func scrollUp(_ screen: Screen, by steps: Int = 5, of points: CGFloat = 120, resting: Bool = true) async throws {
         for _ in 0..<steps {
             let scroll = try screen.scroll
             scroll.contentView.scroll(to: NSPoint(x: 0, y: scroll.contentView.bounds.origin.y + points))
             scroll.reflectScrolledClipView(scroll.contentView)
             await settle()
         }
-        await rest()
+        if resting { await rest() }
     }
 
     func type(_ text: String, in screen: Screen) async throws {

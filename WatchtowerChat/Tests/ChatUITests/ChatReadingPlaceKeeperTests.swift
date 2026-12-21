@@ -203,6 +203,31 @@ final class ChatReadingPlaceKeeperTests: XCTestCase {
         XCTAssertEqual(feed.reads, 1)
     }
 
+    func testAWaitingPlaceCanBeReadAtOnce() {
+        let feed = Feed("m1")
+        let (keeper, store) = openOverOldRecord(feed)
+        keeper.captureWaiting()
+        XCTAssertEqual(feed.reads, 0, "nothing waits")
+        keeper.changed()
+        keeper.captureWaiting()
+        XCTAssertEqual(store.record(for: key)?.item, "m1")
+        clock.advance(1)
+        XCTAssertEqual(feed.reads, 1, "and not again when it was due")
+    }
+
+    func testAHeldPlaceIsNotReadAtOnce() {
+        for hold in [ChatReadingPlaceKeeper.Hold.restoring, .unfinished] {
+            let feed = Feed("m1")
+            let (keeper, store) = openOverOldRecord(feed)
+            keeper.changed()
+            keeper.hold = hold
+            keeper.changed()
+            keeper.captureWaiting()
+            XCTAssertEqual(feed.reads, 0, "\(hold)")
+            XCTAssertEqual(store.record(for: key)?.item, "old", "\(hold)")
+        }
+    }
+
     func testNothingIsKeptDuringARestore() {
         let feed = Feed("m1")
         let (keeper, store) = openOverOldRecord(feed)

@@ -187,28 +187,20 @@ final class ChatReadingPlaceMacTests: XCTestCase {
     /// `willCloseNotification` comes while the window is still visible, and closing need not change its occlusion.
     func testAClosedWindowIsOutOfSightUntilItIsShownAgain() async throws {
         let seen = Seen(), center = NotificationCenter()
-        let reading = ChatFeedWindowReading(center: center, window: {
-            .init(isVisible: $0.isVisible, isMiniaturized: false, isUncovered: true)
+        var isVisible = false
+        let reading = ChatFeedWindowReading(center: center, window: { _ in
+            .init(isVisible: isVisible, isMiniaturized: false, isUncovered: true)
         }, isAppHidden: { false })
         let screen = await bench.open(SeenView(seen: seen).environment(\.chatFeedWindowReading, reading))
-        let window = screen.window
-        // The closing alone reaches the probe: AppKit may also tell of the occlusion here.
-        let closing = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: nil) {
-            center.post(name: $0.name, object: $0.object)
-        }
-        defer { NotificationCenter.default.removeObserver(closing) }
-        func show() async {
-            window.alphaValue = 0
-            window.orderFrontRegardless()
-            XCTAssertTrue(window.isVisible)
-            center.post(name: NSWindow.didBecomeKeyNotification, object: window)
-            await bench.settle()
-        }
         XCTAssertFalse(seen.inSight, "never shown")
         for _ in 0..<2 {
-            await show()
+            isVisible = true
+            center.post(name: NSWindow.didBecomeKeyNotification, object: screen.window)
+            await bench.settle()
             XCTAssertTrue(seen.inSight, "shown")
-            window.close()
+            // As `close()` does: it tells first, and the window goes in the same turn.
+            center.post(name: NSWindow.willCloseNotification, object: screen.window)
+            isVisible = false
             await bench.settle()
             XCTAssertFalse(seen.inSight, "closed")
         }
@@ -255,6 +247,22 @@ final class ChatReadingPlaceMacTests: XCTestCase {
         vm.closeHelper()
         await bench.rest()
         try assertUnmoved(screen, from: left, "the helper closed")
+    }
+
+    /// The helper is opened before the place the reader scrolled to is noted.
+    func testAHelperOpenedRightAfterAScrollKeepsThePlace() async throws {
+        let vm = mainChat(messages: 1...40, client: helperClient())
+        let screen = await bench.open(underHelper(vm))
+        try await bench.scrollUp(screen)
+        let noted = try XCTUnwrap(bench.store.record(for: "chat:7"))
+        try await bench.scrollUp(screen, by: 3, resting: false)
+        let left = try screen.texts
+        XCTAssertEqual(bench.store.record(for: "chat:7"), noted, "the new place still waits")
+
+        try await openHelper(vm)
+        vm.closeHelper()
+        await bench.rest()
+        try assertUnmoved(screen, from: left)
     }
 
     func testAnOpenHelperPutsTheMainChatOutOfSight() async throws {

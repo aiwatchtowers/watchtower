@@ -44,6 +44,9 @@ final class ChatFeedPlace {
         var names: Set<String> = []
         var newest: String?
         var isTurnRunning = false
+        /// The feed went to a search hit and has not rested since. A scroll of the reader's does not end it: SwiftUI
+        /// lands its jump once more, which looks the same.
+        var isFreshAtHit = false
     }
 
     private let scroll: BottomUpPlace
@@ -82,7 +85,10 @@ final class ChatFeedPlace {
             return .init(item: top.name, hidden: top.hidden, newest: newest, atEnd: offset <= 1 && !content.isTurnRunning)
         }
         self.read = read
-        keeper = ChatReadingPlaceKeeper(schedule: clock.schedule, now: clock.now, read: read)
+        keeper = ChatReadingPlaceKeeper(schedule: clock.schedule, now: clock.now) {
+            content.isFreshAtHit = false
+            return read()
+        }
         scroll.onChange = { [weak self] in
             self?.keeper.changed()
             self?.noteEnd()
@@ -93,10 +99,16 @@ final class ChatFeedPlace {
 
     /// The feed was mounted, shown again or changed. `isOpening`: it has no state before this one.
     func change(from old: Shown?, to new: Shown, at place: ChatReadingPlace, isOpening: Bool) -> Answer {
+        let isNewChat = isOpening || old?.key != new.key || old?.store != new.store
+        // Before `note`: the place is read against the rows its reader saw. When others come in the same update, the
+        // frames may be theirs already, and the last place noted stays. A hit is no place until the feed has rested there.
+        if !isNewChat, !new.isInSight, !content.isFreshAtHit,
+           old?.messages == new.messages, old?.liveReplyName == new.liveReplyName {
+            keeper.captureWaiting()
+        }
         self.place = place
         note(new)
         shown = new
-        let isNewChat = isOpening || old?.key != new.key || old?.store != new.store
         guard new.isInSight else {
             keeper.isInSight = false
             scroll.holdsAtEnd = true
@@ -128,6 +140,7 @@ final class ChatFeedPlace {
         hold = .restoring
         let openedAt = now()
         opening += 1
+        content.isFreshAtHit = false
         restore = ChatPlaceRestore(record: place.store.record(for: place.key), openedAt: openedAt)
         let step = restore?.step(input(new, at: openedAt))
         var answer = answer(step, isFresh: isFresh)
@@ -150,6 +163,7 @@ final class ChatFeedPlace {
             return .place(item: item, hidden: hidden)
         case let .focus(id):
             landingOn = ChatFeedLayout.rowID(id)
+            content.isFreshAtHit = true
             return .focus(id)
         case .end:
             landingOn = nil
@@ -179,9 +193,11 @@ final class ChatFeedPlace {
     @discardableResult
     func reader(_ act: ChatPlaceRestore.ReaderAct) -> Bool {
         guard let before = restore else { return false }
-        if act != .typed { landingOn = nil }
         // Typing leaves the text where it is.
-        if act != .typed { keeper.readerActed() }
+        if act != .typed {
+            landingOn = nil
+            keeper.readerActed()
+        }
         restore?.reader(act)
         giveHold()
         noteEnd()

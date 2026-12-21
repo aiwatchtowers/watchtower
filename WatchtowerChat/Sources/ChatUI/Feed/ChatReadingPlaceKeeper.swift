@@ -94,6 +94,14 @@ final class ChatReadingPlaceKeeper {
         changed()
     }
 
+    /// The feed is about to go out of sight, with the frames its reader saw: a place that waits to be read is read now.
+    func captureWaiting() {
+        // A hold and a feed out of sight have dropped it.
+        guard cancelCapture != nil else { return }
+        dropCapture()
+        capture()
+    }
+
     func atEndChanged(_ atEnd: Bool) {
         isAtEnd = atEnd
         updateStay()

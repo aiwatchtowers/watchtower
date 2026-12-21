@@ -429,6 +429,27 @@ final class BottomUpPlaceTests: XCTestCase {
         XCTAssertNil(place.topmost(among: ["row0"], newest: "row0"))
     }
 
+    /// The view's top is 1 200 pt from the end, between two cards; the newest row is not laid out.
+    func testATopBetweenTwoFooterItemsIsInTheFooter() throws {
+        let below = CGRect(x: 0, y: 0, width: 100, height: 1_190), above = CGRect(x: 0, y: 1_210, width: 100, height: 500)
+        for frames in [[below, above], [below], [above]] {
+            let place = openRows(0, offset: 900)
+            for frame in frames { place.itemAppeared(UUID(), frame: frame, isBelowRows: true) }
+            let topmost = try XCTUnwrap(place.topmost(among: ["row0"], newest: "row0"), "\(frames)")
+            XCTAssertEqual(topmost.name, "row0")
+            XCTAssertEqual(topmost.hidden, BottomUpPlace.wholeRow)
+        }
+    }
+
+    /// macOS 26 keeps frames of items that went.
+    func testAFooterItemFarFromTheViewsTopSaysNothing() {
+        for y in [CGFloat(0), 1_400] {
+            let place = openRows(0, offset: 900)
+            place.itemAppeared(UUID(), frame: CGRect(x: 0, y: y, width: 100, height: 1_000), isBelowRows: true)
+            XCTAssertNil(place.topmost(among: ["row0"], newest: "row0"), "\(y)")
+        }
+    }
+
     func testTheEndIsKnownWithTheAnswerInTheFooterOnScreen() {
         let place = openRows(0, offset: 0)
         place.awaitReturn(to: "row0")

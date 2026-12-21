@@ -66,7 +66,7 @@ Order: 1 → 2 → 4 → 5 → 6, 7 → 8; 3 before 4. Tasks 6 and 7 may run sid
 ```swift
 public struct ChatReadingPlaceRecord: Codable, Equatable, Sendable {
     public var item: String      // row name
-    public var hidden: Double    // points of the row above the view's top, >= 0
+    public var hidden: Double    // points of the row above the view's top; below 0 in the gap above the row, -100 at most
     public var newest: String
     public var atEnd: Bool
     public var savedAt: Date

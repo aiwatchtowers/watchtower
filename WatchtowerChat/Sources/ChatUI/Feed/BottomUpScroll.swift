@@ -335,7 +335,11 @@ final class BottomUpPlace {
         guard names.contains(newest) else { return nil }
         let isUnderNewest = rows.contains { $0.name == newest && $0.frame.minY >= top }
         // Far from the reader the newest row is in the lazy stack, with no frame: then the footer itself tells.
-        let isInFooter = belowRows.contains { id in frames[id].map { $0.minY < top && $0.maxY >= top } ?? false }
+        // The gap next to one of its items is footer too. Only that near: macOS 26 also keeps frames of items that went.
+        let gap = ChatReadingPlaceRecord.widestGap
+        let isInFooter = belowRows.contains { id in
+            frames[id].map { $0.minY - gap < top && $0.maxY + gap >= top } ?? false
+        }
         return isUnderNewest || isInFooter ? (newest, Self.wholeRow) : nil
     }
 

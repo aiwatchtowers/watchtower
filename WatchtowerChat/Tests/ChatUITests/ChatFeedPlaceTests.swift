@@ -57,14 +57,16 @@ final class ChatFeedPlaceTests: XCTestCase {
 
     private func shown(
         _ bench: Bench,
+        key: String = "a",
         from first: Int64 = 1,
+        to last: Int64 = 9,
         without gone: Int64? = nil,
         focus: Int64? = nil,
         hasEarlier: Bool = false,
         isInSight: Bool = true
     ) -> ChatFeedPlace.Shown {
-        .init(key: "a", store: ObjectIdentifier(bench.store), isInSight: isInSight, focus: focus,
-              messages: (first...9).filter { $0 != gone }.map { .init(id: $0, writtenAt: Date(timeIntervalSince1970: -60)) },
+        .init(key: key, store: ObjectIdentifier(bench.store), isInSight: isInSight, focus: focus,
+              messages: (first...last).filter { $0 != gone }.map { .init(id: $0, writtenAt: Date(timeIntervalSince1970: -60)) },
               hasEarlier: hasEarlier, isTurnRunning: false, liveReplyName: nil)
     }
 
@@ -174,6 +176,54 @@ final class ChatFeedPlaceTests: XCTestCase {
         XCTAssertFalse(bench.feed.ended(.landed))
         rest()
         XCTAssertEqual(bench.kept, "m5")
+    }
+
+    /// The reader scrolled and opened a helper at once: the capture was still waiting.
+    func testCoveringTheFeedKeepsThePlaceTheReaderJustReached() throws {
+        let bench = try bench()
+        bench.feed.reader(.scrolled)
+        XCTAssertEqual(bench.kept, "m2", "not due yet")
+        let covered = shown(bench, isInSight: false)
+        XCTAssertEqual(bench.feed.change(from: shown(bench), to: covered, at: bench.place, isOpening: false), .nothing)
+        XCTAssertEqual(bench.kept, "m5")
+        XCTAssertEqual(bench.feed.change(from: covered, to: shown(bench), at: bench.place, isOpening: false), .here)
+    }
+
+    func testAHitIsNoPlaceUntilTheFeedHasRestedThere() throws {
+        for rests in [false, true] {
+            let bench = try bench(focus: 3, expecting: .focus(3))
+            XCTAssertFalse(bench.feed.ended(.landed))
+            if rests { rest() }
+            scrollView?.contentView.scroll(to: NSPoint(x: 0, y: 500))
+            bench.feed.reader(.scrolled)
+            _ = bench.feed.change(from: shown(bench), to: shown(bench, isInSight: false), at: bench.place, isOpening: false)
+            XCTAssertEqual(bench.kept, rests ? "m4" : "m2")
+        }
+    }
+
+    /// The frames may already be those of the new rows, which nobody saw.
+    func testCoveringTheFeedAsRowsComeKeepsTheOldRecord() throws {
+        let bench = try bench()
+        bench.feed.reader(.scrolled)
+        _ = bench.feed.change(from: shown(bench), to: shown(bench, to: 10, isInSight: false), at: bench.place, isOpening: false)
+        rest()
+        XCTAssertEqual(bench.store.record(for: "a"), old)
+    }
+
+    func testAWaitingCaptureIsDroppedWithItsScreenOrItsChat() throws {
+        let left = try bench()
+        left.feed.reader(.scrolled)
+        left.feed.leave()
+        rest()
+        XCTAssertEqual(left.store.record(for: "a"), old)
+
+        let changed = try bench()
+        changed.feed.reader(.scrolled)
+        let other = ChatReadingPlace(key: "b", store: changed.store)
+        _ = changed.feed.change(from: shown(changed), to: shown(changed, key: "b", isInSight: false), at: other, isOpening: false)
+        rest()
+        XCTAssertEqual(changed.store.record(for: "a"), old)
+        XCTAssertNil(changed.store.record(for: "b"))
     }
 }
 #endif
