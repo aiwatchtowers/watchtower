@@ -145,6 +145,8 @@ jobs:
               - 'WatchtowerMobile/**'
               - 'WatchtowerChat/**'
               - 'WatchtowerChatText/**'
+              # the phone's selector scan reads every source the phone compiles
+              - 'WatchtowerInterface/**'
               - 'Makefile'
               - '.github/workflows/ci.yml'
               - 'scripts/**'
