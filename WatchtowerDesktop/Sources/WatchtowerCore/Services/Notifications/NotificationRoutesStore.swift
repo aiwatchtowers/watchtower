@@ -81,6 +81,14 @@ package enum NotificationQueries {
 /// writes). Until a read succeeds, and when one fails, it decides with the
 /// last good state, at first the catalog defaults, so an unreadable store
 /// never silences the Mac; a failure is logged once until a read succeeds.
+///
+/// It also stamps the Mac's time zone into `quiet_tz`, so a hub on another
+/// host reads the quiet hours in it: after a good `notifications.get` whose
+/// `quiet_tz` is not this Mac's zone, and again when the zone changes
+/// (`NSSystemTimeZoneDidChange`). Each zone is sent once per run: a stamp
+/// that did not land (an unsigned dev build's socket refuses the Mac's
+/// writes) is logged and not retried until the zone changes or the app
+/// starts again; the store goes on deciding as before.
 package final class NotificationRoutesStore: NotificationRouting {
     package typealias Snapshot = (NotificationSettingsSnapshot, [String: NotificationRoute])
     package typealias Read = @Sendable () throws -> Snapshot
@@ -99,6 +107,12 @@ package final class NotificationRoutesStore: NotificationRouting {
 
     private struct NotStarted: Error {}
 
+    /// This Mac's IANA time zone now.
+    package static let systemZone: @Sendable () -> String = {
+        NSTimeZone.resetSystemTimeZone()
+        return TimeZone.current.identifier
+    }
+
     private struct State: Sendable {
         var read: Read
         var settings = NotificationSettingsSnapshot.defaults
@@ -115,6 +129,11 @@ package final class NotificationRoutesStore: NotificationRouting {
         /// The rules are known: a read applied, or an overlay set.
         var loaded = false
         var loadWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
+        /// `quiet_tz` as the tower last answered or took it; nil while not
+        /// stamped or not read.
+        var stampedZone: String?
+        /// The zone the last stamp was sent for: a zone goes once per run.
+        var stampSent: String?
 
         /// Marks the rules known; returns the waiters to wake.
         mutating func markLoaded() -> [AsyncStream<Void>.Continuation] {
@@ -126,9 +145,20 @@ package final class NotificationRoutesStore: NotificationRouting {
 
     private let state: OSAllocatedUnfairLock<State>
     private let log: @Sendable (String) -> Void
+    private let zone: @Sendable () -> String
+    private let zoneChanges: NotificationCenter
 
-    package init(read: @escaping Read, log: @escaping @Sendable (String) -> Void) {
+    /// `zone` is this Mac's time zone and `zoneChanges` posts
+    /// `NSSystemTimeZoneDidChange` (tests pass their own).
+    package init(
+        read: @escaping Read,
+        zone: @escaping @Sendable () -> String = NotificationRoutesStore.systemZone,
+        zoneChanges: NotificationCenter = .default,
+        log: @escaping @Sendable (String) -> Void
+    ) {
         state = OSAllocatedUnfairLock(initialState: State(read: read))
+        self.zone = zone
+        self.zoneChanges = zoneChanges
         self.log = log
     }
 
@@ -203,8 +233,9 @@ package final class NotificationRoutesStore: NotificationRouting {
 
     /// Reads from `dbPool` from now on: once at once, again on every
     /// `notifications.watch` change and on the backstop, which also reads
-    /// the linked phones through `notifications.get`. A second call replaces
-    /// the first.
+    /// the linked phones and `quiet_tz` through `notifications.get` (and
+    /// stamps the zone when it differs); a zone change stamps the new zone.
+    /// A second call replaces the first.
     package func start(dbPool: DatabasePool, tower: TowerClient?) {
         var tasks = [Task<Void, Never>]()
         if let tower {
@@ -212,6 +243,13 @@ package final class NotificationRoutesStore: NotificationRouting {
                 for await _ in await tower.watch(.notificationsWatch) {
                     guard !Task.isCancelled else { break }
                     self?.refresh()
+                }
+            })
+            let center = zoneChanges
+            tasks.append(Task { [weak self] in
+                for await _ in center.notifications(named: .NSSystemTimeZoneDidChange) {
+                    guard !Task.isCancelled else { break }
+                    await self?.stampZone(tower)
                 }
             })
         }
@@ -233,7 +271,8 @@ package final class NotificationRoutesStore: NotificationRouting {
         refresh()
     }
 
-    /// Stops the watch and the backstop; the last state stays.
+    /// Stops the watch, the backstop and the zone observer; the last state
+    /// stays.
     package func stop() {
         let tasks = state.withLock { state in
             defer { state.tasks = [] }
@@ -283,7 +322,32 @@ package final class NotificationRoutesStore: NotificationRouting {
     /// makes the count unknown, never zero.
     private func readLinkedPhones(_ tower: TowerClient) async {
         let answer: NotificationsState? = await tower.readAside(.notificationsGet, params: NotificationsGetRequest())
+        if let answer {
+            state.withLock { $0.stampedZone = answer.settings.quietTZ }
+            await stampZone(tower)
+        }
         setPhoneCount(answer?.linkedPhones.map(PhoneCount.known) ?? .unknown)
+    }
+
+    /// Sends this Mac's zone as `quiet_tz` unless the tower already has it
+    /// or this zone was already sent in this run. A stamp that did not land
+    /// is logged, not retried: the next zone change or launch tries again.
+    private func stampZone(_ tower: some TowerSending) async {
+        let zone = zone()
+        let send = state.withLock { state -> Bool in
+            guard zone != state.stampedZone, zone != state.stampSent else { return false }
+            state.stampSent = zone
+            return true
+        }
+        guard send else { return }
+        do {
+            let result: NotificationsWriteResult = try await tower.perform(.notificationsSetSettings) { id in
+                NotificationsSetSettingsRequest(requestID: id, quietTZ: zone)
+            }
+            state.withLock { $0.stampedZone = result.state.settings.quietTZ }
+        } catch {
+            log("couldn't stamp the Mac's time zone for quiet hours, the hub keeps the last one: \(error)")
+        }
     }
 
     /// Sets the count and tells the watchers when it changed.

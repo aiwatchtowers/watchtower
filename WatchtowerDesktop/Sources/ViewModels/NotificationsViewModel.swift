@@ -31,6 +31,8 @@ final class NotificationsViewModel {
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let locale: Locale
     @ObservationIgnored private let phones: (any NotificationRouting)?
+    /// This Mac's time zone, sent with quiet hours as `quiet_tz`.
+    @ObservationIgnored private let zone: @Sendable () -> String
     /// The routes store's phone count as of the last `load()` (fresher than
     /// the answer's while the screen stays open: pairing does not touch the
     /// notification tables).
@@ -58,18 +60,20 @@ final class NotificationsViewModel {
 
     /// `locale` words the captions' times (the user's time format);
     /// `phones` is the routes store, for its phone count (nil: the answer's
-    /// count only).
+    /// count only); `zone` is this Mac's time zone.
     init(
         tower: (any TowerSending)?,
         defaults: UserDefaults = .standard,
         locale: Locale = .current,
         phones: (any NotificationRouting)? = nil,
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> Date = Date.init,
+        zone: @escaping @Sendable () -> String = NotificationRoutesStore.systemZone
     ) {
         self.tower = tower
         self.defaults = defaults
         self.locale = locale
         self.phones = phones
+        self.zone = zone
         self.now = now
     }
 
@@ -146,15 +150,20 @@ final class NotificationsViewModel {
         }, params: { NotificationsSetSettingsRequest(requestID: $0, pausedMac: on, pausedPhone: on) })
     }
 
-    /// Quiet hours; an empty window (start == end) is never sent.
+    /// Quiet hours, with this Mac's time zone (so a hub on another host
+    /// reads them in it from the first save); an empty window (start ==
+    /// end) is never sent.
     func setQuiet(enabled: Bool, start: Int, end: Int) async {
         guard Self.quietRangeError(start: start, end: end) == nil else { return }
+        let zone = zone()
         await write(.notificationsSetSettings, change: {
             $0.settings.quietEnabled = enabled
             $0.settings.quietStartMin = start
             $0.settings.quietEndMin = end
+            $0.settings.quietTZ = zone
         }, params: { id in
-            NotificationsSetSettingsRequest(requestID: id, quietEnabled: enabled, quietStartMin: start, quietEndMin: end)
+            NotificationsSetSettingsRequest(requestID: id, quietEnabled: enabled, quietStartMin: start, quietEndMin: end,
+                                            quietTZ: zone)
         })
     }
 

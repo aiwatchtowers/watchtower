@@ -355,14 +355,20 @@ final class NotificationsViewModelTests: XCTestCase {
         XCTAssertEqual(vm.state?.settings.quietStartMin, 1320)
     }
 
-    func testQuietSendsTheWindow() async throws {
-        let (vm, tower) = await model()
+    /// Quiet hours carry this Mac's zone: a fresh install that sets them
+    /// stamps `quiet_tz` at once.
+    func testQuietSendsTheWindowAndTheZone() async throws {
+        let tower = NotificationsShotFixtures.tower(NotificationsShotFixtures.state())
+        let lisbon: @Sendable () -> String = { "Europe/Lisbon" }
+        let vm = NotificationsViewModel(tower: tower, defaults: defaults, zone: lisbon)
+        await vm.load()
         tower.next(.notificationsSetSettings, .ok(NotificationsShotFixtures.writeJSON(NotificationsShotFixtures.state())))
         await vm.setQuiet(enabled: true, start: 1380, end: 420)
         let call = try XCTUnwrap(tower.calls(.notificationsSetSettings).first)
         XCTAssertEqual(call.params["quiet_enabled"] as? Bool, true)
         XCTAssertEqual(call.params["quiet_start_min"] as? Int, 1380)
         XCTAssertEqual(call.params["quiet_end_min"] as? Int, 420)
+        XCTAssertEqual(call.params["quiet_tz"] as? String, "Europe/Lisbon")
     }
 
     func testPhoneModeAndReminderMinutes() async throws {

@@ -188,7 +188,12 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
   unreadable store never silences the Mac (failure logged once per run of failures). `waitUntilLoaded(timeout:)`
   returns once a read applied or the import overlay is set: the launch's update check waits there (10 s, then decides
   with the defaults, failing open), so it cannot announce on a paused Mac before the rules are read. The phone count
-  is a `PhoneCount` (`unread`, `known(n)`, `unknown`): a failed count is unknown, never zero. The app wires the
+  is a `PhoneCount` (`unread`, `known(n)`, `unknown`): a failed count is unknown, never zero. The store also stamps
+  the Mac's zone: when a good `notifications.get` answers a `quiet_tz` other than `TimeZone.current`, and on
+  `NSSystemTimeZoneDidChange` (observed while the store runs, stopped by `stop()`), it sends `set_settings` with only
+  `quiet_tz`; each zone goes once per run, and a stamp that did not land is logged, not retried (an unsigned dev
+  build's socket refuses the Mac's writes: the stamp fails open, one log line). Saving quiet hours on the screen
+  carries the zone too, so a fresh install stamps at once. The app wires the
   importer (first, so its overlay is in place before the store's first read), the store and the emitter through one
   call, `NotificationRoutesLauncher.start`; a second start stops the previous importer.
 - **Emit at detection** (plan deviations 12, 13). Every phone-capable, non-hub-native notice is emitted once, when the
@@ -277,8 +282,8 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
 - **Mac-detected kinds reach the phone only while the Mac app runs.** Detection stays in the app (ask #1320); moving it
   into the daemon is later work.
 - **Quiet hours use the Mac's time zone.** A phone in another zone sees the window shifted; both screens caption it.
-  The hub reads the zone from `quiet_tz`, which the Mac stamps; until it does (or on a host without that zone's
-  tzdata) the hub uses its own local time.
+  The hub reads the zone from `quiet_tz`, which the Mac stamps at launch, on a zone change and with each quiet-hours
+  save; until it does (or on a host without that zone's tzdata) the hub uses its own local time.
 - **The phone's own local notices are ungated:** the recorder's cap and auto-finish notices (`RecorderNotices.swift`).
 - **No rules inside a kind** (person, channel, workbench) and no history of sent notifications.
 - **`linked_phones` in the `notification_settings` record** refreshes on a settings change or a hub restart, not on a

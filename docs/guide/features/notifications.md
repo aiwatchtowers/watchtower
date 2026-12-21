@@ -81,7 +81,7 @@ Changing the shared settings from the phone needs **Permission prompts** allowed
 - **On the iPhone, "Connect to your Mac to change these."** The phone is not in touch with your Mac, so the shared rows show their last values and are locked. **Notifications on this iPhone** still works.
 - **On the iPhone, "This iPhone can view these settings but not change them."** Turn on **Answer permission prompts from this phone**, then **Allow…** its **Permission prompts** in the Mac's **Settings → Mobile**.
 - **A notice reached the Mac but not the iPhone.** Check its **iPhone** chip, quiet hours, **Send to iPhone**, and that the Mac app was open when the notice came. The iPhone gets nothing older than 5 minutes.
-- **Quiet hours look shifted on the iPhone.** They follow the Mac's time zone, and both screens say "In this Mac's time."
+- **Quiet hours look shifted on the iPhone.** They follow the Mac's time zone, and both screens say "In this Mac's time." An always-on host follows the Mac's zone too: the Mac tells it the zone when it starts, when you change the zone and when you save quiet hours.
 
 ## Related
 

@@ -291,6 +291,119 @@ final class NotificationRoutesStoreTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(transport.getCalls, 1)
     }
 
+    // MARK: - quiet_tz stamp
+
+    /// The zone the store reads, changed by the test.
+    private final class Zone: @unchecked Sendable {
+        private let value: OSAllocatedUnfairLock<String>
+        init(_ zone: String) { value = OSAllocatedUnfairLock(initialState: zone) }
+        func get() -> String { value.withLock { $0 } }
+        func set(_ zone: String) { value.withLock { $0 = zone } }
+    }
+
+    /// A started store over `transport` with this Mac in `zone`; its log
+    /// lines land in `lines`.
+    private func stampingStore(
+        _ transport: NotificationsTowerTransport,
+        zone: Zone,
+        center: NotificationCenter = NotificationCenter(),
+        lines: OSAllocatedUnfairLock<[String]> = OSAllocatedUnfairLock(initialState: [])
+    ) throws -> NotificationRoutesStore {
+        let log: @Sendable (String) -> Void = { line in lines.withLock { $0.append(line) } }
+        let store = NotificationRoutesStore(read: { (.defaults, [:]) }, zone: { zone.get() }, zoneChanges: center, log: log)
+        store.start(dbPool: try XCTUnwrap(pool), tower: transport.client())
+        return store
+    }
+
+    /// The first good read finds no `quiet_tz`: the store stamps this Mac's
+    /// zone, and only it.
+    @MainActor
+    func testStampsTheZoneWhenAbsent() async throws {
+        let transport = NotificationsTowerTransport(quietTZ: nil)
+        let store = try stampingStore(transport, zone: Zone("Europe/Berlin"))
+        defer { store.stop() }
+
+        let stamped = await settles { transport.setSettings.count == 1 }
+        XCTAssertTrue(stamped, "no stamp sent")
+        let request = try XCTUnwrap(transport.setSettings.first)
+        XCTAssertEqual(request.quietTZ, "Europe/Berlin")
+        XCTAssertEqual(request, NotificationsSetSettingsRequest(requestID: request.requestID, quietTZ: "Europe/Berlin"),
+                       "only quiet_tz is sent")
+    }
+
+    @MainActor
+    func testStampsTheZoneWhenDifferent() async throws {
+        let transport = NotificationsTowerTransport(quietTZ: "America/New_York")
+        let store = try stampingStore(transport, zone: Zone("Europe/Berlin"))
+        defer { store.stop() }
+
+        let stamped = await settles { transport.setSettings.map(\.quietTZ) == ["Europe/Berlin"] }
+        XCTAssertTrue(stamped, "sent \(transport.setSettings.map(\.quietTZ))")
+    }
+
+    /// The tower already has this Mac's zone: nothing is written. The stamp
+    /// check runs before the count is set, so a known count means it ran.
+    @MainActor
+    func testNoStampWhenTheZoneIsEqual() async throws {
+        let transport = NotificationsTowerTransport(linkedPhones: 1, quietTZ: "Europe/Berlin")
+        let store = try stampingStore(transport, zone: Zone("Europe/Berlin"))
+        defer { store.stop() }
+
+        let read = await settles { store.phoneCount == .known(1) }
+        XCTAssertTrue(read, "phoneCount = \(store.phoneCount)")
+        XCTAssertTrue(transport.setSettings.isEmpty, "sent \(transport.setSettings)")
+    }
+
+    /// `NSSystemTimeZoneDidChange` stamps the new zone.
+    @MainActor
+    func testZoneChangeStampsTheNewZone() async throws {
+        let transport = NotificationsTowerTransport(quietTZ: "Europe/Berlin")
+        let zone = Zone("Europe/Berlin")
+        let center = NotificationCenter()
+        let store = try stampingStore(transport, zone: zone, center: center)
+        defer { store.stop() }
+        let read = await settles { store.phoneCount != .unread }
+        XCTAssertTrue(read)
+        XCTAssertTrue(transport.setSettings.isEmpty)
+
+        zone.set("Asia/Tokyo")
+        // The observer subscribes in its own task: post until it hears one.
+        let stamped = await settles {
+            center.post(name: .NSSystemTimeZoneDidChange, object: nil)
+            return !transport.setSettings.isEmpty
+        }
+        XCTAssertTrue(stamped, "the zone change sent no stamp")
+        let sent = await settles { transport.setSettings.map(\.quietTZ).allSatisfy { $0 == "Asia/Tokyo" } }
+        XCTAssertTrue(sent, "sent \(transport.setSettings.map(\.quietTZ))")
+    }
+
+    /// A refused stamp (an unsigned dev build's socket) is logged once, not
+    /// retried for the same zone, and the store goes on: the count lands
+    /// and decisions still come.
+    @MainActor
+    func testFailedStampLogsOnceAndLeavesTheStoreUsable() async throws {
+        let transport = NotificationsTowerTransport(linkedPhones: 2, quietTZ: nil, refuseSetSettings: true)
+        let center = NotificationCenter()
+        let lines = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let store = try stampingStore(transport, zone: Zone("Europe/Berlin"), center: center, lines: lines)
+        defer { store.stop() }
+
+        let counted = await settles { store.phoneCount == .known(2) }
+        XCTAssertTrue(counted, "phoneCount = \(store.phoneCount)")
+        XCTAssertEqual(transport.setSettings.count, 1)
+        let stampLines = lines.withLock { $0 }.filter { $0.contains("time zone") }
+        XCTAssertEqual(stampLines.count, 1, "\(lines.withLock { $0 })")
+
+        // Same zone again (a change notice that kept it): no second send.
+        for _ in 0..<50 {
+            center.post(name: .NSSystemTimeZoneDidChange, object: nil)
+            await Task.yield()
+        }
+        XCTAssertEqual(transport.setSettings.count, 1, "a failed stamp is not retried for the same zone")
+        XCTAssertEqual(lines.withLock { $0 }.filter { $0.contains("time zone") }.count, 1)
+        XCTAssertEqual(store.decision(.briefingReady, .mac, now: noon), NotificationDecision(deliver: true, reason: .ok))
+    }
+
     /// A changed count tells the watchers; the same count again does not.
     func testPhoneCountChangesYieldOnChangeOnly() async {
         let store = NotificationRoutesStore(read: { (.defaults, [:]) }, log: { _ in })
@@ -310,11 +423,15 @@ final class NotificationRoutesStoreTests: XCTestCase {
 }
 
 /// A tower that answers `tower.hello` with this build's version and
-/// `notifications.get` with a canned state, and keeps every watch open
-/// until the consumer stops; the test pushes `changed` events into them.
+/// `notifications.get` with a canned state (its `quiet_tz` the last one
+/// stamped), takes or refuses `notifications.set_settings`, and keeps every
+/// watch open until the consumer stops; the test pushes `changed` events
+/// into them.
 private final class NotificationsTowerTransport: TowerTransport, @unchecked Sendable {
     private struct State {
         var getCalls = 0
+        var quietTZ: String?
+        var setSettings: [NotificationsSetSettingsRequest] = []
         var watched: [String] = []
         var watches: [AsyncThrowingStream<ChangedEvent, Error>.Continuation] = []
         var closed = 0
@@ -323,13 +440,18 @@ private final class NotificationsTowerTransport: TowerTransport, @unchecked Send
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let linkedPhones: Int?
     private let refuseGet: Bool
+    private let refuseSetSettings: Bool
 
-    init(linkedPhones: Int? = 0, refuseGet: Bool = false) {
+    init(linkedPhones: Int? = 0, refuseGet: Bool = false, quietTZ: String? = nil, refuseSetSettings: Bool = false) {
         self.linkedPhones = linkedPhones
         self.refuseGet = refuseGet
+        self.refuseSetSettings = refuseSetSettings
+        state.withLock { $0.quietTZ = quietTZ }
     }
 
     var getCalls: Int { state.withLock { $0.getCalls } }
+    /// Every `notifications.set_settings` request, in order.
+    var setSettings: [NotificationsSetSettingsRequest] { state.withLock { $0.setSettings } }
     var openWatches: Int { state.withLock { $0.watches.count - $0.closed } }
     var watchedCommands: [String] { state.withLock { $0.watched } }
 
@@ -352,11 +474,17 @@ private final class NotificationsTowerTransport: TowerTransport, @unchecked Send
             if refuseGet {
                 return Response(id: request.id, status: .refused, refusal: Refusal(code: .unsupported, sentence: "no"))
             }
-            let settings = NotificationSettings(pausedMac: false, pausedPhone: false, quietEnabled: false,
-                                                quietStartMin: 1320, quietEndMin: 480, phoneMode: "away",
-                                                reminderMinutes: 5)
-            return try Self.ok(request, NotificationsState(categories: [], kinds: [], settings: settings,
-                                                           linkedPhones: linkedPhones, phoneLimitedToAgents: false))
+            return try Self.ok(request, answer())
+        case TowerCommand.notificationsSetSettings.rawValue:
+            let params = try JSONDecoder().decode(NotificationsSetSettingsRequest.self,
+                                                  from: try XCTUnwrap(request.params).data)
+            state.withLock { $0.setSettings.append(params) }
+            if refuseSetSettings {
+                return Response(id: request.id, status: .refused,
+                                refusal: Refusal(code: .notPermitted, sentence: "not the Desktop"))
+            }
+            if let zone = params.quietTZ { state.withLock { $0.quietTZ = zone } }
+            return try Self.ok(request, NotificationsWriteResult(state: answer()))
         default:
             return Response(id: request.id, status: .refused, refusal: Refusal(code: .unsupported, sentence: "no"))
         }
@@ -370,6 +498,14 @@ private final class NotificationsTowerTransport: TowerTransport, @unchecked Send
             $0.watches.append(continuation)
         }
         return stream
+    }
+
+    private func answer() -> NotificationsState {
+        let settings = NotificationSettings(pausedMac: false, pausedPhone: false, quietEnabled: false,
+                                            quietStartMin: 1320, quietEndMin: 480, phoneMode: "away",
+                                            reminderMinutes: 5, quietTZ: state.withLock { $0.quietTZ })
+        return NotificationsState(categories: [], kinds: [], settings: settings,
+                                  linkedPhones: linkedPhones, phoneLimitedToAgents: false)
     }
 
     private static func ok(_ request: Request, _ value: some Encodable) throws -> Response {
