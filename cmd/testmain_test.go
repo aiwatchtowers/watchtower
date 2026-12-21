@@ -95,6 +95,10 @@ func TestMain(m *testing.M) {
 	// The test binary as the real CLI (os.Args[1:] are its arguments), for
 	// tests that need a process: signals, stdin EOF, exit codes.
 	if os.Getenv(runCLIEnv) == "1" {
+		// The codex-run test's socket folder (test binary only).
+		if dir := os.Getenv(testCodexSocketDirEnv); dir != "" {
+			codexSocketDir = func() (string, error) { return dir, nil }
+		}
 		// The consent end-to-end test's CLI reads ai.background_runs from
 		// its config.yaml, as the shipped binary does (test binary only).
 		if os.Getenv(realConsentEnv) == "1" {

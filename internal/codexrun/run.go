@@ -110,36 +110,80 @@ func Run(ctx context.Context, args []string, o Options) (exitCode int) {
 		r.stopServer(server, socket, syscall.SIGTERM)
 		return r.plain(args, "its screen did not start")
 	}
+	return r.finish(server, screen, socket, restore)
+}
+
+// finish waits for the end of the session, ends what is left of it and
+// returns codex-run's exit code.
+func (r *runner) finish(server, screen *proc, socket string, restore func()) int {
+	var sig os.Signal
 	select {
 	case <-screen.done:
-		r.stopServer(server, socket, syscall.SIGTERM)
-	case sig := <-r.sigs:
-		r.stopServer(server, socket, sig, screen)
 	case <-server.done:
-		// A hang-up reaches the whole group: the app-server's end may be
-		// seen before the signal that caused it.
-		select {
-		case sig := <-r.sigs:
-			r.stopServer(server, socket, sig, screen)
-			return screen.exitCode()
-		default:
-		}
-		r.stopServer(server, socket, syscall.SIGTERM, screen)
+	case sig = <-r.sigs:
+	}
+	lost := false
+	if sig == nil {
+		sig, lost = r.ending(screen)
+	}
+	serverFailed := server.ended() && server.cmd.ProcessState.ExitCode() > 0
+	screenEnded := screen.ended()
+
+	send := sig
+	if send == nil {
+		send = syscall.SIGTERM
+	}
+	r.stopServer(server, socket, send, screen)
+	if !screenEnded {
 		restore()
-		fmt.Fprintf(os.Stderr, "[Watchtower] Codex's app-server ended (%s), so the session was stopped; resume it to go on. Its last output: %s\n",
-			describe(server.cmd.ProcessState), server.output)
+	}
+	if lost {
+		reportServer(server, ", so the session was stopped; resume it to go on")
 		return 1
+	}
+	if sig == nil && serverFailed {
+		reportServer(server, "")
 	}
 	return screen.exitCode()
 }
 
+// ending says why the session ends. One cause can end several processes (a
+// hang-up or a Ctrl-C reaches the whole group), so what comes first here
+// wins, not what was seen first: a stop signal, the screen's own end or an
+// interrupt that is ending it, and only then a lost app-server.
+func (r *runner) ending(screen *proc) (sig os.Signal, lost bool) {
+	select {
+	case sig := <-r.sigs:
+		return sig, false
+	default:
+	}
+	select {
+	case <-screen.done:
+		return nil, false
+	case <-r.ints:
+		return nil, false
+	default:
+		return nil, true
+	}
+}
+
+// reportServer prints the app-server's end and the last of its output on the
+// terminal, and nowhere else.
+func reportServer(server *proc, then string) {
+	fmt.Fprintf(os.Stderr, "[Watchtower] Codex's app-server ended (%s)%s. Its last output: %s\n",
+		describe(server.cmd.ProcessState), then, server.output)
+}
+
 // plain runs args as they are, as before codex-run.
 func (r *runner) plain(args []string, why string) int {
+	if sig := r.waiting(); sig != nil {
+		return 128 + int(sig.(syscall.Signal)) // it may be what ended the app-server
+	}
 	fmt.Fprintf(os.Stderr, "[Watchtower] Codex runs without its app-server (%s): messages reach this session through its prompt.\n", why)
 	codex, err := r.startScreen(args[0], args[1:])
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[Watchtower] cannot start Codex: %v\n", err)
-		if errors.Is(err, fs.ErrNotExist) {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
 			return 127 // the shell's code, which a session start looks for
 		}
 		return 126
@@ -152,6 +196,18 @@ func (r *runner) plain(args []string, why string) int {
 	return codex.exitCode()
 }
 
+// waiting is a signal that came before any screen runs, nil without one.
+func (r *runner) waiting() os.Signal {
+	select {
+	case sig := <-r.sigs:
+		return sig
+	case sig := <-r.ints:
+		return sig
+	default:
+		return nil
+	}
+}
+
 // waitReady waits until the app-server's socket accepts a connection. A
 // signal that asks codex-run to stop meanwhile comes back as sig.
 func (r *runner) waitReady(server *proc, socket string) (sig os.Signal, err error) {
@@ -159,7 +215,9 @@ func (r *runner) waitReady(server *proc, socket string) (sig os.Signal, err erro
 	for {
 		if conn, err := net.Dial("unix", socket); err == nil {
 			_ = conn.Close()
-			return nil, nil
+			// Now, as codex may remove its link before the socket behind it.
+			server.target, _ = os.Readlink(socket)
+			return r.waiting(), nil
 		}
 		select {
 		case <-server.done:
@@ -180,7 +238,17 @@ func (r *runner) waitReady(server *proc, socket string) (sig os.Signal, err erro
 type proc struct {
 	cmd    *exec.Cmd
 	output *tail
+	target string        // the socket behind an app-server's link, once known
 	done   chan struct{} // closed once the child is reaped
+}
+
+func (p *proc) ended() bool {
+	select {
+	case <-p.done:
+		return true
+	default:
+		return false
+	}
 }
 
 func start(cmd *exec.Cmd, output *tail) (*proc, error) {
@@ -222,9 +290,14 @@ func (p *proc) exitCode() int {
 // stopServer ends the app-server, and with it others, and removes its
 // socket.
 func (r *runner) stopServer(server *proc, socket string, sig os.Signal, others ...*proc) {
-	target, _ := os.Readlink(socket) // before codex removes the link itself
+	if server.target == "" { // it never answered, but may have a socket
+		server.target, _ = os.Readlink(socket)
+	}
 	r.stop(sig, append(others, server)...)
-	removeSocket(socket, target)
+	if server.target == "" { // or made one just now
+		server.target, _ = os.Readlink(socket)
+	}
+	removeSocket(socket, server.target)
 }
 
 // stop sends sig to ps, SIGKILL to what is left after stopGrace, and returns

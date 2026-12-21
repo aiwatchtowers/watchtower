@@ -47,6 +47,15 @@ func TestParseArgs(t *testing.T) {
 		{"/bin/codex", "-ca=1"},
 		{"/bin/codex", "-c", "a=1", "exec", "prompt"},
 		{"/bin/codex", "a prompt without the dashes"},
+		{"/bin/codex", "resume"},
+		{"/bin/codex", "resume", ""},
+		{"/bin/codex", "resume", "--last"},
+		{"/bin/codex", "resume", "--", "prompt"},
+		{"/bin/codex", "resume", "id-1", "--remote", "unix:///other"},
+		{"/bin/codex", "resume", "id-1", "prompt"},
+		{"/bin/codex", "resume", "id-1", "--"},
+		{"/bin/codex", "--"},
+		{"/bin/codex", "--", "prompt", "more"},
 	} {
 		if p, ok := ParseArgs(args); ok {
 			t.Errorf("ParseArgs(%q) = %+v, want it refused", args, p)

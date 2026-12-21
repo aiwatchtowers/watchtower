@@ -24,11 +24,15 @@ func ParseArgs(args []string) (Plan, bool) {
 	for n+1 < len(args) && args[n] == "-c" {
 		n += 2
 	}
-	rest := args[n:]
-	if len(rest) > 0 && rest[0] != "resume" && rest[0] != "--" {
+	screen := args[n:]
+	rest := screen
+	if len(rest) > 1 && rest[0] == "resume" && rest[1] != "" && rest[1][0] != '-' {
+		rest = rest[2:]
+	}
+	if len(rest) != 0 && (len(rest) != 2 || rest[0] != "--") {
 		return Plan{}, false
 	}
-	return Plan{Codex: args[0], ServerFlags: args[1:n], Screen: rest}, true
+	return Plan{Codex: args[0], ServerFlags: args[1:n], Screen: screen}, true
 }
 
 func (p Plan) serverArgs(socket string) []string {

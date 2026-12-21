@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -92,9 +93,11 @@ func (r *rig) endsPlain(server *peer, args []string) {
 }
 
 func TestCodexRunWithoutACodexBinary(t *testing.T) {
-	missing := filepath.Join(t.TempDir(), "codex")
-	if code := Run(t.Context(), []string{missing, "-c", "a=1"}, Options{SocketDir: shortDir(t)}); code != 127 {
-		t.Errorf("exit code = %d, want the shell's 127", code)
+	t.Setenv("PATH", t.TempDir())
+	for _, missing := range []string{filepath.Join(t.TempDir(), "codex"), "codex"} {
+		if code := Run(t.Context(), []string{missing, "-c", "a=1"}, Options{SocketDir: shortDir(t)}); code != 127 {
+			t.Errorf("%s: exit code = %d, want the shell's 127", filepath.Base(missing), code)
+		}
 	}
 }
 
@@ -229,6 +232,16 @@ func TestCodexRunReportsALostServer(t *testing.T) {
 // A screen stopped by a signal leaves its terminal raw: the owner's shell
 // and the report above need the state from before.
 func TestCodexRunRestoresTheTerminalOfAStoppedScreen(t *testing.T) {
+	t.Run("the app-server is lost", func(t *testing.T) {
+		restoresTheTerminal(t, 1, func(r *rig, server *peer) { server.send("exit", "9") })
+	})
+	t.Run("codex-run gets SIGTERM", func(t *testing.T) {
+		restoresTheTerminal(t, 128+int(syscall.SIGKILL), func(r *rig, _ *peer) { _ = r.cmd.Process.Signal(syscall.SIGTERM) })
+	})
+}
+
+func restoresTheTerminal(t *testing.T, want int, end func(r *rig, server *peer)) {
+	t.Helper()
 	master, tty, err := pty.Open()
 	if err != nil {
 		t.Fatal(err)
@@ -244,11 +257,11 @@ func TestCodexRunRestoresTheTerminalOfAStoppedScreen(t *testing.T) {
 	if raw, err := term.GetState(int(tty.Fd())); err != nil || reflect.DeepEqual(raw, before) {
 		t.Fatalf("the stub did not change the terminal (%v)", err)
 	}
-	server.send("exit", "9")
+	end(r, server)
 	screen.expect("signal terminated")
 	r.run.send("fire", stopGrace.String())
-	if code := r.wait(); code != 1 {
-		t.Errorf("exit code = %d, want 1", code)
+	if code := r.wait(); code != want {
+		t.Errorf("exit code = %d, want %d", code, want)
 	}
 	after, err := term.GetState(int(tty.Fd()))
 	if err != nil || !reflect.DeepEqual(after, before) {
@@ -257,6 +270,163 @@ func TestCodexRunRestoresTheTerminalOfAStoppedScreen(t *testing.T) {
 	if out := r.stderr(); !strings.HasPrefix(out, leaveScreen) {
 		t.Errorf("the report %q does not leave the screen's modes first", out)
 	}
+}
+
+func TestCodexRunInterrupted(t *testing.T) {
+	t.Run("before the socket opens", func(t *testing.T) {
+		r := newRig(t)
+		r.start(nil, launchArgs...)
+		server := r.peer("server")
+		if err := r.cmd.Process.Signal(syscall.SIGINT); err != nil {
+			t.Fatal(err)
+		}
+		server.expect("signal interrupt")
+		server.send("exit", "0")
+		if code := r.wait(); code != 130 {
+			t.Errorf("exit code = %d, want 130", code)
+		}
+		r.noTrace(server)
+		if len(r.peers["screen"]) > 0 {
+			t.Error("a codex started after the interrupt")
+		}
+	})
+	t.Run("under a running screen", func(t *testing.T) {
+		r := newRig(t)
+		server, screen, _ := r.up(nil, launchArgs...)
+		if err := syscall.Kill(-r.cmd.Process.Pid, syscall.SIGINT); err != nil {
+			t.Fatal(err)
+		}
+		screen.expect("signal interrupt")
+		server.expect("signal interrupt")
+		screen.do("say", "")
+		screen.send("exit", "7")
+		if got := server.nextSignal(); got != "terminated" {
+			t.Errorf("app-server got %q next, want only the stop after the screen's end", got)
+		}
+		server.send("exit", "0")
+		if code := r.wait(); code != 7 {
+			t.Errorf("exit code = %d, want the screen's 7", code)
+		}
+		r.noTrace(server, screen)
+	})
+}
+
+// idleRunner is a runner whose clock never moves, with signals already waiting.
+func idleRunner(waiting ...syscall.Signal) *runner {
+	r := &runner{
+		after: func(time.Duration) <-chan time.Time { return nil },
+		sigs:  make(chan os.Signal, 1), ints: make(chan os.Signal, 1), env: os.Environ(),
+	}
+	for _, s := range waiting {
+		if s == syscall.SIGINT {
+			r.ints <- s
+		} else {
+			r.sigs <- s
+		}
+	}
+	return r
+}
+
+// The signal and the app-server's end (or its open socket) can be ready at
+// once: no codex starts then.
+func TestNoCodexStartsAfterAWaitingSignal(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+		started := filepath.Join(t.TempDir(), "started")
+		code := idleRunner(sig).plain([]string{"/usr/bin/touch", started}, "a test")
+		if _, err := os.Lstat(started); code != 128+int(sig) || err == nil {
+			t.Errorf("plain codex with %v waiting: exit code %d, started %t", sig, code, err == nil)
+		}
+		socket := filepath.Join(shortDir(t), "s")
+		ln, err := net.Listen("unix", socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := idleRunner(sig).waitReady(&proc{}, socket)
+		if got != sig || err != nil {
+			t.Errorf("waitReady with %v waiting = %v, %v", sig, got, err)
+		}
+		_ = ln.Close()
+	}
+}
+
+// Both processes ended, or the interrupt that ended them is waiting: the
+// order in which finish sees it must not matter.
+func TestFinishWhenMoreThanOneThingHappened(t *testing.T) {
+	const lost = "echo last words >&2; exit 9"
+	for _, c := range []struct {
+		name           string
+		server, screen string
+		waiting        []syscall.Signal
+		code           int
+		says           bool
+	}{
+		{"server failed", lost, "exit 7", nil, 7, true},
+		{"server ended well", "echo x; exit 0", "exit 7", nil, 7, false},
+		{"server killed", "echo x; kill -INT $$", "kill -INT $$", nil, 130, false},
+		{"stop waiting", lost, "exit 7", []syscall.Signal{syscall.SIGTERM}, 7, false},
+		{"interrupt waiting, screen not reaped yet", "kill -INT $$", "exec sleep 600", []syscall.Signal{syscall.SIGINT}, 143, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			errFile, err := os.CreateTemp(t.TempDir(), "stderr")
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := os.Stderr
+			os.Stderr = errFile
+			t.Cleanup(func() { os.Stderr = before; _ = errFile.Close() })
+			r := idleRunner(c.waiting...)
+			sh := func(script string) *proc {
+				out := &tail{}
+				cmd := exec.Command("/bin/sh", "-c", script)
+				cmd.Stdout, cmd.Stderr = out, out
+				p, err := start(cmd, out)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = p.cmd.Process.Kill(); <-p.done })
+				if script != "exec sleep 600" {
+					<-p.done
+				}
+				return p
+			}
+			code := r.finish(sh(c.server), sh(c.screen), filepath.Join(t.TempDir(), "none"), func() {})
+			if code != c.code {
+				t.Errorf("exit code = %d, want %d", code, c.code)
+			}
+			b, err := os.ReadFile(errFile.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if said := strings.Contains(string(b), "exit code 9") && strings.HasSuffix(string(b), "last words\n"); said != c.says || !c.says && len(b) > 0 {
+				t.Errorf("printed %q, want a report: %t", b, c.says)
+			}
+		})
+	}
+}
+
+// Codex removes its link and its socket by itself, or makes them, at any
+// moment of a stop.
+func TestCodexRunRemovesASocketItsLinkNoLongerNames(t *testing.T) {
+	t.Run("the link went first", func(t *testing.T) {
+		r := newRig(t)
+		server, screen, _ := r.up(nil, launchArgs...)
+		server.do("unlink", "")
+		screen.send("exit", "0")
+		server.expect("signal terminated")
+		server.send("exit", "0")
+		r.wait()
+		r.noTrace(server, screen)
+	})
+	t.Run("the link came during the stop", func(t *testing.T) {
+		r := newRig(t)
+		r.start(nil, launchArgs...)
+		server := r.peer("server")
+		r.run.send("fire", readyLimit.String())
+		server.expect("signal terminated")
+		server.do("listen", filepath.Join(r.daemon, "sock"))
+		server.send("exit", "0")
+		r.endsPlain(server, launchArgs)
+	})
 }
 
 func TestCodexRunSweepsStaleSockets(t *testing.T) {

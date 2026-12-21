@@ -87,6 +87,9 @@ const runDirName = ".run"
 // with its terminating NUL (103 bytes on darwin, 107 on Linux).
 var maxSocketPath = len(unix.RawSockaddrUnix{}.Path) - 1
 
+// userTempDir is a seam: tests keep off this Mac's real socket folder.
+var userTempDir = platform.UserTempDir
+
 // DefaultSocket is the host socket: SocketEnv when set, else the shared
 // socket in socketDirFor's folder — on darwin the per-user temp folder
 // (darwinHostDir: confstr, never TMPDIR, #3134 / ask #2687), the uid's
@@ -131,7 +134,7 @@ func socketDir() (string, error) {
 	}
 	tempDir := ""
 	if runtime.GOOS == "darwin" {
-		tempDir = darwinHostDir(platform.UserTempDir)
+		tempDir = darwinHostDir(userTempDir)
 	}
 	return socketDirFor(runtime.GOOS, tempDir, root, os.Getuid(), os.Lstat)
 }

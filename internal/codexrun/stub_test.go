@@ -147,8 +147,7 @@ var stubListener net.Listener
 // by itself: it reports the signal and the test decides.
 func stubMain(ctl string) {
 	sigs := make(chan os.Signal, 8)
-	signal.Notify(sigs, syscall.SIGHUP, syscall.SIGTERM)
-	signal.Ignore(syscall.SIGINT)
+	signal.Notify(sigs, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT)
 	role := "screen"
 	if len(os.Args) > 1 && os.Args[1] == "app-server" {
 		role = "server"
@@ -174,6 +173,10 @@ func stubMain(ctl string) {
 			stubListener = ln
 			if os.Symlink(string(cmd.Arg), link) != nil {
 				os.Exit(94)
+			}
+		case "unlink": // codex removes the link; its socket is still there
+			if os.Remove(strings.TrimPrefix(os.Args[3], "unix://")) != nil {
+				os.Exit(92)
 			}
 		case "say":
 			_, _ = os.Stdout.Write(cmd.Arg)
@@ -226,6 +229,18 @@ func (p *peer) expect(want string) {
 			exited = nil // p ended before it: read what p still said
 		}
 	}
+}
+
+// nextSignal is the next signal p got.
+func (p *peer) nextSignal() string {
+	p.t.Helper()
+	for e := range p.events {
+		if s, ok := strings.CutPrefix(e, "signal "); ok {
+			return s
+		}
+	}
+	p.t.Fatalf("%s ended without a signal", p.Role)
+	return ""
 }
 
 func (p *peer) do(what, arg string) {

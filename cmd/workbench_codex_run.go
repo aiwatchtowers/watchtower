@@ -10,6 +10,9 @@ import (
 	"watchtower/internal/sessionhost"
 )
 
+// codexSocketDir is a seam: no test touches this Mac's real socket folder.
+var codexSocketDir = sessionhost.OwnSocketDir
+
 var workbenchCodexRunCmd = &cobra.Command{
 	Use:   "codex-run -- <codex> [args...]",
 	Short: "Run Codex in this terminal behind its app-server",
@@ -23,7 +26,7 @@ var workbenchCodexRunCmd = &cobra.Command{
 		if cmd.ArgsLenAtDash() != 0 || len(args) == 0 {
 			return usageError("usage: watchtower workbench %s", cmd.Use)
 		}
-		dir, err := sessionhost.OwnSocketDir()
+		dir, err := codexSocketDir()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err) // codexrun runs plain Codex then
 		}
