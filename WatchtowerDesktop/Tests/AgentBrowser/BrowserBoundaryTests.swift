@@ -180,7 +180,12 @@ final class BrowserBoundaryTests: XCTestCase {
         // process may be slow to start.
         var state = ""
         for _ in 0..<1000 where !["/video interactive", "/video complete"].contains(state) {
-            state = try await page.text("location.pathname + ' ' + document.readyState")
+            // A script the new page overtakes ends with an error, which is no answer yet.
+            do {
+                state = try await page.text("location.pathname + ' ' + document.readyState")
+            } catch {
+                state = "\(error)"
+            }
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertTrue(["/video interactive", "/video complete"].contains(state), state)

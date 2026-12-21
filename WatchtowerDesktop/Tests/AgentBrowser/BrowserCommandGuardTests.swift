@@ -847,11 +847,14 @@ final class BrowserCommandGuardTests: XCTestCase {
         _ = try await browser.read()
         let inner = try await browser.act("o2", "type", "some words")
         XCTAssertNil(inner.error, inner.line)
+        // The keys go in 32 + 17 parts, and the frame is gone from the second on. A wait of
+        // a second for each part would pass the budget; one wait in all does not come near it.
+        browser.host.commands.budget = { _ in .seconds(40) }
         let text = String(repeating: "pear ", count: 60)
-        let start = ContinuousClock.now
-        let answer = try await type(text, in: browser, atKey: [20: "inner.remove()"])
+        let answer = try await type(text, in: browser, atKey: [2: "inner.remove()"])
         XCTAssertNil(answer.error, answer.line)
-        XCTAssertLessThan(start.duration(to: .now), .seconds(8))
+        let frames = try await browser.text("document.querySelectorAll('iframe').length")
+        XCTAssertEqual(frames, "0", "the frame went while the text was typed")
         let value = try await browser.text("document.querySelector('input').value")
         XCTAssertEqual(value, text)
     }

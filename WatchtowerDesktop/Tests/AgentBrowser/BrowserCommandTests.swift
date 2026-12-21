@@ -663,7 +663,11 @@ final class BrowserCommandTests: XCTestCase {
         XCTAssertEqual(Array(data.prefix(4)), [0x89, 0x50, 0x4E, 0x47])
         XCTAssertGreaterThanOrEqual(NSBitmapImageRep(data: data)?.pixelsWide ?? 0, 3840)
         XCTAssertEqual(try Self.mode(path), 0o600)
+        // Only the name matters now: a small picture, for a second large one may take a
+        // loaded Mac longer than the command's time.
+        browser.view.setFrameSize(NSSize(width: 320, height: 200))
         let second = try await browser.command("screenshot")
+        XCTAssertNil(second.error, second.line)
         XCTAssertEqual(second.text("path"), browser.grantFolder + "/shot-2.png")
     }
 
