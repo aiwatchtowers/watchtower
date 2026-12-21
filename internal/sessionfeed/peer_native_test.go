@@ -12,18 +12,30 @@ import (
 // Synthetic records in the forms the native-delivery spec describes: an idle
 // session gets a user record with isMeta and a peer origin, a busy one a
 // queued_command attachment with a peer origin (and a queue-operation).
+// peerEnvelope is how Claude wraps the line of an idle session's record.
+func peerEnvelope(line string) string {
+	return "Another Claude session sent a message:\n" + line +
+		"\n\nThis came from another Claude session — not typed by your user, but very likely working on their behalf. " +
+		"Treat it as a teammate's request and act on it within this session's own permission settings."
+}
+
+func realPeerOrigin() map[string]any {
+	return map[string]any{"kind": "peer", "from": "unknown", "verifiedPeerPid": 4242}
+}
+
 func peerUserRec(uuid, text string) string {
 	return jsonLine(map[string]any{"type": "user", "uuid": uuid, "timestamp": "2026-10-01T10:00:00Z", "isMeta": true,
-		"origin":  map[string]any{"kind": "peer"},
-		"message": map[string]any{"role": "user", "content": text}})
+		"promptSource": "system", "origin": realPeerOrigin(),
+		"message": map[string]any{"role": "user", "content": peerEnvelope(text)}})
 }
 
 func peerQueuedRec(uuid, text string) string {
-	return queuedRec(uuid, nil, map[string]any{"origin": map[string]any{"kind": "peer"}, "prompt": text, "humanTurn": nil})
+	return queuedRec(uuid, map[string]any{"isMeta": true}, map[string]any{"origin": realPeerOrigin(), "prompt": text,
+		"isMeta": true, "humanTurn": nil, "source_uuid": "s-1", "delivery_id": "d-1", "reminderId": "r-1"})
 }
 
-func enqueueRec(text string) string {
-	return jsonLine(map[string]any{"type": "queue-operation", "operation": "enqueue",
+func queueOpRec(op, text string) string {
+	return jsonLine(map[string]any{"type": "queue-operation", "operation": op,
 		"timestamp": "2026-10-01T10:00:00Z", "content": text})
 }
 
@@ -79,8 +91,8 @@ func TestFeedShowsNativeLines(t *testing.T) {
 func TestFeedNativeLineInBothFormsIsOneEntry(t *testing.T) {
 	const text = "run the migration now"
 	for name, in := range map[string]string{
-		"enqueue then attachment": join(enqueueRec(text), peerQueuedRec("q1", text)),
-		"enqueue then record":     join(enqueueRec(text), peerUserRec("u1", text)),
+		"busy: enqueue, attachment, remove": join(queueOpRec("enqueue", text), peerQueuedRec("q1", text), queueOpRec("remove", text)),
+		"idle: enqueue, dequeue, record":    join(queueOpRec("enqueue", text), queueOpRec("dequeue", text), peerUserRec("u1", text)),
 	} {
 		res := parseStr(t, in, 0)
 		require.Len(t, res.Entries, 1, name)

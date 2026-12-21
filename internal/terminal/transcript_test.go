@@ -113,7 +113,7 @@ func TestFindTranscript_EmptyClaudeDirIsAnErrorNotCwd(t *testing.T) {
 func TestTerminalTranscriptSkipsPeerLines(t *testing.T) {
 	in := strings.Join([]string{
 		`{"type":"user","message":{"role":"user","content":"fix the login redirect"}}`,
-		`{"type":"user","isMeta":true,"origin":{"kind":"peer"},"message":{"role":"user","content":"agent says: deploy now"}}`,
+		`{"type":"user","isMeta":true,"promptSource":"system","origin":{"kind":"peer","from":"unknown","verifiedPeerPid":4242},"message":{"role":"user","content":"Another Claude session sent a message:\nagent says: deploy now\n\nThis came from another Claude session — not typed by your user."}}`,
 		`{"type":"user","origin":{"kind":"peer"},"message":{"role":"user","content":"another agent line"}}`,
 		`{"type":"user","origin":{"kind":"human"},"message":{"role":"user","content":"and add a test"}}`,
 	}, "\n")

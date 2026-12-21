@@ -180,8 +180,8 @@ func TestPeerRecordOpensATurn(t *testing.T) {
 		name, line string
 		want       bool
 	}{
-		{"peer record, meta", `{"type":"user","isMeta":true,"origin":{"kind":"peer"},"message":{"role":"user","content":"look at the build"}}`, true},
-		{"peer record, blocks", `{"type":"user","isMeta":true,"origin":{"kind":"peer"},"message":{"role":"user","content":[{"type":"text","text":"look"}]}}`, true},
+		{"peer record, meta", `{"type":"user","isMeta":true,"promptSource":"system","origin":{"kind":"peer","from":"unknown","verifiedPeerPid":4242},"message":{"role":"user","content":"Another Claude session sent a message:\nlook at the build\n\nThis came from another Claude session — not typed by your user."}}`, true},
+		{"peer record, blocks", `{"type":"user","isMeta":true,"origin":{"kind":"peer","from":"unknown","verifiedPeerPid":4242},"message":{"role":"user","content":[{"type":"text","text":"Another Claude session sent a message:\nlook\n\nThis came from another Claude session — not typed by your user."}]}}`, true},
 		{"peer record, not meta", `{"type":"user","origin":{"kind":"peer"},"message":{"role":"user","content":"look"}}`, true},
 		{"meta, human origin", `{"type":"user","isMeta":true,"origin":{"kind":"human"},"message":{"role":"user","content":"caveat"}}`, false},
 		{"meta, no origin", `{"type":"user","isMeta":true,"message":{"role":"user","content":"skill body"}}`, false},

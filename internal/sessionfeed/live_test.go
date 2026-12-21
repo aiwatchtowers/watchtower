@@ -211,7 +211,7 @@ func TestLiveTurnResetsOnAPeerRecord(t *testing.T) {
 	require.NotNil(t, live.Latest)
 	f, err := os.OpenFile(c.Path, os.O_APPEND|os.O_WRONLY, 0600)
 	require.NoError(t, err)
-	_, err = f.WriteString(`{"type":"user","isMeta":true,"origin":{"kind":"peer"},"timestamp":"2026-11-02T12:00:01Z","message":{"role":"user","content":"look at the build"}}` + "\n")
+	_, err = f.WriteString(`{"type":"user","isMeta":true,"promptSource":"system","origin":{"kind":"peer","from":"unknown","verifiedPeerPid":4242},"timestamp":"2026-11-02T12:00:01Z","message":{"role":"user","content":"Another Claude session sent a message:\nlook at the build\n\nThis came from another Claude session — not typed by your user."}}` + "\n")
 	require.NoError(t, err)
 	require.NoError(t, f.Close())
 	next, err := LiveOf(c, false, liveNow)
