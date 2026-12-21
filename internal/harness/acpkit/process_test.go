@@ -206,7 +206,7 @@ func TestACPKitCancelledCall(t *testing.T) {
 			t.Errorf("%d cancelled calls are kept", len(c.asked))
 		}
 		select {
-		case <-c.ending:
+		case <-c.ending.Done():
 			t.Error("the cancel ended the connection")
 		default:
 		}
@@ -457,12 +457,13 @@ func TestACPKitRespelledID(t *testing.T) {
 			t.Errorf("error = %v, want the agent's own", err)
 		}
 	})
-	for raw, want := range map[string]string{"20": "20", "20.0": "20", "2e1": "20", "2E+1": "20", "200e-1": "20", "0.2e2": "20", "1": "1", "10e-1": "1"} {
+	for raw, want := range map[string]string{"20": "20", "20.0": "20", "2e1": "20", "2E+1": "20", "200e-1": "20", "0.2e2": "20", "1": "1", "10e-1": "1",
+		"-0": "0", "0.0": "0", "0e3": "0", "-0.00e-7": "0", "0e99999999999999999999": "0", "-2.0": "-2", "-20e-1": "-2", "-02": "-2"} {
 		if idKey(raw) != idKey(want) {
 			t.Errorf("%s is not %s", raw, want)
 		}
 	}
-	for _, raw := range []string{"2", "200", "-20", "20.5", `"20"`, "2e99999999999999999999"} {
+	for _, raw := range []string{"2", "200", "-20", "20.5", `"20"`, "2e99999999999999999999", "0"} {
 		if idKey(raw) == idKey("20") {
 			t.Errorf("%s is 20", raw)
 		}

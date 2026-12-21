@@ -64,6 +64,13 @@ type turn struct {
 	more   chan struct{} // has a token while there is something in queue
 	open   bool
 	late   bool // ctx was over when the answer came
+	told   bool // session/cancel is on its way
+
+	// asking is what the gate's ctx of each permission request comes from. It
+	// ends with ctx, the answer, Prompt or the connection.
+	asking   context.Context //nolint:containedctx // see above
+	unasking context.CancelFunc
+	calls    map[string]*permission // by call id, the first request about it, until the last one is answered
 }
 
 // unread is one update and the size of its line.
@@ -105,7 +112,10 @@ func (s *Session) Prompt(ctx context.Context, blocks []ContentBlock, out chan<- 
 	if err != nil {
 		return Result{}, err
 	}
-	t := &turn{ctx: ctx, more: make(chan struct{}, 1)}
+	t := &turn{ctx: ctx, more: make(chan struct{}, 1), calls: map[string]*permission{}}
+	t.asking, t.unasking = context.WithCancel(c.ending) //nolint:gosec // G118: the defer below calls it
+	defer t.unasking()
+	defer context.AfterFunc(ctx, t.unasking)()
 	if !c.beginTurn(s.ID, t) {
 		return Result{}, ErrBusy
 	}
@@ -181,7 +191,7 @@ func (s *Session) Prompt(ctx context.Context, blocks []ContentBlock, out chan<- 
 			answered := c.hasAnswer(p)
 			if !answered {
 				canceling = make(chan struct{})
-				go c.cancelTurn(context.WithoutCancel(ctx), s.ID, p, returned, canceling)
+				go c.cancelTurn(s.ID, p, returned, canceling)
 			}
 			if !answered || !isClosed(p.written) {
 				agentWait = c.after(c.grace)
@@ -249,15 +259,28 @@ func (c *Conn) readAnswer(raw json.RawMessage, res *Result) error {
 
 // cancelTurn tells the agent, behind the prompt itself: before it the cancel
 // would be lost. Prompt waits for its end, so it never hits the next turn.
-func (c *Conn) cancelTurn(ctx context.Context, id string, p *pending, returned <-chan struct{}, sent chan<- struct{}) {
+func (c *Conn) cancelTurn(id string, p *pending, returned <-chan struct{}, sent chan<- struct{}) {
 	defer close(sent)
 	select {
 	case <-p.written:
 	case <-returned:
 		return
 	}
-	// It fails when the agent is gone, which the request reports.
-	_ = c.rpc.SendNotification(ctx, acp.AgentMethodSessionCancel, acp.CancelNotification{SessionId: acp.SessionId(id)})
+	c.writing.Lock()
+	defer c.writing.Unlock()
+	c.tell(id, p.turn)
+}
+
+// tell writes session/cancel, once, to an agent that has not answered; the
+// caller holds writing, so a turn that is open has its prompt written.
+func (c *Conn) tell(id string, t *turn) {
+	c.mu.Lock()
+	tell := t.open && !t.told
+	t.told = t.told || tell
+	c.mu.Unlock()
+	if tell {
+		c.send(map[string]any{"method": acp.AgentMethodSessionCancel, "params": acp.CancelNotification{SessionId: acp.SessionId(id)}})
+	}
 }
 
 // Ignored counts the session updates nobody could use, over the life of the
@@ -296,13 +319,36 @@ func (c *Conn) claim(params json.RawMessage, size int) error {
 		c.ignored.Add(1)
 		return nil
 	}
-	if t.unread+size > c.maxUnread {
-		return fmt.Errorf("the acp agent is more than %d bytes of updates ahead of their reader", c.maxUnread)
+	return c.enqueue(t, p.Update, size)
+}
+
+// enqueue leaves an update for the Prompt of t; the caller holds the lock.
+func (c *Conn) enqueue(t *turn, update json.RawMessage, size int) error {
+	if err := c.tooFar(t.unread + size); err != nil {
+		return err
 	}
 	t.unread += size
-	t.queue = append(t.queue, unread{p.Update, size})
+	t.queue = append(t.queue, unread{update, size})
 	t.signal()
 	return nil
+}
+
+// tooFar is the error of an agent that has too much in memory: size bytes of
+// updates and all its open requests; the caller holds the lock.
+func (c *Conn) tooFar(size int) error {
+	if size+c.held > c.maxUnread {
+		return fmt.Errorf("the acp agent is ahead by more than %d bytes of unread updates and open requests", c.maxUnread)
+	}
+	return nil
+}
+
+// backlog is the most unread bytes of a turn; the caller holds the lock.
+func (c *Conn) backlog() int {
+	most := 0
+	for _, t := range c.turns {
+		most = max(most, t.unread)
+	}
+	return most
 }
 
 // signal leaves the token in more; the caller holds the lock.
