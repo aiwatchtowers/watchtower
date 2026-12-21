@@ -69,11 +69,15 @@ change beyond its capability row.
    --row N` (the Desktop's starts) both call it for a start and a resume,
    under the row's lock (`<workspace>/sessions/<row>/prepare.lock`), and the
    entries it returns join the process's environment, never its command
-   line. A refused prepare starts nothing and leaves the row as it was. The
-   daemon's start removes the folders of deleted rows
-   (`sessionstart.SweepSessionDirs`). Until its hooks map tool calls for the
-   guard, the module sets `Caps.Unguarded` and Watchman takes none of its
-   sessions.
+   line. A refused prepare starts nothing: the row keeps its id and gets
+   the refusal as its `agent_error`. A Go path that deletes a row removes
+   its folder right after the delete commits
+   (`sessionstart.RemoveSessionDirs`); the daemon sweeps the folders of
+   deleted rows at its start and every 10 minutes
+   (`sessionstart.SweepSessionDirs`), which covers the Desktop's deletes. A
+   running session's folder is never removed. Until its hooks map tool
+   calls for the guard, the module sets `Caps.Unguarded`: Watchman takes
+   none of its sessions and refuses to start one (`agent_unguarded`).
 6. **Schema**: nothing. Since migration 00232 `terminal_sessions.kind`
    names no agent; the kind validator that `internal/harness/all` installs
    (`db.ValidateKind`) admits every registered module with a session and
