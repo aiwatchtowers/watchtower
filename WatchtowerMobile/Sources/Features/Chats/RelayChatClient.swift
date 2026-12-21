@@ -101,6 +101,8 @@ final class RelayChatClient: ChatClient {
         let conversation: Int64
         let continuation: AsyncStream<ChatFeedUpdate>.Continuation
         var shown: ChatFeed?
+        /// `shown` came from this phone's own copy: the Mac's record answers the opening also when it is the same.
+        var isHeldCopy = false
         var gone = false
     }
 
@@ -229,10 +231,12 @@ final class RelayChatClient: ChatClient {
     private func startFeed(_ id: UUID, _ conversation: Int64, _ continuation: AsyncStream<ChatFeedUpdate>.Continuation) {
         guard ended.remove(id) == nil else { return }
         var watch = FeedWatch(conversation: conversation, continuation: continuation)
-        if let first = snapshot.feeds[conversation]?.feed ?? replicaFeed(conversation) ?? heldFeed(conversation) {
+        let known = snapshot.feeds[conversation]?.feed ?? replicaFeed(conversation)
+        if let first = known ?? heldFeed(conversation) {
             // Each source here was kept before this opening: it judges no search hit (`ChatFeedStore.isKeptCopy`).
             continuation.yield(.keptCopy(first))
             watch.shown = first
+            watch.isHeldCopy = known == nil
         }
         feedWatches[id] = watch
         do {
@@ -323,8 +327,10 @@ final class RelayChatClient: ChatClient {
                 watch.gone = true
                 watch.shown = nil
                 watch.continuation.yield(.gone)
-            } else if let feed = snapshot.feeds[watch.conversation]?.feed, feed != watch.shown {
+            } else if let feed = snapshot.feeds[watch.conversation]?.feed,
+                      feed != watch.shown || watch.isHeldCopy {
                 watch.gone = false
+                watch.isHeldCopy = false
                 watch.shown = feed
                 watch.continuation.yield(.snapshot(feed))
             }

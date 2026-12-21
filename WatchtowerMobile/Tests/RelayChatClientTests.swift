@@ -395,6 +395,23 @@ final class RelayChatClientTests: XCTestCase {
         XCTAssertFalse(store.isKeptCopy)
     }
 
+    /// The Mac's record says the same as the copy: it still answers, so a search hit missing from both stops waiting.
+    func testARecordEqualToTheKeptCopyStillAnswers() async throws {
+        let copy = try ChatOfflineCopy(path: nil)
+        try copy.saveFeed(conversationID: 3, payload: try Self.feedPayload(3, texts: ["Kept"]))
+        let center = center(copy: copy)
+        let client = center.client
+        client.setGate(Self.ready)
+        let (store, task) = watch(client, 3)
+        defer { task.cancel() }
+        try await pollBounded({ store.feed != nil }, "the kept copy")
+        XCTAssertTrue(store.isKeptCopy)
+        var snapshot = center.snapshot
+        snapshot.feeds[3] = try Self.entry(3, texts: ["Kept"])
+        center.apply(snapshot)
+        try await pollBounded({ !store.isKeptCopy }, "the Mac's equal record")
+    }
+
     /// Offline, a page is refused `unreachable` like any op on the relay (`testRelayOpsContract`); the model, which
     /// knows it is offline, waits for the reconnect instead of giving the hit up.
     func testAPageRefusedOfflineIsNotAFailure() async throws {
