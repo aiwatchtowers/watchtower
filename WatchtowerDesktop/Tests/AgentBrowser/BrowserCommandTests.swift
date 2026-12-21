@@ -253,7 +253,8 @@ final class BrowserCommandTests: XCTestCase {
         XCTAssertTrue(text.contains("[blocked frame: other.example.net]"), text)
         XCTAssertTrue(text.contains("[frame: frames.allowed.example.com]\nInner text"), text)
         XCTAssertTrue(text.contains("[frame: allowed.example.com]\nSame text"), text)
-        browser.assertNotContacted()
+        // A frame of another site loads (D1); the agent still does not see into it.
+        await eventually("the foreign frame was asked for") { browser.proxy.requests.contains("GET other.example.net/ad") }
 
         // A ref is given only where an action can reach.
         let outline = try await browser.read()
