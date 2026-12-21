@@ -22,7 +22,7 @@ text: Ask the chat to change one part of an artifact; **Open** on the "Updated" 
 area: assistant
 level: next
 kind: tip
-since: next
+since: 0.35.0
 action: nav:chat
 -->
 
