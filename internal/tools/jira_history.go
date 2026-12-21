@@ -292,7 +292,7 @@ type jiraTimeInStatusArgs struct {
 	IncludeLinked *bool    `json:"include_linked,omitempty" jsonschema:"also count issues they link to, on any board (default true)"`
 	Assignee      string   `json:"assignee,omitempty" jsonschema:"only this assignee: Jira account id or a case-insensitive part of the display name"`
 	Statuses      []string `json:"statuses,omitempty" jsonschema:"only these exact status names, e.g. [\"In Progress\",\"Code Review\"]"`
-	IncludeDone   bool     `json:"include_done,omitempty" jsonschema:"keep done-category statuses (left out unless named in statuses)"`
+	IncludeDone   bool     `json:"include_done,omitempty" jsonschema:"keep done-category statuses too; ignored when statuses is given (that list decides)"`
 	Since         string   `json:"since,omitempty" jsonschema:"period start, YYYY-MM-DD or RFC3339 (default 30 days before until)"`
 	Until         string   `json:"until,omitempty" jsonschema:"period end, YYYY-MM-DD (inclusive day) or RFC3339 (default now)"`
 	AccountID     int64    `json:"account_id,omitempty" jsonschema:"connected Jira account id (default: every account)"`

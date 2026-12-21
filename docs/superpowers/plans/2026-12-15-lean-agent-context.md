@@ -121,9 +121,9 @@ Steps:
 1. `workbench.md`: a "Lean core and the guide" part covering the topics, the trigger lines, `workbench_guide`, pack v30, and why MCP and not extra files.
 2. Inventory: a dated note on the new read tool and pack v30, saying no guard was relaxed or renamed.
 3. Measurement table for the PR body: core, flow and `tools/list` description chars, before and after.
-4. The manual check from the spec, after the release (it needs the released binary): one workbench session on the new core runs `/compact`, files a spec review and finishes. Its JSONL transcript must show `workbench_guide` reads before `finish_session` and after the findings line (`agent_log_events` keeps the findings line as a bare `owner_turn`, `get_agent_session` has totals only). A follow-up target tracks it; the result goes into the done summary of #3123.
+4. The manual check from the spec, after the release (it needs the released binary): one workbench session on the new core runs `/compact`, files a spec review and finishes. Its JSONL transcript must show `load_skill` calls with a `section` before `finish_session` and after the findings line (`agent_log_events` keeps the findings line as a bare `owner_turn`, `get_agent_session` has totals only). A follow-up target tracks it; the result goes into the done summary of #3123.
 5. After the release, the behaviour check. It compares the week before with the week after through `get_agent_report` and the `agent_log_events` rows of root workbench sessions, on four numbers:
-   1. `workbench_guide` calls per topic (`target` = `topic:<name>`, Task 1 step 6) and per session.
+   1. `load_skill` calls with a `section`, per section and per session, read from the session transcripts (the analytics rows do not keep the section).
    2. `finish_session` refusals (`outcome = error`) per finished session.
    3. ask-guard Stop bounces per session.
    4. `ask_owner` refusals for review order or loop timing.

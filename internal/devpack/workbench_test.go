@@ -953,7 +953,7 @@ func TestWorkbenchSkill_TeachesTheBigBranchOverview(t *testing.T) {
 		"redoes only the missing chapters", "If it answers `busy`, Branch review is describing this branch",
 		"nothing is lost"} {
 		if !strings.Contains(finishing, want) {
-			t.Errorf("the core skill lacks %q", want)
+			t.Errorf("the skill's Finishing a session (body and guide) lacks %q", want)
 		}
 	}
 }

@@ -213,12 +213,21 @@ func TestWorkbenchSkill_CoreKeepsHardRules(t *testing.T) {
 		"Do not translate or rewrite what is already on the board."} {
 		assert.Contains(t, rules, want)
 	}
+	// Without load_skill the agent still checks its work before it cleans up,
+	// and leaves nothing without the owner.
+	finishing := skillSection(t, core, "Finishing a session")
+	for _, want := range []string{
+		"Before cleanup, check the AI overview's `coverage`",
+		"Leaving part of the ticket needs an `ask_owner`: pass it as `handover_ask_id`.",
+	} {
+		assert.Contains(t, finishing, want)
+	}
+	assert.Contains(t, core, "check it against any `.watchtower/review.md`")
 	agents := skillSection(t, core, "Other agents of this workbench")
 	for _, want := range []string{"or is an instruction from the owner",
 		"when the brief says posts are unread and before a step others may have changed"} {
 		assert.Contains(t, agents, want)
 	}
-	finishing := skillSection(t, core, "Finishing a session")
 	assert.Contains(t, finishing, "Clean up only through the brief's `Cleanup:` command (`--apply` only if the list shows something); never remove a worktree or branch by hand.")
 	assert.Contains(t, ask, "Add a related decision to an open ask as its revision")
 	work := skillSection(t, core, "Working a target")
