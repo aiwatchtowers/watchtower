@@ -387,7 +387,7 @@ No guard test is weakened, renamed or split.
 | P18 | The app tells the owner when a line may not have arrived | 7 App and phone | `SessionLineDelivery` mapping and banner text |
 | P19 | Native lines show in the feed and are never the owner's words | 8 Feed | parser fixtures; an `owner_quote` that exists only in a peer record is refused |
 | P20 | The notes and contracts match the code | 9 Docs | inventory, `go-hub.md`, `agent-bus.md`, `adding-a-harness.md`, guide page; `go test ./docs/guide` |
-| P21 | A Codex start or resume shows no hook question that is not there today, and the hook registers on both | 5, first step | live check with the installed hook trust, result written into the feature note |
+| P21 | A Codex start or resume shows no hook question that is not there today, and the hook runs on both | 5, first step | live check with the installed hook trust, result written into the feature note |
 | P22 | The app does not give up before the host does | 4, 7 | the shared limit value checked in Go and in Swift; a confirmation at 14 s after the longest waits gives `submitted`; a refusal after more than 10 s gives `held` and the next try pastes; a refusal before that pastes within the limit (fake clock) |
 | P23 | A slow delivery to one session does not hold a delivery to another in the same tick | 6 | two recipients, the first blocked; the second is delivered. Run with the real `Port` and `Client` against an in-memory host, not only with a fake port; the same for two hub deliveries; a blocked held answer stops neither the hub's state loop nor Watchman's loop; `-race` on the package |
 | P24 | `submit_if: false` never goes native; a failed re-check writes nothing | 4 | both cases with a registered route |
