@@ -47,20 +47,9 @@ final class ChatReaderSignalsPhoneTests: WatchmanBranchHarness {
 
     func testAnOwnSendInTuneGoesToTheEnd() async throws {
         let center = ChatFixture.center(recorder, sleeper: sleeper)
-        let session = center.tuneSession(folderID: 7, deviceID: Self.phone)
-        let inputs = ChatFixture.inputs(heartbeat: Self.tuneHeartbeat, grant: ChatFixture.grant(chat: true, device: Self.phone))
-        session.setVisible(true)
-        session.follow(inputs)
-        addTeardownBlock { @MainActor in session.setVisible(false) }
-        let started = { self.recorder.sent.firstIndex { $0.kind == .tuneStart } }
-        try await pollBounded({ started() != nil }, "tune_start sent")
-        let index = try XCTUnwrap(started()) + 1
-        center.receiveApplied(applied(index, .tuneStart, ["conversation_id": .integer(Self.chat)]))
-        try await pollBounded { session.conversation.conversationID == Self.chat && session.conversation.reachability == .connected }
-        publish(center, Self.record(branches: false, messages: Self.long))
-        try await pollBounded({ session.conversation.messages.count == Self.long.count }, "the record shows")
+        let session = try await openedTune(center, Self.record(branches: false, messages: Self.long))
 
-        try await ownSendGoesToTheEnd(session, center, inputs)
+        try await ownSendGoesToTheEnd(session, center, Self.tuneInputs)
     }
 
     func testAnOwnSendInWatchmanGoesToTheEnd() async throws {
@@ -96,13 +85,6 @@ final class ChatReaderSignalsPhoneTests: WatchmanBranchHarness {
         ChatFixture.message(id, id.isMultiple(of: 2) ? "assistant" : "user",
                             "Message \(id). " + String(repeating: "A sentence of the conversation. ", count: 6))
     }
-
-    private static let tuneHeartbeat = HeartbeatPayload(
-        updatedAt: ChatFixture.now, appVersion: "1.0", hubID: "hub", macName: "Acme Mac", flavor: .default,
-        lastPublishAt: nil, lastRelayAt: nil, relayBacklog: 0, accounts: [],
-        enabledAt: ChatFixture.now, ownerUser: "", sharing: .none, hubKind: nil,
-        capabilities: HeartbeatCapabilities(chat: "on", inboxTune: "on")
-    )
 
     /// The view in a key window; its feed is the scroll view with the tallest content, never the composer's field.
     private func open(_ view: some View) async throws -> UIScrollView {

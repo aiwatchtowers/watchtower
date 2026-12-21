@@ -26,7 +26,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
     private struct Feed: View {
         let source: Source
         var body: some View {
-            BubbleFeed {
+            BubbleFeed(readingPlace: nil, isInSight: true, reader: .none, rows: [], onPlaceReached: {}, items: {
                 ForEach(source.ids.reversed(), id: \.self) { id in
                     Text("Row \(id) " + String(repeating: "word ", count: source.words[id] ?? (id % 9) * 8))
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -34,7 +34,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
                         .bottomUpItem()
                 }
                 if source.ids.isEmpty { Text("Asking your Mac…").bottomUpItem() }
-            }
+            })
             .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: source.barHeight) }
             .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: source.composerHeight) }
         }
@@ -677,7 +677,7 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
     private struct MeasuredEntryFeed: View {
         let source: EntrySource
         var body: some View {
-            BubbleFeed {
+            BubbleFeed(readingPlace: nil, isInSight: true, reader: .none, rows: [], onPlaceReached: {}, items: {
                 if source.card > 0 {
                     Color.blue.frame(height: source.card).modifier(Measured(id: "card", source: source)).bottomUpItem()
                 }
@@ -686,17 +686,17 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
                         .modifier(Measured(id: entry.id, source: source))
                         .bottomUpItem(name: entry.id)
                 }
-            }
+            })
         }
     }
 
     private struct EntryFeed: View {
         let source: EntrySource
         var body: some View {
-            BubbleFeed {
+            BubbleFeed(readingPlace: nil, isInSight: true, reader: .none, rows: [], onPlaceReached: {}, items: {
                 WorkchatEntryRow.feedItems(source.entries) {}
                 ChatBubble(role: .watchtower, text: source.earlier).bottomUpItem()
-            }
+            })
         }
     }
 
@@ -725,6 +725,51 @@ final class BottomAnchoredScrollPhoneTests: XCTestCase {
         let source = Source()
         source.ids = Array(1...200)
         XCTAssertFalse(try open(source).scrollsToTop)
+    }
+
+    @Observable final class Cover {
+        var path: [Int] = []
+    }
+
+    private struct CoveredFeed: View {
+        let source: Source
+        @Bindable var cover: Cover
+        var body: some View {
+            NavigationStack(path: $cover.path) {
+                Feed(source: source).navigationDestination(for: Int.self) { _ in Color.red }
+            }
+        }
+    }
+
+    /// A pushed screen covers the feed and its newest row grows once: the rows the reader sees are where they were
+    /// when the screen is popped, the first time and the next.
+    func testACoveredFeedHoldsItsTextFromTheFirstGrowth() throws {
+        let animated = UIView.areAnimationsEnabled
+        UIView.setAnimationsEnabled(false)
+        defer { UIView.setAnimationsEnabled(animated) }
+        let (source, cover) = (Source(), Cover())
+        source.ids = Array(1...60)
+        let scroll = try open(CoveredFeed(source: source, cover: cover))
+        let window = try XCTUnwrap(scroll.window)
+        scrollUp(scroll, to: 100)
+        for words in [120, 250] {
+            let offset = scroll.contentOffset.y
+            let view = try visible(source, scroll)
+            let before = source.frames.filter { $0.key != 60 && $0.value.intersects(view) }
+            XCTAssertGreaterThan(before.count, 3)
+            cover.path = [1]
+            turn()
+            XCTAssertNil(scroll.window, "the screen covers the feed")
+            source.words[60] = words
+            turn()
+            cover.path = []
+            turn()
+            XCTAssertTrue(scroll.window === window, "the feed is back")
+            XCTAssertGreaterThan(scroll.contentOffset.y, offset + 100, "the newest row grew under the reader")
+            for (id, frame) in before {
+                XCTAssertEqual(try XCTUnwrap(source.frames[id]).minY, frame.minY, accuracy: 1, "row \(id), \(words) words")
+            }
+        }
     }
 
     /// Which way the offset grows toward older rows.

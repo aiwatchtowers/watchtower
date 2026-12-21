@@ -1,3 +1,4 @@
+import ChatUI
 import GRDB
 import os
 import WatchtowerKit
@@ -115,6 +116,35 @@ final class SessionChatTimingTests: XCTestCase {
         model.disappeared()
         XCTAssertEqual(timings.last, timing)
         sleeps.releaseAll()
+    }
+
+    /// Its newest bubble never comes on screen: the reader's place does.
+    func testAChatOpenedAtAPlaceEndsItsMeasurementThere() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        let entries: [[String: Any]] = (1...100).map { id in
+            ["id": "e\(id)", "kind": "agent", "at": 1_000, "text": "Entry \(id). " + String(repeating: "A sentence. ", count: 20)]
+        }
+        let json: [String: Any] = ["session_id": 10, "live": true, "entries_more": 0, "entries": entries]
+        try await demo.hub.save([DemoSeed.record(kind: .sessionChat, id: 10, json: json, modifiedAt: now)])
+        try await demo.sync()
+        let root = try await WorkbenchHostedDemo.root(self)
+        let env = root.env
+        let places = ChatReadingPlaceStore(defaults: try makeDefaults(), scope: "hub")
+        places.keep(ChatReadingPlaceRecord(item: "e30", hidden: 0, newest: "e99", atEnd: false, savedAt: now), for: "session:10")
+        let timings = SessionChatOpenTimings()
+        let ticks: () -> AsyncStream<Void> = { AsyncStream { _ in } }
+        let requester = SessionChatRequester(ticks: ticks, timings: timings, send: { _ in }) // swiftlint:disable:this trailing_closure
+        let host = HostedStack(
+            WorkchatView(replica: env.workbenchReplica, sessionID: 10, store: demo.store, requester: requester, readingPlaces: places)
+                .environment(\.scenePhase, .active),
+            env: env, linking: root.linking)
+        defer { host.close() }
+        let end = Date().addingTimeInterval(10)
+        while timings.last == nil, Date() < end {
+            _ = host.pump { timings.last != nil }
+            await Task.yield()
+        }
+        XCTAssertNotNil(try XCTUnwrap(timings.last, "the measurement never ended").firstFrameMs)
     }
 
     func testClosingBeforeTheRecordIsAbandoned() async throws {

@@ -9,8 +9,25 @@ final class ChatFeedPlace {
     /// What a feed with a place watches.
     struct Shown: Equatable {
         struct Message: Equatable {
-            let id: Int64
+            /// Nil for a row with a name of its own.
+            let id: Int64?
             let writtenAt: Date?
+            private let ownName: String?
+
+            init(id: Int64, writtenAt: Date?) {
+                self.id = id
+                self.writtenAt = writtenAt
+                ownName = nil
+            }
+
+            init(name: String, writtenAt: Date?) {
+                id = nil
+                self.writtenAt = writtenAt
+                ownName = name
+            }
+
+            /// Made only when it is read: a feed compares its messages on every update.
+            var name: String { ownName ?? id.map(ChatFeedLayout.rowID) ?? "" }
         }
 
         let key: String
@@ -106,6 +123,8 @@ final class ChatFeedPlace {
            old?.messages == new.messages, old?.liveReplyName == new.liveReplyName {
             keeper.captureWaiting()
         }
+        // The iPhone mounts a covered feed again on the way back, a moment before it is in sight: it stands where it did.
+        let wasShown = shown?.key == new.key && shown?.store == new.store
         self.place = place
         note(new)
         shown = new
@@ -117,7 +136,7 @@ final class ChatFeedPlace {
             landingOn = nil
             // A covered pane does not move; the next return decides afresh.
             scroll.stopLanding()
-            guard isNewChat else { return .nothing }
+            guard isNewChat, !wasShown else { return .nothing }
             keeper.show(place)
             return .end
         }
@@ -269,16 +288,14 @@ final class ChatFeedPlace {
     }
 
     private func note(_ new: Shown) {
-        content.names = Set(new.messages.map { ChatFeedLayout.rowID($0.id) })
+        content.names = Set(new.messages.map(\.name))
         if let name = new.liveReplyName { content.names.insert(name) }
-        content.newest = new.liveReplyName ?? new.messages.last.map { ChatFeedLayout.rowID($0.id) }
+        content.newest = new.liveReplyName ?? new.messages.last?.name
         content.isTurnRunning = new.isTurnRunning
     }
 
     private func input(_ new: Shown, at now: Date) -> ChatPlaceRestore.Input {
-        var rows = new.messages.map {
-            ChatPlaceRestore.Row(name: ChatFeedLayout.rowID($0.id), id: $0.id, writtenAt: $0.writtenAt)
-        }
+        var rows = new.messages.map { ChatPlaceRestore.Row(name: $0.name, id: $0.id, writtenAt: $0.writtenAt) }
         if let name = new.liveReplyName, !rows.contains(where: { $0.name == name }) {
             rows.append(.init(name: name, id: nil, writtenAt: now))
         }

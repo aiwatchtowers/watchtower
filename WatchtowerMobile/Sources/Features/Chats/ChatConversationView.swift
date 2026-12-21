@@ -108,12 +108,16 @@ struct ChatConversationView: View {
     private func screen(inputs: ChatsGateInputs) -> some View {
         let gate = ChatsGateModel(inputs)
         let hold = center.hold(conversation.conversationID, composerSending: composer.isSending, host: inputs.host)
-        ChatUI.ChatConversationView(
-            conversation: conversation, composer: composer, partActions: partActions(inputs),
-            attachButton: AnyView(ImageAddMenu(remaining: imageRoom, allowsFiles: true, cameraShown: $camera, onPick: add)),
-            onPasteData: { data, name in attach(data: data, fileName: name) },
-            composerFiles: draftFiles, focusMessageID: route.messageID, routing: routing
-        )
+        ChatScreenSight { isInSight in
+            ChatUI.ChatConversationView(
+                conversation: conversation, composer: composer, partActions: partActions(inputs),
+                attachButton: AnyView(ImageAddMenu(remaining: imageRoom, allowsFiles: true, cameraShown: $camera, onPick: add)),
+                onPasteData: { data, name in attach(data: data, fileName: name) },
+                composerFiles: draftFiles, focusMessageID: route.messageID, routing: routing,
+                readingPlace: conversation.conversationID.flatMap { center.readingPlace(ChatReadingPlaceKey.conversation($0)) },
+                isInSight: isInSight
+            )
+        }
         .environment(\.chatUIStyle, Self.style)
         .environment(\.chatHostText, .phone(inputs.heartbeat?.macName ?? ""))
         .overlay(alignment: .center) {

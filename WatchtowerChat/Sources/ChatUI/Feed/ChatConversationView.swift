@@ -13,6 +13,10 @@ public struct ChatConversationView: View {
     var composerFiles: ChatComposerShellFiles?
     var focusMessageID: Int64?
     var routing: ChatRoutingModel?
+    var readingPlace: ChatReadingPlace?
+    var isInSight = true
+    /// The message to show first was handed to the conversation. A screen that comes back shows its reading place.
+    @State private var tookFocus = false
 
     public init(
         conversation: ChatConversationModel,
@@ -26,7 +30,7 @@ public struct ChatConversationView: View {
 
     /// With the shell's attach button and pasted files (the phone's + and pasted images), the shell's own files in the
     /// composer's chips (`ChatComposerView.shellFiles`), a message to show first (a search hit: the feed pages back to
-    /// it and scrolls to it) and the routing pill.
+    /// it and scrolls to it), the routing pill, where the reader left the chat and whether the screen can be seen.
     public init(
         conversation: ChatConversationModel,
         composer: ChatComposerModel,
@@ -35,7 +39,9 @@ public struct ChatConversationView: View {
         onPasteData: ((Data, String) async -> Bool)?,
         composerFiles: ChatComposerShellFiles?,
         focusMessageID: Int64?,
-        routing: ChatRoutingModel? = nil
+        routing: ChatRoutingModel? = nil,
+        readingPlace: ChatReadingPlace? = nil,
+        isInSight: Bool = true
     ) {
         self.conversation = conversation
         self.composer = composer
@@ -45,6 +51,8 @@ public struct ChatConversationView: View {
         self.composerFiles = composerFiles
         self.focusMessageID = focusMessageID
         self.routing = routing
+        self.readingPlace = readingPlace
+        self.isInSight = isInSight
     }
 
     /// Where the phone's chat field keeps its chips across a rebuild (#2833 D8).
@@ -60,7 +68,8 @@ public struct ChatConversationView: View {
                              shellFiles: composerFiles)
         }
         .onAppear {
-            if let focusMessageID { conversation.focusMessageID = focusMessageID }
+            if let focusMessageID, !tookFocus { conversation.focusMessageID = focusMessageID }
+            tookFocus = true
             conversation.start()
         }
         .task(id: conversation.focusKey) { await conversation.followFocus() }
@@ -69,7 +78,14 @@ public struct ChatConversationView: View {
     }
 
     private var feedContext: ChatFeedContext {
-        conversation.feedContext(composer: composer, partActions: partActions)
+        var context = conversation.feedContext(composer: composer, partActions: partActions)
+        context.readingPlace = readingPlace
+        context.isInSight = isInSight
+        // A hit chosen since then is not this one.
+        context.onFocusApplied = { [conversation, focus = context.focusMessageID] in
+            if conversation.focusMessageID == focus { conversation.focusMessageID = nil }
+        }
+        return context
     }
 }
 

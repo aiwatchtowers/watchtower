@@ -4,13 +4,15 @@ import ObjectiveC
 import QuartzCore
 import SwiftUI
 import UIKit
+import WatchtowerKit
+import WatchtowerSync
 import XCTest
 @testable import WatchtowerMobile
 
 /// A chat opens on the phone at the place where its reader left it, over a real UIScrollView and a real store. SwiftUI
 /// may land the jump there some layouts after it was asked to: until then nothing is kept.
 @MainActor
-final class ChatReadingPlacePhoneTests: XCTestCase {
+final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
     /// The place's clock, moved by hand; the landing itself takes real time.
     @MainActor private final class Clock {
         private struct Job {
@@ -95,8 +97,8 @@ final class ChatReadingPlacePhoneTests: XCTestCase {
     }
 
     /// The window as it is at its first frame.
-    private func open(_ source: Source) throws -> UIScrollView {
-        source.messages = Self.messages
+    private func open(_ source: Source, _ messages: [ChatFeed.Message] = messages) throws -> UIScrollView {
+        source.messages = messages
         let view = Chat(source: source, place: ChatReadingPlace(key: "a", store: store),
                         clock: ChatPlaceClock(schedule: clock.schedule) { [clock] in clock.date })
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
@@ -109,6 +111,7 @@ final class ChatReadingPlacePhoneTests: XCTestCase {
             window.rootViewController = nil
         }
         window.layoutIfNeeded()
+        feed = Self.feeds(in: window).first
         return try XCTUnwrap(Self.scrollView(in: window))
     }
 
@@ -273,5 +276,528 @@ final class ChatReadingPlacePhoneTests: XCTestCase {
         XCTAssertEqual(scroll.bounds.height, 200)
         XCTAssertGreaterThan(changes, 0)
         XCTAssertEqual(steps, 0, "not the reader's scroll")
+    }
+
+    // MARK: - The feed and its screens
+
+    /// The feed on screen, kept while a screen covers it.
+    private var feed: BottomUpPlace!
+
+    private static func feeds(in view: UIView) -> [BottomUpPlace] {
+        ((view as? BottomUpScrollFinder.Probe)?.place).map { [$0] } ?? view.subviews.flatMap(feeds(in:))
+    }
+
+    /// The text at the top of the view. No row changes its height here, so with it every row in view stays.
+    private func top(_ names: [String], line: UInt = #line) throws -> ChatReadingPlaceRecord {
+        let row = try XCTUnwrap(feed.topmost(among: Set(names), newest: names.last ?? ""), "no row in view", line: line)
+        return ChatReadingPlaceRecord(item: row.name, hidden: row.hidden, newest: "", atEnd: false, savedAt: .distantPast)
+    }
+
+    private func assertTop(
+        _ names: [String], is item: String, _ hidden: Double, _ message: String = "", line: UInt = #line
+    ) throws {
+        let now = try top(names, line: line)
+        XCTAssertEqual(now.item, item, message, line: line)
+        XCTAssertEqual(now.hidden, hidden, accuracy: 2, message, line: line)
+    }
+
+    private static func names(_ ids: ClosedRange<Int>) -> [String] { ids.map { "m\($0)" } }
+
+    /// The scene and the screens over the feed.
+    @Observable final class Sight {
+        var phase: ScenePhase = .active
+        var path: [Int] = []
+    }
+
+    private struct Host<Root: View>: View {
+        @Bindable var sight: Sight
+        let clock: ChatPlaceClock
+        let root: Root
+
+        var body: some View {
+            NavigationStack(path: $sight.path) {
+                root.navigationDestination(for: Int.self) { _ in Color.red }
+            }
+            .environment(\.scenePhase, sight.phase)
+            .environment(\.chatPlaceClock, clock)
+        }
+    }
+
+    /// A real screen in a stack, once its feed has rows.
+    @discardableResult
+    private func openScreen(_ view: some View, env: AppEnvironment? = nil, rows names: [String]) async throws -> (UIWindow, Sight) {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let sight = Sight()
+        let animated = UIView.areAnimationsEnabled
+        UIView.setAnimationsEnabled(false)
+        let host = Host(sight: sight, clock: ChatPlaceClock(schedule: clock.schedule) { [clock] in clock.date }, root: view)
+        let environment = try env ?? AppEnvironment(backend: .inMemoryDemo, defaults: makeDefaults())
+        window.rootViewController = UIHostingController(rootView: host.environment(environment))
+        window.makeKeyAndVisible()
+        addTeardownBlock { @MainActor in
+            window.isHidden = true
+            window.rootViewController = nil
+            UIView.setAnimationsEnabled(animated)
+        }
+        var found: BottomUpPlace?
+        try await turnUntil("the feed has its rows") {
+            found = Self.feeds(in: window).first { $0.topmost(among: Set(names), newest: names.last ?? "") != nil }
+            return found != nil
+        }
+        feed = found
+        await settle()
+        return (window, sight)
+    }
+
+    private func turnUntil(_ message: String, line: UInt = #line, _ isDone: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(20)
+        while !isDone() {
+            guard Date() < deadline else {
+                XCTFail(message, line: line)
+                throw CancellationError()
+            }
+            turn()
+            await Task.yield()
+        }
+    }
+
+    /// Past a landing with its second scroll; the yields let the main actor's tasks run.
+    private func settle() async {
+        let end = Date().addingTimeInterval(0.6)
+        while Date() < end {
+            turn()
+            await Task.yield()
+        }
+    }
+
+    /// Up from where the feed is; the jump that opened the chat has landed.
+    private func scrollUp(_ points: CGFloat) async throws {
+        let scroll = try XCTUnwrap(feed.scroll)
+        let target = scroll.contentOffset.y + points
+        while scroll.contentOffset.y < target {
+            let before = scroll.contentOffset.y
+            scroll.contentOffset.y = min(target, before + 60)
+            turn(3)
+            await Task.yield()
+            guard scroll.contentOffset.y > before else { break }
+        }
+        await settle()
+        XCTAssertGreaterThan(scroll.contentOffset.y, 300, "the reader is above the end")
+    }
+
+    private func type(_ text: String, in window: UIWindow) async throws {
+        func field(_ view: UIView) -> UITextView? {
+            if let field = view as? UITextView, field.isEditable { return field }
+            return view.subviews.lazy.compactMap(field).first
+        }
+        try XCTUnwrap(field(window), "the composer's field").insertText(text)
+        await settle()
+    }
+
+    /// Kept before the place's chat got its last message.
+    private func keep(_ item: String, hidden: Double = 0, newest: String, for key: String) {
+        store.keep(ChatReadingPlaceRecord(item: item, hidden: hidden, newest: newest, atEnd: false, savedAt: clock.date), for: key)
+    }
+
+    private struct MainChat {
+        let center: ChatsCenter
+        let view: WatchtowerMobile.ChatConversationView
+
+        @MainActor
+        func publish(_ messages: ArraySlice<ChatFeed.Message>, hasMore: Bool = false) {
+            var snapshot = center.snapshot
+            snapshot.feeds[7] = ChatFixture.entry(ChatFixture.feed(messages: Array(messages), hasMore: hasMore))
+            center.apply(snapshot)
+        }
+
+        /// The Mac's answer to a page.
+        @MainActor
+        func publish(page: ArraySlice<ChatFeed.Message>, hasMore: Bool) {
+            var snapshot = center.snapshot
+            snapshot.pages[7, default: [:]][(page.last?.id ?? 0) + 1] = ChatFixture.page(Array(page), hasMore: hasMore)
+            center.apply(snapshot)
+        }
+    }
+
+    /// The phone's own screen of chat 7, which keeps its places in `store`.
+    private func mainChat(_ messages: ArraySlice<ChatFeed.Message>, hasMore: Bool = false, hit: Int64? = nil) -> MainChat {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        center.setGate(ChatsGateModel(ChatFixture.inputs()))
+        center.readingPlaces = store
+        let shot = ChatsShot(center: center, heartbeat: ChatFixture.heartbeat(), route: .hostedRelay(macDeviceID: "mac"),
+                             grant: ChatFixture.grant(chat: true))
+        let chat = MainChat(center: center, view: WatchtowerMobile.ChatConversationView(
+            route: ChatRoute(id: 7, messageID: hit), center: center, shot: shot))
+        chat.publish(messages, hasMore: hasMore)
+        return chat
+    }
+
+    // MARK: - The main chat
+
+    /// Only the newest rows differ. The reader was at the end, where a feed with no place would follow them.
+    func testTheKeptCopyThenTheFreshOneKeepThePlace() throws {
+        let names = Self.names(1...200)
+        _ = try open(Source(), Array(Self.messages.prefix(195)))
+        land {}
+        clock.advance(5)
+        XCTAssertEqual(try XCTUnwrap(store.record(for: "a")).newest, "m195")
+
+        let source = Source()
+        _ = try open(source, Array(Self.messages.prefix(195)))
+        land {}
+        let before = try top(names)
+        clock.advance(60)
+        source.messages = Self.messages
+        land {}
+        try assertTop(names, is: before.item, before.hidden, "the missed rows are below")
+        XCTAssertGreaterThan(try XCTUnwrap(feed.offset), 100)
+    }
+
+    func testALiveMessageIsFollowedAtTheEnd() throws {
+        let source = Source()
+        _ = try open(source)
+        land {}
+        clock.advance(10)
+        source.messages.append(ChatFeed.Message(
+            id: 201, role: "assistant", text: "Live", status: "complete", errorCode: nil, createdAt: clock.date, steps: [], parts: nil))
+        land {}
+        XCTAssertEqual(feed.screensAway("m201"), 0)
+        XCTAssertEqual(try XCTUnwrap(feed.offset), 0, accuracy: 1)
+    }
+
+    func testTheBackgroundAndBackReturnsToThePlace() async throws {
+        let defaults = try makeDefaults()
+        let env = AppEnvironment(backend: .inMemoryDemo, defaults: defaults)
+        store = env.readingPlaces.store(scope: "hub")
+        let chat = mainChat(Self.messages[100..<195])
+        let names = Self.names(101...200)
+        let (_, sight) = try await openScreen(chat.view, env: env, rows: names)
+        let before = try top(names)
+        clock.advance(1)
+        sight.phase = .inactive
+        await settle()
+        // In one turn, so the store's own write, 2 s after a change, has no time to come.
+        store.keep(before, for: "chat:8")
+        env.setActive(false)
+        XCTAssertNotNil(ChatReadingPlaceStore(defaults: defaults, scope: "hub").record(for: "chat:8"), "written at once")
+
+        clock.advance(600)
+        chat.publish(Self.messages[100..<200])
+        await settle()
+        clock.advance(5)
+        XCTAssertEqual(store.record(for: "chat:7")?.newest, "m195", "nobody saw the new rows")
+        sight.phase = .active
+        await settle()
+        try assertTop(names, is: before.item, before.hidden)
+    }
+
+    func testAScreenOverTheChatKeepsItsPlace() async throws {
+        let chat = mainChat(Self.messages[100..<195])
+        let names = Self.names(101...200)
+        let (window, sight) = try await openScreen(chat.view, rows: names)
+        for newest in [198, 200] {
+            let before = try top(names)
+            clock.advance(5)
+            sight.path = [1]
+            try await turnUntil("covered") { self.feed.scroll?.window == nil }
+            clock.advance(600)
+            chat.publish(Self.messages[100..<newest])
+            await settle()
+            clock.advance(5)
+            sight.path = []
+            try await turnUntil("back") { self.feed.scroll?.window === window }
+            await settle()
+            try assertTop(names, is: before.item, before.hidden, "newest \(newest)")
+        }
+    }
+
+    /// The place still waited to be captured.
+    func testAScrollThenACoverAtOnceKeepsThePlace() async throws {
+        let chat = mainChat(Self.messages[100..<200])
+        let names = Self.names(101...200)
+        let (window, sight) = try await openScreen(chat.view, rows: names)
+        clock.advance(5)
+        try await scrollUp(900)
+        let before = try top(names)
+        sight.path = [1]
+        try await turnUntil("covered") { self.feed.scroll?.window == nil }
+        await settle()
+        let kept = try XCTUnwrap(store.record(for: "chat:7"))
+        XCTAssertEqual(kept.item, before.item)
+        XCTAssertEqual(kept.hidden, before.hidden, accuracy: 2)
+        sight.path = []
+        try await turnUntil("back") { self.feed.scroll?.window === window }
+        await settle()
+        try assertTop(names, is: before.item, before.hidden)
+    }
+
+    /// The place is 2 pages back. With no letter typed the feed goes there once they came.
+    func testTypingStopsALateJump() async throws {
+        for isTyping in [false, true] {
+            keep("m145", hidden: 30, newest: "m200", for: "chat:7")
+            let chat = mainChat(Self.messages[180..<200], hasMore: true)
+            let names = Self.names(141...200)
+            let (window, _) = try await openScreen(chat.view, rows: names)
+            if isTyping { try await type("a", in: window) }
+            let before = try top(names)
+            chat.publish(page: Self.messages[160..<180], hasMore: true)
+            await settle()
+            chat.publish(page: Self.messages[140..<160], hasMore: true)
+            await settle()
+            if isTyping {
+                try assertTop(names, is: before.item, before.hidden, "a letter was typed")
+            } else {
+                try assertTop(names, is: "m145", 30)
+            }
+        }
+    }
+
+    func testASearchHitIsUsedOnce() async throws {
+        let chat = mainChat(Self.messages[100..<200], hit: 120)
+        let names = Self.names(101...200)
+        let (window, sight) = try await openScreen(chat.view, rows: names)
+        try await turnUntil("the hit is shown") { self.feed.screensAway("m120") == 0 }
+        await settle()
+        let scroll = try XCTUnwrap(feed.scroll)
+        scroll.contentOffset.y -= 2 * scroll.bounds.height
+        await settle()
+        let before = try top(names)
+        XCTAssertNotEqual(feed.screensAway("m120"), 0, "the reader went on")
+        clock.advance(5)
+        sight.path = [1]
+        try await turnUntil("covered") { self.feed.scroll?.window == nil }
+        await settle()
+        sight.path = []
+        try await turnUntil("back") { self.feed.scroll?.window === window }
+        await settle()
+        try assertTop(names, is: before.item, before.hidden)
+    }
+
+    /// A hit's own patience is the one the relay gives the Mac's record.
+    func testAHitWaitsAsLongAsTheRelay() {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        XCTAssertEqual(center.conversation(ChatRoute(id: 7, messageID: 20)).0.focusPatience, 30)
+    }
+
+    func testTwoHubsDoNotMix() throws {
+        let env = AppEnvironment(backend: .inMemoryDemo, defaults: try makeDefaults())
+        for hub in DemoSeed.hubs.prefix(2) {
+            let session = try HubSession(
+                transport: InMemoryCloudTransport(), replicaPath: try makeReplicaPath(), backend: .inMemoryDemo, hubID: hub.hubID,
+                defaults: try makeDefaults(), recordingsDirectory: try makeRecordingsDirectory())
+            addTeardownBlock { @MainActor in session.stop() }
+            env.add(session)
+        }
+        let places = try DemoSeed.hubs.prefix(2).map { hub in
+            try XCTUnwrap(env.session(hub.hubID)?.chats.readingPlace(ChatReadingPlaceKey.conversation(7)))
+        }
+        places[0].store.keep(ChatReadingPlaceRecord(item: "m1", hidden: 0, newest: "m2", atEnd: false, savedAt: clock.date),
+                             for: places[0].key)
+        XCTAssertNotNil(places[0].store.record(for: places[0].key))
+        XCTAssertNil(places[1].store.record(for: places[1].key), "the same conversation id on another hub")
+    }
+
+    // MARK: - Tune and Watchman
+
+    private func pane(_ session: InboxTuneSession, _ center: ChatsCenter, _ gate: ChatsGateInputs) -> some View {
+        let inbox = InboxInputs(capability: "on", hubName: "Acme Mac", grants: .all, now: ChatFixture.now)
+        return TuneChatPane(session: session, chats: center, inbox: InboxCenter(transport: FakeInboxHub().transport),
+                            shot: InboxTuneShot(gate: gate, inbox: inbox))
+    }
+
+    /// Either chat on chat 9 over its own pane, its places in `store`.
+    private func openTune(
+        isWatchman: Bool, _ messages: ArraySlice<ChatFeed.Message>
+    ) async throws -> (session: InboxTuneSession, center: ChatsCenter, window: UIWindow) {
+        recorder = RecordingChatSender()
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        center.readingPlaces = store
+        let record = Self.record(branches: isWatchman, messages: Array(messages))
+        let session = isWatchman ? try await openedWatchman(center, record) : try await openedTune(center, record)
+        let (window, _) = try await openScreen(
+            pane(session, center, isWatchman ? Self.inputs() : Self.tuneInputs), rows: messages.map { "m\($0.id)" })
+        return (session, center, window)
+    }
+
+    func testTuneAndWatchmanHaveTheirPlaces() async throws {
+        for isWatchman in [false, true] {
+            let names = Self.names(101...200)
+            _ = try await openTune(isWatchman: isWatchman, Self.messages[100..<200])
+            try await scrollUp(900)
+            clock.advance(5)
+            let seen = try top(names)
+            XCTAssertEqual(store.record(for: "chat:9")?.item, seen.item, "Watchman \(isWatchman)")
+            _ = try await openTune(isWatchman: isWatchman, Self.messages[100..<200])
+            try assertTop(names, is: seen.item, seen.hidden, "Watchman \(isWatchman)")
+        }
+    }
+
+    func testTypingInTuneAndWatchmanStopsALateMove() async throws {
+        for isWatchman in [false, true] {
+            keep("m150", hidden: 20, newest: "m195", for: "chat:9")
+            let names = Self.names(101...200)
+            let (session, center, window) = try await openTune(isWatchman: isWatchman, Self.messages[100..<195])
+            try assertTop(names, is: "m150", 20, "Watchman \(isWatchman)")
+            try await type("a", in: window)
+            XCTAssertEqual(session.composer.edits, 1)
+            let before = try top(names)
+            publish(center, Self.record(branches: isWatchman, messages: Array(Self.messages[100..<200])))
+            await settle()
+            XCTAssertEqual(session.conversation.messages.count, 100)
+            try assertTop(names, is: before.item, before.hidden, "Watchman \(isWatchman)")
+        }
+    }
+
+    func testATunePlaceOlderThanItsRecordOpensAtTheEnd() async throws {
+        keep("m20", newest: "m195", for: "chat:9")
+        _ = try await openTune(isWatchman: false, Self.messages[100..<200])
+        XCTAssertEqual(try XCTUnwrap(feed.offset), 0, accuracy: 1)
+        XCTAssertFalse(recorder.sent.contains { $0.kind == .chatPage })
+        clock.advance(5)
+        XCTAssertEqual(store.record(for: "chat:9")?.newest, "m200", "the end is the reader's place now")
+    }
+
+    // MARK: - A session's chat
+
+    private static let entryNames = (1...100).map { "e\($0)" }
+
+    private static func entries(_ ids: ClosedRange<Int>) -> [SessionChat.Entry] {
+        ids.map { id in
+            SessionChat.Entry(id: "e\(id)", kind: id.isMultiple(of: 2) ? .owner : .agent, text: text(id))
+        }
+    }
+
+    fileprivate static func text(_ id: Int) -> String {
+        (1...(id.isMultiple(of: 3) ? 12 : 2)).map { "Line \($0) of \(id)." }.joined(separator: "\n\n")
+    }
+
+    private struct Session: View {
+        let entries: [SessionChat.Entry]
+        let place: ChatReadingPlace
+        var onPlaceReached: () -> Void = {}
+
+        var body: some View {
+            BubbleFeed(readingPlace: place, isInSight: true, reader: .none,
+                       rows: entries.map { BubbleFeedRow(name: $0.id, writtenAt: $0.at) }, onPlaceReached: onPlaceReached) {
+                WorkchatEntryRow.feedItems(entries) {}
+            }
+        }
+    }
+
+    func testAWorkchatOpensAtItsPlace() async throws {
+        keep("e42", hidden: 40, newest: "e99", for: "session:5")
+        var reached = 0
+        let place = ChatReadingPlace(key: "session:5", store: store)
+        try await openScreen(Session(entries: Self.entries(1...100), place: place) { reached += 1 }, rows: Self.entryNames)
+        try assertTop(Self.entryNames, is: "e42", 40)
+        XCTAssertEqual(reached, 1, "the open is measured here: its newest row may never show")
+    }
+
+    func testASessionPlaceOutsideItsThreeHundredEntriesOpensAtTheEnd() async throws {
+        keep("e7", hidden: 40, newest: "e299", for: "session:5")
+        try await openScreen(Session(entries: Self.entries(101...400), place: ChatReadingPlace(key: "session:5", store: store)),
+                             rows: (101...400).map { "e\($0)" })
+        XCTAssertEqual(feed.screensAway("e400"), 0)
+        XCTAssertEqual(try XCTUnwrap(feed.offset), 0, accuracy: 1)
+    }
+
+    /// The demo's session 10 over its own replica.
+    private struct Workchat {
+        let demo: DemoReplica
+        let root: AppRoot
+
+        @MainActor
+        func publish(_ ids: ClosedRange<Int>, isPartial: Bool = false, agent: String? = nil) async throws {
+            let now = Date()
+            let entries: [[String: Any]] = ids.map { id in
+                ["id": "e\(id)", "kind": id.isMultiple(of: 2) ? "owner" : "agent", "at": 1_000, "text": ChatReadingPlacePhoneTests.text(id)]
+            }
+            var json: [String: Any] = ["session_id": 10, "live": true, "entries_more": isPartial ? ids.lowerBound - 1 : 0, "entries": entries]
+            if isPartial { json["partial"] = true }
+            if let agent { json["agent_id"] = agent }
+            let payload = try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys])
+            let id = agent.map { "10-\($0)" } ?? "10"
+            try await demo.hub.save([CloudRecordFactory.record(
+                for: SliceRecord(kind: .sessionChat, id: id, modifiedAt: now, payload: payload))])
+            try await demo.sync()
+        }
+
+        @MainActor
+        func view(_ store: ChatReadingPlaceStore) -> WorkchatView {
+            WorkchatView(replica: root.env.workbenchReplica, sessionID: 10, store: demo.store,
+                         requester: root.env.chatRequests, readingPlaces: store)
+        }
+    }
+
+    private func workchat() async throws -> Workchat {
+        let root = try await WorkbenchHostedDemo.root(self)
+        await root.env.deviceSettings.setTypingRequested(true)
+        return Workchat(demo: try await DemoReplica.make(self, now: Date()), root: root)
+    }
+
+    func testTypingStopsALateMoveInAWorkchat() async throws {
+        let chat = try await workchat()
+        try await chat.publish(1...95)
+        keep("e42", hidden: 40, newest: "e95", for: "session:10")
+        let (window, _) = try await openScreen(chat.view(store), env: chat.root.env, rows: Self.entryNames)
+        try assertTop(Self.entryNames, is: "e42", 40)
+        try await type("a", in: window)
+        let before = try top(Self.entryNames)
+        try await chat.publish(1...100)
+        await settle()
+        try assertTop(Self.entryNames, is: before.item, before.hidden)
+    }
+
+    /// A cold open's tail comes first, then the whole chat, which holds the place.
+    func testAPlaceBeforeAWorkchatsTailWaitsForTheWholeChatUnlessTheReaderTypes() async throws {
+        for isTyping in [false, true] {
+            let chat = try await workchat()
+            try await chat.publish(61...100, isPartial: true)
+            keep("e25", hidden: 40, newest: "e100", for: "session:10")
+            let (window, _) = try await openScreen(chat.view(store), env: chat.root.env, rows: Self.entryNames)
+            if isTyping { try await type("a", in: window) }
+            let before = try top(Self.entryNames)
+            try await chat.publish(1...100)
+            await settle()
+            if isTyping {
+                try assertTop(Self.entryNames, is: before.item, before.hidden, "a letter was typed")
+            } else {
+                try assertTop(Self.entryNames, is: "e25", 40)
+            }
+        }
+    }
+
+    func testAnOwnSendInAWorkchatGoesToTheEnd() async throws {
+        HostedStack.setAccessibilityAutomation(true)
+        defer { HostedStack.setAccessibilityAutomation(false) }
+        let chat = try await workchat()
+        try await chat.publish(1...100)
+        let (window, _) = try await openScreen(chat.view(store), env: chat.root.env, rows: Self.entryNames)
+        try await scrollUp(600)
+        try await type("What is next?", in: window)
+        XCTAssertTrue(WorkbenchHostedDemo.activate("Send"))
+        try await turnUntil("the message has its bubble at the end") {
+            HostedStack.accessibilityLabels(in: window).contains { $0.contains("What is next?") } && (self.feed.offset ?? 1) < 1
+        }
+    }
+
+    func testASubagentReportLeavesItsSessionsPlaceAlone() async throws {
+        let chat = try await workchat()
+        try await chat.publish(1...100, agent: "demo-2")
+        let env = chat.root.env
+        let places = try XCTUnwrap(env.chats.readingPlaces)
+        places.keep(ChatReadingPlaceRecord(item: "e42", hidden: 40, newest: "e100", atEnd: false, savedAt: clock.date), for: "session:10")
+        let kept = places.record(for: "session:10")
+        let route = SessionChatRoute(sessionID: 10, agentID: "demo-2", toolUseID: "toolu_demo2")
+        let (window, _) = try await openScreen(
+            SessionChatView(replica: env.workbenchReplica, route: route, store: chat.demo.store, requester: env.chatRequests),
+            env: env, rows: Self.entryNames)
+        XCTAssertEqual(try XCTUnwrap(feed.offset), 0, accuracy: 1, "a report opens at its end")
+        try await scrollUp(600)
+        clock.advance(5)
+        window.rootViewController = nil
+        await settle()
+        XCTAssertEqual(places.record(for: "session:10"), kept)
     }
 }

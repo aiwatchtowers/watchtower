@@ -135,6 +135,8 @@ final class BottomUpPlace {
     private var frames: [UUID: CGRect] = [:]
     /// The items that have a name, by it.
     private var named: [String: UUID] = [:]
+    /// Items that left with the whole feed (`isCovered`): their frames tell what grew once they are back.
+    private var covered: Set<UUID> = []
     /// The items between the newest end and the rows (a footer). They are in no lazy stack, so their frames are true.
     private var belowRows: Set<UUID> = []
     private var pass: Pass?
@@ -285,6 +287,7 @@ final class BottomUpPlace {
     #endif
 
     func itemAppeared(_ id: UUID, frame: CGRect, name: String? = nil, isBelowRows: Bool = false) {
+        if covered.remove(id) != nil, let old = frames[id], old != frame { itemMoved(id, to: frame) }
         let isNew = frames[id] == nil
         if isBelowRows { belowRows.insert(id) }
         if isNew { frames[id] = frame }
@@ -306,7 +309,32 @@ final class BottomUpPlace {
         onChange?()
     }
 
+    /// Another screen covers the feed: UIKit took it out of the window, and each of its items says that it left.
+    private var isCovered: Bool {
+        #if os(macOS)
+        false
+        #else
+        scroll.map { $0.window == nil } ?? false
+        #endif
+    }
+
+    /// The feed is back, and its items with it: the ones that did not come are gone.
+    private func dropCovered() {
+        guard !covered.isEmpty, !isCovered else { return }
+        for id in covered {
+            frames[id] = nil
+            belowRows.remove(id)
+        }
+        named = named.filter { !covered.contains($0.value) }
+        covered = []
+        onChange?()
+    }
+
     func itemDisappeared(_ id: UUID, name: String? = nil) {
+        if isCovered, frames[id] != nil {
+            covered.insert(id)
+            return
+        }
         let wasThere = frames.removeValue(forKey: id) != nil
         belowRows.remove(id)
         if let name, named[name] == id { named[name] = nil }
@@ -472,6 +500,7 @@ final class BottomUpPlace {
     func putStartRight() {
         landWhenSized()
         frames.values.min { $0.minY < $1.minY }.map(layOutAgainSoon)
+        if !covered.isEmpty { DispatchQueue.main.async { [weak self] in self?.dropCovered() } }
     }
 
     /// The lazy stack guesses rows it has never drawn, and a reader who comes back over taller ones runs out of room:

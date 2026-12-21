@@ -1,3 +1,4 @@
+import ChatUI
 import CryptoKit
 import Foundation
 import Observation
@@ -49,6 +50,8 @@ final class AppEnvironment {
     let recordingsSeen: RecordingsSeenStore
     /// The boards' folded groups and lanes, per hub (#1781).
     let boardFolds: BoardFoldStore
+    /// Where the reader left each hub's chats.
+    let readingPlaces: ChatReadingPlaceStores
     /// The ended sessions the owner marked seen on Now, per hub.
     let endedSeen: NowEndedSeenStore
     /// Every hub's session, by hub id.
@@ -129,6 +132,7 @@ final class AppEnvironment {
         }
         recordingsSeen = RecordingsSeenStore(defaults: defaults)
         boardFolds = BoardFoldStore(defaults: defaults)
+        readingPlaces = ChatReadingPlaceStores(defaults: defaults)
         endedSeen = NowEndedSeenStore(defaults: defaults)
         observeBadge()
     }
@@ -165,6 +169,7 @@ final class AppEnvironment {
     /// scene phase the others have and its role.
     func add(_ session: HubSession) {
         sessions[session.hubID] = session
+        session.chats.readingPlaces = readingPlaces.store(scope: session.hubID)
         if case .available = relay.availability { session.deviceSettings.reportsWorkAlertsOff = true }
         // A linked session added after a changed reading (Try Again reopening a Mac while the app is in the
         // foreground, so no touch fires) owes its record now.
@@ -299,6 +304,8 @@ final class AppEnvironment {
         for hubID in order {
             sessions[hubID]?.setActive(active)
         }
+        // iOS may end the app any time after this.
+        if !active { readingPlaces.flushAll() }
     }
 
     /// One fetch of every session at once; true when any succeeded.

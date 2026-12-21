@@ -47,6 +47,7 @@ struct SessionScreenContent: View {
             case .workchat:
                 WorkchatView(
                     replica: replica, sessionID: sessionID, store: store, requester: requester,
+                    readingPlaces: env.chats.readingPlaces,
                     handOver: model.canHandOver ? { model.openHandOver(targetText: targetText) } : nil)
             case .watchman:
                 watchmanChat
