@@ -74,6 +74,8 @@ final class BottomUpSelfMovesTests: XCTestCase {
             for _ in 0..<3 { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) }
         }
         XCTAssertEqual(relayouts, BottomUpRelayoutLimit.burst)
+        XCTAssertEqual(reports.count, 1, "the limit tells of a feed it holds back")
+        XCTAssertTrue(reports.first?.contains("relayout=5 held=1 ") == true, reports.first ?? "")
     }
 
     func testAGestureIsOverAtItsEndOrOnceItIsSilent() throws {
@@ -105,20 +107,54 @@ final class BottomUpSelfMovesTests: XCTestCase {
         XCTAssertFalse(place.isScrolledByReader, "the old one is not heard any more")
     }
 
+    /// A mouse wheel tells its steps only.
+    func testAStepOfAMouseWheelIsNoGesture() {
+        let place = open()
+        tell(NSScrollView.didLiveScrollNotification, place.scroll)
+        XCTAssertFalse(place.isScrolledByReader)
+    }
+
+    func testAGestureIsOverWhenTheFeedLeavesItsWindow() throws {
+        let place = open()
+        let probe = BottomUpScrollFinder.Probe()
+        probe.place = place
+        try XCTUnwrap(place.scroll?.documentView).addSubview(probe)
+        tell(NSScrollView.willStartLiveScrollNotification, place.scroll)
+        XCTAssertTrue(place.isScrolledByReader)
+        place.scroll?.removeFromSuperview()
+        XCTAssertFalse(place.isScrolledByReader)
+    }
+
+    func testARelayoutWaitsForTheEndOfAGesture() {
+        let place = open()
+        tell(NSScrollView.willStartLiveScrollNotification, place.scroll)
+        place.itemAppeared(UUID(), frame: CGRect(x: 0, y: -120, width: 100, height: 50))
+        var moved = false
+        let observer = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification, object: place.scroll?.contentView, queue: nil
+        ) { _ in MainActor.assumeIsolated { moved = true } }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        XCTAssertFalse(moved, "the gesture goes on")
+        tell(NSScrollView.didEndLiveScrollNotification, place.scroll)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        XCTAssertTrue(moved, "let go, the feed is laid out anew")
+    }
+
     func testAFeedThatKeepsMovingIsReportedOnceInAWhile() {
         var moves = BottomUpSelfMoves()
         var lines: [String] = []
         for step in 0..<200 {
             if let line = moves.made(.pass, at: 10 + Double(step) * 0.04) { lines.append(line) }
         }
-        XCTAssertEqual(lines, ["relayout=0 pass=40 jump=0 turn=0"], "eight seconds of it make one line")
+        XCTAssertEqual(lines, ["relayout=0 held=0 pass=40 jump=0 turn=0"], "eight seconds of it make one line")
         for step in 0..<60 {
             if let line = moves.made(.pass, at: 20 + Double(step) * 0.04) { lines.append(line) }
         }
         XCTAssertEqual(lines.count, 2)
     }
 
-    func testAStreamedReplyIsNotReported() {
+    func testMovesAtTheRateOfAStreamedReplyAreNotReported() {
         var moves = BottomUpSelfMoves()
         for step in 0..<200 { XCTAssertNil(moves.made(.pass, at: 10 + Double(step) * 0.14)) }
     }

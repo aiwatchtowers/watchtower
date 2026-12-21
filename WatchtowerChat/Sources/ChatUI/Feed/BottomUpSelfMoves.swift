@@ -1,6 +1,4 @@
-import CoreGraphics
 import Foundation
-import os
 
 /// How often a feed may be laid out anew from its newest end (`BottomUpPlace.layOutAgain`): some times in a row, then
 /// once a `spell`, until it was left alone for two. A row that is put before the content's start again after each one
@@ -25,13 +23,15 @@ struct BottomUpRelayoutLimit {
     }
 }
 
-/// Notices a feed that keeps moving with nobody scrolling it. One was seen on the Mac (it went back and forth and took
+/// Notices a feed that keeps moving itself, also under a reader who tries to scroll it. One was seen on the Mac (it went back and forth and took
 /// no scrolling until another session was opened) and could not be reproduced, so the next one says what moves it.
 struct BottomUpSelfMoves {
     enum Move: String, CaseIterable {
         /// Laid out anew from the newest end.
         case relayout
-        /// A layout pass that moved the reader's place.
+        /// A relayout that had to wait for `BottomUpRelayoutLimit`: enough for a report on its own.
+        case held
+        /// A layout pass that moved the reader's place, or put right a move by the lazy stack.
         case pass
         /// A jump, to the newest end or to a message.
         case jump
@@ -56,7 +56,7 @@ struct BottomUpSelfMoves {
         made.removeAll { now - $0.at >= Self.spell }
         made.append((move, now))
         let turned = made.count { $0.move == .turn }
-        guard turned >= Self.turns || made.count - turned >= Self.own else { return nil }
+        guard move == .held || turned >= Self.turns || made.count - turned >= Self.own else { return nil }
         if let reported, now - reported < Self.quiet { return nil }
         reported = now
         return Move.allCases.map { move in "\(move.rawValue)=\(made.count { $0.move == move })" }.joined(separator: " ")
@@ -67,14 +67,5 @@ struct BottomUpSelfMoves {
         guard abs(new - old) > 0.5 else { return false }
         defer { way = new - old }
         return way * (new - old) < 0
-    }
-}
-
-/// The report's line: counts and sizes, never a message's text.
-enum BottomUpMovesLog {
-    private static let logger = Logger(subsystem: "WatchtowerChat", category: "FeedMoves")
-
-    static func write(_ line: String) {
-        logger.notice("chat feed keeps moving: \(line, privacy: .public)")
     }
 }

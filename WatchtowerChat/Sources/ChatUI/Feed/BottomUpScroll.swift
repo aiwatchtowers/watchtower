@@ -212,6 +212,7 @@ final class BottomUpPlace {
     private func observe() {
         observer.map(NotificationCenter.default.removeObserver)
         observer = nil
+        observeGestures()
         guard let clip = scroll?.contentView else { return }
         clip.postsBoundsChangedNotifications = true
         observer = NotificationCenter.default.addObserver(
@@ -219,23 +220,27 @@ final class BottomUpPlace {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.offsetChanged() }
         }
-        observeGestures()
     }
 
     private func observeGestures() {
         let center = NotificationCenter.default
         liveObservers.forEach(center.removeObserver)
+        liveObservers = []
         liveSince = nil
-        let events: [(Notification.Name, Bool)] = [
-            (NSScrollView.willStartLiveScrollNotification, true), (NSScrollView.didLiveScrollNotification, true),
-            (NSScrollView.didEndLiveScrollNotification, false)
-        ]
-        liveObservers = events.map { name, isLive in
-            center.addObserver(forName: name, object: scroll, queue: nil) { [weak self] _ in
-                MainActor.assumeIsolated { self?.liveSince = isLive ? self?.clock() : nil }
-            }
+        guard let scroll else { return }
+        func on(_ name: Notification.Name, _ work: @escaping @MainActor (BottomUpPlace) -> Void) {
+            liveObservers.append(center.addObserver(forName: name, object: scroll, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self.map(work) }
+            })
         }
+        on(NSScrollView.willStartLiveScrollNotification) { $0.liveSince = $0.clock() }
+        // A mouse wheel's steps are told by this one alone, with no start and no end.
+        on(NSScrollView.didLiveScrollNotification) { if $0.liveSince != nil { $0.liveSince = $0.clock() } }
+        on(NSScrollView.didEndLiveScrollNotification) { $0.liveSince = nil }
     }
+
+    /// The feed left its window: a gesture there is over, whether or not its end is told.
+    func leftWindow() { liveSince = nil }
 
     deinit { ([observer].compactMap { $0 } + liveObservers).forEach(NotificationCenter.default.removeObserver) }
     #else
@@ -324,11 +329,9 @@ final class BottomUpPlace {
         // The item held last may have gone since.
         follow()
         let moved = pass.map { $0.lands || $0.target != $0.before.offset || ($0.putRight && $0.target > 1) } ?? false
+        if moved || pass?.putRight == true { note(.pass) }
         pass = nil
-        if moved {
-            note(.pass)
-            showOffset()
-        }
+        if moved { showOffset() }
         rest()
         let work = afterPass
         afterPass = nil
@@ -371,6 +374,7 @@ final class BottomUpPlace {
     private func layOutAgainWhenStill() {
         let wait = isScrolledByReader ? 0.1 : relayouts.wait(at: clock())
         if wait > 0 {
+            if !isScrolledByReader { note(.held) }
             DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.layOutAgainWhenStill() }
             return
         }
@@ -407,9 +411,14 @@ final class BottomUpPlace {
     #endif
 
     private func note(_ move: BottomUpSelfMoves.Move) {
+        #if os(macOS)
+        // Rows that wrap anew while the window is dragged wider move the feed at every frame.
+        if scroll?.inLiveResize == true { return }
+        #endif
         guard let counts = selfMoves.made(move, at: clock()) else { return }
-        report("\(counts) offset=\(Int(offset ?? 0)) view=\(Int(viewHeight)) content=\(Int(contentHeight)) "
-            + "items=\(frames.count) start=\(Int(frames.values.map(\.minY).min() ?? 0)) held=\(isScrolledByReader)")
+        report("\(counts) offset=\(Int(offset ?? 0)) width=\(Int(scroll?.bounds.width ?? 0)) "
+            + "view=\(Int(viewHeight)) content=\(Int(contentHeight)) "
+            + "items=\(frames.count) start=\(Int(frames.values.map(\.minY).min() ?? 0)) gesture=\(isScrolledByReader)")
     }
 
     /// The feed is on screen again: what came meanwhile may wait for `layOutAgain`. Also after a jump under the finger.
@@ -583,7 +592,7 @@ struct BottomUpScrollFinder: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             place?.scroll = enclosingScrollView
-            if window != nil { place?.putStartRight() }
+            if window != nil { place?.putStartRight() } else { place?.leftWindow() }
         }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
