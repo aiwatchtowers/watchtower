@@ -37,10 +37,10 @@ for t in lint lint-diff; do
     case "$got" in *"bash scripts/lint-go.sh"*) ;; *) note_fail "make -n $t bypasses the lint cache wrapper"; continue ;; esac
     case "$got" in *"GOFLAGS='-mod=readonly'"*) ;; *) note_fail "make $t: golangci-lint GOFLAGS is not '-mod=readonly' (trimpath stripped, rest kept): $got" ;; esac
 done
-awk '/^  go-lint:/{f=1;next} f&&/^  [a-z]/{f=0} f' "$ROOT/.github/workflows/ci.yml" | grep -Eq '^      GOFLAGS: -trimpath=false$' || note_fail "ci.yml go-lint job does not disable trimpath"
 
 # The lint job does not go through lint-go.sh: its GC settings match by hand.
 lint_job=$(awk '/^  go-lint:/{f=1;next} f&&/^  [a-z]/{f=0} f' "$ROOT/.github/workflows/ci.yml")
+grep -Eq '^      GOFLAGS: -trimpath=false$' <<<"$lint_job" || note_fail "ci.yml go-lint job does not disable trimpath"
 for kv in GOGC=400 GOMEMLIMIT=6GiB; do
     grep -Eq "^      ${kv%%=*}: ${kv#*=}\$" <<<"$lint_job" || note_fail "ci.yml go-lint job does not set $kv"
 done

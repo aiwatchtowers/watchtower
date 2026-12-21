@@ -21,6 +21,8 @@
 #   - --merge over the three db profiles checks db's threshold on the merged
 #     figure; a missing slice or a second slice set fails it
 #   - the unsharded run checks every threshold, db on its merged slices
+#   - cmd and db are found in a list longer than a pipe holds (a `| grep -q`
+#     there ends its writer by SIGPIPE and loses them)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -171,6 +173,18 @@ while [[ $# -ge 2 ]]; do
     fi
     shift 2
 done
+
+# A list longer than a pipe's 64 KB, cmd and db near its start.
+pad="$(printf '%0150d' 0)"
+cp "$TMP/pkgs" "$TMP/pkgs.small"
+for i in $(seq 1 700); do echo "watchtower/internal/z$pad$i"; done >> "$TMP/pkgs"
+printf 'watchtower/cmd 40\nwatchtower/internal/db 40\n' > "$TMP/thresholds.long"
+out="$(gate "$TMP/thresholds.long" 2>&1)" || note_fail "long list: expected a pass, got: $(tail -3 <<<"$out")"
+[[ "$out" == *"watchtower/cmd[shard 1/"* ]] || note_fail "long list: cmd must run as slices"
+[[ "$out" == *"PASSED (2 package(s) checked)"* ]] || note_fail "long list: cmd and db thresholds must be checked"
+out="$(SHARD=2/3 COVER_OUT="$TMP/long" gate "$TMP/thresholds.long" 2>&1)" || note_fail "long list, shard 2: got: $(tail -3 <<<"$out")"
+[[ -f "$TMP/long/watchtower_internal_db.2of3.cov" ]] || note_fail "long list: shard 2 must run its db slice"
+mv "$TMP/pkgs.small" "$TMP/pkgs"
 
 if [[ $FAILURES -ne 0 ]]; then
     echo "$FAILURES failure(s)"

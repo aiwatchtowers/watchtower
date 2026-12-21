@@ -156,9 +156,13 @@ MY_PKGS="$(echo "$ALL_PKGS" | awk -v shard="$SHARD" -v cmd="$CMD_PKG" -v cmdw="$
         }
     }')"
 
+# A list is searched with `grep -q … <<<"$LIST"`, never `echo "$LIST" | grep -q`:
+# grep leaves at the first match, echo may then die of SIGPIPE on a loaded
+# machine, and under pipefail the package that is there reads as missing.
+
 # This shard's slice of SPREAD_PKG ("K N"), when the run is sharded.
 SPREAD_SLICE=""
-if [[ -n "$SHARD" && "${SHARD##*/}" != 1 ]] && echo "$ALL_PKGS" | grep -qxF "$SPREAD_PKG"; then
+if [[ -n "$SHARD" && "${SHARD##*/}" != 1 ]] && grep -qxF -- "$SPREAD_PKG" <<<"$ALL_PKGS"; then
     SPREAD_SLICE="${SHARD%%/*} ${SHARD##*/}"
 fi
 
@@ -177,7 +181,7 @@ MY_SPLITS=""
 REST_PKGS="$MY_PKGS"
 for spec in "$CMD_PKG:$CMD_SHARDS" "$SPREAD_PKG:$DB_SHARDS"; do
     pkg="${spec%%:*}"
-    if echo "$MY_PKGS" | grep -qxF "$pkg"; then
+    if grep -qxF -- "$pkg" <<<"$MY_PKGS"; then
         MY_SPLITS="$MY_SPLITS $spec:all"
         REST_PKGS="$(echo "$REST_PKGS" | grep -vxF "$pkg" || true)"
     fi
@@ -281,8 +285,8 @@ fi
 # 1 and in the unsharded run — when the tree has no such package, so that
 # "missing from go test output" failure below fires exactly once.
 owns_threshold() {
-    if echo "$MY_PKGS" | grep -qxF "$1"; then return 0; fi
-    if [[ -z "$MERGE_DIR" ]] && [[ -z "$SHARD" || "${SHARD%%/*}" == 1 ]] && ! echo "$ALL_PKGS" | grep -qxF "$1"; then return 0; fi
+    if grep -qxF -- "$1" <<<"$MY_PKGS"; then return 0; fi
+    if [[ -z "$MERGE_DIR" ]] && [[ -z "$SHARD" || "${SHARD%%/*}" == 1 ]] && ! grep -qxF -- "$1" <<<"$ALL_PKGS"; then return 0; fi
     return 1
 }
 

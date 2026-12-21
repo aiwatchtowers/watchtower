@@ -484,7 +484,7 @@ for fw_name in $(otool -L "$APP_EXECUTABLE" | sed -n 's|^[[:space:]]*@rpath/\([^
         exit 1
     fi
 done
-if ! otool -l "$APP_EXECUTABLE" | grep -qF 'path @executable_path/../Frameworks '; then
+if ! grep -qF 'path @executable_path/../Frameworks ' <<<"$(otool -l "$APP_EXECUTABLE")"; then
     install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP_EXECUTABLE"
 fi
 # END embed-frameworks
@@ -581,7 +581,7 @@ if [ -n "$BRIDGE_PROFILE" ]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION#v}" "$BRIDGE_APP/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION#v}" "$BRIDGE_APP/Contents/Info.plist"
     cp "$BRIDGE_PROFILE" "$BRIDGE_APP/Contents/embedded.provisionprofile"
-    if ! otool -l "$BRIDGE_EXECUTABLE" | grep -qF 'path @executable_path/../../../../Frameworks '; then
+    if ! grep -qF 'path @executable_path/../../../../Frameworks ' <<<"$(otool -l "$BRIDGE_EXECUTABLE")"; then
         install_name_tool -add_rpath "@executable_path/../../../../Frameworks" "$BRIDGE_EXECUTABLE"
     fi
     echo "    Embedded helper: Contents/Helpers/WatchtowerCloudBridge.app"
