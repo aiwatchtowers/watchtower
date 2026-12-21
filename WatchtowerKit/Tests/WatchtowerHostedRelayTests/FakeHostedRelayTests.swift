@@ -489,6 +489,8 @@ final class FakeHostedRelayTests: XCTestCase {
 
         try await socket.send(delete.serializedData())
 
+        // Pongs only while open. On an ended socket no read below can wait for ever.
+        guard (try? await socket.ping()) == nil else { return XCTFail("the deleted phone's socket is still open") }
         let lapsed = try await frame(socket).event.control
         XCTAssertEqual(lapsed, control(.entitlementExpired, ""))
         let answer = try await frame(socket).response
