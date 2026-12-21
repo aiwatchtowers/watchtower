@@ -277,7 +277,8 @@ export default {
       else if (!ended.guarded) finishTurn(ended)
     }
     // The Go stop handler itself writes the row's waiting state once the stop
-    // passes. The plugin says idle only when no handler ran to its end.
+    // passes. The plugin says idle only when no handler ran to its end, or
+    // when the re-prompt after a block fails.
     function finishTurn(turn: NonNullable<typeof ended>) {
       const { type, data } = turn
       turn.guarded = true
@@ -294,17 +295,19 @@ export default {
           if (cancel.aborted || stop.signal.aborted) return
           if (!a) return sendState(type, data, { state: "idle" })
           const reason = a.refused ?? (a.decision === "block" ? a.reason : undefined)
-          if (text(reason)) return reprompt(reason)
+          if (text(reason)) return reprompt(reason, turn, cancel)
           reprompted = undefined
         },
       })
     }
     // Not awaited: the turn it starts sends its own state through the queue.
-    function reprompt(reason: string) {
+    // cancel: a new turn has started since.
+    function reprompt(reason: string, turn: NonNullable<typeof ended>, cancel: AbortSignal) {
       reprompted = reason
       const failed = (e: unknown) => {
         reprompted = undefined
         log(`reprompt:${reason}`, `turn ended unguarded: the re-prompt failed (${errorText(e)}); the guard said: ${reason}`)
+        if (!cancel.aborted && !stop.signal.aborted && waits.size === 0) setState(turn.type, turn.data, "idle")
       }
       try {
         Promise.resolve(ctx.session.prompt({ sessionID: SESSION_ID, text: reason })).catch(failed)
@@ -319,6 +322,8 @@ export default {
     let logSize = -1 // unknown: look at the file before the next append
     let logFull = false
     let logPrefix = ""
+    // The last seq this process appended: a new subscription may replay events.
+    let logSeq = -1
     function openEventLog() {
       let fd: number
       try {
@@ -341,7 +346,7 @@ export default {
       }
     }
     function appendEvent(ev: Obj) {
-      if (logFull) return
+      if (logFull || ev.durable.seq <= logSeq) return
       try {
         if (logSize < 0) openEventLog()
         if (logFull) return
@@ -352,6 +357,7 @@ export default {
         logFull = full
         logSize += Buffer.byteLength(line)
         logPrefix = ""
+        logSeq = ev.durable.seq
       } catch (e) {
         logSize = -1
         log("event-log", `event log write failed: ${errorText(e)}`)

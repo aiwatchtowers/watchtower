@@ -131,6 +131,7 @@ class World {
   hooks: Record<string, (e: any) => Promise<void>> = {}
   prompts: any[] = []
   promptFails = false
+  promptAnswer?: Promise<void> // a failing prompt fails once this resolves
   dispose: () => void = () => {}
   feed: { ev?: any; over?: string; taken: () => void }[] = []
   subscriptions = 0
@@ -238,6 +239,7 @@ exit 0
         prompt: async (input: any) => {
           world.prompts.push(input)
           world.promptSeen(input)
+          await world.promptAnswer
           if (world.promptFails) throw new Error("server gone")
         },
       },
@@ -630,17 +632,47 @@ export function spawn(bin, args, options) {
   assert.deepEqual(w.states()[1], ["session.execution.succeeded", "idle"])
 })
 
-test("ask guard re-prompt fails: the turn ends unguarded and the decision is logged", async () => {
+test("ask guard re-prompt fails: the turn ends unguarded, says idle, and the decision is logged", async () => {
   await w.start()
+  await w.bell.nth("session-state")
   w.set("out", "ask-guard-stop", block("File an ask"))
   w.promptFails = true
   const prompted = w.nextPrompt()
   await w.emit("session.execution.succeeded", { sessionID: OWN }, 1)
   await prompted
+  await w.bell.nth("session-state", 2) // nobody else ends the turn on the row
+  assert.deepEqual(w.states()[1], ["session.execution.succeeded", "idle"])
   await w.emit("session.execution.succeeded", { sessionID: OWN }, 2)
   const next = await w.bell.nth("ask-guard-stop", 2)
   assert.equal(next.input.stop_hook_active, false)
   assert.match(w.lines("plugin.log")[0], /ses_own.*unguarded.*server gone.*File an ask/)
+})
+
+test("ask guard re-prompt fails late: no idle over a new turn or a child's permission wait", async () => {
+  await w.start()
+  await w.bell.nth("session-state")
+  await w.child()
+  await w.emit("session.execution.succeeded", { sessionID: CHILD }, 1)
+  await w.clock.drained()
+  w.set("out", "ask-guard-stop", block("File an ask"))
+  w.promptFails = true
+  const failsAfter = async (seq: number, meanwhile: () => Promise<void>) => {
+    let fail = () => {}
+    w.promptAnswer = new Promise((r) => (fail = r))
+    const prompted = w.nextPrompt()
+    await w.emit("session.execution.succeeded", { sessionID: OWN }, seq)
+    await prompted
+    const sent = w.states().length
+    await meanwhile()
+    await w.bell.nth("session-state", sent + 1)
+    fail()
+    await new Promise((r) => setImmediate(r))
+    await w.clock.drained()
+    return w.states().slice(sent).map((s) => s[1])
+  }
+  assert.deepEqual(await failsAfter(5, () => w.emit("session.execution.started", { sessionID: OWN }, 6)), ["working"])
+  assert.match(w.lines("plugin.log")[0], /re-prompt failed/)
+  assert.deepEqual(await failsAfter(7, () => w.emit("permission.asked", { id: "per_1", sessionID: CHILD })), ["approval"])
 })
 
 test("a new turn stops the guards of the last one and never gets their re-prompt", async () => {
@@ -884,6 +916,27 @@ test("the event stream ends or fails once: the plugin subscribes again", async (
   }
   assert.equal(w.lines("events.jsonl").length, 7) // each event once
   assert.deepEqual(w.lines("plugin.log"), [])
+})
+
+test("a new subscription that replays events: each is logged once, a gap stays a gap", async () => {
+  await w.start()
+  const emit = (...seqs: number[]) => Promise.all(seqs.map((n) => w.emit("session.execution.started", { sessionID: OWN }, n)))
+  const logged = () => w.lines("events.jsonl").map((l) => JSON.parse(l).durable.seq)
+  await emit(16, 17, 18)
+  await w.endStream()
+  await w.clock.armed(1_000)
+  await w.clock.drained()
+  w.clock.advance(1_000)
+  await emit(17, 18, 21, 22)
+  assert.deepEqual(logged(), [16, 17, 18, 21, 22])
+
+  // An event whose write failed is not logged yet: its replay is.
+  fs.renameSync(w.eventLog, `${w.eventLog}.old`)
+  fs.mkdirSync(w.eventLog)
+  await emit(23)
+  fs.rmdirSync(w.eventLog)
+  await emit(22, 23)
+  assert.deepEqual(logged(), [23])
 })
 
 test("the event stream keeps failing: five tries, one log line, no more", async () => {
