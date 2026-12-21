@@ -136,7 +136,9 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
   (also goal reached and check-in), `session_failed`, `chat_answer` to their kinds. A candidate is gated by
   `Resolve(kind, phone)` at the moment it would push. A refused one is noted in the work-alert ledger as
   `muted-<key>` (seen, never pushed) and never pushed later: **suppressed means dropped**, not held until quiet hours
-  end. The payload gains `kind_id` (omitempty).
+  end. A push whose publish failed (marked pushing, no `slice_state` record yet) is decided again on each retry, so a
+  Pause, a route turned off or quiet hours begun since drop it the same way; an alert already in the zone is never
+  re-decided, so it is never muted and deleted. The payload gains `kind_id` (omitempty).
 - **`agent.chat_answer`** is gated in `chatPushWatch` (`internal/hub/chat_turn_watch.go`) before `Pusher.Enqueue`.
   Its `approval` event (a main-chat action waiting for the owner) never overlaps the Mac's `agent.action_approval`:
   the hub reads pending actions of a main chat (conversation `context_type` NULL, a turn id), the Mac's
