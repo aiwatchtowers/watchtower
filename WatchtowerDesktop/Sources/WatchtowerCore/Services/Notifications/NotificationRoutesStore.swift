@@ -130,30 +130,33 @@ package final class NotificationRoutesStore: NotificationRouting {
     // MARK: - Reading
 
     /// Reads the tables now. A failure keeps the last good state; a read
-    /// that finishes after a newer one is dropped.
-    package func refresh() {
+    /// that finishes after a newer one is dropped. True when this read
+    /// succeeded and its state is the one the store now decides with.
+    @discardableResult
+    package func refresh() -> Bool {
         let (read, generation) = state.withLock { state in
             state.readsStarted += 1
             return (state.read, state.readsStarted)
         }
         let result = Result { try read() }
-        let firstFailure: Error? = state.withLock { state in
-            guard generation > state.readApplied else { return nil }
+        let (applied, firstFailure): (Bool, Error?) = state.withLock { state in
+            guard generation > state.readApplied else { return (false, nil) }
             state.readApplied = generation
             switch result {
             case .success(let (settings, routes)):
                 state.settings = settings
                 state.routes = routes
                 state.failing = false
-                return nil
+                return (true, nil)
             case .failure(let error):
                 defer { state.failing = true }
-                return state.failing ? nil : error
+                return (false, state.failing ? nil : error)
             }
         }
         if let firstFailure {
             log("notification routes unreadable, deciding with the last known rules: \(firstFailure)")
         }
+        return applied
     }
 
     /// Reads from `dbPool` from now on: once at once, again on every

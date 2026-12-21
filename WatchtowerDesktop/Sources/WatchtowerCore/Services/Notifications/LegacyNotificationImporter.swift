@@ -19,9 +19,10 @@ import os
 ///   changed after a real import. `imported_at` set by anyone (a real import
 ///   the failed first read hid, an earlier attempt whose answer was lost,
 ///   another process) clears the overlay and ends the import without a
-///   write. Otherwise it runs the import; when every write landed it
-///   re-reads the store and clears the overlay. A failed read or write
-///   leaves the overlay and tries again later.
+///   write. Otherwise it runs the import. Either way it then re-reads the
+///   store, and clears the overlay only when that read succeeded. A failed
+///   read, write or re-read leaves the overlay and tries again later; the
+///   import counts as done only once the overlay is cleared.
 /// - Attempts never overlap: one that starts while another runs returns at
 ///   once. After the import is done no attempt writes again.
 /// - A failed read is logged once per run of failures (the first after a
@@ -133,10 +134,12 @@ package final class LegacyNotificationImporter: Sendable {
         guard let (settings, _) = readLogged() else { return false }
         if settings.importedAt == nil {
             guard await LegacyNotificationImport.run(tower: tower, defaults: defaults, importedAt: nil) else { return false }
-            store.refresh()
         }
         defaults.set(true, forKey: Self.seenKey)
-        return true
+        // The overlay goes only once the store decides with a good read of
+        // the tables; a failed one keeps it, and the next attempt (which
+        // finds `imported_at` set and writes nothing) tries again.
+        return store.refresh()
     }
 
     /// One read of the database; a failure is logged when it starts a run
