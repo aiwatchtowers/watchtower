@@ -707,6 +707,43 @@ func TestWorkbenchDelete_CleansPlacedWorktreesKeepsDirtyOnes(t *testing.T) {
 	assert.ErrorIs(t, err, db.ErrWorkbenchNotFound)
 }
 
+// A session host whose runs cannot be read in time (the cleanup's bound ran
+// out) leaves the sessions' folders to the daemon's sweep; the delete still
+// finishes and prints its JSON.
+func TestWorkbenchDelete_UnknownRunsKeepTheSessionFolders(t *testing.T) {
+	f := newCleanupFixture(t)
+	prevRun, prevExe := workbenchCommandRunner, workbenchExecutable
+	workbenchCommandRunner = func(context.Context, string, string, ...string) ([]byte, error) { return nil, nil }
+	workbenchExecutable = func() (string, error) { return "/usr/local/bin/watchtower", nil }
+	prevRemove := workbenchRemoveInstall
+	workbenchRemoveInstall = func(context.Context, *config.Config, *db.Workbench) error { return nil }
+	t.Cleanup(func() {
+		workbenchCommandRunner, workbenchExecutable, workbenchRemoveInstall = prevRun, prevExe, prevRemove
+	})
+	f.placedSession("c")
+	var dbFile string
+	require.NoError(t, f.database.QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&dbFile))
+	var id int64
+	require.NoError(t, f.database.QueryRow(`SELECT id FROM terminal_sessions WHERE project_id = ?`, f.wb).Scan(&id))
+	folder := filepath.Join(filepath.Dir(dbFile), "sessions", strconv.FormatInt(id, 10))
+	require.NoError(t, os.MkdirAll(filepath.Join(folder, "opencode"), 0o700))
+	prevRuns := sessionDirRuns
+	sessionDirRuns = func(*config.Config, *db.DB) sessionstart.LiveRows {
+		return func(context.Context) (map[int64]time.Time, error) { return nil, context.DeadlineExceeded }
+	}
+	t.Cleanup(func() { sessionDirRuns = prevRuns })
+
+	out, stderr, err := runWorkbench(t, "delete", strconv.FormatInt(f.wb, 10), "--json")
+	require.NoError(t, err, out)
+	var res struct {
+		Deleted bool `json:"deleted"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &res), out)
+	assert.True(t, res.Deleted)
+	assert.DirExists(t, folder, "liveness unknown: the daemon's sweep takes it")
+	assert.Contains(t, stderr, "removing the workbench's session folders failed")
+}
+
 // A placed row whose worktree the plan does not list (it was born long after
 // the row, so it is not the row's by record) is on disk: it is kept, not
 // reported as removed.

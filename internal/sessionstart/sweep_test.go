@@ -3,9 +3,13 @@ package sessionstart
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -106,8 +110,10 @@ func TestSweepSessionDirs_RemovesNothingWhenUnsure(t *testing.T) {
 	assert.DirExists(t, dir)
 }
 
-// noRuns is a session host with nothing running on it (none answers).
-func noRuns(context.Context) (map[int64]time.Time, error) { return nil, ErrHostNotRunning }
+// noRuns is a session host with nothing running on it (none listens).
+func noRuns(context.Context) (map[int64]time.Time, error) {
+	return nil, fmt.Errorf("%w: %w", ErrHostNotRunning, syscall.ECONNREFUSED)
+}
 
 // A deleted row whose launch still runs on the host keeps its folder, at the
 // sweep and at the delete; a host that cannot say removes nothing.
@@ -152,4 +158,101 @@ func TestRemoveSessionDirs_OnlyTheDeletedRows(t *testing.T) {
 	assert.DirExists(t, w.sessionDir(9002))
 	assert.DirExists(t, w.sessionDir(live))
 	require.NoError(t, RemoveSessionDirs(context.Background(), w.db, t.TempDir(), []int64{9002}, noRuns), "no sessions folder")
+}
+
+// Only a host that is not there means nothing runs: a missing socket and a
+// socket nobody listens on let the folder go; a host that hangs up before
+// Hello, a timeout or any other failure leave liveness unknown and remove
+// nothing, at the sweep, at a delete and at the hub's close of a session.
+func TestSessionDirs_OnlyAnAbsentHostMeansNoRuns(t *testing.T) {
+	w := newWorld(t)
+	ws := filepath.Dir(w.dbPath)
+	dir, err := os.MkdirTemp("", "sw")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	stale := filepath.Join(dir, "stale.sock")
+	l, err := net.Listen("unix", stale)
+	require.NoError(t, err)
+	l.(*net.UnixListener).SetUnlinkOnClose(false)
+	require.NoError(t, l.Close())
+	host := func(socket string) Deps { return Deps{DB: w.db, Socket: socket, DBPath: w.dbPath} }
+	folder := func() string {
+		require.NoError(t, os.MkdirAll(filepath.Join(w.sessionDir(9001), "opencode"), 0o700))
+		return w.sessionDir(9001)
+	}
+
+	for name, socket := range map[string]string{"no socket": filepath.Join(dir, "none.sock"), "nothing listens": stale} {
+		folder()
+		t.Run(name, func(t *testing.T) {
+			n, err := SweepSessionDirs(context.Background(), w.db, ws, HostRuns(host(socket)))
+			require.NoError(t, err)
+			assert.Equal(t, 1, n)
+			assert.NoDirExists(t, w.sessionDir(9001))
+			folder()
+			require.NoError(t, RemoveSessionDirs(context.Background(), w.db, ws, []int64{9001}, HostRuns(host(socket))))
+			assert.NoDirExists(t, w.sessionDir(9001))
+			folder()
+			p := NewPort(host(socket), nil)
+			t.Cleanup(func() { _ = p.Close() })
+			require.NoError(t, p.RemoveSessionFolder(context.Background(), 9001))
+			assert.NoDirExists(t, w.sessionDir(9001))
+		})
+	}
+	folder()
+
+	unknown := map[string]LiveRows{
+		"hangs up before Hello": HostRuns(host(droppingSocket(t))),
+		"timed out": func(context.Context) (map[int64]time.Time, error) {
+			return nil, context.DeadlineExceeded
+		},
+		"not running for another reason": func(context.Context) (map[int64]time.Time, error) {
+			return nil, fmt.Errorf("%w: %w", ErrHostNotRunning, errors.New("session host hello: EOF"))
+		},
+	}
+	for name, live := range unknown {
+		t.Run(name, func(t *testing.T) {
+			_, err := SweepSessionDirs(context.Background(), w.db, ws, live)
+			require.Error(t, err)
+			require.Error(t, RemoveSessionDirs(context.Background(), w.db, ws, []int64{9001}, live))
+			assert.DirExists(t, w.sessionDir(9001))
+		})
+	}
+	p := NewPort(host(droppingSocket(t)), nil)
+	t.Cleanup(func() { _ = p.Close() })
+	require.Error(t, p.RemoveSessionFolder(context.Background(), 9001), "the hub's close")
+	assert.DirExists(t, w.sessionDir(9001))
+}
+
+// The gone rows are read before the host's runs: a row deleted while its
+// launch starts, after it was read as there, keeps its folder even when
+// the host's snapshot predates the run.
+func TestSessionDirs_RowsReadBeforeTheRuns(t *testing.T) {
+	w := newWorld(t)
+	ws := filepath.Dir(w.dbPath)
+	row := w.existingSession(w.target("Starting"))
+	require.NoError(t, os.MkdirAll(filepath.Join(w.sessionDir(row), "opencode"), 0o700))
+	live := func(context.Context) (map[int64]time.Time, error) {
+		_, err := w.db.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, row)
+		require.NoError(t, err)
+		return noRuns(context.Background())
+	}
+	n, err := SweepSessionDirs(context.Background(), w.db, ws, live)
+	require.NoError(t, err)
+	assert.Zero(t, n)
+	assert.DirExists(t, w.sessionDir(row), "left for the next sweep")
+}
+
+// A host that accepts and never answers gives up after HostRunsTimeout:
+// liveness is unknown, so nothing is removed this pass.
+func TestSessionDirs_HostReadIsBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		runs, err := liveSnapshot(context.Background(), func(ctx context.Context) (map[int64]time.Time, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Nil(t, runs)
+		assert.Equal(t, HostRunsTimeout, time.Since(start))
+	})
 }
