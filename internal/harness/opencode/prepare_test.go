@@ -264,6 +264,9 @@ func TestOpenCodeMalformedRulesAskAndSaySo(t *testing.T) {
 		"beside v1 patch": {`{"tools": {"apply_patch": false}, "permissions": {}}`, `"permissions" in your`, askRules[:1]},
 		"beside v1 all":   {`{"permission": "deny", "permissions": 1}`, `"permissions" in your`, []any{}},
 		"beside v1 glob":  {`{"permission": {"*": "deny"}, "permissions": 1}`, `"permissions" in your`, []any{}},
+		"beside v1 mcp_*": {`{"tools": {"mcp_*": false}, "permissions": 1}`, `"permissions" in your`, askRules},
+		"beside v1 web*":  {`{"permission": {"web*": "deny"}, "permissions": 1}`, `"permissions" in your`, askRules},
+		"beside v1 ba*":   {`{"permission": {"ba*": "deny"}, "permissions": 1}`, `"permissions" in your`, askRules[1:]},
 	} {
 		t.Run(name, func(t *testing.T) {
 			owner, in := prepareHome(t)

@@ -2,8 +2,8 @@ package opencode
 
 import (
 	"encoding/json"
+	"path"
 	"slices"
-	"strings"
 )
 
 // askActions are what a session asks about when the owner set no rules (P14:
@@ -96,7 +96,7 @@ func addDefaultAsk(docs []document) (notices []string) {
 	}
 	var rules []json.RawMessage
 	for _, a := range askActions {
-		if !slices.ContainsFunc(ruled, func(n string) bool { return strings.ContainsAny(n, "*?") || slices.Contains(a.v1, n) }) {
+		if !slices.ContainsFunc(ruled, func(n string) bool { return rules1(n, a.action, a.v1) }) {
 			rules = append(rules, object{{"action", quoteJSON(a.action)}, {"resource", quoteJSON("*")}, {"effect", quoteJSON("ask")}}.raw())
 		}
 	}
@@ -124,4 +124,15 @@ func validRule(raw json.RawMessage) bool {
 func validEffect(raw json.RawMessage) bool {
 	var s string
 	return json.Unmarshal(raw, &s) == nil && slices.Contains([]string{"allow", "ask", "deny"}, s)
+}
+
+// rules1 reports whether the first version's name pattern n (a tool name, or
+// a glob such as "ba*" or "*") names action or one of its v1 names.
+func rules1(n, action string, v1 []string) bool {
+	for _, name := range append([]string{action}, v1...) {
+		if ok, err := path.Match(n, name); err == nil && ok {
+			return true
+		}
+	}
+	return false
 }
