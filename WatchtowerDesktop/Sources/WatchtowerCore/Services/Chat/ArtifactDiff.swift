@@ -39,15 +39,25 @@ package enum ArtifactDiff {
     package static func lines(old: String, new: String) -> [Line] {
         let (old, new) = (split(old), split(new))
         let marksWords = max(old.count, new.count) <= maxWordLines
-        return merge(old, new, line: { Line(kind: $0, text: $1) }, pair: marksWords ? markWords : { ($0, $1) })
+        return merge(old, new, keys: (old, new), line: { Line(kind: $0, text: $1) }, pair: marksWords ? markWords : { ($0, $1) })
     }
 
+    /// The two header rows are compared with each other, the rows under them by what they hold in each column.
     package static func table(oldCSV: String, newCSV: String) -> [Row] {
+        func row(_ kind: Line.Kind, _ cells: [String]) -> Row { Row(kind: kind, cells: cells.map { Row.Cell(text: $0) }) }
         let (old, new) = (CSVTable.parse(oldCSV), CSVTable.parse(newCSV))
-        let marksCells = max(old.count, new.count) <= maxWordLines
-        let columns = Columns(old: old.first ?? [], new: new.first ?? [])
-        return merge(old, new, line: { kind, cells in Row(kind: kind, cells: cells.map { Row.Cell(text: $0) }) },
-                     pair: marksCells ? columns.mark : { ($0, $1) }, stays: columns.keep)
+        guard let oldHeader = old.first, let newHeader = new.first else {
+            return old.map { row(.removed, $0) } + new.map { row(.added, $0) }
+        }
+        let columns = Columns(old: oldHeader, new: newHeader)
+        let pair: (Row, Row) -> (Row, Row) = max(old.count, new.count) <= maxWordLines ? columns.mark : { ($0, $1) }
+        var header = [row(.same, newHeader)]
+        if oldHeader != newHeader {
+            let (removed, added) = pair(row(.removed, oldHeader), row(.added, newHeader))
+            header = [removed, added]
+        }
+        let (oldRows, newRows) = (Array(old.dropFirst()), Array(new.dropFirst()))
+        return header + merge(oldRows, newRows, keys: (oldRows.map(columns.oldKey), newRows.map(columns.newKey)), line: row, pair: pair)
     }
 
     /// The reader takes any text; one that ends inside a quoted field is no table.
@@ -85,29 +95,38 @@ package enum ArtifactDiff {
         return (old, new)
     }
 
-    /// Which column of one version is which of the other, by the two header rows. The same headers: by position. Else a
-    /// column is the one with the same name, the first of that name with the first, wherever it stands. With as many
-    /// columns in both, two at the same place that are found nowhere by name are one that was renamed.
+    /// Which column of one version is which of the other, by the two header rows. The same headers, or headers with no name
+    /// in common (a title above the table): by position. Else a column is the one with the same name, the first of that name
+    /// with the first, wherever it stands. With as many columns in both, two at the same place that are found nowhere by
+    /// name are one that was renamed.
     private struct Columns {
         private struct Name: Hashable { let text: String, number: Int }
 
-        /// For each column its place in the other version; nil: only this version has it.
-        private var inNew: [Int?]
-        private var inOld: [Int?]
+        /// For each column its place in the other version; nil: only this version has it. Both are empty where columns go by
+        /// position: then every cell goes by its place.
+        private var inNew: [Int?] = []
+        private var inOld: [Int?] = []
+        /// The place of each old column in a row's key: the new columns come first, then the ones only the old version has,
+        /// then the cells past the header.
+        private var oldKeyPlaces: [Int] = []
+        private var pastHeader = 0
 
         init(old: [String], new: [String]) {
-            guard old != new else {
-                (inNew, inOld) = (Array(old.indices), Array(new.indices))
-                return
-            }
+            guard old != new, new.contains(where: Set(old.filter { !$0.isEmpty }).contains) else { return }
             let (oldPlaces, newPlaces) = (Self.places(old), Self.places(new))
             (inNew, inOld) = (old.map { _ in nil }, new.map { _ in nil })
             for (name, place) in oldPlaces {
                 if let newPlace = newPlaces[name] { (inNew[place], inOld[newPlace]) = (newPlace, place) }
             }
-            guard old.count == new.count else { return }
-            for place in old.indices where inNew[place] == nil && inOld[place] == nil {
-                (inNew[place], inOld[place]) = (place, place)
+            if old.count == new.count {
+                for place in old.indices where inNew[place] == nil && inOld[place] == nil {
+                    (inNew[place], inOld[place]) = (place, place)
+                }
+            }
+            pastHeader = new.count
+            for place in inNew {
+                oldKeyPlaces.append(place ?? pastHeader)
+                if place == nil { pastHeader += 1 }
             }
         }
 
@@ -120,27 +139,32 @@ package enum ArtifactDiff {
             return places
         }
 
-        /// Cells past the header have no name: they go by their place after it, so a name given to such a column marks its
-        /// cells.
-        private static func place(_ index: Int, _ places: [Int?], _ otherCount: Int) -> Int? {
-            index < places.count ? places[index] : otherCount + index - places.count
+        /// What a row holds in each column, the same for two rows that differ only in where their columns stand. An empty cell
+        /// is no cell.
+        func oldKey(_ row: [String]) -> [String] { key(row, oldKeyPlaces) }
+        func newKey(_ row: [String]) -> [String] { key(row, Array(inOld.indices)) }
+
+        private func key(_ row: [String], _ places: [Int]) -> [String] {
+            var key = row
+            if !places.isEmpty {
+                key = [String](repeating: "", count: pastHeader + max(0, row.count - places.count))
+                for (index, text) in row.enumerated() {
+                    key[index < places.count ? places[index] : pastHeader + index - places.count] = text
+                }
+            }
+            while key.last?.isEmpty == true { key.removeLast() }
+            return key
         }
 
-        /// Whether every cell of a row that is in both versions is in the same column in both.
-        func keep(_ row: [String]) -> Bool {
-            row.indices.allSatisfy { Self.place($0, inNew, inOld.count) == $0 }
-        }
-
-        /// A cell is changed where the other row has another text in that column, or no cell. In two rows with the same text
-        /// it is changed where it is in another column.
+        /// A cell is changed where the other row has another text in that column; no cell there is an empty one. Cells past
+        /// the header have no name: they go by their place after it, so a name given to such a column marks its cells.
         func mark(_ old: Row, _ new: Row) -> (Row, Row) {
-            let isSameText = old.cells.map(\.text) == new.cells.map(\.text)
             func marked(_ row: Row, against other: Row, _ places: [Int?], _ otherCount: Int) -> Row {
                 var row = row
                 for index in row.cells.indices {
-                    let place = Self.place(index, places, otherCount)
+                    let place = index < places.count ? places[index] : otherCount + index - places.count
                     let text = place.flatMap { $0 < other.cells.count ? other.cells[$0].text : nil }
-                    row.cells[index].isChanged = isSameText ? place != index : text != row.cells[index].text
+                    row.cells[index].isChanged = text ?? "" != row.cells[index].text
                 }
                 return row
             }
@@ -150,19 +174,19 @@ package enum ArtifactDiff {
 
     // MARK: - The comparison
 
-    /// The equal elements stay; between them come the removed ones, then the added ones, paired by position. An equal
-    /// element that `stays` says no to is a removed and an added one.
-    private static func merge<Element: Hashable, Item>(
+    /// The elements with equal `keys` stay, as the new version has them; between them come the removed ones, then the added
+    /// ones, paired by position.
+    private static func merge<Element, Key: Hashable, Item>(
         _ old: [Element],
         _ new: [Element],
+        keys: (old: [Key], new: [Key]),
         line: (Line.Kind, Element) -> Item,
-        pair: (Item, Item) -> (Item, Item),
-        stays: (Element) -> Bool = { _ in true }
+        pair: (Item, Item) -> (Item, Item)
     ) -> [Item] {
         var items: [Item] = []
         items.reserveCapacity(max(old.count, new.count))
         var (oldNext, newNext) = (0, 0)
-        for match in matches(old, new) + [Match(old: old.count, new: new.count)] {
+        for match in matches(keys.old, keys.new) + [Match(old: old.count, new: new.count)] {
             var removed = old[oldNext..<match.old].map { line(.removed, $0) }
             var added = new[newNext..<match.new].map { line(.added, $0) }
             for index in 0..<min(removed.count, added.count) {
@@ -172,15 +196,7 @@ package enum ArtifactDiff {
             }
             items += removed
             items += added
-            if match.old < old.count {
-                let element = old[match.old]
-                if stays(element) {
-                    items.append(line(.same, element))
-                } else {
-                    let (removed, added) = pair(line(.removed, element), line(.added, element))
-                    items += [removed, added]
-                }
-            }
+            if match.new < new.count { items.append(line(.same, new[match.new])) }
             (oldNext, newNext) = (match.old + 1, match.new + 1)
         }
         return items
