@@ -102,8 +102,6 @@ final class BrowserCardTests: XCTestCase {
         XCTAssertNil(AgentActionCard.reasonLine(action, presentation: .standard), "said once")
     }
 
-    /// Go names the helper that asked on a last line of the row's reason and leaves the args the agent's own words: the
-    /// card shows that line alone, as any approval does, pending or settled.
     /// Foundation trims U+200B, Go's `strings.Fields` keeps it: at an edge of the reason it must not hide who asked.
     func testAnInvisibleEdgeOfTheReasonKeepsWhoAsked() throws {
         for reason in ["read the report\u{200B}", "\u{200B}read the report", "read the report\u{2060}", "read the report\u{FEFF}"] {
@@ -113,6 +111,8 @@ final class BrowserCardTests: XCTestCase {
         }
     }
 
+    /// Go names the helper that asked on a last line of the row's reason and leaves the args the agent's own words: the
+    /// card shows that line alone, as any approval does, pending or settled.
     func testAHelpersRequestSaysWhoAsked() throws {
         for status in ["pending", "applied", "rejected", "failed"] {
             let action = try grant(reason: "read the report", status: status, rowReason: "read the report\nAsked by: Read the acme notes")
