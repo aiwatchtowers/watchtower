@@ -73,7 +73,7 @@ action: chat:How do I make an automation that runs every Monday?
 
 **Warm sessions.** Up to three conversations, Mac and [iPhone](iphone-chat.md) together, keep a live assistant for ten idle minutes, so replies start fast; a fourth waits. A reply survives a background service restart; quitting the app ends it.
 
-**Where a chat opens.** Where you left it, or at the end if you left it there. An older place loads up to 300 messages, 3 seconds at most; further back, or once you type, it opens at the end. A new message does not pull you down: press **Jump to latest**. This Mac keeps the places, with no text; **Delete Everything** removes them.
+A chat opens where you left it: [Where a chat opens](where-a-chat-opens.md).
 
 **Long chats.** The assistant sees only a long chat's newest part; in the main chat, target chat and automation editor it rereads earlier messages and artifacts when you ask.
 
@@ -142,7 +142,7 @@ action: nav:chat
 -->
 
 1. Open **Chats**. A start page offers a composer, starter prompts and recent chats beside [the Chats panel](#the-chats-panel). If you left a chat less than two hours ago, the tab reopens it instead. A chat with a reply running, or an unsent draft or file, always reopens.
-2. Press Enter to send (Shift+Enter adds a line). **Stop** (Esc) keeps what was written and offers **Continue**. **Edit** your message or **Regenerate** a reply on hover. Sent mid-answer, a message queues above the field until the answer ends; **Stop**, a failure or leaving the chat returns it.
+2. Press Enter to send (Shift+Enter adds a line). **Stop** (Esc) keeps what was written and offers **Continue**. **Edit** your message or **Regenerate** a reply on hover; every version is kept. Sent mid-answer, a message queues above the field until the answer ends; **Stop**, a failure or leaving the chat returns it.
 3. Type `@` to point at a person, Slack channel, Jira issue, target or track. Type `/` at the start to load one of your enabled skills.
 4. Attach files with the paperclip, drag and drop, or ⌘V: images (PNG, JPEG, GIF, WebP) up to 5 MB, PDFs up to 32 MB, text-like files up to 256 KB, 30 MB per message. Files are deleted with their chat.
 5. ⌘V attaches copied files, screenshots, images or PDFs; other images become PNGs, shrunk if over 5 MB. A long text paste becomes a chip ([lists, link and paste chips](ai-chat-composer.md)).
@@ -221,7 +221,7 @@ When your request can be read two ways, the assistant asks with a card of one to
 
 ## When it's empty or wrong
 
-- **Chat is not ready.** **Chat is starting…** shows while the background service starts on its own. After 10 seconds without it, **Chat is unavailable — Watchtower's background service is not running** shows; press **Retry**. If you stopped it yourself: **Chat needs Watchtower's background service, which is stopped**; press **Start**. Your draft stays.
+- **Chat is not ready.** **Chat is starting…** shows while the background service starts on its own. After 10 seconds without it, **Chat is unavailable — Watchtower's background service is not running** shows; press **Retry**. If you stopped it yourself: **Chat needs Watchtower's background service, which is stopped**; press **Start** (nothing restarts it silently). Your draft stays.
 - **A reply fails.** Your message stays. After a started-turn limit, **Review actions** opens saved actions; send a new message after checking. Other errors may offer **Retry**.
 - **Answers miss recent items.** The assistant sees only synced data. Check **Connections** or see [Search and knowledge](search-and-knowledge.md).
 - **An attachment is refused.** It is over the size cap, or the provider can't read that type (Codex: no PDFs; Ollama: no images or PDFs); the reason shows under the field.

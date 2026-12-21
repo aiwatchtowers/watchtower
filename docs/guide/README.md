@@ -106,6 +106,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 ## Automations & AI
 
 - [Chats](features/ai-chat.md) — ask the assistant about your work or about Watchtower, from its tab or with ⌘/ over any tab; attach files, organize chats into projects
+- [Where a chat opens](features/where-a-chat-opens.md) — a chat opens at the lines you were reading, on the Mac and the iPhone; what counts as seen, and the limits
 - [Lists, links and long pastes in the message box](features/ai-chat-composer.md) — list continuation, link and paste chips in every chat's message box
 - [Artifact edits by passages in Chats](features/ai-chat-artifact-edits.md) — the "Updated" card, approvals, the conflict line while you edit
 - [Helpers and waiting chats in Chats](features/ai-chat-helpers.md) — the helpers of an answer, "Asked by" on approvals, the **WAITING FOR YOU** section of the left panel

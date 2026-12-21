@@ -32,7 +32,7 @@ Each Claude Code or Codex session has a terminal that keeps running while you us
 
 New sessions open in **Terminal** for login or trust prompts. Existing sessions reopen in their last mode.
 
-Claude Code's own notices show as quiet lines. When a helper agent or a background command finishes, its line shows a green ✓ (worked), a red ✕ (failed) or a grey mark (stopped or unknown), the agent's name and how it went, such as `finished · 9 tools · 1m 29s`. Click it for the result, **Open output** and **Details**. A message from another session is one grey line; click it for details.
+Claude Code's own notices show as quiet lines. When a helper agent or a background command finishes, its line shows a green ✓ (worked), a red ✕ (failed) or a grey mark (stopped or unknown), the agent's name and how it went, such as `finished · 9 tools · 43.5k tokens · 1m 29s`. Click it for the result, **Open output** and **Details**. A message from another session is one grey line; click it for details.
 
 Once the session ends, the field gives way to **Session finished. The history stays readable.** Finished subagents still open from the agents button.
 
@@ -70,7 +70,7 @@ action: nav:projects
 - For your first Codex message, use the terminal inside Workchat or in the adjacent pane. Answer any startup prompt, type your message and press Return. The chat appears when Codex starts its turn.
 - Return sends your line; Shift-Return adds a line break, which the message keeps.
 - A line starting with `/` is typed as written, so `/clear` works.
-- You can send while the agent works. With Claude Code the line shows **Queued · the agent reads it at its next step** until the agent picks it up. If it has to wait a moment, it reads **Queued · sends in a moment**. While a Codex session works, the field says **Codex takes your message when this turn ends.** and your line reads **Queued · sends when the agent stops**.
+- You can send while the agent works. With Claude Code the line shows **Queued · the agent reads it at its next step** until the agent picks it up. If it has to wait a moment, it reads **Queued · sends in a moment**; **Cancel** or quitting drops it. While a Codex session works, the field says **Codex takes your message when this turn ends.** and your line reads **Queued · sends when the agent stops**.
 - The small line above the field shows the current tool, or **Last · …** for the last finished one while the agent keeps working; otherwise **Working…**.
 - ⌘V of a screenshot puts **[Image #1]** at the cursor, of long text (15 lines or 2,000 characters) **[Pasted text #2 +42 lines]**: a tinted pill that one Backspace removes whole (typed, it stays plain). Several stack a line each. On send the text goes in full and the image as its file's path; if that file is gone, **Pasted image #N is gone — paste it again** shows and your draft stays. Your sent message shows **[Image #1]**.
 - A pasted PDF, files pasted from Finder, dropped files and the paperclip's picks show as chips above the field (✕ removes one). The paperclip opens a menu: **Paste screenshot** (named by what the clipboard holds, such as **Paste 2 files** or **Paste text**; a greyed-out **Paste from clipboard** when nothing fits) and **Attach files…**. Pasted files are kept in Watchtower's folder until the session stops. If a paste can't be saved or a path has a line break, the reason shows under the field.
@@ -91,7 +91,7 @@ action: nav:projects
 
 When the agent asks for a permission, a card such as **Claude wants to run a command** shows the request, with **Allow**, **Deny** and **Show in Terminal**. Your answer counts for this one call. Codex sessions get no card: answer them in the terminal.
 
-A shortened request, or an edit of Watchtower or shell settings, gets **Deny** only, with a note. To allow it, click **Show in Terminal** and answer there, where the whole request shows.
+A shortened request, or an edit of Watchtower or shell settings, gets **Deny** only, with a note. To allow it, click **Show in Terminal** and answer there, where the whole request shows. **Show in Terminal** also makes the terminal the mode the session opens in.
 
 ### Answer the agent's asks
 
@@ -148,8 +148,6 @@ replaces: [workchat-live-agents]
 changed: Agents left the conversation; finished ones sit under Done in the list.
 -->
 
-The pane opens where you left it, or at the newest message. A queued line that goes by itself, or a turn you did not start, never takes you down from where you read.
-
 Subagents never show in the conversation. The agents button above the field (two people and a count) opens the list: **WORKING** rows show the type, task, latest action and timer, and **Done · N** lists every finished subagent, newest first. Click a row to read that agent's chat in the same pane, with **‹ Back** and a path bar that starts at **Workchat**; subagents are read-only.
 
 The button shows the working count, a dimmed **✓ N** when only finished agents remain, and **?** when the agent state is unavailable. Done is collapsed while agents work and opens by itself when none do; your own choice wins until you quit.
@@ -168,6 +166,6 @@ While the agent works, the line reads **This turn · N steps** with the step tha
 
 ## Related
 
-- [Sessions](sessions.md), [Asks](asks.md)
+- [Sessions](sessions.md), [Asks](asks.md), [Where a chat opens](../where-a-chat-opens.md)
 
 For developers: [docs/features/session-chat-feed.md](../../../features/session-chat-feed.md)
