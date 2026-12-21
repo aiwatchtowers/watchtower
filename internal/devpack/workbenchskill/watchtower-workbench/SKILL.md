@@ -10,7 +10,7 @@ This folder is bound to a Watchtower workbench: the owner follows its **board** 
 
 The tools come from the `watchtower-workbench` MCP server: Claude Code shows them as `mcp__watchtower-workbench__<tool>`, Codex as `mcp__watchtower_workbench__<tool>`. They act only on this workbench, at once. Every write takes a one-sentence `reason`.
 
-At session start a hook prints the brief: act on answered asks and new owner comments first. Methodology: the `watchtower-flow` skill and the folder rules.
+At session start a hook prints the brief: act on answered asks and new owner comments first. Methodology: the `watchtower-flow` skill if used, and the folder rules.
 
 ## Tools
 
@@ -99,7 +99,7 @@ When you choose something the owner did not spell out (a trade-off, scope cut, d
 When the work this session was started for is done or handed to the owner, call `finish_session`.
 
 - **The work is the whole ticket:** every leaf of the target the session was started for. "First A, then B" is a sequence, not a scope cut.
-- Before cleanup, check the AI overview's `coverage` (`finish_session` names the command). Leaving part of the ticket needs an `ask_owner`: pass it as `handover_ask_id`.
+- Before cleanup, check the AI overview's `coverage` (section `Finishing a session`). Leaving part of the ticket needs an `ask_owner`: pass it as `handover_ask_id`.
 - Clean up only through the brief's `Cleanup:` command (`--apply` only if the list shows something); never remove a worktree or branch by hand.
 - **After the call**, write "session finished" in your final text. With the finish check on (the default) a turn that reports the work complete without it is sent back; with it off, still call it.
 - Do not call it after every task, nor while work in scope is in progress.
