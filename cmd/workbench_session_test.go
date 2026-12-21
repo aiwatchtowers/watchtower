@@ -389,7 +389,7 @@ func TestWorkbenchSessionStartFromAWatchmanSessionRefusesAnUnguardedAgent(t *tes
 	var m map[string]any
 	require.NoError(t, json.Unmarshal([]byte(out), &m), out)
 	assert.Equal(t, sessionstart.CodeAgentUnguarded, m["error_code"])
-	assert.Contains(t, m["error"], "OpenCode")
+	assert.Contains(t, m["error"], "Watchman can't start sessions of OpenCode: nothing checks OpenCode's tool calls")
 	var n int
 	require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM terminal_sessions`).Scan(&n))
 	assert.Equal(t, 1, n, "only the caller's row")

@@ -670,6 +670,7 @@ func TestWorkbenchDelete_CleansPlacedWorktreesKeepsDirtyOnes(t *testing.T) {
 	require.NoError(t, f.database.QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&dbFile))
 	rows, err := f.database.Query(`SELECT id FROM terminal_sessions WHERE project_id = ? AND agent_session_id LIKE 'p-%' ORDER BY id`, f.wb)
 	require.NoError(t, err)
+	defer rows.Close()
 	var ids []int64
 	for rows.Next() {
 		var id int64
@@ -677,7 +678,6 @@ func TestWorkbenchDelete_CleansPlacedWorktreesKeepsDirtyOnes(t *testing.T) {
 		ids = append(ids, id)
 	}
 	require.NoError(t, rows.Err())
-	require.NoError(t, rows.Close())
 	require.Len(t, ids, 2)
 	sessionFolder := func(id int64) string {
 		return filepath.Join(filepath.Dir(dbFile), "sessions", strconv.FormatInt(id, 10))

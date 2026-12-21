@@ -81,8 +81,8 @@ func sessionFolder(path string) bool {
 	if is(path) {
 		return true
 	}
-	real, err := filepath.EvalSymlinks(path)
-	return err == nil && is(real)
+	resolved, err := filepath.EvalSymlinks(path)
+	return err == nil && is(resolved)
 }
 
 // linkOwnerEntries makes dir's links to the entries of owner match what is

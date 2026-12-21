@@ -205,7 +205,7 @@ func TestWatchmanStartRefusesAnUnguardedAgent(t *testing.T) {
 		var refusal *workbenchfolders.Refusal
 		require.ErrorAs(t, err, &refusal, agent)
 		assert.Equal(t, CodeAgentUnguarded, refusal.Code)
-		assert.Contains(t, err.Error(), "OpenCode")
+		assert.Contains(t, err.Error(), "Watchman can't start sessions of OpenCode: nothing checks OpenCode's tool calls")
 	}
 	var n int
 	require.NoError(t, w.db.QueryRow(`SELECT count(*) FROM terminal_sessions`).Scan(&n))

@@ -727,7 +727,9 @@ func TestOpenCodeOwnerFolderFromTheLoginProfile(t *testing.T) {
 	_, in := prepareHome(t)
 	mine := t.TempDir()
 	put(t, filepath.Join(mine, "opencode.json"), `{"model":"from-profile"}`)
-	in.LoginEnv = func() map[string]string { return map[string]string{"HOME": os.Getenv("HOME"), "OPENCODE_CONFIG_DIR": mine} }
+	in.LoginEnv = func() map[string]string {
+		return map[string]string{"HOME": os.Getenv("HOME"), "OPENCODE_CONFIG_DIR": mine}
+	}
 	dir, _ := prepare(t, in)
 	assert.Equal(t, "from-profile", readConfig(t, dir)["model"])
 }
