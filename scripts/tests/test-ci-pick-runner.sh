@@ -282,6 +282,8 @@ pick "org group runners without labels" push "" tok "$EMPTY" "$MACOS_CLOUD" 3 "l
 pick "org group runners without labels, repo online" push "" tok "$SWIFT_ONLY" "$SWIFT" 3
 ORG_RUNNERS=$SWIFT_ONLY
 pick "union: wt-swift in org, wt-general in repo" push "" tok "$GENERAL_ONLY" "$SWIFT" 3
+ORG_RUNNERS=$GENERAL_ONLY
+pick "union: wt-swift in repo, wt-general in org" push "" tok "$SWIFT_ONLY" "$SWIFT" 3
 ORG_RUNNERS=FAIL
 pick "group runner list fails, repo online" push "" tok "$BOTH" "$SWIFT" 3 "listing the runners of organization runner group 1 failed"
 pick "group runner list fails, repo empty" push "" tok "$EMPTY" "$MACOS_CLOUD" 3 "no runner online"
@@ -353,6 +355,9 @@ pick "two groups: restricted one left out, the other counts" push "" tok "$EMPTY
 ORG_GROUPS=$(groups "$(group 1 all true false)" "$(group 2 all true false)")
 ORG_RUNNERS=$GENERAL_ONLY
 pick "two groups: labels union" push "" tok "$EMPTY" "$SWIFT" 4
+ORG_RUNNERS=$SWIFT_ONLY
+ORG_RUNNERS2=$GENERAL_ONLY
+pick "two groups: labels union, wt-swift in the first" push "" tok "$EMPTY" "$SWIFT" 4
 ORG_RUNNERS=$BOTH
 ORG_RUNNERS2=$EMPTY
 ORG_GROUPS=$(groups "$(group 1 all false false)")

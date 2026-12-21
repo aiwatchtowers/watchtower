@@ -194,8 +194,9 @@ jobs:
       # scripts/ci-pick-runner.sh, tested by scripts/tests/test-ci-pick-runner.sh.
       # Never fails the gate: anything unexpected — the script's own error
       # included (continue-on-error, then the outputs' cloud defaults above) —
-      # keeps every job in the cloud.
+      # keeps Swift Test in the cloud. Skipped when a PR runs no Swift Test.
       - id: pick
+        if: github.event_name != 'pull_request' || steps.scope.outputs.swift == 'true'
         continue-on-error: true
         env:
           EVENT: ${{ github.event_name }}
@@ -230,7 +231,6 @@ jobs:
       # macOS build uses CommonCrypto); install it explicitly so a runner
       # image change cannot break the cgo build quietly.
       - name: Install libssl-dev
-        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev
 
       - name: Guide check
@@ -266,7 +266,6 @@ jobs:
       # macOS build uses CommonCrypto); install it explicitly so a runner
       # image change cannot break the cgo build quietly.
       - name: Install libssl-dev
-        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev
 
       - name: golangci-lint
@@ -335,8 +334,7 @@ jobs:
           fi
           bash scripts/leak-check.sh "$range"
 
-  # Always on ubuntu, also while the owner's Mac takes every other job: the
-  # only per-run check of the Linux build (internal/sqlcipher on OpenSSL,
+  # `go build` and `go vet` of the Linux build (internal/sqlcipher on OpenSSL,
   # Linux-only Go files). A few minutes, off the critical path.
   go-build-linux:
     name: Go Build (Linux)
@@ -387,7 +385,6 @@ jobs:
       # macOS build uses CommonCrypto); install it explicitly so a runner
       # image change cannot break the cgo build quietly.
       - name: Install libssl-dev
-        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev
 
       - name: Build
@@ -623,7 +620,6 @@ jobs:
       # macOS build uses CommonCrypto); install it explicitly so a runner
       # image change cannot break the cgo build quietly.
       - name: Install libssl-dev
-        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev
 
       - name: Test (full grammar set)

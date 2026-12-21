@@ -52,8 +52,9 @@ failed far more often there than in the cloud, so they moved back (#3439).
   this repository asks for `wt-general`; those five serve the private
   repository that shares the runners (*Organization runners* below).
 - Where Swift Test differs on the Mac it checks `runner.environment`: no
-  `setup-xcode` (the runners' `.env` sets `DEVELOPER_DIR`), no `.build` cache
-  restore or save.
+  `setup-xcode` (the runners' `.env` sets `DEVELOPER_DIR`), no setup-go or
+  `.build` cache restore or save, a checkout that keeps ignored files, six
+  test lanes.
 
 ## Why not Swift Test
 
@@ -367,8 +368,7 @@ All the picker's API calls share one `PICK_TIMEOUT` (20 s).
   `.build` (~11 GB) under `actions-runner-swift` and phone DerivedData
   (`~ci/Library/Developer/Xcode/DerivedData`) can go the same way.
 - **Cache trim:** runners share `ci`'s Go build cache for builds and tests.
-  Go Lint puts its checkout-specific build archives in `RUNNER_TEMP` for the
-  job. The runners also share golangci-lint's analysis cache. Go itself only
+  The runners also share golangci-lint's analysis cache. Go itself only
   drops entries unused for 5 days, which let the
   Go cache grow to 170 GB. A LaunchDaemon
   (`/Library/LaunchDaemons/dev.watchtower.ci-cache-trim.plist`, runs as `ci`)
@@ -422,12 +422,14 @@ instead of a quiet "no".
 
 - **No Go tests on macOS in CI.** The Go tests and the linter run on Linux
   only. Swift Test's `go build .` compiles the CLI's darwin code when that job
-  runs; the `*_darwin_test.go` files run only in the local gate (`make test`
-  on a Mac).
+  runs. The rest needs the local gate (`make test` and `make test-scripts` on
+  a Mac): the `*_darwin_test.go` files, the chat file-sandbox tests against
+  the real `sandbox-exec`, the Go suite on the CommonCrypto SQLCipher engine
+  that ships, and the `test-build-app-*.sh` signing and bundling suites.
 - **One Swift Test at a time.** The single `wt-swift` runner serves every
   run's Swift Test in turn; a warm incremental build keeps each one short,
   but a burst of pushes queues there.
-- **One home for every job.** Jobs share `ci`'s home and run eight at a
+- **One home for every job.** Jobs share `ci`'s home and run up to six at a
   time, so a test that writes to the real home (rather than a temp folder)
   sees what other jobs and earlier runs left there.
 - **No spill-over.** Swift Test goes to the Mac whenever `wt-swift` is online,
