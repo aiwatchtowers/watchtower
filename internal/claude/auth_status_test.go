@@ -109,11 +109,13 @@ func TestAOHClaudeAuthRouteHungChildKilled(t *testing.T) {
 		}
 	}
 	cancel()
-	if err := <-result; !errors.Is(err, context.Canceled) {
-		t.Fatalf("err %v, want the ctx error", err)
-	}
+	// Before the result: with nothing killed, AuthRoute returns the same error
+	// once the stub's sleep is over.
 	if !gone(pid) {
 		t.Fatalf("grandchild %d still alive", pid)
+	}
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatalf("err %v, want the ctx error", err)
 	}
 }
 
@@ -163,12 +165,17 @@ while [ ! -e `+ready+` ] && kill -0 $! 2>/dev/null; do sleep 0.05; done
 echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
 	pid := 0
 	t.Cleanup(func() { killAndWait(pid) })
+	start := time.Now()
 	got, err := AuthRoute(context.Background(), bin, os.Environ())
 	if b, rerr := os.ReadFile(pidFile); rerr == nil {
 		pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
 	}
 	if err != nil || got != AuthRoutePlan {
 		t.Fatalf("AuthRoute = %q, %v", got, err)
+	}
+	// Far above WaitDelay's 2 s, for a loaded machine.
+	if d := time.Since(start); d > time.Minute {
+		t.Fatalf("took %v", d)
 	}
 	if pid <= 0 || syscall.Kill(pid, 0) != nil {
 		t.Fatalf("the escaped descendant %d is not alive: nothing held stdout", pid)
