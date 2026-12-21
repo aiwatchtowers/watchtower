@@ -40,9 +40,9 @@ struct CommandAnswer {
 }
 
 extension BoundaryFixture {
-    /// Sends a command as the CLI does and waits a little longer than its budget.
+    /// Sends a command as the CLI does and waits for its answer.
     func command(_ cmd: String, _ args: [String: Any] = [:], id: Int64 = 1) async throws -> CommandAnswer {
-        CommandAnswer(response: try await client.call(cmd, args: Self.json(args), id: id, within: 40))
+        CommandAnswer(response: try await client.call(cmd, args: Self.json(args), id: id))
     }
 
     static func json(_ args: [String: Any]) throws -> String {
@@ -127,7 +127,7 @@ extension BoundaryFixture {
         _ = try await client.ensure()
         let json = try Self.json(args)
         let before = instance.waitingCalls
-        let call = Task { CommandAnswer(response: try await client.call(cmd, args: json, within: 40)) }
+        let call = Task { CommandAnswer(response: try await client.call(cmd, args: json)) }
         await eventually("the \(cmd) waits") { instance.waitingCalls == before + 1 }
         return call
     }

@@ -31,8 +31,8 @@ final class BrowserInstanceLifecycleTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        gate.open()
-        host.stop()
+        gate?.open()
+        host?.stop()
         host = nil
         space = nil
     }
