@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"watchtower/internal/hub/secure"
 	"watchtower/internal/hub/slices/sources"
 	"watchtower/internal/hub/transport"
+	"watchtower/internal/logcanary"
 	"watchtower/internal/notify"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/policy"
@@ -334,11 +336,18 @@ func (c *chatRule) Snapshot(context.Context) sources.NotifyRule { return c }
 
 func TestChatPush_RefusedByRule(t *testing.T) {
 	r := newChatPushRig(t)
+	logs := logcanary.Capture(t)
 	rule := &chatRule{}
 	r.w.rule = rule
 	r.w.turnEnded(r.conv, "t1", chatstore.StatusComplete)
 	if len(r.sent) != 0 {
 		t.Fatalf("pushed %+v while the rule refuses", r.sent)
+	}
+	// The refusal leaves a trace: the push's key and the reason, no title.
+	out := logs.String()
+	if strings.Count(out, "not sent: the notification rules refuse it (quiet)") != 1 || !strings.Contains(out, "t1") ||
+		strings.Contains(out, "Release plan") {
+		t.Fatalf("refusal log:\n%s", out)
 	}
 	if len(rule.asked) != 1 || rule.asked[0] != "agent.chat_answer" {
 		t.Fatalf("kinds asked %v, want agent.chat_answer", rule.asked)

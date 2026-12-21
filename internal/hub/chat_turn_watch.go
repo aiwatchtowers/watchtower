@@ -30,7 +30,8 @@ const chatLookingWindow = 90 * time.Second
 // per phone across restarts, and its away and paying-slot rules apply as to
 // every work alert (its away input reads the phone mode). The owner's
 // notification rules (rule, kind agent.chat_answer) gate each push before
-// it is handed over; a refused one is dropped. Logs carry ids only
+// it is handed over; a refused one is dropped with a log line naming its key
+// and the rule's reason. Logs carry ids only
 // (FILES-01).
 type chatPushWatch struct {
 	db      *sql.DB
@@ -117,8 +118,13 @@ func (c *chatPushWatch) send(ctx context.Context, conv int64, turnID, kind strin
 	if !ok {
 		return
 	}
-	if c.rule != nil && !c.rule.Phone(ctx, f.KindID, now).Deliver {
-		return
+	if c.rule != nil {
+		if d := c.rule.Phone(ctx, f.KindID, now); !d.Deliver {
+			// One line per (turn, event): each is sent once. Ids and the
+			// reason only.
+			log.Printf("hub: chat push %s not sent: the notification rules refuse it (%s)", key, d.Reason)
+			return
+		}
 	}
 	c.enqueue(key, f, now)
 }
