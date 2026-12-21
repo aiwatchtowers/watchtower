@@ -150,6 +150,32 @@ final class NotificationRoutesStoreTests: XCTestCase {
         XCTAssertEqual(store.reminderMinutes, 10)
     }
 
+    /// The rules count as known after a good read or an overlay, never
+    /// after a failed read; a waiter past its timeout gets false.
+    func testWaitUntilLoaded() async {
+        struct Unreadable: Error {}
+        let readable = OSAllocatedUnfairLock(initialState: false)
+        let store = NotificationRoutesStore(read: {
+            guard readable.withLock({ $0 }) else { throw Unreadable() }
+            return (.defaults, [:])
+        }, log: { _ in })
+
+        store.refresh()
+        let afterFailure = await store.waitUntilLoaded(timeout: .milliseconds(20))
+        XCTAssertFalse(afterFailure, "a failed read leaves the rules unknown")
+
+        async let waited = store.waitUntilLoaded(timeout: .seconds(30))
+        readable.withLock { $0 = true }
+        store.refresh()
+        let afterRead = await waited
+        XCTAssertTrue(afterRead, "a good read wakes the waiter")
+
+        let overlaid = NotificationRoutesStore(read: { throw Unreadable() }, log: { _ in })
+        overlaid.setOverlay((.defaults, [:]))
+        let afterOverlay = await overlaid.waitUntilLoaded(timeout: .milliseconds(20))
+        XCTAssertTrue(afterOverlay, "the legacy overlay counts as known rules")
+    }
+
     /// `start` with no tower reads the database at once.
     func testStartWithoutTowerReadsTheDatabase() throws {
         try pool.write { db in

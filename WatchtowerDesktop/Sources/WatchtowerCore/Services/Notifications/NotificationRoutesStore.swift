@@ -13,6 +13,15 @@ package protocol NotificationRouting: Sendable {
     /// When the old preferences were imported (the database's, never the
     /// overlay's); nil until then.
     var importedAt: Date? { get }
+    /// Waits until the rules are known (a read of the tables applied, or the
+    /// legacy overlay set), at most `timeout`; true when they are. A caller
+    /// that decides once, not on every poll, waits here first.
+    func waitUntilLoaded(timeout: Duration) async -> Bool
+}
+
+extension NotificationRouting {
+    /// A test's fixed rules are known from the start.
+    package func waitUntilLoaded(timeout: Duration) async -> Bool { true }
 }
 
 /// Reads the notification tables (`notification_settings`,
@@ -93,6 +102,16 @@ package final class NotificationRoutesStore: NotificationRouting {
         var readsStarted = 0
         var readApplied = 0
         var tasks: [Task<Void, Never>] = []
+        /// The rules are known: a read applied, or an overlay set.
+        var loaded = false
+        var loadWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
+
+        /// Marks the rules known; returns the waiters to wake.
+        mutating func markLoaded() -> [AsyncStream<Void>.Continuation] {
+            loaded = true
+            defer { loadWaiters = [:] }
+            return Array(loadWaiters.values)
+        }
     }
 
     private let state: OSAllocatedUnfairLock<State>
@@ -139,20 +158,21 @@ package final class NotificationRoutesStore: NotificationRouting {
             return (state.read, state.readsStarted)
         }
         let result = Result { try read() }
-        let (applied, firstFailure): (Bool, Error?) = state.withLock { state in
-            guard generation > state.readApplied else { return (false, nil) }
+        let (applied, firstFailure, woken): (Bool, Error?, [AsyncStream<Void>.Continuation]) = state.withLock { state in
+            guard generation > state.readApplied else { return (false, nil, []) }
             state.readApplied = generation
             switch result {
             case .success(let (settings, routes)):
                 state.settings = settings
                 state.routes = routes
                 state.failing = false
-                return (true, nil)
+                return (true, nil, state.markLoaded())
             case .failure(let error):
                 defer { state.failing = true }
-                return (false, state.failing ? nil : error)
+                return (false, state.failing ? nil : error, [])
             }
         }
+        woken.forEach { $0.finish() }
         if let firstFailure {
             log("notification routes unreadable, deciding with the last known rules: \(firstFailure)")
         }
@@ -204,7 +224,32 @@ package final class NotificationRoutesStore: NotificationRouting {
     /// (nil). The legacy import sets it before its first write lands, so
     /// the launch before the import neither drops nor adds a notification.
     package func setOverlay(_ overlay: Snapshot?) {
-        state.withLock { $0.overlay = overlay }
+        let woken = state.withLock { state in
+            state.overlay = overlay
+            return overlay == nil ? [] : state.markLoaded()
+        }
+        woken.forEach { $0.finish() }
+    }
+
+    package func waitUntilLoaded(timeout: Duration) async -> Bool {
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        let id = UUID()
+        let known = state.withLock { state -> Bool in
+            if state.loaded { return true }
+            state.loadWaiters[id] = continuation
+            return false
+        }
+        if known { return true }
+        let timer = Task {
+            try? await Task.sleep(for: timeout)
+            continuation.finish()
+        }
+        for await _ in stream {}
+        timer.cancel()
+        return state.withLock { state in
+            state.loadWaiters[id] = nil
+            return state.loaded
+        }
     }
 
     private func effective() -> Snapshot {

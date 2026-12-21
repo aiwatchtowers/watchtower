@@ -54,18 +54,23 @@ final class NotificationService: @unchecked Sendable {
     private let center: NotificationPosting
     private let defaults: UserDefaults
     private let now: @Sendable () -> Date
+    private let rulesWait: Duration
     private let emitState: OSAllocatedUnfairLock<EmitState>
 
+    /// `rulesWait`: how long a one-off decision (the update banner) waits
+    /// for the rules' first read before it decides with the defaults.
     init(
         routes: NotificationRouting = NotificationRoutesStore.shared,
         center: NotificationPosting = .live,
         emitter: NoticeEmitting? = nil,
         defaults: UserDefaults = .standard,
+        rulesWait: Duration = .seconds(10),
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.routes = routes
         self.center = center
         self.defaults = defaults
+        self.rulesWait = rulesWait
         self.now = now
         emitState = OSAllocatedUnfairLock(initialState: EmitState(emitter: emitter))
     }
@@ -325,8 +330,11 @@ final class NotificationService: @unchecked Sendable {
     /// the memo may be written: true once the system accepted the request,
     /// or when the routes turned it off or quiet hours dropped it (both
     /// consume it); false while the Mac is paused, so the memo stays
-    /// unwritten and the push comes once notifications are back on.
+    /// unwritten and the push comes once notifications are back on. The
+    /// launch's check can run before the rules are read: it waits for them
+    /// (at most `rulesWait`, then decides with the defaults, failing open).
     func sendUpdateAvailableNotification(version: String) async -> Bool {
+        _ = await routes.waitUntilLoaded(timeout: rulesWait)
         let decision = macDecision(.accountUpdate)
         guard decision.deliver else { return decision.reason != .paused }
         let content = UNMutableNotificationContent()
