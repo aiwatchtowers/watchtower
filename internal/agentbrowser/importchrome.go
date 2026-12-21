@@ -10,10 +10,14 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 // ChromeDir is Chrome's macOS user data directory under the home directory
@@ -53,19 +57,51 @@ type chromeRaw struct {
 	encrypted []byte
 }
 
-// ImportChrome reads the cookies of the granted domains from the Default
-// profile under Chrome's user data directory root (ChromeDir), through a
-// temp copy of its Cookies database that is removed on every path. The
-// Keychain is asked only when a granted row is encrypted; its refusal is
-// ErrKeychainRefused, a non-"v10" value ErrUnknownCookieVersion. Partitioned
-// cookies (a non-empty top_frame_site_key) are left out. No domains read
-// nothing. On error the returned state is empty.
+// chromeProfile is the directory name of the profile Chrome used last, from
+// root's Local State. A missing or malformed Local State, or a name that is
+// not a plain directory name, is "Default". A Local State that cannot be read
+// is an error: macOS refuses all of Chrome's folder at once.
+func chromeProfile(root string) (string, error) {
+	const fallback = "Default"
+	raw, err := os.ReadFile(filepath.Join(root, "Local State"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return fallback, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("agentbrowser: reading Chrome's Local State: %w", err)
+	}
+	var state struct {
+		Profile struct {
+			LastUsed string `json:"last_used"`
+		} `json:"profile"`
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return fallback, nil //nolint:nilerr // a malformed Local State names no profile
+	}
+	name := state.Profile.LastUsed
+	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, filepath.Separator) {
+		return fallback, nil
+	}
+	return name, nil
+}
+
+// ImportChrome reads the cookies of the granted domains from the profile
+// used last (chromeProfile) under Chrome's user data directory root
+// (ChromeDir), through a temp copy of its Cookies database that is removed on
+// every path. The Keychain is asked only when a granted row is encrypted; its
+// refusal is ErrKeychainRefused, a non-"v10" value ErrUnknownCookieVersion.
+// Partitioned cookies (a non-empty top_frame_site_key) are left out. No
+// domains read nothing. On error the returned state is empty.
 func ImportChrome(ctx context.Context, root string, kc Keychain, domains []string) (StorageState, error) {
 	domains = normalizeDomains(domains)
 	if len(domains) == 0 {
 		return emptyState(), nil
 	}
-	path, cleanup, err := copyCookieDB(filepath.Join(root, "Default", "Cookies"))
+	profile, err := chromeProfile(root)
+	if err != nil {
+		return emptyState(), err
+	}
+	path, cleanup, err := copyCookieDB(filepath.Join(root, profile, "Cookies"))
 	if err != nil {
 		return emptyState(), err
 	}
