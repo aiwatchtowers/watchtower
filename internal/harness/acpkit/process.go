@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -67,8 +68,8 @@ type Spec struct {
 	Gate PermissionGate
 	// Grace is how long the agent gets to finish on its own where the kit
 	// waits for it: to exit once it closed its pipes, to read a cancelled
-	// request, and a process that left the group to let the pipes go. 0 is
-	// the default.
+	// request, to end a cancelled turn, and a process that left the group to
+	// let the pipes go. 0 is the default.
 	Grace time.Duration
 }
 
@@ -111,9 +112,12 @@ type Conn struct {
 	grace  time.Duration
 	mcp    []MCPServer
 	http   bool // the agent takes http MCP servers
+	// What the agent takes in a prompt.
+	prompts acp.PromptCapabilities
 
-	onUpdate    func(params json.RawMessage) // one session/update, in order
+	onUpdate    func(params json.RawMessage) // one session/update of no turn, in order
 	signalGroup func(pid int)
+	after       func(time.Duration) <-chan time.Time // the waits of Prompt
 
 	ending chan struct{} // the connection is over; the agent may still run
 	kill   chan struct{} // the agent must not be waited for
@@ -127,12 +131,21 @@ type Conn struct {
 	mu     sync.Mutex
 	reason error               // the first one wins
 	asked  map[string]*pending // by idKey, until call returns
+	turns  map[string]*turn    // by session id, while its Prompt runs
+
+	ignored atomic.Int64
 }
 
 // pending is a call in flight. The pump leaves the answer here before the
 // SDK sees it: when the agent exits right behind its answer, the SDK may
 // report the lost connection instead.
-type pending struct{ answer *message }
+type pending struct {
+	answer *message
+
+	// Of a prompt only.
+	turn    *turn         // takes no update behind the answer
+	written chan struct{} // closed when the request has left, or failed to
+}
 
 // Start runs the agent and shakes hands. ctx is the whole life of the
 // process, not only of the handshake: its end closes the Conn. Nothing else
@@ -148,6 +161,7 @@ func Start(ctx context.Context, s Spec) (*Conn, error) {
 
 func newConn(s Spec) *Conn {
 	c := &Conn{
+		after:       time.After,
 		grace:       s.Grace,
 		mcp:         s.MCPServers,
 		sending:     make(chan *pending, 1),
@@ -156,9 +170,10 @@ func newConn(s Spec) *Conn {
 		ending:      make(chan struct{}),
 		kill:        make(chan struct{}),
 		done:        make(chan struct{}),
-		onUpdate:    func(json.RawMessage) {},
+		turns:       map[string]*turn{},
 		signalGroup: func(pid int) { _ = syscall.Kill(-pid, syscall.SIGKILL) }, // ESRCH: nobody left
 	}
+	c.onUpdate = func(json.RawMessage) { c.ignored.Add(1) }
 	if c.grace <= 0 {
 		c.grace = defaultGrace
 	}
@@ -257,6 +272,7 @@ func (c *Conn) initialize(ctx context.Context) error {
 			res.ProtocolVersion, acp.ProtocolVersionNumber, c.head(raw)))
 	}
 	c.http = res.AgentCapabilities.McpCapabilities.Http
+	c.prompts = res.AgentCapabilities.PromptCapabilities
 	return nil
 }
 
@@ -437,17 +453,24 @@ func (c *Conn) answered(m message) {
 	defer c.mu.Unlock()
 	if p := c.asked[idKey(string(*m.ID))]; p != nil && p.answer == nil {
 		p.answer = &m
+		if p.turn != nil {
+			p.turn.sealed = true
+		}
 	}
 }
 
-// forward gives one request or notification to the SDK; false when the
-// connection is over.
+// forward gives an update to its turn and everything else to the SDK; false
+// when the connection is over. The turn is chosen here, in wire order, so a
+// late update cannot meet the next prompt.
 func (c *Conn) forward(sdk *io.PipeWriter, m message, line []byte) bool {
 	if m.Method == acp.ClientMethodSessionUpdate {
 		select {
 		case c.slots <- struct{}{}:
 		case <-c.kill:
 			return false
+		}
+		if m.ID == nil && c.claim(m.Params) {
+			return true
 		}
 	} else if m.ID == nil && m.Method != "$/cancel_request" {
 		return true // a notification nobody handles
@@ -475,9 +498,10 @@ func readLine(r *bufio.Reader) ([]byte, error) {
 type agentStdin struct{ c *Conn }
 
 func (w agentStdin) Write(p []byte) (int, error) {
+	var call *pending
 	if m := (message{}); json.Unmarshal(p, &m) == nil && m.Method != "" && m.ID != nil {
 		// A request: only call sends those, and it has left itself here.
-		call := <-w.c.sending
+		call = <-w.c.sending
 		w.c.mu.Lock()
 		w.c.asked[idKey(string(*m.ID))] = call
 		w.c.mu.Unlock()
@@ -485,6 +509,9 @@ func (w agentStdin) Write(p []byte) (int, error) {
 	n, err := w.c.stdin.Write(p)
 	if err != nil {
 		w.c.leaving()
+	}
+	if call != nil && call.written != nil {
+		close(call.written)
 	}
 	return n, err
 }
@@ -521,20 +548,24 @@ func rejection(options []acp.PermissionOption) acp.RequestPermissionOutcome {
 // call sends one request and returns the raw result, ctx's error, the
 // agent's *RPCError, or why the connection ended.
 func (c *Conn) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	return c.request(ctx, &pending{}, method, params)
+}
+
+// request is call with the caller's own p, fresh.
+func (c *Conn) request(ctx context.Context, p *pending, method string, params any) (json.RawMessage, error) {
 	encoded, err := json.Marshal(params) // here, so that every request in sending gets written
 	if err != nil {
 		return nil, fmt.Errorf("acp %s: %w", method, err)
 	}
-	var p pending
 	defer func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		maps.DeleteFunc(c.asked, func(_ string, asked *pending) bool { return asked == &p })
+		maps.DeleteFunc(c.asked, func(_ string, asked *pending) bool { return asked == p })
 	}()
 	var result json.RawMessage
 	returned := make(chan struct{})
 	go func() {
-		c.sending <- &p
+		c.sending <- p
 		result, err = acp.SendRequest[json.RawMessage](c.rpc, ctx, method, json.RawMessage(encoded))
 		close(returned)
 	}()
@@ -587,7 +618,7 @@ func (c *Conn) failure() error {
 	if out := c.errOut.text(&c.secrets); out != "" {
 		reason = fmt.Errorf("%w; stderr: %s", reason, out)
 	}
-	return transportError(reason)
+	return transportError(fmt.Errorf("%w: %w", ErrCrashed, reason))
 }
 
 func (c *Conn) badAnswer(method string, raw []byte) error {

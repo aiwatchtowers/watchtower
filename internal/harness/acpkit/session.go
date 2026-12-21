@@ -28,6 +28,8 @@ type MCPServer struct {
 // Session is one conversation inside an agent process.
 type Session struct {
 	ID string
+
+	conn *Conn
 }
 
 // NewSession opens a session in cwd (absolute) with the Spec's MCP servers
@@ -54,7 +56,7 @@ func (c *Conn) NewSession(ctx context.Context, cwd string, mcp []MCPServer, opts
 	if err := c.setOptions(ctx, res.SessionId, res.ConfigOptions, opts); err != nil {
 		return nil, err
 	}
-	return &Session{ID: string(res.SessionId)}, nil
+	return &Session{ID: string(res.SessionId), conn: c}, nil
 }
 
 func (c *Conn) mcpServers(own []MCPServer) ([]acp.McpServer, error) {
