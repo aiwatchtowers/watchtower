@@ -204,6 +204,25 @@ func TestPromptTextNeverHidesARunThatCannotType(t *testing.T) {
 	assert.Equal(t, row{state: "failed", reason: sessionmsg.ReasonCannotType}, w.row(t, id))
 }
 
+// A permission prompt that opens during the prompt read holds the row: the
+// session's state is read after it, never before (PROJ-23).
+func TestApprovalOpenedDuringThePromptReadHolds(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+	w.port.setRun(to, runStart, true)
+	w.port.outcomes = []handlers.DeliverResult{heldOverText}
+	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+	w.del.Tick(t.Context())
+	require.Len(t, w.port.deliveries(), 1)
+	w.port.prompt = func(context.Context) (bool, bool, error) {
+		w.setState(t, to, "approval", runStart.Add(2*time.Minute), false)
+		return false, true, nil
+	}
+	w.del.Tick(t.Context())
+	assert.Len(t, w.port.deliveries(), 1, "nothing goes to a permission prompt")
+	assert.Equal(t, "queued", w.row(t, id).state)
+}
+
 // A row waiting on the prompt read still expires, naming the prompt.
 func TestHeldByThePromptReadExpiresAsPromptNotCleared(t *testing.T) {
 	w := newWorld(t)
