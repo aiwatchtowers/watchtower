@@ -11,16 +11,16 @@ final class BrowserRun {
     private let deadline: ContinuousClock.Instant
     private let replacements: Int
     private let crashes: Int
-    private let signinOpenings: Int
+    private let foreignLoads: Int
     private let duringSignin: DuringSignin
     private var script: Int?
 
-    /// What a command may do while sign-in hosts are in force: the agent never
-    /// works, looks or listens where the owner's own account is open.
+    /// What a command may do while a sign-in is open or a foreign page is shown: the agent
+    /// never works, looks or listens where the owner's own account is open.
     enum DuringSignin {
         /// It is held back by the owner's wheel, or touches no page.
         case allowed
-        /// Reading a page of the grant: frames of sign-in hosts stay blocked to it.
+        /// Reading a page of the grant.
         case onGrantedPage
         case never
     }
@@ -32,7 +32,7 @@ final class BrowserRun {
         duringSignin: DuringSignin = .allowed
     ) {
         self.duringSignin = duringSignin
-        signinOpenings = boundary.signinOpenings
+        foreignLoads = boundary.foreignLoads
         self.instance = instance
         self.boundary = boundary
         self.deadline = deadline
@@ -65,7 +65,7 @@ final class BrowserRun {
         try checkSignin()
         if boundary.replacements != replacements {
             // What acts may have done its work: to repeat it blindly could do it twice.
-            throw BrowserWire.Failure(.failed, "a sign-in closed and the page was loaded again; read it before you go on")
+            throw BrowserWire.Failure(.failed, "the owner's page closed when the browser came back; read what is there before you go on")
         }
         if instance.crashes != crashes {
             throw BrowserWire.Failure(.crashed, "the page crashed and was loaded again; read it before you go on")
@@ -73,15 +73,15 @@ final class BrowserRun {
         if ContinuousClock.now >= deadline { throw Self.late }
     }
 
-    /// For the commands that look at the page. A sign-in that opened since the
+    /// For the commands that look at the page. A foreign page let through since the
     /// command began counts: nobody can tell what the result has seen.
     func checkSignin() throws {
         guard duringSignin != .allowed else { return }
         if boundary.replacements != replacements {
-            throw BrowserWire.Failure(.failed, "a sign-in closed and the page was loaded again; repeat the command")
+            throw BrowserWire.Failure(.failed, "the owner's page closed when the browser came back; repeat the command")
         }
-        if boundary.signinOpenings != signinOpenings { throw Self.signingIn }
-        guard instance.signin?.state == .open || boundary.isSigninInForce else { return }
+        if boundary.foreignLoads != foreignLoads || boundary.isOnForeignPage { throw Self.signingIn }
+        guard instance.signin?.state == .open else { return }
         if duringSignin == .never || !isOnGrantedPage { throw Self.signingIn }
     }
 

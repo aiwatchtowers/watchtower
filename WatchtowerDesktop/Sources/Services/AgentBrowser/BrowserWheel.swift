@@ -29,9 +29,9 @@ final class BrowserWheel {
     /// How long after the owner's last input the wheel goes back by itself.
     static let returnTime: Duration = .seconds(120)
 
-    /// Whether the page belongs to a sign-in host: from there only the owner gives
+    /// Whether the page is of a site outside the grant: from there only the owner gives
     /// the wheel back.
-    @ObservationIgnored var isOnSigninHost: () -> Bool = { false }
+    @ObservationIgnored var isOnForeignPage: () -> Bool = { false }
     /// The owner pressed something, whoever held the wheel before.
     @ObservationIgnored var onInput: (Date) -> Void = { _ in }
     /// The wheel changed hands. What these do is done before anyone who waits goes on.
@@ -140,5 +140,5 @@ final class BrowserWheel {
         }
     }
 
-    private var mayReturn: Bool { !isClosed && holder == .owner && !signinOpen && !isOnSigninHost() }
+    private var mayReturn: Bool { !isClosed && holder == .owner && !signinOpen && !isOnForeignPage() }
 }

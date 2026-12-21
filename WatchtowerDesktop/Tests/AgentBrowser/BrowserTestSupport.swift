@@ -205,11 +205,11 @@ final class FakeBoundary: BrowserBoundaryApplying {
     var gate: BrowserGate?
 
     func prepare(_ grant: LiveGrant, for _: WKWebView) async throws -> @MainActor () -> Void {
-        try await apply(domains: grant.domains, signin: [], signinOpen: false)
+        try await apply(domains: grant.domains)
         return {}
     }
 
-    func apply(domains: [String], signin _: [String], signinOpen _: Bool) async throws {
+    func apply(domains: [String]) async throws {
         await gate?.pass()
         if let error { throw error }
         applied.append(domains)

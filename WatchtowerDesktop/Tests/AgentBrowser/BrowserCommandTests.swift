@@ -534,24 +534,29 @@ final class BrowserCommandTests: XCTestCase {
         browser.assertNotContacted("off.example.net")
     }
 
-    /// An `act` that leads to a page names the hosts it may not load from, as `open` does.
+    /// An `act` that leads to a page names the hosts it may not load from, as `open` does,
+    /// and no public one: that did load.
     func testActThatOpensAPageNamesItsBlockedHosts() async throws {
         let browser = try await fixture(window: true)
-        browser.proxy.serve("allowed.example.com/two", .html("<title>Two</title><script src='http://cdn.example.net/two.js'></script>"))
+        browser.proxy.serve("allowed.example.com/two", .html("""
+            <title>Two</title>
+            <script src='http://cdn.local/two.js'></script><script src='http://cdn.example.net/two.js'></script>
+            """))
         let first = try await browser.open("links")
         XCTAssertNil(first["blocked"], first.line)
         _ = try await browser.read()
         let answer = try await browser.act("o2")
         XCTAssertEqual(answer["changed"], .bool(true), answer.line)
-        XCTAssertEqual(answer.blocked, ["cdn.example.net"], answer.line)
-        browser.assertNotContacted("cdn.example.net")
+        XCTAssertEqual(answer.blocked, ["cdn.local"], answer.line)
+        browser.assertNotContacted("cdn.local")
+        XCTAssertTrue(browser.proxy.contacted("cdn.example.net"))
     }
 
     /// Nothing changed, nothing new to say.
     func testActThatChangesNothingNamesNoHosts() async throws {
         let browser = try await fixture(window: true)
-        let first = try await browser.open(html: "<button>Nothing</button><script src='http://cdn.example.net/app.js'></script>")
-        XCTAssertEqual(first.blocked, ["cdn.example.net"], first.line)
+        let first = try await browser.open(html: "<button>Nothing</button><script src='http://cdn.local/app.js'></script>")
+        XCTAssertEqual(first.blocked, ["cdn.local"], first.line)
         _ = try await browser.read()
         let answer = try await browser.act("o1")
         XCTAssertEqual(answer["changed"], .bool(false), answer.line)
@@ -563,7 +568,7 @@ final class BrowserCommandTests: XCTestCase {
     func testActThatChangesThePageInPlaceNamesNoHosts() async throws {
         let browser = try await fixture(window: true)
         try await browser.open(html: """
-            <button onclick="document.body.append('More text')">More</button><script src='http://cdn.example.net/app.js'></script>
+            <button onclick="document.body.append('More text')">More</button><script src='http://cdn.local/app.js'></script>
             """)
         _ = try await browser.read()
         let answer = try await browser.act("o1")

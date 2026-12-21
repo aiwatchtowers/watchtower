@@ -388,7 +388,7 @@ final class BrowserHost {
         try Task.checkCancellation()
         if let instance = instances[key] { return instance }
         let instance = BrowserInstance(key: key, clock: clock, wheelClock: parts.wheelClock, makeDataStore: parts.makeDataStore)
-        instance.boundary = parts.makeBoundary?(instance) ?? BrowserBoundary(instance: instance, store: store, clock: clock)
+        instance.boundary = parts.makeBoundary?(instance) ?? BrowserBoundary(instance: instance)
         instance.placement = parts.placement
         let id = instance.id
         instance.onCrashedAgain = { [weak self] in self?.crashed(key, id) }

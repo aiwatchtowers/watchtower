@@ -40,8 +40,6 @@ enum AgentBrowserShotFixtures {
                        size: NSSize(width: 640, height: 0)),
             DesignShot(name: "agent-browser-5-start", prepare: { try await start() }, size: drawer),
             DesignShot(name: "agent-browser-6-strip", prepare: { try await strips() }, size: NSSize(width: 760, height: 0)),
-            DesignShot(name: "agent-browser-7-signin-prompt", prepare: { try await prompt() }, size: drawer),
-            DesignShot(name: "agent-browser-7-typed-address", prepare: { try await typed() }, size: drawer),
             DesignShot(name: "agent-browser-8-blocked", prepare: { try await blocked() }, size: drawer),
             DesignShot(name: "agent-browser-9-chat-inspector", prepare: { try await inspector() }, size: drawer),
             DesignShot(name: "agent-browser-11-chats-switch", prepare: { try await switches(chats: true) },
@@ -124,38 +122,14 @@ enum AgentBrowserShotFixtures {
         return panel(bench)
     }
 
-    private static func prompt() async throws -> AnyView {
-        let bench = try await bench()
-        try await bench.browser.open(html: invoices, at: "/invoices")
-        bench.browser.proxy.serve(BoundaryFixture.allowed + "/sign-in", .redirect("http://login.example.net/sso"))
-        XCTAssertTrue(bench.panel.go(to: "http://\(BoundaryFixture.allowed)/sign-in"))
-        await settle { if case .signinPrompt = bench.panel.state { !bench.panel.isLoading } else { false } }
-        _ = try await drawn(panel(bench), bench.browser.view)
-        return panel(bench)
-    }
-
-    /// An address the owner typed, which he did not allow yet.
-    private static func typed() async throws -> AnyView {
-        let bench = try await typedAddress()
-        _ = try await drawn(panel(bench), bench.browser.view)
-        return panel(bench)
-    }
-
-    /// The same after "Not now".
+    /// An address on the Mac, which no browser of Watchtower opens.
     private static func blocked() async throws -> AnyView {
-        let bench = try await typedAddress()
-        bench.panel.notNow()
-        await settle { bench.panel.state == .blocked("other.example.net") }
-        _ = try await drawn(panel(bench), bench.browser.view)
-        return panel(bench)
-    }
-
-    private static func typedAddress() async throws -> Bench {
         let bench = try await bench()
         try await bench.browser.open(html: invoices, at: "/invoices")
-        XCTAssertTrue(bench.panel.go(to: "http://other.example.net/report"))
-        await settle { bench.panel.state == .signinPrompt(from: "", host: "other.example.net") && !bench.panel.isLoading }
-        return bench
+        XCTAssertTrue(bench.panel.go(to: "http://127.0.0.1/report"))
+        await settle { bench.panel.state == .blocked("127.0.0.1") && !bench.panel.isLoading }
+        _ = try await drawn(panel(bench), bench.browser.view)
+        return panel(bench)
     }
 
     /// The start page is a web view of the panel's own: its picture lies over it.

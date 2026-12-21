@@ -31,7 +31,6 @@ struct BrowserChip: View {
         } else if !model.hasPage {
             return nil
         }
-        if case .signinPrompt = model.state { name = "🌐 sign-in" }
         if model.isOpen { return status == .owner && name == "🌐 browser" ? name + " · you" : name }
         guard let host else { return name + " — open" }
         return "\(name) · \(host) — open"

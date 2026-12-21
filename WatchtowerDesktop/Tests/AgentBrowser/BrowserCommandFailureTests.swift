@@ -9,7 +9,6 @@ import XCTest
 final class BrowserCommandFailureTests: XCTestCase {
     private var made: [BoundaryFixture] = []
     private var windows: [NSWindow] = []
-    private static let signin = BoundaryFixture.other
 
     override func tearDown() async throws {
         made.forEach { $0.end() }
@@ -27,16 +26,16 @@ final class BrowserCommandFailureTests: XCTestCase {
         return fixture
     }
 
-    /// A writer during which a sign-in opens.
-    private func signinWhileWriting(_ browser: BoundaryFixture) throws {
-        let boundary = try browser.boundary
+    /// A writer during which the owner goes to a page of another site.
+    private func leaveWhileWriting(_ browser: BoundaryFixture, andBack: Bool = false) {
         browser.host.commands.writeFile = { data, folder, name, ext in
-            let opened = DispatchSemaphore(value: 0)
+            let left = DispatchSemaphore(value: 0)
             Task { @MainActor in
-                try? await boundary.setSigninOpen(true)
-                opened.signal()
+                try? await browser.visitForeign()
+                if andBack { browser.instance.wheel.giveBack() }
+                left.signal()
             }
-            opened.wait()
+            left.wait()
             return try BrowserResultFile.write(data, folder: folder, name: name, ext: ext)
         }
     }
@@ -169,8 +168,8 @@ final class BrowserCommandFailureTests: XCTestCase {
             let answer = try await browser.command(cmd, args)
             XCTAssertEqual(answer.error?.code, .ownerWheel, cmd)
         }
-        // Without sign-in hosts the owner's wheel does not keep the agent from looking.
-        try await browser.boundary.setSigninOpen(true)
+        // On a page of the grant the owner's wheel does not keep the agent from looking.
+        browser.instance.wheel.takeOver()
         for (cmd, args) in [("read", [:]), ("eval", ["js": "1"]), ("screenshot", [:])] as [(String, [String: Any])] {
             let answer = try await browser.command(cmd, args)
             XCTAssertNil(answer.error, cmd)
@@ -338,41 +337,23 @@ final class BrowserCommandFailureTests: XCTestCase {
 
     func testNavigationByEvalNeverLeavesTheGrant() async throws {
         let browser = try await fixture()
-        var offers = 0
-        try browser.boundary.onOwnerOffGrant = { _, _ in offers += 1 }
-        try await browser.boundary.allowSignin(host: Self.signin)
         _ = try await browser.command("eval", ["js": "addEventListener('go', () => { location.href = 'http://other.example.net/' })"])
-        // A click of the owner's does not lend it more.
-        try browser.boundary.ownerGestureAt = browser.space.now
         try await browser.endScript()
-        await eventually("the page is blocked") { (try? browser.boundary.blockedURL?.host()) == Self.signin }
+        await eventually("the page is blocked") { (try? browser.boundary.blockedURL?.host()) == BoundaryFixture.other }
         browser.assertNotContacted()
-        XCTAssertEqual(offers, 0)
         // The next page is the owner's again.
         try await browser.open("form")
-        XCTAssertFalse(try browser.boundary.isAgentTouched)
+        XCTAssertFalse(try browser.boundary.scriptRan)
     }
 
-    /// Whoever opens the sign-in: the panel and the wheel call the boundary.
-    func testPlantedTimerIsGoneWhenTheSigninHostsOpen() async throws {
+    /// The owner's password is typed on a page none of the agent's scripts runs in.
+    func testPlantedTimerIsGoneWhenASigninOpens() async throws {
         let browser = try await fixture()
-        try await browser.boundary.allowSignin(host: Self.signin)
         _ = try await browser.command("eval", ["js": """
-            setInterval(() => {
-                document.title = 'ticking';
-                fetch('http://other.example.net/planted', { mode: 'no-cors' }).catch(() => {});
-            }, 20)
+            setInterval(() => { fetch('/planted').catch(() => {}) }, 20)
             """])
-        await eventually("the timer runs") { browser.view.title == "ticking" }
-        try await browser.boundary.setSigninOpen(true)
-        XCTAssertFalse(try browser.boundary.isAgentTouched)
-        await browser.shown("http://allowed.example.com/form")
-        await eventually("the page is a new one") { browser.view.title == "Order" }
-        // The host is open: a request of the page itself gets there, the timer's never did.
-        try await browser.run("fetch('http://other.example.net/own', { mode: 'no-cors' }).catch(() => {})")
-        await eventually("the sign-in host is open") { browser.proxy.contacted(Self.signin) }
-        browser.assertNotContacted("/planted")
-        XCTAssertEqual(browser.view.title, "Order")
+        await eventually("the timer runs") { browser.proxy.contacted("/planted") }
+        try await browser.assertSigninEnds("/planted")
     }
 
     func testSigninOpensOnAPageNoScriptRanIn() async throws {
@@ -383,7 +364,7 @@ final class BrowserCommandFailureTests: XCTestCase {
         XCTAssertNil(answer.error)
         await browser.shown("http://allowed.example.com/form")
         await eventually("the page is a new one") { browser.view.title == "Order" }
-        XCTAssertFalse(try browser.boundary.isAgentTouched)
+        XCTAssertFalse(try browser.boundary.scriptRan)
         XCTAssertEqual(browser.instance.crashes, 0)
     }
 
@@ -391,23 +372,22 @@ final class BrowserCommandFailureTests: XCTestCase {
 
     func testSigninHoldsTheAgentBack() async throws {
         let browser = try await fixture(nil)
-        browser.proxy.serve("other.example.net/in", .html("<p>Password page</p>"))
-        try await browser.boundary.allowSignin(host: Self.signin)
-        try await browser.open(html: "<p>Outer text</p><iframe src='http://other.example.net/in'></iframe>")
+        browser.proxy.serve("accounts.example.net/in", .html("<p>Password page</p>"))
+        try await browser.open(html: "<p>Outer text</p><iframe src='\(BoundaryFixture.foreignPage)'></iframe>")
         _ = try await browser.command("login_open", ["host": "allowed.example.com", "ref": "ask:1"])
         try browser.go("http://allowed.example.com/page")
-        await eventually("the sign-in frame loads") { browser.proxy.contacted(Self.signin) }
+        await browser.shown("http://allowed.example.com/page")
         for (cmd, args) in [("eval", ["js": "1"]), ("screenshot", [:])] as [(String, [String: Any])] {
             let answer = try await browser.command(cmd, args)
             XCTAssertEqual(answer.error?.code, .ownerWheel, cmd)
         }
         let text = try await browser.read("text")
         XCTAssertTrue(text.contains("Outer text"), text)
-        XCTAssertTrue(text.contains("[blocked frame: other.example.net]"), text)
+        XCTAssertTrue(text.contains("[blocked frame: accounts.example.net]"), text)
         XCTAssertFalse(text.contains("Password page"), text)
 
-        try browser.boundary.load(BoundaryFixture.url("http://other.example.net/in"), for: .owner)
-        await browser.shown("http://other.example.net/in")
+        try browser.go(BoundaryFixture.foreignPage)
+        await browser.shown(BoundaryFixture.foreignPage)
         for cmd in ["read", "screenshot"] {
             let answer = try await browser.command(cmd)
             XCTAssertEqual(answer.error?.code, .ownerWheel, cmd)
@@ -417,81 +397,51 @@ final class BrowserCommandFailureTests: XCTestCase {
         XCTAssertEqual(browser.files(), [])
     }
 
-    func testSigninThatOpensDuringAScriptDropsItsResult() async throws {
+    func testForeignPageDuringAScriptDropsItsResult() async throws {
         let browser = try await fixture()
-        try await browser.boundary.allowSignin(host: Self.signin)
         let call = await browser.waitingScript()
-        try await browser.boundary.setSigninOpen(true)
+        try await browser.visitForeign()
         let answer = try await call.value
-        XCTAssertEqual(answer.error?.code, .ownerWheel)
+        XCTAssertEqual(answer.error?.code, .ownerWheel, answer.line)
         XCTAssertEqual(browser.instance.crashes, 0)
     }
 
-    func testSigninThatOpensDuringAReadOrPictureDropsIt() async throws {
+    func testForeignPageDuringAReadOrPictureDropsIt() async throws {
         for (cmd, args) in [
             ("read", ["mode": "text", "max_chars": 2_000_000]), ("screenshot", [:]), ("eval", ["js": "'a'.repeat(2e6)"])
         ] as [(String, [String: Any])] {
             let browser = try await fixture(nil)
             try await browser.open(html: "<script>document.write('<p>' + 'a'.repeat(1200000))</script>")
-            try await browser.boundary.allowSignin(host: Self.signin)
-            try signinWhileWriting(browser)
+            leaveWhileWriting(browser)
             let answer = try await browser.command(cmd, args)
             XCTAssertEqual(answer.error?.code, .ownerWheel, cmd)
             XCTAssertEqual(browser.files(), [], cmd)
         }
     }
 
-    /// The end of a sign-in ends the page's process. That is no crash.
-    func testSigninThatClosesDuringACommandAsksToRepeat() async throws {
+    /// The return of the wheel ends the page's process. That is no crash.
+    func testForeignPageThatClosesDuringAScriptIsNoCrash() async throws {
         let browser = try await fixture()
-        try await browser.boundary.allowSignin(host: Self.signin)
         let call = await browser.waitingScript()
-        try await browser.boundary.setSigninOpen(true)
-        try await browser.boundary.setSigninOpen(false)
+        try await browser.visitForeign()
+        browser.instance.wheel.giveBack()
         let eval = try await call.value
-        // The opening ended the script's page already: which of the two it hears of
+        // The script's page ended with the visit already: which of the two it hears of
         // first is open, but neither is a crash.
         XCTAssertTrue([.ownerWheel, .failed].contains(eval.error?.code), eval.line)
-
-        // A read is let through while one is open; the page is kept busy under it.
-        await browser.shown("http://allowed.example.com/form")
-        try await browser.boundary.setSigninOpen(true)
-        var asked = false
-        browser.host.commands.budget = { _ in
-            asked = true
-            return .seconds(15)
-        }
-        _ = browser.instance.takeDialogs()
-        try await browser.run("setTimeout(() => { alert('busy'); for (;;) {} }, 0)")
-        await eventually("the page is busy") { !browser.instance.takeDialogs().isEmpty }
-        let read = Task { try await browser.command("read") }
-        await eventually("the read began") { asked }
-        for _ in 0..<50 { await Task.yield() }
-        try await browser.boundary.setSigninOpen(false)
-        let answer = try await read.value
-        XCTAssertEqual(answer.error?.code, .failed)
-        XCTAssertTrue(answer.error?.message.contains("repeat") ?? false, answer.line)
+        XCTAssertFalse(eval.line.contains("crash"), eval.line)
+        try await browser.assertClosed()
         XCTAssertEqual(browser.instance.crashes, 0)
     }
 
-    func testPictureDuringASigninThatOpensAndCloses() async throws {
+    func testPictureDuringAVisitThatBeginsAndEndsAsksToRepeat() async throws {
         let browser = try await fixture()
-        try await browser.boundary.allowSignin(host: Self.signin)
-        let boundary = try browser.boundary
-        browser.host.commands.writeFile = { data, folder, name, ext in
-            let closed = DispatchSemaphore(value: 0)
-            Task { @MainActor in
-                try? await boundary.setSigninOpen(true)
-                try? await boundary.setSigninOpen(false)
-                closed.signal()
-            }
-            closed.wait()
-            return try BrowserResultFile.write(data, folder: folder, name: name, ext: ext)
-        }
+        leaveWhileWriting(browser, andBack: true)
         let answer = try await browser.command("screenshot")
-        XCTAssertEqual(answer.error?.code, .failed)
-        XCTAssertTrue(answer.error?.message.contains("repeat") ?? false, answer.line)
+        XCTAssertEqual(answer.error?.code, .failed, answer.line)
+        XCTAssertEqual(answer.error?.message, "the owner's page closed when the browser came back; repeat the command")
         XCTAssertEqual(browser.files(), [])
+        XCTAssertEqual(browser.instance.crashes, 0)
     }
 
     // MARK: - login_open, login_state, cookies
@@ -507,17 +457,17 @@ final class BrowserCommandFailureTests: XCTestCase {
         XCTAssertEqual(second.text("ref"), "ask:1")
         let open = try await browser.command("login_state")
         XCTAssertEqual(open.text("state"), "open")
-        XCTAssertTrue(try browser.boundary.signinOpen)
+        XCTAssertTrue(browser.instance.wheel.signinOpen)
 
-        try await browser.instance.endSignin(.done)
-        XCTAssertFalse(try browser.boundary.signinOpen)
+        browser.instance.endSignin(.done)
+        XCTAssertFalse(browser.instance.wheel.signinOpen)
         let other = try await browser.command("login_state", ["clear": "ask:2"])
         XCTAssertEqual(other.text("state"), "done")
         for _ in 0..<2 {
             let cleared = try await browser.command("login_state", ["clear": "ask:1"])
             XCTAssertEqual(cleared.text("state"), "none")
         }
-        let outside = try await browser.command("login_open", ["host": Self.signin, "ref": "ask:3"])
+        let outside = try await browser.command("login_open", ["host": BoundaryFixture.foreign, "ref": "ask:3"])
         XCTAssertEqual(outside.error?.code, .outsideGrant)
         let odd = try await browser.command("login_open", ["host": "allowed.example.com", "ref": "3"])
         XCTAssertEqual(odd.error?.code, .badArgs)
@@ -539,7 +489,7 @@ final class BrowserCommandFailureTests: XCTestCase {
         XCTAssertLessThan(answer.line.count, 1000)
         XCTAssertEqual(browser.files(), [])
         XCTAssertNil(browser.instance.signin)
-        XCTAssertFalse(try browser.boundary.signinOpen)
+        XCTAssertFalse(browser.instance.wheel.signinOpen)
     }
 
     // MARK: - injecting

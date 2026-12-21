@@ -1,13 +1,14 @@
 import XCTest
 @testable import WatchtowerDesktop
 
-/// The end of a sign-in (spec §7.2): nothing that loaded under it goes on, in the
-/// page, a frame or a socket.
+/// The end of the owner's turn (spec 3.1): nothing of a foreign page goes on, in the
+/// page, a frame or a socket, and a page of the grant stays as it is.
 @MainActor
 final class BrowserBoundaryCloseTests: XCTestCase {
     private var page: BoundaryFixture!
 
-    private let login = "http://login.example.net"
+    private let socket = "accounts.example.net/socket"
+    private let opensSocket = "<script>var old = new WebSocket('ws://accounts.example.net/socket')</script>"
 
     override func setUp() async throws { page = try await BoundaryFixture() }
 
@@ -16,141 +17,99 @@ final class BrowserBoundaryCloseTests: XCTestCase {
         page = nil
     }
 
-    private func openSignin() async throws {
-        try await page.boundary.allowSignin(host: "login.example.net")
-        try await page.boundary.setSigninOpen(true)
-    }
-
     private func count(_ request: String) -> Int { page.proxy.requests.filter { $0 == "GET " + request }.count }
 
-    func testFrameOfASigninHostEnds() async throws {
-        try await openSignin()
-        page.proxy.serveSocket("login.example.net/socket")
-        page.proxy.serve("login.example.net/frame", .html("<script>new WebSocket('ws://login.example.net/socket')</script>"))
-        try await page.show("/start", "start<iframe src='\(login)/frame'></iframe>")
+    /// The frame of the foreign page, and what runs in it, ends before the call returns.
+    func testFrameOfAForeignPageEnds() async throws {
+        page.proxy.serveSocket(socket)
+        page.proxy.serve("accounts.example.net/frame", .html(opensSocket))
+        try await page.visitForeign("start<iframe src='/frame'></iframe>")
         await eventually("the frame lives") { page.proxy.openSockets.count == 1 }
 
-        try await page.boundary.setSigninOpen(false)
+        page.instance.wheel.giveBack()
+        XCTAssertEqual(try page.boundary.frames.count, 0)
         await eventually("the frame is gone") { page.proxy.openSockets.isEmpty }
-        await page.shown("http://allowed.example.com/start")
-        try await page.settle()
-        XCTAssertEqual(count("allowed.example.com/start"), 2)
-        XCTAssertEqual(count("login.example.net/frame"), 1, "it does not load again")
-        XCTAssertEqual(page.proxy.openSockets, [])
-        let text = try await page.text("document.body.innerText.trim()")
-        XCTAssertEqual(text, "start")
-        XCTAssertNil(try page.boundary.blockedURL)
+        try await page.assertClosed()
+        XCTAssertEqual(count("accounts.example.net/frame"), 1, "it does not load again")
+        XCTAssertEqual(count("accounts.example.net/in"), 1)
     }
 
-    /// The answer of the new load is held: what ran before it is over already.
-    func testSocketToASigninHostEndsBeforeThePageIsBack() async throws {
-        try await openSignin()
-        page.proxy.serveSocket("login.example.net/socket")
-        page.proxy.serve("allowed.example.com/start?q=1", .html("<script>var old = new WebSocket('ws://login.example.net/socket')</script>"))
-        try page.go("http://allowed.example.com/start?q=1#part")
+    /// A page of the grant was on its way already. Its answer is held: what ran before it
+    /// is over, and it loads.
+    func testSocketOfAForeignPageEndsBeforeTheNextPageIsThere() async throws {
+        page.proxy.serveSocket(socket)
+        try await page.visitForeign(opensSocket)
         await eventually("the socket is open") { page.proxy.openSockets.count == 1 }
-        page.proxy.serve("allowed.example.com/start?q=1", .init(body: "<!doctype html>back", held: true))
+        page.proxy.serve("allowed.example.com/start?q=1", .init(body: "<!doctype html>next", held: true))
+        try page.go("http://allowed.example.com/start?q=1#part")
+        await eventually("it is on its way") { count("allowed.example.com/start?q=1") == 1 }
 
-        try await page.boundary.setSigninOpen(false)
+        page.instance.wheel.giveBack()
         let old = try await page.text("typeof old")
         XCTAssertEqual(old, "undefined", "the page that was shown still runs")
         await eventually("the socket is gone") { page.proxy.openSockets.isEmpty }
-        await eventually("it loads again") { count("allowed.example.com/start?q=1") == 2 }
+        await eventually("it is asked for again") { count("allowed.example.com/start?q=1") == 2 }
         page.proxy.release()
         await page.shown("http://allowed.example.com/start?q=1#part")
         let text = try await page.text("document.body.innerText")
-        XCTAssertEqual(text, "back")
+        XCTAssertEqual(text, "next")
+        XCTAssertNil(try page.boundary.closedURL)
         XCTAssertNil(page.instance.closed)
     }
 
     /// The end of the page is not a crash, which the second within a minute is not
     /// forgiven.
-    func testClosingTwiceIsNoCrash() async throws {
+    func testClosingAgainAndAgainIsNoCrash() async throws {
         for _ in 0..<3 {
-            try await openSignin()
-            try await page.show("/start")
-            try await page.boundary.setSigninOpen(false)
-            await page.shown("http://allowed.example.com/start")
+            try await page.visitForeign()
+            page.instance.wheel.giveBack()
+            try await page.assertClosed()
         }
         XCTAssertNil(page.instance.closed)
-        XCTAssertEqual(count("allowed.example.com/start"), 6)
+        XCTAssertEqual(page.instance.crashes, 0)
+        XCTAssertEqual(count("accounts.example.net/in"), 3)
     }
 
-    /// The address leads to the sign-in host by now: refused like any other.
-    func testPageThatRedirectsOnItsWayBackIsBlocked() async throws {
-        try await openSignin()
-        try await page.show("/start")
-        page.proxy.serve("allowed.example.com/start", .redirect(login + "/"))
-        try await page.boundary.setSigninOpen(false)
-        try await page.assertBlocked("login.example.net")
-        page.assertNotContacted("login.example.net")
+    /// The page of the grant that takes its place leads to a foreign host by now: refused
+    /// like any other of the agent's.
+    func testPageThatRedirectsAfterTheReturnIsBlocked() async throws {
+        page.proxy.serveSocket(socket)
+        try await page.visitForeign()
+        page.proxy.serve("allowed.example.com/start", .init(body: "", held: true))
+        try page.go("http://allowed.example.com/start")
+        await eventually("it is on its way") { count("allowed.example.com/start") == 1 }
+        page.proxy.serve("allowed.example.com/start", .redirect("http://other.example.net/"))
+        page.instance.wheel.giveBack()
+        try await page.assertBlocked()
+        page.assertNotContacted()
     }
 
     /// The blocked page was shown, or on its way, when the wheel went back.
     func testBlockedPageStaysBlocked() async throws {
         for isShown in [true, false] {
-            try await openSignin()
+            page.instance.wheel.takeOver()
             try await page.show("/start")
-            try page.go("http://other.example.net/")
-            if isShown { try await page.assertBlocked() }
-            try await page.boundary.setSigninOpen(false)
-            try await page.assertBlocked()
+            try page.go("http://127.0.0.1/")
+            if isShown { try await page.assertBlocked("127.0.0.1") }
+            page.instance.wheel.giveBack()
+            try await page.assertBlocked("127.0.0.1")
         }
     }
 
-    /// A list without a host that was open closes that host.
-    func testNarrowerListEndsThePage() async throws {
-        try await page.boundary.allowSignin(host: "id.example.net")
-        try await openSignin()
-        page.proxy.serveSocket("login.example.net/socket")
-        try await page.show("/start", "<script>new WebSocket('ws://login.example.net/socket')</script>")
-        await eventually("the socket is open") { page.proxy.openSockets.count == 1 }
-        try await page.boundary.apply(domains: ["allowed.example.com"], signin: ["id.example.net"], signinOpen: true)
-        await eventually("the socket is gone") { page.proxy.openSockets.isEmpty }
-        await page.shown("http://allowed.example.com/start")
-        XCTAssertEqual(count("allowed.example.com/start"), 2)
-    }
-
-    /// A WebKit that cannot end the page opens no sign-in, for it could not be
-    /// closed again.
-    func testNoSigninOpensWithoutTheWayToEndAPage() async throws {
-        let boundary = BrowserBoundary(
-            instance: page.instance, store: page.space.store, endPage: NSSelectorFromString("_notThere")
-        )
-        let install = try await boundary.prepare(.init(id: 1, domains: ["allowed.example.com"], folder: ""), for: page.view)
-        install()
-        do {
-            try await boundary.apply(domains: ["allowed.example.com"], signin: ["login.example.net"], signinOpen: true)
-            XCTFail("it opened")
-        } catch { XCTAssertEqual((error as? BrowserWire.Failure)?.code, .failed) }
-        XCTAssertFalse(boundary.signinOpen)
-    }
-
-    // MARK: - Nothing to end
-
-    private func assertStays(_ change: () async throws -> Void, line: UInt = #line) async throws {
-        try await page.show("/start", "<script>var old = 1</script>", line: line)
-        let before = count("allowed.example.com/start")
-        try await change()
-        try await page.settle(line: line)
-        let old = try await page.text("typeof old")
-        XCTAssertEqual(old, "number", line: line)
-        XCTAssertEqual(count("allowed.example.com/start"), before, line: line)
-    }
-
-    func testNoSigninHostMeansNoReload() async throws {
-        try await assertStays {
-            try await page.boundary.setSigninOpen(true)
-            try await page.boundary.setSigninOpen(false)
-        }
-        // Allowed, and never opened.
-        try await page.boundary.allowSignin(host: "login.example.net")
-        try await assertStays { try await page.boundary.setSigninOpen(false) }
-    }
-
-    /// The owner is filling in a form when one more host is allowed.
-    func testOneMoreHostMeansNoReload() async throws {
-        try await openSignin()
-        try await assertStays { try await page.boundary.allowSignin(host: "id.example.net") }
+    /// The owner filled in a form of the site the agent works on, which holds a frame of
+    /// another: nothing ends.
+    func testGrantedPageStaysAsItIs() async throws {
+        page.proxy.serve("accounts.example.net/frame", .html("frame"))
+        try await page.show("/start", "<input id=i><iframe src='http://accounts.example.net/frame'></iframe><script>var old = 1</script>")
+        await eventually("the frame loads") { count("accounts.example.net/frame") == 1 }
+        page.instance.wheel.takeOver()
+        try await page.run("i.value = 'typed'")
+        page.instance.wheel.giveBack()
+        try await page.settle()
+        let left = try await page.text("typeof old + i.value")
+        XCTAssertEqual(left, "numbertyped")
+        XCTAssertEqual(count("allowed.example.com/start"), 1)
+        XCTAssertEqual(count("accounts.example.net/frame"), 1)
+        XCTAssertEqual(try page.boundary.replacements, 0)
     }
 }

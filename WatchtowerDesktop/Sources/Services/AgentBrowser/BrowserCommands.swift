@@ -51,6 +51,7 @@ final class BrowserCommands: BrowserCommandHandler {
             guard let op = try operation(req) else { throw Failure(.badArgs, "unknown command \(req.cmd)") }
             guard BrowserScripts.areThere else { throw BrowserScripts.missing }
             let grantID = try grant(of: instance).id
+            try checkOpen(req, on: instance)
             let duringSignin = Self.duringSignin(req.cmd)
             if let boundary = instance.boundary as? BrowserBoundary {
                 // At once, not after those that wait.
@@ -286,7 +287,7 @@ final class BrowserCommands: BrowserCommandHandler {
     private func afterTimeout(_ run: BrowserRun, _ failure: Failure) async -> Failure {
         let instance = run.instance
         guard instance.closed == nil else { return instance.closed ?? failure }
-        var isOwners: Bool { instance.signin?.state == .open || run.boundary.signinOpen || instance.wheel.holder == .owner }
+        var isOwners: Bool { run.boundary.ownerMayRoam }
         guard !isOwners else { return failure }
         let ping = BrowserRun(instance, run.boundary, until: .now + .seconds(1))
         do {
@@ -349,9 +350,10 @@ final class BrowserCommands: BrowserCommandHandler {
         guard let url = URL(string: args.url), ["http", "https"].contains(url.scheme?.lowercased()), let host = url.host(percentEncoded: true),
               !host.isEmpty else { throw Failure(.badArgs, "open takes a web address that starts with https:// or http://") }
         try run.check()
+        try checkOpen(url, in: run.boundary)
         // No script of the page before has a say in this: it may never answer.
         let settle = BrowserSettle(run, watched: nil)
-        let load = run.boundary.load(url, for: .agent)
+        let load = run.boundary.load(url)
         do {
             try await settle.loaded(load)
         } catch let failure as Failure where failure.code == .timeout {
@@ -366,7 +368,20 @@ final class BrowserCommands: BrowserCommandHandler {
         return .fields(fields)
     }
 
-    /// `fields` with the hosts outside the grant that the page takes styles and scripts
+    /// The agent opens pages of the grant only, also while the owner may go anywhere, and
+    /// hears of it at once. With the agent's wheel the boundary refuses the page itself.
+    private func checkOpen(_ url: URL, in boundary: BrowserBoundary) throws {
+        if boundary.ownerMayRoam, !boundary.isGranted(url) { throw outside(url) }
+    }
+
+    /// The same before the call waits for the wheel.
+    private func checkOpen(_ req: BrowserWire.Request, on instance: BrowserInstance) throws {
+        guard req.cmd == Command.open, let boundary = instance.boundary as? BrowserBoundary else { return }
+        let args: OpenArguments = try arguments(req, "open takes url")
+        if let url = URL(string: args.url), BrowserBoundary.isWeb(url) { try checkOpen(url, in: boundary) }
+    }
+
+    /// `fields` with the closed hosts that the page takes styles and scripts
     /// from, when there are any.
     private func withBlocked(_ fields: Fields, _ run: BrowserRun) async -> Fields {
         let hosts = await blockedHosts(run)
@@ -383,8 +398,8 @@ final class BrowserCommands: BrowserCommandHandler {
               run.boundary.loads.committed == page, run.isOnGrantedPage else { return [] }
         var hosts: [String] = []
         for case let origin as String in found["origins"] as? [Any] ?? [] {
-            // No grant can have another port, nor a host that is not normalized.
-            guard let url = URL(string: origin), url.port == nil, !run.boundary.isGranted(url),
+            // A public host loads. No grant can have another port, nor a host that is not normalized.
+            guard let url = URL(string: origin), url.port == nil, !run.boundary.isGranted(url), !BrowserAddress.isPublic(url),
                   let host = url.host(percentEncoded: true).flatMap(BrowserDomain.normalized), host.utf8.count <= 253 else { continue }
             if !hosts.contains(host) { hosts.append(host) }
         }
@@ -420,7 +435,7 @@ final class BrowserCommands: BrowserCommandHandler {
         let mode = args.mode ?? .outline
         // What the owner types is his. One that ends meanwhile changes nothing here, and
         // none opens: `login_open` waits for this command.
-        let hides = run.instance.signin?.state == .open || run.boundary.signinOpen
+        let hides = run.instance.signin?.state == .open
         var text = try await BrowserPageReader(run: run) { [self] in
             try await readDocument(mode.rawValue, hides: hides, run, $0, $1)
         }.text()
@@ -519,8 +534,6 @@ final class BrowserCommands: BrowserCommandHandler {
         guard run.instance.webView.window != nil else { throw BrowserInput.noWindow }
         let page = run.boundary.loads.committed
         let settle = BrowserSettle(run, watched: try await BrowserSettle.activity(run, start: true, limit: run.left / 3))
-        run.boundary.agentActs = true
-        defer { run.boundary.agentActs = false }
         let (text, isSelect) = (args.text ?? "", args.action == .select)
         // This call is the choice itself.
         if isSelect { run.instance.acted = .unheard }

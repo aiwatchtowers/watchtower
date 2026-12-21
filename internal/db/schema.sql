@@ -4546,8 +4546,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_conversations_orchestrator
 -- it (the Watchman chat and twin refuse such an ask). domains is the JSON
 -- array asked for; granted_domains (JSON, '' = not decided), cookie_source
 -- and granted_at are written once by the first reader of the answer, while
--- granted_at = '' and ended_at IS NULL; signin_domains (JSON or '') are hosts
--- the owner allowed from the panel. ended_at is set when the grant ends
+-- granted_at = '' and ended_at IS NULL; signin_domains is written by
+-- nobody any more. ended_at is set when the grant ends
 -- (an open grant has ended_at IS NULL). Stamps are fixed-width UTC
 -- ("2006-01-02T15:04:05.000000000Z"), so they compare as text.
 CREATE TABLE IF NOT EXISTS browser_grants (

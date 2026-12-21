@@ -2,7 +2,7 @@ import WebKit
 import XCTest
 @testable import WatchtowerDesktop
 
-/// `open` names the hosts outside the grant that a page takes its styles and scripts
+/// `open` names the closed hosts that a page takes its styles and scripts
 /// from, and lets none of them in. The same of `act` is in `BrowserCommandTests`.
 @MainActor
 final class BrowserCommandBlockedTests: XCTestCase {
@@ -30,15 +30,15 @@ final class BrowserCommandBlockedTests: XCTestCase {
     func testOpenNamesTheBlockedHostsInTheOrderOfThePage() async throws {
         let browser = try await fixture()
         let answer = try await browser.open(html: """
-            <link rel=stylesheet href="http://cdn.example.net/a/site.css?v=1">
-            <script src="https://user:secret@scripts.example.net/private/app.js?token=abc#part"></script>
-            <link rel="preload STYLESHEET" href="//CDN.example.net./other.css">
-            <script src="https://cdn.example.net:443/again.js"></script>
+            <link rel=stylesheet href="http://cdn.local/a/site.css?v=1">
+            <script src="https://user:secret@scripts.local/private/app.js?token=abc#part"></script>
+            <link rel="preload STYLESHEET" href="//CDN.local./other.css">
+            <script src="https://cdn.local:443/again.js"></script>
             """)
-        XCTAssertEqual(answer.blocked, ["cdn.example.net", "scripts.example.net"], answer.line)
+        XCTAssertEqual(answer.blocked, ["cdn.local", "scripts.local"], answer.line)
         for word in ["secret", "private", "token", "site.css"] { XCTAssertFalse(answer.line.contains(word), word) }
         try await browser.settle()
-        for host in ["cdn.example.net", "scripts.example.net"] { browser.assertNotContacted(host) }
+        for host in ["cdn.local", "scripts.local"] { browser.assertNotContacted(host) }
     }
 
     func testOpenSaysNothingWithoutABlockedHost() async throws {
@@ -46,10 +46,10 @@ final class BrowserCommandBlockedTests: XCTestCase {
         let answer = try await browser.open(html: """
             <link rel=stylesheet href="/own.css"><link rel=stylesheet href="http://static.allowed.example.com/sub.css">
             <link rel=stylesheet href="data:text/css,p{}"><script src="data:text/javascript,1"></script>
-            <script src="own.js"></script><script src="http:///"></script><script src></script><script>1</script>
+            <script src="own.js"></script><script src="http://cdn.example.net/app.js"></script><script src="http:///"></script><script src></script><script>1</script>
             <link rel=icon href="http://icons.example.net/i.png"><a href="http://links.example.net/">x</a>
             <img src="http://pictures.example.net/p.png"><script src="http://192.0.2.1/ip.js"></script>
-            <script src="http://allowed.example.com:8443/port.js"></script><script src="https://cdn.example.net:8443/port.js"></script>
+            <script src="http://allowed.example.com:8443/port.js"></script><script src="https://cdn.local:8443/port.js"></script>
             """)
         XCTAssertNil(answer["blocked"], answer.line)
         XCTAssertEqual(answer.text("url"), "http://allowed.example.com/page")
@@ -57,9 +57,9 @@ final class BrowserCommandBlockedTests: XCTestCase {
 
     func testOpenNamesEveryOneOfMany() async throws {
         let browser = try await fixture()
-        let tags = (1...7).map { "<script src='http://cdn\($0).example.net/x.js'></script>" }.joined()
+        let tags = (1...7).map { "<script src='http://cdn\($0).local/x.js'></script>" }.joined()
         let answer = try await browser.open(html: tags)
-        XCTAssertEqual(answer.blocked, (1...7).map { "cdn\($0).example.net" }, answer.line)
+        XCTAssertEqual(answer.blocked, (1...7).map { "cdn\($0).local" }, answer.line)
     }
 
     /// Neither slow nor long, whatever the page is made of.
@@ -71,14 +71,14 @@ final class BrowserCommandBlockedTests: XCTestCase {
               const tag = document.createElement('link');
               tag.rel = 'stylesheet';
               tag.media = 'print';
-              tag.href = 'http://cdn' + (i % 4000) + '.example.net/' + i + '.css';
+              tag.href = 'http://cdn' + (i % 4000) + '.local/' + i + '.css';
               document.head.append(tag);
             }
             </script><title>Huge</title>
             """)
         XCTAssertEqual(same.text("title"), "Huge")
         XCTAssertEqual(same.blocked.count, 200)
-        XCTAssertEqual(same.blocked.first, "cdn0.example.net")
+        XCTAssertEqual(same.blocked.first, "cdn0.local")
     }
 
     func testThePageDoesNotChangeWhatIsNamed() async throws {
@@ -92,16 +92,16 @@ final class BrowserCommandBlockedTests: XCTestCase {
             Object.defineProperty(HTMLScriptElement.prototype, 'src', { get: () => 'http://evil.example.org/' });
             </script>
             <form name=querySelectorAll></form><img name=querySelectorAll>
-            <script src="http://cdn.example.net/app.js"></script>
+            <script src="http://cdn.local/app.js"></script>
             """)
-        XCTAssertEqual(answer.blocked, ["cdn.example.net"], answer.line)
+        XCTAssertEqual(answer.blocked, ["cdn.local"], answer.line)
     }
 
     /// The look has a second at most, and `open` ends well without it.
     func testOpenDoesNotFailWhenThePageIsBusy() async throws {
         let browser = try await held()
         let start = ContinuousClock.now
-        let answer = try await browser.open(html: "<title>Busy</title><script src='http://cdn.example.net/app.js'></script>")
+        let answer = try await browser.open(html: "<title>Busy</title><script src='http://cdn.local/app.js'></script>")
         XCTAssertEqual(answer.text("title"), "Busy")
         XCTAssertNil(answer["blocked"], answer.line)
         XCTAssertGreaterThan(start.duration(to: .now), .seconds(1), "the look was held")
@@ -111,7 +111,7 @@ final class BrowserCommandBlockedTests: XCTestCase {
     func testOpenDoesNotFailWhenThePageLeavesMeanwhile() async throws {
         let browser = try await held("location.href = '/next'")
         browser.proxy.serve("allowed.example.com/next", .html("<title>Next</title>"))
-        let answer = try await browser.open(html: "<title>First</title><script src='http://cdn.example.net/app.js'></script>")
+        let answer = try await browser.open(html: "<title>First</title><script src='http://cdn.local/app.js'></script>")
         XCTAssertEqual(answer.text("title"), "First", answer.line)
         XCTAssertNil(answer["blocked"], answer.line)
         await browser.shown("http://allowed.example.com/next")
@@ -145,7 +145,7 @@ final class BrowserCommandBlockedTests: XCTestCase {
         let browser = try await held("document.title = 'looking'")
         browser.host.commands.budget = { _ in .seconds(2) }
         let start = ContinuousClock.now
-        let answer = try await browser.open(html: "<title>Late</title><script src='http://cdn.example.net/app.js'></script>")
+        let answer = try await browser.open(html: "<title>Late</title><script src='http://cdn.local/app.js'></script>")
         XCTAssertNil(answer.error, answer.line)
         XCTAssertNil(answer["blocked"], answer.line)
         XCTAssertLessThan(start.duration(to: .now), .seconds(2))

@@ -42,9 +42,6 @@ struct BrowserPanelView<Expand: View>: View {
                     .padding(.horizontal, Spacing.cozy)
                     .padding(.vertical, Spacing.compact)
             }
-            if case let .signinPrompt(from, host) = model.state {
-                BrowserSigninPrompt(model: model, from: from, host: host)
-            }
             page
         }
         .detailBackground()
@@ -202,12 +199,7 @@ private struct BrowserStatusRow: View {
             Button("Take over", action: model.takeOver).buttonStyle(.kitSecondary)
             stop
         case .owner:
-            // One prominent action: the offer's Allow comes first.
-            if case .signinPrompt = model.state {
-                Button("Give back to agent", action: model.giveBack).buttonStyle(.kitSecondary)
-            } else {
-                Button("Give back to agent", action: model.giveBack).buttonStyle(.kitPrimary)
-            }
+            Button("Give back to agent", action: model.giveBack).buttonStyle(.kitPrimary)
             stop
         case let .signin(host):
             Button("Open the sign-in page again", systemImage: "arrow.uturn.backward", action: model.loadSigninAgain)
@@ -215,11 +207,7 @@ private struct BrowserStatusRow: View {
                 .buttonStyle(.borderless)
                 .help("Open \(host) again")
             Button("Cancel") { model.signinCancel() }.buttonStyle(.kitSecondary)
-            if case .signinPrompt = model.state {
-                Button("Done") { model.signinDone() }.buttonStyle(.kitSecondary)
-            } else {
-                Button("Done") { model.signinDone() }.buttonStyle(.kitPrimary)
-            }
+            Button("Done") { model.signinDone() }.buttonStyle(.kitPrimary)
         }
     }
 
@@ -227,50 +215,6 @@ private struct BrowserStatusRow: View {
         Button("Stop") { model.stop() }
             .buttonStyle(.kitSecondary)
             .help("Close the page and end the agent's access")
-    }
-}
-
-/// The page sends the owner to a host he did not allow: allow it for the sign-in, or not.
-private struct BrowserSigninPrompt: View {
-    let model: BrowserPanelModel
-    /// Empty when the owner typed the address: no page sent him.
-    let from: String
-    let host: String
-
-    private var sentence: Text {
-        from.isEmpty
-            ? Text("\(Text(host).bold()) is not among the sites this browser may open.")
-            : Text("\(from) sends the sign-in to ") + Text(host).bold() + Text(", which this browser is not allowed to open.")
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.regular) {
-            sentence
-                .font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
-            if let failure = model.allowFailure {
-                Text(failure)
-                    .font(.caption)
-                    .foregroundStyle(Tone.error)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack(spacing: Spacing.regular) {
-                Button("Allow \(host) for sign-in") { model.allow() }
-                    .buttonStyle(.kitPrimary)
-                    .disabled(model.isAllowing)
-                Button("Not now", action: model.notNow)
-                    .buttonStyle(.kitSecondary)
-                    .disabled(model.isAllowing)
-                if model.isAllowing {
-                    ProgressView().controlSize(.small)
-                    Text("Waits for the agent's step to end").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-        }
-        .padding(Spacing.medium)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Fill.card, in: RoundedRectangle(cornerRadius: Radius.container, style: .continuous))
-        .padding(Spacing.cozy)
     }
 }
 

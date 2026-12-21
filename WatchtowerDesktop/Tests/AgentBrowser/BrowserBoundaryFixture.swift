@@ -16,10 +16,13 @@ final class BoundaryFixture {
 
     static let allowed = "allowed.example.com"
     static let other = "other.example.net"
+    /// A public site outside the grant, where the owner goes with his wheel.
+    static let foreign = "accounts.example.net"
+    static let foreignPage = "http://accounts.example.net/in"
 
     /// With a grant on `domains`; none when empty. `compile` stands before the
-    /// rules of the boundary, `kept` between the write of an allowed host and what
-    /// follows it; `redirect` takes the place of WebKit's own word.
+    /// rules of the boundary; `redirect` takes the place of WebKit's own word, `endPage`
+    /// of its private way to end a page.
     init(
         _ domains: [String] = [allowed],
         chat: Bool = false,
@@ -27,8 +30,8 @@ final class BoundaryFixture {
         placement: BrowserPlacement? = nil,
         cookies: String = "",
         compile: (@MainActor (String, [String]) async throws -> Void)? = nil,
-        kept: (@MainActor (String) async -> Void)? = nil,
-        redirect: ((WKNavigationAction) -> BrowserBoundary.Redirect)? = nil
+        redirect: ((WKNavigationAction) -> BrowserBoundary.Redirect)? = nil,
+        endPage: Selector? = nil
     ) async throws {
         space = try BrowserWorkspace()
         proxy = try BrowserProxy()
@@ -39,16 +42,12 @@ final class BoundaryFixture {
             $0.makeDataStore = { proxy.dataStore() }
             $0.wheelClock = wheelClock
             $0.placement = placement
-            guard compile != nil || kept != nil || redirect != nil else { return }
+            guard compile != nil || redirect != nil || endPage != nil else { return }
             $0.makeBoundary = { instance in
-                BrowserBoundary(instance: instance, store: space.store, clock: { space.now }, compile: { id, domains in
+                BrowserBoundary(instance: instance, compile: { id, domains in
                     try await compile?(id, domains)
                     return try await BrowserRules.compile(id, domains)
-                }, keep: { host, grant, key, now in
-                    let hosts = try await space.store.allowSignin(host, grantID: grant, key: key, at: now)
-                    await kept?(host)
-                    return hosts
-                }, redirect: redirect ?? { $0.redirect })
+                }, redirect: redirect ?? { $0.redirect }, endPage: endPage ?? BrowserBoundary.endPage)
             }
         }
         try host.start()
@@ -89,7 +88,7 @@ final class BoundaryFixture {
 
     static func url(_ text: String) throws -> URL { try XCTUnwrap(URL(string: text)) }
 
-    func go(_ url: String) throws { try boundary.load(Self.url(url), for: .agent) }
+    func go(_ url: String) throws { try boundary.load(Self.url(url)) }
 
     /// Puts the view in a window, which is never on the screen, and clicks in it.
     /// Media and "leave this page?" need that.
@@ -131,6 +130,78 @@ final class BoundaryFixture {
         let name = try await text("document.getElementById('host') ? document.getElementById('host').textContent : ''")
         XCTAssertEqual(name, host, file: file, line: line)
     }
+
+    // MARK: - Pages of other sites
+
+    /// The owner takes the wheel and goes to the foreign page.
+    func visitForeign(_ body: String = "Sign in", file: StaticString = #filePath, line: UInt = #line) async throws {
+        proxy.serve(Self.foreign + "/in", .html(body))
+        instance.wheel.takeOver()
+        try go(Self.foreignPage)
+        await shown(Self.foreignPage, file: file, line: line)
+    }
+
+    /// The owner takes the wheel and goes to the foreign page, whose answer is held.
+    func startForeign(file: StaticString = #filePath, line: UInt = #line) async throws {
+        proxy.serve(Self.foreign + "/in", .init(body: "Sign in", held: true))
+        let before = foreignRequests
+        instance.wheel.takeOver()
+        try go(Self.foreignPage)
+        await eventually("the foreign page is on its way", file: file, line: line) { foreignRequests > before }
+    }
+
+    /// Asked for, not only connected to: an answer that is held waits from here on.
+    private var foreignRequests: Int { proxy.requests.filter { $0 == "GET " + Self.foreign + "/in" }.count }
+
+    /// The agent opens a sign-in, which the site sends on to the foreign page. The owner
+    /// touches nothing.
+    func signinSentToForeign(_ body: String = "Sign in", held: Bool = false, line: UInt = #line) async throws {
+        host.commands.signinAddress = { URL(string: "http://\($0)/") }
+        proxy.serve(Self.allowed + "/", .redirect(Self.foreignPage))
+        proxy.serve(Self.foreign + "/in", .init(body: body, held: held))
+        let before = foreignRequests
+        let answer = try await command("login_open", ["host": Self.allowed, "ref": "ask:1"])
+        XCTAssertNil(answer.error, line: line)
+        if held {
+            await eventually("the foreign page is on its way", line: line) { foreignRequests > before }
+        } else {
+            await shown(Self.foreignPage, line: line)
+        }
+        XCTAssertEqual(instance.wheel.holder, .agent, line: line)
+    }
+
+    /// What a script left in the page asks for `path` again and again. A sign-in opens,
+    /// the same page is loaded anew and nothing asks any more.
+    func assertSigninEnds(_ path: String, line: UInt = #line) async throws {
+        let committed = try boundary.loads.committed
+        let opened = try await command("login_open", ["host": Self.allowed, "ref": "ask:1"])
+        XCTAssertNil(opened.error, opened.line, line: line)
+        await eventually("the page is loaded anew", line: line) {
+            (try? boundary.loads.committed) ?? 0 > committed && !view.isLoading
+        }
+        let count = { self.proxy.requests.filter { $0.hasSuffix(path) }.count }
+        // What was under way when the page ended may still arrive before the new one.
+        let before = count()
+        try await settle()
+        XCTAssertEqual(count(), before, "the page before still runs", line: line)
+        XCTAssertFalse(try boundary.scriptRan, line: line)
+    }
+
+    /// The foreign page was closed, and the view says so.
+    func assertClosed(file: StaticString = #filePath, line: UInt = #line) async throws {
+        await eventually("the page is closed, not \(view.url?.absoluteString ?? "nothing")", file: file, line: line) {
+            (try? boundary.closedURL) != nil && !view.isLoading && view.url?.absoluteString == "about:blank"
+        }
+        let said = try await text("document.getElementById('closed') ? document.getElementById('closed').textContent.trim() : ''")
+        let domains = try XCTUnwrap(instance.grant?.domains).joined(separator: ", ")
+        let expected = "This page is closed. The agent works only on \(domains), "
+            + "so accounts.example.net was closed when you gave the browser back."
+        XCTAssertEqual(said, expected, file: file, line: line)
+        XCTAssertEqual(try boundary.closedURL?.host(), Self.foreign, file: file, line: line)
+    }
+
+    /// Why the blocked page says it is blocked.
+    func blockedReason() async throws -> String { try await text("document.querySelector('main p').textContent.trim()") }
 
     /// A script in the page, with the rights of a click when `byClick`.
     @discardableResult
@@ -185,4 +256,13 @@ final class BoundaryFixture {
     func assertNotContacted(_ host: String = other, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertFalse(proxy.contacted(host), "\(proxy.log)", file: file, line: line)
     }
+}
+
+/// Who asks no longer matters to `load`: the wheel says who may go where. Two guards of
+/// BROWSER-02 still name the owner, and stay word for word. Both have no grant, where
+/// nothing loads for anybody.
+extension BrowserBoundary {
+    enum Asker { case owner }
+
+    func load(_ url: URL, for _: Asker) { load(url) }
 }

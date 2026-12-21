@@ -131,6 +131,26 @@ final class BrowserBoundaryGrantTests: XCTestCase {
         page.assertNotContacted("allowed.example.com")
     }
 
+    /// The owner is elsewhere when the new grant comes: a foreign page on its way to him
+    /// never gets there.
+    func testReplacementStopsAForeignLoadOnItsWay() async throws {
+        try await open()
+        let old = page.view
+        try await page.startForeign()
+        try await page.install(["other.example.net"])
+        page.proxy.release()
+        XCTAssertFalse(page.view === old)
+        XCTAssertEqual(page.instance.wheel.holder, .agent)
+        try page.go("http://other.example.net/a")
+        await page.shown("http://other.example.net/a")
+        await eventually("the old view is done") { !old.isLoading }
+        XCTAssertNotEqual(old.url?.host(), BoundaryFixture.foreign)
+        XCTAssertNil(try page.boundary.closedURL)
+        try page.go(BoundaryFixture.foreignPage)
+        try await page.assertBlocked(BoundaryFixture.foreign)
+        XCTAssertEqual(page.proxy.requests.filter { $0.contains(BoundaryFixture.foreign) }.count, 1)
+    }
+
     func testFailedReplacementKeepsTheOldGrantAndPage() async throws {
         try await open(cookies: Self.cookie)
         try await page.show("/start")

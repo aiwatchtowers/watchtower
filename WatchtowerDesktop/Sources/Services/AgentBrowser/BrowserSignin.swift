@@ -12,25 +12,21 @@ struct BrowserSignin: Equatable, Sendable {
 }
 
 extension BrowserInstance {
-    /// The owner's Done or Cancel. The state is there before the sign-in hosts
-    /// close, so nobody sees an open sign-in whose pages are gone. It ends the
-    /// owner's turn as well.
-    func endSignin(_ state: BrowserSignin.State) async throws {
+    /// The owner's Done or Cancel. The state is there before a foreign page
+    /// closes, so nobody sees an open sign-in whose page is gone. It ends the
+    /// owner's turn as well, also when he never took the wheel.
+    func endSignin(_ state: BrowserSignin.State) {
         guard signin?.state == .open else { return }
         signin?.state = state
-        (boundary as? BrowserBoundary)?.dropSigninOffer()
-        defer { wheel.giveBack() }
-        try await (boundary as? BrowserBoundary)?.setSigninOpen(false)
+        if wheel.holder == .owner { wheel.giveBack() } else { ended(.ownersTurnOver) }
     }
 
     /// The CLI took the result, or nobody will. It takes nothing from an owner who has
-    /// the wheel: the hosts then close when it goes back.
-    func forgetSignin() async throws {
+    /// the wheel: a foreign page then closes when it goes back.
+    func forgetSignin() {
         guard signin != nil else { return }
         signin = nil
-        (boundary as? BrowserBoundary)?.dropSigninOffer()
-        guard wheel.holder == .agent else { return }
-        try await (boundary as? BrowserBoundary)?.setSigninOpen(false)
+        if wheel.holder == .agent { ended(.ownersTurnOver) }
     }
 }
 
@@ -55,25 +51,25 @@ extension BrowserCommands {
         try run.check()
         // The one this call came for an answer about was forgotten meanwhile.
         guard instance.wheel.holder == .agent else { throw Self.wheelRefusal(instance) }
+        instance.ended(.signinOpened)
         let signin = BrowserSignin(host: host, ref: args.ref)
         let isThere = boundary.shown?.host(percentEncoded: true) == host && boundary.blockedURL == nil
         instance.signin = signin
         do {
-            try await boundary.setSigninOpen(true)
+            try await boundary.apply(domains: grant.domains)
             try run.check()
         } catch {
-            if instance.signin == signin { try? await instance.forgetSignin() }
+            if instance.signin == signin { instance.forgetSignin() }
             throw error
         }
-        // Not the agent's: the site may send the browser on to a host the owner
-        // allowed for signing in, and to another one the owner is asked about.
-        if !isThere { boundary.load(url, for: .signin) }
+        // The site may send the browser on to another one, where the owner has his account.
+        if !isThere { boundary.load(url) }
         return .fields(["host": .string(host), "ref": .string(args.ref)])
     }
 
     func loginState(_ args: LoginStateArguments, _ run: BrowserRun) async throws -> Answer {
         let instance = run.instance
-        if let ref = args.clear, instance.signin?.ref == ref { try await instance.forgetSignin() }
+        if let ref = args.clear, instance.signin?.ref == ref { instance.forgetSignin() }
         guard let signin = instance.signin else {
             return .fields(["state": .string("none"), "host": .string(""), "ref": .string("")])
         }
@@ -99,7 +95,7 @@ extension BrowserCommands {
         let own = all.filter { BrowserDomain.takesCookie($0.domain, in: [host]) }
         let list = try own.map { try BrowserWire.decode(BrowserWire.JSON.self, from: JSONEncoder().encode(BrowserCookie($0))) }
         guard try fits(.success(id, .array(list))) else {
-            try? await run.instance.forgetSignin()
+            run.instance.forgetSignin()
             throw Failure(.failed, "the cookies of \(host) are too large to save; this sign-in is closed")
         }
         return .bare(.array(list))

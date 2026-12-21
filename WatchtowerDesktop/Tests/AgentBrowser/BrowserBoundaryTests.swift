@@ -77,12 +77,29 @@ final class BrowserBoundaryTests: XCTestCase {
         page.assertNotContacted()
     }
 
+    /// With the agent's wheel a click goes nowhere outside; the owner's goes to any public
+    /// site and to nothing on his Mac or network.
     func testOwnerClickOutsideBlocked() async throws {
-        try await page.show("/links", "<a id=a href='\(other)/a' ping='\(other)/ping'>x</a>")
-        try page.boundary.ownerGestureAt = page.space.now
+        try await page.show("/links", "<a id=a href='\(other)/a'>x</a>")
         try await page.run("a.click()")
         try await page.assertBlocked()
         page.assertNotContacted()
+
+        page.instance.wheel.takeOver()
+        for (index, address) in closed.enumerated() {
+            try await page.show("/links\(index)", "<a id=a href='\(address)/a' ping='\(address)/ping'>x</a>")
+            try await page.run("a.click()")
+            await eventually("\(address) is blocked") { (try? page.boundary.blockedURL) != nil && !page.view.isLoading }
+            let reason = try await page.blockedReason()
+            XCTAssertEqual(
+                reason, "This browser opens public sites only: no addresses on this Mac or your network, no other ports.", address
+            )
+        }
+        assertNothingClosedContacted()
+        page.proxy.serve("other.example.net/a", .html("there"))
+        try await page.show("/links", "<a id=a href='\(other)/a'>x</a>")
+        try await page.run("a.click()")
+        await page.shown(other + "/a")
     }
 
     func testFormPostOutsideBlocked() async throws {
@@ -422,7 +439,7 @@ final class BrowserBoundaryTests: XCTestCase {
         XCTAssertTrue(BrowserRules.json([], blockMedia: true)?.contains(#""resource-type":["media"]"#) ?? false)
     }
 
-    /// No list of a grant stays on disk: not after an install, nor an opening.
+    /// No list of a grant stays on disk, and a grant has one: the owner's turn needs no other.
     func testNoRuleListStaysOnDisk() async throws {
         let store = try XCTUnwrap(WKContentRuleListStore.default())
         page.end()
@@ -431,11 +448,12 @@ final class BrowserBoundaryTests: XCTestCase {
         XCTAssertEqual(compiled.count, 1)
         let afterInstall = await store.availableIdentifiers() ?? []
         XCTAssertEqual(afterInstall.filter(compiled.contains), [])
-        try await page.boundary.allowSignin(host: "login.example.net")
-        try await page.boundary.setSigninOpen(true)
-        XCTAssertEqual(compiled.count, 2)
-        let afterOpening = await store.availableIdentifiers() ?? []
-        XCTAssertEqual(afterOpening.filter(compiled.contains), [])
+        try await page.visitForeign()
+        page.instance.wheel.giveBack()
+        try await page.assertClosed()
+        XCTAssertEqual(compiled.count, 1)
+        let afterTheTurn = await store.availableIdentifiers() ?? []
+        XCTAssertEqual(afterTheTurn.filter(compiled.contains), [])
     }
 
     /// The scheme's own port, written out, is the default port; another is not.
