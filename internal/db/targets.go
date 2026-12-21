@@ -155,26 +155,37 @@ func updateTargetTextOn(q targetsQuerier, id int, text, intent string) error {
 // UpdateTarget updates all mutable fields of an existing target.
 // It captures the old parent_id before the update, recomputes progress
 // (mirroring UpdateTargetStatus semantics for leaf targets), and propagates
-// progress to both old and new parents when parent_id changes.
+// progress to both old and new parents when parent_id changes — all in one
+// transaction, so a failed rollup leaves the row as it was.
 func (db *DB) UpdateTarget(t Target) error {
-	if err := checkParentBoard(db, t.ParentID, t.WorkbenchID); err != nil {
+	return db.WithTx(func(tx *sql.Tx) error { return updateTargetOn(tx, t) })
+}
+
+// UpdateTargetTx is UpdateTarget inside tx, for a caller that pairs it with
+// another write (targets update --parent moves a personal target first).
+func (db *DB) UpdateTargetTx(tx *sql.Tx, t Target) error {
+	return updateTargetOn(tx, t)
+}
+
+func updateTargetOn(q targetsQuerier, t Target) error {
+	if err := checkParentBoard(q, t.ParentID, t.WorkbenchID); err != nil {
 		return err
 	}
-	if err := checkChildrenBoard(db, int64(t.ID), t.WorkbenchID); err != nil {
+	if err := checkChildrenBoard(q, int64(t.ID), t.WorkbenchID); err != nil {
 		return err
 	}
 
 	// Capture old parent before mutating.
 	var oldParentID sql.NullInt64
-	if err := db.QueryRow(`SELECT parent_id FROM targets WHERE id = ?`, t.ID).Scan(&oldParentID); err != nil &&
+	if err := q.QueryRow(`SELECT parent_id FROM targets WHERE id = ?`, t.ID).Scan(&oldParentID); err != nil &&
 		!errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("loading target %d's parent: %w", t.ID, err)
 	}
 	// Only a parent change is checked, so a row already in a cycle can still
-	// be edited. Checked before the write, outside a transaction: best-effort
-	// against a concurrent move (MoveWorkbenchTargetTx checks in its tx).
+	// be edited; the check runs in the write transaction, so a concurrent
+	// move cannot slip between it and the write.
 	if t.ParentID.Valid && t.ParentID != oldParentID {
-		if err := checkParentCycle(db, int64(t.ID), t.ParentID); err != nil {
+		if err := checkParentCycle(q, int64(t.ID), t.ParentID); err != nil {
 			return err
 		}
 	}
@@ -182,7 +193,7 @@ func (db *DB) UpdateTarget(t Target) error {
 	// Derive progress from status (applied when target has no non-dismissed children).
 	progress := statusToProgress(t.Status)
 
-	_, err := db.Exec(`UPDATE targets SET
+	_, err := q.Exec(`UPDATE targets SET
 		text = ?, intent = ?, level = ?, custom_label = ?, period_start = ?, period_end = ?,
 		parent_id = ?, status = ?, priority = ?, ownership = ?,
 		ball_on = ?, due_date = ?, snooze_until = ?, blocking = ?,
@@ -199,20 +210,50 @@ func (db *DB) UpdateTarget(t Target) error {
 		return fmt.Errorf("updating target %d: %w", t.ID, err)
 	}
 
-	// Update own progress when it has no non-dismissed children (leaf semantics).
-	_, _ = db.Exec(`UPDATE targets SET progress = ? WHERE id = ? AND
+	// Update own progress when it has no non-dismissed children (leaf
+	// semantics). Every rollup error fails the update: the caller's
+	// transaction then leaves the row as it was, never stale progress.
+	if _, err := q.Exec(`UPDATE targets SET progress = ? WHERE id = ? AND
 		NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id = targets.id AND c.status != 'dismissed')`,
-		progress, t.ID)
+		progress, t.ID); err != nil {
+		return fmt.Errorf("updating target %d progress: %w", t.ID, err)
+	}
 
 	// Propagate progress to parent(s). Always recompute new parent.
 	if t.ParentID.Valid {
-		_ = db.RecomputeParentProgress(t.ParentID.Int64)
+		if err := recomputeParentProgressOn(q, t.ParentID.Int64); err != nil {
+			return fmt.Errorf("recomputing target %d's parent progress: %w", t.ID, err)
+		}
 	}
 	// If parent changed, also recompute old parent (so its average no longer includes this target).
 	if oldParentID.Valid && oldParentID.Int64 != t.ParentID.Int64 {
-		_ = db.RecomputeParentProgress(oldParentID.Int64)
+		if err := recomputeParentProgressOn(q, oldParentID.Int64); err != nil {
+			return fmt.Errorf("recomputing target %d's old parent progress: %w", t.ID, err)
+		}
 	}
 	return nil
+}
+
+// MovePersonalTargetTx nests personal target id under parent, or moves it to
+// the top level when parent is not Valid. Both must exist (sql.ErrNoRows
+// otherwise) and be personal targets (ErrNotPersonalTarget for a workbench
+// one); parent must not be the target or one of its sub-targets
+// (ErrParentCycle). A closed (done/dismissed) parent is allowed. An unchanged
+// parent writes nothing. The old and new parents' progress is recomputed in
+// tx, as UpdateTarget does on a re-parent.
+func (db *DB) MovePersonalTargetTx(tx *sql.Tx, id int64, parent sql.NullInt64) error {
+	if err := checkPersonalTarget(tx, id); err != nil {
+		return err
+	}
+	if parent.Valid {
+		if err := checkPersonalTarget(tx, parent.Int64); err != nil {
+			return err
+		}
+		if err := checkParentCycle(tx, id, parent); err != nil {
+			return err
+		}
+	}
+	return reparentTargetOn(tx, id, parent)
 }
 
 // GetTargetByID returns a single target by ID.
@@ -618,28 +659,11 @@ func (db *DB) DeleteTargetChats(id int) (chats []int64, err error) {
 		// committed meanwhile cannot make the rollup walk the old parent.
 		var parentID sql.NullInt64
 		_ = tx.QueryRow(`SELECT parent_id FROM targets WHERE id = ?`, id).Scan(&parentID)
-		rows, err := tx.Query(`SELECT id FROM chat_conversations WHERE context_type = ? AND context_id = CAST(? AS TEXT)`,
-			WatchmanGoalContextType, id)
-		if err != nil {
-			return fmt.Errorf("deleting target %d: reading its chats: %w", id, err)
+		taken, derr := deleteTargetOn(tx, int64(id))
+		if derr != nil {
+			return derr
 		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var c int64
-			if err := rows.Scan(&c); err != nil {
-				return fmt.Errorf("deleting target %d: reading its chats: %w", id, err)
-			}
-			chats = append(chats, c)
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("deleting target %d: reading its chats: %w", id, err)
-		}
-		if err := rows.Close(); err != nil {
-			return fmt.Errorf("deleting target %d: reading its chats: %w", id, err)
-		}
-		if _, err := tx.Exec(`DELETE FROM targets WHERE id = ?`, id); err != nil {
-			return fmt.Errorf("deleting target %d: %w", id, err)
-		}
+		chats = taken
 		// A failed rollup never undoes the delete (as before #3014).
 		if parentID.Valid {
 			if err := recomputeParentProgressOn(tx, parentID.Int64); err != nil {

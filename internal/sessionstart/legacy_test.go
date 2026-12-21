@@ -89,6 +89,19 @@ func staleSocket(t *testing.T) string {
 	return path
 }
 
+// absentSocket is a socket path nothing ever created. It sits in a short
+// MkdirTemp folder, not t.TempDir: the test name and counters t.TempDir adds
+// push the path past the 103-byte darwin socket limit on a runner whose
+// TMPDIR is /var/folders/…/T/, and the dial then fails with EINVAL instead
+// of "no host" (#3346).
+func absentSocket(t *testing.T, name string) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "ssa")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return filepath.Join(dir, name)
+}
+
 // hungSocket is an earlier host that accepts and never answers.
 func hungSocket(t *testing.T) string {
 	t.Helper()
@@ -440,7 +453,7 @@ func TestRunsWithoutThePrimaryHost(t *testing.T) {
 	legacy := w.legacyHost()
 	id := w.existingSession(w.target("Ship it"))
 	w.legacyRun(legacy, id)
-	absent := filepath.Join(t.TempDir(), "absent.sock")
+	absent := absentSocket(t, "absent.sock")
 
 	d := w.legacyDeps(legacy)
 	d.Socket = absent

@@ -85,6 +85,21 @@ func toolUseID(meta mcpsdk.Meta) string {
 	return id
 }
 
+// withClientName is binding with ClientName set to the connection's MCP
+// client name (`initialize` clientInfo.name) on the targets surface (`mcp
+// --targets`), whose proposals show it on the card — display only, never a
+// key or a check. Other surfaces, and a session with no client info, keep
+// binding as it is.
+func withClientName(binding tools.Binding, req *mcpsdk.CallToolRequest) tools.Binding {
+	if binding.Surface != tools.TargetsSurface || req == nil || req.Session == nil {
+		return binding
+	}
+	if p := req.Session.InitializeParams(); p != nil && p.ClientInfo != nil {
+		binding.ClientName = p.ClientInfo.Name
+	}
+	return binding
+}
+
 // readToolHandler serves a read tool: the call gate, CallRead, then the
 // result check.
 func readToolHandler(reg *tools.Registry, tool *tools.Tool, binding tools.Binding, hooks callHooks) mcpsdk.ToolHandler {
@@ -116,7 +131,7 @@ func writeToolHandler(reg *tools.Registry, tool *tools.Tool, binding tools.Bindi
 		if refused != nil {
 			return refused, nil
 		}
-		rc, err := reg.Propose(ctx, tool.Name, args, binding)
+		rc, err := reg.Propose(ctx, tool.Name, args, withClientName(binding, req))
 		if err != nil {
 			var verr *tools.ValidationError
 			if errors.As(err, &verr) {

@@ -236,3 +236,14 @@ func TestAOHActionSourceRestMustBeADupTag(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, ":dup12", e.rest)
 }
+
+// A create_personal_targets item's source ("personal_targets:<proposal>:<i>")
+// is no action source: the journal ships it as plain text, never a
+// malformed reference that would fail the batch on any build.
+func TestAOHPersonalItemSourceIsPlainText(t *testing.T) {
+	spec := Tables["targets"]
+	_, ok, err := embeddedRefOf(spec, Row{Cols: map[string]any{"source_type": "chat",
+		"source_id": db.PersonalItemSourceID("0b1c2d3e-0000-4000-8000-000000000001", 2)}}, "source_id")
+	require.NoError(t, err)
+	assert.False(t, ok, "not an embedded reference")
+}

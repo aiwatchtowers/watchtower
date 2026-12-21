@@ -464,6 +464,16 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(WatchmanSessionShotFixtures.shots)
     }
 
+    /// The Targets tab's Move to… sheet (spec 2026-12-20).
+    func testTargetMoveSheetShotsRender() throws {
+        try renderShots(TargetMoveSheetShotFixtures.shots)
+    }
+
+    /// Needs approval's Approve all header (spec 2026-12-20).
+    func testApprovalGroupHeaderShotsRender() throws {
+        try renderShots(ApprovalGroupHeaderShotFixtures.shots)
+    }
+
     /// `DESKTOP_SHOTS_DIR`, made; the test is skipped without it.
     private func shotsDir() throws -> URL {
         guard let outputDir = ProcessInfo.processInfo.environment["DESKTOP_SHOTS_DIR"]

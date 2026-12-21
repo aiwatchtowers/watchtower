@@ -855,23 +855,39 @@ func runTargetsUpdate(cmd *cobra.Command, args []string) error {
 	if cmd.Flags().Changed("period-end") {
 		target.PeriodEnd = targetsFlagPeriodEnd
 	}
-	if cmd.Flags().Changed("parent") {
-		if targetsFlagParent == 0 {
-			target.ParentID = sql.NullInt64{}
-		} else {
-			target.ParentID = sql.NullInt64{Int64: int64(targetsFlagParent), Valid: true}
-		}
+	moveParent := cmd.Flags().Changed("parent")
+	if moveParent {
+		target.ParentID = sql.NullInt64{Int64: int64(targetsFlagParent), Valid: targetsFlagParent != 0}
 	}
 	if cmd.Flags().Changed("tags") {
 		target.Tags = parseTagsFlag(targetsFlagTags)
 	}
 
-	if err := database.UpdateTarget(*target); err != nil {
-		return fmt.Errorf("updating target: %w", err)
+	if err := saveTargetUpdate(database, *target, moveParent); err != nil {
+		return err
 	}
 
 	fmt.Fprintf(cmd.OutOrStdout(), "Target #%d updated\n", id)
 	return nil
+}
+
+// saveTargetUpdate writes target in one transaction: a personal target whose
+// parent changes moves through MovePersonalTargetTx first (personal parent,
+// cycle checked in the tx, both parents' progress recomputed), then every
+// field is written. A failure anywhere leaves the row as it was. A workbench
+// target keeps the generic path, UpdateTarget's own board and cycle checks.
+func saveTargetUpdate(database *db.DB, target db.Target, moveParent bool) error {
+	return database.WithTx(func(tx *sql.Tx) error {
+		if moveParent && !target.WorkbenchID.Valid {
+			if err := database.MovePersonalTargetTx(tx, int64(target.ID), target.ParentID); err != nil {
+				return fmt.Errorf("moving target #%d: %w", target.ID, err)
+			}
+		}
+		if err := database.UpdateTargetTx(tx, target); err != nil {
+			return fmt.Errorf("updating target: %w", err)
+		}
+		return nil
+	})
 }
 
 func runTargetsNoteAdd(cmd *cobra.Command, args []string) error {
