@@ -83,6 +83,8 @@ public enum PaneWidth {
     public static let gridCardMin: CGFloat = 240
     /// A quiet notice column centred in a feed (the Workchat's agent-finished row).
     public static let noticeColumn: CGFloat = 480
+    /// A picker sheet: a search field over a list (the Targets tab's Move to…).
+    public static let pickerSheet: CGFloat = 440
 }
 
 /// The Workbench session strip's buttons: one width for all of them, so the
@@ -114,6 +116,11 @@ public enum ListLayout {
     /// A short text: an owner, a state chip.
     public static let textColumn: CGFloat = 190
     public static let progressBar: CGFloat = 160
+    /// A picker sheet's list (the Targets tab's Move to…).
+    public static let pickerListHeight: CGFloat = 300
+    /// The deepest level a tree list indents; deeper rows stay at it, each
+    /// level `Spacing.large` in.
+    public static let maxIndentLevels = 6
 }
 
 /// Glyph sizes for state dots, chevrons, headers, composer buttons and icon tiles.

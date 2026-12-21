@@ -14,7 +14,7 @@ Removing an account deletes its sign-in file. **Delete an account's data when it
 
 In **Settings → System**, **Reset & Regenerate…** deletes the AI-generated data (raw Slack data, config and profile stay) and **Reset All Data…** removes the config, the database folder, preferences and caches, then quits.
 
-Reset All Data leaves your meeting recordings in `~/Library/Application Support/Watchtower/recordings`, an older version's iPhone-sync folder next to them (`MobileHub`, with any `set-aside-<time>` folder in it) and anything already in iCloud. The Mac's iPhone-sync keys go with the database folder. If an older version's keys were not handed over yet, they stay in your Keychain under `com.watchtower` until the hand-over finishes; Reset All Data does not remove them. Delete the recordings by hand. To clear iPhone data, turn off **Mobile sync** and remove the phone before you reset.
+Reset All Data leaves your meeting recordings in `~/Library/Application Support/Watchtower/recordings`, an older version's iPhone-sync folder next to them (`MobileHub`, with any `set-aside-<time>` folder in it) and anything already in iCloud. The Mac's iPhone-sync keys go with the database folder. If an older version's keys were not handed over yet, they stay in your Keychain under `com.watchtower` until the hand-over finishes; Reset All Data does not remove them. The key of the deleted database stays in your Keychain too; it opens nothing but copies of that database. Delete the recordings by hand. To clear iPhone data, turn off **Mobile sync** and remove the phone before you reset.
 
 ## Your database is locked to this Mac
 <!-- learn
@@ -24,7 +24,7 @@ text: Watchtower's database is encrypted with a key that stays in this Mac's Key
 area: setup
 level: next
 kind: feature
-since: next
+since: 0.35.0
 -->
 
 Your database is encrypted, `watchtower.db` and `agentlog.db` alike: a new one from the start, one from an earlier version once, at the first launch after the update ([below](#your-existing-database-is-encrypted-once)). The key lives in this Mac's Keychain, wrapped by the Mac's Secure Enclave: it never leaves the Mac, is not in iCloud, and Watchtower keeps no copy. **Settings → System → Database** says **Encrypted · the key stays on this Mac**.
@@ -41,7 +41,7 @@ text: After the update Watchtower encrypts your database once at launch; then de
 area: setup
 level: next
 kind: feature
-since: next
+since: 0.35.0
 -->
 
 The first time the app opens after this update, it encrypts a database an earlier version made. The splash says **Encrypting your database — <size>, <m:ss>** and **This happens once, after this update.** Watchtower writes an encrypted copy, checks it, and swaps it in; the unencrypted file is made unreadable and deleted only after the copy opens with its key.
@@ -68,7 +68,7 @@ text: Make a recovery phrase on the old Mac, move with Migration Assistant, then
 area: setup
 level: next
 kind: tip
-since: next
+since: 0.35.0
 -->
 
 Migration Assistant carries your Watchtower data and sign-ins; the recovery phrase carries the key.

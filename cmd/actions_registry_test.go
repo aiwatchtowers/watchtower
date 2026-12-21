@@ -149,6 +149,28 @@ func TestBuildToolRegistry_PinsWriteToolsReadToolsAndSurfaces(t *testing.T) {
 		surfaceToolNames(reg, tools.AutomationEditorSurface), surfaceToolNames(reg, tools.SurfaceInboxTuning)} {
 		assert.False(t, m["apply_track_action"], "apply_track_action is offered to no model")
 	}
+	pinTargetsSurface(t, reg)
+}
+
+// pinTargetsSurface pins the personal target tools (spec
+// 2026-12-20-personal-target-hierarchy): the targets surface — mounted only
+// by `watchtower mcp --targets` — carries exactly these three writes, each
+// AlwaysAsk with no trust level, and no other surface offers them.
+func pinTargetsSurface(t *testing.T, reg *tools.Registry) {
+	t.Helper()
+	personal := []string{"create_personal_targets", "update_personal_target", "delete_personal_target"}
+	assert.ElementsMatch(t, personal, surfaceNamesOf(reg, tools.TargetsSurface, tools.AccessWrite),
+		"no other write tool on the targets surface")
+	for _, name := range personal {
+		tool, ok := reg.Get(name)
+		require.True(t, ok, "%s missing", name)
+		assert.Equal(t, []string{tools.TargetsSurface}, tool.Surfaces, name)
+		assert.True(t, tool.AlwaysAsk, "%s always waits for the owner's Approve", name)
+		assert.Empty(t, tools.TrustSurfaces(tool), "%s keeps no trust level", name)
+		for _, rt := range tools.ReadTools() {
+			assert.NotEqual(t, name, rt.Name, "dev-mode MCP never mounts %s (DEV-01)", name)
+		}
+	}
 }
 
 // pinAuthoringTools pins draft_automation and save_automation (Automations P3,
