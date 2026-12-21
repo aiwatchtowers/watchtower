@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/net/publicsuffix"
@@ -144,11 +145,11 @@ func (s *cookieReader) importCookies(ctx context.Context, d decision) (StorageSt
 		why = "Chrome's key is not in the Keychain"
 	case errors.Is(err, ErrUnknownCookieVersion):
 		why = "the cookies use a format this version does not read"
-	case errors.Is(err, fs.ErrPermission):
+	case errors.Is(err, syscall.EPERM): // macOS's privacy refusal; a file mode is EACCES
 		why = "macOS does not let Watchtower read its files; to allow it, turn on Watchtower in " +
 			"System Settings → Privacy & Security → Full Disk Access, then grant the browser again"
 	case errors.Is(err, fs.ErrNotExist):
-		why = "the profile used last has no cookies file"
+		why = "no cookies file was found in its profile"
 	default:
 		why = "its profile could not be read"
 	}

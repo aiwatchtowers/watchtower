@@ -86,11 +86,11 @@ func chromeProfile(root string) (string, error) {
 
 // ImportChrome reads the cookies of the granted domains from the profile
 // used last (chromeProfile) under Chrome's user data directory root
-// (ChromeDir), through a temp copy of its Cookies database that is removed on every path. The
-// Keychain is asked only when a granted row is encrypted; its refusal is
-// ErrKeychainRefused, a non-"v10" value ErrUnknownCookieVersion. Partitioned
-// cookies (a non-empty top_frame_site_key) are left out. No domains read
-// nothing. On error the returned state is empty.
+// (ChromeDir), through a temp copy of its Cookies database that is removed on
+// every path. The Keychain is asked only when a granted row is encrypted; its
+// refusal is ErrKeychainRefused, a non-"v10" value ErrUnknownCookieVersion.
+// Partitioned cookies (a non-empty top_frame_site_key) are left out. No
+// domains read nothing. On error the returned state is empty.
 func ImportChrome(ctx context.Context, root string, kc Keychain, domains []string) (StorageState, error) {
 	domains = normalizeDomains(domains)
 	if len(domains) == 0 {

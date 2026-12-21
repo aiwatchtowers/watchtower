@@ -513,7 +513,10 @@ func TestBrowserGrant_ImportNoteNamesTheReason(t *testing.T) {
 		"macOS refused": {fmt.Errorf("copying: %w", &fs.PathError{Op: "open", Path: path, Err: syscall.EPERM}),
 			"System Settings → Privacy & Security → Full Disk Access"},
 		"no cookies file": {fmt.Errorf("copying: %w", &fs.PathError{Op: "open", Path: path, Err: syscall.ENOENT}),
-			"the profile used last has no cookies file"},
+			"no cookies file was found in its profile"},
+		// Not macOS's privacy refusal, which is EPERM: Full Disk Access would not help.
+		"file mode refused": {fmt.Errorf("copying: %w", &fs.PathError{Op: "open", Path: path, Err: syscall.EACCES}),
+			"its profile could not be read"},
 		"anything else": {errors.New("disk I/O error"), "its profile could not be read"},
 	} {
 		t.Run(name, func(t *testing.T) {
