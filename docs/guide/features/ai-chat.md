@@ -67,11 +67,13 @@ action: chat:How do I make an automation that runs every Monday?
 
 **Where answers come from.** The assistant searches what Watchtower synced and indexed (Slack, mail, Jira with comments, calendar, transcripts and recaps, digests, decisions, ideas). That search follows the Knowledge search feature switch. Each answer folds its steps into "Worked for 12s · 4 steps"; a line below it opens the **Sources** panel.
 
-**The web.** On Claude and Codex the assistant can search the public web and lists each page under **Web** in **Sources**. Your private data never goes into a search, and a link you give is never fetched; Codex's search index can miss a recent page. Ollama has no web search. Web addresses in answers are links.
+**The web.** On Claude and Codex the assistant can search the public web and lists each page under **Web** in **Sources**. Your private data never goes into a search, and a link you give is never fetched; Codex's search index can miss a recent page. Ollama has no web search.
 
 **Providers.** Choose **Preferred + reserve · Auto** or **Only** a provider. See [limits, pins and recovery](../concepts/ai-providers-and-cost.md#a-reserve-provider-for-quota-limits).
 
-**Warm sessions.** Up to three conversations, Mac and [iPhone](iphone-chat.md) together, keep a live assistant for ten idle minutes, so replies start fast; a fourth waits and no running reply is cut off. A reply survives a background service restart; quitting the app ends it.
+**Warm sessions.** Up to three conversations, Mac and [iPhone](iphone-chat.md) together, keep a live assistant for ten idle minutes, so replies start fast; a fourth waits. A reply survives a background service restart; quitting the app ends it.
+
+**Where a chat opens.** Where you left it, or at the end if you left it there. An older place loads up to 300 messages, 3 seconds at most; further back, or once you type, it opens at the end. A new message does not pull you down: press **Jump to latest**. This Mac keeps the places, with no text; **Delete Everything** removes them.
 
 **Long chats.** The assistant sees only a long chat's newest part; in the main chat, target chat and automation editor it rereads earlier messages and artifacts when you ask.
 
@@ -140,7 +142,7 @@ action: nav:chat
 -->
 
 1. Open **Chats**. A start page offers a composer, starter prompts and recent chats beside [the Chats panel](#the-chats-panel). If you left a chat less than two hours ago, the tab reopens it instead. A chat with a reply running, or an unsent draft or file, always reopens.
-2. Press Enter to send (Shift+Enter adds a line). **Stop** (Esc) keeps what was written and offers **Continue**. **Edit** your message or **Regenerate** a reply on hover; every version is kept. Sent mid-answer, a message queues above the field until the answer ends; **Stop**, a failure or leaving the chat returns it.
+2. Press Enter to send (Shift+Enter adds a line). **Stop** (Esc) keeps what was written and offers **Continue**. **Edit** your message or **Regenerate** a reply on hover. Sent mid-answer, a message queues above the field until the answer ends; **Stop**, a failure or leaving the chat returns it.
 3. Type `@` to point at a person, Slack channel, Jira issue, target or track. Type `/` at the start to load one of your enabled skills.
 4. Attach files with the paperclip, drag and drop, or ⌘V: images (PNG, JPEG, GIF, WebP) up to 5 MB, PDFs up to 32 MB, text-like files up to 256 KB, 30 MB per message. Files are deleted with their chat.
 5. ⌘V attaches copied files, screenshots, images or PDFs; other images become PNGs, shrunk if over 5 MB. A long text paste becomes a chip ([lists, link and paste chips](ai-chat-composer.md)).
@@ -158,7 +160,7 @@ since: 0.26.0
 action: nav:chat
 -->
 
-Each chat has a dot and two lines: its title and the start of the last answer with its age (in **All chats**, a project chat starts with its project). The dot is a pulsing accent while the answer is written, a filled accent with a bold title for an unread answer, and a grey ring once read. A chat waiting for you is a card, no dot.
+Each chat has a dot and two lines: its title and the start of the last answer with its age. The dot is a pulsing accent while the answer is written, a filled accent with a bold title for an unread answer, and a grey ring once read. A chat waiting for you is a card, no dot.
 
 Chats group as **WAITING FOR YOU** (while one waits), **PINNED**, **RECENT** (7 days) and **▸ N older** (folded). See [helpers](ai-chat-helpers.md).
 
@@ -178,7 +180,7 @@ since: 0.24.0
 action: hotkey:help
 -->
 
-Press **⌘/** (**Help** → **Ask Watchtower…**) on any tab to open the chat as a panel over it. It continues the conversation selected in the **Chats** tab; messages show in both places. **New** starts a fresh conversation, and **Open in Chats** switches to the tab on this conversation.
+Press **⌘/** (**Help** → **Ask Watchtower…**) on any tab to open the chat as a panel over it. It continues the conversation selected in the **Chats** tab. **New** starts a fresh conversation, and **Open in Chats** switches to the tab on this conversation.
 
 **Esc** stops a running answer; a second closes the panel. In the **Chats** tab, **⌘/** puts the cursor in the message box; in a Workbench **Files** editor it still toggles a comment.
 
@@ -219,7 +221,7 @@ When your request can be read two ways, the assistant asks with a card of one to
 
 ## When it's empty or wrong
 
-- **Chat is not ready.** **Chat is starting…** shows while the background service starts on its own. After 10 seconds without it, **Chat is unavailable — Watchtower's background service is not running** shows; press **Retry**. If you stopped it yourself: **Chat needs Watchtower's background service, which is stopped**; press **Start** (nothing restarts it silently). Your draft stays; Send is off meanwhile.
+- **Chat is not ready.** **Chat is starting…** shows while the background service starts on its own. After 10 seconds without it, **Chat is unavailable — Watchtower's background service is not running** shows; press **Retry**. If you stopped it yourself: **Chat needs Watchtower's background service, which is stopped**; press **Start**. Your draft stays.
 - **A reply fails.** Your message stays. After a started-turn limit, **Review actions** opens saved actions; send a new message after checking. Other errors may offer **Retry**.
 - **Answers miss recent items.** The assistant sees only synced data. Check **Connections** or see [Search and knowledge](search-and-knowledge.md).
 - **An attachment is refused.** It is over the size cap, or the provider can't read that type (Codex: no PDFs; Ollama: no images or PDFs); the reason shows under the field.

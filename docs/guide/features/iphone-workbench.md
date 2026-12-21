@@ -19,7 +19,7 @@ since: 0.30.3
 
 No terminal output reaches the phone. The Mac sends the dialog while the screen is open and five minutes after, every few seconds while the agent works. You see your lines, the agent's text and Watchtower's notes, no tool calls; the newest 300 entries, with **N earlier messages — open on the tower** above them.
 
-The phone keeps up to 20 chats from the last 7 days, encrypted. A kept chat shows at once with **as of 12 min ago** under it until the fresh one arrives. A long chat can show its newest 40 messages first, under **Loading earlier messages…**.
+The phone keeps up to 20 chats from the last 7 days, encrypted. A kept chat shows at once with **as of 12 min ago** under it until the fresh one arrives. A long chat can show its newest 40 messages first, under **Loading earlier messages…**. A chat opens where you left it, or at its end; a place older than the newest 300 entries opens at the end. A new message does not pull you down while you read above the end.
 
 A Claude Code session takes your line while it works, at its next step. A Codex session takes it when idle; while it works, the Mac holds it. A refused line shows the Mac's reason. Writing needs **Type into sessions from this phone** and the Mac's **Allow…**; see [Let the phone do more](iphone.md#let-the-phone-do-more).
 
@@ -80,7 +80,7 @@ since: 0.32.0
 
 Tap a session in **Inbox** or a workbench. The top shows the workbench, title and one state line: a timer like **Working · 3:14** while the agent works, an age like **Needs approval · 1m** while it waits for you. **Brief** opens the session's start prompt. The agents button (**✓ N** once all finish) opens **Working** and **Done · N**; a row opens its read-only chat.
 
-While the agent works, a line above the field or its hint shows its tool and what it runs, or **Thinking…**, with a timer; between tools, **Last · <tool> · <summary>**. With the Mac away or a kept chat, the timer reads **as of <time>**. Once the turn is over, a card says what's next: a finished session's summary, PR and **Report**; after an error, **Continue** and **New session** on its target; a session no longer running, **New session**; the phone can't restart one.
+While the agent works, a line above the field or its hint shows its tool and what it runs, or **Thinking…**, with a timer; between tools, **Last · <tool> · <summary>**. With the Mac away or a kept chat, the timer reads **as of <time>**. Once the turn is over, a card says what's next: a finished session's summary, PR and **Report**; after an error, **Continue** and **New session** on its target; a session no longer running, **New session**.
 
 ### Answer what waits at the bottom
 
@@ -108,7 +108,7 @@ Type into **Message the session…** and send; **+** [adds images](iphone-images
 
 ### Stop, finish or see the report
 
-**⋯** has **Stop**, **Finish** (wrap up), **Interrupt**, **Report and timeline**, **Open board target** and [**Close Session…**](iphone-close-session.md). **Stop**, **Interrupt**, **Close Session…** need **Type into sessions** and the Mac's **Allow…**. Codex takes no phone **Interrupt**. Merged tasks count apart: "1 / 3 targets · 1 merged".
+**⋯** has **Stop**, **Finish** (wrap up), **Interrupt**, **Report and timeline**, **Open board target** and [**Close Session…**](iphone-close-session.md). **Stop**, **Interrupt**, **Close Session…** need **Type into sessions** and the Mac's **Allow…**. Codex takes no phone **Interrupt**.
 
 ### Find a target on the board
 <!-- learn
@@ -137,7 +137,7 @@ kind: feature
 since: 0.26.2
 -->
 
-A workbench with automations has an **Automations** tab beside **Sessions** and **Board**. **Run** starts one on the Mac now, as **Run now** does there; a recipe that asks first asks on the phone. Each row shows its last run or **Running**. Your run reads **Sending…**, then **Received by your tower**. Confirm, edit or switch recipes on the Mac; results land in its **Inbox**. Running needs the same allow as starting sessions ([Let the phone do more](iphone.md#let-the-phone-do-more)).
+A workbench with automations has an **Automations** tab beside **Sessions** and **Board**. **Run** starts one on the Mac now, as **Run now** does there; a recipe that asks first asks on the phone. Your run reads **Sending…**, then **Received by your tower**. Confirm, edit or switch recipes on the Mac; results land in its **Inbox**. Running needs the same allow as starting sessions ([Let the phone do more](iphone.md#let-the-phone-do-more)).
 
 ### Keep the Mac awake for the phone
 <!-- learn
@@ -160,7 +160,7 @@ While a session runs and the phone was in touch in the last 24 hours, the Mac do
 - **<tower> is asleep · last seen 40 min ago. New lines go when it wakes.** above the chat, **Waiting for your tower** under the field and your line, and a state line **as of 40 min ago**: no check-in for over 35 minutes.
 - **Answer the request above** or **Needs approval on the tower** instead of the field: the agent waits on a permission prompt; nothing else goes to it until you answer.
 - No field: typing is off for this phone; the bar says why, with **Turn On**. On a Codex session with an older Mac app, the bar says **Write to Codex sessions on the tower.**
-- **Confirm on the tower** beside an automation: changed since you confirmed it; confirm again in its tab. **Off**: turned off there. **Not allowed**: the Mac has not allowed this phone to start sessions. A refused run shows why; **Dismiss** clears it.
+- **Confirm on the tower** beside an automation: changed since you confirmed it; confirm again in its tab. **Off**: turned off there. **Not allowed**: the Mac has not allowed this phone to start sessions.
 
 Not syncing? See [The iPhone is not syncing](../troubleshooting/iphone-not-syncing.md).
 
