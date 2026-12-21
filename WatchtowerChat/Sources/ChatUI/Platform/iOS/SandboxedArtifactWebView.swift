@@ -7,14 +7,31 @@ import WebKit
 /// An html artifact (mockup 3b, CHAT-05): a `WKWebView` with a non-persistent store, the content rules above
 /// installed before anything loads (if they cannot be compiled the page is never shown), no script message
 /// handlers, every navigation away from the page cancelled, no JavaScript in the page, no new windows, no camera or
-/// microphone. No page script (#3347, ask #2819): WebKit preconnects to a link's host when a script clicks it, before
-/// the navigation is cancelled (#1203); the Mac turns that off through a private `WKPreferences` switch App Store
-/// review refuses (guideline 2.5.1), and no public setting holds it (CSP, Lockdown Mode and a dead proxy were tried).
+/// microphone. No page script (#3347, ask #2819) and no link activation (`deadLinks`): WebKit preconnects to a clicked
+/// link's host, whoever clicks, before the navigation is cancelled (#1203); the Mac turns that off through a private
+/// `WKPreferences` switch App Store review refuses (guideline 2.5.1), and no public setting holds it (CSP, Lockdown
+/// Mode and a dead proxy were tried).
 public struct SandboxedArtifactWebView: UIViewRepresentable {
     /// The compiled content-rule list's name (the rules: `HTMLPreviewPolicy.contentRules(allowFiles: false)`, the
     /// Mac's chat-artifact rules — no network of any scheme).
     static let rulesIdentifier = "watchtower.chat-artifact.page.v1"
     static let unavailable = "The page could not be shown: its sandbox could not be prepared."
+
+    /// Runs in every frame, in the app's content world (which runs with page JavaScript off): a click on a link out of
+    /// the page is stopped before WebKit activates the link and preconnects to its host. In-page `#` links work.
+    static let deadLinks = """
+    (() => {
+      const leaves = n => (n.localName === "a" || n.localName === "area") && n.href && n.protocol !== "about:";
+      const stop = e => { if (e.composedPath().some(leaves)) e.preventDefault(); };
+      for (const type of ["click", "auxclick"]) window.addEventListener(type, stop, true);
+    })();
+    """
+
+    /// The page with its declarative shadow roots left as inert templates: a click inside a closed one does not show
+    /// its link to `deadLinks`. An attribute name cannot be written with character references, so the text is enough.
+    static func withoutShadowRoots(_ html: String) -> String {
+        html.replacingOccurrences(of: "shadowrootmode", with: "data-shadowroot", options: [.caseInsensitive, .literal])
+    }
 
     let html: String
 
@@ -37,11 +54,14 @@ public struct SandboxedArtifactWebView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
-        // A page script's link click preconnects to the link's host even when the navigation is cancelled (#1203).
+        // A link click preconnects to the link's host even when the navigation is cancelled (#1203).
         config.defaultWebpagePreferences.allowsContentJavaScript = false
         config.allowsInlineMediaPlayback = false
         config.userContentController.addUserScript(
             WKUserScript(source: HTMLPreviewPolicy.removeWebRTC, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        )
+        config.userContentController.addUserScript(
+            WKUserScript(source: deadLinks, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient)
         )
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.allowsLinkPreview = false
@@ -86,7 +106,7 @@ public struct SandboxedArtifactWebView: UIViewRepresentable {
                 guard !Task.isCancelled, let webView = self?.webView else { return }
                 webView.configuration.userContentController.removeAllContentRuleLists()
                 webView.configuration.userContentController.add(rules)
-                webView.loadHTMLString(html, baseURL: nil)
+                webView.loadHTMLString(SandboxedArtifactWebView.withoutShadowRoots(html), baseURL: nil)
             }
         }
 

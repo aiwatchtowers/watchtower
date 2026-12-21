@@ -83,6 +83,8 @@ final class PhoneArtifactWebRTCTests: XCTestCase {
         XCTAssertFalse(webView.allowsLinkPreview)
         let sandboxed = await result(of: webView)
         XCTAssertEqual(sandboxed, "", "the page's own script does not run")
+        let shown = try await webView.evaluateJavaScript("document.getElementById('shown') !== null") as? Bool
+        XCTAssertEqual(shown, true, "the page itself is shown, not the error page")
 
         let control = try await HitCounter.start()
         defer { control.stop() }
@@ -92,8 +94,60 @@ final class PhoneArtifactWebRTCTests: XCTestCase {
         XCTAssertEqual(counter.hits, 0, "no page script's link click reached a server")
     }
 
+    /// #3347 (CHAT-05): a click on a link in the page's own markup needs no page script and would preconnect too. Each
+    /// link is clicked from the app's content world, which takes the same activation path as a tap; the control clicks
+    /// the same markup in a plain web view and does connect. In-page links still work.
+    func testNoLinkInTheMarkupReachesTheNetwork() async throws {
+        let counter = try await HitCounter.start()
+        defer { counter.stop() }
+        let webView = try await Self.hostedViewer(html: Self.linkPage(counter.base))
+        _ = await result(of: webView) // no title: returns once the page and its frame have loaded
+        let clicked = try await webView.evaluateJavaScript(Self.clickLinks, in: nil, contentWorld: .defaultClient) as? String
+        XCTAssertEqual(clicked, "plain,area,open:none,closed:none,frame:empty,#here")
+
+        let control = try await HitCounter.start()
+        defer { control.stop() }
+        let plain = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        plain.loadHTMLString(Self.linkPage(control.base), baseURL: nil)
+        _ = await result(of: plain)
+        _ = try await plain.evaluateJavaScript("document.getElementById('plain').click()", in: nil, contentWorld: .defaultClient)
+        await control.firstHit()
+        XCTAssertEqual(counter.hits, 0, "no link in the markup reached a server")
+    }
+
+    private static func linkPage(_ base: String) -> String {
+        """
+        <html><body>
+        <a id="plain" href="\(base)/plain"><b>x</b></a>
+        <map name="m"><area id="area" href="\(base)/area"></map>
+        <div id="open"><template shadowrootmode="open"><a href="\(base)/open">x</a></template></div>
+        <div id="closed"><template ShadowRootMode=closed><a href="\(base)/closed">x</a></template></div>
+        <iframe srcdoc="<a href='\(base)/framed'>x</a>"></iframe>
+        <a id="here" href="#here">x</a>
+        </body></html>
+        """
+    }
+
+    /// Clicks every link; a shadow host reports `none` when its template stayed inert, and WebKit drops
+    /// `srcdoc` from a page without JavaScript, so its frame is empty.
+    private static let clickLinks = """
+    (() => {
+      const done = [];
+      for (const id of ["plain", "area"]) { document.getElementById(id).click(); done.push(id); }
+      for (const id of ["open", "closed"]) {
+        done.push(id + ":" + (document.getElementById(id).querySelector("template") ? "none" : "root"));
+      }
+      const framed = frames[0].document.querySelector("a");
+      if (framed) framed.click();
+      done.push("frame:" + (framed ? "link" : "empty"));
+      document.getElementById("here").click();
+      done.push(location.hash);
+      return done.join(",");
+    })()
+    """
+
     private static func clickPage(_ base: String) -> String {
-        "<html><body><script>const a = document.createElement('a'); a.href = '\(base)/l?d=secret'; "
+        "<html><body><p id='shown'></p><script>const a = document.createElement('a'); a.href = '\(base)/l?d=secret'; "
             + "document.body.appendChild(a); a.click(); document.title = 'clicked';</script></body></html>"
     }
 
@@ -135,6 +189,7 @@ private final class HitCounter: @unchecked Sendable {
     private let queue = DispatchQueue(label: "test.hit-counter")
     private let lock = NSLock()
     private var connections = 0
+    private var accepted: [NWConnection] = []
     private var waiters: [CheckedContinuation<Void, Never>] = []
     let base: String
 
@@ -188,6 +243,7 @@ private final class HitCounter: @unchecked Sendable {
     private func accept(_ connection: NWConnection) {
         let woken = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
             connections += 1
+            accepted.append(connection)
             defer { waiters = [] }
             return waiters
         }
@@ -199,5 +255,9 @@ private final class HitCounter: @unchecked Sendable {
         }
     }
 
-    func stop() { listener.cancel() }
+    /// A preconnect sends nothing, so its connection ends only here.
+    func stop() {
+        listener.cancel()
+        lock.withLock { accepted }.forEach { $0.cancel() }
+    }
 }

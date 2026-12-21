@@ -299,6 +299,29 @@ final class PhoneArtifactChat05ScanTests: XCTestCase {
         }
     }
 
+    /// #3347: App Store review refuses private API (2.5.1) and scans the binary for selector names, so a source the
+    /// phone compiles looks no selector up by name; a file that does is macOS only as a whole.
+    func testNoPhoneSourceLooksUpASelectorByName() throws {
+        let repo = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let roots = ["WatchtowerMobile", "WatchtowerChat/Sources", "WatchtowerChatText/Sources", "WatchtowerKit/Sources",
+                     "WatchtowerInterface/Sources"]
+        for root in roots {
+            let folder = repo.appendingPathComponent(root)
+            let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)
+            var scanned = 0
+            while let file = files?.nextObject() as? URL {
+                if ["DerivedData", "Tests", ".build"].contains(file.lastPathComponent) { files?.skipDescendants(); continue }
+                guard file.pathExtension == "swift" else { continue }
+                scanned += 1
+                let source = try String(contentsOf: file, encoding: .utf8)
+                guard source.contains("NSSelectorFromString") || source.contains("Selector((") else { continue }
+                XCTAssertTrue(source.hasPrefix("#if os(macOS)"), "\(file.lastPathComponent) looks up a selector by name on the phone")
+            }
+            XCTAssertGreaterThan(scanned, 0, "\(root) has sources")
+        }
+    }
+
     func testTheHTMLPolicyBlocksEveryRemoteLoad() throws {
         // The phone's page gets the Mac's chat-artifact rules (one policy, `HTMLPreviewPolicy`, unified chat F20).
         let contentRules = HTMLPreviewPolicy.contentRules(allowFiles: false)
