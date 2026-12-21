@@ -15,6 +15,7 @@ import (
 	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/logredact"
+	"watchtower/internal/workbenchfolders"
 )
 
 // startEnv is a twinEnv whose target is armed itself, with a fake clock and
@@ -777,4 +778,33 @@ func TestStart_FailedStartCardKeepsTheFullReason(t *testing.T) {
 	cards := e.driveCards(db.WatchmanCardStartFailed)
 	require.Len(t, cards, 1)
 	assert.Contains(t, cards[0].ParkReason, "/planted-dir/planted-file")
+}
+
+// A start refused because nothing guards the agent is final on the first
+// try: the card (or the requesting item's park) is written at once.
+func TestStart_UnguardedAgentRefusalIsFinal(t *testing.T) {
+	refusal := &workbenchfolders.Refusal{Code: workbenchfolders.CodeAgentUnguarded, Detail: "Watchman can't start sessions of Acme"}
+	t.Run("card", func(t *testing.T) {
+		e := newStartEnv(t)
+		item := e.mergeItem(1)
+		e.startErr = refusal
+		_, err := e.start(e.req(item))
+		require.NoError(t, err, "settled, nothing to retry")
+		assert.Equal(t, 1, e.calls)
+		assert.Equal(t, "superseded", e.item(item).Outcome, "the requesting item is settled with the card")
+		cards := e.driveCards(db.WatchmanCardStartFailed)
+		require.Len(t, cards, 1)
+		assert.Equal(t, startFailedPrefix+refusal.Error(), cards[0].ParkReason)
+	})
+	t.Run("park", func(t *testing.T) {
+		e := newStartEnv(t)
+		item := e.mergeItem(1)
+		e.startErr = refusal
+		r := e.req(item)
+		r.Cause, r.FailPark = db.WatchmanStartFix, "the PR could not be fixed: lint"
+		_, err := e.start(r)
+		require.NoError(t, err)
+		assert.Equal(t, 1, e.calls)
+		assert.Equal(t, "parked", e.item(item).Outcome)
+	})
 }

@@ -741,7 +741,7 @@ func startAgent(d Deps, name string) (agentkind.Kind, error) {
 
 // CodeAgentUnguarded refuses a start Watchman makes of an agent whose tool
 // calls nothing checks against Watchman's limits (harness.Caps.Unguarded).
-const CodeAgentUnguarded = "agent_unguarded"
+const CodeAgentUnguarded = workbenchfolders.CodeAgentUnguarded
 
 type watchmanStartKey struct{}
 

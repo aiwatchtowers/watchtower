@@ -31,6 +31,9 @@ const (
 	CodeLastFolder      = "last_folder"
 	CodeFolderRemoved   = "folder_removed"
 	CodeFolderPresent   = "folder_present"
+	// CodeAgentUnguarded refuses a start Watchman makes of an agent whose
+	// tool calls nothing checks against its limits; final, never retried.
+	CodeAgentUnguarded = "agent_unguarded"
 	// CodeGoalTooLong refuses a merge whose two Watchman goals together
 	// are over the goal limit (spec #2727 §2).
 	CodeGoalTooLong = "goal_too_long"

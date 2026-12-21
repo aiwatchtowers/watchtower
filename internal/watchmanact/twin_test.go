@@ -23,6 +23,7 @@ import (
 	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
 	"watchtower/internal/watchman"
+	"watchtower/internal/workbenchfolders"
 )
 
 // twinSessions is a session-host with one scripted answer: live sessions
@@ -2369,5 +2370,21 @@ func TestTwin_Session374HeldHandoverPingedNeverMerges(t *testing.T) {
 				t.Fatal("the parked round was approved")
 			}
 		})
+	}
+}
+
+// A start refused because nothing guards the agent is final at once: no
+// retry would change it, so the item records it on the first try.
+func TestTwin_HandoverStartUnguardedAgentIsFinal(t *testing.T) {
+	refusal := &workbenchfolders.Refusal{Code: workbenchfolders.CodeAgentUnguarded, Detail: "Watchman can't start sessions of Acme"}
+	e, itemID := continueEnv(t, func() error { return refusal })
+	for range MaxAttempts + 2 {
+		e.run()
+	}
+	if n := e.startCount(); n != 1 {
+		t.Fatalf("starts = %d, want 1", n)
+	}
+	if got, want := e.item(itemID).Error, startFailedPrefix+refusal.Error(); got != want {
+		t.Fatalf("error = %q, want %q", got, want)
 	}
 }

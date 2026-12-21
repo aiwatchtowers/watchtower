@@ -13,6 +13,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/logredact"
 	"watchtower/internal/watchman"
+	"watchtower/internal/workbenchfolders"
 	"watchtower/internal/workbenchgit"
 )
 
@@ -381,18 +382,26 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 }
 
 // startFailed settles a failed start id: an error for the caller while tries
-// remain, the final card (or the item's park) on the MaxAttempts-th.
+// remain, the final card (or the item's park) on the MaxAttempts-th or on
+// a final refusal.
 func (t *Twin) startFailed(ctx context.Context, r StartReq, id int64, startErr error) error {
 	now := t.d.Clock()
 	failed, _, _, err := t.d.DB.WatchmanFailedStarts(r.TargetID, r.Cause, r.ItemID, now.Add(-startWindow))
 	if err != nil {
 		return fmt.Errorf("watchman start on target %d failed (%v): %w", r.TargetID, startErr, err)
 	}
-	if failed < MaxAttempts {
+	if failed < MaxAttempts && !finalStartRefusal(startErr) {
 		return fmt.Errorf("watchman start on target %d failed (try %d of %d): %w", r.TargetID, failed, MaxAttempts, startErr)
 	}
 	_, err = t.giveUp(ctx, r, id, watchman.Clip(logredact.Full(startErr), errorTextLimit), now)
 	return err
+}
+
+// finalStartRefusal reports a start refusal no retry changes: the agent has
+// nothing that checks its tool calls against Watchman's limits.
+func finalStartRefusal(err error) bool {
+	var r *workbenchfolders.Refusal
+	return errors.As(err, &r) && r.Code == workbenchfolders.CodeAgentUnguarded
 }
 
 // unconfirmedStart is the reason of a request settled from claims alone: the

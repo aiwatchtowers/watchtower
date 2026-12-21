@@ -570,7 +570,7 @@ func (t *Twin) startNext(ctx context.Context, it db.WatchmanItem, ask *db.OwnerA
 	switch {
 	case err == nil:
 		t.setStartError(it.ID, startingMark, "")
-	case tries >= MaxAttempts:
+	case tries >= MaxAttempts || finalStartRefusal(err):
 		log.Printf("watchman twin: item %d: the next session did not start, giving up", it.ID)
 		t.setStartError(it.ID, startingMark, watchman.Clip(startFailedPrefix+logredact.Full(err), errorTextLimit))
 	default:
