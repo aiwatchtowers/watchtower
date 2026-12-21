@@ -342,7 +342,7 @@ final class NotificationRoutesStoreTests: XCTestCase {
     }
 
     /// The tower already has this Mac's zone: nothing is written. The stamp
-    /// check runs before the count is set, so a known count means it ran.
+    /// is decided before the count is set, so a known count means it was.
     @MainActor
     func testNoStampWhenTheZoneIsEqual() async throws {
         let transport = NotificationsTowerTransport(linkedPhones: 1, quietTZ: "Europe/Berlin")
@@ -390,6 +390,8 @@ final class NotificationRoutesStoreTests: XCTestCase {
 
         let counted = await settles { store.phoneCount == .known(2) }
         XCTAssertTrue(counted, "phoneCount = \(store.phoneCount)")
+        let logged = await settles { lines.withLock { $0 }.contains { $0.contains("time zone") } }
+        XCTAssertTrue(logged, "\(lines.withLock { $0 })")
         XCTAssertEqual(transport.setSettings.count, 1)
         let stampLines = lines.withLock { $0 }.filter { $0.contains("time zone") }
         XCTAssertEqual(stampLines.count, 1, "\(lines.withLock { $0 })")
@@ -402,6 +404,23 @@ final class NotificationRoutesStoreTests: XCTestCase {
         XCTAssertEqual(transport.setSettings.count, 1, "a failed stamp is not retried for the same zone")
         XCTAssertEqual(lines.withLock { $0 }.filter { $0.contains("time zone") }.count, 1)
         XCTAssertEqual(store.decision(.briefingReady, .mac, now: noon), NotificationDecision(deliver: true, reason: .ok))
+    }
+
+    /// A stamp that hangs never holds the phone count back: the count lands
+    /// while the stamp is still in flight.
+    @MainActor
+    func testHangingStampDoesNotHoldTheCount() async throws {
+        let gate = HeldGate()
+        defer { gate.release() }
+        let transport = NotificationsTowerTransport(linkedPhones: 3, quietTZ: nil, holdSetSettings: gate)
+        let store = try stampingStore(transport, zone: Zone("Europe/Berlin"))
+        defer { store.stop() }
+
+        let held = await settles { gate.isHolding }
+        XCTAssertTrue(held, "the stamp never reached the tower")
+        let counted = await settles { store.phoneCount == .known(3) }
+        XCTAssertTrue(counted, "phoneCount = \(store.phoneCount) while the stamp hangs")
+        XCTAssertTrue(gate.isHolding, "the stamp is still in flight")
     }
 
     /// A changed count tells the watchers; the same count again does not.
@@ -441,11 +460,19 @@ private final class NotificationsTowerTransport: TowerTransport, @unchecked Send
     private let linkedPhones: Int?
     private let refuseGet: Bool
     private let refuseSetSettings: Bool
+    private let holdSetSettings: HeldGate?
 
-    init(linkedPhones: Int? = 0, refuseGet: Bool = false, quietTZ: String? = nil, refuseSetSettings: Bool = false) {
+    init(
+        linkedPhones: Int? = 0,
+        refuseGet: Bool = false,
+        quietTZ: String? = nil,
+        refuseSetSettings: Bool = false,
+        holdSetSettings: HeldGate? = nil
+    ) {
         self.linkedPhones = linkedPhones
         self.refuseGet = refuseGet
         self.refuseSetSettings = refuseSetSettings
+        self.holdSetSettings = holdSetSettings
         state.withLock { $0.quietTZ = quietTZ }
     }
 
@@ -479,6 +506,7 @@ private final class NotificationsTowerTransport: TowerTransport, @unchecked Send
             let params = try JSONDecoder().decode(NotificationsSetSettingsRequest.self,
                                                   from: try XCTUnwrap(request.params).data)
             state.withLock { $0.setSettings.append(params) }
+            await holdSetSettings?.pass()
             if refuseSetSettings {
                 return Response(id: request.id, status: .refused,
                                 refusal: Refusal(code: .notPermitted, sentence: "not the Desktop"))

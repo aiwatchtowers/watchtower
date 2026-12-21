@@ -322,24 +322,36 @@ package final class NotificationRoutesStore: NotificationRouting {
     /// makes the count unknown, never zero.
     private func readLinkedPhones(_ tower: TowerClient) async {
         let answer: NotificationsState? = await tower.readAside(.notificationsGet, params: NotificationsGetRequest())
+        // The stamp is decided before the count lands and sent after it, so
+        // a slow or refused stamp never holds the count back.
+        var stamp: String?
         if let answer {
             state.withLock { $0.stampedZone = answer.settings.quietTZ }
-            await stampZone(tower)
+            stamp = zoneToStamp()
         }
         setPhoneCount(answer?.linkedPhones.map(PhoneCount.known) ?? .unknown)
+        if let stamp { await sendStamp(stamp, tower) }
     }
 
     /// Sends this Mac's zone as `quiet_tz` unless the tower already has it
     /// or this zone was already sent in this run. A stamp that did not land
     /// is logged, not retried: the next zone change or launch tries again.
     private func stampZone(_ tower: some TowerSending) async {
+        if let zone = zoneToStamp() { await sendStamp(zone, tower) }
+    }
+
+    /// This Mac's zone when it is to be stamped (marked sent for this run),
+    /// else nil.
+    private func zoneToStamp() -> String? {
         let zone = zone()
-        let send = state.withLock { state -> Bool in
-            guard zone != state.stampedZone, zone != state.stampSent else { return false }
+        return state.withLock { state -> String? in
+            guard zone != state.stampedZone, zone != state.stampSent else { return nil }
             state.stampSent = zone
-            return true
+            return zone
         }
-        guard send else { return }
+    }
+
+    private func sendStamp(_ zone: String, _ tower: some TowerSending) async {
         do {
             let result: NotificationsWriteResult = try await tower.perform(.notificationsSetSettings) { id in
                 NotificationsSetSettingsRequest(requestID: id, quietTZ: zone)
