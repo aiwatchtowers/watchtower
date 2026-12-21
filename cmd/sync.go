@@ -1283,31 +1283,6 @@ const chatEngineCloseBudget = 10 * time.Second
 // database that cannot be opened leaves the chat off (nil engine: the hub
 // then says runner_down); a socket another process serves leaves the engine
 // to the hub alone.
-// sessionDirSweepEvery is how often the daemon removes the own folders of
-// sessions deleted since (a Desktop delete, a delete whose host could not
-// say, a crash mid-delete).
-const sessionDirSweepEvery = 10 * time.Minute
-
-// sweepSessionDirs runs sessionstart.SweepSessionDirs now and then every
-// period until ctx ends. A failed sweep is logged by class and retried at
-// the next period.
-func sweepSessionDirs(ctx context.Context, d *db.DB, ws string, live sessionstart.LiveRows, logger *log.Logger, every time.Duration) {
-	t := time.NewTicker(every)
-	defer t.Stop()
-	for {
-		if n, err := sessionstart.SweepSessionDirs(ctx, d, ws, live); err != nil {
-			logger.Printf("sessions: the session folder sweep failed (%s)", chatStartClass(err))
-		} else if n > 0 {
-			logger.Printf("sessions: removed %d folder(s) of deleted sessions", n)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-	}
-}
-
 func startChatEngine(ctx context.Context, cfg *config.Config, logger *log.Logger) (*chatengine.Engine, func()) {
 	ws, dbPath := cfg.WorkspaceDir(), cfg.DBPath()
 	write, read, err := chatengine.OpenHandles(dbPath)
@@ -1383,6 +1358,31 @@ func startChatEngine(ctx context.Context, cfg *config.Config, logger *log.Logger
 		done()
 		_ = write.Close()
 		_ = read.Close()
+	}
+}
+
+// sessionDirSweepEvery is how often the daemon removes the own folders of
+// sessions deleted since (a Desktop delete, a delete whose host could not
+// say, a crash mid-delete).
+const sessionDirSweepEvery = 10 * time.Minute
+
+// sweepSessionDirs runs sessionstart.SweepSessionDirs now and then every
+// period until ctx ends. A failed sweep is logged by class and retried at
+// the next period.
+func sweepSessionDirs(ctx context.Context, d *db.DB, ws string, live sessionstart.LiveRows, logger *log.Logger, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		if n, err := sessionstart.SweepSessionDirs(ctx, d, ws, live); err != nil {
+			logger.Printf("sessions: the session folder sweep failed (%s)", chatStartClass(err))
+		} else if n > 0 {
+			logger.Printf("sessions: removed %d folder(s) of deleted sessions", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
 	}
 }
 
