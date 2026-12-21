@@ -24,6 +24,20 @@ func TestACPKitRedact(t *testing.T) {
 		"JSON argument":              {value: `--header={"X-Api-Key":"tok-123456"}`, text: "tok-123456", want: "[redacted]"},
 		"JSON list":                  {value: `--keys=['tok-123456']`, text: "tok-123456", want: "[redacted]"},
 		"password in an env query":   {env: "DATABASE_URL=postgres://db.example/main?sslmode=require&password=hunter%2F2x", text: "require hunter/2x or hunter%2F2x", want: "require [redacted] or [redacted]"},
+		"password in a DSN":          {env: "DATABASE_DSN=host=db.example user=someone password=hunter2-x sslmode=require", text: "db.example someone require hunter2-x", want: "db.example someone require [redacted]"},
+		"quoted password in a DSN":   {env: "DATABASE_DSN=password='two hunter2-x' host=db.example", text: "hunter2-x at db.example", want: "[redacted] at db.example"},
+		"password with separators":   {env: "DATABASE_DSN=host=db.example;password=ab/hunter2-x;user=someone", text: "hunter2-x someone", want: "[redacted] someone"},
+		"URL in a JSON env":          {env: `CONFIG_CONTENT={"mcp":{"x":{"url":"https://h.example/mcp?token=tok-123456"}}}`, text: "h.example tok-123456", want: "h.example [redacted]"},
+		"URL before a comma":         {env: "URLS=https://h.example/?token=tok-123456,https://i.example", text: "tok-123456 i.example", want: "[redacted] i.example"},
+		"URL in quotes":              {env: "OPTS=--url='https://h.example/?token=tok-123456'", text: "tok-123456", want: "[redacted]"},
+		"URL before a semicolon":     {env: "URLS=https://h.example/?token=tok-123456;x", text: "tok-123456", want: "[redacted]"},
+		"field of a JSON env":        {env: `CONFIG_CONTENT={"name":"someone","apiKey": "tok-123456","maxTokens":200000}`, text: "someone tok-123456 200000", want: "someone [redacted] 200000"},
+		"header in a JSON env":       {env: `CONFIG_CONTENT={"Authorization":"Bearer tok-123456"}`, text: "tok-123456", want: "[redacted]"},
+		"field of escaped JSON":      {env: `CONFIG_CONTENT="{\"apiKey\":\"tok-123456\"}"`, text: "tok-123456", want: "[redacted]"},
+		"file in a JSON env":         {env: `CONFIG_CONTENT={"keyFile":"/private/tmp/agent.pem"}`, text: "/private/var is full", want: "/private/var is full"},
+		"escaped JSON argument":      {value: `{\"k\":\"tok-123456\"}`, text: "tok-123456", want: "[redacted]"},
+		"argument of several lines":  {value: "first\ntok-123456\tlast", text: "tok-123456", want: "[redacted]"},
+		"argument in parentheses":    {value: "bearer(tok-123456)", text: "tok-123456", want: "[redacted]"},
 		"printed decoded":            {value: "https://h/?k=tok%2F123456", text: "k is tok/123456.", want: "k is [redacted]."},
 		"printed encoded":            {env: "API_KEY=tok/123+456", text: "GET /?k=tok%2F123%2B456", want: "GET /?k=[redacted]"},
 		"printed as JSON":            {env: "API_KEY=a\"b<c>123", text: `{"k":"a\"b<c>123"}`, want: `{"k":"[redacted]"}`},
@@ -52,11 +66,11 @@ func TestACPKitMCPEnvSecrets(t *testing.T) {
 	c := newConn(Spec{})
 	c.addMCPSecrets(MCPServer{
 		Args:    []string{"--key", "arg-123456"},
-		Env:     map[string]string{"NODE_ENV": "production", "HOME": "/home/someone", "MY_TOKEN": "tok-123456"},
+		Env:     map[string]string{"NODE_ENV": "production", "HOME": "/home/someone", "DATABASE_DSN": "host=db user=app password=hunter2-x", "MY_TOKEN": "tok-123456"},
 		Headers: map[string]string{"X-Any": "head-123456"},
 	})
-	got := c.head([]byte("production /home/someone tok-123456 arg-123456 head-123456"))
-	if want := "production /home/someone [redacted] [redacted] [redacted]"; got != want {
+	got := c.head([]byte("production /home/someone host=db hunter2-x tok-123456 arg-123456 head-123456"))
+	if want := "production /home/someone host=db [redacted] [redacted] [redacted] [redacted]"; got != want {
 		t.Errorf("head = %q, want %q", got, want)
 	}
 }
