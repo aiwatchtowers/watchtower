@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"watchtower/internal/db"
 	"watchtower/internal/logcanary"
 	"watchtower/internal/notify"
 )
@@ -100,5 +101,72 @@ func TestNotifyRule_UnreadableFailsOpenLogsOnce(t *testing.T) {
 	}
 	if n := strings.Count(logs.String(), "hub: notification settings unreadable"); n != 1 {
 		t.Fatalf("%d log lines, want 1:\n%s", n, logs.String())
+	}
+}
+
+// quietSettings turns quiet hours 22:00–08:00 on and stores tz as quiet_tz
+// as it is (no validation, so a zone this host cannot load is stored too).
+func quietSettings(t *testing.T, d *db.DB, tz string) {
+	t.Helper()
+	on := true
+	if err := notify.ApplySettings(context.Background(), d, notify.SettingsPatch{QuietEnabled: &on}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE notification_settings SET quiet_tz = ? WHERE id = 1`, tz); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Quiet hours are the Mac's: a hub in UTC reads them in quiet_tz. 21:00 UTC
+// is 23:00 in Kyiv (UTC+2 in December), inside 22:00–08:00 there and
+// outside it in UTC.
+func TestNotifyRule_QuietHoursInTheMacsZone(t *testing.T) {
+	d, _ := fileDB(t)
+	quietSettings(t, d, "Europe/Kyiv")
+	r := newNotifyRule(d)
+	r.zones.local = time.UTC
+	ctx := context.Background()
+	now := time.Date(2026, 12, 20, 21, 0, 0, 0, time.UTC)
+	if dec := r.Phone(ctx, "agent.ask", now); dec.Deliver || dec.Reason != notify.ReasonQuiet {
+		t.Fatalf("23:00 in Kyiv: %+v, want quiet", dec)
+	}
+	if dec := r.Snapshot(ctx).Phone(ctx, "agent.ask", now); dec.Deliver || dec.Reason != notify.ReasonQuiet {
+		t.Fatalf("snapshot at 23:00 in Kyiv: %+v, want quiet", dec)
+	}
+	// 07:00 UTC is 09:00 in Kyiv: past the window there, inside it in UTC.
+	morning := time.Date(2026, 12, 21, 7, 0, 0, 0, time.UTC)
+	if dec := r.Phone(ctx, "agent.ask", morning); !dec.Deliver {
+		t.Fatalf("09:00 in Kyiv: %+v, want deliver", dec)
+	}
+}
+
+// A zone the host cannot load (or "Local") falls back to the hub's local
+// time, logged once per value and without the zone's name.
+func TestNotifyRule_UnloadableZoneFallsBackToLocal(t *testing.T) {
+	for _, tz := range []string{"Acme/Nowhere", "Local"} {
+		t.Run(tz, func(t *testing.T) {
+			d, _ := fileDB(t)
+			logs := logcanary.Capture(t)
+			quietSettings(t, d, tz)
+			r := newNotifyRule(d)
+			r.zones.local = time.UTC
+			ctx := context.Background()
+			late := time.Date(2026, 12, 20, 23, 0, 0, 0, time.UTC)
+			early := time.Date(2026, 12, 20, 21, 0, 0, 0, time.UTC)
+			for range 2 {
+				if dec := r.Phone(ctx, "agent.ask", late); dec.Reason != notify.ReasonQuiet {
+					t.Fatalf("23:00 local: %+v, want quiet", dec)
+				}
+				if dec := r.Snapshot(ctx).Phone(ctx, "agent.ask", early); !dec.Deliver {
+					t.Fatalf("21:00 local: %+v, want deliver", dec)
+				}
+			}
+			if n := strings.Count(logs.String(), "quiet hours time zone does not load here"); n != 1 {
+				t.Fatalf("%d log lines, want 1:\n%s", n, logs.String())
+			}
+			if strings.Contains(logs.String(), tz+" ") || strings.Contains(logs.String(), "Acme") {
+				t.Fatalf("the zone's name was logged:\n%s", logs.String())
+			}
+		})
 	}
 }

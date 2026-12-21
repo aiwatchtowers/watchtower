@@ -2198,6 +2198,7 @@ public struct NotificationSettings: Codable, Hashable, Sendable {
     public var phoneMode: String
     public var reminderMinutes: Int
     public var importedAt: String?
+    public var quietTZ: String?
 
     public init(
         pausedMac: Bool,
@@ -2207,7 +2208,8 @@ public struct NotificationSettings: Codable, Hashable, Sendable {
         quietEndMin: Int,
         phoneMode: String,
         reminderMinutes: Int,
-        importedAt: String? = nil
+        importedAt: String? = nil,
+        quietTZ: String? = nil
     ) {
         self.pausedMac = pausedMac
         self.pausedPhone = pausedPhone
@@ -2217,6 +2219,7 @@ public struct NotificationSettings: Codable, Hashable, Sendable {
         self.phoneMode = phoneMode
         self.reminderMinutes = reminderMinutes
         self.importedAt = importedAt
+        self.quietTZ = quietTZ
     }
 
     enum CodingKeys: String, CodingKey {
@@ -2228,6 +2231,7 @@ public struct NotificationSettings: Codable, Hashable, Sendable {
         case phoneMode = "phone_mode"
         case reminderMinutes = "reminder_minutes"
         case importedAt = "imported_at"
+        case quietTZ = "quiet_tz"
     }
 }
 
@@ -2342,6 +2346,7 @@ public struct NotificationsSetSettingsRequest: Codable, Hashable, Sendable {
     public var quietEndMin: Int?
     public var phoneMode: String?
     public var reminderMinutes: Int?
+    public var quietTZ: String?
     public var markImported: Bool?
 
     public init(
@@ -2353,6 +2358,7 @@ public struct NotificationsSetSettingsRequest: Codable, Hashable, Sendable {
         quietEndMin: Int? = nil,
         phoneMode: String? = nil,
         reminderMinutes: Int? = nil,
+        quietTZ: String? = nil,
         markImported: Bool? = nil
     ) {
         self.requestID = requestID
@@ -2363,6 +2369,7 @@ public struct NotificationsSetSettingsRequest: Codable, Hashable, Sendable {
         self.quietEndMin = quietEndMin
         self.phoneMode = phoneMode
         self.reminderMinutes = reminderMinutes
+        self.quietTZ = quietTZ
         self.markImported = markImported
     }
 
@@ -2375,6 +2382,7 @@ public struct NotificationsSetSettingsRequest: Codable, Hashable, Sendable {
         case quietEndMin = "quiet_end_min"
         case phoneMode = "phone_mode"
         case reminderMinutes = "reminder_minutes"
+        case quietTZ = "quiet_tz"
         case markImported = "mark_imported"
     }
 }

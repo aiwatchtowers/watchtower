@@ -56,7 +56,8 @@ gets every kind it can show. The test notification is not a kind and ignores eve
   `notifications.reset` deletes every row.
 - **`notification_settings`**, one row (`id = 1`): `paused_mac`, `paused_phone`, `quiet_enabled`, `quiet_start_min`
   (default 1320), `quiet_end_min` (default 480), `phone_mode` (`away` | `always`, default `away`),
-  `reminder_minutes` (0…60, default 5), `imported_at`, `updated_at`. A missing row reads as `notify.DefaultSettings()`.
+  `reminder_minutes` (0…60, default 5), `imported_at`, `updated_at`, and `quiet_tz` (migration `00251`: the Mac's IANA
+  time zone, `''` until the Mac stamps it). A missing row reads as `notify.DefaultSettings()`.
 - **`notification_events`** (`key` PK, `kind_id`, `title`, `body`, `deeplink`, `created_at`) is the outbox of
   Mac-detected notices. `created_at` is `notify.EventTimeLayout` (UTC, milliseconds, fixed width, so text order is
   time order). Every `Emit` prunes rows older than 7 days (`OutboxRetention`) in the same transaction.
@@ -112,7 +113,7 @@ camelCase case names (`agentAsk`, `briefingDecision`, `meetingCallAudioSilent`, 
 | `notifications.watch` | everyone | change events on `notification_routes`, `notification_settings` |
 | `notifications.set_route {kind_id, device, on}` | the signed Desktop on the socket (`Origin.Desktop`; any other socket caller, such as an agent's process, is refused, as `watchmanact.ownerAllowed`); phone with `permissions`, `device: phone` only | upserts the row from the effective values (the other column keeps its value); refused for a locked kind on the Mac and a device the kind cannot reach |
 | `notifications.set_category {category, device, on}` | same | one transaction over every capable kind of the category (locked kinds skipped for the Mac) |
-| `notifications.set_settings {…?}` | same | partial update; a hub caller may set only `paused_*`, `quiet_*`, `phone_mode`; `reminder_minutes` and `mark_imported` are the Mac's |
+| `notifications.set_settings {…?}` | same | partial update; a hub caller may set only `paused_*`, `quiet_enabled`/`quiet_start_min`/`quiet_end_min`, `phone_mode`; `reminder_minutes`, `quiet_tz` (an IANA zone `time.LoadLocation` loads, `""` clears, `Local` refused) and `mark_imported` are the Mac's |
 | `notifications.reset` | Mac (a hub caller with the grant is allowed, the phone has no Reset) | deletes every route row; settings kept |
 | `notifications.emit {key, kind_id, title, body, deeplink}` | the signed Desktop on the socket only | `INSERT OR IGNORE` + 7-day prune; refused for an unknown, non-phone-capable or hub-native kind, an empty key and a field over its cap (`MaxEmitKeyBytes` 160, `MaxEmitDeeplinkBytes` 200 — both go into the push unclipped, so a notice at the caps still fits the 1 KiB push frame —, `MaxEmitTitleRunes` 512, `MaxEmitBodyRunes` 4096) |
 
@@ -130,8 +131,10 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
 [mobile-companion.md](mobile-companion.md) ("Work alerts and pushes").
 
 - **The rule object.** `internal/hub/notify_rule.go` (`notifyRule`, the `sources.NotifyRule` interface: `Phone`,
-  `Mode`, `Snapshot`) reads the tables on every call (a pass takes one `Snapshot`); quiet hours in the Mac's local
-  time; an unreadable store answers the defaults and logs once.
+  `Mode`, `Snapshot`) reads the tables on every call (a pass takes one `Snapshot`); quiet hours in the Mac's time
+  zone: `quiet_tz` when set and loadable on the host, else the hub's local time (a zone that does not load is logged
+  once per value, without its name), so an always-on host in UTC applies the Mac's 22:00–08:00; an unreadable store
+  answers the defaults and logs once.
 - **Hub-native alerts** (`slices/sources/work_alert.go`): `KindOfEvent` maps `ask`, `permission`, `session_stopped`
   (also goal reached and check-in), `session_failed`, `chat_answer` to their kinds. A candidate is gated by
   `Resolve(kind, phone)` at the moment it would push. A refused one is noted in the work-alert ledger as
@@ -262,6 +265,8 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
 - **Mac-detected kinds reach the phone only while the Mac app runs.** Detection stays in the app (ask #1320); moving it
   into the daemon is later work.
 - **Quiet hours use the Mac's time zone.** A phone in another zone sees the window shifted; both screens caption it.
+  The hub reads the zone from `quiet_tz`, which the Mac stamps; until it does (or on a host without that zone's
+  tzdata) the hub uses its own local time.
 - **The phone's own local notices are ungated:** the recorder's cap and auto-finish notices (`RecorderNotices.swift`).
 - **No rules inside a kind** (person, channel, workbench) and no history of sent notifications.
 - **`linked_phones` in the `notification_settings` record** refreshes on a settings change or a hub restart, not on a

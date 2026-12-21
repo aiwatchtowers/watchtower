@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -477,4 +478,35 @@ func TestEmit_OverLongFieldsRefused(t *testing.T) {
 		})
 	}
 	assert.Equal(t, 1, countRows(t, f.d, "notification_events"))
+}
+
+// TestSetSettings_QuietTZIsTheMacs: the Mac stamps its IANA zone, the get
+// returns it and "" clears it; a phone may not set it, and a zone this host
+// cannot load (or "Local", which names the reader's zone) is refused.
+func TestSetSettings_QuietTZIsTheMacs(t *testing.T) {
+	t.Parallel()
+	f := newCommandsFixture(t, nil, nil)
+	assert.Nil(t, readState(t, f, macSocket).Settings.QuietTZ, "not stamped yet")
+
+	requireRefusal(t, f.call(t, phoneGranted, "notifications.set_settings", api.NotificationsSetSettingsRequest{
+		WriteParams: wp("p1"), QuietTZ: ptr("Europe/Kyiv")}), api.CodeNotPermitted, wantMacSetting)
+	for i, tz := range []string{"Acme/Nowhere", "Local", "../etc/passwd"} {
+		requireRefusal(t, f.call(t, macSocket, "notifications.set_settings", api.NotificationsSetSettingsRequest{
+			WriteParams: wp("bad" + strconv.Itoa(i)), QuietTZ: ptr(tz)}), api.CodeUnsupported,
+			"Couldn't save quiet hours: the Mac's time zone is not one this tower knows.")
+	}
+	assert.Zero(t, countRows(t, f.d, "notification_settings"))
+
+	st := requireState(t, f.call(t, macSocket, "notifications.set_settings", api.NotificationsSetSettingsRequest{
+		WriteParams: wp("m1"), QuietTZ: ptr("Europe/Kyiv")}))
+	require.NotNil(t, st.Settings.QuietTZ)
+	assert.Equal(t, "Europe/Kyiv", *st.Settings.QuietTZ)
+	require.NotNil(t, readState(t, f, phoneGranted).Settings.QuietTZ, "the phone reads it")
+	s, _, err := Load(context.Background(), f.d)
+	require.NoError(t, err)
+	assert.Equal(t, "Europe/Kyiv", s.QuietTZ)
+
+	st = requireState(t, f.call(t, macSocket, "notifications.set_settings", api.NotificationsSetSettingsRequest{
+		WriteParams: wp("m2"), QuietTZ: ptr("")}))
+	assert.Nil(t, st.Settings.QuietTZ, "cleared")
 }

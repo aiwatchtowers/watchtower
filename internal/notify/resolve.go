@@ -19,6 +19,9 @@ type Settings struct {
 	PhoneMode       string
 	ReminderMinutes int
 	ImportedAt      *time.Time
+	// QuietTZ is the Mac's IANA time zone, in which a hub reads the quiet
+	// hours; "" until the Mac stamps it (the reader's local time).
+	QuietTZ string
 }
 
 // DefaultSettings returns the settings of a store nobody has written yet.

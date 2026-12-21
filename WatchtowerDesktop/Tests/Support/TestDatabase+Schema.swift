@@ -3000,7 +3000,7 @@ CREATE TABLE IF NOT EXISTS notification_settings (
   reminder_minutes INTEGER NOT NULL DEFAULT 5 CHECK (reminder_minutes BETWEEN 0 AND 60),
   imported_at      TEXT,
   updated_at       TEXT NOT NULL
-);
+, quiet_tz TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS notification_events (
   key        TEXT PRIMARY KEY,
   kind_id    TEXT NOT NULL,

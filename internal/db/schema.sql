@@ -4921,7 +4921,7 @@ CREATE TABLE IF NOT EXISTS notification_routes (
   updated_at TEXT NOT NULL
 );
 
--- notification_settings: the single row (id = 1) of global notification rules; an absent row reads as the defaults. Pause is per device; quiet hours are minutes of the Mac's local day, window [start, end), wrapping past midnight when start > end. imported_at = when the Mac imported its pre-module preferences (NULL: not yet).
+-- notification_settings: the single row (id = 1) of global notification rules; an absent row reads as the defaults. Pause is per device; quiet hours are minutes of the Mac's local day, window [start, end), wrapping past midnight when start > end; quiet_tz = the Mac's IANA time zone the hub reads them in ('' = not stamped: the hub's local time). imported_at = when the Mac imported its pre-module preferences (NULL: not yet).
 CREATE TABLE IF NOT EXISTS notification_settings (
   id               INTEGER PRIMARY KEY CHECK (id = 1),
   paused_mac       INTEGER NOT NULL DEFAULT 0 CHECK (paused_mac IN (0,1)),
@@ -4932,7 +4932,8 @@ CREATE TABLE IF NOT EXISTS notification_settings (
   phone_mode       TEXT    NOT NULL DEFAULT 'away' CHECK (phone_mode IN ('away','always')),
   reminder_minutes INTEGER NOT NULL DEFAULT 5 CHECK (reminder_minutes BETWEEN 0 AND 60),
   imported_at      TEXT,
-  updated_at       TEXT NOT NULL
+  updated_at       TEXT NOT NULL,
+  quiet_tz         TEXT NOT NULL DEFAULT ''
 );
 
 -- notification_events: outbox of Mac-detected notices for the phone (key = the producer's idempotency key, INSERT OR IGNORE; created_at = UTC '2006-01-02T15:04:05.000Z'). Every emit prunes rows older than 7 days in the same transaction. The hub reads the rows newer than its watermark.

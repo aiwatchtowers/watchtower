@@ -1098,7 +1098,7 @@ var Tables = map[string]TableSpec{
 	"notification_settings": {
 		Class:      Config,
 		NaturalKey: []string{"id"},
-		Columns:    []string{"id", "paused_mac", "paused_phone", "quiet_enabled", "quiet_start_min", "quiet_end_min", "phone_mode", "reminder_minutes", "imported_at", "updated_at"},
+		Columns:    []string{"id", "paused_mac", "paused_phone", "quiet_enabled", "quiet_start_min", "quiet_end_min", "phone_mode", "reminder_minutes", "imported_at", "updated_at", "quiet_tz"},
 	},
 	// Per-host state: each host keeps its own.
 	"calendar_accounts":        {Class: HostLocal}, // per-host grants (§5.1); no watermark to project

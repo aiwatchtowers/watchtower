@@ -34,6 +34,7 @@ const (
 	sentenceNoCategory  = "Couldn't change these notifications: there is no such category."
 	sentenceEmitNoKey   = "Couldn't send this notice: it has no key."
 	sentenceQuietEmpty  = "Couldn't save quiet hours: the start and end are the same."
+	sentenceQuietTZ     = "Couldn't save quiet hours: the Mac's time zone is not one this tower knows."
 	sentenceEmitOrigin  = "Couldn't send this notice: only Watchtower on the Mac sends notices."
 )
 
@@ -95,6 +96,10 @@ func State(ctx context.Context, q db.Querier, linkedPhones int, limitedToAgents 
 	if s.ImportedAt != nil {
 		at := formatTime(*s.ImportedAt)
 		st.Settings.ImportedAt = &at
+	}
+	if s.QuietTZ != "" {
+		tz := s.QuietTZ
+		st.Settings.QuietTZ = &tz
 	}
 	for _, c := range categories {
 		st.Categories = append(st.Categories, api.NotificationCategory{ID: c.ID, Title: c.Title})
@@ -227,13 +232,13 @@ func (c commands) setSettings(ctx context.Context, tc *tower.Ctx, req api.Notifi
 	if err := ownerAllowed(ctx, tc.Origin); err != nil {
 		return api.NotificationsWriteResult{}, err
 	}
-	if fromHub(tc.Origin) && (req.ReminderMinutes != nil || req.MarkImported) {
+	if fromHub(tc.Origin) && (req.ReminderMinutes != nil || req.QuietTZ != nil || req.MarkImported) {
 		return api.NotificationsWriteResult{}, tower.Refuse(api.CodeNotPermitted, sentenceMacSetting)
 	}
 	p := SettingsPatch{
 		PausedMac: req.PausedMac, PausedPhone: req.PausedPhone, QuietEnabled: req.QuietEnabled,
 		QuietStartMin: req.QuietStartMin, QuietEndMin: req.QuietEndMin, PhoneMode: req.PhoneMode,
-		ReminderMinutes: req.ReminderMinutes, MarkImported: req.MarkImported,
+		ReminderMinutes: req.ReminderMinutes, QuietTZ: req.QuietTZ, MarkImported: req.MarkImported,
 	}
 	return c.write(ctx, tc, func(tx *sql.Tx) error {
 		err := ApplySettings(ctx, tx, p, tc.Now())
@@ -241,6 +246,8 @@ func (c commands) setSettings(ctx context.Context, tc *tower.Ctx, req api.Notifi
 		switch {
 		case errors.Is(err, ErrQuietEmpty):
 			return tower.Refuse(api.CodeUnsupported, sentenceQuietEmpty)
+		case errors.As(err, &outOfRange) && outOfRange.Field == "quiet_tz":
+			return tower.Refuse(api.CodeUnsupported, sentenceQuietTZ)
 		case errors.As(err, &outOfRange):
 			return tower.Refuse(api.CodeUnsupported,
 				"Couldn't save the notification settings: "+outOfRange.Field+" is out of range.")
