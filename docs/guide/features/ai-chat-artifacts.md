@@ -67,16 +67,6 @@ kind: tip
 since: 0.30.1
 action: nav:chat
 -->
-<!-- learn
-id: artifacts-writing-progress
-title: Watch an artifact being written
-text: Click an artifact's card while the assistant writes it to see its size grow, or **Show source** for the text.
-area: assistant
-level: next
-kind: feature
-since: 0.34.0
-action: nav:chat
--->
 
 A document, table, email or Slack draft, event, code or HTML page opens in the artifact panel instead of the chat. Each change is a new version; you can edit it, copy it, or export it to a file (the extension follows the kind, for example .md, .csv or a language's extension for code).
 
@@ -86,11 +76,9 @@ The panel has the tabs **Artifacts**, **Sources** (what an answer used) and, onc
 
 The list and the panel show the answers you see. Switch to another answer with **‹ ›**, and the list changes with it. If that answer does not have the artifact you were editing, the edit is kept with the other answer: a line in the list says so, until you go back to it.
 
-While the assistant writes an artifact, its card in the chat shows a spinner and the size written so far; in the main chat on the Mac, click it to open the panel. A new version is written behind the one you see: a banner reads **Writing v4… · 34 KB**, and **Updated to v4** shows for a moment when it lands. If the answer stops before it ends, the panel says the new version holds what was written so far; if the answer fails, it says the version you see is unchanged. A first version shows a placeholder, with **Show source** for the text so far. **✕** closes the panel, and so does **Esc** while you are in it; it stays closed for the rest of that answer. If you open another artifact meanwhile, that one stays on screen and the new one waits in the list; the next answer opens what it writes again. If you look at an older version when a newer one lands, the version you chose stays and a line reads **v5 is ready** with **Show**.
+While the assistant writes an artifact, its card shows the size so far and a new version appears behind the one you see; [how a new version is written](ai-chat-artifact-edits.md#while-the-assistant-writes-an-artifact) has its own page, and so does **Show changes** under an artifact, which compares it with the version before.
 
-**Show changes** under an artifact compares the version you see with the one before it in the answers you see. Removed lines have a **−**, added lines a **+**, and the changed words in them stand out; a table is compared row by row, and a message with its address too (To, Cc and Subject, or the Slack channel and the link or thread it opens). Press it again to get the text back. A first version, an HTML page and an event have no such button, and it goes away while you edit.
-
-In the main chat the assistant also changes an artifact by passages, and a card under the answer says so. [Edits by passages, their approvals and the conflict line](ai-chat-artifact-edits.md) have their own page.
+In the main chat the assistant also changes an artifact by passages, and a card under the answer says so; [edits by passages and their approvals](ai-chat-artifact-edits.md) are on that page too.
 
 Select a passage and choose **Comment** to leave a note. Notes stay drafts until you click **Send N comments**, which sends them together; the assistant answers with a new version.
 
@@ -156,7 +144,6 @@ A document, table, code or HTML page has **Add to Knowledge** in its header. It 
 
 - **No artifacts in this chat.** Ask for a document, a table or a page, or switch to the answer that has one with **‹ ›**.
 - **An HTML page shows nothing yet.** It renders once it is fully written.
-- **The size stops growing and shows a + while the assistant is still writing.** The live preview stops at a size limit; the full version appears when the answer ends.
 - **A page loads no images or styles.** It runs with every network load blocked; ask for one self-contained file.
 - **Print… is greyed out or missing.** Greyed out, the artifact is empty. Missing, its first version is still being written.
 - **No Add to Knowledge button.** Only documents, tables, code and HTML pages have it, and not in a code question chat.
