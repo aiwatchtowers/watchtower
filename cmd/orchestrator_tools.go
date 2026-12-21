@@ -59,7 +59,8 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 			if r.TargetID > 0 {
 				req.Target = &r.TargetID
 			}
-			res, err := portOf().Start(ctx, req)
+			// The Watchman chat's model starts it: Watchman's start.
+			res, err := portOf().Start(sessionstart.WithWatchmanStart(ctx), req)
 			return orchestrator.StartResult{SessionID: res.SessionID, State: res.State}, err
 		},
 		StartIn: func(ctx context.Context, p watchmanact.StartPlace) (int64, error) {

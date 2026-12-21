@@ -259,6 +259,13 @@ func runWorkbenchSessionStart(cmd *cobra.Command, _ []string) error {
 		}
 		r.FolderID = f.ID
 	}
+	// A start asked for from inside a session Watchman is armed on is
+	// Watchman's (an agent nothing guards is refused).
+	if armed, err := callerWatchmanArmed(database); err != nil {
+		return err
+	} else if armed {
+		ctx = sessionstart.WithWatchmanStart(ctx)
+	}
 	d := sessionStartDeps(cfg, database)
 	res, err := sessionstart.Begin(ctx, d, r)
 	var notFound *handlers.AgentNotFoundError
@@ -416,6 +423,20 @@ func checkSessionCaller(database *db.DB, workbench int64) error {
 	return nil
 }
 
+// callerWatchmanArmed reports whether the terminal session this command runs
+// in (WATCHTOWER_TERMINAL_SESSION_ID) is one Watchman is armed on.
+func callerWatchmanArmed(database *db.DB) (bool, error) {
+	caller, err := envTerminalSession(os.LookupEnv)
+	if err != nil || caller == 0 {
+		return false, err
+	}
+	armed, err := database.WatchmanSessionArmed(caller)
+	if err != nil {
+		return false, fmt.Errorf("reading the calling session: %w", err)
+	}
+	return armed, nil
+}
+
 // sessionStartDeps is what a session start runs against in this process —
 // the CLI's and the Go hub's: the database and its file (the host scope),
 // the host socket (WATCHTOWER_SESSION_HOST_SOCKET or the shared one), this
@@ -436,6 +457,7 @@ func sessionStartDeps(cfg *config.Config, database *db.DB) sessionstart.Deps {
 		maps.Copy(overrides, launchArgsOverrides)
 		return cliLaunchArgs(harness.ID(agent), harness.Env{Config: cfg, Overrides: overrides}, bin, workbenchID)
 	}
+	d.LoginEnv = loginShellEnv
 	d.Integrate = installWorktreeIntegration
 	d.InstallFiles = installWorktreeFiles
 	d.PrepareSpare = func(workbenchID int64) { requestSpare(cfg.DBPath(), workbenchID, cfg.ActiveWorkspace) }

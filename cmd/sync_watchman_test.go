@@ -14,12 +14,13 @@ import (
 )
 
 type fakeWatchmanPort struct {
-	req     handlers.StartRequest
-	stopErr error
+	req      handlers.StartRequest
+	stopErr  error
+	watchman bool
 }
 
-func (f *fakeWatchmanPort) Start(_ context.Context, r handlers.StartRequest) (handlers.StartResult, error) {
-	f.req = r
+func (f *fakeWatchmanPort) Start(ctx context.Context, r handlers.StartRequest) (handlers.StartResult, error) {
+	f.req, f.watchman = r, sessionstart.IsWatchmanStart(ctx)
 	return handlers.StartResult{SessionID: 42}, nil
 }
 
@@ -48,6 +49,7 @@ func TestWatchmanStarts_StartPassesTargetAndBrief(t *testing.T) {
 	assert.EqualValues(t, 9, *port.req.Target)
 	assert.Equal(t, "go on", port.req.Brief)
 	assert.Empty(t, port.req.Dir)
+	assert.True(t, port.watchman, "an Unguarded agent is refused to Watchman's start")
 }
 
 func TestWatchmanStarts_StartInPassesPlace(t *testing.T) {
@@ -63,4 +65,5 @@ func TestWatchmanStarts_StartInPassesPlace(t *testing.T) {
 	assert.Equal(t, "/tmp/acme", port.req.Dir)
 	assert.Equal(t, "codex", port.req.Agent)
 	assert.EqualValues(t, 3, port.req.FolderID)
+	assert.True(t, port.watchman, "an Unguarded agent is refused to Watchman's start")
 }
