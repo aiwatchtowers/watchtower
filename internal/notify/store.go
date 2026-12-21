@@ -88,9 +88,9 @@ func loadSettings(ctx context.Context, q db.Querier) (Settings, error) {
 		importedAt                      sql.NullString
 	)
 	err := q.QueryRowContext(ctx, `SELECT paused_mac, paused_phone, quiet_enabled, quiet_start_min,
-		quiet_end_min, phone_mode, reminder_minutes, imported_at
+		quiet_end_min, phone_mode, reminder_minutes, imported_at, quiet_tz
 		FROM notification_settings WHERE id = 1`).Scan(&pausedMac, &pausedPhone, &quietOn,
-		&s.QuietStartMin, &s.QuietEndMin, &s.PhoneMode, &s.ReminderMinutes, &importedAt)
+		&s.QuietStartMin, &s.QuietEndMin, &s.PhoneMode, &s.ReminderMinutes, &importedAt, &s.QuietTZ)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DefaultSettings(), nil
 	}
@@ -187,7 +187,9 @@ type SettingsPatch struct {
 	QuietStartMin, QuietEndMin           *int
 	PhoneMode                            *string
 	ReminderMinutes                      *int
-	MarkImported                         bool
+	// QuietTZ is the Mac's IANA time zone ("" clears it).
+	QuietTZ      *string
+	MarkImported bool
 }
 
 // ValidatePatch checks p against the current settings: every value in range,
@@ -209,6 +211,9 @@ func ValidatePatch(cur Settings, p SettingsPatch) error {
 	}
 	if p.PhoneMode != nil && *p.PhoneMode != PhoneModeAway && *p.PhoneMode != PhoneModeAlways {
 		return ErrOutOfRange{Field: "phone_mode"}
+	}
+	if p.QuietTZ != nil && !ValidQuietTZ(*p.QuietTZ) {
+		return ErrOutOfRange{Field: "quiet_tz"}
 	}
 	next := patched(cur, p)
 	if next.QuietStartMin == next.QuietEndMin &&
@@ -238,7 +243,24 @@ func patched(s Settings, p SettingsPatch) Settings {
 	if p.PhoneMode != nil {
 		s.PhoneMode = *p.PhoneMode
 	}
+	if p.QuietTZ != nil {
+		s.QuietTZ = *p.QuietTZ
+	}
 	return s
+}
+
+// ValidQuietTZ reports whether tz may be stored as quiet_tz: "" (not
+// stamped) or an IANA zone this host can load. "Local" is refused: it names
+// whichever host reads it, not the Mac.
+func ValidQuietTZ(tz string) bool {
+	if tz == "" {
+		return true
+	}
+	if tz == "Local" || len(tz) > 64 {
+		return false
+	}
+	_, err := time.LoadLocation(tz)
+	return err == nil
 }
 
 // ApplySettings validates p against the stored settings and writes it,
@@ -281,6 +303,9 @@ func ApplySettings(ctx context.Context, q db.Querier, p SettingsPatch, now time.
 	}
 	if p.PhoneMode != nil {
 		add("phone_mode", *p.PhoneMode)
+	}
+	if p.QuietTZ != nil {
+		add("quiet_tz", *p.QuietTZ)
 	}
 	if p.MarkImported {
 		add("imported_at", ts)

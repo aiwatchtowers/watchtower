@@ -48,7 +48,8 @@
       "quiet_end_min": 480,
       "phone_mode": "away",
       "reminder_minutes": 5,
-      "imported_at": "2026-12-20T09:30:00.000Z"
+      "imported_at": "2026-12-20T09:30:00.000Z",
+      "quiet_tz": "Europe/Kyiv"
     },
     "linked_phones": 2,
     "phone_limited_to_agents": true

@@ -185,8 +185,8 @@ func seedPrimary(t *testing.T, w *world) {
 	daily := automation(t, m.d, m.env.WorkspaceDir, "daily", "")
 	exec(t, m.d, `INSERT INTO inbox_folder_routes (automation_id, folder_id) VALUES (?, 11)`, daily)
 	exec(t, m.d, `UPDATE inbox_folder_state SET revision = 7 WHERE id = 1`)
-	exec(t, m.d, `INSERT INTO notification_routes (kind_id, mac, phone, updated_at) VALUES ('agents.ask', 1, 0, '2026-12-01T00:00:00Z')`)
-	exec(t, m.d, `INSERT INTO notification_settings (id, paused_phone, quiet_enabled, phone_mode, reminder_minutes, updated_at) VALUES (1, 1, 1, 'always', 10, '2026-12-01T00:00:00Z')`)
+	exec(t, m.d, `INSERT INTO notification_routes (kind_id, mac, phone, updated_at) VALUES ('agent.ask', 1, 0, '2026-12-01T00:00:00Z')`)
+	exec(t, m.d, `INSERT INTO notification_settings (id, paused_phone, quiet_enabled, phone_mode, reminder_minutes, updated_at, quiet_tz) VALUES (1, 1, 1, 'always', 10, '2026-12-01T00:00:00Z', 'Europe/Kyiv')`)
 }
 
 // The record carries every Config-class table, the settings keys and the
@@ -221,9 +221,10 @@ func TestAOHConfigRecordCarriesEveryConfigTable(t *testing.T) {
 	require.Equal(t, int64(10), one[int64](t, a.d, `SELECT parent_id FROM inbox_folders WHERE slug = 'deep'`))
 	require.Equal(t, int64(11), one[int64](t, a.d, `SELECT folder_id FROM inbox_folder_routes WHERE automation_id = ?`, daily))
 	require.Equal(t, int64(7), one[int64](t, a.d, `SELECT revision FROM inbox_folder_state`))
-	require.Equal(t, 0, one[int](t, a.d, `SELECT phone FROM notification_routes WHERE kind_id = 'agents.ask'`))
+	require.Equal(t, 0, one[int](t, a.d, `SELECT phone FROM notification_routes WHERE kind_id = 'agent.ask'`))
 	require.Equal(t, "always", one[string](t, a.d, `SELECT phone_mode FROM notification_settings WHERE id = 1`))
 	require.Equal(t, 10, one[int](t, a.d, `SELECT reminder_minutes FROM notification_settings WHERE id = 1`))
+	require.Equal(t, "Europe/Kyiv", one[string](t, a.d, `SELECT quiet_tz FROM notification_settings WHERE id = 1`), "the AOH reads quiet hours in the Mac's zone")
 
 	keys, err := wtconfig.ReadKeys(a.env.ConfigPath, []string{"ai.provider", "ai.workers", "inbox.enabled", "ai.ollama_url", "active_workspace"})
 	require.NoError(t, err)

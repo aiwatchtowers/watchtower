@@ -7,5 +7,6 @@
   "quiet_end_min": 480,
   "phone_mode": "always",
   "reminder_minutes": 10,
+  "quiet_tz": "Europe/Kyiv",
   "mark_imported": true
 }

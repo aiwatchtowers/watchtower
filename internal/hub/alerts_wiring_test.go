@@ -434,10 +434,12 @@ type pushRig struct {
 	marked atomic.Pointer[[]secure.WorkAlertFields]
 }
 
-func startPushRig(t *testing.T) *pushRig {
+// startPushRig starts a relay hub whose ask_alert test source the phone
+// fills (raise); configure runs after the rig's own options.
+func startPushRig(t *testing.T, configure ...func(*Options)) *pushRig {
 	t.Helper()
 	pr := &pushRig{src: &pushSource{}}
-	pr.vouchRig = startOnRelay(t, false, func(o *Options) {
+	pr.vouchRig = startOnRelay(t, false, append([]func(*Options){func(o *Options) {
 		o.away = alwaysAway{}
 		o.Sources = func(*state.Store) []hubslices.Source { return []hubslices.Source{pr.src} }
 		o.Register = func(d *actions.Dispatcher) {
@@ -448,7 +450,7 @@ func startPushRig(t *testing.T) *pushRig {
 				return actions.Outcome{Status: wire.StatusApplied}
 			}, actions.KindOptions{Nudges: []string{string(hubslices.KindAskAlert)}})
 		}
-	})
+	}}, configure...)...)
 	pr.l = pr.link()
 	pr.admit(pr.l)
 	pr.phone = pr.device(t).RelayDeviceID

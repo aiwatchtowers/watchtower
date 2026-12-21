@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"strconv"
+	"unicode/utf8"
 
 	"watchtower/internal/db"
 	"watchtower/internal/tower"
@@ -24,12 +26,29 @@ var outboxTables = []string{"notification_events"}
 
 const (
 	sentenceNotAllowed  = "Couldn't change the notification settings: this iPhone is not allowed to change them."
+	sentenceNotDesktop  = "Couldn't change the notification settings: the owner changes them in Watchtower Desktop."
 	sentenceMacDelivery = "Couldn't change this notification: Mac delivery is set on the Mac."
 	sentenceMacSetting  = "Couldn't change the notification settings: this one is set on the Mac."
 	sentenceLockedMac   = "Couldn't change this notification: it is always on for the Mac."
 	sentenceNoDevice    = "Couldn't change this notification: it can't go to that device."
+	sentenceNoCategory  = "Couldn't change these notifications: there is no such category."
+	sentenceEmitNoKey   = "Couldn't send this notice: it has no key."
 	sentenceQuietEmpty  = "Couldn't save quiet hours: the start and end are the same."
+	sentenceQuietTZ     = "Couldn't save quiet hours: the Mac's time zone is not one this tower knows."
 	sentenceEmitOrigin  = "Couldn't send this notice: only Watchtower on the Mac sends notices."
+)
+
+// The longest fields notifications.emit takes. The key (twice: the record's
+// id ask_alert-ntc-<key> and the payload's ntc-<key>) and the deeplink go into
+// a push unclipped, so with them at their caps the push still fits its 1 KiB
+// frame (TestNoticePush_MaxEmitFieldsFit in the ask_alert source); the title
+// and body are clipped for the push, and their caps only keep the outbox row
+// bounded.
+const (
+	MaxEmitKeyBytes      = 160
+	MaxEmitDeeplinkBytes = 200
+	MaxEmitTitleRunes    = 512
+	MaxEmitBodyRunes     = 4096
 )
 
 // commands are the handlers' call-time dependencies.
@@ -77,6 +96,10 @@ func State(ctx context.Context, q db.Querier, linkedPhones int, limitedToAgents 
 	if s.ImportedAt != nil {
 		at := formatTime(*s.ImportedAt)
 		st.Settings.ImportedAt = &at
+	}
+	if s.QuietTZ != "" {
+		tz := s.QuietTZ
+		st.Settings.QuietTZ = &tz
 	}
 	for _, c := range categories {
 		st.Categories = append(st.Categories, api.NotificationCategory{ID: c.ID, Title: c.Title})
@@ -133,22 +156,35 @@ func (c commands) write(ctx context.Context, tc *tower.Ctx, fn func(tx *sql.Tx) 
 	return res.(api.NotificationsWriteResult), nil
 }
 
-// fromHub reports whether the caller is a phone through the hub; the socket's
-// callers are Watchtower on the Mac.
+// fromHub reports whether the caller is a phone through the hub.
 func fromHub(o tower.Origin) bool { return o.Transport == "hub" }
 
-// phoneAllowed refuses a phone without the permissions grant.
-func phoneAllowed(o tower.Origin) error {
-	if fromHub(o) && !slices.Contains(o.Grants, permissionsGrant) {
+// fromDesktop reports whether the caller is the signed Watchtower Desktop on
+// the socket (Origin.Desktop, the peer's code-signature check).
+func fromDesktop(ctx context.Context, o tower.Origin) bool {
+	return !fromHub(o) && o.Desktop != nil && o.Desktop(ctx) == nil
+}
+
+// ownerAllowed admits the owner: his phone with the permissions grant, or the
+// signed Desktop on the socket. Any other socket caller (an agent's process)
+// is refused, so it cannot silence the alerts about itself.
+func ownerAllowed(ctx context.Context, o tower.Origin) error {
+	if fromHub(o) {
+		if slices.Contains(o.Grants, permissionsGrant) {
+			return nil
+		}
 		return tower.Refuse(api.CodeNotPermitted, sentenceNotAllowed)
 	}
-	return nil
+	if fromDesktop(ctx, o) {
+		return nil
+	}
+	return tower.Refuse(api.CodeNotPermitted, sentenceNotDesktop)
 }
 
 // routeTarget checks who may change device's routes: a phone needs the grant
 // and sets the phone only. An unknown device is unsupported.
-func routeTarget(o tower.Origin, device string) (Device, error) {
-	if err := phoneAllowed(o); err != nil {
+func routeTarget(ctx context.Context, o tower.Origin, device string) (Device, error) {
+	if err := ownerAllowed(ctx, o); err != nil {
 		return "", err
 	}
 	d := Device(device)
@@ -162,7 +198,7 @@ func routeTarget(o tower.Origin, device string) (Device, error) {
 }
 
 func (c commands) setRoute(ctx context.Context, tc *tower.Ctx, req api.NotificationsSetRouteRequest) (api.NotificationsWriteResult, error) {
-	d, err := routeTarget(tc.Origin, req.Device)
+	d, err := routeTarget(ctx, tc.Origin, req.Device)
 	if err != nil {
 		return api.NotificationsWriteResult{}, err
 	}
@@ -180,12 +216,12 @@ func (c commands) setRoute(ctx context.Context, tc *tower.Ctx, req api.Notificat
 }
 
 func (c commands) setCategory(ctx context.Context, tc *tower.Ctx, req api.NotificationsSetCategoryRequest) (api.NotificationsWriteResult, error) {
-	d, err := routeTarget(tc.Origin, req.Device)
+	d, err := routeTarget(ctx, tc.Origin, req.Device)
 	if err != nil {
 		return api.NotificationsWriteResult{}, err
 	}
 	if !knownCategory(req.Category) {
-		return api.NotificationsWriteResult{}, tower.Refuse(api.CodeUnsupported, sentenceNoDevice)
+		return api.NotificationsWriteResult{}, tower.Refuse(api.CodeUnsupported, sentenceNoCategory)
 	}
 	return c.write(ctx, tc, func(tx *sql.Tx) error {
 		return SetCategory(ctx, tx, req.Category, d, req.On, tc.Now())
@@ -193,16 +229,16 @@ func (c commands) setCategory(ctx context.Context, tc *tower.Ctx, req api.Notifi
 }
 
 func (c commands) setSettings(ctx context.Context, tc *tower.Ctx, req api.NotificationsSetSettingsRequest) (api.NotificationsWriteResult, error) {
-	if err := phoneAllowed(tc.Origin); err != nil {
+	if err := ownerAllowed(ctx, tc.Origin); err != nil {
 		return api.NotificationsWriteResult{}, err
 	}
-	if fromHub(tc.Origin) && (req.ReminderMinutes != nil || req.MarkImported) {
+	if fromHub(tc.Origin) && (req.ReminderMinutes != nil || req.QuietTZ != nil || req.MarkImported) {
 		return api.NotificationsWriteResult{}, tower.Refuse(api.CodeNotPermitted, sentenceMacSetting)
 	}
 	p := SettingsPatch{
 		PausedMac: req.PausedMac, PausedPhone: req.PausedPhone, QuietEnabled: req.QuietEnabled,
 		QuietStartMin: req.QuietStartMin, QuietEndMin: req.QuietEndMin, PhoneMode: req.PhoneMode,
-		ReminderMinutes: req.ReminderMinutes, MarkImported: req.MarkImported,
+		ReminderMinutes: req.ReminderMinutes, QuietTZ: req.QuietTZ, MarkImported: req.MarkImported,
 	}
 	return c.write(ctx, tc, func(tx *sql.Tx) error {
 		err := ApplySettings(ctx, tx, p, tc.Now())
@@ -210,6 +246,8 @@ func (c commands) setSettings(ctx context.Context, tc *tower.Ctx, req api.Notifi
 		switch {
 		case errors.Is(err, ErrQuietEmpty):
 			return tower.Refuse(api.CodeUnsupported, sentenceQuietEmpty)
+		case errors.As(err, &outOfRange) && outOfRange.Field == "quiet_tz":
+			return tower.Refuse(api.CodeUnsupported, sentenceQuietTZ)
 		case errors.As(err, &outOfRange):
 			return tower.Refuse(api.CodeUnsupported,
 				"Couldn't save the notification settings: "+outOfRange.Field+" is out of range.")
@@ -219,27 +257,54 @@ func (c commands) setSettings(ctx context.Context, tc *tower.Ctx, req api.Notifi
 }
 
 func (c commands) reset(ctx context.Context, tc *tower.Ctx, _ api.NotificationsResetRequest) (api.NotificationsWriteResult, error) {
-	if err := phoneAllowed(tc.Origin); err != nil {
+	if err := ownerAllowed(ctx, tc.Origin); err != nil {
 		return api.NotificationsWriteResult{}, err
 	}
 	return c.write(ctx, tc, func(tx *sql.Tx) error { return Reset(ctx, tx) })
 }
 
-// emit adds a notice of the Mac's to the outbox. Only the Mac's socket emits;
-// a hub-native kind is the hub's own, so emitting it would push it twice.
+// emit adds a notice of the Mac's to the outbox. Only the signed Desktop on
+// the socket emits; a hub-native kind is the hub's own, so emitting it would
+// push it twice.
 func (c commands) emit(ctx context.Context, tc *tower.Ctx, req api.NotificationsEmitRequest) (api.NotificationsWriteResult, error) {
-	if tc.Origin.Transport != "socket" {
+	if !fromDesktop(ctx, tc.Origin) {
 		return api.NotificationsWriteResult{}, tower.Refuse(api.CodeNotPermitted, sentenceEmitOrigin)
 	}
-	notSendable := tower.Refuse(api.CodeUnsupported, "Couldn't send this notice: "+req.KindID+" can't be sent to the iPhone.")
 	if k, ok := Lookup(req.KindID); !ok || !k.PhoneCapable || k.HubNative {
-		return api.NotificationsWriteResult{}, notSendable
+		return api.NotificationsWriteResult{}, tower.Refuse(api.CodeUnsupported,
+			"Couldn't send this notice: "+req.KindID+" can't be sent to the iPhone.")
+	}
+	if req.Key == "" {
+		return api.NotificationsWriteResult{}, tower.Refuse(api.CodeUnsupported, sentenceEmitNoKey)
+	}
+	if err := emitFieldsFit(req); err != nil {
+		return api.NotificationsWriteResult{}, err
 	}
 	return c.write(ctx, tc, func(tx *sql.Tx) error {
 		err := Emit(ctx, tx, Event{Key: req.Key, KindID: req.KindID, Title: req.Title, Body: req.Body, Deeplink: req.Deeplink}, tc.Now())
 		if errors.Is(err, ErrEmptyKey) {
-			return notSendable
+			return tower.Refuse(api.CodeUnsupported, sentenceEmitNoKey)
 		}
 		return err
 	})
+}
+
+// emitFieldsFit refuses a field over its cap, naming the field.
+func emitFieldsFit(req api.NotificationsEmitRequest) error {
+	for _, f := range []struct {
+		name  string
+		n, at int
+		unit  string
+	}{
+		{"key", len(req.Key), MaxEmitKeyBytes, "bytes"},
+		{"title", utf8.RuneCountInString(req.Title), MaxEmitTitleRunes, "characters"},
+		{"body", utf8.RuneCountInString(req.Body), MaxEmitBodyRunes, "characters"},
+		{"deeplink", len(req.Deeplink), MaxEmitDeeplinkBytes, "bytes"},
+	} {
+		if f.n > f.at {
+			return tower.Refuse(api.CodeUnsupported, "Couldn't send this notice: its "+f.name+
+				" is longer than "+strconv.Itoa(f.at)+" "+f.unit+".")
+		}
+	}
+	return nil
 }

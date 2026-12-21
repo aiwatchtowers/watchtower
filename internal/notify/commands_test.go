@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,7 +20,15 @@ import (
 )
 
 var (
-	macSocket    = tower.Origin{Transport: "socket"}
+	// macSocket is the signed Desktop on the socket.
+	macSocket = tower.Origin{Transport: "socket", Desktop: func(context.Context) error { return nil }}
+	// socketsNotDesktop are socket callers that are not the signed Desktop:
+	// an agent's process on a tower that checks signatures, and one on a
+	// tower that checks none.
+	socketsNotDesktop = map[string]tower.Origin{
+		"unsigned peer": {Transport: "socket", Desktop: func(context.Context) error { return errors.New("not the Desktop") }},
+		"no check":      {Transport: "socket"},
+	}
 	phoneGranted = tower.Origin{Transport: "hub", Device: "phone", Grants: []string{"permissions"}}
 	// phonesDenied are the hub callers without the permissions grant.
 	phonesDenied = map[string]tower.Origin{
@@ -35,6 +45,9 @@ const (
 	wantNoDevice   = "Couldn't change this notification: it can't go to that device."
 	wantQuietEmpty = "Couldn't save quiet hours: the start and end are the same."
 	wantEmitOrigin = "Couldn't send this notice: only Watchtower on the Mac sends notices."
+	wantNotDesktop = "Couldn't change the notification settings: the owner changes them in Watchtower Desktop."
+	wantNoCategory = "Couldn't change these notifications: there is no such category."
+	wantEmitNoKey  = "Couldn't send this notice: it has no key."
 )
 
 type commandsFixture struct {
@@ -219,14 +232,12 @@ func TestSetRoute_IncapableRefused(t *testing.T) {
 			requireRefusal(t, f.call(t, macSocket, "notifications.set_route", p), api.CodeUnsupported, wantNoDevice)
 		})
 	}
-	for name, p := range map[string]api.NotificationsSetCategoryRequest{
-		"unknown category": {WriteParams: wp("c1"), Category: "acme", Device: "phone"},
-		"unknown device":   {WriteParams: wp("c2"), Category: "briefing", Device: "watch"},
-	} {
-		t.Run("category "+name, func(t *testing.T) {
-			requireRefusal(t, f.call(t, macSocket, "notifications.set_category", p), api.CodeUnsupported, wantNoDevice)
-		})
-	}
+	requireRefusal(t, f.call(t, macSocket, "notifications.set_category",
+		api.NotificationsSetCategoryRequest{WriteParams: wp("c1"), Category: "acme", Device: "phone"}),
+		api.CodeUnsupported, wantNoCategory)
+	requireRefusal(t, f.call(t, macSocket, "notifications.set_category",
+		api.NotificationsSetCategoryRequest{WriteParams: wp("c2"), Category: "briefing", Device: "watch"}),
+		api.CodeUnsupported, wantNoDevice)
 	assert.Zero(t, countRows(t, f.d, "notification_routes"))
 }
 
@@ -354,7 +365,6 @@ func TestEmit_SocketOnlyIdempotentAndRefusesHubNative(t *testing.T) {
 		"hub-native":  emitParams("r3", "k3", "agent.ask"),
 		"Mac-only":    emitParams("r4", "k4", "meeting.call_audio_silent"),
 		"unknown":     emitParams("r5", "k5", "acme.unknown"),
-		"empty key":   emitParams("r6", "", "briefing.ready"),
 		"chat answer": emitParams("r7", "k7", "agent.chat_answer"),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -362,6 +372,8 @@ func TestEmit_SocketOnlyIdempotentAndRefusesHubNative(t *testing.T) {
 				"Couldn't send this notice: "+p.KindID+" can't be sent to the iPhone.")
 		})
 	}
+	requireRefusal(t, f.call(t, macSocket, "notifications.emit", emitParams("r6", "", "briefing.ready")),
+		api.CodeUnsupported, wantEmitNoKey)
 	assert.Equal(t, 1, countRows(t, f.d, "notification_events"))
 }
 
@@ -396,4 +408,105 @@ func TestPhoneCounter_UnsetOrFailingCountsZero(t *testing.T) {
 	assert.Zero(t, p.Count(), "a failing count reads 0")
 	p.Set(nil)
 	assert.Zero(t, p.Count(), "cleared")
+}
+
+// TestCommands_SocketCallerMustBeTheDesktop: over the socket only the signed
+// Desktop changes the settings or emits; any other local process (an agent
+// in a workbench session) is refused, so it can neither silence the alerts
+// about itself nor push its own text to the phone. Reads stay open.
+func TestCommands_SocketCallerMustBeTheDesktop(t *testing.T) {
+	t.Parallel()
+	f := newCommandsFixture(t, nil, nil)
+	writes := []struct {
+		command string
+		params  any
+	}{
+		{"notifications.set_route", routeParams("w1", "agent.ask", "phone", false)},
+		{"notifications.set_category", api.NotificationsSetCategoryRequest{WriteParams: wp("w2"), Category: "agents", Device: "phone"}},
+		{"notifications.set_settings", api.NotificationsSetSettingsRequest{WriteParams: wp("w3"), PausedPhone: ptr(true)}},
+		{"notifications.reset", api.NotificationsResetRequest{WriteParams: wp("w4")}},
+	}
+	for name, o := range socketsNotDesktop {
+		t.Run(name, func(t *testing.T) {
+			for _, w := range writes {
+				requireRefusal(t, f.call(t, o, w.command, w.params), api.CodeNotPermitted, wantNotDesktop)
+			}
+			requireRefusal(t, f.call(t, o, "notifications.emit", emitParams("e-"+name, "k1", "briefing.ready")),
+				api.CodeNotPermitted, wantEmitOrigin)
+			readState(t, f, o)
+		})
+	}
+	assert.Zero(t, countRows(t, f.d, "notification_routes"))
+	assert.Zero(t, countRows(t, f.d, "notification_settings"))
+	assert.Zero(t, countRows(t, f.d, "notification_events"))
+	assert.Empty(t, f.changes())
+
+	for _, w := range writes {
+		requireState(t, f.call(t, macSocket, w.command, w.params))
+	}
+	requireState(t, f.call(t, macSocket, "notifications.emit", emitParams("e1", "k1", "briefing.ready")))
+	assert.Equal(t, 1, countRows(t, f.d, "notification_events"))
+}
+
+// TestEmit_OverLongFieldsRefused: each field at its cap is taken, one past it
+// is refused with a sentence naming the field.
+func TestEmit_OverLongFieldsRefused(t *testing.T) {
+	t.Parallel()
+	f := newCommandsFixture(t, nil, nil)
+	full := emitParams("m1", strings.Repeat("k", MaxEmitKeyBytes), "briefing.ready")
+	full.Title = strings.Repeat("т", MaxEmitTitleRunes)
+	full.Body = strings.Repeat("т", MaxEmitBodyRunes)
+	full.Deeplink = strings.Repeat("d", MaxEmitDeeplinkBytes)
+	requireState(t, f.call(t, macSocket, "notifications.emit", full))
+
+	for name, tc := range map[string]struct {
+		edit func(*api.NotificationsEmitRequest)
+		want string
+	}{
+		"key":      {func(p *api.NotificationsEmitRequest) { p.Key += "k" }, "its key is longer than 160 bytes"},
+		"title":    {func(p *api.NotificationsEmitRequest) { p.Title += "t" }, "its title is longer than 512 characters"},
+		"body":     {func(p *api.NotificationsEmitRequest) { p.Body += "b" }, "its body is longer than 4096 characters"},
+		"deeplink": {func(p *api.NotificationsEmitRequest) { p.Deeplink += "d" }, "its deeplink is longer than 200 bytes"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := full
+			p.WriteParams = wp("over-" + name)
+			p.Key = strings.Repeat("o", MaxEmitKeyBytes)
+			tc.edit(&p)
+			requireRefusal(t, f.call(t, macSocket, "notifications.emit", p), api.CodeUnsupported,
+				"Couldn't send this notice: "+tc.want+".")
+		})
+	}
+	assert.Equal(t, 1, countRows(t, f.d, "notification_events"))
+}
+
+// TestSetSettings_QuietTZIsTheMacs: the Mac stamps its IANA zone, the get
+// returns it and "" clears it; a phone may not set it, and a zone this host
+// cannot load (or "Local", which names the reader's zone) is refused.
+func TestSetSettings_QuietTZIsTheMacs(t *testing.T) {
+	t.Parallel()
+	f := newCommandsFixture(t, nil, nil)
+	assert.Nil(t, readState(t, f, macSocket).Settings.QuietTZ, "not stamped yet")
+
+	requireRefusal(t, f.call(t, phoneGranted, "notifications.set_settings", api.NotificationsSetSettingsRequest{
+		WriteParams: wp("p1"), QuietTZ: ptr("Europe/Kyiv")}), api.CodeNotPermitted, wantMacSetting)
+	for i, tz := range []string{"Acme/Nowhere", "Local", "../etc/passwd"} {
+		requireRefusal(t, f.call(t, macSocket, "notifications.set_settings", api.NotificationsSetSettingsRequest{
+			WriteParams: wp("bad" + strconv.Itoa(i)), QuietTZ: ptr(tz)}), api.CodeUnsupported,
+			"Couldn't save quiet hours: the Mac's time zone is not one this tower knows.")
+	}
+	assert.Zero(t, countRows(t, f.d, "notification_settings"))
+
+	st := requireState(t, f.call(t, macSocket, "notifications.set_settings", api.NotificationsSetSettingsRequest{
+		WriteParams: wp("m1"), QuietTZ: ptr("Europe/Kyiv")}))
+	require.NotNil(t, st.Settings.QuietTZ)
+	assert.Equal(t, "Europe/Kyiv", *st.Settings.QuietTZ)
+	require.NotNil(t, readState(t, f, phoneGranted).Settings.QuietTZ, "the phone reads it")
+	s, _, err := Load(context.Background(), f.d)
+	require.NoError(t, err)
+	assert.Equal(t, "Europe/Kyiv", s.QuietTZ)
+
+	st = requireState(t, f.call(t, macSocket, "notifications.set_settings", api.NotificationsSetSettingsRequest{
+		WriteParams: wp("m2"), QuietTZ: ptr("")}))
+	assert.Nil(t, st.Settings.QuietTZ, "cleared")
 }

@@ -1490,3 +1490,65 @@ func TestKindOfEvent(t *testing.T) {
 		}
 	}
 }
+
+// A push whose publish failed is retried only if the rules still let it
+// through (NOTIFY-01): the owner pausing the phone in between drops it, as a
+// refusal at its first push would (muted, never pushed later).
+func TestWorkAlert_RetriedPushRechecksTheRule(t *testing.T) {
+	r := newAlertRig(t)
+	r.rule = &fakeNotifyRule{}
+	r.rule.set(notifyrules.PhoneModeAway, nil)
+	id := r.ask(askSpec{project: r.workbench("acme")})
+	// The pass marks it pushing; nothing publishes it (the publish failed).
+	if got := r.keys(); !equalStrings(got, []string{askKey(id)}) {
+		t.Fatalf("pushed while away: %v", got)
+	}
+	if !r.marks()[askKey(id)].Pushed() {
+		t.Fatal("the ask is not marked pushing")
+	}
+	s := notifyrules.DefaultSettings()
+	s.PausedPhone = true
+	r.rule.set(notifyrules.PhoneModeAway, func(k string, now time.Time) notifyrules.Decision {
+		return notifyrules.Resolve(k, notifyrules.DevicePhone, now, s, nil)
+	})
+	r.advance(30 * time.Second)
+	if got := r.alerts(); len(got) != 0 {
+		t.Fatalf("the retry pushed under Pause: %+v", got)
+	}
+	if _, ok := r.marks()[mutedKey(askKey(id))]; !ok {
+		t.Fatal("the refused retry left no muted mark")
+	}
+	p := r.publisher()
+	r.cycle(p)
+	if len(r.savedAlerts()) != 0 || r.signals() != 0 {
+		t.Fatalf("saved %v, %d signals under Pause", r.savedAlerts(), r.signals())
+	}
+	// Unpaused: still dropped, never pushed late.
+	r.rule.set(notifyrules.PhoneModeAway, nil)
+	r.advance(30 * time.Second)
+	if got := r.alerts(); len(got) != 0 {
+		t.Fatalf("the dropped alert came back: %+v", got)
+	}
+}
+
+// An alert already in the zone is never re-decided: a route turned off after
+// it was published keeps it (no muted mark), so it is not deleted.
+func TestWorkAlert_PublishedAlertSurvivesARouteTurnedOff(t *testing.T) {
+	r := newAlertRig(t)
+	r.rule = &fakeNotifyRule{}
+	r.rule.set(notifyrules.PhoneModeAway, nil)
+	id := r.ask(askSpec{project: r.workbench("acme")})
+	p := r.publisher()
+	r.cycle(p)
+	if len(r.savedAlerts()) != 1 {
+		t.Fatalf("saved %v", r.savedAlerts())
+	}
+	r.rule.set(notifyrules.PhoneModeAway, refusing("agent.ask", notifyrules.ReasonRouteOff))
+	r.advance(30 * time.Second)
+	if got := r.keys(); !equalStrings(got, []string{askKey(id)}) {
+		t.Fatalf("alerts %v after the route went off, want %s kept", got, askKey(id))
+	}
+	if _, ok := r.marks()[mutedKey(askKey(id))]; ok {
+		t.Fatal("a published alert was muted")
+	}
+}

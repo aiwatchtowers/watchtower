@@ -8,6 +8,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"watchtower/internal/db"
@@ -68,6 +69,9 @@ type NotifyRule interface {
 	Snapshot(ctx context.Context) NotifyRule
 }
 
+// unmappedEventLogged keeps the unmapped-event line to one per process.
+var unmappedEventLogged atomic.Bool
+
 // KindOfEvent is the notification kind of a work alert's event ("" for an
 // event the catalog has no kind of). A reached goal and a check-in travel as
 // session_stopped, so they are agent.session_stopped.
@@ -98,7 +102,8 @@ func KindOfEvent(event string) string {
 // owner reads away at the Mac too, from the mode's first pass on (not
 // retroactive). The owner's notification rules (Notify: route, pause, quiet
 // hours) gate each alert when it would push; a refused one is dropped
-// (muted-<key>), never pushed later. Its second input is the notice outbox
+// (muted-<key>), never pushed later; a push whose publish failed is decided
+// again on each retry until it reaches the zone. Its second input is the notice outbox
 // (noticeItems): notifications the Mac detected, as event notice, record
 // ask_alert-ntc-<key>. The publisher seals it under K_alert (Sealer.Alert).
 // The sidecar's work_alerts ledger holds keys and times only, never alert
@@ -235,31 +240,73 @@ func (s *workAlertSource) Items(ctx context.Context) ([]slices.Item, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The ask_alert records in the zone: read once, when a pass needs it.
+	var (
+		zone     map[string]state.SliceRecord
+		zoneRead bool
+	)
+	readZone := func() (map[string]state.SliceRecord, error) {
+		if !zoneRead {
+			z, err := c.Store.SliceHashes(string(slices.KindAskAlert))
+			if err != nil {
+				return nil, err
+			}
+			zone, zoneRead = z, true
+		}
+		return zone, nil
+	}
 	keys := make([]string, 0, len(candidates))
 	pushing := map[string]bool{}
+	muted := map[string]bool{}
 	for _, cand := range candidates {
 		keys = append(keys, cand.key)
-		if !away || !pushesNow(cand, since, always) {
-			continue
-		}
 		// Suppressed means dropped: an alert the rules refuse when it
 		// would push is remembered as muted and never pushed later.
-		if _, muted := known[mutedKey(cand.key)]; muted {
+		if _, ok := known[mutedKey(cand.key)]; ok {
+			muted[cand.key] = true
 			continue
 		}
-		if !known[cand.key].Pushed() && c.Notify != nil && !c.Notify.Phone(ctx, KindOfEvent(cand.event), stamp).Deliver {
+		pushed := known[cand.key].Pushed()
+		if !away || (!pushed && !pushesNow(cand, since, always)) {
+			continue
+		}
+		decide := c.Notify != nil && !pushed
+		if c.Notify != nil && pushed {
+			// A push whose publish failed is retried only if the rules
+			// still let it through (NOTIFY-01): a Pause, a route turned
+			// off or quiet hours begun since stop it. An alert already in
+			// the zone is never muted, so it is never deleted.
+			zone, err := readZone()
+			if err != nil {
+				return nil, err
+			}
+			_, published := zone[string(slices.KindAskAlert)+"-"+cand.key]
+			decide = !published
+		}
+		if decide && !c.Notify.Phone(ctx, KindOfEvent(cand.event), stamp).Deliver {
+			if KindOfEvent(cand.event) == "" && unmappedEventLogged.CompareAndSwap(false, true) {
+				// An event with no kind is not_capable, so muted for good:
+				// a new event that KindOfEvent misses is said once.
+				log.Printf("hub: work alert of event %s muted: it has no notification kind (unmapped_event)", cand.event)
+			}
 			keys = append(keys, mutedKey(cand.key))
+			muted[cand.key] = true
 			continue
 		}
-		pushing[cand.key] = true
+		if !pushed {
+			pushing[cand.key] = true
+		}
 	}
 	// At the Mac only what already reached the zone stays: a push whose
 	// publish failed waits for the next departure, so its first save (and
 	// signal) never lands while the owner sits at the Mac.
 	var inZone map[string]state.SliceRecord
 	if !away {
-		if inZone, err = c.Store.SliceHashes(string(slices.KindAskAlert)); err != nil {
+		if inZone, err = readZone(); err != nil {
 			return nil, err
+		}
+		if inZone == nil {
+			inZone = map[string]state.SliceRecord{}
 		}
 	}
 	gen, marks, err := c.Store.NoteWorkAlerts(ctx, keys, pushing, stamp)
@@ -299,7 +346,7 @@ func (s *workAlertSource) Items(ctx context.Context) ([]slices.Item, error) {
 	var out []slices.Item
 	for _, cand := range candidates {
 		m, ok := marks[cand.key]
-		if !ok || !m.Pushed() || m.Generation != gen || stamp.Sub(m.PushedAt) > WorkAlertLifetime {
+		if !ok || !m.Pushed() || m.Generation != gen || stamp.Sub(m.PushedAt) > WorkAlertLifetime || muted[cand.key] {
 			continue
 		}
 		if inZone != nil {

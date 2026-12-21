@@ -62,6 +62,9 @@ type NotificationSettings struct {
 	// ImportedAt is when the Mac imported its pre-module preferences (UTC,
 	// millisecond precision); missing until then.
 	ImportedAt *string `json:"imported_at,omitempty"`
+	// QuietTZ is the Mac's IANA time zone the hub reads the quiet hours in;
+	// missing until the Mac stamps it (the hub's local time).
+	QuietTZ *string `json:"quiet_tz,omitempty"`
 }
 
 // NotificationsSetRouteRequest turns one kind on or off for one device
@@ -85,7 +88,7 @@ type NotificationsSetCategoryRequest struct {
 
 // NotificationsSetSettingsRequest changes the global rules
 // (notifications.set_settings); a missing field is left as it is.
-// ReminderMinutes and MarkImported are the Mac's only.
+// ReminderMinutes, QuietTZ and MarkImported are the Mac's only.
 type NotificationsSetSettingsRequest struct {
 	WriteParams
 	PausedMac       *bool   `json:"paused_mac,omitempty"`
@@ -95,6 +98,9 @@ type NotificationsSetSettingsRequest struct {
 	QuietEndMin     *int    `json:"quiet_end_min,omitempty"`
 	PhoneMode       *string `json:"phone_mode,omitempty"`
 	ReminderMinutes *int    `json:"reminder_minutes,omitempty"`
+	// QuietTZ stamps the Mac's IANA time zone for quiet hours ("" clears
+	// it). The Mac's only.
+	QuietTZ *string `json:"quiet_tz,omitempty"`
 	// MarkImported records that the Mac imported its pre-module
 	// preferences.
 	MarkImported bool `json:"mark_imported,omitempty"`

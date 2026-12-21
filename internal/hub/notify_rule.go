@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"log"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -21,9 +22,58 @@ import (
 type notifyRule struct {
 	db     *db.DB
 	logged atomic.Bool
+	zones  quietZones
 }
 
 func newNotifyRule(d *db.DB) *notifyRule { return &notifyRule{db: d} }
+
+// quietZones loads the location quiet hours are read in: the Mac's quiet_tz
+// when it is set and loads, else the hub's local time. A zone that does not
+// load (a host without that tzdata entry) is logged once per value, without
+// its name.
+type quietZones struct {
+	// local is the hub's own zone (nil = time.Local; tests set it).
+	local  *time.Location
+	mu     sync.Mutex
+	loaded map[string]*time.Location
+	failed map[string]bool
+}
+
+func (z *quietZones) hubLocal() *time.Location {
+	if z.local != nil {
+		return z.local
+	}
+	return time.Local
+}
+
+func (z *quietZones) location(tz string) *time.Location {
+	if tz == "" {
+		return z.hubLocal()
+	}
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	if loc, ok := z.loaded[tz]; ok {
+		return loc
+	}
+	if z.failed[tz] {
+		return z.hubLocal()
+	}
+	loc, err := time.LoadLocation(tz)
+	if tz == "Local" || err != nil {
+		if z.failed == nil {
+			z.failed = map[string]bool{}
+		}
+		z.failed[tz] = true
+		// The zone's name says where the owner is: not logged.
+		log.Printf("hub: the Mac's quiet hours time zone does not load here (zone_unknown), the hub's local time used")
+		return z.hubLocal()
+	}
+	if z.loaded == nil {
+		z.loaded = map[string]*time.Location{}
+	}
+	z.loaded[tz] = loc
+	return loc
+}
 
 // load reads the settings and routes, or the defaults when they are
 // unreadable.
@@ -35,14 +85,16 @@ func (r *notifyRule) load(ctx context.Context) (notify.Settings, map[string]noti
 		}
 		return notify.DefaultSettings(), nil
 	}
+	// A good read ends the run of failures: the next outage logs again.
+	r.logged.Store(false)
 	return s, routes
 }
 
 // Phone is notify.Resolve of kindID for the phone at now, read in the Mac's
-// local time (quiet hours are the Mac's).
+// time zone (quiet hours are the Mac's): quiet_tz, else the hub's local time.
 func (r *notifyRule) Phone(ctx context.Context, kindID string, now time.Time) notify.Decision {
 	s, routes := r.load(ctx)
-	return notify.Resolve(kindID, notify.DevicePhone, now.Local(), s, routes)
+	return notify.Resolve(kindID, notify.DevicePhone, now.In(r.zones.location(s.QuietTZ)), s, routes)
 }
 
 // Mode is the phone mode; anything but always reads as away.
@@ -55,7 +107,7 @@ func (r *notifyRule) Mode(ctx context.Context) string {
 // asks it for every candidate.
 func (r *notifyRule) Snapshot(ctx context.Context) sources.NotifyRule {
 	s, routes := r.load(ctx)
-	return notifySnapshot{settings: s, routes: routes}
+	return notifySnapshot{settings: s, routes: routes, loc: r.zones.location(s.QuietTZ)}
 }
 
 // phoneMode is s's phone mode; anything but always reads as away.
@@ -70,10 +122,11 @@ func phoneMode(s notify.Settings) string {
 type notifySnapshot struct {
 	settings notify.Settings
 	routes   map[string]notify.Route
+	loc      *time.Location // where quiet hours are read
 }
 
 func (n notifySnapshot) Phone(_ context.Context, kindID string, now time.Time) notify.Decision {
-	return notify.Resolve(kindID, notify.DevicePhone, now.Local(), n.settings, n.routes)
+	return notify.Resolve(kindID, notify.DevicePhone, now.In(n.loc), n.settings, n.routes)
 }
 
 func (n notifySnapshot) Mode(context.Context) string { return phoneMode(n.settings) }
