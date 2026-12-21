@@ -91,7 +91,7 @@ action: nav:projects
 
 When the agent asks for a permission, a card such as **Claude wants to run a command** shows the request, with **Allow**, **Deny** and **Show in Terminal**. Your answer counts for this one call. Codex sessions get no card: answer them in the terminal.
 
-A shortened request, or an edit of Watchtower or shell settings, gets **Deny** only, with a note. To allow it, click **Show in Terminal** and answer there, where the whole request shows. **Show in Terminal** also makes the terminal the mode the session opens in.
+A shortened request, or an edit of Watchtower or shell settings, gets **Deny** only, with a note. To allow it, click **Show in Terminal** and answer there, where the whole request shows. **Show in Terminal** also makes the terminal the session's mode, unless the terminal already showed.
 
 ### Answer the agent's asks
 
@@ -113,7 +113,7 @@ action: nav:projects
 
 In the agent's text, a target number (`#42`), a commit hash, a file path and a command in code (`git …`, `make …`, `./scripts/…`) are coloured, in code or not. Click `#42` to show it on the Board, a path to open the file in **Files**, a hash or command to copy it. A path is coloured only when it is a file in the session's folder.
 
-Dates (`2026-11-16`), times (`14:30`), `PR #12` and `ask #990` are coloured too, also when the number sits in code after the word (PR `#12`); a click on them does nothing.
+Dates (`2026-11-16`), times (`14:30`), `PR #12` and `ask #990` are coloured too, also in code after the word (PR `#12`); clicking does nothing.
 
 ### Read messages between agents
 <!-- learn

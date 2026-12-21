@@ -80,7 +80,7 @@ since: 0.32.0
 
 Tap a session in **Inbox** or a workbench. The top shows the workbench, title and one state line: a timer like **Working · 3:14** while the agent works, an age like **Needs approval · 1m** while it waits for you. **Brief** opens the session's start prompt. The agents button (**✓ N** once all finish) opens **Working** and **Done · N**; a row opens its read-only chat.
 
-While the agent works, a line above the field or its hint shows its tool and what it runs, or **Thinking…**, with a timer; between tools, **Last · <tool> · <summary>**. With the Mac away or a kept chat, the timer reads **as of <time>**. Once the turn is over, a card says what's next: a finished session's summary, PR and **Report**; after an error, **Continue** and **New session** on its target; a session no longer running, **New session**; the phone can't restart one.
+While the agent works, a line above the field or its hint shows its tool and what it runs, or **Thinking…**, with a timer; between tools, **Last · <tool> · <summary>**. With the Mac away or a kept chat, the timer reads **as of <time>**. Once the turn is over, a card says what's next: a finished session's summary, PR and **Report**; after an error, **Continue** and **New session** on its target; a session no longer running, **New session**; this card can't restart one.
 
 ### Answer what waits at the bottom
 
