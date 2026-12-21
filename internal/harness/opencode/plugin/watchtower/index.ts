@@ -18,6 +18,8 @@ const DIR = "__WATCHTOWER_DIR__"
 const HOOK_MS = 5_000
 const STOP_HOOK_MS = 30_000 // the board check and the ask guard's model call
 const KILL_GRACE_MS = 2_000
+const SUBSCRIBE_TRIES = 5
+const SUBSCRIBE_RETRY_MS = 1_000
 const CHILD_SILENCE_MS = 10 * 60_000
 const EVENT_LOG_CAP = 64 * 1024 * 1024
 const OUTPUT_CAP = 1024 * 1024
@@ -27,10 +29,8 @@ const TRUNCATED = '{"truncated":true}\n'
 
 type Obj = Record<string, any>
 type Result = { code: number; stdout: string; stderr: string }
-type Job = { kind: "state" | "stop" | "wait"; run: () => Promise<void> }
+type Job = { kind: "hello" | "state" | "stop"; run: () => Promise<void> }
 type Child = { running: boolean; silent: boolean; timer?: any }
-type Wait = { sessionID: string; over: boolean; proc?: Proc }
-type Proc = { child: ChildProcess; closed: Promise<void> }
 
 const text = (v: unknown): v is string => typeof v === "string" && v !== ""
 const errorText = (e: any) => String(e?.message ?? e)
@@ -55,115 +55,120 @@ export default {
 
     // ---- hook processes ----
 
-    const procs = new Set<Proc>()
-    const signalled = new WeakSet<ChildProcess>()
+    const procs = new Set<ChildProcess>()
+    const ending = new WeakSet<ChildProcess>()
     function signal(child: ChildProcess, name: NodeJS.Signals) {
       if (!child.pid) return
-      signalled.add(child)
       try {
         process.kill(-child.pid, name) // its own group: see detached
       } catch {
         try { child.kill(name) } catch {}
       }
     }
-    // end asks a process to finish (permission-wait then closes its request)
-    // and kills it when it does not.
-    async function end(proc: Proc): Promise<void> {
-      signal(proc.child, "SIGTERM")
-      const timer: any = setTimeout(() => signal(proc.child, "SIGKILL"), KILL_GRACE_MS)
+    // end asks a hook to finish and kills it when it does not. SIGTERM comes
+    // first because the Go stop hook then kills its model call, which runs in
+    // a process group of its own; SIGKILL alone would leave it running.
+    function end(child: ChildProcess) {
+      if (ending.has(child)) return
+      ending.add(child)
+      signal(child, "SIGTERM")
+      const timer: any = setTimeout(() => signal(child, "SIGKILL"), KILL_GRACE_MS)
       timer?.unref?.()
-      await proc.closed
-      clearTimeout(timer)
-    }
-
-    function start(hook: string, input: Obj, onEnd: (r: Result | undefined, why?: string) => void): Proc | undefined {
-      let child: ChildProcess
-      try {
-        child = spawn(BINARY, ["workbench", "hook", "--agent", "opencode", hook], { detached: true, stdio: ["pipe", "pipe", "pipe"] })
-      } catch (e) {
-        onEnd(undefined, `could not start: ${errorText(e)}`)
-        return undefined
-      }
-      const out: Buffer[] = []
-      const err: Buffer[] = []
-      let outSize = 0
-      let errSize = 0
-      const closed = new Promise<void>((resolve) => {
-        child.on("error", (e) => {
-          procs.delete(proc)
-          onEnd(undefined, `could not start: ${errorText(e)}`)
-          resolve()
-        })
+      child.once("exit", () => {
+        clearTimeout(timer)
         // A process forked while the signal went out can miss it: once the
         // leader is gone, take what is left of its group.
-        child.on("exit", () => {
-          if (signalled.has(child)) signal(child, "SIGKILL")
-        })
-        child.on("close", (code) => {
-          procs.delete(proc)
-          onEnd({ code: code ?? -1, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8") })
-          resolve()
-        })
-      })
-      child.stdout!.on("data", (b: Buffer) => {
-        outSize += b.length
-        if (outSize <= OUTPUT_CAP) return void out.push(b)
         signal(child, "SIGKILL")
-        onEnd(undefined, `${hook} printed too much output`)
       })
-      child.stderr!.on("data", (b: Buffer) => {
-        if (errSize < TEXT_CAP) err.push(b)
-        errSize += b.length
-      })
-      child.stdin!.on("error", () => {}) // it may exit without reading
-      child.stdin!.end(JSON.stringify(input))
-      const proc: Proc = { child, closed }
-      procs.add(proc)
-      return proc
     }
 
-    // run waits for one hook at most ms. Undefined: it decided nothing.
+    // run waits for one hook at most ms. Undefined: it did not run to its end.
     function run(hook: string, input: Obj, ms: number, cancel?: AbortSignal): Promise<Result | undefined> {
       if (stop.signal.aborted || cancel?.aborted) return Promise.resolve(undefined)
       return new Promise((resolve) => {
-        let done = false
+        const stdin = JSON.stringify(input)
+        let child: ChildProcess | undefined
         let timer: any
-        let proc: Proc | undefined
-        const kill = () => proc && signal(proc.child, "SIGKILL")
-        const cancelled = () => { kill(); finish(undefined) }
+        let done = false
         const finish = (r: Result | undefined, why?: string) => {
           if (done) return
           done = true
           clearTimeout(timer)
           cancel?.removeEventListener("abort", cancelled)
-          if (why) log(why.startsWith("could not start") ? "start" : why, `hook ${why}`)
+          if (why) log(why, `hook ${why}`)
           resolve(r)
         }
-        proc = start(hook, input, finish)
-        if (done) return
+        const giveUp = (why?: string) => {
+          finish(undefined, why)
+          if (child) end(child)
+        }
+        const cancelled = () => giveUp()
+        const notStarted = (e: unknown) => {
+          if (!done) log("start", `hook ${hook} could not start: ${errorText(e)}`)
+          finish(undefined)
+        }
+        try {
+          child = spawn(BINARY, ["workbench", "hook", "--agent", "opencode", hook], { detached: true, stdio: ["pipe", "pipe", "pipe"] })
+        } catch (e) {
+          return notStarted(e)
+        }
+        const proc = child
+        proc.on("error", (e) => {
+          procs.delete(proc)
+          notStarted(e)
+        })
+        // Out of descriptors, spawn returns a child without pipes and reports
+        // the error later.
+        if (!proc.stdin || !proc.stdout || !proc.stderr) {
+          notStarted("no pipes (too many open files?)")
+          return end(proc)
+        }
+        procs.add(proc)
+        const out: Buffer[] = []
+        const err: Buffer[] = []
+        let outSize = 0
+        let errSize = 0
+        proc.stdout.on("data", (b: Buffer) => {
+          outSize += b.length
+          if (outSize <= OUTPUT_CAP) out.push(b)
+          else giveUp(`${hook} printed too much output`)
+        })
+        proc.stderr.on("data", (b: Buffer) => {
+          if (errSize < TEXT_CAP) err.push(b)
+          errSize += b.length
+        })
+        proc.on("close", (code) => {
+          procs.delete(proc)
+          finish({ code: code ?? -1, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8") })
+        })
         cancel?.addEventListener("abort", cancelled)
-        timer = setTimeout(() => { kill(); finish(undefined, `${hook} timed out after ${ms / 1000} s`) }, ms)
+        timer = setTimeout(() => giveUp(`${hook} timed out after ${ms / 1000} s`), ms)
         timer?.unref?.()
+        proc.stdin.on("error", () => {}) // it may exit without reading
+        proc.stdin.end(stdin)
       })
     }
 
-    // answer is the hook's JSON object: undefined when it printed nothing or
-    // failed. Exit code 2 is a refusal on stderr, as Claude Code reads it.
+    // answer is the hook's JSON object, {} when it ran to its end without one,
+    // undefined when it did not: not started, stopped, or a non-zero exit.
+    // Exit code 2 is a refusal on stderr, as Claude Code reads it.
     async function answer(hook: string, input: Obj, ms: number, cancel?: AbortSignal): Promise<Obj | undefined> {
       const r = await run(hook, input, ms, cancel)
       if (!r) return undefined
       if (r.code === 2) return { refused: r.stderr.trim() || `Refused by Watchtower (${hook})` }
       if (r.code !== 0) {
-        if (!cancel?.aborted && !stop.signal.aborted) log(`exit:${hook}`, `hook ${hook} exited ${r.code}: ${r.stderr}`)
+        if (!stop.signal.aborted) log(`exit:${hook}`, `hook ${hook} exited ${r.code}: ${r.stderr}`)
         return undefined
       }
-      if (!r.stdout.trim()) return undefined
+      // The Go hooks report a failure as a line on stderr and still exit 0.
+      if (r.stderr.trim()) log(`stderr:${hook}`, `hook ${hook}: ${r.stderr}`)
+      if (!r.stdout.trim()) return {}
       try {
         const v = JSON.parse(r.stdout)
         if (v && typeof v === "object") return v
       } catch {}
       log(`garbage:${hook}`, `hook ${hook} printed no JSON object`)
-      return undefined
+      return {}
     }
 
     // payload is OpenCode's own object; everything the plugin adds is beside it.
@@ -172,7 +177,7 @@ export default {
     // ---- calls that must reach the row in order ----
 
     // Bounded: a state not sent yet gives way to the next one, and a new turn
-    // drops the guards of the last.
+    // drops the stop guard of the last.
     let jobs: Job[] = []
     let draining = false
     function enqueue(job: Job) {
@@ -188,50 +193,17 @@ export default {
       draining = false
     }
 
-    // ---- permission waits ----
+    const sendState = async (type: string, data: Obj, extra: Obj) => void (await answer("session-state", envelope(type, data, extra), HOOK_MS))
+    const setState = (type: string, data: Obj, state: "working" | "approval" | "idle") => enqueue({ kind: "state", run: () => sendState(type, data, { state }) })
 
-    // While one is open the row shows it, so no other state is sent.
-    const waits = new Map<string, Wait>()
-    let ending: Promise<unknown> = Promise.resolve()
+    // ---- permission requests ----
 
-    function sendState(type: string, data: Obj, state?: "working" | "idle") {
-      if (waits.size > 0) return
-      enqueue({
-        kind: "state",
-        run: async () => {
-          await ending // a wait still closing its request must not write after us
-          await answer("session-state", envelope(type, data, state ? { state } : {}), HOOK_MS)
-        },
-      })
-    }
-
-    // The hook blocks until the owner answers, so it runs beside the queue
-    // and has no time limit. Its answer is not used: the owner answers in the
-    // terminal.
-    function openWait(data: Obj) {
-      if (!text(data.id) || waits.has(data.id)) return
-      const wait: Wait = { sessionID: data.sessionID, over: false }
-      waits.set(data.id, wait)
-      enqueue({
-        kind: "wait",
-        run: async () => {
-          if (wait.over || stop.signal.aborted) return
-          wait.proc = start("permission-wait", envelope("permission.asked", data), (r, why) => {
-            if (why) log(why.startsWith("could not start") ? "start" : why, `hook ${why}`)
-            else if (r?.code && !wait.over && !stop.signal.aborted) log("exit:permission-wait", `hook permission-wait exited ${r.code}: ${r.stderr}`)
-          })
-        },
-      })
-    }
-    function closeWaits(match: (id: string, w: Wait) => boolean): boolean {
+    // The open ones, by request, with the session that asked. While there is
+    // one the row shows it: no other state is sent, settle sends the next.
+    const waits = new Map<string, string>()
+    function closeWaits(sessionID: string): boolean {
       let closed = false
-      for (const [id, wait] of [...waits]) {
-        if (!match(id, wait)) continue
-        closed = true
-        waits.delete(id)
-        wait.over = true
-        if (wait.proc) ending = Promise.all([ending, end(wait.proc)])
-      }
+      for (const [request, asker] of [...waits]) if (asker === sessionID) closed = waits.delete(request)
       return closed
     }
 
@@ -253,10 +225,11 @@ export default {
       const child = children.get(id)
       if (!child) return
       clearTimeout(child.timer)
-      if (!child.running || openTools.get(id)?.size || [...waits.values()].some((x) => x.sessionID === id)) return
+      if (!child.running || openTools.get(id)?.size || [...waits.values()].includes(id)) return
       child.timer = setTimeout(() => {
         child.silent = true
         endChild(id)
+        if (ended && !childRunning()) settle(ended.type, ended.data)
       }, CHILD_SILENCE_MS)
       child.timer?.unref?.()
     }
@@ -265,7 +238,6 @@ export default {
       if (!child?.running) return
       child.running = false
       clearTimeout(child.timer)
-      if (idle && !childRunning()) finishTurn()
     }
     function openTool(sessionID: string, id: string) {
       const open = openTools.get(sessionID) ?? new Set()
@@ -280,50 +252,58 @@ export default {
 
     // ---- the session's own turn ----
 
-    let idle: { type: string; data: Obj; stopHookActive: boolean } | undefined // ended, guards not run yet
-    let guards: AbortController | undefined
-    let reprompted = false // the next turn is the one our re-prompt caused
+    // The turn that ended; undefined while one runs. guarded: its stop guard
+    // was queued, or it needs none any more.
+    let ended: { type: string; data: Obj; guarded: boolean } | undefined
+    let guard: AbortController | undefined
+    // The text of our last re-prompt, until a stop guard has passed or the
+    // owner writes: the turns in between are its continuation, also the one a
+    // background child's result starts.
+    let reprompted: string | undefined
+    let lastMessage: unknown
     let lastText = ""
 
     function turnStarted(type: string, data: Obj) {
-      idle = undefined
+      ended = undefined
       lastText = ""
-      guards?.abort()
+      guard?.abort()
       jobs = jobs.filter((j) => j.kind !== "stop")
-      sendState(type, data, "working")
+      settle(type, data)
     }
-    function turnEnded(type: string, data: Obj) {
-      idle = { type, data, stopHookActive: reprompted }
-      reprompted = false
-      if (childRunning()) sendState(type, data, "working")
-      else finishTurn()
+    // settle brings the row to what is true now that something has ended.
+    function settle(type: string, data: Obj) {
+      if (waits.size > 0) return
+      if (!ended || childRunning()) setState(type, data, "working")
+      else if (!ended.guarded) finishTurn(ended)
     }
-    function finishTurn() {
-      if (!idle) return
-      const { type, data, stopHookActive } = idle
-      idle = undefined
-      sendState(type, data, "idle")
-      if (type === "session.execution.interrupted") return // the owner stopped it: nothing to continue
-      const turn = (guards = new AbortController())
-      const input = envelope(type, data, { stop_hook_active: stopHookActive, last_assistant_message: lastText })
+    // The Go stop handler itself writes the row's waiting state once the stop
+    // passes. The plugin says idle only when no handler ran to its end.
+    function finishTurn(turn: NonNullable<typeof ended>) {
+      const { type, data } = turn
+      turn.guarded = true
+      if (type !== "session.execution.succeeded" && type !== "session.execution.failed") {
+        return setState(type, data, "idle") // the owner stopped it: nothing to continue
+      }
+      guard?.abort() // one at a time
+      const cancel = (guard = new AbortController()).signal
+      const input = envelope(type, data, { stop_hook_active: reprompted !== undefined, last_assistant_message: lastText })
       enqueue({
         kind: "stop",
         run: async () => {
-          let reason: unknown
-          for (const hook of ["ask-guard-stop", "check"]) {
-            const a = await answer(hook, input, STOP_HOOK_MS, turn.signal)
-            reason = a?.refused ?? (a?.decision === "block" ? a.reason : undefined)
-            if (turn.signal.aborted || stop.signal.aborted) return
-            if (text(reason)) return reprompt(reason)
-          }
+          const a = await answer("ask-guard-stop", input, STOP_HOOK_MS, cancel)
+          if (cancel.aborted || stop.signal.aborted) return
+          if (!a) return sendState(type, data, { state: "idle" })
+          const reason = a.refused ?? (a.decision === "block" ? a.reason : undefined)
+          if (text(reason)) return reprompt(reason)
+          reprompted = undefined
         },
       })
     }
     // Not awaited: the turn it starts sends its own state through the queue.
     function reprompt(reason: string) {
-      reprompted = true
+      reprompted = reason
       const failed = (e: unknown) => {
-        reprompted = false
+        reprompted = undefined
         log(`reprompt:${reason}`, `turn ended unguarded: the re-prompt failed (${errorText(e)}); the guard said: ${reason}`)
       }
       try {
@@ -397,21 +377,33 @@ export default {
         case "session.created":
           if (ours(data.parentID)) addChild(id, true)
           break
-        case "session.execution.started":
+        case "session.execution.started": {
+          const lost = closeWaits(id) // its reply went by while the stream was down
           if (id === SESSION_ID) turnStarted(type, data)
+          else if (lost) settle(type, data)
+          break
+        }
+        case "session.inbox.enqueued":
+          if (id === SESSION_ID && data.item?.type === "user" && data.item.payload?.text !== reprompted) reprompted = undefined
           break
         case "session.text.ended":
-          if (id === SESSION_ID && text(data.text)) lastText = data.text.slice(-TEXT_CAP)
+          if (id !== SESSION_ID || !text(data.text)) break
+          if (data.assistantMessageID !== lastMessage) lastText = ""
+          lastMessage = data.assistantMessageID
+          lastText = (lastText ? `${lastText}\n\n${data.text}` : data.text).slice(-TEXT_CAP)
           break
         case "session.tool.success":
         case "session.tool.failed":
           if (text(data.id)) closeTool(id, data.id)
           break
         case "permission.asked":
-          if (ours(id)) openWait(data)
+          if (!ours(id) || !text(data.id) || waits.has(data.id)) break
+          waits.set(data.id, id)
+          setState(type, data, "approval")
+          if (ended) ended.guarded = false // the row leaves waiting: guard again after this
           break
         case "permission.replied":
-          if (closeWaits((request) => request === data.requestID)) sendState(type, data, "working")
+          if (waits.delete(data.requestID)) settle(type, data)
           break
         // interrupted and deleted are not in the L0 captures: read from the
         // 2.5.1 event schemas ({reason}, {}).
@@ -420,30 +412,44 @@ export default {
         case "session.execution.interrupted":
         case "session.deleted": {
           openTools.delete(id)
-          const waited = closeWaits((_, wait) => wait.sessionID === id)
+          const waited = closeWaits(id)
           if (id === SESSION_ID) {
-            if (type !== "session.deleted") turnEnded(type, data)
+            if (type !== "session.deleted" || !ended) ended = { type, data, guarded: false }
+            settle(type, data)
           } else if (child) {
-            const parentWaits = idle !== undefined
             endChild(id)
-            // finishTurn has already sent the row's new state.
-            if (waited && !(parentWaits && !idle)) sendState(type, data, "working")
+            if (waited || (ended && !childRunning())) settle(type, data)
           }
         }
       }
       watchSilence(id)
     }
 
+    // A stream that ends is opened again; SUBSCRIBE_TRIES in a row without an
+    // event end it for good. The tool and permission hooks go on without it.
+    let retry: any
     void (async () => {
-      try {
-        for await (const ev of ctx.event.subscribe({ signal: stop.signal })) {
-          try { onEvent(ev) } catch (e) { log("event", `event skipped: ${errorText(e)}`) }
+      let why = ""
+      for (let tries = 0; tries < SUBSCRIBE_TRIES; ) {
+        if (tries > 0) {
+          await new Promise<void>((next) => {
+            retry = setTimeout(next, SUBSCRIBE_RETRY_MS)
+            retry?.unref?.()
+          })
         }
-        if (!stop.signal.aborted) log("subscribe", "the event stream ended")
-      } catch (e) {
-        if (!stop.signal.aborted) log("subscribe", `the event stream failed: ${errorText(e)}`)
+        tries++
+        why = "it ended"
+        try {
+          for await (const ev of ctx.event.subscribe({ signal: stop.signal })) {
+            tries = 1
+            try { onEvent(ev) } catch (e) { log("event", `event skipped: ${errorText(e)}`) }
+          }
+        } catch (e) {
+          why = errorText(e)
+        }
+        if (stop.signal.aborted) return
       }
-      closeWaits(() => true) // no reply can be seen any more
+      log("subscribe", `the event stream is lost, the row's state is no longer updated: ${why}`)
     })()
 
     // ---- hooks ----
@@ -473,12 +479,13 @@ export default {
       }
       if (reason) throw new Error(reason) // the model reads this as the tool's error
     }
+    // What a tool touched outside the session's folder is not reported (a
+    // declared gap): this only tracks children and open calls.
     async function after(e: any) {
       try {
         closeTool(e.sessionID, e.id)
         const made = e.tool === "subagent" && ours(e.sessionID) ? e.result?.metadata : undefined
         if (made) addChild(made.sessionID, made.status === "running")
-        await answer("outside-touch", envelope("tool.execute.after", toolPayload(e)), HOOK_MS)
       } catch (err) {
         log("after", `after a tool: ${errorText(err)}`)
       }
@@ -505,7 +512,7 @@ export default {
       }
     }
 
-    sendState("hello", {})
+    enqueue({ kind: "hello", run: () => sendState("hello", {}, {}) })
 
     const dispose = () => {
       if (stop.signal.aborted) return
@@ -513,7 +520,10 @@ export default {
       stop.abort()
       jobs = []
       for (const child of children.values()) clearTimeout(child.timer)
-      for (const proc of procs) void end(proc)
+      clearTimeout(retry)
+      // On the process's own exit the timer in end never fires, and SIGTERM
+      // alone is right: SIGKILL would orphan the stop hook's model call.
+      for (const proc of procs) end(proc)
     }
     process.once("exit", dispose)
     return dispose

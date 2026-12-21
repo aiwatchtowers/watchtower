@@ -22,9 +22,10 @@ type Call = { hook: string; pid: number; argv: string; input: any }
 class Clock {
   now = 0
   next = 1
-  timers = new Map<number, { at: number; fn: () => void; hook: boolean }>()
+  timers = new Map<number, { at: number; ms: number; fn: () => void; hook: boolean }>()
+  arming: { ms: number; done: () => void }[] = []
   settling: (() => void)[] = []
-  hooks = 0 // timed hook calls started so far (all but permission-wait)
+  hooks = 0 // hook calls started so far
   noHook = () => ![...this.timers.values()].some((t) => t.hook)
   // settled resolves once no hook call is running, so that advance cannot
   // time out one the test is not about.
@@ -39,13 +40,18 @@ class Clock {
       await new Promise((r) => setImmediate(r))
     } while (!this.noHook())
   }
+  // armed resolves once a timer of ms is pending.
+  armed(ms: number): Promise<void> {
+    return [...this.timers.values()].some((t) => t.ms === ms) ? Promise.resolve() : new Promise((done) => this.arming.push({ ms, done }))
+  }
   real = { set: globalThis.setTimeout, clear: globalThis.clearTimeout }
   install() {
     globalThis.setTimeout = ((fn: () => void, ms: number) => {
       const id = this.next++
       const hook = ms === 5_000 || ms === 30_000
       if (hook) this.hooks++
-      this.timers.set(id, { at: this.now + ms, fn, hook })
+      this.timers.set(id, { at: this.now + ms, ms, fn, hook })
+      this.arming = this.arming.filter((a) => a.ms !== ms || a.done())
       return { id, unref() {} }
     }) as any
     globalThis.clearTimeout = ((t: any) => {
@@ -126,7 +132,10 @@ class World {
   prompts: any[] = []
   promptFails = false
   dispose: () => void = () => {}
-  feed: { ev: any; taken: () => void }[] = []
+  feed: { ev?: any; over?: string; taken: () => void }[] = []
+  subscriptions = 0
+  open = 0 // subscriptions being read now
+  subscribeFails = false
   wake: () => void = () => {}
 
   constructor() {
@@ -136,21 +145,25 @@ class World {
     // gone, so no stub outlives the test run.
     this.holdFd = fs.openSync(join(this.root, "hold"), fs.constants.O_RDWR)
     this.bell = new Bell(this.root)
+    // The held cat starts before the bell rings, so a SIGTERM sent on the bell
+    // reaches it too; opened read-write, the bell never blocks an orphan.
     fs.writeFileSync(this.binary, `#!/bin/sh
 D='${this.root}'
 hook="$5"
 { printf '%s\\n' "$*"; cat; } > "$D/calls/$$"
 [ -e "$D/deaf-$hook" ] && trap '' TERM
+[ -e "$D/term-$hook" ] && trap 'printf "%s %s\\n" "$$" "term-$hook" 1<> "$D/bell"; exit 143' TERM
 [ -e "$D/alive-$hook" ] && exec 9> "$D/alive"
-printf '%s %s\\n' "$$" "$hook" > "$D/bell"
-[ -e "$D/hold-$hook" ] && cat "$D/hold" > /dev/null
+[ -e "$D/hold-$hook" ] && { cat "$D/hold" > /dev/null & }
+printf '%s %s\\n' "$$" "$hook" 1<> "$D/bell"
+wait
 [ -e "$D/out-$hook" ] && cat "$D/out-$hook"
 [ -e "$D/err-$hook" ] && cat "$D/err-$hook" >&2
 [ -e "$D/code-$hook" ] && exit "$(cat "$D/code-$hook")"
 exit 0
 `, { mode: 0o755 })
   }
-  set(kind: "out" | "err" | "code" | "hold" | "alive" | "deaf", hook: string, text = "") {
+  set(kind: "out" | "err" | "code" | "hold" | "alive" | "deaf" | "term", hook: string, text = "") {
     fs.writeFileSync(join(this.root, `${kind}-${hook}`), text)
   }
   // hold makes the hook hang, holding the write end of the "alive" FIFO.
@@ -176,11 +189,14 @@ exit 0
     const path = join(this.dir, name)
     return fs.existsSync(path) ? fs.readFileSync(path, "utf8").split("\n").filter(Boolean) : []
   }
-  async start(binary = this.binary, file?: string) {
+  // spawnModule stands in for node:child_process.
+  async start(binary = this.binary, file?: string, spawnModule = "node:child_process") {
     if (!file) {
       file = join(this.root, "index.ts")
       const source = fs.readFileSync(join(here, "watchtower", "index.ts"), "utf8")
+      assert.ok(source.includes('from "node:child_process"'))
       fs.writeFileSync(file, source
+        .replace('from "node:child_process"', () => `from ${JSON.stringify(spawnModule)}`)
         .replace('"__WATCHTOWER_BINARY__"', () => JSON.stringify(binary))
         .replace('"__WATCHTOWER_SESSION_ID__"', () => JSON.stringify(OWN))
         .replace('"__WATCHTOWER_DIR__"', () => JSON.stringify(this.dir)))
@@ -192,15 +208,27 @@ exit 0
       location: { directory: "/work" },
       event: {
         async *subscribe({ signal }: { signal: AbortSignal }) {
+          world.subscriptions++
+          if (world.subscribeFails) throw new Error("no stream")
           signal.addEventListener("abort", () => world.wake())
-          while (!signal.aborted) {
-            const item = world.feed.shift()
-            if (!item) {
-              await new Promise<void>((r) => (world.wake = r))
-              continue
+          world.open++
+          try {
+            while (!signal.aborted) {
+              const item = world.feed.shift()
+              if (!item) {
+                await new Promise<void>((r) => (world.wake = r))
+                continue
+              }
+              if (item.over !== undefined) {
+                item.taken()
+                if (item.over) throw new Error(item.over)
+                return
+              }
+              yield item.ev
+              item.taken() // the plugin asked for the next event
             }
-            yield item.ev
-            item.taken() // the plugin asked for the next event
+          } finally {
+            world.open--
           }
         },
       },
@@ -229,6 +257,20 @@ exit 0
   }
   emit(type: string, data: any, seq?: number) {
     return this.push({ id: "evt", type, data, ...(seq === undefined ? {} : { durable: { aggregateID: data.sessionID, seq, version: 1 } }) })
+  }
+  // endStream ends the event stream, with an error when it has a message.
+  endStream(over = ""): Promise<void> {
+    return new Promise((taken) => {
+      this.feed.push({ over, taken })
+      this.wake()
+    })
+  }
+  text(assistantMessageID: string, ordinal: number, text: string) {
+    return this.emit("session.text.ended", { sessionID: OWN, assistantMessageID, ordinal, text })
+  }
+  // inbox is a message put into the session's input, as L0-13 shows it.
+  inbox(text: string) {
+    return this.emit("session.inbox.enqueued", { sessionID: OWN, inboxID: "inb", item: { type: "user", payload: { text }, delivery: "steer" } })
   }
   child() {
     return this.emit("session.created", { sessionID: CHILD, parentID: OWN }, 0)
@@ -285,7 +327,7 @@ test("the captured turn: hooks in order and every durable event logged as receiv
   for (const line of mine(golden("L0-2-plugin-events.jsonl"))) {
     if (line.kind === "event") {
       if (line.data.durable) durable.push(line.data)
-      if (line.data.type === "permission.replied") await w.bell.nth("permission-wait")
+      if (line.data.type === "permission.replied") await w.bell.nth("session-state", 3)
       await w.push(line.data)
       if (line.data.type === "session.execution.started") await w.bell.nth("session-state", 2)
     }
@@ -297,10 +339,11 @@ test("the captured turn: hooks in order and every durable event logged as receiv
     }
   }
   const stop = await w.bell.nth("ask-guard-stop")
-  await w.bell.nth("check")
+  await w.clock.drained()
+  // No idle: the Go stop handler writes it once the stop passes.
   assert.deepEqual(w.states(), [
     ["hello", undefined], ["session.execution.started", "working"],
-    ["permission.replied", "working"], ["session.execution.succeeded", "idle"],
+    ["permission.asked", "approval"], ["permission.replied", "working"],
   ])
   assert.equal(durable.length, 20)
   assert.deepEqual(w.lines("events.jsonl").map((l) => JSON.parse(l)), durable)
@@ -311,8 +354,9 @@ test("the captured turn: hooks in order and every durable event logged as receiv
   assert.deepEqual(Object.keys(guard.payload).sort(), ["agent", "id", "input", "messageID", "sessionID", "tool"])
   assert.equal(guard.payload.input.command, "ls -a")
   assert.equal(w.bell.of("ask-guard-pre-tool-use").length, 1)
-  assert.equal(w.bell.of("outside-touch")[0].input.event, "tool.execute.after")
-  assert.equal(w.bell.of("permission-wait")[0].input.payload.action, "shell")
+  assert.equal(w.bell.of("session-state")[2].input.payload.action, "shell")
+  assert.deepEqual([...new Set(w.bell.calls.map((c) => c.hook))].sort(),
+    ["ask-guard-pre-tool-use", "ask-guard-stop", "permission-evaluate", "session-state", "watchman-guard"])
   assert.deepEqual(w.prompts, [])
 })
 
@@ -360,19 +404,75 @@ test("a guard that exits non-zero or prints garbage lets the tool run, logged on
   assert.equal(w.lines("plugin.log").length, 2)
 })
 
-test("a guard that hangs is killed with its children after 5 s and the tool runs", async () => {
+test("a guard that hangs is stopped after 5 s and the tool runs; deaf to SIGTERM, it is killed 2 s later", async () => {
   await w.start()
   w.hold("watchman-guard")
+  w.set("deaf", "watchman-guard")
   await w.clock.settled() // hello
   const run = w.before()
   await w.bell.nth("watchman-guard")
-  const gone = w.gone()
+  let left = true
+  const gone = w.gone().then(() => (left = false))
   w.clock.advance(4_999)
   assert.equal(w.lines("plugin.log").length, 0)
   w.clock.advance(1)
-  await run
-  await gone
+  await run // not held up by the grace
   assert.match(w.lines("plugin.log")[0], /watchman-guard timed out/)
+  w.clock.advance(1_999)
+  await new Promise((r) => setImmediate(r))
+  assert.equal(left, true)
+  w.clock.advance(1)
+  await gone
+})
+
+test("a timed out or cancelled hook gets SIGTERM and time to stop its own children", async () => {
+  await w.start()
+  w.set("hold", "watchman-guard")
+  w.set("term", "watchman-guard")
+  await w.clock.settled()
+  const run = w.before()
+  await w.bell.nth("watchman-guard")
+  w.clock.advance(5_000)
+  await run
+  await w.bell.nth("term-watchman-guard")
+
+  w.set("hold", "ask-guard-stop")
+  w.set("term", "ask-guard-stop")
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 1)
+  await w.bell.nth("ask-guard-stop")
+  await w.emit("session.execution.started", { sessionID: OWN }, 2)
+  await w.bell.nth("term-ask-guard-stop")
+})
+
+test("no descriptors left: spawn's child without pipes is a hook that could not start", async () => {
+  const module = join(w.root, "spawn.mjs")
+  fs.writeFileSync(module, `import { EventEmitter } from "node:events"
+export function spawn() {
+  const child = new EventEmitter()
+  process.nextTick(() => child.emit("error", new Error("spawn EMFILE")))
+  return child
+}
+`)
+  await w.start(undefined, undefined, module)
+  await w.before()
+  const ask: any = { sessionID: OWN, action: "shell", effect: "ask" }
+  await w.hooks["evaluate"](ask)
+  assert.equal(ask.effect, "ask")
+  await new Promise((r) => setImmediate(r))
+  assert.equal(w.lines("plugin.log").length, 1)
+  assert.match(w.lines("plugin.log")[0], /could not start/)
+})
+
+test("what a hook that exits 0 says on stderr is logged once per hook", async () => {
+  await w.start()
+  w.set("err", "watchman-guard", "watchtower: no database\n")
+  w.set("err", "ask-guard-pre-tool-use", "watchtower: no database\n")
+  await w.before()
+  await w.before()
+  const lines = w.lines("plugin.log")
+  assert.equal(lines.length, 2)
+  assert.ok(lines.every((l) => l.includes("watchtower: no database")))
+  assert.ok(lines.some((l) => l.includes("watchman-guard")))
 })
 
 test("a hook that floods stdout is stopped and decides nothing", async () => {
@@ -397,7 +497,7 @@ test("evaluate: allow and deny are set, no opinion leaves ask, a set effect is n
   assert.deepEqual(await ask(), ["deny", "Parked for the owner: push"])
   w.set("out", "permission-evaluate", "garbage")
   assert.deepEqual(await ask(), ["ask", undefined])
-  assert.deepEqual(w.bell.of("permission-evaluate")[0].input.payload,
+  assert.deepEqual((await w.bell.nth("permission-evaluate")).input.payload,
     { sessionID: OWN, agent: "build", action: "shell", resources: ["ls"], source: {} })
 })
 
@@ -419,22 +519,115 @@ test("a blocked stop re-prompts once; the turn it caused is marked stop_hook_act
   const prompted = w.nextPrompt()
   await w.emit("session.execution.succeeded", { sessionID: OWN }, 1)
   assert.deepEqual(await prompted, { sessionID: OWN, text: "File an ask" })
-  assert.equal(w.bell.of("check").length, 0)
+  await w.clock.drained()
+  assert.deepEqual(w.states().filter((s) => s[1]), []) // a blocked turn is not idle
   w.unset("out", "ask-guard-stop")
   await w.emit("session.execution.started", { sessionID: OWN }, 2)
   await w.emit("session.execution.succeeded", { sessionID: OWN }, 3)
   assert.equal((await w.bell.nth("ask-guard-stop", 2)).input.stop_hook_active, true)
-  await w.bell.nth("check")
+  await w.clock.drained()
   await w.emit("session.execution.succeeded", { sessionID: OWN }, 4)
   assert.equal((await w.bell.nth("ask-guard-stop", 3)).input.stop_hook_active, false)
 })
 
-test("a blocked board check re-prompts too", async () => {
+test("stop_hook_active outlives a re-prompted turn that leaves a child running", async () => {
   await w.start()
-  w.set("out", "check", block("Move the target"))
+  await w.bell.nth("session-state")
+  w.set("out", "ask-guard-stop", block("File an ask"))
+  const prompted = w.nextPrompt()
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 1)
+  await prompted
+  await w.inbox("File an ask") // ours
+  await w.emit("session.execution.started", { sessionID: OWN }, 2)
+  await w.child()
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 3) // no guard: the child runs
+  await w.emit("session.execution.started", { sessionID: OWN }, 4) // the child's result
+  await w.emit("session.execution.succeeded", { sessionID: CHILD }, 1)
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 5)
+  assert.equal((await w.bell.nth("ask-guard-stop", 2)).input.stop_hook_active, true)
+})
+
+test("the owner's own message ends stop_hook_active", async () => {
+  await w.start()
+  w.set("out", "ask-guard-stop", block("File an ask"))
+  const prompted = w.nextPrompt()
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 1)
+  await prompted
+  await w.inbox("File an ask")
+  await w.emit("session.execution.started", { sessionID: OWN }, 2)
+  await w.emit("session.execution.interrupted", { sessionID: OWN, reason: "user" }, 3)
+  await w.inbox("do something else")
+  await w.emit("session.execution.started", { sessionID: OWN }, 4)
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 5)
+  assert.equal((await w.bell.nth("ask-guard-stop", 2)).input.stop_hook_active, false)
+})
+
+test("last_assistant_message is every text block of the last message", async () => {
+  await w.start()
+  await w.text("msg_1", 0, "an earlier step")
+  await w.text("msg_2", 0, "Which one?")
+  await w.text("msg_2", 1, "A or B")
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 1)
+  assert.equal((await w.bell.nth("ask-guard-stop")).input.last_assistant_message, "Which one?\n\nA or B")
+  await w.emit("session.execution.started", { sessionID: OWN }, 2)
+  await w.text("msg_3", 0, "x".repeat(70_000))
+  await w.text("msg_3", 1, "end")
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 3)
+  const long = (await w.bell.nth("ask-guard-stop", 2)).input.last_assistant_message
+  assert.equal(long.length, 64 * 1024)
+  assert.ok(long.endsWith("x\n\nend"))
+})
+
+test("a stop guard that passes sends no idle; one that did not complete does", async () => {
+  await w.start()
+  await w.bell.nth("session-state")
+  const end = async (n: number) => {
+    await w.emit("session.execution.succeeded", { sessionID: OWN }, n)
+    await w.bell.nth("ask-guard-stop", n)
+  }
+  await end(1)
+  await w.clock.drained()
+  w.set("out", "ask-guard-stop", "garbage")
+  await end(2) // exit 0: the handler ran to its end
+  await w.clock.drained()
+  assert.equal(w.states().length, 1)
+
+  w.set("code", "ask-guard-stop", "1")
+  await end(3)
+  await w.bell.nth("session-state", 2)
+  await w.clock.drained()
+  w.unset("code", "ask-guard-stop")
+  w.set("hold", "ask-guard-stop")
+  await end(4)
+  w.clock.advance(30_000)
+  await w.bell.nth("session-state", 3)
+  assert.deepEqual(w.states().slice(1), Array(2).fill(["session.execution.succeeded", "idle"]))
+})
+
+test("the stop guard refuses by exit code 2: re-prompt, no idle", async () => {
+  await w.start()
+  w.set("code", "ask-guard-stop", "2")
+  w.set("err", "ask-guard-stop", "Move the target")
   const prompted = w.nextPrompt()
   await w.emit("session.execution.failed", { sessionID: OWN, error: { type: "x" } }, 1)
   assert.equal((await prompted).text, "Move the target")
+  await w.clock.drained()
+  assert.equal(w.states().length, 1) // hello
+})
+
+test("the stop guard cannot start: idle is still tried", async () => {
+  const module = join(w.root, "spawn.mjs")
+  fs.writeFileSync(module, `import { spawn as real } from "node:child_process"
+export function spawn(bin, args, options) {
+  if (args.at(-1) === "ask-guard-stop") throw new Error("no more processes")
+  return real(bin, args, options)
+}
+`)
+  await w.start(undefined, undefined, module)
+  await w.bell.nth("session-state")
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 1)
+  await w.bell.nth("session-state", 2)
+  assert.deepEqual(w.states()[1], ["session.execution.succeeded", "idle"])
 })
 
 test("ask guard re-prompt fails: the turn ends unguarded and the decision is logged", async () => {
@@ -459,9 +652,9 @@ test("a new turn stops the guards of the last one and never gets their re-prompt
   const gone = w.gone()
   await w.emit("session.execution.started", { sessionID: OWN }, 2)
   await gone
-  await w.bell.nth("session-state", 3)
-  assert.deepEqual(w.states().at(-1), ["session.execution.started", "working"])
-  assert.equal(w.bell.of("check").length, 0)
+  await w.bell.nth("session-state", 2)
+  await w.clock.drained()
+  assert.deepEqual(w.states().map((s) => s[1]), [undefined, "working"]) // and no idle
   assert.deepEqual(w.prompts, [])
 })
 
@@ -483,10 +676,8 @@ test("idle with running child: working and no guards until the child ends", asyn
   await w.bell.nth("session-state", 2)
   assert.deepEqual(w.states()[1], ["session.execution.succeeded", "working"])
   await w.emit("session.execution.succeeded", { sessionID: CHILD }, 9)
-  await w.bell.nth("check")
-  assert.deepEqual(w.states()[2], ["session.execution.succeeded", "idle"])
-  // The guards ran after the idle that followed the child, not before it.
-  assert.deepEqual(w.bell.calls.map((c) => c.hook), ["session-state", "session-state", "session-state", "ask-guard-stop", "check"])
+  await w.bell.nth("ask-guard-stop")
+  assert.deepEqual(w.bell.calls.map((c) => c.hook), ["session-state", "session-state", "ask-guard-stop"])
   // A child's events are not in the session's own log.
   assert.deepEqual(w.lines("events.jsonl").map((l) => JSON.parse(l).data.sessionID), [OWN])
 })
@@ -502,8 +693,7 @@ test("child failed or deleted releases the parent; a grandchild holds it", async
   await w.clock.drained()
   assert.equal(w.clock.hooks, before)
   await w.emit("session.deleted", { sessionID: "ses_grand" }, 3)
-  await w.bell.nth("check")
-  assert.deepEqual(w.states().at(-1), ["session.execution.succeeded", "idle"])
+  await w.bell.nth("ask-guard-stop")
 })
 
 test("a child known only from the subagent tool's result counts", async () => {
@@ -529,7 +719,6 @@ test("child silent 10 min releases the parent; each of its events restarts the w
   assert.equal(w.clock.hooks, before)
   w.clock.advance(MINUTE)
   await w.bell.nth("ask-guard-stop")
-  assert.deepEqual(w.states().at(-1), ["session.execution.succeeded", "idle"])
 })
 
 test("child with an open tool call silent 30 min stays running", async () => {
@@ -547,10 +736,9 @@ test("child with an open tool call silent 30 min stays running", async () => {
   await w.after(CHILD, "call_9")
   w.clock.advance(9 * MINUTE)
   await w.clock.drained()
-  assert.equal(w.clock.hooks, before + 1) // outside-touch
+  assert.equal(w.clock.hooks, before)
   w.clock.advance(MINUTE)
-  await w.bell.nth("check")
-  assert.deepEqual(w.states().map((s) => s[1]), [undefined, "working", "idle"])
+  await w.bell.nth("ask-guard-stop")
 })
 
 test("a child's refused tool call is not left open", async () => {
@@ -562,46 +750,61 @@ test("a child's refused tool call is not left open", async () => {
   await w.bell.nth("session-state", 2)
   await w.clock.settled()
   w.clock.advance(10 * MINUTE)
-  await w.bell.nth("check")
+  await w.bell.nth("ask-guard-stop")
 })
 
 test("child asks permission -> parent row shows the wait, reply -> working", async () => {
   await w.start()
   await w.bell.nth("session-state")
   await w.child()
-  w.hold("permission-wait")
   await w.emit("permission.asked", { id: "per_1", sessionID: CHILD, action: "shell", resources: ["ls"] })
-  const wait = await w.bell.nth("permission-wait")
-  const gone = w.gone()
-  assert.equal(wait.input.session_id, OWN)
-  assert.equal(wait.input.payload.sessionID, CHILD)
-  // The parent's idle must not paint over the wait, and the wait has no limit.
+  const wait = await w.bell.nth("session-state", 2)
+  assert.deepEqual(wait.input, { event: "permission.asked", session_id: OWN, cwd: "/work", state: "approval",
+    payload: { id: "per_1", sessionID: CHILD, action: "shell", resources: ["ls"] } })
+  // The parent's end must not paint over the wait, and the wait has no limit.
   await w.clock.drained()
   await w.emit("session.execution.succeeded", { sessionID: OWN }, 5)
   w.clock.advance(24 * 60 * MINUTE)
   await w.clock.drained()
-  assert.equal(w.clock.hooks, 1) // hello only
+  assert.equal(w.clock.hooks, 2)
   await w.emit("permission.replied", { sessionID: CHILD, requestID: "per_1", reply: "once" })
-  await gone
-  await w.bell.nth("session-state", 2)
-  assert.deepEqual(w.states()[1], ["permission.replied", "working"])
+  await w.bell.nth("session-state", 3)
+  assert.deepEqual(w.states()[2], ["permission.replied", "working"])
   assert.equal(w.bell.of("ask-guard-stop").length, 0)
 })
 
-test("the next state waits for a closing permission wait, killed after 2 s if it ignores SIGTERM", async () => {
+test("the asking child ends without a reply: working, or the parent's stop guard", async () => {
   await w.start()
-  w.hold("permission-wait")
-  w.set("deaf", "permission-wait")
-  await w.emit("permission.asked", { id: "per_1", sessionID: OWN })
-  await w.bell.nth("permission-wait")
-  const gone = w.gone()
-  await w.emit("permission.replied", { sessionID: OWN, requestID: "per_1" })
-  await w.clock.drained()
-  assert.equal(w.clock.hooks, 1) // hello only
-  w.clock.advance(2_000)
-  await gone
+  await w.bell.nth("session-state")
+  await w.child()
+  await w.emit("permission.asked", { id: "per_1", sessionID: CHILD })
   await w.bell.nth("session-state", 2)
-  assert.deepEqual(w.states()[1], ["permission.replied", "working"])
+  await w.emit("session.execution.failed", { sessionID: CHILD, error: {} }, 1)
+  await w.bell.nth("session-state", 3)
+  assert.deepEqual(w.states()[2], ["session.execution.failed", "working"]) // the parent still runs
+
+  await w.emit("session.execution.started", { sessionID: CHILD }, 2)
+  await w.emit("permission.asked", { id: "per_2", sessionID: CHILD })
+  await w.bell.nth("session-state", 4)
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 5)
+  await w.emit("session.execution.failed", { sessionID: CHILD, error: {} }, 3)
+  await w.bell.nth("ask-guard-stop")
+  assert.equal(w.states().length, 4)
+})
+
+test("a child that asks after the parent's guard passed: the guard runs again when it ends", async () => {
+  await w.start()
+  await w.child()
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 5)
+  await w.bell.nth("session-state", 2)
+  await w.clock.drained()
+  w.clock.advance(10 * MINUTE) // the silent child is given up
+  await w.bell.nth("ask-guard-stop")
+  await w.clock.drained()
+  await w.emit("permission.asked", { id: "per_1", sessionID: CHILD })
+  await w.bell.nth("session-state", 3)
+  await w.emit("session.execution.failed", { sessionID: CHILD, error: {} }, 3)
+  await w.bell.nth("ask-guard-stop", 2)
 })
 
 test("states that pile up behind a slow hook are sent as the last one", async () => {
@@ -616,41 +819,103 @@ test("states that pile up behind a slow hook are sent as the last one", async ()
   assert.equal(w.clock.hooks, 2)
 })
 
+test("an approval not sent yet gives way to the reply, and replaces a working", async () => {
+  w.set("hold", "session-state")
+  await w.start()
+  await w.bell.nth("session-state") // hello hangs
+  await w.emit("permission.asked", { id: "per_1", sessionID: OWN })
+  await w.emit("permission.replied", { sessionID: OWN, requestID: "per_1" })
+  w.clock.advance(5_000)
+  assert.equal((await w.bell.nth("session-state", 2)).input.state, "working")
+  await w.emit("session.execution.started", { sessionID: OWN }, 1)
+  await w.emit("permission.asked", { id: "per_2", sessionID: OWN })
+  w.clock.advance(5_000)
+  assert.equal((await w.bell.nth("session-state", 3)).input.state, "approval")
+  assert.equal(w.clock.hooks, 3)
+})
+
 test("two permission waits: working only after the last reply", async () => {
   await w.start()
   await w.bell.nth("session-state")
-  w.set("hold", "permission-wait")
   await w.emit("permission.asked", { id: "per_1", sessionID: OWN })
-  await w.emit("permission.asked", { id: "per_2", sessionID: OWN })
-  await w.bell.nth("permission-wait", 2)
-  await w.emit("permission.replied", { sessionID: OWN, requestID: "per_1" })
-  await w.emit("permission.replied", { sessionID: OWN, requestID: "per_2" })
   await w.bell.nth("session-state", 2)
-  await w.emit("session.execution.succeeded", { sessionID: OWN }, 5)
-  await w.bell.nth("check")
-  assert.equal(w.states().length, 3)
+  await w.emit("permission.asked", { id: "per_2", sessionID: OWN })
+  await w.bell.nth("session-state", 3)
+  await w.emit("permission.replied", { sessionID: OWN, requestID: "per_1" })
+  await w.clock.drained()
+  assert.equal(w.clock.hooks, 3)
+  await w.emit("permission.replied", { sessionID: OWN, requestID: "per_2" })
+  await w.bell.nth("session-state", 4)
+  assert.deepEqual(w.states().map((s) => s[1]), [undefined, "approval", "approval", "working"])
 })
 
 test("a permission wait ends with its session's turn when no reply comes", async () => {
   await w.start()
-  w.hold("permission-wait")
+  await w.bell.nth("session-state")
   await w.emit("permission.asked", { id: "per_1", sessionID: OWN })
-  await w.bell.nth("permission-wait")
-  const gone = w.gone()
-  await w.emit("session.execution.interrupted", { sessionID: OWN, reason: "user" }, 5)
-  await gone
   await w.bell.nth("session-state", 2)
-  assert.deepEqual(w.states()[1], ["session.execution.interrupted", "idle"])
+  await w.emit("session.execution.interrupted", { sessionID: OWN, reason: "user" }, 5)
+  await w.bell.nth("session-state", 3)
+  assert.deepEqual(w.states()[2], ["session.execution.interrupted", "idle"])
 })
 
-test("dispose stops a permission wait", async () => {
+test("dispose stops a running hook", async () => {
   await w.start()
-  w.hold("permission-wait")
-  await w.emit("permission.asked", { id: "per_1", sessionID: OWN })
-  await w.bell.nth("permission-wait")
+  w.hold("ask-guard-stop")
+  await w.emit("session.execution.succeeded", { sessionID: OWN }, 1)
+  await w.bell.nth("ask-guard-stop")
   const gone = w.gone()
   w.dispose()
   await gone
+})
+
+test("the event stream ends or fails once: the plugin subscribes again", async () => {
+  await w.start()
+  await w.bell.nth("session-state")
+  for (const [n, over] of ["", "connection reset", "", "", "", "", ""].entries()) { // more than it tries in a row
+    await w.endStream(over)
+    await w.clock.armed(1_000)
+    assert.equal(w.subscriptions, n + 1)
+    await w.clock.drained() // the advance is for the retry alone
+    w.clock.advance(1_000)
+    await w.emit("session.execution.started", { sessionID: OWN }, n)
+    assert.equal(w.subscriptions, n + 2)
+    assert.equal(w.open, 1)
+  }
+  assert.equal(w.lines("events.jsonl").length, 7) // each event once
+  assert.deepEqual(w.lines("plugin.log"), [])
+})
+
+test("the event stream keeps failing: five tries, one log line, no more", async () => {
+  w.subscribeFails = true
+  await w.start()
+  for (let tries = 1; tries < 5; tries++) {
+    await w.clock.armed(1_000)
+    assert.equal(w.subscriptions, tries)
+    assert.deepEqual(w.lines("plugin.log"), [])
+    w.clock.advance(1_000)
+  }
+  await w.clock.drained()
+  assert.equal(w.subscriptions, 5)
+  assert.equal(w.lines("plugin.log").length, 1)
+  assert.match(w.lines("plugin.log")[0], /event stream.*no stream/)
+  w.clock.advance(60 * MINUTE)
+  await w.clock.drained()
+  assert.equal(w.subscriptions, 5)
+  await w.before() // the guards still work
+  await w.bell.nth("watchman-guard")
+})
+
+test("dispose between two tries: no new subscription", async () => {
+  await w.start()
+  await w.clock.settled()
+  await w.endStream()
+  await w.clock.armed(1_000)
+  w.dispose()
+  assert.equal([...w.clock.timers.values()].filter((t) => t.ms === 1_000).length, 0)
+  w.clock.advance(1_000)
+  await new Promise((r) => setImmediate(r))
+  assert.equal(w.subscriptions, 1)
 })
 
 test("another top-level session writes nothing on the row or in the log", async () => {
@@ -680,7 +945,7 @@ test("log write fails: hook calls go on, logged once", async () => {
   await w.emit("session.execution.started", { sessionID: OWN }, 1)
   await w.bell.nth("session-state", 2)
   await w.emit("session.execution.succeeded", { sessionID: OWN }, 2)
-  await w.bell.nth("check")
+  await w.bell.nth("ask-guard-stop")
   assert.equal(w.lines("plugin.log").length, 1)
   assert.match(w.lines("plugin.log")[0], /event log/)
   // Writable again: the next event is logged.
@@ -693,7 +958,7 @@ test("the whole session dir gone: hook calls still go out", async () => {
   await w.start()
   fs.rmSync(w.dir, { recursive: true })
   await w.emit("session.execution.succeeded", { sessionID: OWN }, 1)
-  await w.bell.nth("check")
+  await w.bell.nth("ask-guard-stop")
 })
 
 test("cap reached: one truncated line, no more appends, not even after a restart", async () => {

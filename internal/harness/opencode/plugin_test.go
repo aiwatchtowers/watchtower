@@ -19,6 +19,12 @@ const awkwardName = "it's \"q\" \\ $& ${x} `b`\n__WATCHTOWER_SESSION_ID__"
 func runPluginTests(t *testing.T, only string, env ...string) {
 	t.Helper()
 	script := filepath.Join("plugin", "plugin_test.ts")
+	// Read here so that the go test cache notices a change in them.
+	for _, input := range []string{script, filepath.Join("testdata", "l0", "L0-2-plugin-events.jsonl")} {
+		if _, err := os.ReadFile(input); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var args []string
 	bin, err := exec.LookPath("bun")
 	if err == nil {
@@ -61,8 +67,12 @@ func runPluginTests(t *testing.T, only string, env ...string) {
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("%s: %v\n%s", filepath.Base(bin), err, out.String())
 	}
-	if only != "" && !strings.Contains(out.String(), only) {
-		t.Fatalf("no test named %q ran:\n%s", only, out.String())
+	want := only
+	if want == "" {
+		want = "the plugin rendered by Go" // the last case of the file
+	}
+	if !strings.Contains(out.String(), want) {
+		t.Fatalf("no test named %q ran:\n%s", want, out.String())
 	}
 }
 
