@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 
 	acp "github.com/coder/acp-go-sdk"
 
@@ -36,6 +35,9 @@ type Session struct {
 // options, id to value; one the agent does not offer is an error, and so is
 // an http server for an agent that takes none. The model is set before the
 // other options, because it decides which of them exist.
+//
+// The agent keeps a session whose options failed, and there is no way to
+// drop it: after an error the caller closes the Conn.
 func (c *Conn) NewSession(ctx context.Context, cwd string, mcp []MCPServer, opts map[string]string) (*Session, error) {
 	servers, err := c.mcpServers(mcp)
 	if err != nil {
@@ -87,17 +89,13 @@ func (c *Conn) mcpServers(own []MCPServer) ([]acp.McpServer, error) {
 	return servers, nil
 }
 
-// addMCPSecrets hides everything of s that can carry a credential, whole and
-// in the parts an agent may quote alone ("Bearer x", "--key=x", "?key=x").
+// addMCPSecrets hides everything of s that can carry a credential.
 func (c *Conn) addMCPSecrets(s MCPServer) {
 	values := append([]string{s.URL}, s.Args...)
 	values = slices.AppendSeq(values, maps.Values(s.Env))
 	values = slices.AppendSeq(values, maps.Values(s.Headers))
 	for _, v := range values {
-		c.addSecret(v)
-		for _, part := range strings.FieldsFunc(v, func(r rune) bool { return strings.ContainsRune(" =&?", r) }) {
-			c.addSecret(part)
-		}
+		c.secrets.addValue(v)
 	}
 }
 
@@ -125,17 +123,18 @@ func (c *Conn) setOptions(ctx context.Context, id acp.SessionId, offered []acp.S
 			return err
 		}
 		var res acp.SetSessionConfigOptionResponse
-		if err := json.Unmarshal(raw, &res); err != nil {
+		if err := json.Unmarshal(raw, &res); err != nil || len(res.ConfigOptions) == 0 {
 			return c.badAnswer(acp.AgentMethodSessionSetConfigOption, raw)
 		}
 		offered = res.ConfigOptions
 	}
-	for _, o := range offered {
-		if o.Select == nil {
-			continue
+	for _, name := range slices.Sorted(maps.Keys(want)) {
+		o := nextOption(offered, map[string]string{name: want[name]})
+		if o == nil {
+			return capabilityError("the agent dropped the option %q", name)
 		}
-		if v, ok := want[string(o.Select.Id)]; ok && string(o.Select.CurrentValue) != v {
-			return valueError(o.Select, "did not take the value %q", v)
+		if string(o.CurrentValue) != want[name] {
+			return valueError(o, "did not take the value %q", want[name])
 		}
 	}
 	return nil

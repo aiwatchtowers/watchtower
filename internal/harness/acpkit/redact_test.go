@@ -1,0 +1,56 @@
+package acpkit
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestACPKitRedact(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env, value       string // where the secret came from
+		text             string
+		cutStart, cutEnd bool
+		want             string
+	}{
+		"header argument":            {value: "X-Api-Key:tok-123456", text: "key tok-123456 refused", want: "key [redacted] refused"},
+		"key=value argument":         {value: "--token=tok-123456", text: "tok-123456", want: "[redacted]"},
+		"bearer in the environment":  {env: "MY_TOKEN=Bearer tok-123456", text: "sent tok-123456", want: "sent [redacted]"},
+		"password in a URL":          {value: "https://user:hunter2x@host/mcp", text: "login hunter2x", want: "login [redacted]"},
+		"password in a plain env":    {env: "DATABASE_URL=postgres://app:hunter2x@db/main", text: "login hunter2x to db/main", want: "login [redacted] to db/main"},
+		"token as userinfo":          {env: "REMOTE=https://tok-123456@host/x", text: "tok-123456 at host/x", want: "[redacted] at host/x"},
+		"token in a URL path":        {value: "https://host.example/hook/tok-123456/mcp", text: "tok-123456", want: "[redacted]"},
+		"list":                       {value: "tok-123456,tok-654321", text: "tok-654321", want: "[redacted]"},
+		"printed decoded":            {value: "https://h/?k=tok%2F123456", text: "k is tok/123456.", want: "k is [redacted]."},
+		"printed encoded":            {env: "API_KEY=tok/123+456", text: "GET /?k=tok%2F123%2B456", want: "GET /?k=[redacted]"},
+		"printed as JSON":            {env: "API_KEY=a\"b<c>123", text: `{"k":"a\"b<c>123"}`, want: `{"k":"[redacted]"}`},
+		"printed as JSON for HTML":   {env: "API_KEY=a\"b<c>123", text: `{"k":"a\"b\u003cc\u003e123"}`, want: `{"k":"[redacted]"}`},
+		"credential file path":       {env: "SSH_AUTH_SOCK=/private/tmp/agent", text: "/private/var is full", want: "/private/var is full"},
+		"home, user, language, path": {env: "HOME=/home/someone", text: "/home/someone/x", want: "/home/someone/x"},
+		"cut at its end":             {env: "API_KEY=tok-123456", text: `{"k":"tok-12`, cutEnd: true, want: `{"k":"`},
+		"cut at its start":           {env: "API_KEY=tok-123456", text: "3456 refused", cutStart: true, want: " refused"},
+		"whole at a cut":             {env: "API_KEY=tok-123456", text: "tok-123456", cutEnd: true, want: ""},
+		"not cut":                    {env: "API_KEY=tok-123456", text: "a tok", want: "a tok"},
+		"short values stay":          {value: "--port=1234", text: "port 1234", want: "port 1234"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var r redactor
+			r.addEnv(tc.env)
+			r.addValue(tc.value)
+			if got := r.redact(tc.text, tc.cutStart, tc.cutEnd); got != tc.want {
+				t.Errorf("redact(%q) = %q, want %q", tc.text, got, tc.want)
+			}
+		})
+	}
+}
+
+// A clipped stderr shows no rest of the secret its kept part starts in.
+func TestACPKitClippedStderr(t *testing.T) {
+	var r redactor
+	r.addEnv("API_KEY=" + secret)
+	var out tail
+	_, _ = out.Write([]byte(secret + strings.Repeat(".", keptText-5))) // no newline: 5 bytes of it are kept
+	r.addEnv("OTHER_KEY=" + strings.Repeat(".", 64))                   // shrinks the rest, so that the start is shown
+	if got := out.text(&r); strings.Contains(got, "value") || strings.HasPrefix(got, secret[len(secret)-5:]) {
+		t.Errorf("text = %.40q", got)
+	}
+}

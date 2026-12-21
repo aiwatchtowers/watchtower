@@ -1,6 +1,7 @@
 package acpkit
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -98,6 +99,14 @@ func TestACPKitOptions(t *testing.T) {
 			}
 		}
 	})
+	for _, answer := range []string{"noanswer", "nulloptions", "nooptions"} {
+		t.Run(answer, func(t *testing.T) {
+			w := newWatch(t)
+			_, err := start(t, w, answer).NewSession(t.Context(), "/", nil, map[string]string{"mode": "plan"})
+			wantCategory(t, err, providers.Transport)
+			wantText(t, err, "session/set_config_option")
+		})
+	}
 	for name, tc := range map[string]struct {
 		scenario string
 		opts     map[string]string
@@ -108,6 +117,7 @@ func TestACPKitOptions(t *testing.T) {
 		"option of another model":   {"ok", map[string]string{"model": "small", "effort": "high"}, providers.Capability, []string{`"effort"`}},
 		"unknown value":             {"ok", map[string]string{"mode": "yolo"}, providers.Capability, []string{`"mode"`, `"yolo"`}},
 		"unknown model":             {"ok", map[string]string{"model": "huge"}, providers.Model, []string{`"huge"`}},
+		"option gone at the end":    {"dropsmode", map[string]string{"mode": "plan", "model": "big", "effort": "high"}, providers.Capability, []string{`"mode"`}},
 		"value the agent let slide": {"stuckoptions", map[string]string{"model": "big"}, providers.Model, []string{"did not take", `"big"`}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -117,4 +127,48 @@ func TestACPKitOptions(t *testing.T) {
 			wantText(t, err, tc.text...)
 		})
 	}
+}
+
+// The options as a real agent offers them: request n is answered with the
+// captured answer to request n.
+func TestACPKitOptionsOnCapture(t *testing.T) {
+	path, err := filepath.Abs("../opencode/testdata/l0/L0-1-acp-bogus-key-auth-error.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const model = "anthropic/claude-sonnet-5-5" // what the capture switched to
+	newSession := func(t *testing.T, opts map[string]string) ([]string, error) {
+		w := newWatch(t)
+		s := w.spec("replay")
+		s.Env = append(s.Env, envReplay+"="+path)
+		c, err := Start(t.Context(), s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.NewSession(t.Context(), "/", nil, opts)
+		_ = c.Close()
+		var set []string
+		for line := range w.lines {
+			if strings.Contains(line, "set_config_option") {
+				set = append(set, line)
+			}
+		}
+		return set, err
+	}
+	t.Run("model", func(t *testing.T) {
+		set, err := newSession(t, map[string]string{"model": model})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(set) != 1 || !strings.Contains(set[0], `"value":"`+model+`"`) {
+			t.Errorf("options set: %q", set)
+		}
+	})
+	t.Run("unknown model", func(t *testing.T) {
+		set, err := newSession(t, map[string]string{"model": "nobody/nothing"})
+		wantCategory(t, err, providers.Model)
+		if len(set) != 0 {
+			t.Errorf("options set: %q", set)
+		}
+	})
 }

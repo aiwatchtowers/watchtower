@@ -21,6 +21,7 @@ import (
 const (
 	envScenario = "ACPKIT_FAKE_AGENT"
 	envFIFO     = "ACPKIT_TEST_FIFO"
+	envReplay   = "ACPKIT_TEST_REPLAY" // a capture to answer from
 	envSecret   = "ACPKIT_TEST_TOKEN"
 	secret      = `s3cret-"env"-value`
 )
@@ -33,6 +34,8 @@ func TestMain(m *testing.M) {
 		runGrandchild()
 	case "parent":
 		runParent()
+	case "replay":
+		runReplay()
 	default:
 		runAgent(s)
 	}
@@ -93,11 +96,15 @@ func runParent() {
 	outlive()
 }
 
+// burst is more updates than the SDK queues before it gives up (1024).
+const burst = 5000
+
 type fakeAgent struct {
 	scenario string
 	in       *bufio.Reader
 	fifo     *os.File
 	mode     string
+	dropped  bool // mode is not offered any more
 	model    string
 	effort   string
 }
@@ -107,6 +114,26 @@ func (a *fakeAgent) has(what string) bool {
 }
 
 func (a *fakeAgent) send(format string, args ...any) { fmt.Printf(format+"\n", args...) }
+
+// runReplay answers request n with the captured answer to request n.
+func runReplay() {
+	capture, err := os.ReadFile(os.Getenv(envReplay))
+	if err != nil {
+		panic(err)
+	}
+	a := &fakeAgent{in: bufio.NewReader(os.Stdin), fifo: report()}
+	for {
+		m := a.receive()
+		if m.Method == "" || m.ID == nil {
+			continue
+		}
+		for line := range strings.Lines(string(capture)) {
+			if strings.HasPrefix(line, `{"jsonrpc":"2.0","id":`+string(m.ID)+`,`) {
+				a.send("%s", strings.TrimSpace(line))
+			}
+		}
+	}
+}
 
 type inbound struct {
 	ID     json.RawMessage `json:"id"`
@@ -140,6 +167,9 @@ func (a *fakeAgent) options() string {
 			id, id, category, current, strings.Join(list, ","))
 	}
 	all := []string{sel("mode", "mode", a.mode, "build", "plan"), sel("model", "model", a.model, "small", "big")}
+	if a.dropped {
+		all = all[1:]
+	}
 	if a.model == "big" { // only the big model thinks
 		all = append(all, sel("effort", "thought_level", a.effort, "low", "high"))
 	}
@@ -164,6 +194,17 @@ func runAgent(scenario string) {
 		case "session/new":
 			a.newSession(m)
 		case "session/set_config_option":
+			for name, options := range map[string]string{"noanswer": `{}`, "nulloptions": `{"configOptions":null}`, "nooptions": `{"configOptions":[]}`} {
+				if a.has(name) {
+					a.send(`{"jsonrpc":"2.0","id":%s,"result":%s}`, m.ID, options)
+				}
+			}
+			if a.has("noanswer") || a.has("nulloptions") || a.has("nooptions") {
+				continue
+			}
+			if a.has("dropsmode") && m.Params.ConfigID == "effort" {
+				a.dropped = true
+			}
 			if a.has("stuckoptions") {
 				a.send(`{"jsonrpc":"2.0","id":%s,"result":{"configOptions":%s}}`, m.ID, a.options())
 				continue
@@ -195,7 +236,7 @@ func (a *fakeAgent) initialize(m inbound) {
 		fmt.Fprintln(os.Stderr, "cannot read my config")
 		os.Exit(7)
 	case a.has("cutoff"):
-		fmt.Print(`{"jsonrpc":"2.0","id":`)
+		fmt.Print(`{"jsonrpc":"2.0","id":` + os.Getenv(envSecret)[:8])
 		os.Exit(7)
 	case a.has("silent"):
 	case a.has("endless"):
@@ -217,6 +258,23 @@ func (a *fakeAgent) initialize(m inbound) {
 
 func (a *fakeAgent) newSession(m inbound) {
 	switch {
+	case a.has("lastanswer"), a.has("lasterror"):
+		answer := `"result":{"sessionId":"s"}`
+		if a.has("lasterror") {
+			answer = `"error":{"code":-32603,"message":"database is locked"}`
+		}
+		a.send(`{"jsonrpc":"2.0","method":"session/update","params":{"n":0}}`)
+		a.send(`{"jsonrpc":"2.0","id":%s,%s}`, m.ID, answer)
+		os.Exit(3)
+	case a.has("oddid"):
+		a.send(`{"jsonrpc":"2.0","id":{"n":%s},"result":{"sessionId":"s"}}`, m.ID)
+		return
+	case a.has("boolid"):
+		a.send(`{"jsonrpc":"2.0","id":true,"result":{"sessionId":"s"}}`)
+		return
+	case a.has("nullid"):
+		a.send(`{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}`)
+		return
 	case a.has("dies"):
 		os.Exit(3)
 	case a.has("silentsession"):
@@ -243,8 +301,8 @@ func (a *fakeAgent) newSession(m inbound) {
 		a.send(ask, 904, "")
 		a.receive()
 	case a.has("burst"):
-		for range 5000 {
-			a.send(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"x"}}}}`)
+		for n := range burst {
+			a.send(`{"jsonrpc":"2.0","method":"session/update","params":{"n":%d}}`, n)
 			a.send(`{"jsonrpc":"2.0","method":"_vendor/news","params":{}}`)
 		}
 	}

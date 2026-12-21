@@ -3,6 +3,7 @@ package acpkit
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -233,6 +234,9 @@ func TestACPKitBadProtocol(t *testing.T) {
 			if n := len(err.Error()); n > 2*shownText {
 				t.Errorf("error text of %d bytes", n)
 			}
+			if strings.Contains(err.Error(), secret[:8]) {
+				t.Errorf("error %q shows a part of the secret", err)
+			}
 			// One initialize and nothing else: no retry, no authenticate.
 			got := 0
 			for _, line := range w.gone() {
@@ -355,11 +359,119 @@ func TestACPKitUpdatesAreHeldBack(t *testing.T) {
 	}
 }
 
-// More updates than the SDK queues must slow the agent down, not cut it off.
+// More updates than the SDK queues slow the agent down: while the first one
+// is held every slot fills and the connection stays, and then all of them
+// come, in order.
 func TestACPKitUpdateBurst(t *testing.T) {
 	w := newWatch(t)
-	if _, err := start(t, w, "burst").NewSession(t.Context(), "/", nil, nil); err != nil {
+	s := w.spec("burst")
+	c := newConn(s)
+	var got []int
+	c.onUpdate = func(params json.RawMessage) {
+		var p struct {
+			N int `json:"n"`
+		}
+		if err := json.Unmarshal(params, &p); err != nil {
+			t.Error(err)
+		}
+		if p.N == 0 {
+			for len(c.slots) < cap(c.slots) { // the pump is about to wait
+				select {
+				case <-c.rpc.Done():
+					t.Error("the SDK gave the connection up")
+					return
+				default:
+					runtime.Gosched()
+				}
+			}
+		}
+		got = append(got, p.N)
+	}
+	if err := c.run(t.Context(), s); err != nil {
 		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	if _, err := c.NewSession(t.Context(), "/", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	for i, n := range got {
+		if i != n {
+			t.Fatalf("update %d came as number %d", n, i)
+		}
+	}
+	if len(got) != burst {
+		t.Errorf("%d updates, want %d", len(got), burst)
+	}
+}
+
+// The agent's last answer counts although it exits right behind it. The
+// update before the answer is held until the agent is gone, so the SDK
+// always reports the lost connection and never the answer.
+func TestACPKitAnswerThenExit(t *testing.T) {
+	newSession := func(t *testing.T, scenario string) error {
+		w := newWatch(t)
+		s := w.spec(scenario)
+		c := newConn(s)
+		returned := make(chan struct{})
+		c.onUpdate = func(json.RawMessage) { <-returned }
+		if err := c.run(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		_, err := c.NewSession(t.Context(), "/", nil, nil)
+		close(returned)
+		_ = c.Close()
+		w.gone()
+		return err
+	}
+	t.Run("error", func(t *testing.T) {
+		var rpcErr *RPCError
+		if err := newSession(t, "lasterror"); !errors.As(err, &rpcErr) || rpcErr.Message != "database is locked" {
+			t.Errorf("error = %v, want the agent's own", err)
+		}
+	})
+	t.Run("result", func(t *testing.T) {
+		if err := newSession(t, "lastanswer"); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// A response nobody can be waiting for by that id is a broken agent.
+func TestACPKitBadResponseID(t *testing.T) {
+	for _, scenario := range []string{"oddid", "boolid", "nullid"} {
+		t.Run(scenario, func(t *testing.T) {
+			w := newWatch(t)
+			_, err := start(t, w, scenario).NewSession(t.Context(), "/", nil, nil)
+			wantCategory(t, err, providers.Transport)
+			wantText(t, err, "bad JSON-RPC")
+			w.gone()
+		})
+	}
+}
+
+// The group id is the leader's pid: once that is reaped the id can belong to
+// somebody else.
+func TestACPKitSignalsBeforeReaping(t *testing.T) {
+	w := newWatch(t)
+	s := w.spec("child+dies")
+	c := newConn(s)
+	kill, signalled := c.signalGroup, false
+	c.signalGroup = func(pid int) {
+		signalled = true
+		if c.state != nil {
+			t.Error("the group was signalled after its leader was reaped")
+		}
+		kill(pid)
+	}
+	if err := c.run(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.NewSession(t.Context(), "/", nil, nil)
+	wantText(t, err, "exit status 3")
+	w.gone()
+	if !signalled {
+		t.Error("the group was not signalled")
 	}
 }
 

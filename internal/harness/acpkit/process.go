@@ -15,7 +15,6 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
-	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -35,10 +34,10 @@ const (
 	// the connection without the text.
 	maxLine = 8 << 20
 
-	// maxQueuedUpdates keeps the updates waiting for their handler under the
-	// 1024 at which the SDK gives the connection up: a burst waits in the
-	// agent's stdout pipe instead.
-	maxQueuedUpdates = 512
+	// maxQueuedUpdates bounds the updates in memory (each up to maxLine) that
+	// wait for their handler; the rest of a burst waits in the agent's stdout
+	// pipe. The SDK gives the connection up at 1024.
+	maxQueuedUpdates = 64
 
 	// Agent text in an error: what is kept of stderr, and what is shown of
 	// any text once the secrets are out.
@@ -49,7 +48,10 @@ const (
 // ErrClosed is what a call on a closed Conn returns.
 var ErrClosed = errors.New("acp: connection closed")
 
-var errExited = errors.New("acp agent exited")
+var (
+	errExited  = errors.New("acp agent exited")
+	errDropped = errors.New("the acp connection broke off")
+)
 
 // Spec is how to run one agent process.
 type Spec struct {
@@ -108,38 +110,68 @@ type Conn struct {
 	mcp    []MCPServer
 	http   bool // the agent takes http MCP servers
 
+	onUpdate    func(params json.RawMessage) // one session/update, in order
+	signalGroup func(pid int)
+
 	ending chan struct{} // the connection is over; the agent may still run
 	kill   chan struct{} // the agent must not be waited for
 	done   chan struct{} // everything is gone; reason and state are final
 	state  *os.ProcessState
 
-	mu      sync.Mutex
-	reason  error // the first one wins
-	secrets []string
+	secrets redactor
+
+	sending chan *pending // the call whose request is written next
+
+	mu     sync.Mutex
+	reason error               // the first one wins
+	asked  map[string]*pending // by request id, until the answer comes
 }
 
-// Start runs the agent and shakes hands. ctx is the life of the process, not
-// only of the handshake: its end closes the Conn.
+// pending is a call in flight. The pump leaves the answer here before the
+// SDK sees it: when the agent exits right behind its answer, the SDK may
+// report the lost connection instead.
+type pending struct{ answer *message }
+
+// Start runs the agent and shakes hands. ctx is the whole life of the
+// process, not only of the handshake: its end closes the Conn. Nothing else
+// bounds the handshake, so a caller that will not wait for a silent agent
+// cancels ctx.
 func Start(ctx context.Context, s Spec) (*Conn, error) {
-	if len(s.Argv) == 0 {
-		return nil, errors.New("acp: no agent command")
-	}
-	if err := ctx.Err(); err != nil {
+	c := newConn(s)
+	if err := c.run(ctx, s); err != nil {
 		return nil, err
 	}
+	return c, nil
+}
+
+func newConn(s Spec) *Conn {
 	c := &Conn{
-		grace:  s.Grace,
-		mcp:    s.MCPServers,
-		slots:  make(chan struct{}, maxQueuedUpdates),
-		ending: make(chan struct{}),
-		kill:   make(chan struct{}),
-		done:   make(chan struct{}),
+		grace:       s.Grace,
+		mcp:         s.MCPServers,
+		sending:     make(chan *pending, 1),
+		asked:       map[string]*pending{},
+		slots:       make(chan struct{}, maxQueuedUpdates),
+		ending:      make(chan struct{}),
+		kill:        make(chan struct{}),
+		done:        make(chan struct{}),
+		onUpdate:    func(json.RawMessage) {},
+		signalGroup: func(pid int) { _ = syscall.Kill(-pid, syscall.SIGKILL) }, // ESRCH: nobody left
 	}
 	if c.grace <= 0 {
 		c.grace = defaultGrace
 	}
+	return c
+}
+
+func (c *Conn) run(ctx context.Context, s Spec) error {
+	if len(s.Argv) == 0 {
+		return errors.New("acp: no agent command")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := c.spawn(s); err != nil {
-		return nil, fmt.Errorf("starting the acp agent: %w", err)
+		return fmt.Errorf("starting the acp agent: %w", err)
 	}
 
 	toSDK, fromAgent := io.Pipe()
@@ -147,6 +179,10 @@ func Start(ctx context.Context, s Spec) (*Conn, error) {
 	c.rpc.SetLogger(slog.New(slog.DiscardHandler)) // it logs raw agent lines
 	var readers sync.WaitGroup
 	readers.Go(func() { c.pump(fromAgent) })
+	go func() { // should the SDK give up by itself, the pump must not wait for it
+		<-c.rpc.Done()
+		_ = toSDK.Close()
+	}()
 	readers.Go(func() { _, _ = io.Copy(&c.errOut, c.stderr) })
 	unwatch := context.AfterFunc(ctx, func() { c.stop(fmt.Errorf("acp agent stopped: %w", ctx.Err())) })
 	go func() {
@@ -157,9 +193,9 @@ func Start(ctx context.Context, s Spec) (*Conn, error) {
 
 	if err := c.initialize(ctx); err != nil {
 		_ = c.Close()
-		return nil, err
+		return err
 	}
-	return c, nil
+	return nil
 }
 
 // spawn starts the agent as the leader of its own process group. The pipes
@@ -169,8 +205,7 @@ func (c *Conn) spawn(s Spec) error {
 	c.cmd.Env, c.cmd.Dir = s.Env, s.Dir
 	c.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	for _, kv := range c.cmd.Environ() {
-		_, v, _ := strings.Cut(kv, "=")
-		c.addSecret(v)
+		c.secrets.addEnv(kv)
 	}
 
 	var files []*os.File
@@ -264,7 +299,9 @@ func closeOnce(ch chan struct{}) {
 func (c *Conn) supervise(readers *sync.WaitGroup) {
 	exited := make(chan struct{})
 	go func() {
-		c.state, _ = c.cmd.Process.Wait()
+		if err := waitExit(c.cmd.Process.Pid); err != nil {
+			c.stop(fmt.Errorf("watching the acp agent: %w", err))
+		}
 		close(exited)
 	}()
 	select {
@@ -277,11 +314,11 @@ func (c *Conn) supervise(readers *sync.WaitGroup) {
 		case <-time.After(c.grace):
 		}
 	}
-	// The leader's pid is the group id. It stays taken while a child of the
-	// agent lives, so after the leader's own exit this reaches them too;
-	// with none left there is nobody to signal.
-	_ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGKILL)
+	// The leader's pid is the group id, and only the leader not being reaped
+	// yet keeps it from going to somebody else: signal first.
+	c.signalGroup(c.cmd.Process.Pid)
 	<-exited
+	c.state, _ = c.cmd.Process.Wait()
 	c.stdin.Close()
 
 	drained := make(chan struct{})
@@ -327,6 +364,8 @@ func parseMessage(line []byte) (message, error) {
 		return m, errors.New("neither id nor method")
 	case m.Method == "" && m.Result == nil && m.Error == nil:
 		return m, errors.New("neither result nor error")
+	case m.Method == "" && !strings.ContainsRune(`"-0123456789`, rune((*m.ID)[0])):
+		return m, errors.New("the response id is no number or string")
 	}
 	return m, nil
 }
@@ -339,18 +378,25 @@ func (c *Conn) pump(sdk *io.PipeWriter) {
 	for {
 		line, err := readLine(r)
 		if errors.Is(err, bufio.ErrTooLong) {
-			c.stop(fmt.Errorf("acp agent sent a line over %d MiB: %s", maxLine>>20, c.head(line)))
+			c.stop(fmt.Errorf("acp agent sent a line over %d MiB: %s", maxLine>>20, c.headOf(line, true)))
 			return
 		}
 		if len(bytes.TrimSpace(line)) > 0 {
 			m, bad := parseMessage(line)
 			switch {
 			case bad != nil && err != nil: // cut short by the exit
-				c.setReason(fmt.Errorf("%w in the middle of a line: %s", errExited, c.head(line)))
+				c.setReason(fmt.Errorf("%w in the middle of a line: %s", errExited, c.headOf(line, true)))
 			case bad != nil:
 				c.stop(fmt.Errorf("acp agent sent bad JSON-RPC (%w): %s", bad, c.head(line)))
 				return
+			case m.Method == "":
+				c.answered(m)
+				if _, err := sdk.Write(line); err != nil {
+					c.stop(errDropped)
+					return
+				}
 			case !c.forward(sdk, m, line):
+				c.stop(errDropped)
 				return
 			}
 		}
@@ -362,7 +408,18 @@ func (c *Conn) pump(sdk *io.PipeWriter) {
 	}
 }
 
-// forward gives one line to the SDK; false when the connection is over.
+// answered leaves a response with the call that waits for it.
+func (c *Conn) answered(m message) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if p := c.asked[string(*m.ID)]; p != nil {
+		p.answer = &m
+		delete(c.asked, string(*m.ID))
+	}
+}
+
+// forward gives one request or notification to the SDK; false when the
+// connection is over.
 func (c *Conn) forward(sdk *io.PipeWriter, m message, line []byte) bool {
 	if m.Method == acp.ClientMethodSessionUpdate {
 		select {
@@ -370,7 +427,7 @@ func (c *Conn) forward(sdk *io.PipeWriter, m message, line []byte) bool {
 		case <-c.kill:
 			return false
 		}
-	} else if m.Method != "" && m.ID == nil && m.Method != "$/cancel_request" {
+	} else if m.ID == nil && m.Method != "$/cancel_request" {
 		return true // a notification nobody handles
 	}
 	_, err := sdk.Write(line)
@@ -391,10 +448,18 @@ func readLine(r *bufio.Reader) ([]byte, error) {
 	}
 }
 
-// agentStdin is the agent's stdin for the SDK.
+// agentStdin is the agent's stdin for the SDK, which writes one message at a
+// time.
 type agentStdin struct{ c *Conn }
 
 func (w agentStdin) Write(p []byte) (int, error) {
+	if m := (message{}); json.Unmarshal(p, &m) == nil && m.Method != "" && m.ID != nil {
+		// A request: only call sends those, and it has left itself here.
+		call := <-w.c.sending
+		w.c.mu.Lock()
+		w.c.asked[string(*m.ID)] = call
+		w.c.mu.Unlock()
+	}
 	n, err := w.c.stdin.Write(p)
 	if err != nil {
 		w.c.leaving()
@@ -407,6 +472,7 @@ func (w agentStdin) Write(p []byte) (int, error) {
 func (c *Conn) handle(_ context.Context, method string, params json.RawMessage) (any, *acp.RequestError) {
 	switch method {
 	case acp.ClientMethodSessionUpdate:
+		c.onUpdate(params)
 		<-c.slots
 		return nil, nil
 	case acp.ClientMethodSessionRequestPermission:
@@ -433,45 +499,43 @@ func rejection(options []acp.PermissionOption) acp.RequestPermissionOutcome {
 // call sends one request and returns the raw result, ctx's error, the
 // agent's *RPCError, or why the connection ended.
 func (c *Conn) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	var raw json.RawMessage
-	var err error
-	answered := make(chan struct{})
+	encoded, err := json.Marshal(params) // here, so that every request in sending gets written
+	if err != nil {
+		return nil, fmt.Errorf("acp %s: %w", method, err)
+	}
+	var p pending
+	returned := make(chan struct{})
 	go func() {
-		raw, err = acp.SendRequest[json.RawMessage](c.rpc, ctx, method, params)
-		close(answered)
+		c.sending <- &p
+		_, err = acp.SendRequest[json.RawMessage](c.rpc, ctx, method, json.RawMessage(encoded))
+		close(returned)
 	}()
 	select {
-	case <-answered:
+	case <-returned:
 	case <-ctx.Done():
 		// The SDK returns at once, unless it is still writing to an agent
 		// that stopped reading. Half a line in the pipe ends the connection.
 		select {
-		case <-answered:
+		case <-returned:
 		case <-time.After(c.grace):
 			c.stop(errors.New("acp agent stopped reading its input"))
-			<-answered
+			<-returned
 		}
 	}
-	if err == nil {
-		return raw, nil
-	}
-	if ctx.Err() != nil {
+	if err != nil && ctx.Err() != nil {
 		return nil, fmt.Errorf("acp %s: %w", method, ctx.Err())
 	}
-	var rpcErr *acp.RequestError
-	if !errors.As(err, &rpcErr) {
-		return nil, fmt.Errorf("acp %s: %w", method, err)
+	c.mu.Lock()
+	answer := p.answer
+	c.mu.Unlock()
+	switch {
+	case answer == nil: // the SDK gives up only when the connection is over
+		return nil, c.failure()
+	case answer.Error != nil:
+		e := answer.Error
+		return nil, &RPCError{Code: e.Code, Message: e.Message, Data: e.Data, text: c.head([]byte(e.Message))}
 	}
-	// The SDK reports a lost connection as an internal error; any other code
-	// is the agent's answer, even when it exited right after.
-	if rpcErr.Code == acp.NewInternalError(nil).Code {
-		select {
-		case <-c.ending:
-			return nil, c.failure()
-		default:
-		}
-	}
-	return nil, &RPCError{Code: rpcErr.Code, Message: rpcErr.Message, Data: rpcErr.Data, text: c.head([]byte(rpcErr.Message))}
+	return answer.Result, nil
 }
 
 // failure waits for the end of the agent and says why it came.
@@ -486,7 +550,7 @@ func (c *Conn) failure() error {
 	if errors.Is(reason, errExited) {
 		reason = fmt.Errorf("%w (%s)", reason, c.state)
 	}
-	if out := c.errOut.text(c.redact); out != "" {
+	if out := c.errOut.text(&c.secrets); out != "" {
 		reason = fmt.Errorf("%w; stderr: %s", reason, out)
 	}
 	return transportError(reason)
@@ -499,42 +563,12 @@ func (c *Conn) badAnswer(method string, raw []byte) error {
 // transportError types err; the module that knows its id fills Provider.
 func transportError(err error) error { return providers.WithFailure("", providers.Transport, err) }
 
-// minSecret leaves short values ("1", "true") in the text: they hide
-// nothing and would tear every message apart.
-const minSecret = 6
-
-// addSecret keeps v out of every error text, also as JSON writes it.
-func (c *Conn) addSecret(v string) {
-	if len(v) < minSecret {
-		return
-	}
-	var quoted bytes.Buffer
-	enc := json.NewEncoder(&quoted)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(v)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, s := range []string{v, strings.Trim(strings.TrimSpace(quoted.String()), `"`)} {
-		if !slices.Contains(c.secrets, s) {
-			c.secrets = append(c.secrets, s)
-		}
-	}
-	// Longest first: a secret inside another must not leave its rest.
-	slices.SortStableFunc(c.secrets, func(a, b string) int { return len(b) - len(a) })
-}
-
-func (c *Conn) redact(s string) string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, v := range c.secrets {
-		s = strings.ReplaceAll(s, v, "[redacted]")
-	}
-	return s
-}
-
 // head is the start of raw agent text, safe for an error.
-func (c *Conn) head(raw []byte) string {
-	s := c.redact(string(raw))
+func (c *Conn) head(raw []byte) string { return c.headOf(raw, false) }
+
+// headOf is head for text that may end inside a secret.
+func (c *Conn) headOf(raw []byte, cut bool) string {
+	s := c.secrets.redact(string(raw), false, cut)
 	return strings.ToValidUTF8(strings.TrimSpace(s[:min(len(s), shownText)]), "")
 }
 
@@ -555,15 +589,10 @@ func (t *tail) Write(p []byte) (int, error) {
 }
 
 // text is the end of what was written, safe for an error.
-func (t *tail) text(redact func(string) string) string {
+func (t *tail) text(secrets *redactor) string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	kept := string(t.buf)
-	if len(kept) == keptText { // its first line may start inside a secret
-		if _, rest, ok := strings.Cut(kept, "\n"); ok {
-			kept = rest
-		}
-	}
-	s := redact(kept)
+	// The agent can die in the middle of a line, too.
+	s := secrets.redact(string(t.buf), len(t.buf) == keptText, true)
 	return strings.ToValidUTF8(strings.TrimSpace(s[max(0, len(s)-shownText):]), "")
 }
