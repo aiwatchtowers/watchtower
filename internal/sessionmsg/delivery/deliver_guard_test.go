@@ -123,8 +123,9 @@ func TestPreClaimFailuresNeverTouchAClaimedRow(t *testing.T) {
 // PROJ-23 under the draft model (spec 2026-11-24-workchat-polish §6, ask
 // #1757), the deliverer's side: while the host answers held over the owner's
 // text (prompt_has_text) the message goes back to queued and is tried again on
-// the next tick; the first try the host does not hold delivers it, once; every
-// try asks the host to hold over text. The host's answers are scripted here
+// the next tick (unless the prompt read still finds the text:
+// TestHeldOverPromptTextWritesNothing); the first try the host does not hold
+// delivers it, once; every try asks the host to hold over text. The host's answers are scripted here
 // (standing in for a draft "ab" erased by two Backspaces): the draft model
 // itself — an erased draft answers no hold — is
 // sessionhost.TestPromptState_ReleaseRetriesHeld.
@@ -151,52 +152,70 @@ func TestProj23_ReleasedPromptDeliversOnNextTry(t *testing.T) {
 	}
 }
 
-// A message held over text in the prompt writes nothing while it waits: every
-// commit makes the hub re-read the phone's database slices (#3434). It goes
-// once the text is gone, and an unreadable prompt leaves the hold to Deliver.
+var heldOverText = handlers.DeliverResult{Outcome: handlers.DeliverHeld, Reason: sessionhost.HeldPromptHasText}
+
+// A message the host held over text in the prompt writes nothing while it
+// waits: every commit makes the hub re-read the phone's database slices
+// (#3434). It goes once the text is gone, and an unreadable prompt leaves the
+// hold to the host.
 func TestHeldOverPromptTextWritesNothing(t *testing.T) {
 	w := newWorld(t)
 	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
 	w.port.setRun(to, runStart, true)
 	w.port.prompt = func(context.Context) (bool, bool, error) { return true, true, nil }
+	w.port.outcomes = []handlers.DeliverResult{heldOverText, heldOverText}
 	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+	w.del.Tick(t.Context())
+	require.Len(t, w.port.deliveries(), 1, "the first try is the host's to answer")
+
 	_, err := w.d.ExecContext(t.Context(), `CREATE TEMP TABLE writes (id INTEGER);
 		CREATE TEMP TRIGGER count_writes AFTER UPDATE ON main.session_messages BEGIN INSERT INTO writes VALUES (NEW.id); END`)
 	require.NoError(t, err)
-	writes := func() (n int) {
-		require.NoError(t, w.d.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM temp.writes`).Scan(&n))
-		return n
-	}
-
 	for range 5 {
 		w.del.Tick(t.Context())
 	}
-	assert.Zero(t, writes(), "waiting writes nothing")
-	assert.Empty(t, w.port.deliveries())
+	var writes int
+	require.NoError(t, w.d.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM temp.writes`).Scan(&writes))
+	assert.Zero(t, writes, "waiting writes nothing")
+	assert.Len(t, w.port.deliveries(), 1)
 	assert.Equal(t, "queued", w.row(t, id).state)
 
 	w.port.prompt = func(context.Context) (bool, bool, error) { return false, false, context.DeadlineExceeded }
-	w.port.outcomes = []handlers.DeliverResult{{Outcome: handlers.DeliverHeld, Reason: sessionhost.HeldPromptHasText}}
 	w.del.Tick(t.Context())
-	require.Len(t, w.port.deliveries(), 1, "an unknown prompt is left to the host")
+	require.Len(t, w.port.deliveries(), 2, "an unknown prompt is left to the host")
 	assert.Equal(t, "queued", w.row(t, id).state)
 
 	w.port.prompt = func(context.Context) (bool, bool, error) { return false, true, nil }
 	w.del.Tick(t.Context())
 	assert.Equal(t, "delivered", w.row(t, id).state)
-	assert.Len(t, w.port.deliveries(), 2)
+	assert.Len(t, w.port.deliveries(), 3)
 }
 
-// A row held only by the read of the prompt still expires, naming the prompt.
+// A run that takes no paste fails its line at once, text in its prompt or
+// not: only the host knows, so the prompt read never replaces the first try.
+func TestPromptTextNeverHidesARunThatCannotType(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+	w.port.setRun(to, runStart, true)
+	w.port.prompt = func(context.Context) (bool, bool, error) { return true, true, nil }
+	w.port.outcomes = []handlers.DeliverResult{{Outcome: handlers.DeliverNoPasteMode}}
+	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+	w.del.Tick(t.Context())
+	assert.Equal(t, row{state: "failed", reason: sessionmsg.ReasonCannotType}, w.row(t, id))
+}
+
+// A row waiting on the prompt read still expires, naming the prompt.
 func TestHeldByThePromptReadExpiresAsPromptNotCleared(t *testing.T) {
 	w := newWorld(t)
 	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
 	w.port.setRun(to, runStart, true)
 	w.port.prompt = func(context.Context) (bool, bool, error) { return true, true, nil }
+	w.port.outcomes = []handlers.DeliverResult{heldOverText}
 	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+	w.del.Tick(t.Context())
 	w.del.Tick(t.Context())
 	w.now = sentAt.Add(HeldLifetime + time.Minute)
 	w.del.Tick(t.Context())
 	assert.Equal(t, row{state: "failed", reason: sessionmsg.ReasonPromptNotCleared}, w.row(t, id))
-	assert.Empty(t, w.port.deliveries())
+	assert.Len(t, w.port.deliveries(), 1)
 }
