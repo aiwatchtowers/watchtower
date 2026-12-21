@@ -7,7 +7,16 @@ An agent in a workbench session, or in the main AI Chat, can open web pages in a
 Some work needs a website: read an internal page, fill a form, check what an API shows. The agent browser does this while you watch, only on the sites you grant, and it reads pages as text first, so a step costs few tokens.
 
 ## How it works
-<!-- learn: none -->
+<!-- learn
+id: agent-browser-in-chat
+title: Let the chat use a website
+text: Ask the main chat to do something on a website; allow the site on its card and watch the **Browser** panel.
+area: assistant
+level: next
+kind: feature
+since: 0.35.0
+action: nav:chat
+-->
 
 Watchtower must be open: the browser lives in the app. If it is closed, the agent says "Open Watchtower and try again". Open the app and tell the agent to go on.
 
@@ -31,7 +40,7 @@ text: When an agent asks for sites, allow them; a browser panel opens beside the
 area: development
 level: power
 kind: feature
-since: next
+since: 0.35.0
 changed: The browser is now a panel inside Watchtower; no Node.js, Chrome or setup command.
 replaces: [agent-browser]
 -->

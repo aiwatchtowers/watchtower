@@ -22,7 +22,17 @@ text: A chat that needs approval is a card in the left panel; **Open** opens it,
 area: assistant
 level: next
 kind: tip
-since: next
+since: 0.35.0
+action: nav:chat
+-->
+<!-- learn
+id: helpers-read-work
+title: See what a chat's helper does
+text: While the chat answers on Claude, open the helpers list over the message box and click a helper to read its work.
+area: assistant
+level: next
+kind: feature
+since: 0.35.0
 action: nav:chat
 -->
 
