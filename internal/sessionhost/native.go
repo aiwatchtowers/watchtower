@@ -18,6 +18,11 @@ import (
 // memory only.
 const RunTokenEnv = "WATCHTOWER_RUN_TOKEN"
 
+// RunHostSocketEnv is the variable beside the token that names the socket of
+// the host that made it: the one host the run registers at. Not SocketEnv,
+// which would make every CLI call in the session choose this host.
+const RunHostSocketEnv = "WATCHTOWER_RUN_HOST_SOCKET"
+
 // FeatureNativeLine is the HelloOK feature of a host that sends a line
 // through a run's own input channel.
 const FeatureNativeLine = "native_line"
@@ -29,17 +34,21 @@ const (
 	ErrorUnknownRun = "unknown_run"
 	// ErrorBadRoute: not an address of the run's agent.
 	ErrorBadRoute = "bad_route"
+	// ErrorRouteRefused: Client.RegisterRoute's code for any other refusal.
+	ErrorRouteRefused = "host_refused"
 )
 
 // RegisterRouteMsg is the payload of RegisterRoute: the address of a run's
 // own input channel, sent by its SessionStart hook.
 type RegisterRouteMsg struct {
-	RunToken   string `json:"run_token"`
-	Kind       string `json:"kind"` // sessionagent.Caps.NativeRoute
-	Socket     string `json:"socket"`
-	Secret     string `json:"secret,omitempty"`
-	Thread     string `json:"thread,omitempty"`
-	Transcript string `json:"transcript,omitempty"`
+	RunToken string `json:"run_token"`
+	Kind     string `json:"kind"` // sessionagent.Caps.NativeRoute
+	Socket   string `json:"socket"`
+	Secret   string `json:"secret,omitempty"`
+	// Conversation is the id the run's SessionStart hook reported. A line for
+	// another conversation must not go to this address.
+	Conversation string `json:"conversation"`
+	Transcript   string `json:"transcript,omitempty"`
 }
 
 // String names the kind alone: the rest is secret or a path.
@@ -51,14 +60,14 @@ func (m RegisterRouteMsg) GoString() string { return m.String() }
 // complete reports whether m holds what a line to an agent of route kind
 // want needs.
 func (m RegisterRouteMsg) complete(want string) bool {
-	if m.Kind != want || !filepath.IsAbs(m.Socket) {
+	if m.Kind != want || m.Conversation == "" || !filepath.IsAbs(m.Socket) {
 		return false
 	}
 	switch m.Kind {
 	case sessionagent.RouteClaudeSocket:
 		return m.Secret != "" && filepath.IsAbs(m.Transcript)
 	case sessionagent.RouteCodexAppServer:
-		return m.Thread != ""
+		return true
 	default:
 		return false
 	}
@@ -96,15 +105,16 @@ func newRunToken() string {
 	return hex.EncodeToString(b)
 }
 
-// childEnv is a launch's environment with token as its only RunTokenEnv: the
-// app may itself have started inside a session, whose token must not pass on.
-func childEnv(env []string, token string) []string {
+// childEnv is a launch's environment with token and this host's socket as its
+// only RunTokenEnv and RunHostSocketEnv: the app may itself have started inside
+// a session, whose values must not pass on. A shell (no token) gets neither.
+func childEnv(env []string, token, hostSocket string) []string {
 	// Never nil: exec would make the child inherit the host's environment.
 	out := slices.DeleteFunc(append([]string{}, env...), func(e string) bool {
-		return strings.HasPrefix(e, RunTokenEnv+"=")
+		return strings.HasPrefix(e, RunTokenEnv+"=") || strings.HasPrefix(e, RunHostSocketEnv+"=")
 	})
 	if token != "" {
-		out = append(out, RunTokenEnv+"="+token)
+		out = append(out, RunTokenEnv+"="+token, RunHostSocketEnv+"="+hostSocket)
 	}
 	return out
 }
@@ -130,6 +140,11 @@ func (s *session) setRoute(m RegisterRouteMsg) (code string) {
 		return ErrorUnknownRun
 	}
 	if !m.complete(sessionagent.CapsOf(s.agent).NativeRoute) {
+		return ErrorBadRoute
+	}
+	// An agent keeps its socket for as long as it runs, so another one is
+	// that of an agent it started itself, which inherits the token.
+	if s.native.addr != nil && s.native.addr.Socket != m.Socket {
 		return ErrorBadRoute
 	}
 	m.RunToken = ""

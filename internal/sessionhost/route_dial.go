@@ -8,11 +8,16 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+
+	"watchtower/internal/platform"
 )
 
 // errNotOwnSocket refuses a registered path that is no unix socket of the
 // host's own user.
 var errNotOwnSocket = errors.New("not the user's own socket")
+
+// routePeerUID is a seam for tests.
+var routePeerUID = platform.PeerUID
 
 // dialOwnSocket connects to the unix socket at path once it is proved to be
 // uid's own: the bytes that follow may hold a secret, and the path came from
@@ -44,7 +49,27 @@ func dialOwnSocket(ctx context.Context, path string, uid int, resolveLink bool) 
 	if err != nil {
 		return nil, fmt.Errorf("route socket: %w", err)
 	}
+	// The path may have been replaced since the check above.
+	if err := checkPeer(nc, uid); err != nil {
+		_ = nc.Close()
+		return nil, err
+	}
 	return nc, nil
+}
+
+func checkPeer(nc net.Conn, uid int) error {
+	uc, ok := nc.(*net.UnixConn)
+	if !ok {
+		return errNotOwnSocket
+	}
+	peer, err := routePeerUID(uc)
+	if err != nil {
+		return fmt.Errorf("route socket: %w", err)
+	}
+	if peer != uid {
+		return errNotOwnSocket
+	}
+	return nil
 }
 
 // lstatOwn reads path itself, never what a link there points to.

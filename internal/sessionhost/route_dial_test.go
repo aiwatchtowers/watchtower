@@ -2,6 +2,7 @@ package sessionhost
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -111,5 +112,40 @@ func TestDialOwnSocketPeerGone(t *testing.T) {
 	_ = ln.Close()
 	if _, err := dialOwnSocket(ctxT(t), sock, os.Getuid(), false); err == nil {
 		t.Fatal("dialled a socket nobody listens on")
+	}
+}
+
+// The path may be swapped between the check and the dial: whoever answers
+// must be the user's own process before a byte goes out.
+func TestDialOwnSocketChecksThePeer(t *testing.T) {
+	sock := socketPath(t)
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	prev := routePeerUID
+	t.Cleanup(func() { routePeerUID = prev })
+	for name, peer := range map[string]func(*net.UnixConn) (int, error){
+		"another user": func(*net.UnixConn) (int, error) { return os.Getuid() + 1, nil },
+		"unknown":      func(*net.UnixConn) (int, error) { return os.Getuid(), errors.New("unsupported") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			routePeerUID = peer
+			nc, err := dialOwnSocket(ctxT(t), sock, os.Getuid(), false)
+			if err == nil {
+				_ = nc.Close()
+				t.Fatal("connected to a peer that is not proved the user's own")
+			}
+			c, err := ln.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = c.Close() }()
+			// Read to the end: the refused connection is closed, with nothing sent.
+			if b, err := io.ReadAll(c); err != nil || len(b) != 0 {
+				t.Fatalf("the peer read %d bytes (%v), want a closed connection", len(b), err)
+			}
+		})
 	}
 }

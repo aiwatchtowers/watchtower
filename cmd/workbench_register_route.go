@@ -57,19 +57,30 @@ func registerStart(stderr io.Writer, agent agentkind.Kind, start sessionStart) {
 	if !start.own {
 		return
 	}
+	// The brief prints after this whatever happens here.
+	defer func() {
+		if recover() != nil {
+			routeNotRegistered(stderr, "internal_error")
+		}
+	}()
 	if err := registerRoute(context.Background(), string(agent), start.ev, os.Getenv); err != nil {
-		fmt.Fprintf(stderr, "watchtower: workbench brief: input channel not registered: %s\n", routeFailureCode(err))
+		routeNotRegistered(stderr, routeFailureCode(err))
 	}
 }
 
+func routeNotRegistered(stderr io.Writer, code string) {
+	fmt.Fprintf(stderr, "watchtower: workbench brief: input channel not registered: %s\n", code)
+}
+
 // registerRoute tells the session host the address of the input channel of
-// the run this hook belongs to. Without a channel, or without the run token
-// only a host that knows the request gives, it does nothing. It never starts
-// a host.
+// the run this hook belongs to. Without a channel, or without the token
+// and the socket of the host that launched the run, it does nothing. It never
+// starts a host.
 func registerRoute(ctx context.Context, agent string, ev hookEvent, getenv func(string) string) error {
 	m := sessionhost.RegisterRouteMsg{
-		RunToken: getenv(sessionhost.RunTokenEnv),
-		Kind:     sessionagent.CapsOf(agent).NativeRoute,
+		RunToken:     getenv(sessionhost.RunTokenEnv),
+		Kind:         sessionagent.CapsOf(agent).NativeRoute,
+		Conversation: ev.SessionID,
 	}
 	switch m.Kind {
 	case sessionagent.RouteClaudeSocket:
@@ -79,14 +90,11 @@ func registerRoute(ctx context.Context, agent string, ev hookEvent, getenv func(
 			return nil
 		}
 	case sessionagent.RouteCodexAppServer:
-		m.Socket, m.Thread = getenv(codexSocketEnv), ev.SessionID
+		m.Socket = getenv(codexSocketEnv)
 	}
-	if m.RunToken == "" || m.Socket == "" {
+	socket := getenv(sessionhost.RunHostSocketEnv)
+	if m.RunToken == "" || m.Socket == "" || socket == "" {
 		return nil
-	}
-	socket, err := sessionhost.DefaultSocket()
-	if err != nil {
-		return fmt.Errorf("session host socket: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, registerRouteWait)
 	defer cancel()
@@ -106,7 +114,7 @@ func routeFailureCode(err error) string {
 		if refused.Code == sessionhost.ErrorUnknownRun || refused.Code == sessionhost.ErrorBadRoute {
 			return refused.Code
 		}
-		return "host_refused"
+		return sessionhost.ErrorRouteRefused
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded):
 		return "host_timeout"
 	}

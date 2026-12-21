@@ -3,6 +3,7 @@ package sessionhost
 import (
 	"errors"
 	"fmt"
+	"net"
 	"regexp"
 	"strings"
 	"sync"
@@ -34,7 +35,7 @@ func (st *stubSession) childToken() string {
 func claudeRoute(token, suffix string) RegisterRouteMsg {
 	return RegisterRouteMsg{
 		RunToken: token, Kind: sessionagent.RouteClaudeSocket, Socket: "/tmp/acme/" + suffix + ".sock",
-		Secret: "secret-" + suffix, Transcript: "/tmp/acme/" + suffix + ".jsonl",
+		Secret: "secret-" + suffix, Conversation: "conversation-" + suffix, Transcript: "/tmp/acme/" + suffix + ".jsonl",
 	}
 }
 
@@ -115,7 +116,7 @@ func TestRegisterRouteFindsTheRunByToken(t *testing.T) {
 func TestRegisterRouteFindsACodexRun(t *testing.T) {
 	st := newStub(t, Options{}, "codex", tokenStub)
 	want := RegisterRouteMsg{RunToken: st.childToken(), Kind: sessionagent.RouteCodexAppServer,
-		Socket: "/tmp/acme/c.sock", Thread: "thread-a"}
+		Socket: "/tmp/acme/c.sock", Conversation: "thread-a"}
 	if err := st.hub().RegisterRoute(ctxT(t), want); err != nil {
 		t.Fatal(err)
 	}
@@ -152,11 +153,25 @@ func TestRegisterRouteReplacesTheAddress(t *testing.T) {
 	cl, token := st.hub(), st.childToken()
 	for _, suffix := range []string{"a", "b"} {
 		m := claudeRoute(token, suffix)
+		m.Socket = "/tmp/acme/run.sock" // the process, and so its socket, is the same
 		if err := cl.RegisterRoute(ctxT(t), m); err != nil {
 			t.Fatal(err)
 		}
 		wantAddress(t, st.sess, m)
 	}
+}
+
+// An agent the run's own agent started inherits the run token but listens on
+// a socket of its own: it must not take the run's place.
+func TestRegisterRouteRefusesASecondSocket(t *testing.T) {
+	st := newStub(t, Options{}, "claude", tokenStub)
+	cl, token := st.hub(), st.childToken()
+	first := claudeRoute(token, "a")
+	if err := cl.RegisterRoute(ctxT(t), first); err != nil {
+		t.Fatal(err)
+	}
+	wantRefused(t, cl.RegisterRoute(ctxT(t), claudeRoute(token, "b")), ErrorBadRoute)
+	wantAddress(t, st.sess, first)
 }
 
 // An address the host could not send to is refused whole, and the one
@@ -170,9 +185,10 @@ func TestRegisterRouteRefusesABadRoute(t *testing.T) {
 	}
 	for name, change := range map[string]func(*RegisterRouteMsg){
 		"no kind":             func(m *RegisterRouteMsg) { m.Kind = "" },
-		"another agent":       func(m *RegisterRouteMsg) { m.Kind, m.Thread = sessionagent.RouteCodexAppServer, "th" },
+		"another agent":       func(m *RegisterRouteMsg) { m.Kind = sessionagent.RouteCodexAppServer },
 		"relative socket":     func(m *RegisterRouteMsg) { m.Socket = "a.sock" },
 		"no secret":           func(m *RegisterRouteMsg) { m.Secret = "" },
+		"no conversation":     func(m *RegisterRouteMsg) { m.Conversation = "" },
 		"no transcript":       func(m *RegisterRouteMsg) { m.Transcript = "" },
 		"relative transcript": func(m *RegisterRouteMsg) { m.Transcript = "a.jsonl" },
 	} {
@@ -264,5 +280,65 @@ func TestRegisterRouteNeverLeaksSecrets(t *testing.T) {
 	}
 	if s := fmt.Sprint(good); !strings.Contains(s, sessionagent.RouteClaudeSocket) {
 		t.Errorf("String = %q, want the kind", s)
+	}
+}
+
+// tokenHostStub prints the host socket its environment names.
+const tokenHostStub = `printf 'ready<%s>' "${WATCHTOWER_RUN_HOST_SOCKET-unset}"; exec cat`
+
+// The app itself may run inside a session of another host: a run sees the
+// socket of its own host alone, a shell none.
+func TestLaunchNamesTheRunsOwnHost(t *testing.T) {
+	path, _ := startHost(t, Options{})
+	outer := RunHostSocketEnv + "=/tmp/acme/outer.sock"
+	for row, tc := range []struct{ agent, want string }{{"claude", path}, {"codex", path}, {"", "unset"}} {
+		c := dial(t, path)
+		c.launchAgent(int64(row+1), tc.agent, tokenHostStub, outer, outer)
+		out := c.outputUntil(func(s string) bool { return strings.Contains(s, ">") })
+		if out != "ready<"+tc.want+">" {
+			t.Errorf("agent %q: %q, want socket %s", tc.agent, out, tc.want)
+		}
+	}
+}
+
+// P2: a peer at the host's path may answer with what it was sent; the error
+// is one of the fixed codes whatever it says.
+func TestRegisterRouteErrorHoldsNothingOfTheAnswer(t *testing.T) {
+	m := claudeRoute(markToken, "a")
+	m.Secret = markSecret
+	for code, want := range map[string]string{
+		ErrorUnknownRun: ErrorUnknownRun, ErrorBadRoute: ErrorBadRoute,
+		markToken + markSecret: ErrorRouteRefused, "": ErrorRouteRefused,
+	} {
+		hook, host := net.Pipe()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer func() { _ = host.Close() }()
+			if _, _, err := ReadFrame(host); err != nil {
+				return
+			}
+			_ = WriteFrame(host, HelloOK, encode(HelloMsg{Version: ProtocolVersion}))
+			_, p, err := ReadFrame(host)
+			if err != nil {
+				return
+			}
+			_ = WriteFrame(host, Error, encode(ErrorMsg{Message: string(p), Code: code, Run: string(p)}))
+		}()
+		cl, err := NewClient(ctxT(t), hook)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = cl.RegisterRoute(ctxT(t), m)
+		_ = cl.Close()
+		<-done
+		wantRefused(t, err, want)
+		for e := err; e != nil; e = errors.Unwrap(e) {
+			for _, s := range []string{fmt.Sprintf("%v", e), fmt.Sprintf("%+v", e), fmt.Sprintf("%#v", e)} {
+				if strings.Contains(s, markToken) || strings.Contains(s, markSecret) {
+					t.Fatal("the error repeats the host's answer")
+				}
+			}
+		}
 	}
 }

@@ -114,6 +114,7 @@ type Server struct {
 	launches map[int64]uint64 // per-row launch counter; never reset
 	conns    map[*conn]struct{}
 	closed   bool
+	socket   string // the listener's path, for RunHostSocketEnv
 
 	changed chan struct{} // nudges the idle check; capacity 1
 }
@@ -162,6 +163,9 @@ func Listen(socketPath string) (net.Listener, error) {
 // Serve accepts clients on l until ctx ends or the idle exit fires. It closes
 // l and every client connection on return; hosted sessions are left running.
 func (s *Server) Serve(ctx context.Context, l net.Listener) error {
+	s.mu.Lock()
+	s.socket = l.Addr().String()
+	s.mu.Unlock()
 	acceptErr := make(chan error, 1)
 	go func() {
 		for {
@@ -424,7 +428,7 @@ func (s *Server) launch(c *conn, bound *session, p []byte) *session {
 		return nil
 	}
 	launch := s.launches[req.Row] + 1
-	sess, err := startSession(req, launch, s.opts.RingSize, s.opts.Now())
+	sess, err := startSession(req, launch, s.opts.RingSize, s.opts.Now(), s.socket)
 	if err != nil {
 		s.mu.Unlock()
 		closeStore()

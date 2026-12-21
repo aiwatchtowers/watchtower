@@ -79,7 +79,7 @@ type session struct {
 }
 
 // startSession launches req under a fresh PTY with exactly req.Env.
-func startSession(req LaunchReq, launch uint64, ringSize int, now time.Time) (*session, error) {
+func startSession(req LaunchReq, launch uint64, ringSize int, now time.Time, hostSocket string) (*session, error) {
 	if req.Executable == "" {
 		return nil, errors.New("launch: empty executable")
 	}
@@ -89,7 +89,7 @@ func startSession(req LaunchReq, launch uint64, ringSize int, now time.Time) (*s
 	if isAgent {
 		native.token = newRunToken()
 	}
-	cmd.Env = childEnv(req.Env, native.token)
+	cmd.Env = childEnv(req.Env, native.token, hostSocket)
 	cmd.Dir = req.Cwd
 	ptmx, err := pty.StartWithAttrs(cmd, &pty.Winsize{Rows: req.Rows, Cols: req.Cols},
 		&syscall.SysProcAttr{Setsid: true, Setctty: true})

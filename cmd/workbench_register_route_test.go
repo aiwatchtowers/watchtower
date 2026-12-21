@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -58,7 +59,7 @@ func fakeRouteHost(t *testing.T, serve func(nc net.Conn)) *routeHost {
 		}
 	}
 	socket := filepath.Join(t.TempDir(), "host.sock")
-	t.Setenv(sessionhost.SocketEnv, socket)
+	t.Setenv(sessionhost.RunHostSocketEnv, socket)
 	prev := dialSessionHost
 	t.Cleanup(func() { dialSessionHost = prev })
 	dialSessionHost = func(ctx context.Context, path string) (*sessionhost.Client, error) {
@@ -144,7 +145,7 @@ func TestHookRegistersOwnConversation(t *testing.T) {
 			assert.Empty(t, errOut)
 			h.wantOne(t, sessionhost.RegisterRouteMsg{
 				RunToken: routeToken, Kind: sessionagent.RouteClaudeSocket, Socket: routeSocket,
-				Secret: routeSecret, Transcript: "/tmp/x.jsonl",
+				Secret: routeSecret, Conversation: tc.id, Transcript: "/tmp/x.jsonl",
 			})
 		})
 	}
@@ -161,7 +162,7 @@ func TestHookRegistersOwnConversation(t *testing.T) {
 			_, errOut := codexStart(t, tc.stored, tc.source, tc.id)
 			assert.Empty(t, errOut)
 			h.wantOne(t, sessionhost.RegisterRouteMsg{
-				RunToken: routeToken, Kind: sessionagent.RouteCodexAppServer, Socket: routeSocket, Thread: tc.id,
+				RunToken: routeToken, Kind: sessionagent.RouteCodexAppServer, Socket: routeSocket, Conversation: tc.id,
 			})
 		})
 	}
@@ -217,26 +218,82 @@ func TestHookOfALostMoveDoesNotRegister(t *testing.T) {
 // No channel (an older agent, one the owner started without it) or no run
 // token (a host from before this protocol, a plain terminal): no dial.
 func TestHookWithoutAChannelDoesNotDial(t *testing.T) {
-	for _, missing := range []string{sessionhost.RunTokenEnv, claudeSocketEnv, claudeTokenEnv} {
+	for _, missing := range []string{sessionhost.RunTokenEnv, sessionhost.RunHostSocketEnv, claudeSocketEnv, claudeTokenEnv} {
 		t.Run("claude without "+missing, func(t *testing.T) {
 			setRouteEnv(t)
-			t.Setenv(missing, "")
 			h := fakeRouteHost(t, nil)
+			t.Setenv(missing, "")
 			_, errOut := claudeStart(t, "startup", briefLaunchID)
 			assert.Zero(t, h.dials)
 			assert.Empty(t, errOut)
 		})
 	}
-	for _, missing := range []string{sessionhost.RunTokenEnv, codexSocketEnv} {
+	for _, missing := range []string{sessionhost.RunTokenEnv, sessionhost.RunHostSocketEnv, codexSocketEnv} {
 		t.Run("codex without "+missing, func(t *testing.T) {
 			setRouteEnv(t)
-			t.Setenv(missing, "")
 			h := fakeRouteHost(t, nil)
+			t.Setenv(missing, "")
 			_, errOut := codexStart(t, codexTUISession, "startup", codexTUISession)
 			assert.Zero(t, h.dials)
 			assert.Empty(t, errOut)
 		})
 	}
+}
+
+// A session of a host on another socket than the default registers there: the
+// hook uses the environment that host gave its child.
+func TestHookRegistersAtItsOwnHost(t *testing.T) {
+	socket := sessionHostForTest(t)
+	t.Setenv(sessionhost.SocketEnv, filepath.Join(t.TempDir(), "default.sock"))
+	nc, err := net.Dial("unix", socket)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = nc.Close() })
+	send := func(ft sessionhost.FrameType, v any) {
+		b, err := json.Marshal(v)
+		require.NoError(t, err)
+		require.NoError(t, sessionhost.WriteFrame(nc, ft, b))
+	}
+	send(sessionhost.Hello, sessionhost.HelloMsg{Version: sessionhost.ProtocolVersion})
+	env := filepath.Join(filepath.Dir(socket), "env")
+	send(sessionhost.Launch, sessionhost.LaunchReq{Row: 1, Run: "r1", Agent: "claude", Executable: "/bin/sh",
+		Args: []string{"-c", `printf '%s\n%s' "$WATCHTOWER_RUN_TOKEN" "$WATCHTOWER_RUN_HOST_SOCKET" > "$1"; echo written; exec cat`, "sh", env},
+		Env:  []string{"PATH=/usr/bin:/bin"}, Cwd: filepath.Dir(socket), Rows: 24, Cols: 80})
+	var seen strings.Builder
+	for !strings.Contains(seen.String(), "written") {
+		_, p, err := sessionhost.ReadFrame(nc)
+		require.NoError(t, err)
+		seen.Write(p)
+	}
+	b, err := os.ReadFile(env)
+	require.NoError(t, err)
+	token, host, _ := strings.Cut(string(b), "\n")
+	require.Equal(t, socket, host)
+
+	setRouteEnv(t)
+	t.Setenv(sessionhost.RunTokenEnv, token)
+	t.Setenv(sessionhost.RunHostSocketEnv, host)
+	var dialled []string
+	prev := dialSessionHost
+	t.Cleanup(func() { dialSessionHost = prev })
+	dialSessionHost = func(ctx context.Context, path string) (*sessionhost.Client, error) {
+		dialled = append(dialled, path)
+		return prev(ctx, path)
+	}
+	_, errOut := claudeStart(t, "startup", briefLaunchID)
+	assert.Empty(t, errOut, "the host took the registration")
+	assert.Equal(t, []string{socket}, dialled)
+}
+
+// P3: a panic in the registration costs the line, not the brief.
+func TestBriefPrintsWhenRegistrationPanics(t *testing.T) {
+	briefTwice(t, setRouteEnv, func(t *testing.T, run func() (string, string)) (string, string) {
+		fakeRouteHost(t, nil)
+		dialSessionHost = func(context.Context, string) (*sessionhost.Client, error) { panic(routeSecret) }
+		out, errOut := run()
+		assert.Contains(t, errOut, "internal_error")
+		assert.NotContains(t, errOut, routeSecret)
+		return out, errOut
+	})
 }
 
 // briefTwice prints a row's brief without a channel, then with one, for each
@@ -272,7 +329,7 @@ func briefTwice(t *testing.T, between func(t *testing.T), second func(t *testing
 func TestBriefPrintsWhenHostIsAbsent(t *testing.T) {
 	briefTwice(t, func(t *testing.T) {
 		setRouteEnv(t)
-		t.Setenv(sessionhost.SocketEnv, filepath.Join(t.TempDir(), "none.sock"))
+		t.Setenv(sessionhost.RunHostSocketEnv, filepath.Join(t.TempDir(), "none.sock"))
 	}, func(t *testing.T, run func() (string, string)) (string, string) {
 		out, errOut := run()
 		assert.Contains(t, errOut, "host_unreachable")
