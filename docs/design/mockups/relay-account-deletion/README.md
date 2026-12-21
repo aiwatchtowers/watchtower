@@ -16,5 +16,7 @@ screenshot tour (S04/S07); what is new is outlined in orange. Demo data only.
   tower's route line names the reason.
 - **D5** — Refused (Relay refused, or did not confirm after a repeat): red line, Try Again; the row stays.
 - **D6** — Waiting (no answer): finishes by itself when Relay is reachable; Try Again.
+- **D7** — Deleted, but a relay-only tower could not be told: the line names it and the manual step.
+- **D8** — the deletion could not start (the iPhone could not save its marker): nothing was sent, Try Again.
 
 Live page: `index.html` (light and dark frames).

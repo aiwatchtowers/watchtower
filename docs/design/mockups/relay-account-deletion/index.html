@@ -76,6 +76,10 @@ const frames = [
  ["D6 — Waiting: no answer (offline); resumes by itself at launch and on return", head(`
 <div class="mac"><div class="ico"></div><div><div class="n">Work Mac</div><div class="s"><span class="dot"></span>Online</div><div class="s">iCloud</div></div></div>`) + `<div class="card">${paying.replace("1 of 3","0 of 3")}
   <div class="line change">Your account will be deleted when Relay is reachable.</div><div class="act change">Try Again</div></div>`],
+ ["D7 — Deleted, and a tower could not be told (its farewell did not go out)", head(macsAfter) + `<div class="card"><div class="r"><span>Relay</span><span class="v">Not subscribed</span></div>
+  <div class="line change">Relay account deleted. Home Mac wasn't told — remove this iPhone in Watchtower on that Mac. Your Apple subscription is still active.</div><div class="act change">Manage Subscription</div></div>`],
+ ["D8 — The deletion could not start (this iPhone could not save its marker): nothing was sent", head(macs) + `<div class="card">${paying}
+  <div class="line red change">Nothing was deleted. Try again.</div><div class="act change">Try Again</div><div class="del">Delete Relay Account</div></div>`],
 ];
 const out = document.getElementById("out");
 for (const [tag, body] of frames) {
