@@ -51,6 +51,8 @@ public actor HostedRelaySession {
     private var order: [ObjectIdentifier] = []
     private(set) var connection: HostedRelayConnection?
     private var opening = false
+    /// `end()` ran: no socket opens again.
+    private var ended = false
     private var socketReader: Task<Void, Never>?
     private var accountRead: Task<Void, Never>?
     /// The zone set last handed to the connection, and whether a hand-over is in flight.
@@ -128,6 +130,7 @@ public actor HostedRelaySession {
             }
         }
         owners[id] = Owner(zones: zones, inbox: inbox, waiting: waiting, reader: reader)
+        if ended { return stopOwners(.unreachable) }
         // A late owner learns the open socket's state at once.
         if connection != nil, let socketState { inbox.yield(socketState) }
         if connection == nil {
@@ -149,6 +152,15 @@ public actor HostedRelaySession {
         } else {
             await syncZones()
         }
+    }
+
+    /// Ends the session for good (`SharedRelaySession.reset()` before the phone's account deletion wipes its identity):
+    /// the socket closes, every owner gets `.stopped(.unreachable)` and is detached, and an owner attaching later is
+    /// stopped the same way at once. No socket opens again; an op still goes over HTTPS on `client`.
+    public func end() async {
+        ended = true
+        stopOwners(.unreachable)
+        await close()
     }
 
     /// Subscribes `owner`'s `zones` again: a zone the socket refused (dropped from the union at the refusal) that
@@ -344,13 +356,18 @@ public actor HostedRelaySession {
             sentZones = []
             setReachable(false)
             publishStop(error)
-            let stopped = order.compactMap { owners[$0] }
-            owners = [:]
-            order = []
-            for owner in stopped {
-                owner.inbox.yield(event)
-                owner.inbox.finish()
-            }
+            stopOwners(error)
+        }
+    }
+
+    /// Hands `.stopped(error)` to every owner, last, and detaches them all.
+    private func stopOwners(_ error: HostedRelayError) {
+        let stopped = order.compactMap { owners[$0] }
+        owners = [:]
+        order = []
+        for owner in stopped {
+            owner.inbox.yield(.stopped(error))
+            owner.inbox.finish()
         }
     }
 

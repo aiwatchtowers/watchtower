@@ -463,4 +463,33 @@ final class RelayAccountClaimTests: XCTestCase {
         await foreground(center, bed)
         XCTAssertEqual(bed.submitted, [renewal.jws])
     }
+
+    // MARK: - A pending account deletion (#3349)
+
+    /// While a deletion is pending nothing goes to the relay: no register on a new phone, no read, no claim sweep, no
+    /// purchase's account id, no `register_push`, on a registered phone as on a new one.
+    func testMarkerBlocksPressSweepAndPush() async throws {
+        for registered in [false, true] {
+            let bed = AccountBed()
+            let token = registered ? try await bed.register() : UUID()
+            try bed.relay.setDeletionMarker(RelayDeletionMarker(pressedAt: Date(), origin: bed.fake.origin, toldMacs: []))
+            let row = bed.row(token: token)
+            bed.sell(row)
+            let before = bed.ops.count
+
+            let center = await started(bed)
+            await foreground(center, bed)
+            await center.buy()
+            await center.restore()
+            let push = RelayPushRegistrar.live(relay: bed.relay, environment: .sandbox)
+            push.foreground()
+            push.tokenArrived(Data([0x01, 0x02]))
+            await push.sending?.value
+
+            XCTAssertEqual(Array(bed.ops.dropFirst(before)), [], "registered \(registered)")
+            XCTAssertEqual(bed.store.accountTokens, [], "registered \(registered)")
+            XCTAssertEqual(push.state, .idle, "registered \(registered)")
+            XCTAssertEqual(bed.item("relay.account") != nil, registered, "registered \(registered)")
+        }
+    }
 }

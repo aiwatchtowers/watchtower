@@ -351,6 +351,28 @@ final class KeychainRelayIdentityTests: XCTestCase {
         backend.isLocked = false
         XCTAssertEqual(stored(backend), items)
     }
+
+    /// A retired identity (the app ended its session before the wipe) stores nothing more: a call still in flight
+    /// on it, whose answer lands after the wipe, cannot bring the deleted account's items back. Reads and the wipe
+    /// still work, and a new instance is not retired.
+    func testARetiredIdentityStoresNothing() throws {
+        let backend = RecordingRelayKeychain()
+        let identity = try fullIdentity(backend, account: UUID().uuidString)
+        identity.retire()
+        try identity.wipe()
+
+        XCTAssertThrowsError(try identity.signer()) { XCTAssertTrue($0 is RelayIdentityRetired) }
+        identity.setKeyID("key-2")
+        XCTAssertThrowsError(try identity.keepAccountID(UUID(), origin: origin)) { XCTAssertTrue($0 is RelayIdentityRetired) }
+        XCTAssertThrowsError(try identity.setDeletionMarker(marker)) { XCTAssertTrue($0 is RelayIdentityRetired) }
+        XCTAssertEqual(stored(backend), [])
+        XCTAssertNil(try identity.existingSigner())
+        XCTAssertNil(try identity.deletionMarker())
+
+        let next = KeychainRelayIdentity(backend: backend, group: group)
+        _ = try next.signer()
+        XCTAssertEqual(stored(backend), ["relay.auth"])
+    }
 }
 
 /// An in-memory `KeychainBackend` that records every call with its access

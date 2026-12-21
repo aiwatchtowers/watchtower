@@ -14,6 +14,9 @@ import WatchtowerHostedRelay
 /// pass waits for it: a process iOS never brings forward leaves the relay with the token the last open sent. A failure
 /// stays owed, for the next `reachable()` or `foreground()`, one that landed during the send included; there is no timer.
 ///
+/// Nothing is sent while a relay account deletion is pending or its marker is unreadable (`registrationBlocked`);
+/// after the relay session's reset, `forgetSent()` makes the token owed again, for the new identity.
+///
 /// Built only while the relay is available (`AppRoot.wireRelayPush`): with an empty origin nothing here exists.
 @MainActor
 final class RelayPushRegistrar {
@@ -33,10 +36,13 @@ final class RelayPushRegistrar {
     private let availability: RelayAvailability
     private let environment: RelayPushEnvironment?
     private let hasIdentity: () -> Bool
+    private let registrationBlocked: () -> Bool
     private let send: (String, RelayPushEnvironment) async throws -> Void
     /// The token, as hex.
     private var token: String?
     private var sentToken: String?
+    /// Bumped by `forgetSent()`: a send that started before it records nothing.
+    private var generation = 0
     /// The app has been active in this process.
     private var foregrounded = false
     /// A `reachable()` or `foreground()` landed during the running send: if it fails, it retries once it ends.
@@ -46,11 +52,13 @@ final class RelayPushRegistrar {
         availability: RelayAvailability,
         environment: RelayPushEnvironment?,
         hasIdentity: @escaping () -> Bool,
+        registrationBlocked: @escaping () -> Bool = { false },
         send: @escaping (String, RelayPushEnvironment) async throws -> Void
     ) {
         self.availability = availability
         self.environment = environment
         self.hasIdentity = hasIdentity
+        self.registrationBlocked = registrationBlocked
         self.send = send
     }
 
@@ -60,6 +68,7 @@ final class RelayPushRegistrar {
             availability: relay.availability,
             environment: environment,
             hasIdentity: { (try? relay.hasIdentity()) == true },
+            registrationBlocked: { relay.registrationBlocked() },
             send: { token, environment in
                 guard let account = try relay.account() else { throw HostedRelayPairing.Refusal.unreachable }
                 try await account.registerPush(token: token, environment: environment)
@@ -89,16 +98,27 @@ final class RelayPushRegistrar {
         sendIfOwed()
     }
 
+    /// The relay session was reset (`SharedRelaySession.reset()`): the token the old identity sent is owed again, to
+    /// go at the next event once nothing blocks it. A send running now records nothing.
+    func forgetSent() {
+        generation += 1
+        sentToken = nil
+        state = .idle
+    }
+
     private func sendIfOwed() {
         guard case .available = availability, foregrounded, sending == nil, let token, token != sentToken,
-              let environment, hasIdentity() else { return }
+              let environment, hasIdentity(), !registrationBlocked() else { return }
+        let started = generation
         sending = Task {
             do {
                 try await send(token, environment)
-                sentToken = token
-                state = .sent(tokenHash: Self.hash(token))
+                if started == generation {
+                    sentToken = token
+                    state = .sent(tokenHash: Self.hash(token))
+                }
             } catch {
-                state = .failed
+                if started == generation { state = .failed }
                 Self.logger.error("\(Self.failureLog(error), privacy: .public)")
             }
             sending = nil

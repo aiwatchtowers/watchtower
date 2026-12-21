@@ -196,6 +196,48 @@ final class RelayPushRegistrarTests: XCTestCase {
         XCTAssertEqual(registrar.state, .idle)
     }
 
+    // MARK: - A relay account deletion (#3349)
+
+    /// Nothing goes while a deletion is pending; after the session's reset the token sent for the old identity is owed
+    /// again, and a send in flight at the reset records nothing.
+    func testPushTokenSentAgainAfterReset() async throws {
+        let wire = Wire()
+        var blocked = true
+        let registrar = RelayPushRegistrar(
+            availability: available, environment: .sandbox, hasIdentity: { wire.identity }, registrationBlocked: { blocked },
+            send: wire.send
+        )
+        registrar.foreground()
+        registrar.tokenArrived(token)
+        await settled(registrar)
+        XCTAssertTrue(wire.sent.isEmpty, "blocked by the deletion")
+
+        blocked = false
+        registrar.reachable()
+        await settled(registrar)
+        registrar.reachable()
+        await settled(registrar)
+        XCTAssertEqual(wire.sent.map(\.token), [tokenHex])
+
+        registrar.forgetSent()
+        XCTAssertEqual(registrar.state, .idle)
+        registrar.reachable()
+        await settled(registrar)
+        XCTAssertEqual(wire.sent.map(\.token), [tokenHex, tokenHex])
+
+        wire.holding = true
+        registrar.tokenArrived(Data([0x01, 0x02]))
+        try await poll({ wire.gate != nil }, "the send never began")
+        registrar.forgetSent()
+        wire.holding = false
+        wire.release()
+        await settled(registrar)
+        XCTAssertEqual(registrar.state, .idle, "the send in flight at the reset recorded nothing")
+        registrar.foreground()
+        await settled(registrar)
+        XCTAssertEqual(wire.sent.map(\.token), [tokenHex, tokenHex, "0102", "0102"])
+    }
+
     // MARK: - A background launch
 
     /// A push launch stays frugal, as the account center's does: nothing goes out until the app is first active.

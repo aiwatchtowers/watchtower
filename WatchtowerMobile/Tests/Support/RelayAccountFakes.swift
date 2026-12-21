@@ -103,6 +103,21 @@ final class SubmitGateHTTP: RelayHTTP, @unchecked Sendable {
     }
 
     private static let readKey = "get_account_state"
+    private static let registerKey = "register"
+
+    /// Registers are answered by the fake at once and wait with that answer until `releaseRegisters()`: a register in
+    /// flight whose answer lands late.
+    func holdRegisterAnswers() {
+        hold(Self.registerKey)
+    }
+
+    var isHoldingRegister: Bool {
+        isHolding(Self.registerKey)
+    }
+
+    func releaseRegisters() {
+        release(Self.registerKey)
+    }
 
     /// Reads wait until `releaseReads()`.
     func holdReads() {
@@ -183,6 +198,11 @@ final class SubmitGateHTTP: RelayHTTP, @unchecked Sendable {
             }
             let answer = try await inner.post(url, body: body, headers: headers)
             await waitIfHeld(Self.readKey)
+            return answer
+        }
+        if case .register? = request?.op {
+            let answer = try await inner.post(url, body: body, headers: headers)
+            await waitIfHeld(Self.registerKey)
             return answer
         }
         if case .submitTransaction(let submit)? = request?.op {
@@ -310,6 +330,8 @@ final class AccountBed {
     private(set) var eventStreams = 0
     /// `hasIdentity` throws, as on a locked Keychain at launch.
     var identityLocked = false
+    /// The deletion marker's read throws, as on a locked Keychain.
+    var markerLocked = false
     /// The center's flags belong to the relay (as in the app). Off, a test plants flags with no relay named.
     var boundToOrigin = false
 
@@ -341,10 +363,17 @@ final class AccountBed {
             if self?.identityLocked == true { throw KeychainLocked() }
             return try live.hasIdentity()
         }
-        let link = RelayAccountLink(origin: boundToOrigin ? live.origin : nil, hasIdentity: hasIdentity, account: live.account) { [weak self] in
-            self?.eventStreams += 1
-            return stream
-        }
+        let link = RelayAccountLink(
+            origin: boundToOrigin ? live.origin : nil, hasIdentity: hasIdentity, account: live.account,
+            events: { [weak self] in
+                self?.eventStreams += 1
+                return stream
+            },
+            deletionMarker: { [weak self] in
+                if self?.markerLocked == true { throw KeychainLocked() }
+                return try live.deletionMarker()
+            },
+            setDeletionMarker: live.setDeletionMarker, wipe: live.wipe, reset: live.reset)
         let clock = clock
         return RelayAccountCenter(
             link: link, store: store, defaults: defaults, now: { clock.now() }, targets: { [weak self] in self?.targets ?? [] }
@@ -353,6 +382,11 @@ final class AccountBed {
 
     func emit(_ event: HostedRelayEvent) {
         sink?.yield(event)
+    }
+
+    /// The Keychain item `account` of this phone (`relay.auth`, `relay.account`, …); nil when absent.
+    func item(_ account: String) -> Data? {
+        try? keychain.read(account: account, group: nil)
     }
 
     /// Gives this phone its identity and account id, as an earlier use of the relay did.

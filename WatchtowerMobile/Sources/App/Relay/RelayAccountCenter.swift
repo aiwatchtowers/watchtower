@@ -37,14 +37,33 @@ struct RelayAccountLink {
     var account: @MainActor () throws -> HostedRelayAccount?
     /// The session's account-level signals, for one reader; nil while the relay is off.
     var events: @MainActor () throws -> AsyncStream<HostedRelayEvent>?
+    /// The marker of a pending account deletion; throws when the Keychain cannot say.
+    var deletionMarker: @MainActor () throws -> RelayDeletionMarker? = { nil }
+    /// Stores the marker; nil deletes it.
+    var setDeletionMarker: @MainActor (RelayDeletionMarker?) throws -> Void = { _ in }
+    /// Ends the session and removes the relay identity (`SharedRelaySession.wipe()`).
+    var wipe: @MainActor () throws -> Void = {}
+    /// Ends the session; the next use builds a new one (`SharedRelaySession.reset()`).
+    var reset: @MainActor () -> Void = {}
 
     static func live(_ relay: SharedRelaySession) -> Self {
         Self(
             origin: relay.availability.origin?.string,
             hasIdentity: { try relay.hasIdentity() },
             account: { try relay.account() },
-            events: { try relay.session()?.events }
+            events: { try relay.session()?.events },
+            deletionMarker: { try relay.deletionMarker() },
+            setDeletionMarker: { try relay.setDeletionMarker($0) },
+            wipe: { try relay.wipe() },
+            reset: { relay.reset() }
         )
+    }
+
+    /// Whether nothing may register with the relay now: a deletion is pending or its marker is unreadable
+    /// (`SharedRelaySession.registrationBlocked`).
+    @MainActor
+    func registrationBlocked() -> Bool {
+        SharedRelaySession.registrationBlocked { try deletionMarker() }
     }
 }
 
@@ -552,6 +571,11 @@ final class RelayAccountCenter {
 
     /// The account id for a press, the state written on a failure.
     private func pressAccountID() async -> UUID? {
+        // A deletion is pending (or cannot be ruled out): no new account for a purchase.
+        guard !link.registrationBlocked() else {
+            purchase = pressFailure
+            return nil
+        }
         do {
             guard let account = try link.account() else {
                 purchase = pressFailure
@@ -661,7 +685,8 @@ final class RelayAccountCenter {
     /// nil: no answer, and `.unknown` unless a newer read took over.
     private func fetchedState(generation: Int) async -> RelayAccountState? {
         do {
-            guard let account = try link.account() else {
+            // A read registers a phone with no account id: none while a deletion is pending.
+            guard !link.registrationBlocked(), let account = try link.account() else {
                 phase = .unknown
                 return nil
             }
@@ -963,6 +988,8 @@ final class RelayAccountCenter {
     /// no `unconfirmed`. With no answer from the relay nothing is sent, and a charge this phone may send is said as not reached.
     /// Writes no `purchase` but the settling rule. Returns whether anything was sent.
     private func sweep(answered: Bool) async -> Bool {
+        // While a deletion is pending nothing goes to the relay; the rows stay unfinished for after it.
+        guard !link.registrationBlocked() else { return false }
         let rows = await currentRows()
         recomputeUnconfirmed(current: rows)
         var sent = false
@@ -997,6 +1024,7 @@ final class RelayAccountCenter {
 
     /// Kept in the Keychain once known, so no call for a phone that has registered. nil holds the row back: no press.
     private func ownAccountID() async -> UUID? {
+        guard !link.registrationBlocked() else { return nil }
         do {
             return try await link.account()?.accountID()
         } catch {
@@ -1060,6 +1088,7 @@ final class RelayAccountCenter {
     }
 
     private func send(_ transaction: RelayTransaction) async -> SubmitAnswer {
+        guard !link.registrationBlocked() else { return .unreachable }
         do {
             guard let account = try link.account() else { return .unreachable }
             switch try await account.submit(jws: transaction.jws) {

@@ -210,6 +210,30 @@ final class HostedRelaySessionTests: HostedRelayScenarioCase {
         XCTAssertEqual(tally.dials, 1)
     }
 
+    /// `end()` (the phone's account deletion): the socket closes, every owner is stopped and detached, and an owner
+    /// that attaches afterwards is stopped at once: the ended session never dials again.
+    func testEndClosesTheSocketForGood() async throws {
+        let (phone, tally, _) = try await paired(macs: [])
+        let session = HostedRelaySession(client: phone)
+        let owner = await probe(session, zones: [])
+        await waitUntilLive(session)
+        let open = await session.connection
+        let connection = try XCTUnwrap(open)
+
+        await session.end()
+
+        let afterEnd = await session.connection
+        XCTAssertNil(afterEnd)
+        XCTAssertFalse(connection.isLive, "closed")
+        await settle("the owner is stopped") { owner.events.last == .stopped(.unreachable) }
+
+        let late = await probe(session, zones: [])
+        await settle("a late owner is stopped at once") { late.events == [.stopped(.unreachable)] }
+        let afterAttach = await session.connection
+        XCTAssertNil(afterAttach)
+        XCTAssertEqual(tally.dials, 1, "no dial after the end")
+    }
+
     func testAReconnectResubscribesTheUnion() async throws {
         let relay = try requireFake("displaces the phone's socket (fake only, R15)")
         let (phone, tally, macs) = try await paired(macs: [1, 3])
