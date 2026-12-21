@@ -53,7 +53,7 @@ exactly as before. Nothing else changes for contributors.
   no setup-go / golangci-lint caches (the `ci` user's own caches persist),
   Go Lint's timeout is 10 minutes instead of 5, and Go Test's three
   shards run with `GOMAXPROCS=4` each (`go test -p` follows it; about 5
-  busy cores a shard), leaving the rest to the jobs beside them and to the
+  busy cores a shard, about 7 in shard 1), leaving the rest to the jobs beside them and to the
   owner.
 
 ## Why not Swift Test
