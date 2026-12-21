@@ -19,7 +19,7 @@ struct ChatLiveLine: View {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let now = referenceDate ?? context.date
                 LiveWorkLine(
-                    snapshot: ChatLiveWork.snapshot(messages: messages, running: running, browser: browser(messages, running: running), now: now),
+                    snapshot: snapshot(at: now),
                     error: nil,
                     loaded: true,
                     working: running,
@@ -36,15 +36,27 @@ struct ChatLiveLine: View {
         }
     }
 
+    /// The running answer's work with this chat's browser in it; nil when no answer runs.
+    func snapshot(at now: Date) -> LiveWorkSnapshot? {
+        let messages = chatVM.liveMessages, running = chatVM.conversation.isTurnRunning
+        let browser = Self.browser(in: chatVM.browserPanels, conversationID: chatVM.conversationID, messages: messages, running: running)
+        return ChatLiveWork.snapshot(messages: messages, running: running, browser: browser, now: now)
+    }
+
     /// What this chat's browser does, read from its panel; nil unless the agent works there now (spec §9). It reads the
     /// panel's model and nothing else: no browser is made, no panel opened. The model is observed, and the line ticks.
-    private func browser(_ messages: [ChatFeed.Message], running: Bool) -> ChatBrowserActivity? {
-        guard let id = chatVM.conversationID,
-              let action = ChatLiveWork.browserAction(messages: messages, running: running),
-              let panel = chatVM.browserPanels.existingModel(for: .chat(id)) else { return nil }
+    static func browser(
+        in center: BrowserPanelCenter,
+        conversationID: Int64?,
+        messages: [ChatFeed.Message],
+        running: Bool
+    ) -> ChatBrowserActivity? {
+        guard let conversationID,
+              let verb = ChatLiveWork.browserVerb(messages: messages, running: running),
+              let panel = center.existingModel(for: .chat(conversationID)) else { return nil }
         var showsPage = false
         if case .page = panel.state { showsPage = true }
         return ChatBrowserActivity.make(address: panel.address, showsPage: showsPage, agentAtWheel: panel.status == .agent,
-                                        action: action)
+                                        verb: verb)
     }
 }

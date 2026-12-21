@@ -83,17 +83,25 @@ func plainBrowserCall(line string) (prog, rest string, words []string, ok bool) 
 	if prog, rest, ok = cutProgram(line); !ok {
 		return "", "", nil, false
 	}
-	if words, ok = browserWords(rest); !ok || !browserVerbLine(prog, words) {
+	if words, ok = plainBrowserWords(prog, rest); !ok {
 		return "", "", nil, false
 	}
 	return prog, rest, words, true
 }
 
+// plainBrowserWords are the words after the program word of such a line.
+func plainBrowserWords(prog, rest string) (words []string, ok bool) {
+	if words, ok = browserWords(rest); !ok || !browserVerbLine(prog, words) {
+		return nil, false
+	}
+	return words, true
+}
+
 // BrowserVerb is the verb (browserVerbs) of a Bash call's input whose whole
 // command is one plain "watchtower browser <verb>", as the gate reads it
-// (plainBrowserCall); "" for any other, and never another word of it. It
-// decides nothing and touches no file, so it names a program by its path's
-// last part: a program that is not ours runs only past the owner's card.
+// (plainBrowserCall); "" for any other, and never another word of it. It is a
+// label: it decides nothing and touches no file, so it tells the program by
+// its path's last part, and a line the gate then refuses still has its verb.
 func BrowserVerb(input json.RawMessage) string {
 	in, err := parseObject(input)
 	if err != nil {
@@ -103,12 +111,17 @@ func BrowserVerb(input json.RawMessage) string {
 	if err != nil || !ok {
 		return ""
 	}
-	prog, _, words, ok := plainBrowserCall(line)
+	// The name first: the line of any other program is not read.
+	prog, rest, ok := cutProgram(line)
 	if !ok || prog != "watchtower" &&
 		(!filepath.IsAbs(prog) || filepath.Clean(prog) != prog || filepath.Base(prog) != "watchtower") {
 		return ""
 	}
-	return words[1] // plainBrowserCall: one of browserVerbs
+	words, ok := plainBrowserWords(prog, rest)
+	if !ok {
+		return ""
+	}
+	return words[1] // plainBrowserWords: one of browserVerbs
 }
 
 // browserVerbLine reports a program word and the words after it as one plain

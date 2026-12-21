@@ -19,16 +19,18 @@ package struct ChatBrowserActivity: Equatable, Sendable {
     package var text: String { "\(site) · \(action)" }
 
     /// The activity when the site may be shown: a page is there, the agent is at the wheel (not the owner, not a sign-in,
-    /// not a blocked page or a page the owner must allow), and the line's current step is a browser step (`action`).
-    package static func make(address: URL?, showsPage: Bool, agentAtWheel: Bool, action: String?) -> Self? {
-        guard showsPage, agentAtWheel, let action, !action.isEmpty, let site = site(of: address) else { return nil }
-        return Self(site: site, action: action)
+    /// not a blocked page or a page the owner must allow), and the line's current step is a browser step (`verb`). Not for
+    /// `open`: the page that shows is the one being left.
+    package static func make(address: URL?, showsPage: Bool, agentAtWheel: Bool, verb: String?) -> Self? {
+        guard showsPage, agentAtWheel, let verb, verb != "open", let site = site(of: address) else { return nil }
+        return Self(site: site, action: action(forVerb: verb))
     }
 
-    /// The host of an http(s) address, lowercased; nil for anything else.
+    /// The host of an http(s) address in the form the browser's panel shows (`BrowserPanelModel.host(of:)`), lowercased;
+    /// nil for anything else.
     package static func site(of url: URL?) -> String? {
         guard let url, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              let host = url.host(percentEncoded: false)?.lowercased(), !host.isEmpty else { return nil }
+              let host = url.host(percentEncoded: true)?.lowercased(), !host.isEmpty else { return nil }
         return host
     }
 
@@ -38,7 +40,7 @@ package struct ChatBrowserActivity: Equatable, Sendable {
         case "open": "opening a page"
         case "read", "eval": "reading the page"
         case "screenshot": "taking a screenshot"
-        case "login": "waiting for you to sign in"
+        case "login": "handling the sign-in"
         default: "working on the page"  // "act", and a verb of a newer engine
         }
     }

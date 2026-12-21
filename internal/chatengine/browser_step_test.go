@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -61,9 +62,10 @@ var browserStepCases = []struct {
 	{"Read", bashArgs("watchtower browser read"), nil},
 }
 
-// TestFeed_BrowserStep: a step that is one plain browser call says its verb,
-// and nothing else of the call, both in the engine's live steps and in the stored
-// ones a full read uses without them; the phone gets no verb.
+// TestFeed_BrowserStep: an open live step that is one plain browser call says
+// its verb, and nothing else of the call; the phone gets no verb. A stored
+// step has none: no read of the database alone knows whether the call waits
+// for the owner, and no read loads its arguments.
 func TestFeed_BrowserStep(t *testing.T) {
 	d := openDB(t)
 	conv, msg := editAnswer(t, d, "partial")
@@ -77,22 +79,68 @@ func TestFeed_BrowserStep(t *testing.T) {
 		live = append(live, chatstore.Step{ToolID: id, Name: c.name, ArgsJSON: c.args, State: chatstore.StepRunning})
 		want = append(want, c.want)
 	}
-	stored := editFeed(t, d, conv, editNow)
-	assert.Equal(t, want, browserVerbs(t, stored.Messages[0]), "stored")
+	none := make([]any, len(want))
+	assert.Equal(t, none, browserVerbs(t, editFeed(t, d, conv, editNow).Messages[0]), "stored")
 
-	f, err := ReadFeed(context.Background(), d, conv, 0, editNow, stepOverlay{steps: live})
-	require.NoError(t, err)
+	read := func(steps []chatstore.Step) Feed {
+		f, err := ReadFeed(context.Background(), d, conv, 0, editNow, stepOverlay{steps: steps})
+		require.NoError(t, err)
+		return f
+	}
+	f := read(live)
 	assert.Equal(t, want, browserVerbs(t, f.Messages[0]), "live")
-
-	phone := FilterFeed(f, Client{Kind: clientPhone})
-	assert.Equal(t, make([]any, len(want)), browserVerbs(t, phone.Messages[0]), "phone")
+	assert.Equal(t, none, browserVerbs(t, FilterFeed(f, Client{Kind: clientPhone}).Messages[0]), "phone")
 	assert.Equal(t, want, browserVerbs(t, f.Messages[0]), "the filter changes a copy")
 
-	// A call the gate put to the owner does not run: no browser works yet.
-	live[0].State = chatstore.StepWaiting
-	f, err = ReadFeed(context.Background(), d, conv, 0, editNow, stepOverlay{steps: live[:1]})
-	require.NoError(t, err)
-	assert.Equal(t, []any{nil}, browserVerbs(t, f.Messages[0]), "waiting")
+	// A waiting call does not run yet, a refused one never did, an ended one is over.
+	for _, state := range []chatstore.StepState{chatstore.StepWaiting, chatstore.StepFailed, chatstore.StepSucceeded} {
+		steps := slices.Clone(live)
+		for i := range steps {
+			steps[i].State = state
+		}
+		assert.Equal(t, none, browserVerbs(t, read(steps).Messages[0]), state)
+	}
+}
+
+// TestChatengine_BrowserStepBehindACard: the verb is there from the call's
+// start, goes when the call waits on a card, and stays away after the answer,
+// refused or approved; the Mac's deltas, a full read and a read of the
+// database alone say the same.
+func TestChatengine_BrowserStepBehindACard(t *testing.T) {
+	for name, approved := range map[string]bool{"refused": false, "approved": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				g := newRig(t, fakeOpts{block: true, text: "a"})
+				c := newConversation(t, g.d)
+				st, err := g.r.Turn(context.Background(), turnReq(c, "go", ""))
+				require.NoError(t, err)
+				synctest.Wait()
+				sub := g.r.Subscribe(Target{Conversation: c}, Client{Kind: "mac"})
+				defer sub.Close()
+				rec := record(sub)
+				synctest.Wait()
+				step := func(ev chat.Event, want any) {
+					t.Helper()
+					ev.TurnID, ev.ID = st.TurnID, "tool-1"
+					g.f.all()[0].emit(ev)
+					time.Sleep(time.Second)
+					synctest.Wait()
+					upserts := rec.of(EventMessageUpsert)
+					require.NotEmpty(t, upserts)
+					assert.Equal(t, []any{want}, browserVerbs(t, *upserts[len(upserts)-1].ev.Message), "delta after %s", ev.Type)
+					full, err := g.r.Feed(context.Background(), c, 0)
+					require.NoError(t, err)
+					assert.Equal(t, []any{want}, browserVerbs(t, full.Messages[len(full.Messages)-1]), "full read after %s", ev.Type)
+					stored, err := ReadFeed(context.Background(), g.d, c, 0, time.Now(), nil)
+					require.NoError(t, err)
+					assert.Equal(t, []any{nil}, browserVerbs(t, stored.Messages[len(stored.Messages)-1]), "database after %s", ev.Type)
+				}
+				step(chat.Event{Type: chat.EventToolStart, Name: "Bash", Args: json.RawMessage(browserStepCases[2].args)}, "act")
+				step(chat.Event{Type: chat.EventToolWait, ActionID: 7, Message: chat.ToolWaitMessage}, nil)
+				step(chat.Event{Type: chat.EventToolEnd, OK: &approved, Summary: "ended"}, nil)
+			})
+		})
+	}
 }
 
 // TestChatengine_BrowserStepDelta: the verb comes with the message_upsert of

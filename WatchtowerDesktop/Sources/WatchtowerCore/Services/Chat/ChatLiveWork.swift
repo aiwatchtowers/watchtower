@@ -16,8 +16,8 @@ package enum ChatLiveWork {
         snapshot(messages: messages, running: running, browser: nil, now: now)
     }
 
-    /// The same, and while this answer's own browser step runs, `browser` puts the site before its action ("<site> ·
-    /// <action>", spec §9). It changes the text of that one running step and nothing else; no new control.
+    /// The same, and while this answer's own browser step runs, the line says its verb's words, with the site before them
+    /// when `browser` has one ("<site> · <action>", spec §9). It changes the text of that one running step and nothing else; no new control.
     package static func snapshot(
         messages: [ChatFeed.Message],
         running: Bool,
@@ -35,18 +35,18 @@ package enum ChatLiveWork {
         let agents = reply.helpers.filter { $0.status == "running" }.sorted { ($0.startedAt, $0.id) < ($1.startedAt, $1.id) }
         var result = snapshot(steps: steps, startedAt: reply.createdAt, now: now, agents: agents.map(agent),
                               agentsMore: reply.helpersMore)
-        // Only the reply's own newest open step may carry the site: a helper's step is not in `reply.steps`.
-        if let browser, let index = openBrowserStep(in: reply), result.current?.id == String(index) {
-            result.current?.summary = browser.text
+        // Only the reply's own newest open step may carry them: a helper's step is not in `reply.steps`.
+        if let index = openBrowserStep(in: reply), result.current?.id == String(index), let verb = reply.steps[index].browserVerb {
+            result.current?.summary = browser?.text ?? ChatBrowserActivity.action(forVerb: verb)
         }
         return result
     }
 
-    /// What the answer's running browser step does, in words; nil when the line's current step is not one. Feeds
+    /// The verb of the answer's running browser step; nil when the line's current step is not one. Feeds
     /// `ChatBrowserActivity.make`.
-    package static func browserAction(messages: [ChatFeed.Message], running: Bool) -> String? {
+    package static func browserVerb(messages: [ChatFeed.Message], running: Bool) -> String? {
         guard running, let reply = reply(in: messages), let index = openBrowserStep(in: reply) else { return nil }
-        return reply.steps[index].browserVerb.map(ChatBrowserActivity.action(forVerb:))
+        return reply.steps[index].browserVerb
     }
 
     /// The index of the newest open step when the engine names its browser verb and the owner is not asked about it.

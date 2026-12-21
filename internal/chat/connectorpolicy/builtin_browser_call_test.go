@@ -1,6 +1,9 @@
 package connectorpolicy
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // BrowserVerb is the gate's own reading of a line as one plain browser call,
 // and says its verb alone: what the gate refuses to read, a compound line and
@@ -40,5 +43,22 @@ func TestBrowserVerb(t *testing.T) {
 		if BrowserVerb([]byte(input)) != "" {
 			t.Errorf("input %q has no command to read", input)
 		}
+	}
+}
+
+// TestBrowserVerb_OtherProgramIsNotScanned: every open Bash step asks for its
+// verb on each feed read, so a line of another program ends at its name: a
+// long one costs no more than a short one.
+func TestBrowserVerb_OtherProgramIsNotScanned(t *testing.T) {
+	allocs := func(words int) float64 {
+		input := bash("cat" + strings.Repeat(" a", words)).Input
+		return testing.AllocsPerRun(100, func() {
+			if got := BrowserVerb(input); got != "" {
+				t.Fatalf("verb %q of another program", got)
+			}
+		})
+	}
+	if short, long := allocs(1), allocs(5000); long > short {
+		t.Errorf("a long line of another program is scanned: %v allocations, a short one %v", long, short)
 	}
 }
