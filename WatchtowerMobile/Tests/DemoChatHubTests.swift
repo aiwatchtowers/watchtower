@@ -34,9 +34,12 @@ final class DemoChatHubTests: XCTestCase {
         let reply = try XCTUnwrap(hub.respond(
             kind: .chatFeedRequest, params: try ChatFeedRequestParams(conversationID: 3, purpose: .open).wireParams()))
         XCTAssertEqual(reply.records.map(\.recordName), [ChatFeed.recordName(conversationID: 3)])
-        XCTAssertNil(hub.respond(
-            kind: .chatFeedRequest, params: try ChatFeedRequestParams(conversationID: 0, purpose: .prefetch).wireParams()),
-            "the prefetch is left unanswered, as with a Mac that has nothing to prefetch")
+        let prefetch = try XCTUnwrap(hub.respond(
+            kind: .chatFeedRequest, params: try ChatFeedRequestParams(conversationID: 4, purpose: .prefetch).wireParams()))
+        XCTAssertEqual(prefetch.records.map(\.recordName), [ChatFeed.recordName(conversationID: 4)], "a prefetch is answered too")
+        let retry = try XCTUnwrap(hub.respond(
+            kind: .chatFeedRequest, params: try ChatFeedRequestParams(conversationID: 0, purpose: .prefetch).wireParams()))
+        XCTAssertEqual(retry.records.map(\.recordName), [ChatList.recordName], "conversation 0 asks for the list again")
     }
 
     func testTurnAppendsTheQuestionAndTheDemoAnswer() throws {
@@ -90,6 +93,15 @@ final class DemoChatHubTests: XCTestCase {
         XCTAssertFalse(messages.contains { $0.id == question.id })
         XCTAssertEqual(messages.dropLast().last?.text, "Only Q3, please")
         XCTAssertEqual(messages.last?.text, DemoChatHub.demoAnswer)
+    }
+
+    func testNewChatKeepsTheProjectItWasStartedIn() throws {
+        let hub = DemoChatHub(transport: InMemoryCloudTransport())
+        let params = ChatNewParams(clientKey: "k", projectID: DemoSeed.Chat.projectID)
+        let created = try XCTUnwrap(hub.respond(kind: .chatNew, params: try params.wireParams()))
+        let newest = try XCTUnwrap(try list(try XCTUnwrap(created.records.last)).conversations.first)
+        XCTAssertEqual(newest.project?.name, DemoSeed.Chat.projectName, "the list files it under the project")
+        XCTAssertEqual(try feed(hub, newest.id).conversation.project?.id, DemoSeed.Chat.projectID, "the open chat names it too")
     }
 
     func testNewChatTakesItsTitleFromTheFirstQuestion() throws {

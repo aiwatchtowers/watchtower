@@ -59,6 +59,7 @@ final class DemoChatHub {
         var artifacts: [[String: Any]] = []
         /// The running turn's id: the chat waits on its approvals until it is stopped.
         var turnID: String?
+        var project: ChatList.Project?
     }
 
     private let transport: any CloudSyncTransport
@@ -169,12 +170,12 @@ final class DemoChatHub {
             switch kind {
             case .chatFeedRequest:
                 let request = try ChatFeedRequestParams(wireParams: params)
-                // The prefetch (id 0) asks for no one chat; the demo's feeds are written as each opens.
-                guard request.purpose == .open else { return nil }
+                // Id 0 asks for the list again (the error state's Retry).
+                guard request.conversationID != 0 else { return Reply(records: [try listRecord()]) }
                 guard conversations[request.conversationID] != nil else { return .gone }
                 return Reply(records: try feedRecords(request.conversationID))
             case .chatNew:
-                return try newChat()
+                return try newChat(projectID: try ChatNewParams(wireParams: params).projectID)
             case .chatTurn:
                 return try turn(try ChatTurnParams(wireParams: params))
             case .chatCancel:
@@ -207,11 +208,14 @@ final class DemoChatHub {
 
     // MARK: - Operations
 
-    private func newChat() throws -> Reply {
+    private func newChat(projectID: Int64?) throws -> Reply {
         let id = take()
-        conversations[id] = Conversation(id: id, title: "New chat")
+        // The demo has one project.
+        let project = projectID == DemoSeed.Chat.projectID ? Self.seedProject : nil
+        conversations[id] = Conversation(id: id, title: "New chat", project: project)
         upsertListEntry(id) { entry in
             entry["title"] = "New chat"
+            entry["project"] = project.map(Self.projectPayload)
             entry["state"] = "read"
         }
         return Reply(records: try feedRecords(id) + [try listRecord()], result: ["conversation_id": .integer(id)])
@@ -342,6 +346,7 @@ final class DemoChatHub {
 
     static func feedPayload(_ conversation: Conversation) -> [String: Any] {
         var head: [String: Any] = ["id": conversation.id, "title": conversation.title, "actual_provider": "claude"]
+        if let project = conversation.project { head["project"] = projectPayload(project) }
         if let turnID = conversation.turnID { head["lease"] = ["owner": "hub", "turn_id": turnID] }
         return [
             "conversation": head,
@@ -361,6 +366,12 @@ final class DemoChatHub {
             },
             "artifacts": conversation.artifacts
         ]
+    }
+
+    private static let seedProject = ChatList.Project(id: DemoSeed.Chat.projectID, name: DemoSeed.Chat.projectName)
+
+    private static func projectPayload(_ project: ChatList.Project) -> [String: Any] {
+        ["id": project.id, "name": project.name]
     }
 
     // MARK: - The list
@@ -429,7 +440,7 @@ extension DemoChatHub {
             Message(id: 301, role: "user", text: "Who owns the billing API?", createdAt: at(15 * 60)),
             Message(id: 302, role: "assistant", text: "Colleague B leads it since March; colleague C reviews schema changes.",
                     createdAt: at(14 * 60))
-        ])
+        ], project: seedProject)
         all[Feeds.vendor] = Conversation(
             id: Feeds.vendor, title: "Draft reply to the vendor",
             messages: [
