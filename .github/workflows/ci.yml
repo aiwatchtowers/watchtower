@@ -253,9 +253,16 @@ jobs:
     needs: gate
     if: needs.gate.outputs.run == 'true' && needs.gate.outputs.go == 'true'
     runs-on: ${{ fromJSON(needs.gate.outputs.linux) }}
+    # A hang must fail the job, not run to GitHub's 6 h default.
+    timeout-minutes: 40
     env:
       # No -trimpath for golangci-lint: cgo files cached by another checkout keep //line paths into it (#2403).
       GOFLAGS: -trimpath=false
+      # On the Mac the lint runs beside the three go-test shards and the
+      # owner's own work, so it gets a shard's 4 cores (see go-test), not
+      # all 16. This caps the go commands it starts; --concurrency below
+      # caps the linters. Empty in the cloud, where the runtime ignores it.
+      GOMAXPROCS: ${{ contains(needs.gate.outputs.linux, 'self-hosted') && '4' || '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -285,13 +292,15 @@ jobs:
         uses: golangci/golangci-lint-action@v7
         with:
           version: "v2.11.4"
-          # 10m on both: the Mac's cores are shared with the other jobs and
-          # the owner's own work, and a hosted runner's full lint takes
-          # 4.5–6 min (5m timed out with 0 issues, #2584) — a slow lint is
-          # not a broken one. The Mac's general runners share the ci user's
-          # lint lock, so a second lint there would fail at once ("parallel
-          # golangci-lint is running").
-          args: --timeout=10m${{ runner.environment == 'self-hosted' && ' --allow-parallel-runners' || '' }}
+          # A slow lint is not a broken one. A hosted runner's full lint
+          # takes 4.5–6 min (5m timed out with 0 issues, #2584), so 10m.
+          # The Mac's cores are shared with the other jobs and the owner's
+          # own work: on 4 cores a cold lint took 7 min at a load of 20–60,
+          # and beside a full CI run 10m kept timing out with 0 issues even
+          # uncapped (#3433), so 25m there. The Mac's general runners share
+          # the ci user's lint lock, so a second lint there would fail at
+          # once ("parallel golangci-lint is running").
+          args: ${{ runner.environment == 'self-hosted' && '--timeout=25m --allow-parallel-runners --concurrency=4' || '--timeout=10m' }}
           # The Mac keeps golangci-lint's own cache in the ci user's home.
           skip-cache: ${{ runner.environment == 'self-hosted' }}
 
