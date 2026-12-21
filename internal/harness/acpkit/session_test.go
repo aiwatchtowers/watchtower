@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"watchtower/internal/harness/acpkit/acpkittest"
 	"watchtower/internal/providers"
 )
 
@@ -140,7 +141,7 @@ func TestACPKitOptionsOnCapture(t *testing.T) {
 	newSession := func(t *testing.T, opts map[string]string) ([]string, error) {
 		w := newWatch(t)
 		s := w.spec("replay")
-		s.Env = append(s.Env, envReplay+"="+path)
+		s.Env = append(s.Env, acpkittest.EnvReplay+"="+path)
 		c, err := Start(t.Context(), s)
 		if err != nil {
 			t.Fatal(err)

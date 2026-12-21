@@ -537,8 +537,9 @@ func TestACPKitSignalsBeforeReaping(t *testing.T) {
 // its stdin end and leaves.
 func TestACPKitHostKilled(t *testing.T) {
 	w := newWatch(t)
-	host := exec.Command(os.Args[0])
-	host.Env = w.spec("parent").Env
+	s := w.spec("parent")
+	host := exec.Command(s.Argv[0], s.Argv[1:]...)
+	host.Env = s.Env
 	host.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	out, err := host.StdoutPipe()
 	if err != nil {
