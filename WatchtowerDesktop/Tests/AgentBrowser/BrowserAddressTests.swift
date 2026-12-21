@@ -138,7 +138,8 @@ final class BrowserAddressTests: XCTestCase {
         XCTAssertEqual(changed, 2 + BrowserAddress.closedNames.count, "the public sites and each closed name")
         let json = try XCTUnwrap(String(data: JSONSerialization.data(withJSONObject: rules), encoding: .utf8))
         let store = try XCTUnwrap(WKContentRuleListStore.default())
-        let identifier = "grant-0-\(UUID().uuidString)"
+        // Not a grant's name: `BrowserRules.clean` of another test process deletes those.
+        let identifier = "any-port-\(UUID().uuidString)"
         let list = try await store.compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: json)
         try await store.removeContentRuleList(forIdentifier: identifier)
         return try XCTUnwrap(list)
