@@ -40,6 +40,7 @@ func TestOpenCodeModuleInfo(t *testing.T) {
 	assert.False(t, c.Quota)
 	assert.False(t, c.AssistantConnectors)
 	assert.True(t, c.LaunchViaCLI)
+	assert.True(t, c.Unguarded, "Watchman takes no OpenCode session until Normalize maps its tool calls")
 	assert.Equal(t, caps.Capabilities{}, c.LLM, "L1 and L2 bring the transport")
 	assert.True(t, c.Session.AppSessionID)
 	assert.False(t, c.Session.PermissionWait, "P4")
