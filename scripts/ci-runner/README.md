@@ -1,19 +1,21 @@
 # Self-hosted CI on the owner's Mac
 
-When the owner's Mac is online, the Go jobs, the linters, the Kit tests and
-the checks run on it; when it is offline, CI runs on GitHub-hosted runners
-exactly as before. Nothing else changes for contributors.
+When the owner's Mac is online, this repository's Swift Test runs on it;
+when it is offline, Swift Test runs on a GitHub-hosted runner like every
+other job. Nothing else changes for contributors.
+
+Until 2026-12-21 the Go jobs, the linters, the Kit tests and the checks ran on
+the Mac too. They shared its cores and disk with the owner's own work and
+failed far more often there than in the cloud, so they moved back (#3439).
 
 ## How it works
 
 - The `gate` job in `.github/workflows/ci.yml` runs `scripts/ci-pick-runner.sh`
   (tests: `scripts/tests/test-ci-pick-runner.sh`). It lists the repository's
   runners and its organization's (*Organization runners* below) with the
-  `RUNNER_STATUS_TOKEN` secret and outputs each job class's
-  `runs-on`: `linux` and `macos` → `[self-hosted, wt-general]` while a
-  `wt-general` runner is online, else `ubuntu-24.04` / `macos-26`;
-  `swifttest` (Swift Test) → `[self-hosted, wt-swift]` while `wt-swift` is
-  online, else `macos-26`. `.github/workflows/release.yml`'s `pick-runner`
+  `RUNNER_STATUS_TOKEN` secret and outputs Swift Test's `runs-on`,
+  `swifttest`: `[self-hosted, wt-swift]` while `wt-swift` is online, else
+  `macos-26`. `.github/workflows/release.yml`'s `pick-runner`
   job runs the same script for the tag gate's Swift Test, which then queues
   for `wt-swift` behind ci.yml's run of the same commit.
 - **Swift Test on the Mac** runs on the one `wt-swift` runner, so its
@@ -21,7 +23,7 @@ exactly as before. Nothing else changes for contributors.
   restore or save; only a top-level change in a module rebuilds much), with
   six test lanes. One runner on purpose: eight runners would keep eight cold
   ~11 GB builds, and two Swift builds at once would take every core from the
-  other jobs. Concurrent runs' Swift Tests queue for it. The job sets
+  owner's own work. Concurrent runs' Swift Tests queue for it. The job sets
   `WATCHTOWER_CI_NO_WINDOW_SERVER=1`: the four classes that need a window
   server (`OwnerAskKeysTests`, `SessionsPanelKeyViewTests`,
   `WorkbenchBackSwipeTests`, `ChatSelectionQuoteTrackerTests`) skip there when none is reachable
@@ -29,33 +31,29 @@ exactly as before. Nothing else changes for contributors.
   a cloud runner never skips them). **Swift UI Tests** runs those four on
   `macos-26` after every push to main, nightly and on `workflow_dispatch`
   (not on pull requests).
-- Some jobs always run in the cloud:
+- Every other job always runs in the cloud. Three of them for reasons of their
+  own, so do not move them to the Mac:
   - **Mobile App** (`macos-26`; on a pull request only when the gate's
     `mobile` filter matches, always on a push): a simulator needs a window
     server (see *Why not Swift Test* below);
   - **Swift UI Tests** (`macos-26`, above);
   - **Go Test (race 1..3/3)** (`ubuntu-24.04`, nightly on main and on
-    `workflow_dispatch` only): three race shards beside the other jobs and
-    the owner's own work oversubscribed the Mac, and timing-bound tests
-    failed;
-  - the Dedupe gate, Go Build (Linux) and Prune SPM build cache (ubuntu).
+    `workflow_dispatch` only): three race shards beside the owner's own
+    work oversubscribed the Mac, and timing-bound tests failed.
 - The Mac is picked only for a push, a `workflow_dispatch`, or a pull request
   whose branch lives in this repository. A fork PR, a missing secret, an API
-  error or a timeout keeps everything in the cloud.
-- On the Mac the jobs run as a separate standard macOS user, `ci`, so a
+  error or a timeout keeps Swift Test in the cloud.
+- On the Mac a job runs as a separate standard macOS user, `ci`, so a
   branch's code cannot reach the owner's Keychain, `~/.config/watchtower` or
   the live database. Five general runners (`actions-runner-general-1..5`
   in `ci`'s home, named `wt-mac-general-N`, label `wt-general`) and one
   `wt-mac-swift` (`actions-runner-swift`, label `wt-swift`), each a
-  LaunchAgent that `ci`'s login loads into its Aqua (GUI) session.
-- Where a job differs on the Mac it checks `runner.environment`: no
-  `apt-get`, no `setup-xcode` (the runners' `.env` sets `DEVELOPER_DIR`),
-  no setup-go / golangci-lint caches (the `ci` user's own caches persist),
-  Go Lint runs on 4 cores (`GOMAXPROCS=4`, `--concurrency=4`) with a
-  25-minute timeout instead of 10, and Go Test's three
-  shards run with `GOMAXPROCS=4` each (`go test -p` follows it; about 5
-  busy cores a shard), leaving the rest to the jobs beside them and to the
-  owner.
+  LaunchAgent that `ci`'s login loads into its Aqua (GUI) session. No job of
+  this repository asks for `wt-general`; those five serve the private
+  repository that shares the runners (*Organization runners* below).
+- Where Swift Test differs on the Mac it checks `runner.environment`: no
+  `setup-xcode` (the runners' `.env` sets `DEVELOPER_DIR`), no `.build` cache
+  restore or save.
 
 ## Why not Swift Test
 
@@ -188,7 +186,7 @@ covers them; Mobile App stays in the cloud.
 
 7. **Check:** Settings → Actions → Runners lists `wt-mac-general-1..5` and `wt-mac-swift` as
    Idle. Push a branch: the gate's *pick* step logs
-   `runs-on: linux=["self-hosted","wt-general"] …`.
+   `runs-on: swifttest=["self-hosted","wt-swift"]`.
 
 ## Organization runners
 
@@ -313,15 +311,14 @@ One-time steps for the owner, in order:
    read the runner group leaves the organization runners out.
 
    **Renewing RUNNER_STATUS_TOKEN.** A fine-grained token expires (30 days
-   by default, at most a year), and the jobs then run in the cloud without
+   by default, at most a year), and Swift Test then runs in the cloud without
    failing. The picker reports trouble as a warning annotation on the run's
    summary page:
    - *Runner picker could not list all runners*: a runner listing failed and
-     at least one job class found no Mac. The annotation names the cause and
-     the classes; renew the token when it says so (HTTP 401, 403 or 404). On
+     no `wt-swift` runner was found. The annotation names the cause; renew the token when it says so (HTTP 401, 403 or 404). On
      a timeout, a 5xx or another bad answer, check the token only if the
      warning repeats. A token with only one of the two permissions fails one
-     listing on every run, so it warns whenever a class falls back, even if
+     listing on every run, so it warns whenever Swift Test falls back, even if
      the Mac is just offline.
    - *RUNNER_STATUS_TOKEN expires soon* (or *has expired*): fewer than 14
      days are left. A token without an expiry never warns.
@@ -338,7 +335,8 @@ One-time steps for the owner, in order:
 7. **Check:** organization Settings → Actions → Runners lists
    `wt-mac-general-1..5` and `wt-mac-swift` as Idle, the repository's own
    runner list is empty, and a push's *pick* step logs
-   `runs-on: linux=["self-hosted","wt-general"] …` in both repositories.
+   `runs-on: swifttest=["self-hosted","wt-swift"]` here (the private
+   repository has its own copy of the workflow and the picker).
 
 **How the picker checks the group.** It reads the organization's runner
 groups (`GET /orgs/{org}/actions/runner-groups`) and, only for a group that
@@ -422,17 +420,15 @@ instead of a quiet "no".
 
 ## Known trade-offs
 
-- **Little Linux CI while the Mac is online.** The `linux` class runs on
-  macOS then; only **Go Build (Linux)** stays on ubuntu (`go build` + `go
-  vet` with OpenSSL), so a Linux build break still shows on the PR, but the
-  Go tests run on Linux only in the release workflow. To test a branch on
-  Linux, take the Mac offline (log out of `ci`) and re-run.
+- **No Go tests on macOS in CI.** The Go tests and the linter run on Linux
+  only. Swift Test's `go build .` compiles the CLI's darwin code when that job
+  runs; the `*_darwin_test.go` files run only in the local gate (`make test`
+  on a Mac).
 - **One Swift Test at a time.** The single `wt-swift` runner serves every
   run's Swift Test in turn; a warm incremental build keeps each one short,
   but a burst of pushes queues there.
 - **One home for every job.** Jobs share `ci`'s home and run eight at a
   time, so a test that writes to the real home (rather than a temp folder)
   sees what other jobs and earlier runs left there.
-- **No spill-over.** A class goes to the Mac whenever one of its runners is
-  online, busy or not; concurrent runs queue for the five general runners rather
-  than overflow to the cloud.
+- **No spill-over.** Swift Test goes to the Mac whenever `wt-swift` is online,
+  busy or not; concurrent runs queue for it rather than overflow to the cloud.
