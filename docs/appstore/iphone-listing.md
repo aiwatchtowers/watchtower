@@ -70,7 +70,7 @@ What the release contains, as the texts below describe it:
 **Privacy Policy URL:** `https://aiwatchtowers.com/privacy/`
 **License Agreement (EULA):** Apple's standard licence (App Store Connect → App Information → License Agreement: keep "Apple's Standard License Agreement"). The paywall's **Terms** link opens the same text (`WT_TERMS_URL` in `WatchtowerMobile/Base.xcconfig`, #3350).
 
-**Subscription metadata** (App Store Connect → Subscriptions → Relay): display name `Relay` [5]; description `Under-a-second sync, alerts and chat` [36 — limit 45]; review screenshot = the Relay screen (Apps → Towers → Relay) from the demo; review note = the Relay paragraph of the App Review notes below.
+**Subscription metadata** (App Store Connect → Subscriptions → Relay): display name `Relay` [5]; description `Under-a-second sync, alerts and chat` [36 — limit 45]; review screenshot = the Relay screen (Apps → Towers → Relay) from the demo, taken on a real iPhone with the Release archive (the simulator does not show it); review note = the Relay paragraph of the App Review notes below.
 
 ## App Review notes (#182)
 
@@ -168,4 +168,15 @@ Apple's questionnaire (2025–2026 version: 4+/9+/13+/16+/18+) has no separate A
 
 ## Screenshots (#179)
 
-6.9" (1320 × 2868), taken from the demo on the simulator with `make mobile-shots` (`ScreenshotTourTests`): Inbox, Workbench board, an ask answer, a chat, Calendar with a recording, the Relay screen. Sample data only (`DemoSeed`).
+6.9" (1320 × 2868), in [screenshots-6.9/](screenshots-6.9/), in upload order. Taken from the demo with `make mobile-shots SIM="iPhone 17 Pro Max" MOBILE_DEST='platform=iOS Simulator,name=iPhone 17 Pro Max,OS=26.4'` (`ScreenshotTourTests`), light frames, alpha flattened onto white (App Store Connect refuses PNGs with an alpha channel). Sample data only (`DemoSeed`).
+
+| # | File | Screen | Tour frame |
+|---|---|---|---|
+| 1 | `1-inbox.png` | Inbox: questions waiting, working sessions, the next meeting | `01-now` |
+| 2 | `2-session.png` | A workbench session with its asks inline | `09-session-11-waiting` |
+| 3 | `3-ask-answer.png` | An answered check ask, ready to send | `15b-ask-111-check-marked` |
+| 4 | `4-board.png` | The workbench board | `06-workbench-board` |
+| 5 | `5-chat.png` | A chat with two actions waiting for approval | `C2c-chat-approvals` |
+| 6 | `6-calendar.png` | Calendar with a recording being transcribed | `03-calendar` |
+
+No Relay screen: its card needs the relay origin and App Attest, which a simulator does not have, so the set does not show it.
