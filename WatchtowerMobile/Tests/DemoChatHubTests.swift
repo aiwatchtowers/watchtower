@@ -267,12 +267,13 @@ final class DemoChatHubTests: XCTestCase {
     /// A chat the owner named "New chat" keeps that name after its first question.
     func testARenameToNewChatIsKept() throws {
         let hub = DemoChatHub(transport: InMemoryCloudTransport())
-        _ = hub.respond(kind: .chatNew, params: try ChatNewParams(clientKey: "k").wireParams())
-        let id = try XCTUnwrap(hub.conversations.values.first { $0.untitled }?.id)
+        let created = try XCTUnwrap(hub.respond(kind: .chatNew, params: try ChatNewParams(clientKey: "k").wireParams()))
+        guard case let .integer(id)? = created.result?["conversation_id"] else { return XCTFail("no conversation id") }
         let rename = ChatManageParams(conversationID: id, op: .rename, title: "New chat")
-        _ = hub.respond(kind: .chatManage, params: try rename.wireParams())
+        XCTAssertFalse(try XCTUnwrap(hub.respond(kind: .chatManage, params: try rename.wireParams())).refused)
         let turn = ChatTurnParams(conversationID: id, mode: .send, messageID: nil, text: "Plan the offsite", attachmentIDs: [])
-        _ = hub.respond(kind: .chatTurn, params: try turn.wireParams())
+        XCTAssertFalse(try XCTUnwrap(hub.respond(kind: .chatTurn, params: try turn.wireParams())).refused)
+        XCTAssertEqual(hub.conversations[id]?.messages.first?.text, "Plan the offsite", "the first question was taken")
         XCTAssertEqual(hub.conversations[id]?.title, "New chat")
     }
 
