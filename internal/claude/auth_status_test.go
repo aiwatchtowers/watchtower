@@ -85,27 +85,35 @@ func TestAOHClaudeAuthRouteHungChildKilled(t *testing.T) {
 			}
 		}
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	// ctx ends once the grandchild's pid is on file, not after a fixed time:
+	// a loaded machine may need seconds to start the stub.
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	start := time.Now()
-	_, err := AuthRoute(ctx, bin, os.Environ())
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("err %v, want the deadline", err)
-	}
-	if d := time.Since(start); d > 5*time.Second {
-		t.Fatalf("took %v", d)
-	}
-	b, err := os.ReadFile(pidFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
-	deadline := time.Now().Add(3 * time.Second)
-	for syscall.Kill(pid, 0) == nil {
-		if time.Now().After(deadline) {
-			t.Fatalf("grandchild %d still alive", pid)
+	result := make(chan error, 1)
+	go func() {
+		_, err := AuthRoute(ctx, bin, os.Environ())
+		result <- err
+	}()
+	var pid int
+	for pid == 0 {
+		select {
+		case err := <-result:
+			t.Fatalf("AuthRoute returned before ctx ended: %v", err)
+		case <-time.After(5 * time.Millisecond):
 		}
-		time.Sleep(20 * time.Millisecond)
+		// The newline is written last: without it the pid may be cut short.
+		if b, err := os.ReadFile(pidFile); err == nil && strings.HasSuffix(string(b), "\n") {
+			if pid, err = strconv.Atoi(strings.TrimSpace(string(b))); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	cancel()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatalf("err %v, want the ctx error", err)
+	}
+	if !gone(pid) {
+		t.Fatalf("grandchild %d still alive", pid)
 	}
 }
 
@@ -140,8 +148,8 @@ func TestAOHClaudeAuthRouteRelativeBin(t *testing.T) {
 // TestAOHClaudeAuthRouteEscapedDescendant: a descendant that left the
 // group and holds stdout does not hang the ask past WaitDelay; the answer
 // already written is used. The stub answers only once the descendant has
-// left the group, and the descendant is still alive when the ask returns,
-// so the bound under test is WaitDelay's.
+// left the group, and the descendant is still alive when the ask returns:
+// it was WaitDelay that ended the ask, not the end of the descendant.
 func TestAOHClaudeAuthRouteEscapedDescendant(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 is needed to leave the process group")
@@ -150,21 +158,17 @@ func TestAOHClaudeAuthRouteEscapedDescendant(t *testing.T) {
 	pidFile, ready := filepath.Join(dir, "pid"), filepath.Join(dir, "ready")
 	bin, _ := authStub(t, `python3 -c 'import os,time; os.setpgid(0,0); open("`+ready+`","w").close(); time.sleep(300)' &
 echo $! > `+pidFile+`
-i=0; while [ ! -e `+ready+` ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done
+while [ ! -e `+ready+` ] && kill -0 $! 2>/dev/null; do sleep 0.05; done
 [ -e `+ready+` ] || exit 3
 echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
 	pid := 0
 	t.Cleanup(func() { killAndWait(pid) })
-	start := time.Now()
 	got, err := AuthRoute(context.Background(), bin, os.Environ())
 	if b, rerr := os.ReadFile(pidFile); rerr == nil {
 		pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
 	}
 	if err != nil || got != AuthRoutePlan {
 		t.Fatalf("AuthRoute = %q, %v", got, err)
-	}
-	if d := time.Since(start); d > 10*time.Second {
-		t.Fatalf("took %v", d)
 	}
 	if pid <= 0 || syscall.Kill(pid, 0) != nil {
 		t.Fatalf("the escaped descendant %d is not alive: nothing held stdout", pid)
@@ -191,12 +195,8 @@ echo '{"loggedIn":true,"authMethod":"api_key"}'`)
 	if pid <= 0 {
 		t.Fatal("no helper pid")
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for syscall.Kill(pid, 0) == nil {
-		if time.Now().After(deadline) {
-			t.Fatalf("helper %d still alive", pid)
-		}
-		time.Sleep(20 * time.Millisecond)
+	if !gone(pid) {
+		t.Fatalf("helper %d still alive", pid)
 	}
 }
 
@@ -207,10 +207,21 @@ func killAndWait(pid int) {
 		return
 	}
 	_ = syscall.Kill(pid, syscall.SIGKILL)
-	deadline := time.Now().Add(3 * time.Second)
-	for syscall.Kill(pid, 0) == nil && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
+	gone(pid)
+}
+
+// gone waits until a stub's process has ended. A killed one ends at once, but
+// a loaded machine may take seconds to reap it; false after a minute means it
+// was not killed (the stubs sleep for 300 s).
+func gone(pid int) bool {
+	deadline := time.Now().Add(time.Minute)
+	for syscall.Kill(pid, 0) == nil {
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
+	return true
 }
 
 // TestAOHClaudeAuthRouteShellOptionsIgnored: shell options inherited from
@@ -236,14 +247,10 @@ exit 1`)
 	if err != nil || got != AuthRouteNone {
 		t.Fatalf("AuthRoute = %q, %v", got, err)
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for pid > 0 && syscall.Kill(pid, 0) == nil {
-		if time.Now().After(deadline) {
-			t.Fatalf("helper %d outlived the leader's kill", pid)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
 	if pid <= 0 {
 		t.Fatal("no helper pid")
+	}
+	if !gone(pid) {
+		t.Fatalf("helper %d outlived the leader's kill", pid)
 	}
 }
