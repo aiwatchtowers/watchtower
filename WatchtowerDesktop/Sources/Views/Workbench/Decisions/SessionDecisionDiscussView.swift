@@ -173,6 +173,7 @@ struct SessionDecisionDiscussChatView: View {
                 }
                 .padding(.vertical, Spacing.regular)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .bottomAlignedInScroll()
             }
             .bottomAnchoredScroll()
             .frame(maxHeight: .infinity)

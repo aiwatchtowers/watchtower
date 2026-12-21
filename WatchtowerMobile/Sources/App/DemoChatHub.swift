@@ -198,7 +198,8 @@ final class DemoChatHub {
             case .chatPage, .chatBranchSelect:
                 return Reply()
             default:
-                return nil
+                // A chat kind the demo has no answer for (the Tune kinds): refused, so its send ends instead of waiting.
+                return ChatsCenter.chatKinds.contains(kind) ? .refusal : nil
             }
         } catch {
             Self.logger.error("demo chat action not read: \(String(describing: type(of: error)), privacy: .public)")
@@ -309,7 +310,7 @@ final class DemoChatHub {
 
     // MARK: - Records
 
-    /// A feed request answers the conversation's feed; the prefetch's id 0 asks for none.
+    /// The conversation's feed record.
     private func feedRecords(_ id: Int64) throws -> [CloudRecord] {
         guard let conversation = conversations[id] else { return [] }
         let payload = try JSONSerialization.data(withJSONObject: Self.feedPayload(conversation), options: [.sortedKeys])

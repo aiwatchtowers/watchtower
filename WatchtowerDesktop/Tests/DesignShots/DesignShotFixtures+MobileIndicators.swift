@@ -56,6 +56,12 @@ extension MobileSettingsShotFixtures {
         case .phoneAllLines:
             // A free phone: its last alert is not shown.
             return [phone("BBBB0002", "Phone B", paying: false, undelivered: 3, alerts: "accepted")]
+        case .apnsRelayRefusal:
+            return [phone("AAAA0001", "Phone A", alerts: "accepted", apnsFailure: "BadEnvironmentKeyInToken")]
+        case .notificationsOff:
+            return [phone("AAAA0001", "Phone A", alerts: "accepted", notificationsOff: true)]
+        case .pushBothLines:
+            return [phone("AAAA0001", "Phone A", alerts: "accepted", apnsFailure: "BadEnvironmentKeyInToken", notificationsOff: true)]
         case .undeliveredNoToken:
             return [phone("AAAA0001", "Phone A", undelivered: 1, alerts: "no_token")]
         case .twoMailboxesFull:
@@ -82,13 +88,22 @@ extension MobileSettingsShotFixtures {
     }
 
     private static func phone(
-        _ id: String, _ name: String, paying: Bool = true, undelivered: Int = 0, mailboxFull: Bool = false, alerts: String = ""
+        _ id: String,
+        _ name: String,
+        paying: Bool = true,
+        undelivered: Int = 0,
+        mailboxFull: Bool = false,
+        alerts: String = "",
+        apnsFailure: String = "",
+        notificationsOff: Bool = false
     ) -> Phone {
-        Phone(
+        let refusedAt = apnsFailure.isEmpty ? "" : ISO8601DateFormatter().string(from: now.addingTimeInterval(-2 * 3_600))
+        return Phone(
             deviceID: id, name: name, scope: "shared", linkedAt: now.addingTimeInterval(-21 * 86_400),
             typingAllowed: true, typingRequested: false, permissionsAllowed: true, permissionsRequested: false,
             startSessionsAllowed: true, startSessionsGranted: true, transport: "relay",
-            paying: paying, undelivered: undelivered, mailboxFull: mailboxFull, alerts: alerts
+            paying: paying, undelivered: undelivered, mailboxFull: mailboxFull, alerts: alerts,
+            apnsFailure: apnsFailure, apnsFailureAt: refusedAt, notificationsOff: notificationsOff
         )
     }
 }

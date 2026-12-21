@@ -455,11 +455,16 @@ type applier struct {
 	// evidence is the plan's observed.evidence: which worktrees showed a
 	// branch was the session's (§2a, §2b, §2c).
 	evidence map[string][]string
+	// caches is the evaluation's cache set of a worktree (builder.cacheSet):
+	// where the prune looks for cache folders. Each folder found is checked
+	// again against the fresh builder's set right before it goes.
+	caches func(worktree) CacheSet
 }
 
 func newApplier(b *builder, p Plan, only []string) *applier {
 	a := &applier{deps: b.deps, req: b.req, git: b.repo.git, folder: b.repo.folder, items: p.Items,
-		tips: map[string]string{}, self: b.self, walked: b.walked, report: b.report, evidence: b.seen.evidence}
+		tips: map[string]string{}, self: b.self, walked: b.walked, report: b.report, evidence: b.seen.evidence,
+		caches: b.cacheSet}
 	a.req.NoSize, a.req.Observer, a.req.recheck = true, nil, true
 	for _, br := range b.repo.branches {
 		a.tips[br.Name] = br.Sha
@@ -630,6 +635,18 @@ func (a *applier) fresh(ctx context.Context) (*builder, error) {
 		return nil, fmt.Errorf("re-checking: %w", err)
 	}
 	r := a.req
+	// A worktree this apply removed is listed no more, but its branch
+	// follows its owner's mode (branchMode): that owner's settings are read
+	// too, or the branch would fall back to leave (#2987 fix round 1).
+	// Only a worktree this applier removed: a not_in_plan placeholder (a
+	// worktree of another repository the owner named) is no business of
+	// this repository's re-check (fix round 2).
+	r.settingsRoots = nil
+	for _, w := range a.items {
+		if w.Kind == KindWorktree && w.Done {
+			r.settingsRoots = append(r.settingsRoots, strings.TrimPrefix(w.Key, "worktree:"))
+		}
+	}
 	if r.liveNow != nil {
 		live, err := r.liveNow(ctx)
 		if err != nil {
@@ -752,13 +769,20 @@ func (a *applier) recheckWorktree(ctx context.Context, it *Item, root string, wa
 			return nil, false
 		}
 		ev := b.evaluateWorktree(ctx, w)
+		if ev.Reason == ReasonCleanupSetting {
+			// The mode no longer lets an automatic apply remove (spec
+			// §3.1): this step and the rest stop; the next pass runs
+			// under the new setting.
+			a.fail(it, errSettingChanged)
+			return nil, false
+		}
 		if ev.Action != ActionRemove {
 			keepItem(it, ev.Reason, ev.Detail)
 			return nil, false
 		}
 		// The repository pass took the worktree for being idle: right
 		// before the removal it still must be (#2402 §2).
-		if admin := b.repo.adminDirs[root]; walk && a.req.repoPass && (admin == "" || !isIdle(ctx, a.deps, root, admin)) {
+		if admin := b.repo.adminDirs[root]; walk && a.req.repoPass && (admin == "" || !isIdle(ctx, a.deps, b.cacheSet(w), root, admin)) {
 			keepItem(it, reasonNotIdle, "active again since the pass chose it")
 			return nil, false
 		}
@@ -1071,7 +1095,19 @@ func (a *applier) recheckBranch(ctx context.Context, it *Item) (string, bool) {
 			b.checkedOutIn[w.Branch], b.checkedOutStaying[w.Branch] = w.Root, w.Root
 		}
 	}
+	// A branch whose worktree this apply removed follows that worktree's
+	// mode, as it did in the plan (branchMode).
+	b.removedRoots = map[string]string{}
+	for _, w := range a.items {
+		if w.Kind == KindWorktree && w.Branch != "" {
+			b.removedRoots[w.Branch] = strings.TrimPrefix(w.Key, "worktree:")
+		}
+	}
 	ev := b.evaluateBranch(ctx, branchRef{Name: it.Name, Sha: tip})
+	if ev.Reason == ReasonCleanupSetting {
+		a.fail(it, errSettingChanged) // as recheckWorktree
+		return "", false
+	}
 	if ev.Action != ActionRemove {
 		keepItem(it, ev.Reason, ev.Detail)
 		return "", false

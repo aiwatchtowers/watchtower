@@ -21,7 +21,7 @@ struct WorkbenchSessionView: View {
             let waiting = vm.asks.stack(projectID: projectID).asks.filter { $0.sessionID == sessionID }
             let notices = vm.asks.quickNotices(projectID: projectID).filter { $0.ask.sessionID == sessionID }
             let closedList = vm.asks.drawerClosedList(projectID: projectID).flatMap { $0.sessionID == sessionID ? $0 : nil }
-            OwnerAskDrawerHost(vm: vm, ask: drawerAsk, closedList: closedList) {
+            OwnerAskDrawerHost(vm: vm, ask: drawerAsk, closedList: closedList, browser: vm.browserPanel(sessionID, projectID: projectID)) {
                 VStack(spacing: 0) {
                     if drawerAsk == nil, closedList == nil, !waiting.isEmpty || !notices.isEmpty {
                         OwnerAskBanner(asks: waiting, notices: notices, vm: vm)
@@ -182,9 +182,11 @@ struct TerminalSessionPane<NotStarted: View>: View {
             case nil:
                 notStarted().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            if let session, center.extraHostRuns[session.id] != nil {
+            if let session, center.extraHostRuns[session.id] != nil || center.earlierHostRows.contains(session.id) {
                 Divider()
-                OtherHostRunBar { await center.stopLiveHostRuns(of: session.id) }
+                OtherHostRunBar(earlier: center.extraHostRuns[session.id] == nil) {
+                    await center.stopLiveHostRuns(of: session.id)
+                }
             }
         }
     }
@@ -241,6 +243,8 @@ private struct HostDisconnectedBar: View {
 /// the session's transcript and folder, so the owner can stop it. Stop
 /// leaves the shown run alone; a failure says why and keeps the bar.
 private struct OtherHostRunBar: View {
+    /// The run is in an earlier session host (#3134), not this one.
+    var earlier = false
     /// Stops the other runs; the reason when it could not.
     let stop: () async -> String?
     @State private var failure: String?
@@ -249,7 +253,8 @@ private struct OtherHostRunBar: View {
     var body: some View {
         HStack(spacing: Spacing.regular) {
             Text(failure.map { "Could not stop the other run: \($0)" }
-                ?? "Another run of this session is still running in the session host.")
+                ?? (earlier ? "This session still runs in an earlier session host."
+                    : "Another run of this session is still running in the session host."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -547,6 +552,12 @@ enum TerminalHostAttachment {
         } else if keptOff {
             container.cancelFocus()
         }
+    }
+
+    /// The terminal of `window` gives up the keyboard when it has it; a field keeps its caret.
+    @MainActor
+    static func releaseKeyboard(in window: NSWindow?) {
+        if terminalHasFocus(in: window) { window?.makeFirstResponder(nil) }
     }
 
     /// Whether the keyboard is in a session's terminal (a view inside a

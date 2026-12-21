@@ -1,3 +1,4 @@
+import ChatWire
 import XCTest
 import GRDB
 @testable import WatchtowerCore
@@ -65,6 +66,17 @@ final class AgentToolsContractTests: XCTestCase {
         return raw.hasSuffix("\n") ? String(raw.dropLast()) : raw
     }
 
+    /// The Swift twin of Go's `TestActionsContractPin_BrowserCardsAreNotProposable` (#3215): Watchtower files the agent
+    /// browser's cards itself, so no chat's contract names them to the model.
+    func testContractPinBrowserCardsAreNotProposable() {
+        for tool in [BrowserCardProposal.grantTool, BrowserCardProposal.signinTool] {
+            for surface in [AgentSurface.main, .target, .automationEditor] {
+                XCTAssertFalse(AgentToolsContract.promptBlock(surface: surface).contains(tool))
+            }
+            XCTAssertNotNil(ActionToolCatalog.info(for: tool), "its card has a title")
+        }
+    }
+
     func testPromptBlocksMatchTheGoFixturesByteForByte() throws {
         XCTAssertEqual(AgentToolsContract.promptBlock(surface: .main), try Self.goFixture("main"))
         XCTAssertEqual(AgentToolsContract.promptBlock(surface: .target), try Self.goFixture("target"))
@@ -95,16 +107,6 @@ final class AgentToolsContractTests: XCTestCase {
     func testWatchmanHasNoBlock() {
         XCTAssertEqual(AgentSurface.watchman.rawValue, "watchman")
         XCTAssertEqual(AgentToolsContract.promptBlock(surface: .watchman), "")
-    }
-
-    /// The project console's block is byte-identical to Go's (#2731): its writes
-    /// act at once, with no approval card, on its own project only.
-    func testOrchestratorMatchesGo() throws {
-        XCTAssertEqual(AgentSurface.orchestrator.rawValue, "orchestrator")
-        let block = AgentToolsContract.promptBlock(surface: .orchestrator)
-        XCTAssertEqual(block, try Self.goFixture("orchestrator"))
-        XCTAssertTrue(block.contains("there is no approval card"))
-        XCTAssertFalse(Self.named(block).contains("send_slack_message"), "the console reaches no connection")
     }
 
     private static func named(_ block: String) -> [String] {

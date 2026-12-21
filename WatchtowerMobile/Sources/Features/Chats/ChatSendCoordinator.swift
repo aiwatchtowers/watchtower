@@ -15,6 +15,17 @@ struct ChatDraft: Equatable {
     var attachments: [ComposerAttachment] = []
     /// The owner message an Edit replaces (`chat_turn mode edit`).
     var editing: Int64?
+    /// The Watchman chat's unsent follow-up an edit set aside (`text` then holds the edit): Cancel Edit brings it back,
+    /// and so does the edit's start. Kept apart, never merged into the edit (#3014).
+    var beforeEdit: ChatDraftAside?
+    /// The open Watchman session whose field took this kept edit (`InboxTuneSession.id`). That session never takes it
+    /// again once it let it go (an edit of another message, then Cancel Edit or its start); a new kept edit (a refusal,
+    /// a relaunch's restore) has none, so an open field takes it.
+    var editOwner: UUID?
+    /// The messages whose kept edit ended by its own target (applied, or Cancel Edit: `settleEdit`). A field that took
+    /// one of them leaves Edit mode; a kept edit merely replaced by another message's (`makeRoomForEdit`) is not
+    /// settled, and the field that holds it stays on it (#3014). A new kept edit of a message takes it out again.
+    var settledEdits: Set<Int64> = []
     /// Why the last send came back (shown over the composer until the next send).
     var notice: String?
     /// A new chat's model; nil is Auto.
@@ -24,6 +35,192 @@ struct ChatDraft: Equatable {
     /// The `client_key` of a send the engine may have taken, while the text and quotes are exactly that message (a
     /// queued send that came back unanswered after the screen went): the next composer sends it under that key.
     var clientKey: String?
+    /// The plain follow-up's `ChatDraftAside.carried` (the Watchman chat): a message on its way that it holds beside
+    /// words merged with it.
+    var carried: ChatDraftAside.Carried?
+
+    /// The Watchman chat's follow-up: the plain draft, or, while the draft keeps an edit, the text that edit set aside.
+    /// Every writer of the follow-up goes through here, so a kept edit's words are never written over by it.
+    /// Its key (`clientKey`, a queued message that came back unanswered) goes with it, and so does what it carries.
+    /// Files: the plain follow-up's are the draft's own tray (`attachments`), so it reads none; the follow-up an edit
+    /// set aside keeps its own (a refused follow-up's, a late return's) apart from the edit's tray, and a write of the
+    /// plain follow-up puts them back ahead of the tray's.
+    var followUp: ChatDraftAside {
+        get {
+            guard editing == nil else { return beforeEdit ?? ChatDraftAside() }
+            return ChatDraftAside(text: text, quotes: quotes, clientKey: clientKey, carried: carried)
+        }
+        set {
+            if editing == nil {
+                text = newValue.text
+                quotes = newValue.quotes
+                clientKey = newValue.clientKey
+                carried = newValue.carried
+                // A pill is the follow-up's own by its id, or by its plaintext when a relaunch gave it a fresh id.
+                attachments = newValue.attachments + attachments.filter { pill in
+                    !newValue.attachments.contains { $0.id == pill.id || $0.file == pill.file }
+                }
+            } else {
+                beforeEdit = newValue.isEmpty ? nil : newValue
+            }
+        }
+    }
+
+    /// Sets aside the follow-up a kept edit leaves (`beforeEdit`) just before `text` takes the edit. Two writers keep an
+    /// edit here, `ChatDraftStore.restore(_:conversation:editApart:)` (a relaunch's refusal) and
+    /// `InboxTuneSession.keepEdit` (a refusal after the sheet closed, or an edit closed with the sheet); both call this.
+    /// The follow-up is the one the store holds now: an open field keeps it here while it edits, and a sheet opened
+    /// meanwhile may have typed a newer one.
+    mutating func setEditAside() {
+        let current = followUp
+        beforeEdit = current.isEmpty ? nil : current
+    }
+
+    /// The kept edit of `message` ends (applied, or cancelled): the draft holds its follow-up again. A kept edit of
+    /// another message, or none, is left alone: an edit is settled by its target, never by its text.
+    mutating func settleEdit(_ message: Int64) {
+        guard editing == message else { return }
+        let aside = followUp
+        editing = nil
+        beforeEdit = nil
+        editOwner = nil
+        notice = nil
+        followUp = aside
+        settledEdits.insert(message)
+    }
+
+    /// An edit of `message` is about to be kept. The draft keeps one edit: a kept edit of another message gives way,
+    /// and its words and quotes go ahead of the follow-up, so nothing typed is dropped (CHAT-01). It is replaced, not
+    /// settled: a field that holds it stays on it. Both writers of a kept edit call this (`setEditAside`'s two).
+    mutating func makeRoomForEdit(_ message: Int64) {
+        settledEdits.remove(message)
+        guard let kept = editing, kept != message else { return }
+        let words = ChatDraftAside(text: text, quotes: quotes)
+        let aside = followUp
+        editing = nil
+        beforeEdit = nil
+        editOwner = nil
+        followUp = aside.after(words)
+    }
+
+    /// A plain Watchman send applied after its sheet closed: it leaves the follow-up (the plain draft, or the text a
+    /// kept edit set aside), found by its key only (#3014): the follow-up that is exactly it goes whole; one that
+    /// carries it beside words merged since (a replaced edit's, a late return's: `ChatDraftAside.carried`) loses that
+    /// message's text only at its verified place (`ChatDraftAside.removing`), and its quotes. With neither (the owner
+    /// typed after Send, or rewrote the carried message) nothing is cut: the sent text stays in the field, never a
+    /// guessed match of the owner's words (CHAT-01). Quotes leave by their ids. A kept edit's words are never cut.
+    mutating func settleFollowUp(quoteIDs: [UUID], clientKey: String) {
+        var aside = followUp
+        if aside.clientKey == clientKey {
+            aside.text = ""
+            aside.clientKey = nil
+        } else if let carried = aside.carried, carried.key == clientKey {
+            aside.text = ChatDraftAside.removing(carried, from: aside.text)
+            aside.quotes.removeAll { carried.quoteIDs.contains($0.id) }
+            aside.carried = nil
+        }
+        aside.quotes.removeAll { quoteIDs.contains($0.id) }
+        followUp = aside
+    }
+
+    /// Puts `added` (text and quotes typed in a field that is gone from Edit mode) ahead of the follow-up, as the Mac's
+    /// `endEdit` puts what was typed meanwhile ahead of the text set aside.
+    mutating func putAhead(_ added: ChatDraftAside) {
+        guard !added.isEmpty else { return }
+        followUp = followUp.after(added)
+    }
+}
+
+/// The text, quotes and files an edit set aside (`ChatDraft.beforeEdit`), with the key of a message the engine may
+/// have taken while they are exactly that message (`ChatDraft.clientKey`).
+struct ChatDraftAside: Equatable {
+    var text = ""
+    var quotes: [ChatQuoteDraft] = []
+    /// The follow-up's own files while an edit is kept (`ChatDraft.followUp`): never the edit's tray.
+    var attachments: [ComposerAttachment] = []
+    var clientKey: String?
+    /// A keyed message this aside still holds whole after a merge put other words beside it (`after`): its applied
+    /// echo takes exactly it out (`ChatDraft.settleFollowUp`). Send never repeats its key: the aside is no longer
+    /// that one message.
+    var carried: Carried?
+
+    struct Carried: Equatable {
+        let key: String
+        let text: String
+        let quoteIDs: [UUID]
+        /// Where it sits: the characters after it in the text that holds it. Every merge that puts words behind it
+        /// moves it (`behind`), so its echo takes out exactly this segment, never an equal text elsewhere. Nil once
+        /// the owner changed that text (`kept(from:as:)`): the place is unknown then, and its echo cuts nothing.
+        var endOffset: Int? = 0
+
+        /// It, with `tail` joined behind the text holding it by `separator` (none when either side is empty).
+        func behind(_ tail: String, of holder: String, separator: String) -> Self {
+            guard !holder.isEmpty, !tail.isEmpty, let offset = endOffset else { return self }
+            var moved = self
+            moved.endOffset = offset + separator.count + tail.count
+            return moved
+        }
+
+        /// It, while the text holding it went from `old` to `new` (the owner's field kept over it): the same place
+        /// for the same text, no place once the owner changed it, so its echo cuts nothing.
+        func kept(from old: String, as new: String) -> Self {
+            guard old != new else { return self }
+            var unplaced = self
+            unplaced.endOffset = nil
+            return unplaced
+        }
+    }
+
+    var isEmpty: Bool { text.isEmpty && quotes.isEmpty && attachments.isEmpty }
+
+    /// The message this aside is, or carries, by its key: what it carries once merged with other words.
+    var held: Carried? {
+        clientKey.map { Carried(key: $0, text: text, quoteIDs: quotes.map(\.id)) } ?? carried
+    }
+
+    /// `added` ahead of this: its text on the line before, its quotes and files first (one of both only once). The
+    /// result is no longer one message: it has no key, and carries the keyed message either held (this one's first).
+    /// An empty `added` leaves this as it is.
+    func after(_ added: Self) -> Self {
+        guard !added.isEmpty else { return self }
+        guard !isEmpty else { return added }
+        return Self(
+            text: [added.text, text].filter { !$0.isEmpty }.joined(separator: "\n"),
+            quotes: added.quotes + quotes.filter { quote in !added.quotes.contains { $0.id == quote.id } },
+            attachments: added.attachments + attachments.filter { file in
+                !added.attachments.contains { $0.id == file.id || $0.file == file.file }
+            },
+            carried: held ?? added.held?.behind(text, of: added.text, separator: "\n")
+        )
+    }
+
+    /// `text` without `carried`, a whole message merged into it, cut only at its verified place: the segment where
+    /// the merges put it (`Carried.endOffset`), equal to its text and whole lines of its own, with the line breaks that
+    /// joined it. With no such place (unknown, moved, or rewritten) the text is left as it is: the owner sees the sent
+    /// words again rather than lose any (CHAT-01). Never a match found elsewhere.
+    static func removing(_ carried: Carried, from text: String) -> String {
+        guard !carried.text.isEmpty, let range = segment(carried, in: text) else { return text }
+        let before = text[..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        let after = text[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return [before, after].filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    /// The recorded place, while it still holds the message as whole lines of its own (owner words beside it on a
+    /// line mean the place is stale).
+    private static func segment(_ carried: Carried, in text: String) -> Range<String.Index>? {
+        guard let offset = carried.endOffset, offset >= 0, text.count >= carried.text.count + offset else { return nil }
+        let end = text.index(text.endIndex, offsetBy: -offset)
+        let start = text.index(end, offsetBy: -carried.text.count)
+        guard text[start..<end] == carried.text, isWholeLines(start..<end, in: text) else { return nil }
+        return start..<end
+    }
+
+    private static func isWholeLines(_ range: Range<String.Index>, in text: String) -> Bool {
+        // Any line break, "\r\n" included: Swift reads it as one Character, never equal to "\n".
+        let opens = range.lowerBound == text.startIndex || text[text.index(before: range.lowerBound)].isNewline
+        let closes = range.upperBound == text.endIndex || text[range.upperBound].isNewline
+        return opens && closes
+    }
 }
 
 /// The drafts of one hub's chats, kept in memory per conversation (0 is a new chat), so leaving a chat and coming
@@ -35,8 +232,14 @@ final class ChatDraftStore {
     /// Hears every conversation whose draft changed (the Tune sheet follows a draft a relaunch restores or an applied
     /// send settles while it is open).
     @ObservationIgnored var onChange: ((Int64) -> Void)?
+    /// Hears every conversation whose files changed, with its files now: the center keeps them in the hub's copy, so a
+    /// relaunch finds the pills (#3015).
+    @ObservationIgnored var onFilesChange: ((Int64, [ComposerAttachment]) -> Void)?
     /// The staged files of messages queued behind a running answer, by key (`freezeStagedFiles`).
     private(set) var frozen: [String: FrozenFiles] = [:]
+    /// The files each frozen set put back (`restoreFrozenFiles`), by its key, until a late return takes them
+    /// (`takeReturnedFiles`); a conversation's next freeze drops what nothing took.
+    @ObservationIgnored private var returnedFiles: [String: (conversation: Int64, ids: [String])] = [:]
 
     struct FrozenFiles: Equatable {
         let conversation: Int64
@@ -48,9 +251,18 @@ final class ChatDraftStore {
     func update(_ conversation: Int64, _ change: (inout ChatDraft) -> Void) {
         var draft = draft(conversation)
         change(&draft)
-        guard draft != drafts[conversation] ?? ChatDraft() else { return }
+        let before = drafts[conversation] ?? ChatDraft()
+        guard draft != before else { return }
         drafts[conversation] = draft
+        if draft.attachments != before.attachments { onFilesChange?(conversation, draft.attachments) }
         onChange?(conversation)
+    }
+
+    /// The files a relaunch found kept, ahead of any the draft holds already (none at launch).
+    func load(_ files: [Int64: [ComposerAttachment]]) {
+        for (conversation, kept) in files where !kept.isEmpty {
+            update(conversation) { $0.attachments = kept + $0.attachments }
+        }
     }
 
     /// An applied send's text and its quotes (by their ids) leave the kept draft; what was typed after it stays, and
@@ -68,14 +280,52 @@ final class ChatDraftStore {
         }
     }
 
-    /// A refused send's text and files back, kept beside anything typed since.
-    func restore(_ sent: ChatDraft, conversation: Int64) {
+    /// A refused send's text and files back, kept beside anything typed since. With `editApart` (the Watchman chat)
+    /// a refused edit takes the text and quotes alone, and what was there is set aside (`beforeEdit`) for Cancel Edit,
+    /// never merged into the edit.
+    func restore(_ sent: ChatDraft, conversation: Int64, editApart: Bool = false) {
         update(conversation) { draft in
-            let typed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            draft.text = typed.isEmpty ? sent.text : sent.text + "\n\n" + draft.text
-            draft.quotes = sent.quotes + draft.quotes.filter { quote in !sent.quotes.contains { $0.id == quote.id } }
-            draft.attachments = sent.attachments
-            draft.editing = sent.editing
+            if editApart, let message = sent.editing {
+                draft.makeRoomForEdit(message)
+                draft.setEditAside()
+                draft.text = sent.text
+                draft.quotes = sent.quotes
+                draft.clientKey = nil
+                draft.carried = nil
+                draft.editOwner = nil
+                draft.editing = message
+            } else if editApart, draft.editing != nil {
+                // A plain send back while the chat keeps an edit is the follow-up's, ahead of it as below; the kept
+                // edit's words and target stay.
+                // Its files go with its text, apart from the kept edit's tray, and come back with it (#3014).
+                let aside = draft.followUp
+                let typed = aside.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                draft.followUp = ChatDraftAside(
+                    text: typed.isEmpty ? sent.text : sent.text + "\n\n" + aside.text,
+                    quotes: sent.quotes + aside.quotes.filter { quote in !sent.quotes.contains { $0.id == quote.id } },
+                    attachments: sent.attachments + aside.attachments.filter { pill in
+                        !sent.attachments.contains { $0.id == pill.id || $0.file == pill.file }
+                    },
+                    carried: aside.held
+                )
+                // A relaunch loaded the tray before this recovery: the follow-up's files are in it under fresh ids
+                // and leave it by id or plaintext, so the edit never sends them and Cancel shows each once.
+                draft.attachments.removeAll { pill in
+                    sent.attachments.contains { $0.id == pill.id || $0.file == pill.file }
+                }
+                draft.notice = sent.notice
+                return
+            } else {
+                let typed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                draft.text = typed.isEmpty ? sent.text : sent.text + "\n\n" + draft.text
+                draft.quotes = sent.quotes + draft.quotes.filter { quote in !sent.quotes.contains { $0.id == quote.id } }
+                draft.editing = sent.editing
+            }
+            // The sent files first, then the pills added since (a pill is the sent one by its id, or by its plaintext
+            // when a relaunch gave it a fresh upload id).
+            draft.attachments = sent.attachments + draft.attachments.filter { pill in
+                !sent.attachments.contains { $0.id == pill.id || $0.file == pill.file }
+            }
             draft.notice = sent.notice
         }
     }
@@ -99,6 +349,7 @@ final class ChatDraftStore {
     /// A message queued behind a running answer takes the staged files with it: they leave the draft (its pills) and
     /// wait under a key until its turn uploads them (`RelayChatClient`), or come back, or are dropped.
     func freezeStagedFiles(conversation: Int64) -> ChatShellFiles? {
+        returnedFiles = returnedFiles.filter { $0.value.conversation != conversation }
         let files = draft(conversation).attachments
         guard !files.isEmpty else { return nil }
         let key = UUID().uuidString
@@ -115,7 +366,13 @@ final class ChatDraftStore {
     /// The queued message came back to the field: its files go back ahead of the ones staged since.
     func restoreFrozenFiles(_ key: String) {
         guard let entry = frozen.removeValue(forKey: key) else { return }
+        returnedFiles[key] = (entry.conversation, entry.files.map(\.id))
         update(entry.conversation) { $0.attachments = entry.files + $0.attachments }
+    }
+
+    /// The ids of the files the frozen sets `keys` put back (none for a set already gone), once.
+    func takeReturnedFiles(_ keys: [String]) -> Set<String> {
+        Set(keys.flatMap { returnedFiles.removeValue(forKey: $0)?.ids ?? [] })
     }
 
     /// The queued message was removed: its files go.
@@ -133,10 +390,45 @@ final class ChatDraftStore {
         update(conversation) { $0.attachments = [] }
     }
 
+    /// An applied send's files leave the draft; a pill added while it was on its way stays (#3015).
+    func removeSent(_ sent: [ComposerAttachment], conversation: Int64) {
+        let ids = Set(sent.map(\.id))
+        update(conversation) { $0.attachments.removeAll { ids.contains($0.id) } }
+    }
+
+    /// `attachment_missing`: a file of the turn is gone on the tower (swept or discarded elsewhere). The refusal names
+    /// no ids, so every file the turn carried goes and the text stays: a queued message's frozen files (the field
+    /// holds the next message's draft, whose pills stay), else the field's pills that went with the send (one added
+    /// while it was on its way stays), in whichever chat holds them now (a new chat's draft moved to its id).
+    func dropSent(_ sent: [ComposerAttachment], frozenKey: String?) {
+        if let frozenKey {
+            discardFrozenFiles(frozenKey)
+            return
+        }
+        let ids = Set(sent.map(\.id))
+        for conversation in drafts.keys where drafts[conversation]?.attachments.contains(where: { ids.contains($0.id) }) == true {
+            draft(conversation).attachments.filter { ids.contains($0.id) }.forEach { ChatAttachmentPrep.discard($0.file) }
+            removeSent(sent, conversation: conversation)
+        }
+    }
+
+    /// A kept send from a previous run turned out applied: its files leave the draft the relaunch brought back (a pill
+    /// is one of them by its id, or by its plaintext when it came back under a fresh upload id); newer pills stay.
+    func removeDelivered(_ files: [ChatOutgoingSend.File], conversation: Int64) {
+        let ids = Set(files.map(\.id)), paths = Set(files.map(\.path))
+        let delivered = { (pill: ComposerAttachment) in ids.contains(pill.id) || paths.contains(pill.file.path) }
+        draft(conversation).attachments.filter(delivered).forEach { ChatAttachmentPrep.discard($0.file) }
+        update(conversation) { $0.attachments.removeAll(where: delivered) }
+    }
+
     /// A new chat's draft becomes its conversation's.
     func move(from old: Int64, to new: Int64) {
         guard let draft = drafts.removeValue(forKey: old) else { return }
         drafts[new] = draft
+        if !draft.attachments.isEmpty {
+            onFilesChange?(old, [])
+            onFilesChange?(new, draft.attachments)
+        }
         onChange?(old)
         onChange?(new)
     }
@@ -288,6 +580,10 @@ final class ChatSendCoordinator {
         var restoresDraft = true
         /// An Inbox Tune send: the turn goes as `tune_turn` (its conversation exists already), kept like any send.
         var tune = false
+        /// A Watchman goal chat's send (a `tune` one): once its sheet closed, its applied echo leaves the kept follow-up
+        /// only by its key, at a verified place (`ChatDraft.settleFollowUp`), never by a match of its text. The Inbox
+        /// Tune sheet's settles as the main chat's does (`ChatDraftStore.settle`).
+        var watchman = false
         /// A message queued behind a running answer: its files were frozen out of the draft and its text left the
         /// field when it was queued, so an applied turn neither clears the staged files (the pills now are newer ones)
         /// nor settles the kept draft (what it holds now was typed or returned since).
@@ -423,8 +719,11 @@ final class ChatSendCoordinator {
         }
         let echo: Echo
         if request.tune {
+            // A Watchman goal chat's edit or regenerate keeps its mode and message on the kept params: an outbox resend
+            // sends the same three (mode, message, key), so the hub answers it `already`, never as a plain send.
             let turn = TuneTurnParams(
-                conversationID: conversation, text: request.text, clientKey: clientKey, attachmentIDs: request.attachmentIDs + uploaded
+                conversationID: conversation, text: request.text, clientKey: clientKey, attachmentIDs: request.attachmentIDs + uploaded,
+                mode: request.mode, messageID: request.messageID, routing: request.routing
             )
             echo = await run(turn, record: &record, \.turnActionID)
         } else {
@@ -438,7 +737,8 @@ final class ChatSendCoordinator {
         case let .applied(result):
             forget(record)
             // A turn that took no staged files (a question card's answer) leaves the composer's pills alone.
-            if !request.attachments.isEmpty, !request.queued { drafts.clearAttachments(conversation: conversation) }
+            // Only its own files go: a pill added while it was on its way stays (#3015).
+            if !request.attachments.isEmpty, !request.queued { drafts.removeSent(request.attachments, conversation: conversation) }
             if case let .integer(id)? = result?["user_message_id"] {
                 pending[conversation]?.userMessageID = id
             } else {
@@ -447,7 +747,19 @@ final class ChatSendCoordinator {
             // A composer that keeps its own draft settles its field itself; once its screen closed, the kept copy of
             // what it sent (never a fixed answer's, which carries no draft) is settled here.
             if !request.restoresDraft, !request.queued, let sent = request.draft, !ownsDraft(conversation, clientKey) {
-                drafts.settle(sent: sent.text, quoteIDs: sent.quotes.map(\.id), conversation: conversation)
+                if request.tune, request.mode == .edit, let message = request.messageID {
+                    // A Watchman edit is settled by its target: only a kept edit of that message gives way, and a
+                    // follow-up that happens to start with the edit's words stays whole (#3014).
+                    drafts.update(conversation) { $0.settleEdit(message) }
+                } else if request.watchman {
+                    // A plain Watchman send is the follow-up's: while the chat keeps an edit it was set aside there,
+                    // so it leaves from there, and the edit's words stay (#3014). With no verified place it stays.
+                    drafts.update(conversation) {
+                        $0.settleFollowUp(quoteIDs: sent.quotes.map(\.id), clientKey: clientKey)
+                    }
+                } else {
+                    drafts.settle(sent: sent.text, quoteIDs: sent.quotes.map(\.id), conversation: conversation)
+                }
             }
             return .applied(conversationID: conversation, result: result)
         case let .failed(failure):
@@ -514,6 +826,7 @@ final class ChatSendCoordinator {
     func receiveApplied(_ action: ActionRequestPayload) {
         if let index = recovered.firstIndex(where: { $0.turnActionID == action.id }) {
             let record = recovered.remove(at: index)
+            drafts.removeDelivered(record.files, conversation: record.conversationID)
             forget(record)
             pending[record.conversationID] = nil
             onPendingChange?()
@@ -573,10 +886,18 @@ final class ChatSendCoordinator {
             recovered.removeAll { $0.clientKey == record.clientKey }
             pending[record.conversationID] = nil
             if let turn = record.turnActionID, failures[turn] == nil {
+                drafts.removeDelivered(record.files, conversation: record.conversationID)
                 forget(record)
                 continue
             }
-            let message = record.turnActionID.flatMap { failures[$0]?.message }.flatMap { $0.isEmpty ? nil : $0 } ?? Self.couldNotSend
+            let failure = record.turnActionID.flatMap { failures[$0] }
+            if failure?.reason == .attachmentMissing {
+                // Its files are gone on the tower: the text comes back without them (they would be refused again).
+                drafts.removeDelivered(record.files, conversation: record.conversationID)
+                restore(record, message: TuneChatClient.filesExpiredLine, keepsFiles: false)
+                continue
+            }
+            let message = failure.map(\.message).flatMap { $0.isEmpty ? nil : $0 } ?? Self.couldNotSend
             restore(record, message: message)
         }
     }
@@ -756,13 +1077,13 @@ final class ChatSendCoordinator {
     }
 
     /// A kept send from a previous run, back in its composer.
-    private func restore(_ record: ChatOutgoingSend, message: String) {
+    private func restore(_ record: ChatOutgoingSend, message: String, keepsFiles: Bool = true) {
         forget(record)
         guard record.mode != ChatTurnMode.regenerate.rawValue else {
             drafts.setNotice(message, conversation: record.conversationID)
             return
         }
-        let files = record.files.compactMap { file -> ComposerAttachment? in
+        let files = !keepsFiles ? [] : record.files.compactMap { file -> ComposerAttachment? in
             let url = URL(fileURLWithPath: file.path)
             if let id = file.attachmentID {
                 return ComposerAttachment(id: file.id, name: file.name, mime: file.mime, size: file.size, file: url, state: .uploaded(id))
@@ -774,7 +1095,7 @@ final class ChatSendCoordinator {
             text: record.draftText, quotes: record.quotes.map { ChatQuoteDraft(quote: $0, comment: "") }, attachments: files,
             editing: record.mode == ChatTurnMode.edit.rawValue ? record.messageID : nil, notice: message
         )
-        drafts.restore(draft, conversation: record.conversationID)
+        drafts.restore(draft, conversation: record.conversationID, editApart: record.tune == true)
     }
 
     private static func record(_ request: Request, clientKey: String) -> ChatOutgoingSend {

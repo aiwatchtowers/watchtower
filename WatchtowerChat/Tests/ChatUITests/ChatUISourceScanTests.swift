@@ -54,7 +54,7 @@ final class ChatUISourceScanTests: XCTestCase {
     func testChat05FallbackAndArtifactActionsOnlyOpenOrCopy() throws {
         let files = [
             "Parts/FallbackPartView.swift",
-            "Parts/ArtifactPartView.swift",
+            "Parts/ArtifactPartView.swift", "Parts/EditedArtifactCard.swift",
             "Parts/PublishedLinkPartView.swift",
             // The row every chat draws (main, embedded, Workchat, phone) and the question card that posts the owner's
             // picked answers through the screen (unified chat T12).

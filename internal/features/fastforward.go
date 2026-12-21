@@ -112,6 +112,11 @@ func fastForwardSecretaryInbox(database *db.DB, now time.Time) error {
 // window of email/Jira digest generation the owner never asked to skip.
 // See fastForwardStreamFloors, the hook that does own them.
 func fastForwardIdeas(database *db.DB) error {
+	// SetIdeasFloors refuses a missing workspace row (IDEA-01); a fresh
+	// install has none yet.
+	if err := database.EnsureWorkspaceRow(); err != nil {
+		return fmt.Errorf("fast-forwarding ideas floors: %w", err)
+	}
 	digestTop, streamTop, transcriptTop, err := database.IdeasFloorTops()
 	if err != nil {
 		return fmt.Errorf("fast-forwarding ideas floors: reading table tops: %w", err)

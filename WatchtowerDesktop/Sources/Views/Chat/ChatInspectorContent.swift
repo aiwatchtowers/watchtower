@@ -1,22 +1,22 @@
+import DesignKit
 import SwiftUI
 import WatchtowerCore
 
-/// The chat inspector: the artifact panel or the sources panel, with an
-/// Artifact | Sources switch when both are open (`ChatInspectorPolicy`).
+/// The chat inspector: the artifact panel, the sources panel or the agent
+/// browser's, with an Artifact | Sources | Browser switch between the open
+/// ones (`ChatInspectorPolicy`).
 struct ChatInspectorContent: View {
     @Bindable var chatVM: ChatViewModel
 
     var body: some View {
         VStack(spacing: 0) {
-            if ChatInspectorPolicy.showsTabs(artifactOpen: chatVM.artifactPanel != nil, sourcesOpen: chatVM.sourcesPanel != nil) {
-                Picker("Panel", selection: modeBinding) {
-                    Text("Artifact").tag(ChatInspectorMode.artifacts)
-                    Text("Sources").tag(ChatInspectorMode.sources)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .padding(.horizontal, 10)
-                .padding(.top, 8)
+            let open = chatVM.openInspectorModes
+            if open.count > 1 {
+                KitSegmentedPicker(title: "Panel", selection: modeBinding, segments: open.map {
+                    KitSegment(value: $0, title: Self.title($0))
+                })
+                .padding(.horizontal, Spacing.cozy)
+                .padding(.top, Spacing.regular)
             }
             panel
         }
@@ -39,8 +39,21 @@ struct ChatInspectorContent: View {
                 ChatSourcesPanelView(selection: selection, expand: expandButton) { chatVM.closeSourcesPanel() }
                     .id(selection.messageID)
             }
+        case .browser:
+            if let panel = chatVM.browserPanel {
+                BrowserPanelView(model: panel, title: chatVM.browserTitle, onClose: chatVM.closeBrowserPanel) { expandButton }
+                    .id(ObjectIdentifier(panel))
+            }
         case nil:
             EmptyView()
+        }
+    }
+
+    private static func title(_ mode: ChatInspectorMode) -> String {
+        switch mode {
+        case .artifacts: "Artifact"
+        case .sources: "Sources"
+        case .browser: "Browser"
         }
     }
 
@@ -50,7 +63,7 @@ struct ChatInspectorContent: View {
 
     private var modeBinding: Binding<ChatInspectorMode> {
         Binding(get: { chatVM.inspectorMode ?? chatVM.preferredInspectorMode },
-                set: { chatVM.preferredInspectorMode = $0 })
+                set: { chatVM.showInspector($0) })
     }
 }
 

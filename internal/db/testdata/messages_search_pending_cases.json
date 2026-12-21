@@ -1,0 +1,10 @@
+{
+  "cases": [
+    {"name":"ready","no_maintenance_table":false,"fts_rebuild_pending":false,"legacy_table":false,"pending":false},
+    {"name":"rebuild pending","no_maintenance_table":false,"fts_rebuild_pending":true,"legacy_table":false,"pending":true},
+    {"name":"legacy table not dropped yet","no_maintenance_table":false,"fts_rebuild_pending":false,"legacy_table":true,"pending":true},
+    {"name":"rebuild pending and legacy table","no_maintenance_table":false,"fts_rebuild_pending":true,"legacy_table":true,"pending":true},
+    {"name":"no db_maintenance table","no_maintenance_table":true,"fts_rebuild_pending":false,"legacy_table":false,"pending":false},
+    {"name":"no db_maintenance table, legacy table","no_maintenance_table":true,"fts_rebuild_pending":false,"legacy_table":true,"pending":true}
+  ]
+}

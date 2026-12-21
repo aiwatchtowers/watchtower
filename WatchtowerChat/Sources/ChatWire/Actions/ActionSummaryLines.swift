@@ -37,7 +37,29 @@ public enum ActionSummaryLines {
         (action.args["workbench_id"] as? NSNumber)?.int64Value
     }
 
+    /// The card's lines: the proposal's own, then, for a done Watchman write, what it replaced ("Was: …"), which the
+    /// result carries whole even when the args reached this device clipped.
     public static func summaryLines(for action: ChatAgentAction) -> [String] {
+        var lines = argLines(for: action)
+        if action.surface == ChatAgentAction.watchmanSurface, lineTools.contains(action.tool), action.status == "applied",
+           let line = action.result["line"] as? String, !line.isEmpty {
+            lines.append(line)
+        }
+        guard watchmanWrites.contains(action.tool),
+              let was = previousText(action.result["previous"]), !was.isEmpty else { return lines }
+        return lines + ["Was: \(was)"]
+    }
+
+    /// The goal chat's session tools whose result carries `line` ("Closed #12: worktree removed"), shown under a
+    /// done card (Go `chatengine.goalChatLineTools`).
+    public static let lineTools: Set<String> = [
+        "close_session", "stop_session", "restart_session", "start_project_session", "message_session", "answer_ask"
+    ]
+
+    /// The Watchman chat's writes whose result carries `previous`.
+    private static let watchmanWrites: Set<String> = ["watchman_goal_set", "watchman_instruction_set"]
+
+    private static func argLines(for action: ChatAgentAction) -> [String] {
         // Clipped args cannot be read: the tool's "too long" line, or the clipped text itself.
         if action.argsClipped { return [clippedLine(for: action.tool) ?? action.argsJSON] }
         switch action.tool {
@@ -58,13 +80,18 @@ public enum ActionSummaryLines {
             if let l = action.argString("labels"), !l.isEmpty { lines.append("Labels: \(l)") }
             if let p = action.argString("priority"), !p.isEmpty { lines.append("Priority: \(p)") }
             return lines
+        case BrowserCardProposal.grantTool, BrowserCardProposal.signinTool:
+            guard let browser = BrowserCardProposal(action: action) else { return [] }
+            let reason = action.tool == BrowserCardProposal.grantTool ? browser.reason : ""
+            return [browser.hosts.joined(separator: ", ")] + (reason.isEmpty ? [] : ["“\(reason)”"])
         default:
             // The Confluence edit first: its args carry the whole new page
             // storage, and every other branch would decode them per render.
             return BuiltinCallProposal.lines(for: action) ?? confluenceEditSummaryLines(for: action)
                 ?? waveTwoSummaryLines(for: action)
                 ?? jiraIssueWriteSummaryLines(for: action) ?? linearSummaryLines(for: action)
-                ?? slackSummaryLines(for: action) ?? watchmanSummaryLines(for: action) ?? [action.argsJSON]
+                ?? slackSummaryLines(for: action) ?? watchmanSummaryLines(for: action)
+                ?? artifactEditSummaryLines(for: action) ?? [action.argsJSON]
         }
     }
 
@@ -150,7 +177,8 @@ public enum ActionSummaryLines {
     }
 
     /// The Watchman chat's proposals word for word: the goal with every criterion, the instruction with what it is for,
-    /// the line with its session. Go's `inboxfeed.watchmanLines` is its twin. Nil for any other tool.
+    /// the line with its session (a done write's "Was: …" is `summaryLines`'). Go's `inboxfeed.watchmanLines` is its twin.
+    /// Nil for any other tool.
     private static func watchmanSummaryLines(for action: ChatAgentAction) -> [String]? {
         guard ChatAgentAction.watchmanTools.contains(action.tool) else { return nil }
         let args = action.args
@@ -167,6 +195,48 @@ public enum ActionSummaryLines {
             return ["Instruction for \(place):", text]
         case "watchman_agent_line":
             return ["To the agent of session #\(value("session_id")):", ChatAgentAction.stringValue(args["text"]) ?? ""]
+        default:
+            return nil
+        }
+    }
+
+    /// A change of an artifact by passages (Go `inboxfeed.artifactEditLines`): each passage's old and new text, a new
+    /// title, the attributes by name, all whole: the owner approves only what the card shows. A settled row keeps no text, only the count.
+    private static func artifactEditSummaryLines(for action: ChatAgentAction) -> [String]? {
+        guard action.tool == "artifact_edit" else { return nil }
+        let args = action.args
+        func value(_ key: String) -> String { ChatAgentAction.stringValue(args[key]) ?? "?" }
+        let head = "\(value("key")), from v\(value("base_version"))"
+        if let count = ChatAgentAction.stringValue(args["edit_count"]) {
+            return [head + (count == "1" ? ", 1 passage" : ", \(count) passages")]
+        }
+        func line(_ label: String, _ value: Any?) -> String {
+            let text = ChatAgentAction.stringValue(value) ?? ""
+            return "\(label): \(text.isEmpty ? "(removed)" : text)"
+        }
+        let edits = args["edits"] as? [Any] ?? []
+        guard let passages = edits as? [[String: Any]] else { return nil }
+        var lines = [head]
+        for passage in passages {
+            lines += [line("Old", passage["old_text"]), line("New", passage["new_text"])]
+        }
+        if let title = ChatAgentAction.stringValue(args["title"]) { lines.append(line("Title", title)) }
+        let attributes = args["attributes"] as? [String: Any] ?? [:]
+        lines += attributes.keys.sorted().map { line($0, attributes[$0]) }
+        return lines.count > 1 ? lines : nil
+    }
+
+    /// A Watchman write's `previous` as one line: the relay's text as is (Go's `chatengine.previousText` rendered
+    /// it), or the Mac's stored object, a goal with its criteria, rendered the same way.
+    static func previousText(_ value: Any?) -> String? {
+        switch value {
+        case let text as String:
+            return text
+        case let goal as [String: Any]:
+            let text = ChatAgentAction.stringValue(goal["goal"]) ?? ""
+            let criteria = (goal["criteria"] as? [Any])?.compactMap { ChatAgentAction.stringValue($0) } ?? []
+            if criteria.isEmpty { return text }
+            return text + " — done when: " + criteria.joined(separator: "; ")
         default:
             return nil
         }

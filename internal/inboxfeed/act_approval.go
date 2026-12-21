@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -38,6 +37,8 @@ func (a actor) approval(ctx context.Context, id int64) (api.ActResult, error) {
 	if reg == nil {
 		return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonNoService)
 	}
+	// Every decision write below, and Apply's claim, is fenced on the lease.
+	reg = reg.Fenced(a.leaseFence())
 	hub := a.c.Origin.Transport == "hub"
 	switch v := a.req.Params.ApprovalVerb; v {
 	case api.ApprovalApprove, api.ApprovalRetry, api.ApprovalDismiss:
@@ -64,6 +65,19 @@ func (a actor) approval(ctx context.Context, id int64) (api.ActResult, error) {
 		if hub && a.deps.Background == nil {
 			return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonNoService)
 		}
+		lease, err := a.insertFence(reg, id)
+		if err != nil {
+			return api.ActResult{}, err
+		}
+		if lease != nil {
+			// Asked first, before any write — a retry over the hub answers
+			// before its tool runs — and again inside the decision's and
+			// the claim's transactions.
+			if err := lease(); err != nil {
+				return api.ActResult{}, err
+			}
+			reg = reg.Fenced(lease)
+		}
 		if v == api.ApprovalApprove {
 			return a.approve(ctx, reg, id, hub)
 		}
@@ -74,6 +88,35 @@ func (a actor) approval(ctx context.Context, id int64) (api.ActResult, error) {
 		return a.dismissCall(reg, id)
 	}
 	return api.ActResult{}, a.unsupported()
+}
+
+// insertFence is the writer-lease fence of an approve or retry of action
+// id whose tool inserts a row the always-on hub journals under a bare id
+// (tools.Tool.NeedsWriterLease: a track, an idea, a reminder): on a host
+// that does not hold the lease (Ctx.Holds) it refuses not_holder, nothing
+// written, so the row stays pending (a failed row stays failed) for a
+// press once the lease is back (owner ask #2739). It holds for a row the
+// hub never journals too, which ActLocal lets through and the Mac's own
+// press over the socket never fences: the row is this host's alone, the id
+// it would insert is not. leaseFence, when set, is asked first. nil for
+// any other tool: such an approval stays as leaseFence has it (#2728).
+func (a actor) insertFence(reg *tools.Registry, id int64) (func() error, error) {
+	needs, err := reg.NeedsWriterLease(id)
+	if err != nil || !needs {
+		return nil, err
+	}
+	base := a.leaseFence()
+	return func() error {
+		if base != nil {
+			if err := base(); err != nil {
+				return err
+			}
+		}
+		if a.c.Holds() {
+			return nil
+		}
+		return a.refuse(api.CodeNotHolder, reasonWaitsForLease)
+	}, nil
 }
 
 // row reads action id; not there is not_found.
@@ -98,18 +141,22 @@ func (a actor) approve(ctx context.Context, reg *tools.Registry, id int64, hub b
 	}
 	var ok bool
 	var ruleNote string
+	patch, err := reg.OwnerPatch(id, a.req.Params.Patch)
+	if err != nil {
+		return api.ActResult{}, err
+	}
 	if a.req.Params.Always {
 		// Allow always (#2595): the rule lands with the approval; one that
 		// cannot be saved still allows the call once, its error on the row
 		// (Approval.RuleError).
 		var ruleErr error
-		ok, ruleErr, err = reg.ApproveSeenAlways(ctx, id, a.req.Params.Patch, a.req.Params.ArgsSHA256)
+		ok, ruleErr, err = reg.ApproveSeenAlways(ctx, id, patch, a.req.Params.ArgsSHA256)
 		if ruleErr != nil {
 			log.Printf("inbox: action %d allowed once, its rule not saved: %v", id, ruleErr)
 			ruleNote = ruleNotSavedNote(ruleErr)
 		}
 	} else {
-		ok, err = reg.ApproveSeen(ctx, id, a.req.Params.Patch, a.req.Params.ArgsSHA256)
+		ok, err = reg.ApproveSeen(ctx, id, patch, a.req.Params.ArgsSHA256)
 	}
 	var v *tools.ValidationError
 	switch {
@@ -119,8 +166,6 @@ func (a actor) approve(ctx context.Context, reg *tools.Registry, id int64, hub b
 		return api.ActResult{}, a.refuse(api.CodeArgsChanged, "")
 	case errors.Is(err, tools.ErrNotFound):
 		return api.ActResult{}, a.refuse(api.CodeNotFound, "")
-	case errors.Is(err, tools.ErrNoDelivery):
-		return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonNoDelivery)
 	case errors.As(err, &v):
 		return api.ActResult{}, a.refuse(api.CodeChanged, lowerFirst(v.Msg))
 	case err != nil:
@@ -166,7 +211,7 @@ func (a actor) decided(row *db.AgentAction) (api.ActResult, error) {
 // --force). An older row of a button whose newer proposal is open is never
 // retried (AGENT-05).
 func (a actor) retry(ctx context.Context, reg *tools.Registry, id int64, hub bool) (api.ActResult, error) {
-	row, res, run, err := RetryAction(a.c.DB, reg, id, a.now())
+	row, res, run, err := RetryAction(a.c.DB.WithWriteFence(a.leaseFence()), reg, id, a.now())
 	if err != nil {
 		return api.ActResult{}, a.refusal(err)
 	}
@@ -199,26 +244,27 @@ func (r *ActionRefusal) Error() string { return string(r.Code) + ": " + r.Reason
 const reasonSessionOnly = "it runs only in its chat on the Mac."
 
 // reasonNoRetry refuses a Retry of a failed row of a tools.Tool.NoRetry
-// tool (propose_inbox_route): only a fresh proposal moves it.
-// reasonNoRetryWatchman is the same for the Watchman chat's tools: the chat
-// that proposes again is another one. ChatAgentAction's askAgainNote says
-// the same words on the card.
+// tool: only a fresh proposal moves it. reasonNoRetryWatchman is the same
+// for a row of the Watchman goal chat, where the owner asks Watchman for it
+// again. ChatAgentAction's askAgainNote says the same words on the card.
+// reasonRetiredTool refuses a Retry of a failed row of a retired tool
+// (tools.RetiredTools, the project console's, #3058): no chat proposes it
+// again, so the card is only dismissed.
 const (
 	reasonNoRetry         = "ask Tune to propose it again."
-	reasonNoRetryWatchman = "ask Watchman to propose it again."
+	reasonNoRetryWatchman = "ask Watchman to do it again."
+	reasonNoRetryArtifact = "ask the chat to edit the artifact again."
+	reasonRetiredTool     = "this tool was removed; dismiss the card."
 )
 
-// noRetryReason names the chat that can propose t's change again.
-func noRetryReason(t *tools.Tool) string {
-	if slices.Contains(t.Surfaces, tools.SurfaceWatchman) {
+// noRetryReason names the chat that can do a failed row's change again: the
+// row's surface decides, not the tool's (message_session is in two chats).
+func noRetryReason(surface string) string {
+	if surface == tools.SurfaceWatchman {
 		return reasonNoRetryWatchman
 	}
 	return reasonNoRetry
 }
-
-// reasonNoDelivery refuses to run a tools.Tool.DeliversHere row while this
-// process cannot deliver into a session (the twin is off or stopping).
-const reasonNoDelivery = "Watchtower's daemon has to type it, and its Watchman worker is not running. Nothing was typed."
 
 // RetryAction is the one retry rule of an approval row for the owner,
 // shared by inbox.act's approval retry and the hub's chat_action_answer
@@ -227,9 +273,9 @@ const reasonNoDelivery = "Watchtower's daemon has to type it, and its Watchman w
 // never both run the tool); a stuck Inbox target row's executing claim is
 // reclaimed first; executing (not stuck) or applied is already, with its
 // state; an older row of a button whose newer proposal is open, a rejected
-// row, a session-applied call, a failed row of a NoRetry tool and a settled
-// (dismissed) failed row are refused (*ActionRefusal), as is a row of a
-// tools.Tool.DeliversHere tool while this process cannot deliver. A missing
+// row, a session-applied call, a failed row of a NoRetry or retired tool
+// (tools.Registry.NeverRetried) and a settled
+// (dismissed) failed row are refused (*ActionRefusal). A missing
 // row is refused not_found.
 func RetryAction(d *db.DB, reg *tools.Registry, id int64, now time.Time) (*db.AgentAction, api.ActResult, bool, error) {
 	row, err := d.GetAgentAction(id)
@@ -250,8 +296,15 @@ func RetryAction(d *db.DB, reg *tools.Registry, id int64, now time.Time) (*db.Ag
 	if known && t.AppliedBySession {
 		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: reasonSessionOnly}
 	}
-	if known && t.NoRetry && row.Status == "failed" {
-		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: noRetryReason(t)}
+	if reg.NeverRetried(row.Tool) && row.Status == "failed" {
+		reason := noRetryReason(row.Surface)
+		if row.Tool == tools.ArtifactEditTool { // only its own chat can do it again
+			reason = reasonNoRetryArtifact
+		}
+		if !known { // NeverRetried holds for an unregistered name only when it is retired
+			reason = reasonRetiredTool
+		}
+		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: reason}
 	}
 	// A dismissed failed row is settled (db.TransitionAgentAction never moves
 	// it — a chat proposal a workbench merge closed): the state changed under
@@ -261,9 +314,6 @@ func RetryAction(d *db.DB, reg *tools.Registry, id int64, now time.Time) (*db.Ag
 	}
 	switch row.Status {
 	case "approved", "failed":
-		if known && t.DeliversHere != nil && !t.DeliversHere() {
-			return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: reasonNoDelivery}
-		}
 	case "executing":
 		if !stuck(row, now) {
 			return row, api.ActResult{Already: true, Status: statusApplying}, false, nil

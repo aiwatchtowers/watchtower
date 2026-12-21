@@ -267,49 +267,50 @@ struct WorkchatView: View {
     private func feed(_ session: TerminalSessionState, _ model: WorkchatModel) -> some View {
         let lines = input(session, now: .now).lines
         let actions = actions(session, now: .now)
-        return ScrollView {
-            LazyVStack(alignment: .leading, spacing: Spacing.medium) {
-                if let earlier = chat.earlierText {
-                    ChatBubble(role: .watchtower, text: earlier)
-                }
-                dialog(model, hasOwnLines: !lines.isEmpty)
-                ForEach(chat.sentLines) { line in
-                    VStack(alignment: .trailing, spacing: Spacing.small) {
-                        SentImagesRow(images: draft.sentImages[line.id] ?? [])
-                        // Re-read once when the heartbeat expires, so "Agent took it" steps back to "Sent" on time;
-                        // a new heartbeat redraws the view and moves the date. No tick.
-                        TimelineView(.explicit(env.macAwayAt(now: .now).map { [$0] } ?? [])) { _ in
-                            ChatBubble(role: .owner, text: line.text, caption: lineCaption(line.id, session))
-                        }
-                    }
-                    .onAppear { chat.localRowAppeared(.sent(line.id)) }
-                    .onDisappear { chat.localRowDisappeared(.sent(line.id)) }
-                }
-                ForEach(lines) { row in
-                    PendingLineView(row: row, images: draft.sentImages[row.id] ?? [], onCancel: cancelLine, onDismiss: dismissLine)
-                        .onAppear { chat.localRowAppeared(.pending(row.id)) }
-                        .onDisappear { chat.localRowDisappeared(.pending(row.id)) }
-                }
-                ForEach(actions.stopRows + actions.interruptRows + actions.closeRows) { StopRowView(row: $0, onDismiss: dismissStop) }
-                if let kept = actions.keptNotice {
-                    KeptNoticeView(notice: kept) { env.sessionStarts.dismissKept(sessionID: sessionID) }
-                }
-                ForEach(model.answerRows) { AnswerRowView(row: $0, onDismiss: dismissLine) }
-                if let notice = model.answerNotice {
-                    ChatBubble(role: .watchtower, text: notice)
-                }
-                if let notice = model.finishNotice {
-                    ChatBubble(role: .watchtower, text: notice)
-                }
-                if let card = model.permission {
-                    permissionCard(card)
-                }
-                ForEach(model.inlineAsks) { inlineAsk($0, model) }
+        return BubbleFeed {
+            ForEach(model.inlineAsks.reversed()) { ask in
+                inlineAsk(ask, model).bottomUpItem(name: "ask-\(ask.id)")
             }
-            .padding(.horizontal, Spacing.large)
-            .padding(.vertical, Spacing.regular)
+            if let card = model.permission {
+                permissionCard(card).bottomUpItem()
+            }
+            if let notice = model.finishNotice {
+                ChatBubble(role: .watchtower, text: notice).bottomUpItem()
+            }
+            if let notice = model.answerNotice {
+                ChatBubble(role: .watchtower, text: notice).bottomUpItem()
+            }
+            ForEach(model.answerRows.reversed()) { AnswerRowView(row: $0, onDismiss: dismissLine).bottomUpItem() }
+            if let kept = actions.keptNotice {
+                KeptNoticeView(notice: kept) { env.sessionStarts.dismissKept(sessionID: sessionID) }.bottomUpItem()
+            }
+            ForEach((actions.stopRows + actions.interruptRows + actions.closeRows).reversed()) {
+                StopRowView(row: $0, onDismiss: dismissStop).bottomUpItem()
+            }
+            ForEach(lines.reversed()) { row in
+                PendingLineView(row: row, images: draft.sentImages[row.id] ?? [], onCancel: cancelLine, onDismiss: dismissLine)
+                    .onAppear { chat.localRowAppeared(.pending(row.id)) }
+                    .onDisappear { chat.localRowDisappeared(.pending(row.id)) }
+                    .bottomUpItem(name: "pending-\(row.id)")
+            }
+            ForEach(chat.sentLines.reversed()) { line in
+                VStack(alignment: .trailing, spacing: Spacing.small) {
+                    SentImagesRow(images: draft.sentImages[line.id] ?? [])
+                    // Re-read once when the heartbeat expires, so "Agent took it" steps back to "Sent" on time;
+                    // a new heartbeat redraws the view and moves the date. No tick.
+                    TimelineView(.explicit(env.macAwayAt(now: .now).map { [$0] } ?? [])) { _ in
+                        ChatBubble(role: .owner, text: line.text, caption: lineCaption(line.id, session))
+                    }
+                }
+                .onAppear { chat.localRowAppeared(.sent(line.id)) }
+                .onDisappear { chat.localRowDisappeared(.sent(line.id)) }
+                .bottomUpItem(name: "sent-\(line.id)")
+            }
+            dialog(model, hasOwnLines: !lines.isEmpty)
+            if let earlier = chat.earlierText {
+                ChatBubble(role: .watchtower, text: earlier).bottomUpItem()
+            }
         }
-        .bottomAnchoredScroll()
         // Without entries, the newest own row on screen is the newest bubble.
         .onChange(of: feedShape(model, lines: lines), initial: true) { _, shape in
             chat.feedChanged(entriesEmpty: shape.entriesEmpty, newestLocalRow: shape.newestLocalRow)
@@ -323,9 +324,14 @@ struct WorkchatView: View {
         )
     }
 
-    /// The chat's entries, or why there are none yet.
+    /// The chat's entries, or why there are none yet; newest first, like the feed.
     @ViewBuilder
     private func dialog(_ model: WorkchatModel, hasOwnLines: Bool) -> some View {
+        // The phone's kept copy until the tower's fresh one replaces it in place.
+        if let keptAt = chat.keptAt {
+            KeptChatCaption(keptAt: keptAt, waitingTooLong: chat.waitingTooLong).bottomUpItem()
+        }
+        WorkchatEntryRow.feedItems(model.entries) { chat.newestBubbleAppeared() }
         if chat.chat == nil {
             Group {
                 if chat.waitingForKeys {
@@ -341,17 +347,11 @@ struct WorkchatView: View {
             .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity)
             .padding(.vertical, Spacing.large)
+            .bottomUpItem()
         } else if model.entries.isEmpty, !hasOwnLines, chat.sentLines.isEmpty {
             ChatBubble(role: .watchtower, text: "No messages yet")
                 .onAppear { chat.newestBubbleAppeared() }
-        }
-        ForEach(model.entries) { entry in
-            WorkchatEntryRow(entry: entry)
-                .onAppear { if entry.id == model.entries.last?.id { chat.newestBubbleAppeared() } }
-        }
-        // The phone's kept copy until the tower's fresh one replaces it in place.
-        if let keptAt = chat.keptAt {
-            KeptChatCaption(keptAt: keptAt, waitingTooLong: chat.waitingTooLong)
+                .bottomUpItem()
         }
     }
 
@@ -564,6 +564,15 @@ struct WorkchatView: View {
 struct WorkchatEntryRow: View {
     let entry: SessionChat.Entry
     @State private var briefOpen = false
+
+    /// The entries as items of a `BubbleFeed`, newest first.
+    static func feedItems(_ entries: [SessionChat.Entry], newestAppeared: @escaping () -> Void) -> some View {
+        ForEach(entries.reversed()) { entry in
+            Self(entry: entry)
+                .onAppear { if entry.id == entries.last?.id { newestAppeared() } }
+                .bottomUpItem(name: entry.id)
+        }
+    }
 
     var body: some View {
         switch entry.kind {

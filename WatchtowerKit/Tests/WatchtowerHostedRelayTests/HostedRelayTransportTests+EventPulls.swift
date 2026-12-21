@@ -46,9 +46,15 @@ extension HostedRelayTransportTests {
         let pull = Task { try await transport.pull(only: [.data]) }
         await settle("the data read is held") { intercepting.holding }
 
+        let lanes = OSAllocatedUnfairLock<[ContinuousClock.Instant]>(initialState: [])
+        await transport.observeLaneEvents { zone, since in
+            if zone == .data { lanes.withLock { $0.append(since) } }
+        }
         let seq = try await macSave(mac, data, "d2")
         await transport.handle(.zoneChanged(zone: data, seq: seq))
         XCTAssertTrue(intercepting.holding, "the event joined the held read")
+        let owedSince = await transport.eventOwedSince[.data]
+        XCTAssertNotNil(owedSince)
 
         intercepting.release()
         do {
@@ -58,6 +64,7 @@ extension HostedRelayTransportTests {
         await settle("the event's own read ended") { await transport.eventPullsIdle }
         XCTAssertEqual(try names(store, .data), ["d1", "d2"])
         XCTAssertEqual(reads.withLock { $0 }, 2, "the failed read, then the event's, once")
+        XCTAssertEqual(lanes.withLock { $0 }, [owedSince].compactMap { $0 }, "#3119: the rescue keeps the event's own time")
     }
 
     /// A lane that fails is not read again until a new event owes its zone: a zone that keeps failing never loops.
@@ -156,10 +163,17 @@ extension HostedRelayTransportTests {
         await settle("the new attach's event waits for the cancelled pull") {
             await transport.zonesAfterCancelledPull.contains(.relay)
         }
+        let owedSince = await transport.eventOwedSince[.relay]
+        XCTAssertNotNil(owedSince, "#3119: an event waiting aside keeps its time")
+        let lanes = OSAllocatedUnfairLock<[ContinuousClock.Instant]>(initialState: [])
+        await transport.observeLaneEvents { zone, since in
+            if zone == .relay { lanes.withLock { $0.append(since) } }
+        }
         XCTAssertTrue(intercepting.holdingGet, "the cancelled pull still ends")
         intercepting.releaseGet()
         _ = try? await leaving.value
         await settle("the new attach's event is read") { (try? self.names(store, .relay)) == ["m1", "m2", "m3"] }
+        XCTAssertEqual(lanes.withLock { $0 }.first, owedSince, "#3119: the deferred event's read waited from the event")
     }
 
     // MARK: - The server stops the socket

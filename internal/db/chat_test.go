@@ -315,6 +315,24 @@ func TestListOwnerChatTurnsSince(t *testing.T) {
 	assert.Equal(t, "second", got[1].Text)
 }
 
+// TestListOwnerChatTurnsSince_SkipsCheckinTriggers: a check-in's trigger row
+// (role user, client_key watchman:checkin:…, #3048) stands for the schedule,
+// not for words the owner typed, so the instruction coach never reads it.
+func TestListOwnerChatTurnsSince_SkipsCheckinTriggers(t *testing.T) {
+	db := openTestDB(t)
+	since := time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)
+	goal := insertChatConversation(t, db, WatchmanGoalContextType, "7")
+	trigger := insertChatMessage(t, db, goal, "user", CheckinTriggerText, float64(since.Unix()+5))
+	_, err := db.Exec(`UPDATE chat_messages SET client_key = ? WHERE id = ?`, CheckinTriggerKey(7, since), trigger)
+	require.NoError(t, err)
+	insertChatMessage(t, db, goal, "user", "keep the billing tests green", float64(since.Unix()+10))
+
+	got, err := db.ListOwnerChatTurnsSince(since)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "keep the billing tests green", got[0].Text)
+}
+
 func TestListOwnerChatTurnsSince_AbsentTables(t *testing.T) {
 	db := openTestDB(t)
 	_, err := db.Exec(`DROP TABLE chat_messages`)

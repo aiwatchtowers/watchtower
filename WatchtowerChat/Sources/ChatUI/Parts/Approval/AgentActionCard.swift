@@ -92,18 +92,22 @@ public struct AgentActionCard: View {
 
     /// The italic reason line under the body: outside the feed and in a row's details always (the row's one-line
     /// headline may cut it); on the feed's card only when the headline could not carry the whole reason (it has more
-    /// than one line).
-    static func showsReasonLine(_ action: ChatAgentAction, presentation: Presentation) -> Bool {
-        guard !action.reason.isEmpty else { return false }
-        return presentation != .feed || !ActionHeadline.reasonIsHeadline(action)
+    /// than one line). Which helper asked is never in the headline, so there its line stands alone. A browser card quotes
+    /// the agent's reason itself (`browserLines`).
+    static func reasonLine(_ action: ChatAgentAction, presentation: Presentation) -> String? {
+        if action.isBrowserCard { return nil }
+        if presentation == .feed, ActionHeadline.reasonIsHeadline(action) { return AskerReason(action.reason).askedByLine }
+        return action.reason.isEmpty ? nil : action.reason
     }
 
-    /// The owner's unsent edits on one row: the Slack text and workspace pick, the connector input.
+    /// The owner's unsent edits on one row: the Slack text and workspace pick, the connector input, a browser
+    /// card's sites.
     struct CardDrafts: Equatable {
         let key: String
         var slack: String?
         var pick: Int?
         var connector: String?
+        var sites: String?
     }
 
     /// The row an edit was made on: its id, status and args. Edits made under another key are not this row's.
@@ -176,7 +180,7 @@ public struct AgentActionCard: View {
 
     /// The shared human name (`ActionToolCatalog`) — the same words the Inbox cheat sheet and Settings use.
     static func title(for action: ChatAgentAction) -> String {
-        ActionToolCatalog.title(for: action.tool)
+        action.isBrowserCard ? BrowserCardProposal.headline(for: action) : ActionToolCatalog.title(for: action.tool)
     }
 
     /// The per-tool lines (`ChatWire.ActionSummaryLines`).
@@ -185,9 +189,9 @@ public struct AgentActionCard: View {
     }
 
     /// How far one body line runs. A payload's raw args can run to 4000 characters: bounded, as the phone's card always
-    /// was, but for a Watchman proposal, approved word for word.
+    /// was, but for a tool approved word for word (`wholeTextTools`).
     static func bodyLineLimit(for action: ChatAgentAction) -> Int? {
-        action.argsStored || ChatAgentAction.watchmanTools.contains(action.tool) ? nil : payloadLineLimit
+        action.argsStored || ChatAgentAction.wholeTextTools.contains(action.tool) ? nil : payloadLineLimit
     }
 
     static let payloadLineLimit = 12
@@ -206,9 +210,11 @@ public struct AgentActionCard: View {
     var editsSlack: Bool { Self.editsSlack(action, services: services) }
 
     static func statusLabel(for action: ChatAgentAction, sessionHolds: Bool) -> String {
+        if action.isInterrupted { return "Interrupted" }
         if action.tool == ConnectorCallProposal.tool {
             return ConnectorCallProposal.statusLabel(for: action, sessionHolds: sessionHolds)
         }
+        if action.isBrowserCard { return BrowserCardProposal.statusLabel(for: action) }
         switch action.status {
         case "pending": return "Awaiting your approval"
         case "approved": return "Approved"
@@ -220,6 +226,11 @@ public struct AgentActionCard: View {
         }
     }
 
+    /// A browser card that closed unanswered (the time ran out, the agent stopped asking) is no failure of anything.
+    static func headerKind(for action: ChatAgentAction) -> ChatApprovalHeader.Kind {
+        action.isBrowserCard && action.status == "failed" ? .neutral : headerKind(action.status)
+    }
+
     static func headerKind(_ status: String) -> ChatApprovalHeader.Kind {
         switch status {
         case "pending": .waiting
@@ -228,6 +239,10 @@ public struct AgentActionCard: View {
         default: .neutral
         }
     }
+
+    /// An edit of an artifact whose end is not known (`ChatAgentAction.isInterrupted`): nothing here can settle it, so
+    /// the card offers no action.
+    public static let interruptedLine = "Interrupted. Check the artifact's current version."
 
     public var body: some View {
         // One args decode per render for a connector card and for a built-in call's card.
@@ -256,7 +271,7 @@ public struct AgentActionCard: View {
                 style.approvalHeader(ChatApprovalHeader(
                     title: titles.title,
                     status: Self.statusLabel(for: action, sessionHolds: sessionHolds),
-                    external: action.external, kind: Self.headerKind(action.status), label: titles.label
+                    external: action.external, kind: Self.headerKind(for: action), label: titles.label
                 ))
             }
             if isBuiltin {
@@ -273,15 +288,21 @@ public struct AgentActionCard: View {
                     .disabled(inFlight)
             }
             // A built-in card words its reason itself (`builtinLines`).
-            if !isBuiltin, Self.showsReasonLine(action, presentation: presentation) {
-                Text(action.reason).font(.caption).foregroundStyle(.secondary).italic()
+            if !isBuiltin, let reason = Self.reasonLine(action, presentation: presentation) {
+                Text(verbatim: reason).font(.caption).foregroundStyle(.secondary).italic()
+            }
+            if action.isInterrupted {
+                Text(Self.interruptedLine)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("agentAction.interrupted")
             }
             outcome
             links
             // A session-applied call's status line words its known errors; a built-in card's closed line its own.
             if !action.error.isEmpty, !ConnectorCallProposal.labelCarriesError(action),
                !isBuiltin || Self.builtinShowsError(action, proposal: builtin, state: builtinState) {
-                Text(action.error).font(.caption).foregroundStyle(.red)
+                Text(action.error).font(.caption).foregroundStyle(action.isBrowserCard ? Color.secondary : .red)
             }
             if let shown = Self.shownGestureError(state, action: action) {
                 Label(shown, systemImage: "exclamationmark.triangle.fill")
@@ -324,6 +345,8 @@ public struct AgentActionCard: View {
     private func content(details: AnyView?, connector: ConnectorCallProposal?) -> some View {
         if let details {
             details
+        } else if action.isBrowserCard {
+            browserContent(BrowserCardProposal(action: action))
         } else if let connector {
             ConnectorCallDetails(proposal: connector, draft: connectorDraftBinding, approval: connectorApproval(connector))
                 .disabled(inFlight)

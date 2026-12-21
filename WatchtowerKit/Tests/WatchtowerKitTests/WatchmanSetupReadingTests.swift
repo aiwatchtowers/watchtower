@@ -166,24 +166,19 @@ final class WatchmanSetupReadingTests: XCTestCase {
         XCTAssertNil(OrchestratorSetup.decode(nil))
     }
 
+    /// Only the merge card's tap is left (#3058); an outbox row of a console tap reads as none.
     func testActParamsWire() throws {
-        let confirm = try OrchestratorActParams.confirm(requestID: "r1", actionID: 5, approve: true, argsSHA256: "abc")
-            .wireParams()
-        XCTAssertEqual(confirm["command"], .string("orchestrator.confirm"))
-        XCTAssertEqual(
-            confirm["params"],
-            .object(["request_id": .string("r1"), "action_id": .integer(5), "decision": .string("approve"),
-                     "args_sha256": .string("abc")])
-        )
         let merged = try OrchestratorActParams.merged(requestID: "r2", item: 9, anyway: false).wireParams()
+        XCTAssertEqual(merged["command"], .string("watchman.merged"))
         XCTAssertEqual(
             merged["params"], .object(["request_id": .string("r2"), "item": .integer(9), "anyway": .bool(false)])
         )
-        let undo = try OrchestratorActParams.undo(requestID: "r3", workbenchID: 7, actionID: 4).wireParams()
-        XCTAssertEqual(
-            undo["params"],
-            .object(["request_id": .string("r3"), "workbench_id": .integer(7), "action_id": .integer(4)])
-        )
+        let undo = ActionRequestPayload(
+            id: "u1", kind: .watchmanAct, entityID: nil,
+            params: ["command": .string("orchestrator.undo"),
+                     "params": .object(["request_id": .string("u1"), "workbench_id": .integer(7), "action_id": .integer(4)])],
+            createdAt: Date(timeIntervalSince1970: 0), deviceID: "phone")
+        XCTAssertNil(OrchestratorActParams(action: undo))
     }
 }
 

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -91,4 +92,67 @@ func TestLoadSkill_NoDir(t *testing.T) {
 	_, err := callLoadSkill(t, "", "status-update")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no skills directory is configured")
+}
+
+func callLoadSkillSection(t *testing.T, dir, name, section string) (loadSkillResult, error) {
+	t.Helper()
+	reg := New(openDB(t))
+	require.NoError(t, reg.Register(NewLoadSkill(dir)))
+	args := `{"name":` + strconv.Quote(name) + `,"section":` + strconv.Quote(section) + `}`
+	data, err := reg.CallRead(context.Background(), "load_skill", json.RawMessage(args), Binding{})
+	if err != nil {
+		return loadSkillResult{}, err
+	}
+	var out loadSkillResult
+	require.NoError(t, remarshal(data, &out))
+	return out, nil
+}
+
+// Spec 2026-12-17 §5: a section of the watchtower-workbench skill comes from
+// the binary's on-demand guide, even on a server with no skills directory.
+func TestLoadSkill_WorkbenchSectionFromTheGuideWithoutADir(t *testing.T) {
+	got, err := callLoadSkillSection(t, "", "watchtower-workbench", "Setup")
+	require.NoError(t, err)
+	assert.Equal(t, "watchtower-workbench", got.Name)
+	assert.Equal(t, "Setup", got.Section)
+	assert.True(t, strings.HasPrefix(got.Body, "## Setup\n"))
+	assert.Contains(t, got.Body, "Only after the owner agrees")
+	assert.NotContains(t, got.Body, "## Design, spec and plan reviews", "one section only")
+}
+
+// A section the body keeps is served too.
+func TestLoadSkill_WorkbenchSectionFromTheBody(t *testing.T) {
+	got, err := callLoadSkillSection(t, "", "watchtower-workbench", "finishing a session")
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(got.Body, "## Finishing a session\n"))
+}
+
+func TestLoadSkill_UnknownSectionListsTheSections(t *testing.T) {
+	_, err := callLoadSkillSection(t, "", "watchtower-workbench", "Nope")
+	var verr *ValidationError
+	require.ErrorAs(t, err, &verr)
+	assert.Contains(t, verr.Msg, `no section "Nope"`)
+	assert.Contains(t, verr.Msg, "Tool reference")
+	assert.Contains(t, verr.Msg, "Rules")
+
+	_, err = callLoadSkillSection(t, seedSkills(t), "status-update", "Nope")
+	require.ErrorAs(t, err, &verr)
+}
+
+// A persona skill's section: from its ## heading to the next.
+func TestLoadSkill_PersonaSkillSection(t *testing.T) {
+	dir := t.TempDir()
+	content := "---\ndescription: Two parts.\nenabled: true\n---\n# Two parts\n\n## First\n\nOne.\n\n## Second\n\nTwo.\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "two-parts.md"), []byte(content), 0o644))
+	got, err := callLoadSkillSection(t, dir, "two-parts", "Second")
+	require.NoError(t, err)
+	assert.Equal(t, "## Second\n\nTwo.", got.Body)
+	assert.Equal(t, "Two parts.", got.Description)
+
+	_, err = callLoadSkillSection(t, dir, "two-parts", "Third")
+	var verr *ValidationError
+	require.ErrorAs(t, err, &verr)
+	assert.Contains(t, verr.Msg, `no section "Third"`)
+	assert.Contains(t, verr.Msg, "First")
+	assert.Contains(t, verr.Msg, "Second")
 }

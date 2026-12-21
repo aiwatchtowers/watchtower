@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"testing"
+	"time"
 
 	"watchtower/internal/hub/relaytest"
 	"watchtower/internal/hub/transport"
@@ -371,5 +372,34 @@ func TestRelayTransport_ZoneChangedRecordsInline(t *testing.T) {
 	ev = push(&relayv1.ZoneChanged{Seq: 7, Record: rec("x", 7), Records: []*relayv1.Record{rec("x", 7)}})
 	if ev.Inline == nil || len(ev.Inline.Changed) != 1 || ev.Inline.Changed[0].Name != "x" {
 		t.Fatalf("one record in both fields: %+v", ev.Inline)
+	}
+}
+
+// An inline event's records carry the relay's SavedAt, but its Batch has no
+// RelayNow (an event is no answer): the age is unknown there, and a Changes
+// read gives the relay's time (transport.Batch, transport.Stored).
+func TestPullEvent_InlineHasSavedAtButNoRelayNow(t *testing.T) {
+	h := newPullEventHarness(t)
+	at := time.UnixMilli(1_800_000_000_000)
+	h.relay.SetNow(func() time.Time { return at })
+	h.connectVouched(t)
+	seq := h.foreignSave(t, h.newTransport(t), "target-1")
+	ev := h.nextSeqEvent(t)
+	if ev.Seq != seq || ev.Inline == nil {
+		t.Fatalf("event %+v", ev)
+	}
+	var got []transport.Batch
+	if err := h.tr.PullEvent(t.Context(), ev, func(b transport.Batch) error { got = append(got, b); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !got[0].RelayNow.IsZero() || len(got[0].Changed) != 1 || !got[0].Changed[0].SavedAt.Equal(at) {
+		t.Fatalf("inline batch %+v: want SavedAt %v and a zero RelayNow", got, at)
+	}
+	b, err := h.tr.Changes(t.Context(), h.zone, seq-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !b.RelayNow.Equal(at) || len(b.Changed) != 1 || !b.Changed[0].SavedAt.Equal(at) {
+		t.Fatalf("changes %+v: want RelayNow and SavedAt %v", b, at)
 	}
 }

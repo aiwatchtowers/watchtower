@@ -7,7 +7,7 @@ Watchtower copies your work into a database on your Mac, then a background sync 
 ## The three layers
 
 1. **Sources** are the accounts you connect: Slack, Google, mail, calendars, Jira. See [Sources and accounts](sources-and-accounts.md).
-2. **A local database** holds a copy of what the sources return, on your Mac only. The app and the command-line tool both read it.
+2. **A local database** holds a copy of what the sources return, on your Mac (and on an [always-on host](../start/always-on-host.md), if you link one). The app and the command-line tool both read it.
 3. **Pipelines** are AI and mechanical jobs that read the database and write results back: digests, tracks, briefings and so on. Tabs show those results.
 
 The AI runs through the Claude Code or Codex command-line tool (or a local server); see [AI providers, models and cost](ai-providers-and-cost.md).

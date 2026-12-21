@@ -30,6 +30,79 @@ final class ChatConversationModelTests: XCTestCase {
 
     private static let started = ChatEcho.applied(.turn(ChatTurnStarted(userMessageID: 3, assistantMessageID: 4, turnID: "t1")))
 
+    // MARK: - The running reply
+
+    private func lease(_ turn: String?) -> ChatFeedUpdate {
+        .conversation(ChatUIFixtures.feed(messages: [], lease: turn.map { ChatFeed.Lease(owner: "hub", turnID: $0) }).conversation)
+    }
+
+    private func partial(_ id: Int64, _ text: String = "Half") -> ChatFeed.Message {
+        ChatUIFixtures.message(id, text: text, status: ChatMessageStatus.partial)
+    }
+
+    private func showSnapshot(_ messages: [ChatFeed.Message], turn: String? = nil) {
+        let lease = turn.map { ChatFeed.Lease(owner: "hub", turnID: $0) }
+        conversation.store.apply(.snapshot(ChatUIFixtures.feed(messages: messages, lease: lease)))
+    }
+
+    /// `pending`, or the newest reply `partial` under the lease; a stopped reply is not running, also not while the next
+    /// turn runs.
+    func testTheRunningReplyIsThePartialOneUnderTheLease() {
+        showSnapshot([partial(4)], turn: "t1")
+        XCTAssertEqual(conversation.runningReply?.id, 4)
+        showSnapshot([partial(4)])
+        XCTAssertNil(conversation.runningReply, "stopped")
+        showSnapshot([partial(4), ChatUIFixtures.message(5, role: "user")], turn: "t2")
+        XCTAssertNil(conversation.runningReply, "the next turn's reply is not in yet")
+        showSnapshot([partial(4), ChatUIFixtures.message(5, role: "user"), partial(6, "")], turn: "t2")
+        XCTAssertEqual(conversation.runningReply?.id, 6)
+        showSnapshot([ChatUIFixtures.message(4)], turn: "t1")
+        XCTAssertNil(conversation.runningReply, "complete")
+        showSnapshot([ChatUIFixtures.message(4, status: ChatMessageStatus.pending)])
+        XCTAssertEqual(conversation.runningReply?.id, 4)
+    }
+
+    /// The lease and the reply come as separate events, in either order; a change is told once each.
+    func testTheRunningReplyFollowsTheLeaseEvents() {
+        var told: [Int64?] = []
+        conversation.onRunningReplyChanged = { [weak conversation] in told.append(conversation?.runningReply?.id) }
+        conversation.store.apply(.messageUpsert(partial(4)))
+        XCTAssertNil(conversation.runningReply)
+        conversation.store.apply(lease("t1"))
+        conversation.store.apply(.messageUpsert(partial(4, "Half and more")))
+        conversation.store.apply(lease(nil))
+        XCTAssertEqual(told, [4, nil])
+        conversation.store.apply(lease("t2"))
+        XCTAssertNil(conversation.runningReply, "the stopped reply of t1")
+        conversation.store.apply(.messageUpsert(ChatUIFixtures.message(5, role: "user")))
+        conversation.store.apply(.messageUpsert(partial(6)))
+        XCTAssertEqual(told, [4, nil, 6])
+    }
+
+    /// Every change of the loaded messages is told once, with no view on screen; an event that changes none is not.
+    func testAChangeOfTheMessagesIsTold() {
+        var told: [String] = []
+        conversation.onMessagesChanged = { [weak conversation] in told.append(conversation?.messages.last?.text ?? "") }
+        conversation.store.apply(lease("t1"))
+        conversation.store.apply(.messageUpsert(partial(4)))
+        conversation.store.apply(.messageUpsert(partial(4, "Half and more")))
+        conversation.store.apply(.messageUpsert(partial(4, "Half and more")))
+        conversation.store.apply(lease(nil))
+        XCTAssertEqual(told, [partial(4).text, "Half and more"])
+    }
+
+    /// A lease hidden while its heartbeat was late (the Mac slept) comes back with the same turn: the reply runs on.
+    func testALeaseThatComesBackKeepsItsReply() {
+        showSnapshot([partial(4)], turn: "t1")
+        conversation.store.apply(lease(nil))
+        XCTAssertNil(conversation.runningReply)
+        conversation.store.apply(lease("t1"))
+        XCTAssertEqual(conversation.runningReply?.id, 4)
+        showSnapshot([partial(4)])
+        showSnapshot([partial(4)], turn: "t3")
+        XCTAssertEqual(conversation.runningReply?.id, 4, "one read has both")
+    }
+
     func testStateLineCopyIsPinned() {
         XCTAssertNil(ChatStateLine.content(for: .connected))
         XCTAssertEqual(ChatStateLine.content(for: .starting), .init(text: "Chat is starting…", action: nil))

@@ -253,7 +253,7 @@ func TestHubContractFixture_RecordingSwitch(t *testing.T) {
 	require.ElementsMatch(t, []string{"capabilities_on", "capabilities_off", "capabilities_absent",
 		"capabilities_unknown_value", "unknown_capability_key",
 		"hub_kind_mac", "hub_kind_server", "hub_kind_unknown_value", "chat_on", "chat_actions_retry_dismiss", "builtin_always_on", "chat_off_runner_down",
-		"inbox_on", "inbox_policy_off", "stuck_since", "background_ai_organization"}, names(f.Heartbeat))
+		"inbox_on", "inbox_policy_off", "stuck_since", "background_ai_organization", "aoh_link_and_reason"}, names(f.Heartbeat))
 	require.ElementsMatch(t, []string{"failed_not_supported", "failed_expired", "received",
 		"failed_legacy_no_reason"}, names(f.UploadEcho))
 	for _, c := range f.Heartbeat {
@@ -275,6 +275,15 @@ func TestHubContractFixture_RecordingSwitch(t *testing.T) {
 			// #1886: background_ai is optional and travels as the fixture wrote it.
 			bgAI, _ := c.Kit["background_ai"].(string)
 			require.Equal(t, bgAI, hb.BackgroundAI)
+			// AOH Task 31: aoh_reason and aoh_link are optional and travel as written.
+			reason, _ := c.Kit["aoh_reason"].(string)
+			require.Equal(t, reason, hb.AOHReason)
+			if want, ok := c.Kit["aoh_link"].([]any); ok {
+				require.NotNil(t, hb.AOHLink)
+				require.Equal(t, want, []any{hb.AOHLink.WorkspaceLinkID, hb.AOHLink.Role, hb.AOHLink.HostID, hb.AOHLink.PeerHostID})
+			} else {
+				require.Nil(t, hb.AOHLink)
+			}
 			if want, ok := c.Kit["chat"]; ok {
 				// iPhone chat §4.8: the phone shows chat only on an explicit "on".
 				require.NotNil(t, hb.Capabilities)

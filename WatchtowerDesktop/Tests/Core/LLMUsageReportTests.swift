@@ -98,6 +98,10 @@ final class LLMUsageReportTests: XCTestCase {
         XCTAssertEqual(LLMPurposeNames.display(purpose: "watchman.label").name, "Watchman — learning labels")
         XCTAssertEqual(LLMPurposeNames.display(purpose: "watchman.profile").name, "Watchman — profiles")
         XCTAssertEqual(LLMPurposeNames.display(purpose: "watchman.decide").name, "Watchman — decisions")
+        // The goal chat's check-in (#3048); the test that held this went with the console (#3058).
+        XCTAssertTrue(LLMPurposeNames.knownPurposes.contains("watchman.checkin"))
+        XCTAssertEqual(LLMPurposeNames.display(purpose: "watchman.checkin").name, "Watchman — check-ins")
+        XCTAssertEqual(LLMPurposeNames.display(purpose: "watchman.checkin").group, "Watchman")
         XCTAssertEqual(LLMPurposeNames.display(purpose: "watchman.judge").group, "Watchman")
     }
 

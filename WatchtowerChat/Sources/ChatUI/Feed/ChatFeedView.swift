@@ -19,6 +19,10 @@ public struct ChatRowActions {
     /// Workchat) turns them off.
     public var allowsEdit = true
     public var allowsRegenerate = true
+    /// Per-row gates on top of `allowsEdit`/`allowsRegenerate`: nil offers the action on every row (a Watchman chat
+    /// keeps Edit off a cut message and Regenerate off a note or a reply the provider's quota stopped).
+    public var canEdit: ((ChatFeed.Message) -> Bool)?
+    public var canRegenerate: ((ChatFeed.Message) -> Bool)?
     /// Whether a row offers Copy; off for a feed whose rows only show (Workchat).
     public var allowsCopy = true
 
@@ -47,11 +51,19 @@ public struct ChatFeedContext {
     /// The feed's flat actions; the ones no approval part shows are drawn after the last message.
     public var actions: [ChatFeed.Action]
     public var isTurnRunning: Bool
+    /// The surface holds its turns (the Mac's Watchman chat while a model pick is stored): Edit, Regenerate, the
+    /// version switcher and question cards are off as while a turn runs, but no reply shows "Thinking…".
+    public var holdsTurns = false
+    /// Whether the rows' own controls are off: a turn runs or the surface holds its turns.
+    public var locksControls: Bool { isTurnRunning || holdsTurns }
     /// The running hub turn waits for a free session: no reply shows "Thinking…" meanwhile (v1 draws no slot label).
     public var isWaitingForSlot = false
     /// The turn running now: an approval card it waits on is outlined.
     public var runningTurnID: String?
     public var hasEarlier: Bool
+    /// A quiet line at the top, in place of "Load earlier messages", for a feed with earlier messages this surface
+    /// cannot load (the phone's goal chat: the tower keeps them on the Mac); nil draws none.
+    public var earlierLine: String?
     /// A subtle line while the feed is stale (events were lost; the fresh snapshot is on its way).
     public var staleLine: String?
     public var notice: String?
@@ -70,6 +82,9 @@ public struct ChatFeedContext {
     public var header: AnyView?
     /// A message to scroll to once it is loaded (a search hit); nil follows the newest message.
     public var focusMessageID: Int64?
+    /// Each new value scrolls to the end, wherever the reader is. Only the feed without `follow` reads it; the host
+    /// clears `focusMessageID` first, or the focused message keeps the feed from following.
+    public var jumpToEnd = 0
     /// The line under a message, after its actions (the Mac's embedded chats: "model · time"; Workchat: the time and
     /// "via Watchtower"); nil draws none.
     public var caption: ((ChatFeed.Message) -> String?)?
@@ -99,6 +114,8 @@ public struct ChatFeedContext {
     /// The conversation shown, for a feed without `follow` (the blank probe, #2543: a snapshot that slides past its
     /// oldest message is not a switch); nil falls back to the first message's id.
     public var conversationID: Int64?
+
+    var shownConversationID: Int64? { follow?.conversationID ?? conversationID }
 
     public init(
         provider: String? = nil,
@@ -171,6 +188,9 @@ public struct ChatFeedView: View {
     /// The messages' parts from the last pass: a streaming update re-derives only the message it changed.
     @State private var partsCache = ChatMessagePartsCache()
 
+    @State private var plainPlace = BottomUpPlace()
+    @State private var plainNewest = NewestRows()
+
     public init(messages: [ChatFeed.Message], context: ChatFeedContext) {
         self.messages = messages
         self.context = context
@@ -186,7 +206,8 @@ public struct ChatFeedView: View {
             }
         }
         .modifier(ChatFeedBlankProbe(
-            conversation: context.follow?.conversationID ?? context.conversationID ?? messages.first?.id,
+            conversation: context.shownConversationID ?? messages.first?.id,
+            itemsConversation: context.shownConversationID,
             messageCount: messages.count,
             follows: context.follow != nil, anchorsBottom: context.follow?.anchorsBottom ?? true,
             compact: context.compact
@@ -198,30 +219,34 @@ public struct ChatFeedView: View {
     private static let bottomID = "chat-feed-plain-bottom"
 
     private func plainScroll(_ rows: [ChatFeedLayout.Row]) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(spacing: 0) {
-                    ChatFeedColumn(context: context) {
-                        ChatFeedRows(rows: rows, messages: messages, context: context)
-                    }
-                    // Below the column's padding, so the plain feed keeps its old bottom gap (the following feed's
-                    // marker, `ChatFeedColumn.bottomID`, carries its own): scrolling to it lands at the true bottom.
-                    Color.clear.frame(height: 0).id(Self.bottomID)
+        let newest = plainNewest.count(of: rows.map(\.id), at: plainPlace)
+        return ScrollViewReader { proxy in
+            BottomUpScroll(endID: Self.bottomID, shortAtBottom: true, scrollSpace: "chat-feed-plain-scroll", place: plainPlace) {
+                ChatFeedColumn(context: context, hasOlder: rows.count > newest) {
+                    ChatFeedRows(rows: rows, messages: messages, context: context, part: .newest(newest))
+                } older: {
+                    ChatFeedRows(rows: rows, messages: messages, context: context, part: .older(than: newest))
                 }
             }
-            // A focused message (a search hit) is the reader's place: a growth does not pull the feed away from it.
-            .bottomAnchoredScroll(followsGrowth: context.focusMessageID == nil)
             .onChange(of: rows.last?.id) { _, last in
                 guard last != nil, focusRow(in: rows) == nil else { return }
-                proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                plainPlace.willJump(toEnd: true)
+                proxy.scrollTo(Self.bottomID, anchor: .top)
             }
-            // A new send's bubble is drawn after the last row, which stays the same: follow it to the bottom.
+            // A new send's bubble is drawn after the last row, which stays the same: follow it to the bottom. A footer
+            // under it may be taller than the view: then the bubble, not the end, is what the owner looks for.
             .onChange(of: context.provisional?.turn.clientKey) { _, key in
                 guard key != nil, focusRow(in: rows) == nil else { return }
-                proxy.scrollTo(ChatProvisionalBubble.rowID, anchor: .bottom)
+                plainPlace.willJump(toEnd: context.footer == nil)
+                proxy.scrollTo(context.footer == nil ? Self.bottomID : ChatProvisionalBubble.rowID, anchor: .top)
+            }
+            .onChange(of: context.jumpToEnd) {
+                plainPlace.willJump(toEnd: true)
+                proxy.scrollTo(Self.bottomID, anchor: .top)
             }
             .onChange(of: focusRow(in: rows), initial: true) { _, focus in
                 guard let focus else { return }
+                plainPlace.willJump(toEnd: false)
                 proxy.scrollTo(focus, anchor: .center)
             }
         }
@@ -235,29 +260,34 @@ public struct ChatFeedView: View {
     }
 }
 
-/// The feed's column: the rows' spacing and margins, at most `columnMaxWidth` wide and centred.
-struct ChatFeedColumn<Content: View>: View {
+/// The feed's column in a `BottomUpScroll`: the rows' spacing and margins (which swap ends there), at most
+/// `columnMaxWidth` wide and centred. The newest rows (`NewestRows`) stand outside the lazy stack of the older ones.
+struct ChatFeedColumn<Newest: View, Older: View>: View {
     let context: ChatFeedContext
-    /// A marker closing the rows, with the column's bottom margin inside it: scrolling to it lands at the content's
-    /// true bottom.
-    var bottomID: String?
-    @ViewBuilder let content: () -> Content
+    /// There are rows for the lazy stack.
+    let hasOlder: Bool
+    /// Added under the newest row.
+    var extraBottom: CGFloat = 0
+    @ViewBuilder let newest: () -> Newest
+    @ViewBuilder let older: () -> Older
 
     var body: some View {
+        let spacing = context.compact ? Spacing.cozy : Spacing.large
         let margins = context.margins ?? EdgeInsets(
             top: context.compact ? Spacing.regular : Spacing.medium,
             leading: context.compact ? Spacing.cozy : Spacing.large,
             bottom: context.compact ? Spacing.regular : Spacing.medium,
             trailing: context.compact ? Spacing.cozy : Spacing.large
         )
-        LazyVStack(alignment: .leading, spacing: context.compact ? Spacing.cozy : Spacing.large) {
-            content()
-            if let bottomID {
-                Color.clear.frame(height: Spacing.tight + margins.bottom).id(bottomID)
+        VStack(alignment: .leading, spacing: spacing) {
+            newest()
+            // An empty stack would still take its spacing.
+            if hasOlder || context.hasEarlier || context.earlierLine != nil || context.header != nil {
+                LazyVStack(alignment: .leading, spacing: spacing) { older() }
             }
         }
-        .padding(EdgeInsets(top: margins.top, leading: margins.leading, bottom: bottomID == nil ? margins.bottom : 0,
-                            trailing: margins.trailing))
+        .padding(EdgeInsets(top: margins.bottom + extraBottom, leading: margins.leading,
+                            bottom: margins.top, trailing: margins.trailing))
         .frame(maxWidth: context.columnMaxWidth ?? .infinity)
         .frame(maxWidth: .infinity)
     }
@@ -270,15 +300,28 @@ public struct ChatFeedRows: View {
     private let builtRows: [ChatFeedLayout.Row]?
     let messages: [ChatFeed.Message]
     let context: ChatFeedContext
+    /// What to list. All but `all` list newest first and upside down, for a `BottomUpScroll`.
+    enum Part {
+        case all
+        /// The newest rows, this many, and what stands below the messages.
+        case newest(Int)
+        /// The rows before those, and what stands above the messages.
+        case older(than: Int)
+    }
+
+    private let part: Part
+    private var newestFirst: Bool { if case .all = part { false } else { true } }
     @State private var partsCache = ChatMessagePartsCache()
 
     public init(messages: [ChatFeed.Message], context: ChatFeedContext) {
+        self.part = .all
         self.builtRows = nil
         self.messages = messages
         self.context = context
     }
 
-    init(rows: [ChatFeedLayout.Row], messages: [ChatFeed.Message], context: ChatFeedContext) {
+    init(rows: [ChatFeedLayout.Row], messages: [ChatFeed.Message], context: ChatFeedContext, part: Part) {
+        self.part = part
         self.builtRows = rows
         self.messages = messages
         self.context = context
@@ -289,13 +332,46 @@ public struct ChatFeedRows: View {
     }
 
     public var body: some View {
-        // Every item publishes its frame to the feed's blank probe (`chatFeedItemFrame`; only inside a ChatFeedView).
+        switch part {
+        case .all:
+            leadingItems
+            messageRows(rows)
+            trailingItems
+        case let .newest(count):
+            trailingItems
+            messageRows(rows.suffix(count).reversed())
+        case let .older(count):
+            messageRows(rows.dropLast(count).reversed())
+            leadingItems
+        }
+    }
+
+    // Every item publishes its frame to the feed's blank probe (`chatFeedItemFrame`; only inside a ChatFeedView).
+
+    /// Above the messages.
+    @ViewBuilder private var leadingItems: some View {
+        if newestFirst {
+            headerItem
+            earlierItem
+        } else {
+            earlierItem
+            headerItem
+        }
+    }
+
+    @ViewBuilder private var earlierItem: some View {
         if context.hasEarlier {
-            SystemRow(kind: .earlier(onLoad: context.rowActions.loadEarlier)).chatFeedItemFrame()
+            item(SystemRow(kind: .earlier(onLoad: context.rowActions.loadEarlier)))
+        } else if let line = context.earlierLine {
+            item(SystemRow(kind: .line(line)))
         }
-        if let header = context.header {
-            header.chatFeedItemFrame()
-        }
+    }
+
+    @ViewBuilder private var headerItem: some View {
+        if let header = context.header { items(header) }
+    }
+
+    private func messageRows(_ rows: [ChatFeedLayout.Row]) -> some View {
         // One view per row: a ForEach element that yields a varying number of views makes the lazy stack build and
         // measure rows off screen on every scroll step (about 30% of the feed's scroll cost).
         ForEach(rows) { row in
@@ -312,22 +388,58 @@ public struct ChatFeedRows: View {
                     accessory
                 }
             }
+            .bottomUpItem(newestFirst, name: row.id)
             .id(row.id)
-            .chatFeedItemFrame()
+            .chatFeedItemFrame(of: context.shownConversationID)
         }
+    }
+
+    /// Below the messages.
+    @ViewBuilder private var trailingItems: some View {
+        if newestFirst {
+            noticeItem
+            staleItem
+            footerItem
+            provisionalItem
+        } else {
+            provisionalItem
+            footerItem
+            staleItem
+            noticeItem
+        }
+    }
+
+    @ViewBuilder private var provisionalItem: some View {
         if let provisional = context.provisional {
-            ChatProvisionalBubble(provisional: provisional,
-                                  context: partContext(Self.provisionalMessage(provisional.turn)))
-                .id(ChatProvisionalBubble.rowID).chatFeedItemFrame()
+            item(ChatProvisionalBubble(provisional: provisional,
+                                       context: partContext(Self.provisionalMessage(provisional.turn)))
+                .id(ChatProvisionalBubble.rowID))
         }
-        if let footer = context.footer {
-            footer.chatFeedItemFrame()
-        }
-        if let staleLine = context.staleLine {
-            SystemRow(kind: .line(staleLine)).chatFeedItemFrame()
-        }
-        if let notice = context.notice {
-            SystemRow(kind: .notice(notice)).chatFeedItemFrame()
+    }
+
+    @ViewBuilder private var footerItem: some View {
+        if let footer = context.footer { items(footer) }
+    }
+
+    @ViewBuilder private var staleItem: some View {
+        if let staleLine = context.staleLine { item(SystemRow(kind: .line(staleLine))) }
+    }
+
+    @ViewBuilder private var noticeItem: some View {
+        if let notice = context.notice { item(SystemRow(kind: .notice(notice))) }
+    }
+
+    private func item(_ view: some View) -> some View {
+        view.bottomUpItem(newestFirst).chatFeedItemFrame(of: context.shownConversationID)
+    }
+
+    /// A caller's header or footer may be several views: each is an item, and newest first they go in reverse.
+    @ViewBuilder
+    private func items(_ view: AnyView) -> some View {
+        if newestFirst {
+            BottomUpItems(content: view) { item($0) }
+        } else {
+            item(view)
         }
     }
 
@@ -344,7 +456,7 @@ public struct ChatFeedRows: View {
             let folded = ChatFeedLayout.fold(parts, of: message, services: context.partActions.approvals)
             ChatMessageRow(message: message, parts: folded.parts, context: partContext(message, settled: folded.settled),
                            rowActions: context.rowActions,
-                           isTurnRunning: context.isTurnRunning, caption: context.caption?(message),
+                           isTurnRunning: context.locksControls, caption: context.caption?(message),
                            captionView: context.captionView?(message), ownerHeader: context.ownerHeader?(message),
                            isLast: message.id == (context.lastMessageID ?? messages.last?.id))
         case .approvals(let actions):
@@ -377,7 +489,7 @@ public struct ChatFeedRows: View {
             message: message,
             provider: context.provider,
             artifacts: context.artifacts,
-            isAnswerable: ChatFeedLayout.isAnswerable(message.id, in: messages, isTurnRunning: context.isTurnRunning),
+            isAnswerable: ChatFeedLayout.isAnswerable(message.id, in: messages, isTurnRunning: context.locksControls),
             answerText: ChatFeedLayout.ownerReply(after: message.id, in: messages),
             runningTurnID: context.runningTurnID,
             actions: context.partActions,

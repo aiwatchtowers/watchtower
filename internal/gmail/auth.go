@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"watchtower/internal/auth"
+	"watchtower/internal/dpop"
 	"watchtower/internal/fsutil"
 )
 
@@ -44,6 +45,11 @@ var (
 type GoogleOAuthConfig struct {
 	ClientID     string
 	ClientSecret string
+	// DPoP, set only on a linked always-on host, binds the tokens to the
+	// host's key (RFC 9449): the redeem creates the key and refuses a
+	// non-DPoP token, every token request and API call carries a proof.
+	// nil (the Mac) keeps plain bearer tokens.
+	DPoP *dpop.Signer
 }
 
 // OAuthToken represents an OAuth2 token (stored as JSON).
@@ -192,6 +198,9 @@ func exchangeCode(ctx context.Context, cfg GoogleOAuthConfig, code, redirectURI,
 	if codeVerifier == "" {
 		return nil, fmt.Errorf("missing PKCE code verifier: the authorization request was bound to a code_challenge, so the exchange cannot proceed without its verifier")
 	}
+	if err := dpop.For(cfg.DPoP).EnsureKey(); err != nil {
+		return nil, err
+	}
 	data := url.Values{
 		"grant_type":    {"authorization_code"},
 		"code":          {code},
@@ -207,7 +216,7 @@ func exchangeCode(ctx context.Context, cfg GoogleOAuthConfig, code, redirectURI,
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	hc := &http.Client{Timeout: 30 * time.Second}
+	hc := &http.Client{Timeout: 30 * time.Second, Transport: dpop.For(cfg.DPoP).Transport(nil)}
 	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("token exchange request: %w", err)
@@ -222,6 +231,9 @@ func exchangeCode(ctx context.Context, cfg GoogleOAuthConfig, code, redirectURI,
 	var token OAuthToken
 	if err := json.Unmarshal(body, &token); err != nil {
 		return nil, fmt.Errorf("decoding token response: %w", err)
+	}
+	if err := dpop.For(cfg.DPoP).CheckTokenType(token.TokenType); err != nil {
+		return nil, err
 	}
 	if err := validateGrantedScopes(token.Scope); err != nil {
 		return nil, err

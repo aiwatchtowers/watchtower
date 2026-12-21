@@ -127,6 +127,9 @@ type StartPlace struct {
 	Brief, Dir, Agent     string
 	// FolderID is the workbench folder to start for (0 = the home folder).
 	FolderID int64
+	// ParentSessionID makes the new session that session's sub-session (0 =
+	// none): a restart keeps the stopped session's parent.
+	ParentSessionID int64
 }
 
 // Twin answers the queued items of armed sessions in the owner's place: the

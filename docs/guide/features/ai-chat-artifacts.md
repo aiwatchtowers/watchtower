@@ -56,8 +56,22 @@ kind: tip
 since: 0.30.1
 action: nav:chat
 -->
+<!-- learn
+id: artifacts-writing-progress
+title: Watch an artifact being written
+text: Click an artifact's card while the assistant writes it to see its size grow, or **Show source** for the text.
+area: assistant
+level: next
+kind: feature
+since: 0.34.0
+action: nav:chat
+-->
 
 A document, table, email or Slack draft, event, code or HTML page opens in the artifact panel instead of the chat. Each change is a new version; you can edit it, copy it, or export it to a file (the extension follows the kind, for example .md, .csv or a language's extension for code).
+
+While the assistant writes an artifact, its card in the chat shows a spinner and the size written so far; in the main chat on the Mac, click it to open the panel. A new version is written behind the one you see: a banner reads **Writing v4… · 34 KB**, and **Updated to v4** shows for a moment when it lands. If the answer stops before it ends, the panel says the new version holds what was written so far; if the answer fails, it says the version you see is unchanged. A first version shows a placeholder, with **Show source** for the text so far. **✕** closes the panel, and so does **Esc** while you are in it; it stays closed for the rest of that answer.
+
+In the main chat the assistant also changes an artifact by passages, and a card under the answer says so. [Edits by passages, their approvals and the conflict line](ai-chat-artifact-edits.md) have their own page.
 
 Select a passage and choose **Comment** to leave a note. Notes stay drafts until you click **Send N comments**, which sends them together; the assistant answers with a new version.
 
@@ -77,7 +91,7 @@ since: 0.27.0
 action: nav:chat
 -->
 
-A document or HTML page has **Print…** in the panel's toolbar, and **⌘P** does the same while it is shown. It opens the standard macOS print panel; choose **Save as PDF** from its **PDF** menu to keep a PDF. A document prints as formatted text, an HTML page as it renders, still with no internet access. Both wait until the artifact is fully written.
+A document or HTML page has **Print…** in the panel's toolbar, and **⌘P** does the same while it is shown. It opens the standard macOS print panel; choose **Save as PDF** from its **PDF** menu to keep a PDF. A document prints as formatted text, an HTML page as it renders, still with no internet access. Both appear once the first version is written; while a newer one is being written, they print the version you see.
 
 A slide deck prints one slide per page. A deck made before this version may print only the slide on screen; ask the chat for the deck again to get one that prints whole.
 
@@ -115,13 +129,14 @@ since: 0.25.0
 action: nav:chat
 -->
 
-A document, table, code or HTML page has **Add to Knowledge** in its header. It adds the version you see to [knowledge search](search-and-knowledge.md), so the assistant finds it later (HTML is indexed as its text). The version is pinned: when the assistant writes a newer one the button reads **Update in Knowledge**, which is a menu with **Remove from Knowledge**. Until you press it, the index keeps the older version. **Remove from Knowledge** takes it out, and deleting the chat does too. Drafts to send (email, Slack, event) have no button, and neither does a code question chat.
+A document, table, code or HTML page has **Add to Knowledge** in its header. It adds the version you see to [knowledge search](search-and-knowledge.md), so the assistant finds it later (HTML is indexed as its text). The version is pinned: when the assistant writes a newer one the button reads **Update in Knowledge**, which is a menu with **Remove from Knowledge**. Until you press it, the index keeps the older version. The button also reads **Update in Knowledge** when the pinned version comes from another answer of the chat (a branch you do not see). **Remove from Knowledge** takes it out, and deleting the chat does too. Drafts to send (email, Slack, event) have no button, and neither does a code question chat.
 
 ## When it's empty or wrong
 
 - **An HTML page shows nothing yet.** It renders once it is fully written.
+- **The size stops growing and shows a + while the assistant is still writing.** The live preview stops at a size limit; the full version appears when the answer ends.
 - **A page loads no images or styles.** It runs with every network load blocked; ask for one self-contained file.
-- **Print… is greyed out.** The artifact is still being written, or it is empty.
+- **Print… is greyed out or missing.** Greyed out, the artifact is empty. Missing, its first version is still being written.
 - **No Add to Knowledge button.** Only documents, tables, code and HTML pages have it, and not in a code question chat.
 - **No passage comments on an HTML page.** HTML pages take none; ask for the change in the chat.
 

@@ -12,10 +12,18 @@ struct TextPartView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
-            ChatAnswerText(text: payload.text, isFinal: context.isFinal, isOwner: context.message.role == "user",
-                           highlighting: MessageHighlighting(context))
+            // The "still writing" line can stand alone after a finished block (`ChatMessageParts.markStillWriting`).
+            if !payload.text.isEmpty || !payload.stillWriting {
+                ChatAnswerText(text: payload.text, isFinal: context.isFinal, isOwner: context.message.role == "user",
+                               highlighting: MessageHighlighting(context))
+            }
             if payload.textCut {
                 Text(hostText.messageCut)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if payload.stillWriting {
+                Text(ArtifactWritingProgress.feedCutNotice)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

@@ -111,8 +111,8 @@ final class DemoTourTests: XCTestCase {
     }
 
     /// The tour lends the live app's Relay account (#3353, ask #2821): App Review has no Mac, so the card and the
-    /// subscription screen are the live ones; the demo Macs stay on iCloud (a transport line, no Mac screen, no
-    /// Now banner). Exit leaves the live center as it was.
+    /// subscription screen are the live ones; the demo Macs stay on iCloud (a transport line, no Mac
+    /// screen). Exit leaves the live center as it was.
     func testTheTourShowsTheLiveRelayCardButKeepsItsMacsOnICloud() async throws {
         let relay = RelaySpies().relay()
         guard case .available = relay.availability else { return XCTFail("the relay is on") }

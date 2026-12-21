@@ -88,6 +88,31 @@ func TestExecutor_ReplyRunOnChangedCardCancelled(t *testing.T) {
 	}
 }
 
+// TestAuto06_ReplyRunOnRecreatedCardCancelled (AOH Task 21 fix round 4):
+// a reply queued on this host names its card by the exact id it pressed.
+// When output.remove deleted that card and a later run re-created one
+// under the same key with the same content, the pressed card is gone: the
+// reply is cancelled, never run against the new row. Only a reply the
+// peer queued resolves a living card by its key
+// (TestAOHReplyRunFindsItsCardOnEitherHost).
+func TestAuto06_ReplyRunOnRecreatedCardCancelled(t *testing.T) {
+	f := newExFixture(t, exOpts{})
+	a := f.seedText(t, "triage", replyRecipeText(replyCardScript), false)
+	f.writeCard(t, a, "h1")
+	pressed := f.cardID(t, a)
+	id := f.pressCard(t, a, "h1")
+	f.writeCard(t, a, "")
+	f.writeCard(t, a, "h1")
+	if again := f.cardID(t, a); again == pressed {
+		t.Fatalf("the re-created card kept id %d; the test needs a new row", again)
+	}
+	f.step(t, 1)
+	f.wantRun(t, id, db.RunCancelled, db.ErrKindCancelled)
+	if n := f.reportCount(t); n != 0 {
+		t.Fatalf("reports = %d; want nothing committed", n)
+	}
+}
+
 func TestExecutor_ReplyRunOnSameHashRewriteRuns(t *testing.T) {
 	f := newExFixture(t, exOpts{})
 	a := f.seedText(t, "triage", replyRecipeText(replyCardScript), false)

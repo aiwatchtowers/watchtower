@@ -43,9 +43,9 @@ The top of **Inbox** is the old Now. The top row is the status chip and its acti
 - **Ended**: sessions that stopped, finished or failed in the last 24 hours. One with an open ask shows as that ask. **Clear** hides them all on this phone; **Seen** (hold) hides one.
 - **Next meeting**, with **Record** from 10 minutes before it starts to 10 minutes after. **Apps** shows it too if today. The Mac's Inbox follows **Ended**.
 
-The **Inbox** tab's badge counts the waiting rows plus asks, prompts and failed runs on the tower on screen; the app icon counts only the latter, over all towers.
+The **Inbox** tab's badge counts the waiting rows plus the tower's asks, prompts and failed runs on screen; the app icon counts only the latter, over all towers.
 
-A workbench opens on its sessions, split as on **Inbox** (checks count as waiting), **N older** folded. **N closed** at the end holds answered asks. A group on **Board** counts its sub-targets as **0/2 · 1 archived**: done of those on the board, then archived, and **N more on the tower** for any the phone lacks. **Watchman**: [the console](watchman-tab.md).
+A workbench opens on its sessions, split as on **Inbox** (checks count as waiting), **N older** folded. **N closed** at the end holds answered asks. A group on **Board** counts its sub-targets as **0/2 · 1 archived**: done of those on the board, then archived, and **N more on the tower** for any the phone lacks. Merge cards sit on top; **Project Setup…** ends the title menu.
 
 ### Follow a session
 <!-- learn
@@ -68,6 +68,15 @@ level: next
 kind: tip
 since: 0.28.3
 -->
+<!-- learn
+id: iphone-workchat-live
+title: See the agent work from your phone
+text: A session's chat on the phone shows the agent's current tool with a timer, and **Agent took it** under your line.
+area: iphone
+level: next
+kind: feature
+since: 0.32.0
+-->
 
 Tap a session in **Inbox** or a workbench. The top shows the workbench, title and one state line: a timer like **Working · 3:14** while the agent works, an age like **Needs approval · 1m** while it waits for you. **Brief** opens the session's start prompt. The agents button (**✓ N** once all finish) opens **Working** and **Done · N**; a row opens its read-only chat.
 
@@ -75,7 +84,7 @@ While the agent works, a line above the field or its hint shows its tool and wha
 
 ### Answer what waits at the bottom
 
-A permission prompt and the session's open asks sit at the chat's end. **Allow once** and **Deny** answer the prompt (see [prompts and interrupts](iphone-agent-prompts.md)). A question with suggested answers takes one tap; other asks have **Open** for the full form.
+A permission prompt and the session's open asks sit at the chat's end. **Allow once** and **Deny** answer the prompt ([more](iphone-agent-prompts.md)). Suggested answers take one tap, other asks **Open** the full form; a failed answer says why.
 
 The full form has **Open session** (the chat that asked) and **Task #N** (its board target), each only when the phone has it. If you opened that chat lately, the agent's last message shows above it.
 

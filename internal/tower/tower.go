@@ -66,6 +66,11 @@ type Options struct {
 	// daemon's one-connection pool); nil means the write handle. Writes and
 	// the ledger always use the write handle.
 	ReadDB *db.DB
+	// Holder says whether this host holds the always-on hub's writer lease
+	// now (the daemon's gate: true without a workspace link); nil means
+	// always. Spec.Replicated writes from the hub ask it before they run
+	// and again inside their write transaction, right before the write.
+	Holder func() bool
 }
 
 // Tower runs commands against one database.

@@ -1,0 +1,122 @@
+[
+  {
+    "name": "one answer",
+    "messages": [{"id": 1, "parent": null, "role": "user"}, {"id": 2, "parent": 1, "role": "assistant"}],
+    "leaf": 2,
+    "artifacts": [{"key": "plan", "version": 1, "message": 2, "edited": false}],
+    "want": [{"key": "plan", "version": 1}]
+  },
+  {
+    "name": "two versions on one branch",
+    "messages": [
+      {"id": 1, "parent": null, "role": "user"}, {"id": 2, "parent": 1, "role": "assistant"},
+      {"id": 3, "parent": 2, "role": "user"}, {"id": 4, "parent": 3, "role": "assistant"}
+    ],
+    "leaf": 4,
+    "artifacts": [
+      {"key": "plan", "version": 1, "message": 2, "edited": false},
+      {"key": "plan", "version": 2, "message": 4, "edited": false}
+    ],
+    "want": [{"key": "plan", "version": 2}]
+  },
+  {
+    "name": "two sibling answers, the first shown",
+    "messages": [
+      {"id": 1, "parent": null, "role": "user"}, {"id": 2, "parent": 1, "role": "assistant"},
+      {"id": 3, "parent": 2, "role": "user"}, {"id": 4, "parent": 3, "role": "assistant"},
+      {"id": 5, "parent": 3, "role": "assistant"}
+    ],
+    "leaf": 4,
+    "artifacts": [
+      {"key": "plan", "version": 1, "message": 2, "edited": false},
+      {"key": "plan", "version": 2, "message": 4, "edited": false},
+      {"key": "plan", "version": 3, "message": 5, "edited": false}
+    ],
+    "want": [{"key": "plan", "version": 2}]
+  },
+  {
+    "name": "two sibling answers, the second shown",
+    "messages": [
+      {"id": 1, "parent": null, "role": "user"}, {"id": 2, "parent": 1, "role": "assistant"},
+      {"id": 3, "parent": 2, "role": "user"}, {"id": 4, "parent": 3, "role": "assistant"},
+      {"id": 5, "parent": 3, "role": "assistant"}
+    ],
+    "leaf": 5,
+    "artifacts": [
+      {"key": "plan", "version": 1, "message": 2, "edited": false},
+      {"key": "plan", "version": 2, "message": 4, "edited": false},
+      {"key": "plan", "version": 3, "message": 5, "edited": false}
+    ],
+    "want": [{"key": "plan", "version": 3}]
+  },
+  {
+    "name": "the owner's version is on the hidden branch",
+    "messages": [
+      {"id": 1, "parent": null, "role": "user"}, {"id": 2, "parent": 1, "role": "assistant"},
+      {"id": 3, "parent": 1, "role": "assistant"}
+    ],
+    "leaf": 3,
+    "artifacts": [
+      {"key": "plan", "version": 1, "message": 2, "edited": false},
+      {"key": "plan", "version": 2, "message": 3, "edited": false},
+      {"key": "plan", "version": 3, "message": 2, "edited": true}
+    ],
+    "want": [{"key": "plan", "version": 2}]
+  },
+  {
+    "name": "no leaf, every message counts",
+    "messages": [
+      {"id": 1, "parent": null, "role": "user"}, {"id": 2, "parent": 1, "role": "assistant"},
+      {"id": 3, "parent": 1, "role": "assistant"}
+    ],
+    "leaf": null,
+    "artifacts": [
+      {"key": "plan", "version": 1, "message": 2, "edited": false},
+      {"key": "plan", "version": 2, "message": 3, "edited": false},
+      {"key": "plan", "version": 3, "message": 2, "edited": true}
+    ],
+    "want": [{"key": "plan", "version": 3}]
+  },
+  {
+    "name": "the leaf does not exist, every message counts",
+    "messages": [
+      {"id": 1, "parent": null, "role": "user"}, {"id": 2, "parent": 1, "role": "assistant"},
+      {"id": 3, "parent": 1, "role": "assistant"}
+    ],
+    "leaf": 99,
+    "artifacts": [
+      {"key": "plan", "version": 1, "message": 2, "edited": false},
+      {"key": "plan", "version": 2, "message": 3, "edited": false}
+    ],
+    "want": [{"key": "plan", "version": 2}]
+  },
+  {
+    "name": "an artifact only on the hidden branch is not listed",
+    "messages": [
+      {"id": 1, "parent": null, "role": "user"}, {"id": 2, "parent": 1, "role": "assistant"},
+      {"id": 3, "parent": 1, "role": "assistant"}
+    ],
+    "leaf": 3,
+    "artifacts": [
+      {"key": "draft", "version": 1, "message": 2, "edited": false},
+      {"key": "plan", "version": 1, "message": 3, "edited": false}
+    ],
+    "want": [{"key": "plan", "version": 1}]
+  },
+  {
+    "name": "two keys with different answers",
+    "messages": [
+      {"id": 1, "parent": null, "role": "user"}, {"id": 2, "parent": 1, "role": "assistant"},
+      {"id": 3, "parent": 2, "role": "user"}, {"id": 4, "parent": 3, "role": "assistant"},
+      {"id": 5, "parent": 3, "role": "assistant"}
+    ],
+    "leaf": 4,
+    "artifacts": [
+      {"key": "plan", "version": 1, "message": 2, "edited": false},
+      {"key": "table", "version": 1, "message": 4, "edited": false},
+      {"key": "plan", "version": 2, "message": 5, "edited": false},
+      {"key": "table", "version": 2, "message": 4, "edited": true}
+    ],
+    "want": [{"key": "plan", "version": 1}, {"key": "table", "version": 2}]
+  }
+]

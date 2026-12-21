@@ -151,9 +151,11 @@ func (c *Client) childEnviron(extra []string) []string {
 }
 
 func (c *Client) baseEnv() []string {
-	base := os.Environ()
-	if c.childEnvSet {
-		base = c.childEnv
+	// The stored API key (`aoh llm set-key`) rides only the inherited
+	// environment; a replaced one stays exactly as its caller built it.
+	base := c.childEnv
+	if !c.childEnvSet {
+		base = append(os.Environ(), providers.ChildAPIKeyEnv("codex")...)
 	}
 	if c.runHome == "" {
 		return base
@@ -356,15 +358,21 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 		defer close(textCh)
 		defer close(errCh)
 		defer close(sidCh)
+		// fail sends the run's error and notes it for the AOH status (as
+		// QuerySync and the claude client do).
+		fail := func(err error) {
+			providers.NoteHostCall(ctx, "codex", err)
+			errCh <- err
+		}
 
 		m, mountErr := c.mount()
 		if mountErr != nil {
-			errCh <- mountErr
+			fail(mountErr)
 			return
 		}
 		args, promptStdin, promptFile, buildErr := c.buildRunArgs(m.prompt(systemPrompt), userMessage, c.readFolder, m.args, images)
 		if buildErr != nil {
-			errCh <- buildErr
+			fail(buildErr)
 			return
 		}
 		// codex refuses a pipe for model_instructions_file (it stats the
@@ -395,12 +403,12 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
 			recordCodexCall(ctx, c.model, start, nil, false, systemPrompt+userMessage, "", false)
-			errCh <- fmt.Errorf("creating stdout pipe: %w", err)
+			fail(fmt.Errorf("creating stdout pipe: %w", err))
 			return
 		}
 		if err := cmd.Start(); err != nil {
 			recordCodexCall(ctx, c.model, start, nil, false, systemPrompt+userMessage, "", false)
-			errCh <- classifyError(err, "", c.codexCmd)
+			fail(classifyError(err, "", c.codexCmd))
 			return
 		}
 		// One ledger row per run, recorded on every return below: the
@@ -426,7 +434,7 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 			if len(trimmed) != 0 && !past && !s.handle(trimmed) {
 				_ = cmd.Wait()
 				s.finish()
-				errCh <- ctx.Err()
+				fail(ctx.Err())
 				return
 			}
 			if errors.Is(readErr, io.EOF) {
@@ -438,10 +446,10 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 				s.finish()
 				// The cap's kill may close the pipe under the read.
 				if capErr := turns.done(s.terminal != nil, true); capErr != nil {
-					errCh <- capErr
+					fail(capErr)
 					return
 				}
-				errCh <- providers.ContextFailure("codex", ctx, fmt.Errorf("reading codex output: %w", readErr))
+				fail(providers.ContextFailure("codex", ctx, fmt.Errorf("reading codex output: %w", readErr)))
 				return
 			}
 		}
@@ -451,25 +459,26 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 		capErr := turns.done(s.terminal != nil, err != nil || !s.completed)
 		switch {
 		case capErr != nil:
-			errCh <- capErr
+			fail(capErr)
 		case s.terminal != nil:
 			terminal := s.terminal
 			if err != nil {
 				terminal = digest.WithCause(terminal, err)
 			}
-			errCh <- providers.ContextFailure("codex", ctx, terminal)
+			fail(providers.ContextFailure("codex", ctx, terminal))
 		case err != nil:
-			errCh <- providers.ContextFailure("codex", ctx, runError(c.model, s.errLines, err, stderrBuf.String(), c.codexCmd))
+			fail(providers.ContextFailure("codex", ctx, runError(c.model, s.errLines, err, stderrBuf.String(), c.codexCmd)))
 		case !s.completed:
 			// A clean exit is a success only after turn.completed (the claude
 			// backend's "exited without a result"): an empty or cut-off run
 			// is never a blank or partial "complete" answer.
-			errCh <- providers.ContextFailure("codex", ctx, incompleteRunError(c.model, s.errLines, stderrBuf.String()))
+			fail(providers.ContextFailure("codex", ctx, incompleteRunError(c.model, s.errLines, stderrBuf.String())))
 		default:
 			if err := s.answerErr(); err != nil {
-				errCh <- providers.ContextFailure("codex", ctx, err)
+				fail(providers.ContextFailure("codex", ctx, err))
 			} else {
 				ok = true
+				providers.NoteHostOutcome("codex", nil)
 			}
 		}
 
@@ -483,7 +492,18 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 // QuerySync sends a non-streaming request via the Codex CLI and returns
 // the full response text and token usage.
 func (c *Client) QuerySync(ctx context.Context, systemPrompt, userMessage, _ string) (text string, usage *ai.Usage, err error) {
+	// cut is whether the call's context was cut when the run returned, read
+	// before the ledger write (see CodexGenerator.run).
+	cut := false
 	defer func() { err = providers.ContextFailure("codex", ctx, providers.ProcessFailure("codex", err)) }()
+	// Before the context wrap: the run's own typed error is the AOH
+	// status's model reason (an automation run with fallback off has no
+	// Router.Run to note it); a call its context cut notes no failure.
+	defer func() {
+		if err == nil || !cut {
+			providers.NoteHostOutcome("codex", providers.ProcessFailure("codex", err))
+		}
+	}()
 	images := c.takeImages()
 	m, mountErr := c.mount()
 	if mountErr != nil {
@@ -513,6 +533,7 @@ func (c *Client) QuerySync(ctx context.Context, systemPrompt, userMessage, _ str
 	stdout := &lineSink{turns: turns}
 	cmd.Stdout = stdout
 	err = cmd.Run()
+	cut = ctx.Err() != nil
 	stdout.flush()
 	output := stdout.buf.Bytes()
 	c.observeToolCalls(output)

@@ -150,6 +150,11 @@ type Center struct {
 	// section, told from unlock (guarded by mu).
 	onRelayID  func(device string)
 	relayNamed []string
+	// onNotifs and notifsChanged: the notifications seam (OnNotificationsOffChanged)
+	// and the phones whose stored notifications_off flipped in the locked
+	// section, told from unlock (guarded by mu).
+	onNotifs      func(device string)
+	notifsChanged []string
 	// keysInZone is Config.KeysInZone (nil = always).
 	keysInZone func(device string) bool
 	// beforeKeys is a test seam: run by Keyboxes between the device read
@@ -234,7 +239,8 @@ func (c *Center) unlock() {
 	revoked, onRevoke := c.revoked, c.onRevoke
 	asks, onAsk := c.typingAsks, c.onTypingAsk
 	named, onRelay := c.relayNamed, c.onRelayID
-	c.revoked, c.typingAsks, c.relayNamed = nil, nil, nil
+	flipped, onNotifs := c.notifsChanged, c.onNotifs
+	c.revoked, c.typingAsks, c.relayNamed, c.notifsChanged = nil, nil, nil, nil
 	c.mu.Unlock()
 	if dirty && c.publish != nil {
 		c.publish(KindDeviceGrant)
@@ -254,6 +260,11 @@ func (c *Center) unlock() {
 			onRelay(d)
 		}
 	}
+	if onNotifs != nil {
+		for _, d := range flipped {
+			onNotifs(d)
+		}
+	}
 }
 
 // OnRelayIDNamed sets fn, called with a phone's device id (upper case) after
@@ -265,6 +276,16 @@ func (c *Center) OnRelayIDNamed(fn func(device string)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.onRelayID = fn
+}
+
+// OnNotificationsOffChanged sets fn, called with a phone's device id (upper
+// case) after a change commits in which its device record flipped the stored
+// notifications_off. An identical record calls nothing. fn runs outside the
+// center's lock. Call it before the center is used.
+func (c *Center) OnNotificationsOffChanged(fn func(device string)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.onNotifs = fn
 }
 
 // TypingAsk is a linked phone that newly asks to type into sessions.

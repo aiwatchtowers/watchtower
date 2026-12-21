@@ -380,6 +380,10 @@ package struct ChatSurfaceSpec {
     /// Retry); false drops the follow-ups and refuses the retry — the target
     /// chat stops once its task is deleted.
     package let mayContinue: @MainActor () -> Bool
+    /// True while the surface holds new turns back for a moment (the Watchman goal chat while its model pick is being
+    /// stored, #3014): Send, Retry and Regenerate start nothing and the composer's Send is off; follow-ups wait in
+    /// their queue. Unlike `willSend`/`mayContinue` it drops nothing and is read with no side effects.
+    package let holdsTurns: @MainActor () -> Bool
     package let emptyHint: String
     package let starterPrompts: [ChatStarterPrompt]
     /// Read when each turn starts, so a choice stored between turns (the
@@ -388,6 +392,9 @@ package struct ChatSurfaceSpec {
     /// The provider the next turn is proposed to run on, read with no side effects (the footer reads it on every
     /// render, never `runOptions`, which a surface runs only at a turn's start); nil = the configured one.
     package let proposedProvider: @MainActor () -> String?
+    /// A provider the owner pinned for this chat, read with no side effects: it outranks the running reply's route
+    /// for the next turn (the route was the old pick's); nil = none pinned, the route and then `proposedProvider` lead.
+    package let pinnedProvider: @MainActor () -> String?
     /// Entries merged over the `ai query` child's environment, for that
     /// child only: the connect run's socket and token, which never go in
     /// argv. Read when each turn starts; empty on every other surface.
@@ -395,10 +402,26 @@ package struct ChatSurfaceSpec {
     /// A row another process wrote into the chat that is no reply (Watchman's notes, Go's `NotWatchmanNoteSQL`):
     /// the newest reply — its Retry, `--expect-reply`, the feed's latest-reply actions — skips it.
     package let isNote: @Sendable (ChatMessageRecord) -> Bool
+    /// An owner row whose failed reply may be retried only while that reply is the chat's last row, notes included:
+    /// a Watchman check-in trigger, whose rerun the CLI refuses once anything follows it (`checkin_stale`, #3048).
+    package let retryNeedsLeaf: @Sendable (ChatMessageRecord) -> Bool
     /// The composer takes files (paperclip, drop, paste) and the owner turn
-    /// carries them as `--attachment` ids (#3001): only the Watchman goal
-    /// chat, a database chat whose `ai query` links them; false everywhere else.
+    /// carries them as `--attachment` ids (#3001): only the two Watchman
+    /// chats (goal and project console, #3014), database chats whose `ai
+    /// query` links them; false everywhere else.
     package let attachments: Bool
+    /// Files alone are no message: Send needs text beside them. False for the
+    /// Watchman chats, which send a message of files only (#3014 B1); true
+    /// for every other surface.
+    package let filesNeedText: Bool
+    /// Quote-reply: a reply can be quoted into the composer's batch and the owner message carries the quotes
+    /// (`ChatQuoteReply`, #3014 C1/C2). True only for the two Watchman chats.
+    package let quotes: Bool
+    /// Edit, regenerate and the branch switcher (#3014 D7b): the chat is a tree (`parent_id` + the active leaf), read
+    /// along its active path, and a turn may be an edit (`--edit`) or a regenerate (`--regenerate`). True only for
+    /// the Watchman goal chat, which needs `compose` (Go refuses the two flags elsewhere); every other embedded chat
+    /// stays flat.
+    package let branches: Bool
 
     package init(
         key: EmbeddedChatKey,
@@ -417,13 +440,19 @@ package struct ChatSurfaceSpec {
         postTurn: @escaping @MainActor (ChatPostTurnInput) async -> ChatPostTurnResult = ChatPostTurnResult.identity,
         willSend: @escaping @MainActor (String) -> Bool = { _ in true },
         mayContinue: @escaping @MainActor () -> Bool = { true },
+        holdsTurns: @escaping @MainActor () -> Bool = { false },
         emptyHint: String,
         starterPrompts: [ChatStarterPrompt] = [],
         runOptions: @escaping @MainActor () -> ChatRunOptions = { ChatRunOptions() },
         proposedProvider: @escaping @MainActor () -> String? = { nil },
+        pinnedProvider: @escaping @MainActor () -> String? = { nil },
         extraEnvironment: @escaping @MainActor () -> [String: String] = { [:] },
         isNote: @escaping @Sendable (ChatMessageRecord) -> Bool = { _ in false },
-        attachments: Bool = false
+        retryNeedsLeaf: @escaping @Sendable (ChatMessageRecord) -> Bool = { _ in false },
+        attachments: Bool = false,
+        filesNeedText: Bool = true,
+        quotes: Bool = false,
+        branches: Bool = false
     ) {
         self.key = key
         self.persistence = persistence
@@ -441,12 +470,18 @@ package struct ChatSurfaceSpec {
         self.postTurn = postTurn
         self.willSend = willSend
         self.mayContinue = mayContinue
+        self.holdsTurns = holdsTurns
         self.emptyHint = emptyHint
         self.starterPrompts = starterPrompts
         self.runOptions = runOptions
         self.proposedProvider = proposedProvider
+        self.pinnedProvider = pinnedProvider
         self.extraEnvironment = extraEnvironment
         self.isNote = isNote
+        self.retryNeedsLeaf = retryNeedsLeaf
         self.attachments = attachments
+        self.filesNeedText = filesNeedText
+        self.quotes = quotes
+        self.branches = branches && compose != nil
     }
 }

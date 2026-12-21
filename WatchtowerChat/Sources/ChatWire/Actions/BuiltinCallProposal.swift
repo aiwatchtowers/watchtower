@@ -124,10 +124,16 @@ public struct BuiltinCallProposal: Equatable, Sendable {
     /// The body shows the summary line; a Grep's or Glob's labelled pattern and path stand in for it.
     public var showsSummary: Bool { !summary.isEmpty && !["Grep", "Glob"].contains(tool) }
 
+    /// Which helper of the answer asked (`AskerReason`), nil for the chat's own call.
+    public var askedByLine: String? { AskerReason(reason).askedByLine }
+
+    /// The gate's own reason, without `askedByLine`.
+    public var gateReason: String { AskerReason(reason).reason }
+
     /// A Bash card that offers no rule because the command is not one plain command: the line under it.
     public var isCompound: Bool {
         tool == "Bash" && alwaysLabel == nil && !touchesCredentials
-            && (reason.isEmpty || reason.hasPrefix(Self.compoundReasonPrefix))
+            && (gateReason.isEmpty || gateReason.hasPrefix(Self.compoundReasonPrefix))
     }
 
     /// Go `connectorpolicy`'s reason for a command a rule may not cover.

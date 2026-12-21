@@ -31,6 +31,12 @@ func PersonalDir(workspaceDir string) string {
 	return filepath.Join(workspaceDir, "automations")
 }
 
+// RecipeFileName is the file name of the personal recipe indexed as slug:
+// the indexer's slug is the file stem (indexEntry).
+func RecipeFileName(slug string) string {
+	return slug + recipeExt
+}
+
 // WorkbenchDir is a workbench's recipe folder, <folder>/.watchtower/automations.
 func WorkbenchDir(folder string) string {
 	return filepath.Join(folder, ".watchtower", "automations")
@@ -117,7 +123,7 @@ func (ix *Indexer) Changed(dir string) bool {
 	if !ok {
 		return true
 	}
-	fp, err := folderFingerprint(canon)
+	fp, err := folderFingerprint(canon, time.Now())
 	if err != nil || fp != last.fingerprint {
 		return true
 	}
@@ -142,7 +148,7 @@ func (ix *Indexer) RescanFolder(ctx context.Context, scope Scope, dir string) (R
 	}
 	// The fingerprint is taken before reading, so a change made during the
 	// scan shows up as Changed next time.
-	fp, err := folderFingerprint(canon)
+	fp, err := folderFingerprint(canon, time.Now())
 	if err != nil {
 		return RescanReport{}, fmt.Errorf("rescanning %s: %w", canon, err)
 	}
@@ -739,10 +745,26 @@ func readRecipeFile(path string, known bigFileHash) ([]byte, string, os.FileInfo
 	return head.Bytes(), hex.EncodeToString(h.Sum(nil)), after, nil
 }
 
+// racyWindow is how close to now a recipe's last change may be for
+// folderFingerprint to also hash its content. Linux stamps mtime and ctime
+// from a coarse clock (one tick is a few ms), so an edit made right after a
+// fingerprint, in the same tick and at the same size, leaves every stat field
+// as it was; on a Pi running the always-on hub that edit would go unseen until
+// the next one. Hashing the recipes changed within the window closes that gap,
+// as git does for its "racily clean" index entries. Two seconds also covers
+// filesystems stamping whole or even seconds. The window holds both ways, so
+// a file stamped in the future (copied with its times, or a wall clock that
+// stepped back) is not hashed on every tick. APFS stamps nanoseconds, so on a
+// Mac the hash only repeats what the stat line already says.
+const racyWindow = 2 * time.Second
+
 // folderFingerprint summarises dir for Changed: its mtime plus every entry's
-// name, size, mtime and ctime, read with lstat (nothing is followed). A
-// missing dir has a fixed one.
-func folderFingerprint(dir string) (string, error) {
+// name, size, mtime and ctime, read with lstat (nothing is followed), and the
+// content hash of each recipe (a regular *.md file within MaxRecipeBytes)
+// changed within racyWindow of now. A missing dir has a fixed one. A recipe
+// leaving the window changes the fingerprint once (its hash drops out), which
+// costs one extra rescan.
+func folderFingerprint(dir string, now time.Time) (string, error) {
 	fi, err := os.Stat(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "missing", nil
@@ -762,7 +784,39 @@ func folderFingerprint(dir string) (string, error) {
 			fmt.Fprintf(&b, "\x00%s:?", e.Name())
 			continue
 		}
-		fmt.Fprintf(&b, "\x00%s:%s:%d:%d:%d", e.Name(), efi.Mode().Type(), efi.Size(), efi.ModTime().UnixNano(), changeTimeNanos(efi))
+		mtime, ctime := efi.ModTime().UnixNano(), changeTimeNanos(efi)
+		fmt.Fprintf(&b, "\x00%s:%s:%d:%d:%d", e.Name(), efi.Mode().Type(), efi.Size(), mtime, ctime)
+		if isRecentRecipe(efi, mtime, ctime, now) {
+			b.WriteString(":" + recipeContentHash(filepath.Join(dir, e.Name())))
+		}
 	}
 	return b.String(), nil
+}
+
+// isRecentRecipe reports whether a folder entry is a recipe the fingerprint
+// hashes: a regular *.md file within MaxRecipeBytes whose mtime or ctime
+// lies within racyWindow of now, either side (each checked alone: a recipe
+// copied with its mtime preserved, even into the future, still has a recent
+// ctime).
+func isRecentRecipe(fi fs.FileInfo, mtime, ctime int64, now time.Time) bool {
+	if !fi.Mode().IsRegular() || filepath.Ext(fi.Name()) != recipeExt || fi.Size() > MaxRecipeBytes {
+		return false
+	}
+	near := func(ns int64) bool {
+		d := now.Sub(time.Unix(0, ns))
+		return d < racyWindow && d > -racyWindow
+	}
+	return near(mtime) || near(ctime)
+}
+
+// recipeContentHash is the content hash of the recipe at p, read the way a
+// rescan reads it (no symlink followed, no blocking on a special file that
+// replaced it), or "unreadable": the fingerprint then still differs from a
+// readable state, and the rescan it triggers reports the file.
+func recipeContentHash(p string) string {
+	_, hash, _, err := readRecipeFile(p, bigFileHash{})
+	if err != nil {
+		return "unreadable"
+	}
+	return hash
 }

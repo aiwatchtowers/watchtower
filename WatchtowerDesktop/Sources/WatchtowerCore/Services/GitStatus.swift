@@ -149,7 +149,7 @@ extension GitStatusSnapshot {
         // The bound folder is the agent's: its .git/config runs nothing here.
         process.arguments = configured ? arguments : MemoryVaultGit.readArgs(arguments)
         // English messages: "not a git repository" is matched below.
-        var environment = ProcessInfo.processInfo.environment
+        var environment = Constants.appEnvironment()
         environment["LC_ALL"] = "C"
         process.environment = environment
         return await ProcessPipes.run(process)

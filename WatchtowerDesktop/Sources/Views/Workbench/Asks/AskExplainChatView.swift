@@ -51,6 +51,7 @@ struct AskExplainChatView: View {
                 }
                 .padding(.vertical, Spacing.regular)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .bottomAlignedInScroll()
             }
             // Follows the latest reply as it grows.
             .bottomAnchoredScroll()

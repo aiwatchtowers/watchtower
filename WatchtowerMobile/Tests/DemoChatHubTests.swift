@@ -177,6 +177,9 @@ final class DemoChatHubTests: XCTestCase {
     func testAKindTheDemoDoesNotKnowGetsNoAnswer() throws {
         let hub = DemoChatHub(transport: InMemoryCloudTransport())
         XCTAssertNil(hub.respond(kind: .askAnswer, params: [:]))
+        for kind in [ActionKind.tuneStart, .tuneTurn, .watchmanChatStart, .tuneBranchSelect] {
+            XCTAssertEqual(hub.respond(kind: kind, params: [:])?.refused, true, "\(kind): refused at once, never left waiting")
+        }
     }
 
     /// Failure: the demo hub's save fails — the action is echoed failed, so the send shows "Couldn't send" instead of
