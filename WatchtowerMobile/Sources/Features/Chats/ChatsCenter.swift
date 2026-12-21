@@ -226,7 +226,7 @@ final class ChatsCenter {
     ]
 
     private(set) var snapshot = ChatsSnapshot()
-    /// Off in the demo: its hub answers each open at once from memory, and a prefetch would only write feed records.
+    /// Off in the demo: its hub answers each open at once from memory, and a prefetch would only write feeds nobody asked for.
     @ObservationIgnored var prefetches = true
     /// `createdAt` (the phone's clock, like `ChatsSnapshot.refusalAt`) of the newest chat action applied this run.
     private var appliedChatAt: Date?

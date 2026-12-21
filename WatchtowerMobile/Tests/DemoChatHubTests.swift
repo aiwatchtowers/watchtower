@@ -223,7 +223,7 @@ final class DemoChatHubTests: XCTestCase {
         XCTAssertNotNil(env.activeSession.demoChats, "the demo session answers its chats")
         let center = env.activeSession.chats
         try await poll({ center.snapshot.list != nil && env.workbenchReplica.snapshot.heartbeat != nil }, "the demo list")
-        XCTAssertFalse(center.prefetches, "the demo writes a feed only when its chat opens")
+        XCTAssertFalse(center.prefetches, "the demo writes no feed nobody asked for")
         let client = center.client
         client.setGate(ChatsGateModel(ChatsGateInputs.current(env, shot: nil, center: center, now: Date())))
 
@@ -246,7 +246,7 @@ final class DemoChatHubTests: XCTestCase {
         let question = try XCTUnwrap(center.snapshot.feeds[roadmap]?.feed.messages.last { $0.role == "user" })
         XCTAssertEqual(question.attachments.map(\.name), ["notes.md"], "the staged file went with the turn and shows as a pill")
 
-        // A deleted chat takes its feed record along: a stale search hit cannot show the old transcript.
+        // A deleted chat takes its feed record along, so a stale search hit ends as gone.
         let hub = try XCTUnwrap(env.activeSession.demoChats)
         _ = try await hub.sender(outbox: env.activeSession.outbox)(ChatManageParams(conversationID: roadmap, op: .delete))
         try await pollBounded({ center.snapshot.feeds[roadmap] == nil }, "the deleted chat's feed is gone")

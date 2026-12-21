@@ -16,8 +16,8 @@ import WatchtowerSync
 /// may still hold the last launch's feeds and searches until a chat opens (its feed is rewritten) or the query is asked
 /// again. New chat ids start from the launch time, so they never meet an id from an earlier launch.
 /// A save that fails echoes the action as failed and puts the state back (the screen shows its usual "Couldn't send");
-/// so does an action naming a chat the demo does not have, or params it cannot read. An action kind this hub does not
-/// know (the Inbox Tune chat) gets no echo, as before. Approvals stay unanswered: the demo grant keeps the approve
+/// so does an action naming a chat the demo does not have, or params it cannot read, and a chat kind
+/// it cannot answer (the Inbox Tune chat). Any other action kind gets no echo. Approvals stay unanswered: the demo grant keeps the approve
 /// buttons off (`permissionsAllowed` false), as on a phone the Mac has not given that right.
 /// Attachments are taken at once (`uploads`): the demo keeps no file, it answers the upload so the send goes on.
 @MainActor
@@ -153,7 +153,7 @@ final class DemoChatHub {
 
     struct Reply {
         var records: [CloudRecord] = []
-        /// Record names that go: a deleted chat's feed, so a stale search hit never shows its transcript.
+        /// Record names that go: a deleted chat's feed, so a chat opened from a stale search hit ends as gone.
         var deleted: [String] = []
         var result: [String: JSONValue]?
         /// The action names a chat the demo does not have, or its params do not read: it echoes failed.
