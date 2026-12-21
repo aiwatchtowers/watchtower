@@ -205,6 +205,10 @@ func runDaemonCLI(t *testing.T) (code int, stdout, stderr string) {
 	syscall.CloseOnExec(fd)
 	saved := os.NewFile(uintptr(fd), "saved-stderr")
 	defer func() {
+		var own, now syscall.Stat_t
+		assert.NoError(t, syscall.Fstat(fd, &own))
+		assert.NoError(t, syscall.Fstat(2, &now))
+		assert.False(t, own.Dev == now.Dev && own.Ino == now.Ino, "the child never moved stderr to its log")
 		assert.NoError(t, redirectStderr(saved))
 		assert.NoError(t, saved.Close())
 	}()
