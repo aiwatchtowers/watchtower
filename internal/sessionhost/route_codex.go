@@ -30,8 +30,6 @@ const (
 // codexRoute sends a line to a Codex session through its app-server:
 // JSON-RPC in WebSocket text frames over the server's unix socket.
 type codexRoute struct {
-	// address is read once per send: the socket and the thread belong together.
-	address func() (RegisterRouteMsg, bool)
 	dial    func(ctx context.Context, path string) (net.Conn, error)
 	runDone <-chan struct{} // closes the kept connection
 	// late: the unanswered line got its answer after Send had returned.
@@ -75,9 +73,9 @@ func (a codexAnswer) turnResult() nativeResult {
 
 // Send starts a turn with text. After nativeUnknown for want of an answer
 // the connection stays open until the answer comes, it breaks or the run ends.
-func (r *codexRoute) Send(ctx context.Context, text string) nativeResult {
-	addr, ok := r.address()
-	if !ok {
+// The socket and the thread come from one address, addr.
+func (r *codexRoute) Send(ctx context.Context, addr RegisterRouteMsg, text string) nativeResult {
+	if addr.Socket == "" {
 		return nativeNotSent
 	}
 	ctx, cancel := context.WithTimeout(ctx, codexAnswerLimit)

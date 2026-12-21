@@ -21,13 +21,41 @@ const (
 	OutcomeSubmitted = "submitted"
 	// OutcomeTyped: pasted and left in the prompt without its Return.
 	OutcomeTyped = "typed"
-	// OutcomeHeld: nothing written (Reason HeldPromptHasText or HeldDialog).
+	// OutcomeHeld: nothing written (Reason HeldPromptHasText or HeldDialog;
+	// with AllowNative also HeldNativeBusy, HeldNativeSlow, or a failed
+	// re-check's TypedCheckFailed or TypedCannotSubmit).
 	OutcomeHeld = "held"
 	// OutcomeNoSession: no running session of that row, run and launch, or
 	// the run changed during the pause.
 	OutcomeNoSession = "no_session"
 	// OutcomeNoPasteMode: bracketed paste is off; nothing written.
 	OutcomeNoPasteMode = "no_paste_mode"
+	// DeliverUnknown: the line went through the run's own channel, which did
+	// not confirm it. It may have arrived, so it is never sent again.
+	DeliverUnknown = "unknown"
+)
+
+// The holds of a line with AllowNative (DeliveredMsg.Reason with
+// OutcomeHeld); nothing was written either way.
+const (
+	// HeldNativeBusy: another line was on the run's channel past nativeTurnWait.
+	HeldNativeBusy = "native_busy"
+	// HeldNativeSlow: the channel refused after nativePasteBy, too late for
+	// the paste's own waits. The channel is off for the run, so the next try
+	// pastes.
+	HeldNativeSlow = "native_slow"
+)
+
+const (
+	// nativeTurnWait bounds the wait for another line on the run's channel.
+	nativeTurnWait = 5 * time.Second
+	// nativePasteBy is the latest time after the request the paste may start:
+	// its pause and re-check take up to 10 s more.
+	nativePasteBy = 10 * time.Second
+	// HostLongestNative is the longest a delivery with AllowNative takes in
+	// the host: the turn, the re-check and Claude's confirmation. The app's
+	// limit sits above it (testdata/native_limits.json pins both).
+	HostLongestNative = nativeTurnWait + CheckTimeout + claudeSendLimit
 )
 
 // MaxSettle caps DeliverReq.SettleMs: a longer pause would keep the
@@ -100,6 +128,12 @@ type DeliverReq struct {
 	// HoldIfPromptText: write nothing while the prompt holds text (every
 	// phone line, PROJ-16); answered held(prompt_has_text).
 	HoldIfPromptText bool `json:"hold_if_prompt_text,omitempty"`
+	// AllowNative lets the line go through the run's own channel when it has
+	// one registered for Conversation; the paste otherwise. Client.Deliver
+	// drops it for a host without FeatureNativeLine.
+	AllowNative bool `json:"allow_native,omitempty"`
+	// Conversation is the conversation id the caller's row holds.
+	Conversation string `json:"conversation,omitempty"`
 }
 
 // DeliverCheckMsg asks the requesting connection, after the pause, to
@@ -150,6 +184,7 @@ type DeliveryEventMsg struct {
 // and re-check must not stop the connection's other frames (the
 // DeliverCheckReply among them).
 func (s *Server) deliver(c *conn, p []byte) {
+	start := s.opts.Now() // the paste's deadline counts from here
 	var req DeliverReq
 	if err := json.Unmarshal(p, &req); err != nil {
 		c.sendError(fmt.Sprintf("deliver: bad request: %v", err))
@@ -172,7 +207,7 @@ func (s *Server) deliver(c *conn, p []byte) {
 	}
 	go func() {
 		defer c.dropCheck(req.ID)
-		out := s.runDelivery(c, req, replies)
+		out := s.runDelivery(c, req, replies, start)
 		out.ID = req.ID
 		c.send(Delivered, encode(out))
 		if s.opts.delivered != nil {
@@ -181,15 +216,26 @@ func (s *Server) deliver(c *conn, p []byte) {
 	}()
 }
 
-// runDelivery is Deliver's algorithm. Every exit clears the pending Return
-// it set.
-func (s *Server) runDelivery(c *conn, req DeliverReq, replies <-chan DeliverCheckReplyMsg) DeliveredMsg {
+// runDelivery is Deliver's algorithm: the run's own channel first when the
+// request allows it, else the paste.
+func (s *Server) runDelivery(c *conn, req DeliverReq, replies <-chan DeliverCheckReplyMsg, start time.Time) DeliveredMsg {
 	sess := s.lookup(req.Row, req.Run)
 	if sess == nil || sess.launch != req.Launch {
 		return DeliveredMsg{Outcome: OutcomeNoSession}
 	}
-	payload := PastePayload(PasteText(req.Text, req.KeepLineBreaks, req.KeepFormat))
+	text := PasteText(req.Text, req.KeepLineBreaks, req.KeepFormat)
+	// A run its hooks have not reported goes no other way than the paste.
+	if req.AllowNative && req.SubmitIf {
+		if out, done := s.deliverNative(c, sess, req, text, replies, start); done {
+			return out
+		}
+	}
+	return s.pasteLine(c, sess, req, PastePayload(text), replies)
+}
 
+// pasteLine pastes the line and, after a pause, submits it (PROJ-12). Every
+// exit clears the pending Return it set.
+func (s *Server) pasteLine(c *conn, sess *session, req DeliverReq, payload []byte, replies <-chan DeliverCheckReplyMsg) DeliveredMsg {
 	// Decide and paste under wmu, so no owner key lands between the
 	// prompt read and the paste.
 	sess.wmu.Lock()
@@ -258,16 +304,17 @@ func settleFor(settleMs int, prof Profile) time.Duration {
 
 // recheck sends the DeliverCheck and waits for its reply. A reply that
 // does not come within the check timeout, or a connection that drops,
-// reads as not fresh.
+// reads as not fresh. A delivery can ask twice (the run's own channel
+// refused the line, then the paste): an extra or late reply to the first
+// question never answers the second.
 func (s *Server) recheck(c *conn, id string, replies <-chan DeliverCheckReplyMsg) DeliverCheckReplyMsg {
 	c.checkSent(id)
+	defer c.checkAnswered(id)
 	c.send(DeliverCheck, encode(DeliverCheckMsg{ID: id}))
-	timer := time.NewTimer(s.opts.checkTimeout)
-	defer timer.Stop()
 	select {
 	case r := <-replies:
 		return r
-	case <-timer.C:
+	case <-s.opts.after(s.opts.checkTimeout):
 	case <-c.done:
 	}
 	return DeliverCheckReplyMsg{ID: id}
@@ -392,6 +439,20 @@ func (c *conn) checkSent(id string) {
 	}
 }
 
+// checkAnswered closes the delivery's question: a reply from here on, or
+// one already queued, is dropped.
+func (c *conn) checkAnswered(id string) {
+	c.checksMu.Lock()
+	defer c.checksMu.Unlock()
+	if pc := c.checks[id]; pc != nil {
+		pc.sent = false
+		select {
+		case <-pc.replies:
+		default:
+		}
+	}
+}
+
 func (c *conn) dropCheck(id string) {
 	c.checksMu.Lock()
 	defer c.checksMu.Unlock()
@@ -433,10 +494,18 @@ var deliverIDs atomic.Uint64
 // so every other call on it (PromptHint, an Interrupt's InputTo, List, Stop)
 // waits behind it: deliver on a Client of its own and send hints and
 // interrupts on another. An empty r.ID is filled in. Text that cleans to
-// nothing is refused (a *HostError), nothing written.
+// nothing is refused (a *HostError), nothing written. With r.AllowNative the
+// check runs before the line goes through the run's own channel, and once more
+// when the channel refused it and the line is pasted; the call can then take
+// up to HostLongestNative and end DeliverUnknown.
 func (c *Client) Deliver(ctx context.Context, r DeliverReq, check func(context.Context) DeliverCheckReplyMsg) (DeliveredMsg, error) {
 	if r.ID == "" {
 		r.ID = "d" + strconv.FormatUint(deliverIDs.Add(1), 10)
+	}
+	// An older host would paste the line and leave the caller expecting a
+	// native outcome.
+	if !c.Supports(FeatureNativeLine) {
+		r.AllowNative = false
 	}
 	_, p, err := c.do(ctx, func() (FrameType, []byte, error) {
 		if err := WriteFrame(c.nc, Deliver, encode(r)); err != nil {

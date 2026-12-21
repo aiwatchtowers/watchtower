@@ -96,8 +96,8 @@ type HelloMsg struct {
 	Version int `json:"version"`
 	Pid     int `json:"pid,omitempty"`
 	// Features names the optional requests the host answers
-	// (FeaturePromptState) and the guards it keeps (FeatureRowGuard);
-	// absent from an older host's HelloOK.
+	// (FeaturePromptState, FeatureNativeLine) and the guards it keeps
+	// (FeatureRowGuard); absent from an older host's HelloOK.
 	Features []string `json:"features,omitempty"`
 }
 
