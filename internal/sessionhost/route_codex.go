@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -32,34 +33,44 @@ type codexRoute struct {
 	// address is read once per send: the socket and the thread belong together.
 	address func() (RegisterRouteMsg, bool)
 	dial    func(ctx context.Context, path string) (net.Conn, error)
-	late    func()          // called once when a late answer arrives
 	runDone <-chan struct{} // closes the kept connection
+	// late: the unanswered line got its answer after Send had returned.
+	late atomic.Bool
 }
 
 // codexAnswer is the server's answer to one request of ours.
 type codexAnswer struct {
-	refused bool
-	result  json.RawMessage
-	err     error // the connection ended without an answer
+	Result json.RawMessage `json:"result"`
+	Error  json.RawMessage `json:"error"`
+	err    error           // the connection ended without an answer
 }
 
-// turnResult is what an answer to turn/start says about the line.
+func absent(v json.RawMessage) bool { return len(v) == 0 || string(v) == "null" }
+
+// turnResult is what an answer to turn/start says about the line. A refusal
+// lets the caller paste it, so anything but a clear one leaves it unknown.
 func (a codexAnswer) turnResult() nativeResult {
-	if a.err != nil {
+	switch {
+	case a.err != nil:
 		return nativeUnknown
+	case absent(a.Error):
+		var r struct {
+			Turn struct {
+				ID string `json:"id"`
+			} `json:"turn"`
+		}
+		if json.Unmarshal(a.Result, &r) == nil && r.Turn.ID != "" {
+			return nativeSent
+		}
+	case absent(a.Result):
+		var e struct {
+			Code *float64 `json:"code"`
+		}
+		if json.Unmarshal(a.Error, &e) == nil && e.Code != nil {
+			return nativeNotSent
+		}
 	}
-	if a.refused {
-		return nativeNotSent
-	}
-	var r struct {
-		Turn struct {
-			ID string `json:"id"`
-		} `json:"turn"`
-	}
-	if err := json.Unmarshal(a.result, &r); err != nil || r.Turn.ID == "" {
-		return nativeUnknown
-	}
-	return nativeSent
+	return nativeUnknown
 }
 
 // Send starts a turn with text. After nativeUnknown for want of an answer
@@ -92,6 +103,15 @@ func (r *codexRoute) Send(ctx context.Context, text string) nativeResult {
 	if err := writeCodex(ctx, ws, map[string]any{"method": "initialized"}); err != nil {
 		return nativeNotSent
 	}
+	// The line is not out yet: do not start on a connection known to be over.
+	if ctx.Err() != nil {
+		return nativeNotSent
+	}
+	select {
+	case <-answer:
+		return nativeNotSent
+	default:
+	}
 	if err := writeCodex(ctx, ws, map[string]any{
 		"id": codexTurnStartID, "method": "turn/start", "params": map[string]any{
 			"threadId":            addr.Conversation,
@@ -106,11 +126,27 @@ func (r *codexRoute) Send(ctx context.Context, text string) nativeResult {
 	case a := <-answer:
 		return a.turnResult()
 	case <-r.runDone:
-		return nativeUnknown
 	case <-ctx.Done():
-		kept = true
-		go r.awaitLate(ws, answer)
-		return nativeUnknown
+	}
+	// select picks by chance when the answer is there as well.
+	select {
+	case a := <-answer:
+		return a.turnResult()
+	default:
+	}
+	kept = true
+	go r.awaitLate(ws, answer)
+	return nativeUnknown
+}
+
+// LateConfirmed is true once after a late answer, a turn id or a refusal, came
+// for the unanswered line; never after a break or the end of the run.
+func (r *codexRoute) LateConfirmed() bool {
+	select {
+	case <-r.runDone:
+		return false
+	default:
+		return r.late.Swap(false)
 	}
 }
 
@@ -152,24 +188,22 @@ func initializeCodex(ctx context.Context, ws *websocket.Conn) error {
 	if a.err != nil {
 		return a.err
 	}
-	if a.refused {
-		return errors.New("codex app-server: initialize refused")
+	if !absent(a.Error) || absent(a.Result) {
+		return errors.New("codex app-server: not initialized")
 	}
 	return nil
 }
 
-// awaitLate waits on the connection of an unanswered send.
+// awaitLate waits on the connection of an unanswered send until its answer
+// comes, it breaks or the run ends.
 func (r *codexRoute) awaitLate(ws *websocket.Conn, answer <-chan codexAnswer) {
-	var a codexAnswer
+	defer func() { _ = ws.CloseNow() }()
 	select {
-	case a = <-answer:
+	case a := <-answer:
+		if a.turnResult() != nativeUnknown {
+			r.late.Store(true)
+		}
 	case <-r.runDone:
-		_ = ws.CloseNow()
-		return
-	}
-	_ = ws.CloseNow()
-	if a.turnResult() != nativeUnknown {
-		r.late()
 	}
 }
 
@@ -197,13 +231,11 @@ func readCodexAnswer(ctx context.Context, ws *websocket.Conn, id int) codexAnswe
 		var m struct {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
-			Result json.RawMessage `json:"result"`
-			Error  json.RawMessage `json:"error"`
+			codexAnswer
 		}
 		if json.Unmarshal(b, &m) != nil || m.Method != "" || string(m.ID) != strconv.Itoa(id) {
 			continue
 		}
-		refused := len(m.Error) > 0 && string(m.Error) != "null"
-		return codexAnswer{refused: refused, result: m.Result}
+		return m.codexAnswer
 	}
 }

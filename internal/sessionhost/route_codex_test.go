@@ -92,14 +92,34 @@ func (l codexListener) Accept() (net.Conn, error) {
 func (l codexListener) Addr() net.Addr { return l.LocalAddr() }
 func (l codexListener) Close() error   { return nil }
 
+// codexConn runs a hook around the client's nth write: 1 the upgrade,
+// 2 initialize, 3 initialized, 4 turn/start.
+type codexConn struct {
+	net.Conn
+	n             atomic.Int32
+	before, after func(n int)
+}
+
+func (c *codexConn) Write(b []byte) (int, error) {
+	nth := int(c.n.Add(1))
+	if c.before != nil {
+		c.before(nth)
+	}
+	n, err := c.Conn.Write(b)
+	if c.after != nil {
+		c.after(nth)
+	}
+	return n, err
+}
+
 // codexFixture is a route to a fake app-server that plays script and then
 // reads until the client is gone.
 type codexFixture struct {
 	t         *testing.T
 	peer      *codexPeer
+	conn      *codexConn
 	route     *codexRoute
 	endRun    func()
-	late      atomic.Int32
 	addresses int
 	paths     []string
 }
@@ -109,7 +129,7 @@ type codexFixture struct {
 func newCodex(t *testing.T, script func(p *codexPeer)) *codexFixture {
 	t.Helper()
 	client, server := net.Pipe()
-	f := &codexFixture{t: t, peer: &codexPeer{t: t, nc: server, gone: make(chan struct{})}}
+	f := &codexFixture{t: t, conn: &codexConn{Conn: client}, peer: &codexPeer{t: t, nc: server, gone: make(chan struct{})}}
 	l := codexListener{conns: make(chan net.Conn, 1), Conn: server}
 	l.conns <- server
 	close(l.conns)
@@ -144,9 +164,8 @@ func newCodex(t *testing.T, script func(p *codexPeer)) *codexFixture {
 		},
 		dial: func(_ context.Context, path string) (net.Conn, error) {
 			f.paths = append(f.paths, path)
-			return client, nil
+			return f.conn, nil
 		},
-		late:    func() { f.late.Add(1) },
 		runDone: runDone,
 	}
 	t.Cleanup(func() { _ = srv.Close(); _ = client.Close() })
@@ -180,11 +199,15 @@ func (f *codexFixture) wantClosed(closed bool) {
 	}
 }
 
-func (f *codexFixture) wantLate(n int32) {
+// wantLate asks for the late confirmation; it is given at most once.
+func (f *codexFixture) wantLate(want bool) {
 	f.t.Helper()
 	synctest.Wait()
-	if got := f.late.Load(); got != n {
-		f.t.Errorf("late ran %d times, want %d", got, n)
+	if got := f.route.LateConfirmed(); got != want {
+		f.t.Errorf("LateConfirmed = %v, want %v", got, want)
+	}
+	if f.route.LateConfirmed() {
+		f.t.Error("LateConfirmed is true a second time")
 	}
 }
 
@@ -198,7 +221,7 @@ func TestCodexSendAccepted(t *testing.T) {
 		})
 		f.send(nativeSent, 0)
 		f.wantClosed(true)
-		f.wantLate(0)
+		f.wantLate(false)
 
 		if f.addresses != 1 || !reflect.DeepEqual(f.paths, []string{"/tmp/acme/cx-1.sock"}) {
 			t.Errorf("read the address %d times and dialled %q", f.addresses, f.paths)
@@ -245,9 +268,17 @@ func TestCodexSendRefused(t *testing.T) {
 			p.read()
 			p.send(`{"id":1,"error":{"code":-32600,"message":"no"}}`)
 		}},
-		{name: "initialize refused for a reason of an odd shape", seen: untilInit, script: func(p *codexPeer) {
+		{name: "initialize answered with an odd error", seen: untilInit, script: func(p *codexPeer) {
 			p.read()
-			p.send(`{"id":1,"error":"no"}`)
+			p.send(`{"id":1,"result":{},"error":"no"}`)
+		}},
+		{name: "initialize answered without a result", seen: untilInit, script: func(p *codexPeer) {
+			p.read()
+			p.send(`{"id":1}`)
+		}},
+		{name: "initialize answered with a null result", seen: untilInit, script: func(p *codexPeer) {
+			p.read()
+			p.send(`{"id":1,"result":null}`)
 		}},
 		{name: "closed before the initialize answer", seen: untilInit, script: func(p *codexPeer) {
 			p.read()
@@ -263,19 +294,57 @@ func TestCodexSendRefused(t *testing.T) {
 			p.takeTurn()
 			p.send(codexTurnError)
 		}},
+		{name: "turn/start refused with a null result", seen: untilTurn, script: func(p *codexPeer) {
+			p.takeTurn()
+			p.send(`{"id":2,"result":null,"error":{"code":-32600}}`)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newCodex(t, tc.script)
 				f.send(nativeNotSent, tc.after)
 				f.wantClosed(true)
-				f.wantLate(0)
+				f.wantLate(false)
 				if got := f.peer.methods(); got != tc.seen {
 					t.Errorf("client sent %q, want %q", got, tc.seen)
 				}
 			})
 		})
 	}
+	// Between initialized and turn/start no byte of the line is out yet.
+	t.Run("break seen before turn/start", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newCodex(t, func(p *codexPeer) {
+				p.initialize()
+				_ = p.nc.Close()
+			})
+			f.conn.after = func(n int) {
+				if n == 3 {
+					time.Sleep(time.Second) // the reader sees the break
+				}
+			}
+			f.send(nativeNotSent, time.Second)
+			f.wantLate(false)
+		})
+	})
+	t.Run("caller gone before turn/start", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newCodex(t, (*codexPeer).takeTurn)
+			ctx, cancel := context.WithCancel(t.Context())
+			f.conn.after = func(n int) {
+				if n == 3 {
+					cancel()
+				}
+			}
+			if got := f.route.Send(ctx, codexLine); got != nativeNotSent {
+				t.Errorf("Send = %v, want nativeNotSent", got)
+			}
+			f.wantClosed(true)
+			if got := f.peer.methods(); got != "initialize initialized" {
+				t.Errorf("client sent %q", got)
+			}
+		})
+	})
 	t.Run("no address", func(t *testing.T) {
 		r := &codexRoute{
 			address: func() (RegisterRouteMsg, bool) { return RegisterRouteMsg{}, false },
@@ -327,10 +396,6 @@ func TestCodexSendClosedAfterRequest(t *testing.T) {
 			p.takeTurn()
 			_ = p.nc.Close()
 		}},
-		{name: "closed before the frame was taken", script: func(p *codexPeer) {
-			p.initialize()
-			_ = p.nc.Close()
-		}},
 		{name: "the frame is never taken", after: 10 * time.Second, script: func(p *codexPeer) {
 			p.initialize()
 			time.Sleep(time.Minute)
@@ -339,10 +404,6 @@ func TestCodexSendClosedAfterRequest(t *testing.T) {
 			p.takeTurn()
 			p.send(strings.Repeat("x", 16<<20+1))
 		}},
-		{name: "a result without a turn id", script: func(p *codexPeer) {
-			p.takeTurn()
-			p.send(`{"id":2,"result":{}}`)
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -350,8 +411,108 @@ func TestCodexSendClosedAfterRequest(t *testing.T) {
 				f.send(nativeUnknown, tc.after)
 				time.Sleep(time.Hour)
 				f.wantClosed(true)
-				f.wantLate(0)
+				f.wantLate(false)
 			})
+		})
+	}
+}
+
+// P6: the write of the frame fails: how much of it went out is not known.
+func TestCodexSendWriteFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newCodex(t, (*codexPeer).initialize)
+		f.conn.before = func(n int) {
+			if n == 4 {
+				_ = f.peer.nc.Close()
+			}
+		}
+		f.send(nativeUnknown, 0)
+		f.wantClosed(true)
+		f.wantLate(false)
+	})
+}
+
+// codexOddAnswers neither confirm the line nor refuse it.
+var codexOddAnswers = []string{
+	`{"id":2}`,
+	`{"id":2,"result":{}}`,
+	`{"id":2,"result":{"turn":{"id":""}}}`,
+	`{"id":2,"result":{"turn":{"id":"turn-1"}},"error":"warn"}`,
+	`{"id":2,"result":{"turn":{"id":"turn-1"}},"error":{"code":1,"message":"warn"}}`,
+	`{"id":2,"result":{},"error":{"code":1,"message":"no"}}`,
+	`{"id":2,"error":"x"}`,
+	`{"id":2,"error":{"message":"no"}}`,
+	`{"id":2,"error":{"code":null}}`,
+	`{"id":2,"error":{"code":"1"}}`,
+	`{"id":2,"error":[1]}`,
+}
+
+// P6: an answer that is neither may not lead to a paste, and as a late answer
+// it does not confirm.
+func TestCodexSendOddAnswer(t *testing.T) {
+	for _, odd := range codexOddAnswers {
+		t.Run(odd, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newCodex(t, func(p *codexPeer) { p.takeTurn(); p.send(odd) })
+				f.send(nativeUnknown, 0)
+				f.wantClosed(true)
+				f.wantLate(false)
+			})
+			synctest.Test(t, func(t *testing.T) {
+				f := newCodex(t, func(p *codexPeer) {
+					p.takeTurn()
+					time.Sleep(time.Minute)
+					p.send(odd)
+				})
+				f.send(nativeUnknown, 10*time.Second)
+				time.Sleep(time.Minute)
+				f.wantClosed(true)
+				f.wantLate(false)
+			})
+		})
+	}
+	t.Run("null error beside a turn id", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newCodex(t, func(p *codexPeer) {
+				p.takeTurn()
+				p.send(`{"id":2,"error":null,"result":{"turn":{"id":"turn-1"}}}`)
+			})
+			f.send(nativeSent, 0)
+		})
+	})
+}
+
+// The answer and the limit at the same moment: the answer is told by Send or
+// by LateConfirmed, never by both or neither. Repeated, for the order is chance.
+func TestCodexSendAnswerAtTheLimit(t *testing.T) {
+	for range 50 {
+		synctest.Test(t, func(t *testing.T) {
+			f := newCodex(t, func(p *codexPeer) {
+				p.takeTurn()
+				time.Sleep(10 * time.Second)
+				p.send(codexTurnOK)
+			})
+			got := f.route.Send(t.Context(), codexLine)
+			if got != nativeSent && got != nativeUnknown {
+				t.Errorf("Send = %v", got)
+			}
+			f.wantClosed(true)
+			f.wantLate(got == nativeUnknown)
+		})
+		// An answer that is there when Send looks is always taken.
+		synctest.Test(t, func(t *testing.T) {
+			f := newCodex(t, func(p *codexPeer) {
+				p.takeTurn()
+				p.send(codexTurnOK)
+			})
+			f.conn.after = func(n int) {
+				if n == 4 {
+					time.Sleep(10 * time.Second)
+				}
+			}
+			f.send(nativeSent, 10*time.Second)
+			f.wantClosed(true)
+			f.wantLate(false)
 		})
 	}
 }
@@ -391,17 +552,16 @@ func TestCodexSendSkipsForeignTraffic(t *testing.T) {
 }
 
 // P10's Codex half: after an unanswered send the connection stays open for
-// the late answer, which is told once.
+// the late answer, which LateConfirmed tells once.
 func TestCodexSendUnknownAfter10sKeepsTheConnection(t *testing.T) {
 	const answerAfter = time.Hour
 	for _, tc := range []struct {
 		name string
 		then func(p *codexPeer)
-		late int32
+		late bool
 	}{
-		{name: "late turn id", late: 1, then: func(p *codexPeer) { p.send(codexTurnOK); p.send(codexTurnOK) }},
-		{name: "late refusal", late: 1, then: func(p *codexPeer) { p.send(codexTurnError) }},
-		{name: "late result without a turn id", then: func(p *codexPeer) { p.send(`{"id":2,"result":{}}`) }},
+		{name: "late turn id", late: true, then: func(p *codexPeer) { p.send(codexTurnOK); p.send(codexTurnOK) }},
+		{name: "late refusal", late: true, then: func(p *codexPeer) { p.send(codexTurnError) }},
 		{name: "break", then: func(p *codexPeer) { _ = p.nc.Close() }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -417,12 +577,12 @@ func TestCodexSendUnknownAfter10sKeepsTheConnection(t *testing.T) {
 				})
 				f.send(nativeUnknown, 10*time.Second)
 				f.wantClosed(false)
-				f.wantLate(0)
+				f.wantLate(false)
 				time.Sleep(answerAfter)
 				f.wantClosed(true)
 				f.wantLate(tc.late)
 				f.endRun()
-				f.wantLate(tc.late)
+				f.wantLate(false)
 			})
 		})
 	}
@@ -433,7 +593,21 @@ func TestCodexSendUnknownAfter10sKeepsTheConnection(t *testing.T) {
 			f.wantClosed(false)
 			f.endRun()
 			f.wantClosed(true)
-			f.wantLate(0)
+			f.wantLate(false)
+		})
+	})
+	t.Run("run ends after the late answer", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newCodex(t, func(p *codexPeer) {
+				p.takeTurn()
+				time.Sleep(answerAfter)
+				p.send(codexTurnOK)
+			})
+			f.send(nativeUnknown, 10*time.Second)
+			time.Sleep(answerAfter)
+			f.wantClosed(true)
+			f.endRun()
+			f.wantLate(false)
 		})
 	})
 	t.Run("run ends during the send", func(t *testing.T) {
@@ -442,7 +616,7 @@ func TestCodexSendUnknownAfter10sKeepsTheConnection(t *testing.T) {
 			time.AfterFunc(time.Second, f.endRun)
 			f.send(nativeUnknown, time.Second)
 			f.wantClosed(true)
-			f.wantLate(0)
+			f.wantLate(false)
 		})
 	})
 	t.Run("caller gives up", func(t *testing.T) {
@@ -460,7 +634,7 @@ func TestCodexSendUnknownAfter10sKeepsTheConnection(t *testing.T) {
 			f.wantClosed(false)
 			time.Sleep(answerAfter)
 			f.wantClosed(true)
-			f.wantLate(1)
+			f.wantLate(true)
 		})
 	})
 }
