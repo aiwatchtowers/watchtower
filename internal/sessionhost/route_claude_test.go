@@ -128,6 +128,15 @@ func TestClaudeConfirms(t *testing.T) {
 	if claudeConfirms([]byte(`{"type":"queue-operation","operation":"enqueue"}`), "") {
 		t.Error("a record without content confirms an empty line")
 	}
+	// A long file is read from the middle of a record.
+	for _, form := range claudeForms {
+		rec := claudeRecordJSON(t, claudeFixture(t, form))
+		for i := 1; i < len(rec); i++ {
+			if claudeConfirms([]byte(rec[i:]), claudeFixtureLine) {
+				t.Errorf("%s cut at byte %d confirms the line", form, i)
+			}
+		}
+	}
 	whole := claudeRecordJSON(t, claudeFixture(t, "enqueue"))
 	if claudeConfirms([]byte(whole[:len(whole)/2]), claudeFixtureLine) {
 		t.Error("half a record confirms the line")
@@ -346,12 +355,12 @@ func (halfClosedConn) Read([]byte) (int, error) { return 0, io.EOF }
 
 // Without a byte of the line written the caller may paste it.
 func TestClaudeSendNotSent(t *testing.T) {
-	run := func(name string, took time.Duration, wrote string, onLine func(*claudeTestRoute, int, net.Conn), change func(*claudeTestRoute)) {
+	run := func(name string, took time.Duration, wrote string, onLine func(*claudeTestRoute, int, net.Conn), change func(*testing.T, *claudeTestRoute)) {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := newClaudeTestRoute(t, onLine)
 				if change != nil {
-					change(r)
+					change(t, r)
 				}
 				r.wantSend(t, nativeNotSent, took)
 				_ = r.peer.conn.Close() // for the cases that never dialled
@@ -364,24 +373,33 @@ func TestClaudeSendNotSent(t *testing.T) {
 	closeAfter := func(d time.Duration) func(*claudeTestRoute, int, net.Conn) {
 		return func(_ *claudeTestRoute, _ int, nc net.Conn) { time.Sleep(d); _ = nc.Close() }
 	}
-	run("dial refused", 0, "", nil, func(r *claudeTestRoute) {
+	run("dial refused", 0, "", nil, func(_ *testing.T, r *claudeTestRoute) {
 		r.dial = func(context.Context, string) (net.Conn, error) { return nil, errNotOwnSocket }
 	})
 	run("closed after auth", 0, claudeAuthJSON, closeAfter(0), nil)
 	run("closed 199 ms after auth", 199*time.Millisecond, claudeAuthJSON, closeAfter(199*time.Millisecond), nil)
-	run("only its writing side closed after auth", 0, claudeAuthJSON, nil, func(r *claudeTestRoute) {
+	run("only its writing side closed after auth", 0, claudeAuthJSON, nil, func(_ *testing.T, r *claudeTestRoute) {
 		dial := r.dial
 		r.dial = func(ctx context.Context, path string) (net.Conn, error) {
 			nc, err := dial(ctx, path)
 			return halfClosedConn{nc}, err
 		}
 	})
-	run("closed before auth", 0, "", nil, func(r *claudeTestRoute) { _ = r.peer.conn.Close() })
-	run("no address", 0, "", nil, func(r *claudeTestRoute) {
+	run("closed before auth", 0, "", nil, func(_ *testing.T, r *claudeTestRoute) { _ = r.peer.conn.Close() })
+	run("stops reading after auth", 15*time.Second, claudeAuthJSON, closeAfter(16*time.Second), nil)
+	run("no address", 0, "", nil, func(_ *testing.T, r *claudeTestRoute) {
 		r.address = func() (RegisterRouteMsg, bool) { return RegisterRouteMsg{}, false }
 	})
-	run("relative transcript", 0, "", nil, func(r *claudeTestRoute) { r.addr.Transcript = "c1.jsonl" })
-	run("transcript is no file", 200*time.Millisecond, claudeAuthJSON, nil, func(r *claudeTestRoute) {
+	run("relative transcript", 0, "", nil, func(_ *testing.T, r *claudeTestRoute) { r.addr.Transcript = "c1.jsonl" })
+	run("transcript cannot be opened", 200*time.Millisecond, claudeAuthJSON, nil, func(t *testing.T, r *claudeTestRoute) {
+		if os.Getuid() == 0 {
+			t.Skip("root opens every file")
+		}
+		if err := os.Chmod(r.addr.Transcript, 0); err != nil {
+			t.Fatal(err)
+		}
+	})
+	run("transcript is no file", 200*time.Millisecond, claudeAuthJSON, nil, func(_ *testing.T, r *claudeTestRoute) {
 		r.addr.Transcript = filepath.Dir(r.addr.Transcript)
 	})
 }
@@ -517,11 +535,67 @@ func TestClaudeSendIgnoresOlderRecordsOfAResumedConversation(t *testing.T) {
 	})
 }
 
+// claudeFiller is n records of 1 KiB each that confirm nothing.
+func claudeFiller(n int) string {
+	return strings.Repeat(`{"x":"`+strings.Repeat("a", 1024-9)+"\"}\n", n)
+}
+
+// A /resume may lead to a file longer than the read limit: a record appended
+// after the move is still read, an equal one from before the send is not.
+func TestClaudeSendFollowsResumeIntoALongTranscript(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newClaudeTestRoute(t, nil)
+		resumed := filepath.Join(filepath.Dir(r.addr.Transcript), "c0.jsonl")
+		appendFile(t, resumed, claudeFiller(9<<10)+claudeRecordOf(t, "enqueue", claudeTestLine))
+		go func() {
+			time.Sleep(time.Second + time.Millisecond)
+			r.moveTo("c0.jsonl")
+			time.Sleep(time.Second)
+			appendFile(t, resumed, claudeRecordOf(t, "idle_user", claudeTestLine))
+		}()
+		r.wantSend(t, nativeSent, 2200*time.Millisecond) // not at 1.2 s, by the older one
+	})
+}
+
+func TestClaudeLateConfirmedInALongTranscript(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newClaudeTestRoute(t, nil)
+		resumed := filepath.Join(filepath.Dir(r.addr.Transcript), "c0.jsonl")
+		appendFile(t, resumed, claudeFiller(9<<10)+claudeRecordOf(t, "enqueue", claudeTestLine))
+		r.wantSend(t, nativeUnknown, 15*time.Second)
+		r.moveTo("c0.jsonl")
+		if r.LateConfirmed() {
+			t.Error("an older record confirmed the line")
+		}
+		appendFile(t, resumed, claudeRecordOf(t, "idle_user", claudeTestLine))
+		if !r.LateConfirmed() {
+			t.Error("not confirmed after the record")
+		}
+	})
+}
+
+// A file seen short during the wait keeps its start, however long it is at
+// the late look.
+func TestClaudeLateConfirmedInATranscriptThatGrew(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newClaudeTestRoute(t, nil)
+		cleared := filepath.Join(filepath.Dir(r.addr.Transcript), "c2.jsonl")
+		go func() {
+			time.Sleep(time.Second + time.Millisecond)
+			appendFile(t, r.moveTo("c2.jsonl"), "{}\n")
+		}()
+		r.wantSend(t, nativeUnknown, 15*time.Second)
+		appendFile(t, cleared, claudeRecordOf(t, "idle_user", claudeTestLine)+claudeFiller(9<<10))
+		if !r.LateConfirmed() {
+			t.Error("not confirmed by a record at the start of the new file")
+		}
+	})
+}
+
 // Only the first 8 MiB after the send are read, and a file shorter than it
 // was is not the one the line went to.
 func TestClaudeSendReadLimits(t *testing.T) {
-	const kib = 1024
-	filler := strings.Repeat(`{"x":"`+strings.Repeat("a", kib-9)+"\"}\n", 8*kib)
+	filler := claudeFiller(8 << 10)
 	for _, tc := range []struct {
 		name  string
 		want  nativeResult
@@ -529,7 +603,7 @@ func TestClaudeSendReadLimits(t *testing.T) {
 		write func(t *testing.T, path, rec string)
 	}{
 		{"inside 8 MiB", nativeSent, 400 * time.Millisecond, func(t *testing.T, path, rec string) {
-			appendFile(t, path, filler[:len(filler)-kib]+rec)
+			appendFile(t, path, filler[:len(filler)-1024]+rec)
 		}},
 		{"past 8 MiB", nativeUnknown, 15 * time.Second, func(t *testing.T, path, rec string) {
 			appendFile(t, path, filler+rec)

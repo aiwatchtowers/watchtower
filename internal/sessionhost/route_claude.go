@@ -29,6 +29,10 @@ const (
 	claudePollStep = 200 * time.Millisecond
 	// claudeReadLimit bounds what is read of one transcript for one line.
 	claudeReadLimit = 8 << 20
+	// claudeMovedTail is how much of a transcript the session moved to is
+	// read back from its size when first seen. Below claudeReadLimit, so that
+	// what is appended later is read too.
+	claudeMovedTail = 4 << 20
 )
 
 // claudeRoute gives a line to Claude Code through its messaging socket. The
@@ -47,6 +51,7 @@ type claudePending struct {
 	text, transcript string
 	offset           int64
 	sent             time.Time
+	moved            []*claudeTail // the transcripts the session moved to since
 }
 
 type claudeAuthMsg struct {
@@ -129,12 +134,12 @@ func claudeAccepts(nc net.Conn, secret string) bool {
 type claudeWatch struct {
 	address func() (RegisterRouteMsg, bool)
 	line    *claudePending
-	tails   []*claudeTail
+	first   *claudeTail // the transcript of the send
 }
 
 func (r *claudeRoute) watch(p *claudePending) *claudeWatch {
 	return &claudeWatch{address: r.address, line: p,
-		tails: []*claudeTail{{path: p.transcript, start: p.offset, next: p.offset}}}
+		first: &claudeTail{path: p.transcript, start: p.offset, next: p.offset}}
 }
 
 // wait looks until the line is found or ctx ends, and once more then.
@@ -154,13 +159,27 @@ func (w *claudeWatch) wait(ctx context.Context) bool {
 }
 
 func (w *claudeWatch) look() bool {
-	if a, ok := w.address(); ok && filepath.IsAbs(a.Transcript) &&
-		!slices.ContainsFunc(w.tails, func(t *claudeTail) bool { return t.path == a.Transcript }) {
-		// Its size at the send is unknown, and a /resume leads to a file with
-		// a past, so the time tells an older equal line apart.
-		w.tails = append(w.tails, &claudeTail{path: a.Transcript, since: w.line.sent.Truncate(time.Millisecond)})
+	if a, ok := w.address(); ok {
+		w.line.follow(a.Transcript)
 	}
-	return slices.ContainsFunc(w.tails, func(t *claudeTail) bool { return t.confirms(w.line.text) })
+	found := func(t *claudeTail) bool { return t.confirms(w.line.text) }
+	return found(w.first) || slices.ContainsFunc(w.line.moved, found)
+}
+
+// follow adds the transcript the session is at now, if it is a new one.
+func (p *claudePending) follow(path string) {
+	if !filepath.IsAbs(path) || path == p.transcript ||
+		slices.ContainsFunc(p.moved, func(t *claudeTail) bool { return t.path == path }) {
+		return
+	}
+	size, err := transcriptSize(path)
+	if err != nil {
+		return // the next look tries again
+	}
+	// Its size at the send is unknown, and a /resume leads to a file with a
+	// past, so the time tells an older equal line apart.
+	start := max(0, size-claudeMovedTail)
+	p.moved = append(p.moved, &claudeTail{path: path, start: start, next: start, since: p.sent.Truncate(time.Millisecond)})
 }
 
 // claudeTail reads the records appended to a transcript.
@@ -171,12 +190,7 @@ type claudeTail struct {
 }
 
 func (t *claudeTail) confirms(text string) bool {
-	size, err := transcriptSize(t.path)
-	n := min(size, t.start+claudeReadLimit) - t.next
-	if err != nil || n <= 0 {
-		return false
-	}
-	buf, err := readAt(t.path, t.next, n)
+	buf, err := t.read()
 	if err != nil {
 		return false
 	}
@@ -193,6 +207,24 @@ func (t *claudeTail) confirms(text string) bool {
 	}
 }
 
+// read returns what stands after next, inside the read limit.
+func (t *claudeTail) read() ([]byte, error) {
+	f, size, err := openTranscript(t.path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	n := min(size, t.start+claudeReadLimit) - t.next
+	if n <= 0 {
+		return nil, nil
+	}
+	buf := make([]byte, n)
+	if _, err := f.ReadAt(buf, t.next); err != nil {
+		return nil, fmt.Errorf("transcript: %w", err)
+	}
+	return buf, nil
+}
+
 func (t *claudeTail) recent(record []byte) bool {
 	if t.since.IsZero() {
 		return true
@@ -203,38 +235,40 @@ func (t *claudeTail) recent(record []byte) bool {
 	return json.Unmarshal(record, &rec) == nil && !rec.Timestamp.Before(t.since)
 }
 
-// transcriptSize is 0 for a file that is not there: Claude makes it with the
-// session's first message.
+// transcriptSize is the size of a transcript that can be read, and 0 for one
+// that is not there: Claude makes it with the session's first message.
 func transcriptSize(path string) (int64, error) {
-	info, err := os.Stat(path)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	f, size, err := openTranscript(path)
+	if errors.Is(err, fs.ErrNotExist) {
 		return 0, nil
-	case err != nil:
-		return 0, fmt.Errorf("transcript: %w", err)
-	case !info.Mode().IsRegular():
-		return 0, errors.New("transcript: not a regular file")
 	}
-	return info.Size(), nil
+	if err != nil {
+		return 0, err
+	}
+	_ = f.Close()
+	return size, nil
 }
 
-func readAt(path string, offset, n int64) ([]byte, error) {
+func openTranscript(path string) (*os.File, int64, error) {
+	info, err := os.Stat(path) // first: opening a pipe would block
+	if err != nil {
+		return nil, 0, fmt.Errorf("transcript: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, 0, errors.New("transcript: not a regular file")
+	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("transcript: %w", err)
+		return nil, 0, fmt.Errorf("transcript: %w", err)
 	}
-	defer func() { _ = f.Close() }()
-	buf := make([]byte, n)
-	if _, err := f.ReadAt(buf, offset); err != nil {
-		return nil, fmt.Errorf("transcript: %w", err)
-	}
-	return buf, nil
+	return f, info.Size(), nil
 }
 
 // claudeConfirms reports whether a transcript record shows that Claude has
 // the line text. An enqueue names no sender; the lines of a subagent and of
 // Claude's own SendMessage stand there inside a tag, so they never equal one
-// of Watchtower's.
+// of Watchtower's. A record names no delivery either: when an equal earlier
+// line is taken only after the send, its record confirms the later one.
 func claudeConfirms(record []byte, text string) bool {
 	var rec struct {
 		Type      string          `json:"type"`
