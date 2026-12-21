@@ -7,8 +7,9 @@
 # 2: STUB_GROUPS_P2), group 1's runners STUB_ORG_RUNNERS, group 2's
 # STUB_ORG_RUNNERS2, group 1's repositories STUB_GROUP_REPOS, the repository
 # STUB_REPO (any of them FAIL → exits 1 with no output, HTTP<status> → exits
-# 1 printing that status's headers and a body as `gh api -i` does, HANG → sleeps past PICK_TIMEOUT, NOBODY → succeeds printing headers
-# and no body). Every answer starts with response headers, plus the token
+# 1 printing that status's headers and a body as `gh api -i` does, HANG →
+# runs into the time limit of its `timeout`, NOBODY → succeeds printing
+# headers and no body). Every answer starts with response headers, plus the token
 # expiry header when STUB_EXPIRY is set.
 # The fixtures carry only the fields GitHub's REST reference documents for
 # these responses ("List self-hosted runners …", "List self-hosted runner
@@ -98,30 +99,28 @@ headers() { # status line
 }
 case "$body" in
 FAIL) exit 1 ;;
-HANG) exec sleep 5 ;;
+HANG) exit 99 ;;
 HTTP[0-9]*) headers "${body#HTTP} Some Reason"; echo '{"message":"no"}'; echo "gh: no (HTTP ${body#HTTP})" >&2; exit 1 ;;
 NOBODY) headers "200 OK" ;;
 *) headers "200 OK"; echo "$body" ;;
 esac
 EOF
 chmod +x "$TMP/bin/gh"
-# A `timeout` for hosts without coreutils' (stock macOS), so HANG is covered
-# everywhere; the script uses whichever is on PATH. Like the real one it exits
-# 124 at its deadline. The watcher keeps no hold on stdout, or the caller's
-# $(...) would wait for its sleep.
-if ! command -v timeout >/dev/null; then
-    cat > "$TMP/bin/timeout" <<'EOF'
+# The picker's clock is the file PICK_CLOCK, so no case depends on how fast
+# this machine is: time passes only here, in the `timeout` stub. A gh stub
+# that hangs exits 99; the stub then moves the clock on by the limit it was
+# given and exits 124, as the real one does at its deadline. A hanging call
+# made without a limit gives 99, which no case accepts as a timeout.
+cat > "$TMP/bin/timeout" <<'EOF'
 #!/bin/bash
 secs=$1; shift
-"$@" & child=$!
-( sleep "$secs" & nap=$!; trap 'kill "$nap"; exit' TERM; wait "$nap"; kill "$child" ) >/dev/null 2>&1 & watcher=$!
-wait "$child" 2>/dev/null; rc=$?
-kill "$watcher" 2>/dev/null
-[ "$rc" -ne 143 ] || rc=124 # only the watcher sends TERM
-exit "$rc"
+"$@"; rc=$?
+[ "$rc" -eq 99 ] || exit "$rc"
+read -r now < "$PICK_CLOCK"
+echo $((now + secs)) > "$PICK_CLOCK"
+exit 124
 EOF
-    chmod +x "$TMP/bin/timeout"
-fi
+chmod +x "$TMP/bin/timeout"
 
 MACOS_CLOUD='"macos-26"'
 SWIFT='["self-hosted","wt-swift"]'
@@ -201,11 +200,12 @@ pick() {
     local label=$1 out="$TMP/out" log="$TMP/log" stdout rc=0
     : > "$out"
     : > "$log"
+    echo 0 > "$TMP/clock"
     # SIGPIPE ignored, as under a CI runner: a write to a closed pipe is then
     # reported ("Broken pipe") instead of ending the writer silently.
     stdout=$(trap '' PIPE; EVENT=$2 HEAD_REPO=$3 RUNNER_STATUS_TOKEN=$4 STUB_RUNNERS=$5 STUB_ORG_RUNNERS=$ORG_RUNNERS STUB_LOG=$log STUB_EXPIRY=$EXPIRY PICK_NOW=$PICK_NOW \
         STUB_GROUPS=$ORG_GROUPS STUB_GROUPS_P2=$GROUPS_P2 STUB_ORG_RUNNERS2=$ORG_RUNNERS2 STUB_GROUP_REPOS=$GROUP_REPOS STUB_REPO=$REPO_JSON STUB_RUNNERS_P2=$RUNNERS_P2 \
-        REPO_VISIBILITY=$VIS GITHUB_OUTPUT=$out GITHUB_REPOSITORY=acme/repo PICK_TIMEOUT=2 TMPDIR=$PICK_TMPDIR \
+        REPO_VISIBILITY=$VIS GITHUB_OUTPUT=$out GITHUB_REPOSITORY=acme/repo PICK_TIMEOUT=20 PICK_CLOCK=$TMP/clock TMPDIR=$PICK_TMPDIR \
         PATH="$TMP/bin:$PATH" "$BASH" "$PICK" 2>&1) || rc=$?
     local want got calls warnings warns wantwarn=$WARN wantwarns=1
     if [ "$wantwarn" = auto ]; then
