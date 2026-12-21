@@ -225,7 +225,8 @@ The app gives up on a delivery after 15 s today (`SessionHostClient.deliverTimeo
 
 **A held line's outcome.** An answer or a round line can be held first and end `unknown` on a later try. Today the outcome of that try is only logged in Go, so the journal and the phone would keep the first value. Every final outcome of a held line is recorded:
 
-- Watchman's journal: the item's `delivery` goes from `held` to the outcome. While it is still `held`, the journal reads "Answered, waiting to reach the session", so a daemon that dies in the middle never leaves a claim that the line arrived.
+- Watchman's journal: the item's `delivery` goes from `held` to the outcome. While it is still `held`, the journal reads "Answered, waiting to reach the session" ("Reviewed, …" for a review round). This holds only for an answer, an approval or a request for changes. A parked review also has a `delivery`, for the line that tells the session about the parking; the journal keeps showing why it was parked.
+- After a daemon restart: a held answer is loaded again and goes on waiting. A held round line lives in memory only and is not sent again, as today; the round is saved, and the brief of the session's next run lists it. So at start the daemon settles every such item that nothing will retry: the agent read the answer or the round → it arrived; not read → "may not have reached the session". An answer whose retry was cut off by the restart is not sent again and counts as `unknown`, on the phone too.
 - The phone: an echo that said `applied` is final and cannot be sent again. Instead the ask gets a mark, `owner_asks.line_unknown`, and the ask's record carries it to the phone. The phone shows the text for `unknown` while the ask is `answered`; when the agent reads the answer, the ask is `delivered` and the text goes away.
 - The app already shows the outcome of each retry; it only needs the new text.
 
@@ -292,7 +293,7 @@ Codex writes a native line as an ordinary user message, as it does for a paste, 
 | A run's route (host memory) | The SessionStart hook; the host's switch-off after `unknown` or a slow refusal; the late confirmation | The last registration replaces the address. It never turns a switched-off route on again; only a late confirmation of the `unknown` does |
 | Lines into one run | Daemon, app, hub, the owner's keyboard | Native sends go one at a time. A paste keeps today's order with other pastes. A native line and a paste may arrive in either order; neither touches the other |
 | `session_messages.state` | Only the daemon's deliverer, now one goroutine per recipient | A row belongs to one recipient, so one goroutine; the claim stays a guarded update |
-| `watchman_items.delivery` | The twin after its first try; the retry of a held line | The retry: it writes over an empty value or `held`, and a `held` that comes late never replaces its outcome |
+| `watchman_items.delivery` | The twin after its first try; the retry of a held line; the daemon's start | The start runs alone, before the first pass. After it, the retry: it writes over an empty value or `held`, and a `held` that comes late never replaces its outcome |
 | `owner_asks.line_unknown` | The Go answerer that sent the line (hub or twin) | Set once, only on an ask that is `answered`; nothing clears it, and `delivered` makes it invisible |
 | An ask's answer line | App or hub, whichever stored the answer | Unchanged: the store is one guarded update |
 | Session start and first line | The hook registers; a line arrives first | The line takes the paste, with today's rules |
@@ -362,7 +363,7 @@ No guard test is weakened, renamed or split.
 | P26 | A parent is told when a sub-session's line may be lost, once | 6 | `unknown`, failed call and daemon restart each give one notice; an `unknown` notice gives none; the sender's text does not say that the session stopped |
 | P27 | An open second connection does not take an approval from the Codex screen | 5 | live check, result written into the feature note |
 | P28 | A line that never left the daemon is not lost | 6 | the dial fails, then works: a message and a finish line are each `queued`, then delivered once, with no failure line or notice; an error after the request went out stays final |
-| P29 | The outcome of a held answer or round line reaches the owner, `unknown` too | 6, 7 | held, then `unknown`: the journal, the ask's record, the phone and the app each show it; also after a restart, and when the retry ends before the first note |
+| P29 | The outcome of a held answer or round line reaches the owner, `unknown` too | 6, 7 | held, then `unknown`: the journal, the ask's record, the phone and the app each show it; also when the retry ends before the first note; after a restart no item stays `held` unless its line will be tried again; a parked review keeps its reason |
 
 Tasks 1, 5 and 8 can start in parallel. 2 and 3 follow 1; 4 follows 2 and 3; 6 and 7 follow 4; 9 is last. Codex and Claude are independent: if Codex fails P13, P15 or P21, Claude ships without it.
 
