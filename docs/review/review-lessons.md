@@ -3933,6 +3933,16 @@ Entry format:
 - rule-gap (candidate, dim 6/9): *a destructive step gated on "file X and file Y are both absent" reads them under the lock their writer takes, or in the order the writer's rename cannot fake (destination last); a second proof of the same fact in the package is the auto-flag to compare against.*
 - rule-gap (candidate, dim 7, recurrence of 2026-12-13): *a set-aside or resume path that derives a name from the clock is tested with the clock advanced between the failed run and the retry; a frozen clock in a part-way test is the tell.*
 - rule-gap (useful, existing): Go↔Swift dual-path bullet 1. Three lanes independently caught the messages_fts table-exists divergence.
+
+## 2026-12-21 — wt/3353-mac (iPhone demo: `DemoChatHub` answers chat actions on the device so App Review's "Try the Demo" chats work without a Mac; 6 files +642/−14; panel: prosecutor (11) + codex (8); pr-review-toolkit unavailable; judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: codex C1 (the demo `DeviceGrant` has no `permissionsAllowed`, so `RelayChatClient.decide` returns before sending and the release chat's card has no buttons). Upheld as major, not blocker. The turn path is proven end to end, but the approval path the note advertises ("approvals settle the release chat") cannot be reached: its only test calls `hub.respond` directly and skips the client gate. Whether the demo should grant permissions (which also changes the Workbench and Inbox demo cards) goes to Needs human. [6/7]
+- contested: F1/C2 (attachments wait 120 s for an upload echo nobody sends). Held as major. The demo list advertises `images`/`pdf`, so the composer offers files, and the upload goes through `chatUploads`, not the demo sender. [6]
+- false-positive: C6 (a cached search still shows a deleted chat). `localAnswer` serves `snapshot.searches` first whatever the hub is, so a real Mac behaves the same way. This branch did not introduce it. [6]
+- miss: only codex checked the stand-in engine against the client's own send gates (grant, capability). The prosecutor checked the engine's state machine but not whether the UI can reach it. Same shape as the 2026-12-08 `mayAnswer` miss.
+- weak-dimension: 7. Every hub-level test calls `respond` directly; only the turn has an end-to-end test through `RelayChatClient`.
+- rule-gap (candidate, dim 6/7): *a local stand-in for a remote peer (demo hub, fake Mac) has one end-to-end test per feature it advertises, run through the real client and its gates (grant, heartbeat capability, `localAnswer`). Each feature it serves also has a sender path that reaches it: uploads go through their own channel.*
+- rule-gap (candidate, dim 9): *a stand-in that answers `applied` for an unknown id or an undecodable payload is a silent failure. The coordinator then drops the record and settles the draft, so the user's text vanishes. Echo `failed` instead.*
 - outcome: TBD
 
 ## 2026-12-20 — wt/session-6-3 (personal target hierarchy umbrella: `mcp --targets`, three AlwaysAsk personal-target tools, Approve all per agent group, Move to…, `targets update --parent`; panel: prosecutor (12) + codex (3) + pr-test-analyzer + silent-failure-hunter + code-reviewer (0 counted); judge verified by reading, no runs) — verdict: changes-needed
