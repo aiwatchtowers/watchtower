@@ -132,7 +132,7 @@ Our existing SessionStart hook (`workbench brief`) sends it. Rules:
   - One rule is added to the hook: a `startup` whose id differs from the row's moves the row, like `clear`, when that id is the thread `codex-run` registered for this run. The hook asks the host for it with its run token (a new frame `RouteThread`, answered from the host's memory, inside the hook's 1 s wait). A nested `codex exec` has another id, so it still moves nothing. If the host does not answer, the start is handled as today.
   - Plain Codex keeps today's hook.
 
-  The host's rule then decides: a line goes native only when the registered thread equals the row's conversation, otherwise it is pasted. So after `/new`, `/clear` or `/resume`, lines are pasted until the next prompt moves the row, and go native after it.
+  The host's rule then decides: a line goes native only when the registered thread equals the row's conversation, otherwise it is pasted. So after `/new`, `/clear` or `/resume`, lines are pasted until the next prompt moves the row, and go native after it. This window is a known limit, not a regression: today every line is pasted. A line that arrives while the owner types the first prompt of the new thread waits behind the draft, as today, and goes native as soon as that prompt is sent. Closing the window would mean sending into a thread that is not the row's conversation, which breaks R9 (the message's conversation must be the registered one), so it is not done.
 - **A Codex thread that is not the row's own.** `codex-run` reports only the screen's own threads: the requests it reads come from the screen's connection, and a nested `codex exec` has its own app-server and no `codex-run`. The run token still has to match.
 - **Where it is kept.** Only in the host's memory, for as long as the run lives. Never in the database, a file, a log or an error text.
 - **The socket.** The host connects only to a unix socket owned by the same user, checked with `lstat` before each connection. A symlink is refused, with one exception: Codex makes its `--listen` path a symlink to a socket in its own 0700 folder. For Codex the host resolves the link once per connection, makes the same check on the resolved path and connects to that path.
@@ -375,7 +375,7 @@ No guard test is weakened, renamed or split.
 
 | # | Promise | Task | Test |
 |---|---|---|---|
-| P1 | Only the row's own conversation and the current run can register | 1 Registration, 11 | nested id refused; old token refused; `/clear` replaces the address; under `codex-run` the Codex hook neither registers nor moves the row, and plain Codex's hook still does |
+| P1 | Only the row's own conversation and the current run can register | 1 Registration, 11 | nested id refused; old token refused; `/clear` replaces the address; under `codex-run` the Codex hook never registers (its row moves are P32's), and plain Codex's hook still registers |
 | P2 | Secrets are never written anywhere | 1 | log, error and database scan with a marker secret |
 | P3 | A failed registration never delays the brief by more than 1 s | 1 | host absent; host that does not answer (fake clock) |
 | P4 | Claude: confirmed by each of the three transcript forms | 2 Claude route | one recorded, redacted fixture per form |
