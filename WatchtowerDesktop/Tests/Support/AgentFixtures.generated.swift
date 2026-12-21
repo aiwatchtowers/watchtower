@@ -8,11 +8,13 @@ import WatchtowerCore
 extension AgentKind {
     package static let claude = AgentKind(registryID: "claude")
     package static let codex = AgentKind(registryID: "codex")
+    package static let opencode = AgentKind(registryID: "opencode")
 }
 
 extension TerminalSession.Kind {
     package static let claude = TerminalSession.Kind.agent(.claude)
     package static let codex = TerminalSession.Kind.agent(.codex)
+    package static let opencode = TerminalSession.Kind.agent(.opencode)
 }
 
 extension AIProvider {
@@ -33,7 +35,7 @@ package enum AgentFixtures {
     package static let primaryAgent = "claude"
     package static let primaryProvider = "claude"
     /// The session rows' ids, in the registry's order.
-    package static let sessionKinds: [String] = ["claude", "codex"]
+    package static let sessionKinds: [String] = ["claude", "codex", "opencode"]
     /// The LLM rows' ids (the chat's providers), in the registry's order.
     package static let llmProviders: [String] = ["claude", "codex", "ollama"]
     /// The rows with plan usage, in the registry's order.
@@ -156,6 +158,47 @@ package enum AgentFixtures {
             legacyPathKey: "",
             nativeRoots: [],
             updateKinds: [],
+            hasPlanUsage: false,
+            planTitle: "",
+            planLayout: "",
+            planStorage: "",
+            planDefaultBucket: nil,
+            planSurfaceBreakdown: false,
+            planNotify: false
+        ),
+        AgentFixtureRow(
+            id: "opencode",
+            label: "opencode",
+            displayName: "OpenCode",
+            productName: "OpenCode",
+            tag: "OpenCode",
+            tint: "blue",
+            icon: "chevron.left.forwardslash.chevron.right",
+            docsURL: "https://opencode.ai/docs/",
+            wireAgent: "opencode",
+            session: true,
+            llm: false,
+            launchViaCLI: false,
+            assistantConnectors: false,
+            sessionCaps: ["analytics": false, "analytics_context": false, "app_session_id": true, "background_tasks": false, "claude_session_files": false, "compressed_transcript": false, "elicitation": false, "idle_signal": false, "launch_hooks": false, "midturn_input": false, "permission_wait": false, "phone_input": false, "registry_probe": false, "subagent_feed": false],
+            failureSignal: "none",
+            transcriptLookup: "none",
+            submit: [0x0D],
+            newline: [0x0A],
+            pasteSettleMS: 150,
+            submitSettleMS: 500,
+            exactDraft: true,
+            launchBinary: nil,
+            notFoundMessage: "OpenCode 2 is needed — install it, run `opencode upgrade` if you have an older one, or set agents.opencode.path in Watchtower's config, then try again.",
+            notFoundReason: "agent_not_found",
+            permissionPrompt: "OpenCode is waiting for your answer in its terminal.",
+            installNative: "curl -fsSL https://opencode.ai/v2/install | bash",
+            loginArgv: ["opencode", "auth", "login"],
+            loginHelpArgv: ["opencode", "auth", "login", "--help"],
+            pathKey: "agents.opencode.path",
+            legacyPathKey: "",
+            nativeRoots: [".opencode/bin/"],
+            updateKinds: ["brew_formula", "native", "npm"],
             hasPlanUsage: false,
             planTitle: "",
             planLayout: "",

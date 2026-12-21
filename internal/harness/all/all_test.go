@@ -12,7 +12,7 @@ import (
 // functions in dependency order, then by import path, so a module that
 // imports more than another can register later than its path suggests;
 // this pin catches that the moment it happens.
-var displayOrder = []harness.ID{"claude", "codex", "ollama"}
+var displayOrder = []harness.ID{"claude", "codex", "ollama", "opencode"}
 
 func TestAll_RegistersInDisplayOrder(t *testing.T) {
 	var got []harness.ID

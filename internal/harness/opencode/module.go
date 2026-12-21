@@ -1,0 +1,63 @@
+// Package opencode is the OpenCode harness module: the OpenCode CLI (v2) as
+// a workbench session agent (spec 2026-12-13-opencode-harness-design). It
+// is found, installed and signed in to so far; the launch, the live status,
+// the feed, analytics and the LLM transport arrive with their own tasks,
+// and until then their answers say "nothing here".
+package opencode
+
+import (
+	"maps"
+
+	"watchtower/internal/harness"
+	"watchtower/internal/sessionagent"
+)
+
+// ID is the OpenCode harness's id: the agent kind and the provider id.
+const ID = harness.ID("opencode")
+
+func init() { harness.Register(New()) }
+
+// New is the OpenCode harness module. internal/harness/all registers it.
+func New() harness.Harness { return module{} }
+
+// module is the OpenCode harness.
+type module struct{}
+
+func (module) ID() harness.ID { return ID }
+
+func (module) Info() harness.Info {
+	return harness.Info{
+		Label:       "opencode",
+		DisplayName: "OpenCode",
+		ProductName: "OpenCode",
+		DocsURL:     "https://opencode.ai/docs/",
+		Tag:         "OpenCode",
+		Icon:        "chevron.left.forwardslash.chevron.right",
+		Tint:        "blue",
+		WireAgent:   adapter{}.WireAgent(),
+	}
+}
+
+func (module) Caps() harness.Caps {
+	return harness.Caps{Session: adapter{}.Caps(), Unsupported: maps.Clone(unsupported)}
+}
+
+func (module) Setup() harness.Setup { return setup{} }
+
+// SessionAdapter is the module's workbench session adapter
+// (sessionagent's registry-backed adapter list reads it).
+func (module) SessionAdapter() sessionagent.Adapter { return adapter{} }
+
+// SessionAgent facet: the session adapter's answers.
+
+func (module) Normalize(raw []byte) (harness.Event, error) { return adapter{}.Normalize(raw) }
+func (module) ComposerNewline() []byte                     { return adapter{}.ComposerNewline() }
+func (module) ComposerExactBackspace() bool                { return adapter{}.ComposerExactBackspace() }
+func (module) NotFoundReason() string                      { return adapter{}.NotFoundReason() }
+func (module) NotFoundMessage() string                     { return adapter{}.NotFoundMessage() }
+func (module) StoresTranscriptPath() bool                  { return adapter{}.StoresTranscriptPath() }
+
+// LegacyHookCommands: OpenCode never had a per-verb hook line.
+func (module) LegacyHookCommands() []harness.LegacyHook { return nil }
+
+var _ harness.SessionAgent = module{}

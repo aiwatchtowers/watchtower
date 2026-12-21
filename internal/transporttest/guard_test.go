@@ -31,6 +31,7 @@ var adapterDirs = []string{
 	"internal/digest",
 	"internal/harness/codex",
 	"internal/harness/ollama",
+	"internal/harness/opencode",
 	"internal/providers",
 	"internal/sessionagent",
 	"internal/transporttest",
@@ -55,7 +56,7 @@ var capabilityFiles = []string{}
 var plannedAdapters = map[string]bool{}
 
 // transportNames are the string literals that name a transport.
-var transportNames = map[string]bool{"claude": true, "codex": true, "ollama": true, "http": true}
+var transportNames = map[string]bool{"claude": true, "codex": true, "ollama": true, "opencode": true, "http": true}
 
 // agentKindPath is the package whose Claude/Codex constants name a
 // Workbench agent's transport.

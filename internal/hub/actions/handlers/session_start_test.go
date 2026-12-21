@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/state"
@@ -335,7 +336,7 @@ func TestAMissingAgentFailsWithTheAgentsReason(t *testing.T) {
 		// A value that is no agent kind of this version is refused as
 		// such, never read as another agent's (A7a).
 		{"gemini", "not_supported",
-			`agent kind "gemini" is not supported by this version (claude or codex)`},
+			`agent kind "gemini" is not supported by this version (` + agentkind.Choices("or") + `)`},
 	}
 	for _, c := range cases {
 		le.lp.startErr = &AgentNotFoundError{Agent: c.agent}

@@ -533,8 +533,9 @@ func TestSessionPublishesItsPhoneCaps(t *testing.T) {
 	r := newSessionRig(t)
 	project := insertWorkbench(t, r.d, "acme", "/tmp/acme")
 	ids := map[string]int64{
-		"claude": insertSession(t, r.d, project, sessionSeed{}),
-		"codex":  insertSession(t, r.d, project, sessionSeed{kind: "codex"}),
+		"claude":   insertSession(t, r.d, project, sessionSeed{}),
+		"codex":    insertSession(t, r.d, project, sessionSeed{kind: "codex"}),
+		"opencode": insertSession(t, r.d, project, sessionSeed{kind: "opencode"}),
 	}
 	all := payloads(t, r.source(nil, time.Time{}, nil))
 	rows := kitFixture(t, "workbench/phone_caps.json")["agents"].(map[string]any)
