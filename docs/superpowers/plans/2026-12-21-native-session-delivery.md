@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go 1.26 (`internal/sessionhost`, `internal/sessionstart`, `internal/sessionmsg/delivery`, `internal/askanswer`, `cmd`), `github.com/coder/websocket` (already a direct dependency), SwiftUI (WatchtowerDesktop, WatchtowerMobile).
 
-**Spec:** `docs/superpowers/specs/2026-12-21-native-session-delivery-design.md` (approved, ask #2876). P1–P28 below are its promise numbers; the exact message texts are in its section 6 "Texts".
+**Spec:** `docs/superpowers/specs/2026-12-21-native-session-delivery-design.md` (approved, ask #2876). P1–P29 below are its promise numbers; the exact message texts are in its section 6 "Texts".
 
 ## Global Constraints
 
@@ -16,7 +16,7 @@
 - Limits: hook registration 1 s; wait for another native send 5 s; caller's re-check 5 s (`CheckTimeout`); Claude confirmation 15 s; Codex answer 10 s; the paste starts at most 10 s after the request came; longest native delivery 25 s; app limit 30 s with `allow_native`, 15 s without; `codex-run` waits 10 s for the socket and 2 s for its children.
 - `WATCHTOWER_RUN_TOKEN` and Claude's messaging token never reach a database, file, log line or error text.
 - Native: agent messages, finished and failure lines, "Ask #N answered", review rounds, spec-review lines. Everything else, and any kind nobody listed, is a paste.
-- No migration, no new setting, no new screen.
+- One migration (Task 6: one column on `owner_asks`), no new setting, no new screen.
 - No guard test is weakened, renamed or split; the spec's "Guard tests" table says which test needs what.
 - Tests never wait on the wall clock: `testing/synctest` with `net.Pipe`, or the host's test seams. A test that starts a process kills its group and reaps it in `t.Cleanup`. Test packages that make git repositories call `gittest.DisableBackgroundGit()`.
 - Fixtures are redacted: no real ids, paths, names or tokens.
@@ -43,7 +43,7 @@ Codex does not put its socket at the path given to `--listen`. It makes that pat
 ## Execution
 
 - Umbrella: branch `wt/3436` in this worktree. Each task has a branch `wt/3436-t<N>` in its own locked worktree, merged locally after its review. One PR into main at the end.
-- Lanes: 1, 5 and 8 start together. 2 and 3 run in parallel after 1; 4 after 2 and 3; 6 and 7 in parallel after 4; 9 last. Task 5 starts with the hook-trust check, before any code. Its other live checks need 1's hook registration, so they come after 1 is merged.
+- Lanes: 1, 5 and 8 start together. 2 and 3 run in parallel after 1; 4 after 2 and 3; 6 after 4; 7 after 6, because it needs the ask's new field; 9 last. Task 5 starts with the hook-trust check, before any code. Its other live checks need 1's hook registration, so they come after 1 is merged.
 - Branch `fix/held-message-writes` belongs to another session and also changes `internal/sessionmsg/delivery/deliver.go`. Nobody here edits it. Before Task 6 starts, and again before the PR, the umbrella takes in `origin/main`.
 - If the hook-trust check (Task 5, Step 1) fails, Task 5 stops there and `codex-run` is not written. If Codex fails P13, P15, P21 or P27 later: P27 alone only closes the connection at the limit (spec section 4). Any of the other three: the `CodexLaunchArgs` step of Task 5 is not merged, Codex stays on the paste, Claude ships, and the owner is asked.
 
@@ -292,10 +292,11 @@ func Run(ctx context.Context, args []string, o Options) (exitCode int)
 
 ### Task 6: Go callers
 
-**Depends on:** 4. **Promises:** P16, P17, P23, P25, P26, P28.
+**Depends on:** 4. **Promises:** P16, P17, P23, P25, P26, P28, P29.
 
 **Files:**
-- Modify: `internal/askanswer/answerer.go`, `held.go`, `internal/hub/actions/handlers/ask.go`, `internal/hub/wiring.go`, `internal/watchmanact/twin.go`, `twin_review.go`, `internal/daemon/watchman_twin.go`, `internal/sessionstart/port.go`, `internal/sessionmsg/send.go`, `internal/sessionmsg/delivery/deliver.go`, `wake.go`
+- Modify: `internal/askanswer/answerer.go`, `held.go`, `internal/hub/actions/handlers/ask.go`, `internal/hub/wiring.go`, `internal/watchmanact/twin.go`, `twin_review.go`, `internal/daemon/watchman_twin.go`, `internal/sessionstart/port.go`, `internal/sessionmsg/send.go`, `internal/sessionmsg/delivery/deliver.go`, `wake.go`, `internal/db/watchman_items.go`, `internal/db/schema.sql`, `internal/hub/slices/sources/owner_ask.go`, `cmd/sync.go`
+- Create: `internal/db/migrations/<next>_owner_asks_line_unknown.sql` (follow the `add-migration` skill; `claim` the number first): `owner_asks.line_unknown INTEGER NOT NULL DEFAULT 0`, a plain `ADD COLUMN`; regenerate the schema snapshot and the Swift test schema
 - Test: beside each; new `internal/sessionmsg/delivery/native_test.go`, `internal/sessionstart/port_parallel_test.go`
 
 **Interfaces:**
@@ -309,12 +310,25 @@ DeliverUnknown  = "unknown" // Deliver outcome
 DeliveryUnknown = "unknown" // the ask's delivery value, kept and echoed by the hub
 // heldLine.native: set on the answered-ask path and by DeliverRoundLine, kept across
 // a hold; loadHeld sets it too, because Held stores answered asks only
-func (a *Answerer) DeliverRoundLine(ctx context.Context, sessionID int64, line string) string // DeliverLine, native
+func (a *Answerer) DeliverRoundLine(ctx context.Context, sessionID, roundID int64, line string) string // DeliverLine, native
 // RetryHeld tries the held paste lines in the caller, as DeliverHeld does, and the native
 // ones in the background: one retry at a time, a call during it gives one more after it.
 func (a *Answerer) RetryHeld(ctx context.Context)
 func (a *Answerer) Wait() // until the background retry has ended
 // DeliverHeld stays: every held line, and it returns when all are done
+type HeldDone struct {
+	AskID, RoundID int64 // one of them set
+	Delivery string      // never "held"
+}
+OnHeldDone func(HeldDone) // Deps, optional: the final outcome of a held answer or round line
+
+// internal/db
+func (db *DB) MarkAskLineUnknown(askID int64) error // line_unknown = 1 WHERE status = 'answered'
+func (db *DB) NoteWatchmanHeldDelivery(askID, roundID int64, delivery string) error // done items of that ask or round whose delivery is '' or 'held'
+// NoteWatchmanItemDelivery: "held" never replaces a value already there
+
+// internal/hub/slices/sources: ownerAskPayload
+LineUnknown *bool `json:"line_unknown,omitempty"` // true only on an ask still 'answered'
 
 // internal/hub/actions/handlers: wired as lane.held in place of DeliverHeld
 func (h *Handlers) RetryHeld(ctx context.Context) // Answerer.RetryHeld, then the phone's typed lines and late echoes
@@ -335,10 +349,14 @@ func goesNative(m db.SessionMessage) bool // KindMessage, KindFinished, KindFail
   - `TestHeldAnswerIsNativeAfterARestart`: an answer held, a new `Answerer` on the same `Held` store, then the retry carries `AllowNative` (P17).
   - `TestHeldAnswersOfOneSessionDoNotHoldAnother`: the first session's delivery is blocked, the second's ends; two lines of one session go in order (P23).
   - `TestOverlappingRetriesSendALineOnce`: two `DeliverHeld` calls at once.
+  - `TestHeldRetryReportsItsOutcome`: a held answer and a held round line whose retry ends `unknown`, `submitted` or `no_session` each call `OnHeldDone` once with that value; a line held again calls nothing; an answer that the agent read meanwhile reports `submitted`; the same for an answer reloaded after a restart (P29).
+  - `TestUnknownAnswerMarksTheAsk`: `unknown` on the first try and on a retry sets `line_unknown`; an ask already `delivered` is not marked (P29).
+  - `internal/watchmanact` `TestHeldThenUnknownReachesTheJournal`: an ask item and a round item go from `held` to `unknown`; a retry that ends before the first note is written still leaves `unknown`, not `held`; a done item of another ask does not change (P29).
+  - Hub `TestOwnerAskCarriesLineUnknown`: after held, then `unknown`, the ask's record is published again with `line_unknown`; once the ask is `delivered` the field is gone (P29).
   - `TestRetryHeldDoesNotWaitForNativeLines`: with a native line blocked, `RetryHeld` returns, a held paste line has gone, a second call starts no second retry but gives one more after the first; `Wait` returns only after both (P23).
   - Daemon `TestBlockedHeldAnswerDoesNotStopTheTwin`: with a held answer's delivery blocked, the stall check and the next deciding pass still run; stopping the twin cancels the delivery and waits for it (P23).
   - Hub `TestBlockedAnswerDoesNotStopTheStateLane`: with a held answer's delivery blocked, a changed session state is still read and published and a held phone line is still typed; a kick during the retry gives one more retry after it, never two at a time; stopping the hub waits for it (P23).
-- [ ] **Step 2: Implement.** `Answerer.DeliverHeld` groups its lines by session, one goroutine per session, and returns when all have ended; `takeHeld` still decides who sends a line. The hub's lane and both calls in the daemon's twin loop use `RetryHeld`. Watchman's own lines stay in the twin's loop, so their last check before typing still never overlaps a pass. `roundWritten` uses `DeliverRoundLine`. The hub and the twin stop their loop first, then call `Wait`. Run `go test -race ./internal/askanswer ./internal/hub ./internal/hub/actions/handlers ./internal/watchmanact ./internal/daemon`, as parallel commands. Expected: PASS.
+- [ ] **Step 2: Implement.** `Answerer.DeliverHeld` groups its lines by session, one goroutine per session, and returns when all have ended; `takeHeld` still decides who sends a line. The hub's lane and both calls in the daemon's twin loop use `RetryHeld`. Watchman's own lines stay in the twin's loop, so their last check before typing still never overlaps a pass. `roundWritten` uses `DeliverRoundLine`. The Answerer itself marks the ask on `unknown`, for the first try and for a retry, whoever runs it; `cmd/sync.go` wires the twin's `OnHeldDone` to `NoteWatchmanHeldDelivery`. Neither write uses the delivery's context, so a stop does not lose it. The hub and the twin stop their loop first, then call `Wait`. Run `go test -race ./internal/askanswer ./internal/hub ./internal/hub/actions/handlers ./internal/watchmanact ./internal/daemon`, as parallel commands. Expected: PASS.
 - [ ] **Step 3: Port tests, failing.** `TestPortDeliversInParallel`: the real `Port` and `Client` against an in-memory host, two sessions, the first blocked, the second finishes; the same for two hub deliveries (P23). `TestPortCloseEndsOpenDeliveries`. `TestPortDeliverDialFailureIsNotSent`.
 - [ ] **Step 4: Implement.** `Port.Deliver` dials for each call, closes the connection at the end and registers it so that `Close` can end it. `Warm` still ensures a host. `TestPortDeliverPassesHeldThrough` and the assertions of `TestPortDeliverMarksErrorsBeforeTheHost` stay as they are. Run `go test -race ./internal/sessionstart`. Expected: PASS.
 - [ ] **Step 5: Deliverer tests, failing:**
@@ -350,19 +368,19 @@ func goesNative(m db.SessionMessage) bool // KindMessage, KindFinished, KindFail
   - `TestHeldNativeReasonsRequeue`.
   - `TestNextLineGoesAfterThePromptHook`: after a native `submitted` the next line waits; a `UserPromptSubmit` stamp frees it, and without one it goes after `BusyAfterSubmit`.
 - [ ] **Step 6: Implement.** Group the queued rows by recipient in queue order, one goroutine per group, wait for all. One mutex guards the deliverer's maps and the tick's shared `wakes`; it is never held during a port call or a database write. The notice is a `KindFailure` row marked `Notice`, written in the transaction that fails the row.
-- [ ] **Step 7: Run** `go test -race ./internal/sessionmsg/...` and `go test ./internal/sessionstart ./internal/askanswer ./internal/hub/... ./internal/watchmanact`, then `go test ./cmd -run 'Workbench|Daemon|Hub'`. Expected: PASS; every `TestProj23_*` and `TestRunLostAfterThePasteIsFinal` unchanged in the diff.
+- [ ] **Step 7: Run** `go test -race ./internal/sessionmsg/...` and `go test ./internal/db ./internal/sessionstart ./internal/askanswer ./internal/hub/... ./internal/watchmanact`, then `go test ./cmd -run 'Workbench|Daemon|Hub'`. Expected: PASS; every `TestProj23_*` and `TestRunLostAfterThePasteIsFinal` unchanged in the diff.
 - [ ] **Step 8: Commit** `feat: agent messages and ask answers go native (#3436)`.
 
 ---
 
 ### Task 7: App and phone
 
-**Depends on:** 4. **Promises:** P9, P17, P18, P22, P25.
+**Depends on:** 4, 6 (the ask's `line_unknown`). **Promises:** P9, P17, P18, P22, P25, P29.
 
 **Files:**
 - Modify: `WatchtowerDesktop/Sources/WatchtowerCore/Services/SessionHost/SessionHostMessages.swift`, `Sources/Services/SessionHost/SessionHostClient.swift`, `Sources/Services/SessionLineDelivery.swift`, `TerminalCenter.swift`, `TerminalCenter+Delivery.swift`, `Sources/WatchtowerCore/Services/WatchmanJournalCopy.swift`
 - Modify, the switches over `Delivery`: `OwnerAsksViewModel`, `WatchmanJournalViewModel`, `WorkchatModel`, `ReviewToolbar`, `ReviewApprovePopover`, `WorkbenchSessionView`, `SpecReviewLoopCenter`, `SpecReviewThreadCenter`
-- Modify: `WatchtowerMobile/Sources/Features/Asks/AskAnswerer.swift`
+- Modify: `WatchtowerMobile/Sources/Features/Asks/AskAnswerer.swift`, `AskFormModel.swift`; the Kit's `OwnerAsk` (`lineUnknown: Bool?`, `line_unknown`)
 - Test: `SessionHostFrameTests` and `WatchmanJournalCopyTests` (Core), `SessionHostV2ClientTests`, `SessionLineDeliveryTests`, `SessionLineDeliveryReviewTests`, `TerminalCenterTests`; `WatchtowerMobile/Tests/AskFormTests.swift`
 
 **Interfaces — produces:**
@@ -381,8 +399,8 @@ static let nativeDeliverTimeout: Duration = .seconds(30)
 - [ ] **Step 1: Core tests, failing:** `testDeliverRequestEncodesAllowNativeOnlyWhenTrue`, `testUnknownOutcomeDecodes`, `testNativeLimitsMatchTheHost` (reads `internal/sessionhost/testdata/native_limits.json`; app limit equals the file and is above the host's, P22).
 - [ ] **Step 2: Client tests, failing:** `testDeliverDropsAllowNativeForAnOldHost`; `testNativeDeliverWaits30Seconds` and `testPasteDeliverStillWaits15Seconds`, with the test clock; `testBrokenNativeDeliverIsUnknown` for a closed connection and for the 30 s limit after the request went out; `testBrokenPasteDeliverIsInterrupted` for a request without `allow_native` and for a host without `native_line` (P25).
 - [ ] **Step 3: Delivery tests, failing:** `testGoesNativeForEveryLineKey`, the phone's `watchman-correction:` input key included (P17); `testUnknownIsNotTypedAndNotRetried` (P25); `testHeldNativeReasonIsRetried`; `testReviewLineGoesNativeBesideADraft` (REVIEW-04); `testBrokenNativeLineNeverAsksForReturn`: no `typed`, no paste hint, no `cutOff` entry (P25); `testPasteDoesNotWaitForANativeSend`: while an answer waits for its confirmation a Workchat line of the same session goes out at once and is never `queued` behind it, a Workchat line held before goes at the next state read, two native lines still go one after the other, and on a host without `native_line` all lines share one queue as today (P9).
-- [ ] **Step 4: Text tests, failing** (P18, P25): "May not have reached the session. The answer is saved." under an ask; "May not have reached the session. The review is saved." for review and spec review; on the phone "May not have reached the session — the answer is saved on the tower"; in Watchman's journal, `testUnknownDeliveryIsNotAnswered`: an item with the delivery `unknown` reads "may not have reached the session", for an answer and for a review round.
-- [ ] **Step 5: Implement.** The existing delivery line shows the new text; no new view. A break or a timeout after a request that carried `allow_native` is `.unknown`; without it, it stays `.interrupted`. `SessionLineDelivery` keeps a second per-session guard for native lines beside `delivering`; a line takes it only when the host announces `native_line`. The host already keeps two pastes apart, so a native line that falls back to the paste is safe beside another one. A held line's retry takes the guard of its own kind too. `WatchmanJournalCopy.outcome` checks `unknown` right after `no_session`.
+- [ ] **Step 4: Text tests, failing** (P18, P25): "May not have reached the session. The answer is saved." under an ask; "May not have reached the session. The review is saved." for review and spec review; on the phone "May not have reached the session — the answer is saved on the tower"; in Watchman's journal, `testUnknownDeliveryIsNotAnswered`: an item with the delivery `unknown` reads "may not have reached the session", for an answer and for a review round. And for a held line (P29): `testHeldAnswerThenUnknownTellsTheOwner` in the app: the text under the ask changes from held to the new one; `testHeldDeliveryIsNotAnswered`: a journal answer still `held` reads "Answered, waiting to reach the session"; phone `testLineUnknownReplacesTheHeldCaption`: an ask with `line_unknown` shows the new text in place of "Held until the session is free", also after the app was started again, and an ask without the field shows today's text.
+- [ ] **Step 5: Implement.** The existing delivery line shows the new text; no new view. A break or a timeout after a request that carried `allow_native` is `.unknown`; without it, it stays `.interrupted`. `SessionLineDelivery` keeps a second per-session guard for native lines beside `delivering`; a line takes it only when the host announces `native_line`. The host already keeps two pastes apart, so a native line that falls back to the paste is safe beside another one. A held line's retry takes the guard of its own kind too. `WatchmanJournalCopy.outcome` checks `unknown` and `held` right after `no_session`.
 - [ ] **Step 6: Run** `make test-swift FILTER='SessionHost|SessionLineDelivery|TerminalCenter|SessionControl|WatchmanCorrect|WatchmanJournal|OwnerAsks|SpecReview|Workchat|Review'`, `make mobile-test MOBILE_FILTER=AskFormTests`, `make lint-swift`. Expected: PASS.
 - [ ] **Step 7: Commit** `feat(desktop,mobile): ask and review lines go native, with an "unknown" result (#3436)`.
 
