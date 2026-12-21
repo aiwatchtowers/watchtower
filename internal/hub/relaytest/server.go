@@ -172,6 +172,8 @@ type Server struct {
 	paying   map[string]bool               // phone → paying; a phone not here pays
 	pushFail map[string]pushFailure        // phone → APNs refusal in its slot holder
 	expired  map[string]time.Time          // phone → when SetPaying(false) ended its payment
+	deleted  map[string]bool               // phone → its account was deleted (delete_account)
+	holds    map[string]*hold              // op → the gate its requests wait at (Hold)
 	nextSlot int
 
 	vouches     map[string]map[string]time.Time // phone → hub → when its pending vouch expires
@@ -222,7 +224,7 @@ func start(t testing.TB, inMemory bool) *Server {
 		blobs: map[string][]byte{}, attZone: map[string]string{},
 		pageLimit: 500, ready: make(chan struct{}), opSeen: make(chan struct{}),
 		kinds: map[string]relayv1.DeviceKind{}, pairings: map[string]pairing{},
-		slots: map[string][]string{}, paying: map[string]bool{}, pushFail: map[string]pushFailure{}, expired: map[string]time.Time{}, conns: map[string]*conn{}, pending: map[string][]frame{},
+		slots: map[string][]string{}, paying: map[string]bool{}, pushFail: map[string]pushFailure{}, expired: map[string]time.Time{}, deleted: map[string]bool{}, holds: map[string]*hold{}, conns: map[string]*conn{}, pending: map[string][]frame{},
 		vouches: map[string]map[string]time.Time{}, vouchNonces: map[string]string{}, now: time.Now, dropAfter: map[string]int{}, mute: map[string]int{},
 		peers: map[string]*peerZone{}, answers: map[string][]*relayv1.Response{},
 	}
@@ -538,6 +540,11 @@ func (s *Server) DropSockets() {
 // phone's device id} to every hub the phone holds in a slot.
 func (s *Server) SetPaying(phone string, paying bool) {
 	s.mu.Lock()
+	s.setPayingLocked(phone, paying)
+	s.mu.Unlock()
+}
+
+func (s *Server) setPayingLocked(phone string, paying bool) {
 	was := s.pays(phone)
 	s.paying[phone] = paying
 	if paying {
@@ -550,7 +557,79 @@ func (s *Server) SetPaying(phone string, paying bool) {
 			s.controlLocked(mac, relayv1.ControlKind_CONTROL_KIND_ENTITLEMENT_EXPIRED, phone)
 		}
 	}
+}
+
+// hold is the gate Hold puts in front of an op.
+type hold struct {
+	open   chan struct{}
+	parked chan struct{} // closed when the first request parks
+	once   sync.Once
+}
+
+// Hold makes every request of op (over HTTPS or the WebSocket) wait before
+// it is served, until the returned release runs; Parked says when the first
+// one waits. A test that has to do something between a hub's request and its
+// answer uses it. No clock moves meanwhile: a waiting request is parked on
+// a channel. One Hold of an op at a time: a second panics.
+func (s *Server) Hold(op string) (release func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.holds[op] != nil {
+		panic("relaytest: Hold(" + op + ") while a Hold of it is active; release the first")
+	}
+	h := &hold{open: make(chan struct{}), parked: make(chan struct{})}
+	s.holds[op] = h
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.holds[op] == h {
+			delete(s.holds, op)
+			close(h.open)
+		}
+	}
+}
+
+// Parked is closed once a request of op waits at the active Hold's gate. It
+// needs no clock, so a test waits on it with a select that also has a
+// deadline. No Hold of op active: nil (blocks forever).
+func (s *Server) Parked(op string) <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if h := s.holds[op]; h != nil {
+		return h.parked
+	}
+	return nil
+}
+
+// waitHold parks the caller at op's gate while one stands; s.mu is not held.
+func (s *Server) waitHold(op string) {
+	s.mu.Lock()
+	h := s.holds[op]
 	s.mu.Unlock()
+	if h == nil {
+		return
+	}
+	h.once.Do(func() { close(h.parked) })
+	<-h.open
+}
+
+// AccountStateOf is the account state the relay answers device now.
+func (s *Server) AccountStateOf(device string) *relayv1.AccountState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.accountState(device)
+}
+
+// EndReadWindow ends the 7 days after phone's account was deleted (erase
+// step 6): its slots go and each hub that held it gets Control{SLOT_REMOVED,
+// detail: phone}, as RemoveSlot sends it. A hub left in no slot is unvouched.
+func (s *Server) EndReadWindow(phone string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, mac := range s.slots[phone] {
+		s.controlLocked(mac, relayv1.ControlKind_CONTROL_KIND_SLOT_REMOVED, phone)
+	}
+	delete(s.slots, phone)
 }
 
 // pushFailure is a phone's APNs refusal as the account state carries it.
@@ -680,6 +759,7 @@ func (s *Server) serveOp(w http.ResponseWriter, r *http.Request) {
 	if tok, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); found {
 		caller = deviceOfToken(tok)
 	}
+	s.waitHold(OpName(&req))
 	s.mu.Lock()
 	s.noteRequestLocked(OpName(&req), &req, body)
 	resp := s.answerLocked(caller, &req, len(body))
@@ -735,7 +815,12 @@ func (s *Server) handle(caller string, req *relayv1.Request) *relayv1.Response {
 	if s.isHub(caller) && !s.vouched(caller) && !unvouchedAllowed(req) {
 		return errResp(relayv1.ErrorCode_ERROR_CODE_HUB_NOT_VOUCHED)
 	}
+	if s.answersAccountDeleted(caller, req) {
+		return errResp(relayv1.ErrorCode_ERROR_CODE_ACCOUNT_DELETED)
+	}
 	switch op := req.GetOp().(type) {
+	case *relayv1.Request_DeleteAccount:
+		return s.deleteAccount(caller)
 	case *relayv1.Request_Challenge:
 		nonce := []byte("nonce")
 		if op.Challenge.GetPurpose() == relayv1.ChallengePurpose_CHALLENGE_PURPOSE_VOUCH {
@@ -852,6 +937,36 @@ func (s *Server) handle(caller string, req *relayv1.Request) *relayv1.Response {
 	default:
 		return errResp(relayv1.ErrorCode_ERROR_CODE_UNSPECIFIED)
 	}
+}
+
+// answersAccountDeleted: req comes from a deleted phone (any op, a repeat of
+// delete_account included), or is the login challenge or the register of one.
+func (s *Server) answersAccountDeleted(caller string, req *relayv1.Request) bool {
+	switch op := req.GetOp().(type) {
+	case *relayv1.Request_Challenge:
+		if op.Challenge.GetPurpose() == relayv1.ChallengePurpose_CHALLENGE_PURPOSE_LOGIN && s.deleted[op.Challenge.GetDeviceId()] {
+			return true
+		}
+	case *relayv1.Request_Register:
+		if s.deleted[client.DeviceID(op.Register.GetAuthPub())] {
+			return true
+		}
+	}
+	return s.deleted[caller]
+}
+
+// deleteAccount is a phone's delete_account: its account stops paying (every
+// hub holding it gets ENTITLEMENT_EXPIRED, as at a subscription end), its
+// slots stay until EndReadWindow, and every later op of it answers
+// ACCOUNT_DELETED, a repeat of it too (answersAccountDeleted). A Mac or a hub
+// gets FORBIDDEN and nothing changes.
+func (s *Server) deleteAccount(caller string) *relayv1.Response {
+	if s.kinds[caller] != relayv1.DeviceKind_DEVICE_KIND_PHONE {
+		return errResp(relayv1.ErrorCode_ERROR_CODE_FORBIDDEN)
+	}
+	s.deleted[caller] = true
+	s.setPayingLocked(caller, false)
+	return ok()
 }
 
 // accountState is a phone's (its hubs and entitlement) or a hub's (the
@@ -1054,9 +1169,10 @@ func unvouchedAllowed(req *relayv1.Request) bool {
 	switch op := req.GetOp().(type) {
 	case *relayv1.Request_Challenge, *relayv1.Request_Register, *relayv1.Request_Login,
 		*relayv1.Request_GetAccountState, *relayv1.Request_Subscribe, *relayv1.Request_ClosePairing,
-		*relayv1.Request_VouchHub, *relayv1.Request_DeletePeerZone:
+		*relayv1.Request_VouchHub, *relayv1.Request_DeletePeerZone, *relayv1.Request_DeleteAccount:
 		// delete_peer_zone: the creator frees its peer zone even after its
-		// slot went away.
+		// slot went away. delete_account: the worker refuses a hub FORBIDDEN, not
+		// HUB_NOT_VOUCHED.
 		return true
 	case *relayv1.Request_Save:
 		if len(op.Save.GetItems()) == 0 {
@@ -1504,6 +1620,7 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 		}
 		req := fr.GetRequest()
 		op := OpName(req)
+		s.waitHold(op)
 		s.mu.Lock()
 		s.noteRequestLocked("ws:"+op, req, b)
 		var answer *relayv1.Response
