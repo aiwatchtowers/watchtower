@@ -111,20 +111,19 @@ final class RelayPushRegistrar {
               let environment, hasIdentity(), !registrationBlocked() else { return }
         let started = generation
         sending = Task {
-            // Asked again as the send starts: a marker written, a wipe or a reset since it was queued sends nothing.
-            guard started == generation, hasIdentity(), !registrationBlocked() else {
-                sending = nil
-                return
-            }
-            do {
-                try await send(token, environment)
-                if started == generation {
-                    sentToken = token
-                    state = .sent(tokenHash: Self.hash(token))
+            // Asked again as the send starts: a marker written, a wipe or a reset since it was queued sends nothing,
+            // and an event that came meanwhile is retried below as after a send.
+            if started == generation, hasIdentity(), !registrationBlocked() {
+                do {
+                    try await send(token, environment)
+                    if started == generation {
+                        sentToken = token
+                        state = .sent(tokenHash: Self.hash(token))
+                    }
+                } catch {
+                    if started == generation { state = .failed }
+                    Self.logger.error("\(Self.failureLog(error), privacy: .public)")
                 }
-            } catch {
-                if started == generation { state = .failed }
-                Self.logger.error("\(Self.failureLog(error), privacy: .public)")
             }
             sending = nil
             // A token that changed during the send, or an event that landed in it; else a failure waits for the next event.

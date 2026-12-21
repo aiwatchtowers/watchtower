@@ -235,6 +235,7 @@ final class HostedRelaySessionTests: HostedRelayScenarioCase {
     }
 
     /// A session built after a reset dials only once the old session's end finished: the device never has both sockets.
+    /// The attach does not wait for it (the caller's HTTPS work goes on).
     func testASessionAfterAnEndedOneDialsOnlyOnceItEnded() async throws {
         let (phone, tally, _) = try await paired(macs: [])
         let (ended, endedSink) = AsyncStream<Void>.makeStream()
@@ -242,15 +243,89 @@ final class HostedRelaySessionTests: HostedRelayScenarioCase {
         let session = HostedRelaySession(client: phone, after: previous)
         let owner = Probe()
         probes.append((session, owner))
-        let attach = Task { await session.attach(owner: ObjectIdentifier(owner), zones: []) { owner.record($0) } }
+        let attached = OSAllocatedUnfairLock(initialState: false)
+        Task {
+            await session.attach(owner: ObjectIdentifier(owner), zones: []) { owner.record($0) }
+            attached.withLock { $0 = true }
+        }
 
+        let returned = await settle("the attach returned while the old session ends") { attached.withLock { $0 } }
+        XCTAssertTrue(returned)
         for _ in 0..<1_000 { await Task.yield() }
         XCTAssertEqual(tally.dials, 0, "no dial while the old session is ending")
 
         endedSink.finish()
-        await attach.value
         await waitUntilLive(session)
         XCTAssertEqual(tally.dials, 1)
+    }
+
+    /// `end()` while a detach's close is held returns only after that close finished.
+    func testEndWaitsForACloseInFlight() async throws {
+        let closes = CloseGate()
+        let (phone, _, _) = try await paired(macs: [], closeGate: closes)
+        let session = HostedRelaySession(client: phone)
+        let owner = Probe()
+        await session.attach(owner: ObjectIdentifier(owner), zones: []) { owner.record($0) }
+        await waitUntilLive(session)
+        closes.hold()
+        let detach = Task { await session.detach(owner: ObjectIdentifier(owner)) }
+        await settle("the detach's close is held") { closes.waiting == 1 }
+
+        let ended = OSAllocatedUnfairLock(initialState: false)
+        let end = Task {
+            await session.end()
+            ended.withLock { $0 = true }
+        }
+        for _ in 0..<1_000 { await Task.yield() }
+        XCTAssertFalse(ended.withLock { $0 }, "end returned while the old socket was still closing")
+
+        closes.release()
+        await end.value
+        await detach.value
+        XCTAssertGreaterThanOrEqual(closes.closed, 1, "the held close finished before end returned")
+    }
+
+    /// `end()` while a dial is pending returns only after it: the dial sees the end and no socket opens after it.
+    func testEndWaitsForADialInFlight() async throws {
+        let (phone, tally, _) = try await paired(macs: [])
+        let (ended, endedSink) = AsyncStream<Void>.makeStream()
+        let previous = Task { for await _ in ended {} }
+        let session = HostedRelaySession(client: phone, after: previous)
+        let owner = Probe()
+        await session.attach(owner: ObjectIdentifier(owner), zones: []) { owner.record($0) }
+
+        let done = OSAllocatedUnfairLock(initialState: false)
+        let end = Task {
+            await session.end()
+            done.withLock { $0 = true }
+        }
+        for _ in 0..<1_000 { await Task.yield() }
+        XCTAssertFalse(done.withLock { $0 }, "end returned with the dial still pending")
+
+        endedSink.finish()
+        await end.value
+        for _ in 0..<1_000 { await Task.yield() }
+        XCTAssertEqual(tally.dials, 0)
+        let connection = await session.connection
+        XCTAssertNil(connection)
+    }
+
+    /// An end racing a first attach, at every point of the attach: once `end()` returned no socket dials or stays.
+    func testNoSocketOutlivesAnEndRacingTheFirstDial() async throws {
+        let (phone, tally, _) = try await paired(macs: [])
+        for turns in 0..<40 {
+            let session = HostedRelaySession(client: phone)
+            let owner = Probe()
+            let attach = Task { await session.attach(owner: ObjectIdentifier(owner), zones: []) { owner.record($0) } }
+            for _ in 0..<turns { await Task.yield() }
+            await session.end()
+            let dials = tally.dials
+            await attach.value
+            for _ in 0..<200 { await Task.yield() }
+            XCTAssertEqual(tally.dials, dials, "a dial after end, at \(turns) turns")
+            let connection = await session.connection
+            XCTAssertNil(connection, "at \(turns) turns")
+        }
     }
 
     func testAReconnectResubscribesTheUnion() async throws {
@@ -893,11 +968,77 @@ final class HostedRelaySessionTests: HostedRelayScenarioCase {
         let tally: SocketTally
 
         var gate: DialGate?
+        var closeGate: CloseGate?
 
         func dial(_ url: URL, headers: [String: String]) async throws -> any RelaySocket {
             tally.dialed()
             try await gate?.pass()
-            return try await base.dial(url, headers: headers)
+            let socket = try await base.dial(url, headers: headers)
+            guard let closeGate else { return socket }
+            return GatedCloseSocket(base: socket, gate: closeGate)
+        }
+    }
+
+    /// Holds socket closes while `hold()` is on, until `release()`; counts the closes that finished.
+    final class CloseGate: Sendable {
+        private struct State {
+            var holding = false
+            var waiting: [CheckedContinuation<Void, Never>] = []
+            var closed = 0
+        }
+
+        private let state = OSAllocatedUnfairLock(initialState: State())
+
+        var waiting: Int {
+            state.withLock { $0.waiting.count }
+        }
+
+        var closed: Int {
+            state.withLock { $0.closed }
+        }
+
+        func hold() {
+            state.withLock { $0.holding = true }
+        }
+
+        func release() {
+            let all = state.withLock { state in
+                state.holding = false
+                defer { state.waiting = [] }
+                return state.waiting
+            }
+            for waiter in all { waiter.resume() }
+        }
+
+        func pass() async {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let now = state.withLock { state in
+                    guard state.holding else { return true }
+                    state.waiting.append(continuation)
+                    return false
+                }
+                if now { continuation.resume() }
+            }
+        }
+
+        func finished() {
+            state.withLock { $0.closed += 1 }
+        }
+    }
+
+    /// A socket whose close waits at `gate` first.
+    struct GatedCloseSocket: RelaySocket {
+        let base: any RelaySocket
+        let gate: CloseGate
+
+        func send(_ data: Data) async throws { try await base.send(data) }
+        func receive() async throws -> RelaySocketMessage { try await base.receive() }
+        func ping() async throws { try await base.ping() }
+
+        func close(code: Int) async {
+            await gate.pass()
+            await base.close(code: code)
+            gate.finished()
         }
     }
 
@@ -944,6 +1085,7 @@ final class HostedRelaySessionTests: HostedRelayScenarioCase {
         macs seeds: [UInt8],
         wrapHTTP: ((any RelayHTTP) -> any RelayHTTP)? = nil,
         gate: DialGate? = nil,
+        closeGate: CloseGate? = nil,
         socketLog: StandOpLog? = nil
     ) async throws -> (HostedRelayClient, SocketTally, [HostedRelayClient]) {
         let tally = SocketTally()
@@ -957,7 +1099,7 @@ final class HostedRelaySessionTests: HostedRelayScenarioCase {
             http: wrapHTTP?(backend.http) ?? backend.http,
             sockets: CountingDialer(
                 base: socketLog.map { RecordingRelaySocketDialer(base: backend.sockets, log: $0) } ?? backend.sockets,
-                tally: tally, gate: gate),
+                tally: tally, gate: gate, closeGate: closeGate),
             clock: clock,
             backoff: Self.quickBackoff
         ) { tally.displaced() }

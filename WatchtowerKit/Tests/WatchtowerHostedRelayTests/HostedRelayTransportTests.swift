@@ -1168,6 +1168,33 @@ class HostedRelayTransportTests: HostedRelayScenarioCase {
         XCTAssertEqual(try opNames().filter { $0 == "register" }.count, before, "no register reached the relay")
     }
 
+    /// On a session that replaces one still ending: `start()` runs its HTTPS flush and pull at once, and only the
+    /// socket waits for the old end (#3349).
+    func testStartPullsWhileTheOldSessionEnds() async throws {
+        let (mac, phone) = try await hub()
+        try await macSave(mac, dataZone(mac), "a")
+        let (ended, endedSink) = AsyncStream<Void>.makeStream()
+        let previous = Task { for await _ in ended {} }
+        let store = try TransportStore.inMemory()
+        let transport = try HostedRelayTransport(
+            session: HostedRelaySession(client: phone, after: previous), store: store, macDeviceID: mac.deviceID)
+        transports.append(transport)
+        let started = OSAllocatedUnfairLock(initialState: false)
+        let start = Task {
+            await transport.start()
+            started.withLock { $0 = true }
+        }
+
+        let returned = await settle("start returned while the old session ends") { started.withLock { $0 } }
+        XCTAssertTrue(returned)
+        XCTAssertEqual(try buffered(store, .data).changed.map(\.recordName), ["a"], "pulled over HTTPS")
+        XCTAssertFalse(try opNames().contains("subscribe"), "no socket before the old end")
+
+        endedSink.finish()
+        await start.value
+        await eventually { (try? self.opNames().contains("subscribe")) == true }
+    }
+
     /// A `.retryLater` at `start()` leaves no socket; the first successful pull after the deadline dials it.
     func testARetryLaterAtStartDialsAfterTheDeadline() async throws {
         _ = try requireFake(Self.needsClock)

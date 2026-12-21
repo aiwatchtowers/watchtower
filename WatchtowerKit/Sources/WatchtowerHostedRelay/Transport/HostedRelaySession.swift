@@ -55,6 +55,11 @@ public actor HostedRelaySession {
     private var ended = false
     /// The ending of the session this one replaces: the first dial waits for it, so the old socket is closed first.
     private var previous: Task<Void, Never>?
+    /// The dial in flight (`open`): `end()` waits for it, so a connection made as the session ends is closed first.
+    private var dialing: Task<Void, Never>?
+    /// The socket closes in flight, by connection: `end()` waits for them all, so a close a detach started has
+    /// finished when `end()` returns.
+    private var closing: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var socketReader: Task<Void, Never>?
     private var accountRead: Task<Void, Never>?
     /// The zone set last handed to the connection, and whether a hand-over is in flight.
@@ -170,7 +175,9 @@ public actor HostedRelaySession {
     public func end() async {
         ended = true
         stopOwners(.unreachable)
+        await dialing?.value
         await close()
+        for close in closing.values { await close.value }
     }
 
     /// Subscribes `owner`'s `zones` again: a zone the socket refused (dropped from the union at the refusal) that
@@ -270,10 +277,17 @@ public actor HostedRelaySession {
 
     // MARK: - The socket
 
-    /// Dials with the union; an attach while dialing only adds its zones, handed over after.
+    /// Dials with the union; an attach while dialing only adds its zones, handed over after. Behind the ending of a
+    /// session this one replaces, only the dial waits for it: the caller returns at once (its HTTPS work goes on).
     private func open() async {
         guard !opening else { return }
         opening = true
+        let dial = Task { await self.dial() }
+        dialing = dial
+        if previous == nil { await dial.value }
+    }
+
+    private func dial() async {
         if let previous {
             await previous.value
             self.previous = nil
@@ -285,8 +299,8 @@ public actor HostedRelaySession {
         let zones = union()
         let connection = await client.connect(zones: zones)
         opening = false
-        guard !owners.isEmpty, self.connection == nil else {
-            await connection.close()
+        guard !ended, !owners.isEmpty, self.connection == nil else {
+            await closeTracked(connection)
             return
         }
         self.connection = connection
@@ -309,9 +323,18 @@ public actor HostedRelaySession {
         sentZones = []
         socketState = nil
         waking = nil
-        let connection = connection
+        guard let connection else { return }
         self.connection = nil
-        await connection?.close()
+        await closeTracked(connection)
+    }
+
+    /// Closes `connection`, listed in `closing` until it finished.
+    private func closeTracked(_ connection: HostedRelayConnection) async {
+        let id = ObjectIdentifier(connection)
+        let close = Task { await connection.close() }
+        closing[id] = close
+        await close.value
+        closing[id] = nil
     }
 
     /// Hands the union to the connection until it has the current one; one hand-over at a time,

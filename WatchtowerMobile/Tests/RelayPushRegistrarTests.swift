@@ -256,6 +256,23 @@ final class RelayPushRegistrarTests: XCTestCase {
         XCTAssertEqual(registrar.state, .idle)
     }
 
+    /// A reset and a foreground between the send's queueing and its start: the stale send is skipped, and the event
+    /// that came meanwhile still sends the token for the new identity.
+    func testAnEventWhileASkippedSendWasQueuedStillSends() async {
+        let wire = Wire()
+        let registrar = registrar(wire)
+        registrar.foreground()
+
+        registrar.tokenArrived(token)
+        XCTAssertNotNil(registrar.sending, "queued")
+        registrar.forgetSent()
+        registrar.foreground()
+        await settled(registrar)
+
+        XCTAssertEqual(wire.sent.map(\.token), [tokenHex])
+        XCTAssertEqual(registrar.state, .sent(tokenHash: RelayPushRegistrar.hash(tokenHex)))
+    }
+
     // MARK: - A background launch
 
     /// A push launch stays frugal, as the account center's does: nothing goes out until the app is first active.
