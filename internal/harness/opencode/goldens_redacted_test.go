@@ -3,7 +3,6 @@ package opencode
 import (
 	"io/fs"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -26,12 +25,17 @@ var redactionRules = []struct {
 var emailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+\.)+[A-Za-z]{2,}`)
 
 func TestOpenCodeGoldensRedacted(t *testing.T) {
-	root := "testdata"
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	root, err := os.OpenRoot("testdata")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	files := root.FS()
+	err = fs.WalkDir(files, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		b, err := os.ReadFile(path)
+		b, err := fs.ReadFile(files, path)
 		if err != nil {
 			return err
 		}
@@ -52,7 +56,7 @@ func TestOpenCodeGoldensRedacted(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	v, err := os.ReadFile(filepath.Join(root, "l0", "VERSION"))
+	v, err := fs.ReadFile(files, "l0/VERSION")
 	if err != nil {
 		t.Fatalf("testdata/l0/VERSION: %v", err)
 	}

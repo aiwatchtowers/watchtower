@@ -86,7 +86,7 @@ final class AgentAnalyticsPaneTests: XCTestCase {
 
     func testNotMeasuredCaptionForCodexBlocks() throws {
         let caption = AgentAnalyticsCodexShare.notMeasuredLine
-        XCTAssertEqual(caption, "Not measured for Codex sessions.")
+        XCTAssertEqual(caption, "Not measured for Codex and OpenCode sessions.")
 
         // Claude Code and Codex: Context and Skills keep their findings and
         // add the caption; Trouble (which codex fills) has none.

@@ -113,6 +113,6 @@ final class AgentRegistryPrimaryTests: XCTestCase {
         XCTAssertNil(snapshot.row("gemini"))
         snapshot.rows.removeAll { $0.id == "codex" }
         XCTAssertNil(snapshot.row("codex"), "the index follows the rows")
-        XCTAssertEqual(snapshot.sessionRows.map(\.id), ["claude", "sample-agent"])
+        XCTAssertEqual(snapshot.sessionRows.map(\.id), ["claude", "opencode", "sample-agent"])
     }
 }

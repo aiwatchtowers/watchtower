@@ -4,8 +4,10 @@ import XCTest
 final class OnboardingAgentChoiceTests: XCTestCase {
     private typealias Choice = OnboardingAgentChoice
 
-    private func choice(_ claude: Choice.Status, _ codex: Choice.Status, configured: String? = nil) -> Choice {
-        var choice = Choice(statuses: [.claude: claude, .codex: codex])
+    private func choice(
+        _ claude: Choice.Status, _ codex: Choice.Status, opencode: Choice.Status = .notInstalled, configured: String? = nil
+    ) -> Choice {
+        var choice = Choice(statuses: [.claude: claude, .codex: codex, .opencode: opencode])
         choice.applyDefault(configured: configured)
         return choice
     }
@@ -357,7 +359,7 @@ final class OnboardingAgentChoiceTests: XCTestCase {
     }
 
     func testPolicyForbidsBoth() {
-        let both = choice(.forbidden, .forbidden)
+        let both = choice(.forbidden, .forbidden, opencode: .forbidden)
         XCTAssertNil(both.selected)
         XCTAssertFalse(both.canContinue)
         XCTAssertFalse(both.noneInstalled)

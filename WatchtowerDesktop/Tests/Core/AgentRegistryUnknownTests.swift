@@ -49,8 +49,8 @@ final class AgentRegistryUnknownTests: XCTestCase {
     func testTheRefusalListsTheRegistrysKinds() {
         XCTAssertEqual(
             AgentKind.unsupportedRefusal("gemini"),
-            "agent kind \"gemini\" is not supported by this version (claude or codex)"
+            "agent kind \"gemini\" is not supported by this version (claude, codex or opencode)"
         )
-        XCTAssertEqual(AgentKind.sqlKinds, "('claude','codex')")
+        XCTAssertEqual(AgentKind.sqlKinds, "('claude','codex','opencode')")
     }
 }
