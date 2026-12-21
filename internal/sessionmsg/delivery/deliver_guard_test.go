@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -148,4 +149,54 @@ func TestProj23_ReleasedPromptDeliversOnNextTry(t *testing.T) {
 	for _, r := range got {
 		assert.True(t, r.HoldIfPromptText, "every try asks the host to hold over text")
 	}
+}
+
+// A message held over text in the prompt writes nothing while it waits: every
+// commit makes the hub re-read the phone's database slices (#3434). It goes
+// once the text is gone, and an unreadable prompt leaves the hold to Deliver.
+func TestHeldOverPromptTextWritesNothing(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+	w.port.setRun(to, runStart, true)
+	w.port.prompt = func(context.Context) (bool, bool, error) { return true, true, nil }
+	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+	_, err := w.d.ExecContext(t.Context(), `CREATE TEMP TABLE writes (id INTEGER);
+		CREATE TEMP TRIGGER count_writes AFTER UPDATE ON main.session_messages BEGIN INSERT INTO writes VALUES (NEW.id); END`)
+	require.NoError(t, err)
+	writes := func() (n int) {
+		require.NoError(t, w.d.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM temp.writes`).Scan(&n))
+		return n
+	}
+
+	for range 5 {
+		w.del.Tick(t.Context())
+	}
+	assert.Zero(t, writes(), "waiting writes nothing")
+	assert.Empty(t, w.port.deliveries())
+	assert.Equal(t, "queued", w.row(t, id).state)
+
+	w.port.prompt = func(context.Context) (bool, bool, error) { return false, false, context.DeadlineExceeded }
+	w.port.outcomes = []handlers.DeliverResult{{Outcome: handlers.DeliverHeld, Reason: sessionhost.HeldPromptHasText}}
+	w.del.Tick(t.Context())
+	require.Len(t, w.port.deliveries(), 1, "an unknown prompt is left to the host")
+	assert.Equal(t, "queued", w.row(t, id).state)
+
+	w.port.prompt = func(context.Context) (bool, bool, error) { return false, true, nil }
+	w.del.Tick(t.Context())
+	assert.Equal(t, "delivered", w.row(t, id).state)
+	assert.Len(t, w.port.deliveries(), 2)
+}
+
+// A row held only by the read of the prompt still expires, naming the prompt.
+func TestHeldByThePromptReadExpiresAsPromptNotCleared(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+	w.port.setRun(to, runStart, true)
+	w.port.prompt = func(context.Context) (bool, bool, error) { return true, true, nil }
+	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+	w.del.Tick(t.Context())
+	w.now = sentAt.Add(HeldLifetime + time.Minute)
+	w.del.Tick(t.Context())
+	assert.Equal(t, row{state: "failed", reason: sessionmsg.ReasonPromptNotCleared}, w.row(t, id))
+	assert.Empty(t, w.port.deliveries())
 }
