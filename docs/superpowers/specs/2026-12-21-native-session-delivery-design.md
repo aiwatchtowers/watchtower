@@ -1,6 +1,6 @@
 # Native delivery into a running agent session
 
-Status: draft for owner review. Target #3436.
+Status: approved (ask #2876). Target #3436.
 
 ## Intent
 

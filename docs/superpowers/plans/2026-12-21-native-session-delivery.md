@@ -1,0 +1,415 @@
+# Native Session Delivery Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Watchtower's own lines (agent messages, ask answers, review and service lines) reach a running Claude or Codex session through the harness's own input channel, so a draft in the prompt neither blocks them nor is touched.
+
+**Architecture:** The session host owns the route. A SessionStart hook registers the run's channel in the host's memory; `Deliver` with `allow_native` tries that channel first and falls back to today's paste only when no byte of the line was written. Claude uses its messaging socket and is confirmed from the transcript; Codex runs behind `workbench codex-run`, which starts an app-server, and is confirmed by the turn id.
+
+**Tech Stack:** Go 1.26 (`internal/sessionhost`, `internal/sessionstart`, `internal/sessionmsg/delivery`, `internal/askanswer`, `cmd`), `github.com/coder/websocket` (already a direct dependency), SwiftUI (WatchtowerDesktop, WatchtowerMobile).
+
+**Spec:** `docs/superpowers/specs/2026-12-21-native-session-delivery-design.md` (approved, ask #2876). P1–P28 below are its promise numbers; the exact message texts are in its section 6 "Texts".
+
+## Global Constraints
+
+- A line is never sent twice. Once a byte of it was written natively, it is never pasted and never sent again.
+- Limits: hook registration 1 s; wait for another native send 5 s; caller's re-check 5 s (`CheckTimeout`); Claude confirmation 15 s; Codex answer 10 s; the paste starts at most 10 s after the request came; longest native delivery 25 s; app limit 30 s with `allow_native`, 15 s without; `codex-run` waits 10 s for the socket and 2 s for its children.
+- `WATCHTOWER_RUN_TOKEN` and Claude's messaging token never reach a database, file, log line or error text.
+- Native: agent messages, finished and failure lines, "Ask #N answered", review rounds, spec-review lines. Everything else, and any kind nobody listed, is a paste.
+- No migration, no new setting, no new screen.
+- No guard test is weakened, renamed or split; the spec's "Guard tests" table says which test needs what.
+- Tests never wait on the wall clock: `testing/synctest` with `net.Pipe`, or the host's test seams. A test that starts a process kills its group and reaps it in `t.Cleanup`. Test packages that make git repositories call `gittest.DisableBackgroundGit()`.
+- Fixtures are redacted: no real ids, paths, names or tokens.
+- A task runs only its own packages (`go test ./internal/<pkg>`, `make test-swift FILTER=…`) and `make lint-diff`; Swift tasks also `make lint-swift`. The full gate runs once, before the PR.
+
+## Found while planning
+
+Codex does not put its socket at the path given to `--listen`. It makes that path a **symlink** to a socket in its own per-user 0700 folder (`codex-daemon-<uid>` in the system temp folder), and leaves both behind when it is killed. The spec's `lstat` rule would refuse such a path. So, for Codex only:
+
+- the host resolves the link once per connection, then checks the **resolved** path with `lstat` (a socket, owned by the same user) and dials the resolved path. For Claude a symlink is still refused;
+- `codex-run` resolves the link as soon as the socket accepts, and removes both the link and that socket at the end. It does not touch Codex's `.lock` files;
+- the sandbox check (P15) is made against both paths.
+
+## Review Focus
+
+- A `codex` too old for `app-server --listen unix://`, or an owner's own flag before `resume`: the session still opens as plain Codex, with the same arguments — tests in Task 5.
+- App-server events larger than the WebSocket library's default 32 KiB read limit arrive before the answer to `turn/start`: the send still ends confirmed — test in Task 3.
+- The transcript's last record is half written when the host reads it, or the line holds quotes, line breaks or non-ASCII text: it is still matched, once complete — test in Task 2.
+- An identical line was sent earlier in the same transcript: the old record does not confirm the new send — test in Task 2.
+- A held `native_busy` or `native_slow` reaches a caller that knows only the old reasons: the line stays queued and is tried again, never dropped — tests in Tasks 6 and 7.
+
+## Execution
+
+- Umbrella: branch `wt/3436` in this worktree. Each task has a branch `wt/3436-t<N>` in its own locked worktree, merged locally after its review. One PR into main at the end.
+- Lanes: 1, 5 and 8 start together. 2 and 3 run in parallel after 1; 4 after 2 and 3; 6 and 7 in parallel after 4; 9 last. 5's live checks need 1's hook registration, so they come after 1 is merged.
+- Branch `fix/held-message-writes` belongs to another session and also changes `internal/sessionmsg/delivery/deliver.go`. Nobody here edits it. Before Task 6 starts, and again before the PR, the umbrella takes in `origin/main`.
+- If Codex fails P13, P15, P21 or P27: P27 alone only closes the connection at the limit (spec section 4). Any of the other three: the `CodexLaunchArgs` step of Task 5 is not merged, Codex stays on the paste, Claude ships, and the owner is asked.
+
+---
+
+### Task 1: Registering a session's channel
+
+**Depends on:** none. **Promises:** P1, P2, P3.
+
+**Files:**
+- Create: `internal/sessionhost/native.go` (route state, registration), `internal/sessionhost/native_register_test.go`
+- Create: `internal/sessionhost/route_dial.go`, `route_dial_test.go`
+- Create: `cmd/workbench_register_route.go`, `cmd/workbench_register_route_test.go`
+- Modify: `internal/sessionhost/frame.go` (frame pair 0x0E / 0x8E, feature), `server.go` (dispatch, `HelloOK`, token at launch), `session.go` (route state, child's environment), `client.go`
+- Modify: `cmd/workbench_brief_session.go` (call it after the ownership decision)
+- Modify: `internal/sessionagent/caps.go`, `claude.go`, `codex.go`, `agent_capabilities.json`, and the Kit's copy `WatchtowerKit/Sources/WatchtowerKit/Resources/agent_capabilities.json`
+
+**Interfaces — produces:**
+
+```go
+// internal/sessionhost
+const RunTokenEnv = "WATCHTOWER_RUN_TOKEN"
+const FeatureNativeLine = "native_line" // announced only from Task 4 on
+type RegisterRouteMsg struct {
+	RunToken   string `json:"run_token"`
+	Kind       string `json:"kind"` // sessionagent route kind
+	Socket     string `json:"socket"`
+	Secret     string `json:"secret,omitempty"`
+	Thread     string `json:"thread,omitempty"`
+	Transcript string `json:"transcript,omitempty"`
+}
+func (c *Client) RegisterRoute(ctx context.Context, m RegisterRouteMsg) error
+
+type nativeResult int // nativeSent, nativeNotSent, nativeUnknown
+type lineRoute interface {
+	Send(ctx context.Context, text string) nativeResult
+}
+type nativeState struct { /* registered address, off reason, turn chan struct{} */ }
+func (s *session) routeAddress() (RegisterRouteMsg, bool) // under s.mu
+func dialOwnSocket(ctx context.Context, path string, uid int, resolveLink bool) (net.Conn, error)
+
+// internal/sessionagent.Caps
+NativeRoute string `json:"native_route"` // "", RouteClaudeSocket = "claude_socket", RouteCodexAppServer = "codex_appserver"
+
+// cmd
+func registerRoute(ctx context.Context, agent string, ev hookEvent, getenv func(string) string) error
+```
+
+`RegisterRouteMsg` has `String` and `GoString` methods that print only the kind. The host never answers with a token in its error text: the refusals are the codes `unknown_run`, `bad_route`.
+
+- [ ] **Step 1: Host tests, failing.** In `native_register_test.go`, against an in-memory host with a stub child:
+  - `TestLaunchGivesEachRunItsOwnToken`: the child's environment has 64 hex characters in `WATCHTOWER_RUN_TOKEN`; two runs of one row differ; `List` and `SessionInfo` do not carry it.
+  - `TestRegisterRouteFindsTheRunByToken`: the right token stores the address on that session only.
+  - `TestRegisterRouteRefusesAnOldToken`: after a relaunch of the row, the first run's token gives `unknown_run` and the second run has no address.
+  - `TestRegisterRouteReplacesTheAddress`: the second registration of one run replaces socket, secret and transcript together (P1, `/clear`).
+  - `TestDialOwnSocket` table: an own socket connects; a regular file, a symlink with `resolveLink` false, another owner's uid and a missing path fail before any dial; a symlink to an own socket with `resolveLink` true connects.
+  - `TestRegisterRouteNeverLeaksSecrets`: a marker secret and token are absent from every `Logf` line, every error of the client and `fmt.Sprintf("%v %+v %#v", msg)` (P2).
+- [ ] **Step 2: Run** `go test ./internal/sessionhost -run 'RegisterRoute|OwnToken|DialOwnSocket'`. Expected: does not compile.
+- [ ] **Step 3: Implement** the frame, the token (`crypto/rand`, 32 bytes, hex, compared with `subtle.ConstantTimeCompare`) and the state. An `Env` entry of that name in the launch request is replaced. Run again: PASS.
+- [ ] **Step 4: Hook tests, failing.** In `workbench_register_route_test.go`, with a database, a fake host and the existing hook helpers:
+  - `TestHookRegistersOwnConversation` for startup, `/clear`, compaction and resume; Codex sends its `session_id` as `thread` and `WATCHTOWER_CODEX_SOCKET` as `socket`.
+  - `TestHookOfANestedRunDoesNotRegister`: a foreign conversation id inherits the token and sends nothing (P1).
+  - `TestHookWithoutAChannelDoesNotDial`: no socket variable, or no run token.
+  - `TestBriefPrintsWhenHostIsAbsent` and `TestBriefPrintsWhenHostDoesNotAnswer`: the brief is byte-equal to the one without registration; the second uses `synctest` and asserts that exactly 1 s passed (P3).
+  - `TestRegisterFailureWritesNoSecret`: the hook's stderr, log and every text column of the database do not hold the marker (P2).
+- [ ] **Step 5: Implement `registerRoute`.** It dials `sessionhost.DefaultSocket()` and never starts a host. A host older than this change set no run token, so the hook does not dial it. One context of 1 s covers dial, Hello and answer. It runs after `planSessionStart` / `planCodexSessionStart` decided that the event is the row's own conversation; a compaction returns early there today, so compare the event's id with the row's stored id for it. Failures log one code.
+- [ ] **Step 6: Caps.** Add `NativeRoute` to both adapters and both JSON files. Run `go test ./internal/sessionagent ./internal/sessionhost ./cmd -run 'SessionAgent|RegisterRoute|OwnToken|Hook|Brief'` and `make kit-test FILTER=AgentSessionCapabilitiesTests`. Expected: PASS.
+- [ ] **Step 7: Commit** `feat(sessionhost): register a run's own input channel (#3436)`.
+
+---
+
+### Task 2: Claude route
+
+**Depends on:** 1. **Promises:** P4, P5 (the route's half).
+
+**Files:**
+- Create: `internal/sessionhost/route_claude.go`, `route_claude_test.go`
+- Create: `internal/sessionhost/testdata/claude_native/{enqueue,idle_user,queued_command}.jsonl`
+
+**Interfaces:**
+- Consumes: `lineRoute`, `nativeResult`, `RegisterRouteMsg`, `dialOwnSocket` (Task 1).
+- Produces:
+
+```go
+type claudeRoute struct {
+	address func() (RegisterRouteMsg, bool) // read again during the wait: /clear moves the transcript
+	dial    func(ctx context.Context, path string) (net.Conn, error)
+	pending *claudePending // the one unconfirmed line
+}
+type claudePending struct {
+	text, transcript string
+	offset           int64
+}
+func (r *claudeRoute) Send(ctx context.Context, text string) nativeResult
+func (r *claudeRoute) LateConfirmed() bool // one look at the transcript for the pending line
+func claudeConfirms(record []byte, text string) bool
+```
+
+- [ ] **Step 1: Confirmation tests, failing.** The three fixtures are records recorded in the probes, redacted.
+  - `TestClaudeConfirms`: each form confirms its own line (P4); a `user` record with `isMeta` and no peer `origin`, an owner's prompt with the same text, a `dequeue` operation and a different line do not.
+  - `TestClaudeConfirmsAwkwardText`: line breaks, quotes, `</`, emoji and Cyrillic, compared after JSON decoding.
+- [ ] **Step 2: `Send` tests, failing**, in `synctest` with `net.Pipe` and a temporary transcript:
+  - `TestClaudeSendWritesAuthThenUser`: exactly the two JSON lines of the spec's section 3.
+  - `TestClaudeSendIsUnknownAfter15s`: the socket swallows the line; `nativeUnknown` at 15 s, one line written (P5).
+  - `TestClaudeSendNotSent`: dial refused; the peer closes after `auth`. In both, no byte of the line was written.
+  - `TestClaudeSendPartialWriteIsUnknown`: the connection breaks inside the user line.
+  - `TestClaudeSendIgnoresOlderRecords`: an equal record before the offset does not confirm.
+  - `TestClaudeSendWaitsForACompleteRecord`: half a record, then the rest.
+  - `TestClaudeSendFollowsClear`: the address moves to a new transcript during the wait; a record at its start confirms.
+  - `TestClaudeLateConfirmed`: false before the record, true after it, and then no line is pending.
+- [ ] **Step 3: Implement.** After `auth`, wait 200 ms for a close by the peer before the user line. Poll the transcript every 200 ms. Read at most 8 MiB from the offset; more than that, a missing file or a file shorter than the offset does not confirm. The transcript path must be absolute.
+- [ ] **Step 4: Run** `go test -race ./internal/sessionhost -run Claude`. Expected: PASS.
+- [ ] **Step 5: Commit** `feat(sessionhost): Claude's own socket as a line route (#3436)`.
+
+---
+
+### Task 3: Codex route
+
+**Depends on:** 1. **Promises:** P6.
+
+**Files:**
+- Create: `internal/sessionhost/route_codex.go`, `route_codex_test.go`
+
+**Interfaces:**
+- Consumes: `lineRoute`, `nativeResult`, `RegisterRouteMsg`, `dialOwnSocket` with `resolveLink` true (Task 1).
+- Produces:
+
+```go
+type codexRoute struct {
+	address func() (RegisterRouteMsg, bool)
+	dial    func(ctx context.Context, path string) (net.Conn, error)
+	late    func()        // called once when a late answer arrives
+	runDone <-chan struct{} // closes the kept connection
+}
+func (r *codexRoute) Send(ctx context.Context, text string) nativeResult
+```
+
+The wire is JSON-RPC in WebSocket text frames over the unix socket: URI `ws://localhost/`, compression off, `initialize` (`clientInfo.name` = `watchtower`, `capabilities.experimentalApi` = true), the notification `initialized`, then `turn/start` with `threadId`, a random `clientUserMessageId` and `input: [{"type":"text","text":…}]`.
+
+- [ ] **Step 1: Tests, failing**, with a fake app-server on `net.Pipe`, in `synctest`:
+  - `TestCodexSendAccepted`: a result with a turn id gives `nativeSent`; the connection is closed; the three requests are as above (P6).
+  - `TestCodexSendRefused`: a JSON-RPC error to `initialize` or to `turn/start`, or a failed dial, gives `nativeNotSent` (P6).
+  - `TestCodexSendClosedAfterRequest`: `nativeUnknown` at once (P6).
+  - `TestCodexSendSkipsForeignTraffic`: notifications of 1 MiB and an approval request come before the answer; the send is confirmed and nothing was written back for the approval.
+  - `TestCodexSendUnknownAfter10sKeepsTheConnection`: `nativeUnknown` at 10 s; a later turn id **or** refusal calls `late` once and closes; a break calls it never; the end of the run closes the connection and leaves no goroutine.
+- [ ] **Step 2: Run** `go test ./internal/sessionhost -run Codex`. Expected: the new tests do not compile.
+- [ ] **Step 3: Implement** with `coder/websocket`, an `http.Client` whose transport dials the given connection, and a read limit of 16 MiB. A frame over it breaks the connection. A failure to write the `turn/start` frame is `nativeUnknown`: the library cannot say how much went out.
+- [ ] **Step 4: Run** `go test -race ./internal/sessionhost -run Codex`. Expected: PASS.
+- [ ] **Step 5: Commit** `feat(sessionhost): the Codex app-server as a line route (#3436)`.
+
+---
+
+### Task 4: `Deliver` in the host
+
+**Depends on:** 2, 3. **Promises:** P5, P7, P8, P9, P10, P11, P22, P24.
+
+**Files:**
+- Modify: `internal/sessionhost/deliver.go`, `native.go`, `frame.go`, `server.go`, `client.go`
+- Create: `internal/sessionhost/deliver_native_test.go`, `internal/sessionhost/testdata/native_limits.json`
+
+**Interfaces — produces:**
+
+```go
+// DeliverReq
+AllowNative bool `json:"allow_native,omitempty"`
+// outcomes and reasons
+const DeliverUnknown = "unknown"
+const HeldNativeBusy = "native_busy"
+const HeldNativeSlow = "native_slow"
+const HostLongestNative = 25 * time.Second
+func (c *Client) Supports(feature string) bool
+```
+
+`native_limits.json` is `{"host_longest_ms": 25000, "app_timeout_ms": 30000}`; Task 7 reads it too. `Client.Deliver` clears `AllowNative` when the host does not announce `native_line`.
+
+- [ ] **Step 1: Order and draft tests, failing**, with a fake `lineRoute` injected through an `Options` seam and a PTY recorder:
+  - `TestNativeDeliverLeavesTheDraft`: `submitted`, zero PTY bytes, also with `HoldIfPromptText` (P7).
+  - `TestProj12_NativeHoldsAtAPermissionDialog`: `held`/`dialog`, the route not called (P8).
+  - `TestNativeNeedsSubmitIf`: `submit_if` false pastes without a Return, the route not called (P24).
+  - `TestNativeRecheckRefusedOrSilentWritesNothing`: `held`, neither route nor PTY written; the silent case ends at 5 s (P24).
+  - `TestNativeWrongRunIsNoSession`, `TestNativeAgentExitAfterWriteIsUnknown`.
+  - `TestNativeWithoutARoutePastes`: every existing paste rule, a draft hold included.
+- [ ] **Step 2: Result and concurrency tests, failing:**
+  - `TestNativeUnknownIsNeverPasted`: `unknown`, zero PTY bytes (P5); the next line goes to the PTY (P10).
+  - `TestNativeNotSentPastes`: the paste asks the caller's check a second time under the same delivery id, and a draft holds it as today.
+  - `TestNativeSlowRefusal`: refused 10 s + 1 ms after the request → `held`/`native_slow`, zero bytes, the next try pastes; refused at 9 s → pasted, done within 20 s (P22).
+  - `TestNativeOneAtATime`: against a blocked route, a second send is `held`/`native_busy` at 5 s, and a paste and owner keys pass at once (P9).
+  - `TestNativeLongestWaysEndInTime`: 5 s turn + 5 s re-check + confirmation at 14 s is `submitted`; the longest way equals `HostLongestNative` and the file's value (P22).
+- [ ] **Step 3: Route-return tests, failing** (P10): `TestReRegistrationKeepsASwitchedOffRouteOff`; `TestLateClaudeRecordTurnsTheRouteOn`; `TestLateCodexAnswerTurnsTheRouteOn`; `TestBrokenCodexConnectionLeavesTheRouteOff`; `TestSlowRefusalLastsUntilRestart` (a late answer does not turn it on). Each asserts that the first line was written once.
+- [ ] **Step 4: Compatibility tests, failing** (P11): `TestClientDropsAllowNativeForAnOldHost`; `TestRequestWithoutAllowNativePastes` with a registered route.
+- [ ] **Step 5: Implement** the order of the spec's section 5, steps 1–7, and announce `FeatureNativeLine`. The text given to the route is `PasteText`'s cleaned text without the paste brackets. The turn is a channel of size 1, so the wait has a deadline; neither `wmu` nor `mu` is held during `Send`. The time since the request is measured when the frame is read.
+- [ ] **Step 6: Run** `go test -race ./internal/sessionhost`. Expected: PASS with every `TestProj12_*`, `TestHoldIfPromptText*` and `TestDeliverHoldsAtAPermissionDialogBeforeAnyByte` unchanged in the diff.
+- [ ] **Step 7: Live check, Claude.** With a host built from the branch on its own socket and a scratch workspace (never the installed app's database): idle with a draft, busy with a draft, a dialog open. Write the results into the task report.
+- [ ] **Step 8: Commit** `feat(sessionhost): deliver through the agent's own channel first (#3436)`.
+
+---
+
+### Task 5: `workbench codex-run`
+
+**Depends on:** none for Steps 1–5; Task 1 for Step 6. **Promises:** P12, P13, P14, P15, P21, P27.
+
+**Files:**
+- Create: `cmd/workbench_codex_run.go`, `cmd/workbench_codex_run_test.go`
+- Create: `internal/codexrun/run.go`, `internal/codexrun/run_test.go`, `internal/codexrun/args.go`, `internal/codexrun/args_test.go`
+- Modify: `internal/sessionhost/paths.go` (export the per-user folder rule), `internal/devpack/codex_hooks.go`, their tests, and the expected values in `codex_hooks_test.go`, `codex_install_test.go`, `cmd` launch tests
+
+**Interfaces — produces:**
+
+```go
+// internal/sessionhost
+func OwnSocketDir() (string, error) // the 0700 folder rule of DefaultSocket, made and tightened
+
+// internal/codexrun
+const SocketEnv = "WATCHTOWER_CODEX_SOCKET"
+type Plan struct{ Codex string; ServerFlags, Screen []string }
+func ParseArgs(args []string) (Plan, bool) // false: run args as plain Codex
+func Run(ctx context.Context, args []string, o Options) (exitCode int)
+
+// internal/devpack.CodexLaunchArgs: Binary = bin, Args = ["workbench","codex-run","--",codex, <flags…>]; PathPrepend stays codex's folder
+```
+
+- [ ] **Step 1: Argument tests, failing.** `TestParseArgs`: leading `-c value` pairs are `ServerFlags`; the screen gets `--remote unix://<socket>`, the update check off, and what follows (`resume <id>`, `-- <prompt>`, both, neither), byte for byte, a prompt that starts with `-` included. Any other flag before `resume` or `--` returns false.
+- [ ] **Step 2: Process tests, failing**, with a stub binary built by the test:
+  - `TestCodexRunFallsBackToPlainCodex`: the app-server exits at once; it never opens its socket (10 s on the `Options` clock). The stub's recorded arguments equal today's, and no app-server is left (P12).
+  - `TestCodexRunPassesArgumentsAndExitCode`: exit code 7, resume and first prompt; only the app-server has the MCP and hook flags and `WATCHTOWER_CODEX_SOCKET` (P14).
+  - `TestCodexRunLeavesNoProcess`: screen exit, SIGHUP and SIGTERM, each with an app-server that ignores SIGHUP and SIGTERM. When `codex-run` has exited both children are reaped, and the link and its target are gone (P13).
+  - `TestCodexRunReportsALostServer`: the app-server dies later; the screen is stopped, one line names the lost server, exit code 1.
+- [ ] **Step 3: Implement.** Both children stay in the caller's process group; only the screen gets the terminal. The app-server's output is discarded except the last 4 KiB in memory; that text is not printed, because it may hold content. Its socket name is `cx-` and 8 random hex characters in `OwnSocketDir()`.
+- [ ] **Step 4: Run** `go test -race ./internal/codexrun` and `go test ./cmd -run CodexRun`. Expected: PASS.
+- [ ] **Step 5: Commit** `feat(cmd): codex-run starts Codex behind its app-server (#3436)`. Nothing uses it yet.
+- [ ] **Step 6: Live checks**, hook trust first, in disposable folders with a branch-built binary, a scratch workspace and an own `CODEX_HOME`. Trust is stored there by our installer; the shared Codex config is not written.
+  - P21: start and resume show no hook question that plain Codex does not show, and the hook registers on both.
+  - P13: kill `codex-run` with SIGKILL; list what is left after 5 s.
+  - P15: a sandboxed command tries to connect to the link and to the resolved socket, in `read-only` and `workspace-write`.
+  - P27: open a second connection, start a turn that needs approval; the screen still shows the dialog and takes the answer.
+  - P14 and memory: one normal start and one resume; the app-server's resident memory.
+
+  Write command, version and result into `docs/features/workbench.md`, without ids or paths. A failure follows "Execution".
+- [ ] **Step 7: Switch the launch, tests first.** Change the expected values, see them fail, then change `CodexLaunchArgs`. Run `go test ./internal/devpack ./internal/sessionagent ./internal/sessionstart` and `go test ./cmd -run 'Codex|LaunchArgs|WorkbenchSession'`. Expected: PASS, with `launch_cases.json` unchanged.
+- [ ] **Step 8: Commit** `feat(devpack): Codex sessions start through codex-run (#3436)`.
+
+---
+
+### Task 6: Go callers
+
+**Depends on:** 4. **Promises:** P16, P17, P23, P25, P26, P28.
+
+**Files:**
+- Modify: `internal/askanswer/answerer.go`, `internal/hub/actions/handlers/ask.go`, `internal/sessionstart/port.go`, `internal/sessionmsg/send.go`, `internal/sessionmsg/delivery/deliver.go`, `wake.go`
+- Test: beside each; new `internal/sessionmsg/delivery/native_test.go`, `internal/sessionstart/port_parallel_test.go`
+
+**Interfaces:**
+- Consumes: `DeliverReq.AllowNative`, `DeliverUnknown` (Task 4).
+- Produces:
+
+```go
+// internal/askanswer
+AllowNative bool            // DeliverRequest; zero = paste
+DeliverUnknown  = "unknown" // Deliver outcome
+DeliveryUnknown = "unknown" // the ask's delivery value, kept and echoed by the hub
+// heldLine.native: set only on the answered-ask path, kept across a hold
+
+// internal/sessionmsg
+func UnconfirmedLine(to int64) string  // the sender's text in the spec
+func ParentNoticeLine(sub int64) string // the parent's text in the spec
+
+// internal/sessionmsg/delivery
+func goesNative(m db.SessionMessage) bool // KindMessage, KindFinished, KindFailure; false for a goal chat's or an owner chat's line
+```
+
+- [ ] **Step 1: Ask-answer tests, failing.** `TestAnswerLineAllowsNative`; `TestAnswerUnknownIsItsOwnDelivery` (not `no_session`, not held, sent once); hub `TestAskAnswerUnknownIsKeptAndEchoed` (P25); `TestOnlyAnswerLinesGoNative`, a table over `DeliverLine`, `DeliverLineUnsure`, `DeliverLineOnce`, `SubmitLineNow` and the phone's input handler: none sets the field (P17). `TestHeldNativeReasonIsRetried` for `native_busy` and `native_slow`.
+- [ ] **Step 2: Implement; run** `go test ./internal/askanswer ./internal/hub/actions/handlers`. Expected: PASS.
+- [ ] **Step 3: Port tests, failing.** `TestPortDeliversInParallel`: the real `Port` and `Client` against an in-memory host, two sessions, the first blocked, the second finishes; the same for two hub deliveries (P23). `TestPortCloseEndsOpenDeliveries`. `TestPortDeliverDialFailureIsNotSent`.
+- [ ] **Step 4: Implement.** `Port.Deliver` dials for each call, closes the connection at the end and registers it so that `Close` can end it. `Warm` still ensures a host. `TestPortDeliverPassesHeldThrough` and the assertions of `TestPortDeliverMarksErrorsBeforeTheHost` stay as they are. Run `go test -race ./internal/sessionstart`. Expected: PASS.
+- [ ] **Step 5: Deliverer tests, failing:**
+  - `TestNativeKindsTable`: every message kind, the goal chat's queued message and the owner's chat line, plus an invented kind → false (P17).
+  - `TestUnknownFailsTheRowAndTellsTheSender`: exact text, one Deliver call, also after a new `Deliverer` starts on the same database (P16).
+  - `TestParentIsToldOnce`: for a finish and a start-failure line, each of `unknown`, a failed call after the request and a daemon restart gives exactly one notice with the exact text; an `unknown` on the notice gives none; `LostAfterPaste` gives none (P26).
+  - `TestNotSentRowGoesBack`: a message and a finish line, dial fails twice then works → `queued`, then delivered once, one log line, no notice; an error after the request stays final (P28).
+  - `TestSlowRecipientDoesNotHoldAnother` and `TestOrderInsideOneRecipient`; `TestTickEndsAfterItsGroups` (P23); `TestWakesStayOneAtATime`.
+  - `TestHeldNativeReasonsRequeue`.
+- [ ] **Step 6: Implement.** Group the queued rows by recipient in queue order, one goroutine per group, wait for all. One mutex guards the deliverer's maps and the tick's shared `wakes`; it is never held during a port call or a database write. The notice is a `KindFailure` row marked `Notice`, written in the transaction that fails the row.
+- [ ] **Step 7: Run** `go test -race ./internal/sessionmsg/...` and `go test ./internal/sessionstart ./internal/askanswer ./internal/hub/... ./internal/watchmanact`, then `go test ./cmd -run 'Workbench|Daemon|Hub'`. Expected: PASS; every `TestProj23_*` and `TestRunLostAfterThePasteIsFinal` unchanged in the diff.
+- [ ] **Step 8: Commit** `feat: agent messages and ask answers go native (#3436)`.
+
+---
+
+### Task 7: App and phone
+
+**Depends on:** 4. **Promises:** P17, P18, P22, P25.
+
+**Files:**
+- Modify: `WatchtowerDesktop/Sources/WatchtowerCore/Services/SessionHost/SessionHostMessages.swift`, `Sources/Services/SessionHost/SessionHostClient.swift`, `Sources/Services/SessionLineDelivery.swift`, `TerminalCenter.swift`, `TerminalCenter+Delivery.swift`
+- Modify, the switches over `Delivery`: `OwnerAsksViewModel`, `WatchmanJournalViewModel`, `WorkchatModel`, `ReviewToolbar`, `ReviewApprovePopover`, `WorkbenchSessionView`, `SpecReviewLoopCenter`, `SpecReviewThreadCenter`
+- Modify: `WatchtowerMobile/Sources/Features/Asks/AskAnswerer.swift`
+- Test: `SessionHostFrameTests` (Core), `SessionHostV2ClientTests`, `SessionLineDeliveryTests`, `SessionLineDeliveryReviewTests`, `TerminalCenterTests`; `WatchtowerMobile/Tests/AskFormTests.swift`
+
+**Interfaces — produces:**
+
+```swift
+// DeliverRequest
+var allowNative: Bool          // CodingKeys: "allow_native", encoded only when true
+// DeliverOutcome and SessionLineDelivery.Delivery
+case unknown
+// SessionLineDelivery.LineKey — an exhaustive switch, no default
+var goesNative: Bool           // ask, review, specReview, specReviewQuestion: true; input, workchat, watchmanCorrection: false
+// SessionHostClient
+static let nativeDeliverTimeout: Duration = .seconds(30)
+```
+
+- [ ] **Step 1: Core tests, failing:** `testDeliverRequestEncodesAllowNativeOnlyWhenTrue`, `testUnknownOutcomeDecodes`, `testNativeLimitsMatchTheHost` (reads `internal/sessionhost/testdata/native_limits.json`; app limit equals the file and is above the host's, P22).
+- [ ] **Step 2: Client tests, failing:** `testDeliverDropsAllowNativeForAnOldHost`; `testNativeDeliverWaits30Seconds` and `testPasteDeliverStillWaits15Seconds`, with the test clock.
+- [ ] **Step 3: Delivery tests, failing:** `testGoesNativeForEveryLineKey`, the phone's `watchman-correction:` input key included (P17); `testUnknownIsNotTypedAndNotRetried` (P25); `testHeldNativeReasonIsRetried`; `testReviewLineGoesNativeBesideADraft` (REVIEW-04).
+- [ ] **Step 4: Text tests, failing** (P18, P25): "May not have reached the session. The answer is saved." under an ask; "May not have reached the session. The review is saved." for review and spec review; on the phone "May not have reached the session — the answer is saved on the tower".
+- [ ] **Step 5: Implement.** The existing delivery line shows the new text; no new view. A line that never goes native treats `unknown` as the existing `interrupted`.
+- [ ] **Step 6: Run** `make test-swift FILTER='SessionHost|SessionLineDelivery|TerminalCenter|SessionControl|WatchmanCorrect|OwnerAsks|SpecReview|Workchat|Review'`, `make mobile-test MOBILE_FILTER=AskFormTests`, `make lint-swift`. Expected: PASS.
+- [ ] **Step 7: Commit** `feat(desktop,mobile): ask and review lines go native, with an "unknown" result (#3436)`.
+
+---
+
+### Task 8: The session feed
+
+**Depends on:** none. **Promises:** P19.
+
+**Files:**
+- Create: `internal/peerorigin/peerorigin.go`, `peerorigin_test.go`
+- Modify: `internal/sessionfeed/parse.go`, `live.go`, `owner_quote.go`; `cmd/workbench_turn_order.go`; `internal/agentlog/claude.go`; `internal/terminal/transcript.go`
+- Test: beside each, with fixtures in the package's own `testdata`
+
+**Interfaces — produces:**
+
+```go
+// Unwrap returns the line inside a Claude record written for a message from
+// another session. ok is false without a peer origin.
+func Unwrap(origin json.RawMessage, text string) (line string, ok bool)
+```
+
+- [ ] **Step 1: Tests, failing:**
+  - `TestUnwrap`: a peer origin, a human origin, a task notification, no origin, broken JSON.
+  - `TestFeedShowsNativeLines`: an agent message, "Ask #N answered", a Watchtower line and an unknown text each give today's entry kind for the same pasted text; the unknown text gives `KindPeer`. The idle and the busy record form both work, and one line written in both forms gives one entry (P19).
+  - `TestFeedStillDropsMetaWithoutPeerOrigin`.
+  - `TestOwnerQuoteRefusesAPeerRecord` (P19).
+  - `TestPeerRecordOpensATurn` (`opensUserTurn`); `TestLiveTurnResetsOnAPeerRecord`.
+  - `TestAgentlogPeerPromptIsNotTheOwners`; `TestTerminalTranscriptSkipsPeerLines`.
+- [ ] **Step 2: Implement.** Classification stays in `classifyUserText`. Its result for a peer record is never an owner entry.
+- [ ] **Step 3: Run** `go test ./internal/peerorigin ./internal/sessionfeed ./internal/agentlog ./internal/terminal` and `go test ./cmd -run 'TurnOrder|OwnerQuote'`. Expected: PASS.
+- [ ] **Step 4: Commit** `feat(sessionfeed): native lines show in the feed, never as the owner's words (#3436)`.
+
+---
+
+### Task 9: Notes, contracts, guide
+
+**Depends on:** 6, 7, 8, and 5's result. **Promises:** P20.
+
+**Files:**
+- Modify: `docs/inventory/workbench.md` (PROJ-12, PROJ-16, PROJ-23), `docs/inventory/review.md` (REVIEW-04): the amendments in the spec's "Contracts", with the names of the new tests
+- Modify: `docs/features/workbench.md`, `go-hub.md`, `agent-bus.md`, `adding-a-harness.md` (how a harness declares and adds a route), `session-chat-feed.md`, `docs/features/README.md`
+- Modify: `docs/guide/features/workbench/agents-together.md`, and `workchat.md` in the same folder only where it says that a draft holds a line
+- Modify: the spec: the Codex socket rule from "Found while planning"
+
+- [ ] **Step 1: Write them.** The guide says: Watchtower's messages arrive while you type, your draft stays, your own words from the phone still wait for an empty prompt, and sessions opened before the update change after a restart. Each guide page stays under 8 KB.
+- [ ] **Step 2: Run** `go test ./docs/guide` and `bash scripts/leak-check.sh origin/main..HEAD`. Expected: PASS, `clean`.
+- [ ] **Step 3: Commit** `docs: native delivery contracts, notes and guide (#3436)`.
+
+---
+
+## Before the PR
+
+- [ ] Take in `origin/main`; run the full gate once: `make test`, `make test-swift`, `make lint-all`, `make mobile-test`, and each other CI job by its own command.
+- [ ] Live: one Claude and one Codex session with a multi-line draft each get an agent message and an ask answer from a branch-built daemon and host on a scratch workspace. The draft is unchanged and each line arrives once.
+- [ ] Final review of the whole branch (`debate-review`, which runs Codex itself), then one PR into main.
