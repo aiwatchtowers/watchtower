@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -496,6 +498,41 @@ func TestBrowserGrant_ImportFailureStillGrants(t *testing.T) {
 			assert.Contains(t, res.Notes[0], "Cookies from Chrome were not imported")
 			assert.Equal(t, map[string]string{"keep@.example.com": "saved"}, cookieValues(f.installed(t)))
 			assert.NotEmpty(t, f.grantOf(t, id).GrantedAt)
+		})
+	}
+}
+
+// The note names what stopped the import, and for a macOS refusal where the
+// owner gives the access. It never carries the file's path.
+func TestBrowserGrant_ImportNoteNamesTheReason(t *testing.T) {
+	const path = "/private/chrome/Cookies"
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"macOS refused": {fmt.Errorf("copying: %w", &fs.PathError{Op: "open", Path: path, Err: syscall.EPERM}),
+			"System Settings → Privacy & Security → Full Disk Access"},
+		"no cookies file": {fmt.Errorf("copying: %w", &fs.PathError{Op: "open", Path: path, Err: syscall.ENOENT}),
+			"no cookies file was found in its profile"},
+		// Not macOS's privacy refusal, which is EPERM: Full Disk Access would not help.
+		"file mode refused": {fmt.Errorf("copying: %w", &fs.PathError{Op: "open", Path: path, Err: syscall.EACCES}),
+			"its profile could not be read"},
+		"anything else": {errors.New("disk I/O error"), "its profile could not be read"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCLI(t)
+			f.deps.importChrome = func(context.Context, Keychain, []string) (StorageState, error) {
+				return StorageState{}, tc.err
+			}
+			id := f.file(t, "example.com")
+			f.answer(t, id, grantAnswer(optChrome, ""))
+			f.desk.Answer(browserwire.CmdRead, map[string]any{"text": "hi", "total_chars": 2})
+			res, err := f.run(t, VerbRead, VerbArgs{})
+			require.NoError(t, err)
+			require.Len(t, res.Notes, 1)
+			assert.Contains(t, res.Notes[0], "Cookies from Chrome were not imported")
+			assert.Contains(t, res.Notes[0], tc.want)
+			assert.NotContains(t, res.Notes[0], path)
 		})
 	}
 }
