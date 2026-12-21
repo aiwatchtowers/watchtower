@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 )
 
@@ -236,6 +237,26 @@ func TestHandOver_RefusedForNonAgentSession(t *testing.T) {
 func TestHandOver_RefusedForFinishedSession(t *testing.T) {
 	refusedHandOver(t, "claude", "finished_at = '2026-12-10T08:00:00Z'", ErrSessionFinished)
 	refusedHandOver(t, "claude", "delete_requested_at = '2026-12-10T08:00:00Z'", sql.ErrNoRows)
+}
+
+// A session of an agent whose tool calls nothing checks is refused on both
+// ways back to armed: the hand-over and the undo of a Take back.
+func TestHandOver_RefusedForUnguardedAgent(t *testing.T) {
+	prev := agentkind.Registry()
+	t.Cleanup(func() { agentkind.SetView(func() []agentkind.Descriptor { return prev }) })
+	agentkind.SetView(func() []agentkind.Descriptor {
+		return []agentkind.Descriptor{{Kind: "newagent", Label: "new-cli", DisplayName: "New", Unguarded: true}}
+	})
+	refusedHandOver(t, "newagent", "", ErrUnguarded)
+
+	d, wb := board(t)
+	session := newSession(t, d, wb, "newagent", 0)
+	keepCopy(t, d, session, 0)
+	deps, syncs := fakeDeps(d)
+	_, err := UndoTakeBack(context.Background(), deps, session, time.Time{})
+	require.ErrorIs(t, err, ErrUnguarded)
+	assert.Empty(t, armedBy(t, d, session))
+	assert.Zero(t, *syncs)
 }
 
 func TestSyncArming_TxFailedNoEffects(t *testing.T) {

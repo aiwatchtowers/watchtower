@@ -39,7 +39,9 @@ func (module) Info() harness.Info {
 }
 
 func (module) Caps() harness.Caps {
-	return harness.Caps{Session: adapter{}.Caps(), Unsupported: maps.Clone(unsupported)}
+	return harness.Caps{Session: adapter{}.Caps(), Unsupported: maps.Clone(unsupported),
+		// Until Normalize maps the plugin's tool calls for the guard.
+		Unguarded: true}
 }
 
 func (module) Setup() harness.Setup { return setup{} }

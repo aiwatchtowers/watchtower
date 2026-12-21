@@ -350,7 +350,7 @@ func (db *DB) PromoteWatchmanHandover(it WatchmanItem, held bool) (promoted, ins
 			return nil
 		}
 		var armed int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM (`+armedSessionsFrom+` AND ts.id = ?)`, it.SessionID).Scan(&armed); err != nil {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM (`+armedSessionsFrom()+` AND ts.id = ?)`, it.SessionID).Scan(&armed); err != nil {
 			return err
 		}
 		if armed == 0 {
@@ -568,7 +568,7 @@ func (db *DB) LeaseArmedWatchmanItem(now time.Time, lease time.Duration, eligibl
 func (db *DB) leaseWatchmanItem(now time.Time, lease time.Duration, eligible func(WatchmanItem) bool, armedOnly bool) (*WatchmanItem, error) {
 	armed := ""
 	if armedOnly {
-		armed = ` AND ` + watchmanItemArmedSQL
+		armed = ` AND ` + watchmanItemArmedSQL()
 	}
 	nowS := wmTime(now)
 	until := now.Add(lease)
@@ -891,7 +891,7 @@ func watchmanHandoverArmedOn(arming string) string {
 // ends it before the PR's CI is through), so they are armed by the session's
 // arming row or a target (watchmanHandoverArmed); every other kind needs a
 // live armed session.
-var watchmanItemArmedSQL = watchmanItemArmedOn(watchmanArmingTable)
+func watchmanItemArmedSQL() string { return watchmanItemArmedOn(watchmanArmingTable) }
 
 func watchmanItemArmedOn(arming string) string {
 	return `(CASE WHEN watchman_items.kind IN ('handover', 'merge') THEN ` + watchmanHandoverArmedOn(arming) + `

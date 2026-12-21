@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
@@ -613,7 +614,7 @@ func watchmanStillArmable(tx *sql.Tx, rows []db.WatchmanArming, workbenches []in
 		}
 		var workbench sql.NullInt64
 		err = tx.QueryRow(`SELECT project_id FROM terminal_sessions
-			WHERE id = ? AND finished_at IS NULL AND kind <> 'shell' AND `+db.NotDeletingSQL, r.RefID).Scan(&workbench)
+			WHERE id = ? AND finished_at IS NULL AND kind <> 'shell' AND `+db.NotDeletingSQL+agentkind.SQLGuarded("kind"), r.RefID).Scan(&workbench)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			gone = append(gone, r.RefID)
@@ -769,6 +770,9 @@ func watchmanArmRows(database *db.DB) (rows []db.WatchmanArming, targets, workbe
 	case watchmanArmFlagAllRunning:
 		return nil, nil, nil, errors.New("no running workbench agent session to hand to Watchman")
 	default:
+		if row, err := database.GetTerminalSession(watchmanArmFlagSession); err == nil && agentkind.Kind(row.Kind).Unguarded() {
+			return nil, nil, nil, watchmangoal.ErrUnguarded
+		}
 		return nil, nil, nil, fmt.Errorf("session %d is not a running workbench agent session", watchmanArmFlagSession)
 	}
 }

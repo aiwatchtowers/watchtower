@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/agentkind"
 )
 
 func wmSession(t *testing.T, d *DB, id, projectID int64, kind string, target any, finished bool) {
@@ -224,4 +226,57 @@ func TestWatchmanSessionsUnderArmedTargets(t *testing.T) {
 	got, err = d.WatchmanSessionsUnderArmedTargets()
 	require.NoError(t, err)
 	require.Equal(t, map[int64]int64{10: 1}, got, "the oldest-armed covering target")
+}
+
+// A session of a kind whose tool calls nothing checks is armed neither by its
+// own row nor under an armed target, and the twin never leases its items.
+// The kind registers after this package's init, as a harness module does.
+func TestWatchmanArmedSessions_ExcludesUnguardedKind(t *testing.T) {
+	prev := agentkind.Registry()
+	t.Cleanup(func() { agentkind.SetView(func() []agentkind.Descriptor { return prev }) })
+	agentkind.SetView(func() []agentkind.Descriptor {
+		return []agentkind.Descriptor{{Kind: "newagent", Label: "new-cli", DisplayName: "New", Unguarded: true}}
+	})
+	d := openTestDB(t)
+	wmTestWorkbench(t, d, 1)
+	wmTarget(t, d, 1, nil)
+	wmSession(t, d, 10, 1, "newagent", nil, false)
+	wmSession(t, d, 11, 1, "newagent", 1, false)
+	wmSession(t, d, 12, 1, "codex", 1, false)
+	for _, a := range []WatchmanArming{{Scope: "session", RefID: 10}, {Scope: "target", RefID: 1}} {
+		a.ArmedAt, a.ArmedBy = time.Now(), "cli"
+		require.NoError(t, d.UpsertWatchmanArming(a))
+	}
+	armed, err := d.WatchmanArmedSessions()
+	require.NoError(t, err)
+	require.Len(t, armed, 1)
+	require.Equal(t, int64(12), armed[0].SessionID)
+	for _, id := range []int64{10, 11} {
+		_, ok, err := d.WatchmanArmedSession(id)
+		require.NoError(t, err)
+		require.False(t, ok, id)
+	}
+	live, err := d.WatchmanLiveSessions()
+	require.NoError(t, err)
+	require.Len(t, live, 1)
+	under, err := d.WatchmanSessionsUnderArmedTargets()
+	require.NoError(t, err)
+	require.Equal(t, map[int64]int64{12: 1}, under)
+	why, err := WatchmanSessionArmings(t.Context(), d)
+	require.NoError(t, err)
+	require.Len(t, why, 1)
+	require.Contains(t, why, int64(12))
+
+	for _, id := range []int64{10, 12} {
+		_, err := d.Exec(`INSERT INTO watchman_items (session_id, workbench_id, kind, ref_kind, ref_id, state, created_at)
+			VALUES (?, 1, 'ask', 'ask', ?, 'queued', '2026-01-02T03:04:05Z')`, id, id)
+		require.NoError(t, err)
+	}
+	it, err := d.LeaseArmedWatchmanItem(time.Now(), time.Minute, wmAll)
+	require.NoError(t, err)
+	require.NotNil(t, it)
+	require.Equal(t, int64(12), it.SessionID)
+	it, err = d.LeaseArmedWatchmanItem(time.Now(), time.Minute, wmAll)
+	require.NoError(t, err)
+	require.Nil(t, it, "the unguarded session's item is never leased")
 }

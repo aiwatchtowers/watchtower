@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	"watchtower/internal/watchman"
 )
@@ -197,6 +198,8 @@ func readSession(tx *sql.Tx, id int64) (session, error) {
 		return session{}, ErrSessionNotAgent
 	case finished:
 		return session{}, ErrSessionFinished
+	case agentkind.Kind(kind).Unguarded():
+		return session{}, ErrUnguarded
 	}
 	s.workbench = workbench.Int64
 	return s, nil
@@ -634,7 +637,7 @@ func takeBack(ctx context.Context, deps Deps, sessionID int64, armedAt *time.Tim
 		}
 		if _, err := readSession(tx, sessionID); err == nil {
 			res.Undoable = true
-		} else if !errors.Is(err, ErrSessionFinished) && !errors.Is(err, ErrSessionNotAgent) && !errors.Is(err, sql.ErrNoRows) {
+		} else if !errors.Is(err, ErrSessionFinished) && !errors.Is(err, ErrSessionNotAgent) && !errors.Is(err, ErrUnguarded) && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		return db.SaveWatchmanTakebackTx(tx, sessionID, db.WatchmanTakeback{Scope: a.Scope, RefID: a.RefID, ArmedBy: a.ArmedBy, TakenAt: res.TakenAt})

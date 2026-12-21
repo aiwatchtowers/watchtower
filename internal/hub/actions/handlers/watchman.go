@@ -592,6 +592,7 @@ func watchmanFailure(step string, err error, gone, msg string) actions.Outcome {
 		{watchmangoal.ErrTakenBack, "taken_back"},
 		{watchmangoal.ErrSessionFinished, "finished"},
 		{watchmangoal.ErrSessionNotAgent, "not_agent"},
+		{watchmangoal.ErrUnguarded, "not_agent"},
 		{watchmangoal.ErrTooLateToUndo, "too_late"},
 		{watchmangoal.ErrAlreadyArmed, "already_armed"},
 		{watchmangoal.ErrAutoMergeUnset, "merge_unset"},
