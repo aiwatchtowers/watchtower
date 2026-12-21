@@ -170,3 +170,30 @@ func TestNotifyRule_UnloadableZoneFallsBackToLocal(t *testing.T) {
 		})
 	}
 }
+
+// Each run of failures logs once: a good read in between lets the next
+// outage log again.
+func TestNotifyRule_EachOutageLogsOnce(t *testing.T) {
+	d, _ := fileDB(t)
+	logs := logcanary.Capture(t)
+	r := newNotifyRule(d)
+	ctx := context.Background()
+	rename := func(from, to string) {
+		t.Helper()
+		if _, err := d.Exec(`ALTER TABLE ` + from + ` RENAME TO ` + to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const line = "hub: notification settings unreadable"
+	for outage := 1; outage <= 2; outage++ {
+		rename("notification_routes", "notification_routes_away")
+		for range 3 {
+			r.Mode(ctx)
+		}
+		if n := strings.Count(logs.String(), line); n != outage {
+			t.Fatalf("outage %d: %d log lines, want %d:\n%s", outage, n, outage, logs.String())
+		}
+		rename("notification_routes_away", "notification_routes")
+		r.Mode(ctx) // a good read
+	}
+}

@@ -85,6 +85,8 @@ func (r *notifyRule) load(ctx context.Context) (notify.Settings, map[string]noti
 		}
 		return notify.DefaultSettings(), nil
 	}
+	// A good read ends the run of failures: the next outage logs again.
+	r.logged.Store(false)
 	return s, routes
 }
 

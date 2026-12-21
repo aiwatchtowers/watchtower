@@ -134,7 +134,7 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
   `Mode`, `Snapshot`) reads the tables on every call (a pass takes one `Snapshot`); quiet hours in the Mac's time
   zone: `quiet_tz` when set and loadable on the host, else the hub's local time (a zone that does not load is logged
   once per value, without its name), so an always-on host in UTC applies the Mac's 22:00–08:00; an unreadable store
-  answers the defaults and logs once.
+  answers the defaults and logs once per run of failures (a good read resets it).
 - **Hub-native alerts** (`slices/sources/work_alert.go`): `KindOfEvent` maps `ask`, `permission`, `session_stopped`
   (also goal reached and check-in), `session_failed`, `chat_answer` to their kinds. A candidate is gated by
   `Resolve(kind, phone)` at the moment it would push. A refused one is noted in the work-alert ledger as
