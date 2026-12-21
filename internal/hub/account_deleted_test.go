@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -24,6 +25,54 @@ import (
 // relaytest's EndReadWindow ends it), then each hub gets SLOT_REMOVED. No
 // hub code changed for it: the hub decides on whether a phone pays, never on
 // the slot existing.
+
+// waitSpan is the longest a wait of these tests runs, on the bubble's clock:
+// a condition that never holds fails with its name instead of hanging.
+const waitSpan = 10 * time.Minute
+
+// within polls cond until it holds, or fails with what after waitSpan.
+func within(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(waitSpan)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("gave up waiting for %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// stateWithin waits for the hub's status (any state when state is ""), failing with the last one seen
+// after waitSpan.
+func stateWithin(t *testing.T, r *vouchRig, state, reason string) {
+	t.Helper()
+	deadline := time.After(waitSpan)
+	for {
+		s, changed := r.rec.lastAndChanged()
+		if (state == "" || s.State == state) && s.Reason == reason {
+			return
+		}
+		select {
+		case <-changed:
+		case <-deadline:
+			t.Fatalf("the hub stays %s/%s, want %s/%s", s.State, s.Reason, state, reason)
+		}
+	}
+}
+
+// statusCount is how many statuses the hub has reported so far.
+func statusCount(r *vouchRig) int {
+	r.rec.mu.Lock()
+	defer r.rec.mu.Unlock()
+	return len(r.rec.all)
+}
+
+// statusesSince are the statuses reported after the first n.
+func statusesSince(r *vouchRig, n int) []Status {
+	r.rec.mu.Lock()
+	defer r.rec.mu.Unlock()
+	return slices.Clone(r.rec.all[n:])
+}
 
 // deletePhoneAccount is the phone's delete_account; the relay answers Ok.
 func deletePhoneAccount(t *testing.T, l linkedPhone) {
@@ -100,17 +149,47 @@ func TestHubAfterPhoneAccountDeleted_OtherPayerKeepsRelay(t *testing.T) {
 		r.admit(l)
 		addPayingPhone(t, r, l)
 		r.waitState(StateRunning, "")
+		hubID := l.lp.RelayDeviceID
+		since := statusCount(r)
 
+		// The deletion: the relay lists the phone as not paying, and the
+		// hub reads its account afresh.
+		reads := r.accountReads()
 		deletePhoneAccount(t, l)
+		if st := r.srv.AccountStateOf(hubID); len(st.GetPhones()) != 2 || payingIn(st) != 1 {
+			t.Fatalf("the relay's account state after the deletion: %v, want two phones, one paying", st)
+		}
+		within(t, "a fresh account read after the deletion", func() bool { return r.accountReads() > reads })
+
+		// The end of the window: the slot goes, only the other phone is left.
+		reads = r.accountReads()
 		r.srv.EndReadWindow(l.phone.RelayDeviceID())
-		// Both controls reached the hub; its next states are checked once
-		// they have been handled.
-		eventually(t, "the hub re-read its readers", func() bool { return len(r.srv.Requests("get_account_state")) > 1 })
+		if st := r.srv.AccountStateOf(hubID); len(st.GetPhones()) != 1 || payingIn(st) != 1 {
+			t.Fatalf("the relay's account state after the window: %v, want the other phone only", st)
+		}
+		within(t, "a fresh account read after the window", func() bool { return r.accountReads() > reads })
 		time.Sleep(time.Second)
+		synctest.Wait()
+		for _, s := range statusesSince(r, since) {
+			if s.State != StateRunning || s.Reason != "" {
+				t.Fatalf("the hub reported %s/%s with another phone paying", s.State, s.Reason)
+			}
+		}
 		if s := r.rec.last(); s.State != StateRunning || s.Reason != "" {
 			t.Fatalf("the hub is %s/%s with another phone paying", s.State, s.Reason)
 		}
 	})
+}
+
+// payingIn counts the phones of an account state that pay.
+func payingIn(st *relayv1.AccountState) int {
+	n := 0
+	for _, p := range st.GetPhones() {
+		if p.GetPaying() {
+			n++
+		}
+	}
+	return n
 }
 
 // No phone pays any more: through the read window a headless hub (the
@@ -124,9 +203,9 @@ func TestHubAfterPhoneAccountDeleted_LastPayerUnvouches(t *testing.T) {
 		r.waitState(StateRunning, "")
 
 		deletePhoneAccount(t, l)
-		r.waitState(StatePaused, ReasonNeedsRelay)
+		stateWithin(t, r, StatePaused, ReasonNeedsRelay)
 		r.srv.EndReadWindow(l.phone.RelayDeviceID())
-		eventually(t, "vouch_revoked", func() bool { return r.rec.last().Reason == ReasonVouchRevoked })
+		stateWithin(t, r, "", ReasonVouchRevoked)
 	})
 }
 
@@ -154,10 +233,10 @@ func TestHubAfterPhoneAccountDeleted_ReadsMailboxUntilSlotRemoved(t *testing.T) 
 				}
 				r2 := restartAfter(t, r)
 				if !windowEnded {
-					eventually(t, "the rename read", func() bool { return r2.device(t).Name == "Renamed" })
+					within(t, "the rename read", func() bool { return r2.device(t).Name == "Renamed" })
 					return
 				}
-				r2.waitState(StateRunning, ReasonVouchRevoked)
+				stateWithin(t, r2, StateRunning, ReasonVouchRevoked)
 				time.Sleep(time.Second)
 				synctest.Wait()
 				if got := r2.device(t).Name; got == "Renamed" {
@@ -169,29 +248,42 @@ func TestHubAfterPhoneAccountDeleted_ReadsMailboxUntilSlotRemoved(t *testing.T) 
 }
 
 // The farewell the phone flushed before deleting is read after the
-// deletion, while the slot is held: the Mac removes the phone.
+// deletion, while the slot is held: the Mac removes the phone. The hub's
+// read is held at the relay until the deletion is done, so it cannot have
+// read the farewell before it: its socket is down while the phone writes and
+// deletes (a farewell sent inline would be read at once), and every read it
+// makes after is held at the relay until the deletion is done.
 func TestHubAfterPhoneAccountDeleted_FarewellReadAfterDeletion(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		r := startOnRelay(t, false)
 		l := r.link()
 		r.admit(l)
 		r.srv.EnforceMailboxRead()
+		release := r.srv.Hold("changes")
+		t.Cleanup(release)
+		r.srv.SetWebSocketDown(true)
 		writeRecord(t, l, r.clock.Now(), "Test Phone", true)
 		deletePhoneAccount(t, l)
-		eventually(t, "the phone removed", func() bool { return deviceCount(t, r) == 0 })
+		r.srv.SetWebSocketDown(false)
+		synctest.Wait()
+		if got := deviceCount(t, r); got != 1 {
+			t.Fatalf("devices %d: the hub read the farewell before the deletion was done", got)
+		}
+		release()
+		within(t, "the phone removed after the deletion", func() bool { return deviceCount(t, r) == 0 })
 	})
 }
 
 // A hub closed while the phone deleted its account: started again inside
 // the window it reads the farewell; started after the window it lists no
-// slot and does not fail, and the row stays for the owner.
+// slot of that phone and does not fail, and the row stays for the owner.
+// Another phone that pays and holds the hub keeps it vouched, so the read is
+// stopped by the mailbox rule, not by the hub being unvouched.
 func TestHubClosedDuringPhoneAccountDeletion(t *testing.T) {
-	for _, windowEnded := range []bool{false, true} {
-		name := "started inside the window"
-		if windowEnded {
-			name = "started after the window"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, arm := range []string{"started inside the window", "started after the window", "started after the window, another phone holds the hub"} {
+		windowEnded := arm != "started inside the window"
+		otherPayer := arm == "started after the window, another phone holds the hub"
+		t.Run(arm, func(t *testing.T) {
 			bubble(t, func(t *testing.T) {
 				r := startOnRelay(t, false)
 				l := r.link()
@@ -200,21 +292,33 @@ func TestHubClosedDuringPhoneAccountDeletion(t *testing.T) {
 				if err := r.stop(); err != nil {
 					t.Fatal(err)
 				}
-				writeRecord(t, l, r.clock.Now(), "Test Phone", true)
+				name, unlinked := "Test Phone", true
+				if otherPayer {
+					name, unlinked = "Renamed", false
+					addPayingPhone(t, r, l)
+				}
+				writeRecord(t, l, r.clock.Now(), name, unlinked)
 				deletePhoneAccount(t, l)
 				if windowEnded {
 					r.srv.EndReadWindow(l.phone.RelayDeviceID())
 				}
 				r2 := restartAfter(t, r)
 				if !windowEnded {
-					eventually(t, "the farewell read", func() bool { return deviceCount(t, r2) == 0 })
+					within(t, "the farewell read", func() bool { return deviceCount(t, r2) == 0 })
 					return
 				}
-				r2.waitState(StateRunning, ReasonVouchRevoked)
+				if otherPayer {
+					stateWithin(t, r2, StateRunning, "")
+				} else {
+					stateWithin(t, r2, StateRunning, ReasonVouchRevoked)
+				}
 				time.Sleep(time.Second)
 				synctest.Wait()
 				if got := deviceCount(t, r2); got != 1 {
 					t.Fatalf("devices %d: the row stays for the owner", got)
+				}
+				if got := r2.device(t).Name; got == "Renamed" {
+					t.Fatalf("the deleted phone's pending record was applied (%q)", got)
 				}
 			})
 		})
@@ -223,9 +327,26 @@ func TestHubClosedDuringPhoneAccountDeletion(t *testing.T) {
 
 // A desktop host on the relay whose phone has an iCloud route: when the
 // phone's account is deleted nobody pays, and the host moves to CloudKit as
-// after a subscription end (the lapse the ENTITLEMENT_EXPIRED control opens),
-// the phone's row staying linked. The switcher's loop is the test's.
+// after a subscription end, the phone's row staying linked. What moves it is
+// the ENTITLEMENT_EXPIRED control the deletion sends (hubRuntime.onControl,
+// then Switcher.OnControl queues the lapse that the next Step decides);
+// SLOT_REMOVED alone is not a trigger there (OnControl ignores it), and the
+// no-payer poll (checkNoPayer, two reads five minutes apart) is only the
+// backstop for a lost control. So the move comes at the deletion; the second
+// arm ends the read window before the host takes its step: the lapse is
+// already queued and the host still moves, unvouched as it is. The
+// switcher's loop is the test's.
 func TestHubAfterPhoneAccountDeleted_ICloudPhoneMovesToCloudKit(t *testing.T) {
+	for _, windowEnded := range []bool{false, true} {
+		name := "the deletion"
+		if windowEnded {
+			name = "the deletion and the slot removed before the step"
+		}
+		t.Run(name, func(t *testing.T) { iCloudPhoneMoves(t, windowEnded) })
+	}
+}
+
+func iCloudPhoneMoves(t *testing.T, windowEnded bool) {
 	bubble(t, func(t *testing.T) {
 		policytest.Set(t, nil)
 		dr := newDeskRig(t, shortDir(t))
@@ -262,8 +383,12 @@ func TestHubAfterPhoneAccountDeleted_ICloudPhoneMovesToCloudKit(t *testing.T) {
 		}
 
 		deletePhoneAccount(t, l)
+		if windowEnded {
+			r.srv.EndReadWindow(l.phone.RelayDeviceID())
+		}
+		synctest.Wait()              // the controls are handled: the lapse is queued
 		r.clock.Advance(time.Minute) // past the account reader's window
-		eventually(t, "the host on CloudKit", func() bool {
+		within(t, "the host on CloudKit", func() bool {
 			r.clock.Advance(unvouchedPoll)
 			_ = h.sw.Step(context.Background())
 			return h.sw.IsActive(transport.KindCloudKit)

@@ -7,14 +7,19 @@ import (
 	"watchtower/internal/hub/transport/relay/relayv1"
 )
 
-// delete_account: a Mac or a hub gets FORBIDDEN and nothing changes; a phone's
-// answers Ok (again on a repeat), its account stops paying with the slot kept
+// delete_account: a Mac or a hub (an unvouched one too) gets FORBIDDEN and nothing changes; a phone's
+// answers Ok (a repeat, like every later op, ACCOUNT_DELETED), its account stops paying with the slot kept
 // until EndReadWindow, and every later op of it answers ACCOUNT_DELETED.
 func TestDeleteAccount(t *testing.T) {
 	phoneState := &relayv1.Request{Op: &relayv1.Request_GetAccountState{GetAccountState: &relayv1.GetAccountState{}}}
 	srv := relaytest.Start(t)
 	h := newHub(t, srv)
 	_, store := newPhone(t, srv, h)
+	// Not slotted yet: the vouch gate lets delete_account through, so the
+	// answer is FORBIDDEN (the worker's), not HUB_NOT_VOUCHED.
+	if err := h.c.DeleteAccount(t.Context()); codeOf(err) != relayv1.ErrorCode_ERROR_CODE_FORBIDDEN {
+		t.Fatalf("an unvouched hub's delete_account: %v, want FORBIDDEN", err)
+	}
 	addSlot(t, store, h)
 
 	if err := h.c.DeleteAccount(t.Context()); codeOf(err) != relayv1.ErrorCode_ERROR_CODE_FORBIDDEN {
@@ -24,10 +29,12 @@ func TestDeleteAccount(t *testing.T) {
 		t.Fatalf("the phone after a hub's try: %v", err)
 	}
 
-	for i := range 2 {
-		if err := store.C.DeleteAccount(t.Context()); err != nil {
-			t.Fatalf("delete_account #%d: %v", i+1, err)
-		}
+	if err := store.C.DeleteAccount(t.Context()); err != nil {
+		t.Fatalf("delete_account: %v", err)
+	}
+	// A repeat by the marked phone is refused, as the worker's refuseDeleted does.
+	if err := store.C.DeleteAccount(t.Context()); codeOf(err) != relayv1.ErrorCode_ERROR_CODE_ACCOUNT_DELETED {
+		t.Fatalf("a repeated delete_account: %v, want ACCOUNT_DELETED", err)
 	}
 	if st, err := h.tr.AccountState(t.Context()); err != nil || len(st.GetPhones()) != 1 || st.GetPhones()[0].GetPaying() {
 		t.Fatalf("the hub's account state inside the window: %v, %v (the slot stays, not paying)", st, err)
