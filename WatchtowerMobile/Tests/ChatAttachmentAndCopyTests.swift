@@ -316,7 +316,8 @@ final class PhoneArtifactChat05ScanTests: XCTestCase {
                 scanned += 1
                 let source = try String(contentsOf: file, encoding: .utf8)
                 guard source.contains("NSSelectorFromString") || source.contains("Selector((") else { continue }
-                XCTAssertTrue(source.hasPrefix("#if os(macOS)"), "\(file.lastPathComponent) looks up a selector by name on the phone")
+                let macOnly = source.hasPrefix("#if os(macOS)") && !source.contains("\n#else")
+                XCTAssertTrue(macOnly, "\(file.lastPathComponent) looks up a selector by name on the phone")
             }
             XCTAssertGreaterThan(scanned, 0, "\(root) has sources")
         }

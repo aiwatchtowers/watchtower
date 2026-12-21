@@ -19,9 +19,14 @@ public struct SandboxedArtifactWebView: UIViewRepresentable {
 
     /// Runs in every frame, in the app's content world (which runs with page JavaScript off): a click on a link out of
     /// the page is stopped before WebKit activates the link and preconnects to its host. In-page `#` links work.
+    /// An SVG link's `href` is an object; an address that does not parse counts as out of the page.
     static let deadLinks = """
     (() => {
-      const leaves = n => (n.localName === "a" || n.localName === "area") && n.href && n.protocol !== "about:";
+      const leaves = n => {
+        if (n.localName !== "a" && n.localName !== "area") return false;
+        const href = n.href?.baseVal ?? n.href ?? "";
+        return !URL.canParse(href, n.baseURI) || new URL(href, n.baseURI).protocol !== "about:";
+      };
       const stop = e => { if (e.composedPath().some(leaves)) e.preventDefault(); };
       for (const type of ["click", "auxclick"]) window.addEventListener(type, stop, true);
     })();
@@ -29,6 +34,7 @@ public struct SandboxedArtifactWebView: UIViewRepresentable {
 
     /// The page with its declarative shadow roots left as inert templates: a click inside a closed one does not show
     /// its link to `deadLinks`. An attribute name cannot be written with character references, so the text is enough.
+    /// The word in a page's visible text changes too: telling the two apart needs an HTML parser, and a miss leaks.
     static func withoutShadowRoots(_ html: String) -> String {
         html.replacingOccurrences(of: "shadowrootmode", with: "data-shadowroot", options: [.caseInsensitive, .literal])
     }

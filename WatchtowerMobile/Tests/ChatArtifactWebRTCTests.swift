@@ -22,8 +22,8 @@ final class PhoneArtifactWebRTCTests: XCTestCase {
         """
 
     /// The page's verdict, delivered by events: the page writes it into `document.title`, and the web view's
-    /// KVO-observable `title` changes once the script has run. If a load finishes (`isLoading` true to false) with
-    /// no title, the title is read once more and, if still empty, "" comes back so the assertions fail with their
+    /// KVO-observable `title` changes once the script has run. If a load finishes (`isLoading` true to false, or
+    /// already over: the web view has a URL) with no title, the title is read once more and, if still empty, "" comes back so the assertions fail with their
     /// messages instead of the suite hanging. No polling budget and no timer.
     private func result(of webView: WKWebView) async -> String {
         var observations: [NSKeyValueObservation] = []
@@ -40,7 +40,7 @@ final class PhoneArtifactWebRTCTests: XCTestCase {
             })
             observations.append(webView.observe(\.isLoading, options: [.initial, .new]) { web, _ in
                 if web.isLoading { sawLoading = true; return }
-                guard sawLoading, !resumed else { return }
+                guard sawLoading || web.url != nil, !resumed else { return }
                 Task { @MainActor in
                     let title = try? await web.evaluateJavaScript("document.title") as? String
                     finish(title ?? "")
@@ -95,15 +95,16 @@ final class PhoneArtifactWebRTCTests: XCTestCase {
     }
 
     /// #3347 (CHAT-05): a click on a link in the page's own markup needs no page script and would preconnect too. Each
-    /// link is clicked from the app's content world, which takes the same activation path as a tap; the control clicks
-    /// the same markup in a plain web view and does connect. In-page links still work.
+    /// link is clicked from the app's content world with `click()`, the event a tap ends in; the control clicks the same
+    /// markup in a plain web view and does connect. `rel=preconnect` hints in the markup, which need no click, connect
+    /// to nothing either. In-page links still work.
     func testNoLinkInTheMarkupReachesTheNetwork() async throws {
         let counter = try await HitCounter.start()
         defer { counter.stop() }
-        let webView = try await Self.hostedViewer(html: Self.linkPage(counter.base))
+        let webView = try await Self.hostedViewer(html: Self.linkPage(counter.base, hints: true))
         _ = await result(of: webView) // no title: returns once the page and its frame have loaded
         let clicked = try await webView.evaluateJavaScript(Self.clickLinks, in: nil, contentWorld: .defaultClient) as? String
-        XCTAssertEqual(clicked, "plain,area,open:none,closed:none,frame:empty,#here")
+        XCTAssertEqual(clicked, "plain,area,open:none,closed:none,frame:empty,svg:false,svg-here:true,#here")
 
         let control = try await HitCounter.start()
         defer { control.stop() }
@@ -115,20 +116,22 @@ final class PhoneArtifactWebRTCTests: XCTestCase {
         XCTAssertEqual(counter.hits, 0, "no link in the markup reached a server")
     }
 
-    private static func linkPage(_ base: String) -> String {
-        """
-        <html><body>
+    private static func linkPage(_ base: String, hints: Bool = false) -> String {
+        let hint = hints ? "<link rel='preconnect' href='\(base)'><link rel='preconnect' href='\(base)' crossorigin>" : ""
+        return """
+        <html><head>\(hint)</head><body>\(hint)
         <a id="plain" href="\(base)/plain"><b>x</b></a>
         <map name="m"><area id="area" href="\(base)/area"></map>
         <div id="open"><template shadowrootmode="open"><a href="\(base)/open">x</a></template></div>
         <div id="closed"><template ShadowRootMode=closed><a href="\(base)/closed">x</a></template></div>
         <iframe srcdoc="<a href='\(base)/framed'>x</a>"></iframe>
+        <svg><a id="svg" href="\(base)/svg"><text>x</text></a><a id="svg-here" href="#svg-here"><text>x</text></a></svg>
         <a id="here" href="#here">x</a>
         </body></html>
         """
     }
 
-    /// Clicks every link; a shadow host reports `none` when its template stayed inert, and WebKit drops
+    /// Clicks every link; an SVG link reports whether its click went through, a shadow host reports `none` when its template stayed inert, and WebKit drops
     /// `srcdoc` from a page without JavaScript, so its frame is empty.
     private static let clickLinks = """
     (() => {
@@ -140,6 +143,10 @@ final class PhoneArtifactWebRTCTests: XCTestCase {
       const framed = frames[0].document.querySelector("a");
       if (framed) framed.click();
       done.push("frame:" + (framed ? "link" : "empty"));
+      for (const id of ["svg", "svg-here"]) {
+        const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+        done.push(id + ":" + document.getElementById(id).dispatchEvent(click));
+      }
       document.getElementById("here").click();
       done.push(location.hash);
       return done.join(",");
