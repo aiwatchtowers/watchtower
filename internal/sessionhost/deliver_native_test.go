@@ -29,14 +29,16 @@ type fakeRoute struct {
 
 	mu        sync.Mutex
 	lines     []string
+	to        []string                                            // the conversation of each line's address
 	send      func(ctx context.Context, text string) nativeResult // nil: nativeSent
 	late      bool                                                // LateConfirmed's next answer
 	lateAsked int
 }
 
-func (r *fakeRoute) Send(ctx context.Context, text string) nativeResult {
+func (r *fakeRoute) Send(ctx context.Context, to RegisterRouteMsg, text string) nativeResult {
 	r.mu.Lock()
 	r.lines = append(r.lines, text)
+	r.to = append(r.to, to.Conversation)
 	f := r.send
 	r.mu.Unlock()
 	if f == nil {
@@ -74,6 +76,12 @@ func (r *fakeRoute) sent() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.lines)
+}
+
+func (r *fakeRoute) conversations() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.to)
 }
 
 func (r *fakeRoute) asked() int {
@@ -406,6 +414,36 @@ func TestNativeReRegistrationDuringTheRecheckHolds(t *testing.T) {
 	}
 	wantOutcome(t, h.deliver(cl, h.nreq("for b"), again), OutcomeSubmitted, "")
 	wantLines(t, h.route(), "for b")
+}
+
+// A /clear that registers another conversation after the last look and
+// before the write does not move the line: Send writes to the address that
+// was checked.
+func TestNativeWriteGoesToTheCheckedAddress(t *testing.T) {
+	h := newNative(t, "codex")
+	h.register("thread-a")
+	h.route().answer(func(context.Context, string) nativeResult {
+		h.register("thread-b") // lands after stillFor, before the write
+		return nativeSent
+	})
+	wantOutcome(t, h.deliver(h.hub(), h.nreq("for a"), nil), OutcomeSubmitted, "")
+	if got := h.route().conversations(); !slices.Equal(got, []string{"thread-a"}) {
+		t.Fatalf("the line went to %q, want thread-a", got)
+	}
+	if a, _ := h.sess.routeAddress(); a.Conversation != "thread-b" {
+		t.Fatalf("registered %q, want thread-b", a.Conversation)
+	}
+}
+
+// A run reaped between current() and the last look is no_session, not a
+// hold that would be tried again (the address is gone with the run).
+func TestStillForEndedRunIsNoSession(t *testing.T) {
+	for _, s := range []*session{{exited: true}, {reaped: true}} {
+		out, ok := s.stillFor(RegisterRouteMsg{Socket: "/tmp/acme/c.sock"}, "thread-a")
+		if ok || out.Outcome != OutcomeNoSession {
+			t.Fatalf("stillFor = %+v, %v, want no_session", out, ok)
+		}
+	}
 }
 
 // A refusal from a run that ended during the send is no_session, also past

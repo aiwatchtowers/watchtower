@@ -252,11 +252,18 @@ const (
 	claudeLineJSON = `{"type":"user","message":{"role":"user","content":"Ask #9 answered"}}` + "\n"
 )
 
+// current is the address the caller checked: the one registered now.
+func (r *claudeTestRoute) current() RegisterRouteMsg {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.addr
+}
+
 // wantSend sends claudeTestLine and checks the result and the time it took.
 func (r *claudeTestRoute) wantSend(t *testing.T, want nativeResult, took time.Duration) {
 	t.Helper()
 	start := time.Now()
-	got := r.Send(t.Context(), claudeTestLine)
+	got := r.Send(t.Context(), r.current(), claudeTestLine)
 	if d := time.Since(start); got != want || d != took {
 		t.Errorf("Send = %v after %v, want %v after %v", got, d, want, took)
 	}
@@ -338,7 +345,7 @@ func TestClaudeSendEndsWithTheCaller(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 3100*time.Millisecond)
 				defer cancel()
 				start := time.Now()
-				got := r.Send(ctx, claudeTestLine)
+				got := r.Send(ctx, r.current(), claudeTestLine)
 				if d := time.Since(start); got != tc.want || d != 3100*time.Millisecond {
 					t.Errorf("Send = %v after %v, want %v after 3.1s", got, d, tc.want)
 				}
@@ -407,9 +414,7 @@ func TestClaudeSendNotSent(t *testing.T) {
 	})
 	run("closed before auth", 0, "", nil, func(_ *testing.T, r *claudeTestRoute) { _ = r.peer.conn.Close() })
 	run("stops reading after auth", 15*time.Second, claudeAuthJSON, closeAfter(16*time.Second), nil)
-	run("no address", 0, "", nil, func(_ *testing.T, r *claudeTestRoute) {
-		r.address = func() (RegisterRouteMsg, bool) { return RegisterRouteMsg{}, false }
-	})
+	run("empty address", 0, "", nil, func(_ *testing.T, r *claudeTestRoute) { r.addr = RegisterRouteMsg{} })
 	run("relative transcript", 0, "", nil, func(_ *testing.T, r *claudeTestRoute) { r.addr.Transcript = "c1.jsonl" })
 	run("transcript cannot be opened", 200*time.Millisecond, claudeAuthJSON, nil, func(t *testing.T, r *claudeTestRoute) {
 		if os.Getuid() == 0 {

@@ -88,7 +88,9 @@ const (
 // lineRoute gives one line to a run through its agent's own channel. Its
 // caller makes one call at a time, and no Send while a line is unconfirmed.
 type lineRoute interface {
-	Send(ctx context.Context, text string) nativeResult
+	// Send writes text to the address to, the one the caller checked: its
+	// socket, secret and conversation, never a later registration's.
+	Send(ctx context.Context, to RegisterRouteMsg, text string) nativeResult
 	// LateConfirmed reports, once, that the line of a Send that ended
 	// nativeUnknown has reached the agent after all.
 	LateConfirmed() bool
@@ -129,7 +131,7 @@ func routeFor(kind string, address func() (RegisterRouteMsg, bool), runDone <-ch
 			return dialOwnSocket(ctx, path, os.Getuid(), false)
 		}}
 	case sessionagent.RouteCodexAppServer:
-		return &codexRoute{address: address, runDone: runDone, dial: func(ctx context.Context, path string) (net.Conn, error) {
+		return &codexRoute{runDone: runDone, dial: func(ctx context.Context, path string) (net.Conn, error) {
 			return dialOwnSocket(ctx, path, os.Getuid(), true)
 		}}
 	default:
@@ -323,11 +325,11 @@ func (s *Server) deliverNative(c *conn, sess *session, req DeliverReq, text stri
 	// conversation (a /clear re-registered the run) came up during the
 	// re-check. The screen is no longer the one checked, so nothing is
 	// written, not even the paste.
-	if reason := sess.stillFor(chosen, req.Conversation); reason != "" {
-		return heldFor(reason), true
+	if out, ok := sess.stillFor(chosen, req.Conversation); !ok {
+		return out, true
 	}
 
-	switch s.sendNative(sess, text) {
+	switch s.sendNative(sess, chosen, text) {
 	case nativeSent:
 		return DeliveredMsg{Outcome: OutcomeSubmitted}, true
 	case nativeUnknown:
@@ -352,7 +354,7 @@ func (s *Server) deliverNative(c *conn, sess *session, req DeliverReq, text stri
 
 // sendNative is the route's Send, ended early by the end of the run. No lock
 // is held: it waits on the agent.
-func (s *Server) sendNative(sess *session, text string) nativeResult {
+func (s *Server) sendNative(sess *session, to RegisterRouteMsg, text string) nativeResult {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
@@ -362,24 +364,27 @@ func (s *Server) sendNative(sess *session, text string) nativeResult {
 		case <-ctx.Done():
 		}
 	}()
-	return sess.native.route.Send(ctx, text)
+	return sess.native.route.Send(ctx, to, text)
 }
 
 func heldFor(reason string) DeliveredMsg { return DeliveredMsg{Outcome: OutcomeHeld, Reason: reason} }
 
-// stillFor is "" while the run's address is chosen, still for conversation,
-// and no dialog is up; otherwise the held reason.
-func (s *session) stillFor(chosen RegisterRouteMsg, conversation string) string {
+// stillFor is ok while the run is up, no dialog is up and the run's address
+// is chosen, still for conversation; otherwise the answer to give. A
+// registration after this look does not matter: Send writes to chosen.
+func (s *session) stillFor(chosen RegisterRouteMsg, conversation string) (DeliveredMsg, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
+	case s.exited || s.reaped:
+		return DeliveredMsg{Outcome: OutcomeNoSession}, false
 	case s.prompt.dialog:
-		return HeldDialog
+		return heldFor(HeldDialog), false
 	case s.native.addr == nil || s.native.addr.Conversation != conversation ||
 		s.native.addr.Socket != chosen.Socket || s.native.addr.Secret != chosen.Secret:
-		return TypedCheckFailed
+		return heldFor(TypedCheckFailed), false
 	default:
-		return ""
+		return DeliveredMsg{}, true
 	}
 }
 

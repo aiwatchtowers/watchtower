@@ -39,7 +39,9 @@ const (
 // socket answers nothing, so the transcript has to show the line. The caller
 // makes one call at a time, and no Send while a line is unconfirmed.
 type claudeRoute struct {
-	address func() (RegisterRouteMsg, bool) // read again during the wait: /clear moves the transcript
+	// address is read during the wait: /clear moves the transcript. The
+	// write itself goes to Send's address.
+	address func() (RegisterRouteMsg, bool)
 	dial    func(ctx context.Context, path string) (net.Conn, error)
 	pending *claudePending // the one unconfirmed line
 }
@@ -71,11 +73,10 @@ type claudeUserContent struct {
 
 // Send writes text to the socket and waits for its record. ctx may end it
 // earlier than claudeSendLimit.
-func (r *claudeRoute) Send(ctx context.Context, text string) nativeResult {
+func (r *claudeRoute) Send(ctx context.Context, addr RegisterRouteMsg, text string) nativeResult {
 	ctx, cancel := context.WithTimeout(ctx, claudeSendLimit)
 	defer cancel()
-	addr, ok := r.address()
-	if !ok || !filepath.IsAbs(addr.Transcript) {
+	if addr.Socket == "" || !filepath.IsAbs(addr.Transcript) {
 		return nativeNotSent
 	}
 	nc, err := r.dial(ctx, addr.Socket)
