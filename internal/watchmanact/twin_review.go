@@ -871,7 +871,9 @@ func (j *job) roundWritten(ctx context.Context, err error, roundID int64, line s
 	case err != nil:
 		j.fail(ctx, err)
 	default:
-		delivery := j.t.d.Answerer.DeliverLine(ctx, j.it.SessionID, line)
+		// A round line goes natively; held, its final outcome reaches the
+		// journal through the Answerer's OnHeldDone.
+		delivery := j.t.d.Answerer.DeliverRoundLine(ctx, j.it.SessionID, roundID, line)
 		if err := j.t.d.DB.NoteWatchmanItemDelivery(j.it.ID, delivery); err != nil {
 			log.Printf("watchman twin: %v", err)
 		}

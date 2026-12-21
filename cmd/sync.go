@@ -1559,15 +1559,33 @@ const watchmanHeldKey = "watchman_held_asks"
 // It returns the func that closes the port.
 func wireWatchmanTwin(d *daemon.Daemon, cfg *config.Config, database *db.DB) (closePort func()) {
 	port := sessionstart.NewPort(sessionStartDeps(cfg, database), nil)
-	answerer := askanswer.New(askanswer.Deps{
-		DB: database, Sessions: port,
-		Held: watchmanact.FileHeldStore{Dir: cfg.WorkspaceDir()}, HeldKey: watchmanHeldKey,
-	})
+	answerer := watchmanAnswerer(database, port, cfg.WorkspaceDir())
 	start, stop, startIn := watchmanStarts(port)
 	d.SetWatchmanTwin(answerer, port.Live, start, stop, startIn, watchmanSessionFeed(database))
 	d.SetWatchmanJudge(watchmanJudgeDeps(cfg, database))
 	d.SetWatchmanCheckin(watchmanCheckinDeps(cfg, database))
 	return func() { _ = port.Close() }
+}
+
+// watchmanAnswerer is the twin's Answerer over its own held-line ledger in
+// dir. A held answer or round line's final outcome reaches the journal
+// (OnHeldDone); the journal's held and unwritten deliveries a stop left are
+// settled right after the ledger is read, before the twin's first pass. A
+// failed write is logged, and the next start settles again.
+func watchmanAnswerer(database *db.DB, sessions askanswer.Sessions, dir string) *askanswer.Answerer {
+	answerer := askanswer.New(askanswer.Deps{
+		DB: database, Sessions: sessions,
+		Held: watchmanact.FileHeldStore{Dir: dir}, HeldKey: watchmanHeldKey,
+		OnHeldDone: func(h askanswer.HeldDone) {
+			if err := database.NoteWatchmanHeldDelivery(h.AskID, h.RoundID, h.Delivery); err != nil {
+				log.Printf("watchman twin: noting a held line's delivery: %v", err)
+			}
+		},
+	})
+	if err := database.SettleWatchmanDeliveries(answerer.HeldAsks()); err != nil {
+		log.Printf("watchman twin: settling the journal's deliveries: %v", err)
+	}
+	return answerer
 }
 
 // watchmanJudgeDeps is the goal judge's half the daemon cannot build itself:

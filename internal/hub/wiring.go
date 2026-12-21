@@ -351,7 +351,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 	if o.laneBackstop > 0 {
 		w.lane.backstop = o.laneBackstop
 	}
-	w.lane.held = w.handlers.DeliverHeld
+	w.lane.held = w.handlers.RetryHeld
 	w.lane.nudge = h.publishSoon
 	w.seeded = make(chan struct{})
 	if set.Report != nil {
@@ -678,6 +678,9 @@ func (w *wiring) close() {
 		// Before the processor goes: work still running is handed to the
 		// next hub of this process.
 		w.handlers.StopRunning()
+		// The lane stopped and its context is cancelled: a native answer
+		// line still being retried ends before the port closes.
+		w.handlers.WaitAnswerer()
 		w.handlers.ReleaseAnswerer()
 	}
 	if w.port != nil {

@@ -129,7 +129,7 @@ func TestFailInFlightSessionMessages(t *testing.T) {
 	_, err := d.ClaimSessionMessage(ctx, inFlight)
 	require.NoError(t, err)
 
-	failed, err := d.FailInFlightSessionMessages(ctx, "unknown_after_restart")
+	failed, err := d.FailInFlightSessionMessages(ctx, "unknown_after_restart", nil)
 	require.NoError(t, err)
 	require.Len(t, failed, 1)
 	assert.Equal(t, inFlight, failed[0].ID)

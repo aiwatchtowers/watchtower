@@ -230,7 +230,11 @@ func (db *DB) sessionMessages(ctx context.Context, what, where string) ([]Sessio
 // scanSessionMessages runs query (selecting or returning sessionMessageCols)
 // and scans its rows, sorted by id; never nil. what names the failure.
 func (db *DB) scanSessionMessages(ctx context.Context, what, query string, args ...any) ([]SessionMessage, error) {
-	rows, err := db.QueryContext(ctx, query, args...)
+	return scanSessionMessagesQ(ctx, db, what, query, args...)
+}
+
+func scanSessionMessagesQ(ctx context.Context, q Querier, what, query string, args ...any) ([]SessionMessage, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
@@ -254,10 +258,50 @@ func (db *DB) scanSessionMessages(ctx context.Context, what, query string, args 
 // FailInFlightSessionMessages fails, with reason, every message left
 // delivering (a daemon start: whether its Deliver landed is unknown, so it
 // is never retried) and returns them as they are now, oldest first; never
-// nil.
-func (db *DB) FailInFlightSessionMessages(ctx context.Context, reason string) ([]SessionMessage, error) {
-	return db.scanSessionMessages(ctx, "failing in-flight session messages",
-		`UPDATE session_messages SET state = 'failed', reason = ? WHERE state = 'delivering' RETURNING `+sessionMessageCols, reason)
+// nil. notice (may be nil, or answer nil) is the row to queue about each
+// one, in the same transaction, so a crash never leaves a row failed with
+// its notice unwritten or written twice (#3436).
+func (db *DB) FailInFlightSessionMessages(ctx context.Context, reason string, notice func(SessionMessage) *SessionMessage) ([]SessionMessage, error) {
+	var failed []SessionMessage
+	err := db.WithTx(func(tx *sql.Tx) error {
+		var err error
+		failed, err = scanSessionMessagesQ(ctx, tx, "failing in-flight session messages",
+			`UPDATE session_messages SET state = 'failed', reason = ? WHERE state = 'delivering' RETURNING `+sessionMessageCols, reason)
+		if err != nil || notice == nil {
+			return err
+		}
+		for _, m := range failed {
+			if n := notice(m); n != nil {
+				if _, err := insertSessionMessage(ctx, tx, *n); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the steps name the failure
+	}
+	return failed, nil
+}
+
+// FailSessionMessage fails claimed message id with reason and queues notice
+// (nil: none) in the same transaction, so the notice is written exactly
+// when the row fails here (#3436). A row no longer delivering is
+// ErrSessionMessageNotPending, and nothing is queued.
+func (db *DB) FailSessionMessage(ctx context.Context, id int64, reason string, notice *SessionMessage) error {
+	return db.WithTx(func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE session_messages SET state = 'failed', reason = ?
+			WHERE id = ? AND state = 'delivering'`, reason, id)
+		if err := requireMessageMoved(res, err, id, "failing"); err != nil {
+			return err
+		}
+		if notice == nil {
+			return nil
+		}
+		_, err = insertSessionMessage(ctx, tx, *notice)
+		return err
+	})
 }
 
 // ClearPromptFlag records that message id's text left the receiver's
