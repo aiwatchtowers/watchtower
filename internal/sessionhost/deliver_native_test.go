@@ -299,7 +299,8 @@ func TestNativeGetsTheCleanedText(t *testing.T) {
 }
 
 // P8: a permission dialog holds the line before the route is called, both
-// the one the pane reported and the one the re-check names.
+// the one the pane reported and the one the re-check names. A dialog that
+// comes up during the re-check is seen by the last look before Send.
 func TestProj12_NativeHoldsAtAPermissionDialog(t *testing.T) {
 	h := newNative(t, "claude")
 	h.register("conversation-a")
@@ -381,6 +382,46 @@ func TestNativeWrongRunIsNoSession(t *testing.T) {
 	}
 	wantOutcome(t, h.deliver(cl, h.nreq("answer"), during), OutcomeNoSession, "")
 	wantLines(t, first)
+}
+
+// A /clear re-registers the run for another conversation while the re-check
+// is out: the screen is not the one checked, so the line is held, nothing on
+// the route or the PTY. The same conversation registered again still sends.
+func TestNativeReRegistrationDuringTheRecheckHolds(t *testing.T) {
+	h := newNative(t, "claude")
+	h.register("conversation-a")
+	cl := h.hub()
+
+	cleared := func(context.Context) DeliverCheckReplyMsg {
+		h.register("conversation-b")
+		return okCheck(context.Background())
+	}
+	wantOutcome(t, h.deliver(cl, h.nreq("for a"), cleared), OutcomeHeld, TypedCheckFailed)
+	wantLines(t, h.route())
+	wantBytes(t, h.written(), nil, "the PTY")
+
+	again := func(context.Context) DeliverCheckReplyMsg {
+		h.register("conversation-b")
+		return okCheck(context.Background())
+	}
+	wantOutcome(t, h.deliver(cl, h.nreq("for b"), again), OutcomeSubmitted, "")
+	wantLines(t, h.route(), "for b")
+}
+
+// A refusal from a run that ended during the send is no_session, also past
+// nativePasteBy: a stopped run is not held to be tried again.
+func TestNativeNotSentFromAnEndedRunIsNoSession(t *testing.T) {
+	h := newNative(t, "claude")
+	h.register("conversation-a")
+	h.route().answer(func(ctx context.Context, _ string) nativeResult {
+		_ = syscall.Kill(-h.info.Pid, syscall.SIGKILL)
+		<-ctx.Done() // the run's end
+		h.clock.advance(nativePasteBy + time.Millisecond)
+		return nativeNotSent
+	})
+	wantOutcome(t, h.deliver(h.hub(), h.nreq("late"), nil), OutcomeNoSession, "")
+	<-h.exited
+	wantLines(t, h.route(), "late")
 }
 
 // The agent exits after the line went out: the run's end stops the wait for

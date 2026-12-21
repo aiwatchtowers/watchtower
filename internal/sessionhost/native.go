@@ -306,17 +306,25 @@ func (s *Server) deliverNative(c *conn, sess *session, req DeliverReq, text stri
 	if sess.dialogUp() {
 		return heldFor(HeldDialog), true
 	}
+	chosen, _ := sess.routeAddress()
 	reply := s.recheck(c, req.ID, replies)
 	switch {
 	case !reply.Fresh:
 		return heldFor(TypedCheckFailed), true
 	case !reply.CanSubmit:
 		return heldFor(TypedCannotSubmit), true
-	case reply.AnswersDialog || sess.dialogUp():
+	case reply.AnswersDialog:
 		return heldFor(HeldDialog), true
 	}
 	if !s.current(sess, req.Row, req.Run) {
 		return DeliveredMsg{Outcome: OutcomeNoSession}, true
+	}
+	// The last look before the route writes: a dialog or another
+	// conversation (a /clear re-registered the run) came up during the
+	// re-check. The screen is no longer the one checked, so nothing is
+	// written, not even the paste.
+	if reason := sess.stillFor(chosen, req.Conversation); reason != "" {
+		return heldFor(reason), true
 	}
 
 	switch s.sendNative(sess, text) {
@@ -327,6 +335,11 @@ func (s *Server) deliverNative(c *conn, sess *session, req DeliverReq, text stri
 		s.opts.Logf("session-host: deliver: session %d: native_unknown", req.Row)
 		return DeliveredMsg{Outcome: DeliverUnknown}, true
 	case nativeNotSent: // nothing went out: the paste, while it has time
+	}
+	// A run that ended during the send is gone, not slow: a hold would be
+	// tried again.
+	if !s.current(sess, req.Row, req.Run) {
+		return DeliveredMsg{Outcome: OutcomeNoSession}, true
 	}
 	if s.opts.Now().Sub(start) > nativePasteBy {
 		sess.switchOff(offSlow)
@@ -353,6 +366,22 @@ func (s *Server) sendNative(sess *session, text string) nativeResult {
 }
 
 func heldFor(reason string) DeliveredMsg { return DeliveredMsg{Outcome: OutcomeHeld, Reason: reason} }
+
+// stillFor is "" while the run's address is chosen, still for conversation,
+// and no dialog is up; otherwise the held reason.
+func (s *session) stillFor(chosen RegisterRouteMsg, conversation string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.prompt.dialog:
+		return HeldDialog
+	case s.native.addr == nil || s.native.addr.Conversation != conversation ||
+		s.native.addr.Socket != chosen.Socket || s.native.addr.Secret != chosen.Secret:
+		return TypedCheckFailed
+	default:
+		return ""
+	}
+}
 
 // dialogUp reports whether a permission dialog is up (PromptHint).
 func (s *session) dialogUp() bool {
