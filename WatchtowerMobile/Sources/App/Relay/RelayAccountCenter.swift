@@ -29,6 +29,8 @@ extension HubSession: RelayLapseTarget {
 /// What the center needs of the process's relay session. Nothing here creates an identity but `account`, so the
 /// center calls it only after `hasIdentity` or on an owner's press.
 struct RelayAccountLink {
+    /// The relay's origin, which the center's saved flags belong to; nil binds them to none.
+    var origin: String?
     /// Whether this phone holds a `relay_auth` key. Reads the Keychain, creates nothing.
     var hasIdentity: @MainActor () throws -> Bool
     /// The relay account; builds the session and the identity on first use. nil while the relay is off.
@@ -38,6 +40,7 @@ struct RelayAccountLink {
 
     static func live(_ relay: SharedRelaySession) -> Self {
         Self(
+            origin: relay.availability.origin?.string,
             hasIdentity: { try relay.hasIdentity() },
             account: { try relay.account() },
             events: { try relay.session()?.events }
@@ -179,6 +182,8 @@ final class RelayAccountCenter {
 
     static let wasPayingKey = "relay.wasPaying"
     static let holdsSubscriptionKey = "relay.holdsSubscription"
+    /// The relay `wasPaying` and the claim were answered by (#3357).
+    static let originKey = "relay.origin"
     private static let foregroundInterval: TimeInterval = 60
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "RelayAccount")
 
@@ -257,6 +262,13 @@ final class RelayAccountCenter {
         self.defaults = defaults
         self.now = now
         self.targets = targets
+        // Another relay's flags (or an older build's, with no relay named) say nothing about this one's account: gone
+        // before the origin is saved, so a kill in between clears again. Later answers and purchases write them anew.
+        if let origin = link.origin, defaults.string(forKey: Self.originKey) != origin {
+            defaults.removeObject(forKey: Self.wasPayingKey)
+            defaults.removeObject(forKey: Self.holdsSubscriptionKey)
+            defaults.set(origin, forKey: Self.originKey)
+        }
         wasPaying = defaults.bool(forKey: Self.wasPayingKey)
         switch defaults.object(forKey: Self.holdsSubscriptionKey) as? Bool {
         case true?: claim = .holds
