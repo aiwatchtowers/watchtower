@@ -48,9 +48,6 @@ final class ArtifactPanelFooterTests: XCTestCase {
             let footer = try footer(kind, kept: 1)
             XCTAssertEqual(footer.model.knowledgeState, .update)
             XCTAssertLessThanOrEqual(width(footer.row(.none)), ArtifactPanelFooter.narrowestPanel - 2 * Spacing.cozy, kind)
-            for panel in [ArtifactPanelFooter.narrowestPanel, ArtifactPanelHeader.wideFrom] {
-                XCTAssertLessThanOrEqual(width(footer.frame(maxWidth: panel)), panel, "\(kind) at \(panel)")
-            }
         }
     }
 

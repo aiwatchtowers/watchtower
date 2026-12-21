@@ -27,9 +27,10 @@ package enum ArtifactDiff {
     /// Above this many lines (or rows) whole lines are marked; with more than this many left between the equal head and
     /// tail, that part is one removed and one added block.
     package static let maxWordLines = 20_000
-    /// A part of the two texts is compared line by line up to this many pairs, such as 2,000 lines with 2,000: under a
-    /// tenth of a second where every line changed (optimised build), and the time grows with their square.
-    private static let maxPairs = 4_000_000
+    /// A part of the two texts is compared line by line up to this many lines of both together, such as 2,000 with 2,000:
+    /// under a tenth of a second where every line changed (optimised build). The work follows the number of changed lines,
+    /// so it is the sum that counts, and it cannot be cancelled.
+    private static let maxCompared = 4_000
 
     package static func isAvailable(kind: String, hasPrevious: Bool, isEditing: Bool) -> Bool {
         hasPrevious && !isEditing && kind != "html" && kind != "event"
@@ -44,9 +45,9 @@ package enum ArtifactDiff {
     package static func table(oldCSV: String, newCSV: String) -> [Row] {
         let (old, new) = (CSVTable.parse(oldCSV), CSVTable.parse(newCSV))
         let marksCells = max(old.count, new.count) <= maxWordLines
-        let columns = marksCells ? Columns(old: old.first ?? [], new: new.first ?? []) : nil
+        let columns = Columns(old: old.first ?? [], new: new.first ?? [])
         return merge(old, new, line: { kind, cells in Row(kind: kind, cells: cells.map { Row.Cell(text: $0) }) },
-                     pair: { old, new in columns.map { $0.mark(old, new) } ?? (old, new) })
+                     pair: marksCells ? columns.mark : { ($0, $1) }, stays: columns.keep)
     }
 
     /// The reader takes any text; one that ends inside a quoted field is no table.
@@ -84,34 +85,62 @@ package enum ArtifactDiff {
         return (old, new)
     }
 
-    /// Which column of one version is which of the other, by the two header rows. Columns of one name are taken in their
-    /// order; between columns found in both, one with another name in the same place is the same column.
+    /// Which column of one version is which of the other, by the two header rows. The same headers: by position. Else a
+    /// column is the one with the same name, the first of that name with the first, wherever it stands. With as many
+    /// columns in both, two at the same place that are found nowhere by name are one that was renamed.
     private struct Columns {
+        private struct Name: Hashable { let text: String, number: Int }
+
         /// For each column its place in the other version; nil: only this version has it.
         private var inNew: [Int?]
         private var inOld: [Int?]
 
         init(old: [String], new: [String]) {
+            guard old != new else {
+                (inNew, inOld) = (Array(old.indices), Array(new.indices))
+                return
+            }
+            let (oldPlaces, newPlaces) = (Self.places(old), Self.places(new))
             (inNew, inOld) = (old.map { _ in nil }, new.map { _ in nil })
-            var (oldNext, newNext) = (0, 0)
-            for match in ArtifactDiff.matches(old, new) + [Match(old: old.count, new: new.count)] {
-                for (oldColumn, newColumn) in zip(oldNext..<match.old, newNext..<match.new) { join(oldColumn, newColumn) }
-                if match.old < old.count { join(match.old, match.new) }
-                (oldNext, newNext) = (match.old + 1, match.new + 1)
+            for (name, place) in oldPlaces {
+                if let newPlace = newPlaces[name] { (inNew[place], inOld[newPlace]) = (newPlace, place) }
+            }
+            guard old.count == new.count else { return }
+            for place in old.indices where inNew[place] == nil && inOld[place] == nil {
+                (inNew[place], inOld[place]) = (place, place)
             }
         }
 
-        private mutating func join(_ old: Int, _ new: Int) { (inNew[old], inOld[new]) = (new, old) }
+        private static func places(_ header: [String]) -> [Name: Int] {
+            var (places, seen) = ([Name: Int](), [String: Int]())
+            for (place, text) in header.enumerated() {
+                places[Name(text: text, number: seen[text, default: 0])] = place
+                seen[text, default: 0] += 1
+            }
+            return places
+        }
 
-        /// A cell is changed where the other row has another text in that column, or no cell. Cells past the header have
-        /// no column: they go by their place after it.
+        /// Cells past the header have no name: they go by their place after it, so a name given to such a column marks its
+        /// cells.
+        private static func place(_ index: Int, _ places: [Int?], _ otherCount: Int) -> Int? {
+            index < places.count ? places[index] : otherCount + index - places.count
+        }
+
+        /// Whether every cell of a row that is in both versions is in the same column in both.
+        func keep(_ row: [String]) -> Bool {
+            row.indices.allSatisfy { Self.place($0, inNew, inOld.count) == $0 }
+        }
+
+        /// A cell is changed where the other row has another text in that column, or no cell. In two rows with the same text
+        /// it is changed where it is in another column.
         func mark(_ old: Row, _ new: Row) -> (Row, Row) {
+            let isSameText = old.cells.map(\.text) == new.cells.map(\.text)
             func marked(_ row: Row, against other: Row, _ places: [Int?], _ otherCount: Int) -> Row {
                 var row = row
                 for index in row.cells.indices {
-                    let place = index < places.count ? places[index] : otherCount + index - places.count
+                    let place = Self.place(index, places, otherCount)
                     let text = place.flatMap { $0 < other.cells.count ? other.cells[$0].text : nil }
-                    row.cells[index].isChanged = text != row.cells[index].text
+                    row.cells[index].isChanged = isSameText ? place != index : text != row.cells[index].text
                 }
                 return row
             }
@@ -121,9 +150,14 @@ package enum ArtifactDiff {
 
     // MARK: - The comparison
 
-    /// The equal elements stay; between them come the removed ones, then the added ones, paired by position.
+    /// The equal elements stay; between them come the removed ones, then the added ones, paired by position. An equal
+    /// element that `stays` says no to is a removed and an added one.
     private static func merge<Element: Hashable, Item>(
-        _ old: [Element], _ new: [Element], line: (Line.Kind, Element) -> Item, pair: (Item, Item) -> (Item, Item)
+        _ old: [Element],
+        _ new: [Element],
+        line: (Line.Kind, Element) -> Item,
+        pair: (Item, Item) -> (Item, Item),
+        stays: (Element) -> Bool = { _ in true }
     ) -> [Item] {
         var items: [Item] = []
         items.reserveCapacity(max(old.count, new.count))
@@ -138,7 +172,15 @@ package enum ArtifactDiff {
             }
             items += removed
             items += added
-            if match.old < old.count { items.append(line(.same, old[match.old])) }
+            if match.old < old.count {
+                let element = old[match.old]
+                if stays(element) {
+                    items.append(line(.same, element))
+                } else {
+                    let (removed, added) = pair(line(.removed, element), line(.added, element))
+                    items += [removed, added]
+                }
+            }
             (oldNext, newNext) = (match.old + 1, match.new + 1)
         }
         return items
@@ -146,8 +188,9 @@ package enum ArtifactDiff {
 
     private struct Match { let old: Int, new: Int }
 
-    /// The equal elements of both, in order. The equal head and tail are cut first. What is left is compared as a whole up
-    /// to `maxPairs`; above that, elements that occur once on each side split it into short parts.
+    /// The equal elements of both, in order. The equal head and tail are cut first. What is left is not
+    /// compared above `maxWordLines` on either side. It is compared as a whole up to `maxCompared`; above that, elements
+    /// that occur once on each side split it into short parts.
     private static func matches<Element: Hashable>(_ old: [Element], _ new: [Element]) -> [Match] {
         var ids: [Element: Int] = [:]
         func id(_ element: Element) -> Int {
@@ -159,11 +202,10 @@ package enum ArtifactDiff {
         let (head, tail) = equalEnds(old[...], new[...])
         let (oldMiddle, newMiddle) = (old[head..<(old.count - tail)], new[head..<(new.count - tail)])
         var found = (0..<head).map { Match(old: $0, new: $0) }
-        if oldMiddle.count * newMiddle.count <= maxPairs {
-            found += matchesBetween(oldMiddle, newMiddle)
-        } else if max(oldMiddle.count, newMiddle.count) <= maxWordLines {
+        if max(oldMiddle.count, newMiddle.count) <= maxWordLines {
+            let isShort = oldMiddle.count + newMiddle.count <= maxCompared
             var (oldStart, newStart) = (head, head)
-            for anchor in anchors(oldMiddle, newMiddle) + [Match(old: oldMiddle.endIndex, new: newMiddle.endIndex)] {
+            for anchor in (isShort ? [] : anchors(oldMiddle, newMiddle)) + [Match(old: oldMiddle.endIndex, new: newMiddle.endIndex)] {
                 found += matchesBetween(old[oldStart..<anchor.old], new[newStart..<anchor.new])
                 if anchor.old < oldMiddle.endIndex { found.append(anchor) }
                 (oldStart, newStart) = (anchor.old + 1, anchor.new + 1)
@@ -217,7 +259,7 @@ package enum ArtifactDiff {
         let (head, tail) = equalEnds(old, new)
         let (oldMiddle, newMiddle) = (old.dropFirst(head).dropLast(tail), new.dropFirst(head).dropLast(tail))
         var found = (0..<head).map { Match(old: old.startIndex + $0, new: new.startIndex + $0) }
-        if !oldMiddle.isEmpty, !newMiddle.isEmpty, oldMiddle.count * newMiddle.count <= maxPairs {
+        if !oldMiddle.isEmpty, !newMiddle.isEmpty, oldMiddle.count + newMiddle.count <= maxCompared {
             var (removed, added) = (Set<Int>(), Set<Int>())
             for change in newMiddle.difference(from: oldMiddle) {
                 switch change {

@@ -35,7 +35,7 @@ package struct ArtifactChanges: Equatable, Sendable {
             body = .rows(rows, widths: widths)
             kinds = rows.map(\.kind)
         } else {
-            let lines = ArtifactDiff.lines(old: Self.text(pair.old), new: Self.text(pair.new, after: pair.old))
+            let lines = Self.header(pair) + ArtifactDiff.lines(old: old, new: new)
             body = .lines(lines)
             kinds = lines.map(\.kind)
         }
@@ -43,15 +43,18 @@ package struct ArtifactChanges: Equatable, Sendable {
         removed = kinds.count { $0 == .removed }
     }
 
-    /// What the panel shows above a message is compared with its text: To, Cc and Subject of an email, the channel of a
-    /// Slack message (its link only where there is no channel). The panel names no thread, so a reply is told in words.
-    private static func text(_ artifact: ChatArtifact, after previous: ChatArtifact? = nil) -> String {
-        let draft = artifact.asDraft
-        var header = ArtifactField.fields(of: draft).map { "\($0.name): \($0.value)" }
-        if draft.kind == "slack", let thread = draft.meta["thread_ts"], !thread.isEmpty {
-            let before = previous?.asDraft.meta["thread_ts"] ?? ""
-            header.append(before.isEmpty || before == thread ? "Reply in a thread" : "Reply in another thread")
+    /// What the panel shows above a message is compared too, apart from its text: To, Cc and Subject of an email, the
+    /// channel of a Slack message (its link only where there is no channel). Where that stays and the Slack action still
+    /// opens another place, one line says so: the panel names no thread and no link. Ends with an empty line.
+    private static func header(_ pair: Pair) -> [ArtifactDiff.Line] {
+        let (old, new) = (pair.old.asDraft, pair.new.asDraft)
+        let (oldFields, newFields) = (ArtifactField.fields(of: old), ArtifactField.fields(of: new))
+        func text(_ fields: [ArtifactField]) -> String { fields.map { "\($0.name): \($0.value)" }.joined(separator: "\n") }
+        var lines = ArtifactDiff.lines(old: text(oldFields), new: text(newFields))
+        if old.kind == "slack", new.kind == "slack", oldFields == newFields,
+           ArtifactActions.slackTarget(meta: old.meta) != ArtifactActions.slackTarget(meta: new.meta) {
+            lines.append(.init(kind: .added, text: "The place it opens in Slack changed"))
         }
-        return header.isEmpty ? draft.content : header.joined(separator: "\n") + "\n\n" + draft.content
+        return lines.isEmpty ? [] : lines + [.init(kind: .same, text: "")]
     }
 }

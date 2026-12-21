@@ -114,6 +114,36 @@ final class ArtifactDiffTests: XCTestCase {
         XCTAssertEqual(lines.map(\.kind), [.same] + Array(repeating: .removed, count: block) + Array(repeating: .added, count: block) + [.same])
     }
 
+    /// Lines that repeat, between other ends; `count` of them with the ends.
+    private func repeated(_ count: Int, _ first: String, _ last: String) -> String {
+        ([first] + Array(repeating: "x", count: count - 2) + [last]).joined(separator: "\n")
+    }
+
+    /// The limit is on what both sides have together: a short side does not let a long one through.
+    func testASkewedMiddleIsComparedUpToTheLimit() {
+        let under = ArtifactDiff.lines(old: repeated(200, "a", "b"), new: repeated(3_800, "c", "d"))
+        XCTAssertEqual(under.count { $0.kind == .same }, 198)
+        let over = ArtifactDiff.lines(old: repeated(200, "a", "b"), new: repeated(3_801, "c", "d"))
+        XCTAssertEqual(over.map(\.kind), Array(repeating: .removed, count: 200) + Array(repeating: .added, count: 3_801))
+    }
+
+    /// The same limit on a part between two lines that occur once.
+    func testASkewedPartIsComparedUpToTheLimit() {
+        func sides(_ count: Int) -> [Line] {
+            let end = "\nonce\n" + repeated(2_000, "e", "f")
+            return ArtifactDiff.lines(old: repeated(200, "a", "b") + end, new: repeated(count, "c", "d") + "\nonce\ng")
+        }
+        XCTAssertEqual(sides(3_800).count { $0.kind == .same }, 199)
+        XCTAssertEqual(sides(3_801).count { $0.kind == .same }, 1)
+    }
+
+    /// More than `maxWordLines` on one side only is two blocks as well.
+    func testALongTextAgainstAShortOneIsTwoBlocks() {
+        let long = (0...ArtifactDiff.maxWordLines).map { $0 == 9 ? "kept" : "b \($0)" }.joined(separator: "\n")
+        let lines = ArtifactDiff.lines(old: "a 1\nkept\na 2", new: long)
+        XCTAssertEqual(lines.map(\.kind), Array(repeating: .removed, count: 3) + Array(repeating: .added, count: ArtifactDiff.maxWordLines + 1))
+    }
+
     func testACancelledComparisonStops() async {
         let lines = await Task {
             withUnsafeCurrentTask { $0?.cancel() }
@@ -165,6 +195,41 @@ final class ArtifactDiffTests: XCTestCase {
         XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "Cost,Cost\n1,2", newCSV: "Cost\n1")), ["−Cost|[Cost]", "−1|[2]", "+Cost", "+1"])
     }
 
+    /// A column is the same one by its name and which of that name it is, wherever it stands.
+    func testAColumnIsFoundByItsName() {
+        XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "Region,Cost,Cost\nEU,1,2", newCSV: "Cost\n1")),
+                       ["−[Region]|Cost|[Cost]", "−[EU]|1|[2]", "+Cost", "+1"])
+        XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "A,B,C\n1,2,3", newCSV: "C,B,A\n3,2,4")),
+                       ["−A|B|C", "−[1]|2|3", "+C|B|A", "+3|2|[4]"])
+    }
+
+    /// Another name is a rename only at the same place of as many columns; else one column went and others came.
+    func testARenameNeedsAsManyColumns() {
+        XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "Month,Cost\nMay,10", newCSV: "Month,Owner,Price\nMay,10,10")),
+                       ["−Month|[Cost]", "−May|[10]", "+Month|[Owner]|[Price]", "+May|[10]|[10]"])
+        // Cost went to the first place, so Owner there is not its old name.
+        XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "Month,Cost\nMay,10", newCSV: "Cost,Owner\n10,May")),
+                       ["−[Month]|Cost", "−[May]|10", "+Cost|[Owner]", "+10|[May]"])
+    }
+
+    /// Cells past the header have no name: a name for their column marks them.
+    func testNamingAColumnPastTheHeaderMarksItsCells() {
+        XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "Month\nMay,10", newCSV: "Month,Cost\nMay,10")),
+                       ["−Month", "+Month|[Cost]", "−May|[10]", "+May|[10]"])
+    }
+
+    /// The same text in a row is no equal row where its cells are in other columns now.
+    func testAnEqualRowWhoseCellsChangedColumnsIsAChange() {
+        XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "Month,Cost\nMay,10\nJune", newCSV: "Month,Owner,Cost\nMay,10\nJune")),
+                       ["−Month|Cost", "+Month|[Owner]|Cost", "−May|[10]", "+May|[10]", " June"])
+        XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "A,B,C\n1,2,1", newCSV: "C,B,A\n1,2,1")),
+                       ["−A|B|C", "+C|B|A", "−[1]|2|[1]", "+[1]|2|[1]"])
+        let many = Array(repeating: "same,1", count: ArtifactDiff.maxWordLines).joined(separator: "\n")
+        let rows = ArtifactDiff.table(oldCSV: "Month,Cost\n" + many, newCSV: "Month,Owner,Cost\n" + many)
+        XCTAssertEqual(signs(Array(rows.suffix(2))), ["−same|1", "+same|1"])
+        XCTAssertFalse(rows.contains { $0.kind == .same })
+    }
+
     /// A cell the other row has no place for is changed; the cells past the header go by their place after it.
     func testRowsShorterAndLongerThanTheHeader() {
         XCTAssertEqual(signs(ArtifactDiff.table(oldCSV: "One,Two\nA,B", newCSV: "One,Two\nA")), [" One|Two", "−A|[B]", "+A"])
@@ -204,28 +269,58 @@ final class ArtifactDiffTests: XCTestCase {
         guard case .lines = ArtifactChanges(pair).body else { return XCTFail("no lines") }
     }
 
-    /// A message to somewhere else is a change, in the words over the message; a thread has none there and no id here.
-    func testAMessageGoesElsewhere() throws {
-        func lines(_ kind: String, _ old: [String: String], _ new: [String: String]) throws -> [String] {
-            let sides = try [old, new].map { meta in
-                let json = try XCTUnwrap(String(bytes: JSONEncoder().encode(meta), encoding: .utf8))
-                return ChatArtifact(id: 1, conversationID: 1, messageID: 1, artifactKey: "note", version: 1, kind: kind, title: "Note",
-                                    content: "Hi", metaJSON: json, edited: false, createdAt: 0)
-            }
-            guard case .lines(let lines) = ArtifactChanges(.init(old: sides[0], new: sides[1])).body else { return [] }
-            return signs(lines)
+    private func messageLines(
+        _ kind: String, _ old: [String: String], _ new: [String: String], _ contents: (String, String) = ("Hi", "Hi")
+    ) throws -> [String] {
+        let sides = try [(old, contents.0), (new, contents.1)].map { meta, content in
+            let json = try XCTUnwrap(String(bytes: JSONEncoder().encode(meta), encoding: .utf8))
+            return ChatArtifact(id: 1, conversationID: 1, messageID: 1, artifactKey: "note", version: 1, kind: kind, title: "Note",
+                                content: content, metaJSON: json, edited: false, createdAt: 0)
         }
-        XCTAssertEqual(try lines("slack", ["channel": "#plans"], ["channel": "#sales"]), ["−Channel: #plans", "+Channel: #sales", " ", " Hi"])
-        XCTAssertEqual(try lines("slack", ["channel": "#plans"], ["channel": "#plans", "thread_ts": "1.2"]),
-                       [" Channel: #plans", "+Reply in a thread", " ", " Hi"])
-        XCTAssertEqual(try lines("slack", ["channel": "#plans", "thread_ts": "1.2"], ["channel": "#plans", "thread_ts": "3.4"]),
-                       [" Channel: #plans", "−Reply in a thread", "+Reply in another thread", " ", " Hi"])
-        // The link is over the message only where no channel is, and then it is compared.
-        XCTAssertEqual(try lines("slack", ["channel": "#plans", "permalink": "a"], ["channel": "#plans", "permalink": "b"]),
-                       [" Channel: #plans", " ", " Hi"])
-        XCTAssertEqual(try lines("slack", ["permalink": "a"], ["permalink": "b"]), ["−Channel: a", "+Channel: b", " ", " Hi"])
-        XCTAssertEqual(try lines("email", ["to": "a@example.com"], ["to": "b@example.com"]),
+        guard case .lines(let lines) = ArtifactChanges(.init(old: sides[0], new: sides[1])).body else { return [] }
+        return signs(lines)
+    }
+
+    /// A message to somewhere else is a change, in the words over the message.
+    func testAMessageGoesElsewhere() throws {
+        XCTAssertEqual(try messageLines("slack", ["channel": "#plans"], ["channel": "#sales"]),
+                       ["−Channel: #plans", "+Channel: #sales", " ", " Hi"])
+        XCTAssertEqual(try messageLines("slack", ["permalink": "a"], ["permalink": "b"]), ["−Channel: a", "+Channel: b", " ", " Hi"])
+        XCTAssertEqual(try messageLines("email", ["to": "a@example.com"], ["to": "b@example.com"]),
                        ["−To: a@example.com", "+To: b@example.com", " ", " Hi"])
+    }
+
+    /// Under one channel line the message can still open in another place, by its link or its thread: one line in words,
+    /// with no address or id in it.
+    func testASlackMessageOpensInAnotherPlace() throws {
+        let link = "https://acme.slack.com/archives/general/p"
+        let place = "+The place it opens in Slack changed"
+        let moved: [([String: String], [String: String])] = [
+            (["channel": "general", "permalink": link + "1"], ["channel": "general", "permalink": link + "2"]),
+            (["channel": "general"], ["channel": "general", "permalink": link + "1"]),
+            (["channel": "#general", "permalink": link + "1"], ["channel": "#general"]),
+            (["channel": "general"], ["channel": "general", "thread_ts": "1.2"]),
+            (["channel": "general", "thread_ts": "1.2"], ["channel": "general", "thread_ts": "3.4"]),
+            (["channel": "general", "thread_ts": "1.2"], ["channel": "general"])
+        ]
+        for (old, new) in moved {
+            XCTAssertEqual(try messageLines("slack", old, new), [" Channel: \(try XCTUnwrap(old["channel"]))", place, " ", " Hi"])
+        }
+        // The link comes before the thread, and a channel by its name alone opens nothing.
+        let stays: [([String: String], [String: String])] = [
+            (["channel": "general", "permalink": link + "1"], ["channel": "general", "permalink": link + "1", "thread_ts": "1.2"]),
+            (["channel": "#general"], ["channel": "#general", "thread_ts": "1.2"]),
+            (["channel": "general", "permalink": "a"], ["channel": "general", "permalink": "b"])
+        ]
+        for (old, new) in stays {
+            XCTAssertEqual(try messageLines("slack", old, new), [" Channel: \(try XCTUnwrap(old["channel"]))", " ", " Hi"])
+        }
+    }
+
+    /// The header and the text are compared apart: a line of the text is never one of the header.
+    func testABodyLineIsNoHeaderLine() throws {
+        XCTAssertEqual(try messageLines("email", ["to": "a@example.com"], ["to": "b@example.com"], ("Hi", "To: a@example.com\n\nHi")),
+                       ["−To: a@example.com", "+To: b@example.com", " ", "+To: a@example.com", "+", " Hi"])
     }
 
     func testNoChangesAreSaid() {
