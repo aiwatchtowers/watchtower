@@ -137,11 +137,24 @@ func TestDialOwnSocketChecksThePeer(t *testing.T) {
 				_ = nc.Close()
 				t.Fatal("connected to a peer that is not proved the user's own")
 			}
+			// The dial already connected, so Accept and the read end at once
+			// unless the refused connection was left open; the test's own
+			// deadline bounds them.
+			if deadline, ok := t.Deadline(); ok {
+				if err := ln.(*net.UnixListener).SetDeadline(deadline); err != nil {
+					t.Fatal(err)
+				}
+			}
 			c, err := ln.Accept()
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer func() { _ = c.Close() }()
+			if deadline, ok := t.Deadline(); ok {
+				if err := c.SetReadDeadline(deadline); err != nil {
+					t.Fatal(err)
+				}
+			}
 			// Read to the end: the refused connection is closed, with nothing sent.
 			if b, err := io.ReadAll(c); err != nil || len(b) != 0 {
 				t.Fatalf("the peer read %d bytes (%v), want a closed connection", len(b), err)

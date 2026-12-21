@@ -88,6 +88,8 @@ func startSession(req LaunchReq, launch uint64, ringSize int, now time.Time, hos
 	var native nativeState
 	if isAgent {
 		native.token = newRunToken()
+		native.turn = make(chan struct{}, 1)
+		native.runDone = make(chan struct{})
 	}
 	cmd.Env = childEnv(req.Env, native.token, hostSocket)
 	cmd.Dir = req.Cwd
@@ -156,6 +158,9 @@ func (s *session) wait() *int {
 	s.mu.Lock()
 	s.reaped = true
 	s.native.token, s.native.addr = "", nil // no secret outlives its run
+	if s.native.runDone != nil {
+		close(s.native.runDone)
+	}
 	s.mu.Unlock()
 	if s.afterReap != nil {
 		s.afterReap()

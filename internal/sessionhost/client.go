@@ -105,6 +105,9 @@ func (c *Client) Pid() int { return c.pid }
 // (FeaturePromptState); none from an older host.
 func (c *Client) Features() []string { return slices.Clone(c.features) }
 
+// Supports reports whether the host named feature in its HelloOK.
+func (c *Client) Supports(feature string) bool { return slices.Contains(c.features, feature) }
+
 // PromptState reads whether the prompt of a session's run holds text not
 // submitted; the host writes nothing to the PTY. A host whose HelloOK did
 // not name FeaturePromptState is never asked (it would skip the frame and
@@ -112,7 +115,7 @@ func (c *Client) Features() []string { return slices.Clone(c.features) }
 // carries the deadline (PromptStateTimeout); any failure leaves Known false,
 // which is never an empty prompt.
 func (c *Client) PromptState(ctx context.Context, m PromptStateMsg) (PromptStateReplyMsg, error) {
-	if !slices.Contains(c.features, FeaturePromptState) {
+	if !c.Supports(FeaturePromptState) {
 		return PromptStateReplyMsg{}, ErrFeatureMissing
 	}
 	_, p, err := c.roundTrip(ctx, PromptStateReq, encode(m), PromptStateReply)

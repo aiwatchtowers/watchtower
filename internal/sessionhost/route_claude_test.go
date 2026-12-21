@@ -353,6 +353,19 @@ type halfClosedConn struct{ net.Conn }
 
 func (halfClosedConn) Read([]byte) (int, error) { return 0, io.EOF }
 
+// userLineRefused takes the auth line and refuses the next write whole.
+type userLineRefused struct {
+	net.Conn
+	writes int
+}
+
+func (c *userLineRefused) Write(b []byte) (int, error) {
+	if c.writes++; c.writes > 1 {
+		return 0, errors.New("broken pipe")
+	}
+	return c.Conn.Write(b)
+}
+
 // Without a byte of the line written the caller may paste it.
 func TestClaudeSendNotSent(t *testing.T) {
 	run := func(name string, took time.Duration, wrote string, onLine func(*claudeTestRoute, int, net.Conn), change func(*testing.T, *claudeTestRoute)) {
@@ -383,6 +396,13 @@ func TestClaudeSendNotSent(t *testing.T) {
 		r.dial = func(ctx context.Context, path string) (net.Conn, error) {
 			nc, err := dial(ctx, path)
 			return halfClosedConn{nc}, err
+		}
+	})
+	run("user line refused at its first byte", 200*time.Millisecond, claudeAuthJSON, nil, func(_ *testing.T, r *claudeTestRoute) {
+		dial := r.dial
+		r.dial = func(ctx context.Context, path string) (net.Conn, error) {
+			nc, err := dial(ctx, path)
+			return &userLineRefused{Conn: nc}, err
 		}
 	})
 	run("closed before auth", 0, "", nil, func(_ *testing.T, r *claudeTestRoute) { _ = r.peer.conn.Close() })
