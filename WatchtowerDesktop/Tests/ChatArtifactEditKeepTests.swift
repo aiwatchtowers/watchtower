@@ -366,6 +366,8 @@ final class ChatArtifactEditKeepTests: XCTestCase {
 
     /// An answer that starts another artifact opens the panel by itself, but never over an open edit.
     func testAutoOpenNeverReplacesAnOpenEdit() throws {
+        // The chat is read, no answer runs: what is opened now is no choice over the answer that comes.
+        show([message(0)])
         try edit("mine")
         show([writing("notes")])
         XCTAssertEqual(vm.artifactPanel?.key, "plan")
