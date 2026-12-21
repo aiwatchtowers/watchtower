@@ -406,7 +406,7 @@ Starts from `main` with #3215 in it. If what merged differs from its §9, this s
 - List or artifact is remembered per chat while the app runs. Opening from the feed goes to the artifact; **‹ All N** goes to the list. If the open artifact is no longer on the visible branch, the panel returns to the list.
 - Following: the panel moves to a new version only if the newest was shown and no edit is open; otherwise "v5 is ready" with **Show**.
 - **Show changes** compares with the previous version on the visible branch, in `WatchtowerCore/Services/Chat/ArtifactDiff.swift`: a line comparison (`CollectionDifference`) with changed words marked inside paired lines; for a table, rows by position after the same comparison. It runs off the main actor and is cancelled when the version changes. Over 20,000 lines it marks whole lines only. Absent for `html` and `event`, for a first version and while editing.
-- Live line: while this chat's browser works it shows "<site> · <action>" from the state #3215 publishes. It adds no Stop.
+- Live line: while an answer runs, this chat's browser step (a running Bash step, not one that waits for the owner, that is one plain `watchtower browser <verb>` call, told by the engine: the feed's step carries `browser`, the verb, read as the command gate reads the line; a running step carries no other word of the command; an ended one's summary has the start of the tool's result, as every tool's) is the line's current step, and the panel's model (read only: it makes no browser and opens no panel) shows a page with the agent at the wheel, the line says "<host> · <action>": the host of the panel's address, never the path, query or port, and the verb's words (open "opening a page", read and eval "reading the page", act and a verb this build does not know "working on the page", screenshot "taking a screenshot", login "handling the sign-in": it opens the sign-in and returns; not the last act's label, which is an element reference). `open` never names a site: the page that shows is the one being left. With the owner at the wheel, a sign-in, a blocked page or an offer, no page, a step that cannot be told for certain, or a helper's browser step (the helper is not the answer's own step), the line has no site. A browser step with no site shows its verb's words alone ("reading the page"): they are that step's own label. A step without a verb (an older engine included) shows its name, "Bash". A call approved on a card keeps "Waiting for your approval" until it ends, as every tool does. It follows the panel without waiting for a feed event, and adds no Stop.
 
 | Case | Result | Test |
 |---|---|---|
@@ -416,7 +416,7 @@ Starts from `main` with #3215 in it. If what merged differs from its §9, this s
 | Go and Swift on the same trees | Equal | L-T4 `TestCurrentChatArtifacts_Cases`, `ChatArtifactQueriesTests` |
 | Diff of each kind, empty, equal, large | As above | L-T5 `ArtifactDiffTests` |
 | Restart | Width and open state restored; the list is read again | L-T6 `ChatInspectorPolicyTests` |
-| Browser closed or its app part fails | The tab says what #3215 says; the live line drops the site | L-T7 `ChatLiveLineTests` |
+| Browser closed or its app part fails; owner at the wheel, sign-in, blocked page, no page, a step not told for certain, a helper's step | The tab says what #3215 says; the live line drops the site and shows the step's own label: for a browser step its verb's words | L-T7 `ChatLiveLineTests`, `ChatBrowserLiveLineTests` |
 
 ## 10. Contracts and guards
 
