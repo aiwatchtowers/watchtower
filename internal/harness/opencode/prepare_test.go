@@ -260,13 +260,22 @@ func TestOpenCodeMalformedRulesAskAndSaySo(t *testing.T) {
 		"tools value": {`{"tools": {"bash": "no"}}`, `A rule in "tools"`, askRules},
 		// OpenCode reads the first version's keys before "permissions", so a
 		// question there would win over them: none for what they already rule.
-		"beside v1 bash":  {`{"permission": {"bash": "deny"}, "permissions": {}}`, `"permissions" in your`, askRules[1:]},
-		"beside v1 patch": {`{"tools": {"apply_patch": false}, "permissions": {}}`, `"permissions" in your`, askRules[:1]},
-		"beside v1 all":   {`{"permission": "deny", "permissions": 1}`, `"permissions" in your`, []any{}},
-		"beside v1 glob":  {`{"permission": {"*": "deny"}, "permissions": 1}`, `"permissions" in your`, []any{}},
-		"beside v1 mcp_*": {`{"tools": {"mcp_*": false}, "permissions": 1}`, `"permissions" in your`, askRules},
-		"beside v1 web*":  {`{"permission": {"web*": "deny"}, "permissions": 1}`, `"permissions" in your`, askRules},
-		"beside v1 ba*":   {`{"permission": {"ba*": "deny"}, "permissions": 1}`, `"permissions" in your`, askRules[1:]},
+		"beside v1 bash": {`{"permission": {"bash": "deny"}, "permissions": {}}`, `"permissions" in your`, askRules[1:]},
+		// OpenCode maps the exact names write, patch and apply_patch to edit
+		// (bash to shell), then matches with only * and ? as wildcards, case
+		// kept: a v1 "write" rules edit, not the write action.
+		"beside v1 patch":   {`{"tools": {"apply_patch": false}, "permissions": {}}`, `"permissions" in your`, []any{askRules[0], askRules[2]}},
+		"beside v1 write":   {`{"tools": {"write": false}, "permissions": {}}`, `"permissions" in your`, []any{askRules[0], askRules[2]}},
+		"beside v1 edit":    {`{"permission": {"edit": "deny"}, "permissions": {}}`, `"permissions" in your`, []any{askRules[0], askRules[2]}},
+		"beside v1 *rite":   {`{"permission": {"*rite": "deny"}, "permissions": {}}`, `"permissions" in your`, askRules[:2]},
+		"beside v1 sh?ll":   {`{"permission": {"sh?ll": "deny"}, "permissions": {}}`, `"permissions" in your`, askRules[1:]},
+		"beside v1 sh[e]ll": {`{"permission": {"sh[e]ll": "deny"}, "permissions": {}}`, `"permissions" in your`, askRules},
+		"beside v1 Bash":    {`{"permission": {"Bash": "deny"}, "permissions": {}}`, `"permissions" in your`, askRules},
+		"beside v1 ba*":     {`{"permission": {"ba*": "deny"}, "permissions": 1}`, `"permissions" in your`, askRules},
+		"beside v1 all":     {`{"permission": "deny", "permissions": 1}`, `"permissions" in your`, []any{}},
+		"beside v1 glob":    {`{"permission": {"*": "deny"}, "permissions": 1}`, `"permissions" in your`, []any{}},
+		"beside v1 mcp_*":   {`{"tools": {"mcp_*": false}, "permissions": 1}`, `"permissions" in your`, askRules},
+		"beside v1 web*":    {`{"permission": {"web*": "deny"}, "permissions": 1}`, `"permissions" in your`, askRules},
 	} {
 		t.Run(name, func(t *testing.T) {
 			owner, in := prepareHome(t)

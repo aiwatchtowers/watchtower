@@ -2,20 +2,22 @@ package opencode
 
 import (
 	"encoding/json"
-	"path"
+	"regexp"
 	"slices"
+	"strings"
 )
 
 // askActions are what a session asks about when the owner set no rules (P14:
-// OpenCode's own default allows them), with the names of the first version's
-// tools that OpenCode reads as the same action.
-var askActions = []struct {
-	action string
-	v1     []string
-}{
-	{"shell", []string{"shell", "bash"}},
-	{"edit", []string{"edit", "write", "patch", "apply_patch"}},
-	{"write", []string{"edit", "write", "patch", "apply_patch"}},
+// OpenCode's own default allows them).
+var askActions = []string{"shell", "edit", "write"}
+
+// v1Actions are the exact first-version names OpenCode 2.5.1 reads as another
+// action (its config loader maps a "tools" or "permission" key this way
+// before any matching); every other name is an action pattern as it is.
+var v1Actions = map[string]string{
+	"bash": "shell", "write": "edit", "patch": "edit", "apply_patch": "edit",
+	"task":                        "subagent",
+	"experimental_image_generate": "generate_image", "experimental_video_generate": "generate_video",
 }
 
 // addDefaultAsk puts the default question in front of docs' rules when the
@@ -96,8 +98,8 @@ func addDefaultAsk(docs []document) (notices []string) {
 	}
 	var rules []json.RawMessage
 	for _, a := range askActions {
-		if !slices.ContainsFunc(ruled, func(n string) bool { return rules1(n, a.action, a.v1) }) {
-			rules = append(rules, object{{"action", quoteJSON(a.action)}, {"resource", quoteJSON("*")}, {"effect", quoteJSON("ask")}}.raw())
+		if !slices.ContainsFunc(ruled, func(n string) bool { return rules1(n, a) }) {
+			rules = append(rules, object{{"action", quoteJSON(a)}, {"resource", quoteJSON("*")}, {"effect", quoteJSON("ask")}}.raw())
 		}
 	}
 	raw, _ := docs[0].cfg.get("permissions")
@@ -126,13 +128,27 @@ func validEffect(raw json.RawMessage) bool {
 	return json.Unmarshal(raw, &s) == nil && slices.Contains([]string{"allow", "ask", "deny"}, s)
 }
 
-// rules1 reports whether the first version's name pattern n (a tool name, or
-// a glob such as "ba*" or "*") names action or one of its v1 names.
-func rules1(n, action string, v1 []string) bool {
-	for _, name := range append([]string{action}, v1...) {
-		if ok, err := path.Match(n, name); err == nil && ok {
-			return true
+// rules1 reports whether the first version's key n (a tool name, or a
+// pattern such as "sh*" or "*") rules action, the way OpenCode 2.5.1 matches
+// it: an exact v1 name is mapped first (v1Actions), then only "*" (any run)
+// and "?" (one character) are wildcards, everything else ("[" and "]"
+// included) is literal, and case counts.
+func rules1(n, action string) bool {
+	if a, ok := v1Actions[n]; ok {
+		n = a
+	}
+	var re strings.Builder
+	re.WriteString("(?s)^")
+	for _, r := range n {
+		switch r {
+		case '*':
+			re.WriteString(".*")
+		case '?':
+			re.WriteString(".")
+		default:
+			re.WriteString(regexp.QuoteMeta(string(r)))
 		}
 	}
-	return false
+	re.WriteString("$")
+	return regexp.MustCompile(re.String()).MatchString(action)
 }
