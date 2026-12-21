@@ -274,6 +274,10 @@ func buildToolRegistryFor(cfg *config.Config, database *db.DB, bigChat bool) *to
 	// inbox surface only, which no MCP server or chat mounts; `actions
 	// propose --approve` is its one way in.
 	regTools = append(regTools, tools.NewApplyTrackAction())
+	// The personal target tools (spec 2026-12-20-personal-target-hierarchy):
+	// the targets surface only, which `watchtower mcp --targets` mounts;
+	// AlwaysAsk, so every proposal waits for the owner's Approve.
+	regTools = append(regTools, tools.NewCreatePersonalTargets(), tools.NewUpdatePersonalTarget(), tools.NewDeletePersonalTarget())
 	// The workbench tools (spec 2026-10-02 A1): mounted by `mcp --workbench
 	// N`, which applies them directly under Binding.DirectApply (DEV-06), and
 	// — all but the ones acting for the calling terminal session — by every
