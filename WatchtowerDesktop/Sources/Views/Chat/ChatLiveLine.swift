@@ -15,11 +15,12 @@ struct ChatLiveLine: View {
         let running = chatVM.conversation.isTurnRunning
         let finished = ChatLiveWork.finishedHelpers(messages)
         if running || !finished.isEmpty {
-            // The feed is pushed, not polled: what is here is current, so the snapshot is as of each tick.
+            // The feed is pushed, not polled: a change of it runs `body` again, so a tick only moves the clock and looks
+            // at the browser's panel; the messages, merged anew by each read, are the ones read above.
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let now = referenceDate ?? context.date
                 LiveWorkLine(
-                    snapshot: snapshot(at: now),
+                    snapshot: snapshot(of: messages, running: running, at: now),
                     error: nil,
                     loaded: true,
                     working: running,
@@ -36,9 +37,8 @@ struct ChatLiveLine: View {
         }
     }
 
-    /// The running answer's work with this chat's browser in it; nil when no answer runs.
-    func snapshot(at now: Date) -> LiveWorkSnapshot? {
-        let messages = chatVM.liveMessages, running = chatVM.conversation.isTurnRunning
+    /// The running answer's work in `messages` with this chat's browser in it; nil when no answer runs.
+    func snapshot(of messages: [ChatFeed.Message], running: Bool, at now: Date) -> LiveWorkSnapshot? {
         let browser = Self.browser(in: chatVM.browserPanels, conversationID: chatVM.conversationID, messages: messages, running: running)
         return ChatLiveWork.snapshot(messages: messages, running: running, browser: browser, now: now)
     }

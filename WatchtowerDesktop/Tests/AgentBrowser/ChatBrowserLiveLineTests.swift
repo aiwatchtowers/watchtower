@@ -49,7 +49,8 @@ final class ChatBrowserLiveLineTests: XCTestCase {
         chat.conversation.store.apply(.snapshot(ChatFeed(
             conversation: .init(id: id, title: "Flights", lease: .init(owner: "hub", turnID: "t1")), messages: [reply])))
         chat.feedChanged()
-        XCTAssertEqual(ChatLiveLine(chatVM: chat).snapshot(at: Date())?.current?.summary, "allowed.example.com · reading the page")
+        let work = ChatLiveLine(chatVM: chat).snapshot(of: chat.liveMessages, running: chat.conversation.isTurnRunning, at: Date())
+        XCTAssertEqual(work?.current?.summary, "allowed.example.com · reading the page")
     }
 
     private let reading = ChatBrowserActivity(site: "allowed.example.com", action: "reading the page")
@@ -103,8 +104,12 @@ final class ChatBrowserLiveLineTests: XCTestCase {
     func testABrowserWithoutAPageOrWithABlockedOneGivesNone() async throws {
         let (browser, center, panel, id) = try await fixture(page: false)
         XCTAssertNil(activity(center, id))
-        _ = try await browser.command("open", ["url": "http://other.example.net/a"])
+        let answer = try await browser.command("open", ["url": "http://other.example.net/a"])
+        XCTAssertEqual(answer.error?.code, .outsideGrant, answer.line)
+        await eventually("the blocked page is there") { panel.state == .blocked("other.example.net") }
+        // Only the page's state keeps the host off the line: the panel has its address, and the agent is at the wheel.
+        XCTAssertEqual(panel.address?.host(), "other.example.net")
+        XCTAssertEqual(panel.status, .agent)
         XCTAssertNil(activity(center, id))
-        XCTAssertNotEqual(panel.state, .page(url: try BoundaryFixture.url("http://other.example.net/a"), title: ""))
     }
 }
