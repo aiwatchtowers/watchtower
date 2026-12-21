@@ -25,23 +25,28 @@ Claude Code and Codex both have their own input channel beside the terminal. Thi
 
 ## Decisions
 
+The owner picked the option "Native input: Claude + Codex" in ask #2871 and added no words of their own. The rows marked "ask #2871, option text" are what the summary of that ask said the option includes.
+
 | Decision | Source |
 |---|---|
-| Use the harness's own input channel for Claude and Codex | ask #2871 |
-| It carries agent messages, ask answers and service lines | ask #2871 |
-| The owner's words from the phone into Claude stay on the paste; a Claude mod is a possible second step | ask #2871 |
-| No channel, or it did not open: today's paste, which waits for an empty prompt | ask #2871 |
-| Unclear whether it arrived: never send again, report it | ask #2871 |
-| Draft parking (ask #2869) is not built | ask #2871 |
-| Open sessions move after a restart; OpenCode comes with its harness branch | ask #2871 |
+| Use the harness's own input channel for Claude and Codex | ask #2871, the owner's pick |
+| It carries agent messages, ask answers and service lines | ask #2871, option text |
+| The owner's words from the phone into Claude stay on the paste; a Claude mod is a possible second step | ask #2871, option text |
+| No channel, or it did not open: today's paste | ask #2871, option text |
+| Unclear whether it arrived: never send again, report it | ask #2871, option text |
+| Draft parking (ask #2869) is not built | ask #2871, option text |
+| Open sessions move after a restart; OpenCode comes with its harness branch | ask #2871, option text |
 | No code before this spec is approved | conversation |
+
+**What today's paste does beside a draft.** The option text said that the paste waits for an empty prompt. That is true for agent messages. An ask, review or spec-review line does not wait: it is pasted next to the draft and left without a Return (PROJ-12). This design does not change that, so on the paste route the two texts still end up in one prompt.
 
 My calls, open to correction in this review:
 
 - **C1.** The route lives in the session host, not in the daemon and the app separately.
-- **C2.** Watchman's own lines ("Watchman: …") stay on the paste. They tell the session what to do, and Claude labels every native line "from another Claude session, not your user", which weakens an instruction.
-- **C3.** After one unconfirmed send, that run uses the paste until it is restarted.
+- **C2.** Watchman's own lines ("Watchman: …") stay on the paste. They tell the session what to do, and Claude labels every native line "from another Claude session, not your user", which weakens an instruction. The price: a draft can still hold Watchman's lines.
+- **C3.** After one unconfirmed send, that run uses the paste, until the host finds the late confirmation or the session is restarted.
 - **C4.** A permission dialog still holds a native line, although both agents accepted one safely in the probes. This keeps PROJ-12/16/23 intact.
+- **C5.** If the Codex app-server dies during work, the Codex session stops and has to be resumed. Today there is no such point of failure; it is the price of the Codex route.
 
 ## Approaches
 
@@ -129,7 +134,7 @@ The socket gives no answer, so the host confirms from the transcript. It notes t
 - a `user` record with `isMeta: true` and a peer `origin` whose text contains the line (agent idle);
 - a `queued_command` attachment whose `prompt` equals the line.
 
-The limit is 30 s; in the probes the slowest took about 7 s. No confirmation by then gives `unknown`. This also covers `crossSessionInbound: refuse` in someone's settings, which a sender cannot see.
+The limit is 15 s; in the probes the slowest took about 7 s on a loaded Mac. No confirmation by then gives `unknown`. This also covers `crossSessionInbound: refuse` in someone's settings, which a sender cannot see.
 
 If `/clear` moves the session to a new transcript during the wait, the host checks the new file from its start as well.
 
@@ -150,7 +155,11 @@ The app-server gets `WATCHTOWER_CODEX_SOCKET` in its environment. Hooks run as i
 
 To send, the host connects, calls `initialize`, then `turn/start` with the thread id from the hook and a unique `clientUserMessageId`. A returned turn id is the confirmation. The host then closes the connection and never answers an approval request that reaches it. The limit is 10 s.
 
-**No process is left behind.** The app-server stays in the terminal's process group. The host's stop (SIGHUP, then SIGKILL) reaches it, and so does the hang-up the system sends when `codex-run` itself is killed.
+**No process is left behind.** The host sends SIGKILL to the group only while its direct child is still running (`session.stop`). So `codex-run` must not exit before its children:
+
+- On SIGHUP, SIGTERM or the screen's exit it passes the signal on, waits up to 2 s, sends SIGKILL to the app-server and the screen, reaps both, and only then exits. This fits in the host's 3 s grace.
+- If the 3 s run out first, `codex-run` is still alive, so the host's own SIGKILL reaches the whole group. The app-server stays in that group.
+- If `codex-run` itself is killed with SIGKILL, it cannot clean up. The system then hangs up the terminal's process group. An app-server that ignored that hang-up would survive; Task 5 checks the real one. If it survives, Codex stays on the paste.
 
 ### 5. `Deliver` in the host
 
@@ -158,10 +167,13 @@ To send, the host connects, calls `initialize`, then `turn/start` with the threa
 
 With `allow_native`, in this order:
 
-1. The checks that exist today: the right run, no permission dialog, and the caller's own check (`submit_if`).
-2. No route, or the route is switched off for this run → paste.
-3. Another native send to this run is in progress → wait for it. Owner-typed keys and pastes do not wait.
-4. `Send`:
+1. The right run, as today. Another run → `no_session`.
+2. `submit_if` is false (the hooks have not reported this run) → the paste route, as today: pasted and left without a Return. The native route is never used for a run nobody vouches for.
+3. No route, or the route is switched off → paste.
+4. A permission dialog is up → `held`, nothing written.
+5. Another native send to this run is in progress → wait for it at most 5 s, then `held` with reason `native_busy`. Every caller already tries a held line again. Owner-typed keys and pastes do not wait.
+6. The caller's fresh re-check, the one that today comes between the paste and the Return, runs once right before the write, at most 5 s. It refuses or does not answer → `held`, nothing written.
+7. `Send`:
 
 | Result | Outcome to the caller | Then |
 |---|---|---|
@@ -171,15 +183,27 @@ With `allow_native`, in this order:
 
 The empty-prompt check applies only to the paste.
 
+**The route comes back after a late confirmation.** The host remembers the unconfirmed line and its place in the transcript. Before the next native-capable line it looks there once more. If the line is there, the route is on again. The first line is still not sent again, and its caller is not told a second time.
+
+**Time limits.** The longest native delivery is 5 s (turn) + 5 s (re-check) + 15 s (confirmation) = 25 s. The app gives up on a delivery after 15 s today (`SessionHostClient.deliverTimeout`); for a request with `allow_native` it waits 30 s. The Go callers have no shorter limit. The host's sum and the app's limit are pinned by one shared test value, so that neither can change alone.
+
 ### 6. Callers
 
 | Caller | On `unknown` |
 |---|---|
 | Message deliverer (`internal/sessionmsg/delivery`) | Row `failed`, reason `delivery_unknown`; the sender gets the existing "delivery unknown" line |
-| Ask answers in Go (`internal/askanswer`) | No session, `unsure = true`: the existing meaning "may have landed, do not send again" |
-| Ask answers, review and spec-review lines in the app (`SessionLineDelivery`) | The banner says "It may not have reached the session" and offers to copy the line; no automatic retry |
+| Ask answers in Go (`internal/askanswer`, used by the hub for the phone) | A new delivery value `unknown`, kept and echoed like the others. It must not become `no_session`: today `unsure` is dropped on this way, and the phone would say "No session is running" about a live session |
+| The phone | A new text for `unknown` (below). A phone without this change shows its plain "saved" line for a value it does not know |
+| Ask answers, review and spec-review lines in the app (`SessionLineDelivery`) | A new result `unknown` beside `typed`. It must not become `typed`, which tells the owner to press Return on a line that is not in the prompt. No automatic retry |
 
-An answered ask is stored before its line is sent, so nothing is lost: the next session brief lists it.
+**Texts.** No new control or layout: the existing delivery line under an ask or a review round shows another text.
+
+- App: "May not have reached the session. The answer is saved." For a review: "May not have reached the session. The review is saved."
+- Phone: "May not have reached the session — the answer is saved on the tower".
+
+**The message queue.** The deliverer handles its rows one after another and waits for each delivery, so one slow confirmation would hold the messages to every other session. It will group the rows by recipient and run the groups in parallel; inside a group the order stays. A tick still ends when all its groups have ended, so the upkeep step and the prompt-flag step never overlap a delivery. Wakes stay one at a time. What remains: a message that arrives during a tick waits for that tick, about 7 s in the slowest probe and 25 s at most.
+
+An answered ask is stored before its line is sent, so nothing is lost: until the agent reads it with `get_ask`, the next session brief lists it.
 
 ### 7. Which lines go native
 
@@ -212,18 +236,20 @@ Codex writes a native line as an ordinary user message, as it does for a paste, 
 | Daemon restarts during a send | The row is still `delivering`; at start it becomes `unknown_after_restart`, as today |
 | App quits during a send | The ask is stored; the brief lists it |
 | Claude drops the line (refused in settings, rate limit) | `unknown` once, then paste for the rest of the run |
+| Claude takes the line, but the confirmation comes after 15 s | `unknown`; the route comes back at the next line |
 | Claude changes its transcript format | The same: one `unknown` per run, then paste |
 | App-server does not start | Plain Codex; paste |
-| App-server dies later | The Codex screen loses its server. The next line cannot connect and goes to the paste. `codex-run` reports the lost server and exits with an error, so the session shows as stopped and can be resumed |
-| `codex-run` is killed | The system hangs up the terminal's process group; the screen and the app-server end |
+| App-server dies later | The Codex screen loses its server. `codex-run` reports the lost server and exits with an error, so the session shows as stopped and can be resumed |
+| `codex-run` is killed | The system hangs up the terminal's process group; the screen and the app-server end (checked in Task 5) |
+| The app-server ignores the hang-up on a normal stop | `codex-run` kills it before it exits |
 
 ## Writers and races
 
 | Data | Writers | Who wins |
 |---|---|---|
-| A run's route (host memory) | The SessionStart hook; the host's switch-off after `unknown` | The last registration replaces the address. It never turns a switched-off route on again |
+| A run's route (host memory) | The SessionStart hook; the host's switch-off after `unknown` | The last registration replaces the address. It never turns a switched-off route on again; only a late confirmation does |
 | Lines into one run | Daemon, app, hub, the owner's keyboard | Native sends go one at a time. A paste keeps today's order with other pastes. A native line and a paste may arrive in either order; neither touches the other |
-| `session_messages.state` | Only the daemon's deliverer | Unchanged |
+| `session_messages.state` | Only the daemon's deliverer, now one goroutine per recipient | A row belongs to one recipient, so one goroutine; the claim stays a guarded update |
 | An ask's answer line | App or hub, whichever stored the answer | Unchanged: the store is one guarded update |
 | Session start and first line | The hook registers; a line arrives first | The line takes the paste, with today's rules |
 
@@ -235,18 +261,21 @@ Codex writes a native line as an ordinary user message, as it does for a paste, 
 
 ## Contracts
 
-These texts in `docs/inventory/workbench.md` change; approving this spec approves the amendments.
+These texts in `docs/inventory/workbench.md` and `docs/inventory/review.md` change; approving this spec approves the amendments.
 
 - **PROJ-12.** Adds: an ask, review or spec-review line may go through the agent's own input channel; then nothing is typed, the owner's draft is not touched, and no Return is written. The conditions "the hooks reported this run" and "no permission prompt" stay.
 - **PROJ-16.** Adds: a phone line never uses the native channel.
 - **PROJ-23.** Adds: a message may go through the native channel. "Never over the owner's draft" is kept, because the prompt is not written. "At most once" covers `unknown`.
+- **REVIEW-04.** It requires "exactly PROJ-12's gates", with "no half-typed owner text" among them. Adds: on the native channel that gate does not apply, because the prompt is not written. The round is still stored first, and the line still holds only an id and a count.
 
 ### Guard tests
 
 | Test | Does it fail? | Action |
 |---|---|---|
 | `internal/sessionhost`: `TestProj12_*`, `TestHoldIfPromptText*`, `TestDeliverHoldsAtAPermissionDialogBeforeAnyByte` | No: they do not set `allow_native` | Unchanged; new native twins beside them |
-| `delivery`: `TestProj23_NeverIntoAPermissionPromptOrADraft`, `_AtMostOnce`, `_InFlightAtRestartFails`, `_FailureReachesTheSender`, `_ReleasedPromptDeliversOnNextTry` | No: the fake port answers as before | Unchanged; new cases for `unknown` |
+| Guard tests of REVIEW-04 (`internal/reviewdiff` line fixtures, Swift review delivery tests) | No: the line's text is unchanged and their host has no `native_line` | Unchanged; one new case with a draft and a native route |
+| `delivery`: `TestProj23_NeverIntoAPermissionPromptOrADraft`, `_AtMostOnce`, `_InFlightAtRestartFails`, `_FailureReachesTheSender`, `_ReleasedPromptDeliversOnNextTry` | No: a tick still ends after its deliveries, and the order for one recipient stays | Unchanged; new cases for `unknown` and for two recipients |
+| `askanswer`: the `DeliverLineUnsure` cases | No: they cover a lost paste, which stays `no_session` with `unsure` | Unchanged; a new case for `unknown` |
 | `sessionstart`: `TestProj16_ADraftHoldsTheLineAndNothingIsPasted`; `session_input_test.go` | No | Unchanged; a new case asserts that phone input never sets `allow_native` |
 | Swift `TerminalCenterTests`, `TerminalCenterSubmitTests`, `SessionLineDeliveryTests`, `SessionControlTests`, `WatchmanCorrectTests` | No: their host has no `native_line` | Unchanged; new cases with it |
 | Codex launch tests in `internal/devpack` and `cmd` | Yes: the binary and the first arguments change | Expected values updated. Not guard tests |
@@ -267,19 +296,23 @@ No guard test is weakened, renamed or split.
 | P6 | Codex: turn id confirms; refusal before acceptance allows a paste | 3 Codex route | fake app-server: accept, refuse, close after the request |
 | P7 | A draft does not hold a native line and is unchanged | 4 Host `Deliver` | prompt with text: outcome `submitted`, PTY receives no byte |
 | P8 | A dialog still holds the line | 4 | native twin of the dialog guard test |
-| P9 | One native send at a time; a paste does not wait for it | 4 | two sends and one paste against a blocked route |
-| P10 | After `unknown` the run uses the paste | 4 | second line goes to the PTY; a re-registration does not turn the route on |
+| P9 | One native send at a time; a paste does not wait for it | 4 | two sends and one paste against a blocked route; the second send is `held` after 5 s (fake clock) |
+| P10 | After `unknown` the run uses the paste until a late confirmation is found | 4 | second line goes to the PTY; a re-registration does not turn the route on; a late transcript record does, and the first line is not sent again |
 | P11 | Old host or old client: today's behaviour | 4 | `HelloOK` without the feature; request without the field |
 | P12 | Codex starts even when the app-server does not | 5 `codex-run` | stub that exits; stub that never opens its socket |
-| P13 | No process stays after exit, stop or a kill of `codex-run` | 5 | a stub process tree checked after each of the three |
+| P13 | No process stays after exit, stop or a kill of `codex-run` | 5 | exit and stop with an app-server stub that ignores SIGHUP; a kill of `codex-run` with the real app-server, live |
 | P14 | Exit code, resume and first prompt work as before | 5 | stub records arguments; a live smoke run |
 | P15 | A sandboxed Codex command cannot reach the socket | 5 | live check, result written into the feature note |
 | P16 | `unknown` reaches the sender and is never sent again | 6 Go callers | deliverer and answerer cases, also after a daemon restart |
 | P17 | Phone, Workchat, goal chat and Watchman lines never go native | 6, 7 | a table over every line kind, in Go and in Swift |
-| P18 | The app tells the owner when a line may not have arrived | 7 App | `SessionLineDelivery` mapping and banner text |
+| P18 | The app tells the owner when a line may not have arrived | 7 App and phone | `SessionLineDelivery` mapping and banner text |
 | P19 | Native lines show in the feed and are never the owner's words | 8 Feed | parser fixtures; an `owner_quote` that exists only in a peer record is refused |
 | P20 | The notes and contracts match the code | 9 Docs | inventory, `go-hub.md`, `agent-bus.md`, `adding-a-harness.md`, guide page; `go test ./docs/guide` |
 | P21 | A Codex start or resume shows no hook question that is not there today, and the hook registers on both | 5, first step | live check with the installed hook trust, result written into the feature note |
+| P22 | The app does not give up before the host does | 4, 7 | the shared limit value checked in Go and in Swift; a confirmation at 14 s after the longest waits gives `submitted` |
+| P23 | A slow delivery to one session does not hold a delivery to another in the same tick | 6 | two recipients, the first blocked; the second is delivered |
+| P24 | `submit_if: false` never goes native; a failed re-check writes nothing | 4 | both cases with a registered route |
+| P25 | `unknown` is never shown as "no session" or "typed" | 6, 7 | hub echo and kept delivery; phone text; app text |
 
 Tasks 1, 5 and 8 can start in parallel. 2 and 3 follow 1; 4 follows 2 and 3; 6 and 7 follow 4; 9 is last. Codex and Claude are independent: if Codex fails P13, P15 or P21, Claude ships without it.
 
@@ -292,4 +325,4 @@ Tasks 1, 5 and 8 can start in parallel. 2 and 3 follow 1; 4 follows 2 and 3; 6 a
 
 ## Left to the builder
 
-Frame numbers, file names inside `internal/sessionhost`, the transcript reader's polling step, the exact banner words, and how `codex-run` reports a dead app-server on the screen.
+Frame numbers, file names inside `internal/sessionhost`, the transcript reader's polling step, and how `codex-run` reports a dead app-server on the screen.
