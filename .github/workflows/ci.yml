@@ -258,6 +258,9 @@ jobs:
     env:
       # No -trimpath for golangci-lint: cgo files cached by another checkout keep //line paths into it (#2403).
       GOFLAGS: -trimpath=false
+      # Less garbage collection within a memory limit, as in scripts/lint-go.sh.
+      GOGC: 400
+      GOMEMLIMIT: 6GiB
       # On the Mac the lint runs beside the three go-test shards and the
       # owner's own work, so it gets a shard's 4 cores (see go-test), not
       # all 16. This caps the go commands it starts; --concurrency below

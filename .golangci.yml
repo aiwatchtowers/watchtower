@@ -12,7 +12,10 @@ run:
 
 formatters:
   enable:
-    - goimports
+    # Not goimports: it walks the module cache for imports the compiler already
+    # checks, and was the heaviest step of a full lint (#3435). gofmt sorts
+    # the imports within a block just the same.
+    - gofmt
 
 linters:
   default: none
