@@ -73,6 +73,7 @@ var knownNonLLMExec = map[string]string{
 	"hub.bridgeLauncher":                 "starts the CloudKit bridge helper (WatchtowerCloudBridge.app, no model call)",
 	"main.checkFiles":                    "diff -u for the tower interface generator's -check (internal/tower/gen), no model call",
 	"main.spawnGrandchild":               "the transport contract suite's fake CLI (internal/transporttest/fakecli) starting its own copy to hold stdout",
+	"acpkittest.spawnGrandchild":         "the fake ACP agent (tests only) starting its own copy as a grandchild",
 	"media.runSips":                      "sips image conversion",
 	"oauthpage.openURL":                  "/usr/bin/open of an OAuth page",
 	"ownerconfirm.codesign":              "codesign of the Desktop app",

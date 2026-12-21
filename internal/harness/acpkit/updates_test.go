@@ -107,7 +107,8 @@ func captured(t *testing.T, file string, n int) []string {
 	for line := range strings.Lines(string(raw)) {
 		dir, body := line[:2], strings.TrimSpace(line[2:])
 		var m struct {
-			inbound
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
 			Params struct {
 				Update json.RawMessage `json:"update"`
 			} `json:"params"`
