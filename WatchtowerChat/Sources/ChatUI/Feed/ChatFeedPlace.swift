@@ -85,6 +85,8 @@ final class ChatFeedPlace {
     /// A landing ended and the keeper does not know yet.
     private var endedLanding = false
     var isLanding: Bool { landingOn != nil }
+    /// The feed may still go to a place: its end on screen is not yet what the chat opens at.
+    var isRestoring: Bool { isLanding || restore?.isOnItsWay == true }
     private var isAtEnd = false
     /// Loads the page a place further back needs (`ChatFeedContext.loadEarlierPage`).
     var loadPage: (@MainActor () async -> ChatEarlierOutcome)?

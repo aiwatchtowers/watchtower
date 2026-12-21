@@ -80,6 +80,8 @@ struct ChatPlaceRestore {
         case .opening, .waitingForFocus, .open, .over: false
         }
     }
+    /// A page may still take the feed to its place.
+    var isOnItsWay: Bool { if case .loading = phase { true } else { false } }
 
     init(record: ChatReadingPlaceRecord?, openedAt: Date) {
         self.record = record

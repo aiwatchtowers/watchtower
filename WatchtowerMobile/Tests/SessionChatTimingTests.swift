@@ -181,6 +181,53 @@ final class SessionChatTimingTests: XCTestCase {
         sleeps.releaseAll()
     }
 
+    /// The feed shows its end while its place is on the way: the open ends once, at the place or, without it, when the
+    /// end was drawn.
+    func testAnOpenOnItsWayToAPlaceEndsOnce() async throws {
+        enum End: CaseIterable { case reached, stopped, left }
+        for end in End.allCases {
+            let timings = SessionChatOpenTimings()
+            let sleeps = HeldSleeps()
+            // Reads: appeared, record arrived, end drawn, then whatever comes.
+            let model = model(try await demoStore(), script: [100, 100.02, 100.1, 100.5], sleeps: sleeps, timings: timings)
+            model.appeared()
+            model.restoring(true)
+            try await pollBounded({ model.chat != nil }, "the demo chat never arrived")
+            model.newestBubbleAppeared()
+            model.newestBubbleAppeared()
+            XCTAssertNil(timings.last, "\(end)")
+            switch end {
+            case .reached: model.placeReached()
+            case .stopped: model.restoring(false)
+            case .left: model.disappeared()
+            }
+            let timing = try XCTUnwrap(timings.last, "\(end)")
+            XCTAssertEqual(timing.firstFrameMs, end == .reached ? 500 : 100, "\(end)")
+            XCTAssertNil(timing.abandonedMs, "\(end)")
+            XCTAssertNotNil(timings.take())
+            model.restoring(false)
+            model.placeReached()
+            model.disappeared()
+            XCTAssertNil(timings.last, "\(end): once")
+            sleeps.releaseAll()
+        }
+    }
+
+    /// The end was not drawn yet when the place was given up: its bubble ends the open as usual.
+    func testAnOpenWhosePlaceIsGivenUpEarlyEndsAtItsNewestBubble() async throws {
+        let timings = SessionChatOpenTimings()
+        let sleeps = HeldSleeps()
+        let model = model(try await demoStore(), script: [100, 100.02, 100.3], sleeps: sleeps, timings: timings)
+        model.appeared()
+        model.restoring(true)
+        try await pollBounded({ model.chat != nil }, "the demo chat never arrived")
+        model.restoring(false)
+        XCTAssertNil(timings.last)
+        model.newestBubbleAppeared()
+        XCTAssertEqual(timings.last?.firstFrameMs, 300)
+        sleeps.releaseAll()
+    }
+
     func testAReturnFromAPushedChatIsNotANewOpen() async throws {
         let timings = SessionChatOpenTimings()
         let sleeps = HeldSleeps()

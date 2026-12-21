@@ -22,6 +22,7 @@ public struct BottomUpRowsScroll<Content: View>: View {
     let isPartial: Bool
     let isTurnRunning: Bool
     let onPlaceReached: () -> Void
+    let onRestoring: (Bool) -> Void
     let content: () -> Content
 
     @State private var box = Box()
@@ -33,12 +34,22 @@ public struct BottomUpRowsScroll<Content: View>: View {
         let place = BottomUpPlace()
         /// Nil for a feed whose host keeps no reading place.
         var reading: ChatFeedPlace?
+        /// What `onRestoring` was told last.
+        private var isRestoring = false
+
+        func tellRestoring(_ onRestoring: (Bool) -> Void) {
+            let isRestoring = reading?.isRestoring == true
+            guard isRestoring != self.isRestoring else { return }
+            self.isRestoring = isRestoring
+            onRestoring(isRestoring)
+        }
     }
 
     /// `rows` oldest first, without the host's own items around them (cards, lines on their way). `isPartial`: only the
     /// newest ones so far, and the earlier ones follow by themselves. `isTurnRunning`: the newest row's text may still
     /// grow, so a reader at its end has not read it all. `onPlaceReached`: the feed opened at a place, so its newest
-    /// row may never come on screen.
+    /// row may never come on screen. `onRestoring`: the feed is on its way to a place, or that is over; a place that is
+    /// reached is told first.
     public init(
         readingPlace: ChatReadingPlace?,
         isInSight: Bool,
@@ -47,6 +58,7 @@ public struct BottomUpRowsScroll<Content: View>: View {
         isPartial: Bool = false,
         isTurnRunning: Bool = false,
         onPlaceReached: @escaping () -> Void,
+        onRestoring: @escaping (Bool) -> Void = { _ in },
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.readingPlace = readingPlace
@@ -56,6 +68,7 @@ public struct BottomUpRowsScroll<Content: View>: View {
         self.isPartial = isPartial
         self.isTurnRunning = isTurnRunning
         self.onPlaceReached = onPlaceReached
+        self.onRestoring = onRestoring
         self.content = content
     }
 
@@ -68,13 +81,21 @@ public struct BottomUpRowsScroll<Content: View>: View {
                     // A feed nobody saw until this update: the chat may close before the end is captured.
                     if !old.isInSight || !new.isInSight { box.reading?.forget() }
                     box.reading?.reader(.sent)
+                    box.tellRestoring(onRestoring)
                     goToEnd(proxy)
                 }
-                .onDisappear { box.reading?.leave() }
+                .onDisappear {
+                    box.reading?.leave()
+                    box.tellRestoring(onRestoring)
+                }
                 .background {
                     // Another chat has a composer, and a count, of its own.
                     if let place = readingPlace {
-                        ChatEditsWatcher(reader: reader) { box.reading?.reader(.typed) }.id(place.key)
+                        ChatEditsWatcher(reader: reader) {
+                            box.reading?.reader(.typed)
+                            box.tellRestoring(onRestoring)
+                        }
+                        .id(place.key)
                     }
                 }
         }
@@ -98,6 +119,7 @@ public struct BottomUpRowsScroll<Content: View>: View {
 
     /// `old == new`: the feed is mounted or shown again.
     private func update(from old: ChatFeedPlace.Shown?, to new: ChatFeedPlace.Shown?, proxy: ScrollViewProxy) {
+        defer { box.tellRestoring(onRestoring) }
         guard let new, let readingPlace else {
             box.reading?.end()
             box.reading = nil
@@ -109,13 +131,17 @@ public struct BottomUpRowsScroll<Content: View>: View {
         box.reading = reading
         // Nothing to ask for: the earlier rows are on their way, and the restore waits for them as for a page.
         reading.loadPage = { .loaded }
-        box.place.onReaderScroll = { [weak reading] in _ = reading?.reader(.scrolled) }
+        box.place.onReaderScroll = { [weak box, onRestoring] in
+            box?.reading?.reader(.scrolled)
+            box?.tellRestoring(onRestoring)
+        }
         switch reading.change(from: old, to: new, at: readingPlace, isOpening: old == new) {
         case .asUsual, .nothing, .focus: break
         case .end: goToEnd(proxy)
         case .here: onPlaceReached()
         case let .place(item, hidden):
             let isLaidOut = box.place.show(item, hidden: hidden) { [weak reading] landing in
+                defer { box.tellRestoring(onRestoring) }
                 if reading?.ended(landing) == true { return goToEnd(proxy) }
                 if landing == .landed { onPlaceReached() }
             }

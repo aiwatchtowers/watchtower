@@ -298,7 +298,8 @@ struct WorkchatView: View {
             isPartial: chat.chat?.partial == true,
             // Its newest line may be growing under the same id.
             isTurnRunning: agentWorks(session),
-            onPlaceReached: { chat.newestBubbleAppeared() },
+            onPlaceReached: { chat.placeReached() },
+            onRestoring: { chat.restoring($0) },
             items: {
                 ForEach(model.inlineAsks.reversed()) { ask in
                     inlineAsk(ask, model).bottomUpItem(name: "ask-\(ask.id)", isBelowRows: true)

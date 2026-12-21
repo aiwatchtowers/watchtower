@@ -1020,6 +1020,48 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         }
     }
 
+    /// The open is measured where the chat opens: the end shown while the place is on its way is not that yet.
+    func testAWorkchatOnItsWayToAPlaceIsMeasuredOnceItIsThere() async throws {
+        let chat = try await workchat()
+        let timings = chat.root.env.chatRequests.timings
+        try await chat.publish(61...100, isPartial: true)
+        keep("e25", hidden: 40, newest: "e100", for: "session:10")
+        _ = try await openScreen(chat.view(store), env: chat.root.env, rows: Self.entryNames)
+        await settle()
+        XCTAssertEqual(feed.screensAway("e100"), 0)
+        XCTAssertNil(timings.last, "the place is still to come")
+        try await chat.publish(1...100)
+        await settle()
+        try assertTop(Self.entryNames, is: "e25", 40)
+        XCTAssertNotNil(try XCTUnwrap(timings.last).firstFrameMs)
+    }
+
+    /// The place does not come, or the reader acts first: the end is where the chat opened.
+    func testAWorkchatThatStaysAtItsEndIsMeasuredThere() async throws {
+        for isTyping in [false, true] {
+            let chat = try await workchat()
+            let timings = chat.root.env.chatRequests.timings
+            try await chat.publish(61...100, isPartial: true)
+            keep("e25", hidden: 40, newest: "e100", for: "session:10")
+            let (window, _) = try await openScreen(chat.view(store), env: chat.root.env, rows: Self.entryNames)
+            await settle()
+            XCTAssertNil(timings.last, "the place is still to come")
+            if isTyping {
+                try await type("a", in: window)
+            } else {
+                try await chat.publish(61...100)
+                await settle()
+            }
+            XCTAssertEqual(feed.screensAway("e100"), 0)
+            let timing = try XCTUnwrap(timings.last, "typing: \(isTyping)")
+            XCTAssertNotNil(timing.firstFrameMs)
+            XCTAssertNil(timing.abandonedMs)
+            window.rootViewController = nil
+            await settle()
+            XCTAssertEqual(timings.last, timing, "once")
+        }
+    }
+
     /// The letter comes before the first rows, so the feed opens where they are and stays.
     func testALetterBeforeAWorkchatsFirstRowsLeavesThemInPlace() async throws {
         for isTyping in [false, true] {
