@@ -66,7 +66,9 @@ package enum LegacyNotificationImport {
         return Plan(
             pausedMac: NotificationPreferences.isPaused(defaults),
             reminderMinutes: min(max(minutes, 0), 60),
-            macOff: NotificationKind.allCases.filter(offKinds.contains)
+            // An always-on kind is never switched off, so its refusal can
+            // never stop the import.
+            macOff: NotificationKind.allCases.filter { offKinds.contains($0) && !$0.info.lockedMac }
         )
     }
 
@@ -90,7 +92,8 @@ package enum LegacyNotificationImport {
     /// `mark_imported`. True when every write landed or `importedAt` says the
     /// import already ran (nothing is sent then). Stops at the first write
     /// that does not land and returns false: `imported_at` stays null and
-    /// the next launch sends everything again (the writes are upserts).
+    /// the next attempt sends everything again (the writes are upserts;
+    /// `LegacyNotificationImporter` retries within the session).
     package static func run(tower: any TowerSending, defaults: UserDefaults, importedAt: Date?) async -> Bool {
         guard importedAt == nil else { return true }
         let plan = plan(defaults)
@@ -110,7 +113,7 @@ package enum LegacyNotificationImport {
             }
             return true
         } catch {
-            logger.error("legacy notification import did not land, retrying next launch: \(error.localizedDescription, privacy: .public)")
+            logger.error("legacy notification import did not land, retrying in this session: \(error.localizedDescription, privacy: .public)")
             return false
         }
     }
