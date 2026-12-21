@@ -133,6 +133,11 @@ final class SessionChatTimingTests: XCTestCase {
         let line = String(repeating: "Check the export of settings again. ", count: 110)
         let isSent = try await env.sessionInputs.send(sessionID: 10, text: line)
         XCTAssertTrue(isSent)
+        // Queued is not drawn yet: without the line, the newest bubble itself would end the measurement.
+        let session = SessionStarter.sessionRecordName(10)
+        try await pollBounded({
+            env.workbenchReplica.snapshot.pending.contains { $0.action.kind == .sessionInput && $0.entityRecordName == session }
+        }, "the line never came to what the feed draws")
         let places = ChatReadingPlaceStore(defaults: try makeDefaults(), scope: "hub")
         places.keep(ChatReadingPlaceRecord(item: "e30", hidden: 0, newest: "e99", atEnd: false, savedAt: now), for: "session:10")
         let timings = SessionChatOpenTimings()

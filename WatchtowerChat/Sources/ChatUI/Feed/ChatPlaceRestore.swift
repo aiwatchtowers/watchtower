@@ -61,7 +61,7 @@ struct ChatPlaceRestore {
     private var isFirstChange = true
     /// A page asked for has not answered yet.
     private var isPaging = false
-    /// A letter came before the feed had a row, or since: rows on screen may not move under it.
+    /// A letter came before the feed had a row, or since it opened: from then on no page is asked for to find the place.
     private var hasTyped = false
     /// The messages loaded when the last page was asked for: the next is asked once that page's rows are there.
     private var messagesAtAsk = 0

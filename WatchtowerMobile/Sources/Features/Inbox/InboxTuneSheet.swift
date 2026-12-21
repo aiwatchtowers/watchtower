@@ -206,8 +206,8 @@ struct TuneChatPane<Header: View>: View {
                 .navigationTitle(artifact.title)
                 .navigationBarTitleDisplayMode(.inline)
             }
-            .coversChat()
         }
+        .coversChat(while: session.artifact != nil)
         .chatCoverScope()
     }
 

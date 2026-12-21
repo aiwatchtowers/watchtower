@@ -141,9 +141,9 @@ struct WorkchatView: View {
                 StartSessionSheet(workbenchID: session.workbenchID, target: target, fixed: target != nil) {
                     openSession = SessionRoute(id: $0)
                 }
-                .coversChat()
             }
         }
+        .coversChat(while: startingSession)
         .chatCoverScope()
         .confirmationDialog(SessionStartText.stopConfirm, isPresented: $confirmingStop, titleVisibility: .visible) {
             Button("Stop", role: .destructive) { stop() }
@@ -297,7 +297,7 @@ struct WorkchatView: View {
             // A cold open's tail: the full chat follows, and the place may be in it.
             isPartial: chat.chat?.partial == true,
             // Its newest line may be growing under the same id.
-            isTurnRunning: session.live && session.stateKind == .working,
+            isTurnRunning: agentWorks(session),
             onPlaceReached: { chat.newestBubbleAppeared() },
             items: {
                 ForEach(model.inlineAsks.reversed()) { ask in
@@ -441,16 +441,21 @@ struct WorkchatView: View {
         ) ?? delivery.caption(for: session)
     }
 
+    /// The main agent is in its turn, not only background work or child sessions.
+    private func agentWorks(_ session: TerminalSessionState) -> Bool {
+        WorkchatLiveLineModel.shows(
+            live: session.live, stateKind: session.stateKind, stateGlyph: session.stateGlyph, activity: chat.chat?.activity,
+            fromKeptCopy: chat.keptAt != nil
+        )
+    }
+
     /// The agent's live line at the foot of the screen, over the composer or its hint (#2936): while a live session
     /// works, with or without a composer (a Codex session gets the line too), and not for background work alone
     /// (`WorkchatLiveLineModel.agentWorks`), so the second's tick runs only then.
     /// A kept copy (FEED-06) or an away Mac makes it stale.
     @ViewBuilder
     private func liveLine(_ session: TerminalSessionState) -> some View {
-        if WorkchatLiveLineModel.shows(
-            live: session.live, stateKind: session.stateKind, stateGlyph: session.stateGlyph, activity: chat.chat?.activity,
-            fromKeptCopy: chat.keptAt != nil
-        ) {
+        if agentWorks(session) {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let mac = env.macReachability(now: context.date)
                 if let line = WorkchatLiveLineModel.make(

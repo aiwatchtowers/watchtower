@@ -60,11 +60,11 @@ struct ChatConversationView: View {
                 .navigationTitle(artifact.title)
                 .navigationBarTitleDisplayMode(.inline)
             }
-            .coversChat()
         }
         .sheet(isPresented: Binding(get: { sources != nil }, set: { if !$0 { sources = nil } })) {
-            ChatSourcesList(sources: sources ?? []) { openURL($0) }.coversChat()
+            ChatSourcesList(sources: sources ?? []) { openURL($0) }
         }
+        .coversChat(while: artifact != nil || sources != nil)
         .chatCoverScope()
         .onChange(of: composer.draft) { keepDraft() }
         .onChange(of: composer.quotes) { keepDraft() }

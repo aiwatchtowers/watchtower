@@ -9,8 +9,8 @@ enum ChatReadingPlaceKey {
     static func session(_ id: Int64) -> String { "session:\(id)" }
 }
 
-/// The sheets over a chat that hide its text. UIKit reports no cover for a sheet, so each says so itself
-/// (`coversChat`): its content has the environment of the view that presents it.
+/// The sheets over a chat that hide its text. UIKit reports no cover for a sheet, so the view that presents
+/// one says so (`coversChat`).
 @MainActor
 @Observable
 final class ChatCover {
@@ -45,12 +45,14 @@ private struct ChatCoverMark: ViewModifier {
 }
 
 extension View {
-    /// Around a screen with a chat, outside its `.sheet` modifiers: the sheets marked `coversChat` cover that chat.
+    /// Around a screen with a chat, outside its `.sheet` and `.coversChat` modifiers.
     func chatCoverScope() -> some View { modifier(ChatCoverScope()) }
 
-    /// On a sheet's content, or on the view that presents a system picker: it hides the text of the chat under it. A
-    /// sheet at its medium height leaves that text in view and is no cover.
-    func coversChat(while isCovering: Bool = true) -> some View { modifier(ChatCoverMark(isCovering: isCovering)) }
+    /// On the view that presents a sheet or a system picker, while it is up: it hides the text of the chat under it.
+    /// Not on the sheet's content, which a full-screen cover (the camera) takes off screen with the sheet still up. Only
+    /// a sheet of two heights marks its content, by its height, and opens no such cover: at its medium height it leaves
+    /// the text in view.
+    func coversChat(while isCovering: Bool) -> some View { modifier(ChatCoverMark(isCovering: isCovering)) }
 }
 
 /// Tells its content whether the reader can see it: the scene is active, and neither another screen (a push, another

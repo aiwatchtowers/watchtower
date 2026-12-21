@@ -628,12 +628,14 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
     // MARK: - A sheet over the chat
 
     /// Text comes behind a sheet: nothing of it is the reader's until the sheet is gone, and then the place is as it was.
-    /// `publish` brings the rows after `names`.
+    /// `publish` brings the rows after `names`. `isUnderAScreen`: a full-screen cover, as the camera's, hides the sheet
+    /// meanwhile without closing it.
     private func assertASheetCovers(
         _ window: UIWindow,
         key: String,
         names: [String],
         in places: ChatReadingPlaceStore? = nil,
+        isUnderAScreen: Bool = false,
         open: () throws -> Void,
         publish: () async throws -> Void,
         close: () -> Void,
@@ -649,18 +651,45 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         await settle()
         let kept = places.record(for: key)
         XCTAssertEqual(kept?.item, before.item, "kept as the sheet came", line: line)
+        let sheet = window.rootViewController?.presentedViewController
+        if isUnderAScreen {
+            let camera = UIViewController()
+            camera.modalPresentationStyle = .fullScreen
+            sheet?.present(camera, animated: false)
+            try await turnUntil("the sheet is hidden", line: line) { camera.view.window != nil && sheet?.view.window == nil }
+            await settle()
+        }
         try await publish()
         await settle()
         clock.advance(5)
         await settle()
         XCTAssertEqual(places.record(for: key), kept, "nobody saw the new rows", line: line)
+        if isUnderAScreen {
+            sheet?.dismiss(animated: false)
+            try await turnUntil("the sheet is back", line: line) { sheet?.presentedViewController == nil && sheet?.view.window != nil }
+            await settle()
+            clock.advance(5)
+            XCTAssertEqual(places.record(for: key), kept, "the sheet still covers the chat", line: line)
+        }
         close()
         try await turnUntil("the sheet is gone", line: line) { window.rootViewController?.presentedViewController == nil }
         await settle()
         try assertTop(names, is: before.item, before.hidden, line: line)
+        try await scrollUp(60)
+        clock.advance(5)
+        await settle()
+        XCTAssertNotEqual(places.record(for: key), kept, "the chat is in sight again", line: line)
     }
 
     func testTextBehindTheArtifactSheetIsNotSeen() async throws {
+        try await assertTheArtifactSheetCovers(isUnderAScreen: false)
+    }
+
+    func testTextBehindAScreenOverTheArtifactSheetIsNotSeen() async throws {
+        try await assertTheArtifactSheetCovers(isUnderAScreen: true)
+    }
+
+    private func assertTheArtifactSheetCovers(isUnderAScreen: Bool) async throws {
         HostedStack.setAccessibilityAutomation(true)
         defer { HostedStack.setAccessibilityAutomation(false) }
         let artifact = ":::artifact key=\"plan\" kind=\"document\" title=\"Acme plan\"\nOne line.\n:::"
@@ -669,7 +698,7 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         let chat = mainChat(messages)
         let names = Self.names(101...200)
         let (window, _) = try await openScreen(chat.view, rows: names)
-        try await assertASheetCovers(window, key: "chat:7", names: names, open: {
+        try await assertASheetCovers(window, key: "chat:7", names: names, isUnderAScreen: isUnderAScreen, open: {
             let card = try XCTUnwrap(WorkbenchHostedDemo.labels().first { $0.contains("Acme plan") }, "the artifact's card")
             XCTAssertTrue(WorkbenchHostedDemo.activate(card))
         }, publish: {
@@ -693,6 +722,14 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
 
     /// The hand-over form belongs to the screen around the workchat.
     func testTextBehindASheetOfTheScreenAroundAWorkchatIsNotSeen() async throws {
+        try await assertTheHandOverFormCovers(isUnderAScreen: false)
+    }
+
+    func testTextBehindAScreenOverASheetOfAWorkchatIsNotSeen() async throws {
+        try await assertTheHandOverFormCovers(isUnderAScreen: true)
+    }
+
+    private func assertTheHandOverFormCovers(isUnderAScreen: Bool) async throws {
         let chat = try await workchat()
         try await chat.publish(1...95)
         let env = chat.root.env
@@ -704,7 +741,8 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         let model = sessions.model(sessionID: 10)
         let screen = SessionScreenContent(model: model, replica: env.workbenchReplica, store: chat.demo.store, requester: env.chatRequests)
         let (window, _) = try await openScreen(screen, env: env, rows: Self.entryNames)
-        try await assertASheetCovers(window, key: "session:10", names: Self.entryNames, in: env.chats.readingPlaces, open: {
+        try await assertASheetCovers(window, key: "session:10", names: Self.entryNames, in: env.chats.readingPlaces,
+                                     isUnderAScreen: isUnderAScreen, open: {
             model.openHandOver(targetText: "")
         }, publish: {
             try await chat.publish(1...100)
@@ -845,12 +883,20 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
 
     /// The demo's session 10 over its own replica.
     private struct Workchat {
+        /// The live line's word on the main agent's turn; an older tower sends none.
+        enum Turn { case unknown, active, over }
+
         let demo: DemoReplica
         let root: AppRoot
 
         @MainActor
         func publish(
-            _ ids: Range<Int>, isPartial: Bool = false, agent: String? = nil, hasAgent: Bool = false, newestText: String = ""
+            _ ids: Range<Int>,
+            isPartial: Bool = false,
+            agent: String? = nil,
+            hasAgent: Bool = false,
+            newestText: String = "",
+            turn: Turn = .unknown
         ) async throws {
             let now = Date()
             var entries: [[String: Any]] = ids.map { id in
@@ -865,6 +911,7 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
             var json: [String: Any] = ["session_id": 10, "live": true, "entries_more": isPartial ? ids.lowerBound - 1 : 0, "entries": entries]
             if isPartial { json["partial"] = true }
             if let agent { json["agent_id"] = agent }
+            if turn != .unknown { json["activity"] = ["turn_active": turn == .active] }
             let payload = try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys])
             let id = agent.map { "10-\($0)" } ?? "10"
             try await demo.hub.save([CloudRecordFactory.record(
@@ -874,9 +921,14 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
 
         @MainActor
         func publish(
-            _ ids: ClosedRange<Int>, isPartial: Bool = false, agent: String? = nil, hasAgent: Bool = false, newestText: String = ""
+            _ ids: ClosedRange<Int>,
+            isPartial: Bool = false,
+            agent: String? = nil,
+            hasAgent: Bool = false,
+            newestText: String = "",
+            turn: Turn = .unknown
         ) async throws {
-            try await publish(Range(ids), isPartial: isPartial, agent: agent, hasAgent: hasAgent, newestText: newestText)
+            try await publish(Range(ids), isPartial: isPartial, agent: agent, hasAgent: hasAgent, newestText: newestText, turn: turn)
         }
 
         /// The workbench of `demo`, which a test writes to; the root's own is the demo's as it is.
@@ -887,11 +939,12 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
             return replica
         }
 
-        /// The tower's word on the session: `state` is its `state_kind`.
+        /// The tower's word on the session: `state` is its `state_kind`, `glyph` its `state_glyph`.
         @MainActor
-        func publish(state: String) async throws {
+        func publish(state: String, glyph: String = "") async throws {
             try await demo.hub.save([DemoSeed.record(
-                kind: .terminalSession, id: 10, json: DemoSeed.JSON.session(10, workbench: 1, ["state_kind": state]), modifiedAt: Date())])
+                kind: .terminalSession, id: 10,
+                json: DemoSeed.JSON.session(10, workbench: 1, ["state_kind": state, "state_glyph": glyph]), modifiedAt: Date())])
             try await demo.sync()
         }
 
@@ -989,6 +1042,52 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         try await openScreen(chat.view(store), env: chat.root.env, rows: Self.entryNames)
         try assertTop(Self.entryNames, is: kept.item, kept.hidden)
         XCTAssertGreaterThan(try XCTUnwrap(feed.offset), 300, "the line's new text is below")
+    }
+
+    /// The tower says Working for background shells and agents too: the turn is over, so nothing grows.
+    func testBackgroundWorkAfterTheTurnLeavesTheReaderAtTheEnd() async throws {
+        let chat = try await workchat()
+        try await chat.publish(1...99, turn: .over)
+        try await chat.publish(state: "working", glyph: "hourglass")
+        let replica = chat.replica()
+        try await turnUntil("the session") { replica.snapshot.session(10)?.stateGlyph == "hourglass" }
+        keep("e900", hidden: 0, newest: "e900", for: "session:10")
+        let (window, _) = try await openScreen(chat.view(store, replica: replica), env: chat.root.env, rows: Self.entryNames)
+        clock.advance(5)
+        let kept = try XCTUnwrap(store.record(for: "session:10"))
+        XCTAssertEqual(kept.newest, "e99")
+        XCTAssertTrue(kept.atEnd, "only background work runs")
+        window.rootViewController = nil
+        await settle()
+
+        try await chat.publish(1...100, turn: .over)
+        try await openScreen(chat.view(store, replica: replica), env: chat.root.env, rows: Self.entryNames)
+        try assertTop(Self.entryNames, is: kept.item, kept.hidden, "the new entry is below what was read")
+        XCTAssertGreaterThan(try XCTUnwrap(feed.offset), 1)
+    }
+
+    /// The reader stays at the end while the turn runs and after it: its text is then all there, and read.
+    func testATurnThatEndsBeforeTheReaderMakesTheEndTheirs() async throws {
+        // The session finishes, or a background shell the turn started runs on.
+        for hasShell in [false, true] {
+            let chat = try await workchat()
+            try await chat.publish(1...99, turn: .active)
+            try await chat.publish(state: "working")
+            let replica = chat.replica()
+            try await turnUntil("the session") { replica.snapshot.session(10)?.stateKind == .working }
+            keep("e900", hidden: 0, newest: "e900", for: "session:10")
+            let (window, _) = try await openScreen(chat.view(store, replica: replica), env: chat.root.env, rows: Self.entryNames)
+            clock.advance(5)
+            XCTAssertEqual(store.record(for: "session:10")?.newest, "e99")
+            XCTAssertEqual(store.record(for: "session:10")?.atEnd, false, "the turn runs")
+            if !hasShell { try await chat.publish(state: "finished") }
+            try await chat.publish(1...99, turn: .over)
+            await settle()
+            clock.advance(5)
+            XCTAssertEqual(store.record(for: "session:10")?.atEnd, true, "the turn is over, shell \(hasShell)")
+            window.rootViewController = nil
+            await settle()
+        }
     }
 
     /// The cards of open asks fill the view, and the newest entry is not laid out.
