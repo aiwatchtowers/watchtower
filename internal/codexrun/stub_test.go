@@ -1,0 +1,392 @@
+package codexrun
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"golang.org/x/term"
+)
+
+// The test binary plays every process: codex-run itself (`run <args…>`), its
+// app-server (`app-server …`) and its screen or a plain Codex (any other
+// arguments). Each one connects to the test's control socket, says who it is
+// and then does only what the test tells it, so no test waits on a clock.
+const (
+	ctlEnv = "CODEXRUN_TEST_CTL"
+	dirEnv = "CODEXRUN_TEST_SOCKET_DIR"
+)
+
+func TestMain(m *testing.M) {
+	ctl := os.Getenv(ctlEnv)
+	switch {
+	case ctl == "":
+		os.Exit(m.Run())
+	case len(os.Args) > 1 && os.Args[1] == "run":
+		os.Exit(runHelper(ctl, os.Args[2:]))
+	default:
+		stubMain(ctl)
+	}
+}
+
+type hello struct {
+	Role   string
+	PID    int
+	Args   []string
+	Socket string
+	HasEnv bool
+}
+
+type command struct {
+	Do  string
+	Arg []byte // bytes: JSON would repair a broken UTF-8 string
+}
+
+// ctlConn is a helper process's side of the control socket.
+type ctlConn struct {
+	mu sync.Mutex
+	c  net.Conn
+	in *bufio.Scanner
+}
+
+func dialCtl(ctl, role string) *ctlConn {
+	c, err := net.Dial("unix", ctl) //nolint:gosec // the test's own socket
+	if err != nil {
+		os.Exit(98)
+	}
+	in := bufio.NewScanner(c)
+	in.Buffer(nil, 1<<20)
+	socket, has := os.LookupEnv(SocketEnv)
+	b, _ := json.Marshal(hello{Role: role, PID: os.Getpid(), Args: os.Args[1:], Socket: socket, HasEnv: has})
+	conn := &ctlConn{c: c, in: in}
+	conn.event(string(b))
+	return conn
+}
+
+func (c *ctlConn) event(s string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, _ = fmt.Fprintln(c.c, s)
+}
+
+func (c *ctlConn) next() (command, bool) {
+	if !c.in.Scan() {
+		return command{}, false
+	}
+	var cmd command
+	if json.Unmarshal(c.in.Bytes(), &cmd) != nil {
+		os.Exit(97)
+	}
+	return cmd, true
+}
+
+// ctlClock is codex-run's clock: a duration passes when the test fires it,
+// and stays passed.
+type ctlClock struct {
+	c     *ctlConn
+	mu    sync.Mutex
+	fired map[string]bool
+	wait  map[string][]chan time.Time
+}
+
+func (k *ctlClock) After(d time.Duration) <-chan time.Time {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	ch := make(chan time.Time, 1)
+	if k.fired[d.String()] {
+		ch <- time.Time{}
+		return ch
+	}
+	k.wait[d.String()] = append(k.wait[d.String()], ch)
+	k.c.event("after " + d.String())
+	return ch
+}
+
+func (k *ctlClock) fire(d string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.fired[d] = true
+	for _, ch := range k.wait[d] {
+		ch <- time.Time{}
+	}
+	k.wait[d] = nil
+}
+
+func runHelper(ctl string, args []string) int {
+	c := dialCtl(ctl, "run")
+	k := &ctlClock{c: c, fired: map[string]bool{}, wait: map[string][]chan time.Time{}}
+	go func() {
+		for {
+			cmd, ok := c.next()
+			if !ok {
+				return
+			}
+			k.fire(string(cmd.Arg))
+		}
+	}()
+	return Run(context.Background(), args, Options{SocketDir: os.Getenv(dirEnv), After: k.After})
+}
+
+// stubListener keeps the stub's socket open: a collected one closes.
+var stubListener net.Listener
+
+// stubMain is one codex process. It never ends on SIGHUP, SIGTERM or SIGINT
+// by itself: it reports the signal and the test decides.
+func stubMain(ctl string) {
+	sigs := make(chan os.Signal, 8)
+	signal.Notify(sigs, syscall.SIGHUP, syscall.SIGTERM)
+	signal.Ignore(syscall.SIGINT)
+	role := "screen"
+	if len(os.Args) > 1 && os.Args[1] == "app-server" {
+		role = "server"
+	}
+	c := dialCtl(ctl, role)
+	go func() {
+		for s := range sigs {
+			c.event("signal " + s.String())
+		}
+	}()
+	for {
+		cmd, ok := c.next()
+		if !ok {
+			os.Exit(96) // the test is gone
+		}
+		switch cmd.Do {
+		case "listen": // as codex: the path is a link into codex-daemon-<uid>
+			link := strings.TrimPrefix(os.Args[3], "unix://")
+			ln, err := net.Listen("unix", string(cmd.Arg))
+			if err != nil {
+				os.Exit(95)
+			}
+			stubListener = ln
+			if os.Symlink(string(cmd.Arg), link) != nil {
+				os.Exit(94)
+			}
+		case "say":
+			_, _ = os.Stdout.Write(cmd.Arg)
+		case "raw":
+			if _, err := term.MakeRaw(0); err != nil {
+				os.Exit(93)
+			}
+		case "exit":
+			n, _ := strconv.Atoi(string(cmd.Arg))
+			os.Exit(n)
+		}
+		c.event("did " + cmd.Do)
+	}
+}
+
+// peer is the test's side of one helper process.
+type peer struct {
+	hello
+	t      *testing.T
+	r      *rig
+	c      net.Conn
+	events chan string
+}
+
+func (p *peer) send(do, arg string) {
+	p.t.Helper()
+	b, _ := json.Marshal(command{Do: do, Arg: []byte(arg)})
+	if _, err := fmt.Fprintln(p.c, string(b)); err != nil {
+		p.t.Fatalf("%s: send %s: %v", p.Role, do, err)
+	}
+}
+
+// expect waits for one event and skips the others.
+func (p *peer) expect(want string) {
+	p.t.Helper()
+	exited := p.r.exited
+	for {
+		select {
+		case e, ok := <-p.events:
+			if !ok {
+				p.t.Fatalf("%s ended without %q", p.Role, want)
+			}
+			if e == want {
+				return
+			}
+		case <-exited:
+			if syscall.Kill(p.PID, 0) == nil {
+				p.t.Fatalf("codex-run ended (%v) and left its %s", p.r.cmd.ProcessState, p.Role)
+			}
+			exited = nil // p ended before it: read what p still said
+		}
+	}
+}
+
+func (p *peer) do(what, arg string) {
+	p.t.Helper()
+	p.send(what, arg)
+	p.expect("did " + what)
+}
+
+// rig is one codex-run under test, a real process in its own group.
+type rig struct {
+	t      *testing.T
+	cmd    *exec.Cmd
+	run    *peer
+	peers  map[string]chan *peer
+	exited chan struct{}
+	socks  string // codex-run's socket folder
+	daemon string // the folder codex keeps its own sockets in
+	errOut string // its stderr, a file
+}
+
+// shortDir is a temp folder whose sockets fit sockaddr_un.
+func shortDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "cxr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	r := &rig{t: t, peers: map[string]chan *peer{}, exited: make(chan struct{}), socks: shortDir(t)}
+	r.daemon = filepath.Join(shortDir(t), "codex-daemon-"+strconv.Itoa(os.Getuid()))
+	if err := os.Mkdir(r.daemon, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// start runs codex-run with args after the codex binary.
+func (r *rig) start(stdin *os.File, args ...string) {
+	r.t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	ctl := filepath.Join(shortDir(r.t), "ctl")
+	ln, err := net.Listen("unix", ctl)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(func() { _ = ln.Close() })
+	for _, role := range []string{"run", "server", "screen"} {
+		r.peers[role] = make(chan *peer, 2)
+	}
+	go r.accept(ln)
+
+	errFile, err := os.CreateTemp(r.t.TempDir(), "stderr")
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(func() { _ = errFile.Close() })
+	r.errOut = errFile.Name()
+	r.cmd = exec.Command(exe, append([]string{"run", exe}, args...)...)
+	r.cmd.Env = append(os.Environ(), ctlEnv+"="+ctl, dirEnv+"="+r.socks,
+		SocketEnv+"=/of/an/outer/session", "GORACE=atexit_sleep_ms=0")
+	if stdin != nil {
+		r.cmd.Stdin = stdin
+	}
+	r.cmd.Stderr = errFile
+	// Its own group, which its children stay in: the cleanup kills it whole.
+	r.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := r.cmd.Start(); err != nil {
+		r.t.Fatal(err)
+	}
+	go func() {
+		_ = r.cmd.Wait()
+		close(r.exited)
+	}()
+	r.t.Cleanup(func() {
+		_ = syscall.Kill(-r.cmd.Process.Pid, syscall.SIGKILL)
+		<-r.exited
+	})
+	r.run = r.peer("run")
+}
+
+func (r *rig) accept(ln net.Listener) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			defer func() { _ = c.Close() }()
+			in := bufio.NewScanner(c)
+			p := &peer{t: r.t, r: r, c: c, events: make(chan string, 64)}
+			defer close(p.events)
+			if !in.Scan() || json.Unmarshal(in.Bytes(), &p.hello) != nil {
+				return
+			}
+			r.peers[p.Role] <- p
+			for in.Scan() {
+				p.events <- in.Text()
+			}
+		}()
+	}
+}
+
+// peer waits for a process of role to start.
+func (r *rig) peer(role string) *peer {
+	r.t.Helper()
+	select {
+	case p := <-r.peers[role]:
+		return p
+	case <-r.exited:
+		r.t.Fatalf("codex-run ended (%v) before its %s started: %s", r.cmd.ProcessState, role, r.stderr())
+		return nil
+	}
+}
+
+// up starts codex-run and brings its app-server and its screen up.
+func (r *rig) up(stdin *os.File, args ...string) (server, screen *peer, target string) {
+	r.t.Helper()
+	r.start(stdin, args...)
+	server = r.peer("server")
+	target = filepath.Join(r.daemon, "sock")
+	server.do("listen", target)
+	r.run.send("fire", readyPoll.String())
+	return server, r.peer("screen"), target
+}
+
+func (r *rig) wait() int {
+	<-r.exited
+	return r.cmd.ProcessState.ExitCode()
+}
+
+func (r *rig) stderr() string {
+	b, err := os.ReadFile(r.errOut)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return string(b)
+}
+
+// noTrace fails when a process of peers is alive or a socket is left.
+func (r *rig) noTrace(peers ...*peer) {
+	r.t.Helper()
+	for _, p := range peers {
+		if err := syscall.Kill(p.PID, 0); !errors.Is(err, syscall.ESRCH) {
+			r.t.Errorf("the %s is still there after codex-run ended (%v)", p.Role, err)
+		}
+	}
+	for _, dir := range []string{r.socks, r.daemon} {
+		left, err := os.ReadDir(dir)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		if len(left) > 0 {
+			r.t.Errorf("left in %s: %v", filepath.Base(dir), left)
+		}
+	}
+}

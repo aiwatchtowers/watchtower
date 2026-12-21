@@ -98,6 +98,29 @@ func DefaultSocket() (string, error) {
 	if s := os.Getenv(SocketEnv); s != "" {
 		return s, nil
 	}
+	dir, err := socketDir()
+	if err != nil {
+		return "", err
+	}
+	return SocketPath(BundleID, dir), nil
+}
+
+// OwnSocketDir is the folder of the host socket for sockets of our own
+// besides it (SocketEnv does not move it): owned by this user and 0700. The
+// shared "/tmp" that darwin falls back to is an error here.
+func OwnSocketDir() (string, error) {
+	dir, err := socketDir()
+	if err != nil {
+		return "", err
+	}
+	if err := tightenOwnDir(dir, os.Getuid()); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+// socketDir is this machine's socketDirFor.
+func socketDir() (string, error) {
 	root := ""
 	if runtime.GOOS != "darwin" { // darwin needs no data root
 		r, err := config.DataRoot()
@@ -110,11 +133,7 @@ func DefaultSocket() (string, error) {
 	if runtime.GOOS == "darwin" {
 		tempDir = darwinHostDir(platform.UserTempDir)
 	}
-	dir, err := socketDirFor(runtime.GOOS, tempDir, root, os.Getuid(), os.Lstat)
-	if err != nil {
-		return "", err
-	}
-	return SocketPath(BundleID, dir), nil
+	return socketDirFor(runtime.GOOS, tempDir, root, os.Getuid(), os.Lstat)
 }
 
 // darwinHostDir is the darwin host socket folder (#3134, ask #2687): the

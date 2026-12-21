@@ -139,6 +139,34 @@ func TestDefaultSocket(t *testing.T) {
 	}
 }
 
+// OwnSocketDir is the host socket's folder, whatever SocketEnv says, and
+// private to this user.
+func TestOwnSocketDir(t *testing.T) {
+	t.Setenv("HOME", shortTemp(t))
+	t.Setenv(SocketEnv, "")
+	host, err := DefaultSocket()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(SocketEnv, "/tmp/hubtest-x.sock")
+	dir, err := OwnSocketDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Clean(dir) != filepath.Dir(host) {
+		t.Errorf("OwnSocketDir = %q, want the folder of %q", dir, host)
+	}
+	assertMode(t, dir, 0o700)
+}
+
+// darwin without a per-user folder falls back to the shared /tmp, which
+// OwnSocketDir's check refuses.
+func TestOwnSocketDirRefusesTheSharedTemp(t *testing.T) {
+	if err := tightenOwnDir("/tmp", os.Getuid()); !errors.Is(err, ErrRunDirUnusable) {
+		t.Errorf("err = %v, want ErrRunDirUnusable", err)
+	}
+}
+
 // shortTemp is a private folder under /tmp, short enough for a socket path
 // below it on darwin (sockaddr_un).
 func shortTemp(t *testing.T) string {

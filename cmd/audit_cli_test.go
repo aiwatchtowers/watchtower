@@ -498,6 +498,7 @@ var cliNoContentCommands = map[string]bool{
 	"workbench brief":                 true,
 	"workbench check":                 true,
 	"workbench cleanup":               true,
+	"workbench codex-run":             true, // the terminal's own Codex process
 	"workbench columns":               true,
 	"workbench create":                true,
 	"workbench delete":                true,
