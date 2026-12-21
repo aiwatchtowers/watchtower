@@ -506,6 +506,127 @@ final class WorkbenchesViewModelTests: XCTestCase {
         XCTAssertNil(vm.installErrors[id])
     }
 
+    /// With `agents[]`, Setup's Codex step runs the Codex row's own
+    /// `repair_argv`, never the hard-coded `integrate codex`; a row without
+    /// one Repair may run gets no automatic step, only its setup error.
+    func testSetupRunsTheCodexRowsArgvFromAgentsRows() async throws {
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
+        func status(codexState: String, argv: String) -> Data {
+            let claude = #"{"id":"claude","found":true,"skill":true,"group_prompt":true,"state":"ready","#
+                + #""repair_argv":["integrate","claude-code","--workbench","1"]}"#
+            let codex = #"{"id":"codex","found":true,"skill":false,"group_prompt":true,"state":""#
+                + codexState + #"","repair_argv":"# + argv + "}"
+            return Data(#"{"skill":"unchanged","hook":true,"mcp":true,"agents":["#.utf8) + Data("\(claude),\(codex)]}".utf8)
+        }
+        let rowArgv = #"["integrate","codex","--workbench","\#(id)","--from-row"]"#
+        let runner = ScriptedCLIRunner(results: [
+            .success(createdJSON(id)), .success(Data()), .success(status(codexState: "not_set_up", argv: rowArgv)),
+            .success(Data()), .success(status(codexState: "ready", argv: rowArgv))
+        ])
+        await makeVM(runner).createWorkbench(folder: URL(fileURLWithPath: "/tmp/acme"))
+        XCTAssertEqual(runner.invocations, [
+            ["workbench", "create", "--folder", "/tmp/acme", "--json"],
+            ["integrate", "claude-code", "--workbench", String(id)],
+            ["integrate", "status", "--workbench", String(id), "--json"],
+            ["integrate", "codex", "--workbench", String(id), "--from-row"],
+            ["integrate", "status", "--workbench", String(id), "--json"]
+        ])
+
+        let noArgv = status(codexState: "not_set_up", argv: #"["integrate","codex","--remove"]"#)
+        let refused = ScriptedCLIRunner(results: [
+            .success(createdJSON(id)), .success(Data()), .success(noArgv)
+        ])
+        let vm = makeVM(refused)
+        await vm.createWorkbench(folder: URL(fileURLWithPath: "/tmp/acme"))
+        XCTAssertEqual(refused.invocations.map { Array($0.prefix(2)) }, [
+            ["workbench", "create"], ["integrate", "claude-code"], ["integrate", "status"]
+        ], "no argv Repair may run: no automatic step, and nothing ran, so no second status read")
+        XCTAssertEqual(vm.setupError(projectID: id, agent: "codex"),
+                       "Codex was not set up: this watchtower gives no setup step for it.",
+                       "the per-agent setup error shows instead")
+    }
+
+    /// A broken Codex row with no argv Repair may run is a repair the
+    /// watchtower gives no step for, never "not set up".
+    func testSetupNamesABrokenCodexRowWithoutAStepAsARepair() async throws {
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
+        let codex = #"{"id":"codex","found":true,"skill":true,"group_prompt":true,"state":"broken","repair_argv":[]}"#
+        let broken = Data(#"{"skill":"unchanged","hook":true,"mcp":true,"agents":[\#(codex)]}"#.utf8)
+        let runner = ScriptedCLIRunner(results: [.success(createdJSON(id)), .success(Data()), .success(broken)])
+        let vm = makeVM(runner)
+        await vm.createWorkbench(folder: URL(fileURLWithPath: "/tmp/acme"))
+        XCTAssertEqual(runner.invocations.count, 3, "nothing ran: \(runner.invocations)")
+        XCTAssertEqual(vm.setupError(projectID: id, agent: "codex"),
+                       "Codex needs repair: this watchtower gives no repair step for it.")
+    }
+
+    /// With `agents[]`, the header's Set up Codex runs the Codex row's own
+    /// `repair_argv`, never the hard-coded `integrate codex`; a row without
+    /// one it may run is not offered, and a call runs nothing and leaves the
+    /// same setup error as Setup's.
+    func testSetUpCodexRunsTheCodexRowsArgvFromAgentsRows() async throws {
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
+        func status(codexState: String, argv: String) -> Data {
+            let codex = #"{"id":"codex","found":true,"skill":false,"group_prompt":true,"state":""#
+                + codexState + #"","repair_argv":"# + argv + "}"
+            return Data(#"{"skill":"unchanged","hook":true,"mcp":true,"agents":["#.utf8) + Data("\(codex)]}".utf8)
+        }
+        let rowArgv = #"["integrate","codex","--workbench","\#(id)","--from-row"]"#
+        let runner = ScriptedCLIRunner(results: [
+            .success(status(codexState: "not_set_up", argv: rowArgv)),
+            .success(Data()),
+            .success(status(codexState: "ready", argv: rowArgv))
+        ])
+        let vm = makeVM(runner)
+        await vm.refreshInstallStatus(projectID: id)
+        XCTAssertEqual(vm.installStatus[id]?.canSetUpCodex, true)
+        await vm.setUpCodex(projectID: id)
+        XCTAssertEqual(runner.invocations, [
+            ["integrate", "status", "--workbench", String(id), "--json"],
+            ["integrate", "codex", "--workbench", String(id), "--from-row"],
+            ["integrate", "status", "--workbench", String(id), "--json"]
+        ])
+
+        let noArgv = status(codexState: "not_set_up", argv: #"["integrate","codex","--remove"]"#)
+        let refused = ScriptedCLIRunner(results: [.success(noArgv)])
+        let vm2 = makeVM(refused)
+        await vm2.refreshInstallStatus(projectID: id)
+        let noStep = "Codex was not set up: this watchtower gives no setup step for it."
+        XCTAssertEqual(vm2.installStatus[id]?.canSetUpCodex, false, "the button is not offered")
+        XCTAssertEqual(vm2.installStatus[id]?.codexSetupNotice(failure: nil)?.help, noStep,
+                       "the row shows the setup error, with no Set up Codex to try again")
+        await vm2.setUpCodex(projectID: id)
+        XCTAssertEqual(refused.invocations.count, 1, "nothing ran: \(refused.invocations)")
+        XCTAssertEqual(vm2.setupError(projectID: id, agent: "codex"), noStep)
+    }
+
+    /// Set up Codex re-checks at click time: with no status read nothing
+    /// runs (no legacy fallback without a status saying it has no
+    /// `agents[]`), and a Codex part that no longer needs setup or repair
+    /// runs nothing and leaves no error, from either status shape.
+    func testSetUpCodexRunsNothingWithoutANeedAtClickTime() async throws {
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
+        let sentinel = Result<Data, Error>.failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "unexpected run"))
+        let unread = ScriptedCLIRunner(results: [sentinel])
+        let vm = makeVM(unread)
+        await vm.setUpCodex(projectID: id)
+        XCTAssertEqual(unread.invocations, [], "no status: nothing runs")
+        XCTAssertNil(vm.setupError(projectID: id, agent: "codex"))
+
+        let readyRow = #"{"id":"codex","found":true,"skill":true,"group_prompt":true,"state":"ready","#
+            + #""repair_argv":["integrate","codex","--workbench","1"]}"#
+        let rowStatus = Data(#"{"skill":"unchanged","hook":true,"mcp":true,"agents":[\#(readyRow)]}"#.utf8)
+        for ready in [rowStatus, statusJSON(codex: codexReady)] {
+            let runner = ScriptedCLIRunner(results: [.success(ready), sentinel])
+            let vm = makeVM(runner)
+            await vm.refreshInstallStatus(projectID: id)
+            await vm.setUpCodex(projectID: id)
+            XCTAssertEqual(runner.invocations.map { Array($0.prefix(2)) }, [["integrate", "status"]],
+                           "a whole Codex part: nothing runs")
+            XCTAssertNil(vm.setupError(projectID: id, agent: "codex"))
+        }
+    }
+
     /// A failed Codex step never fails the Claude Code setup: the workbench
     /// is announced as installed, its Claude Code setup session starts, and
     /// the Codex failure is a note beside Repair.
@@ -523,10 +644,10 @@ final class WorkbenchesViewModelTests: XCTestCase {
         await vm.createWorkbench(folder: URL(fileURLWithPath: "/tmp/acme"))
         XCTAssertEqual(announced, [true])
         XCTAssertTrue(vm.installErrors[id]?.contains("Setting up Codex failed") == true, "\(vm.installErrors)")
-        XCTAssertTrue(vm.codexSetupErrors[id]?.contains("timed out") == true, "the failure survives the status read")
+        XCTAssertTrue(vm.setupError(projectID: id, agent: "codex")?.contains("timed out") == true, "the failure survives the status read")
         XCTAssertEqual(vm.installStatus[id]?.needsRepair, false, "Claude Code is whole")
         XCTAssertEqual(vm.installStatus[id]?.codexNeedsSetup, true, "Set up Codex is offered again")
-        XCTAssertEqual(vm.installStatus[id]?.codexSetupNotice(failure: vm.codexSetupErrors[id])?.isWarning, true,
+        XCTAssertEqual(vm.installStatus[id]?.codexSetupNotice(failure: vm.setupError(projectID: id, agent: "codex"))?.isWarning, true,
                        "a failed setup is the warning state")
         let rows = try await pool.read { try TerminalSessionQueries.fetchForWorkbench($0, projectID: id) }
         XCTAssertEqual(rows.map(\.kind), [.claude], "Codex is the default, but its part is not in the folder")
@@ -567,6 +688,69 @@ final class WorkbenchesViewModelTests: XCTestCase {
         XCTAssertEqual(vm.installStatus[id]?.needsRepair, true, "a broken Codex part is the orange state")
     }
 
+    /// With `agents[]`, Repair runs each broken part's `repair_argv`, then
+    /// each part never set up; a part that is whole is not touched, and the
+    /// legacy dispatch does not run.
+    func testRepairRunsTheAgentsRowsArgv() async throws {
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
+        let ready = #"{"id":"claude","found":true,"skill":true,"group_prompt":true,"state":"ready","#
+            + #""repair_argv":["integrate","claude-code","--workbench","1"]}"#
+        let broken = #"{"id":"acme-agent","found":true,"skill":true,"group_prompt":true,"state":"broken","#
+            + #""repair_argv":["integrate","acme","--workbench","1"]}"#
+        let bare = #"{"id":"codex","found":true,"skill":false,"group_prompt":true,"state":"not_set_up","#
+            + #""repair_argv":["integrate","codex","--workbench","1"]}"#
+        let status = Data(#"{"skill":"unchanged","hook":true,"mcp":true,"agents":["#.utf8)
+            + Data("\(ready),\(broken),\(bare)]}".utf8)
+        let runner = ScriptedCLIRunner(results: [
+            .success(status),
+            .failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "acme broke")),
+            .success(Data()),
+            .success(status)
+        ])
+        let vm = makeVM(runner)
+        await vm.refreshInstallStatus(projectID: id)
+        await vm.repairInstall(projectID: id)
+        XCTAssertEqual(runner.invocations, [
+            ["integrate", "status", "--workbench", String(id), "--json"],
+            ["integrate", "acme", "--workbench", "1"],
+            ["integrate", "codex", "--workbench", "1"],
+            ["integrate", "status", "--workbench", String(id), "--json"]
+        ])
+        XCTAssertTrue(vm.installErrors[id]?.contains("acme broke") == true, "\(vm.installErrors)")
+    }
+
+    /// A part never set up whose Repair step fails keeps its error under
+    /// its own id: it never shows as Codex's, and a status whose row for it
+    /// is whole clears it.
+    func testSetupErrorsAreKeptPerAgent() async throws {
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0) }
+        func status(acme: String) -> Data {
+            let codex = #"{"id":"codex","found":true,"skill":true,"group_prompt":true,"state":"ready"}"#
+            let part = #"{"id":"acme-agent","found":true,"skill":false,"group_prompt":true,"state":""#
+                + acme + #"","repair_argv":["integrate","acme","--workbench","1"]}"#
+            return Data(#"{"skill":"unchanged","hook":true,"mcp":true,"agents":["#.utf8) + Data("\(codex),\(part)]}".utf8)
+        }
+        let runner = ScriptedCLIRunner(results: [
+            .success(status(acme: "not_set_up")),
+            .failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "acme timed out")),
+            .success(status(acme: "not_set_up")),
+            .success(status(acme: "ready"))
+        ])
+        let vm = makeVM(runner)
+        await vm.refreshInstallStatus(projectID: id)
+        await vm.repairInstall(projectID: id)
+
+        XCTAssertTrue(vm.setupError(projectID: id, agent: "acme-agent")?.contains("acme timed out") == true)
+        XCTAssertNil(vm.setupError(projectID: id, agent: "codex"))
+        XCTAssertNil(vm.installStatus[id]?.codexSetupNotice(failure: vm.setupError(projectID: id, agent: "codex")),
+                     "Codex's row is ready: no Codex notice")
+        XCTAssertTrue(vm.installErrors[id]?.contains("acme timed out") == true, "\(vm.installErrors)")
+
+        await vm.refreshInstallStatus(projectID: id)
+        XCTAssertNil(vm.setupError(projectID: id, agent: "acme-agent"), "its row is whole now")
+        XCTAssertNil(vm.installErrors[id])
+    }
+
     /// A Codex part never set up is neutral (no Repair); Set up Codex runs
     /// the same install, and a status finding it whole clears a failure.
     func testSetUpCodexRunsTheCodexInstall() async throws {
@@ -584,14 +768,14 @@ final class WorkbenchesViewModelTests: XCTestCase {
         XCTAssertEqual(vm.installStatus[id]?.codexSetupNotice(failure: nil)?.isWarning, false)
 
         await vm.setUpCodex(projectID: id)
-        XCTAssertTrue(vm.codexSetupErrors[id]?.contains("timed out") == true)
+        XCTAssertTrue(vm.setupError(projectID: id, agent: "codex")?.contains("timed out") == true)
 
         await vm.setUpCodex(projectID: id)
         XCTAssertEqual(runner.invocations.map { Array($0.prefix(2)) }, [
             ["integrate", "status"], ["integrate", "codex"], ["integrate", "status"],
             ["integrate", "codex"], ["integrate", "status"]
         ])
-        XCTAssertNil(vm.codexSetupErrors[id])
+        XCTAssertNil(vm.setupError(projectID: id, agent: "codex"))
         XCTAssertNil(vm.installErrors[id])
         XCTAssertEqual(vm.installStatus[id]?.codexNeedsSetup, false)
     }
@@ -773,6 +957,54 @@ final class WorkbenchesViewModelTests: XCTestCase {
     /// stdin; its argv is pinned by Go's launch fixtures) and the pane attaches
     /// to Go's run: the same session, running and focused, as before.
     func testInstalledProjectStartsTheSetupSessionFresh() async throws {
+        try await assertSetupSessionStartsFresh(defaultAgent: nil)
+    }
+
+    /// An owner whose default agent is Codex, with no Codex part in the new
+    /// folder: the setup session falls back to the agent whose install just
+    /// succeeded, Claude Code (the primary agent), never to the configured
+    /// default again (#2850).
+    func testTheSetupFallsBackToThePrimaryAgentNotTheConfiguredDefault() async throws {
+        let saved = AgentRegistry.shared.snapshot
+        AgentRegistry.shared.replace(.bundled(defaultAgent: "codex"))
+        defer { AgentRegistry.shared.replace(saved) }
+        try await assertSetupSessionStartsFresh(defaultAgent: .codex)
+    }
+
+    /// An unknown configured default agent is no "agent without its part":
+    /// the setup session reaches the start's guard and is refused naming the
+    /// id — no Claude Code in its place, no session row (spec P1, #2850).
+    func testTheSetupWithAnUnknownDefaultAgentIsRefusedByName() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("wt-create-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0, name: "acme", folder: folder.path) }
+        let scripted = ScriptedCLIRunner(results: [
+            .success(createdJSON(id)),
+            .success(Data()),
+            .success(Data(#"{"skill":"installed","hook":true,"mcp":true}"#.utf8))
+        ])
+        let runner = ScriptedSessionStartRunner(pool: pool, base: scripted)
+        let appState = AppState.isolated()
+        appState.initWorkbenches(
+            dbPool: pool, cliRunner: runner, notifier: RecordingWorkbenchNotifier(),
+            sessionNotifier: RecordingSessionNotifier()
+        )
+        let vm = try XCTUnwrap(appState.workbenchesViewModel)
+        let unknown = AgentKind(registryID: "sample-agent")
+        vm.readDefaultAgent = { unknown }
+
+        await vm.createWorkbench(folder: folder)
+
+        XCTAssertEqual(vm.sessionErrors[id], AgentChoicePresentation.unknownDefaultAgentRefusal(unknown))
+        let rows = try await pool.read { try TerminalSessionQueries.fetchForWorkbench($0, projectID: id) }
+        XCTAssertTrue(rows.isEmpty, "no session row, no Claude Code in its place")
+        XCTAssertFalse(runner.invocations.contains { $0.starts(with: ["workbench", "session", "start"]) })
+    }
+
+    private func assertSetupSessionStartsFresh(
+        defaultAgent: AgentKind?, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("wt-create-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -795,13 +1027,14 @@ final class WorkbenchesViewModelTests: XCTestCase {
             sessionNotifier: RecordingSessionNotifier()
         )
         let vm = try XCTUnwrap(appState.workbenchesViewModel)
+        if let defaultAgent { vm.readDefaultAgent = { defaultAgent } }
 
         await vm.createWorkbench(folder: folder)
 
         let rows = try await pool.read { try TerminalSessionQueries.fetchForWorkbench($0, projectID: id) }
         let row = try XCTUnwrap(rows.first)
         XCTAssertEqual(rows.count, 1)
-        XCTAssertEqual(row.kind, .claude)
+        XCTAssertEqual(row.kind, .claude, file: file, line: line)
         XCTAssertEqual(row.title, TerminalSessionNaming.setupTitle)
         let uuid = try XCTUnwrap(row.agentSessionID)
         XCTAssertTrue(TerminalLaunch.isValidSessionID(uuid))

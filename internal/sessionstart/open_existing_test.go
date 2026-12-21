@@ -13,6 +13,7 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionhost"
 )
@@ -127,6 +128,43 @@ func TestPhoneStartUsesDefaultAgent(t *testing.T) {
 		_, err := os.Stat(filepath.Join(w.stub, "codex."+strconv.FormatInt(res.SessionID, 10)))
 		return err == nil
 	})
+}
+
+// A configured default agent no harness registers — a removed module, a
+// typo, a wrong case — refuses the start naming the id, like
+// harness.Resolve's lookup; it never starts Claude Code instead (spec P1).
+func TestPhoneStartRefusesAnUnknownDefaultAgent(t *testing.T) {
+	for _, def := range []string{"sample-agent", "Codex"} {
+		t.Run(def, func(t *testing.T) {
+			w := newWorld(t)
+			d := w.deps()
+			d.DefaultAgent = func() agentkind.Kind { return agentkind.Kind(def) }
+			_, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it")), Place: "folder"})
+			require.Error(t, err)
+			assert.ErrorIs(t, err, harness.ErrUnknown)
+			assert.Contains(t, err.Error(), strconv.Quote(def))
+			assert.Equal(t, 0, w.sessionCount(), "no session row, no Claude Code in its place")
+		})
+	}
+}
+
+// An unknown configured default only refuses a new session: open_existing
+// with a stopped session of a known agent reopens it — the stored agent is
+// what runs, so the default is never read (spec P1, #2850).
+func TestOpenExistingWithAnUnknownDefaultReopensTheSession(t *testing.T) {
+	w := newWorld(t)
+	tid := w.target("Ship it")
+	existing := w.existingSession(tid)
+	d := w.deps()
+	d.DefaultAgent = func() agentkind.Kind { return "sample-agent" }
+
+	res, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true})
+	require.NoError(t, err)
+	assert.Equal(t, existing, res.SessionID)
+	assert.Equal(t, StateRunning, res.State)
+	assert.Equal(t, 1, w.sessionCount(), "no new row")
+	w.launched(existing)
+	assert.Equal(t, "--resume\n"+existingClaudeID, w.stubFile("argv", existing), "the stored Claude session resumes")
 }
 
 // twin of SessionStartHandlerTests.testOpenExistingOnAnUnknownKindIsRefusedNotSupported

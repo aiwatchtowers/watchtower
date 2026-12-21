@@ -255,7 +255,7 @@ enum ApprovalCardShotFixtures {
                         """, arguments: [turn])
                 }
             }
-            let vm = ChatViewModel(client: ApprovalShotChatClient(), dbPool: pool)
+            let vm = ChatViewModel(client: ApprovalShotChatClient(), dbPool: pool, provider: .claude)
             chats.append(vm)
             let parts: [ChatPart] = messageTurns.isEmpty ? [] : zip(actions, ids).map { action, id in
                 ChatPart(kind: ChatPartKind.approval, payload: .object([

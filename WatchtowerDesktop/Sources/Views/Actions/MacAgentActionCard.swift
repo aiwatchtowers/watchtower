@@ -48,7 +48,7 @@ struct MacAgentActionCard: View {
     var draftSessions: [String: AutomationDryRunSessions] = [:]
     /// Dismiss on a session call whose outcome is unknown (`ConnectorCallProposal.awaitsDismissal`). Nil hides it.
     var onDismiss: (() -> Void)?
-    /// A session-applied call (`claude_ai_connector_call`): whether the live chat session that proposed it still waits
+    /// A session-applied call (an assistant connector call): whether the live chat session that proposed it still waits
     /// on it. False shows "Chat session ended" and offers no Approve.
     var sessionHoldsCall = false
     /// The Inbox target button's state of this `create_target` proposal; nil elsewhere. When it is `.stuck` the card
@@ -237,7 +237,7 @@ extension MacAgentActionCard {
         if let builtin = BuiltinCallProposal.rowLine(for: action) { return builtin }
         let detail: [String] = if let connector = ConnectorCallProposal(action: action) {
             [connector.server, connector.toolName]
-        } else if action.tool == ConnectorCallProposal.tool {
+        } else if ConnectorCallProposal.isConnectorCall(action) {
             [] // unreadable: the card falls back to raw args, the row to the name
         } else if let slack = SlackSendProposal(action: action) {
             [slack.recipientLine, slack.text]

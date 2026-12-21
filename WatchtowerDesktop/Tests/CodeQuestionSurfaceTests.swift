@@ -96,6 +96,23 @@ final class CodeQuestionSurfaceTests: XCTestCase {
                        .init(provider: .codex, model: "gpt-5.4"))
     }
 
+    /// A conversation stored with a provider no LLM row has keeps it: its
+    /// turn is refused as an unknown provider (the engine), never run on the
+    /// configured default (spec P1, HARNESS-02).
+    func testAStoredUnknownProviderIsKeptNotTheDefault() async throws {
+        let conv = try await conversation(.init(provider: .codex, model: "m"))
+        try await dbManager.dbPool.write { db in
+            try db.execute(sql: "UPDATE chat_conversations SET provider = 'gemini' WHERE id = ?", arguments: [conv])
+        }
+        let choice = try CodeQuestionSurface.modelChoice(conversationID: conv, dbPool: dbManager.dbPool)
+        XCTAssertEqual(choice, .init(provider: AIProvider(registryID: "gemini"), model: "m"))
+        let options = spec(conv).runOptions()
+        XCTAssertEqual(options.provider, "gemini")
+        XCTAssertEqual(options.refusal, "unknown provider gemini")
+        let known = try await conversation(.init(provider: .codex, model: ""))
+        XCTAssertNil(spec(known).runOptions().refusal)
+    }
+
     /// The default tier is preselected: the configured provider, "Auto".
     func testDefaultChoiceIsTheConfiguredProviderOnAuto() {
         XCTAssertEqual(CodeQuestionSurface.defaultModelChoice(configProvider: "codex"), .init(provider: .codex, model: ""))

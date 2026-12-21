@@ -6,7 +6,7 @@ import XCTest
 /// resume included, so the CLI refuses owner-only writes from it.
 final class TerminalLaunchAutomationMarkerTests: XCTestCase {
     private let uuid = "3f2a1b4c-0000-4000-8000-000000000001"
-    private let codex = CodexLaunchArgs(binary: "/usr/local/bin/codex", pathPrepend: "", args: [])
+    private let codex = AgentLaunchArgs(binary: "/usr/local/bin/codex", pathPrepend: "", args: [])
 
     func testNewAgentLaunchCarriesRunMarker() {
         let claude = TerminalLaunch.make(shell: "/bin/zsh", folder: "/tmp/acme",
@@ -15,7 +15,7 @@ final class TerminalLaunchAutomationMarkerTests: XCTestCase {
                                             "WATCHTOWER_AUTOMATION_RUN_ID=12"])
         let codexLaunch = TerminalLaunch.make(shell: "/bin/zsh", folder: "/tmp/acme",
                                               mode: .newAgent(.codex, sessionID: nil, prompt: nil), rowID: 4,
-                                              codex: codex, automationRunID: 12)
+                                              launchArgs: codex, automationRunID: 12)
         XCTAssertEqual(codexLaunch.environment.last, "WATCHTOWER_AUTOMATION_RUN_ID=12")
     }
 

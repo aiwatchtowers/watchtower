@@ -89,17 +89,22 @@ package enum Constants {
         return chat
     }
 
-    /// The AI provider id (`ai.provider` in config.yaml), defaulting to
-    /// `"claude"` when unset. The target chat's `toolsAvailable` derives from
-    /// this — under the app-wide Ollama provider the target chat is
-    /// draft-only (AGENT-04).
+    /// The AI provider id (`ai.provider` in config.yaml) as
+    /// `AIProvider.fromConfig` reads it: unset or empty is the registry's
+    /// primary provider, never a literal one. The target chat's
+    /// `toolsAvailable` derives from this — under the app-wide Ollama
+    /// provider the target chat is draft-only (AGENT-04).
     package nonisolated static func aiProviderID() -> String {
-        guard let data = FileManager.default.contents(atPath: configPath),
-              let str = String(data: data, encoding: .utf8),
-              let yaml = try? Yams.load(yaml: str) as? [String: Any],
-              let ai = yaml["ai"] as? [String: Any],
-              let provider = ai["provider"] as? String, !provider.isEmpty else { return "claude" }
-        return provider
+        aiProviderID(configText: FileManager.default.contents(atPath: configPath).flatMap {
+            String(data: $0, encoding: .utf8)
+        })
+    }
+
+    /// `aiProviderID()` of a config.yaml text (nil: no file).
+    package nonisolated static func aiProviderID(configText: String?) -> String {
+        let yaml = configText.flatMap { try? Yams.load(yaml: $0) as? [String: Any] }
+        let ai = yaml?["ai"] as? [String: Any]
+        return AIProvider.fromConfig(ai?["provider"] as? String).rawValue
     }
 
     /// The memory vault directory for the active workspace

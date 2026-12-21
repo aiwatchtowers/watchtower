@@ -82,11 +82,115 @@ is refused where it is applied (`applyProviderOverride`), never read as Claude.
 `agents.<id>.path` is the new spelling of `claude_path`/`codex_path`. Load
 folds them in memory: the new key wins when present, even when it is an
 explicit empty string, and the legacy key is read only when it is absent.
-Nothing writes the new key implicitly yet: the Desktop writes only the legacy
-keys, and `config set` writes exactly the key it is given.
-`config.MigrateAgentPaths` (copies legacy keys under the config writer lock,
-never removes them) exists and is tested, but is first called in Task 10,
-together with the Desktop writing the new key.
+Since Task 10 every writer of the path writes the new key: the Desktop's
+Settings and onboarding write `agents.<id>.path` (taken from the agent's id;
+a registry `path_key` naming a legacy key is read only as a fallback), and
+`config set claude_path|codex_path` stores `agents.<id>.path` and prints the
+key it stored. Under the write lock it refuses a file whose `agents` or
+`agents.<id>` is there and not a mapping (a null one is an absent mapping),
+as the migration skips such a file. No writer changes or removes a legacy key (P3). The daemon runs
+`config.MigrateAgentPaths` once per start: under the config write lock it
+copies a legacy key into an absent `agents.<id>.path` and never overwrites an
+existing one, so an explicit write, before or after it, wins. When a YAML
+merge key (a plain `<<`, or `! <<`, which yaml.v3 merges too; a quoted `"<<"`
+is a plain string key), an alias or an anchor sits on the way to the key (the
+root mapping, `agents` or `agents.<id>`), the migration and the onboarding
+writer write nothing (`config.ErrAgentPathsShared`, logged once per daemon
+start): a literal `agents` map would shadow the inherited one. The legacy key
+is still read.
+
+Both Desktop writers (Settings' `ConfigService.writeLocked`, the onboarding
+writer) keep a file only when every node fits one closed allowlist, checked
+in one walk over the composed YAML tree (`GoYAMLText`), before anything is
+built from it; outside it the write refuses with an error naming the key and
+the file stays as it was. (1) A mapping key is a quoted scalar, or plain text
+Yams reads as a string. Refused: a key that is a sequence or mapping, a plain
+key read as null, a boolean or a number (`1:`, `~:`, `true:`), a key with an
+explicit tag (`!!binary` included), and a `!`- or `!!str`-tagged key whose
+text alone reads as another type (`! 1`, `!!str <<`: Yams reads both tags
+alike while yaml.v3 does not). A plain `<<` is the merge key. (2) A scalar
+value is untagged, `!!str`, or `!!binary`; any other explicit tag, the
+non-specific `!` included (`! on`, `! null`), is refused. A `!!binary` value
+is decoded as Go's `base64.StdEncoding` does (length a multiple of four, at
+most two `=` and only at the end: `YQ===`, `YQ=` and `Y=Q=` are invalid; line
+breaks are dropped first), never by Yams's lenient decode; bytes that are text
+Go and Swift read alike are written as that plain text (Yams's dump drops the
+tag, which would leave the base64 text). Invalid base64, or bytes no Swift
+string carries (not UTF-8, or a leading BOM), refuse the write, on any key
+(`workbench.default_agent` included), unless the edit itself replaces that
+key's value; an alias copy is judged by its own key. (3) A merge key's
+operand is what yaml.v3 merges: a mapping (in place or an alias), or a
+sequence written in place whose items are mappings; anything else, an alias
+of a sequence included, is refused. Settings writes a merge as the values Go
+reads from it (Yams flattens it, own keys winning). (4) Sequences and mappings
+are otherwise free, except a `!!set`, `!!omap` or `!!pairs` one (Go reads it,
+Yams builds no dictionary or array from it), which is refused; as a merge
+operand such a mapping is merged like any other (Yams flattens it into the
+values Go reads).
+
+Settings reads the background answer (`ai.background_runs`, as
+`ConfigService` and the consent screen read it) as Go's `aiconsent` does:
+a file yaml.v3 refuses to decode is unreadable, so background runs show as
+paused. That is an undecodable `!!binary` anywhere, a core tag whose text yaml.v3's
+`resolve` does not read as it (`!!int allowed`, `!!bool on`, `!!int _1`,
+`!!float 1e999`, `!!timestamp 2001-02-30`), a key that is a sequence or
+mapping, a merge yaml.v3 refuses (an alias of a sequence, say), or a
+`!`/`!!str` key whose meaning differs (failing closed). The other reads
+(the default agent, agent paths) take the same files: a `!!timestamp` Go reads
+does not stop them. An `ai` mapping holding a key Go reads as no string (`1:`,
+`~:`, a custom tag) is no `map[string]any` to Go, so it holds no answer; only
+the `ai` value Go decodes counts, not a merged one an own key or an earlier
+operand shadows; `!!binary` bytes that are no
+text are an unknown answer; a default agent of such bytes is
+`binary <base64>`, an id no row has. Known limits (pre-existing, tracked in #3115):
+
+- Yams resolves plain untagged scalars by YAML 1.1 (`on`, `off`, `yes`, `no`,
+  `1:30`) where yaml.v3 reads YAML 1.2 strings: an unrelated Settings save can
+  rewrite such a value as another type, and a plain `on:` key is refused as a
+  boolean one.
+- A `!!merge`-tagged key, a root `!!binary` key, and a `! null` value are not
+  read as yaml.v3 reads them.
+- yaml.v3 refuses keys duplicated by their text (two `<<` keys included);
+  the walk does not.
+- A Settings save can write a quoted string value as plain text that
+  yaml.v3 reads as another type.
+
+Settings reads agent paths through the same walk: a path holding `!!binary`
+bytes that are no text is an error on the agent path field, as is a path key or
+`workbench.default_agent` present twice in different cases (Go could read
+either; the default agent reads as an unknown id). An unreadable legacy key
+behind a set `agents.<id>.path` is an error beside that path, which the
+field still shows (`AgentPathConfig.unreadable`). A save that edits such a
+path refuses, in Settings and onboarding alike, and both refuse while a
+legacy key is ambiguous or unreadable (`AgentPathConfig.fallbackSet`); an
+unrelated Settings save leaves the keys as they are and adopts the file's
+paths and path errors. `workbench.default_agent` matches in any case on both
+parts, as viper reads it.
+
+A Settings save re-reads the file under the config write lock. These fields
+are edit-gated, written only when edited since the load: `ai.provider`,
+`ai.fallback.enabled`, `ai.fallback.provider`, the model tiers (`ai.model`,
+`ai.models.light|strong` and `ai.providers.<id>.models.light|strong`) and
+`agents.<id>.path`. An absent or empty `ai.provider` is the default provider:
+the form shows it, `ai.provider` is written only once the owner picks
+another provider, and a save writes a provider bucket only for a tier edit or
+a provider switch (a bucket on disk is otherwise left as it is). `calendar.enabled` and
+`gmail.enabled` are written only when they differ from the value read from
+the file at the load or the last save. `privacy.purge_revoked_data` stays
+absent until the owner sets it and is then written from the form.
+`workbench.default_agent` is skipped while the key is absent and the form
+still holds the default agent. Every other field the form shows is written
+from the form.
+An unedited gated field keeps the value on disk, even one another writer set
+after the load. An edited model tier goes to the bucket of the provider the
+form showed, never to the bucket of a provider another writer switched to
+after the load; the flat `ai.model` / `ai.models` keys take it only while that
+provider's values still live there. The pair
+check runs on the pair as staged under the lock and only when the save edits
+it. A stale or invalid pair on disk is left as it is and never changed into
+another pair. A saved reserve that no longer pairs reads as off; Settings shows
+that as a warning row with **Clear**
+(`ConfigServiceStaleReserveTests`).
 
 ## Safe routing core (Task 4)
 

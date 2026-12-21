@@ -1,6 +1,7 @@
-// Command gen writes the bundled agent_capabilities.json from the harness
-// registry (`make gen-agents`); -check compares instead and exits 1 when
-// a copy is out of date (`make gen-interface-check`).
+// Command gen writes the bundled agent_capabilities.json and the Desktop's
+// generated Swift (the bundled registry string and the tests' agent
+// fixtures) from the harness registry (`make gen-agents`); -check compares
+// instead and exits 1 when a file is out of date (`make gen-interface-check`).
 package main
 
 import (
@@ -14,7 +15,7 @@ import (
 
 func main() {
 	root := flag.String("root", ".", "the repository root")
-	check := flag.Bool("check", false, "compare instead of writing; exit 1 when a copy differs")
+	check := flag.Bool("check", false, "compare instead of writing; exit 1 when a file differs")
 	flag.Parse()
 	stale, err := agentsjson.Sync(*root, !*check)
 	if err != nil {

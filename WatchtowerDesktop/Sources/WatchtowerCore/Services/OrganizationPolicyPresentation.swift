@@ -28,7 +28,7 @@ package enum OrganizationPolicyPresentation {
             let names = a.map(AIModelCatalog.fallbackDisplayName)
             out.append(Line(label: "AI providers", value: a.isEmpty ? "none — AI features cannot run" : list(names)))
         }
-        if let b = p.allowClaudeAITools {
+        if let b = p.allowAssistantConnectors {
             out.append(Line(label: "claude.ai tools in the chat", value: allowed(b)))
         }
         if let b = p.purgeRevokedData {

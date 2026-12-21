@@ -13,11 +13,11 @@ final class AgentChoicePresentationTests: XCTestCase {
         XCTAssertEqual(noCodex.map(\.agent), [.claude, .codex], "a missing agent stays listed")
         XCTAssertEqual(noCodex[1].title, "New Codex session (not installed)")
         XCTAssertFalse(noCodex[1].isAvailable)
-        XCTAssertEqual(noCodex[1].hint, "Codex was not found. Install it, or set codex_path in Watchtower's config.")
+        XCTAssertEqual(noCodex[1].hint, "Codex was not found. Install it, or set agents.codex.path in Watchtower's config.")
 
         let noClaude = AgentChoicePresentation.newSessionAgentChoices { $0 == .codex }
         XCTAssertFalse(noClaude[0].isAvailable)
-        XCTAssertTrue(noClaude[0].hint?.contains("claude_path") == true)
+        XCTAssertTrue(noClaude[0].hint?.contains("agents.claude.path") == true)
 
         let none = AgentChoicePresentation.newSessionAgentChoices { _ in false }
         XCTAssertEqual(none.map(\.isAvailable), [false, false])
@@ -40,6 +40,33 @@ final class AgentChoicePresentationTests: XCTestCase {
         let none = ManagedPolicy.normalize(["AllowedAIProviders": [String]()])
         XCTAssertEqual(AgentChoicePresentation.newSessionAgentChoices(policy: none) { _ in true }, [])
         XCTAssertEqual(AgentChoicePresentation.newSessionAgentChoices(policy: .none) { _ in true }.count, 2)
+    }
+
+    /// The not-found copy names the key every writer writes
+    /// (`agents.<id>.path`), whatever key an older CLI's row names.
+    func testNotInstalledHintNamesTheAgentsPathKey() {
+        for agent in [AgentKind.claude, .codex] {
+            let hint = AgentChoicePresentation.notInstalledHint(agent)
+            XCTAssertTrue(hint.contains(AgentPathConfig.key(for: agent.rawValue)), hint)
+        }
+    }
+
+    /// A row from an older CLI whose `path_key` is the legacy `claude_path`:
+    /// the hint still names `agents.claude.path`. The rest of the registry
+    /// is the bundled one, restored after.
+    @MainActor
+    func testALegacyPathKeyRowHintNamesTheAgentsKey() {
+        let saved = AgentRegistry.shared.snapshot
+        defer { AgentRegistry.shared.replace(saved) }
+        var legacy = saved
+        guard let index = legacy.rows.firstIndex(where: { $0.id == "claude" }) else { return XCTFail("no claude row") }
+        legacy.rows[index].setup.pathKey = "claude_path"
+        AgentRegistry.shared.replace(legacy)
+        XCTAssertEqual(AgentKind.claude.row?.setup.pathKey, "claude_path")
+
+        let hint = AgentChoicePresentation.notInstalledHint(.claude)
+        XCTAssertTrue(hint.contains("agents.claude.path"), hint)
+        XCTAssertFalse(hint.contains("claude_path"), hint)
     }
 
     /// Strings per agent: nothing on a Codex path names Claude Code, and the

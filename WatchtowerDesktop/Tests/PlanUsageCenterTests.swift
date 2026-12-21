@@ -70,7 +70,7 @@ final class PlanUsageCenterTests: XCTestCase {
     func testNoStatusYieldsNoLabelOrRows() async {
         let center = PlanUsageCenter(dbPool: pool, runner: nil, defaults: defaults)
         await center.reload()
-        XCTAssertNil(center.status)
+        XCTAssertNil(center.providerStatus(.claude))
         XCTAssertNil(center.menuBarLabel(showText: true))
         XCTAssertTrue(center.trayLines.isEmpty)
     }
@@ -103,7 +103,7 @@ final class PlanUsageCenterTests: XCTestCase {
                 """)
         }
         await center.reload()
-        XCTAssertNil(center.status)
+        XCTAssertNil(center.providerStatus(.claude))
         XCTAssertEqual(center.backfillLine, "Loading history: 12 of 30 days")
     }
 
@@ -144,8 +144,8 @@ final class PlanUsageCenterTests: XCTestCase {
             try await insertStatus(state: state, fetchedAt: "2026-10-15T09:59:00Z", percent: 92)
             let center = PlanUsageCenter(dbPool: pool, runner: nil, defaults: defaults) { now }
             await center.reload()
-            XCTAssertEqual(center.status?.state, state)
-            XCTAssertEqual(center.status?.limits.count, 2, "\(state): the row really holds limits")
+            XCTAssertEqual(center.providerStatus(.claude)?.state, state)
+            XCTAssertEqual(center.providerStatus(.claude)?.limits.count, 2, "\(state): the row really holds limits")
             XCTAssertNil(center.menuBarLabel(showText: true), state)
             XCTAssertTrue(center.trayLines.isEmpty, state)
         }

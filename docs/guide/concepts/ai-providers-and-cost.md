@@ -88,6 +88,8 @@ An automatic chat moves to the reserve at a quota limit even when it was offered
 
 To stop using the reserve, turn off **Use reserve when limits are reached** and save. Without it, chats never move to another provider. Future jobs use the preferred provider and active work finishes with its current settings; your model settings, chats, pending source data, usage and sign-ins stay in place.
 
+If you change the preferred provider later, the saved reserve may no longer pair with it. Settings then shows **Reserve … no longer pairs with the preferred provider, so automatic switching is off.** Press **Clear** and save, or pick another reserve. Other settings still save while this warning shows.
+
 ## What drives cost
 <!-- learn
 id: ai-mute-channel

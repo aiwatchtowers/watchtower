@@ -249,8 +249,8 @@ final class AppState {
     let transcriptionModelProvisioner = TranscriptionModelProvisioner(prefetchExtras: AppState.prefetchDiarizerModels)
     /// The Meetings goal's download ahead of use (`autoDownloadTranscriptionModel`).
     @ObservationIgnored private(set) lazy var transcriptionModelAutoDownloader = makeTranscriptionModelAutoDownloader()
-
     @ObservationIgnored var modelCatalogLaunchOverride: (@MainActor () async -> Void)? // tests: no CLI at launch
+    @ObservationIgnored var consentCatalogReloadOverride: (@MainActor () async -> Bool)? // tests: the consent sheet's read
 
     /// The main chat's window state — survives tab switches. The chat itself
     /// runs in the daemon's engine (unified chat spec §6.2).
@@ -264,8 +264,8 @@ final class AppState {
     /// Every main chat's running turn, from the engine's list (`followChatForActionStrip`): the Inbox strip's
     /// "the session still holds this call" for any chat, shown or not, Chat tab opened or not.
     var chatRunningTurns: [Int64: String] = [:]
-    /// Settings → Profile → claude.ai tools (#737); `AppState+Chat.swift`.
-    @ObservationIgnored private(set) lazy var claudeAIConnectors = makeClaudeAIConnectors()
+    /// Settings → Profile → assistant connectors (#737); `AppState+Chat.swift`. Its copy is the registry's at each read.
+    @ObservationIgnored private(set) lazy var assistantConnectors = makeAssistantConnectors()
 
     /// Calendar ViewModel — persists across tab switches.
     private(set) var calendarViewModel: CalendarViewModel?

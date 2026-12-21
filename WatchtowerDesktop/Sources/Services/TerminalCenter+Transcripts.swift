@@ -6,7 +6,7 @@ import WatchtowerCore
 extension TerminalCenter {
     /// Each agent's transcript lookup over this center's seams.
     private var transcriptLookups: AgentTranscriptLookups {
-        AgentTranscriptLookups(claude: transcriptExists, codex: codexRolloutExists)
+        AgentTranscriptLookups(sessionFile: transcriptExists, rollout: rolloutExists)
     }
 
     /// Whether the agent has a transcript for the row's stored session id,

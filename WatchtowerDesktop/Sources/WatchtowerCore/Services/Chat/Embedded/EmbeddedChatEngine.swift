@@ -639,6 +639,7 @@ package final class EmbeddedChatEngine {
         let ids: (ownerID: Int64?, assistantID: Int64)
         var cursor: StreamCursor?
         do {
+            if let refusal = options.refusal { throw ChatWriteError(sentence: refusal) }
             if let conversationID = store.persistedConversationID {
                 let persist = ChatQueryPersist(conversationID: conversationID, turnID: turnID,
                                                ownerText: request.ownerText, compose: spec.compose,

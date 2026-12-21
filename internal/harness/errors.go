@@ -10,4 +10,6 @@ import (
 // "unknown agent <id>" and never run on another harness (spec P1).
 var ErrUnknown = errors.New("harness: unknown id")
 
-func unknown(id ID) error { return fmt.Errorf("%w: unknown agent %q", ErrUnknown, string(id)) }
+// Unknown is ErrUnknown naming id: the one wording of a refused unknown
+// agent, for Lookup and any start that resolves an id outside the registry.
+func Unknown(id ID) error { return fmt.Errorf("%w: unknown agent %q", ErrUnknown, string(id)) }

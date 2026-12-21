@@ -65,7 +65,7 @@ final class SessionHostV2ClientTests: XCTestCase {
     /// A center whose session runs in the (fake) host, launched as launch 3.
     private func hostedSession(
         kind: TerminalSession.Kind = .claude,
-        codex: CodexLaunchArgs? = nil
+        launchArgs: AgentLaunchArgs? = nil
     ) async throws -> (TerminalCenter, TerminalSession, HostedTerminalSession, FakeSessionHostTransport) {
         let client = makeClient()
         let running = await client.ensureRunning()
@@ -75,7 +75,7 @@ final class SessionHostV2ClientTests: XCTestCase {
         center.transcriptExists = { _ in false }
         center.sessionHost = client
         let s = try row(kind: kind)
-        center.start(s, fresh: true, codex: codex)
+        center.start(s, fresh: true, launchArgs: launchArgs)
         let hosted = try XCTUnwrap(center.process(for: s.id) as? HostedTerminalSession)
         await hosted.connecting?.value
         let transport = try XCTUnwrap(transports.last)
@@ -453,7 +453,7 @@ final class SessionHostV2ClientTests: XCTestCase {
     /// says so, a shell's names none.
     func testALaunchNamesItsAgent() async throws {
         let (_, _, _, codex) = try await hostedSession(
-            kind: .codex, codex: CodexLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "", args: [])
+            kind: .codex, launchArgs: AgentLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "", args: [])
         )
         let codexLaunch = try XCTUnwrap(codex.sent(.launch).first).decoded(SessionHostLaunchRequest.self)
         XCTAssertEqual(codexLaunch.agent, "codex")

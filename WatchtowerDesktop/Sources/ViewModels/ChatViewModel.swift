@@ -21,31 +21,6 @@ struct ChatMessage: Identifiable, Equatable {
     }
 }
 
-enum AIProvider: String, CaseIterable, Identifiable {
-    case claude
-    case codex
-    case ollama
-
-    var id: String { rawValue }
-
-    /// The chat provider for a config.yaml `ai.provider` value: any known
-    /// provider as is (ollama included), anything else — unset, unknown — Claude.
-    static func fromConfig(_ value: String?) -> Self {
-        value.flatMap(Self.init(rawValue:)) ?? .claude
-    }
-
-    /// The provider's name from the Go catalog (A7b).
-    @MainActor var displayName: String { AIModelCatalog.shared.displayName(rawValue) }
-
-    /// The providers the chat's menu offers: the catalog's, in its order
-    /// (`AIProviderRegistryTests` pins this enum to the catalog's ids); only
-    /// `current` before the first read, so no Swift list stands in for it.
-    @MainActor static func offered(by catalog: AIModelCatalog, current: Self) -> [Self] {
-        let listed = catalog.providerIDs.compactMap(Self.init(rawValue:))
-        return listed.isEmpty ? [current] : listed
-    }
-}
-
 /// The main AI Chat's window shell (unified chat spec §6.2): the chat itself runs in the daemon's engine and reaches
 /// the app over chat.sock (`SocketChatClient`); its feed, list, composer and turn operations are ChatUI's models
 /// (`ChatConversationModel`, `ChatComposerModel`, `ChatListModel`). What stays here is the window: which chat, the
@@ -88,6 +63,8 @@ final class ChatViewModel {
     @ObservationIgnored private var configuredPreferred: AIProvider
     private var preferredProvider: AIProvider { preferredProviderSource?() ?? configuredPreferred }
     @ObservationIgnored private var readingRoutingStatus = false
+    /// Rebuilds the menu when the agent registry is replaced: its providers are the registry's LLM rows.
+    @ObservationIgnored private var registryObserver: NotificationObservers?
 
     // MARK: Inspector
 
@@ -164,7 +141,7 @@ final class ChatViewModel {
     init(
         client: any ChatClient,
         dbPool: DatabasePool,
-        provider: AIProvider = .claude,
+        provider: AIProvider,
         cliRunner: CLIRunnerProtocol? = nil,
         preferredProviderSource: (() -> AIProvider)? = nil,
         clock: any ChatUIClock = ContinuousChatUIClock(),
@@ -190,6 +167,11 @@ final class ChatViewModel {
         owner.vm = self
         routing.configuredPreferred = preferredProvider.rawValue
         routing.catalog = routingCatalog(status: nil, statusError: nil)
+        registryObserver = NotificationObservers([NotificationCenter.default.addObserver(
+            forName: AgentRegistry.didReplace, object: AgentRegistry.shared, queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.registryReplaced() }
+        }])
         wire(conversation)
     }
 
@@ -587,7 +569,7 @@ final class ChatViewModel {
             do {
                 let data = try await cliRunner.run(args: ["ai", "routing-status"], timeout: 5)
                 let read = try ChatRoutingStatus.parse(data)
-                if let provider = AIProvider(rawValue: read.preferredProvider) { configuredPreferred = provider }
+                if !read.preferredProvider.isEmpty { configuredPreferred = AIProvider.fromConfig(read.preferredProvider) }
                 status = read
                 statusError = nil
             } catch {
@@ -599,10 +581,16 @@ final class ChatViewModel {
         routing.catalog = routingCatalog(status: status, statusError: statusError)
     }
 
+    /// The registry changed its rows: the menu is rebuilt from the catalog and status already read.
+    private func registryReplaced() {
+        routing.catalog = routingCatalog(status: routing.catalog?.status, statusError: routing.catalog?.statusError)
+    }
+
     /// The Mac's routing catalog: the providers the chat's menu offers, from `ai models`.
     private func routingCatalog(status: ChatRoutingStatus?, statusError: String?) -> ChatRoutingCatalog {
         let models = AIModelCatalog.shared
-        let current = AIProvider(rawValue: routing.provider) ?? preferredProvider
+        // A stored provider no LLM row has stays itself, never the preferred one (spec P1).
+        let current = routing.provider.isEmpty ? preferredProvider : AIProvider(registryID: routing.provider)
         return ChatRoutingCatalog(models: models, offered: AIProvider.offered(by: models, current: current).map(\.rawValue),
                                   status: status, statusError: statusError)
     }

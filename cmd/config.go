@@ -349,8 +349,16 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	// The legacy path keys (claude_path, codex_path) store agents.<id>.path,
+	// the key Go reads first and the Desktop writes (#2850); the legacy key
+	// itself is left as it was (P3).
+	storedKey := key
+	if id := config.AgentIDForLegacyPathKey(lk); id != "" {
+		storedKey = config.AgentPathKey(id)
+	}
+
 	// Warn on unrecognized keys (allow workspace-level keys like workspaces.*.slack_token)
-	if !knownConfigKeys[key] && !strings.HasPrefix(key, "workspaces.") && !config.IsAgentPathKey(key) {
+	if !knownConfigKeys[key] && !strings.HasPrefix(key, "workspaces.") && !config.IsAgentPathKey(storedKey) {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %q is not a recognized config key\n", key)
 	}
 
@@ -377,11 +385,19 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 		// Stored as a list; "" = the default list.
 		typedValue = append([]string{}, splitFallbackPeers(value)...)
 	}
-	if err := setAIConfigKey(configPath, key, typedValue); err != nil {
+	if config.IsAgentPathKey(storedKey) {
+		typedValue = value // a path, even one that reads as a number or a bool
+	}
+	if err := setAIConfigKey(configPath, storedKey, typedValue); err != nil {
 		return err
 	}
 
-	fmt.Fprintf(cmd.OutOrStdout(), "Set %s = %s\n", key, value)
+	if storedKey != key {
+		fmt.Fprintf(cmd.OutOrStdout(), "Set %s = %s (stored under %s, the key Watchtower reads first; %s is left as it was)\n",
+			key, value, storedKey, key)
+	} else {
+		fmt.Fprintf(cmd.OutOrStdout(), "Set %s = %s\n", key, value)
+	}
 	if key == "active_workspace" {
 		if w := config.WorkspaceDatabaseWarning(value); w != "" {
 			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %s\n", w)

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import WatchtowerCore
+import WatchtowerTestSupport
 
 /// POLICY-02: the Swift twin normalizes and matches exactly as Go's
 /// `internal/policy`, over the one shared fixture.
@@ -26,7 +27,7 @@ struct ManagedPolicyTests {
             "AllowedQuickConnections": opt(p.allowedQuickConnections),
             "AllowAutomationShell": opt(p.allowAutomationShell),
             "AllowedAIProviders": opt(p.allowedAIProviders),
-            "AllowClaudeAITools": opt(p.allowClaudeAITools),
+            "AllowClaudeAITools": opt(p.allowAssistantConnectors),
             "PurgeRevokedData": opt(p.purgeRevokedData),
             "PurgeGraceHours": opt(p.purgeGraceHours),
             "AllowBackgroundAI": opt(p.allowBackgroundAI),
@@ -82,7 +83,7 @@ struct ManagedPolicyTests {
     func boolAsIntegerIsWrongType() {
         let p = ManagedPolicy.normalize(["AllowAutomationShell": NSNumber(value: 1), "AllowClaudeAITools": 1])
         #expect(p.allowAutomationShell == false)
-        #expect(p.allowClaudeAITools == false)
+        #expect(p.allowAssistantConnectors == false)
         #expect(!p.shellAllowed)
         #expect(p.problems.map(\.problem) == ["wrong_type", "wrong_type"])
         #expect(ManagedPolicy.normalize(["AllowAutomationShell": true]).shellAllowed)
@@ -124,11 +125,67 @@ struct ManagedPolicyTests {
         #expect(p.sourceAllowed("linear"))
         #expect(p.mobileSyncMode == "allowed")
         #expect(p.providerAllowed("codex"))
-        #expect(p.claudeAIToolsAllowed)
+        #expect(p.assistantConnectorsAllowed)
         #expect(p.atlassianAPITokenAllowed)
         #expect(p.ownGoogleProjectAllowed)
         #expect(p.companyBundle == nil)
         #expect(ManagedPolicy.Key.allCases.allSatisfy { !p.isLocked($0) })
+    }
+
+    /// POLICY-03, fail closed: an id the policy does not know (a session
+    /// agent a newer registry added) is never read as Claude; a restricting
+    /// policy refuses it, no policy allows it, "" is still Claude.
+    @Test("an unknown provider id is refused by a restricting policy")
+    func unknownProviderFailsClosed() {
+        let claudeOnly = ManagedPolicy.normalize(["AllowedAIProviders": ["claude"]])
+        #expect(!claudeOnly.providerAllowed("sample-agent"))
+        #expect(!claudeOnly.providerAllowed("Claude"), "byte-exact, never case-folded")
+        #expect(claudeOnly.providerAllowed("claude"))
+        #expect(claudeOnly.providerAllowed(""), "empty reads Claude, as Go's providers.Allowed")
+        #expect(!ManagedPolicy.normalize(["AllowedAIProviders": ["codex"]]).providerAllowed(""))
+        #expect(ManagedPolicy.none.providerAllowed("sample-agent"), "no profile restricts nothing")
+    }
+
+    /// POLICY-02/03 over the registry: the allowlist's ids are checked
+    /// against the registry's LLM and session rows, so a third agent a
+    /// policy names is allowed, a policy without it refuses it, and an id no
+    /// row has still fails closed. A local registry, never `.shared`.
+    @Test("the allowlist reads the registry's ids")
+    func allowlistReadsTheRegistry() {
+        let registry = AgentRegistry(.bundled(adding: "sample-agent", displayName: "Sample"))
+        let both = ManagedPolicy.normalize(["AllowedAIProviders": ["claude", "sample-agent"]], registry: registry)
+        #expect(both.allowedAIProviders == ["claude", "sample-agent"])
+        #expect(both.providerAllowed("sample-agent", registry: registry))
+        #expect(both.providerAllowed("claude", registry: registry))
+        let claudeOnly = ManagedPolicy.normalize(["AllowedAIProviders": ["claude"]], registry: registry)
+        #expect(!claudeOnly.providerAllowed("sample-agent", registry: registry))
+        let unknown = ManagedPolicy.normalize(["AllowedAIProviders": ["claude", "gemini"]], registry: registry)
+        #expect(unknown.allowedAIProviders == ["claude"], "an id no row has is dropped from the list")
+        #expect(!unknown.providerAllowed("gemini", registry: registry))
+        #expect(!both.providerAllowed("gemini", registry: registry), "no row, refused")
+        #expect(!ManagedPolicy.normalize(["AllowedAIProviders": ["sample-agent"]]).providerAllowed("sample-agent"),
+                "the bundled registry has no such row")
+    }
+
+    /// Go's `caps.Known` is the LLM modules (and the legacy table, whose ids
+    /// are all LLM rows): a session-only agent a policy names is dropped from
+    /// the list and refused, an LLM row is kept (POLICY-02/03, #2850).
+    @Test("the allowlist keeps LLM rows and drops a session-only agent")
+    func allowlistDropsASessionOnlyAgent() throws {
+        var registry = AgentRegistry.Snapshot.bundled(adding: "sample-llm", displayName: "Sample LLM")
+        var sessionOnly = try #require(registry.row("sample-llm"))
+        sessionOnly.id = "sample-session"
+        sessionOnly.roles.llm = false
+        sessionOnly.roles.session = true
+        registry.rows.append(sessionOnly)
+        let reg = AgentRegistry(registry)
+        #expect(!ManagedPolicy.knownProviders(in: reg).contains("sample-session"))
+        #expect(ManagedPolicy.knownProviders(in: reg).contains("sample-llm"))
+        let p = ManagedPolicy.normalize(["AllowedAIProviders": ["claude", "sample-llm", "sample-session"]], registry: reg)
+        #expect(p.allowedAIProviders == ["claude", "sample-llm"])
+        #expect(p.problems == [.init(key: "AllowedAIProviders", problem: "unknown_value")])
+        #expect(p.providerAllowed("sample-llm", registry: reg))
+        #expect(!p.providerAllowed("sample-session", registry: reg))
     }
 
     @Test("closed sets compare bytes, never canonical equivalence")

@@ -86,6 +86,10 @@ enum DesignShotCatalog {
             DesignShot(name: "session-rows-title-narrow", size: NSSize(width: 214, height: 0)) {
                 DesignShotFixtures.sessionRowsTitle(width: 190)
             },
+            // #2850 Task 10 (spec P1): a kind no registry row has, as "unknown agent gemini".
+            DesignShot(name: "session-row-unknown-agent", size: NSSize(width: 300, height: 0)) {
+                UnknownAgentShotFixtures.sessionRows(width: 276)
+            },
             // Board #1945: Spec review beside Working, Ready for review, Idle.
             DesignShot(name: "session-state-spec-review", size: NSSize(width: 300, height: 0)) {
                 SpecReviewStateShotFixtures.rows(width: 276)

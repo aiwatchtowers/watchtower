@@ -275,7 +275,7 @@ final class ChatUIMacRowTests: XCTestCase {
                                                        conversationID: 7, turnID: "t1")
             }
         }
-        let vm = ChatViewModel(client: RecordingChatClient(), dbPool: pool, cliRunner: runner)
+        let vm = ChatViewModel(client: RecordingChatClient(), dbPool: pool, provider: .claude, cliRunner: runner)
         vm.select(conversationID: 7)
         vm.actionFeed.start(conversationID: 7)
         vm.actionFeed.refresh()

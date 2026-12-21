@@ -120,12 +120,23 @@ const (
 )
 
 // LaunchRecipe is a session agent's argv with placeholders the launcher
-// fills (plan 2026-12-13-harness-modules-phase0, Task 3): Binary is the
-// command name, Args its arguments in order.
+// fills (plan 2026-12-13-harness-modules-phase0, Tasks 3 and 10): Binary is
+// the command name, Args a new session's arguments in order, ResumeArgs a
+// resumed one's ({resume_id}), and Prompt how a first prompt reaches the
+// agent ("" when the recipe takes none).
 type LaunchRecipe struct {
-	Binary string
-	Args   []string
+	Binary     string
+	Args       []string
+	ResumeArgs []string
+	Prompt     string
 }
+
+// PromptPositional passes a first prompt as the last argument, through the
+// environment so no shell quoting touches it: the launcher runs
+// `exec /bin/sh -c 'exec env -u <ENV> <binary> <args> "$<ENV>"'` with the
+// prompt in <ENV> (sessionagent.FirstPromptEnv), a leading "-" spaced so
+// the agent never reads it as a flag.
+const PromptPositional = "positional"
 
 // LaunchRecipe placeholders.
 const (

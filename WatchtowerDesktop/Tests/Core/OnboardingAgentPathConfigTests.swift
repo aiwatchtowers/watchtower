@@ -1,28 +1,279 @@
 import XCTest
 @testable import WatchtowerCore
 import WatchtowerTestSupport
+import Yams
 
-/// The agent check's `claude_path` / `codex_path` config edit ("Choose the executable…").
+/// The agent check's `agents.<id>.path` config edit ("Choose the executable…").
 final class OnboardingAgentPathConfigTests: XCTestCase {
 
-    // MARK: - claude_path
+    // MARK: - agents.<id>.path
 
-    func testYAMLQuoteDoublesSingleQuotes() {
-        XCTAssertEqual(OnboardingAgentPathConfig.yamlQuote("/opt/bin/claude"), "'/opt/bin/claude'")
-        XCTAssertEqual(OnboardingAgentPathConfig.yamlQuote("/it's/claude"), "'/it''s/claude'")
-    }
-
-    func testSettingReplacesAnExistingPathAndKeepsOtherLines() {
+    /// The new key is written and wins; the legacy `claude_path` stays (P3).
+    /// Only that node changes: the other keys keep their order and form.
+    func testSettingWritesTheNewKeyAndKeepsTheLegacyOneAndOtherKeys() throws {
         let existing = "digest:\n  language: English\nclaude_path: '/old'\nsync:\n  poll_interval: 15m"
         XCTAssertEqual(
-            OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: existing),
-            "digest:\n  language: English\nsync:\n  poll_interval: 15m\nclaude_path: '/new'\n"
+            try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: existing),
+            "digest:\n  language: English\nclaude_path: '/old'\nsync:\n  poll_interval: 15m\nagents:\n  claude:\n    path: /new\n"
         )
     }
 
-    func testSettingIntoNoOrAnEmptyFileWritesTheLineAlone() {
-        XCTAssertEqual(OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: nil), "claude_path: '/c'\n")
-        XCTAssertEqual(OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: ""), "claude_path: '/c'\n")
+    /// No native round-trip (#2850): a scalar that YAML would read as a bool,
+    /// a quoted string and a number-looking string keep their form, so
+    /// `active_workspace: on` never becomes `true`.
+    func testSettingKeepsScalarForms() throws {
+        let existing = "active_workspace: on\nname: \"quoted\"\ncode: '0123'\nport: 0123\n"
+        XCTAssertEqual(
+            try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: existing),
+            existing + "agents:\n  claude:\n    path: /new\n"
+        )
+    }
+
+    /// An untouched `!!str` scalar reads back as a string (`!!str 0123`
+    /// stays "0123"); any other explicit tag is outside the writers'
+    /// allowlist and refuses the write, naming the key (#2850).
+    func testSettingKeepsAStrTagAndRefusesAnyOtherTag() throws {
+        let out = try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: "codex_path: !!str 0123\nflag: !!str on\n")
+        let read = try XCTUnwrap(try Yams.load(yaml: out) as? [String: Any])
+        XCTAssertEqual(read["codex_path"] as? String, "0123", out)
+        XCTAssertEqual(read["flag"] as? String, "on", out)
+        for content in ["port: !!int \"12\"\n", "ratio: !!float 12\n", "ratio: &r !!float 12\nratio2: *r\n", "t: !!bool true\n"] {
+            XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: content), content) { error in
+                XCTAssertEqual((error as? GoYAMLText.Unwritable)?.key, content.components(separatedBy: ":").first, "\(error)")
+            }
+        }
+    }
+
+    /// Every `!!binary` scalar, under any key, is written as the text Go
+    /// reads from it, never as its bare base64. Bytes that are not UTF-8,
+    /// or start with a BOM, refuse the write, `workbench.default_agent`
+    /// (either part in any case) included (#2850).
+    func testSettingWritesABinaryScalarAsTheTextGoReads() throws {
+        for (section, key) in [("workbench", "default_agent"), ("Workbench", "Default_Agent")] {
+            let existing = "\(section):\n  \(key): !!binary Y29kZXg=\nnum: !!binary MTI=\n"
+            let out = try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: existing)
+            let read = try XCTUnwrap(try Yams.load(yaml: out) as? [String: Any])
+            XCTAssertEqual((read[section] as? [String: Any])?[key] as? String, "codex", out)
+            XCTAssertEqual(read["num"] as? String, "12", out)
+            for encoded in ["77u/Y29kZXg=", "/w=="] {
+                let content = "\(section):\n  \(key): !!binary \(encoded)\n"
+                XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: content), content) { error in
+                    XCTAssertEqual((error as? GoYAMLText.Unwritable)?.key, "\(section).\(key)", "\(error)")
+                }
+            }
+        }
+    }
+
+    /// A valid `!!binary` `ai.background_runs` Go reads as `paused` stays
+    /// `paused` through a path save: its base64 text would read as not
+    /// answered and let background calls resume (#2850).
+    func testSettingKeepsAValidBinaryBackgroundRunsAsItsText() throws {
+        XCTAssertEqual(
+            try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: "ai:\n  background_runs: !!binary cGF1c2Vk\n"),
+            "ai:\n  background_runs: \"paused\"\nagents:\n  claude:\n    path: /new\n"
+        )
+    }
+
+    /// A `!!binary` value Go cannot read as text refuses the write, under
+    /// any key, naming it: base64 Go refuses (Yams decodes past the stray
+    /// character, so a malformed `ai.background_runs` would turn into
+    /// `allowed`), and bytes no Swift string carries off the default agent.
+    /// A line-wrapped base64 is valid (#2850).
+    func testSettingRefusesABinaryGoCannotReadAsText() throws {
+        for (content, key, reason) in [
+            ("ai:\n  background_runs: !!binary YWxsb3dl!ZA==\n", "ai.background_runs", "not valid base64"),
+            ("codex_path: !!binary L29wdC94!\n", "codex_path", "not valid base64"),
+            ("workbench:\n  default_agent: !!binary Y29k!ZXg=\n", "workbench.default_agent", "not valid base64"),
+            // Foundation reads excess padding as "a"; Go refuses it.
+            ("ai:\n  background_runs: !!binary YQ===\n", "ai.background_runs", "not valid base64"),
+            // Yams's construct falls back to the text "a"; the explicit tag decides.
+            ("ai:\n  background_runs: !!binary a\n", "ai.background_runs", "not valid base64"),
+            ("token: !!binary /w==\n", "token", "not UTF-8 text"),
+            ("list:\n  - !!binary 77u/eA==\n", "list[0]", "not UTF-8 text")
+        ] {
+            XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: content), content) { error in
+                XCTAssertEqual((error as? GoYAMLText.Unwritable)?.key, key, "\(error)")
+                XCTAssertTrue(error.localizedDescription.contains(reason), "\(error)")
+            }
+        }
+        let wrapped = try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: "codex_path: !!binary |\n  L29w\n  dC94\n")
+        let yaml = try XCTUnwrap(try Yams.load(yaml: wrapped) as? [String: Any], wrapped)
+        XCTAssertEqual(yaml["codex_path"] as? String, "/opt/x", wrapped)
+    }
+
+    /// A node outside the writers' allowlist (`GoYAMLText`) refuses the
+    /// write, naming its key, before anything is read from the file: a
+    /// complex key never crashes the preflight (#2850).
+    func testSettingRefusesANodeOutsideTheAllowlist() {
+        for (content, key) in [
+            ("ai:\n  provider: ! on\n", "ai.provider"),
+            ("ai:\n  provider: ! 1:30\n", "ai.provider"),
+            ("ai:\n  provider: ! null\n", "ai.provider"),
+            ("ai:\n  background_runs: !!int allowed\n", "ai.background_runs"),
+            ("base: &c {background_runs: paused}\nai:\n  !!str <<: *c\n", "ai.<<"),
+            ("base: &c {background_runs: paused}\nai:\n  ! <<: *c\n", "ai.<<"),
+            ("ai: {1: x, background_runs: allowed}\n", "ai.1"),
+            ("~: x\n", "~"),
+            ("? [a, b]\n: x\n", "config.yaml"),
+            ("base: &c {background_runs: paused}\nai:\n  <<: [*c, x]\n", "ai.<<"),
+            ("base: &x\n  - background_runs: allowed\nai:\n  <<: *x\n", "ai.<<"),
+            ("a: !!set {x, y}\n", "a"),
+            ("a: !!omap [{x: 1}]\n", "a"),
+            ("a: !!pairs [{x: 1}]\n", "a"),
+            ("!!binary YWk=:\n  background_runs: paused\n", "YWk=")
+        ] {
+            XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: content), content) { error in
+                XCTAssertEqual((error as? GoYAMLText.Unwritable)?.key, key, "\(error)")
+            }
+        }
+    }
+
+    /// A `!!binary` background answer that is no text is refused like any
+    /// other, never written back as its placeholder (#2850).
+    func testSettingRefusesABinaryAnswerThatIsNoText() {
+        XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath(
+            "/c", for: .claude, in: "ai:\n  background_runs: !!binary /w==\n"
+        )) { error in
+            XCTAssertEqual((error as? GoYAMLText.Unwritable)?.key, "ai.background_runs", "\(error)")
+        }
+    }
+
+    /// An alias copy of an anchored `!!binary` is judged by its own key: the
+    /// default agent's "binary <base64>" placeholder never lands in a path
+    /// key; the write refuses at the first copy, the default agent (#2850).
+    func testSettingJudgesAnAliasOfABinaryByItsOwnKey() {
+        let content = "workbench:\n  default_agent: &a !!binary /w==\nagents:\n  codex:\n    path: *a\n"
+        XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: content)) { error in
+            XCTAssertEqual((error as? GoYAMLText.Unwritable)?.key, "workbench.default_agent", "\(error)")
+        }
+    }
+
+    /// An agent path key (any agent's new or legacy key) holding `!!binary`
+    /// bytes that are no text (not UTF-8, or a leading BOM) refuses the
+    /// write: its "binary <base64>" placeholder is never written as a path.
+    /// The key being set replaces such a value (#2850).
+    func testSettingRefusesToRewriteABinaryPathThatIsNoText() throws {
+        for (content, agent) in [
+            ("codex_path: !!binary /w==\n", OnboardingAgentChoice.Agent.codex),
+            ("agents:\n  codex:\n    path: !!binary 77u/L29wdC94\n", .claude),
+            ("claude_path: !!binary /w==\n", .codex)
+        ] {
+            XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/c", for: agent, in: content), content) { error in
+                XCTAssertTrue(error.localizedDescription.contains("not UTF-8 text"), "\(error)")
+            }
+        }
+        let out = try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: "agents:\n  claude:\n    path: !!binary /w==\n")
+        let yaml = try XCTUnwrap(try Yams.load(yaml: out) as? [String: Any], out)
+        XCTAssertEqual(try AgentPathConfig.path(id: "claude", pathKey: "", legacyKey: "", in: yaml), "/c", out)
+    }
+
+    /// A value guard, not an anchor one: an anchored `!!binary` scalar
+    /// that is rewritten, and each alias of it, read back the same value
+    /// (Yams writes an alias as a copy of its value).
+    func testSettingKeepsTheValueAnAliasOfARewrittenScalarReads() throws {
+        let existing = "codex_path: &p !!binary Y29kZXg=\nother: *p\n"
+        let out = try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: existing)
+        let read = try XCTUnwrap(try Yams.load(yaml: out) as? [String: Any], out)
+        XCTAssertEqual(read["codex_path"] as? String, "codex", out)
+        XCTAssertEqual(read["other"] as? String, "codex", out)
+    }
+
+    /// A path YAML would read as another type is written quoted.
+    func testSettingQuotesAPathThatReadsAsAnotherType() throws {
+        XCTAssertEqual(try OnboardingAgentPathConfig.settingPath("on", for: .claude, in: nil), "agents:\n  claude:\n    path: 'on'\n")
+    }
+
+    /// `agents:` or `agents.claude:` with no value is an absent mapping.
+    func testSettingIntoANullAgentsMapping() throws {
+        XCTAssertEqual(try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: "agents:\n"), "agents:\n  claude:\n    path: /c\n")
+        XCTAssertEqual(
+            try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: "agents:\n  claude:\n"),
+            "agents:\n  claude:\n    path: /c\n"
+        )
+    }
+
+    func testSettingReplacesAnExistingNewKey() throws {
+        let existing = "agents:\n  Claude:\n    path: /old\n    extra: kept\n"
+        XCTAssertEqual(
+            try OnboardingAgentPathConfig.settingPath("/new", for: .claude, in: existing),
+            "agents:\n  Claude:\n    path: /new\n    extra: kept\n",
+            "a key in another case is the same key, as viper reads it"
+        )
+    }
+
+    func testSettingIntoNoOrAnEmptyFileWritesTheKeyAlone() throws {
+        XCTAssertEqual(try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: nil), "agents:\n  claude:\n    path: /c\n")
+        XCTAssertEqual(try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: ""), "agents:\n  claude:\n    path: /c\n")
+    }
+
+    /// A quote or a YAML-looking path stays one string.
+    func testSettingQuotesWhatYAMLWouldRead() throws {
+        let text = try OnboardingAgentPathConfig.settingPath("/it's: {x}", for: .claude, in: nil)
+        let yaml = try XCTUnwrap(try Yams.load(yaml: text) as? [String: Any])
+        XCTAssertEqual(try AgentPathConfig.path(id: "claude", pathKey: "agents.claude.path", legacyKey: "", in: yaml), "/it's: {x}")
+    }
+
+    func testSettingRefusesANonMappingAgentsKey() {
+        XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: "agents: [a]\n"))
+        XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: "- a\n"))
+    }
+
+    /// A key on the path present twice in different cases (`path` and
+    /// `Path`, `agents` and `Agents`) is ambiguous, as viper could read
+    /// either: the write refuses and names it (#2850).
+    func testSettingRefusesAnAmbiguousKeyOnThePath() {
+        for content in [
+            "agents:\n  claude:\n    path: /a\n    Path: /b\n",
+            "agents:\n  claude: {path: /a}\n  Claude: {path: /b}\n",
+            "agents: {claude: {path: /a}}\nAgents: {codex: {path: /b}}\n"
+        ] {
+            XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/c", for: .claude, in: content), content) { error in
+                XCTAssertTrue(error.localizedDescription.contains("appears more than once"), "\(error)")
+            }
+        }
+    }
+
+    /// A legacy path key (`codex_path`) present twice in different cases is
+    /// refused as Settings refuses it: viper could read either, so whether
+    /// the new path must be written as an explicit value is unknown (#2850).
+    func testSettingRefusesAnAmbiguousLegacyKey() {
+        for content in ["codex_path: /a\nCodex_Path: /b\n", "agents: {codex: {path: /x}}\ncodex_path: /a\nCODEX_PATH: /b\n"] {
+            XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/c", for: .codex, in: content), content) { error in
+                XCTAssertTrue(error.localizedDescription.contains("codex_path appears more than once"), "\(error)")
+            }
+        }
+        XCTAssertNoThrow(try OnboardingAgentPathConfig.settingPath("/c", for: .codex, in: "codex_path: /a\n"))
+    }
+
+    /// A merge key, alias or anchor on the way to the key (the root mapping,
+    /// `agents`, `agents.<id>`) is refused with a clear error, never written
+    /// as a literal map that shadows the inherited one (Go's
+    /// `ErrAgentPathsShared`, #2850).
+    func testSettingRefusesAMergeKeyAliasOrAnchorOnThePath() {
+        for content in [
+            "base: &base\n  agents:\n    claude:\n      path: /opt/inherited\n<<: *base\n",
+            "base: &base\n  claude:\n    path: /opt/inherited\nagents:\n  <<: *base\n",
+            "base: &base\n  claude:\n    path: /opt/inherited\nagents: *base\n",
+            "agents: &base\n  claude:\n    path: /opt/inherited\nother: *base\n",
+            "agents:\n  codex: &c\n    path: /opt/x\nother: *c\n"
+        ] {
+            XCTAssertThrowsError(try OnboardingAgentPathConfig.settingPath("/c", for: .codex, in: content), content) { error in
+                XCTAssertTrue(error.localizedDescription.contains("merge key, alias or anchor"), "\(error)")
+            }
+        }
+        XCTAssertNoThrow(try OnboardingAgentPathConfig.settingPath("/c", for: .codex, in: "base: &b {x: 1}\nother: *b\nagents: {}\n"),
+                         "an anchor off the path is no reason to refuse")
+    }
+
+    /// A merge key is the resolved `!!merge` tag (a plain `<<`), not the
+    /// spelling: a quoted "<<" key is a plain string and is no reason to
+    /// refuse, as Go's migration reads it (#2850).
+    func testSettingKeepsAQuotedMergeSpellingKey() throws {
+        for content in ["\"<<\": {x: 1}\n", "agents:\n  '<<': {x: 1}\n", "agents:\n  codex:\n    \"<<\": 1\n"] {
+            let out = try OnboardingAgentPathConfig.settingPath("/c", for: .codex, in: content)
+            let yaml = try XCTUnwrap(try Yams.load(yaml: out) as? [String: Any], out)
+            XCTAssertEqual(try AgentPathConfig.path(id: "codex", pathKey: "", legacyKey: "", in: yaml), "/c", out)
+        }
     }
 
     private func tempDir() throws -> URL {
@@ -31,12 +282,30 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
         return dir
     }
 
+    /// On disk: a valid `!!binary` `ai.background_runs` reads back as the
+    /// plain string `paused`; a malformed one refuses the save and the file
+    /// keeps its exact bytes (#2850).
+    func testSaveKeepsAValidBinaryBackgroundRunsAndRefusesAMalformedOne() throws {
+        let dir = try tempDir()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let configPath = dir.appendingPathComponent("config.yaml").path
+        try "ai:\n  background_runs: !!binary cGF1c2Vk\n".write(toFile: configPath, atomically: true, encoding: .utf8)
+        try OnboardingAgentPathConfig.save("/opt/claude", for: .claude, configPath: configPath)
+        let saved = try String(contentsOfFile: configPath, encoding: .utf8)
+        XCTAssertEqual(saved, "ai:\n  background_runs: \"paused\"\nagents:\n  claude:\n    path: /opt/claude\n")
+
+        let malformed = "ai:\n  background_runs: !!binary YWxsb3dl!ZA==\n"
+        try malformed.write(toFile: configPath, atomically: true, encoding: .utf8)
+        XCTAssertThrowsError(try OnboardingAgentPathConfig.save("/opt/claude", for: .claude, configPath: configPath))
+        XCTAssertEqual(try String(contentsOfFile: configPath, encoding: .utf8), malformed)
+    }
+
     func testSaveCreatesAMissingConfigOwnerOnly() throws {
         let configPath = try tempDir().appendingPathComponent("nested/config.yaml").path
 
         try OnboardingAgentPathConfig.save("/opt/claude", for: .claude, configPath: configPath)
 
-        XCTAssertEqual(try String(contentsOfFile: configPath, encoding: .utf8), "claude_path: '/opt/claude'\n")
+        XCTAssertEqual(try String(contentsOfFile: configPath, encoding: .utf8), "agents:\n  claude:\n    path: /opt/claude\n")
         let mode = try FileManager.default.attributesOfItem(atPath: configPath)[.posixPermissions] as? Int
         XCTAssertEqual(mode, 0o600)
     }
@@ -51,7 +320,10 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
 
         try OnboardingAgentPathConfig.save("/new", for: .claude, configPath: configPath)
 
-        XCTAssertEqual(try String(contentsOfFile: configPath, encoding: .utf8), "active_workspace: acme\nclaude_path: '/new'\n")
+        XCTAssertEqual(
+            try String(contentsOfFile: configPath, encoding: .utf8),
+            "active_workspace: acme\nclaude_path: '/old'\nagents:\n  claude:\n    path: /new\n"
+        )
         let mode = try FileManager.default.attributesOfItem(atPath: configPath)[.posixPermissions] as? Int
         XCTAssertEqual(mode, 0o600, "a rewrite locks a loose config down")
         XCTAssertEqual(
@@ -105,7 +377,7 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
 
         try OnboardingAgentPathConfig.save("/opt/codex", for: .codex, configPath: configPath)
 
-        XCTAssertEqual(try String(contentsOfFile: configPath, encoding: .utf8), "codex_path: '/opt/codex'\n")
+        XCTAssertEqual(try String(contentsOfFile: configPath, encoding: .utf8), "agents:\n  codex:\n    path: /opt/codex\n")
     }
 
     // MARK: - Under the config write lock
@@ -120,7 +392,10 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
         try OnboardingAgentPathConfig.save("/opt/claude", for: .claude, configPath: configPath, access: recorder.access)
 
         XCTAssertEqual(recorder.events, ["lock", "read(locked)", "write(locked)", "unlock"])
-        XCTAssertEqual(try String(contentsOfFile: configPath, encoding: .utf8), "active_workspace: acme\nclaude_path: '/opt/claude'\n")
+        XCTAssertEqual(
+            try String(contentsOfFile: configPath, encoding: .utf8),
+            "active_workspace: acme\nagents:\n  claude:\n    path: /opt/claude\n"
+        )
     }
 
     /// Review #1484: `ai.background_runs: allowed`, written by
@@ -148,15 +423,21 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
 
         XCTAssertEqual(
             try String(contentsOfFile: configPath, encoding: .utf8),
-            "active_workspace: acme\nai:\n  background_runs: allowed\nclaude_path: '/opt/claude'\n"
+            "active_workspace: acme\nai:\n  background_runs: allowed\nagents:\n  claude:\n    path: /opt/claude\n"
         )
     }
 
-    func testKeepsOtherLinesIncludingTheOtherAgentsPath() {
-        let existing = "claude_path: '/c'\ncodex_path: '/old'\nsync:\n  poll_interval: 15m"
+    func testKeepsOtherKeysIncludingTheOtherAgentsPath() throws {
+        let existing = "agents:\n  claude:\n    path: /c\ncodex_path: '/old'\nsync:\n  poll_interval: 15m"
         XCTAssertEqual(
-            OnboardingAgentPathConfig.settingPath("/new", for: .codex, in: existing),
-            "claude_path: '/c'\nsync:\n  poll_interval: 15m\ncodex_path: '/new'\n"
+            try OnboardingAgentPathConfig.settingPath("/new", for: .codex, in: existing),
+            "agents:\n  claude:\n    path: /c\n  codex:\n    path: /new\ncodex_path: '/old'\nsync:\n  poll_interval: 15m\n"
         )
+    }
+
+    func testSaveRefusesAnEmptyPath() throws {
+        let configPath = try tempDir().appendingPathComponent("config.yaml").path
+        XCTAssertThrowsError(try OnboardingAgentPathConfig.save("", for: .claude, configPath: configPath))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: configPath))
     }
 }

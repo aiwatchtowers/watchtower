@@ -28578,7 +28578,7 @@
       "ruleName": "kit_no_raw_metrics",
       "location": {
         "line": 55,
-        "file": "Sources/Views/Settings/ClaudeAIConnectorsSection.swift",
+        "file": "Sources/Views/Settings/AssistantConnectorsSection.swift",
         "character": 37
       },
       "severity": "error",
@@ -28593,7 +28593,7 @@
       "ruleName": "kit_no_raw_metrics",
       "location": {
         "line": 77,
-        "file": "Sources/Views/Settings/ClaudeAIConnectorsSection.swift",
+        "file": "Sources/Views/Settings/AssistantConnectorsSection.swift",
         "character": 9
       },
       "severity": "error",

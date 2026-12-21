@@ -47,13 +47,9 @@ package protocol SessionAgent: Sendable {
 }
 
 extension AgentKind {
-    /// The kind's session adapter.
-    package var session: any SessionAgent {
-        switch self {
-        case .claude: ClaudeSessionAgent()
-        case .codex: CodexSessionAgent()
-        }
-    }
+    /// The kind's session adapter, over its registry row (an inert one for
+    /// an unknown agent).
+    package var session: any SessionAgent { DataSessionAgent(kind: self, row: row) }
 }
 
 /// One agent start a workbench terminal launch runs (Go `sessionagent.Start`).
@@ -65,14 +61,14 @@ package struct AgentStart: Equatable, Sendable {
     /// A new session's first prompt.
     package var prompt: String?
     package var resume: Bool
-    /// `workbench launch-args`' resolution for an agent whose hooks arrive
-    /// with its launch flags (`AgentSessionCaps.launchHooks`); nil when none.
-    package var launchArgs: CodexLaunchArgs?
+    /// `workbench launch-args`' resolution for an agent whose start is
+    /// resolved per start (`AgentRow.Caps.launchViaCLI`); nil when none.
+    package var launchArgs: AgentLaunchArgs?
 
     /// The first prompt a new session gets; a resume takes none.
     var newPrompt: String? { resume ? nil : prompt }
 
-    package init(sessionID: String?, prompt: String?, resume: Bool, launchArgs: CodexLaunchArgs?) {
+    package init(sessionID: String?, prompt: String?, resume: Bool, launchArgs: AgentLaunchArgs?) {
         self.sessionID = sessionID
         self.prompt = prompt
         self.resume = resume
@@ -94,30 +90,30 @@ package struct AgentLaunchCommand: Equatable, Sendable {
     package var runs: Bool
 }
 
-/// Each agent's transcript lookup, through the caller's test seams (Go's
-/// `harness.Env` overrides): an adapter calls only its own.
+/// The transcript lookups, through the caller's test seams (Go's
+/// `harness.Env` overrides); an adapter calls the one its row's
+/// `transcript_lookup` names.
 package struct AgentTranscriptLookups {
-    /// Claude Code: a transcript for a session id under `~/.claude/projects`.
-    package var claude: (String) -> Bool
-    /// Codex: a rollout for a session id, given the stored path and the home
-    /// (nil: the stored path alone); throws when the sessions folder could not
-    /// be listed.
-    package var codex: (_ sessionID: String, _ storedPath: String?, _ home: URL?) throws -> Bool
+    /// "session_file": a transcript for a session id under the agent's
+    /// projects folder.
+    package var sessionFile: (String) -> Bool
+    /// "rollout": a rollout for a session id, given the stored path and the
+    /// home (nil: the stored path alone); throws when the sessions folder
+    /// could not be listed.
+    package var rollout: (_ sessionID: String, _ storedPath: String?, _ home: URL?) throws -> Bool
 
     package init(
-        claude: @escaping (String) -> Bool,
-        codex: @escaping (_ sessionID: String, _ storedPath: String?, _ home: URL?) throws -> Bool
+        sessionFile: @escaping (String) -> Bool,
+        rollout: @escaping (_ sessionID: String, _ storedPath: String?, _ home: URL?) throws -> Bool
     ) {
-        self.claude = claude
-        self.codex = codex
+        self.sessionFile = sessionFile
+        self.rollout = rollout
     }
 }
 
 extension PlanUsageProvider {
+    /// The provider's plan-usage contract, from its registry row.
     package var subscription: SubscriptionUsagePolicy {
-        switch self {
-        case .claude: ClaudeSessionAgent().subscriptionUsage
-        case .codex: CodexSessionAgent().subscriptionUsage
-        }
+        SubscriptionUsagePolicy(row: AgentRegistry.shared.row(rawValue), id: rawValue)
     }
 }

@@ -132,7 +132,7 @@ enum ComposerShotFixtures {
         do {
             let (pool, path) = try TestDatabase.createPool()
             poolPaths.append(path)
-            let vm = ChatViewModel(client: client, dbPool: pool)
+            let vm = ChatViewModel(client: client, dbPool: pool, provider: .claude)
             chats.append(vm)
             let feed = ChatFeed(
                 conversation: ChatFeed.Conversation(

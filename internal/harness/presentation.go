@@ -31,6 +31,69 @@ type Presentation struct {
 	// its neutral class (ToolClassConnectorCall, …). The stored name is
 	// data and never changes; readers key on the class.
 	ToolClasses map[string]string `json:"tool_classes,omitempty"`
+	// Connectors is the Desktop's assistant-connectors section: set exactly
+	// when Caps declare AssistantConnectors.
+	Connectors *ConnectorsCopy `json:"connectors,omitempty"`
+	// Setup is the Desktop's onboarding data beyond Setup's install and
+	// sign-in: the zero value for a module without a session.
+	Setup SetupCopy `json:"-"`
+}
+
+// ConnectorsCopy is the Desktop's Settings section for the owner's
+// assistant connectors: its text, and where the owner's switches live.
+type ConnectorsCopy struct {
+	// Title heads the section; Footer explains it.
+	Title  string `json:"title"`
+	Footer string `json:"footer"`
+	// Empty: no connector listed yet. Off: the list says the tools are off
+	// and gives no reason.
+	Empty string `json:"empty"`
+	Off   string `json:"off"`
+	// ConnectLabel and ConnectURL: the link beside a connector that is not
+	// connected.
+	ConnectLabel string `json:"connect_label"`
+	ConnectURL   string `json:"connect_url"`
+	// ListError and SwitchesError lead the line when the list or the
+	// switches cannot be read.
+	ListError     string `json:"list_error"`
+	SwitchesError string `json:"switches_error"`
+	// ConfigKey is the config section of the switches (its "connectors"
+	// and "disabled_connectors" keys); ServerPrefix is the prefix a
+	// connector's server name carries before its display name.
+	ConfigKey    string `json:"config_key"`
+	ServerPrefix string `json:"server_prefix"`
+}
+
+// SetupCopy is how the Desktop's onboarding checks and updates the CLI.
+type SetupCopy struct {
+	// PathKey is the config key the Desktop writes a binary picked by
+	// hand to: agents.<id>.path.
+	PathKey string
+	// LegacyPathKey is the top-level key that held the path before
+	// agents.<id>.path ("" for a module that never had one). It is read
+	// only when PathKey is absent and never written or removed (P3).
+	LegacyPathKey string
+	// LoginHelp tells whether the installed CLI has the sign-in command.
+	LoginHelp *LoginHelp
+	// Updates is the update command per install way (the Install keys:
+	// "native", "brew_cask", "npm"); a way without one gets no update.
+	Updates map[string]Update
+}
+
+// LoginHelp is the help argv (binary first) whose output names the sign-in
+// command: as an indented row starting with IndentedRow, or containing
+// Text. Exactly one of the two is set.
+type LoginHelp struct {
+	Argv        []string `json:"argv"`
+	IndentedRow string   `json:"indented_row,omitempty"`
+	Text        string   `json:"text,omitempty"`
+}
+
+// Update is one way to update the CLI: Args run the agent's own resolved
+// binary with them, or Command is a login-shell line.
+type Update struct {
+	Args    []string `json:"args,omitempty"`
+	Command string   `json:"command,omitempty"`
 }
 
 // ToolClassConnectorCall is the class of a tool row that records one write
@@ -59,23 +122,46 @@ type SessionProfile struct {
 
 // InputProfile is the agent's composer keys: Submit sends the prompt,
 // Newline (empty when the agent has none of its own) inserts a line break,
-// SettleMS is the wait before Submit, ExactDraft says a typed draft can be
+// SettleMS is the wait before Submit (the answer pause), ExactDraft says a typed draft can be
 // erased rune by rune.
 type InputProfile struct {
 	Submit     string `json:"submit"`
 	Newline    string `json:"newline,omitempty"`
 	SettleMS   int    `json:"settle_ms"`
 	ExactDraft bool   `json:"exact_draft"`
+	// PasteSettleMS is the wait after a bracketed paste before the next
+	// keys (the hand-off pause); SettleMS is never shorter.
+	PasteSettleMS int `json:"paste_settle_ms"`
 }
 
 // PlanUsageCopy is the plan-usage panel's row: whether the module reports
-// usage, its title, its layout (compact | grouped) and whether a limit
-// crossing notifies the owner.
+// usage, its title, its layout (compact | grouped), whether a limit
+// crossing notifies the owner, and how its snapshots are kept and worded.
 type PlanUsageCopy struct {
 	HasUsage bool   `json:"has_usage"`
 	Title    string `json:"title,omitempty"`
 	Layout   string `json:"layout,omitempty"`
 	Notify   bool   `json:"notify"`
+	// Storage is how the Desktop keeps the snapshots: "legacy" (one
+	// account, saved limits and durations kept) or "identity_scoped" (per
+	// signed-in identity).
+	Storage string `json:"storage,omitempty"`
+	// DefaultBucket is the quota bucket a snapshot without one reads as.
+	DefaultBucket string `json:"default_bucket,omitempty"`
+	// SurfaceBreakdown: the usage splits by surface (CLI, web, …).
+	SurfaceBreakdown bool `json:"surface_breakdown"`
+	// Messages is the panel's wording of the plan-limit failure codes.
+	Messages *PlanUsageMessages `json:"messages,omitempty"`
+}
+
+// PlanUsageMessages is how a module words its plan-limit failure codes;
+// CloudProviders maps a `cloud_*` code to its sentence.
+type PlanUsageMessages struct {
+	CLIMissing      string            `json:"cli_missing"`
+	UnsupportedCLI  string            `json:"unsupported_cli"`
+	NoCredentials   string            `json:"no_credentials"`
+	UnsupportedAuth string            `json:"unsupported_auth"`
+	CloudProviders  map[string]string `json:"cloud_providers"`
 }
 
 // Copy is the module's UI text: the not-installed line, the delete
