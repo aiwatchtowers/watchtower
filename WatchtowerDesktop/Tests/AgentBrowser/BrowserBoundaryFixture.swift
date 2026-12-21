@@ -13,6 +13,8 @@ final class BoundaryFixture {
     let client: BrowserTestClient
     let instance: BrowserInstance
     let key: BrowserKey
+    /// What the test did to end a page, for the message about a socket that stays.
+    var steps: [(what: String, at: ContinuousClock.Instant)] = []
 
     static let allowed = "allowed.example.com"
     static let other = "other.example.net"

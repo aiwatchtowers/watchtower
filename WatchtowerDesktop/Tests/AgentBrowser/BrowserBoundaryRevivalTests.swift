@@ -31,10 +31,13 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
     }
 
     /// The page the owner goes to: a frame that keeps a socket. It may be kept by caches, too.
-    private func openForeign(_ body: String = "<iframe src='/frame'></iframe>", line: UInt = #line) async throws {
+    private func openForeign(
+        _ body: String = "<iframe src='/frame'></iframe>", pass: String = "the only pass", line: UInt = #line
+    ) async throws -> WatchedSocket {
         serveForeign()
+        let last = page.lastSocket
         try await page.visitForeign(body, line: line)
-        await eventually("the socket is open", line: line) { page.proxy.openSockets.count == 1 }
+        return await page.socketOpens(after: last, pass, line: line)
     }
 
     private func serveForeign() {
@@ -43,10 +46,6 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
             <!doctype html><script>new WebSocket('ws://accounts.example.net/socket')</script>
             """))
         page.proxy.serve("accounts.example.net/worker.js", .init(type: "text/javascript", body: "new WebSocket('ws://accounts.example.net/socket')"))
-    }
-
-    private func socketEnds(line: UInt = #line) async {
-        await eventually("the socket is gone", line: line) { page.proxy.openSockets.isEmpty }
     }
 
     private func foreignRequests() -> Int { page.proxy.requests.filter { $0.contains(BoundaryFixture.foreign) }.count }
@@ -64,10 +63,10 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
     /// wheel returns.
     func testGoingBackToAForeignPageIsBlocked() async throws {
         for next in ["http://allowed.example.com/next", "http://second.example.org/next"] {
-            try await openForeign()
+            let socket = try await openForeign(pass: next)
             try page.go(next)
             await page.shown(next)
-            await socketEnds()
+            await page.socketEnds(socket)
             page.instance.wheel.giveBack()
             XCTAssertEqual(page.view.url?.absoluteString, next)
             let before = foreignRequests()
@@ -80,10 +79,10 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
     /// The same a step forward, by the page's own script.
     func testGoingForwardToAForeignPageIsBlocked() async throws {
         try await page.show("/first")
-        try await openForeign()
+        let socket = try await openForeign()
         page.view.goBack()
         await page.shown("http://allowed.example.com/first")
-        await socketEnds()
+        await page.socketEnds(socket)
         page.instance.wheel.giveBack()
         XCTAssertEqual(page.view.backForwardList.forwardItem?.url.host(), BoundaryFixture.foreign)
         let before = foreignRequests()
@@ -124,43 +123,50 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
     /// A page of the grant on its way does not keep the foreign one that is shown.
     func testPageOnItsWayDoesNotKeepTheOldOne() async throws {
         for next in ["allowed.example.com/next", "second.example.org/next"] {
-            try await openForeign()
+            let socket = try await openForeign(pass: next)
             page.proxy.serve(next, .init(body: "<!doctype html>next", held: true))
             let asked = page.proxy.requests.count
             try page.go("http://" + next)
             await eventually("it is on its way") { page.proxy.requests.dropFirst(asked).contains("GET " + next) }
             // First: a request after the release must not be held.
             page.proxy.serve(next, .html("next"))
-            page.instance.wheel.giveBack()
-            await socketEnds()
+            page.giveBack()
+            await page.socketEnds(socket)
             page.proxy.release()
             await page.shown("http://" + next)
             XCTAssertEqual(page.proxy.openSockets, [])
         }
     }
 
-    func testWorkersEnd() async throws {
-        let blob = "<script>new Worker(URL.createObjectURL(new Blob([\"new WebSocket('ws://accounts.example.net/socket')\"])))</script>"
-        for body in ["<script>new Worker('/worker.js')</script>", blob] {
-            try await openForeign(body)
-            page.instance.wheel.giveBack()
-            await socketEnds()
-            try await page.assertClosed()
-            try await page.show("/start")
-            try await page.settle()
-            XCTAssertEqual(page.proxy.openSockets, [])
-        }
+    func testWorkerEnds() async throws { try await assertWorkerEnds("<script>new Worker('/worker.js')</script>") }
+
+    func testWorkerFromABlobEnds() async throws {
+        try await assertWorkerEnds(
+            "<script>new Worker(URL.createObjectURL(new Blob([\"new WebSocket('ws://accounts.example.net/socket')\"])))</script>"
+        )
+    }
+
+    private func assertWorkerEnds(_ body: String, line: UInt = #line) async throws {
+        let socket = try await openForeign(body, line: line)
+        page.giveBack()
+        await page.socketEnds(socket, line: line)
+        try await page.assertClosed(line: line)
+        try await page.show("/start", line: line)
+        try await page.settle(line: line)
+        XCTAssertEqual(page.proxy.openSockets, [], line: line)
     }
 
     /// A newer grant and a close end it too.
     func testNewGrantAndCloseEndTheForeignPage() async throws {
-        try await openForeign()
+        let first = try await openForeign(pass: "a newer grant")
+        page.steps.append(("a newer grant came", .now))
         try await page.install([BoundaryFixture.allowed])
-        await socketEnds()
+        await page.socketEnds(first)
 
-        try await openForeign()
+        let second = try await openForeign(pass: "a close")
+        page.steps.append(("the browser was closed", .now))
         page.instance.close(.init(.closed, "stop"))
-        await socketEnds()
+        await page.socketEnds(second)
     }
 
     /// A page too busy to leave does not keep its worker.
@@ -176,17 +182,18 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
             serveForeign()
             page.proxy.serve("accounts.example.net/in", .html(busy))
             page.instance.wheel.takeOver()
-            let asked = page.proxy.requests.count
+            let (asked, last) = (page.proxy.requests.count, page.lastSocket)
             try page.go(BoundaryFixture.foreignPage)
             await eventually("the page is busy") { page.proxy.requests.dropFirst(asked).contains("GET accounts.example.net/busy") }
-            await eventually("the socket is open") { page.proxy.openSockets.count == 1 }
+            let socket = await page.socketOpens(after: last, ends)
             let old = page.view
+            page.steps.append(("it ends by \(ends)", .now))
             switch ends {
             case "wheel": page.instance.wheel.giveBack()
             case "grant": try await page.install([BoundaryFixture.allowed])
             default: page.instance.close(.init(.closed, "stop"))
             }
-            await eventually("the socket is gone after \(ends)") { page.proxy.openSockets.isEmpty }
+            await page.socketEnds(socket)
             withExtendedLifetime(old) {}
         }
     }
