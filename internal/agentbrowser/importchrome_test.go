@@ -130,6 +130,7 @@ func TestImportChromeReadsTheLastUsedProfile(t *testing.T) {
 		"parent folder":        {`{"profile":{"last_used":".."}}`, "first"},
 		"outside root":         {`{"profile":{"last_used":"../elsewhere/Profile 2"}}`, "first"},
 		"absolute":             {`{"profile":{"last_used":"/Profile 2"}}`, "first"},
+		"a slash":              {`{"profile":{"last_used":"/"}}`, "first"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			privateTempDir(t)

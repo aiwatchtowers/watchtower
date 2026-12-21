@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 // ChromeDir is Chrome's macOS user data directory under the home directory
@@ -78,7 +79,7 @@ func chromeProfile(root string) (string, error) {
 		return fallback, nil //nolint:nilerr // a malformed Local State names no profile
 	}
 	name := state.Profile.LastUsed
-	if name == "" || name == "." || name == ".." || filepath.Base(name) != name {
+	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, filepath.Separator) {
 		return fallback, nil
 	}
 	return name, nil
