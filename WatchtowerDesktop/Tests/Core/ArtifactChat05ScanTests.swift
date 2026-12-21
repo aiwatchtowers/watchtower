@@ -22,12 +22,26 @@ final class ArtifactChat05ScanTests: XCTestCase {
             "WatchtowerCore/Services/Chat/ArtifactActions+Slack.swift",
             "WatchtowerCore/Services/Chat/ArtifactPanelModel.swift",
             "WatchtowerCore/Services/Chat/KeptArtifactEdits.swift",
+            "WatchtowerCore/Services/Chat/ArtifactAnswerChoice.swift",
             "Views/Chat/ArtifactPanelView.swift",
+            "Views/Chat/ArtifactPanelHeader.swift",
+            "Views/Chat/ArtifactPanelFooter.swift",
+            // Show changes: it reads two stored versions.
+            "WatchtowerCore/Services/Chat/ArtifactDiff.swift",
+            "WatchtowerCore/Services/Chat/ArtifactChanges.swift",
+            "WatchtowerCore/Services/Chat/ArtifactDiffPresentation.swift",
+            "WatchtowerCore/Services/Chat/ArtifactField.swift",
+            "Views/Chat/ArtifactDiffView.swift",
             "Views/Chat/ArtifactActionPerformer.swift",
             // Print… / Export as Word: the print panel and a local file only.
             "WatchtowerCore/Services/Chat/ArtifactPrint.swift",
             "Views/Chat/ArtifactPrinter.swift",
             "Views/Chat/ChatInspectorContent.swift",
+            // The list of the chat's artifacts: it reads, and a click opens the panel.
+            "Views/Chat/ArtifactListView.swift",
+            "WatchtowerCore/Services/Chat/ArtifactListPresentation.swift",
+            "WatchtowerCore/Services/Chat/ChatArtifactListModel.swift",
+            "WatchtowerCore/Database/Queries/ChatArtifactQueries.swift",
             // The embedded chats' artifact sheet (ChatUI's viewer) and the Mac's hooks under ChatUI's cards.
             "Views/Chat/Embedded/EmbeddedArtifactSheet.swift",
             "Views/Chat/DesignKitChatStyle.swift",

@@ -46,6 +46,159 @@ final class ArtifactPanelModelTests: XCTestCase {
         XCTAssertEqual(model.displayed?.content, "v1")
     }
 
+    private func newModel() -> ArtifactPanelModel {
+        ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
+    }
+
+    private func storeVersions(_ numbers: ClosedRange<Int>) throws {
+        for number in numbers {
+            let message = try dbQueue.write {
+                try TestDatabase.insertChatMessage($0, conversationID: conversationID, role: "assistant", text: "")
+            }
+            try store("v\(number)", message: message)
+        }
+    }
+
+    /// The panel moves to a new version only from the newest one, and never under an open edit.
+    func testFollowsOnlyTheNewest() throws {
+        try storeVersions(1...4)
+        let model = newModel()
+        try storeVersions(5...5)
+        model.reload()
+        XCTAssertEqual(model.displayed?.content, "v5")
+        XCTAssertNil(model.readyVersion)
+
+        // Picked by its number, the newest is still the newest.
+        model.choose(5)
+        try storeVersions(6...6)
+        model.reload()
+        XCTAssertEqual(model.displayed?.content, "v6")
+
+        // On an old one nothing moves; only what came after the choice is news.
+        model.choose(3)
+        XCTAssertNil(model.readyVersion)
+        try storeVersions(7...7)
+        model.reload()
+        XCTAssertEqual(model.displayed?.content, "v3")
+        XCTAssertEqual(model.readyVersion, 7)
+
+        // While editing, the edit's own line is the only one.
+        model.beginEdit()
+        XCTAssertNil(model.readyVersion)
+        XCTAssertEqual(model.editConflict, nil)
+        try storeVersions(8...8)
+        model.reload()
+        XCTAssertEqual(model.editConflict, .newVersion(8))
+        XCTAssertNil(model.readyVersion)
+        model.editText = "v3"
+        model.cancelEdit()
+
+        model.choose(3)
+        XCTAssertNil(model.readyVersion)
+        try storeVersions(9...9)
+        model.reload()
+        XCTAssertEqual(model.readyVersion, 9)
+        model.showReadyVersion()
+        XCTAssertEqual(model.displayed?.content, "v9")
+        XCTAssertNil(model.readyVersion)
+        XCTAssertNil(model.selectedVersion, "followed from now on")
+    }
+
+    /// Picked while the next one is being written: it stays, and the line tells of the next one.
+    func testAVersionPickedDuringAnAnswerStays() throws {
+        try storeVersions(1...1)
+        let model = newModel()
+        model.applyStreaming([doc("half", complete: false)])
+        model.choose(1)
+        XCTAssertEqual(model.displayed?.content, "v1")
+        try storeVersions(2...2)
+        model.turnFinished()
+        XCTAssertEqual(model.displayed?.content, "v1")
+        XCTAssertEqual(model.readyVersion, 2)
+    }
+
+    /// Another answer chosen with the artifact open: its version there, else the panel has nothing of it to show.
+    func testBranchSwitchWithOpenArtifact() throws {
+        let (first, second) = try dbQueue.write { db in
+            (try TestDatabase.insertChatMessage(db, conversationID: conversationID, role: "assistant", text: "", parentID: m1),
+             try TestDatabase.insertChatMessage(db, conversationID: conversationID, role: "assistant", text: "", parentID: m1))
+        }
+        func show(_ leaf: Int64) throws {
+            try dbQueue.write {
+                try $0.execute(sql: "UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?", arguments: [leaf, conversationID])
+            }
+        }
+        try show(first)
+        try store("on the first", message: first)
+        let model = newModel()
+        XCTAssertFalse(model.hasLeftTheBranch)
+        try show(second)
+        model.reload()
+        XCTAssertTrue(model.hasLeftTheBranch)
+        try store("on the second", message: second)
+        model.reload()
+        XCTAssertFalse(model.hasLeftTheBranch)
+        XCTAssertEqual(model.displayed?.content, "on the second")
+        try show(first)
+        model.reload()
+        XCTAssertEqual(model.displayed?.content, "on the first")
+    }
+
+    /// "v3 is ready" is for a version that came while the owner looked at this branch, never for one another branch had.
+    func testAnotherBranchsVersionIsNotNews() throws {
+        func answer() throws -> Int64 {
+            try dbQueue.write {
+                try TestDatabase.insertChatMessage($0, conversationID: conversationID, role: "assistant", text: "", parentID: m1)
+            }
+        }
+        func show(_ leaf: Int64) throws {
+            try dbQueue.write {
+                try $0.execute(sql: "UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?", arguments: [leaf, conversationID])
+            }
+        }
+        let (first, second, third) = (try answer(), try answer(), try answer())
+        try store("common", message: m1)
+        try store("on the first", message: first)
+        try store("on the second", message: second)
+        try show(first)
+        let model = newModel()
+        model.choose(1)
+        try show(second)
+        model.reload()
+        XCTAssertEqual(model.versions.map(\.version), [1, 3])
+        XCTAssertNil(model.readyVersion, "v3 was there before")
+
+        // Written on this branch meanwhile: news, until another branch is shown.
+        try store("edited", message: second, edited: true)
+        model.reload()
+        XCTAssertEqual(model.readyVersion, 4)
+        model.reload()
+        XCTAssertEqual(model.readyVersion, 4, "still so after another read")
+        try show(first)
+        model.reload()
+        XCTAssertNil(model.readyVersion)
+        try show(second)
+        model.reload()
+        XCTAssertNil(model.readyVersion, "back: not what came before the eyes of the owner")
+
+        // The branch and a version the panel never read come in one read: seen nowhere, but not before the owner's eyes.
+        try store("on the third", message: third)
+        try show(third)
+        model.reload()
+        XCTAssertEqual(model.versions.map(\.version), [1, 5])
+        XCTAssertNil(model.readyVersion)
+    }
+
+    /// Nothing stored yet is not a branch left: a first version is being written, or its answer failed.
+    func testAFirstVersionIsNotALeftBranch() throws {
+        let model = newModel()
+        XCTAssertFalse(model.hasLeftTheBranch)
+        model.applyStreaming([doc("half", complete: false)])
+        XCTAssertFalse(model.hasLeftTheBranch)
+        model.turnFinished()
+        XCTAssertFalse(model.hasLeftTheBranch)
+    }
+
     func testLiveDraftWinsWhileStreamingThenStoredVersionAfter() throws {
         let model = ArtifactPanelModel(db: dbQueue, writer: DatabaseArtifactWriter(db: dbQueue), conversationID: conversationID, key: "q3")
         XCTAssertNil(model.displayed)

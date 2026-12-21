@@ -58,12 +58,7 @@ struct ChatSplitView: View {
                     toolbar
                     Divider()
                     if chatVM.isInspectorExpanded {
-                        // The open panel in place of the conversation (#786);
-                        // the thread view that feeds it the live turn and shows
-                        // the errors is gone, so the feed and the errors come along.
-                        ChatErrorStrip(chatVM: chatVM)
-                            .padding(10)
-                        ChatInspectorContent(chatVM: chatVM)
+                        ChatExpandedInspector(chatVM: chatVM)
                     } else if let projectID = chatVM.openProjectID, let dbPool = appState.databaseManager?.dbPool {
                         ProjectDetailView(
                             projectID: projectID,
@@ -196,6 +191,11 @@ struct ChatSplitView: View {
                 }
                 .help(appState.profileComplete ? "Update Profile" : "Setup Profile")
                 .accessibilityLabel(appState.profileComplete ? "Update Profile" : "Setup Profile")
+            if chatVM.isChatOnScreen {
+                ChatArtifactsButton(count: chatVM.artifactList.count, isOpen: chatVM.inspectorMode == .artifacts) {
+                    chatVM.toggleArtifactsList()
+                }
+            }
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 12)

@@ -89,7 +89,10 @@ final class ArtifactPanelEditSafetyTests: XCTestCase {
     func testALostReplyOfAStoredSaveIsASave() async throws {
         let model = try editing("mine", over: "one")
         writer.afterWrite = { throw Lost() }
+        var saves = 0
+        model.onSaved = { saves += 1 }
         await model.saveEdit()
+        XCTAssertEqual(saves, 1, "the chat's list hears of it")
         XCTAssertNil(model.editConflict)
         XCTAssertFalse(model.isEditing)
         XCTAssertNil(model.errorMessage)
