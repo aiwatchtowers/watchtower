@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionmsg"
 )
 
@@ -99,6 +100,25 @@ func TestGoalLine_TakenBackFails(t *testing.T) {
 	queued, err := g.d.QueuedSessionMessages(t.Context())
 	require.NoError(t, err)
 	assert.Empty(t, queued, "no failure line: the owner's chat row has no sender")
+}
+
+// TestGoalLine_TakenBackWhileHeldOverPromptFails: a line waiting on text in
+// the prompt fails when the session is taken back, not once the text goes —
+// handed over again meanwhile, it would type the revoked line.
+func TestGoalLine_TakenBackWhileHeldOverPromptFails(t *testing.T) {
+	g := newGoalWorld(t)
+	g.port.prompt = func(context.Context) (bool, bool, error) { return true, true, nil }
+	g.port.outcomes = []handlers.DeliverResult{heldOverText}
+	id, _, err := sessionmsg.SendOwnerLine(t.Context(), g.d, g.live, g.wb, g.to, "run the billing tests",
+		sessionmsg.Goal{TargetID: g.goal, Armed: true})
+	require.NoError(t, err)
+	g.del.Tick(t.Context())
+	g.del.Tick(t.Context())
+	require.Equal(t, "queued", g.row(t, id).state)
+	g.takeBack(t)
+	g.del.Tick(t.Context())
+	assert.Equal(t, row{state: "failed", reason: sessionmsg.ReasonLeftGoal}, g.row(t, id))
+	assert.Len(t, g.port.deliveries(), 1)
 }
 
 // TestGoalLine_MovedToAnotherGoalFails: a message_session line whose session
