@@ -91,7 +91,8 @@ public enum ActionSummaryLines {
                 ?? waveTwoSummaryLines(for: action)
                 ?? jiraIssueWriteSummaryLines(for: action) ?? linearSummaryLines(for: action)
                 ?? slackSummaryLines(for: action) ?? watchmanSummaryLines(for: action)
-                ?? artifactEditSummaryLines(for: action) ?? [action.argsJSON]
+                ?? artifactEditSummaryLines(for: action) ?? personalTargetSummaryLines(for: action)
+                ?? [action.argsJSON]
         }
     }
 
@@ -338,4 +339,139 @@ public enum ActionSummaryLines {
         if total > titles.count { lines.append("…and \(total - titles.count) more") }
         return lines
     }
+
+    // MARK: - Personal targets
+
+    /// The fields an update or a created item may set besides its text and parent, in the order a card lists them;
+    /// a quoted one is free text.
+    private static let personalTargetFields: [(key: String, quoted: Bool)] = [
+        ("status", false), ("priority", false), ("due", false), ("tags", false), ("intent", true)
+    ]
+
+    /// The personal-target tools of `watchtower mcp --targets` (Go `inboxfeed.personalTargetLines` is the twin): one
+    /// line per created item, the update's changes on one line, the delete with what happens to its sub-targets, then
+    /// "Reason: …". Every target is "#id text" from the stored `titles` ("#id" alone when missing); `was` (an
+    /// update's old values) and `children` are what Go pinned at propose time. `client` is the Approve all group's
+    /// header, not a card line. Never clipped. Nil for any other tool.
+    private static func personalTargetSummaryLines(for action: ChatAgentAction) -> [String]? {
+        let tools = ["create_personal_targets", "update_personal_target", "delete_personal_target"]
+        guard tools.contains(action.tool) else { return nil }
+        let args = action.args
+        let titles = args["titles"] as? [String: Any] ?? [:]
+        func name(_ id: Any?) -> String {
+            let key = ChatAgentAction.stringValue(id) ?? ""
+            guard let title = ChatAgentAction.stringValue(titles[key]), !title.isEmpty else { return "#\(key)" }
+            return "#\(key) \(title)"
+        }
+        var lines: [String]
+        switch action.tool {
+        case "create_personal_targets": lines = createTargetLines(args, name: name)
+        case "update_personal_target": lines = [updateTargetLine(args, name: name)]
+        default: lines = [deleteTargetLine(args, name: name)]
+        }
+        if let reason = ChatAgentAction.stringValue(args["reason"]), !reason.isEmpty { lines.append("Reason: \(reason)") }
+        return lines
+    }
+
+    /// `Create "Hiring" at top level, with #12 Offer letter moved into it`, under `#40 Hiring` (parent_id) or
+    /// `"Team"` (parent_key, an earlier item's text), then the item's other fields.
+    private static func createTargetLines(_ args: [String: Any], name: (Any?) -> String) -> [String] {
+        let items = args["items"] as? [Any] ?? []
+        var byKey: [String: String] = [:]
+        return items.map { value in
+            let item = value as? [String: Any] ?? [:]
+            let text = ChatAgentAction.stringValue(item["text"]) ?? ""
+            if let key = ChatAgentAction.stringValue(item["key"]), !key.isEmpty { byKey[key] = text }
+            var line = "Create " + quoted(text)
+            let parentID = ChatAgentAction.stringValue(item["parent_id"]) ?? ""
+            if !parentID.isEmpty, parentID != "0" {
+                line += " under " + name(item["parent_id"])
+            } else if let parentKey = ChatAgentAction.stringValue(item["parent_key"]) {
+                line += " under " + quoted(byKey[parentKey] ?? parentKey)
+            } else {
+                line += " at top level"
+            }
+            if let moves = item["move_ids"] as? [Any], !moves.isEmpty {
+                line += ", with " + moves.map(name).joined(separator: ", ") + " moved into it"
+            }
+            for field in personalTargetFields {
+                if let value = item[field.key] { line += "; \(field.key) " + fieldValue(value, quoted: field.quoted) }
+            }
+            return line
+        }
+    }
+
+    /// Only the fields the update changes, "; "-joined, each with its old value from `was` — `Rename #14 "Q1 stuff" →
+    /// "Q1 planning"; status todo → done`, `Move #12 Offer letter under #40 Hiring`, or `Change #14 Q1 stuff:
+    /// priority medium → high` when it neither renames nor moves. `was` holds every field the update names, so a field
+    /// whose old value equals the new one is left out; with nothing left the line says "no change". A `parent_id` of 0
+    /// (or null) is the top level.
+    private static func updateTargetLine(_ args: [String: Any], name: (Any?) -> String) -> String {
+        let was = args["was"] as? [String: Any] ?? [:]
+        /// The new value of a field the update changes, and its old one when `was` carries it; nil when unchanged.
+        func changed(_ key: String) -> (value: Any, old: Any?)? {
+            guard let value = args[key] else { return nil }
+            guard let old = was[key] else { return (value, nil) }
+            if sameFieldValue(value, old) { return nil }
+            return (value: value, old: old)
+        }
+        let target = name(args["target_id"])
+        var parts: [String] = []
+        let rename = changed("text")
+        if let rename {
+            let old = rename.old.map { " " + fieldValue($0, quoted: true) } ?? ""
+            let id = ChatAgentAction.stringValue(args["target_id"]) ?? ""
+            parts.append("Rename #\(id)\(old) → " + fieldValue(rename.value, quoted: true))
+        }
+        if let parent = changed("parent_id")?.value {
+            var place = "to the top level"
+            if let id = ChatAgentAction.stringValue(parent), id != "0" { place = "under " + name(parent) }
+            parts.append(rename != nil ? "move \(place)" : "Move \(target) \(place)")
+        }
+        let changes = personalTargetFields.compactMap { field -> String? in
+            guard let change = changed(field.key) else { return nil }
+            let old = change.old.map { fieldValue($0, quoted: field.quoted) + " " } ?? ""
+            return "\(field.key) \(old)→ " + fieldValue(change.value, quoted: field.quoted)
+        }
+        if !parts.isEmpty { return (parts + changes).joined(separator: "; ") }
+        return "Change \(target): " + (changes.isEmpty ? "no change" : changes.joined(separator: "; "))
+    }
+
+    /// Whether a field's new and old values are one (Go `sameFieldValue`): two lists element by element (so
+    /// ["a","b"] and ["a, b"] differ, though both read "a, b"), anything else by its text.
+    private static func sameFieldValue(_ value: Any, _ old: Any) -> Bool {
+        let newList = value as? [Any], oldList = old as? [Any]
+        if newList != nil || oldList != nil {
+            guard let newList, let oldList, newList.count == oldList.count else { return false }
+            return zip(newList, oldList).allSatisfy { sameFieldValue($0, $1) }
+        }
+        return (ChatAgentAction.stringValue(value) ?? "") == (ChatAgentAction.stringValue(old) ?? "")
+    }
+
+    /// `Delete #15 Old idea and its 2 Watchman chats — its 2 sub-targets (#16, #17) move to the top level`, from the
+    /// chats and children Go recorded.
+    private static func deleteTargetLine(_ args: [String: Any], name: (Any?) -> String) -> String {
+        var line = "Delete " + name(args["target_id"])
+        switch ChatAgentAction.stringValue(args["chats"]) ?? "" {
+        case "", "0": break
+        case "1": line += " and its Watchman chat"
+        case let count: line += " and its \(count) Watchman chats"
+        }
+        let children = (args["children"] as? [Any] ?? []).map { "#" + (ChatAgentAction.stringValue($0) ?? "") }
+        switch children.count {
+        case 0: return line
+        case 1: return line + " — its 1 sub-target (\(children[0])) moves to the top level"
+        default:
+            return line + " — its \(children.count) sub-targets (\(children.joined(separator: ", "))) move to the top level"
+        }
+    }
+
+    /// A field's value on a card: free text in straight quotes, any other value as is, an empty one as "none".
+    private static func fieldValue(_ value: Any, quoted isText: Bool) -> String {
+        let text = ChatAgentAction.stringValue(value) ?? ""
+        if isText { return quoted(text) }
+        return text.isEmpty ? "none" : text
+    }
+
+    private static func quoted(_ text: String) -> String { "\"" + text + "\"" }
 }

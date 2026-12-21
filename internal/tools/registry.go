@@ -64,6 +64,17 @@ const AutomationEditorSurface = "automation_editor"
 // button and the InboxReplyTools a row's Reply, both proposed only.
 const InboxSurface = "inbox"
 
+// TargetsSurface is `watchtower mcp --targets` (spec
+// 2026-12-20-personal-target-hierarchy): an external agent's proposals to
+// change the owner's personal targets. Like the inbox it is no trust place:
+// its tools are AlwaysAsk and every proposal waits for the owner's Approve.
+const TargetsSurface = "targets"
+
+// TargetsContextType is the context type of every `watchtower mcp --targets`
+// proposal; its context id is the connection's random id, so one agent
+// process's proposals share it (the Inbox's Approve all group).
+const TargetsContextType = "mcp_targets"
+
 // inboxReplyTools are the tools a Reply from an Inbox row proposes (Inbox
 // builder B, asks #445 and #451): on the inbox surface, External, and never
 // approved in the same press — `actions propose --approve` refuses them, so
@@ -164,6 +175,11 @@ type Binding struct {
 	// the claimed row's id. Not persisted: a later Apply of the row (the
 	// owner's) runs without it.
 	BeforeEffect func(ctx context.Context, actionID int64) error
+	// ClientName is the MCP client's name (`initialize` clientInfo.name) of a
+	// `watchtower mcp --targets` connection. A personal target tool stores it,
+	// clipped, as its args' "client" for the Inbox card — display only, never
+	// part of a key or a check. Not persisted on the row itself.
+	ClientName string
 	// Fence, set by the automations executor with BeforeEffect, is asked
 	// inside the transaction of Apply's write of the claimed row's end
 	// after Execute (db.TransitionAgentActionFenced): an error — the run's
@@ -723,7 +739,8 @@ func CheckTrustable(t *Tool) error {
 }
 
 // trustSurfaceErr refuses a surface that is no trust place for t: one t is
-// not on, the workbench (DEV-06), the inbox (the owner's own press) and, for
+// not on, the workbench (DEV-06), the inbox (the owner's own press), the
+// targets surface (its tools are AlwaysAsk) and, for
 // one of its own Inbox tools, the inbox Tune chat (a route or a recipe change
 // always waits for the owner's Approve, plan P8). The
 // automation surface is a trust place like main (spec 2026-10-14-automations-design §6.2 step 4); its auto grants
@@ -734,6 +751,8 @@ func trustSurfaceErr(t *Tool, surface string) error {
 		return fmt.Errorf("%w: workbench tools always apply in their own workbench", ErrSurfaceNotOffered)
 	case surface == InboxSurface:
 		return fmt.Errorf("%w: inbox tools run only on the owner's press, which is the approval", ErrSurfaceNotOffered)
+	case surface == TargetsSurface:
+		return fmt.Errorf("%w: personal target proposals always wait for the owner's Approve", ErrSurfaceNotOffered)
 	case surface == SurfaceInboxTuning && isInboxTuningOwnTool(t):
 		return fmt.Errorf("%w: inbox tuning tools only file an approval card, and the owner's Approve is the approval", ErrSurfaceNotOffered)
 	case strings.TrimSpace(surface) == "" || !visibleOn(t, surface):
@@ -747,7 +766,8 @@ func trustSurfaceErr(t *Tool, surface string) error {
 // write tools apply under DirectApply and never read trust (DEV-06, target
 // 167) — a workbench tool's chat surfaces do take one, so the owner can set,
 // say, update_target to execute on main (spec 2026-12-03 §1) — the inbox,
-// whose press is the owner's approval, and — for one of its own Inbox tools — the inbox Tune chat, whose route and recipe changes
+// whose press is the owner's approval, the targets surface (`mcp --targets`,
+// every proposal approved), and — for one of its own Inbox tools — the inbox Tune chat, whose route and recipe changes
 // always wait for the owner's Approve (P8). A tool the Tune chat shares with
 // main takes trust there as on main (spec 2026-12-03 §1). The automation
 // surface is one (spec §6.2 step 4).
@@ -757,7 +777,7 @@ func TrustSurfaces(t *Tool) []string {
 		return out
 	}
 	for _, s := range t.Surfaces {
-		if s == WorkbenchSurface || s == InboxSurface || (s == SurfaceInboxTuning && isInboxTuningOwnTool(t)) || !visibleOn(t, s) {
+		if s == WorkbenchSurface || s == InboxSurface || s == TargetsSurface || (s == SurfaceInboxTuning && isInboxTuningOwnTool(t)) || !visibleOn(t, s) {
 			continue
 		}
 		out = append(out, s)
@@ -1211,7 +1231,7 @@ func (r *Registry) resolveTrust(ctx context.Context, t *Tool, args json.RawMessa
 	// The inbox, and the inbox Tune chat for its own Inbox tools, are no
 	// trust places (trustSurfaceErr): a stray tool_trust row there is never
 	// read, so those proposals always wait for Approve.
-	if t.External || t.AlwaysAsk || b.Surface == InboxSurface ||
+	if t.External || t.AlwaysAsk || b.Surface == InboxSurface || b.Surface == TargetsSurface ||
 		(b.Surface == SurfaceInboxTuning && isInboxTuningOwnTool(t)) {
 		return TrustAsk, false, nil
 	}

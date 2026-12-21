@@ -80,7 +80,7 @@ var screenCommands = []string{
 	"ideas.delete", "ideas.converted", "ideas.decision_seen", "ideas.decisions_seen_all",
 	"ideas.create_from_chat", "ideas.undo_chat",
 	"dayplan.done", "dayplan.pending", "dayplan.delete", "dayplan.reorder", "dayplan.add",
-	"targets.set_status", "targets.set_column", "targets.snooze", "targets.work_on",
+	"targets.set_status", "targets.set_column", "targets.snooze", "targets.work_on", "targets.move",
 	"watchman.undo_relevance",
 	"catchup.acknowledge", "digests.read", "digests.stream_read", "digests.decision_read", "digests.decisions_read_all",
 }

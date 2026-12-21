@@ -212,12 +212,13 @@ jobs:
 
       # Concurrent xctest lanes over slices of the test classes, as in ci.yml;
       # LANE_TIMEOUT stops a lane over its budget and prints its log: 20
-      # minutes in the cloud (lanes take up to ~16 minutes since the agent
-      # browser, 2026-12-20), 10 on the Mac, within the 30-minute step.
+      # minutes on both (GitHub's lanes take up to ~16 minutes since the agent
+      # browser, 2026-12-20; the Mac's six lanes hit 10 minutes), within the
+      # 30-minute step.
       - name: Test
         timeout-minutes: 30
         env:
-          LANE_TIMEOUT: ${{ runner.environment == 'self-hosted' && '600' || '1200' }}
+          LANE_TIMEOUT: '1200'
           # SQLCipherInteropTests fail instead of skipping without Go (#603).
           WATCHTOWER_REQUIRE_GO: "1"
         run: ../scripts/swift-test-sharded.sh ${{ runner.environment == 'self-hosted' && 6 || 3 }}

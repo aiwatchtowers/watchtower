@@ -51,6 +51,7 @@ public enum TowerCommand: String, CaseIterable, Sendable {
     case remindersSnooze = "reminders.snooze"
     case syncPause = "sync.pause"
     case syncResume = "sync.resume"
+    case targetsMove = "targets.move"
     case targetsSetColumn = "targets.set_column"
     case targetsSetStatus = "targets.set_status"
     case targetsSnooze = "targets.snooze"
@@ -123,6 +124,7 @@ public enum TowerCommand: String, CaseIterable, Sendable {
         case .remindersSnooze: false
         case .syncPause: false
         case .syncResume: false
+        case .targetsMove: false
         case .targetsSetColumn: false
         case .targetsSetStatus: false
         case .targetsSnooze: false
