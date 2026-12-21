@@ -29,16 +29,15 @@ since: next
 ## Using it
 <!-- learn: none -->
 
-1. Open a chat. If your place is older than the messages loaded, Watchtower loads earlier messages, up to 300, to find it.
-2. The view goes to your place only if the pages arrive within 3 seconds. A search that has begun goes on after that, and the iPhone keeps the pages for the next opening; the Mac does not.
+1. Open a chat. If your place is further back than the messages loaded, Watchtower loads earlier messages, up to 300, to find it.
+2. The view goes to your place only if they arrive within 3 seconds of opening the chat.
 
-Scrolling, sending, **Jump to latest** or typing while it loads stops the search. If the first messages arrive after the 3 seconds, no search starts, but a place among those messages still opens. A letter typed before the first messages arrive stops any search too. On the iPhone, the Tune and Watchman chats load nothing older.
+Scrolling, sending or typing while it loads stops the search, and so does **Jump to latest** in a chat that has it. On the iPhone, the Tune and Watchman chats load nothing older.
 
 ## When it's empty or wrong
 <!-- learn: none -->
 
 - **The chat opens at its end.** There was no place for it, you left it at the end with nothing new, the place is further back than 300 messages or was not found in 3 seconds. The Mac keeps 200 chats per workspace and the iPhone 200 per tower; when there are more, the place saved longest ago goes first.
-- **A chat you only opened keeps its old place.** Leaving it unmoved does not refresh the place, unless the place was not reached and the chat stayed in sight at its end for 15 seconds: then that end becomes the place.
 - **Remove the places.** On the Mac, **Settings → System → Reset All Data…** removes them with everything else (see [Privacy](../concepts/privacy.md)). On the iPhone, **Unlink** or **Forget** a tower under **Apps → Towers** removes that tower's places. They hold no message text.
 
 ## Related
