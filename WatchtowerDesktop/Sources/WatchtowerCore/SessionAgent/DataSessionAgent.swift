@@ -56,7 +56,8 @@ package struct DataSessionAgent: SessionAgent {
             return AgentLaunchCommand(
                 command: TerminalLaunch.agentCommandLauncher,
                 environment: ["\(TerminalLaunch.agentCommandEnv)=\(Self.script(args, start: start))"],
-                prompt: start.newPrompt,
+                // Behind a flag a prompt starting with "-" would read as another.
+                prompt: args.sessionFlag.isEmpty ? start.newPrompt : start.newPrompt.map(TerminalLaunch.positionalPrompt),
                 runs: true
             )
         }
@@ -113,6 +114,7 @@ package struct DataSessionAgent: SessionAgent {
     /// one starting with "-" is no flag. `env -u` drops both variables before
     /// the agent runs.
     static func script(_ launch: AgentLaunchArgs, start: AgentStart) -> String {
+        guard launch.sessionFlag.isEmpty else { return flagScript(launch, start: start) }
         let quote = TerminalLaunch.shellQuote
         var words = ["exec", "env", "-u", TerminalLaunch.firstPromptEnv, "-u", TerminalLaunch.agentCommandEnv,
                      quote(launch.binary)] + launch.args.map(quote)
@@ -120,6 +122,30 @@ package struct DataSessionAgent: SessionAgent {
         if start.newPrompt != nil { words += ["--", "\"$\(TerminalLaunch.firstPromptEnv)\""] }
         let path = launch.pathPrepend.isEmpty ? "" : "PATH=\(quote(launch.pathPrepend)):\"$PATH\" "
         return path + words.joined(separator: " ")
+    }
+
+    /// `script` for launch arguments with a session flag: `<binary>
+    /// <launch-args…> <session flag> '<id>' [<prompt flag> "$PROMPT"]`, a new
+    /// session and a resume alike, after the prepared files' notice line, if
+    /// any (`TerminalLaunch.launchNoticeEnv`).
+    private static func flagScript(_ launch: AgentLaunchArgs, start: AgentStart) -> String {
+        let quote = TerminalLaunch.shellQuote
+        let notice = "\"$\(TerminalLaunch.launchNoticeEnv)\""
+        var words = ["exec", "env", "-u", TerminalLaunch.firstPromptEnv, "-u", TerminalLaunch.agentCommandEnv,
+                     "-u", TerminalLaunch.launchNoticeEnv, quote(launch.binary)] + launch.args.map(quote)
+        words += [quote(launch.sessionFlag), quote(start.sessionID ?? "")]
+        if start.newPrompt != nil { words += [quote(launch.promptFlag), "\"$\(TerminalLaunch.firstPromptEnv)\""] }
+        let path = launch.pathPrepend.isEmpty ? "" : "PATH=\(quote(launch.pathPrepend)):\"$PATH\" "
+        return "[ -z \(notice) ] || printf '%s\\n' \(notice); " + path + words.joined(separator: " ")
+    }
+
+    package func isValidSessionID(_ id: String) -> Bool {
+        guard let format = row?.session?.sessionID else { return TerminalLaunch.isValidSessionID(id) }
+        return format.isValid(id)
+    }
+
+    package func newSessionID() -> String {
+        row?.session?.sessionID?.newID() ?? UUID().uuidString.lowercased()
     }
 
     /// The row's own lookup: "session_file" by id alone, "rollout" by the

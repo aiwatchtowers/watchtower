@@ -292,9 +292,9 @@ final class TerminalCenter {
         try CodexRollout.exists(sessionID: $0, storedPath: $1, codexHome: $2)
     }
     /// `watchtower workbench launch-args` for a `launch_via_cli` agent's
-    /// session of a workbench (`WorkbenchCLI.launchArgs`); nil when there is
-    /// no CLI to ask.
-    @ObservationIgnored var agentLaunchArgs: ((_ agent: AgentKind, _ workbenchID: Int64) async throws -> AgentLaunchArgs)?
+    /// session of a workbench (`WorkbenchCLI.launchArgs`), which also writes
+    /// the files the row's session needs; nil when there is no CLI to ask.
+    @ObservationIgnored var agentLaunchArgs: ((_ agent: AgentKind, _ workbenchID: Int64, _ rowID: Int64) async throws -> AgentLaunchArgs)?
     /// `launch_via_cli` launches waiting for their `launch-args`, by row; a close
     /// meanwhile drops the entry, and the launch then starts nothing.
     @ObservationIgnored private var pendingLaunches: [Int64: Int] = [:]
@@ -808,7 +808,7 @@ final class TerminalCenter {
         pendingLaunches[id] = token
         let args: AgentLaunchArgs
         do {
-            args = try await agentLaunchArgs(agent, workbenchID)
+            args = try await agentLaunchArgs(agent, workbenchID, id)
         } catch {
             guard pendingLaunches[id] == token else { return nil }
             pendingLaunches[id] = nil
@@ -844,7 +844,7 @@ final class TerminalCenter {
     /// session (`newAgent` with no id; the caller drops the stored id first). A
     /// `shell` row runs the login shell alone. After an exit it relaunches in
     /// the same process view (scrollback kept). A missing folder or a stored
-    /// Claude id that is not a canonical UUID (it goes into a shell command)
+    /// id not of its agent's format (it goes into a shell command)
     /// launches nothing. Returns the mode it launched, nil when it launched
     /// nothing.
     @discardableResult
@@ -901,14 +901,14 @@ final class TerminalCenter {
     ) -> TerminalLaunch.Mode? {
         guard let agent = session.kind.agent else { return .shell }
         if agent.session.caps.appSessionID {
-            guard let uuid = session.agentSessionID, TerminalLaunch.isValidSessionID(uuid) else {
+            guard let uuid = session.agentSessionID, agent.session.isValidSessionID(uuid) else {
                 states[session.id] = .unavailable("This session has no valid \(agent.displayName) session id.")
                 return nil
             }
             if fresh { return .newAgent(agent, sessionID: uuid, prompt: prompt) }
             return hasTranscript(session) ? .resumeAgent(agent, sessionID: uuid) : .newAgent(agent, sessionID: uuid, prompt: nil)
         }
-        if !fresh, let id = session.agentSessionID, TerminalLaunch.isValidSessionID(id),
+        if !fresh, let id = session.agentSessionID, agent.session.isValidSessionID(id),
            resume ?? hasTranscript(session) {
             return .resumeAgent(agent, sessionID: id)
         }

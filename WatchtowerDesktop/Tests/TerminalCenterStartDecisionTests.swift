@@ -62,7 +62,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
     // MARK: - Helpers
 
     private func stubLaunchArgs() {
-        center.agentLaunchArgs = { [weak self] _, workbenchID in
+        center.agentLaunchArgs = { [weak self] _, workbenchID, _ in
             guard let self else { throw CancellationError() }
             argsCalls.append(workbenchID)
             return try argsResult.get()
@@ -401,7 +401,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
     /// starts nothing more.
     func testACloseWhileWaitingStartsNothing() async throws {
         let row = try await codexRow(try await workbench())
-        center.agentLaunchArgs = { [weak self] _, _ in
+        center.agentLaunchArgs = { [weak self] _, _, _ in
             await self?.center.close(sessionID: row.id)
             return Self.codexArgs
         }
@@ -411,7 +411,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         XCTAssertNil(center.states[row.id])
 
         var second: TerminalLaunch.Mode?? = .none
-        center.agentLaunchArgs = { [weak self] _, _ in
+        center.agentLaunchArgs = { [weak self] _, _, _ in
             second = await self?.center.launch(row, fresh: true)
             return Self.codexArgs
         }
@@ -495,7 +495,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         let vm = makeVM()
         await vm.reload()
         vm.selectedWorkbenchID = a
-        center.agentLaunchArgs = { [weak vm] _, _ in
+        center.agentLaunchArgs = { [weak vm] _, _, _ in
             vm?.selectedWorkbenchID = b  // the owner leaves mid-launch
             return Self.codexArgs
         }
@@ -519,25 +519,128 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         XCTAssertEqual(launches.count, 1, "a running session is not relaunched")
     }
 
+    // MARK: - An agent with files of its own
+
+    private let preparedID = "ses_0123456789ABCDEFGHIJKLMNOP"
+
+    private func preparedRow(id: String?) async throws -> TerminalSession {
+        let p = try await workbench()
+        let dir = folder.appendingPathComponent("acme").path
+        return try await pool.write { db in
+            try TerminalSessionQueries.create(db, .init(projectID: p, kind: .opencode, title: "o", folderPath: dir, agentSessionID: id))
+        }
+    }
+
+    /// The row's own number goes to `launch-args`, and the environment it
+    /// answers with (its prepared files) reaches the process as it is: in no
+    /// argument and in no script. The first start and a reopen name the same
+    /// session id.
+    func testLaunchArgsEnvReachesThePTY() async throws {
+        let row = try await preparedRow(id: preparedID)
+        let env = ["AGENT_DIR=/Users/example/My 'data' $(touch x)/9", "WATCHTOWER_LAUNCH_NOTICE=One line; `rm`."]
+        let args = AgentLaunchArgs(binary: "/Users/example/bin/agent", pathPrepend: "/Users/example/bin", args: ["--own"],
+                                   sessionFlag: "-s", promptFlag: "-p", env: env)
+        var asked: [Int64] = []
+        center.agentLaunchArgs = { _, _, rowID in
+            asked.append(rowID)
+            return args
+        }
+
+        let mode = await center.launch(row, fresh: true, prompt: "Go")
+
+        XCTAssertEqual(mode, .newAgent(.opencode, sessionID: preparedID, prompt: "Go"))
+        let launch = try XCTUnwrap(launches.last)
+        XCTAssertEqual(launch.environment.suffix(2), env[...])
+        XCTAssertFalse(launch.args.joined().contains("My 'data'"))
+        XCTAssertFalse(lastScript.contains("My 'data'"))
+        XCTAssertTrue(lastScript.hasSuffix(#"'--own' '-s' '\#(preparedID)' '-p' "$WATCHTOWER_FIRST_PROMPT""#), lastScript)
+
+        processes.last?.onExit?(0)
+        await center.launch(row, fresh: false)
+        XCTAssertEqual(launches.count, 2)
+        XCTAssertEqual(launches.last?.environment.suffix(2), env[...])
+        XCTAssertTrue(lastScript.hasSuffix(" '-s' '\(preparedID)'"), lastScript)
+        XCTAssertEqual(asked, [row.id, row.id])
+    }
+
+    /// Files that could not be prepared start no process: the pane says why,
+    /// the row keeps its id, and the next open asks again.
+    func testFailedPrepareStartsNothing() async throws {
+        let row = try await preparedRow(id: preparedID)
+        argsResult = .failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "the plugin could not be made"))
+
+        let refused = await center.launch(row, fresh: true)
+
+        XCTAssertNil(refused)
+        XCTAssertTrue(processes.isEmpty)
+        guard case let .unavailable(message)? = center.states[row.id] else { return XCTFail("not unavailable") }
+        XCTAssertTrue(message.hasPrefix("Could not prepare the OpenCode launch:"), message)
+        let kept = try await stored(row.id)
+        XCTAssertEqual(kept?.agentSessionID, preparedID)
+
+        argsResult = .success(AgentLaunchArgs(binary: "/b", pathPrepend: "", args: [], sessionFlag: "-s", promptFlag: "-p"))
+        let mode = await center.launch(row, fresh: false)
+        XCTAssertEqual(mode, .newAgent(.opencode, sessionID: preparedID, prompt: nil))
+    }
+
+    /// Each agent takes its own id format only: a UUID is none of this one's,
+    /// and this one's is no Claude Code id.
+    func testSessionIDFormatIsTheAgentsOwn() async throws {
+        let row = try await preparedRow(id: storedID)
+        let refused = await center.launch(row, fresh: true)
+        XCTAssertNil(refused)
+        XCTAssertEqual(center.states[row.id], .unavailable("This session has no valid OpenCode session id."))
+
+        let dir = row.folderPath
+        let claude = try await pool.write { db in
+            try TerminalSessionQueries.create(db, .init(projectID: row.projectID, kind: .claude, title: "a", folderPath: dir,
+                                                        agentSessionID: "ses_0123456789ABCDEFGHIJKLMNOP"))
+        }
+        XCTAssertNil(center.start(claude, fresh: true))
+        XCTAssertTrue(processes.isEmpty)
+    }
+
+    /// The app mints the id in the agent's format and stores it on the row
+    /// before it asks for the launch arguments.
+    func testNewSessionStoresItsIDBeforeTheLaunch() async throws {
+        let p = try await workbench()
+        let vm = makeVM()
+        await vm.reload()
+        var seen: [String?] = []
+        center.agentLaunchArgs = { [pool] _, _, rowID in
+            seen.append(try await pool?.read { try TerminalSessionQueries.fetch($0, id: rowID)?.agentSessionID })
+            return AgentLaunchArgs(binary: "/b", pathPrepend: "", args: [], sessionFlag: "-s", promptFlag: "-p")
+        }
+        let fetched = try await pool.read { try WorkbenchQueries.fetch($0, id: p) }
+        let project = try XCTUnwrap(fetched)
+
+        await vm.startNewSession(project: project, title: "o", agent: .opencode, folder: .home)
+
+        let first = try XCTUnwrap(seen.first)
+        let id = try XCTUnwrap(first)
+        XCTAssertTrue(AgentKind.opencode.session.isValidSessionID(id), id)
+        XCTAssertTrue(lastScript.contains("'-s' '\(id)'"), lastScript)
+    }
+
     // MARK: - The CLI call
 
     func testLaunchArgsCallAndExit3() async throws {
         let json = #"{"binary":"/opt/codex","path_prepend":"/opt","args":["-c","a=b"]}"#
         let runner = FakeCLIRunner(stdout: Data(json.utf8))
-        let args = try await WorkbenchCLI(runner: runner).launchArgs(agent: .codex, workbenchID: 7)
+        let args = try await WorkbenchCLI(runner: runner).launchArgs(agent: .codex, workbenchID: 7, rowID: 9)
         XCTAssertEqual(args, AgentLaunchArgs(binary: "/opt/codex", pathPrepend: "/opt", args: ["-c", "a=b"]))
-        XCTAssertEqual(runner.invocations, [["workbench", "launch-args", "--agent", "codex", "--workbench", "7", "--json"]])
+        XCTAssertEqual(runner.invocations, [["workbench", "launch-args", "--agent", "codex", "--workbench", "7", "--row", "9", "--json"]])
 
         let missing = FakeCLIRunner(error: CLIRunnerError.nonZeroExit(code: 3, stderr: ""))
         do {
-            _ = try await WorkbenchCLI(runner: missing).launchArgs(agent: .codex, workbenchID: 7)
+            _ = try await WorkbenchCLI(runner: missing).launchArgs(agent: .codex, workbenchID: 7, rowID: 9)
             XCTFail("exit 3 must throw")
         } catch {
             XCTAssertEqual(error as? WorkbenchCLIError, .agentNotFound(.codex))
         }
         let usage = FakeCLIRunner(error: CLIRunnerError.nonZeroExit(code: 2, stderr: "usage"))
         do {
-            _ = try await WorkbenchCLI(runner: usage).launchArgs(agent: .codex, workbenchID: 7)
+            _ = try await WorkbenchCLI(runner: usage).launchArgs(agent: .codex, workbenchID: 7, rowID: 9)
             XCTFail("exit 2 must throw")
         } catch {
             XCTAssertNil(error as? WorkbenchCLIError, "only exit 3 is not-found")

@@ -1089,7 +1089,7 @@ extension WorkbenchesViewModel {
     /// (`AgentSessionCaps.appSessionID`, Claude Code's `--session-id`), or nil
     /// for an agent that mints its own (its first SessionStart stores it).
     private static func newSessionID(for agent: AgentKind) -> String? {
-        agent.session.caps.appSessionID ? UUID().uuidString.lowercased() : nil
+        agent.session.caps.appSessionID ? agent.session.newSessionID() : nil
     }
 
     func project(id: Int64) async -> Workbench? {
