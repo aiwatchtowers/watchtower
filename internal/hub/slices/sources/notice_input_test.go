@@ -408,32 +408,75 @@ func TestNoticeInput_AtTheMacKeepsOnlyWhatReachedTheZone(t *testing.T) {
 }
 
 // TestNoticePush_MaxEmitFieldsFit: a notice at notifications.emit's caps
-// (the key and deeplink go into the push unclipped) still seals as a push
-// for every kind the Mac may emit, the key and deeplink intact.
+// (the key and deeplink go into the push unclipped, their caps counting the
+// encoded bytes) still seals as a push for every kind the Mac may emit, the
+// key and deeplink intact: plain ASCII, and the worst case for the encoding
+// ("/", `"`, `\`, control characters, non-ASCII).
 func TestNoticePush_MaxEmitFieldsFit(t *testing.T) {
 	r := newAlertRig(t)
 	s := secure.NewSealer(r.kr)
 	heavy := "\U0001F468\u200d\U0001F469\u200d\U0001F467\u200d\U0001F466" // one grapheme, 25 bytes
-	e := notifyrules.Event{
-		Key:      strings.Repeat("k", notifyrules.MaxEmitKeyBytes),
-		Title:    strings.Repeat(heavy, notifyrules.MaxEmitTitleRunes/7),
-		Body:     strings.Repeat(heavy, notifyrules.MaxEmitBodyRunes/7),
-		Deeplink: strings.Repeat("d", notifyrules.MaxEmitDeeplinkBytes),
-	}
-	for _, k := range notifyrules.Kinds() {
-		if !k.PhoneCapable || k.HubNative {
-			continue
+
+	// 2+2+2+6+6+2+3 encoded bytes.
+	worst := "/\"\\\x01\x1f\u00e9\u2028"
+	for name, fields := range map[string][2]string{
+		"ascii": {strings.Repeat("k", notifyrules.MaxEmitKeyBytes), strings.Repeat("d", notifyrules.MaxEmitDeeplinkBytes)},
+		"escaped": {
+			fillEncoded(t, worst, notifyrules.MaxEmitKeyBytes),
+			fillEncoded(t, "watchtower://"+worst, notifyrules.MaxEmitDeeplinkBytes),
+		},
+	} {
+		e := notifyrules.Event{
+			Key:      fields[0],
+			Title:    strings.Repeat(heavy, notifyrules.MaxEmitTitleRunes/7),
+			Body:     strings.Repeat(heavy, notifyrules.MaxEmitBodyRunes/7),
+			Deeplink: fields[1],
 		}
-		e.KindID = k.ID
-		key := noticeKey(e.Key)
-		p, err := s.AlertPush(key, noticePayload(e, k, key))
+		for _, k := range notifyrules.Kinds() {
+			if !k.PhoneCapable || k.HubNative {
+				continue
+			}
+			e.KindID = k.ID
+			key := noticeKey(e.Key)
+			p, err := s.AlertPush(key, noticePayload(e, k, key))
+			if err != nil {
+				t.Fatalf("%s/%s: a notice at the caps does not seal: %v", name, k.ID, err)
+			}
+			if !p.Sealed() || p.Key() != key {
+				t.Errorf("%s/%s: push sealed=%v key=%q", name, k.ID, p.Sealed(), p.Key())
+			}
+		}
+	}
+}
+
+// fillEncoded repeats unit rune by rune until one more rune would pass
+// capBytes encoded, then pads with "a" to exactly capBytes encoded.
+func fillEncoded(t *testing.T, unit string, capBytes int) string {
+	t.Helper()
+	encoded := func(s string) int {
+		n, err := notifyrules.EncodedLen(s)
 		if err != nil {
-			t.Fatalf("%s: a notice at the caps does not seal: %v", k.ID, err)
+			t.Fatal(err)
 		}
-		if !p.Sealed() || p.Key() != key {
-			t.Errorf("%s: push sealed=%v key=%q", k.ID, p.Sealed(), p.Key())
+		return n
+	}
+	var b strings.Builder
+	for done := false; !done; {
+		for _, r := range unit {
+			if encoded(b.String()+string(r)) > capBytes {
+				done = true
+				break
+			}
+			b.WriteRune(r)
 		}
 	}
+	for encoded(b.String()) < capBytes {
+		b.WriteByte('a')
+	}
+	if got := encoded(b.String()); got != capBytes {
+		t.Fatalf("filled to %d encoded bytes, want %d", got, capBytes)
+	}
+	return b.String()
 }
 
 // TestChangeTables_NotificationTablesWakeTheAlerts: an emit (the outbox) and

@@ -475,7 +475,9 @@ func TestCommands_SocketCallerMustBeTheDesktop(t *testing.T) {
 }
 
 // TestEmit_OverLongFieldsRefused: each field at its cap is taken, one past it
-// is refused with a sentence naming the field.
+// is refused with a sentence naming the field. The key and deeplink count
+// their encoded bytes: a slash-heavy one under the cap raw but over it
+// encoded is refused, and one at the cap encoded is taken.
 func TestEmit_OverLongFieldsRefused(t *testing.T) {
 	t.Parallel()
 	f := newCommandsFixture(t, nil, nil)
@@ -485,14 +487,36 @@ func TestEmit_OverLongFieldsRefused(t *testing.T) {
 	full.Deeplink = strings.Repeat("d", MaxEmitDeeplinkBytes)
 	requireState(t, f.call(t, macSocket, "notifications.emit", full))
 
+	escaped := full
+	escaped.WriteParams = wp("m2")
+	escaped.Key = strings.Repeat("/", MaxEmitKeyBytes/2)
+	escaped.Deeplink = "watchtower:" + strings.Repeat("/", (MaxEmitDeeplinkBytes-len("watchtower:"))/2) + "x"
+	for field, v := range map[string]string{"key": escaped.Key, "deeplink": escaped.Deeplink} {
+		n, err := EncodedLen(v)
+		require.NoError(t, err)
+		require.Equal(t, map[string]int{"key": MaxEmitKeyBytes, "deeplink": MaxEmitDeeplinkBytes}[field], n, field)
+	}
+	requireState(t, f.call(t, macSocket, "notifications.emit", escaped))
+
 	for name, tc := range map[string]struct {
 		edit func(*api.NotificationsEmitRequest)
 		want string
 	}{
-		"key":      {func(p *api.NotificationsEmitRequest) { p.Key += "k" }, "its key is longer than 160 bytes"},
+		"key":      {func(p *api.NotificationsEmitRequest) { p.Key += "k" }, "its key is longer than 160 encoded bytes"},
 		"title":    {func(p *api.NotificationsEmitRequest) { p.Title += "t" }, "its title is longer than 512 characters"},
 		"body":     {func(p *api.NotificationsEmitRequest) { p.Body += "b" }, "its body is longer than 4096 characters"},
-		"deeplink": {func(p *api.NotificationsEmitRequest) { p.Deeplink += "d" }, "its deeplink is longer than 200 bytes"},
+		"deeplink": {func(p *api.NotificationsEmitRequest) { p.Deeplink += "d" }, "its deeplink is longer than 200 encoded bytes"},
+		// Under the caps raw, over them encoded ("/" and a backslash take
+		// two bytes, a control character six).
+		"escaped key": {func(p *api.NotificationsEmitRequest) {
+			p.Key = strings.Repeat("/", MaxEmitKeyBytes/2) + "\\"
+		}, "its key is longer than 160 encoded bytes"},
+		"control key": {func(p *api.NotificationsEmitRequest) {
+			p.Key = strings.Repeat("\x01", MaxEmitKeyBytes/6+1)
+		}, "its key is longer than 160 encoded bytes"},
+		"escaped deeplink": {func(p *api.NotificationsEmitRequest) {
+			p.Deeplink = "watchtower:" + strings.Repeat("/", MaxEmitDeeplinkBytes/2)
+		}, "its deeplink is longer than 200 encoded bytes"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := full
@@ -503,7 +527,7 @@ func TestEmit_OverLongFieldsRefused(t *testing.T) {
 				"Couldn't send this notice: "+tc.want+".")
 		})
 	}
-	assert.Equal(t, 1, countRows(t, f.d, "notification_events"))
+	assert.Equal(t, 2, countRows(t, f.d, "notification_events"))
 }
 
 // TestSetSettings_QuietTZIsTheMacs: the Mac stamps its IANA zone, the get

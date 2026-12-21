@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"watchtower/internal/db"
+	"watchtower/internal/hub/wire"
 	"watchtower/internal/tower"
 	"watchtower/internal/tower/api"
 )
@@ -40,9 +41,11 @@ const (
 
 // The longest fields notifications.emit takes. The key (twice: the record's
 // id ask_alert-ntc-<key> and the payload's ntc-<key>) and the deeplink go into
-// a push unclipped, so with them at their caps the push still fits its 1 KiB
-// frame (TestNoticePush_MaxEmitFieldsFit in the ask_alert source); the title
-// and body are clipped for the push, and their caps only keep the outbox row
+// a push unclipped, so their caps count the bytes as the push encodes them
+// (wire.Marshal: "/", `"` and `\` take two, a control character up to six):
+// with them at their caps the push still fits its 1 KiB frame
+// (TestNoticePush_MaxEmitFieldsFit in the ask_alert source). The title and
+// body are clipped for the push, and their caps only keep the outbox row
 // bounded.
 const (
 	MaxEmitKeyBytes      = 160
@@ -300,15 +303,23 @@ func (c commands) emit(ctx context.Context, tc *tower.Ctx, req api.Notifications
 
 // emitFieldsFit refuses a field over its cap, naming the field.
 func emitFieldsFit(req api.NotificationsEmitRequest) error {
+	key, err := EncodedLen(req.Key)
+	if err != nil {
+		return err
+	}
+	deeplink, err := EncodedLen(req.Deeplink)
+	if err != nil {
+		return err
+	}
 	for _, f := range []struct {
 		name  string
 		n, at int
 		unit  string
 	}{
-		{"key", len(req.Key), MaxEmitKeyBytes, "bytes"},
+		{"key", key, MaxEmitKeyBytes, "encoded bytes"},
 		{"title", utf8.RuneCountInString(req.Title), MaxEmitTitleRunes, "characters"},
 		{"body", utf8.RuneCountInString(req.Body), MaxEmitBodyRunes, "characters"},
-		{"deeplink", len(req.Deeplink), MaxEmitDeeplinkBytes, "bytes"},
+		{"deeplink", deeplink, MaxEmitDeeplinkBytes, "encoded bytes"},
 	} {
 		if f.n > f.at {
 			return tower.Refuse(api.CodeUnsupported, "Couldn't send this notice: its "+f.name+
@@ -316,4 +327,14 @@ func emitFieldsFit(req api.NotificationsEmitRequest) error {
 		}
 	}
 	return nil
+}
+
+// EncodedLen is s's length in bytes as a push writes it (wire.Marshal), the
+// quotes left out: what MaxEmitKeyBytes and MaxEmitDeeplinkBytes cap.
+func EncodedLen(s string) (int, error) {
+	b, err := wire.Marshal(s)
+	if err != nil {
+		return 0, err
+	}
+	return len(b) - 2, nil
 }
