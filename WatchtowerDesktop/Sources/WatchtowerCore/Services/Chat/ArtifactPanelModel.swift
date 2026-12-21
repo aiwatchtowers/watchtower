@@ -10,19 +10,26 @@ package final class ArtifactPanelModel {
     package let conversationID: Int64
     package let key: String
     /// The versions on the visible branch, ascending; the last is the current one.
-    package private(set) var versions: [ChatArtifact] = []
+    package private(set) var versions: [ChatArtifact] = [] {
+        didSet { updateChanges() }
+    }
     /// The key's highest version on any branch: the next one written is the number after it.
     private var highestVersion: Int?
     /// nil = follow the latest version (and a live draft while a turn writes this key).
     package var selectedVersion: Int? {
-        didSet { newVersion = nil }
+        didSet {
+            newVersion = nil
+            updateChanges()
+        }
     }
     /// The version that came while the owner looked at this branch, after they chose one: the only news. One that another
     /// branch had, or that came with the branch, is not.
     private var newVersion: Int?
     /// The message the chat stood on at the last read, the end of the branch shown.
     @ObservationIgnored private var leafID: Int64?
-    package private(set) var liveDraft: ArtifactDraft?
+    package private(set) var liveDraft: ArtifactDraft? {
+        didSet { updateChanges() }
+    }
     /// The reply's live text stopped at the feed's cap (`textCut`) while this key's draft was being written: the
     /// draft stops growing until the answer ends.
     package private(set) var liveTextCut = false
@@ -41,7 +48,9 @@ package final class ArtifactPanelModel {
     @ObservationIgnored private var shownWhileWriting: Int?
     /// The reply whose draft `liveDraft` is: a draft belongs to one turn's message.
     package private(set) var liveMessageID: Int64?
-    package private(set) var isEditing = false
+    package private(set) var isEditing = false {
+        didSet { updateChanges() }
+    }
     package var editText = ""
     /// The version the open edit began from: another answer shown meanwhile does not become its base.
     private var editBase: ArtifactEditBase?
@@ -64,6 +73,15 @@ package final class ArtifactPanelModel {
     private var unconfirmedSave: UnconfirmedSave?
     /// The open edit is not saved, though the owner pressed Save: until a save lands, is found stored, or Cancel.
     package var hasFailedSave: Bool { isEditing && unconfirmedSave != nil }
+    /// "Show changes" is on. It stays on over another version, which is then compared anew.
+    package var showsChanges = false {
+        didSet { updateChanges() }
+    }
+    /// The version on screen against the one before it; nil while that is being computed.
+    package private(set) var changes: ArtifactChanges?
+    /// What `changes` is, or will be, of.
+    @ObservationIgnored private var comparedPair: ArtifactChanges.Pair?
+    @ObservationIgnored package private(set) var changesTask: Task<Void, Never>?
     package private(set) var errorMessage: String?
     /// The last read failed: the rows here are those of the read before it.
     private var readFailed = false
@@ -110,6 +128,8 @@ package final class ArtifactPanelModel {
         comments = ArtifactCommentsModel(db: db, writer: writer, conversationID: conversationID, key: key)
         reload()
     }
+
+    deinit { changesTask?.cancel() }
 
     package func reload() {
         do {
@@ -209,6 +229,37 @@ package final class ArtifactPanelModel {
         return versions.first { $0.version == selectedVersion }
     }
 
+    // MARK: - What changed
+
+    /// The stored version on screen and the one before it on the visible branch, where they can be compared.
+    private var comparablePair: ArtifactChanges.Pair? {
+        // A whole draft is shown before it is stored.
+        guard followedDraft?.isComplete != true, let shown = selectedArtifact,
+              let index = versions.firstIndex(where: { $0.id == shown.id }),
+              ArtifactDiff.isAvailable(kind: shown.kind, hasPrevious: index > 0, isEditing: isEditing) else { return nil }
+        return .init(old: versions[index - 1], new: shown)
+    }
+
+    package var canShowChanges: Bool { comparablePair != nil }
+
+    /// The change view stands in place of the text.
+    package var isShowingChanges: Bool { showsChanges && canShowChanges }
+
+    /// Compares what is on screen now, off the main actor; a comparison of anything else is cancelled and never shown.
+    private func updateChanges() {
+        let pair = showsChanges ? comparablePair : nil
+        guard pair != comparedPair else { return }
+        changesTask?.cancel()
+        (comparedPair, changes, changesTask) = (pair, nil, nil)
+        guard let pair else { return }
+        changesTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let changes = ArtifactChanges(pair)
+            await MainActor.run {
+                if !Task.isCancelled { self?.changes = changes }
+            }
+        }
+    }
+
     // MARK: - Following the newest
 
     /// The current version, when it came while the owner looked at an older one ("v5 is ready"). While an edit is open its
@@ -288,10 +339,10 @@ package final class ArtifactPanelModel {
     }
 
     /// Comments go on the latest stored version, shown as stored: not an
-    /// older version, not a version being written, not while editing, not
-    /// while the comments still stand on the version shown before.
+    /// older version, not a version being written, not while editing or over
+    /// the changes, not while the comments still stand on the version shown before.
     package var canComment: Bool {
-        guard let latest = versions.last, liveDraft == nil, !showsEditor, comments.isCurrent else { return false }
+        guard let latest = versions.last, liveDraft == nil, !showsEditor, !isShowingChanges, comments.isCurrent else { return false }
         return selectedArtifact?.id == latest.id
     }
 
@@ -367,6 +418,7 @@ package final class ArtifactPanelModel {
         turnNote = nil
         endedTurn = nil
         isViewingOverDraft = false
+        showsChanges = false
     }
 
     /// Drops a note that goes by itself ("Updated to v4"); a stopped or failed note stays.

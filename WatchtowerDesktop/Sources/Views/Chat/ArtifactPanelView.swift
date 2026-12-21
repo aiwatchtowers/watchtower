@@ -114,7 +114,7 @@ struct ArtifactPanelView: View {
                     .accessibilityIdentifier("chat.artifactPanel.version")
             }
             if model.selectedArtifact?.edited == true && model.liveDraft == nil {
-                Text("edited").font(.caption).foregroundStyle(.secondary)
+                Text("edited").font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
             if model.canComment && !isHTML {
@@ -254,6 +254,8 @@ struct ArtifactPanelView: View {
             TextEditor(text: $model.editText)
                 .font(.system(.body, design: .monospaced))
                 .padding(6)
+        } else if model.isShowingChanges {
+            ArtifactDiffView(changes: model.changes)
         } else if let writing = model.writing, writing.previousVersion == nil, let draft = model.displayed {
             writingPlaceholder(writing, draft: draft)
         } else if let draft = model.displayed, draft.kind == "html", draft.isComplete {

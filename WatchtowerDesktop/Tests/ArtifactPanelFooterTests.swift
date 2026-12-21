@@ -37,6 +37,16 @@ final class ArtifactPanelFooterTests: XCTestCase {
         }
     }
 
+    /// Where there is something to compare, and says that it is on.
+    func testShowChangesIsOffered() throws {
+        let footer = try footer("document")
+        let toggle = try footer.row(.all).inspect().find(ViewType.Toggle.self)
+        XCTAssertEqual(try toggle.labelView().find(ViewType.Label.self).title().text().string(), "Show changes")
+        try toggle.tap()
+        XCTAssertTrue(footer.model.isShowingChanges)
+        XCTAssertThrowsError(try self.footer("html").row(.all).inspect().find(ViewType.Toggle.self))
+    }
+
     /// One Export, with the formats by their names; the other kinds have one format and a plain button.
     func testADocumentHasOneExport() throws {
         let row = try footer("document").row(.all).inspect()

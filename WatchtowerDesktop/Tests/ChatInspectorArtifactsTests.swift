@@ -470,6 +470,28 @@ final class ChatInspectorArtifactsTests: XCTestCase {
         XCTAssertEqual(vm.artifactPanel?.key, "plan", "nothing ran then")
     }
 
+    /// Another artifact, or another chat, takes the place of the changes being computed.
+    func testLeavingAnArtifactCancelsItsComparison() async throws {
+        for key in ["both", "notes"] {
+            try store(key, "first")
+            try store(key, "second", edited: true)
+        }
+        let exits: [(ChatViewModel) -> Void] = [{ $0.openArtifact(key: "notes") }, { [other] in $0.select(conversationID: other) }]
+        for exit in exits {
+            vm.select(conversationID: chat)
+            vm.openArtifact(key: "both")
+            vm.artifactPanel?.showsChanges = true
+            let running = try XCTUnwrap(vm.artifactPanel?.changesTask)
+            exit(vm)
+            XCTAssertTrue(running.isCancelled)
+            await running.value
+            XCTAssertNil(vm.artifactPanel?.changes)
+        }
+        vm.select(conversationID: chat)
+        vm.openArtifact(key: "both")
+        XCTAssertEqual(vm.artifactPanel?.isShowingChanges, false, "back: the text first")
+    }
+
     /// Regenerate and a message from the phone go past the composer: what was closed before them is not turned down.
     func testClosedWhileNothingRunsIsNotTurnedDown() throws {
         try store("plan", "first")

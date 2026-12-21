@@ -33,6 +33,10 @@ enum ChatArtifactsShotFixtures {
         DesignShot(name: "chat-artifacts-open", prepare: { try await open(newer: false) }, size: panel),
         DesignShot(name: "chat-artifacts-open-narrow", prepare: { try await open("plan") }, size: narrowest),
         DesignShot(name: "chat-artifacts-page-narrow", prepare: { try await open("page") }, size: narrowest),
+        DesignShot(name: "chat-artifacts-changes-document", prepare: { try await changes(to: "plan") }, size: panel),
+        DesignShot(name: "chat-artifacts-changes-code", prepare: { try await changes(to: "job") }, size: panel),
+        DesignShot(name: "chat-artifacts-changes-table", prepare: { try await changes(to: "costs") }, size: panel),
+        DesignShot(name: "chat-artifacts-changes-narrow", prepare: { try await changes(to: "plan") }, size: narrowest),
         DesignShot(name: "chat-artifacts-version-ready", prepare: { try await open(newer: true) }, size: panel)
     ]
 
@@ -42,6 +46,8 @@ enum ChatArtifactsShotFixtures {
         let title: String
         let content: String
         var versions = 1
+        /// The text of the versions before the last.
+        var before: String?
         var edited = false
         let minutes: Int
     }
@@ -64,6 +70,25 @@ enum ChatArtifactsShotFixtures {
         Sample(key: "costs", kind: "table", title: "Costs by month", content: "Month,Cost\nMay,10\nJune,12",
                versions: 3, minutes: 25),
         Sample(key: "plan", kind: "document", title: "Launch plan", content: plan, versions: 4, minutes: 2)
+    ]
+
+    private static let job = """
+        func export(_ rows: [Row]) throws -> URL {
+            let file = folder.appending(path: "costs.csv")
+            try rows.map(\\.line).joined(separator: "\\n").write(to: file)
+            return file
+        }
+        """
+
+    private static let changed = [
+        Sample(key: "costs", kind: "table", title: "Costs by month", content: "Month,Owner,Cost\nMay,Ann,10\nJune,Ben,14\nJuly,Ann,9",
+               versions: 2, before: "Month,Owner,Cost\nApril,Ann,8\nMay,Ann,10\nJune,Ben,12", minutes: 25),
+        Sample(key: "job", kind: "code", title: "Export job", content: job, versions: 2,
+               before: job.replacingOccurrences(of: " throws", with: "").replacingOccurrences(of: "costs.csv", with: "out.csv"), minutes: 20),
+        Sample(key: "plan", kind: "document", title: "Launch plan", content: plan, versions: 2,
+               before: plan.replacingOccurrences(of: "May", with: "June")
+                   .replacingOccurrences(of: "first ten", with: "first")
+                   .replacingOccurrences(of: "\n3. Open it to everyone", with: ""), minutes: 2)
     ]
 
     /// A chat with an answer for each version; the last one holds the plan.
@@ -89,7 +114,7 @@ enum ChatArtifactsShotFixtures {
         for version in 1...sample.versions {
             let message = try answer(db, in: chat)
             let draft = ArtifactDraft(key: sample.key, kind: sample.kind, title: sample.title, meta: [:],
-                                      content: version == sample.versions ? sample.content : "v\(version)", isComplete: true)
+                                      content: version == sample.versions ? sample.content : sample.before ?? "v\(version)", isComplete: true)
             _ = try ChatArtifactQueries.saveVersion(db, conversationID: chat, messageID: message, draft: draft,
                                                     edited: sample.edited && version == sample.versions)
         }
@@ -149,6 +174,17 @@ enum ChatArtifactsShotFixtures {
     private static func open(_ key: String) async throws -> AnyView {
         let chat = try await chat(samples)
         chat.openArtifact(key: key)
+        return view(chat)
+    }
+
+    /// "Show changes" on the second version of `key`.
+    private static func changes(to key: String) async throws -> AnyView {
+        let chat = try await chat(changed)
+        chat.openArtifact(key: key)
+        let panel = try XCTUnwrap(chat.artifactPanel)
+        panel.showsChanges = true
+        await panel.changesTask?.value
+        XCTAssertEqual(panel.changes?.isEmpty, false)
         return view(chat)
     }
 

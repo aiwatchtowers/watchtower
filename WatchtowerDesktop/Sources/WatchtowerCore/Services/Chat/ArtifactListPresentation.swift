@@ -49,13 +49,17 @@ package enum ArtifactListPresentation {
         return "Your edits of “\(title)” and \(more) are kept with other answers. Use ‹ › to go back to them."
     }
 
-    /// An edit whose save failed, out of sight; `isListed` is false where this answer does not have the
-    /// artifact, nil while that is not known.
-    package static func unsavedEditLine(title: String, isListed: Bool?) -> String {
-        let place = switch isListed {
-        case true?: "Open the artifact to try again."
-        case false?: "It is kept with the other answer. Use ‹ › to go back to it."
-        case nil: "It is kept."
+    /// Where an edit's artifact is: with the answer on screen, with another one, or not known yet.
+    package enum EditPlace: Equatable {
+        case thisAnswer, otherAnswer, unknown
+    }
+
+    /// An edit whose save failed, out of sight.
+    package static func unsavedEditLine(title: String, place: EditPlace) -> String {
+        let place = switch place {
+        case .thisAnswer: "Open the artifact to try again."
+        case .otherAnswer: "It is kept with the other answer. Use ‹ › to go back to it."
+        case .unknown: "It is kept."
         }
         return "Couldn't save your edit of “\(title)”. \(place)"
     }

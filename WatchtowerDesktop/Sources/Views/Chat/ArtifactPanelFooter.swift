@@ -12,7 +12,7 @@ struct ArtifactPanelFooter: View {
     /// The narrowest panel (`ChatView`'s inspector column).
     static let narrowestPanel: CGFloat = 320
 
-    let model: ArtifactPanelModel
+    @Bindable var model: ArtifactPanelModel
     let gmailConnected: Bool
     let slackLinks: SlackLinkResolver?
     let run: (ChatArtifactAction) -> Void
@@ -67,6 +67,12 @@ struct ArtifactPanelFooter: View {
         Button { model.beginEdit() } label: { Label("Edit", systemImage: "pencil") }
             .disabled(model.liveDraft != nil)
             .help("Edit")
+        if model.canShowChanges {
+            Toggle(isOn: $model.showsChanges) { Label("Show changes", systemImage: "plus.forwardslash.minus") }
+                .toggleStyle(.button)
+                .help(model.showsChanges ? "Show the text again" : "Show what changed since the version before")
+                .accessibilityIdentifier("chat.artifactPanel.showChanges")
+        }
         Button { run(.copy(draft.content)) } label: { Label("Copy", systemImage: "doc.on.doc") }
             .help("Copy")
         exportControl(draft)

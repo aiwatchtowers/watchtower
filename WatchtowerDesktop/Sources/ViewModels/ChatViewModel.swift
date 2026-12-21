@@ -795,26 +795,26 @@ final class ChatViewModel {
         guard let id = conversationID else { return nil }
         let hidden = inspectorMode == .artifacts ? nil : artifactPanel.flatMap { $0.hasFailedSave ? $0 : nil }
         guard let panel = hidden ?? keptEdits.failedSave(conversationID: id) else { return nil }
-        return ArtifactListPresentation.unsavedEditLine(title: panel.title, isListed: isListed(panel))
+        return ArtifactListPresentation.unsavedEditLine(title: panel.title, place: editPlace(panel))
     }
 
     /// The edits of the chat on screen kept with answers that are not: the list's line; nil when there is none.
     var keptEditLine: String? {
         guard let id = conversationID else { return nil }
-        let edits = keptEdits.edits(conversationID: id).map { (title: $0.title, isListed: isListed($0)) }
-        let away = edits.filter { $0.isListed != true }
+        let edits = keptEdits.edits(conversationID: id).map { (title: $0.title, place: editPlace($0)) }
+        let away = edits.filter { $0.place != .thisAnswer }
         return away.first.map {
-            ArtifactListPresentation.keptEditLine(title: $0.title, others: away.count - 1, isPlaced: $0.isListed != nil)
+            ArtifactListPresentation.keptEditLine(title: $0.title, others: away.count - 1, isPlaced: $0.place != .unknown)
         }
     }
 
-    /// The list offers the panel's artifact; taken so while the chat's first read runs. Nil when that is not known: the
+    /// Whether the list offers the panel's artifact; taken so while the chat's first read runs. Unknown when the
     /// rows are another answer's (the read for this one did not end yet, or failed), or there are none.
-    private func isListed(_ panel: ArtifactPanelModel) -> Bool? {
-        guard let rows = artifactList.rows else { return artifactList.failure == nil ? true : nil }
+    private func editPlace(_ panel: ArtifactPanelModel) -> ArtifactListPresentation.EditPlace {
+        guard let rows = artifactList.rows else { return artifactList.failure == nil ? .thisAnswer : .unknown }
         let messages = conversation.messages
-        if let leaf = artifactList.leafID, !messages.isEmpty, !messages.contains(where: { $0.id == leaf }) { return nil }
-        return rows.contains { $0.key == panel.key }
+        if let leaf = artifactList.leafID, !messages.isEmpty, !messages.contains(where: { $0.id == leaf }) { return .unknown }
+        return rows.contains { $0.key == panel.key } ? .thisAnswer : .otherAnswer
     }
 
     private struct SeenFeed: Equatable {
