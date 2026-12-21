@@ -654,6 +654,68 @@ final class ChatConversationModelTests: XCTestCase {
         XCTAssertEqual(outcome, .failed)
     }
 
+    // MARK: - A page asked for quietly
+
+    /// Refused, unreachable, broken, dropped, and an answer that is no page.
+    private static let pageFailures: [(String, FakeChatClient.Responder)] = [
+        ("refused", { _ in .refused(code: "internal", message: "No.") }),
+        ("unreachable", { _ in .refused(code: ChatConversationModel.unreachableCode, message: "Away.") }),
+        ("broken", { _ in throw FakeChatClient.Broken() }),
+        ("no answer", { _ in throw FakeChatClient.Dropped() }),
+        ("no page", { _ in .applied(.none) })
+    ]
+
+    func testAPageNobodyAskedForFailsWithoutANotice() async {
+        conversation.store.apply(.snapshot(chat(61...62)))
+        for notice in [nil, "Kept."] {
+            for (why, failure) in Self.pageFailures {
+                conversation.notice = notice
+                client.respond(failure)
+                let outcome = await conversation.loadEarlier(quietly: true)
+                XCTAssertEqual(outcome, why == "unreachable" ? .offline : .failed, why)
+                XCTAssertEqual(conversation.notice, notice, why)
+            }
+        }
+    }
+
+    /// After a quiet page, and with no word of a quiet one that follows.
+    func testTheReadersOwnPageTellsOfItsFailure() async {
+        conversation.store.apply(.snapshot(chat(61...62)))
+        client.respond { _ in .refused(code: "internal", message: "No.") }
+        await conversation.loadEarlier(quietly: true)
+        XCTAssertNil(conversation.notice)
+        client.respond { _ in .refused(code: "internal", message: "No.") }
+        await conversation.loadEarlier()
+        XCTAssertEqual(conversation.notice, "No.")
+
+        conversation.notice = nil
+        client.respond { _ in .refused(code: "internal", message: "No.") }
+        await conversation.loadEarlier(quietly: true)
+        XCTAssertNil(conversation.notice, "the reader's page is over")
+    }
+
+    func testAPageTheReaderSharesTellsOfItsFailure() async {
+        conversation.store.apply(.snapshot(chat(61...62)))
+        for isReaderFirst in [false, true] {
+            conversation.notice = nil
+            let gate = Gate()
+            client.respond { _ in
+                await gate.wait()
+                return .refused(code: "internal", message: "No.")
+            }
+            let first = Task { await conversation.loadEarlier(quietly: !isReaderFirst) }
+            guard case .page? = await client.nextOp() else { return XCTFail("chat_page") }
+            let asked = pagesAsked
+            let second = Task { await conversation.loadEarlier(quietly: isReaderFirst) }
+            for _ in 0..<20 { await Task.yield() }
+            await gate.release()
+            let outcomes = await [first.value, second.value]
+            XCTAssertEqual(outcomes, [.failed, .failed])
+            XCTAssertEqual(pagesAsked, asked, "one page for both")
+            XCTAssertEqual(conversation.notice, "No.", "reader first: \(isReaderFirst)")
+        }
+    }
+
     /// The deadline ends a wait, not a search whose pages are answered.
     func testPagesAnsweredPastTheDeadlineStillFindTheHit() async {
         conversation.focusPatience = 30

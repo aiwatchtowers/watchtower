@@ -223,7 +223,7 @@ struct SessionChatView: View {
             }
             // A failed earlier page has its own bar: its Retry reads the page,
             // never a poll (which would leave the page unread).
-            if path.isRoot, let error = store.earlierPageError {
+            if path.isRoot, store.tellsEarlierPageError, let error = store.earlierPageError {
                 errorBar(error) { pageEarlier(retry: true) }
             }
             if let subagent = path.stack.last {
@@ -514,7 +514,7 @@ struct SessionChatView: View {
         highlightProbe?(context.agentTextHighlighting, highlights)
         context.hasEarlier = Self.hasEarlier(windowHasEarlier: window.hasEarlier(total: total),
                                              hasEarlierPage: store.hasEarlierPage,
-                                             pageFailed: store.earlierPageError != nil)
+                                             pageFailed: store.tellsEarlierPageError && store.earlierPageError != nil)
         context.earlierPageFailed = store.hasEarlierPage && store.earlierPageError != nil
         context.rowActions.loadEarlier = loadEarlier
         context.focusMessageID = earlierAnchor
@@ -700,7 +700,8 @@ struct SessionChatView: View {
             if let anchor = window.loadEarlier(entries: entries) { earlierAnchor = anchor }
             return
         }
-        pageEarlier(retry: false)
+        // A page that failed quietly offers no Retry: this ask is the first the reader makes for it.
+        pageEarlier(retry: !store.tellsEarlierPageError)
     }
 
     /// The page a reading place further back asks for. The feed stands at its end until the place comes, so nothing is
@@ -713,7 +714,7 @@ struct SessionChatView: View {
         }
         guard store.hasEarlierPage else { return .nothing }
         // The store keeps a failed page's error after its pane is gone: each opening tries that page once more.
-        pageEarlier(retry: store.earlierPageError != nil)
+        pageEarlier(retry: store.earlierPageError != nil, quietly: true)
         await pagingTask?.value
         return dialogEntries.first?.id == entries.first?.id ? .failed : .loaded
     }
@@ -722,8 +723,14 @@ struct SessionChatView: View {
     /// batch, cancelled when the pane goes; the window moves only when a page
     /// added dialog entries. A batch that hit its cap swaps the loading row
     /// for ChatUI's "Load earlier messages" button, so the owner can start
-    /// the next one.
-    private func pageEarlier(retry: Bool) {
+    /// the next one. `quietly`: the reading place asks, so a failure shows
+    /// nothing, unless the reader joins the read or was told of one before.
+    private func pageEarlier(retry: Bool, quietly: Bool = false) {
+        if !quietly {
+            store.tellEarlierPageError(true)
+        } else if pagingTask == nil, store.earlierPageError == nil {
+            store.tellEarlierPageError(false)
+        }
         guard pagingTask == nil else { return }
         let top = dialogEntries.first?.id
         pagingTask = Task {

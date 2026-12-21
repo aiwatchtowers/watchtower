@@ -101,6 +101,8 @@ public final class ChatConversationModel {
     @ObservationIgnored private var rollbacks = 0
     /// The page on its way: a second caller waits for the same answer.
     @ObservationIgnored private var earlierLoad: Task<ChatEarlierOutcome, Never>?
+    /// The reader waits for the page on its way: its failure is a notice.
+    @ObservationIgnored private var tellsEarlierFailure = false
     private var ownTurnID: String?
     /// The newest reply as the last turn left it: the next turn's lease does not set it running again.
     private var stoppedReply: ChatFeed.Message?
@@ -377,10 +379,16 @@ public final class ChatConversationModel {
     }
 
     /// Loads the page before the oldest loaded message. A call while one is on its way gets that page's outcome.
+    /// `quietly`: the feed's reading place asks, not the reader, so a failure leaves the notice as it is. A page that
+    /// both wait for is the reader's.
     @discardableResult
-    public func loadEarlier() async -> ChatEarlierOutcome {
-        if let earlierLoad { return await earlierLoad.value }
+    public func loadEarlier(quietly: Bool = false) async -> ChatEarlierOutcome {
+        if let earlierLoad {
+            if !quietly { tellsEarlierFailure = true }
+            return await earlierLoad.value
+        }
         guard let conversationID, let oldest = messages.first?.id else { return .nothing }
+        tellsEarlierFailure = !quietly
         isLoadingEarlier = true
         let load = Task {
             let outcome = await self.page(before: oldest, in: conversationID)
@@ -398,7 +406,7 @@ public final class ChatConversationModel {
         // A snapshot meanwhile that dropped the pages (a branch switched) leaves this page leading nowhere.
         guard self.conversationID == conversationID, messages.first?.id == oldest else { return .replaced }
         guard case .applied(.page(let page))? = echo else {
-            report(echo)
+            if tellsEarlierFailure { report(echo) }
             // The phone's relay may refuse before `reachability` says why.
             if case .refused(Self.unreachableCode, _)? = echo { return .offline }
             return reachability == .connected ? .failed : .offline

@@ -441,6 +441,7 @@ final class ChatReadingPlaceMacTests: XCTestCase {
             let screen = await bench.open(SessionChatView(vm: vm, sessionID: 5, projectID: 1))
             XCTAssertEqual(runner.page.asked, opening)
             XCTAssertNotNil(vm.feedStores[5]?.earlierPageError)
+            XCTAssertEqual(vm.feedStores[5]?.tellsEarlierPageError, false, "nobody asked: no error bar")
             XCTAssertEqual(try screen.offset, 0, accuracy: 1)
             await bench.rest()
             XCTAssertEqual(runner.page.asked, opening, "one try for each opening")
@@ -454,6 +455,33 @@ final class ChatReadingPlaceMacTests: XCTestCase {
         XCTAssertEqual(try screen.top, 25)
         XCTAssertEqual(runner.page.asked, 4, "two pages lead to it")
         XCTAssertNil(vm.feedStores[5]?.earlierPageError)
+    }
+
+    /// The place's page failed quietly, or still loads: the reader who goes to the top asks for it, and is told.
+    func testTheReadersOwnPageOfASessionTellsOfItsFailure() async throws {
+        for isShared in [false, true] {
+            let runner = SessionRunner(tail: 61...100, pages: [61: 41...60, 41: 21...40, 21: 1...20])
+            if !isShared { runner.page.release() }
+            runner.pagesFail = true
+            let (vm, _) = try await sessionChat(runner)
+            vm.isTabOnScreen = { true }
+            bench.store.keep(record("m\(WorkchatFeedAdapter.messageID("e25"))", newest: "m1"), for: "session:5")
+            let screen = await bench.open(SessionChatView(vm: vm, sessionID: 5, projectID: 1))
+            let store = try XCTUnwrap(vm.feedStores[5])
+            XCTAssertEqual(runner.page.asked, 1)
+            XCTAssertFalse(store.tellsEarlierPageError, "shared: \(isShared)")
+            let height = try screen.scroll.frame.height
+            try await bench.scrollUp(screen, by: 60, of: 200)
+            XCTAssertTrue(store.tellsEarlierPageError, "shared: \(isShared)")
+            if isShared { runner.page.release() }
+            await bench.settle()
+            XCTAssertNotNil(store.earlierPageError, "shared: \(isShared)")
+            XCTAssertLessThan(try screen.scroll.frame.height, height - 10, "the bar is over the feed now, and was not before")
+            XCTAssertEqual(runner.page.asked, isShared ? 1 : 2, "shared: \(isShared)")
+            await bench.rest()
+            XCTAssertEqual(runner.page.asked, isShared ? 1 : 2, "the bar's Retry reads it from here")
+            await bench.close(screen)
+        }
     }
 
     // MARK: - The Tune chat's cards

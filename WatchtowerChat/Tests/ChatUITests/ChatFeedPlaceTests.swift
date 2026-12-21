@@ -245,6 +245,12 @@ final class ChatFeedPlaceTests: XCTestCase {
             turn()
         }
 
+        /// Answers the page asked for first; the others stay on their way.
+        func answerOldest(_ outcome: ChatEarlierOutcome) {
+            waiting.removeFirst().resume(returning: outcome)
+            turn()
+        }
+
         /// Lets an answer reach the feed.
         func turn() {
             for _ in 0..<5 { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
@@ -279,7 +285,6 @@ final class ChatFeedPlaceTests: XCTestCase {
             ("sent", { $0.feed.reader(.sent) }),
             ("typed", { $0.feed.reader(.typed) }),
             ("jumped", { $0.feed.reader(.jumped) }),
-            ("left", { $0.feed.leave() }),
             ("15 s at the end", { _ in self.clock.advance(15) }),
             ("another feed of the chat kept its place", { bench in
                 bench.store.keep(.init(item: "m8", hidden: 0, newest: "m9", atEnd: false, savedAt: self.clock.date), for: "a")
@@ -291,7 +296,6 @@ final class ChatFeedPlaceTests: XCTestCase {
             stop(bench)
             pages.answer(.loaded)
             XCTAssertEqual(pages.asked, 2, why)
-            guard why != "left" else { continue }
             XCTAssertEqual(bench.feed.change(from: shown(bench, from: 5, hasEarlier: true), to: shown(bench, from: 4, hasEarlier: true),
                                              at: bench.place, isOpening: false), .asUsual, why)
             pages.turn()
@@ -299,16 +303,77 @@ final class ChatFeedPlaceTests: XCTestCase {
         }
     }
 
-    func testPagesAfterThreeSecondsStopWithTheChat() throws {
-        for isOtherChat in [true, false] {
+    /// The page's rows come before its answer: with them there, only the end of the loading keeps the next page back.
+    func testPagesAfterThreeSecondsStopWhenTheFeedIsLeftOrCovered() throws {
+        for isLeft in [true, false] {
             let (bench, pages) = try loadingLate()
-            let place = ChatReadingPlace(key: isOtherChat ? "b" : "a", store: bench.store)
             _ = bench.feed.change(from: shown(bench, from: 5, hasEarlier: true),
-                                  to: shown(bench, key: place.key, from: 5, hasEarlier: true, isInSight: isOtherChat),
-                                  at: place, isOpening: false)
+                                  to: shown(bench, from: 4, hasEarlier: true, isInSight: isLeft), at: bench.place, isOpening: false)
+            if isLeft { bench.feed.leave() }
             pages.answer(.loaded)
-            XCTAssertEqual(pages.asked, 2, "other chat: \(isOtherChat)")
+            XCTAssertEqual(pages.asked, 2, "left: \(isLeft)")
         }
+    }
+
+    /// The other chat loads toward a place of its own: the old chat's answer is not taken for its page's.
+    func testAnotherChatTakesNoAnswerOfTheOldOnes() throws {
+        let (bench, pages) = try loadingLate()
+        let other = ChatReadingPlace(key: "b", store: bench.store)
+        bench.store.keep(old, for: "b")
+        XCTAssertEqual(bench.feed.change(from: shown(bench, from: 5, hasEarlier: true), to: shown(bench, key: "b", from: 5, hasEarlier: true),
+                                         at: other, isOpening: false), .end)
+        pages.waitForPage(3)
+        _ = bench.feed.change(from: shown(bench, key: "b", from: 5, hasEarlier: true), to: shown(bench, key: "b", from: 4, hasEarlier: true),
+                              at: other, isOpening: false)
+        pages.answerOldest(.loaded)
+        XCTAssertEqual(pages.asked, 3, "its own page has not answered")
+        pages.answer(.loaded)
+        XCTAssertEqual(pages.asked, 4, "now it has")
+    }
+
+    // MARK: - A page asked for and given up in the same update
+
+    func testAPageGivenUpBeforeItIsSentIsNotAskedFor() throws {
+        let covered: (Bench) -> Void = { bench in
+            _ = bench.feed.change(from: self.shown(bench, from: 5, hasEarlier: true),
+                                  to: self.shown(bench, from: 5, hasEarlier: true, isInSight: false), at: bench.place, isOpening: false)
+        }
+        let ends: [(String, (Bench) -> Void)] = [
+            ("scrolled", { $0.feed.reader(.scrolled) }),
+            ("typed", { $0.feed.reader(.typed) }),
+            ("left", { $0.feed.leave() }),
+            ("covered", covered)
+        ]
+        for (why, end) in ends {
+            let (bench, pages) = try askingAtOnce()
+            end(bench)
+            pages.turn()
+            XCTAssertEqual(pages.asked, 0, why)
+        }
+    }
+
+    /// The feed left and opened again at once: only the new opening's page goes out.
+    func testAnOpeningsUnsentPageDoesNotGoOutForTheNextOne() throws {
+        let (bench, pages) = try askingAtOnce()
+        bench.feed.leave()
+        XCTAssertEqual(bench.feed.change(from: nil, to: shown(bench, from: 5, hasEarlier: true), at: bench.place, isOpening: true), .end)
+        pages.waitForPage(1)
+        pages.turn()
+        XCTAssertEqual(pages.asked, 1)
+        _ = bench.feed.change(from: shown(bench, from: 5, hasEarlier: true), to: shown(bench, from: 4, hasEarlier: true),
+                              at: bench.place, isOpening: false)
+        pages.answer(.loaded)
+        XCTAssertEqual(pages.asked, 2, "and its loading goes on")
+    }
+
+    /// The opening asked for its first page, and nothing has run since.
+    private func askingAtOnce() throws -> (bench: Bench, pages: Pages) {
+        let bench = try bench()
+        bench.feed.leave()
+        let pages = Pages()
+        bench.feed.loadPage = { await pages.load() }
+        XCTAssertEqual(bench.feed.change(from: nil, to: shown(bench, from: 5, hasEarlier: true), at: bench.place, isOpening: true), .end)
+        return (bench, pages)
     }
 
     /// The 15 s ended while the feed was being laid out: its capture waits a moment more, the pages do not.

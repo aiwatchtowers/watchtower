@@ -382,6 +382,38 @@ final class ChatReadingPlaceLoadTests: HostedFeedTestCase {
         try assertAtPlace("m100", in: again)
     }
 
+    /// Nobody asked for these pages: the feed and the composer say nothing of one that fails.
+    func testAFailedPageOfThePlaceShowsNothing() throws {
+        for isLate in [false, true] {
+            fresh()
+            let store = try makeStore()
+            keep(20, newest: 300, in: store)
+            let first = Gate(), second = Gate()
+            client.respond { op in
+                await first.wait()
+                return Self.page(op, of: Array(1...300))
+            }
+            client.respond { _ in
+                await second.wait()
+                return .refused(code: "internal", message: "")
+            }
+            model.store.apply(.snapshot(chat(241...300, hasMore: true)))
+            let feed = try open(store)
+            land(feed)
+            if isLate { hand.advance(3.1) }
+            Task { await first.release() }
+            land(feed)
+            XCTAssertEqual(pagesAsked, 2)
+            let before = rowsInView(feed)
+            Task { await second.release() }
+            land(feed)
+            XCTAssertNil(model.notice, "late: \(isLate)")
+            try assertStill(before, in: feed, "late: \(isLate)")
+            assertAtEnd(feed)
+            close(feed)
+        }
+    }
+
     func testPagesAfterThreeSecondsStopAtThreeHundred() throws {
         let store = try makeStore()
         keep(100, newest: 500, in: store)

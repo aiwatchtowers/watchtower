@@ -22,6 +22,9 @@ package final class SessionFeedStore: ObservableObject {
     /// which an `--after` read clears). Until `retryEarlierPage()` the page
     /// is not asked for again, so a layout pass never respawns the CLI.
     @Published package private(set) var earlierPageError: String?
+    /// False while only the feed's reading place asked for that page: the pane shows no error then, and the reader's
+    /// own ask at the top reads the page again.
+    @Published package private(set) var tellsEarlierPageError = true
     /// Every subagent marker read so far, from the feed's `subagents` list and
     /// the `subagent` entries; never part of `entries` by the list.
     @Published package private(set) var subagents: [SessionFeedEntry] = []
@@ -206,6 +209,12 @@ package final class SessionFeedStore: ObservableObject {
             }
             return 0
         }
+    }
+
+    /// The pane is about to ask for the earlier page, or joins the read of it: whether a failure is shown.
+    package func tellEarlierPageError(_ tells: Bool) {
+        // The feed asks on every measurement of a short content: no publish without a change.
+        if tellsEarlierPageError != tells { tellsEarlierPageError = tells }
     }
 
     /// The owner's Retry after a failed earlier page: reads it again.

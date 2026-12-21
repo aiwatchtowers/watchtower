@@ -250,13 +250,17 @@ final class ChatFeedPlace {
         }
         let asked = opening
         Task { [weak self] in
+            // The reader may have acted, or the feed left, in the update that asked.
+            guard self?.isLoading(for: asked) == true else { return }
             let outcome = await loadPage()
             self?.paged(outcome, opening: asked)
         }
     }
 
+    private func isLoading(for asked: Int) -> Bool { asked == opening && restore?.isLoading == true }
+
     private func paged(_ outcome: ChatEarlierOutcome, opening asked: Int) {
-        guard asked == opening, restore?.isLoading == true, let shown else { return }
+        guard isLoading(for: asked), let shown else { return }
         restore?.paged(outcome)
         // The page's rows came first, with no answer to ask again on.
         if restore?.step(input(shown, at: now())) == .loadEarlier { askPage() }
