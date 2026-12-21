@@ -74,6 +74,12 @@ the `jira_accounts` table in `watchtower.db`, **not** in `config.yaml` any more
 (the `jira.cloud_id` / `site_url` keys are a frozen legacy snapshot that nothing
 reads). So copy the token files **and** the database, or nothing at all.
 
+This works only for a database that is not encrypted (Linux, or a build without the
+app's signature). The Mac app encrypts `watchtower.db` with a key that stays in that
+Mac's Keychain, so a copied file does not open elsewhere: re-connect, or move the
+whole Mac with a recovery phrase (see
+[Move Watchtower to a new Mac](guide/concepts/privacy.md#move-watchtower-to-a-new-mac)).
+
 ### 1. Jira tokens and the database
 
 ```bash

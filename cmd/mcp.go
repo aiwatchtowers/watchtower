@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -55,6 +56,13 @@ by hand for an unrelated client.
 With --browser the server is the agent browser: only the browser tools,
 for the terminal session it runs in, whose workbench it takes; 'watchtower
 browser enable --workbench N' registers it.
+
+With --targets the server is for an agent managing the owner's personal
+targets: the read tools above plus create_personal_targets,
+update_personal_target, delete_personal_target and get_action. Each change
+is only a proposal: it waits in the Inbox for the owner's Approve, and the
+server writes nothing else. 'watchtower integrate claude-code' registers it
+as watchtower-targets.
 
 --connect <service> is the Watchtower app's connect assistant: it mounts only
 that service's connect tools and works only inside a connect run the app
@@ -154,6 +162,9 @@ var (
 	// mcpFlagConnect is `--connect <service>`: the connect assistant's
 	// tools only (runMCPConnect).
 	mcpFlagConnect string
+	// mcpFlagTargets is `--targets`: the plain read tools plus the personal
+	// target proposals (mcpTargetsOptions).
+	mcpFlagTargets bool
 )
 
 func init() {
@@ -174,6 +185,7 @@ func init() {
 	mcpCmd.Flags().StringSliceVar(&mcpFlagAutomationTools, "automation-tools", nil, "--surface automation: the tools the agent() call asked for (comma-separated)")
 	mcpCmd.Flags().StringVar(&mcpFlagAgent, "agent", "", "workbench mode: the coding agent of the session ("+agentkind.Choices("|")+"); labels its comments when no terminal session names it")
 	mcpCmd.Flags().StringVar(&mcpFlagConnect, "connect", "", "connect assistant mode: only the connect tools of this service's playbooks, forwarded to the Watchtower app's connect run (never for external clients)")
+	mcpCmd.Flags().BoolVar(&mcpFlagTargets, "targets", false, "personal targets mode: the read tools plus proposals to create, change or delete the owner's personal targets, each waiting for the owner's Approve (installed by 'integrate claude-code')")
 	mcpCmd.Flags().Int64Var(&mcpFlagWorkbench, workbenchFlag, 0, "workbench mode: bind to workbench N and apply its workbench tools directly (installed by 'integrate claude-code --workbench N')")
 }
 
@@ -193,13 +205,14 @@ func mcpTurnBinding(chatMode bool, turn, turnFile string) (string, func() string
 	return "", chat.TurnFileReader(turnFile), nil
 }
 
-// mcpModeOptions sets up project mode, chat mode (the write-tool registry) or
-// dev mode (the read-only fence) on the opened database.
+// mcpModeOptions sets up project mode, chat mode (the write-tool registry),
+// targets mode (the personal target proposals) or dev mode (the read-only
+// fence) on the opened database.
 func mcpModeOptions(cfg *config.Config, database *db.DB, turn string, turnFunc func() string) ([]internalmcp.ServerOption, error) {
 	if err := checkMCPModeFlags(); err != nil {
 		return nil, err
 	}
-	if mcpFlagWorkbench == 0 && !mcpFlagChat {
+	if mcpFlagWorkbench == 0 && !mcpFlagChat && !mcpFlagTargets {
 		// The MCP surface is read-only; enforce it at the connection level so even
 		// a buggy handler cannot write. Must run after Open (migrations need writes).
 		if err := database.SetReadOnly(); err != nil {
@@ -207,13 +220,16 @@ func mcpModeOptions(cfg *config.Config, database *db.DB, turn string, turnFunc f
 		}
 		return nil, nil
 	}
-	// Both writable modes record owner-facing rows (a proposal, a board
+	// The writable modes record owner-facing rows (a proposal, a board
 	// write); give them the owner-click lock budget.
 	if err := database.SetBusyTimeout(ownerWriteBusyTimeout); err != nil {
 		return nil, err
 	}
 	if mcpFlagWorkbench != 0 {
 		return mcpWorkbenchOptions(cfg, database, mcpFlagWorkbench)
+	}
+	if mcpFlagTargets {
+		return mcpTargetsOptions(cfg, database)
 	}
 	// Chat mode: the connection stays writable ONLY so the registry can
 	// record proposals (agent_actions) — the tools themselves still never
@@ -234,6 +250,9 @@ func checkChatWorkbenchFlag(id int64) error {
 }
 
 func checkMCPModeFlags() error {
+	if err := checkMCPTargetsFlags(); err != nil {
+		return err
+	}
 	if mcpFlagChatProject != 0 && !mcpFlagChat {
 		return errors.New("--chat-project requires --chat")
 	}
@@ -272,6 +291,93 @@ func checkMCPAutomationFlags() error {
 		return errors.New("--automation-run and --automation-tools require --chat --surface automation")
 	}
 	return nil
+}
+
+// checkMCPTargetsFlags refuses every mode flag next to --targets: the mode
+// binds itself (mcpTargetsBinding) and takes no chat, workbench or
+// automation binding. --connect refuses it on its own (checkMCPConnectFlags).
+func checkMCPTargetsFlags() error {
+	if !mcpFlagTargets {
+		return nil
+	}
+	var others []string
+	for _, f := range []struct {
+		name string
+		set  bool
+	}{
+		{"--chat", mcpFlagChat},
+		{"--" + workbenchFlag, mcpFlagWorkbench != 0},
+		{"--surface", mcpFlagSurface != "main"},
+		{"--conversation", mcpFlagConversation != 0},
+		{"--turn", mcpFlagTurn != ""},
+		{"--turn-file", mcpFlagTurnFile != ""},
+		{"--context-type", mcpFlagContextType != ""},
+		{"--context-id", mcpFlagContextID != ""},
+		{"--chat-project", mcpFlagChatProject != 0},
+		{"--" + chatWorkbenchFlag, mcpFlagChatWorkbench != 0},
+		{"--chat-browser", mcpFlagChatBrowser},
+		{"--agent", mcpFlagAgent != ""},
+		{"--automation-run", mcpFlagAutomationRun != 0},
+		{"--automation-tools", mcpFlagAutomationTools != nil},
+		{"--automation-ready-file", mcpFlagAutomationReadyFile != ""},
+	} {
+		if f.set {
+			others = append(others, f.name)
+		}
+	}
+	if len(others) > 0 {
+		return fmt.Errorf("--targets runs alone: drop %s", strings.Join(others, ", "))
+	}
+	return nil
+}
+
+// targetsContextType is the context of every `mcp --targets` proposal; its
+// context id is the server's connection id (mcpTargetsBinding).
+const targetsContextType = tools.TargetsContextType
+
+// mcpTargetsOptions is `watchtower mcp --targets` (spec
+// 2026-12-20-personal-target-hierarchy, ask #1308): the connection stays
+// writable ONLY so the registry can record agent_actions proposals of the
+// three personal target tools, which are AlwaysAsk — every change waits for
+// the owner's Approve and the tools write no target on propose. It mounts
+// exactly the plain surface's read tools, those three tools and get_action
+// (tools.TargetsModeTool); the registry's other tools are never listed nor
+// callable.
+func mcpTargetsOptions(cfg *config.Config, database *db.DB) ([]internalmcp.ServerOption, error) {
+	binding, err := mcpTargetsBinding()
+	if err != nil {
+		return nil, err
+	}
+	return []internalmcp.ServerOption{
+		internalmcp.WithRegistry(buildToolRegistry(cfg, database), binding),
+		// Asked per tool at mount time: the memory and skill tools join the
+		// registry inside NewServer, after these options are built.
+		internalmcp.WithToolFilter(tools.TargetsModeTool),
+	}, nil
+}
+
+// mcpTargetsBinding binds one `mcp --targets` process: the targets surface,
+// no conversation, and a random connection id as the context id, so the
+// Inbox groups one agent's proposals under one Approve all (ask #1311). A
+// restarted agent is a new process and so a new group. The MCP client's name
+// is filled per call from the connection's `initialize`.
+func mcpTargetsBinding() (tools.Binding, error) {
+	id, err := newConnectionID()
+	if err != nil {
+		return tools.Binding{}, fmt.Errorf("making the --targets connection id: %w", err)
+	}
+	return tools.Binding{Surface: tools.TargetsSurface, ContextType: targetsContextType, ContextID: id}, nil
+}
+
+// newConnectionID is a random (version 4) UUID.
+func newConnectionID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
 }
 
 // mcpChatOptions is `watchtower mcp --chat`: the write-tool registry bound to
@@ -365,6 +471,11 @@ func mcpChatBinding(turn string, turnFunc func() string) (tools.Binding, error) 
 		// Only the automations executor binds a run (Binding.AutomationRunID);
 		// a chat must not record rows that read as a run's proposals.
 		return tools.Binding{}, fmt.Errorf("--context-type %s is reserved for automation runs", tools.AutomationContextType)
+	}
+	if mcpFlagContextType == tools.TargetsContextType {
+		// Only `mcp --targets` binds it (mcpTargetsBinding): a chat's rows
+		// under it would read as one agent's Approve all group (AGENT-08).
+		return tools.Binding{}, fmt.Errorf("--context-type %s is reserved for `watchtower mcp --targets`", tools.TargetsContextType)
 	}
 	b := tools.Binding{
 		Surface: mcpFlagSurface, ConversationID: mcpFlagConversation, TurnID: turn, TurnIDFunc: turnFunc,

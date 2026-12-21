@@ -364,6 +364,7 @@ package final class ActionStripViewModel {
         settleWatchmanRoute()
         keepListFilterShown(feed)
         dropLeftThreadFolds(feed)
+        dropSettledApproveAll(feed)
         autoSelect()
     }
 
@@ -422,6 +423,8 @@ package final class ActionStripViewModel {
     /// Swift write), the path their AUTO-09 / reply-policy tests pin; any
     /// other press fails with the daemon's sentence.
     @ObservationIgnored package private(set) var towerWrites: InboxTowerWrites?
+    /// Approve all's presses under way and outcomes shown, per agent group (`ActionStripViewModel+Approvals`).
+    package internal(set) var approveAllState = ApproveAllState()
 
     /// Writes the Inbox through the tower from now on, the approvals'
     /// decisions included (`AgentActionFeed.towerDecide`).
@@ -2008,11 +2011,6 @@ package final class ActionStripViewModel {
         } else {
             lastError = Self.proposalNotListed(id)
         }
-    }
-
-    /// The notice of a waiting button whose approval card the list does not show.
-    nonisolated static func proposalNotListed(_ id: Int64) -> String {
-        "The approval for this task (#\(id)) isn't in the Inbox list yet."
     }
 
     /// A CLI refusal's own text (stderr's last line, `InboxFoldersCLI.lastLine`,
