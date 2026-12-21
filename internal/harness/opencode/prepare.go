@@ -62,8 +62,15 @@ func (module) PrepareSession(ctx context.Context, s harness.PrepareInput) ([]str
 	defer cancel()
 	lock := filepath.Join(dir, lockName)
 	if info, lerr := os.Lstat(lock); lerr == nil && info.Mode()&fs.ModeSymlink != 0 {
-		_ = os.Remove(lock) // never ours; LockFile refuses one that stays
+		_ = os.Remove(lock) // never ours
 	}
+	// The lock file is made here without following a link, so the shared
+	// LockFile below opens our own file, never one a link names.
+	lf, err := os.OpenFile(lock, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("opencode session: the launch lock: %w", errClean(err))
+	}
+	_ = lf.Close()
 	unlock, err := fsutil.LockFile(lockCtx, lock)
 	if err != nil {
 		return nil, fmt.Errorf("opencode session: waiting for another launch of it: %w", errClean(err))

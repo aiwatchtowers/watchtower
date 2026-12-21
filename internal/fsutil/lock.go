@@ -21,7 +21,7 @@ const lockPollInterval = 25 * time.Millisecond
 // place on unlock: deleting it would let a waiter lock an unlinked inode while
 // a newcomer locks a fresh one.
 func LockFile(ctx context.Context, path string) (func(), error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("opening lock file: %w", err)
 	}
@@ -51,7 +51,7 @@ func LockFile(ctx context.Context, path string) (func(), error) {
 // reports ok=false, with no error, when another holder has it. The lock file
 // is left in place on unlock, for the reason LockFile gives.
 func TryLockFile(path string) (unlock func(), ok bool, err error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, false, fmt.Errorf("opening lock file: %w", err)
 	}

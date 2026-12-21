@@ -122,8 +122,15 @@ func removeSessionDir(ctx context.Context, d *db.DB, root *os.Root, dir string, 
 	name := strconv.FormatInt(row, 10)
 	lock := filepath.Join(name, "prepare.lock")
 	if info, err := root.Lstat(lock); err == nil && info.Mode()&fs.ModeSymlink != 0 {
-		_ = root.Remove(lock) // no launch holds a link; TryLockFile refuses one that stays
+		_ = root.Remove(lock) // no launch holds a link
 	}
+	// Made here without following a link, so the shared TryLockFile below
+	// opens our own file, never one a link names.
+	f, err := root.OpenFile(lock, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return false, fmt.Errorf("the lock of session %d: %w", row, err)
+	}
+	_ = f.Close()
 	unlock, ok, err := fsutil.TryLockFile(filepath.Join(dir, lock))
 	if err != nil || !ok {
 		return false, err
