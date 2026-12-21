@@ -229,6 +229,22 @@ final class BrowserBoundaryGrantTests: XCTestCase {
         XCTAssertEqual(page.instance.closed?.code, .crashed)
     }
 
+    /// An address on the network that the page asks for stays closed, before a crash and in
+    /// the page that is loaded again.
+    func testCrashDoesNotOpenTheNetwork() async throws {
+        try await open()
+        try await page.show("/start", "<img src='http://192.0.2.1/img'><img src='/seen'>")
+        let seen = { self.page.proxy.requests.filter { $0 == "GET allowed.example.com/seen" }.count }
+        await eventually("its images are asked for") { seen() == 1 }
+        page.assertNotContacted("192.0.2.1")
+        let view = page.view
+        view.navigationDelegate?.webViewWebContentProcessDidTerminate?(view)
+        await eventually("they are asked for again") { seen() == 2 }
+        await page.shown(allowed + "/start")
+        try await page.settle()
+        page.assertNotContacted("192.0.2.1")
+    }
+
     /// The old view is nobody's: its crash is not the new one's.
     func testCrashOfAReplacedViewCountsForNothing() async throws {
         try await open()

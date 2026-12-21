@@ -270,6 +270,24 @@ final class BrowserBoundarySigninTests: XCTestCase {
 
     // MARK: - A WebKit that cannot end a page
 
+    /// What a script left in the page could watch the sign-in: where the page cannot be
+    /// ended, none opens, and the page stays.
+    func testNoSigninOpensOverAScriptThatCannotBeEnded() async throws {
+        let page = try await make(endPage: NSSelectorFromString("_notThere"))
+        try await page.show("/start", "<script>var old = 1</script>")
+        let boundary = try page.boundary
+        boundary.scriptEnds(boundary.scriptBegins())
+        XCTAssertTrue(boundary.scriptRan)
+        let answer = try await page.command("login_open", ["host": BoundaryFixture.allowed, "ref": "ask:1"])
+        XCTAssertEqual(answer.error?.code, .failed)
+        XCTAssertEqual(answer.error?.message, "this macOS does not let Watchtower close the page before a sign-in")
+        XCTAssertNil(page.instance.signin)
+        XCTAssertFalse(boundary.ownerMayRoam)
+        let old = try await page.text("typeof old + location.pathname")
+        XCTAssertEqual(old, "number/start")
+        XCTAssertEqual(count("allowed.example.com/start", page), 1)
+    }
+
     /// What could not be closed again does not open: by address, click, sign-in or Back.
     func testNoForeignPageOpensWithoutTheWayToEndIt() async throws {
         for keepsPages in [false, true] {
