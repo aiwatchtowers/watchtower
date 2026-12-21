@@ -423,9 +423,24 @@ final class FakeHostedRelayTests: XCTestCase {
             XCTAssertEqual(try errorCode(relay, phone, op), .accountDeleted, "\(op)")
         }
         XCTAssertEqual(try errorCode(relay, phone, deleteAccount), .accountDeleted, "a repeat in the open session")
-        relay.loseDeletionFlag()
-        XCTAssertNil(try errorCode(relay, phone, deleteAccount), "the phone's flag was not written")
+    }
+
+    /// Worker `ops.ts` `deleteAccount`: the account commits, then the phone is marked. A failure between the two
+    /// answers an internal error; the repeat reaches the account again, answers `Ok` and marks the phone.
+    func testDeletionWhoseFlagFailedAnswersOkOnTheRepeat() async throws {
+        let (relay, _, phone) = try await pairedWorld()
+        relay.failDeletionFlag()
+
+        XCTAssertEqual(try errorCode(relay, phone, deleteAccount), .unspecified, "committed, not confirmed")
+        XCTAssertEqual(try errorCode(relay, phone, getState), .notFound, "the account is gone")
+        XCTAssertNil(try challengeCode(relay, phone, .login), "the phone is not marked yet")
+        XCTAssertNil(try errorCode(relay, phone, deleteAccount), "the repeat marks it")
+        XCTAssertEqual(try errorCode(relay, phone, deleteAccount), .accountDeleted)
         XCTAssertEqual(try errorCode(relay, phone, getState), .accountDeleted)
+        XCTAssertEqual(try challengeCode(relay, phone, .login), .accountDeleted)
+
+        let other = try await onboard(relay, .phone, seed: 3)
+        XCTAssertNil(try errorCode(relay, other, deleteAccount), "the fault is one-shot")
     }
 
     /// The Macs keep their slots and see an account that does not pay; the stand cannot revive it.

@@ -95,23 +95,33 @@ extension FakeHostedRelay {
     /// README "Deleting an account": a phone deletes its own account; `FORBIDDEN` for a Mac, a hub and the probe
     /// account (here a phone exempt from attestation), with nothing changed. A paying account lapses now, so its Macs
     /// get `ENTITLEMENT_EXPIRED` and keep their slots with "not paying"; pairings, vouches and the
-    /// push token go. A repeat reaches this only under `loseDeletionFlag` and answers `Ok`.
+    /// push token go. A repeat reaches this only while the phone is unmarked (`failDeletionFlag`): it answers `Ok` and
+    /// marks it.
     private func deleteAccount(_ session: Session) throws -> Relay_V1_Response {
         let id = try requirePhone(session)
         if case .enforce(let exempt) = state.attestMode, exempt.contains(session.deviceID) { throw RelayFailure.forbidden }
-        guard let account = state.accounts[id], account.deletedAt == nil else { return Self.okResponse() }
+        guard let account = state.accounts[id], account.deletedAt == nil else {
+            state.faults.unmarked.remove(session.deviceID)
+            return Self.okResponse()
+        }
         if account.paying { applyEntitlement(.expired, until: now, to: id) }
         state.accounts[id]?.pairings = [:]
         state.accounts[id]?.vouches = [:]
         state.accounts[id]?.deletedAt = now
         state.pushPhones.remove(session.deviceID)
+        if state.faults.deletionFlagFails {
+            state.faults.deletionFlagFails = false
+            state.faults.unmarked.insert(session.deviceID)
+            throw RelayFailure(.unspecified, "internal error")
+        }
         return Self.okResponse()
     }
 
     /// Whether the relay remembers the deletion of this phone's account. After 35 days it forgets the phone and the
     /// account: the login challenge is then `UNAUTHENTICATED` and the same key registers a new account.
     func accountDeleted(_ phoneID: String) -> Bool {
-        guard let id = accountOfPhone(phoneID), let deletedAt = state.accounts[id]?.deletedAt else { return false }
+        guard let id = accountOfPhone(phoneID), let deletedAt = state.accounts[id]?.deletedAt,
+              !state.faults.unmarked.contains(phoneID) else { return false }
         if now < deletedAt.addingTimeInterval(RelayTTL.deletedPhone) { return true }
         state.devices[phoneID] = nil
         state.accounts[id] = nil
@@ -119,9 +129,12 @@ extension FakeHostedRelay {
     }
 
     /// Every op of a session that outlived its account is `ACCOUNT_DELETED` (Worker `refuseDeleted`), a repeat of
-    /// `delete_account` too unless `loseDeletionFlag` is set.
+    /// `delete_account` too. An unmarked phone (`failDeletionFlag`) gets `NOT_FOUND`, except for `delete_account`.
     func refuseDeleted(_ op: Relay_V1_Request.OneOf_Op, _ session: Session) throws {
-        if case .deleteAccount = op, state.faults.deletionFlagLost { return }
+        if state.faults.unmarked.contains(session.deviceID) {
+            if case .deleteAccount = op { return }
+            throw RelayFailure.notFound
+        }
         if accountDeleted(session.deviceID) { throw RelayFailure.accountDeleted }
     }
 

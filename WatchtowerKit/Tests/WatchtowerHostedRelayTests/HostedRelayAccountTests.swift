@@ -604,6 +604,19 @@ final class HostedRelayAccountTests: HostedRelayScenarioCase {
         await assertRelayError(.server(code: .accountDeleted, retryAfter: nil)) { try await again.account.deleteAccount() }
     }
 
+    /// The account committed but the phone's own flag failed: the error is not a success, the repeat is `Ok`, and a
+    /// call after that is `ACCOUNT_DELETED`.
+    func testDeleteAccountErrorThenOkThenAccountDeleted() async throws {
+        let phone = try await registered(seed: 82)
+        try relay.failDeletionFlag()
+
+        await assertRelayError(.server(code: .unspecified, retryAfter: nil)) { try await phone.account.deleteAccount() }
+        try await phone.account.deleteAccount()
+        await assertRelayError(.server(code: .accountDeleted, retryAfter: nil)) { try await phone.account.deleteAccount() }
+
+        XCTAssertEqual(deletes(), 3)
+    }
+
     func testDeleteAccountOfflineFails() async throws {
         let phone = try await registered(seed: 76)
         try relay.crash()

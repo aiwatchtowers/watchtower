@@ -215,7 +215,7 @@ Phases 3–4 wire them to screens. No case carries a token, a key or an envelope
 - HTTP, socket and blob seams;
 - faults (`FakeHostedRelay+Faults.swift`): failed ops, refused dials, deploy, displace, crash (also after a given op), restart, no pongs, a silent subscribe, expired sessions;
 - accounts, entitlements and pairing;
-- `delete_account`: the phone's register, login and ops answer `ACCOUNT_DELETED` for 35 days (a repeat in the open session too; `Ok` only under the fault `loseDeletionFlag`), its socket closes with 4403, its Macs keep their slots with "not paying";
+- `delete_account`: the phone's register, login and ops answer `ACCOUNT_DELETED` for 35 days (a repeat in the open session too; under the fault `failDeletionFlag` the first call commits and answers `UNSPECIFIED`, the phone's other ops answer `NOT_FOUND`, and the repeat answers `Ok`), its socket closes with 4403, its Macs keep their slots with "not paying";
 - App Attest in `enforce` mode.
 
 It does not model:

@@ -314,7 +314,7 @@ final class KeychainRelayIdentityTests: XCTestCase {
     /// key outlives the account id: without it the next launch makes a new key, which the relay does not know, and the
     /// dead account id would stay.
     func testWipeKeepsMarkerWhenAnItemFails() throws {
-        for (index, failing) in items.dropLast().enumerated() {
+        for (index, failing) in items.enumerated() {
             let backend = RecordingRelayKeychain()
             let identity = try fullIdentity(backend, account: UUID().uuidString)
             let key = backend.item("relay.auth", group: group)
@@ -327,6 +327,14 @@ final class KeychainRelayIdentityTests: XCTestCase {
                 XCTAssertEqual(backend.item("relay.auth", group: group), key, "\(failing): the account id without its key")
             }
             XCTAssertEqual(try identity.deletionMarker(), marker, failing)
+            if failing == "relay.deletePending" {
+                // Only the marker is left: the next launch finishes the wipe before anything makes a key.
+                let next = KeychainRelayIdentity(backend: backend, group: group)
+                XCTAssertNil(try next.existingSigner())
+                XCTAssertEqual(stored(backend), [failing], "no key made")
+                try next.wipe()
+                XCTAssertEqual(stored(backend), [])
+            }
 
             try identity.wipe()
             XCTAssertEqual(stored(backend), [], failing)

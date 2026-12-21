@@ -22,8 +22,10 @@ extension FakeHostedRelay {
         var withoutRecordsInline = false
         /// Devices over their traffic budget: their events carry no records.
         var trafficOver: Set<String> = []
-        /// Deletions commit without the phone's own deleted flag.
-        var deletionFlagLost = false
+        /// The next `delete_account` commits in the account and fails to mark the phone.
+        var deletionFlagFails = false
+        /// Phones whose account is deleted but which are not marked yet.
+        var unmarked: Set<String> = []
     }
 
     /// Off: the relay before `ZoneChanged.records`. `HelloOk` names no capability and an event carries only the
@@ -39,10 +41,12 @@ extension FakeHostedRelay {
         }
     }
 
-    /// On: `delete_account` commits in the account but the phone's own flag is not written, so a repeat reaches the
-    /// account and answers `Ok` instead of `ACCOUNT_DELETED`. Every other op answers as after any deletion.
-    public func loseDeletionFlag(_ lost: Bool = true) {
-        locked { state.faults.deletionFlagLost = lost }
+    /// The next `delete_account` commits in the account, fails to mark the phone and answers `UNSPECIFIED` (Worker
+    /// `ops.ts` `deleteAccount`: an internal error between the two). Until a repeat marks it, the phone logs in, its
+    /// socket stays open and its other ops answer `NOT_FOUND` (here every op; in the Worker those that reach the
+    /// account). The repeat answers `Ok`; after that `ACCOUNT_DELETED`.
+    public func failDeletionFlag() {
+        locked { state.faults.deletionFlagFails = true }
     }
 
     /// The next `times` calls of `op` (the oneof case name: `save`, `createUpload`,
