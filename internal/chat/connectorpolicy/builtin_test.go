@@ -40,7 +40,7 @@ func newBuiltinHome(t *testing.T) builtinHome {
 
 func (h builtinHome) policy(cwd string, rules ...db.ChatToolRule) Policy {
 	return Policy{Builtin: &BuiltinContext{
-		Cwd: cwd, OwnWorkDir: h.work, WorkbenchFolder: h.repo, Rules: rules,
+		ConversationID: 1, Cwd: cwd, OwnWorkDir: h.work, WorkbenchFolder: h.repo, Rules: rules,
 		Home: h.home, Secrets: chatsandbox.ExpandSecrets([]string{h.home}),
 	}}
 }

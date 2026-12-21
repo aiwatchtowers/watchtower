@@ -149,6 +149,28 @@ func TestBuildToolRegistry_PinsWriteToolsReadToolsAndSurfaces(t *testing.T) {
 		surfaceToolNames(reg, tools.AutomationEditorSurface), surfaceToolNames(reg, tools.SurfaceInboxTuning)} {
 		assert.False(t, m["apply_track_action"], "apply_track_action is offered to no model")
 	}
+	pinTargetsSurface(t, reg)
+}
+
+// pinTargetsSurface pins the personal target tools (spec
+// 2026-12-20-personal-target-hierarchy): the targets surface — mounted only
+// by `watchtower mcp --targets` — carries exactly these three writes, each
+// AlwaysAsk with no trust level, and no other surface offers them.
+func pinTargetsSurface(t *testing.T, reg *tools.Registry) {
+	t.Helper()
+	personal := []string{"create_personal_targets", "update_personal_target", "delete_personal_target"}
+	assert.ElementsMatch(t, personal, surfaceNamesOf(reg, tools.TargetsSurface, tools.AccessWrite),
+		"no other write tool on the targets surface")
+	for _, name := range personal {
+		tool, ok := reg.Get(name)
+		require.True(t, ok, "%s missing", name)
+		assert.Equal(t, []string{tools.TargetsSurface}, tool.Surfaces, name)
+		assert.True(t, tool.AlwaysAsk, "%s always waits for the owner's Approve", name)
+		assert.Empty(t, tools.TrustSurfaces(tool), "%s keeps no trust level", name)
+		for _, rt := range tools.ReadTools() {
+			assert.NotEqual(t, name, rt.Name, "dev-mode MCP never mounts %s (DEV-01)", name)
+		}
+	}
 }
 
 // pinAuthoringTools pins draft_automation and save_automation (Automations P3,
@@ -301,7 +323,7 @@ func surfaceToolNames(reg *tools.Registry, surface string) map[string]bool {
 func pinProjectSurface(t *testing.T, reg *tools.Registry, main, target, reaction map[string]bool) map[string]bool {
 	t.Helper()
 	// The workbench surface (`mcp --workbench N`, DEV-06): exactly the workbench
-	// tools, the Slack pair and the surface-less read tools — no other write
+	// tools, the Slack pair, browser_request and the surface-less read tools — no other write
 	// tool, nothing External but the propose-only Slack send — and no
 	// workbench tool leaks onto another surface.
 	workbenchTools := []string{
@@ -310,7 +332,6 @@ func pinProjectSurface(t *testing.T, reg *tools.Registry, main, target, reaction
 		"ask_owner", "get_ask", "get_review", "get_spec_review", "list_asks", "withdraw_ask", "finish_session", "record_decision", "set_session_target",
 		"annotate_changes", "reply_review_comment", "answer_review_question", "send_to_session",
 		"start_session", "list_sessions", "suggest_workbench_folder", "set_cache_folder", "claim",
-		"workbench_guide",
 		// The agent bus (spec 2026-12-13 §4.2).
 		"post_to_channel", "read_channel",
 		// The tuning session's tools (spec 2026-11-28 §2.1).
@@ -326,7 +347,7 @@ func pinProjectSurface(t *testing.T, reg *tools.Registry, main, target, reaction
 	projectOnly := []string{"finish_session", "record_decision", "set_session_target", "annotate_changes", "send_to_session", "claim",
 		"start_session", "answer_review_question", "post_to_channel", "read_channel", "get_agent_report", "list_agent_sessions", "get_agent_session",
 		"get_llm_usage", "list_prompts", "get_prompt", "list_skills", "get_skill", "get_agent_instructions",
-		"list_coach_proposals", "propose_tuning_edit", "set_cache_folder", "workbench_guide"}
+		"list_coach_proposals", "propose_tuning_edit", "set_cache_folder"}
 	project := surfaceToolNames(reg, "project")
 	for _, p := range workbenchTools {
 		assert.True(t, project[p], "%s missing on the project surface", p)
@@ -360,7 +381,19 @@ func pinProjectSurface(t *testing.T, reg *tools.Registry, main, target, reaction
 	for _, rt := range tools.ReadTools() {
 		assert.NotEqual(t, "get_writing_style", rt.Name, "dev-mode MCP is unchanged (DEV-01)")
 	}
-	assert.Len(t, project, len(workbenchTools)+len(slackTools)+len(tools.ReadTools()), "nothing else on the project surface")
+	// The agent browser's request (#3215, owner decision ask #2760): a read that
+	// files the owner's question and waits, on no chat but a Claude one
+	// (TestBrowserRequestListedForClaudeChatsOnly).
+	browserTools := []string{"browser_request"}
+	for _, b := range browserTools {
+		assert.True(t, project[b], "%s missing on the project surface", b)
+		assert.False(t, main[b] || target[b] || reaction[b], "%s is on the project surface only", b)
+		tool, ok := reg.Get(b)
+		require.True(t, ok, b)
+		assert.Equal(t, tools.AccessRead, tool.Access, b)
+		assert.Equal(t, []string{tools.WorkbenchSurface}, tool.Surfaces, b)
+	}
+	assert.Len(t, project, len(workbenchTools)+len(slackTools)+len(browserTools)+len(tools.ReadTools()), "nothing else on the project surface")
 	for _, tool := range reg.List("project") {
 		if tool.Name == "send_slack_message" {
 			assert.True(t, tool.External, "a Slack send leaves the machine (AGENT-03)")

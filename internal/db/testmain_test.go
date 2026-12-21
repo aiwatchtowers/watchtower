@@ -20,6 +20,9 @@ import (
 // full migration (~15 s under -race on CI). A test about migrating a fresh
 // file opens it with openMigratingFresh instead.
 func TestMain(m *testing.M) {
+	if path := os.Getenv(lockProbeEnv); path != "" {
+		os.Exit(runLockProbe(path))
+	}
 	if err := InitTestFileTemplate(); err != nil {
 		fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
 		os.Exit(1)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/dop251/goja"
@@ -52,6 +53,21 @@ type Env struct {
 	// (nil = neither: a dry run, a test env). The sandbox's clock reads
 	// through it.
 	Replay *Replay
+	// AOHHost: the run runs on the always-on host (HostLease.AOH at its
+	// claim); an mcp() call to a connection not signed in there ends it
+	// connection_unavailable (Task 21).
+	AOHHost bool
+	// unavailable is the connection whose mcp() call ended the run
+	// InterruptConnectionUnavailable (the first such call wins). Atomic: the
+	// script's goroutine sets it, the executor reads it in outcome — also
+	// while an abandoned script may still be running.
+	unavailable atomic.Pointer[unavailableConn]
+	// beforeEffect is the executor's barrier before an External effect
+	// (Binding.BeforeEffect, Task 20); nil outside a journalled run.
+	beforeEffect func(context.Context, int64) error
+	// effectFence is Binding.Fence of the same run (Task 20); nil with
+	// beforeEffect.
+	effectFence func() error
 	// capturePrompt and stopAtModelCalls are a capture dry run's
 	// (DryRunOptions.CapturePrompts, StopAtModelCalls); unset otherwise.
 	capturePrompt    func(primitive, prompt string)
@@ -68,6 +84,8 @@ func (e *Env) Binding() tools.Binding {
 		b.AutomationRunID = e.Run.ID
 	}
 	b.ConversationID = e.ConversationID
+	b.BeforeEffect = e.beforeEffect
+	b.Fence = e.effectFence
 	switch {
 	case e.Automation != nil:
 		b.WorkbenchID = e.Automation.ProjectID
@@ -358,10 +376,18 @@ func validSDKPath(path string) bool {
 // output_id, action, value, data and card {title, link}. Builtin is a slot
 // run's input (event_json's "builtin"), which the script reads as
 // builtin.input, not on trigger.
+//
+// RunID is the run's id in this host's database, the key built-ins and
+// primitives read their own run by (track.scan, reaction.compose).
+// OriginRunID is the run's id on the host that queued it
+// (AutomationRun.OriginRunID; 0 = RunID): the script's trigger.run_id, the
+// same on either host, so a value derived from it replays alike after the
+// run moves (AUTO-08 across hosts, Task 21).
 type TriggerInfo struct {
 	Builtin      BuiltinInput
 	Kind         string
 	RunID        int64
+	OriginRunID  int64
 	ScheduledFor *time.Time
 	CatchUp      bool
 	Button       string
@@ -371,9 +397,17 @@ type TriggerInfo struct {
 	Reply        map[string]any
 }
 
+// scriptRunID is trigger.run_id: OriginRunID, or RunID when unset.
+func (t TriggerInfo) scriptRunID() int64 {
+	if t.OriginRunID != 0 {
+		return t.OriginRunID
+	}
+	return t.RunID
+}
+
 func (t TriggerInfo) jsObject() map[string]any {
 	m := map[string]any{
-		"kind": t.Kind, "run_id": t.RunID, "catch_up": t.CatchUp, "truncated": t.Truncated, "dry_run": t.DryRun,
+		"kind": t.Kind, "run_id": t.scriptRunID(), "catch_up": t.CatchUp, "truncated": t.Truncated, "dry_run": t.DryRun,
 	}
 	if t.ScheduledFor != nil {
 		m["scheduled_for"] = t.ScheduledFor.Format(time.RFC3339)

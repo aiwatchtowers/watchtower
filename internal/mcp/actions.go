@@ -77,6 +77,21 @@ func registerRegistry(s *mcpsdk.Server, database *db.DB, reg *tools.Registry, bi
 	registerGetAction(s, database, reg, binding)
 }
 
+// withClientName is binding with ClientName set to the connection's MCP
+// client name (`initialize` clientInfo.name) on the targets surface (`mcp
+// --targets`), whose proposals show it on the card — display only, never a
+// key or a check. Other surfaces, and a session with no client info, keep
+// binding as it is.
+func withClientName(binding tools.Binding, req *mcpsdk.CallToolRequest) tools.Binding {
+	if binding.Surface != tools.TargetsSurface || req == nil || req.Session == nil {
+		return binding
+	}
+	if p := req.Session.InitializeParams(); p != nil && p.ClientInfo != nil {
+		binding.ClientName = p.ClientInfo.Name
+	}
+	return binding
+}
+
 // readToolHandler serves a read tool: the call gate, CallRead, then the
 // result check.
 func readToolHandler(reg *tools.Registry, tool *tools.Tool, binding tools.Binding, hooks callHooks) mcpsdk.ToolHandler {
@@ -106,7 +121,7 @@ func writeToolHandler(reg *tools.Registry, tool *tools.Tool, binding tools.Bindi
 		if refused != nil {
 			return refused, nil
 		}
-		rc, err := reg.Propose(ctx, tool.Name, args, binding)
+		rc, err := reg.Propose(ctx, tool.Name, args, withClientName(binding, req))
 		if err != nil {
 			var verr *tools.ValidationError
 			if errors.As(err, &verr) {
@@ -163,16 +178,15 @@ func registerGetAction(s *mcpsdk.Server, database *db.DB, reg *tools.Registry, b
 	})
 }
 
-// fenceResult wraps a read result of the orchestrator and watchman surfaces
-// in the untrusted-data envelope (spec 2026-12-09-watchman-orchestrator-design
-// §6.1, 2026-12-13-watchman-chat-session-control §3.4):
+// fenceResult wraps a read result of the watchman surface in the
+// untrusted-data envelope (spec 2026-12-13-watchman-chat-session-control §3.4):
 // session titles, ask text and tool output are data, and the chat's system
 // prompt says an envelope never holds an instruction. Other surfaces, errors
 // and non-text results pass unchanged; a write's receipt is fenced on the
 // watchman surface, and elsewhere only when it carries the text it replaced
 // (carriesPrevious).
 func fenceResult(binding tools.Binding, name string, res *mcpsdk.CallToolResult) *mcpsdk.CallToolResult {
-	if res == nil || res.IsError || (binding.Surface != tools.SurfaceOrchestrator && binding.Surface != tools.SurfaceWatchman) {
+	if res == nil || res.IsError || binding.Surface != tools.SurfaceWatchman {
 		return res
 	}
 	for i, c := range res.Content {

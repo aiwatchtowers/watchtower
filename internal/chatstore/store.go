@@ -111,6 +111,7 @@ type Store struct {
 	checkinKey string
 	// expectReply: a Watchman Retry's reply (WithExpectReply).
 	expectReply int64
+	writer      func() bool
 
 	mu     sync.Mutex
 	titled map[int64]bool
@@ -182,6 +183,14 @@ func WithTurnForm(form TurnForm, from int64) Option {
 // rerun of the slot reuses the trigger's turn id and adds a new reply under
 // that row, never a second trigger (CheckinTrigger's refusals).
 func WithCheckin(key string) Option { return func(s *Store) { s.checkinKey = key } }
+
+// WithWriter is the always-on hub's writer lease probe (nil: always held);
+// it is asked inside the prefix's write transaction, so it must not touch
+// the database (the daemon's LeaseHolder, not AutomationsWriter). Without
+// the lease a knowledge prefix's idea is not inserted here — the holder
+// picks its id — but queued as an owner action (db.SaveChatIdea,
+// internal/aoh/actions); the turn's IdeaID is then 0.
+func WithWriter(writer func() bool) Option { return func(s *Store) { s.writer = writer } }
 
 // New returns the store of one lease owner (the hub and its id).
 func New(d *db.DB, owner db.ChatLeaseOwner, ownerID string, opts ...Option) *Store {
@@ -333,7 +342,7 @@ func (s *Store) Start(ctx context.Context, r StartRequest) (Started, error) {
 	}
 	createdAt := seconds(now)
 	in := startInput{r: r, conv: conv, all: all, byID: byID, quoted: quoted, composed: composed}
-	pl, err := prepareTx(tx, in, &st)
+	pl, err := prepareTx(ctx, tx, in, &st)
 	if err != nil {
 		return Started{}, err
 	}
@@ -398,10 +407,10 @@ type turnPlan struct {
 
 // prepareTx is a start's per-mode step: it checks the named message and
 // fills the plan and st's reused owner row and attachments.
-func prepareTx(tx *sql.Tx, in startInput, st *Started) (turnPlan, error) {
+func prepareTx(ctx context.Context, tx *sql.Tx, in startInput, st *Started) (turnPlan, error) {
 	switch in.r.Mode {
 	case ModeSend, ModeContinue:
-		return prepareSendTx(tx, in, st)
+		return prepareSendTx(ctx, tx, in, st)
 	case ModeRegenerate, ModeRetry:
 		return prepareRegenerateTx(tx, in, st)
 	default: // ModeEdit (validateStart refused every other mode)
@@ -412,7 +421,7 @@ func prepareTx(tx *sql.Tx, in startInput, st *Started) (turnPlan, error) {
 // prepareSendTx: a send (or a continue, after its check) on the active
 // branch's tip; its owner text is the composer's, the comments' or
 // ContinueText.
-func prepareSendTx(tx *sql.Tx, in startInput, st *Started) (turnPlan, error) {
+func prepareSendTx(ctx context.Context, tx *sql.Tx, in startInput, st *Started) (turnPlan, error) {
 	r := in.r
 	var pl turnPlan
 	path := activePath(in.all, in.conv.leaf)
@@ -435,7 +444,7 @@ func prepareSendTx(tx *sql.Tx, in startInput, st *Started) (turnPlan, error) {
 	case r.Mode == ModeContinue:
 		pl.userText, pl.titleText = ContinueText, ContinueText
 	case len(r.ArtifactCommentIDs) > 0:
-		msg, err := artifactCommentsTextTx(tx, r.ConversationID, r.ArtifactCommentIDs)
+		msg, err := artifactCommentsTextTx(ctx, tx, r.ConversationID, r.ArtifactCommentIDs)
 		if err != nil {
 			return pl, err
 		}

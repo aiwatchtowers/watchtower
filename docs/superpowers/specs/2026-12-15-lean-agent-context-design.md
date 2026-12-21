@@ -1,6 +1,8 @@
 # Lean agent context: a short workbench skill core and the guide on demand
 
-**Target:** #3123. **Status:** draft for the owner's review.
+**Target:** #3123. **Status:** approved (ask #2677); delivery changed on 2026-12-21 (ask #2736).
+
+> **Superseded in part (ask #2736).** While this work was on its umbrella, main shipped its own on-demand mechanism: `load_skill` with `section` (#3174, `2026-12-17-workbench-skill-on-demand-design.md`). The owner chose to keep one mechanism: this spec's short core, delivered through main's. So the `workbench_guide` tool, the `internal/workbenchguide` package and the `topic:<name>` analytics target below were not shipped; the topics are sections of `internal/devpack/workbenchguide/watchtower-workbench.md`, and the pack is v32. The core budget (14,000 characters), the hard rules in the core, the shorter tool descriptions and the schema guard stand as written. What shipped is described under "Lean core" in `docs/features/workbench.md`.
 
 ## Why
 

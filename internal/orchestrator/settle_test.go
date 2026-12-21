@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -89,125 +88,6 @@ func TestOrchestratorSettle_SettledOnlyWhenTurnGone(t *testing.T) {
 	assert.Equal(t, "failed", fx.action(id).Status)
 }
 
-// TestOrchestratorSettle_RunningConfirmIsNotSettled: a Confirm applying with
-// no turn holds the apply lock, so the sweep leaves its row, and the row
-// ends applied.
-func TestOrchestratorSettle_RunningConfirmIsNotSettled(t *testing.T) {
-	fx := newToolFx(t)
-	fx.setSetting("auto_merge", "off")
-	rc, err := fx.call("set_watchman_setting", map[string]any{"key": "auto_merge", "value": "umbrella"})
-	require.NoError(t, err)
-	require.Equal(t, "pending", rc.Status)
-	ok, err := fx.reg.Approve(context.Background(), rc.ActionID, nil)
-	require.NoError(t, err)
-	require.True(t, ok)
-
-	inside, release := make(chan struct{}), make(chan struct{})
-	faultAt = func(step string) error {
-		if step == "undo.insert" {
-			close(inside)
-			<-release
-		}
-		return nil
-	}
-	t.Cleanup(func() { faultAt = nil })
-	done := make(chan error, 1)
-	go func() {
-		_, err := fx.reg.Apply(context.Background(), rc.ActionID)
-		done <- err
-	}()
-	<-inside
-	// The daemon's sweep is another process: its own handle.
-	sweeper, err := db.Open(fx.file)
-	require.NoError(t, err)
-	defer sweeper.Close()
-	var status string
-	require.NoError(t, sweeper.QueryRow(`SELECT status FROM agent_actions WHERE id = ?`, rc.ActionID).Scan(&status))
-	assert.Equal(t, "executing", status)
-	n, err := SettleInterrupted(context.Background(), sweeper, filepath.Dir(fx.file))
-	require.NoError(t, err)
-	assert.Zero(t, n)
-	close(release)
-	require.NoError(t, <-done)
-	assert.Equal(t, "applied", fx.action(rc.ActionID).Status)
-	assert.Equal(t, "umbrella", fx.setting("auto_merge"))
-}
-
-// TestOrchestratorSettle_InterruptedStartShowsSessions: an interrupted start
-// names the sessions of its target started since it was asked.
-func TestOrchestratorSettle_InterruptedStartShowsSessions(t *testing.T) {
-	fx := newToolFx(t)
-	target := newTarget(t, fx.d, fx.wb, "feature/billing", "todo")
-	other := newTarget(t, fx.d, fx.wb, "acme-web", "todo")
-	before := newSession(t, fx.d, fx.wb, "old", target)
-	_, err := fx.d.Exec(`UPDATE terminal_sessions SET created_at = '2026-12-10T08:00:00Z' WHERE id = ?`, before)
-	require.NoError(t, err)
-	id := fx.executing(fx.conv, "start_project_session", fmt.Sprintf(`{"target_id":%d}`, target))
-	first, err := AfterInterrupted(context.Background(), fx.d, *fx.action(id))
-	require.NoError(t, err)
-	assert.Equal(t, "No session started since", first)
-
-	s := newSession(t, fx.d, fx.wb, "billing", target)
-	newSession(t, fx.d, fx.wb, "web", other)
-	n, err := SettleInterrupted(context.Background(), fx.d, filepath.Dir(fx.file))
-	require.NoError(t, err)
-	require.Equal(t, 1, n)
-	entries, err := Feed(context.Background(), fx.d, fx.wb, time.Time{})
-	require.NoError(t, err)
-	var line string
-	for _, e := range entries {
-		if e.Action != nil && e.Action.ActionID == id {
-			line = e.Action.Interrupted
-		}
-	}
-	assert.Equal(t, fmt.Sprintf("Started since: #%d", s), line)
-}
-
-// TestOrchestratorSettle_InterruptedFirstGoalKeepsTheFeed: a set_goal
-// interrupted on a target that never had a goal reads "no goal"; it does
-// not hide the feed.
-func TestOrchestratorSettle_InterruptedFirstGoalKeepsTheFeed(t *testing.T) {
-	fx := newToolFx(t)
-	target := newTarget(t, fx.d, fx.wb, "feature/billing", "todo")
-	id := fx.executing(fx.conv, "set_goal", fmt.Sprintf(`{"target_id":%d}`, target))
-	n, err := SettleInterrupted(context.Background(), fx.d, filepath.Dir(fx.file))
-	require.NoError(t, err)
-	require.Equal(t, 1, n)
-	entries, err := Feed(context.Background(), fx.d, fx.wb, time.Time{})
-	require.NoError(t, err)
-	var line string
-	for _, e := range entries {
-		if e.Action != nil && e.Action.ActionID == id {
-			line = e.Action.Interrupted
-		}
-	}
-	assert.Equal(t, fmt.Sprintf("#%d's goal now: no goal — change it in the target's goal", target), line)
-}
-
-// TestOrchestratorSettle_InterruptedRestartShowsSessions: an interrupted
-// restart_session names the old session's state and the sessions started
-// on its target since, so asking again does not start a second agent in
-// the same worktree unseen.
-func TestOrchestratorSettle_InterruptedRestartShowsSessions(t *testing.T) {
-	fx := newToolFx(t)
-	target := newTarget(t, fx.d, fx.wb, "feature/billing", "in_progress")
-	old := newSession(t, fx.d, fx.wb, "billing", target)
-	id := fx.executing(fx.conv, "restart_session", fmt.Sprintf(`{"session_id":%d}`, old))
-	// The source session in the same second as the action is not "since".
-	_, err := fx.d.Exec(`UPDATE terminal_sessions SET created_at = (SELECT created_at FROM agent_actions WHERE id = ?) WHERE id = ?`, id, old)
-	require.NoError(t, err)
-	line, err := AfterInterrupted(context.Background(), fx.d, *fx.action(id))
-	require.NoError(t, err)
-	// A restart stops the launch without finishing the session: whether it
-	// stopped is not known from the database, and the line says so.
-	assert.Equal(t, fmt.Sprintf("whether #%d was stopped is not known; no session started on #%d since", old, target), line)
-
-	s := newSession(t, fx.d, fx.wb, "billing again", target)
-	line, err = AfterInterrupted(context.Background(), fx.d, *fx.action(id))
-	require.NoError(t, err)
-	assert.Equal(t, fmt.Sprintf("whether #%d was stopped is not known; started on #%d since: #%d", old, target, s), line)
-}
-
 // TestOrchestratorSettle_RefusesNoConversationOrRelativeDir: no lock file
 // is made for conversation 0 or under the working directory.
 func TestOrchestratorSettle_RefusesNoConversationOrRelativeDir(t *testing.T) {
@@ -247,8 +127,6 @@ func TestSettle_WatchmanGoalRowsFailed(t *testing.T) {
 	old := newSession(t, fx.d, fx.wb, "billing", target)
 	conv := fx.conv + 50
 	id := fx.goalExecuting(conv, target, "restart_session", fmt.Sprintf(`{"session_id":%d}`, old))
-	_, err := fx.d.Exec(`UPDATE terminal_sessions SET created_at = (SELECT created_at FROM agent_actions WHERE id = ?) WHERE id = ?`, id, old)
-	require.NoError(t, err)
 	closing := fx.goalExecuting(conv, target, "close_session", fmt.Sprintf(`{"session_id":%d}`, old))
 	line := fx.goalExecuting(conv, target, "watchman_agent_line", `{"text":"keep going"}`)
 
@@ -275,17 +153,6 @@ func TestSettle_WatchmanGoalRowsFailed(t *testing.T) {
 	var queued int
 	require.NoError(t, fx.d.QueryRow(`SELECT COUNT(*) FROM session_messages`).Scan(&queued))
 	assert.Zero(t, queued, "nothing typed twice: the settle queues nothing")
-
-	after, err := AfterInterrupted(ctx, fx.d, *fx.action(id))
-	require.NoError(t, err)
-	assert.Equal(t, fmt.Sprintf("whether #%d was stopped is not known; no session started on #%d since", old, target), after)
-	wb, err := actionWorkbench(ctx, fx.d, *fx.action(id))
-	require.NoError(t, err)
-	assert.Equal(t, fx.wb, wb, "the workbench is read through the target")
-	require.NoError(t, fx.d.DeleteTarget(int(target)))
-	wb, err = actionWorkbench(ctx, fx.d, *fx.action(id))
-	require.NoError(t, err)
-	assert.Zero(t, wb, "a deleted target has none")
 }
 
 // TestSettle_NextTurnSettlesWatchmanGoal: the next goal chat turn settles

@@ -193,10 +193,10 @@ func TestAllTablesExist(t *testing.T) {
 		"watchman_workbenches", "watchman_precedents", "watchman_cursors", "watchman_profile", "watchman_backtests", "watchman_backtest_rows", "watchman_skipped_keys", "watchman_arming", "watchman_items", "watchman_gaps", "watchman_extra_limits", "watchman_instructions", "watchman_stalls", "watchman_relevance", "watchman_starts", "watchman_project_settings",
 		"watchman_goals", "watchman_criteria", "watchman_criterion_events", "watchman_takebacks", "watchman_cleared_goals",
 		"orchestrator_now", "orchestrator_undo", "orchestrator_turns", "orchestrator_answers",
-		"browser_grants", "browser_sign_ins", "browser_logins", "browser_audit",
+		"browser_grants", "browser_sign_ins", "browser_logins", "browser_audit", "agent_browser_settings",
 		"ext_sources", "ext_documents", "ext_comments", "ext_users",
 		"doc_links", "ext_link_state",
-		"chat_conversations", "chat_messages", "chat_turn_steps", "chat_attachments",
+		"chat_conversations", "chat_messages", "chat_turn_steps", "chat_turn_helpers", "chat_turn_helper_events", "chat_attachments",
 		"chat_artifacts", "chat_projects", "chat_project_sources", "chat_fts", "chat_title_fts",
 		"chat_artifact_comments", "chat_knowledge_artifacts", "media_state", "media_items",
 		"automation_draft_cache", "pending_transcripts", "chat_queued_drafts",
@@ -213,8 +213,11 @@ func TestAllTablesExist(t *testing.T) {
 		"linear_issue_history", "linear_cycles", "linear_projects", "linear_relations", "linear_user_map",
 		"plan_usage_samples", "plan_usage_status", "history_backfill",
 		"automation_tool_grants", "linear_workflow_states", "linear_labels", "builtin_migrations",
-		"db_maintenance", "account_purges", "spec_reviews", "spec_review_marks", "spec_review_questions", "spec_review_thread_findings", "learn_seen", "coach_proposals", "prompt_additions", "skill_pack_overlays", "llm_calls",
+		"db_maintenance", "account_purges", "spec_reviews", "spec_review_marks", "spec_review_questions", "spec_review_thread_findings", "learn_seen", "coach_proposals", "prompt_additions", "skill_pack_overlays", "llm_calls", "llm_daily",
 		"inbox_folders", "inbox_folder_state", "inbox_folder_routes", "tower_requests",
+		"handback_log", "handback_applying", "handback_applied", "handback_account_map", "handback_row_order",
+		"handback_ship_state", "handback_batches", "handback_batch_rows", "handback_skipped", "handback_apply_skipped", "handback_ship_saving", "handback_ship_replace", "handback_watermarks", "handback_account_stall", "handback_account_seen", "handback_batch_directory", "handback_host_secret", "owner_actions", "handback_action_outbox",
+		"handback_purge_generation", "handback_purge_pending", "handback_map_rekey", "handback_purge_relay", "handback_purge_peer",
 	}
 
 	for _, table := range expectedTables {

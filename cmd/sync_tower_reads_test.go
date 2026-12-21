@@ -42,7 +42,7 @@ func TestDaemonTower_FeedAnswersWhileTheDaemonPoolHoldsAWrite(t *testing.T) {
 	if reads == nil {
 		t.Fatalf("no read handle on a file database: %s", logs.String())
 	}
-	tw := newDaemonTower(t.TempDir(), database, reads, true, commands.Deps{}, logger)
+	tw := newDaemonTower(t.TempDir(), database, reads, true, commands.Deps{}, nil, logger)
 
 	tx, err := database.Begin() // the pool's one connection, and the write lock
 	if err != nil {
@@ -93,7 +93,7 @@ func TestDaemonTower_ReadHandleFailureFallsBackToThePool(t *testing.T) {
 	if !strings.Contains(logs.String(), "tower: reads share the daemon's pool") {
 		t.Fatalf("log = %q", logs.String())
 	}
-	tw := newDaemonTower(t.TempDir(), database, nil, true, commands.Deps{}, logger)
+	tw := newDaemonTower(t.TempDir(), database, nil, true, commands.Deps{}, nil, logger)
 	r := tw.Call(context.Background(), api.Request{V: api.EnvelopeVersion, ID: "f1", Command: "inbox.feed", Params: json.RawMessage(`{}`)},
 		tower.Origin{Transport: "socket"})
 	if r.Status != api.StatusOK {

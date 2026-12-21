@@ -89,12 +89,6 @@ var (
 // observe and fail it.
 var workbenchRemoveInstall = func(context.Context, *config.Config, *db.Workbench) error { return nil }
 
-// workbenchRemoveDeletedBrowser is the browser step of a workbench delete
-// for one of its folders (removeWorkbenchBrowser with wholeWorkbench), the
-// sibling of workbenchRemoveInstall: integrate.go's init points it at the
-// real one; a package var so tests stand in for it.
-var workbenchRemoveDeletedBrowser = func(context.Context, *config.Config, *db.Workbench) error { return nil }
-
 func init() {
 	workbenchCreateCmd.Flags().StringVar(&workbenchCreateFlagFolder, "folder", "", "workbench folder (required; symlinks are resolved)")
 	workbenchCreateCmd.Flags().StringVar(&workbenchCreateFlagName, "name", "", "workbench name (default: the folder's base name)")
@@ -537,7 +531,6 @@ func runWorkbenchDelete(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", n)
 	}
 	rerr := removeFolderInstalls(cmd.Context(), cmd.ErrOrStderr(), cfg, folders, p)
-	rerr = errors.Join(rerr, removeDeletedWorkbenchBrowser(cmd.Context(), cmd.ErrOrStderr(), cfg, folders, p))
 	// A file or directory linked outside the folder is never written through
 	// (PROJ-04), so what Watchtower put there stays: name it and what to
 	// remove by hand (PROJ-02's exception, ask #118).
@@ -557,8 +550,8 @@ func runWorkbenchDelete(cmd *cobra.Command, args []string) error {
 	if werr := chat.RemoveFreeChatWorkDirs(database, chats); werr != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: removing the workbench's chat folders failed: %v (the workbench is deleted anyway)\n", werr)
 	}
-	// Their attached files go too: the console chat and the goal chats of
-	// its targets among them (#3014 F3).
+	// Their attached files go too: the goal chats of its targets among them
+	// (#3014 F3), and a console chat left from before #3058.
 	removeChatFolders(cfg, chats, cmd.ErrOrStderr())
 	// The rows are gone; the target images' stored copies go next (PROJ-02).
 	// A failure leaves only files no row names — reported, never undoing the

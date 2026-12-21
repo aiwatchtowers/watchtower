@@ -55,8 +55,8 @@ type EmbeddedTurn struct {
 // transaction, the owner row (nil ownerText: none) and the reply's empty
 // `partial` row recording provider ("" = NULL). ErrConversationGone when the
 // conversation does not exist, ErrNotEmbedded (nothing written) when it is a
-// main chat, ErrConsoleNeedsCompose when it is a project console chat (its
-// turns start through BeginOrchestratorTurn only).
+// main chat, ErrConsoleRetired (nothing written) when it is an old project
+// console chat.
 func (s *Store) BeginEmbedded(ctx context.Context, conv int64, ownerText *string, turnID, provider string) (*EmbeddedTurn, error) {
 	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, nil, nil)
 }
@@ -72,20 +72,17 @@ func (s *Store) BeginEmbeddedWithFiles(ctx context.Context, conv int64, ownerTex
 	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, nil, attachmentIDs)
 }
 
-// BeginOrchestratorTurn is BeginEmbedded for a project console chat (`ai
-// query --compose orchestrator`): the owner row's turn key is recorded with
-// the turn's access in the same transaction (spec 2026-12-09 §6.6). A Retry
-// (nil ownerText) records a key of the turn it reruns instead, never with
-// its own access: retryReply is the reply it retries (`--expect-reply`,
-// checked to be the newest under the turn lock; 0 = not given), see
-// copyRetriedTurnTx. A Retry with no keyed turn to anchor to records none,
-// and its tools do not mount. A Watchman goal chat's turn is keyed too (its
-// tools' write gate reads the key), but its Retry and regenerate record
-// their own access (keyGoalRerunTx); BeginEmbedded still starts one with no
-// key, whose session tools then only read.
+// BeginOrchestratorTurn is BeginEmbedded for a Watchman goal chat (`ai
+// query --compose watchman_goal`): the owner row's turn key is recorded with
+// the turn's access in the same transaction (spec 2026-12-09 §6.6); its
+// tools' write gate reads the key. A Retry and a regenerate record their own
+// access too (keyGoalRerunTx), rerunning the chat's newest owner message; the
+// reply a Retry names (`--expect-reply`) is checked by the compose under the
+// turn lock. BeginEmbedded still starts one with no key, whose session tools
+// then only read.
 func (s *Store) BeginOrchestratorTurn(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
-	access db.OrchestratorTurnAccess, retryReply int64) (*EmbeddedTurn, error) {
-	return s.BeginOrchestratorTurnWithFiles(ctx, conv, ownerText, turnID, provider, access, retryReply, nil)
+	access db.OrchestratorTurnAccess) (*EmbeddedTurn, error) {
+	return s.BeginOrchestratorTurnWithFiles(ctx, conv, ownerText, turnID, provider, access, nil)
 }
 
 // BeginOrchestratorTurnWithFiles is BeginOrchestratorTurn for a keyed turn
@@ -94,18 +91,17 @@ func (s *Store) BeginOrchestratorTurn(ctx context.Context, conv int64, ownerText
 // (ErrInvalid) and resends the files of the owner message whose turn it
 // reruns; only a Watchman chat takes them (ErrNotAttachable).
 func (s *Store) BeginOrchestratorTurnWithFiles(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
-	access db.OrchestratorTurnAccess, retryReply int64, attachmentIDs []int64) (*EmbeddedTurn, error) {
-	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, &consoleTurn{access: access, retryReply: retryReply}, attachmentIDs)
+	access db.OrchestratorTurnAccess, attachmentIDs []int64) (*EmbeddedTurn, error) {
+	return s.beginEmbedded(ctx, conv, ownerText, turnID, provider, &consoleTurn{access: access}, attachmentIDs)
 }
 
-// consoleTurn is a console chat turn's key material: the access of a new
-// owner turn, or the reply a Retry reruns.
+// consoleTurn is a goal chat turn's key material: the access its turn key
+// records.
 type consoleTurn struct {
-	access     db.OrchestratorTurnAccess
-	retryReply int64
+	access db.OrchestratorTurnAccess
 }
 
-// orchestratorTurnTime is a console turn key's created_at
+// orchestratorTurnTime is a goal chat turn key's created_at
 // (WithOrchestratorTurnTime), else the Store's clock.
 func (s *Store) orchestratorTurnTime() time.Time {
 	if !s.turnAt.IsZero() {
@@ -114,18 +110,18 @@ func (s *Store) orchestratorTurnTime() time.Time {
 	return s.now()
 }
 
-// ErrConsoleNeedsCompose refuses a turn written into a project console chat
-// other than through BeginOrchestratorTurn: an owner row with no turn key
-// would be replayed as the owner's words.
-var ErrConsoleNeedsCompose = errors.New("a project console chat's turns start only through `ai query --compose orchestrator`")
-
 // ErrNotAttachable refuses files for a turn of a chat that takes none: only
 // a Watchman chat's turns send files (TakesFiles; #3001, #3014).
 var ErrNotAttachable = errors.New("this chat takes no files")
 
+// ErrConsoleRetired refuses any new turn in a project console chat: the
+// console went in #3058; its old chats stay readable, but an owner row
+// written there would start a turn nothing composes.
+var ErrConsoleRetired = errors.New("the project console was removed (#3058); talk to Watchman in a session's goal chat")
+
 // ErrNotConsole refuses BeginOrchestratorTurn on a chat other than a
-// project console or a Watchman goal chat.
-var ErrNotConsole = errors.New("not a project console chat")
+// Watchman goal chat (the project console went in #3058).
+var ErrNotConsole = errors.New("not a Watchman goal chat")
 
 func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string, turnID, provider string,
 	ct *consoleTurn, attachmentIDs []int64) (*EmbeddedTurn, error) {
@@ -145,7 +141,10 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 	if err != nil {
 		return nil, err
 	}
-	console, goal := contextType == db.OrchestratorContextType, contextType == db.WatchmanGoalContextType
+	if contextType == db.OrchestratorContextType {
+		return nil, ErrConsoleRetired
+	}
+	goal := contextType == db.WatchmanGoalContextType
 	takesFiles := TakesFiles(contextType)
 	if len(attachmentIDs) > 0 && !takesFiles {
 		return nil, ErrNotAttachable
@@ -162,10 +161,7 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 	if err != nil {
 		return nil, err
 	}
-	switch {
-	case console && ct == nil:
-		return nil, ErrConsoleNeedsCompose
-	case ct != nil && !console && !goal:
+	if ct != nil && !goal {
 		return nil, ErrNotConsole
 	}
 	form := s.form
@@ -193,7 +189,7 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 	// prompt still held the deleted history.
 	var target formTarget
 	if form != (TurnForm{}) {
-		if target, err = formTargetTx(ctx, tx, conv, form, console); err != nil {
+		if target, err = formTargetTx(ctx, tx, conv, form); err != nil {
 			return nil, err
 		}
 		if s.formFrom != 0 && s.formFrom != target.from {
@@ -225,12 +221,12 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 		}
 		replyParent = &trigger
 	case ownerText != nil:
-		if err := s.writeOwnerRowTx(tx, et, *ownerText, newTurn{form: form, target: target, ct: ct, console: console, now: now},
+		if err := s.writeOwnerRowTx(tx, et, *ownerText, newTurn{form: form, target: target, ct: ct, now: now},
 			attachmentIDs, files); err != nil {
 			return nil, err
 		}
-	case goal || console:
-		if replyParent, err = s.rerunOwnerTx(ctx, tx, et, newTurn{form: form, target: target, ct: ct, console: console, goal: goal}); err != nil {
+	case goal:
+		if replyParent, err = s.rerunOwnerTx(ctx, tx, et, newTurn{form: form, target: target, ct: ct}); err != nil {
 			return nil, err
 		}
 	}
@@ -266,13 +262,12 @@ func (s *Store) beginEmbedded(ctx context.Context, conv int64, ownerText *string
 }
 
 // newTurn is what beginEmbedded settled before its writes: the turn's form
-// and its checked target, the console turn and the chat's kind.
+// and its checked target and the keyed turn.
 type newTurn struct {
-	form          TurnForm
-	target        formTarget
-	ct            *consoleTurn
-	console, goal bool
-	now           float64
+	form   TurnForm
+	target formTarget
+	ct     *consoleTurn
+	now    float64
 }
 
 // writeOwnerRowTx writes a turn's owner row (text, its files) into et.
@@ -321,8 +316,8 @@ func (s *Store) writeOwnerRowTx(tx *sql.Tx, et *EmbeddedTurn, ownerText string, 
 			return ErrEditEmpty
 		}
 	}
-	// A keyed turn records its key with its access: the console's, and a
-	// Watchman goal chat's (spec 2026-12-13-watchman-chat-session-control
+	// A keyed turn records its key with its access: a Watchman goal
+	// chat's (spec 2026-12-13-watchman-chat-session-control
 	// §4), whose session tools read it the same way.
 	if ct != nil {
 		if err := db.InsertOrchestratorTurnTx(tx, turnID, conv, et.OwnerID, ct.access, s.orchestratorTurnTime()); err != nil {
@@ -332,35 +327,26 @@ func (s *Store) writeOwnerRowTx(tx *sql.Tx, et *EmbeddedTurn, ownerText string, 
 	return nil
 }
 
-// rerunOwnerTx is a Retry's or a regenerate's rerun owner: its files go into
-// et, and the reply's parent it answers (nil = the leaf).
+// rerunOwnerTx is a Watchman goal chat Retry's or regenerate's rerun owner:
+// its files go into et, and the reply's parent it answers (nil = the leaf).
 func (s *Store) rerunOwnerTx(ctx context.Context, tx *sql.Tx, et *EmbeddedTurn, t newTurn) (*int64, error) {
-	conv, turnID, form, target, console, goal, ct := et.conv, et.turnID, t.form, t.target, t.console, t.goal, t.ct
+	conv, turnID, form, target, ct := et.conv, et.turnID, t.form, t.target, t.ct
 	var replyParent *int64
 	var err error
 	// A Retry resends the files of the owner message it reruns: the
-	// goal chat's newest reply's owner, the console turn's own; a
-	// regenerate the owner of the reply it replaces. Its reply hangs
-	// under that owner, a sibling of the reply it reruns.
+	// goal chat's newest reply's owner; a regenerate the owner of the
+	// reply it replaces. Its reply hangs under that owner, a sibling of
+	// the reply it reruns.
 	var owner int64
-	switch {
-	case form.RegenerateOf != 0:
+	if form.RegenerateOf != 0 {
 		owner = target.owner
-		switch {
-		case console:
-			err = copyRegeneratedTurnTx(tx, conv, turnID, form.RegenerateOf, s.orchestratorTurnTime())
-		case ct != nil:
-			err = keyGoalRerunTx(tx, conv, turnID, owner, ct.access, s.orchestratorTurnTime())
-		}
-	case goal:
+	} else {
 		owner, err = goalRetryOwnerTx(ctx, tx, conv)
-		if err == nil && ct != nil {
-			// A keyed goal chat Retry runs with its own access; its files
-			// and its place in the tree stay goalRetryOwnerTx's.
-			err = keyGoalRerunTx(tx, conv, turnID, owner, ct.access, s.orchestratorTurnTime())
-		}
-	default:
-		owner, err = copyRetriedTurnTx(tx, conv, turnID, ct.retryReply, s.orchestratorTurnTime())
+	}
+	if err == nil && ct != nil {
+		// A keyed goal chat rerun runs with its own access; its files
+		// and its place in the tree stay the owner's.
+		err = keyGoalRerunTx(tx, conv, turnID, owner, ct.access, s.orchestratorTurnTime())
 	}
 	if err != nil {
 		return nil, err
@@ -384,7 +370,7 @@ func (s *Store) rerunOwnerTx(ctx context.Context, tx *sql.Tx, et *EmbeddedTurn, 
 	reply, trigger := form.RegenerateOf, owner
 	if reply == 0 {
 		reply = s.expectReply
-		if reply != 0 && goal {
+		if reply != 0 {
 			if trigger, err = replyOwnerQ(ctx, tx, conv, reply); err != nil {
 				return nil, err
 			}
@@ -411,7 +397,7 @@ func (s *Store) rerunOwnerTx(ctx context.Context, tx *sql.Tx, et *EmbeddedTurn, 
 		}
 	}
 	if s.retryWithoutText {
-		// Refused before the commit, so the copied console turn row
+		// Refused before the commit, so the rerun's turn key row
 		// rolls back. A check-in's rerun has no owner words to lose: its
 		// text is the trigger's.
 		if key == "" {
@@ -519,8 +505,7 @@ func sweepStalePendingTx(tx *sql.Tx, conv int64, cutoff float64) ([]string, erro
 }
 
 // RemoveUnreferenced removes attachment files whose last row a committed
-// transaction deleted (a Watchman turn's stale sweep, a console Clear —
-// orchestrator.CommandDeps.FilesGone); a failure leaves the file to the
+// transaction deleted (a Watchman turn's stale sweep); a failure leaves the file to the
 // chat's delete and is only logged, by class (never the path).
 func RemoveUnreferenced(paths []string) {
 	for _, p := range paths {
@@ -876,11 +861,10 @@ type formTarget struct{ parent, owner, from int64 }
 // formTargetTx checks form's message against conversation conv's active
 // path and answers where the turn's new row goes (formTarget). A message off
 // the active path, of the wrong role, a Watchman note, or (a regenerate) a
-// reply with no owner above it — in the console, also one whose turn key does
-// not name that owner — is ErrNotOnBranch; a regenerate of a reply the
+// reply with no owner above it is ErrNotOnBranch; a regenerate of a reply the
 // provider's quota stopped is ErrQuotaStopped. The compose (FormStart) and the
 // start, under the write lock, both run it.
-func formTargetTx(ctx context.Context, tx *sql.Tx, conv int64, form TurnForm, console bool) (formTarget, error) {
+func formTargetTx(ctx context.Context, tx *sql.Tx, conv int64, form TurnForm) (formTarget, error) {
 	var none formTarget
 	target, role := form.EditOf, "user"
 	if form.RegenerateOf != 0 {
@@ -911,15 +895,6 @@ func formTargetTx(ctx context.Context, tx *sql.Tx, conv int64, form TurnForm, co
 		return none, ErrNoOwner
 	}
 	t.from = t.owner
-	if console {
-		rec, named, found, err := retriedConsoleTurnTx(tx, conv, target)
-		if errors.Is(err, ErrNothingToResend) || err == nil && (!found || !named || rec.OwnerMessageID != t.owner) {
-			return none, ErrNotOnBranch
-		}
-		if err != nil {
-			return none, err
-		}
-	}
 	return t, nil
 }
 
@@ -927,7 +902,7 @@ func formTargetTx(ctx context.Context, tx *sql.Tx, conv int64, form TurnForm, co
 // the edited message's (from) files: the same stored files (path, sha256),
 // so nothing is copied on disk and the originals stay linked to the edited
 // message. A file's removal already counts every row naming its path
-// (sweepStalePendingTx, the console Clear), so it stays while either row
+// (sweepStalePendingTx), so it stays while either row
 // does.
 func inheritAttachmentsTx(tx *sql.Tx, conv, from, to int64, now float64) error {
 	if _, err := tx.Exec(`INSERT INTO chat_attachments (conversation_id, message_id, name, mime, size, path, sha256, created_at)
@@ -936,18 +911,6 @@ func inheritAttachmentsTx(tx *sql.Tx, conv, from, to int64, now float64) error {
 		return fmt.Errorf("linking the edited message's files: %w", err)
 	}
 	return nil
-}
-
-// copyRegeneratedTurnTx records a console regenerate's turn key: the
-// replaced reply's turn's, with its owner message and access, as a Retry
-// that names its reply records it (copyRetriedTurnTx). formTargetTx checked
-// that turn names the reply's owner.
-func copyRegeneratedTurnTx(tx *sql.Tx, conv int64, turnID string, reply int64, at time.Time) error {
-	rec, _, _, err := retriedConsoleTurnTx(tx, conv, reply)
-	if err != nil {
-		return err
-	}
-	return db.InsertOrchestratorTurnTx(tx, turnID, conv, rec.OwnerMessageID, rec.Access, at)
 }
 
 // keyGoalRerunTx records a keyed goal chat Retry's or regenerate's turn
@@ -1003,7 +966,7 @@ func FormStart(ctx context.Context, d *db.DB, conv int64, form TurnForm, ownerTe
 	if err := form.check(contextType, ownerText); err != nil {
 		return 0, anchor, err
 	}
-	target, err := formTargetTx(ctx, tx, conv, form, contextType == db.OrchestratorContextType)
+	target, err := formTargetTx(ctx, tx, conv, form)
 	if err != nil {
 		return 0, anchor, err
 	}
@@ -1065,67 +1028,12 @@ func ownerAttachmentsTx(tx *sql.Tx, ownerID int64) ([]chat.Attachment, error) {
 	return messageAttachmentsTx(tx, ownerID)
 }
 
-// copyRetriedTurnTx records a console Retry's turn key. A Retry that names
-// its reply (`--expect-reply`, the newest under the turn lock) reruns that
-// reply's turn and keeps its access, origin and send time included
-// (decision #62) — whatever text it sends: the owner's queued follow-ups
-// ride along (coordinator ruling, #2731 fix round 3). Without a resolvable
-// reply the turn it reruns is unknown and the Retry reads only: its key
-// anchors to the newest reply's turn with no access (codex-2 P1). It never
-// borrows another turn's grants. It answers the owner message of the turn
-// it anchored to (0 when none), whose files the Retry resends (#3014).
-func copyRetriedTurnTx(tx *sql.Tx, conv int64, turnID string, retryReply int64, at time.Time) (int64, error) {
-	if turnID == "" {
-		return 0, nil
-	}
-	rec, named, found, err := retriedConsoleTurnTx(tx, conv, retryReply)
-	if err != nil || !found {
-		return 0, err
-	}
-	access := db.OrchestratorTurnAccess{}
-	if named {
-		access = rec.Access
-	}
-	if err := db.InsertOrchestratorTurnTx(tx, turnID, conv, rec.OwnerMessageID, access, at); err != nil {
-		return 0, err
-	}
-	return rec.OwnerMessageID, nil
-}
-
-// retriedConsoleTurnTx is the console turn a Retry of reply reruns
-// (retriedTurnTx's rule) and whether reply named it; found is false when
-// there is none. A turn whose owner message is gone — the retention sweep
-// took it and kept the newer reply, re-rooted — is ErrNothingToResend:
-// there is no message left to rerun, and the Retry's reply would have no
-// parent to hang under (#3014).
-func retriedConsoleTurnTx(tx *sql.Tx, conv, reply int64) (rec db.OrchestratorTurnRecord, named, found bool, err error) {
-	of, named, err := retriedTurnTx(tx, conv, reply)
-	if err != nil || of == "" {
-		return rec, false, false, err
-	}
-	rec, found, err = db.OrchestratorTurn(tx, conv, of)
-	if err != nil || !found {
-		return rec, false, false, err
-	}
-	var kept bool
-	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM chat_messages WHERE id = ? AND conversation_id = ?)`,
-		rec.OwnerMessageID, conv).Scan(&kept); err != nil {
-		return rec, false, false, fmt.Errorf("reading the retried turn's message: %w", err)
-	}
-	if !kept {
-		return rec, false, false, ErrNothingToResend
-	}
-	return rec, named, true, nil
-}
-
 // RetryOwner is the owner message a Retry of conversation conv reruns, read
 // before its start so the turn's compose walks its replay from it (#3014
-// D3b): a goal chat's newest owner message, a console turn's own (the turn
-// retryReply names, else the newest reply's). 0 when there is none or the
-// chat is no Watchman chat; ErrNothingToResend when the console turn's owner
-// message is gone. The start resolves it again in its transaction, under the
-// same turn lock, so the two agree.
-func RetryOwner(ctx context.Context, d *db.DB, conv, retryReply int64) (int64, error) {
+// D3b): a goal chat's newest owner message. 0 when there is none or the
+// chat is no Watchman goal chat. The start resolves it again in its
+// transaction, under the same turn lock, so the two agree.
+func RetryOwner(ctx context.Context, d *db.DB, conv int64) (int64, error) {
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return 0, fmt.Errorf("reading the retried message: %w", err)
@@ -1138,63 +1046,10 @@ func RetryOwner(ctx context.Context, d *db.DB, conv, retryReply int64) (int64, e
 		}
 		return 0, err
 	}
-	switch contextType {
-	case db.WatchmanGoalContextType:
-		return goalRetryOwnerTx(ctx, tx, conv)
-	case db.OrchestratorContextType:
-		rec, _, found, err := retriedConsoleTurnTx(tx, conv, retryReply)
-		if err != nil || !found {
-			return 0, err
-		}
-		return rec.OwnerMessageID, nil
+	if contextType != db.WatchmanGoalContextType {
+		return 0, nil
 	}
-	return 0, nil
-}
-
-// RetriedTurnAccess is the access a console Retry of retryReply will record
-// (copyRetriedTurnTx's rule, read before its start commit): the named
-// reply's turn's stored access, else none (reads only).
-func RetriedTurnAccess(ctx context.Context, d *db.DB, conv, retryReply int64) (access db.OrchestratorTurnAccess, err error) {
-	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return access, fmt.Errorf("reading the retried turn: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	of, named, err := retriedTurnTx(tx, conv, retryReply)
-	if err != nil || of == "" || !named {
-		return access, err
-	}
-	rec, found, err := db.OrchestratorTurn(tx, conv, of)
-	if err != nil || !found {
-		return access, err
-	}
-	return rec.Access, nil
-}
-
-// retriedTurnTx is the turn a Retry anchors to: reply's turn when reply is
-// this chat's reply with a turn key (named), else the newest reply's turn.
-func retriedTurnTx(tx *sql.Tx, conv, reply int64) (turn string, named bool, err error) {
-	var t sql.NullString
-	if reply != 0 {
-		err = tx.QueryRow(`SELECT m.turn_id FROM chat_messages m
-			JOIN orchestrator_turns k ON k.conversation_id = m.conversation_id AND k.turn_id = m.turn_id
-			WHERE m.conversation_id = ? AND m.role = 'assistant' AND m.id = ?`, conv, reply).Scan(&t)
-		if err == nil {
-			return t.String, true, nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return "", false, fmt.Errorf("reading the retried turn: %w", err)
-		}
-	}
-	err = tx.QueryRow(`SELECT turn_id FROM chat_messages WHERE conversation_id = ? AND role = 'assistant'
-		ORDER BY id DESC LIMIT 1`, conv).Scan(&t)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, fmt.Errorf("reading the retried turn: %w", err)
-	}
-	return t.String, false, nil
+	return goalRetryOwnerTx(ctx, tx, conv)
 }
 
 // Done reports whether the turn's end is on disk.
@@ -1238,7 +1093,7 @@ func (et *EmbeddedTurn) Apply(ev chat.Event) error {
 			seq = len(et.steps) - 1
 		}
 		return et.write(func(tx *sql.Tx) error {
-			return upsertStepStartTx(tx, et.MessageID, seq, ev.ID, ev.Name, argsJSON(ev.Args), seconds(now))
+			return upsertStepStartTx(tx, et.MessageID, seq, ev.ID, ev.Name, stepArgsJSON(ev.Name, ev.Args), seconds(now))
 		})
 	case chat.EventToolEnd:
 		return et.write(func(tx *sql.Tx) error { return finishStepTx(tx, et.MessageID, ev, seconds(now)) })

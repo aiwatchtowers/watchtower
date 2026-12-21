@@ -28,6 +28,9 @@ type permissionRequest struct {
 	RequestID string
 	ToolName  string // raw CLI name: Write, Artifact, mcp__claude_ai_Claude_Docs__delete
 	ToolUseID string
+	// AgentID names the helper (a sub-agent) whose call this is; "" for the
+	// chat's own. It is for the card only: policyCall leaves it out.
+	AgentID string
 	// DisplayName is the CLI's human label ("Delete", "Write"); the protocol
 	// has no title field.
 	DisplayName string
@@ -72,6 +75,7 @@ func parseControlRequest(line []byte) (permissionRequest, bool) {
 		RequestID:      env.str("request_id"),
 		ToolName:       req.str("tool_name"),
 		ToolUseID:      req.str("tool_use_id"),
+		AgentID:        req.str("agent_id"),
 		DisplayName:    req.str("display_name"),
 		Description:    req.str("description"),
 		DecisionReason: req.str("decision_reason"),

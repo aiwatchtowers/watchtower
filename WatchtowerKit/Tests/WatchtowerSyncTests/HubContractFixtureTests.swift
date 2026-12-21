@@ -86,6 +86,11 @@ final class HubContractFixtureTests: XCTestCase {
             // #1886: background_ai is optional; an unknown value reads as nil.
             XCTAssertEqual(heartbeat.backgroundAI?.rawValue, kit["background_ai"] as? String, name)
             XCTAssertEqual(encoded["background_ai"] as? String, json["background_ai"] as? String, name)
+            // AOH Task 31: aoh_reason and aoh_link travel as the hub wrote them; absent from a hub with no link.
+            XCTAssertEqual(heartbeat.aohReason, kit["aoh_reason"] as? String, name)
+            let link = heartbeat.aohLink.map { [$0.workspaceLinkID, $0.role.rawValue, $0.hostID, $0.peerHostID] }
+            XCTAssertEqual(link, kit["aoh_link"] as? [String], name)
+            XCTAssertEqual(encoded["aoh_link"] as? NSDictionary, json["aoh_link"] as? NSDictionary, name)
             // Re-encoded, the capabilities this build knows are what the hub wrote (an unknown key is dropped).
             let knownKeys = ["recordings", "chat", "chat_reason", "inbox", "inbox_reason", "chat_actions", "inbox_tune", "builtin_always"]
             let known = (json["capabilities"] as? [String: Any])?.filter { knownKeys.contains($0.key) }
@@ -109,7 +114,7 @@ final class HubContractFixtureTests: XCTestCase {
     }
 
     /// `inbox_act`'s idempotency and grant per verb, pinned for the Go hub's dispatcher and the phone alike: the
-    /// rows are well formed, every verb is listed, and exactly approve, retry, every press and Run Now are not
+    /// rows are well formed, every verb is listed, and exactly approve, approve_all, retry, every press and Run Now are not
     /// idempotent (the hub answers outcome_unknown for those after a stop; the phone never re-sends them).
     func testInboxActIdempotency() throws {
         XCTAssertEqual(ActionKind.inboxAct.rawValue, "inbox_act")
@@ -121,11 +126,11 @@ final class HubContractFixtureTests: XCTestCase {
             let grant = try XCTUnwrap(row["grant"] as? String, verb)
             XCTAssertTrue(["", "permissions", "typing"].contains(grant), verb)
             let approval = row["approval_verb"] as? String
-            let nonIdempotent = verb == "press" || verb == "run_now" || approval == "approve" || approval == "retry"
+            let nonIdempotent = verb == "press" || verb == "run_now" || ["approve", "approve_all", "retry"].contains(approval ?? "")
             XCTAssertEqual(idempotent, !nonIdempotent, "\(verb) \(approval ?? "")")
             // ask #1349: typing for a Reply; permissions for the other owner gestures; none for the rest.
             let reply = verb == "reply_propose" || (verb == "press" && row["action_kind"] as? String == "reply")
-            let owner = verb == "press" || ["approve", "retry", "dismiss"].contains(approval ?? "")
+            let owner = verb == "press" || ["approve", "approve_all", "retry", "dismiss"].contains(approval ?? "")
                 || row["ref_verb"] as? String == "make_task"
             XCTAssertEqual(grant, reply ? "typing" : owner ? "permissions" : "", verb)
             verbs.insert(verb)

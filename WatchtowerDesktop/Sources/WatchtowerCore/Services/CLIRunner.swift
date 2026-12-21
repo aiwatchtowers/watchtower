@@ -296,6 +296,17 @@ package struct ProcessCLIRunner: CLIRunnerProtocol {
         return try await capture(args: args, environment: environment, stdin: nil, timeout: timeout)
     }
 
+    /// `capture` with the child's whole environment and `stdin` given: a
+    /// secret on stdin (`RecoveryCLIRunner`'s phrase) with the environment
+    /// the caller built. Never for a model command.
+    package func capture(
+        args: [String], environment: [String: String], stdin: Data, timeout: TimeInterval
+    ) async throws -> CLICapturedResult {
+        try CLIRunnerError.refuseModelCommand(args)
+        return try await capture(
+            args: args, environment: environment, stdin: Optional(stdin), timeout: Optional(timeout))
+    }
+
     /// The generic entries' shared path: a model command is refused before
     /// the environment is resolved or a process built.
     private func run(args: [String], stdin: Data?, timeout: TimeInterval?) async throws -> Data {

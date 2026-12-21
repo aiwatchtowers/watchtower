@@ -152,3 +152,13 @@ func RetryAfter(err error) time.Duration {
 	}
 	return time.Duration(pe.E.GetRetryAfterS()) * time.Second
 }
+
+// errRelayNow is the relay time of the error answer behind err, zero when
+// err carries none (a local refusal, a lost socket).
+func errRelayNow(err error) time.Time {
+	var pe *client.Error
+	if !errors.As(err, &pe) {
+		return time.Time{}
+	}
+	return relayTime(pe.RelayNowMs)
+}

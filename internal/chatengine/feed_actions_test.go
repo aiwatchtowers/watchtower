@@ -27,16 +27,22 @@ func feedActionRow(t *testing.T, tool, surface string, external int, errText, re
 	t.Helper()
 	d := openDB(t)
 	conv := newConversation(t, d)
+	addTurnAnswer(t, d, conv)
+	_, err := d.Exec(`INSERT INTO agent_actions (tool, external, args_json, surface, conversation_id, turn_id, status, result_json, error)
+		VALUES (?, ?, ?, ?, ?, 't1', 'applied', ?, ?)`, tool, external, argsJSON, surface, conv, resultJSON, errText)
+	require.NoError(t, err)
+	return onlyAction(t, d, conv)
+}
+
+// addTurnAnswer gives conv one assistant message of turn "t1" as its leaf.
+func addTurnAnswer(t *testing.T, d *db.DB, conv int64) {
+	t.Helper()
 	res, err := d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id)
 		VALUES (?, 'assistant', 'I propose an issue.', 1, 't1')`, conv)
 	require.NoError(t, err)
 	msg, _ := res.LastInsertId()
 	_, err = d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, msg, conv)
 	require.NoError(t, err)
-	_, err = d.Exec(`INSERT INTO agent_actions (tool, external, args_json, surface, conversation_id, turn_id, status, result_json, error)
-		VALUES (?, ?, ?, ?, ?, 't1', 'applied', ?, ?)`, tool, external, argsJSON, surface, conv, resultJSON, errText)
-	require.NoError(t, err)
-	return onlyAction(t, d, conv)
 }
 
 func onlyAction(t *testing.T, d *db.DB, conv int64) FeedAction {
@@ -95,6 +101,42 @@ func TestChatengine_FeedActionArgsCompleteFalseWhenClipped(t *testing.T) {
 	assert.False(t, big.ArgsComplete)
 	small := feedActionOf(t, 1, "", "", `{"text":"hi"}`)
 	assert.True(t, small.ArgsComplete)
+}
+
+// TestChatengine_ClippedArtifactEditCarriesNoDigest: an artifact edit is
+// approved word for word, so one the feed had to clip carries no args digest
+// (AGENT-07): a phone of any build offers no Approve on a card without one. An
+// edit that fits, and another tool's clipped args, keep theirs.
+func TestChatengine_ClippedArtifactEditCarriesNoDigest(t *testing.T) {
+	edit := func(text string) (FeedAction, string) {
+		args := `{"key":"plan","base_version":1,"edits":[{"old_text":"a","new_text":"` + text + `"}]}`
+		d := openDB(t)
+		conv := newConversation(t, d)
+		addTurnAnswer(t, d, conv)
+		_, err := d.Exec(`INSERT INTO agent_actions (tool, args_json, surface, conversation_id, turn_id, status)
+			VALUES (?, ?, 'main', ?, 't1', 'pending')`, tools.ArtifactEditTool, args, conv)
+		require.NoError(t, err)
+		return onlyAction(t, d, conv), args
+	}
+	digestOf := func(a FeedAction) any {
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal(approvalPart(a).Payload, &payload))
+		require.Contains(t, payload, "args_sha256")
+		return payload["args_sha256"]
+	}
+
+	whole, args := edit("b")
+	assert.True(t, whole.ArgsComplete)
+	assert.Equal(t, tools.ArgsSHA256(args), whole.ArgsSHA256)
+	assert.Equal(t, whole.ArgsSHA256, digestOf(whole))
+
+	clipped, _ := edit(strings.Repeat("b", tools.MaxArgsDisplay))
+	assert.False(t, clipped.ArgsComplete)
+	assert.Empty(t, clipped.ArgsSHA256)
+	assert.Empty(t, digestOf(clipped))
+
+	other := `{"text":"` + strings.Repeat("a", tools.MaxArgsDisplay) + `"}`
+	assert.Equal(t, tools.ArgsSHA256(other), feedActionOf(t, 1, "", "", other).ArgsSHA256)
 }
 
 // TestChatengine_FeedActionErrorClippedToLabel: a tool failure's error (a

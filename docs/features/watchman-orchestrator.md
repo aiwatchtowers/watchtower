@@ -1,8 +1,34 @@
-# Watchman orchestrator — the project console (#2731)
+# Watchman orchestrator — the project console (removed by #3058)
+
+The project console is gone: the Mac's **Watchman** tab, its chat, Now and undo, the six `orchestrator.*` tower commands, the `orchestrator_chat` hub slice and the phone's **Watchman** segment. Spec: `docs/superpowers/specs/2026-12-14-one-watchman-design.md` (owner approval ask #2622). Talk to Watchman in a session's goal chat ([watchman.md](watchman.md) "The goal's chat").
+
+## Where each part went
+
+| Console part | Now |
+|---|---|
+| The twin's journal | The Inbox's Watchman entry (`WatchmanJournalView`): nights, **Waiting for you**, **Decided** with OK / Correct…, scope menu and session filter. Home's **Journal ›**, a chip menu's and a session's **Journal** open it (`AppState.openWatchmanJournal(session:)`). |
+| Merge-is-yours card, Mac | Top of **Waiting for you** in that journal (`WatchmanMergeCard`, read by `WatchmanJournalQueries.ownerMerges`). Home's Watchman row adds "N merges wait for you". |
+| Merge-is-yours card, phone | Top of the workbench's **Sessions** segment, from the `orchestrator_feed` slice (`WatchmanMergeCards`); the tap is `watchman_act` `watchman.merged`. |
+| Project setup, Mac | Header **⋯ → Project Setup…** and the session view's "Project" link (`AppState.openWatchmanProjectSetup`). The strip gear and the first-run card "Two things for <name>" are gone. |
+| Project setup, phone | The workbench switcher menu's **Project Setup…** item (`ProjectSetupPage`). The toolbar gear is gone. |
+| Coach cards | Agent analytics ([agent-coach.md](agent-coach.md)). |
+| Now, project chat, Undo, Confirm | Dropped. #3048's report into the goal chat replaces Now. |
+
+## What stays
+
+- `watchman.merged`, `orchestrator_feed` (watchman and merge entries only) and `orchestrator_setup` (see [go-hub.md](go-hub.md)). `watchman_act`'s `orchestrator.undo`, `.confirm`, `.clear` and `.now_refresh` answer `unsupported`, and so does a `tune_turn` in the `orchestrator` context.
+- Old `context_type = 'orchestrator'` chats, `orchestrator_now`, `orchestrator_undo` and the 00225 seed stay in the database with no reader; workbench delete and merge still clean them. `LLMPurposeNames` keeps the `orchestrator.*` rows.
+- `ai query --compose orchestrator` refuses: "the project console was removed (#3058); talk to Watchman in a session's goal chat".
+- `WorkspacePane` decodes a saved console pane as `.board`.
+- Guards: WATCHMAN-04 and AGENT-04 / AGENT-07 were amended (`docs/inventory/{watchman,agent-actions,chat}.md`).
+
+## History
+
+The console as it was before #3058 (2026-12-12, #2731). Kept for the record; none of this code exists any more.
 
 Spec: `docs/superpowers/specs/2026-12-09-watchman-orchestrator-design.md` (approved in ask #2351). Umbrella #2729 «Вочмен v2» (`feature/watchman-v2`), beside #2730 (project settings, [watchman.md](watchman.md) "Project setup") and #2732 (the Watchman mode of a session, [watchman.md](watchman.md) "The goal's chat").
 
-## What it is
+### What it is
 
 Every workbench has a **Watchman** tab on the Mac (the header capsule is **Session | Board | Watchman**; Files left the capsule and shows only while a file is open) and a **Watchman** segment on the iPhone. The tab holds:
 
@@ -12,9 +38,7 @@ Every workbench has a **Watchman** tab on the Mac (the header capsule is **Sessi
 
 The orchestrator acts only on the owner's message, by itself, without cards, except where it would give the Watchman more freedom (a Confirm card). It has no background initiative.
 
-**Being retired (ask #2622, session #488, target #3058).** The console (the Watchman tab's chat, the phone segment, Now, the `orchestrator.*` commands) is removed in a separate change; #3014's console additions (files, branches, a model pill) are not documented as features and go with it. The goal chat ([watchman.md](watchman.md)) and `internal/orchestrator` stay. Until then the console chat is a tree like the goal chat, and its retention sweep re-roots the replies whose question it deletes, with `tail_floor` marking them roots.
-
-## Architecture
+### Architecture
 
 - **Go package `internal/orchestrator`**: the brief (`Brief`, 12 KiB, untrusted text fenced), the prompt (`SystemPrompt`), the feed and setup read models (`Feed`, `Setup`), the Now paragraph (`NowDue`, `BuildNow`, `NowRefresher`), the tool bodies (`tools*.go`), the grants of a phone turn (`access.go`), undo (`undo.go`), the sweep of interrupted calls (`settle.go`) and the tower commands (`commands.go`). It never imports the acting code of `internal/watchman` (`TestWATCHMAN06_NoActingImports`).
 - **A chat turn** is the composed `ai query` child (`--compose orchestrator`), the same route as the Inbox Tune and #2732's goal chat: one process per turn, the brief rebuilt each turn, the conversation keyed by `context_type = 'orchestrator'`, `context_id = <workbench id>` (one per workbench, unique partial index in migration 00225). `project_id` stays NULL: that column points at AI Chat projects.
@@ -27,7 +51,7 @@ The orchestrator acts only on the owner's message, by itself, without cards, exc
 - **The phone never names the tower "Mac" in a literal**: its texts take the tower's name through `TowerText` / `WatchmanTowerText` (decision #78), as other phone screens do.
 - **Open PR** on a merge-is-yours card opens `pr_url`. The hub builds it from gh's `pr.URL` when it reads the PR (`watchmanact` → `db.OwnerMergeCard.PRURL`). The Kit keeps only an http(s) URL with a host, and the button is hidden without one. The feed never reads GitHub itself.
 
-## Writers and races
+### Writers and races
 
 | Data | Writers | Who wins |
 |---|---|---|
@@ -47,7 +71,7 @@ The orchestrator acts only on the owner's message, by itself, without cards, exc
 - **Take-back undo** lives 38 s (`db.WatchmanTakebackKeep`).
 - **A setting undo carries its change** `{key, from, value}` inside its own args (`undoArgs.Setting`, filled by Watchtower, not the model). So the Confirm hash covers the change the phone shows, even after the undone row has left the record window.
 
-## Failures
+### Failures
 
 - **Process dies mid-call**: the row is left `executing`. The daemon sweep (`SettleInterrupted`) settles it as "interrupted — result unknown" only when both the turn lock and the apply lock are free. It has no Try again; the line shows the current state (for a start, the sessions started since).
 - **A held answer**: `askanswer` holds the line in the answering process, which ends with the turn. So `answer_ask` queues it as a session message, and the daemon delivers it.
@@ -57,11 +81,11 @@ The orchestrator acts only on the owner's message, by itself, without cards, exc
 - **Workbench deleted**: its rows go. **Workbenches merged**: the target keeps its chat, and the other chat moves only when the target has none.
 - **Retention**: messages and `orchestrator_turns` older than 14 days are deleted (compared with `julianday`, so a fractional-second key is never pruned before its message; survivors of a deleted parent become roots, and `chat_conversations.tail_floor` (00243) marks them roots on purpose rather than an older binary's unlinked tail); Clear keeps the action rows (shown as "Earlier actions (chat cleared)").
 
-## Contracts
+### Contracts
 
 WATCHMAN-04 (the orchestrator arms only in an owner's turn; the first hand-over turns learning on inside `HandOver`), AGENT-04 (the closed `orchestrator` set), AGENT-07 (seed-only trust, the phone's `orchestrator.confirm`, undo/clear need the signed Desktop over the socket), WATCHMAN-01's limit text, the FEAT-03 note. See `docs/inventory/{watchman,agent-actions,features}.md`.
 
-## v1 limits
+### v1 limits
 
 - On the phone the setup is read-only except who merges, who approves and the goal. Coach Accept/Decline and OK/Correct… are Mac-only: the phone shows "Decide on the Mac", or "Decide on your tower" when the tower is not a Mac.
 - A poisoned session text can still steer the chat to a wrong but in-scope write. It stays visible and one undo away (owner decision D1).

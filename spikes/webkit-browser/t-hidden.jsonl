@@ -1,0 +1,11 @@
+{"cmd":"hide"}
+{"cmd":"navigate","url":"https://the-internet.herokuapp.com/login"}
+{"cmd":"outline"}
+{"cmd":"type","ref":"o3","text":"tomsmith"}
+{"cmd":"type","ref":"o4","text":"SuperSecretPassword!"}
+{"cmd":"click","ref":"o5"}
+{"cmd":"url"}
+{"cmd":"eval","js":"const t0 = performance.now(); let n = 0; await new Promise(r => { const f = () => { n++; if (performance.now() - t0 < 1000) requestAnimationFrame(f); else r(); }; requestAnimationFrame(f); setTimeout(r, 3000); }); return {raf_per_s: n, hidden: document.hidden};"}
+{"cmd":"eval","js":"const t0 = performance.now(); await new Promise(r => setTimeout(r, 100)); return performance.now() - t0;"}
+{"cmd":"screenshot"}
+{"cmd":"events"}

@@ -168,6 +168,20 @@ final class WorkbenchesViewModel {
     func sessionTitle(_ id: Int64) -> String? {
         terminalSessions.values.lazy.flatMap { $0 }.first { $0.id == id }?.title
     }
+    /// The agent browser's panels (#3215), one per session.
+    @ObservationIgnored var browserPanels = AgentBrowserHome.panels
+    /// Takes the keyboard from a terminal that a panel is about to cover.
+    @ObservationIgnored var releaseTerminalKeyboard: @MainActor () -> Void = { TerminalHostAttachment.releaseKeyboard(in: NSApp.keyWindow) }
+    /// Each workbench's **Agent browser** switch: a write in flight outlives the screen.
+    @ObservationIgnored private var browserSwitches: [Int64: BrowserSwitchModel] = [:]
+
+    func browserSwitch(projectID: Int64) -> BrowserSwitchModel {
+        if let model = browserSwitches[projectID] { return model }
+        let model = BrowserSwitchModel(scope: .workbench(projectID), pool: dbPool, runner: cli?.runner)
+        browserSwitches[projectID] = model
+        return model
+    }
+
     /// The Analytics pane's period per workbench (7 days until picked).
     var analyticsPeriod: [Int64: AgentAnalyticsCenter.Period] = [:]
     /// The Analytics pane's agent filter per workbench (All until picked;
@@ -176,6 +190,9 @@ final class WorkbenchesViewModel {
     /// The session (its uuid) whose detail the Analytics pane shows per
     /// workbench; none = the overview.
     var analyticsSession: [Int64: String] = [:]
+    /// The workbenches whose Analytics pane shows the History screen
+    /// (**History…**, #3124); a session detail opened meanwhile wins.
+    var analyticsHistory: Set<Int64> = []
     /// The workbenches whose Analytics pane shows the tuning side panel
     /// (**Tune**, #1517); closed when analytics goes off or the workbench goes.
     var tuningOpen: Set<Int64> = []
@@ -208,6 +225,7 @@ final class WorkbenchesViewModel {
     /// detail open beside the tuning panel goes back to the overview first).
     func showAnalyticsSection(_ id: String, projectID: Int64) {
         analyticsSession[projectID] = nil
+        analyticsHistory.remove(projectID)
         analyticsScroll[projectID] = id
     }
     /// Session cleanup (board #535): the Clean Up screen, the placed
@@ -1122,39 +1140,50 @@ final class WorkbenchesViewModel {
     /// A deep link puts its pane on screen the way a panel click does. An
     /// ask's notice (`route.askID`) opens that ask the way a stack row does
     /// (`showAsk`): its session on screen and the drawer on it; an ask gone
-    /// meanwhile falls back to the notice's pane and session.
-    func reveal(_ route: WorkbenchRoute) {
+    /// meanwhile falls back to the notice's pane and session — unless a
+    /// later click in that workbench (a Project link, another row) took over
+    /// while the ask was read. Every route takes its switch ticket here, on
+    /// arrival, so of two notices the later one wins whichever finishes its
+    /// reads first. Returns the route's task when it has one, for tests.
+    @discardableResult
+    func reveal(_ route: WorkbenchRoute) -> Task<Void, Never>? {
         selectedWorkbenchID = route.projectID
+        let ticket = beginSwitch(projectID: route.projectID)
         if let askID = route.askID {
-            Task {
-                guard await !showAsk(askID, projectID: route.projectID) else { return }
-                showPane(of: route)
+            return Task {
+                guard await !showAsk(askID, projectID: route.projectID, ticket: ticket),
+                      isLatestSwitch(ticket, projectID: route.projectID) else { return }
+                await showPane(of: route, ticket: ticket)?.value
             }
-            return
         }
-        showPane(of: route)
+        return showPane(of: route, ticket: ticket)
     }
 
-    private func showPane(of route: WorkbenchRoute) {
+    /// The board, Watchman and Changes branches switch at once (each takes
+    /// its own, later ticket); a terminal one reads first and uses `ticket`.
+    private func showPane(of route: WorkbenchRoute, ticket: Int) -> Task<Void, Never>? {
         switch route.pane {
-        case .board: layout.show(.board)
-        case .watchman:
-            // A page screen (Project setup, Clean Up, Decisions) would
-            // cover the console it opens.
+        case .board:
+            // The Board itself on screen, as the header's Board tab: no sheet over it.
             closePageScreen(projectID: route.projectID)
-            layout.show(.console)
+            layout.show(.board)
+        case .watchman:
+            // The project console is gone (#3058): a stored Watchman route
+            // lands on the Board with Project setup over it, at Watchman.
+            layout.show(.board)
+            openProjectSetup(projectID: route.projectID, section: .watchman)
         case .terminal:
             let projectID = route.projectID
             let sessionID = route.subjectID
-            Task { await revealTerminal(projectID: projectID, sessionID: sessionID) }
+            return Task { await revealTerminal(projectID: projectID, sessionID: sessionID, ticket: ticket) }
         case .review:
             let projectID = route.projectID
             guard let sessionID = route.subjectID else {
-                Task { await revealTerminal(projectID: projectID) }
-                return
+                return Task { await revealTerminal(projectID: projectID, ticket: ticket) }
             }
             showChanges(sessionID: sessionID, projectID: projectID)
         }
+        return nil
     }
 
     /// An answer's line was typed or copied into `sessionID` (spec 2026-10-03

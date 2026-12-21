@@ -225,6 +225,9 @@ type Options struct {
 	// the AI spend, for the usage slice (#2819). nil = enabled / no spend.
 	PlanUsageEnabled func() (bool, error)
 	UsageSpend       func(ctx context.Context, now time.Time) (sources.UsageSpend, error)
+	// AOHRelay, when set, lends the running hub's relay transport to the
+	// always-on hub's host runner in this process (aoh_relay.go).
+	AOHRelay *AOHRelay
 
 	// Test seams (zero = production).
 	newTransport func(ctx context.Context, id identity.Identity, st *state.Store, zones []string) (transport.Transport, error)
@@ -407,6 +410,8 @@ func Run(ctx context.Context, o Options) error {
 	if s.running == nil {
 		s.running = handlers.NewRunning()
 	}
+	o.AOHRelay.attach(s)
+	defer o.AOHRelay.attach(nil)
 	for {
 		if o.Desktop != nil && !s.awaitDesktop(ctx) {
 			// Never two hubs: no lock was taken and no sidecar opened.
@@ -685,6 +690,7 @@ func (s *supervisor) startHub(ctx context.Context, mode, name string) {
 		return
 	}
 	s.failure, s.backoff, s.nextStart = "", 0, time.Time{}
+	h.aohLink = loadAOHLink(s.o.Dir)
 	s.hubMu.Lock()
 	s.hub = h
 	s.hubMu.Unlock()

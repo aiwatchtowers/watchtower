@@ -37,16 +37,22 @@ func (a actor) approval(ctx context.Context, id int64) (api.ActResult, error) {
 	if reg == nil {
 		return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonNoService)
 	}
+	// Every decision write below, and Apply's claim, is fenced on the lease.
+	reg = reg.Fenced(a.leaseFence())
 	hub := a.c.Origin.Transport == "hub"
 	switch v := a.req.Params.ApprovalVerb; v {
-	case api.ApprovalApprove, api.ApprovalRetry, api.ApprovalDismiss:
-		// `actions approve|apply|dismiss` are AGENT-07 gestures.
+	case api.ApprovalApprove, api.ApprovalRetry, api.ApprovalDismiss, api.ApprovalApproveAll:
+		// `actions approve|apply|dismiss` are AGENT-07 gestures; Approve
+		// all is several approves.
 		if err := a.ownerGesture(ctx); err != nil {
 			return api.ActResult{}, err
 		}
 	default:
 	}
 	if a.req.Params.Always && a.req.Params.ApprovalVerb != api.ApprovalApprove {
+		return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonUnsupported)
+	}
+	if len(a.req.Params.Items) > 0 && a.req.Params.ApprovalVerb != api.ApprovalApproveAll {
 		return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonUnsupported)
 	}
 	if a.req.Params.Always && a.req.Params.ArgsSHA256 == "" {
@@ -63,16 +69,66 @@ func (a actor) approval(ctx context.Context, id int64) (api.ActResult, error) {
 		if hub && a.deps.Background == nil {
 			return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonNoService)
 		}
+		lease, err := a.insertFence(reg, id)
+		if err != nil {
+			return api.ActResult{}, err
+		}
+		if lease != nil {
+			// Asked first, before any write — a retry over the hub answers
+			// before its tool runs — and again inside the decision's and
+			// the claim's transactions.
+			if err := lease(); err != nil {
+				return api.ActResult{}, err
+			}
+			reg = reg.Fenced(lease)
+		}
 		if v == api.ApprovalApprove {
 			return a.approve(ctx, reg, id, hub)
 		}
 		return a.retry(ctx, reg, id, hub)
+	case api.ApprovalApproveAll:
+		if len(a.req.Params.Patch) > 0 {
+			return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonUnsupported)
+		}
+		if hub && a.deps.Background == nil {
+			return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonNoService)
+		}
+		return a.approveAll(ctx, reg, id, hub)
 	case api.ApprovalReject:
 		return a.reject(ctx, reg, id)
 	case api.ApprovalDismiss:
 		return a.dismissCall(reg, id)
 	}
 	return api.ActResult{}, a.unsupported()
+}
+
+// insertFence is the writer-lease fence of an approve or retry of action
+// id whose tool inserts a row the always-on hub journals under a bare id
+// (tools.Tool.NeedsWriterLease: a track, an idea, a reminder): on a host
+// that does not hold the lease (Ctx.Holds) it refuses not_holder, nothing
+// written, so the row stays pending (a failed row stays failed) for a
+// press once the lease is back (owner ask #2739). It holds for a row the
+// hub never journals too, which ActLocal lets through and the Mac's own
+// press over the socket never fences: the row is this host's alone, the id
+// it would insert is not. leaseFence, when set, is asked first. nil for
+// any other tool: such an approval stays as leaseFence has it (#2728).
+func (a actor) insertFence(reg *tools.Registry, id int64) (func() error, error) {
+	needs, err := reg.NeedsWriterLease(id)
+	if err != nil || !needs {
+		return nil, err
+	}
+	base := a.leaseFence()
+	return func() error {
+		if base != nil {
+			if err := base(); err != nil {
+				return err
+			}
+		}
+		if a.c.Holds() {
+			return nil
+		}
+		return a.refuse(api.CodeNotHolder, reasonWaitsForLease)
+	}, nil
 }
 
 // row reads action id; not there is not_found.
@@ -88,56 +144,77 @@ func (a actor) row(id int64) (*db.AgentAction, error) {
 }
 
 func (a actor) approve(ctx context.Context, reg *tools.Registry, id int64, hub bool) (api.ActResult, error) {
+	p := a.req.Params
+	row, res, run, err := a.decideApprove(ctx, reg, id, p.ArgsSHA256, p.Patch, p.Always)
+	if err != nil || !run {
+		return res, err
+	}
+	out := a.runTool(ctx, reg, row, hub)
+	if out.Note == "" {
+		out.Note = res.Note
+	}
+	return out, nil
+}
+
+// decideApprove is an approve's decision on row id, pinned to the args
+// digest sha the card drew, with the Mac's Edit… patch and Allow always:
+// run true when the caller applies the row now (res then carries only a
+// rule note); else res is the answer — a row decided already, or a
+// session-applied call its chat runs. A refusal writes nothing.
+func (a actor) decideApprove(ctx context.Context, reg *tools.Registry, id int64, sha string,
+	rawPatch json.RawMessage, always bool) (*db.AgentAction, api.ActResult, bool, error) {
 	row, err := a.row(id)
 	if err != nil {
-		return api.ActResult{}, err
+		return nil, api.ActResult{}, false, err
 	}
 	if row.Status != "pending" {
-		return a.decided(row)
+		res, err := a.decided(row)
+		return nil, res, false, err
 	}
 	var ok bool
 	var ruleNote string
-	if a.req.Params.Always {
+	patch, err := reg.OwnerPatch(id, rawPatch)
+	if err != nil {
+		return nil, api.ActResult{}, false, err
+	}
+	if always {
 		// Allow always (#2595): the rule lands with the approval; one that
 		// cannot be saved still allows the call once, its error on the row
 		// (Approval.RuleError).
 		var ruleErr error
-		ok, ruleErr, err = reg.ApproveSeenAlways(ctx, id, a.req.Params.Patch, a.req.Params.ArgsSHA256)
+		ok, ruleErr, err = reg.ApproveSeenAlways(ctx, id, patch, sha)
 		if ruleErr != nil {
 			log.Printf("inbox: action %d allowed once, its rule not saved: %v", id, ruleErr)
 			ruleNote = ruleNotSavedNote(ruleErr)
 		}
 	} else {
-		ok, err = reg.ApproveSeen(ctx, id, a.req.Params.Patch, a.req.Params.ArgsSHA256)
+		ok, err = reg.ApproveSeen(ctx, id, patch, sha)
 	}
 	var v *tools.ValidationError
 	switch {
 	case errors.Is(err, tools.ErrNoAlwaysRule):
-		return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonUnsupported)
+		return nil, api.ActResult{}, false, a.refuse(api.CodeUnsupported, reasonUnsupported)
 	case errors.Is(err, tools.ErrArgsChanged):
-		return api.ActResult{}, a.refuse(api.CodeArgsChanged, "")
+		return nil, api.ActResult{}, false, a.refuse(api.CodeArgsChanged, "")
 	case errors.Is(err, tools.ErrNotFound):
-		return api.ActResult{}, a.refuse(api.CodeNotFound, "")
+		return nil, api.ActResult{}, false, a.refuse(api.CodeNotFound, "")
 	case errors.As(err, &v):
-		return api.ActResult{}, a.refuse(api.CodeChanged, lowerFirst(v.Msg))
+		return nil, api.ActResult{}, false, a.refuse(api.CodeChanged, lowerFirst(v.Msg))
 	case err != nil:
-		return api.ActResult{}, err
+		return nil, api.ActResult{}, false, err
 	case !ok:
 		// Another decision got there first.
 		if row, err = a.row(id); err != nil {
-			return api.ActResult{}, err
+			return nil, api.ActResult{}, false, err
 		}
-		return a.decided(row)
+		res, err := a.decided(row)
+		return nil, res, false, err
 	}
 	if t, known := reg.Get(row.Tool); known && t.AppliedBySession {
 		// Its chat session claims it (mayApplyHere): approved, run there.
-		return api.ActResult{Status: statusApplying, Note: ruleNote}, nil
+		return nil, api.ActResult{Status: statusApplying, Note: ruleNote}, false, nil
 	}
-	res := a.runTool(ctx, reg, row, hub)
-	if res.Note == "" {
-		res.Note = ruleNote
-	}
-	return res, nil
+	return row, api.ActResult{Note: ruleNote}, true, nil
 }
 
 // ruleNotSavedNote is the partial success an Allow always answers when its
@@ -163,7 +240,7 @@ func (a actor) decided(row *db.AgentAction) (api.ActResult, error) {
 // --force). An older row of a button whose newer proposal is open is never
 // retried (AGENT-05).
 func (a actor) retry(ctx context.Context, reg *tools.Registry, id int64, hub bool) (api.ActResult, error) {
-	row, res, run, err := RetryAction(a.c.DB, reg, id, a.now())
+	row, res, run, err := RetryAction(a.c.DB.WithWriteFence(a.leaseFence()), reg, id, a.now())
 	if err != nil {
 		return api.ActResult{}, a.refusal(err)
 	}
@@ -199,9 +276,14 @@ const reasonSessionOnly = "it runs only in its chat on the Mac."
 // tool: only a fresh proposal moves it. reasonNoRetryWatchman is the same
 // for a row of the Watchman goal chat, where the owner asks Watchman for it
 // again. ChatAgentAction's askAgainNote says the same words on the card.
+// reasonRetiredTool refuses a Retry of a failed row of a retired tool
+// (tools.RetiredTools, the project console's, #3058): no chat proposes it
+// again, so the card is only dismissed.
 const (
 	reasonNoRetry         = "ask Tune to propose it again."
 	reasonNoRetryWatchman = "ask Watchman to do it again."
+	reasonNoRetryArtifact = "ask the chat to edit the artifact again."
+	reasonRetiredTool     = "this tool was removed; dismiss the card."
 )
 
 // noRetryReason names the chat that can do a failed row's change again: the
@@ -220,7 +302,8 @@ func noRetryReason(surface string) string {
 // never both run the tool); a stuck Inbox target row's executing claim is
 // reclaimed first; executing (not stuck) or applied is already, with its
 // state; an older row of a button whose newer proposal is open, a rejected
-// row, a session-applied call, a failed row of a NoRetry tool and a settled
+// row, a session-applied call, a failed row of a NoRetry or retired tool
+// (tools.Registry.NeverRetried) and a settled
 // (dismissed) failed row are refused (*ActionRefusal). A missing
 // row is refused not_found.
 func RetryAction(d *db.DB, reg *tools.Registry, id int64, now time.Time) (*db.AgentAction, api.ActResult, bool, error) {
@@ -242,8 +325,15 @@ func RetryAction(d *db.DB, reg *tools.Registry, id int64, now time.Time) (*db.Ag
 	if known && t.AppliedBySession {
 		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: reasonSessionOnly}
 	}
-	if known && t.NoRetry && row.Status == "failed" {
-		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: noRetryReason(row.Surface)}
+	if reg.NeverRetried(row.Tool) && row.Status == "failed" {
+		reason := noRetryReason(row.Surface)
+		if row.Tool == tools.ArtifactEditTool { // only its own chat can do it again
+			reason = reasonNoRetryArtifact
+		}
+		if !known { // NeverRetried holds for an unregistered name only when it is retired
+			reason = reasonRetiredTool
+		}
+		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: reason}
 	}
 	// A dismissed failed row is settled (db.TransitionAgentAction never moves
 	// it — a chat proposal a workbench merge closed): the state changed under
@@ -296,23 +386,7 @@ func (a actor) runTool(ctx context.Context, reg *tools.Registry, row *db.AgentAc
 	id := row.ID
 	// The tool outlives the call: its context is not the call's.
 	runCtx := context.WithoutCancel(ctx)
-	apply := func() api.ActResult {
-		row, err := reg.Apply(runCtx, id)
-		if err != nil {
-			log.Printf("inbox.act: applying action %d: %v", id, err)
-			if row, err = a.c.DB.GetAgentAction(id); err != nil || row == nil {
-				return api.ActResult{Status: statusApplying}
-			}
-		}
-		res := api.ActResult{Status: actionStatus(row), Error: row.Error}
-		if hub {
-			return res
-		}
-		if err := a.startWatchingIfTrack(runCtx, row); err != nil {
-			res.Error = notWatchedPrefix + err.Error()
-		}
-		return res
-	}
+	apply := func() api.ActResult { return a.applyRow(runCtx, reg, id, hub) }
 	if hub {
 		a.deps.Background(func() { logOutcome(id, apply(), "") })
 		res := api.ActResult{Status: statusApplying}
@@ -343,6 +417,26 @@ func (a actor) runTool(ctx context.Context, reg *tools.Registry, row *db.AgentAc
 		go func() { logOutcome(id, <-done, " after the 120 s wait") }()
 		return api.ActResult{Status: statusApplying}
 	}
+}
+
+// applyRow applies approved row id now (Apply claims it) and answers its
+// state; over the socket an applied create_track's watch starts too.
+func (a actor) applyRow(ctx context.Context, reg *tools.Registry, id int64, hub bool) api.ActResult {
+	row, err := reg.Apply(ctx, id)
+	if err != nil {
+		log.Printf("inbox.act: applying action %d: %v", id, err)
+		if row, err = a.c.DB.GetAgentAction(id); err != nil || row == nil {
+			return api.ActResult{Status: statusApplying}
+		}
+	}
+	res := api.ActResult{Status: actionStatus(row), Error: row.Error}
+	if hub {
+		return res
+	}
+	if err := a.startWatchingIfTrack(ctx, row); err != nil {
+		res.Error = notWatchedPrefix + err.Error()
+	}
+	return res
 }
 
 // logOutcome logs an approve's outcome that no answer carries: a failure or

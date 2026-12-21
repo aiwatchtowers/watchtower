@@ -186,7 +186,9 @@ final class QuickCaptureViewModel {
                 IdeaCreateRequest(requestID: $0, kind: "idea", title: finalTitle, essence: text)
             }
             error = nil
-            savedIdeaID = created.id
+            // 0: queued for the always-on hub, which holds the writer lease
+            // (`pendingAction`); the idea gets its id there.
+            savedIdeaID = (created.pendingAction ?? 0) > 0 ? 0 : created.id
         } catch {
             self.error = "Failed to save idea: \(error.localizedDescription)"
         }
@@ -414,16 +416,18 @@ struct QuickCaptureView: View {
 
     private func savedState(ideaID: Int64) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Saved ✓")
+            Text(ideaID > 0 ? "Saved ✓" : "Queued for your always-on hub ✓")
                 .foregroundStyle(.green)
-            Button("Open Ideas") {
-                // Same "leave the tray, come back as a normal app" move the
-                // tray's own "Open Watchtower" action makes — quick capture
-                // may have been triggered while the app had no visible window.
-                ActivationPolicyDecision.becomeRegularAndActivate()
-                openWindow(id: TrayAppDelegate.mainWindowSceneID)
-                appState.navigateToIdea(Int(ideaID))
-                dismiss()
+            if ideaID > 0 {
+                Button("Open Ideas") {
+                    // Same "leave the tray, come back as a normal app" move the
+                    // tray's own "Open Watchtower" action makes — quick capture
+                    // may have been triggered while the app had no visible window.
+                    ActivationPolicyDecision.becomeRegularAndActivate()
+                    openWindow(id: TrayAppDelegate.mainWindowSceneID)
+                    appState.navigateToIdea(Int(ideaID))
+                    dismiss()
+                }
             }
         }
     }

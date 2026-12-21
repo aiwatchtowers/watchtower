@@ -19,6 +19,12 @@ func compactJSON(v any) (string, error) {
 	return string(bytes.TrimRight(b.Bytes(), "\n")), nil
 }
 
+// stepArgsJSON is a tool call's arguments as a step keeps them: without the
+// text of an artifact edit (chat.StepArgs).
+func stepArgsJSON(name string, raw json.RawMessage) string {
+	return argsJSON(chat.StepArgs(name, raw))
+}
+
 // argsJSON is a tool_start's args as the Swift decoder stores them: the
 // object (or array) re-serialized with sorted keys, "{}" for anything else.
 func argsJSON(raw json.RawMessage) string {

@@ -9,7 +9,9 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"sync/atomic"
@@ -34,6 +36,8 @@ import (
 	"watchtower/internal/daemon"
 	"watchtower/internal/dayplan"
 	"watchtower/internal/db"
+	"watchtower/internal/dbencrypt"
+	"watchtower/internal/dbkey"
 	"watchtower/internal/digest"
 	"watchtower/internal/extsync"
 	"watchtower/internal/features"
@@ -53,7 +57,6 @@ import (
 	"watchtower/internal/logredact"
 	"watchtower/internal/media"
 	"watchtower/internal/oauthclient"
-	"watchtower/internal/orchestrator"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/platform"
 	"watchtower/internal/policy"
@@ -61,6 +64,7 @@ import (
 	"watchtower/internal/prompts"
 	"watchtower/internal/providerhealth"
 	"watchtower/internal/providerrouting"
+	"watchtower/internal/service"
 	"watchtower/internal/sessioncleanup"
 	"watchtower/internal/sessionmsg/delivery"
 	"watchtower/internal/sessionstart"
@@ -636,6 +640,16 @@ func runSync(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	// A sync in this process or a Sync Now signal on a host linked to an
+	// always-on hub needs the writer lease; --stop and a daemon start do
+	// not (the daemon gates each phase itself). `--daemon --now` is a Sync
+	// Now signal, not a start, so it is checked.
+	if !syncFlagStop && (!syncFlagDaemon || syncFlagNow) {
+		if err := aohWriterRefusal(); err != nil {
+			return err
+		}
+	}
+
 	// --stop only needs workspace validation (no Slack token).
 	if syncFlagStop {
 		if err := cfg.ValidateWorkspace(); err != nil {
@@ -683,12 +697,6 @@ func runSync(cmd *cobra.Command, args []string) error {
 		defer unlock()
 	}
 
-	database, err := db.Open(cfg.DBPath())
-	if err != nil {
-		return fmt.Errorf("opening database: %w", err)
-	}
-	defer database.Close()
-
 	// Every log line goes to watchtower.log, which the rotating writer keeps
 	// under maxLogSize while the daemon runs; stderr is added only under
 	// --verbose (see logWriterFor for why a detached child must not get it).
@@ -706,6 +714,35 @@ func runSync(cmd *cobra.Command, args []string) error {
 
 	ctx, cancel := notifyShutdownContext(context.Background(), logger.Printf)
 	defer cancel()
+	ctx, stopRestart := withAOHRestart(ctx)
+	defer stopRestart()
+
+	var database *db.DB
+	if syncFlagDaemon {
+		var unpublish func()
+		if unpublish, err = publishWaitingDaemon(pidFilePath(cfg)); err != nil {
+			return err
+		}
+		defer unpublish()
+		database, err = openDaemonDatabase(ctx, cfg.DBPath(), logger)
+		// A clean stop, returned before aohRestartExit looks at ctx's cause:
+		// only a shutdown signal can end the wait, since the config applier
+		// that cancels ctx with errAOHRestart is wired after the database
+		// opens (aohSettings). Should it ever run earlier, this return must
+		// go through aohRestartExit too.
+		if errors.Is(err, errStoppedWaitingForKey) {
+			return nil
+		}
+		if err != nil {
+			return daemonOpenFailed(logger, err)
+		}
+	} else {
+		database, err = db.Open(cfg.DBPath())
+	}
+	if err != nil {
+		return fmt.Errorf("opening database: %w", err)
+	}
+	defer database.Close()
 
 	// Seed slack_accounts from a pre-multi-account legacy token (config.yaml)
 	// before wiring, so a single-account install keeps syncing without a
@@ -805,6 +842,126 @@ func runSync(cmd *cobra.Command, args []string) error {
 		runPostSyncPipelines(ctx, database, cfg, logger)
 	}
 	return nil
+}
+
+// publishWaitingDaemon writes daemon.pid before the daemon opens its
+// database, so `sync stop`, `db start-fresh` and the app see a daemon that
+// waits for a locked key and can stop it. From here on the sync-trigger and
+// automation-wake signals are caught and dropped until daemon.Run installs
+// its own handlers: their default action would end the process. daemon.Run
+// writes the same file again and removes it when it returns; the returned
+// func removes it on every exit path while it still names this process (a
+// no-op once Run has, and never a successor's file).
+func publishWaitingDaemon(pidPath string) (unpublish func(), err error) {
+	sink := make(chan os.Signal, 1)
+	signal.Notify(sink, daemon.TriggerSignal, daemon.AutomationWakeSignal)
+	if err := daemon.WritePID(pidPath); err != nil {
+		signal.Stop(sink)
+		return nil, fmt.Errorf("writing pid file: %w", err)
+	}
+	return func() {
+		daemon.RemoveOwnPID(pidPath)
+		signal.Stop(sink)
+	}, nil
+}
+
+// daemonKeyRetry is how long the daemon waits before it opens its database
+// again while the key is locked (before the first login after a restart).
+// A var for tests.
+var daemonKeyRetry = 30 * time.Second
+
+// errStoppedWaitingForKey: the daemon was stopped while it waited for a
+// locked key, a clean exit.
+var errStoppedWaitingForKey = errors.New("stopped while waiting for the database key")
+
+// openDaemonDatabase opens the daemon's database, after the schema upgrade
+// the root's pre-run deferred on a locked key (schemaUpgradeDeferred). A
+// locked key is retried every daemonKeyRetry, with one log line in all,
+// until ctx ends (errStoppedWaitingForKey), and one more line when the key
+// comes. Any other error — every other key failure, db.ErrNoKeySource
+// included — is returned at once and never retried (daemonOpenFailed).
+func openDaemonDatabase(ctx context.Context, path string, logger *log.Logger) (*db.DB, error) {
+	w := keyWait{logger: logger}
+	if schemaUpgradeDeferred.Load() {
+		if err := w.retry(ctx, upgradeSchemaFormat); err != nil {
+			return nil, fmt.Errorf("schema upgrade: %w", err)
+		}
+		schemaUpgradeDeferred.Store(false)
+	}
+	var database *db.DB
+	err := w.retry(ctx, func() (err error) {
+		database, err = db.Open(path)
+		return err
+	})
+	return database, err
+}
+
+// daemonKeyWaitOver ends a locked-key wait in the daemon's log.
+const daemonKeyWaitOver = "Watchtower's database key is available; opening the database."
+
+// daemonKeyStopHint follows a permanent key failure in the daemon's log. It
+// names a command that starts the stopped service: after a clean exit the
+// LaunchAgent stays loaded but not running, and `service install` kickstarts
+// such an agent (O14 (a)); on Linux the systemd unit is restarted.
+func daemonKeyStopHint(goos string) string {
+	if goos == "darwin" {
+		return "The background sync stays stopped. Once the database key is fixed, run " +
+			"`watchtower service install`, or open the Watchtower app."
+	}
+	return "The background sync stays stopped. Once the database key is fixed, restart it with " +
+		"`systemctl --user restart " + service.SystemdUnitName + "`."
+}
+
+// daemonOpenFailed is the daemon's answer to a failed open. A key failure's
+// sentence goes to the log first (a LaunchAgent's stderr goes nowhere). A
+// permanent one (key missing, wrong key, a damaged database, no entitlement,
+// no key source) is a clean exit with a hint, so launchd's KeepAlive
+// (SuccessfulExit false) stops relaunching a daemon that can only fail
+// again; a retryable one (a Keychain error, a damaged key file, a busy key)
+// still exits 1.
+func daemonOpenFailed(logger *log.Logger, err error) error {
+	ke, ok := classifyKeyError(err)
+	if !ok {
+		return fmt.Errorf("opening database: %w", err)
+	}
+	logger.Println(ke.msg)
+	switch ke.code {
+	case "key_missing", "wrong_key", "damaged", "no_entitlement", "no_key_source":
+		logger.Println(daemonKeyStopHint(runtime.GOOS))
+		return nil
+	}
+	return fmt.Errorf("opening database: %w", err)
+}
+
+// keyWait retries an operation while the database key is locked, logging
+// the wait once and its end once.
+type keyWait struct {
+	logger *log.Logger
+	logged bool
+}
+
+// retry runs op until it succeeds or fails with anything but a locked key;
+// ctx ending while it waits is errStoppedWaitingForKey.
+func (w *keyWait) retry(ctx context.Context, op func() error) error {
+	for {
+		err := op()
+		if err == nil || !errors.Is(err, dbkey.ErrLocked) {
+			if w.logged && err == nil {
+				w.logger.Println(daemonKeyWaitOver)
+				w.logged = false
+			}
+			return err
+		}
+		if !w.logged {
+			w.logger.Printf("%s Retrying every %s.", keySentenceLocked, daemonKeyRetry)
+			w.logged = true
+		}
+		select {
+		case <-ctx.Done():
+			return errStoppedWaitingForKey
+		case <-time.After(daemonKeyRetry):
+		}
+	}
 }
 
 // acquireSyncLock takes the workspace's exclusive sync.lock flock, refusing
@@ -991,6 +1148,9 @@ func migrateJiraFeatureKeys(cfg *config.Config, logger *log.Logger) *config.Conf
 // wireImapSyncers/wireCalDAVSyncers — so one broken account never blocks the
 // rest of the daemon from starting.
 func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, logger *log.Logger, orchestrators []*sync.Orchestrator) error {
+	// The workspace database was opened for, before any config reload
+	// below: the AOH runner binds to it (useWorkspaceLink).
+	dbWorkspace := cfg.ActiveWorkspace
 	// Every daemon start removes the owner's stopped marker first, so it
 	// never outlives a running daemon (unified chat spec §7).
 	if err := daemon.RemoveStoppedMarker(cfg.WorkspaceDir()); err != nil {
@@ -998,9 +1158,18 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	}
 	// A CLI-only install has no Desktop launch to run db migrate (BACKUP-01).
 	applyBackupExclusion()
+	// O13 (a): the step never runs under the daemon (it holds the file); a
+	// CLI-only install learns here that it is due.
+	logEncryptionDue(logger, filepath.Dir(cfg.DBPath()), keyStore())
+	// Name the stored API keys (`aoh llm set-key`) the provider children
+	// get, and the refused key files, by class only.
+	checkAOHLLMKeys(logger)
 	// The daemon's one connection holds the page cache every cycle reads
 	// through; other long-lived processes let theirs close when idle.
 	database.KeepConnectionWarm()
+	// That cache is sized to the file (64–512 MiB) on an encrypted database,
+	// whose reads the OS cache would decrypt again every cycle (spec §5.5).
+	database.SetCacheBudget(db.CacheDaemon)
 	// The daemon writes its own LLM calls straight to llm_calls; every other
 	// process spools them for phaseLLMLedger to import.
 	llmusage.SetSink(db.LLMCallSink{DB: database})
@@ -1046,6 +1215,11 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	remeasureCoachBaselines(cfg, database, al, logger)
 
 	d := daemon.New(cfg)
+	// Before wireAutomations, which reads the gate (AutomationsWriter).
+	aohStarter := useWorkspaceLink(ctx, d, database, cfg, dbWorkspace, logger)
+	// The daemon's workspace is this run's only: a later command in the
+	// same process (tests) resolves its own.
+	defer func() { aohDaemonWorkspace = "" }()
 	d.SetOrchestrators(orchestrators)
 	d.SetSlackTokenFreshener(func(ctx context.Context, accountID int64) (string, error) {
 		tok, err := loadSlackToken(ctx, cfg, database, accountID)
@@ -1081,14 +1255,11 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	// folder-membership lock (lockFolders), so a workbench mid-merge waits.
 	folderLock := workbenchfolders.LockPath(cfg.WorkspaceDir())
 	d.SetMessageDeliverer(&delivery.Deliverer{DB: database, Port: messagePort, Log: logger.Printf,
-		Maintain:   agentBusUpkeep(database, orchestratorLive(messagePort), logger.Printf),
+		Maintain:   agentBusUpkeep(database, liveSessions(messagePort), logger.Printf),
 		FolderLock: func() (func(), bool, error) { return fsutil.TryLockFile(folderLock) }})
 	// Ended sessions' worktrees, branches and build output (#2131): the
 	// same port lists the host's live runs.
 	d.SetSessionCleanup(sessionCleanupPass(cfg, database, messagePort, logger))
-	// The Watchman tab's Now paragraph (#2731): the same port tells which
-	// sessions run. The refresher goes to the tower's Refresh (Task 8).
-	orchestratorNow := d.SetOrchestratorNow(orchestratorLive(messagePort))
 	// The sweep's relaunch is background work: the reviewer carries its
 	// origin (D20 of #1886).
 	d.SetSpecReviewLaunch(func(ctx context.Context, askID int64) error {
@@ -1125,6 +1296,7 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	// whether it was wired here.
 	gen := newDaemonRouting(cfg)
 	defer gen.pool.Close()
+	aohStarter.useRouting(gen) // the AOH status block's provider follows a routing reload
 	d.SetAIWorkerPool(gen.pool)
 	d.SetRoutingJob(gen.bindSync)
 	d.SetRoutingWatch(func(watchCtx context.Context) { gen.watch(watchCtx, flagConfig, logger) })
@@ -1219,20 +1391,16 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	defer closeReads()
 	bg := &towerBackground{}
 	defer bg.wait()
-	act := towerActDeps(cfg, database, d.WakeAutomations, bg.run)
+	act := towerActDeps(cfg, database, d.WakeAutomations, bg.run, d.AutomationsWriter())
 	tw := newDaemonTower(ws, database, reads, noSync, commands.Deps{
 		DisabledFeatures: towerDisabledFeatures(cfg, logger),
 		Act:              act,
-		// The registry inbox.act decides with: it has the orchestrator's
-		// write tools (buildToolRegistry).
-		// A console Clear's sent files go after its commit (#3014 F4).
-		Orchestrator: orchestrator.CommandDeps{Registry: act.Registry, Refresh: orchestratorNow.Refresh, FilesGone: chatstore.RemoveUnreferenced},
-	}, logger)
+	}, d.LeaseHolder(), logger)
 	// The chat engine before the Go hub, stopped after it (unified chat §7):
 	// chat.sock is served whatever the hub does. The hub gets the tower too
 	// (the phone Inbox). Stop order: the tower socket, the prune loop, the
 	// hub, the engine, then the background runs and the reads above.
-	return withChatAndHub(ctx, cfg, database, tw, logger, func() error {
+	return aohRestartExit(ctx, withChatAndHub(ctx, cfg, database, tw, d.LeaseHolder(), logger, func() error {
 		// The tower request ledger: pruned at start and hourly, hub or no
 		// hub; the loop has returned before the database closes.
 		defer tower.StartPrune(ctx, database, time.Now)()
@@ -1240,7 +1408,7 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 		// before the database closes.
 		defer serveTower(ctx, ws, tw, logger)()
 		return d.Run(ctx)
-	})
+	}))
 }
 
 // The daemon's chat engine and Go hub starters (test seams).
@@ -1251,9 +1419,11 @@ var (
 
 // withChatAndHub starts the chat engine, then the Go hub with it and the
 // tower tw, runs run, then stops the hub and after it the engine (unified
-// chat spec §7).
-func withChatAndHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *tower.Tower, logger *log.Logger, run func() error) error {
-	eng, stopChat := startChatEngineFn(ctx, cfg, logger)
+// chat spec §7). writer is the always-on hub's side-effect-free lease
+// probe (Daemon.LeaseHolder; nil: no workspace link), asked inside the
+// chat's knowledge-prefix write.
+func withChatAndHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *tower.Tower, writer func() bool, logger *log.Logger, run func() error) error {
+	eng, stopChat := startChatEngineFn(ctx, cfg, writer, logger)
 	defer stopChat()
 	defer startGoHubFn(ctx, cfg, database, tw, eng, logger)()
 	return run()
@@ -1270,7 +1440,7 @@ const chatEngineCloseBudget = 10 * time.Second
 // database that cannot be opened leaves the chat off (nil engine: the hub
 // then says runner_down); a socket another process serves leaves the engine
 // to the hub alone.
-func startChatEngine(ctx context.Context, cfg *config.Config, logger *log.Logger) (*chatengine.Engine, func()) {
+func startChatEngine(ctx context.Context, cfg *config.Config, writer func() bool, logger *log.Logger) (*chatengine.Engine, func()) {
 	// tmp is the Desktop's temp folder (also without TMPDIR, #3059): the app
 	// computes chat.sock's fallback from it, and `chat shutdown` reaps the
 	// session sockets there.
@@ -1301,7 +1471,8 @@ func startChatEngine(ctx context.Context, cfg *config.Config, logger *log.Logger
 			_, err := chat.GenerateTitle(aiconsent.WithOwnerStarted(ctx), write, cfg, daemonChatTitleGenerator(cfg), conv)
 			return err
 		},
-		PreferredProvider: cfg.AI.ConfiguredProviderID()})
+		PreferredProvider: cfg.AI.ConfiguredProviderID(),
+		Writer:            writer})
 	if err := eng.Start(ctx); err != nil {
 		logger.Printf("chat: the startup sweep failed (%s)", chatStartClass(err))
 	}
@@ -1468,11 +1639,14 @@ func openTowerReads(ctx context.Context, database *db.DB, logger *log.Logger) (*
 // automations, the plan poll and the hub; Spec.Read commands (inbox.feed for
 // the Mac and the hub's phone feed, tower.hello, tower.ping) use reads when
 // it is non-nil, so they never queue behind that pool.
-func newDaemonTower(ws string, database, reads *db.DB, noSync bool, deps commands.Deps, logger *log.Logger) *tower.Tower {
+// holder is the writer-lease probe the phone's replicated writes ask
+// (AOH spec P1, daemon.LeaseHolder); nil without a hub dir.
+func newDaemonTower(ws string, database, reads *db.DB, noSync bool, deps commands.Deps, holder func() bool, logger *log.Logger) *tower.Tower {
 	var reg tower.Registry
 	commands.RegisterAll(&reg, deps)
 	return tower.New(database, tower.Options{
 		ReadDB:    reads,
+		Holder:    holder,
 		Registry:  &reg,
 		Build:     Version,
 		Workspace: ws,
@@ -1506,8 +1680,10 @@ func serveTower(ctx context.Context, ws string, t *tower.Tower, logger *log.Logg
 // (a slot run asks for a sync now, as the CLI does; any other wakes the
 // executor), the in-process executor wake, and `tracks start` for an
 // approved create_track; background runs the tool a phone approval applies
-// after the hub answered.
-func towerActDeps(cfg *config.Config, database *db.DB, wake func(), background func(fn func())) inboxfeed.ActDeps {
+// after the hub answered; writer is the daemon's writer-lease probe (nil
+// unlinked), which refuses a journalled reply run without the lease; on
+// the always-on host a Mac-only recipe's Reply is refused (aohOnAlwaysOnHost).
+func towerActDeps(cfg *config.Config, database *db.DB, wake func(), background func(fn func()), writer func() bool) inboxfeed.ActDeps {
 	return inboxfeed.ActDeps{
 		Registry: buildToolRegistry(cfg, database),
 		RunNow: func(_ context.Context, automationID int64) (int64, error) {
@@ -1534,6 +1710,10 @@ func towerActDeps(cfg *config.Config, database *db.DB, wake func(), background f
 		// An approved create_track is watched at once, as `tracks start`
 		// (the Mac's startWatchingIfTrack) starts it.
 		StartWatch: towerStartWatch(cfg, database),
+		Writer:     writer,
+		// On the always-on host a Reply on a workbench or slack:live
+		// recipe's card is refused, as `automations reply` refuses it.
+		OnAOH: aohOnAlwaysOnHost,
 	}
 }
 
@@ -1608,6 +1788,8 @@ func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *to
 	// The phone Inbox reads and writes through the daemon's tower (the
 	// socket's), as the hub.
 	o.Tower = tw
+	// The always-on hub's host runner borrows its relay (aoh_runner.go).
+	o.AOHRelay = aohRelay
 	// The session port's seams; the socket stays Resolve's (test mode: the
 	// override only, never the Desktop's host; live: the default socket).
 	sd := sessionStartDeps(cfg, database)
@@ -2590,18 +2772,51 @@ func newMediaPipeline(cfg *config.Config, database *db.DB, gen digest.Generator,
 	}
 }
 
-// orchestratorLive reads which sessions run off the session host's list,
-// the way the cleanup pass does (sessioncleanup.LiveRows): a host certainly not running
-// means none runs; any other failure leaves the states unknown in the brief.
-func orchestratorLive(port *sessionstart.Port) orchestrator.Live {
+// liveSessions reads which sessions run off the session host's list, the
+// way the cleanup pass does (sessioncleanup.LiveRows): a host certainly not
+// running means none runs; any other failure leaves the states unknown.
+func liveSessions(port *sessionstart.Port) func(context.Context) (map[int64]bool, error) {
 	return func(ctx context.Context) (map[int64]bool, error) {
 		return sessioncleanup.LiveRows(port.Runs(ctx))
 	}
 }
 
+// encryptionDueLogLine is the daemon's start line while the database is
+// due for encryption on a Mac (O13 (a)).
+const encryptionDueLogLine = "The database is not encrypted yet. Stop the background sync and run `watchtower db encrypt` to encrypt it."
+
+// logEncryptionDue logs encryptionDueLogLine once when dbencrypt.CheckDir
+// says the step is due and store makes mac keys; nothing for a dev or
+// unsupported store (Linux, a dev build) or when not due. A capability
+// check that fails (the Keychain unreadable) logs one line instead. The check reads
+// only: it takes no lock and writes nothing beside the daemon's open file.
+func logEncryptionDue(logger *log.Logger, dir string, store *dbkey.Store) {
+	if store == nil {
+		return
+	}
+	kind, err := store.Capability()
+	if errors.Is(err, dbkey.ErrUnsupported) {
+		return
+	}
+	if err != nil {
+		logger.Printf("database encryption: could not read this build's key capability: %v", err)
+		return
+	}
+	if kind != dbkey.KindMac {
+		return
+	}
+	c, err := dbencrypt.CheckDir(dir, dbencrypt.Options{Store: store, Version: Version})
+	switch {
+	case err != nil:
+		logger.Printf("database encryption: could not check whether it is due: %v", err)
+	case c.Due:
+		logger.Println(encryptionDueLogLine)
+	}
+}
+
 // agentBusUpkeep is the agent bus's upkeep on the deliverer's tick (spec
 // 2026-12-13 §4.3, §6): once a minute the stale-claim sweep, read against
-// live (the host's runs, the source the Watchman brief reads), and once an
+// live (the host's runs, liveSessions), and once an
 // hour the channel retention. A failed step logs one line and is retried at
 // its next turn (a minute or an hour later, not on every deliverer tick, so
 // a lasting fault logs once per turn); it never stops the deliverer. When
@@ -2609,7 +2824,8 @@ func orchestratorLive(port *sessionstart.Port) orchestrator.Live {
 // not lose its claims. The sweep's clock is the tick's now, taken before
 // live is read, so a holder a launch touched since (its run missing from
 // the read) is spared (agentbus.SweepStaleClaims, launchGrace).
-func agentBusUpkeep(d *db.DB, live orchestrator.Live, logf func(string, ...any)) func(ctx context.Context, now time.Time) {
+func agentBusUpkeep(d *db.DB, live func(context.Context) (map[int64]bool, error),
+	logf func(string, ...any)) func(ctx context.Context, now time.Time) {
 	var minute, hour time.Time
 	return func(ctx context.Context, now time.Time) {
 		if now.Sub(minute) >= time.Minute {

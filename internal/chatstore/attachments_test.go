@@ -276,7 +276,7 @@ func TestConversationAttachable_BothWatchmanChats(t *testing.T) {
 		contextType string
 		takes       bool
 	}{
-		{"", true}, {db.WatchmanGoalContextType, true}, {db.OrchestratorContextType, true},
+		{"", true}, {db.WatchmanGoalContextType, true}, {db.OrchestratorContextType, false},
 		{"meeting", false}, {"target", false}, {TuneContextType, false}, {"idea", false}, {"track", false},
 	} {
 		ct := sql.NullString{String: c.contextType, Valid: c.contextType != ""}

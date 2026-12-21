@@ -110,7 +110,7 @@ package struct WatchmanProjectSettings: Decodable, Equatable, Sendable {
     /// The value in force: the project's own, else the default.
     package let autoMerge: String
     package let sources: Sources
-    /// What the setup card selects before the owner picks, and why.
+    /// What Go suggests for a project with nothing stored, and why.
     package let preFill: PreFill
     /// The Learning row's line; nil from a CLI that does not print it.
     package let learningLine: String?

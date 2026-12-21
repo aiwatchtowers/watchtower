@@ -363,15 +363,19 @@ func MarkAllDecisionsSeenTx(tx *sql.Tx) error {
 // (IdeaQueries.createManual): an active owner idea with its owner mention,
 // both stamped now.
 func (db *DB) CreateManualIdeaTx(tx *sql.Tx, kind, title, essence string, now time.Time) (int64, error) {
+	return createManualIdeaTx(tx, kind, title, essence, now)
+}
+
+func createManualIdeaTx(tx *sql.Tx, kind, title, essence string, now time.Time) (int64, error) {
 	at := now.UTC().Format(time.RFC3339)
-	id, err := db.CreateIdeaTx(tx, Idea{
+	id, err := createIdeaTx(tx, Idea{
 		Kind: kind, Title: title, Essence: essence,
 		Status: "active", Source: "owner", LastMentionAt: at,
 	})
 	if err != nil {
 		return 0, err
 	}
-	if err := db.InsertIdeaMentionTx(tx, IdeaMention{IdeaID: id, Source: "owner", Quote: essence, SaidAt: at}); err != nil {
+	if err := insertIdeaMentionTx(tx, IdeaMention{IdeaID: id, Source: "owner", Quote: essence, SaidAt: at}); err != nil {
 		return 0, err
 	}
 	return id, nil

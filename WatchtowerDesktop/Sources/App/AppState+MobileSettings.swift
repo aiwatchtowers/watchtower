@@ -12,7 +12,8 @@ extension AppState {
             adoption: self,
             retryRecording: { [weak self] in self?.phoneRecordingQueue?.recordingQueued($0) },
             pairStreamer: runner.map { HubPairCLIStreamer(binaryPath: $0.binaryPath) },
-            defaults: mobileSyncDefaults
+            defaults: mobileSyncDefaults,
+            alwaysOnHost: AlwaysOnHostModel(cli: runner, streamer: runner.map { AOHCLIStreamer(binaryPath: $0.binaryPath) })
         )
     }
 }

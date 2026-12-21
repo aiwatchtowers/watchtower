@@ -3,7 +3,6 @@ package db
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -19,116 +18,6 @@ const OrchestratorContextType = "orchestrator"
 
 // orchestratorTime is the stamp of every column of these tables: RFC 3339 UTC.
 func orchestratorTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
-
-// OrchestratorNow is a workbench's Now paragraph. Error and ErrorAt are the
-// last failed build's; Body and BuiltAt stay from the last good one.
-type OrchestratorNow struct {
-	WorkbenchID                            int64
-	Body, Trigger, BuiltAt, Error, ErrorAt string
-}
-
-// GetOrchestratorNow reads workbench wb's Now row; false when it has none.
-func (db *DB) GetOrchestratorNow(ctx context.Context, wb int64) (OrchestratorNow, bool, error) {
-	var n OrchestratorNow
-	var e, eAt sql.NullString
-	err := db.QueryRowContext(ctx, `SELECT workbench_id, body, trigger, built_at, error, error_at
-		FROM orchestrator_now WHERE workbench_id = ?`, wb).Scan(&n.WorkbenchID, &n.Body, &n.Trigger, &n.BuiltAt, &e, &eAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return OrchestratorNow{}, false, nil
-	}
-	if err != nil {
-		return OrchestratorNow{}, false, fmt.Errorf("reading the Now paragraph of workbench %d: %w", wb, err)
-	}
-	n.Error, n.ErrorAt = e.String, eAt.String
-	return n, true, nil
-}
-
-// SaveOrchestratorNow is the one writer of a good build: an upsert that also
-// clears the error. finished is the agent sessions finished when the build
-// read; the next NowDue reads one not finished any more as resumed. It writes
-// nothing once the workbench is gone, so a build that finishes after a
-// delete or merge cannot bring the row back.
-func (db *DB) SaveOrchestratorNow(ctx context.Context, wb int64, body, trigger string, builtAt time.Time, finished []int64) error {
-	if finished == nil {
-		finished = []int64{}
-	}
-	ids, err := json.Marshal(finished)
-	if err != nil {
-		return fmt.Errorf("saving the Now paragraph of workbench %d: %w", wb, err)
-	}
-	_, err = db.ExecContext(ctx, `INSERT INTO orchestrator_now (workbench_id, body, trigger, built_at, finished_ids, error, error_at)
-		SELECT ?, ?, ?, ?, ?, NULL, NULL WHERE EXISTS (SELECT 1 FROM projects WHERE id = ?)
-		ON CONFLICT(workbench_id) DO UPDATE SET body = excluded.body, trigger = excluded.trigger,
-			built_at = excluded.built_at, error = NULL, error_at = NULL, finished_ids = excluded.finished_ids`,
-		wb, body, trigger, orchestratorTime(builtAt), string(ids), wb)
-	if err != nil {
-		return fmt.Errorf("saving the Now paragraph of workbench %d: %w", wb, err)
-	}
-	return nil
-}
-
-// FailOrchestratorNow records a failed build: body, built_at, trigger and
-// finished_ids stay, so the card never names an event its body does not cover; with no
-// row yet body and built_at are "" and the trigger is the failed build's.
-// Like SaveOrchestratorNow it writes nothing for a gone workbench.
-func (db *DB) FailOrchestratorNow(ctx context.Context, wb int64, trigger, msg string, at time.Time) error {
-	_, err := db.ExecContext(ctx, `INSERT INTO orchestrator_now (workbench_id, body, trigger, built_at, error, error_at)
-		SELECT ?, '', ?, '', ?, ? WHERE EXISTS (SELECT 1 FROM projects WHERE id = ?)
-		ON CONFLICT(workbench_id) DO UPDATE SET error = excluded.error, error_at = excluded.error_at`,
-		wb, trigger, msg, orchestratorTime(at), wb)
-	if err != nil {
-		return fmt.Errorf("recording the failed Now build of workbench %d: %w", wb, err)
-	}
-	return nil
-}
-
-// OrchestratorUndo is what Undo of one orchestrator action restores.
-type OrchestratorUndo struct {
-	ActionID                              int64
-	Kind, BeforeJSON, AfterJSON, UndoneAt string
-}
-
-// InsertOrchestratorUndo stores an action's undo row (inside the tool's
-// transaction when q is a *sql.Tx).
-func InsertOrchestratorUndo(q Querier, u OrchestratorUndo) error {
-	if _, err := q.ExecContext(context.Background(), `INSERT INTO orchestrator_undo (action_id, kind, before_json, after_json)
-		VALUES (?, ?, ?, ?)`, u.ActionID, u.Kind, u.BeforeJSON, u.AfterJSON); err != nil {
-		return fmt.Errorf("storing the undo of action %d: %w", u.ActionID, err)
-	}
-	return nil
-}
-
-// GetOrchestratorUndo reads an action's undo row; false when it has none.
-func GetOrchestratorUndo(q Querier, actionID int64) (OrchestratorUndo, bool, error) {
-	var u OrchestratorUndo
-	var at sql.NullString
-	err := q.QueryRowContext(context.Background(), `SELECT action_id, kind, before_json, after_json, undone_at
-		FROM orchestrator_undo WHERE action_id = ?`, actionID).Scan(&u.ActionID, &u.Kind, &u.BeforeJSON, &u.AfterJSON, &at)
-	if errors.Is(err, sql.ErrNoRows) {
-		return OrchestratorUndo{}, false, nil
-	}
-	if err != nil {
-		return OrchestratorUndo{}, false, fmt.Errorf("reading the undo of action %d: %w", actionID, err)
-	}
-	u.UndoneAt = at.String
-	return u, true, nil
-}
-
-// ClaimOrchestratorUndoTx sets undone_at only where it is NULL, so two undos of
-// one action do one write; false when the action was already undone (or has no
-// undo row).
-func ClaimOrchestratorUndoTx(tx *sql.Tx, actionID int64, at time.Time) (bool, error) {
-	res, err := tx.Exec(`UPDATE orchestrator_undo SET undone_at = ? WHERE action_id = ? AND undone_at IS NULL`,
-		orchestratorTime(at), actionID)
-	if err != nil {
-		return false, fmt.Errorf("claiming the undo of action %d: %w", actionID, err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("claiming the undo of action %d: %w", actionID, err)
-	}
-	return n > 0, nil
-}
 
 // OrchestratorTurnAccess is what a console turn's tools may do, as its
 // starter said: Origin (orchestrator.OriginMac, OriginPhone, or anything else

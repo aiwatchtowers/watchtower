@@ -122,7 +122,7 @@ func TestChatMode_NarrowSurfaceMountsOnlyItsRow(t *testing.T) {
 	// 2026-12-13-watchman-chat-session-control §3.1): of the shared tools it
 	// mounts get_agent_session alone; get_action is not in its row.
 	database := seedDB(t)
-	got := toolNames(t, newChatSession(t, database, consoleRegistry(t, database), tools.Binding{Surface: tools.SurfaceWatchman, ConversationID: 1}))
+	got := toolNames(t, newChatSession(t, database, goalChatRegistry(t, database), tools.Binding{Surface: tools.SurfaceWatchman, ConversationID: 1}))
 	if want := map[string]bool{"get_agent_session": true}; !maps.Equal(got, want) {
 		t.Fatalf("the Watchman surface mounts %v of the shared tools, want %v", got, want)
 	}
@@ -312,6 +312,134 @@ func TestAgent06_ChatModeReadToolsDoNotWrite(t *testing.T) {
 	}
 }
 
+// targetsBinding is the binding `watchtower mcp --targets` gives its
+// registry: the targets surface, no conversation, one connection id.
+func targetsBinding() tools.Binding {
+	return tools.Binding{Surface: tools.TargetsSurface, ContextType: "mcp_targets", ContextID: "conn-guard"}
+}
+
+// targetsRegistry is chatRegistry plus the three personal target writes, the
+// registry `mcp --targets` narrows.
+func targetsRegistry(t *testing.T, database *db.DB) *tools.Registry {
+	t.Helper()
+	reg := chatRegistry(t, database)
+	for _, w := range []*tools.Tool{tools.NewCreatePersonalTargets(), tools.NewUpdatePersonalTarget(), tools.NewDeletePersonalTarget()} {
+		if err := reg.Register(w); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return reg
+}
+
+// newTargetsSession mirrors cmd/mcp.go's --targets wiring: a WRITABLE
+// connection, the targets binding, and the server's own tool filter
+// (tools.TargetsModeTool), so the session mounts the real --targets set.
+func newTargetsSession(t *testing.T, database *db.DB) *mcpsdk.ClientSession {
+	t.Helper()
+	ctx := context.Background()
+	srv := NewServer(database, WithRegistry(targetsRegistry(t, database), targetsBinding()), WithToolFilter(tools.TargetsModeTool))
+	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "test", Version: "v0"}, nil)
+	st, ct := mcpsdk.NewInMemoryTransports()
+	if _, err := srv.s.Connect(ctx, st, nil); err != nil {
+		t.Fatalf("server connect: %v", err)
+	}
+	cs, err := client.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatalf("client connect: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	return cs
+}
+
+// AGENT-06 on `watchtower mcp --targets` (spec
+// 2026-12-20-personal-target-hierarchy, ask #1308): that mode drops the
+// query_only fence too — its one write is recording agent_actions proposals
+// — so its read tools run on a WRITABLE connection beside the personal
+// target writes. The session is the real --targets set (newTargetsSession);
+// the same call list as the dev guard must write nothing.
+func TestAgent06_TargetsModeReadToolsDoNotWrite(t *testing.T) {
+	database := seedDB(t)
+	seedGuardFixture(t, database)
+	actionID, err := database.InsertAgentAction(db.AgentAction{
+		Tool: "update_personal_target", ArgsJSON: `{"target_id":1,"text":"x"}`, Reason: "r",
+		Surface: tools.TargetsSurface, ContextType: "mcp_targets", ContextID: "conn-guard",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := newTargetsSession(t, database)
+	// The session mounts exactly the --targets set: the plain read tools,
+	// the three personal target writes and get_action — no chat write or
+	// chat-only read of targetsRegistry.
+	want := map[string]bool{"create_personal_targets": true, "update_personal_target": true, "delete_personal_target": true, "get_action": true}
+	for _, rt := range append(tools.ReadTools(), tools.DependentReadTools(tools.ReadDeps{})...) {
+		want[rt.Name] = true
+	}
+	if got := toolNames(t, cs); !maps.Equal(got, want) {
+		t.Fatalf("--targets mounts %v, want exactly %v", slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(want)))
+	}
+	// The connection really is writable — otherwise this guard would only
+	// measure the query_only pragma again instead of the handlers.
+	if _, err := database.Exec(`INSERT INTO users (id, name, is_stub) VALUES ('WTARGETS', 'w', 1)`); err != nil {
+		t.Fatalf("the --targets connection must stay writable for the registry: %v", err)
+	}
+	if _, err := database.Exec(`DELETE FROM users WHERE id = 'WTARGETS'`); err != nil {
+		t.Fatal(err)
+	}
+
+	tables := append(slices.Clone(guardTables), "agent_actions")
+	before := countRows(t, database, tables)
+	ctx := context.Background()
+	calls := append(readOnlyGuardCalls(),
+		mcpsdk.CallToolParams{Name: "get_action", Arguments: map[string]any{"id": actionID}})
+	for _, c := range calls {
+		res, err := cs.CallTool(ctx, &c)
+		if err != nil {
+			t.Fatalf("call %s: %v", c.Name, err)
+		}
+		if res.IsError {
+			t.Errorf("call %s returned an error result: %s", c.Name, textContent(t, res))
+		}
+	}
+	after := countRows(t, database, tables)
+	for _, tbl := range tables {
+		if before[tbl] != after[tbl] {
+			t.Errorf("table %s row count changed %d -> %d after read tools ran on the --targets session", tbl, before[tbl], after[tbl])
+		}
+	}
+}
+
+// A personal target proposal stores the connection's MCP client name (the
+// `initialize` clientInfo.name) as its args' "client", for the card's group
+// header; the binding the server was built with carries none.
+func TestAgent08_TargetsModeStoresTheInitializeClientName(t *testing.T) {
+	database := seedDB(t)
+	cs := newTargetsSession(t, database)
+	res, err := cs.CallTool(context.Background(), &mcpsdk.CallToolParams{
+		Name:      "create_personal_targets",
+		Arguments: map[string]any{"items": []any{map[string]any{"text": "Hiring"}}, "reason": "grouping"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError {
+		t.Fatalf("unexpected tool error: %s", textContent(t, res))
+	}
+	rows, err := database.ListAgentActions(db.AgentActionFilter{})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("agent_actions = %+v, %v", rows, err)
+	}
+	var args struct {
+		Client string `json:"client"`
+	}
+	if err := json.Unmarshal([]byte(rows[0].ArgsJSON), &args); err != nil {
+		t.Fatal(err)
+	}
+	if args.Client != "test" {
+		t.Fatalf("stored client = %q, want the initialize clientInfo.name %q", args.Client, "test")
+	}
+}
+
 // chatOnlyReadGuardCalls are the read tools mounted on the chat surfaces but
 // not on the dev surface, so they are not in readOnlyGuardCalls (shared with
 // DEV-01's TestNoToolMutatesDatabase): draft_automation (Automations P3),
@@ -374,6 +502,58 @@ func TestChatMode_ValidationErrorIsToolErrorWithoutRow(t *testing.T) {
 	rows, _ := database.ListAgentActions(db.AgentActionFilter{})
 	if len(rows) != 0 {
 		t.Fatalf("validation failure wrote %d rows", len(rows))
+	}
+}
+
+// artifact_edit over the chat session: one call is one action row of its
+// conversation, carried out at once, and the artifact has one version more.
+func TestChatMode_ArtifactEditWritesOneRowAndOneVersion(t *testing.T) {
+	database := seedDB(t)
+	for _, q := range []string{
+		`INSERT INTO chat_conversations (id, created_at, updated_at) VALUES (7, 1, 1)`,
+		`INSERT INTO chat_messages (id, conversation_id, role, text, turn_id, created_at) VALUES (70, 7, 'assistant', 'here', 'turn-0', 1)`,
+		`INSERT INTO chat_messages (id, conversation_id, parent_id, role, text, turn_id, status, created_at)
+			VALUES (71, 7, 70, 'assistant', '', 'turn-1', 'partial', 2)`,
+		`UPDATE chat_conversations SET active_leaf_message_id = 71 WHERE id = 7`,
+		`INSERT INTO chat_turn_leases (conversation_id, owner, owner_id, turn_id, started_at_ms, heartbeat_at_ms)
+			VALUES (7, 'hub', 'h', 'turn-1', 1, 1)`,
+		`INSERT INTO chat_artifacts (conversation_id, message_id, artifact_key, version, kind, content, created_at)
+			VALUES (7, 70, 'plan', 1, 'document', 'due June 5', 1)`,
+	} {
+		if _, err := database.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reg := tools.New(database)
+	if err := reg.Register(tools.NewArtifactEdit()); err != nil {
+		t.Fatal(err)
+	}
+	cs := newChatSession(t, database, reg, tools.Binding{Surface: "main", ConversationID: 7, TurnID: "turn-1"})
+	res, err := cs.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: tools.ArtifactEditTool, Arguments: map[string]any{
+		"key": "plan", "base_version": 1, "reason": "new date",
+		"edits": []map[string]any{{"old_text": "June 5", "new_text": "June 12"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError {
+		t.Fatalf("artifact_edit: %s", textContent(t, res))
+	}
+	rows, err := database.ListAgentActions(db.AgentActionFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Status != "applied" || rows[0].ConversationID != 7 {
+		t.Fatalf("action rows = %+v, want one applied row of conversation 7", rows)
+	}
+	var content string
+	var versions int
+	if err := database.QueryRow(`SELECT COUNT(*), (SELECT content FROM chat_artifacts WHERE artifact_key = 'plan' ORDER BY version DESC LIMIT 1)
+		FROM chat_artifacts WHERE artifact_key = 'plan'`).Scan(&versions, &content); err != nil {
+		t.Fatal(err)
+	}
+	if versions != 2 || content != "due June 12" {
+		t.Fatalf("versions = %d, newest %q", versions, content)
 	}
 }
 

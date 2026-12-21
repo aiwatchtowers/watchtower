@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,7 +14,10 @@ import (
 
 	"watchtower/internal/agentlog"
 	"watchtower/internal/chat"
+	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/orchestrator"
+	"watchtower/internal/tools"
 	"watchtower/internal/watchmangoal"
 )
 
@@ -119,7 +123,13 @@ func TestWatchmanGoalNow_NoSecretReachesThePrompt(t *testing.T) {
 	home := t.TempDir()
 	prev := terminalCodexHome
 	terminalCodexHome = func() string { return home }
-	t.Cleanup(func() { terminalCodexHome = prev })
+	// composeWatchmanGoal with tools pins the MCP child's workbench and the
+	// turn clock (pinGoalTurn): put them back for the tests after this one.
+	savedWB, savedClock := aiFlagChatWorkbench, orchestratorTurnClock
+	t.Cleanup(func() {
+		terminalCodexHome = prev
+		aiFlagChatWorkbench, orchestratorTurnClock = savedWB, savedClock
+	})
 	day := filepath.Join(home, "sessions", "2026", "10", "12")
 	require.NoError(t, os.MkdirAll(day, 0o755))
 	const rollout = "01a10000-0000-7000-8000-000000000101"
@@ -364,4 +374,57 @@ func TestQueryCompose_WatchmanToolTurn(t *testing.T) {
 		e.goalArgs("t1", "--tools", "chat", "--surface", watchmangoal.ChatSurface, "--context-type", "watchman_goal", "--context-id", target)...)
 	assert.Contains(t, eventTypes(evs), chat.EventStarted, "%+v", evs)
 	assert.Equal(t, 2, rowCount(t, e.d, e.conv))
+}
+
+// TestWatchmanGoalTools_NotOnOtherServers: a terminal session's server
+// (workbench mode), the main chat's server and the automation surfaces mount
+// none of the goal chat's write tools (its session tools, close_session and
+// its watchman_* tools), so only a goal chat's own turn hands a session
+// over, stops one or writes its goal by them (moved from the console's
+// WATCHMAN-04 case, #3058).
+func TestWatchmanGoalTools_NotOnOtherServers(t *testing.T) {
+	clearAgentMarkers(t)
+	var writes []string
+	all := slices.Concat(orchestrator.WriteTools(orchestrator.ToolDeps{}), orchestrator.GoalTools(orchestrator.ToolDeps{}),
+		watchmangoal.ChatTools(watchmangoal.ChatDeps{}))
+	for _, tool := range all {
+		writes = append(writes, tool.Name)
+	}
+	require.Contains(t, writes, "close_session")
+	check := func(t *testing.T, names map[string]bool) {
+		t.Helper()
+		require.NotEmpty(t, names)
+		for _, name := range writes {
+			assert.False(t, names[name], "%s is mounted", name)
+		}
+	}
+	t.Run("session", func(t *testing.T) {
+		resetMCPFlags(t)
+		database := openMCPTestDB(t)
+		folder, err := db.ResolveWorkbenchFolder(t.TempDir(), nil)
+		require.NoError(t, err)
+		mcpFlagWorkbench, err = database.CreateWorkbench("acme-web", folder)
+		require.NoError(t, err)
+		opts, err := mcpModeOptions(&config.Config{ActiveWorkspace: "test-ws"}, database, "", nil)
+		require.NoError(t, err)
+		names, _ := localToolNames(t, database, opts)
+		check(t, names)
+	})
+	t.Run("main chat", func(t *testing.T) {
+		resetMCPFlags(t)
+		resetMCPChatBindingFlags(t)
+		database := openMCPTestDB(t)
+		mcpFlagChat, mcpFlagSurface = true, "main"
+		opts, err := mcpModeOptions(&config.Config{ActiveWorkspace: "test-ws"}, database, "t1", nil)
+		require.NoError(t, err)
+		names, _ := localToolNames(t, database, opts)
+		check(t, names)
+	})
+	t.Run("automations", func(t *testing.T) {
+		database := openMCPTestDB(t)
+		reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, database)
+		for _, surface := range []string{tools.AutomationSurface, "automation_editor"} {
+			check(t, surfaceToolNames(reg, surface))
+		}
+	})
 }

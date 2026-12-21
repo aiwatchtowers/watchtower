@@ -136,8 +136,10 @@ func TestStartFromGoal_ParentOutsideTreeRefused(t *testing.T) {
 	assert.True(t, fx.inTree(resultOf(t, rc).SessionID))
 }
 
-// TestStartFromGoal_WatchmanArgRefused: the hand-over is the project chat's,
-// whatever else the start names.
+// TestStartFromGoal_WatchmanArgRefused: the start has no hand-over argument
+// (a hand-over is the session strip's Watchman button, #3058): a `watchman`
+// key is refused by the input schema, whatever else the start names, and
+// nothing starts.
 func TestStartFromGoal_WatchmanArgRefused(t *testing.T) {
 	fx := newGoalFx(t)
 	for _, args := range []map[string]any{
@@ -145,38 +147,9 @@ func TestStartFromGoal_WatchmanArgRefused(t *testing.T) {
 		{"prompt": "go", "watchman": map[string]any{"goal": "ship"}},
 		{"prompt": "go", "parent_session_id": fx.in, "watchman": map[string]any{"goal": "ship"}},
 	} {
-		fx.refusedOnGoal("start_project_session", args, "hand a session over from the project chat")
+		fx.refusedOnGoal("start_project_session", args, `validating root: unexpected additional properties ["watchman"]`)
 	}
 	assert.Empty(t, fx.fake.starts)
-	assert.Zero(t, fx.fake.handOvers)
-}
-
-// TestStartFromConsole_NoParent: the console's start gets no parent, whatever
-// goal tree its target is under; a parent_session_id it names, the
-// project's session or another project's, is refused before any row: the
-// argument is the goal chat's.
-func TestStartFromConsole_NoParent(t *testing.T) {
-	fx := newGoalFx(t)
-	for _, args := range []map[string]any{{"target_id": fx.goal}, {"prompt": "look"}} {
-		rc, err := fx.call("start_project_session", args)
-		appliedOn(t, rc, err, "the console")
-		assert.Zero(t, fx.lastStartParent())
-		res := resultOf(t, rc)
-		assert.Equal(t, fmt.Sprintf("Started session #%d", res.SessionID), res.Line)
-		assert.Zero(t, fx.parentOf(res.SessionID))
-	}
-	starts := len(fx.fake.starts)
-	actions := fx.count(`SELECT COUNT(*) FROM agent_actions`)
-	otherWb := newWorkbench(t, fx.d)
-	foreign := newSession(t, fx.d, otherWb, "elsewhere", 0)
-	for _, parent := range []int64{fx.in, fx.out, foreign} {
-		_, err := fx.call("start_project_session", map[string]any{"prompt": "help", "parent_session_id": parent})
-		var verr *tools.ValidationError
-		require.ErrorAs(t, err, &verr, "parent #%d", parent)
-		assert.Equal(t, "parent_session_id works only from a goal's Watchman chat", verr.Msg)
-	}
-	assert.Len(t, fx.fake.starts, starts, "nothing started")
-	assert.Equal(t, actions, fx.count(`SELECT COUNT(*) FROM agent_actions`), "no row")
 }
 
 // TestStartFromGoal_StaleRootIsNoParent: a root the tree calls running that
@@ -336,40 +309,32 @@ func TestStartFromGoal_FailedStartIsNoRoot(t *testing.T) {
 		"this goal has no running session to start under; give a target under the goal")
 }
 
-// restart restarts session id from the goal chat (goal true) or the
-// console.
-func (fx *goalFx) restart(goal bool, id int64) (tools.Receipt, error) {
+// restart restarts session id from the goal chat.
+func (fx *goalFx) restart(id int64) (tools.Receipt, error) {
 	fx.t.Helper()
-	if goal {
-		return fx.callGoal(fx.reg, "restart_session", map[string]any{"session_id": id})
-	}
-	return fx.call("restart_session", map[string]any{"session_id": id})
+	return fx.callGoal(fx.reg, "restart_session", map[string]any{"session_id": id})
 }
 
 // TestRestart_KeepsParent: a restarted sub-session is started under its old
-// parent, from the console and from the goal chat, and stays in the goal's
-// tree; a restarted root stays a root.
+// parent from the goal chat, and stays in the goal's tree; a restarted
+// root stays a root.
 func TestRestart_KeepsParent(t *testing.T) {
-	for _, goal := range []bool{false, true} {
-		t.Run(fmt.Sprintf("goal=%v", goal), func(t *testing.T) {
-			fx := newGoalFx(t)
-			child := fx.childTarget("feature/billing-ui")
-			sub := fx.subSession("billing sub", child, fx.in)
-			fx.running(sub, 3)
-			rc, err := fx.restart(goal, sub)
-			appliedOn(t, rc, err, "the sub-session")
-			require.Len(t, fx.fake.startIns, 1)
-			assert.Equal(t, fx.in, fx.fake.startIns[0].ParentSessionID)
-			res := resultOf(t, rc)
-			assert.Equal(t, fx.in, fx.parentOf(res.SessionID))
-			assert.True(t, fx.inTree(res.SessionID), "the new session stays in the tree")
+	fx := newGoalFx(t)
+	child := fx.childTarget("feature/billing-ui")
+	sub := fx.subSession("billing sub", child, fx.in)
+	fx.running(sub, 3)
+	rc, err := fx.restart(sub)
+	appliedOn(t, rc, err, "the sub-session")
+	require.Len(t, fx.fake.startIns, 1)
+	assert.Equal(t, fx.in, fx.fake.startIns[0].ParentSessionID)
+	res := resultOf(t, rc)
+	assert.Equal(t, fx.in, fx.parentOf(res.SessionID))
+	assert.True(t, fx.inTree(res.SessionID), "the new session stays in the tree")
 
-			rc, err = fx.restart(goal, fx.in)
-			appliedOn(t, rc, err, "the root")
-			require.Len(t, fx.fake.startIns, 2)
-			assert.Zero(t, fx.fake.startIns[1].ParentSessionID)
-		})
-	}
+	rc, err = fx.restart(fx.in)
+	appliedOn(t, rc, err, "the root")
+	require.Len(t, fx.fake.startIns, 2)
+	assert.Zero(t, fx.fake.startIns[1].ParentSessionID)
 }
 
 // TestRestart_ParentBeingRemovedStopsNothing: a sub-session whose parent is
@@ -381,7 +346,7 @@ func TestRestart_ParentBeingRemovedStopsNothing(t *testing.T) {
 	sub := fx.subSession("billing sub", fx.goal, fx.in)
 	fx.running(sub, 3)
 	exec(t, fx.d, `UPDATE terminal_sessions SET delete_requested_at = '2026-12-02T00:00:00Z' WHERE id = ?`, fx.in)
-	rc, err := fx.restart(true, sub)
+	rc, err := fx.restart(sub)
 	require.NoError(t, err)
 	require.Equal(t, "failed", rc.Status)
 	assert.Equal(t, fmt.Sprintf("#%d's parent session #%d is being removed; nothing was stopped", sub, fx.in), rc.Error)
@@ -390,7 +355,7 @@ func TestRestart_ParentBeingRemovedStopsNothing(t *testing.T) {
 
 	exec(t, fx.d, `DELETE FROM terminal_sessions WHERE id = ?`, fx.in)
 	require.Zero(t, fx.parentOf(sub), "the delete clears the parent")
-	rc, err = fx.restart(true, sub)
+	rc, err = fx.restart(sub)
 	appliedOn(t, rc, err, "parent gone")
 	require.Len(t, fx.fake.startIns, 1)
 	assert.Zero(t, fx.fake.startIns[0].ParentSessionID)
@@ -405,7 +370,7 @@ func TestRestart_NotInstalledStopsNothing(t *testing.T) {
 	sub := fx.subSession("billing sub", fx.childTarget("feature/billing-ui"), fx.in)
 	fx.running(sub, 3)
 	fx.fake.folderErr = errors.New("not_installed: Install Watchtower in hub first")
-	rc, err := fx.restart(true, sub)
+	rc, err := fx.restart(sub)
 	require.NoError(t, err)
 	require.Equal(t, "failed", rc.Status)
 	assert.Equal(t, "not_installed: Install Watchtower in hub first; nothing was stopped", rc.Error)
@@ -414,7 +379,7 @@ func TestRestart_NotInstalledStopsNothing(t *testing.T) {
 	assert.Equal(t, []bool{true}, fx.fake.folderChecks, "checked as a sub-session's start")
 
 	fx.fake.folderErr = nil
-	rc, err = fx.restart(true, fx.in)
+	rc, err = fx.restart(fx.in)
 	appliedOn(t, rc, err, "a root, installed")
 	assert.Equal(t, []bool{true, false}, fx.fake.folderChecks, "a root's start is no sub-session's")
 }
@@ -423,16 +388,12 @@ func TestRestart_NotInstalledStopsNothing(t *testing.T) {
 // came from.
 func TestRestart_BriefNamesTheGoalChat(t *testing.T) {
 	fx := newGoalFx(t)
-	rc, err := fx.restart(true, fx.in)
+	rc, err := fx.restart(fx.in)
 	appliedOn(t, rc, err, "the goal chat")
-	rc, err = fx.restart(false, fx.in)
-	appliedOn(t, rc, err, "the console")
-	require.Len(t, fx.fake.startIns, 2)
+	require.Len(t, fx.fake.startIns, 1)
 	assert.Contains(t, fx.fake.startIns[0].Brief,
 		fmt.Sprintf("The owner restarted session #%d from goal #%d's Watchman chat;", fx.in, fx.goal))
 	assert.NotContains(t, fx.fake.startIns[0].Brief, "the project's Watchman chat")
-	assert.Contains(t, fx.fake.startIns[1].Brief,
-		fmt.Sprintf("The owner restarted session #%d from the project's Watchman chat;", fx.in))
 }
 
 // TestRestart_StartFailsAfterStop: the host refuses the new session after
@@ -445,7 +406,7 @@ func TestRestart_StartFailsAfterStop(t *testing.T) {
 	sub := fx.subSession("billing sub", fx.childTarget("feature/billing-ui"), fx.in)
 	fx.running(sub, 3)
 	fx.fake.startErr = errors.New("session host is down")
-	rc, err := fx.restart(true, sub)
+	rc, err := fx.restart(sub)
 	require.NoError(t, err)
 	require.Equal(t, "failed", rc.Status)
 	assert.Contains(t, rc.Error, fmt.Sprintf("#%d stopped, not started again: session host is down", sub))
@@ -458,7 +419,7 @@ func TestRestart_StartFailsAfterStop(t *testing.T) {
 	// as a crash between the stop and the start).
 	delete(fx.fake.runs, sub)
 	fx.fake.startErr = nil
-	rc, err = fx.restart(true, sub)
+	rc, err = fx.restart(sub)
 	appliedOn(t, rc, err, "again")
 	res := resultOf(t, rc)
 	assert.Equal(t, fmt.Sprintf("#%d was not running; started #%d", sub, res.SessionID), res.Line)

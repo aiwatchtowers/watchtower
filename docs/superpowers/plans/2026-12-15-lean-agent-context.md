@@ -2,6 +2,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-15-lean-agent-context-design.md` (approved, ask #2677)
 **Target:** #3123
+**Note (2026-12-21, ask #2736):** the `workbench_guide` tool and the `internal/workbenchguide` package of Tasks 1 and 2 were replaced by main's `load_skill` `section` (#3174) before the merge; see the spec's superseding note.
 **Umbrella:** `feature/3123-lean-agent-context` off `main`. Each task has its own branch off the umbrella, created in its own worktree. It is merged into the umbrella locally after its review. The full local CI gate runs once on each task branch before that merge, and once on the umbrella before the single PR into `main`.
 
 Every implementer and reviewer brief carries:

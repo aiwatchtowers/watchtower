@@ -37,7 +37,7 @@ Either way puts **Watchtower.app** in `/Applications` and the `watchtower` CLI o
 - A Mac with Apple Silicon (arm64) on macOS 14 or later.
 - An AI provider. Watchtower has no AI of its own and no API key to paste: it runs through [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or the Codex CLI, installed and signed in, or through a local Ollama-compatible server you set up from the CLI first (`watchtower config set ai.provider ollama`). See [AI providers, models and cost](docs/guide/concepts/ai-providers-and-cost.md).
 
-Open the app and setup takes two screens: pick your goals, connect your sources (or skip them all and use only Workbench). Details are in [Set up Watchtower](docs/guide/start/setup.md).
+Open the app and setup takes up to three screens: pick your goals, connect your sources (or skip them all and use only Workbench), and say whether background AI may run (skipped once you or your organization decided). Details are in [Set up Watchtower](docs/guide/start/setup.md).
 
 ## For you if you work with coding agents
 
@@ -65,7 +65,7 @@ Slack (several workspaces), Gmail and Google Calendar (several accounts), Outloo
 
 ## Privacy
 
-Watchtower has no account, no cloud service and no analytics of its own. Synced data, AI results, sign-ins, the search index and meeting transcription stay on your Mac. Data leaves it only:
+Watchtower has no account, no cloud service and no analytics of its own. Synced data, AI results, sign-ins, the search index and meeting transcription stay on your Mac. The app's database is encrypted, and its key stays in this Mac's Keychain. Data leaves your Mac only:
 
 - as prompts to the AI provider you pick (none at all with a local Ollama-compatible server);
 - as writes you approve: a Slack message, a Jira change, a Confluence edit;

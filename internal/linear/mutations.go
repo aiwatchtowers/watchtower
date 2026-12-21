@@ -32,11 +32,15 @@ type User struct {
 	Email       string
 }
 
-// IssueRef points at a created issue.
+// IssueRef points at an issue. StateID and AssigneeID ("" unassigned) are
+// read by FetchIssueRef only, so a settle can tell whether a transition or
+// an assignment landed.
 type IssueRef struct {
 	ID         string
 	Identifier string
 	URL        string
+	StateID    string
+	AssigneeID string
 }
 
 // IssueCreateInput is what issueCreate takes; empty strings and nil pointers
@@ -226,7 +230,7 @@ func (c *Client) CreateIssue(ctx context.Context, in IssueCreateInput) (IssueRef
 	return IssueRef{ID: i.ID, Identifier: i.Identifier, URL: i.URL}, nil
 }
 
-const queryIssueRef = `query LinearIssueRef($id: String!) { issue(id: $id) { id identifier url } }`
+const queryIssueRef = `query LinearIssueRef($id: String!) { issue(id: $id) { id identifier url state { id } assignee { id } } }`
 
 // FetchIssueRef looks an issue up by id. found is false when Linear has no
 // such issue (its "Entity not found" error or a null issue); any other
@@ -234,9 +238,11 @@ const queryIssueRef = `query LinearIssueRef($id: String!) { issue(id: $id) { id 
 func (c *Client) FetchIssueRef(ctx context.Context, id string) (IssueRef, bool, error) {
 	var out struct {
 		Issue *struct {
-			ID         string `json:"id"`
-			Identifier string `json:"identifier"`
-			URL        string `json:"url"`
+			ID         string  `json:"id"`
+			Identifier string  `json:"identifier"`
+			URL        string  `json:"url"`
+			State      *idName `json:"state"`
+			Assignee   *idName `json:"assignee"`
 		} `json:"issue"`
 	}
 	err := c.Do(ctx, queryIssueRef, map[string]any{"id": id}, &out)
@@ -248,7 +254,8 @@ func (c *Client) FetchIssueRef(ctx context.Context, id string) (IssueRef, bool, 
 	case out.Issue == nil:
 		return IssueRef{}, false, nil
 	}
-	return IssueRef{ID: out.Issue.ID, Identifier: out.Issue.Identifier, URL: out.Issue.URL}, true, nil
+	i := out.Issue
+	return IssueRef{ID: i.ID, Identifier: i.Identifier, URL: i.URL, StateID: idOf(i.State), AssigneeID: idOf(i.Assignee)}, true, nil
 }
 
 // UpdateIssue changes the set fields of one issue.
