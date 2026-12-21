@@ -310,9 +310,8 @@ final class BrowserHostReplaceTests: XCTestCase {
         } catch where "\(error)" == "nilError" && !Self.canReadTheLogArchive {
             // Seen on the Mac CI runner, whose account is outside admin: getEntries gives
             // nilError, while an admin account on the same Mac and Xcode reads its lines
-            // (#3346). There only the count is checked; the names are checked wherever
-            // the archive opens (the local gate, GitHub's runners), and a nilError there
-            // still fails.
+            // (#3346). There only the count is checked. A nilError on an account that
+            // opens the archive still fails.
             throw XCTSkip("the count is right; this account may not read the log archive")
         }
         // The system drops every line of a process that logs as much as a long run of
