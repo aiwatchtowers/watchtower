@@ -163,7 +163,7 @@ func TestRegisterMCPWithClaudeCode_RunsTheResolvedClaude(t *testing.T) {
 	dir := t.TempDir()
 	argsFile := filepath.Join(dir, "args")
 	fake := filepath.Join(dir, "claude-resolved")
-	if err := os.WriteFile(fake, []byte("#!/bin/sh\necho \"$*\" > '"+argsFile+"'\n"), 0o755); err != nil {
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\necho \"$*\" >> '"+argsFile+"'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	prev := claudeFindBinary
