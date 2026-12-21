@@ -161,12 +161,12 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
         let first = try await openForeign(pass: "a newer grant")
         page.steps.append(("a newer grant came", .now))
         try await page.install([BoundaryFixture.allowed])
-        await page.socketEnds(first)
+        await page.pageSocketsEnd(first)
 
         let second = try await openForeign(pass: "a close")
         page.steps.append(("the browser was closed", .now))
         page.instance.close(.init(.closed, "stop"))
-        await page.socketEnds(second)
+        await page.pageSocketsEnd(second)
     }
 
     /// A page too busy to leave does not keep its worker.
@@ -193,7 +193,7 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
             case "grant": try await page.install([BoundaryFixture.allowed])
             default: page.instance.close(.init(.closed, "stop"))
             }
-            await page.socketEnds(socket)
+            await page.pageSocketsEnd(socket)
             withExtendedLifetime(old) {}
         }
     }

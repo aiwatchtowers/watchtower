@@ -28,7 +28,7 @@ final class BrowserBoundaryCloseTests: XCTestCase {
 
         page.giveBack()
         XCTAssertEqual(try page.boundary.frames.count, 0)
-        await page.socketEnds(socket)
+        await page.pageSocketsEnd(socket)
         try await page.assertClosed()
         XCTAssertEqual(count("accounts.example.net/frame"), 1, "it does not load again")
         XCTAssertEqual(count("accounts.example.net/in"), 1)
@@ -93,6 +93,29 @@ final class BrowserBoundaryCloseTests: XCTestCase {
             await page.socketEnds(socket)
             try await page.assertClosed()
         }
+    }
+
+    /// Back from a foreign site to an empty page a granted one had opened: measured on
+    /// macOS 27, WebKit keeps the empty page in the foreign site's process, so it is
+    /// still the foreign page's, and the wheel's return closes it.
+    func testBlankPageReachedByBackFromAForeignOneStaysForeign() async throws {
+        page.proxy.serveSocket(socket)
+        page.proxy.serve("accounts.example.net/frame", .html("frame"))
+        try await page.show("/start")
+        try await page.run("location.href = 'about:blank'")
+        await page.shown("about:blank")
+        let last = page.lastSocket
+        try await page.visitForeign(opensSocket + "<iframe src='/frame'></iframe>")
+        let socket = await page.socketOpens(after: last)
+        let foreign = page.webProcess
+        page.view.goBack()
+        await page.shown("about:blank")
+        await eventually("back is done") { !page.view.isLoading }
+        XCTAssertEqual(page.webProcess, foreign, "the empty page runs in the foreign site's process")
+        XCTAssertTrue(try page.boundary.isOnForeignPage)
+        page.giveBack()
+        await page.socketEnds(socket)
+        try await page.assertClosed()
     }
 
     /// The blocked page took the place of the foreign one: it stays, and nothing of the

@@ -6,6 +6,8 @@ import XCTest
 /// A socket of the proxy and the page that opened it.
 struct WatchedSocket {
     let number: Int
+    /// The last socket before the page loaded: every later one is the page's.
+    let after: Int
     /// Which pass of the test it is of.
     let pass: String
     /// The process of the page. Not public: for messages and for the test of its end.
@@ -22,7 +24,7 @@ extension BoundaryFixture {
         after last: Int, _ pass: String = "the only pass", file: StaticString = #filePath, line: UInt = #line
     ) async -> WatchedSocket {
         await eventually("a socket after #\(last) opens, \(pass)", file: file, line: line) { lastSocket > last }
-        return WatchedSocket(number: last + 1, pass: pass, process: webProcess)
+        return WatchedSocket(number: last + 1, after: last, pass: pass, process: webProcess)
     }
 
     func giveBack() {
@@ -34,6 +36,18 @@ extension BoundaryFixture {
         let isOver = { self.proxy.allSockets.contains { $0.number == socket.number && $0.end != nil } }
         guard await !eventually("socket #\(socket.number) is gone, \(socket.pass)", file: file, line: line, isOver) else { return }
         XCTFail(facts(socket), file: file, line: line)
+    }
+
+    /// The watched socket ends, and every other the page opened after it: a second one
+    /// would otherwise go unnoticed. One left from before the page is not its own.
+    func pageSocketsEnd(_ socket: WatchedSocket, file: StaticString = #filePath, line: UInt = #line) async {
+        await socketEnds(socket, file: file, line: line)
+        let left = { self.proxy.allSockets.filter { $0.number > socket.after && $0.end == nil } }
+        let what = "every socket after #\(socket.after) is gone, \(socket.pass)"
+        guard await !eventually(what, file: file, line: line, { left().isEmpty }) else { return }
+        for other in left() {
+            XCTFail(facts(WatchedSocket(number: other.number, after: socket.after, pass: socket.pass, process: socket.process)), file: file, line: line)
+        }
     }
 
     // MARK: - Processes
