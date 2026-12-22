@@ -139,6 +139,62 @@ func TestDefaultSocket(t *testing.T) {
 	}
 }
 
+// useTempDir makes dir the per-user temp folder of a darwin host.
+func useTempDir(t *testing.T, dir string, err error) {
+	t.Helper()
+	before := userTempDir
+	userTempDir = func() (string, error) { return dir, err }
+	t.Cleanup(func() { userTempDir = before })
+}
+
+// OwnSocketDir is the host socket's folder, whatever SocketEnv says, and
+// private to this user.
+func TestOwnSocketDir(t *testing.T) {
+	t.Setenv("HOME", shortTemp(t))
+	temp := shortTemp(t)
+	if err := os.Chmod(temp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	useTempDir(t, temp, nil)
+	t.Setenv(SocketEnv, "")
+	host, err := DefaultSocket()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(SocketEnv, "/tmp/hubtest-x.sock")
+	dir, err := OwnSocketDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Clean(dir) != filepath.Dir(host) {
+		t.Errorf("OwnSocketDir = %q, want the folder of %q", dir, host)
+	}
+	assertMode(t, dir, 0o700)
+}
+
+// Without a per-user folder darwin's host falls back to the shared /tmp, a
+// link there, which OwnSocketDir refuses.
+func TestOwnSocketDirRefusesTheSharedTempDarwin(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("darwin's fallback")
+	}
+	useTempDir(t, "", errors.New("no folder"))
+	if dir, err := OwnSocketDir(); !errors.Is(err, ErrRunDirUnusable) {
+		t.Errorf("OwnSocketDir = %q, %v, want ErrRunDirUnusable", dir, err)
+	}
+}
+
+func TestTightenOwnDirRefusesAnotherUsersFolder(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := tightenOwnDir(dir, os.Getuid()+1); !errors.Is(err, ErrRunDirUnusable) {
+		t.Errorf("err = %v, want ErrRunDirUnusable", err)
+	}
+	assertMode(t, dir, 0o755) // refused, so not changed
+}
+
 // shortTemp is a private folder under /tmp, short enough for a socket path
 // below it on darwin (sockaddr_un).
 func shortTemp(t *testing.T) string {

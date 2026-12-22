@@ -29,7 +29,7 @@ const (
 // parserVersionFor is the parser version a file row of agent must carry to
 // count as read by this build. Every comparison with or stamp of a stored
 // file's version goes through it (TestParserVersionComparedOnlyThroughHelper).
-func parserVersionFor(agent string) int { //nolint:unparam // the two parsers bump their versions on their own; they only happen to match now
+func parserVersionFor(agent string) int {
 	if agent == AgentCodex {
 		return CodexParserVersion
 	}

@@ -80,6 +80,9 @@ var knownNonLLMExec = map[string]string{
 	"sessionhost.systemdRunCommand":      "runs systemd-run to start session-host as a user unit (no model call)",
 	"cmd.workbenchSessionFinishSpawn":    "starts the detached `workbench session finish` that places and launches a session (no model call)",
 	"watchmanact.runGit":                 "git for Watchman's chaining hooks in an armed worktree (no model call)",
+	"codexrun.(*runner).startGuard":      "re-execs this binary as `workbench codex-run --guard`, the process-group reaper of a Codex session (no model call)",
+	"codexrun.(*runner).startScreen":     "the owner's interactive Codex TUI (`codex --remote`) of a workbench session, measured by agentlog like sessionhost.startSession",
+	"codexrun.(*runner).startServer":     "the Codex app-server behind a workbench session's TUI; its turns are the owner's interactive session, measured by agentlog",
 	"sessionhost.startSession":           "the owner's interactive PTY, measured by agentlog",
 }
 

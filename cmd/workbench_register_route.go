@@ -12,6 +12,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionhost"
+	"watchtower/internal/sessionstart"
 )
 
 // The variables that name a run's own input channel. Claude Code sets its
@@ -19,7 +20,6 @@ import (
 const (
 	claudeSocketEnv = "CLAUDE_CODE_MESSAGING_SOCKET"
 	claudeTokenEnv  = "CLAUDE_CODE_MESSAGING_TOKEN"
-	codexSocketEnv  = "WATCHTOWER_CODEX_SOCKET"
 )
 
 // registerRouteWait bounds a registration, the dial and the host's answer
@@ -90,20 +90,17 @@ func registerRoute(ctx context.Context, agent string, ev hookEvent, getenv func(
 			return nil
 		}
 	case sessionagent.RouteCodexAppServer:
-		m.Socket = getenv(codexSocketEnv)
+		// codex-run's relay is the run's only writer (P1): it names the
+		// thread the screen shows, which this hook cannot know. A host
+		// without FeatureRouteThread gets no registration at all, so its
+		// lines are pasted; plain Codex has no channel to register.
+		return nil
 	}
 	socket := getenv(sessionhost.RunHostSocketEnv)
 	if m.RunToken == "" || m.Socket == "" || socket == "" {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, registerRouteWait)
-	defer cancel()
-	c, err := dialSessionHost(ctx, socket)
-	if err != nil {
-		return err //nolint:wrapcheck // names the session host already
-	}
-	defer func() { _ = c.Close() }()
-	return c.RegisterRoute(ctx, m) //nolint:wrapcheck // names the operation already
+	return sessionstart.Dialer(dialSessionHost).RegisterRoute(ctx, m, socket, registerRouteWait)
 }
 
 // routeFailureCode is all a failed registration says.
@@ -117,6 +114,8 @@ func routeFailureCode(err error) string {
 		return sessionhost.ErrorRouteRefused
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded):
 		return "host_timeout"
+	case errors.Is(err, sessionhost.ErrFeatureMissing):
+		return "host_too_old"
 	}
 	return "host_unreachable"
 }

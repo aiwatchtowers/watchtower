@@ -252,10 +252,10 @@ func TestCodexSessionStart_PlanTable(t *testing.T) {
 		{other, "resume", sessionStartMove}, {other, "clear", sessionStartMove},
 		{other, "compact", sessionStartMove}, {other, "fork", sessionStartMove},
 	} {
-		got := planCodexSessionStart(tc.stored, hookEvent{SessionID: codexTUISession, Source: tc.source})
+		got := planCodexSessionStart(tc.stored, hookEvent{SessionID: codexTUISession, Source: tc.source}, "")
 		assert.Equal(t, tc.want, got, "%v %s", tc.stored, tc.source)
 	}
-	assert.Equal(t, sessionStartNone, planCodexSessionStart(null, hookEvent{SessionID: "x", Source: "startup"}))
+	assert.Equal(t, sessionStartNone, planCodexSessionStart(null, hookEvent{SessionID: "x", Source: "startup"}, ""))
 }
 
 // Controller ruling: a nested claude run from a codex row's shell inherits

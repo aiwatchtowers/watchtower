@@ -146,8 +146,12 @@ type LaunchArgs = sessionagent.LaunchArgs
 // workbench workbenchID, with bin the watchtower binary the MCP server and the
 // hooks run. The binary is cfg.CodexPath when that names a file, else find's
 // answer (an absolute path to a file). find returns ErrCodexNotFound (or any error) when it has none.
-// Args: the update check off, the MCP overrides, then the hook overrides (spec §4.2).
-// The caller appends `[resume <id>] -- <prompt>`.
+// Codex starts through `<bin> workbench codex-run -- <codex> <flags>`, which
+// runs its app-server and the screen through a relay so lines reach the
+// session natively (it runs plain Codex where it cannot: a line it cannot
+// split, no guard on this system). Args: the codex-run prefix, codex, then
+// its flags: the update check off, the MCP overrides, then the hook
+// overrides (spec §4.2). The caller appends `[resume <id>] -- <prompt>`.
 func CodexLaunchArgs(cfg *config.Config, bin string, workbenchID int64, find func() (string, error)) (LaunchArgs, error) {
 	codexBin, err := resolveCodexBinary(cfg, find)
 	if err != nil {
@@ -155,10 +159,11 @@ func CodexLaunchArgs(cfg *config.Config, bin string, workbenchID int64, find fun
 	}
 	// The update notice takes Enter as consent to `npm install -g`, and the
 	// Desktop types owner answers into the TUI with Enter.
-	args := []string{"-c", codexNoUpdateCheck}
+	args := []string{"workbench", "codex-run", "--", codexBin, "-c", codexNoUpdateCheck}
 	args = append(args, CodexMCPOverrides(bin, workbenchID)...)
 	args = append(args, CodexHookOverrides(CodexHookSet(bin))...)
-	return LaunchArgs{Binary: codexBin, PathPrepend: filepath.Dir(codexBin), Args: args}, nil
+	// PathPrepend stays codex's folder: the npm shim finds its node there.
+	return LaunchArgs{Binary: bin, PathPrepend: filepath.Dir(codexBin), Args: args}, nil
 }
 
 func resolveCodexBinary(cfg *config.Config, find func() (string, error)) (string, error) {

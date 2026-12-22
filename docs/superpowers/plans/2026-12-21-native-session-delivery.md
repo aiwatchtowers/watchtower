@@ -532,4 +532,5 @@ func Unwrap(origin json.RawMessage, text string) (line string, ok bool)
 
 - [ ] Take in `origin/main`; run the full gate once: `make test`, `make test-swift`, `make lint-all`, `make mobile-test`, and each other CI job by its own command.
 - [ ] Live: one Claude and one Codex session with a multi-line draft each get an agent message and an ask answer from a branch-built daemon and host on a scratch workspace. The draft is unchanged and each line arrives once.
+- [ ] Run `go test -race ./internal/codexrun` and `go test ./cmd -run CodexRun` on macOS as part of the local gate. The codexrun process tests (codex-run, its guard, the shim) are darwin-only, and CI's Linux job runs none of them.
 - [ ] Final review of the whole branch (`debate-review`, which runs Codex itself), then one PR into main.

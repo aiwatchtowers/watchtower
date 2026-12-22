@@ -30,6 +30,13 @@ const RunHostSocketEnv = "WATCHTOWER_RUN_HOST_SOCKET"
 // through a run's own input channel.
 const FeatureNativeLine = "native_line"
 
+// FeatureRouteThread is the HelloOK feature of a host that answers
+// RouteThread and keeps a Codex run's empty registration (the relay's, while
+// the screen switches threads). A host without it is never asked, and no
+// Codex address is registered there: it would refuse the empty one and keep
+// the thread the screen just left.
+const FeatureRouteThread = "route_thread"
+
 // The codes of a refused RegisterRoute. They are its whole answer, so no
 // value of the request comes back in an error text.
 const (
@@ -52,7 +59,30 @@ type RegisterRouteMsg struct {
 	// another conversation must not go to this address.
 	Conversation string `json:"conversation"`
 	Transcript   string `json:"transcript,omitempty"`
+	// Revision orders one writer's registrations: codex-run's relay numbers
+	// each clear and thread it sends, so one that arrives after a newer one
+	// (a retry the host read after the client gave up) never replaces it.
+	// The hook sends 0, as it did before; a 0 after a revision is older.
+	Revision uint64 `json:"revision,omitempty"`
 }
+
+// RouteThreadMsg is the payload of RouteThread: the token of the run whose
+// registered conversation is asked for.
+type RouteThreadMsg struct {
+	RunToken string `json:"run_token"`
+}
+
+// RouteThreadReplyMsg answers RouteThread. Thread is "" when the token names
+// no live run or the run has no conversation registered; never the token.
+type RouteThreadReplyMsg struct {
+	Thread string `json:"thread"`
+}
+
+// String keeps the token out of a log line.
+func (RouteThreadMsg) String() string { return "route thread request" }
+
+// GoString keeps %#v as silent as String.
+func (m RouteThreadMsg) GoString() string { return m.String() }
 
 // String names the kind alone: the rest is secret or a path.
 func (m RegisterRouteMsg) String() string { return "route " + m.Kind }
@@ -63,13 +93,15 @@ func (m RegisterRouteMsg) GoString() string { return m.String() }
 // complete reports whether m holds what a line to an agent of route kind
 // want needs.
 func (m RegisterRouteMsg) complete(want string) bool {
-	if m.Kind != want || m.Conversation == "" || !filepath.IsAbs(m.Socket) {
+	if m.Kind != want || !filepath.IsAbs(m.Socket) {
 		return false
 	}
 	switch m.Kind {
 	case sessionagent.RouteClaudeSocket:
-		return m.Secret != "" && filepath.IsAbs(m.Transcript)
+		return m.Conversation != "" && m.Secret != "" && filepath.IsAbs(m.Transcript)
 	case sessionagent.RouteCodexAppServer:
+		// An empty conversation is codex-run's relay while the screen opens
+		// another thread: channelFor matches no line to it, so lines paste.
 		return true
 	default:
 		return false
@@ -172,7 +204,9 @@ func (s *session) routeAddress() (RegisterRouteMsg, bool) {
 
 // setRoute stores m when s is the live run m's token names. A later
 // registration (a /clear starts another conversation) replaces the whole
-// address; a refused one leaves the earlier address in place.
+// address; a refused one leaves the earlier address in place. One older than
+// the address held (a lower Revision) is taken and dropped: its writer has
+// sent a newer one already.
 func (s *session) setRoute(m RegisterRouteMsg) (code string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -187,6 +221,9 @@ func (s *session) setRoute(m RegisterRouteMsg) (code string) {
 	// that of an agent it started itself, which inherits the token.
 	if s.native.addr != nil && s.native.addr.Socket != m.Socket {
 		return ErrorBadRoute
+	}
+	if s.native.addr != nil && m.Revision < s.native.addr.Revision {
+		return "" // superseded: answered as taken, so it is not sent again
 	}
 	m.RunToken = ""
 	s.native.addr = &m
@@ -217,6 +254,39 @@ func (s *Server) storeRoute(m RegisterRouteMsg) (code string) {
 		}
 	}
 	return ErrorUnknownRun
+}
+
+// routeThread answers the conversation registered for the live run a token
+// names; "" for any other token or a run with none. A malformed request gets
+// "" as well: the answer never says which tokens exist.
+func (s *Server) routeThread(c *conn, p []byte) {
+	var m RouteThreadMsg
+	_ = json.Unmarshal(p, &m) // a bad payload is an empty token: no run has it
+	c.send(RouteThreadReply, encode(RouteThreadReplyMsg{Thread: s.threadOf(m.RunToken)}))
+}
+
+func (s *Server) threadOf(token string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, sess := range s.sessions {
+		if thread, ok := sess.threadFor(token); ok {
+			return thread
+		}
+	}
+	return ""
+}
+
+// threadFor is the run's registered conversation when token is its own.
+func (s *session) threadFor(token string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.native.token == "" || subtle.ConstantTimeCompare([]byte(s.native.token), []byte(token)) != 1 {
+		return "", false
+	}
+	if s.native.addr == nil {
+		return "", true
+	}
+	return s.native.addr.Conversation, true
 }
 
 func refuseRoute(c *conn, code string) {

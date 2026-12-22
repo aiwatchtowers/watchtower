@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/codexrun"
 	"watchtower/internal/db"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionhost"
@@ -37,7 +38,7 @@ func setRouteEnv(t *testing.T) {
 	t.Setenv(sessionhost.RunTokenEnv, routeToken)
 	t.Setenv(claudeSocketEnv, routeSocket)
 	t.Setenv(claudeTokenEnv, routeSecret)
-	t.Setenv(codexSocketEnv, routeSocket)
+	t.Setenv(codexrun.SocketEnv, routeSocket)
 }
 
 // routeHost is the session host a hook dials, over net.Pipe.
@@ -92,11 +93,11 @@ func readRoute(nc net.Conn) (m sessionhost.RegisterRouteMsg, ok bool) {
 	return m, json.Unmarshal(p, &m) == nil
 }
 
-func answerHello(nc net.Conn) bool {
+func answerHello(nc net.Conn, features ...string) bool {
 	if ft, _, err := sessionhost.ReadFrame(nc); err != nil || ft != sessionhost.Hello {
 		return false
 	}
-	b, err := json.Marshal(sessionhost.HelloMsg{Version: sessionhost.ProtocolVersion})
+	b, err := json.Marshal(sessionhost.HelloMsg{Version: sessionhost.ProtocolVersion, Features: features})
 	return err == nil && sessionhost.WriteFrame(nc, sessionhost.HelloOK, b) == nil
 }
 
@@ -149,23 +150,8 @@ func TestHookRegistersOwnConversation(t *testing.T) {
 			})
 		})
 	}
-	for _, tc := range []struct{ stored, source, id string }{
-		{"", "startup", codexTUISession},
-		{codexTUISession, "startup", codexTUISession},
-		{codexTUISession, "resume", codexTUISession},
-		{codexTUISession, "clear", briefClearedID},
-		{codexTUISession, "compact", codexTUISession},
-	} {
-		t.Run("codex "+tc.source+" stored "+strconv.FormatBool(tc.stored != ""), func(t *testing.T) {
-			setRouteEnv(t)
-			h := fakeRouteHost(t, nil)
-			_, errOut := codexStart(t, tc.stored, tc.source, tc.id)
-			assert.Empty(t, errOut)
-			h.wantOne(t, sessionhost.RegisterRouteMsg{
-				RunToken: routeToken, Kind: sessionagent.RouteCodexAppServer, Socket: routeSocket, Conversation: tc.id,
-			})
-		})
-	}
+	// Codex's address is codex-run's relay's to register, never the hook's
+	// (P1): TestCodexHookUnderCodexRunDoesNotRegister.
 }
 
 // P1: an agent the session's shell starts inherits the run token; its
@@ -182,7 +168,7 @@ func TestHookOfANestedRunDoesNotRegister(t *testing.T) {
 		setRouteEnv(t)
 		h := fakeRouteHost(t, nil)
 		codexStart(t, codexTUISession, "startup", briefClearedID)
-		assert.Zero(t, h.dials)
+		assert.Empty(t, h.routes, "it may read the relay's thread, never register")
 	})
 	t.Run("claude in a codex row", func(t *testing.T) {
 		setRouteEnv(t)
@@ -228,7 +214,7 @@ func TestHookWithoutAChannelDoesNotDial(t *testing.T) {
 			assert.Empty(t, errOut)
 		})
 	}
-	for _, missing := range []string{sessionhost.RunTokenEnv, sessionhost.RunHostSocketEnv, codexSocketEnv} {
+	for _, missing := range []string{sessionhost.RunTokenEnv, sessionhost.RunHostSocketEnv, codexrun.SocketEnv} {
 		t.Run("codex without "+missing, func(t *testing.T) {
 			setRouteEnv(t)
 			h := fakeRouteHost(t, nil)
@@ -307,7 +293,9 @@ func TestBriefPrintsWhenRegistrationPanics(t *testing.T) {
 }
 
 // briefTwice prints a row's brief without a channel, then with one, for each
-// agent; between sets up the second run.
+// agent; between sets up the second run. The second run costs one stderr
+// line more than the first. Codex's hook reaches the host only for the
+// relay's thread, on a startup of another id than the row's.
 func briefTwice(t *testing.T, between func(t *testing.T), second func(t *testing.T, run func() (string, string)) (string, string)) {
 	t.Helper()
 	t.Run("claude", func(t *testing.T) {
@@ -322,16 +310,16 @@ func briefTwice(t *testing.T, between func(t *testing.T), second func(t *testing
 		assert.Equal(t, 1, strings.Count(errOut, "\n"), "one line: %q", errOut)
 	})
 	t.Run("codex", func(t *testing.T) {
-		codexRowFixture(t, codexTUISession)
+		codexRowFixture(t, briefClearedID)
 		run := func() (string, string) {
 			return runCodexHook(t, string(codexHookFixture(t, "session_start_startup")), "brief", "--agent", "codex")
 		}
-		plain, _ := run()
+		plain, plainErr := run()
 		between(t)
 		out, errOut := second(t, run)
 		require.NotEmpty(t, plain)
 		assert.Equal(t, plain, out)
-		assert.Equal(t, 1, strings.Count(errOut, "\n"), "one line: %q", errOut)
+		assert.Equal(t, strings.Count(plainErr, "\n")+1, strings.Count(errOut, "\n"), "one line more: %q", errOut)
 	})
 }
 
@@ -360,7 +348,7 @@ func TestBriefPrintsWhenHostDoesNotAnswer(t *testing.T) {
 	for name, serve := range map[string]func(net.Conn){
 		"at hello": hold,
 		"after hello": func(nc net.Conn) {
-			if answerHello(nc) {
+			if answerHello(nc, sessionhost.FeatureRouteThread) { // asked for the relay's thread too
 				hold(nc)
 			}
 		},
@@ -383,9 +371,21 @@ func TestBriefPrintsWhenHostDoesNotAnswer(t *testing.T) {
 // P2: whatever the host does, neither token reaches the hook's output, its
 // log or the database.
 func TestRegisterFailureWritesNoSecret(t *testing.T) {
+	// request reads the hook's request after a hello of a host that knows the
+	// relay: a Claude registration or Codex's read of the relay's thread.
+	request := func(nc net.Conn) (m sessionhost.RegisterRouteMsg, ok bool) {
+		if !answerHello(nc, sessionhost.FeatureRouteThread) {
+			return m, false
+		}
+		ft, p, err := sessionhost.ReadFrame(nc)
+		if err != nil || (ft != sessionhost.RegisterRoute && ft != sessionhost.RouteThread) {
+			return m, false
+		}
+		return m, json.Unmarshal(p, &m) == nil
+	}
 	refuse := func(code string) func(net.Conn) {
 		return func(nc net.Conn) {
-			if m, ok := readRoute(nc); ok {
+			if m, ok := request(nc); ok {
 				b, _ := json.Marshal(sessionhost.ErrorMsg{Message: m.RunToken + m.Secret, Code: code})
 				_ = sessionhost.WriteFrame(nc, sessionhost.Error, b)
 			}
@@ -399,7 +399,7 @@ func TestRegisterFailureWritesNoSecret(t *testing.T) {
 		{"unknown run", refuse(sessionhost.ErrorUnknownRun), "unknown_run"},
 		{"bad route", refuse(sessionhost.ErrorBadRoute), "bad_route"},
 		{"a host echoing the request", refuse(routeToken + routeSecret), "host_refused"},
-		{"closed in the middle", func(nc net.Conn) { readRoute(nc) }, "host_unreachable"},
+		{"closed in the middle", func(nc net.Conn) { request(nc) }, "host_unreachable"},
 	} {
 		check := func(t *testing.T, database *db.DB, run func() (string, string)) {
 			var logged bytes.Buffer
@@ -427,7 +427,7 @@ func TestRegisterFailureWritesNoSecret(t *testing.T) {
 			})
 		})
 		t.Run("codex "+tc.name, func(t *testing.T) {
-			database, _, _ := codexRowFixture(t, "")
+			database, _, _ := codexRowFixture(t, briefClearedID) // asks for the relay's thread
 			check(t, database, func() (string, string) {
 				return runCodexHook(t, string(codexHookFixture(t, "session_start_startup")), "brief", "--agent", "codex")
 			})
