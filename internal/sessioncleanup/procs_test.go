@@ -1,7 +1,9 @@
 package sessioncleanup
 
 import (
+	"bufio"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"watchtower/internal/sessionstart"
 )
 
 const psFixture = `  501     1   501 S    Mon Oct 12 10:00:00 2026     /bin/sleep
@@ -401,5 +405,113 @@ func TestSystemProcs_SmokeOnARealChild(t *testing.T) {
 	waited <- err // for the cleanup
 	if !strings.Contains(fmt.Sprint(err), "terminated") {
 		t.Fatalf("child ended with %v, want SIGTERM", err)
+	}
+}
+
+// envChildMode makes the test binary a child that waits (TestMain).
+const envChildMode = "SESSIONCLEANUP_TEST_ENV_CHILD"
+
+// startEnvChild starts cmd in its own process group and returns its pid once
+// it has printed a line, so its arguments and environment are its own and not
+// those of the fork before the exec. The cleanup kills the group and waits.
+func startEnvChild(t *testing.T, cmd *exec.Cmd, say string) int {
+	t.Helper()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = cmd.Wait()
+	})
+	if say != "" {
+		if _, err := in.Write([]byte(say)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := bufio.NewReader(out).ReadString('\n'); err != nil {
+		t.Fatalf("the child said nothing: %v", err)
+	}
+	return cmd.Process.Pid
+}
+
+func TestProcessEnvSession_RealProcesses(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("kern.procargs2 is macOS's")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := func(extra ...string) int {
+		cmd := exec.Command(self, "an argument")
+		cmd.Env = append([]string{envChildMode + "=1"}, extra...)
+		return startEnvChild(t, cmd, "")
+	}
+	if got, err := ProcessEnvSession(child(sessionstart.SessionRowEnv + "=7")); err != nil || got != (EnvSession{Value: "7"}) {
+		t.Errorf("a child with the variable = %+v, %v; want 7", got, err)
+	}
+	if got, err := ProcessEnvSession(child()); err != nil || got != (EnvSession{}) {
+		t.Errorf("a child without the variable = %+v, %v; want none and not hidden", got, err)
+	}
+
+	// macOS hides the environment of its own programs: the variable is set
+	// and must not read as "not set". cat stands for /bin/sleep: it answers,
+	// so the read cannot meet the fork before its exec.
+	cmd := exec.Command("/bin/cat")
+	cmd.Env = []string{sessionstart.SessionRowEnv + "=7"}
+	pid := startEnvChild(t, cmd, "up\n")
+	if got, err := ProcessEnvSession(pid); err != nil || got != (EnvSession{Hidden: true}) {
+		t.Errorf("a system program = %+v, %v; want hidden", got, err)
+	}
+
+	gone := exec.Command("/usr/bin/true")
+	if err := gone.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ProcessEnvSession(gone.Process.Pid); err == nil {
+		t.Errorf("a pid that is gone = %+v, nil error", got)
+	}
+}
+
+func TestParseProcArgs(t *testing.T) {
+	buf := func(argc uint32, rest string) []byte {
+		return append(binary.NativeEndian.AppendUint32(nil, argc), rest...)
+	}
+	const name = sessionstart.SessionRowEnv
+	for _, c := range []struct {
+		label string
+		buf   []byte
+		want  EnvSession
+		fails bool
+	}{
+		{"the variable", buf(2, "/opt/x\x00\x00\x00x\x00arg\x00A=1\x00"+name+"=7\x00\x00ptr=\x00"), EnvSession{Value: "7"}, false},
+		{"another variable", buf(1, "/opt/x\x00x\x00A=1\x00"+name+"_OLD=7\x00"), EnvSession{}, false},
+		{"the variable as an argument", buf(2, "/opt/x\x00x\x00"+name+"=7\x00A=1\x00"), EnvSession{}, false},
+		{"an empty argument", buf(3, "/opt/x\x00x\x00\x00y\x00"+name+"=7\x00"), EnvSession{Value: "7"}, false},
+		{"set twice: the first counts, as getenv reads it", buf(1, "/opt/x\x00x\x00"+name+"=7\x00"+name+"=8\x00"), EnvSession{Value: "7"}, false},
+		{"set and empty", buf(1, "/opt/x\x00x\x00"+name+"=\x00"), EnvSession{}, false},
+		{"no environment", buf(2, "/bin/sleep\x00\x00\x00/bin/sleep\x0020\x00"), EnvSession{Hidden: true}, false},
+		{"no environment, padded", buf(1, "/bin/sleep\x00/bin/sleep\x00\x00\x00"), EnvSession{Hidden: true}, false},
+		{"empty", nil, EnvSession{}, true},
+		{"shorter than argc", []byte{1, 0}, EnvSession{}, true},
+		{"no argument", buf(0, "/opt/x\x00"), EnvSession{}, true},
+		{"cut in the path", buf(1, "/opt/x"), EnvSession{}, true},
+		{"cut before an argument", buf(3, "/opt/x\x00x\x00arg\x00"), EnvSession{}, true},
+		{"cut in an argument", buf(2, "/opt/x\x00x\x00ar"), EnvSession{}, true},
+		{"cut in the environment", buf(1, "/opt/x\x00x\x00A=1\x00"+name+"=1"), EnvSession{}, true},
+	} {
+		got, err := parseProcArgs(c.buf)
+		if got != c.want || (err != nil) != c.fails {
+			t.Errorf("%s: parseProcArgs = %+v, %v; want %+v, error %v", c.label, got, err, c.want, c.fails)
+		}
 	}
 }
