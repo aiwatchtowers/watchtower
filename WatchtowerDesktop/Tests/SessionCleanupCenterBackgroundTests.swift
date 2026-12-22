@@ -133,6 +133,138 @@ final class SessionCleanupCenterBackgroundTests: XCTestCase {
         XCTAssertEqual(run.args, ["workbench", "cleanup", "--session=9", "--workbench=2", "--live-session=4",
                                   "--apply", "--json", "--stream"])
     }
+
+    // MARK: - Stop and Clean Up (spec 2026-12-22-stop-and-clean-up)
+
+    private static let holdersOutput = ["{", #"  "processes": ["#, #"    {"key": "process:1:a b", "pid": 1,"#,
+                                        #"     "name": "zsh", "stoppable": true}"#, "  ]", "}"]
+
+    private func startedListing() async throws -> (Task<SessionHolderList, Error>, ScriptedCleanupStreamer.Run) {
+        let center = try XCTUnwrap(center)
+        let listing = Task { try await center.sessionHolders(sessionID: 1, workbenchID: 2) }
+        return (listing, try await XCTUnwrapAsync(await started()))
+    }
+
+    func testStopKeysAreFlagsOfTheApply() async throws {
+        let apply = Task { await center.applyInBackground(sessionID: 9, workbenchID: 2, stopping: ["process:1:a b"]) }
+        let run = try await XCTUnwrapAsync(await started())
+        run.send(Self.cleanDone)
+        run.finish()
+        _ = await apply.value
+
+        XCTAssertEqual(run.args, ["workbench", "cleanup", "--session=9", "--workbench=2", "--apply",
+                                  "--stop-process=process:1:a b", "--json", "--stream"])
+    }
+
+    func testListingArgumentsAndResult() async throws {
+        center.liveSessionIDs = { [1, 4] }
+        center.baseEnvironment = { ["HOME": "/tmp/acme", SessionCleanupCenter.terminalSessionVariable: "7"] }
+        let (listing, run) = try await startedListing()
+        XCTAssertFalse(center.isApplyingInBackground(sessionID: 1), "a listing is no apply")
+        Self.holdersOutput.forEach { run.send($0) }
+        run.finish()
+
+        let list = try await listing.value
+
+        XCTAssertEqual(list.processes, [SessionHolder(key: "process:1:a b", pid: 1, name: "zsh", stoppable: true)])
+        XCTAssertEqual(run.args, ["workbench", "cleanup", "--session=1", "--workbench=2", "--live-session=4",
+                                  "--processes", "--json"])
+        XCTAssertEqual(run.environment, ["HOME": "/tmp/acme"])
+    }
+
+    func testListingNonzeroExitThrowsItsMessage() async throws {
+        let (listing, run) = try await startedListing()
+        Self.holdersOutput.forEach { run.send($0) }
+        run.finish(status: 1, message: "the session host did not answer")
+
+        do {
+            _ = try await listing.value
+            XCTFail("a failed listing is no list")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "the session host did not answer")
+        }
+    }
+
+    func testListingThatDoesNotDecodeThrows() async throws {
+        let (listing, run) = try await startedListing()
+        run.send("{}")
+        run.finish()
+
+        do {
+            _ = try await listing.value
+            XCTFail("output without processes is not an empty list")
+        } catch {
+            XCTAssertTrue(error is DecodingError, "\(error)")
+        }
+    }
+
+    func testListingTimeoutIsBounded() async throws {
+        let clock = DurationGateClock()
+        center.backgroundSleep = { await clock.sleep($0) }
+        streamer.ignoresStop = true
+        let (listing, run) = try await startedListing()
+
+        await clock.untilWaiting(.seconds(60))
+        XCTAssertTrue(run.groupStopGraces.isEmpty, "not stopped before the limit passed")
+        clock.pass(.seconds(60))
+        await clock.untilWaiting(.seconds(6))
+        XCTAssertEqual(run.groupStopGraces, [.seconds(5)])
+        clock.pass(.seconds(6))
+
+        do {
+            _ = try await listing.value
+            XCTFail("a stopped listing is no list")
+        } catch {
+            XCTAssertEqual(error as? SessionCleanupCenter.HoldersError, .timedOut)
+        }
+        XCTAssertEqual(run.groupStopGraces, [.seconds(5)], "stopped once")
+    }
+
+    func testQuitStopsTheListingWithinTheGrace() async throws {
+        let clock = DurationGateClock()
+        center.backgroundSleep = { await clock.sleep($0) }
+        streamer.ignoresStop = true
+        let (listing, run) = try await startedListing()
+        await clock.untilWaiting(.seconds(60))
+
+        let center = try XCTUnwrap(center)
+        let quit = Task { await center.stopBackgroundApplies() }
+        await clock.untilWaiting(.seconds(6))
+        XCTAssertEqual(run.groupStopGraces, [.seconds(5)])
+        clock.pass(.seconds(6))
+        await quit.value // the child never exited
+
+        await assertQuits { try await center.sessionHolders(sessionID: 1, workbenchID: 2) }
+        XCTAssertEqual(streamer.runs.count, 1, "no listing starts after the quit")
+        run.finish(status: 143)
+        await assertQuits { try await listing.value }
+        clock.passAll() // the cancelled watchdog's sleep
+    }
+
+    func testQuitDuringTheListingsEnvironmentWaitSpawnsNothing() async throws {
+        let gate = EnvironmentGate()
+        center.baseEnvironment = { await gate.wait() }
+        let center = try XCTUnwrap(center)
+        let listing = Task { try await center.sessionHolders(sessionID: 1, workbenchID: 2) }
+        await gate.untilWaiting()
+
+        await center.stopBackgroundApplies()
+        gate.open()
+
+        await assertQuits { try await listing.value }
+        XCTAssertTrue(streamer.runs.isEmpty, "no child after the quit")
+    }
+
+    private func assertQuits(
+        file: StaticString = #filePath, line: UInt = #line, _ listing: () async throws -> SessionHolderList
+    ) async {
+        do {
+            _ = try await listing()
+            XCTFail("no list after the quit", file: file, line: line)
+        } catch {
+            XCTAssertEqual(error as? SessionCleanupCenter.HoldersError, .quit, file: file, line: line)
+        }
+    }
 }
 
 /// `XCTUnwrap` over a value read with `await`.

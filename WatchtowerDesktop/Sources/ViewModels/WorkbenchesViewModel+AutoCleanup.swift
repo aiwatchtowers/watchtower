@@ -33,7 +33,7 @@ extension WorkbenchesViewModel {
     /// Whether a Not fully cleaned row's action may start now: it is marked,
     /// not queued, not in another transition, and no cleanup apply (the
     /// Clean Up screen's, a background one) runs on it.
-    private func markedRowIsFree(_ id: Int64) -> Bool {
+    func markedRowIsFree(_ id: Int64) -> Bool {
         notFullyCleaned[id] != nil && canResume(id) && !cleaningUpSessions.contains(id)
             && sessionCleanup?.isApplyingInBackground(sessionID: id) != true
             && sessionCleanup?.cleanupPhase(for: .session(id)) != .applying
@@ -167,8 +167,10 @@ extension WorkbenchesViewModel {
     /// silently: nothing runs, nothing is deleted, nothing shows.
     private func dropRequeued(_ id: Int64) {
         autoCleanupTitles[id] = nil
+        autoCleanupStopKeys[id] = nil
         requeuedMarks[id] = nil
         cleaningAgain.remove(id)
+        cleaningAfterStop.remove(id)
     }
 
     /// A row still marked deleted whose terminal was live at launch ended:
@@ -188,9 +190,14 @@ extension WorkbenchesViewModel {
     /// up…" with its actions off (spec §7).
     func cleanUpAgain(_ id: Int64) {
         guard markedRowIsFree(id), let row = notFullyCleanedRow(id), let workbenchID = row.projectID else { return }
-        notFullyCleaned[id] = nil
-        cleaningAgain.insert(id)
-        enqueueAutoCleanup(sessionID: id, workbenchID: workbenchID, title: row.title)
+        queueAgain(row, workbenchID: workbenchID)
+    }
+
+    /// Queues Not fully cleaned `row`, which the caller found free.
+    func queueAgain(_ row: TerminalSession, workbenchID: Int64) {
+        notFullyCleaned[row.id] = nil
+        cleaningAgain.insert(row.id)
+        enqueueAutoCleanup(sessionID: row.id, workbenchID: workbenchID, title: row.title)
     }
 
     /// Opening a Not fully cleaned row: its report, with the Cleanup
@@ -348,6 +355,7 @@ extension WorkbenchesViewModel {
         goToSessions.removeAll { $0.id == id }
         notFullyCleaned[id] = nil
         cleaningAgain.remove(id)
+        cleaningAfterStop.remove(id)
         requeuedMarks[id] = nil
         deletingLiveAtLaunch[id] = nil
         forgetCleanupJob(id)
@@ -362,6 +370,7 @@ extension WorkbenchesViewModel {
     /// the row (`closedWhileCleaning`).
     private func forgetCleanupJob(_ id: Int64) {
         autoCleanupTitles[id] = nil
+        autoCleanupStopKeys[id] = nil
         if autoCleanupRunning.values.contains(id) {
             closedWhileCleaning.insert(id)
             return
@@ -374,9 +383,13 @@ extension WorkbenchesViewModel {
 
     /// The quit (`QuitCoordinator`): no background cleanup starts any more,
     /// and a running one's process group gets SIGTERM, then SIGKILL after
-    /// 5 s; the rows keep `delete_requested_at` for the next launch.
+    /// 5 s; the rows keep `delete_requested_at` for the next launch. A
+    /// listing of Stop and Clean Up… ends the same way, its open sheet
+    /// closes, and confirmed keys are dropped.
     func stopAutoCleanupForQuit() async {
         autoCleanupStopped = true
+        cancelStop()
+        autoCleanupStopKeys = [:]
         await sessionCleanup?.stopBackgroundApplies()
     }
 
@@ -392,7 +405,11 @@ extension WorkbenchesViewModel {
     /// started ends on its own.
     func discardAutoCleanup(workbenchID: Int64) {
         let running = autoCleanupRunning[workbenchID]
-        for id in autoCleanupQueue[workbenchID] ?? [] where id != running { autoCleanupTitles[id] = nil }
+        for id in autoCleanupQueue[workbenchID] ?? [] where id != running {
+            autoCleanupTitles[id] = nil
+            autoCleanupStopKeys[id] = nil
+            cleaningAfterStop.remove(id)
+        }
         autoCleanupQueue[workbenchID] = running.map { [$0] }
         notFullyCleanedRows[workbenchID] = nil
     }
@@ -448,7 +465,9 @@ extension WorkbenchesViewModel {
             dropRequeued(id)
             return
         }
-        let run = await sessionCleanup?.applyInBackground(sessionID: id, workbenchID: workbenchID)
+        // Taken out as the apply starts: a confirmation stops processes once.
+        let keys = autoCleanupStopKeys.removeValue(forKey: id) ?? []
+        let run = await sessionCleanup?.applyInBackground(sessionID: id, workbenchID: workbenchID, stopping: keys)
             ?? .init(runError: CLIRunnerError.binaryNotFound.localizedDescription)
         guard !autoCleanupStopped else { return }
         // The hub may have decided while the cleanup ran: then it is not finished here.
@@ -461,7 +480,9 @@ extension WorkbenchesViewModel {
             return
         }
         autoCleanupTitles[id] = nil
+        autoCleanupStopKeys[id] = nil
         cleaningAgain.remove(id)
+        cleaningAfterStop.remove(id)
         requeuedMarks[id] = nil
         switch SessionAutoCleanupOutcome.evaluate(result: run.result, title: title, runError: run.runError) {
         case let .clean(notice):
@@ -492,7 +513,7 @@ extension WorkbenchesViewModel {
     /// The lists after one outcome: the sessions, the asks (a delete
     /// unbound its session's asks, board #542) and the Not fully cleaned
     /// rows.
-    private func afterAutoCleanup(workbenchID: Int64) async {
+    func afterAutoCleanup(workbenchID: Int64) async {
         await loadSessions(projectID: workbenchID)
         await asks.load(projectID: workbenchID)
         await loadNotFullyCleaned(projectID: workbenchID)
@@ -524,11 +545,11 @@ extension WorkbenchesViewModel {
         }
     }
 
-    private func notFullyCleanedRow(_ id: Int64) -> TerminalSession? {
+    func notFullyCleanedRow(_ id: Int64) -> TerminalSession? {
         notFullyCleanedRows.values.joined().first { $0.id == id }
     }
 
-    private func clearMark(_ id: Int64, workbenchID: Int64) {
+    func clearMark(_ id: Int64, workbenchID: Int64) {
         notFullyCleaned[id] = nil
         notFullyCleanedRows[workbenchID]?.removeAll { $0.id == id }
     }

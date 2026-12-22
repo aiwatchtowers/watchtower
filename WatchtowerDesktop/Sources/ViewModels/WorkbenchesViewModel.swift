@@ -259,8 +259,8 @@ final class WorkbenchesViewModel {
     /// apply may still wait for the slot); nil between rows.
     @ObservationIgnored var autoCleanupRunning: [Int64: Int64] = [:]
     /// Not fully cleaned rows in a transition — a Resume clearing the
-    /// delete request, a Delete Anyway's DELETE: the other actions refuse
-    /// the row meanwhile.
+    /// delete request, a Delete Anyway's DELETE, the listing of a Stop and
+    /// Clean Up press: the other actions refuse the row meanwhile.
     var autoCleanupBusy: Set<Int64> = []
     /// Per row, the Resumes whose delete-request write is in flight: a
     /// further Resume of the same row joins them (every click resumes
@@ -303,13 +303,29 @@ final class WorkbenchesViewModel {
     /// A deleted session whose background cleanup could not remove
     /// everything: its "Not fully cleaned: …" line (`SessionAutoCleanupOutcome`).
     /// In memory: the next launch cleans the row up again.
-    var notFullyCleaned: [Int64: NotFullyCleanedMark] = [:]
+    var notFullyCleaned: [Int64: NotFullyCleanedMark] = [:] {
+        didSet { closeStopSheetOfGoneRow() }
+    }
     /// Per workbench, the Not fully cleaned rows (`fetchDeleting`, marked
     /// and not queued) for the finished group.
-    var notFullyCleanedRows: [Int64: [TerminalSession]] = [:]
+    var notFullyCleanedRows: [Int64: [TerminalSession]] = [:] {
+        didSet { closeStopSheetOfGoneRow() }
+    }
     /// The Not fully cleaned rows whose Clean Up Again is queued or runs:
     /// they stay listed, reading "Cleaning up…", until the outcome.
     var cleaningAgain: Set<Int64> = []
+    /// The rows of `cleaningAgain` whose cleanup came from Stop and Clean
+    /// Up…: that button stays on them while it runs.
+    var cleaningAfterStop: Set<Int64> = []
+    /// The open Stop and Clean Up sheet; nil = closed. It closes with its row.
+    var stopConfirmation: StopConfirmation?
+    /// The delete mark `stopConfirmation`'s row carried when it was listed:
+    /// a Confirm acts only while the row still carries it.
+    @ObservationIgnored var stopConfirmationMark: String?
+    /// The process keys the owner confirmed, per queued row: its next
+    /// cleanup takes them out as it starts, so they are used once. In memory
+    /// only: a relaunch runs an ordinary cleanup.
+    @ObservationIgnored var autoCleanupStopKeys: [Int64: [String]] = [:]
     /// The quiet notice of the background cleanups that ended clean, on the
     /// Undo bar's place for `cleanupNoticeDuration`; deletes in a row join
     /// into one.
