@@ -276,7 +276,7 @@ final class BrowserPlacementTests: XCTestCase {
         // The answer may be lost with the connection, but the wait for it ends.
         let client = browser.client
         try await ending("the command") {
-            if let line = await client.line(within: 5) { XCTAssertTrue(line.contains("error"), line) }
+            if let line = await client.line() { XCTAssertTrue(line.contains("error"), line) }
         }
     }
 

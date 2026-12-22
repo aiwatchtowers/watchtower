@@ -39,7 +39,7 @@ final class BrowserQuestionTests: XCTestCase {
         let client = try await browser.space.client()
         _ = try await client.ensure()
         let args = try BoundaryFixture.json(["js": js])
-        let call = Task { CommandAnswer(response: try await client.call("eval", args: args, within: 40)) }
+        let call = Task { CommandAnswer(response: try await client.call("eval", args: args)) }
         await eventually("the owner is asked", line: line) { browser.instance.question != nil }
         return Asked(client: client, call: call, question: try XCTUnwrap(browser.instance.question, line: line))
     }
@@ -412,7 +412,7 @@ final class BrowserQuestionTests: XCTestCase {
         ]
         for (index, cmd) in commands.enumerated() {
             for args in ["null", #"{"answer":"run_once","id":"\#(asked.question.id.uuidString)"}"#] {
-                _ = try await browser.client.call(cmd, args: args, id: Int64(index + 10), within: 40)
+                _ = try await browser.client.call(cmd, args: args, id: Int64(index + 10))
                 XCTAssertTrue(browser.instance.question === asked.question, "\(cmd) \(args)")
             }
         }

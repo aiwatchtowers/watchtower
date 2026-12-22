@@ -13,7 +13,7 @@ final class BrowserBoundaryCloseTests: XCTestCase {
     override func setUp() async throws { page = try await BoundaryFixture() }
 
     override func tearDown() async throws {
-        page.end()
+        page?.end()
         page = nil
     }
 

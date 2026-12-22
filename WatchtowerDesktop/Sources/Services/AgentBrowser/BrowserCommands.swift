@@ -50,6 +50,8 @@ final class BrowserCommands: BrowserCommandHandler {
     var beforeScript: @MainActor () async -> Void = {}
     /// How long a command may take. The CLI waits 5 s longer.
     var budget: (String) -> Duration = { $0 == BrowserWire.Command.open ? .seconds(30) : .seconds(15) }
+    /// The longest answer that goes into a line (a seam for tests).
+    var maxLine = BrowserWire.maxLine
     /// Keeps the app out of App Nap until the answer is called (a seam for tests).
     var stayAwake: () -> (() -> Void) = {
         let activity = ProcessInfo.processInfo.beginActivity(options: awake, reason: "a command of the agent's browser")
@@ -292,7 +294,7 @@ final class BrowserCommands: BrowserCommandHandler {
     }
 
     func fits(_ response: BrowserWire.Response) throws -> Bool {
-        try BrowserWire.line(response).count - 1 <= BrowserWire.maxLine
+        try BrowserWire.line(response).count - 1 <= maxLine
     }
 
     private static func dialogs(_ instance: BrowserInstance) -> BrowserWire.JSON? {

@@ -233,6 +233,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(AgentBrowserShotFixtures.shots)
     }
 
+    /// The right panel of the Chats tab: the list, the empty list, one artifact (chat finish §9).
+    func testChatArtifactsShotsRender() throws {
+        try renderShots(ChatArtifactsShotFixtures.shots)
+    }
+
     func testDatabaseKeyShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("launch-database-key-") })
     }
@@ -452,6 +457,16 @@ final class DesignShotsTests: XCTestCase {
         let hints: Set<String> = ["company-overview-empty", "company-overview-empty-narrow", "company-overview-codeOpen",
                                   "company-overview-codeOpen-narrow", "company-overview-codePaste"]
         try renderShots(CompanySetupShotFixtures.shots.filter { hints.contains($0.name) })
+    }
+
+    /// The automation key launcher's shots alone (#2683 T6).
+    func testKeyLauncherShotsRender() throws {
+        try renderShots(KeyLauncherShotFixtures.shots)
+    }
+
+    /// The automation start form panel's states (#2683 T5).
+    func testStartFormShotsRender() throws {
+        try renderShots(StartFormShotFixtures.shots)
     }
 
     /// The session's Watchman view (#2732): chat, Progress, goal reached.

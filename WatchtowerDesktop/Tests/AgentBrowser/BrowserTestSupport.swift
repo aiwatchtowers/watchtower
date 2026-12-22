@@ -166,21 +166,20 @@ final class BrowserTestClient: @unchecked Sendable {
         try UnixSocket.sendAll(fd, Data((line + "\n").utf8), deadline: Date().addingTimeInterval(5))
     }
 
-    /// The next line; nil when the server closed the connection or the time passed.
-    func line(within seconds: Int32 = 10) async -> String? {
+    /// The next line; nil when the server closed the connection. It has no time
+    /// limit: a loaded Mac answers late, and a late answer is not a failure (#3441).
+    func line() async -> String? {
         await withCheckedContinuation { continuation in
-            Thread.detachNewThread { [self] in continuation.resume(returning: blockingLine(seconds)) }
+            Thread.detachNewThread { [self] in continuation.resume(returning: blockingLine()) }
         }
     }
 
-    private func blockingLine(_ seconds: Int32) -> String? {
+    private func blockingLine() -> String? {
         while true {
             if let end = buffer.firstIndex(of: 10) {
                 defer { buffer = Data(buffer[(end + 1)...]) }
                 return String(data: buffer[..<end], encoding: .utf8)
             }
-            var target = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-            guard poll(&target, 1, seconds * 1000) > 0 else { return nil }
             var chunk = [UInt8](repeating: 0, count: 65_536)
             let count = read(fd, &chunk, chunk.count)
             guard count > 0 else { return nil }
@@ -195,11 +194,9 @@ final class BrowserTestClient: @unchecked Sendable {
         return await line()
     }
 
-    func call(
-        _ cmd: String, args: String = "null", id: Int64 = 1, within seconds: Int32 = 10
-    ) async throws -> BrowserWire.Response {
+    func call(_ cmd: String, args: String = "null", id: Int64 = 1) async throws -> BrowserWire.Response {
         try send(#"{"args":\#(args),"cmd":"\#(cmd)","id":\#(id)}"#)
-        let reply = await line(within: seconds)
+        let reply = await line()
         if reply == nil, left.withLock({ $0 }) { throw Left() }
         return try BrowserWire.decode(BrowserWire.Response.self, from: Data(try XCTUnwrap(reply).utf8))
     }

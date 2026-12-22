@@ -93,6 +93,19 @@ final class BrowserPanelModelTests: XCTestCase {
         XCTAssertNil(center.model(for: .session(1)), "no browsers here: another app serves the workspace")
     }
 
+    func testLookingAtAPanelMakesNone() throws {
+        let space = try BrowserWorkspace()
+        let host = space.host()
+        defer { host.stop() }
+        let center = BrowserPanelCenter(host: host)
+        XCTAssertNil(center.existingModel(for: .chat(1)), "the live line only looks")
+        XCTAssertNil(center.existingModel(for: .chat(1)))
+        let made = try XCTUnwrap(center.model(for: .chat(1)))
+        XCTAssertTrue(center.existingModel(for: .chat(1)) === made)
+        center.host = nil
+        XCTAssertNil(center.existingModel(for: .chat(1)))
+    }
+
     // MARK: - Stop, the switch, the end
 
     func testStopEndsGrantAndShowsStart() async throws {

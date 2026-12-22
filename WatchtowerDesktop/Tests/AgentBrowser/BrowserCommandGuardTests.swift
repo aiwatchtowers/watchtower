@@ -119,7 +119,7 @@ final class BrowserCommandGuardTests: XCTestCase {
         for count in 1...2 {
             let client = try await browser.space.client()
             _ = try await client.ensure()
-            calls.append(Task { try await client.call("act", args: act, within: 20) })
+            calls.append(Task { try await client.call("act", args: act) })
             await eventually("\(count) came") { asked == count }
         }
         // A command later it waits for the first: nothing else is left for it to do.
@@ -617,6 +617,10 @@ final class BrowserCommandGuardTests: XCTestCase {
         XCTAssertEqual(value, "abc")
     }
 
+    /// For a test that counts waits: a loaded Mac may need longer than the budget
+    /// for a long text, which says nothing about the typing (#3441).
+    private static let noHurry: (String) -> Duration = { _ in .seconds(3600) }
+
     /// `document.open` takes every listener of the page away, also the agent's.
     private func opened(_ html: String) async throws -> BoundaryFixture {
         let browser = try await fixture(html: "<p>Before</p>")
@@ -628,17 +632,15 @@ final class BrowserCommandGuardTests: XCTestCase {
     func testTextIsTypedWhereThePageNoLongerCountsItsKeys() async throws {
         let browser = try await opened("<input aria-label=Item>")
         let text = String(repeating: "pear ", count: 60)
-        let start = ContinuousClock.now
-        var sent: [String] = []
-        browser.host.commands.beforeInput = { sent.append(start.duration(to: .now).formatted(.units(allowed: [.milliseconds]))) }
+        browser.host.commands.budget = Self.noHurry
+        var waits = 0
+        browser.host.commands.waitedInVain = { waits += 1 }
         let answer = try await browser.act("o1", "type", text)
-        browser.host.commands.beforeInput = {}
-        let end = start.duration(to: .now)
         // Read at once: a success means that no key is still on its way.
         let value = try await browser.text("document.querySelector('input').value")
-        // When each was sent tells a page that stopped from one that is slow all along.
-        XCTAssertNil(answer.error, "\(answer.line); the click and the keys were sent at \(sent), the end came after \(end)")
+        XCTAssertNil(answer.error, answer.line)
         XCTAssertEqual(value, text)
+        XCTAssertLessThanOrEqual(waits, 1, "the typing waited for keys that had come")
     }
 
     func testTypingStopsWhereThePageDroppedItsListenersAndMovesTheKeyboard() async throws {
@@ -813,7 +815,7 @@ final class BrowserCommandGuardTests: XCTestCase {
         let inner = try await browser.act("o2", "type", "some words")
         XCTAssertNil(inner.error, inner.line)
         // The keys go in 50 parts. One that waits in vain costs a second: one may, not each.
-        browser.host.commands.budget = { _ in .seconds(30) }
+        browser.host.commands.budget = Self.noHurry
         var (events, waits) = (0, 0)
         browser.host.commands.waitedInVain = { waits += 1 }
         let text = String(repeating: "pear ", count: 60)

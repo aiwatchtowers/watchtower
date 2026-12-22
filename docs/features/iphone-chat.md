@@ -79,3 +79,19 @@ The Watchman sheet (`InboxTuneSession` with `watchman: true`) takes what the wor
 - **Kept edit.** An edit the owner started, or one a relaunch gave back after a refusal, is kept with the chat's draft (`ChatDraft`, with the follow-up it displaced), so a closed sheet or a second sheet finds it; the sheet that sees its send applied ends Edit mode and keeps what the owner added. A message applied after its sheet closed leaves the kept follow-up by its key, at its recorded place only; with no verified place the sent text stays in the field.
 - **Model pill.** From the record's `routing` and `models`: Auto, Claude or Codex. It is off while a turn runs. The pick goes with the next turn and is settled on the hub's ack (a busy answer settles it too); the pill shows the held pick until the first record after the ack. Regenerate, Retry and question cards carry the pick.
 - **Limits.** The record holds the newest 60 messages and the phone does not page: a message beyond the window cannot be edited or forked here. A record with older ones (`more`) passes it to the feed's `hasMore`, and the top of the chat shows the quiet line "Earlier messages are on your tower" (`TuneText.earlierOnTower` through `ChatFeedContext.earlierLine`) in place of a Load button the phone could not answer. A select that was not sent is dropped on relaunch (re-tap is safe). Quotes lose their comments after a relaunch (shared `ChatSendCoordinator`, as in the main chat). A conflict or `write_failed` answer leaves the pick carried, so the next turn re-applies it (it can override a Mac pick made after a failed spawn). A record in flight can show the old model briefly after a pick; it corrects itself with the next record. A multi-sheet kept edit can swap field text in rare cases (two sheets on one message). Files set aside behind a kept edit are not kept across a relaunch, nor is the text set aside: re-attach them after it.
+
+
+## Demo chats (2026-12-21, #3353)
+
+"Try the Demo" has no Mac, so `DemoChatHub` (`WatchtowerMobile/Sources/App/DemoChatHub.swift`) answers the Chats tab
+on the device: `HubSession` builds it on the demo only (`makeDemoChats`) and hands `ChatsCenter` its `ChatSender` and
+its uploads. A send queues the action as usual, then the hub writes the reply records (feed, list, search) through the
+demo hub's sealing transport and echoes `applied` with the result keys the coordinator expects. A turn appends the
+question plus a fixed demo answer (edit and regenerate drop what follows the named message; one that is no longer there is refused `not_found`); Stop settles the release
+chat's waiting turn; pin/rename/delete edit the list; a staged file is taken as uploaded at once and shows as a pill on its question (name, type and size only; no bytes are kept).
+Approvals stay unanswered: the demo grant has `permissionsAllowed` off, so the cards show no buttons.
+A failed save, a chat the demo does not have (`not_found`, so the screen says it is gone at once) and unreadable params echo `failed` (the state is put back); the demo runs no
+prefetch (`ChatsCenter.prefetches`), a request for conversation 0 answers with the list, and a chat kind the demo cannot answer (the Tune kinds) is refused at once. A new chat keeps its project. Writers: the launch seed and this hub, through one seq allocator; answers
+run one after another. The hub's state is in memory and restarts from the seed; the replica on disk may still hold
+the last launch's feeds and searches until a chat opens or the query is asked again (a repeated query is served from that record, as on a linked phone); new chat ids start from the
+launch time. Tests: `DemoChatHubTests`.

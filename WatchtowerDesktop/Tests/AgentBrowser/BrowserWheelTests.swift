@@ -409,6 +409,6 @@ private extension BoundaryFixture {
     func behindFree(_ cmd: String, _ args: [String: Any]) async throws -> CommandAnswer {
         let client = try await space.client()
         _ = try await client.ensure()
-        return CommandAnswer(response: try await client.call(cmd, args: Self.json(args), within: 10))
+        return CommandAnswer(response: try await client.call(cmd, args: Self.json(args)))
     }
 }

@@ -15,7 +15,7 @@ final class BrowserHostSweepTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        host.stop()
+        host?.stop()
         host = nil
         space = nil
     }

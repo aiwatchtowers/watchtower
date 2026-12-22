@@ -19,7 +19,7 @@ final class BrowserHostLateWriteTests: XCTestCase {
 
     override func tearDown() async throws {
         releaseWrites()
-        host.stop()
+        host?.stop()
         (host, space) = (nil, nil)
     }
 

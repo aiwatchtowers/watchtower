@@ -25,8 +25,8 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        page.end()
-        page.instance.placement?.helper?.orderOut(nil)
+        page?.end()
+        page?.instance.placement?.helper?.orderOut(nil)
         page = nil
     }
 

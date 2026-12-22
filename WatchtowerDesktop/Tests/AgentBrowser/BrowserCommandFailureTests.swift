@@ -476,17 +476,22 @@ final class BrowserCommandFailureTests: XCTestCase {
         XCTAssertEqual(odd.error?.code, .badArgs)
     }
 
+    /// Each cookie alone fits the line, the two together do not. The line is a short
+    /// one: each `setCookie` is a trip to WebKit's network process, and the 280 that
+    /// a whole line takes needed 13 minutes on a loaded Mac.
     func testCookiesTooLargeEndTheSigninAndWriteNoFile() async throws {
         let browser = try await fixture()
+        XCTAssertEqual(browser.host.commands.maxLine, BrowserWire.maxLine)
         _ = try await browser.command("login_open", ["host": "allowed.example.com", "ref": "ask:1"])
         let jar = browser.view.configuration.websiteDataStore.httpCookieStore
-        for number in 0..<280 {
+        for number in 0..<2 {
             let cookie = try XCTUnwrap(BrowserCookie(
                 name: "c\(number)", value: String(repeating: "a", count: 4000), domain: "allowed.example.com", path: "/", expires: -1,
                 httpOnly: false, secure: false, sameSite: "Lax"
             ).http)
             await jar.setCookie(cookie)
         }
+        browser.host.commands.maxLine = 6000
         let answer = try await browser.command("cookies", ["host": "allowed.example.com"])
         XCTAssertEqual(answer.error?.code, .failed)
         XCTAssertLessThan(answer.line.count, 1000)

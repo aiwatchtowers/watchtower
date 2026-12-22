@@ -331,7 +331,7 @@ func orphanSkipDue(b Batch) bool {
 // writer wins.
 var recipeContentCols = []string{
 	"name", "trigger_kind", "trigger_spec", "missed_policy", "concurrency",
-	"budget_tokens", "budget_minutes", "pause_timeout_hours", "permissions_json", "outputs_json",
+	"budget_tokens", "budget_minutes", "pause_timeout_hours", "permissions_json", "outputs_json", "inputs_json",
 	"recipe_text", "content_hash", "approval_hash", "confirmed_hash", "parse_error", "removed_at",
 }
 

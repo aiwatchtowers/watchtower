@@ -22,7 +22,7 @@ final class BrowserWheelRaceTests: XCTestCase {
         let client = try await browser.space.client()
         _ = try await client.ensure()
         let json = try BoundaryFixture.json(args), before = wheel.waitingCount
-        let call = Task { CommandAnswer(response: try await client.call(cmd, args: json, within: 40)) }
+        let call = Task { CommandAnswer(response: try await client.call(cmd, args: json)) }
         await eventually("the \(cmd) waits") { wheel.waitingCount == before + 1 }
         return call
     }
