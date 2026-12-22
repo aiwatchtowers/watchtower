@@ -140,6 +140,16 @@ final class SessionChatViewTests: XCTestCase {
         XCTAssertTrue(feed.outputSource(older) == ("c2", "/p/-repo-wt"), "a row's own conversation wins")
     }
 
+    /// #3459: the entries come before the session's state; until it is read the feed is told the turn is unknown,
+    /// so its reading place keeps no end over a reply that may be half written.
+    func testTheFeedKnowsNoTurnBeforeTheStateIsRead() {
+        var feed = WorkchatFeed(entries: [], markdown: SessionFeedMarkdownCache(), expandedEvents: []) { _ in }
+        XCTAssertTrue(feed.context().isTurnKnown)
+        feed.isTurnKnown = false
+        XCTAssertFalse(feed.context().isTurnKnown)
+        XCTAssertFalse(feed.context().isTurnRunning, "no Thinking… for a turn nobody knows of")
+    }
+
     func testEventRowCollapsedByDefault() throws {
         let entry = event()
         let blocks = MarkdownDocument.parse(entry.text)

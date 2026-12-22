@@ -1390,4 +1390,19 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         await settle()
         XCTAssertEqual(places.record(for: "session:10"), kept)
     }
+
+    /// #3459: a cold open's tail comes before the chat's activity. Until the phone knows the turn is over, the newest
+    /// entry may still grow, and the place keeps no end over it.
+    func testNoEndIsKeptOverAnEntryThatMayGrow() {
+        func chat(live: Bool = true, _ activity: SessionChat.Activity?) -> SessionChat {
+            SessionChat(sessionID: 10, live: live, partial: activity == nil, entries: [], activity: activity)
+        }
+        XCTAssertTrue(WorkchatView.newestMayGrow(agentWorks: false, chat: chat(nil)), "the tail: no activity yet")
+        XCTAssertTrue(WorkchatView.newestMayGrow(agentWorks: false, chat: chat(.init(turnActive: true))),
+                      "the chat's turn runs, the hook state lags")
+        XCTAssertFalse(WorkchatView.newestMayGrow(agentWorks: false, chat: chat(.init(turnActive: false))))
+        XCTAssertTrue(WorkchatView.newestMayGrow(agentWorks: true, chat: chat(.init(turnActive: false))))
+        XCTAssertFalse(WorkchatView.newestMayGrow(agentWorks: false, chat: chat(live: false, nil)), "a finished session")
+        XCTAssertFalse(WorkchatView.newestMayGrow(agentWorks: false, chat: nil))
+    }
 }

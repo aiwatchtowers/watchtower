@@ -506,6 +506,7 @@ struct SessionChatView: View {
             workchatFeed.onAnswer = { text in Task { await workchat.sendLine(text) } }
         }
         workchatFeed.isWorking = working
+        workchatFeed.isTurnKnown = vm.sessionStatuses[sessionID] != nil
         workchatFeed.answerPending = !(workchat?.outgoing.isEmpty ?? true)
         workchatFeed.onOpenArtifact = { artifact = $0 }
         workchatFeed.transcriptDirs = store.transcriptDirs

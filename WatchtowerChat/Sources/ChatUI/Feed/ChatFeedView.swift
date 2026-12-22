@@ -56,6 +56,9 @@ public struct ChatFeedContext {
     public var holdsTurns = false
     /// Whether the rows' own controls are off: a turn runs or the surface holds its turns.
     public var locksControls: Bool { isTurnRunning || holdsTurns }
+    /// False while the screen has not learned whether a turn runs (Workchat before the session's state is read): the
+    /// newest row may still be written, so the reading place keeps no end over it (#3459). Nothing else reads it.
+    public var isTurnKnown = true
     /// The running hub turn waits for a free session: no reply shows "Thinking…" meanwhile (v1 draws no slot label).
     public var isWaitingForSlot = false
     /// The turn running now: an approval card it waits on is outlined.

@@ -724,6 +724,40 @@ final class ChatFeedReadingPlaceTests: HostedFeedTestCase {
         XCTAssertTrue(try isFollowing(feed), "also after a return to that end")
     }
 
+    /// #3459: Workchat's entries come before the session's state. Until the screen knows whether a turn runs, the
+    /// newest row may still be written: the end is not kept over it, also when the chat closes meanwhile.
+    func testNoEndIsKeptBeforeTheTurnIsKnown() throws {
+        let store = try makeStore()
+        let entries = source(Self.messages(1...60), store)
+        entries.isTurnKnown = false
+        let feed = try open(entries)
+        rest()
+        XCTAssertEqual(feed.fromEnd, 0, accuracy: 1)
+        XCTAssertEqual(store.record(for: "a")?.atEnd, false, "the newest row may be half written")
+        XCTAssertEqual(store.record(for: "a")?.newest, "m60")
+        entries.isTurnRunning = true
+        entries.isTurnKnown = true
+        rest()
+        XCTAssertEqual(store.record(for: "a")?.atEnd, false, "it is: a turn runs")
+        entries.isTurnRunning = false
+        rest()
+        XCTAssertEqual(store.record(for: "a")?.atEnd, true, "the turn is over: the end is read")
+        close(feed)
+
+        // The chat closes before the state comes; the reply grows meanwhile. It opens at the text last seen.
+        let closed = try makeStore()
+        let messages = Self.messages(1...59)
+        let early = source(messages + [Self.reply(60, lines: 100)], closed)
+        early.isTurnKnown = false
+        let left = try open(early)
+        rest()
+        let top = try XCTUnwrap(left.top("m60"))
+        close(left)
+        XCTAssertEqual(closed.record(for: "a")?.atEnd, false)
+        let again = try open(source(messages + [Self.reply(60, lines: 200)], closed))
+        try assertTop("m60", top, in: again)
+    }
+
     func testAnAnswerInTheFooterStaysThePlaceWhenItBecomesARow() throws {
         let store = try makeStore()
         let writing = source(Self.messages(1...60), store)

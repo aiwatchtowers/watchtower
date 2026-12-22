@@ -19,6 +19,7 @@ class HostedFeedTestCase: XCTestCase {
         var hasEarlier = false
         var provisional: ChatFeedProvisional?
         var isTurnRunning = false
+        var isTurnKnown = true
         var ownSends = 0
         var jumpToEnd = 0
         /// Told when the feed starts or stops following.
@@ -138,6 +139,7 @@ class HostedFeedTestCase: XCTestCase {
             context.hasEarlier = source.hasEarlier
             context.provisional = source.provisional
             context.isTurnRunning = source.isTurnRunning
+            context.isTurnKnown = source.isTurnKnown
             context.messageHeader = HostedFeedTestCase.marks(frames)
             return ChatFeedView(messages: source.messages, context: context,
                                 reader: ChatReaderSignals(ownSends: source.ownSends) {
