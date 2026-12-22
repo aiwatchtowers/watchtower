@@ -626,7 +626,7 @@ extension BrowserBoundary: WKNavigationDelegate {
     /// and goes on to when WebKit then drops that load, of which it tells nobody. The entry
     /// of the history is of the page that is there, except for the app's own pages; WebKit's
     /// private word agrees. Where they do not, the page counts as foreign if any of them is.
-    private func committed(in view: WKWebView) -> URL? {
+    func committed(in view: WKWebView) -> URL? {
         let entry = view.backForwardList.currentItem?.url
         let word = Self.committedURL(of: view)
         if let entry, entry == (word ?? view.url) { return entry }

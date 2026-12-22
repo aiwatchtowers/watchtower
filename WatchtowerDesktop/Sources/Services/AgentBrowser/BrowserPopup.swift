@@ -21,6 +21,8 @@ final class BrowserPopup: NSObject {
     /// Downloads and files it was refused.
     @ObservationIgnored private(set) var refusals = 0
     @ObservationIgnored private(set) var isClosed = false
+    /// The load of the blocked page, whose commit names the page before it.
+    @ObservationIgnored private var blockedPage: WKNavigation?
     @ObservationIgnored private weak var instance: BrowserInstance?
     @ObservationIgnored private weak var boundary: BrowserBoundary?
 
@@ -61,7 +63,7 @@ final class BrowserPopup: NSObject {
     private func showBlocked(_ url: URL) {
         guard let boundary else { return }
         shown = url
-        view.loadHTMLString(
+        blockedPage = view.loadHTMLString(
             BrowserBoundary.blockedPage(BrowserBoundary.name(url), because: boundary.reason(url)), baseURL: nil
         )
     }
@@ -108,19 +110,29 @@ extension BrowserPopup: WKNavigationDelegate {
         decisionHandler(isAllowed && navigationResponse.canShowMIMEType && !isFile ? .allow : .cancel)
     }
 
-    func webView(_ webView: WKWebView, didCommit _: WKNavigation?) {
-        guard isCurrent(webView), let url = webView.url, BrowserBoundary.isWeb(url) else { return }
+    /// The page committed, not `webView.url`, which may already name the next one on its way.
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation?) {
+        guard isCurrent(webView), !isBlockedPage(navigation),
+              let url = boundary?.committed(in: webView), BrowserBoundary.isWeb(url) else { return }
         // The wheel may have come back while it was on its way.
         guard mayLoad(url, inMainFrame: true) else {
             view.stopLoading()
             return showBlocked(url)
         }
+        (shown, blockedPage) = (url, nil)
+    }
+
+    /// The same page as at its commit; a page on its way changes nothing here.
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
+        guard isCurrent(webView), !isBlockedPage(navigation), let url = boundary?.committed(in: webView),
+              BrowserBoundary.isWeb(url), mayLoad(url, inMainFrame: true) else { return }
         shown = url
     }
 
-    func webView(_ webView: WKWebView, didFinish _: WKNavigation?) {
-        guard isCurrent(webView), let url = webView.url, BrowserBoundary.isWeb(url) else { return }
-        shown = url
+    /// The blocked page shows `shown`; the history still has the page before it.
+    private func isBlockedPage(_ navigation: WKNavigation?) -> Bool {
+        guard let blockedPage else { return false }
+        return navigation === blockedPage || view.url?.absoluteString == "about:blank"
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -139,7 +151,10 @@ extension BrowserPopup: WKUIDelegate {
         for navigationAction: WKNavigationAction,
         windowFeatures _: WKWindowFeatures
     ) -> WKWebView? {
-        guard isCurrent(webView), boundary?.ownerMayRoam == true else { return nil }
+        // Checked before the load: WebKit may connect to the address before it asks
+        // the navigation delegate.
+        guard isCurrent(webView), boundary?.ownerMayRoam == true, let url = navigationAction.request.url,
+              mayLoad(url, inMainFrame: true) else { return nil }
         webView.load(navigationAction.request)
         return nil
     }

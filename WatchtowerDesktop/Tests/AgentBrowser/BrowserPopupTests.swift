@@ -192,6 +192,50 @@ final class BrowserPopupTests: XCTestCase {
 
     // MARK: - One at a time
 
+    /// A window the window asks for at a closed address is never asked for and loads
+    /// nothing: the window keeps its page.
+    func testWindowOfThePopupGoesOnlyToOpenAddresses() async throws {
+        let page = try await make()
+        page.proxy.serve(Self.foreign + "/window", .html("Sign in"))
+        let popup = try await ownerOpens(page)
+        for closed in ["http://nas/x", "http://192.0.2.1/x", "http://printer.local/x"] {
+            try await run("window.open('\(closed)')", in: popup.view)
+        }
+        // Straight to the delegate, as a WebKit that asks it before the policy would.
+        for closed in ["http://nas/y", "http://192.0.2.1/y"] {
+            let made = popup.webView(
+                popup.view, createWebViewWith: popup.view.configuration,
+                for: AskedWindow(try XCTUnwrap(URL(string: closed))), windowFeatures: WKWindowFeatures()
+            )
+            XCTAssertNil(made)
+        }
+        try await settle(popup.view, page)
+        page.assertNotContacted(" nas")
+        page.assertNotContacted("192.0.2.1")
+        page.assertNotContacted("printer.local")
+        XCTAssertEqual(popup.view.url?.absoluteString, Self.window)
+        XCTAssertEqual(popup.host, Self.foreign)
+        XCTAssertTrue(page.instance.popup === popup)
+    }
+
+    /// The address of the window is the page it shows, never the one on its way.
+    func testPopupShowsTheCommittedAddress() async throws {
+        let page = try await make()
+        page.proxy.serve(Self.foreign + "/window", .html("Sign in"))
+        page.proxy.serve(Self.foreign + "/next", .init(body: "next", held: true))
+        let popup = try await ownerOpens(page)
+        try await run("location.href = '/next'", in: popup.view)
+        await eventually("the next page is on its way") { page.proxy.requests.contains("GET \(Self.foreign)/next") }
+        await eventually("the view names the page on its way") {
+            popup.view.url?.absoluteString == "http://accounts.example.net/next"
+        }
+        popup.webView(popup.view, didCommit: nil)
+        popup.webView(popup.view, didFinish: nil)
+        XCTAssertEqual(popup.shown?.absoluteString, Self.window)
+        page.proxy.release()
+        await eventually("the next page is shown") { popup.shown?.absoluteString == "http://accounts.example.net/next" }
+    }
+
     /// F8: a second window replaces the first, whose late word changes nothing; a window
     /// that the window opens loads in it.
     func testReplacedPopupIsForgotten() async throws {
@@ -355,4 +399,17 @@ final class BrowserPopupTests: XCTestCase {
         }
         XCTAssertEqual(decision, .deny)
     }
+}
+
+/// A window a page asks for, as WebKit hands it to `createWebViewWith`.
+private final class AskedWindow: WKNavigationAction {
+    private let asked: URLRequest
+
+    init(_ url: URL) {
+        asked = URLRequest(url: url)
+        super.init()
+    }
+
+    override var request: URLRequest { asked }
+    override var targetFrame: WKFrameInfo? { nil }
 }
