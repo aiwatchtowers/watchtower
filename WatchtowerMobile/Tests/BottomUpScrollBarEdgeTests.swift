@@ -42,7 +42,7 @@ final class BottomUpScrollBarEdgeTests: XCTestCase {
     }
 
     private var rows: some View {
-        BubbleFeed {
+        BubbleFeed(readingPlace: nil, isInSight: true, reader: .none, rows: [], onPlaceReached: {}) {
             ForEach(0..<40) { _ in Text(Self.text).bottomUpItem() }
         }
     }
@@ -53,7 +53,7 @@ final class BottomUpScrollBarEdgeTests: XCTestCase {
         }
         var context = ChatFeedContext()
         context.follow = ChatFeedFollow(conversationID: 1, liveMessageID: nil)
-        try await assertSharp("chat", ChatFeedView(messages: messages, context: context), header: false, composer: true)
+        try await assertSharp("chat", ChatFeedView(messages: messages, context: context, reader: .none), header: false, composer: true)
     }
 
     func testALongSubagentChatIsDrawnSharp() async throws {
