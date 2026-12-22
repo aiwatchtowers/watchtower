@@ -1,6 +1,6 @@
 # Set up an always-on host on a Raspberry Pi
 
-Relay isn't in the current version of Watchtower for iPhone, and an always-on host works only over Relay.
+An always-on host works only over [Relay](../features/iphone-relay.md).
 
 An always-on host is a second home for your workspace: a Raspberry Pi on a shelf that keeps the briefing, the Inbox and your automations going while your Mac is shut or away. This page sets one up from a terminal on the Pi and keeps it up to date.
 
