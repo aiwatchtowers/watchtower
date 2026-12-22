@@ -1422,5 +1422,7 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         XCTAssertTrue(WorkchatView.newestMayGrow(agentWorks: true, chat: chat(.init(turnActive: false))))
         XCTAssertFalse(WorkchatView.newestMayGrow(agentWorks: false, chat: chat(live: false, nil)), "a finished session")
         XCTAssertFalse(WorkchatView.newestMayGrow(agentWorks: false, chat: nil))
+        XCTAssertFalse(WorkchatView.newestMayGrow(agentWorks: false, chat: SessionChat(sessionID: 10, live: true, entries: [])),
+                       "a whole chat with no activity (an older Mac): the hook state says")
     }
 }
