@@ -30,7 +30,9 @@ import (
 const (
 	ctlEnv   = "CODEXRUN_TEST_CTL"
 	dirEnv   = "CODEXRUN_TEST_SOCKET_DIR"
-	guardEnv = "CODEXRUN_TEST_GUARD_EXE" // codex-run's Options.GuardExe
+	guardEnv = "CODEXRUN_TEST_GUARD_EXE"  // codex-run's Options.GuardExe
+	muteEnv  = "CODEXRUN_TEST_GUARD_MUTE" // a guard that never says ready
+	shimEnv  = "CODEXRUN_TEST_SHIM"       // the app-server behind npm's old shim
 )
 
 func TestMain(m *testing.M) {
@@ -42,6 +44,8 @@ func TestMain(m *testing.M) {
 		os.Exit(runHelper(ctl, os.Args[2:]))
 	case len(os.Args) == 5 && slices.Equal(os.Args[1:4], []string{"workbench", "codex-run", GuardArg}):
 		os.Exit(guardHelper(ctl, os.Args[4]))
+	case os.Getenv(shimEnv) != "" && len(os.Args) > 1 && os.Args[1] == "app-server":
+		shimMain(ctl)
 	default:
 		stubMain(ctl)
 	}
@@ -152,6 +156,9 @@ func runHelper(ctl string, args []string) int {
 
 // guardHelper is a guard whose clock the test moves and that reports every
 // signal it sends, as "kill <signal>", before sending it.
+// guardHelper is the guard with the ctl clock, reporting each kill: "kill
+// <signal>" to the app-server it was given, "kill <signal> native" to the
+// one codex-run named behind it.
 func guardHelper(ctl, pid string) int {
 	c := dialCtl(ctl, "guard")
 	k := c.clock()
@@ -159,10 +166,57 @@ func guardHelper(ctl, pid string) int {
 	if err != nil {
 		return 91
 	}
+	if os.Getenv(muteEnv) != "" {
+		for {
+			if _, ok := c.next(); !ok {
+				return 0
+			}
+		}
+	}
 	return Guard(n, os.NewFile(3, "pipe"), GuardOptions{After: k.After, Signal: func(pid int, sig syscall.Signal) error {
-		c.event("kill " + sig.String())
+		if pid == n {
+			c.event("kill " + sig.String())
+		} else {
+			c.event("kill " + sig.String() + " native")
+		}
 		return syscall.Kill(pid, sig)
 	}})
+}
+
+// shimMain is npm's codex shim on a Node without execve: it starts the
+// app-server as its child, in its own group, passes on only the first
+// signal and ends as the child did.
+func shimMain(ctl string) {
+	sigs := make(chan os.Signal, 8)
+	signal.Notify(sigs, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT)
+	c := dialCtl(ctl, "shim")
+	child := exec.Command(os.Args[0], os.Args[1:]...)
+	child.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, shimEnv+"=") })
+	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if child.Start() != nil {
+		os.Exit(90)
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = child.Wait()
+		close(done)
+	}()
+	forwarded := false
+	for {
+		select {
+		case s := <-sigs:
+			c.event("signal " + s.String())
+			if !forwarded {
+				forwarded = true
+				_ = child.Process.Signal(s)
+			}
+		case <-done:
+			if ws, ok := child.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+				os.Exit(128 + int(ws.Signal()))
+			}
+			os.Exit(child.ProcessState.ExitCode())
+		}
+	}
 }
 
 // stubListener keeps the stub's socket open: a collected one closes.
@@ -257,6 +311,33 @@ func (p *peer) expect(want string) {
 }
 
 // nextSignal is the next signal p got.
+// trySend is send to a peer that may have ended already.
+func (p *peer) trySend(do, arg string) {
+	b, _ := json.Marshal(command{Do: do, Arg: []byte(arg)})
+	_, _ = fmt.Fprintln(p.c, string(b))
+}
+
+// await waits for want from p alone, whatever became of codex-run: it
+// fails once p has ended without saying it.
+func (p *peer) await(want string) {
+	p.t.Helper()
+	for e := range p.events {
+		if e == want {
+			return
+		}
+	}
+	p.t.Fatalf("%s ended without %q", p.Role, want)
+}
+
+// rest is everything p says until it ends.
+func (p *peer) rest() []string {
+	var said []string
+	for e := range p.events {
+		said = append(said, e)
+	}
+	return said
+}
+
 func (p *peer) nextSignal() string {
 	p.t.Helper()
 	for e := range p.events {
@@ -280,8 +361,10 @@ type rig struct {
 	t      *testing.T
 	cmd    *exec.Cmd
 	run    *peer
-	guard  *peer // once up saw it
+	guard  *peer // once spawned saw it
+	shim   *peer // the launcher in front of the app-server, if any
 	peers  map[string]chan *peer
+	ctl    string // the socket every helper dials
 	exited chan struct{}
 	socks  string   // codex-run's socket folder
 	daemon string   // the folder codex keeps its own sockets in
@@ -322,9 +405,10 @@ func (r *rig) listenCtl() string {
 		r.t.Fatal(err)
 	}
 	r.t.Cleanup(func() { _ = ln.Close() })
-	for _, role := range []string{"run", "guard", "server", "screen"} {
-		r.peers[role] = make(chan *peer, 2)
+	for _, role := range []string{"run", "guard", "shim", "server", "screen", "sentinel"} {
+		r.peers[role] = make(chan *peer, 4)
 	}
+	r.ctl = ctl
 	go r.accept(ln)
 	return ctl
 }
@@ -368,21 +452,25 @@ func (r *rig) start(stdin *os.File, args ...string) {
 	r.run = r.peer("run")
 }
 
+// accept takes the helpers in the order they dialled: each one's hello is
+// read before the next connection (a helper writes it right after it
+// dials), so a peer is known before any that dialled after it.
 func (r *rig) accept(ln net.Listener) {
 	for {
 		c, err := ln.Accept()
 		if err != nil {
 			return
 		}
+		in := bufio.NewScanner(c)
+		p := &peer{t: r.t, r: r, c: c, events: make(chan string, 64)}
+		if !in.Scan() || json.Unmarshal(in.Bytes(), &p.hello) != nil {
+			_ = c.Close() // it ended before its hello
+			continue
+		}
+		r.peers[p.Role] <- p
 		go func() {
 			defer func() { _ = c.Close() }()
-			in := bufio.NewScanner(c)
-			p := &peer{t: r.t, r: r, c: c, events: make(chan string, 64)}
 			defer close(p.events)
-			if !in.Scan() || json.Unmarshal(in.Bytes(), &p.hello) != nil {
-				return
-			}
-			r.peers[p.Role] <- p
 			for in.Scan() {
 				p.events <- in.Text()
 			}
@@ -391,30 +479,72 @@ func (r *rig) accept(ln net.Listener) {
 }
 
 // peer waits for a process of role to start.
+// peer waits for role's hello. The process under test may end right after
+// it started role; its hello is then already queued, ahead of one dialled
+// now.
 func (r *rig) peer(role string) *peer {
 	r.t.Helper()
 	select {
 	case p := <-r.peers[role]:
 		return p
 	case <-r.exited:
-		r.t.Fatalf("codex-run ended (%v) before its %s started: %s", r.cmd.ProcessState, role, r.stderr())
+	}
+	if p := r.queued(role); p != nil {
+		return p
+	}
+	r.t.Fatalf("the process under test ended (%v) before its %s started: %s", r.cmd.ProcessState, role, r.stderr())
+	return nil
+}
+
+// queued is role's hello if one came before now, nil if none did: a
+// connection dialled now is accepted after every earlier one.
+func (r *rig) queued(role string) *peer {
+	r.t.Helper()
+	c, err := net.Dial("unix", r.ctl)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if _, err := fmt.Fprintln(c, `{"Role":"sentinel"}`); err != nil {
+		r.t.Fatal(err)
+	}
+	<-r.peers["sentinel"]
+	select {
+	case p := <-r.peers[role]:
+		return p
+	default:
 		return nil
 	}
 }
 
-// up starts codex-run and brings its app-server and its screen up.
 func (r *rig) up(stdin *os.File, args ...string) (server, screen *peer, target string) {
 	r.t.Helper()
 	r.start(stdin, args...)
-	server = r.peer("server")
+	server = r.spawned()
 	target = filepath.Join(r.daemon, "sock")
 	server.do("listen", target)
 	r.run.send("fire", readyPoll.String())
+	return server, r.peer("screen"), target
+}
+
+// spawned waits for the app-server and its guard, which watches it from
+// its start.
+func (r *rig) spawned() (server *peer) {
+	r.t.Helper()
+	pid := 0
+	if slices.Contains(r.env, shimEnv+"=1") {
+		r.shim = r.peer("shim")
+		pid = r.shim.PID
+	}
+	server = r.peer("server")
+	if pid == 0 {
+		pid = server.PID
+	}
 	r.guard = r.peer("guard")
-	if want := []string{"workbench", "codex-run", GuardArg, strconv.Itoa(server.PID)}; !slices.Equal(r.guard.Args, want) {
+	if want := []string{"workbench", "codex-run", GuardArg, strconv.Itoa(pid)}; !slices.Equal(r.guard.Args, want) {
 		r.t.Errorf("guard args = %q, want %q", r.guard.Args, want)
 	}
-	return server, r.peer("screen"), target
+	return server
 }
 
 func (r *rig) wait() int {
@@ -423,6 +553,9 @@ func (r *rig) wait() int {
 }
 
 func (r *rig) stderr() string {
+	if r.errOut == "" {
+		return "" // a guard under test: its stderr is the null device
+	}
 	b, err := os.ReadFile(r.errOut)
 	if err != nil {
 		r.t.Fatal(err)
@@ -434,8 +567,10 @@ func (r *rig) stderr() string {
 // left.
 func (r *rig) noTrace(peers ...*peer) {
 	r.t.Helper()
-	if r.guard != nil {
-		peers = append(peers, r.guard)
+	for _, p := range []*peer{r.guard, r.shim} {
+		if p != nil {
+			peers = append(peers, p)
+		}
 	}
 	for _, p := range peers {
 		if err := syscall.Kill(p.PID, 0); !errors.Is(err, syscall.ESRCH) {

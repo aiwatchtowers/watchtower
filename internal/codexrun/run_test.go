@@ -30,14 +30,17 @@ func TestCodexRunFallsBackToPlainCodex(t *testing.T) {
 	t.Run("the app-server exits at once", func(t *testing.T) {
 		r := newRig(t)
 		r.start(nil, launchArgs...)
-		server := r.peer("server")
+		server := r.spawned()
 		server.send("exit", "3")
 		r.endsPlain(server, launchArgs)
+		if out := r.stderr(); !strings.Contains(out, "without its app-server (it ended with exit code 3)") {
+			t.Errorf("stderr = %q, want the app-server's end as the reason", out)
+		}
 	})
 	t.Run("the socket never opens", func(t *testing.T) {
 		r := newRig(t)
 		r.start(nil, launchArgs...)
-		server := r.peer("server")
+		server := r.spawned()
 		r.run.send("fire", readyLimit.String())
 		server.expect("signal terminated")
 		server.send("exit", "0")
@@ -46,7 +49,7 @@ func TestCodexRunFallsBackToPlainCodex(t *testing.T) {
 	t.Run("the socket never opens and the app-server ignores SIGTERM", func(t *testing.T) {
 		r := newRig(t)
 		r.start(nil, launchArgs...)
-		server := r.peer("server")
+		server := r.spawned()
 		r.run.send("fire", readyLimit.String())
 		server.expect("signal terminated")
 		r.run.send("fire", stopGrace.String())
@@ -165,7 +168,7 @@ func TestCodexRunLeavesNoProcess(t *testing.T) {
 		t.Run(sig.String()+" before the socket opens", func(t *testing.T) {
 			r := newRig(t)
 			r.start(nil, launchArgs...)
-			server := r.peer("server")
+			server := r.spawned()
 			if err := r.cmd.Process.Signal(sig); err != nil {
 				t.Fatal(err)
 			}
@@ -276,7 +279,7 @@ func TestCodexRunInterrupted(t *testing.T) {
 	t.Run("before the socket opens", func(t *testing.T) {
 		r := newRig(t)
 		r.start(nil, launchArgs...)
-		server := r.peer("server")
+		server := r.spawned()
 		if err := r.cmd.Process.Signal(syscall.SIGINT); err != nil {
 			t.Fatal(err)
 		}
@@ -444,7 +447,7 @@ func TestCodexRunRemovesASocketItsLinkNoLongerNames(t *testing.T) {
 	t.Run("the link came during the stop", func(t *testing.T) {
 		r := newRig(t)
 		r.start(nil, launchArgs...)
-		server := r.peer("server")
+		server := r.spawned()
 		r.run.send("fire", readyLimit.String())
 		server.expect("signal terminated")
 		server.do("listen", filepath.Join(r.daemon, "sock"))

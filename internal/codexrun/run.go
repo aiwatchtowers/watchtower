@@ -44,6 +44,8 @@ type GuardOptions struct {
 
 const (
 	readyLimit = 10 * time.Second
+	// guardLimit is how long its guard may take to say it watches.
+	guardLimit = 5 * time.Second
 	readyPoll  = 50 * time.Millisecond
 	// stopGrace stays under the session host's own 3 s: the host kills the
 	// group only while codex-run is alive.
@@ -118,15 +120,8 @@ func Run(ctx context.Context, args []string, o Options) (exitCode int) {
 	if err != nil {
 		return r.plain(args, "it did not start")
 	}
-	sig, err := r.waitReady(server, socket)
-	if sig != nil {
-		r.stopServer(server, nil, socket, sig)
-		return 128 + int(sig.(syscall.Signal))
-	}
-	if err != nil {
-		r.stopServer(server, nil, socket, syscall.SIGTERM)
-		return r.plain(args, err.Error())
-	}
+	// The guard watches from the start: a kill of codex-run while the
+	// app-server opens its socket must end it too.
 	g, sig, err := r.startGuard(server, o.GuardExe)
 	if sig != nil {
 		r.stopServer(server, g, socket, sig)
@@ -135,8 +130,21 @@ func Run(ctx context.Context, args []string, o Options) (exitCode int) {
 	if err != nil {
 		g.kill() // first: its pipe must not end while the app-server lives
 		r.stopServer(server, nil, socket, syscall.SIGTERM)
+		if g.foundNoServer() {
+			err = fmt.Errorf("it ended with %s", describe(server.cmd.ProcessState))
+		}
 		return r.plain(args, err.Error())
 	}
+	sig, err = r.waitReady(server, socket)
+	if sig != nil {
+		r.stopServer(server, g, socket, sig)
+		return 128 + int(sig.(syscall.Signal))
+	}
+	if err != nil {
+		r.stopServer(server, g, socket, syscall.SIGTERM)
+		return r.plain(args, err.Error())
+	}
+	r.nameNative(server, g)
 
 	restore := saveTerminal()
 	screen, err := r.startScreen(plan.Codex, plan.screenArgs(socket))
@@ -163,6 +171,26 @@ func (g *guard) kill() {
 	_ = g.p.cmd.Process.Kill() // an ended guard answers ErrProcessDone
 	<-g.p.done
 	_ = g.w.Close()
+}
+
+// foundNoServer tells a guard that ended without a word because the
+// app-server was gone before it could watch it (Guard's 0).
+func (g *guard) foundNoServer() bool {
+	return g != nil && g.p.cmd.ProcessState.ExitCode() == 0
+}
+
+// nameNative keeps the app-server that answered on the socket when it is
+// not the process codex-run started but its child: a launcher such as npm's
+// shim on an old Node, which passes on only the first signal. The stop and
+// the guard send it the later ones themselves.
+func (r *runner) nameNative(server *proc, g *guard) {
+	pid := server.cmd.Process.Pid
+	if n := server.native; n == pid || !childOf(n, pid) {
+		server.native = 0
+		return
+	}
+	// The guard reads it before it acts; a guard that is gone changes nothing.
+	_, _ = fmt.Fprintf(g.w, "native %d\n", server.native)
 }
 
 // startGuard starts the guard of server and waits until it watches. A
@@ -209,8 +237,8 @@ func (r *runner) startGuard(server *proc, exe string) (*guard, os.Signal, error)
 			return g, nil, errors.New("its guard did not start")
 		}
 		return g, r.waiting(), nil
-	case <-r.after(readyLimit):
-		return g, nil, fmt.Errorf("its guard was not ready in %s", readyLimit)
+	case <-r.after(guardLimit):
+		return g, nil, fmt.Errorf("its guard was not ready in %s", guardLimit)
 	case sig := <-r.sigs:
 		return g, sig, nil
 	case sig := <-r.ints:
@@ -314,6 +342,7 @@ func (r *runner) waitReady(server *proc, socket string) (sig os.Signal, err erro
 	limit := r.after(readyLimit)
 	for {
 		if conn, err := net.Dial("unix", socket); err == nil {
+			server.native = peerPid(conn) // Run tells whether it is behind a launcher
 			_ = conn.Close()
 			// Now, as codex may remove its link before the socket behind it.
 			server.target, _ = os.Readlink(socket)
@@ -339,6 +368,7 @@ type proc struct {
 	cmd    *exec.Cmd
 	output *tail
 	target string        // the socket behind an app-server's link, once known
+	native int           // the app-server behind this launcher, 0 if none
 	done   chan struct{} // closed once the child is reaped
 }
 
@@ -389,8 +419,9 @@ func (p *proc) exitCode() int {
 
 // stopServer ends the app-server, and with it others and its guard g, and
 // removes its socket. others get sig; the app-server gets SIGTERM twice,
-// secondTerm apart, as its first one only drains a running turn. What is
-// left after stopGrace gets SIGKILL. The guard is never signalled before
+// secondTerm apart, as its first one only drains a running turn (the
+// second and the SIGKILL also go to an app-server behind a launcher, which
+// passes on only the first). What is left after stopGrace gets SIGKILL. The guard is never signalled before
 // that: it ends by itself once the app-server has.
 func (r *runner) stopServer(server *proc, g *guard, socket string, sig os.Signal, others ...*proc) {
 	if server.target == "" { // it never answered, but may have a socket
@@ -402,6 +433,7 @@ func (r *runner) stopServer(server *proc, g *guard, socket string, sig os.Signal
 	select {
 	case <-server.done:
 	case <-r.after(secondTerm):
+		server.signalNative(syscall.SIGTERM)
 		_ = server.cmd.Process.Signal(syscall.SIGTERM)
 	case <-grace:
 		fired := make(chan time.Time)
@@ -442,9 +474,23 @@ func reap(grace <-chan time.Time, ps ...*proc) {
 	}
 }
 
+// signalAll sends sig to ps; a SIGKILL also reaches the app-server behind
+// a launcher, first, so it is not left without one.
 func signalAll(sig os.Signal, ps []*proc) {
 	for _, p := range ps {
+		if sig == syscall.SIGKILL {
+			p.signalNative(syscall.SIGKILL)
+		}
 		_ = p.cmd.Process.Signal(sig) // an ended child answers ErrProcessDone
+	}
+}
+
+// signalNative sends sig to the app-server behind launcher p while it is
+// still p's child: p is not reaped, so its pid and its child's are not
+// another process's, up to the moment between the check and the kill.
+func (p *proc) signalNative(sig syscall.Signal) {
+	if p.native > 0 && !p.ended() && childOf(p.native, p.cmd.Process.Pid) {
+		_ = syscall.Kill(p.native, sig) // ESRCH: gone meanwhile, its launcher follows
 	}
 }
 

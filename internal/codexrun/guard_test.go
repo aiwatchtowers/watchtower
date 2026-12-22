@@ -89,11 +89,7 @@ func newGuardRig(t *testing.T, serverPid int) *guardRig {
 // it reported.
 func (g *guardRig) done() (int, []string) {
 	code := g.wait()
-	var said []string
-	for e := range g.guard.events {
-		said = append(said, e)
-	}
-	return code, said
+	return code, g.guard.rest()
 }
 
 func kills(said []string) []string {
@@ -117,6 +113,9 @@ func TestGuardSecondSigtermEndsADrainingServer(t *testing.T) {
 	g.guard.send("fire", secondTerm.String())
 	g.server.expect("signal terminated")
 	g.server.send("exit", "0")
+	<-g.serverDone
+	// A guard that missed the exit would now send SIGKILL, not hang.
+	g.guard.trySend("fire", stopGrace.String())
 	code, said := g.done()
 	if code != 0 {
 		t.Errorf("guard exit code = %d, want 0", code)
@@ -124,7 +123,6 @@ func TestGuardSecondSigtermEndsADrainingServer(t *testing.T) {
 	if got, want := kills(said), []string{"terminated", "terminated"}; !slices.Equal(got, want) {
 		t.Errorf("guard sent %q, want %q and no SIGKILL to an ended server", got, want)
 	}
-	<-g.serverDone
 }
 
 func TestGuardKillsAServerThatIgnoresSigterm(t *testing.T) {
@@ -203,24 +201,113 @@ func TestGuardIgnoresHangup(t *testing.T) {
 }
 
 func TestCodexRunWithoutGuardRunsPlainCodex(t *testing.T) {
-	for name, exe := range map[string]string{
-		"it cannot start":     filepath.Join(t.TempDir(), "missing"),
-		"it never says ready": "/usr/bin/false",
+	for name, env := range map[string]string{
+		"it cannot start":         guardEnv + "=" + filepath.Join(t.TempDir(), "missing"),
+		"it ends without a word":  guardEnv + "=/usr/bin/false",
+		"it is not ready in time": muteEnv + "=1",
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t)
-			r.env = []string{guardEnv + "=" + exe}
+			r.env = []string{env}
 			r.start(nil, launchArgs...)
-			server := r.peer("server")
-			server.do("listen", filepath.Join(r.daemon, "sock"))
-			r.run.send("fire", readyPoll.String())
-			server.expect("signal terminated")
-			server.send("exit", "0")
-			r.endsPlain(server, launchArgs)
-			if out := r.stderr(); !strings.Contains(out, "without its app-server (its guard did not start") {
+			var mute *peer
+			if strings.HasPrefix(env, muteEnv) {
+				mute = r.peer("guard")
+				r.run.send("fire", guardLimit.String())
+			}
+			// The stop may come before the app-server said hello or set its
+			// signals up: it ends by SIGTERM or by the SIGKILL at stopGrace.
+			r.run.send("fire", stopGrace.String())
+			r.endsPlain(nil, launchArgs)
+			if out := r.stderr(); !strings.Contains(out, "without its app-server (its guard") {
 				t.Errorf("stderr = %q, want the guard as the reason", out)
 			}
+			left := []*peer{mute, r.queued("server")}
+			for _, p := range left {
+				if p != nil {
+					r.noTrace(p)
+				}
+			}
 		})
+	}
+}
+
+// Codex-run is killed and nothing else: the guard alone ends the app-server,
+// so its pipe's only write end was codex-run's and it watched the right pid.
+func TestCodexRunKilledGuardEndsTheServer(t *testing.T) {
+	for _, opened := range []bool{true, false} {
+		name := "after the socket opened"
+		if !opened {
+			name = "before the socket opens"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			var server *peer
+			if opened {
+				server, _, _ = r.up(nil, launchArgs...)
+			} else {
+				r.start(nil, launchArgs...)
+				server = r.spawned()
+			}
+			if err := syscall.Kill(r.cmd.Process.Pid, syscall.SIGKILL); err != nil {
+				t.Fatal(err)
+			}
+			server.await("signal terminated")
+			r.guard.send("fire", secondTerm.String())
+			server.await("signal terminated")
+			server.send("exit", "0")
+			if got, want := kills(r.guard.rest()), []string{"terminated", "terminated"}; !slices.Equal(got, want) {
+				t.Errorf("guard sent %q, want %q", got, want)
+			}
+			server.rest() // it ended
+		})
+	}
+}
+
+// npm's shim on an old Node passes on only the first signal: the guard's
+// second SIGTERM and its SIGKILL reach the app-server behind it.
+func TestCodexRunKilledGuardReachesTheServerBehindAShim(t *testing.T) {
+	r := newRig(t)
+	r.env = []string{shimEnv + "=1"}
+	server, _, _ := r.up(nil, launchArgs...)
+	if err := syscall.Kill(r.cmd.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	server.await("signal terminated") // passed on by the shim
+	r.guard.send("fire", secondTerm.String())
+	server.await("signal terminated") // the guard's own
+	r.guard.send("fire", stopGrace.String())
+	if said := server.rest(); len(said) > 0 {
+		t.Errorf("app-server said %q after its second SIGTERM, want its end", said)
+	}
+	got := kills(r.guard.rest())
+	want := []string{"terminated", "terminated native", "terminated", "killed native"}
+	// The shim may end with its child before the guard's last kill.
+	if !slices.Equal(got, want) && !slices.Equal(got, append(want, "killed")) {
+		t.Errorf("guard sent %q, want %q, then maybe killed", got, want)
+	}
+}
+
+// codex-run's own stop reaches the app-server behind a shim the same way.
+func TestCodexRunStopReachesTheServerBehindAShim(t *testing.T) {
+	r := newRig(t)
+	r.env = []string{shimEnv + "=1"}
+	server, screen, _ := r.up(nil, launchArgs...)
+	if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	server.expect("signal terminated") // passed on by the shim
+	screen.expect("signal terminated")
+	screen.send("exit", "0")
+	r.run.send("fire", secondTerm.String())
+	server.expect("signal terminated") // codex-run's own
+	server.send("exit", "0")
+	if code := r.wait(); code != 0 {
+		t.Errorf("exit code = %d, want the screen's 0", code)
+	}
+	r.noTrace(server, screen)
+	if k := kills(r.guard.rest()); len(k) > 0 {
+		t.Errorf("the guard sent %q on a stop codex-run made itself", k)
 	}
 }
 
@@ -241,11 +328,7 @@ func TestCodexRunStopSendsTwoSigterms(t *testing.T) {
 		t.Errorf("exit code = %d, want the screen's 0", code)
 	}
 	r.noTrace(server, screen)
-	var said []string
-	for e := range r.guard.events {
-		said = append(said, e)
-	}
-	if k := kills(said); len(k) > 0 {
+	if k := kills(r.guard.rest()); len(k) > 0 {
 		t.Errorf("the guard sent %q on a stop codex-run made itself", k)
 	}
 }

@@ -71,43 +71,49 @@ func TestCodexRunGuardCommand(t *testing.T) {
 		t.Skip("no guard on this system")
 	}
 	server := exec.Command("/bin/sleep", "600")
-	server.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	require.NoError(t, server.Start())
-	serverDone := make(chan error, 1)
-	go func() { serverDone <- server.Wait() }()
-	t.Cleanup(func() {
-		_ = syscall.Kill(-server.Process.Pid, syscall.SIGKILL) // ESRCH once it ended
-		<-serverDone
-	})
+	serverDone := startGroupOf(t, server)
 
 	pr, pw, err := os.Pipe()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = pr.Close(); _ = pw.Close() })
+	readyR, readyW, err := os.Pipe()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = readyR.Close() })
 	g := exec.Command(os.Args[0], "workbench", "codex-run", codexrun.GuardArg, strconv.Itoa(server.Process.Pid))
 	g.Env = append(os.Environ(), runCLIEnv+"=1", "GORACE=atexit_sleep_ms=0")
 	g.ExtraFiles = []*os.File{pr}
-	g.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	out, err := g.StdoutPipe()
-	require.NoError(t, err)
-	require.NoError(t, g.Start())
-	guardDone := make(chan error, 1)
-	t.Cleanup(func() {
-		_ = syscall.Kill(-g.Process.Pid, syscall.SIGKILL)
-		<-guardDone
-	})
-	_ = pr.Close()
-	line, _ := bufio.NewReader(out).ReadString('\n')
-	go func() { guardDone <- g.Wait() }()
+	g.Stdout = readyW
+	guardDone := startGroupOf(t, g)
+	_, _ = pr.Close(), readyW.Close()
+	// The read ends with the guard: it holds the only write end.
+	line, _ := bufio.NewReader(readyR).ReadString('\n')
 	require.Equal(t, "ready\n", line)
 
 	_ = pw.Close() // codex-run is gone
-	var exit *exec.ExitError
-	require.True(t, errors.As(<-serverDone, &exit))
-	serverDone <- exit // for the cleanup
-	assert.Equal(t, syscall.SIGTERM, exit.Sys().(syscall.WaitStatus).Signal())
-	err = <-guardDone
-	guardDone <- err
-	require.NoError(t, err)
+	<-serverDone
+	ws, ok := server.ProcessState.Sys().(syscall.WaitStatus)
+	require.True(t, ok && ws.Signaled(), "app-server ended with %v", server.ProcessState)
+	assert.Equal(t, syscall.SIGTERM, ws.Signal())
+	<-guardDone
+	assert.Equal(t, 0, g.ProcessState.ExitCode())
+}
+
+// startGroupOf starts cmd in its own process group and returns a channel
+// closed once it is reaped; the cleanup kills the group and waits for it.
+func startGroupOf(t *testing.T, cmd *exec.Cmd) <-chan struct{} {
+	t.Helper()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	require.NoError(t, cmd.Start())
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	t.Cleanup(func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // ESRCH once it ended
+		<-done
+	})
+	return done
 }
 
 func TestCodexRunGuardCommandNeedsAPidAndAPipe(t *testing.T) {
