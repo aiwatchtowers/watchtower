@@ -26,6 +26,9 @@ textarea:focus,input:focus{border-color:var(--blue);box-shadow:0 0 0 3px color-m
 .on .sys{display:block}
 .send{width:30px;height:30px;border-radius:50%;background:var(--blue);color:#fff;display:grid;place-items:center;flex:none;margin-bottom:3px}
 .btn{border-radius:6px;padding:4px 12px;border:1px solid var(--line);background:var(--well);font-size:14px}.pri{background:var(--blue);color:#fff;border-color:transparent}
+.show .mic{display:grid}.out{padding-right:34px}.out textarea{padding-right:10px}.out .mic{right:2px}
+.off{border:1px solid var(--line);background:var(--well);border-radius:10px;box-shadow:0 6px 18px #0003;padding:10px 12px;display:grid;gap:8px;justify-self:end;max-width:300px}.off .btn{justify-self:end}
+.code textarea{font:13px/1.5 ui-monospace,Menlo,monospace;border-radius:7px 7px 0 0;padding-right:10px}.strip{height:30px;border:1px solid var(--line);border-top:0;border-radius:0 0 7px 7px}.code .mic{right:4px;bottom:2px}
 .end{display:flex;gap:8px;justify-content:flex-end}
 </style></head><body><main>
 <h1>One mic for every text field</h1>
@@ -33,17 +36,21 @@ textarea:focus,input:focus{border-color:var(--blue);box-shadow:0 0 0 3px color-m
 <div class="g" id="g"></div>
 </main><script>{
 const mic='<svg viewBox="0 0 16 16"><rect x="5.7" y="1.5" width="4.6" height="8" rx="2.3" fill="currentColor"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5M5.8 14.5h4.4"/></svg>';
-const f=(id,ph,say,rows,val='')=>`<div class="f" data-say="${say}"><span class="sys">macOS is listening</span>${rows?`<textarea id="${id}" rows="${rows}" placeholder="${ph}" aria-label="${ph}">${val}</textarea>`:`<input id="${id}" placeholder="${ph}" aria-label="${ph}" value="${val}">`}<button class="mic" type="button" title="Dictate" aria-label="Dictate">${mic}</button></div>`;
+const f=(id,ph,say,rows,val='',cls='',after='')=>`<div class="f ${cls}" data-say="${say}"><span class="sys">macOS is listening</span>${rows?`<textarea id="${id}" rows="${rows}" placeholder="${ph}" aria-label="${ph}">${val}</textarea>`:`<input id="${id}" placeholder="${ph}" aria-label="${ph}" value="${val}">`}<button class="mic" type="button" title="Dictate" aria-label="Dictate">${mic}</button>${after}</div>`;
 g.innerHTML=[
 ['Chat',`<p>What changed in the release plan since Monday?</p><div class="row chat">${f('chat','Ask anything','and who owns the rollout checklist now',2)}<span class="send">↑</span></div><p class="dim">Today’s mic beside the field goes away; the same control sits in the field.</p>`],
 ['Quick Capture (⌃⌥D)',`${f('qc','Say what’s on your mind','Group the weekly report by customer instead of by channel',4)}<div class="end"><span class="btn">Discard</span><span class="btn pri">Save</span></div><p class="dim">Opens with dictation already on. Save keeps the text as spoken; the first line becomes the title.</p>`],
 ['New idea',`${f('title','Title','Weekly report by customer',0)}<span class="dim">Essence</span>${f('ess','Essence','Readers look for their customer first and the channel second',4)}<div class="end"><span class="btn pri">Create</span></div>`],
-['Comment and search',`${f('com','Write a comment','This needs a test for the restart case',2)}${f('search','Search','release checklist',0)}<input type="password" id="tok" aria-label="API token" placeholder="API token" autocomplete="off"><p class="dim">Password and token fields never get the mic.</p>`]
+['Comment and search',`${f('com','Write a comment','This needs a test for the restart case',2)}${f('search','Search','release checklist',0)}<input type="password" id="tok" aria-label="API token" placeholder="API token" autocomplete="off"><p class="dim">Password and token fields never get the mic.</p>`],
+['Dictation is off on this Mac',`${f('off','Write a comment','',2,'','show')}<div class="off"><span><b>Turn on Dictation</b><br>macOS dictation is off. Turn it on in System Settings → Keyboard.</span><span class="btn pri">Open Settings</span></div><p class="dim">Opens on a click on the mic when the setting is off, or on a second click when the first one brought no text.</p>`],
+['Text reaches the corner',`${f('full','Description','',2,'The rollout starts with the two smallest customers, then waits one week, and then goes to everyone else at once.','out show')}<p class="dim">The mic steps outside the field, so it never covers text. It returns when the text is clear of it.</p>`],
+['Code and recipe editors',`${f('code','Recipe','post the summary to the team channel',4,'name: weekly-report\nwhen: monday 09:00\ndo: |\n  Collect the closed tasks and','code show','<div class="strip"></div>')}<p class="dim">The mic has its own strip under the text. Only if the check on a Mac shows that dictation types here.</p>`],
+['Meeting notes, still empty',`<div class="end" style="justify-content:flex-start"><span class="btn">✦ Generate</span></div>${f('notes','Write notes, or generate them from the transcript','Anna sends the new price list by Friday',4)}<p class="dim">The tab opens as a text field. If notes already have text, Generate asks first: “Replace your notes?”</p>`]
 ].map(([h,b])=>`<section><h2>${h}</h2><div class="b">${b}</div></section>`).join('');
 let timer=null,live=null;
 const stop=()=>{clearInterval(timer);live?.classList.remove('on');live=null};
 g.addEventListener('mousedown',e=>{if(e.target.closest('.mic'))e.preventDefault()});
-g.addEventListener('click',e=>{const m=e.target.closest('.mic');if(!m)return;const box=m.parentNode;if(live===box)return stop();stop();
+g.addEventListener('click',e=>{const m=e.target.closest('.mic');if(!m)return;const box=m.parentNode;if(live===box||!box.dataset.say)return;stop();
 const t=box.querySelector('textarea,input');t.focus({preventScroll:true});live=box;box.classList.add('on');const w=box.dataset.say.split(' ');
 timer=setInterval(()=>{if(!w.length)return stop();const s=t.value;t.value=s+(s&&!s.endsWith(' ')?' ':'')+w.shift()},170)});
 g.addEventListener('focusout',e=>{if(live&&live.contains(e.target)&&!live.contains(e.relatedTarget))stop()});

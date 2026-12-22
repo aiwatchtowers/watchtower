@@ -6,8 +6,15 @@ Mockup: `docs/design/mockups/mac-dictation/index.html` (published: https://claud
 
 - Click into any text field and a small mic appears in its lower right corner. Click it: macOS dictation starts and types at the caret.
 - One control for the whole app, attached to whichever field has the keyboard, so today's and future fields get it without per-screen work. Password and token fields never get it.
-- macOS draws its own listening indicator. If dictation is off, macOS is expected to offer to turn it on (to be confirmed on a Mac with dictation off before the build).
+- macOS draws its own listening indicator. A second click does not stop dictation: macOS does not tell the app whether it runs.
 - The chat's current mic button goes away; the chat field gets the same control.
+
+## Added after the first approval
+
+- **Dictation is off:** a click on the mic opens a small popover with a button to System Settings → Keyboard. It also opens on a second click when the first one brought no text.
+- **Text reaches the corner:** the mic steps outside the field and never covers text.
+- **Code and recipe editors:** the mic stands in its own strip under the text, if a check on a Mac shows that dictation types there.
+- **Empty meeting notes:** the tab opens as a text field, because the old dictation button was the only way to start notes by hand. When notes have text, Generate asks before it replaces them.
 
 ## Quick Capture (⌃⌥D, New Voice Idea)
 
