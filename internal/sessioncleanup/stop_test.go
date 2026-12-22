@@ -459,15 +459,41 @@ func TestProj18_StoppedFinishedSessionIsNotLive(t *testing.T) {
 	unread := envAnswer{err: errors.New("sysctl: input/output error")}
 	hidden := envAnswer{EnvSession: EnvSession{Hidden: true}}
 	for name, env := range map[string]envAnswer{"cannot be read": unread, "hides its environment": hidden} {
-		t.Run("a program started during the stop "+name, func(t *testing.T) {
+		t.Run("an unrelated program that "+name+" appears during the stop", func(t *testing.T) {
 			s, root, p := setup(t)
 			s.env[702] = env
 			s.procs.onSignal = func(_ int, procs *stopProcs) {
 				procs.list = append(procs.list, hproc(702, 1, "/opt/bin/node", s.base))
 			}
+			s.wantGone(s.stop(live(testSession), p), root)
+		})
+		t.Run("a new program under the stopped one "+name, func(t *testing.T) {
+			s, root, p := setup(t)
+			s.env[702] = env
+			s.procs.onSignal = func(_ int, procs *stopProcs) {
+				procs.list = append(procs.list, hproc(702, 700, "/opt/bin/node", s.base))
+			}
 			s.wantStays(s.stop(live(testSession), p), root, ReasonSessionInIt)
 		})
 	}
+	t.Run("a new program under its ended child", func(t *testing.T) {
+		s, root, p := setup(t)
+		s.env[701], s.env[702], s.env[703] = unread, unread, unread
+		s.procs.list = append(s.procs.list, hproc(701, 700, "/opt/bin/node", s.base))
+		s.procs.onSignal = func(_ int, procs *stopProcs) {
+			procs.list = []Proc{hproc(702, 701, "/opt/bin/node", s.base), hproc(703, 702, "/opt/bin/node", s.base)}
+		}
+		s.wantStays(s.stop(live(testSession), p), root, ReasonSessionInIt)
+	})
+	t.Run("a new program under its child of no session", func(t *testing.T) {
+		s, root, p := setup(t)
+		s.env[701], s.env[702] = env(""), unread
+		s.procs.list = append(s.procs.list, hproc(701, 700, "/opt/bin/node", s.base))
+		s.procs.onSignal = func(_ int, procs *stopProcs) {
+			procs.list = []Proc{hproc(701, 1, "/opt/bin/node", s.base), hproc(702, 701, "/opt/bin/node", s.base)}
+		}
+		s.wantStays(s.stop(live(testSession), p), root, ReasonSessionInIt)
+	})
 	t.Run("its child cannot be read", func(t *testing.T) {
 		s, root, p := setup(t)
 		s.env[701], s.env[702] = unread, unread

@@ -287,10 +287,11 @@ func sleepFor(ctx context.Context, d time.Duration) error {
 // in a fresh read and have no process of their own in the last scan. A
 // process is a session's own by the word of now or by the evaluation's: a
 // program whose parent the stop ended can no longer be traced to it. One
-// that cannot be told now may be a session's own when a stopped process
-// started it, or when it is new since the evaluation; any other was there
-// before and unknown before, and says nothing. A failed read ends none, so
-// its worktrees stay.
+// that nobody can attribute is a session's own only when it descends from a
+// process of that session, by the evaluation's process table or by the last
+// scan's. A program of the session that is already reparented to pid 1 and
+// unreadable does not hold it; one in the worktree still blocks that. A
+// failed read of the hosts or the sessions ends none.
 func endedSessions(ctx context.Context, d Deps, b *builder, set *holderSet, signalled, procs []Proc) []int64 {
 	alive := procKeys(procs)
 	ended := map[int64]bool{}
@@ -314,23 +315,37 @@ func endedSessions(ctx context.Context, d Deps, b *builder, set *holderSet, sign
 	for _, a := range rows {
 		now[a.ID] = a
 	}
-	owners := newHolderScan(d.SessionOf, &builder{session: b.session, activity: now, procs: procs}, runs).owners
-	before, wasThere := &holderScan{byPID: map[int]Proc{}}, procKeys(b.procs)
+	last := newHolderScan(d.SessionOf, &builder{session: b.session, activity: now, procs: procs}, runs)
+	before := &holderScan{byPID: map[int]Proc{}}
 	for _, p := range b.procs {
 		before.byPID[p.PID] = p
 	}
 	for _, p := range procs {
-		delete(ended, owners[p.PID].id)
+		o := last.owners[p.PID]
+		delete(ended, o.id)
 		delete(ended, set.owner[procKey(p)])
-		if o := owners[p.PID]; !o.unread && !o.leftover {
+		if !o.unread && !o.leftover {
 			continue
 		}
-		if !wasThere[procKey(p)] {
-			return nil
-		}
-		line, _ := before.line(before.byPID[p.PID])
+		// Up the last scan's line; where the evaluation knew a process of it,
+		// or the parent it ends at is gone by now, up the evaluation's too.
+		line, whole := last.line(p)
+		var origins []Proc
 		for _, a := range line {
-			delete(ended, set.owner[procKey(a)])
+			if was, ok := before.byPID[a.PID]; ok && procKey(was) == procKey(a) {
+				origins = append(origins, was)
+			}
+		}
+		if !whole {
+			if parent, ok := before.byPID[line[len(line)-1].PPID]; ok {
+				origins = append(origins, parent)
+			}
+		}
+		for _, was := range origins {
+			line, _ := before.line(was)
+			for _, a := range line {
+				delete(ended, set.owner[procKey(a)])
+			}
 		}
 	}
 	var ids []int64
