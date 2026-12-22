@@ -86,6 +86,9 @@ type RelayOptions struct {
 	// Hold, Retry and RetryMax replace relayHold, relayRetry and
 	// relayRetryMax when not zero.
 	Hold, Retry, RetryMax time.Duration
+	// Log takes one line per gate refusal or failure: no message text, no
+	// secrets. nil logs nothing.
+	Log func(line string)
 	// Taken runs once the host took thread's registration and the relay
 	// acted on it (Native is back if it was gone); a seam for tests, nil for
 	// none.
@@ -307,9 +310,7 @@ func (r *Relay) serve() error {
 	}
 	sc := screenConn{ctx: r.ctx, id: r.newConn(), first: true}
 	err = r.serveConn(c, sc.ctx, func(w http.ResponseWriter, req *http.Request) error { return r.relay(sc, w, req) })
-	r.mu.Lock()
-	r.ended = true // no turn/start through the gate from now on
-	r.mu.Unlock()
+	r.screenEnded() // also when it never opened
 	endLater()
 	_ = r.ln.Close() // the run ends: the socket goes
 	<-accepting
@@ -467,6 +468,9 @@ func (r *Relay) relay(sc screenConn, w http.ResponseWriter, req *http.Request) e
 	go func() { ends <- r.pump(sc, down, up, true) }()
 	go func() { ends <- r.pump(sc, up, down, false) }()
 	err = <-ends
+	if sc.first {
+		r.screenEnded()
+	}
 	if !sc.first {
 		if eerr := r.ending(sc); eerr != nil {
 			r.abort(eerr) // a held line could reach a thread no screen shows
@@ -508,6 +512,21 @@ func (r *Relay) relay(sc screenConn, w http.ResponseWriter, req *http.Request) e
 		}
 	}
 	return err
+}
+
+// screenEnded notes that the screen's first connection ended: no turn/start
+// goes through the gate from now on.
+func (r *Relay) screenEnded() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ended = true
+}
+
+// log writes one line through Log.
+func (r *Relay) log(format string, args ...any) {
+	if r.o.Log != nil {
+		r.o.Log(fmt.Sprintf(format, args...))
+	}
 }
 
 func (r *Relay) endingScreen() {

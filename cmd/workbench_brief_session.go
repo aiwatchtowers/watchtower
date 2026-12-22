@@ -357,8 +357,9 @@ func askCodexRouteThread(stderr io.Writer, what string, row db.TerminalSession, 
 // the whole start again; a row on the new id without its path could not be
 // told apart from one that moved, and nothing would repair it. The clear
 // comes after the commit on its own: it is idempotent and every later hook
-// repeats it. A foreign start with nothing to write does not wait
-// for the write lock (the clear reads first and writes only a set issue).
+// repeats it. A start with nothing to write, foreign or the current
+// session's unchanged compaction, does not wait for the write lock (the
+// clear reads first and writes only a set issue).
 // The mark is stamped at.
 func applyCodexSessionStart(database *db.DB, row db.TerminalSession, ev hookEvent, routeThread string, at time.Time) error {
 	plan := planCodexSessionStart(row.ClaudeSessionID, ev, routeThread)
@@ -370,9 +371,28 @@ func applyCodexSessionStart(database *db.DB, row db.TerminalSession, ev hookEven
 	if err := database.SetBusyTimeout(sessionRecordBusyTimeout); err != nil {
 		return err
 	}
+	// The current session with nothing to store (an unchanged compaction)
+	// takes no write lock: only the clear below.
+	if plan != sessionStartNone || path != "" {
+		if moved, err := writeCodexSessionStart(database, row, ev, plan, path, at); err != nil || !moved {
+			return err
+		}
+	}
+	// A SessionStart is a hook event too, a compaction of the current
+	// session with nothing else to store included: the session host's watch
+	// re-arms on the (maybe new) path (spec 2026-11-05 §3.5).
+	if _, err := database.ClearAgentWatchIssue(row.ID); err != nil {
+		return fmt.Errorf("clearing the watch issue: %w", err)
+	}
+	return nil
+}
+
+// writeCodexSessionStart is applyCodexSessionStart's one transaction: the
+// id, the run's mark and the path. moved is false when the id write lost a
+// race, and nothing was written then.
+func writeCodexSessionStart(database *db.DB, row db.TerminalSession, ev hookEvent, plan sessionStartPlan, path string, at time.Time) (moved bool, err error) {
 	cwd := hookCwd("SessionStart", "", ev.Cwd) // read before the write lock is taken
-	moved := false
-	if err := database.WithAgentStartTx(func(w db.AgentStartTx) error {
+	err = database.WithAgentStartTx(func(w db.AgentStartTx) error {
 		ok, err := writeCodexSessionID(w, row, ev, plan)
 		if err != nil || !ok {
 			return err
@@ -390,16 +410,8 @@ func applyCodexSessionStart(database *db.DB, row db.TerminalSession, ev hookEven
 			}
 		}
 		return nil
-	}); err != nil || !moved {
-		return err
-	}
-	// A SessionStart is a hook event too, a compaction of the current
-	// session with nothing else to store included: the session host's watch
-	// re-arms on the (maybe new) path (spec 2026-11-05 §3.5).
-	if _, err := database.ClearAgentWatchIssue(row.ID); err != nil {
-		return fmt.Errorf("clearing the watch issue: %w", err)
-	}
-	return nil
+	})
+	return moved && err == nil, err
 }
 
 // writeCodexSessionID is the plan's id write: a NULL id takes the payload's

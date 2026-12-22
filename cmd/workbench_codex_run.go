@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -44,12 +47,42 @@ var workbenchCodexRunCmd = &cobra.Command{
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err) // codexrun runs plain Codex then
 		}
-		opts := codexrun.Options{SocketDir: dir, Register: codexRunRegister(os.Getenv)}
+		opts := codexrun.Options{SocketDir: dir, Register: codexRunRegister(os.Getenv), Log: codexRunLog(dir)}
 		if code := codexrun.Run(cmd.Context(), args, opts); code != 0 {
 			return &exitCodeError{code: code, err: errQuietExit}
 		}
 		return nil
 	},
+}
+
+// codexRunLogName is the file in the socket folder that takes codex-run's
+// lines about its relay's gate: nothing may print under the screen.
+const codexRunLogName = "codex-run.log"
+
+// codexRunLogMax is the size at which codexRunLogName rotates.
+const codexRunLogMax = 1 << 20
+
+// codexRunLog appends each line, stamped with the time and this process,
+// to codexRunLogName in dir, opened at the first line. Best effort: a line
+// that cannot be written is dropped. nil without a folder.
+func codexRunLog(dir string) func(string) {
+	if dir == "" {
+		return nil
+	}
+	var mu sync.Mutex
+	var f *rotatingFile
+	return func(line string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if f == nil {
+			var err error
+			if f, err = newRotatingFile(filepath.Join(dir, codexRunLogName), codexRunLogMax); err != nil {
+				f = nil
+				return
+			}
+		}
+		_, _ = fmt.Fprintf(f, "%s codex-run %d: %s\n", time.Now().UTC().Format(time.RFC3339), os.Getpid(), line)
+	}
 }
 
 var codexRunGuardFlag = strings.TrimPrefix(codexrun.GuardArg, "--")

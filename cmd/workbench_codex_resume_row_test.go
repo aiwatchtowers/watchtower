@@ -245,3 +245,21 @@ func TestCodexOnlyMainPromptFollowsTheRouteThread(t *testing.T) {
 		})
 	}
 }
+
+// An unchanged compaction of the row's own session has nothing to store: it
+// opens no write transaction (BEGIN IMMEDIATE), which a query_only handle
+// refuses outright, so the start passes there. A compaction with a new
+// transcript path does write.
+func TestCodexUnchangedCompactionTakesNoWriteLock(t *testing.T) {
+	database, _, id := codexRowFixture(t, codexTUISession)
+	row := *codexRow(t, database, id)
+	before := rowSnapshot(t, database, id)
+	require.NoError(t, database.SetReadOnly())
+	compact := hookEvent{SessionID: codexTUISession, Source: "compact"}
+
+	require.NoError(t, applyCodexSessionStart(database, row, compact, "", time.Now()))
+	assert.Equal(t, before, rowSnapshot(t, database, id))
+
+	compact.TranscriptPath = codexTUIRollout
+	assert.Error(t, applyCodexSessionStart(database, row, compact, "", time.Now()), "a path to store takes the write transaction")
+}

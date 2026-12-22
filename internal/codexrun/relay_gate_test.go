@@ -2,9 +2,12 @@ package codexrun
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/coder/websocket"
@@ -12,10 +15,10 @@ import (
 
 // gateRig is a relay rig whose screen shows thread A, taken by the host,
 // and a connection of the host's through Native, initialized.
-func gateRig(t *testing.T) (r *relayRig, screen, server, host, hostServer *websocket.Conn, taken chan string) {
+func gateRig(t *testing.T, opts ...func(*RelayOptions)) (r *relayRig, screen, server, host, hostServer *websocket.Conn, taken chan string) {
 	t.Helper()
 	taken = make(chan string, 16)
-	r = newRelayRig(t, func(o *RelayOptions) { o.Taken = func(thread string) { taken <- thread } })
+	r = newRelayRig(t, append([]func(*RelayOptions){func(o *RelayOptions) { o.Taken = func(thread string) { taken <- thread } }}, opts...)...)
 	screen, server = r.screen()
 	r.thread(screen, server, `{"id":1,"method":"thread/start","params":{}}`)
 	r.tookThread(taken, "")
@@ -129,4 +132,223 @@ func TestRelayGate(t *testing.T) {
 			t.Error("Native still reaches something after Close")
 		}
 	})
+}
+
+// gateLogs collects the relay's log lines.
+func gateLogs(logs chan string) func(*RelayOptions) {
+	return func(o *RelayOptions) { o.Log = func(line string) { logs <- line } }
+}
+
+// logged returns once the relay logged a line that contains want.
+func (r *relayRig) logged(logs chan string, want string) {
+	r.t.Helper()
+	for {
+		select {
+		case line := <-logs:
+			if strings.Contains(line, want) {
+				return
+			}
+		case <-r.limit:
+			r.t.Fatalf("the relay never logged %q", want)
+		}
+	}
+}
+
+// gateEnded reads the relay's log up to the end of a host connection, which
+// must name want (when set) and follow no refusal: a turn/start whose outcome
+// is not known is never refused. The gate logs a refusal before its
+// connection ends, so a refusal is always seen here.
+func (r *relayRig) gateEnded(logs chan string, want string) {
+	r.t.Helper()
+	for {
+		select {
+		case line := <-logs:
+			if strings.Contains(line, "refused") {
+				r.t.Fatalf("the gate refused after the turn/start went out: %s", line)
+			}
+			if strings.Contains(line, "a host connection through the gate ended") {
+				if want != "" && !strings.Contains(line, want) {
+					r.t.Fatalf("the host connection ended with %q, want %q", line, want)
+				}
+				return
+			}
+		case <-r.limit:
+			r.t.Fatal("the gate never ended the host's connection")
+		}
+	}
+}
+
+// unanswered expects the host's connection to end with no message: a
+// turn/start whose outcome is not known gets no answer, never a refusal.
+func unanswered(t *testing.T, host *websocket.Conn) {
+	t.Helper()
+	if _, msg, err := host.Read(t.Context()); err == nil {
+		t.Fatalf("the host got %s, want its connection closed with no answer", msg)
+	}
+}
+
+// The gate's waits on its clock: the initialize and initialized writes of
+// gateRig, then the turn/start's.
+const gateRigWaits = 2
+
+func TestRelayGateWaitsForTheAnswer(t *testing.T) {
+	const turn = `{"id":2,"method":"turn/start","params":{"threadId":"A"}}`
+	// Codex P1, round 5: until the app-server answered the turn/start, the
+	// screen's next thread request is not noted (fwd held), so the
+	// app-server never sees a /new before the turn it must start first.
+	t.Run("the screen's next thread request waits for the turn/start's answer", func(t *testing.T) {
+		r, screen, server, host, hostServer, taken := gateRig(t)
+		pass(t, host, hostServer, turn)
+		send(t, screen, websocket.MessageText, `{"id":2,"method":"thread/start","params":{}}`)
+		if r.relay.fwd.TryLock() {
+			r.relay.fwd.Unlock()
+			t.Fatal("fwd is free while the turn/start waits for its answer")
+		}
+		r.relay.mu.Lock()
+		last := r.relay.last
+		r.relay.mu.Unlock()
+		if last != 1 {
+			t.Fatalf("the screen's request was noted (last %d) before the answer", last)
+		}
+		pass(t, hostServer, host, `{"id":2,"result":{"turn":{"id":"t1"}}}`)
+		r.next("")
+		r.tookThread(taken, "")
+		receive(t, server, websocket.MessageText, `{"id":2,"method":"thread/start","params":{}}`)
+	})
+	t.Run("an error answer is passed on and ends the wait", func(t *testing.T) {
+		_, _, _, host, hostServer, _ := gateRig(t)
+		pass(t, host, hostServer, turn)
+		pass(t, hostServer, host, `{"id":2,"error":{"code":-32600,"message":"no such thread"}}`)
+		pass(t, host, hostServer, `{"method":"initialized"}`)
+	})
+	t.Run("a notification or another id does not end the wait", func(t *testing.T) {
+		r, _, _, host, hostServer, _ := gateRig(t)
+		pass(t, host, hostServer, turn)
+		pass(t, hostServer, host, `{"method":"turn/started","params":{"id":2}}`)
+		pass(t, hostServer, host, `{"id":3,"result":{}}`)
+		if r.relay.fwd.TryLock() {
+			r.relay.fwd.Unlock()
+			t.Fatal("the wait ended without the turn/start's answer")
+		}
+		pass(t, hostServer, host, `{"id":2,"result":{"turn":{"id":"t1"}}}`)
+	})
+}
+
+// §6.6: a turn/start that may have reached the app-server is never refused.
+// Each failure after the check closes the host's connection with no answer
+// (the host keeps the line unknown) and releases fwd.
+func TestRelayGateFailures(t *testing.T) {
+	const turn = `{"id":2,"method":"turn/start","params":{"threadId":"A"}}`
+	free := func(r *relayRig) {
+		r.t.Helper()
+		r.relay.fwd.Lock() // blocks until startTurn let go
+		defer r.relay.fwd.Unlock()
+	}
+	t.Run("the app-server's side is gone before the write", func(t *testing.T) {
+		logs := make(chan string, 16)
+		r, _, _, host, hostServer, _ := gateRig(t, gateLogs(logs))
+		_ = hostServer.CloseNow()
+		send(t, host, websocket.MessageText, turn)
+		unanswered(t, host)
+		r.gateEnded(logs, "")
+		free(r)
+	})
+	t.Run("the app-server ends after the turn/start went out", func(t *testing.T) {
+		logs := make(chan string, 16)
+		r, _, _, host, hostServer, _ := gateRig(t, gateLogs(logs))
+		pass(t, host, hostServer, turn)
+		_ = hostServer.CloseNow()
+		unanswered(t, host)
+		r.gateEnded(logs, "") // the app-server's read error ends it first
+		free(r)
+	})
+	t.Run("no answer within gateLimit", func(t *testing.T) {
+		logs := make(chan string, 16)
+		r, _, _, host, hostServer, _ := gateRig(t, gateLogs(logs))
+		pass(t, host, hostServer, turn)
+		r.asked(gateLimit, gateRigWaits+1)
+		for range gateRigWaits + 1 { // the stale waits of the writes before, then the turn/start's
+			r.fire(gateLimit)
+		}
+		unanswered(t, host)
+		r.gateEnded(logs, "did not answer a turn/start within "+gateLimit.String())
+		free(r)
+	})
+	t.Run("a refusal is logged without the message", func(t *testing.T) {
+		logs := make(chan string, 16)
+		r, _, _, host, hostServer, _ := gateRig(t, gateLogs(logs))
+		refusedTurn(t, host, hostServer, "B")
+		r.logged(logs, "the gate refused a turn/start request")
+	})
+}
+
+func TestRelayGateAcceptFails(t *testing.T) {
+	emfile := &net.OpError{Op: "accept", Net: "unix", Err: os.NewSyscallError("accept", syscall.EMFILE)}
+	flaky := func(fail ...error) func(*RelayOptions) {
+		return func(o *RelayOptions) { o.Gate = &flakyListener{Listener: o.Gate, fail: fail} }
+	}
+	t.Run("too many open files: the gate accepts again after a pause", func(t *testing.T) {
+		r, _, _, _, _, _ := gateRig(t, flaky(emfile))
+		r.fire(relayAcceptRetry)
+		host, hostServer := r.screen2(r.native)
+		pass(t, host, hostServer, `{"id":1,"method":"initialize","params":{}}`)
+	})
+	t.Run("any other failure closes the gate, logged", func(t *testing.T) {
+		logs := make(chan string, 16)
+		r, _, _, _, _, _ := gateRig(t, flaky(errors.New("broken")), gateLogs(logs))
+		r.logged(logs, "the gate closed: accept failed: broken")
+		if _, err := os.Lstat(r.gate); !os.IsNotExist(err) {
+			t.Errorf("the gate's socket after its close = %v, want gone", err)
+		}
+		if c, err := net.Dial("unix", r.native); err == nil {
+			_ = c.Close()
+			t.Error("Native still reaches something after the gate closed")
+		}
+	})
+}
+
+// Round 5: the screen's first connection counts as ended once its pump
+// reported the end, before the relay's teardown of it.
+func TestRelayGateClosesAtTheScreensEnd(t *testing.T) {
+	var relay atomic.Pointer[Relay] // set before the screen ends, read by the hook
+	shown := make(chan bool, 1)
+	rig, screen, _, _, _, _ := gateRig(t, func(o *RelayOptions) {
+		o.screenEnds = func() { shown <- relay.Load().shows("A") }
+	})
+	relay.Store(rig.relay)
+	_ = screen.CloseNow()
+	select {
+	case s := <-shown:
+		if s {
+			t.Error("the gate still passes a turn/start for A once the screen's pump ended")
+		}
+	case <-rig.limit:
+		t.Fatal("the relay never ended the screen's connection")
+	}
+}
+
+// Nit 6, round 5: the gate reads keys as Codex does, exact and once.
+func TestReadGateMessage(t *testing.T) {
+	for msg, want := range map[string]*gateMessage{
+		`{"id":2,"method":"turn/start","params":{"threadId":"A"}}`:                {method: "turn/start", thread: "A"},
+		`{"id":2,"Method":"turn/start","params":{"threadId":"A"}}`:                {thread: "A"},
+		`{"id":2,"method":"turn/start","params":{"ThreadId":"A"}}`:                {method: "turn/start"},
+		`{"id":2,"method":"turn/start","method":"initialize"}`:                    nil,
+		`{"id":2,"method":"turn/start","params":{"threadId":"A","threadId":"B"}}`: nil,
+		`{"id":2,"method":"initialize","params":null}`:                            {method: "initialize"},
+		`[1]`:               nil,
+		`{"id":2} {"id":3}`: nil,
+		`{"method":7}`:      nil,
+	} {
+		got, ok := readGateMessage([]byte(msg))
+		if want == nil {
+			if ok {
+				t.Errorf("%s: read as %+v, want refused", msg, got)
+			}
+			continue
+		}
+		if !ok || got.method != want.method || got.thread != want.thread {
+			t.Errorf("%s: got %+v %v, want %+v", msg, got, ok, *want)
+		}
+	}
 }

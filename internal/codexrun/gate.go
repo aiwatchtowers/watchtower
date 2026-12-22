@@ -1,19 +1,26 @@
 package codexrun
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
 )
 
-// gateWriteLimit bounds the write of one message the gate forwards to the
-// app-server: a turn/start written under fwd holds the screen's next thread
-// request back meanwhile.
-const gateWriteLimit = 10 * time.Second
+// gateLimit bounds each of the gate's waits on the app-server: the
+// handshake of a host's connection, the write of a message it forwards, and
+// for a turn/start the write and the app-server's answer together. A
+// turn/start holds fwd until that answer, so a screen's thread request
+// waits at most this long behind one (the host's own limit is 10 s). Not
+// relayHold's 2 s: the tests' clock tells the waits apart by duration.
+const gateLimit = 1500 * time.Millisecond
 
 // gateRefused is the JSON-RPC error code of a turn/start the gate did not
 // forward. The host reads a refusal with a code as a line that was not sent.
@@ -29,6 +36,9 @@ func (r *Relay) serveGate() {
 		c, err := r.o.Gate.Accept()
 		if err != nil {
 			if r.ctx.Err() != nil || !acceptAgain(err) {
+				if r.ctx.Err() == nil {
+					r.log("the gate closed: accept failed: %v", err)
+				}
 				_ = r.o.Gate.Close() // dials fail at once: the host pastes
 				return
 			}
@@ -44,7 +54,9 @@ func (r *Relay) serveGate() {
 		r.gates.Add(1)
 		go func() {
 			defer r.gates.Done()
-			_ = r.serveConn(c, r.ctx, r.gateConn)
+			if err := r.serveConn(c, r.ctx, r.gateConn); err != nil && r.ctx.Err() == nil {
+				r.log("a host connection through the gate ended: %v", err)
+			}
 		}()
 	}
 }
@@ -53,9 +65,13 @@ func (r *Relay) serveGate() {
 // pumps messages both ways until one side ends. The host's side carries
 // initialize, initialized and turn/start only; anything else goes nowhere.
 func (r *Relay) gateConn(w http.ResponseWriter, req *http.Request) error {
-	up, _, err := websocket.Dial(r.ctx, "ws://localhost/", &websocket.DialOptions{ //nolint:bodyclose // Dial closes the body itself
+	dialCtx, cancel := context.WithTimeout(req.Context(), gateLimit)
+	stop := context.AfterFunc(r.ctx, cancel)
+	up, _, err := websocket.Dial(dialCtx, "ws://localhost/", &websocket.DialOptions{ //nolint:bodyclose // Dial closes the body itself
 		HTTPClient: r.client, CompressionMode: websocket.CompressionDisabled,
 	})
+	stop()
+	cancel()
 	if err != nil {
 		http.Error(w, "the app-server did not answer", http.StatusBadGateway)
 		return fmt.Errorf("the app-server did not answer: %w", err)
@@ -69,9 +85,11 @@ func (r *Relay) gateConn(w http.ResponseWriter, req *http.Request) error {
 	up.SetReadLimit(-1)
 	down.SetReadLimit(-1)
 
+	a := &gateAnswers{gone: make(chan struct{})}
 	ends := make(chan error, 2)
-	go func() { ends <- r.gatePump(down, up) }()
+	go func() { ends <- r.gatePump(down, up, a) }()
 	go func() {
+		defer close(a.gone)
 		for {
 			typ, msg, err := up.Read(r.ctx)
 			if err == nil {
@@ -81,6 +99,7 @@ func (r *Relay) gateConn(w http.ResponseWriter, req *http.Request) error {
 				ends <- err
 				return
 			}
+			a.answered(msg)
 		}
 	}()
 	err = <-ends
@@ -89,11 +108,112 @@ func (r *Relay) gateConn(w http.ResponseWriter, req *http.Request) error {
 	return err
 }
 
+// gateAnswers is the turn/start of a gate connection waiting for the
+// app-server's answer, and the end of the app-server's side.
+type gateAnswers struct {
+	mu   sync.Mutex
+	id   string        // the awaited answer's id
+	got  chan struct{} // closed once it was passed to the host; nil when none is awaited
+	gone chan struct{} // closed once the app-server's side ended
+}
+
+// expect awaits the answer to request id.
+func (a *gateAnswers) expect(id string) <-chan struct{} {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.id, a.got = id, make(chan struct{})
+	return a.got
+}
+
+// answered notes msg, passed to the host: the awaited answer when it is a
+// result or an error with its id.
+func (a *gateAnswers) answered(msg []byte) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.got == nil {
+		return
+	}
+	f, ok := exactFields(msg)
+	if !ok {
+		return
+	}
+	_, isResult := f["result"]
+	_, isError := f["error"]
+	_, isCall := f["method"]
+	if id, ok := idKey(f["id"]); ok && id == a.id && !isCall && (isResult || isError) {
+		close(a.got)
+		a.got = nil
+	}
+}
+
+// gateMessage is a host's message as the gate reads it.
+type gateMessage struct {
+	id     json.RawMessage
+	method string
+	thread string // params.threadId
+}
+
+// readGateMessage reads msg with Codex's own rules for the keys the gate
+// checks: spelled exactly, each at most once. ok is false for anything else.
+func readGateMessage(msg []byte) (m gateMessage, ok bool) {
+	f, ok := exactFields(msg)
+	if !ok {
+		return m, false
+	}
+	m.id = f["id"]
+	if raw, has := f["method"]; has && json.Unmarshal(raw, &m.method) != nil {
+		return m, false
+	}
+	if raw, has := f["params"]; has && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		p, ok := exactFields(raw)
+		if !ok {
+			return m, false
+		}
+		if t, has := p["threadId"]; has && json.Unmarshal(t, &m.thread) != nil {
+			return m, false
+		}
+	}
+	return m, true
+}
+
+// exactFields is the JSON object raw's fields by their exact names; ok is
+// false when raw is no object or names a field twice (serde refuses both,
+// where encoding/json would match keys in any case and keep the last).
+func exactFields(raw []byte) (map[string]json.RawMessage, bool) {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if t, err := d.Token(); err != nil || t != json.Delim('{') {
+		return nil, false
+	}
+	f := map[string]json.RawMessage{}
+	for d.More() {
+		t, err := d.Token()
+		if err != nil {
+			return nil, false
+		}
+		key, _ := t.(string)
+		var v json.RawMessage
+		if err := d.Decode(&v); err != nil {
+			return nil, false
+		}
+		if _, dup := f[key]; dup {
+			return nil, false
+		}
+		f[key] = v
+	}
+	if _, err := d.Token(); err != nil {
+		return nil, false
+	}
+	if _, err := d.Token(); !errors.Is(err, io.EOF) {
+		return nil, false // something after the object
+	}
+	return f, true
+}
+
 // gatePump forwards the host's messages to the app-server: initialize and
 // initialized as they are, turn/start only for the thread the screen shows
 // and the host holds. Any other turn/start is answered with a refusal, and
 // nothing of it reaches the app-server.
-func (r *Relay) gatePump(down, up *websocket.Conn) error {
+func (r *Relay) gatePump(down, up *websocket.Conn, a *gateAnswers) error {
 	for {
 		typ, msg, err := down.Read(r.ctx)
 		if err != nil {
@@ -102,24 +222,24 @@ func (r *Relay) gatePump(down, up *websocket.Conn) error {
 		if typ != websocket.MessageText {
 			continue
 		}
-		var m struct {
-			ID     json.RawMessage `json:"id"`
-			Method string          `json:"method"`
-			Params struct {
-				ThreadID string `json:"threadId"`
-			} `json:"params"`
-		}
-		if json.Unmarshal(msg, &m) != nil {
+		m, ok := readGateMessage(msg)
+		if !ok {
+			r.log("the gate dropped a message it could not read")
 			continue
 		}
-		switch m.Method {
+		id, hasID := idKey(m.id)
+		switch m.method {
 		case "initialize", "initialized":
 			if err := r.forward(up, msg); err != nil {
 				return err
 			}
 			continue
 		case "turn/start":
-			sent, err := r.startTurn(up, msg, m.Params.ThreadID)
+			if !hasID {
+				r.log("the gate dropped a turn/start without an id")
+				continue
+			}
+			sent, err := r.startTurn(up, msg, m.thread, id, a)
 			if err != nil {
 				return err // how much went out is not known: no answer, the host keeps it unknown
 			}
@@ -127,10 +247,11 @@ func (r *Relay) gatePump(down, up *websocket.Conn) error {
 				continue
 			}
 		}
-		if _, ok := idKey(m.ID); !ok {
+		if !hasID {
 			continue // a notification: no answer
 		}
-		out, _ := json.Marshal(map[string]any{"id": m.ID, "error": map[string]any{
+		r.log("the gate refused a %s request: the screen does not show its thread", gateMethodName(m.method))
+		out, _ := json.Marshal(map[string]any{"id": m.id, "error": map[string]any{
 			"code": gateRefused, "message": "not forwarded: the screen does not show this thread",
 		}})
 		if err := down.Write(r.ctx, websocket.MessageText, out); err != nil {
@@ -139,23 +260,70 @@ func (r *Relay) gatePump(down, up *websocket.Conn) error {
 	}
 }
 
-// forward writes msg to the app-server within gateWriteLimit.
+// gateMethodName is method for the log: one of the host's own, or "other"
+// (no text a host's peer chose reaches the log).
+func gateMethodName(method string) string {
+	if method == "turn/start" {
+		return method
+	}
+	return "other"
+}
+
+// gateDeadline is a context of the relay's that ends after gateLimit on its
+// clock; release ends it sooner.
+func (r *Relay) gateDeadline() (ctx context.Context, release func()) {
+	ctx, cancel := context.WithCancel(r.ctx)
+	limit := r.o.After(gateLimit)
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-limit:
+			cancel()
+		case <-done:
+		}
+	}()
+	return ctx, func() { close(done); cancel() }
+}
+
+// forward writes msg to the app-server within gateLimit.
 func (r *Relay) forward(up *websocket.Conn, msg []byte) error {
-	ctx, cancel := context.WithTimeout(r.ctx, gateWriteLimit)
-	defer cancel()
+	ctx, release := r.gateDeadline()
+	defer release()
 	return up.Write(ctx, websocket.MessageText, msg)
 }
 
-// startTurn writes the turn/start msg to the app-server when thread is the
-// one the screen shows and the host holds, checked under fwd: no thread
-// request of the screen is noted between the check and the write.
-func (r *Relay) startTurn(up *websocket.Conn, msg []byte, thread string) (sent bool, err error) {
+// startTurn writes the turn/start msg, request id, to the app-server when
+// thread is the one the screen shows and the host holds, and waits for the
+// app-server's answer, all under fwd: no thread request of the screen is
+// noted between the check and the answer, so the app-server has taken the
+// turn before it can see the screen's next /new or /resume. A write that
+// fails, an app-server side that ends, or no answer within gateLimit is an
+// error: the turn may have started or not.
+func (r *Relay) startTurn(up *websocket.Conn, msg []byte, thread, id string, a *gateAnswers) (sent bool, err error) {
 	r.fwd.Lock()
 	defer r.fwd.Unlock()
 	if !r.shows(thread) {
 		return false, nil
 	}
-	return true, r.forward(up, msg)
+	got := a.expect(id)
+	ctx, release := r.gateDeadline()
+	defer release()
+	if err := up.Write(ctx, websocket.MessageText, msg); err != nil {
+		return true, fmt.Errorf("a turn/start to the app-server failed: %w", err)
+	}
+	select {
+	case <-got:
+		return true, nil
+	case <-a.gone:
+		select {
+		case <-got:
+			return true, nil // passed on just before the side ended
+		default:
+		}
+		return true, errors.New("the app-server's side ended before it answered a turn/start")
+	case <-ctx.Done():
+		return true, fmt.Errorf("the app-server did not answer a turn/start within %s", gateLimit)
+	}
 }
 
 // shows reports whether thread is the one the screen shows and the host

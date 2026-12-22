@@ -83,6 +83,9 @@ type Options struct {
 	// one again unless it wraps ErrRefused; ctx ends when codex-run does. It
 	// prints nothing: nothing may print under the screen.
 	Register func(ctx context.Context, socket, thread string, revision uint64) error
+	// Log takes the relay's lines about its gate (RelayOptions.Log); it
+	// must not print under the screen. nil logs nothing.
+	Log func(line string)
 	// probed runs once the app-server's socket answered, before codex-run
 	// looks for a stop, and gets codex-run's own stop channel, which nothing
 	// else reads meanwhile; a seam for tests.
@@ -164,7 +167,7 @@ func Run(ctx context.Context, args []string, o Options) (exitCode int) {
 		return r.plain(args, err.Error())
 	}
 
-	relay, err := r.startRelay(server, socket, o.Register)
+	relay, err := r.startRelay(server, socket, o.Register, o.Log)
 	if err != nil {
 		r.stopServer(server, g, socket, syscall.SIGTERM)
 		return r.plain(args, err.Error())
@@ -185,12 +188,12 @@ func Run(ctx context.Context, args []string, o Options) (exitCode int) {
 // host's way to the app-server: the relay removes the link while the host
 // may hold a thread the screen left, and the gate forwards a turn/start only
 // for the thread the screen shows.
-func (r *runner) startRelay(server *proc, socket string, register func(ctx context.Context, socket, thread string, revision uint64) error) (*Relay, error) {
+func (r *runner) startRelay(server *proc, socket string, register func(ctx context.Context, socket, thread string, revision uint64) error, log func(string)) (*Relay, error) {
 	target := server.target
 	if target == "" {
 		target = socket
 	}
-	o := RelayOptions{After: r.after}
+	o := RelayOptions{After: r.after, Log: log}
 	undo := func() {}
 	if register != nil {
 		gate, err := net.Listen("unix", socket+relayGate)
