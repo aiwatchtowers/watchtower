@@ -107,7 +107,7 @@ extension WorkbenchesViewModel {
                 // In the Undo batch, or its delete committed with the row
                 // kept (Not fully cleaned, a phone's close): a run Go may
                 // have launched is stopped, never attached or reopened.
-                let pendingDelete = marked || pendingDeletes.ids.contains(id)
+                let pendingDelete = marked || deletingSessionIDs.contains(id)
                 if let failure = state.failure { return pendingDelete ? .deleted(run: nil) : .failed(failure) }
                 if !starting, case let .some(run) = await hostRun(id) {
                     // A delete may have landed during the host call.
@@ -120,14 +120,14 @@ extension WorkbenchesViewModel {
             }
             await wait.sleep(wait.poll)
         } while clock.now < deadline
-        return pendingDeletes.ids.contains(id) ? .deleted(run: nil) : .failed(GoSessionStartWait.timedOutReason)
+        return (try? await isDeleting(id)) == true ? .deleted(run: nil) : .failed(GoSessionStartWait.timedOutReason)
     }
 
     /// Whether row `id` is being deleted as of now: gone, marked deleting, or
-    /// in the Undo batch (checked after the read, so none lands unseen).
+    /// in the Undo batch or its commit (checked after the read, so none lands unseen).
     private func isDeleting(_ id: Int64) async throws -> Bool {
         let read = try await deleteMarkRead(id)
-        return !read.exists || read.mark != nil || pendingDeletes.ids.contains(id)
+        return !read.exists || read.mark != nil || deletingSessionIDs.contains(id)
     }
 
     /// Row `id`'s newest run in the session host (this workspace's scope):
