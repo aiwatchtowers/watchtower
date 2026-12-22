@@ -34,6 +34,11 @@ var workbenchCleanupCmd = &cobra.Command{
 		"fetched: fetch first. It also lists the coach's pull-request scratch folders\n" +
 		"(<workspace>/coach-pr/*) older than a day; an --apply without --item, outside a\n" +
 		"terminal session, removes them.\n" +
+		"--processes (with --session and --json) only lists the processes that keep the session's\n" +
+		"worktrees, whose they are and which may be stopped. --stop-process KEY (repeatable, with\n" +
+		"--apply, without --item) stops those the owner confirmed (SIGTERM, a shell SIGHUP too,\n" +
+		"never SIGKILL) and then applies; the result's stopped list says what became of each. Both\n" +
+		"are the owner's: refused inside a terminal session, with --sweep and with --automatic.\n" +
 		"Exit codes: 0 done (kept items are not a failure), 1 could not plan, 2 usage.",
 	Args: cobra.NoArgs,
 	RunE: runWorkbenchCleanup,
@@ -46,6 +51,8 @@ type cleanupFlags struct {
 	automatic                          bool
 	items, worktrees, branches         []string
 	liveSessions                       []int64
+	processes                          bool
+	stopProcesses                      []string
 }
 
 var workbenchCleanupFlags cleanupFlags
@@ -66,6 +73,8 @@ func init() {
 	fs.BoolVar(&f.automatic, "automatic", false, "a session cleanup no owner asked for: obey the workbench's worktree cleanup mode")
 	fs.BoolVar(&f.json, "json", false, "output JSON")
 	fs.BoolVar(&f.stream, "stream", false, "with --json: one JSON line per event, then a done line with the result")
+	fs.BoolVar(&f.processes, "processes", false, "with --json: only list the processes that keep the session's worktrees")
+	fs.StringArrayVar(&f.stopProcesses, "stop-process", nil, "with --apply: the key of a listed process to stop first (repeatable)")
 	workbenchCmd.AddCommand(c)
 }
 
@@ -79,6 +88,8 @@ var cleanupDeps = func(database *db.DB) sessioncleanup.Deps {
 		Sizer:   sessioncleanup.DiskSizer{},
 		LS:      sessioncleanup.SystemLaunchServices{},
 		Results: database,
+		// Read only by the listing and the stop of holding processes.
+		SessionOf: cleanupSessionReads(),
 		// The projects directory the session feed reads (sessionfeed.Dirs).
 		ClaudeProjects: func() string { return sessioncleanup.ClaudeProjectsDir(agentsClaudeDir()) },
 		Lock:           workbenchCleanupLock,
@@ -189,6 +200,9 @@ func runWorkbenchCleanup(cmd *cobra.Command, _ []string) error {
 	if err := addLegacyLive(ctx, &req); err != nil {
 		return err
 	}
+	if f.processes {
+		return writeCleanupHolders(ctx, cmd.OutOrStdout(), cleanupDeps(database), req)
+	}
 	var stream *streamObserver
 	if f.stream {
 		stream = newStreamObserver(cmd.OutOrStdout())
@@ -283,6 +297,8 @@ func cleanupRequest(f cleanupFlags, sessionGiven bool, lookupEnv func(string) (s
 		// terminal session, also drops the build output of the worktrees
 		// it keeps (#2131); sessioncleanup checks the rest.
 		PruneBuilds: f.apply && len(f.items) == 0,
+		// The only place that sets them: no other cleanup stops a holder.
+		StopProcesses: f.stopProcesses,
 	}
 	if f.sweep {
 		return req, nil
@@ -323,6 +339,8 @@ func checkCallerScope(f cleanupFlags, sessionGiven bool, caller int64) error {
 	switch {
 	case caller == 0:
 		return nil
+	case f.processes || len(f.stopProcesses) > 0:
+		return usageError("inside terminal session %d processes are neither listed nor stopped: that is the owner's, from the Watchtower app", caller)
 	case f.sweep:
 		return usageError("inside terminal session %d a sweep is refused: sweeps run from the Watchtower app", caller)
 	case sessionGiven && f.session != caller:
@@ -333,6 +351,9 @@ func checkCallerScope(f cleanupFlags, sessionGiven bool, caller int64) error {
 
 // checkCleanupFlags refuses the flag combinations spec §4 does not have.
 func checkCleanupFlags(f cleanupFlags, sessionGiven bool) error {
+	if err := checkProcessFlags(f, sessionGiven); err != nil {
+		return err
+	}
 	switch {
 	case f.stream && !f.json:
 		return usageError("--stream needs --json")
@@ -405,6 +426,7 @@ func printCleanupResult(w io.Writer, r sessioncleanup.Result) {
 	for _, it := range r.Items {
 		fmt.Fprintln(w, "  "+cleanupItemLine(it))
 	}
+	printStoppedProcesses(w, r.Stopped)
 	fmt.Fprintln(w, r.Summary)
 	if r.Mode != sessioncleanup.ModeApply || r.Sweep {
 		return
