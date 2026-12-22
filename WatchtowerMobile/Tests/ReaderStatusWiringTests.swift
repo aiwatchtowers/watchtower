@@ -199,17 +199,25 @@ final class ReaderStatusWiringTests: XCTestCase {
         try await lapseWithNoSession(bed)
 
         let real = try XCTUnwrap(session.linkOnRow)
+        let write = try XCTUnwrap(session.writeLinkOnRow)
         var reads = 0
         session.readLinkOnRow = {
             reads += 1
             var link = try XCTUnwrap(real())
-            if reads > 1 { link.relayActionsBelow = 1 } // Saved by another writer while the hold was awaited.
+            if reads > 1 {
+                // Saved by another writer while the hold was awaited: on the stored row, not only in the stub.
+                link.relayActionsBelow = 1
+                XCTAssertTrue(write(link))
+            }
             return link
         }
+        // The final clear fails, so the row still shows what the listing left on it.
+        session.writeLinkOnRow = { link in link.relayActionsOwed ? write(link) : false }
         await session.listRelayActionsOwed()
 
         XCTAssertGreaterThan(reads, 1)
         XCTAssertEqual(try Bed.rows(session, .undelivered).count, 0, "the cutoff on the row (1) lists nothing")
+        XCTAssertEqual(try bed.row()?.link.relayActionsBelow, 1, "the other writer's cutoff is still on the row")
     }
 
     /// The deletion's pass with the bed's session counted as not running: its row moves to iCloud, owing the listing.

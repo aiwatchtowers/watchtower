@@ -67,6 +67,11 @@ enum PairingText {
     static let serverFooter = "Then run watchtower hub pair in a terminal on it, and scan the code it prints."
 }
 
+/// The Deleted card's line for a Mac the deletion could not tell: the way out is a step in the Mac app.
+enum UntoldMacText {
+    static func line(_ name: String) -> String { "\(name) wasn't told — remove this iPhone in Watchtower on that Mac." }
+}
+
 /// What runs the hub, as far as its instructions go (#1783): the Watchtower
 /// app's menus exist only on a Mac; a server takes the same answers through
 /// `watchtower hub allow`. An older hub that sends no kind is a Mac; a kind

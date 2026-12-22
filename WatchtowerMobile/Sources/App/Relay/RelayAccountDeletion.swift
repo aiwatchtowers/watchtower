@@ -604,12 +604,12 @@ final class RelayAccountDeletion {
     /// press (the marker's `pressedAt`; no marker: now), so a Mac that followed the lapse before this wipe reads as
     /// moved by the deletion (F3). Then the iCloud Macs lapse (their moves name the deletion, at the move's own time,
     /// G3), the paying flags go, the kept farewells and slot removals go, and the session and the identity (the marker
-    /// last). A Keychain error there keeps the marker: the next foreground finishes it. With no marker the relay's
-    /// word is kept instead (`wipeOwedKey`, before the cleanup, cleared once it is done). `reset`: no relay confirmed it
+    /// last). A Keychain error there keeps the marker: the next foreground finishes it. The relay's word is kept too
+    /// (`wipeOwedKey`: before the cleanup with no marker, at either stop with one; cleared once the wipe is done). `reset`: no relay confirmed it
     /// (`dropCorruptIdentity`): `accountResetKey` and `resetReason` in place of the deletion's flag and stamp, so nothing
     /// says the account was deleted (I1). A tower move with no session that was not saved stops the wipe before the
     /// identity goes: the marker stays (and a confirmed deletion's wipe is owed, so the resume makes no call), and the
-    /// resume moves it again (C6).
+    /// resume moves it again (C6). A Keychain error stops it the same way: owed, so the resume makes no call.
     private func wipe(marker: RelayDeletionMarker?, reset: Bool = false) async {
         center?.accountWipeBegan()
         defaults.set(reset, forKey: Self.wipeIsResetKey)
@@ -667,6 +667,7 @@ final class RelayAccountDeletion {
             try link.wipe()
         } catch {
             Self.logger.error("relay deletion: the wipe stopped at a Keychain error, kept for the next foreground")
+            if !reset, let origin = link.origin { defaults.set(origin, forKey: Self.wipeOwedKey) }
             center?.accountWipeStopped()
             state = .finishing(reset: reset)
             return

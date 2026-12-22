@@ -56,7 +56,7 @@ enum RelayAccountDeletionCopy {
     /// `reset`: the reset line, which already names the subscription.
     static func deletedLine(untold: [String], subscriptionActive: Bool, reset: Bool = false) -> String {
         var sentences = [reset ? Self.reset : deleted]
-        sentences += untold.map { "\($0) wasn't told — remove this iPhone in Watchtower on that Mac." }
+        sentences += untold.map(UntoldMacText.line)
         if subscriptionActive, !reset { sentences.append(stillActive) }
         return sentences.joined(separator: " ")
     }

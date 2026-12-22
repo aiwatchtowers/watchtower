@@ -665,11 +665,33 @@ final class RelayAccountDeletionTests: XCTestCase {
         try assertWiped()
     }
 
+    /// A wipe that stops at a Keychain error after the relay confirmed the deletion owes the wipe, marker or not: the
+    /// resume makes no call, so a relay that is unreachable by then does not drop it back to Waiting.
+    func testAStoppedWipeOfAConfirmedDeletionOwesItWithAMarker() async throws {
+        bed.wipeFails = true
+        let deletion = bed.makeDeletion(towers: towers)
+        await deletion.start()
+        XCTAssertEqual(deletion.state, .finishing(reset: false))
+        XCTAssertNotNil(try marker)
+        XCTAssertEqual(bed.defaults.string(forKey: RelayAccountDeletion.wipeOwedKey), bed.fake.origin)
+
+        bed.wipeFails = false
+        bed.fake.crash()
+        let opsBefore = bed.ops.count
+        await deletion.resume()
+        XCTAssertEqual(deletion.state, .deleted(untold: []))
+        XCTAssertEqual(bed.ops.count, opsBefore, "no call")
+        XCTAssertNil(bed.defaults.string(forKey: RelayAccountDeletion.wipeOwedKey))
+        try assertWiped()
+    }
+
     /// Killed inside the wipe: with the key still there the call goes again and answers `ACCOUNT_DELETED`; with the key
     /// gone the wipe finishes with no call and no new key.
     func testKilledInsideWipeFinishesIt() async throws {
         bed.wipeFails = true
         await bed.makeDeletion(towers: towers).start()
+        // A kill never reaches the catch that owes the wipe: only the marker and the key are left.
+        bed.defaults.removeObject(forKey: RelayAccountDeletion.wipeOwedKey)
         let before = bed.fake.log.count
 
         // The new session's login already answers ACCOUNT_DELETED, before the delete itself is sent.
@@ -683,6 +705,7 @@ final class RelayAccountDeletionTests: XCTestCase {
         try await setUp()
         bed.wipeFails = true
         await bed.makeDeletion(towers: towers).start()
+        bed.defaults.removeObject(forKey: RelayAccountDeletion.wipeOwedKey)
         try bed.removeItem("relay.auth")
         let opsBefore = bed.ops.count
 
