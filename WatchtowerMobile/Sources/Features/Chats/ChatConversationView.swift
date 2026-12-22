@@ -64,6 +64,8 @@ struct ChatConversationView: View {
         .sheet(isPresented: Binding(get: { sources != nil }, set: { if !$0 { sources = nil } })) {
             ChatSourcesList(sources: sources ?? []) { openURL($0) }
         }
+        .coversChat(while: artifact != nil || sources != nil)
+        .chatCoverScope()
         .onChange(of: composer.draft) { keepDraft() }
         .onChange(of: composer.quotes) { keepDraft() }
         // A new chat saved by its first turn: its late returns now come under the conversation's id.
@@ -108,12 +110,16 @@ struct ChatConversationView: View {
     private func screen(inputs: ChatsGateInputs) -> some View {
         let gate = ChatsGateModel(inputs)
         let hold = center.hold(conversation.conversationID, composerSending: composer.isSending, host: inputs.host)
-        ChatUI.ChatConversationView(
-            conversation: conversation, composer: composer, partActions: partActions(inputs),
-            attachButton: AnyView(ImageAddMenu(remaining: imageRoom, allowsFiles: true, cameraShown: $camera, onPick: add)),
-            onPasteData: { data, name in attach(data: data, fileName: name) },
-            composerFiles: draftFiles, focusMessageID: route.messageID, routing: routing
-        )
+        ChatScreenSight { isInSight in
+            ChatUI.ChatConversationView(
+                conversation: conversation, composer: composer, partActions: partActions(inputs),
+                attachButton: AnyView(ImageAddMenu(remaining: imageRoom, allowsFiles: true, cameraShown: $camera, onPick: add)),
+                onPasteData: { data, name in attach(data: data, fileName: name) },
+                composerFiles: draftFiles, focusMessageID: route.messageID, routing: routing,
+                readingPlace: conversation.conversationID.flatMap { center.readingPlace(ChatReadingPlaceKey.conversation($0)) },
+                isInSight: isInSight
+            )
+        }
         .environment(\.chatUIStyle, Self.style)
         .environment(\.chatHostText, .phone(inputs.heartbeat?.macName ?? ""))
         .overlay(alignment: .center) {

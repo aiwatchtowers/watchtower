@@ -3,22 +3,34 @@ import os
 import WebKit
 
 /// The content rules of a grant: WebKit refuses every load of the page, its
-/// frames and its workers to a host that is not granted, before it connects.
+/// frames and its workers to an address that is neither public nor granted, before
+/// it connects.
 @MainActor
 enum BrowserRules {
-    /// The rules as JSON: block all, then let back in, for each domain, it and its
-    /// subdomains on the default ports. Nil when a domain is not in the spelling Go
-    /// stores, which no rule could match.
+    /// The rules as JSON: block all, then let back in the public sites, as
+    /// `BrowserAddress.isPublic` has them, and each domain with its subdomains on the
+    /// default ports. Nil when a domain is not in the spelling Go stores, which no
+    /// rule could match.
     ///
     /// They match the address that is loaded (`url-filter`). `if-domain` would not
     /// do: it matches the page in the main frame, so on a granted page it would let
-    /// in every host.
+    /// in every host. The last rule that matches decides. WebKit gives them an address
+    /// in lower case, an IP address of any spelling as four numbers or in brackets,
+    /// and no port when it is the scheme's own.
     static func json(_ domains: [String], blockMedia: Bool) -> String? {
+        // The sign-in part of an address ends at the last "@" before the path.
+        let signin = "([^/?#@]*@)?"
         var rules = [rule(".*", "block")]
+        // Two labels or more, the last with a letter first; no port.
+        for scheme in ["https?", "wss?"] {
+            rules.append(rule("^\(scheme)://\(signin)" + #"([^/?#@:]+\.)+[a-z][^/?#@:.]*\.?/"#, "ignore-previous-rules"))
+        }
+        for name in BrowserAddress.closedNames {
+            rules.append(rule("^[a-z]+://\(signin)" + #"([^/?#@:]+\.)?"# + escaped(name) + #"\.?/"#, "block"))
+        }
         for domain in domains {
             guard BrowserDomain.key(domain) == domain else { return nil }
-            // The sign-in part of an address ends at the last "@" before the path.
-            let host = #"([^/?#@]*@)?([^/?#@:]+\.)?"# + domain.replacingOccurrences(of: ".", with: #"\."#) + #"\.?/"#
+            let host = signin + #"([^/?#@:]+\.)?"# + escaped(domain) + #"\.?/"#
             rules.append(rule("^https?://" + host, "ignore-previous-rules"))
             rules.append(rule("^wss?://" + host, "ignore-previous-rules"))
         }
@@ -75,6 +87,8 @@ enum BrowserRules {
             BrowserSocketServer.log.error("agent browser: a compiled rule list stays on disk: \((error as NSError).code)")
         }
     }
+
+    private static func escaped(_ name: String) -> String { name.replacingOccurrences(of: ".", with: #"\."#) }
 
     private static func rule(_ filter: String, _ action: String, types: [String]? = nil) -> [String: Any] {
         var trigger: [String: Any] = ["url-filter": filter]

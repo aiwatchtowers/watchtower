@@ -12,6 +12,8 @@ struct WatchmanChatPane: View {
     let actions: WatchmanSessionActions
     let state: WatchmanArmedState
     @State private var artifact: ChatArtifactContent?
+    @State private var isInSight = true
+    @Environment(AppState.self) private var appState: AppState?
 
     var body: some View {
         let feed = feed
@@ -19,7 +21,11 @@ struct WatchmanChatPane: View {
         let shown = WatchmanFeed.messages(feed.messages, marks: chat.marks, reached: reached,
                                           checkinTriggers: chat.checkinTriggers)
         VStack(spacing: 0) {
-            ChatUI.ChatFeedView(messages: shown, context: context(feed))
+            ChatUI.ChatFeedView(messages: shown, context: context(feed), reader: chat.engine.readerSignals)
+                .feedInSight($isInSight)
+                .onChange(of: WatchmanFeed.hasNoRow(model.focusMessage, loaded: feed.messages, shown: shown), initial: true) {
+                    if $1 { model.focusMessage = nil }
+                }
             if let live = model.liveLine {
                 liveLine(live)
             }
@@ -36,6 +42,8 @@ struct WatchmanChatPane: View {
         var feed = EmbeddedChatFeed(
             engine: chat.engine, density: .regular, accessory: { _ in EmptyView() }, openArtifact: { artifact = $0 })
         feed.runningElsewhereLine = WatchmanChatSurface.runningElsewhere
+        feed.readingPlaces = appState?.readingPlaceStore
+        feed.isInSight = isInSight
         return feed
     }
 
@@ -51,7 +59,12 @@ struct WatchmanChatPane: View {
         }
         context.systemRow = { message in AnyView(systemRow(message)) }
         context.focusMessageID = model.focusMessage
-        context.follow?.onFocusApplied = { model.focusMessage = nil }
+        // A decision chosen since then stays.
+        let clearFocus = { [model, focus = model.focusMessage] in
+            if model.focusMessage == focus { model.focusMessage = nil }
+        }
+        context.onFocusApplied = clearFocus
+        context.onFocusAbandoned = clearFocus
         return context
     }
 
@@ -135,6 +148,13 @@ enum WatchmanFeed {
             default: message
             }
         }
+    }
+
+    /// The message to bring into view will never have a row: it is not drawn, or messages newer than it are loaded and
+    /// it is not. One newer than all of them may still come.
+    static func hasNoRow(_ focus: Int64?, loaded: [ChatFeed.Message], shown: [ChatFeed.Message]) -> Bool {
+        guard let focus, let newest = loaded.map(\.id).max(), focus <= newest else { return false }
+        return !shown.contains { $0.id == focus }
     }
 
     private static func row(_ message: ChatFeed.Message) -> ChatFeed.Message {
