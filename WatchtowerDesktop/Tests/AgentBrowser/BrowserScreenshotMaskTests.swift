@@ -547,6 +547,102 @@ final class BrowserScreenshotMaskTests: XCTestCase {
         XCTAssertEqual(shown, "visible!important")
     }
 
+    /// A page whose policy refuses style attributes keeps its frames shown: the hiding
+    /// is taken back through the style object, which the policy does not govern, after
+    /// a picture and after a refused one (I1).
+    func testScreenshotGivesTheFramesTheirStyleBackUnderAStrictPolicy() async throws {
+        let browser = try await fixture()
+        serveRed(browser, Self.captcha, "csp")
+        var page = BrowserProxy.Reply.html(#"""
+            <iframe id=f src="http://\#(Self.captcha)/csp"></iframe>
+            <script>f.style.cssText = 'position:absolute;left:10px;top:20px;width:200px;height:100px;transition:opacity 2s'</script>
+            """#)
+        page.headers = ["Content-Security-Policy": "style-src 'none'"]
+        browser.proxy.serve(BoundaryFixture.allowed + "/csp", page)
+        let opened = try await browser.command("open", ["url": "http://\(BoundaryFixture.allowed)/csp"])
+        XCTAssertNil(opened.error, opened.line)
+        await waitForLoaded(browser, [Self.captcha + "/csp-loaded"])
+        let before = try await browser.text(Self.frameStyle)
+        XCTAssertTrue(before.hasPrefix("visible|"), before)
+
+        _ = try await shot(browser)
+        let afterShot = try await browser.text(Self.frameStyle)
+        XCTAssertEqual(afterShot, before, "after a picture")
+
+        defer { browser.host.commands.beforeShot = {} }
+        browser.host.commands.beforeShot = { await Self.runOrFail(browser, "f.style.left = '30px'") }
+        try await assertRefusedAfterAShot(browser)
+        let afterRefusal = try await browser.text("getComputedStyle(f).visibility + '|' + f.style.transition")
+        XCTAssertEqual(afterRefusal, "visible|opacity 2s", "after a refusal")
+    }
+
+    /// A transition the page gave through a variable has no longhands to copy: a page
+    /// that wrote another property of the hidden frame keeps it as it was (I1).
+    func testScreenshotGivesBackATransitionGivenThroughAVariable() async throws {
+        let browser = try await fixture()
+        try await openWithForeignFrame(browser, "var", more: #"""
+            <style>:root { --moves: opacity 2s }</style>
+            <iframe id=g style="position:absolute;left:300px;top:20px;width:100px;height:100px;transition:var(--moves)"
+              src="http://\#(Self.captcha)/var"></iframe>
+            """#)
+        let before = try await browser.text("g.style.getPropertyValue('transition')")
+        XCTAssertEqual(before, "var(--moves)")
+        defer { browser.host.commands.beforeShot = {} }
+        browser.host.commands.beforeShot = { await Self.runOrFail(browser, "g.style.left = '600px'") }
+        try await assertRefused(browser, Self.changedText)
+        let after = try await browser.text("g.style.left + '|' + g.style.getPropertyValue('transition') + '|' + getComputedStyle(g).visibility")
+        XCTAssertEqual(after, "600px|var(--moves)|visible")
+    }
+
+    /// An SVG document of the grant holds a frame through a foreign object: its
+    /// elements have no style of their own, and every hidden frame is shown again (I1).
+    func testScreenshotGivesTheFramesBackInAnSVGDocument() async throws {
+        let browser = try await fixture()
+        serveRed(browser, Self.captcha, "svg")
+        let frame = #"style="width:200px;height:100px;border:0" src="http://\#(Self.captcha)/svg"></iframe>"#
+        browser.proxy.serve(BoundaryFixture.allowed + "/drawing", BrowserProxy.Reply(type: "image/svg+xml", body: #"""
+            <svg xmlns="http://www.w3.org/2000/svg" width="800" height="400">
+              <foreignObject x="10" y="20" width="700" height="300">
+                <div xmlns="http://www.w3.org/1999/xhtml"><iframe id="f" \#(frame)<iframe id="g" \#(frame)</div>
+              </foreignObject>
+            </svg>
+            """#))
+        let opened = try await browser.command("open", ["url": "http://\(BoundaryFixture.allowed)/drawing"])
+        XCTAssertNil(opened.error, opened.line)
+        await waitForLoaded(browser, [Self.captcha + "/svg-loaded"])
+        let style = "['f', 'g'].map(id => getComputedStyle(document.getElementById(id)).visibility).join('|')"
+        let before = try await browser.text(style)
+        XCTAssertEqual(before, "visible|visible")
+        defer { browser.host.commands.beforeShot = {} }
+        browser.host.commands.beforeShot = { await Self.runOrFail(browser, "document.getElementById('f').style.left = '5px'") }
+        try await assertRefused(browser, Self.changedText)
+        let after = try await browser.text(style)
+        XCTAssertEqual(after, "visible|visible")
+    }
+
+    /// A frame put in and taken out again while the picture is taken leaves the frames
+    /// as they were, here and in an open shadow root: it may have been drawn, never
+    /// hidden, so the picture is refused (codex P1).
+    func testScreenshotRefusedWhenAFrameComesAndGoesDuringThePicture() async throws {
+        for place in ["document.body", "root"] {
+            let browser = try await fixture()
+            try await openWithForeignFrame(browser, more: #"""
+                <div id=host></div><script>window.root = host.attachShadow({ mode: 'open' })</script>
+                """#)
+            defer { browser.host.commands.beforeShot = {} }
+            browser.host.commands.beforeShot = {
+                await Self.runOrFail(browser, """
+                    const late = document.createElement('iframe');
+                    late.src = 'http://\(Self.captcha)/c';
+                    \(place).append(late);
+                    late.getBoundingClientRect();
+                    late.remove();
+                    """)
+            }
+            try await assertRefused(browser, Self.changedText)
+        }
+    }
+
     /// A CSS zoom around a foreign frame, or on the frame itself: no red is left.
     func testScreenshotPaintsAZoomedForeignFrame() async throws {
         let browser = try await fixture()

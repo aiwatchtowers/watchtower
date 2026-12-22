@@ -871,17 +871,32 @@ const closedFrames = () => {
 // all: a filter, a reflection or a blur behind glass then has nothing of them to
 // spread. Each gets an inline `visibility: hidden !important`, with no transition
 // that would keep it visible for a while. Its whole style attribute as it was, or
-// that it had none, is kept here with the one written, to be put back after the
-// picture exactly.
+// that it had none, is kept here with the one written, and the declarations the
+// hiding writes as they were, to be put back after the picture exactly.
 const hideRules = [['transition', 'none'], ['visibility', 'hidden']];
+// What the hiding writes, each with the longhands of a shorthand after it: a
+// shorthand given through a variable has none to copy, so it goes back whole.
+const hideGroups = [
+  ['transition', 'transition-property', 'transition-duration', 'transition-timing-function', 'transition-delay', 'transition-behavior'],
+  ['visibility']
+];
+const declarations = style => hideGroups.map(group =>
+  group.map(name => [call(style, 'getPropertyValue', name), call(style, 'getPropertyPriority', name)]));
+// The same, each group as one text to compare.
+const declared = style => declarations(style).map(group => JSON.stringify(group));
 let hidden = [];
 let hiddenIn = [];
 let hiddenDepth = 0;
 let isHiding = false;
 // Any write to a hidden frame's style while the picture is taken, even one that
-// puts back what was there.
+// puts back what was there, and any frame put in, even one taken out again.
 let watcher = null;
 let isTouched = false;
+
+const holdsFrame = node => get(node, 'nodeType') === 1 && (isFrame(node) || [...elements(node)].some(isFrame));
+// A write to a hidden frame's style, or a frame put in.
+const touches = records => records.some(record =>
+  record.type === 'attributes' || [...record.addedNodes].some(holdsFrame));
 
 // Hides them, here and in every frame this world can enter; false when one still
 // shows. Below 64 levels a frame is hidden whole.
@@ -890,23 +905,28 @@ const hideShut = depth => {
   isHiding = true;
   hiddenDepth = depth;
   let isHeld = true;
+  const roots = [document];
   for (const element of elements(document)) {
+    const inner = get(element, 'shadowRoot');
+    if (inner) roots.push(inner);
     if (!isFrame(element)) continue;
-    const inner = enter(element);
-    if (inner && depth < 64) {
-      hiddenIn.push(inner);
-      isHeld = inner.hideShut(depth + 1) && isHeld;
+    const entered = enter(element);
+    if (entered && depth < 64) {
+      hiddenIn.push(entered);
+      isHeld = entered.hideShut(depth + 1) && isHeld;
       continue;
     }
     const before = call(element, 'hasAttribute', 'style') ? call(element, 'getAttribute', 'style') : null;
     const style = get(element, 'style');
+    const old = declarations(style);
     for (const [name, value] of hideRules) call(style, 'setProperty', name, value, 'important');
-    hidden.push({ element, before, set: call(element, 'getAttribute', 'style') });
+    hidden.push({ element, before, old, ours: declared(style), set: call(element, 'getAttribute', 'style') });
     isHeld = isHeld && getComputedStyle(element).visibility === 'hidden';
   }
   isTouched = false;
-  watcher = new MutationObserver(() => { isTouched = true; });
+  watcher = new MutationObserver(records => { isTouched = isTouched || touches(records); });
   for (const { element } of hidden) watcher.observe(element, { attributes: true, attributeFilter: ['style'] });
+  for (const root of roots) watcher.observe(root, { childList: true, subtree: true });
   return isHeld;
 };
 
@@ -923,48 +943,57 @@ const sameFrames = () => {
   return true;
 };
 
-// A frame whose style the page wrote since it was hidden: each property the hiding
-// set, down to its longhands, that still holds what was set gets its value from
-// before back; whatever the page wrote stays.
-const showTouched = (element, before, set) => {
+// Puts each group of declarations the hiding wrote back as it was, through the
+// style object, which a page's policy on style attributes does not govern. Only a
+// group that still holds what the hiding set, unless `all`: whatever the page wrote
+// stays.
+const putBack = (element, old, ours, all) => {
   const style = get(element, 'style');
-  const [was, ours] = [before, set].map(text => {
-    const scratch = call(document, 'createElement', 'div');
-    if (text !== null) call(scratch, 'setAttribute', 'style', text);
-    return get(scratch, 'style');
+  const now = declared(style);
+  hideGroups.forEach((group, index) => {
+    if (!all && now[index] !== ours[index]) return;
+    const [[value, priority], ...longhands] = old[index];
+    if (value) return call(style, 'setProperty', group[0], value, priority);
+    call(style, 'removeProperty', group[0]);
+    group.slice(1).forEach((name, at) => {
+      const [was, important] = longhands[at];
+      if (was) call(style, 'setProperty', name, was, important);
+    });
   });
-  const value = (from, name) => [call(from, 'getPropertyValue', name), call(from, 'getPropertyPriority', name)];
-  for (let index = 0; index < get(ours, 'length'); index += 1) {
-    const name = call(ours, 'item', index);
-    const [mine, old, now] = [ours, was, style].map(from => value(from, name));
-    if (mine[0] === old[0] && mine[1] === old[1]) continue;
-    if (now[0] !== mine[0] || now[1] !== mine[1]) continue;
-    if (old[0]) call(style, 'setProperty', name, old[0], old[1]);
-    else call(style, 'removeProperty', name);
-  }
 };
 
 // Puts back what the frames' own style said, exactly; false when one showed
-// meanwhile, the page wrote a hidden frame's style, or a frame is here that was not
-// hidden. What the page wrote since stays as the page wrote it.
+// meanwhile, the page wrote a hidden frame's style, a frame came, or a frame is here
+// that was not hidden. What the page wrote since stays as the page wrote it. The
+// attribute's own text goes back after the declarations: where a page's policy
+// refuses style attributes, it keeps the text and the declarations stay as put back.
 const showShut = () => {
   let isHeld = true;
   if (watcher) {
-    isHeld = !isTouched && watcher.takeRecords().length === 0;
+    isHeld = !isTouched && !touches(watcher.takeRecords());
     watcher.disconnect();
     watcher = null;
   }
   if (isHiding) isHeld = sameFrames() && isHeld;
   isHiding = false;
-  for (const { element, before, set } of hidden) {
-    isHeld = isHeld && getComputedStyle(element).visibility === 'hidden';
-    if (call(element, 'getAttribute', 'style') !== set) {
+  for (const { element, before, old, ours, set } of hidden) {
+    try {
+      isHeld = isHeld && getComputedStyle(element).visibility === 'hidden';
+      if (call(element, 'getAttribute', 'style') !== set) {
+        isHeld = false;
+        putBack(element, old, ours, false);
+        continue;
+      }
+      putBack(element, old, ours, true);
+      if (before === null) call(element, 'removeAttribute', 'style');
+      else call(element, 'setAttribute', 'style', before);
+      if (JSON.stringify(declarations(get(element, 'style'))) !== JSON.stringify(old)) {
+        isHeld = false;
+        putBack(element, old, ours, true);
+      }
+    } catch {
       isHeld = false;
-      showTouched(element, before, set);
-      continue;
     }
-    if (before === null) call(element, 'removeAttribute', 'style');
-    else call(element, 'setAttribute', 'style', before);
   }
   hidden = [];
   for (const inner of hiddenIn) {
