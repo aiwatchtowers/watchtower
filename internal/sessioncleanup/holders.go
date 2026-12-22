@@ -108,6 +108,8 @@ type procOwner struct {
 	title, finishedAt string
 	refusal           string
 	leftover          bool
+	// unread: a read failed or an ancestor is missing, so nothing is known.
+	unread bool
 }
 
 // heldTree is a worktree kept by a process.
@@ -313,7 +315,7 @@ func (s *holderScan) ownerOf(p Proc) procOwner {
 		}
 	}
 	if !whole {
-		return procOwner{refusal: RefusalUnknownOwner}
+		return procOwner{refusal: RefusalUnknownOwner, unread: true}
 	}
 	for _, a := range line {
 		if a.UID != os.Getuid() {
@@ -321,7 +323,7 @@ func (s *holderScan) ownerOf(p Proc) procOwner {
 		}
 		switch env := s.env(a.PID); {
 		case env.err != nil:
-			return procOwner{refusal: RefusalUnknownOwner}
+			return procOwner{refusal: RefusalUnknownOwner, unread: true}
 		case env.Hidden:
 			continue
 		case env.Value == "":

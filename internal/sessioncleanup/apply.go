@@ -173,6 +173,7 @@ func Apply(ctx context.Context, d Deps, r Request, only []string) (Result, error
 	if len(parts) > 1 {
 		res.Items = dropForeignNotInPlan(res.Items)
 	}
+	settleRefused(res.Stopped, res.Items)
 	res.RemovedBytes, res.RemovedBytesKnown = removedBytes(res.Items)
 	res.Summary = Summarize(res.Items)
 	a.save(ctx, &res) // a session's apply has one part; a sweep saves nothing
@@ -820,7 +821,7 @@ func (a *applier) clearOrphans(ctx context.Context, it *Item, root string) bool 
 	if !ok {
 		return false
 	}
-	orphans, _ := OrphansIn(b.procs, []string{root}, a.self)
+	orphans, _ := a.req.orphansIn(b.procs, root, a.self)
 	if len(orphans) == 0 {
 		a.markGone(root, b.procs)
 		return true
@@ -847,7 +848,7 @@ func (a *applier) recheckClear(ctx context.Context, it *Item, root, prefix strin
 	if !ok {
 		return nil, false
 	}
-	if orphans, _ := OrphansIn(b.procs, []string{root}, a.self); len(orphans) > 0 {
+	if orphans, _ := a.req.orphansIn(b.procs, root, a.self); len(orphans) > 0 {
 		keepItem(it, ReasonProcessRunning, prefix+procText(orphans[0]))
 		return nil, false
 	}
@@ -868,7 +869,7 @@ func (a *applier) awaitExit(ctx context.Context, it *Item, root string) bool {
 			a.fail(it, fmt.Errorf("re-scanning processes: %w", err))
 			return false
 		}
-		orphans, _ := OrphansIn(procs, []string{root}, a.self)
+		orphans, _ := a.req.orphansIn(procs, root, a.self)
 		if len(orphans) == 0 {
 			return true
 		}

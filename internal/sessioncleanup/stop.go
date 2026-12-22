@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -48,13 +49,21 @@ func stopSignals(p Proc) []syscall.Signal {
 // holds the repository locks.
 //
 // A key is signalled only when holdersOf, on facts read now, calls it
-// stoppable; a failed read signals nothing. The scan decides an outcome,
-// never the answer to a signal. After an error (a cancelled run, a failed
-// scan in the wait) the list still says what is known, and the caller
-// removes nothing.
+// stoppable and its session, read once more right before the signal, is
+// still over; a failed read signals nothing. The scan decides an outcome,
+// never the answer to a signal. The request that comes back knows the
+// orphans of before the stop: the cleanup may end those, but none the stop
+// made or already signalled (Request.orphansIn). After an error (a
+// cancelled run, a failed scan in the wait) the list still says what is
+// known, and the caller removes nothing.
 func stopConfirmed(ctx context.Context, d Deps, r Request) ([]StoppedProcess, Request, error) {
 	if r.Sweep || r.automatic() || r.CallerSessionID != 0 {
 		return nil, r, errors.New("session cleanup: only the owner's cleanup of one session stops processes")
+	}
+	for _, key := range r.StopProcesses {
+		if _, _, err := ParseProcessKey(key); err != nil {
+			return nil, r, err
+		}
 	}
 	own := r
 	own.Observer, own.NoSize = nil, true
@@ -75,15 +84,27 @@ func stopConfirmed(ctx context.Context, d Deps, r Request) ([]StoppedProcess, Re
 	}
 
 	list, confirmed := set.confirmed(r.StopProcesses, b.procs)
-	failed := map[string]error{}
+	var signalled []Proc
+	refused, failed := map[string]bool{}, map[string]error{}
 	for _, p := range confirmed {
-		if err := ctx.Err(); err != nil {
-			failed[procKey(p)] = err
-		} else if err := d.Procs.Terminate(p, stopSignals(p)...); err != nil {
-			failed[procKey(p)] = err
+		key := procKey(p)
+		over, err := ownerOver(ctx, d, set.owner[key])
+		if err == nil {
+			err = ctx.Err()
+		}
+		switch {
+		case err != nil:
+			failed[key] = err
+		case !over:
+			refused[key] = true
+		default:
+			signalled = append(signalled, p)
+			if err := d.Procs.Terminate(p, stopSignals(p)...); err != nil {
+				failed[key] = err
+			}
 		}
 	}
-	procs, waitErr := awaitStopped(ctx, d, confirmed)
+	procs, waitErr := awaitStopped(ctx, d, signalled)
 	alive := procKeys(procs)
 	for i := range list {
 		s := &list[i]
@@ -91,6 +112,8 @@ func stopConfirmed(ctx context.Context, d Deps, r Request) ([]StoppedProcess, Re
 			continue
 		}
 		switch err := failed[s.Key]; {
+		case refused[s.Key] && (waitErr != nil || alive[s.Key]):
+			s.Outcome = StopRefused
 		case waitErr != nil:
 			s.Outcome, s.Error = StopFailed, "not known whether it exited: "+waitErr.Error()
 		case !alive[s.Key]:
@@ -104,7 +127,72 @@ func stopConfirmed(ctx context.Context, d Deps, r Request) ([]StoppedProcess, Re
 	if waitErr != nil {
 		return list, r, fmt.Errorf("session cleanup: waiting for the stopped processes: %w", waitErr)
 	}
-	return list, r.withoutLive(d, endedSessions(ctx, d, b, set, confirmed, procs)), nil
+	r = r.withoutLive(d, endedSessions(ctx, d, b, set, signalled, procs))
+	r.orphansBefore = orphansBefore(parts, confirmed)
+	return list, r, nil
+}
+
+// ownerOver re-reads whether session id is over; no session (0) and one
+// without a row, deleted, are.
+func ownerOver(ctx context.Context, d Deps, id int64) (bool, error) {
+	if id == 0 {
+		return true, nil
+	}
+	a, ok, err := d.DB.SessionActivityOf(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("reading session %d before the signal: %w", id, err)
+	}
+	return !ok || sessionOver(a), nil
+}
+
+// orphansBefore are the keys of the orphans the parts found in their
+// worktrees, without the ones the stop dealt with itself. Never nil.
+func orphansBefore(parts []*builder, confirmed []Proc) map[string]bool {
+	keys := map[string]bool{}
+	for _, b := range parts {
+		var roots []string
+		for _, w := range b.repo.worktrees {
+			roots = append(roots, w.Root)
+		}
+		orphans, _ := OrphansIn(b.procs, roots, b.self)
+		maps.Copy(keys, procKeys(orphans))
+	}
+	for _, p := range confirmed {
+		delete(keys, procKey(p))
+	}
+	return keys
+}
+
+// orphansIn is OrphansIn of one worktree for this request: after a stop,
+// an orphan that was none before it is a blocker. It was not confirmed, or
+// it was signalled already; either way it gets no signal and keeps root.
+func (r Request) orphansIn(procs []Proc, root string, self int) (orphans, blockers []Proc) {
+	orphans, blockers = OrphansIn(procs, []string{root}, self)
+	if r.orphansBefore == nil {
+		return orphans, blockers
+	}
+	var known []Proc
+	for _, p := range orphans {
+		if r.orphansBefore[procKey(p)] {
+			known = append(known, p)
+		} else {
+			blockers = append(blockers, p)
+		}
+	}
+	return known, blockers
+}
+
+// settleRefused corrects a refused process the cleanup itself then ended as
+// an orphan of a removed worktree: the owner is told what became of it.
+func settleRefused(stopped []StoppedProcess, items []Item) {
+	for i := range stopped {
+		s := &stopped[i]
+		if s.Outcome == StopRefused && slices.ContainsFunc(items, func(it Item) bool {
+			return it.Kind == KindProcess && it.Key == s.Key && it.Done
+		}) {
+			s.Outcome = StopExited
+		}
+	}
 }
 
 // confirmed splits the owner's keys: the processes to signal, and one line
@@ -126,20 +214,25 @@ func (set *holderSet) confirmed(keys []string, scan []Proc) (list []StoppedProce
 		} else if p, ok := byKey[key]; ok {
 			list = append(list, StoppedProcess{Key: key, PID: p.PID, Name: holderName(p), Outcome: StopRefused})
 		} else {
-			list = append(list, StoppedProcess{Key: key, PID: keyPID(key), Outcome: StopExited})
+			pid, _, _ := ParseProcessKey(key) // checked before the evaluation
+			list = append(list, StoppedProcess{Key: key, PID: pid, Outcome: StopExited})
 		}
 	}
 	return list, stop
 }
 
-// keyPID is the pid of a procKey, 0 when key is none.
-func keyPID(key string) int {
-	pid, _, _ := strings.Cut(strings.TrimPrefix(key, "process:"), ":")
-	n, err := strconv.Atoi(pid)
-	if err != nil {
-		return 0
+// ParseProcessKey reads the pid and the start time out of a process key
+// (Holder.Key), "process:<pid>:<start>". Anything else is an error, also a
+// pid written another way: no process has that key, so it would pass for one
+// that is gone.
+func ParseProcessKey(key string) (pid int, start string, err error) {
+	rest, ok := strings.CutPrefix(key, "process:")
+	digits, start, cut := strings.Cut(rest, ":")
+	pid, err = strconv.Atoi(digits)
+	if !ok || !cut || err != nil || pid <= 0 || strconv.Itoa(pid) != digits || strings.TrimSpace(start) == "" {
+		return 0, "", fmt.Errorf("session cleanup: %q is not a process key (process:<pid>:<start>)", key)
 	}
-	return n
+	return pid, start, nil
 }
 
 func procKeys(procs []Proc) map[string]bool {
@@ -193,12 +286,15 @@ func sleepFor(ctx context.Context, d time.Duration) error {
 // endedSessions are the sessions that lost a process to the stop, are over
 // in a fresh read and have no process of their own in the last scan. A
 // process is a session's own by the word of now or by the evaluation's: a
-// program whose parent the stop ended can no longer be traced to it. A
-// failed read ends none, so its worktrees stay.
-func endedSessions(ctx context.Context, d Deps, b *builder, set *holderSet, confirmed, procs []Proc) []int64 {
+// program whose parent the stop ended can no longer be traced to it. One
+// that cannot be told now may be a session's own when a stopped process
+// started it, or when it is new since the evaluation; any other was there
+// before and unknown before, and says nothing. A failed read ends none, so
+// its worktrees stay.
+func endedSessions(ctx context.Context, d Deps, b *builder, set *holderSet, signalled, procs []Proc) []int64 {
 	alive := procKeys(procs)
 	ended := map[int64]bool{}
-	for _, p := range confirmed {
+	for _, p := range signalled {
 		if id := set.owner[procKey(p)]; id != 0 && !alive[procKey(p)] {
 			ended[id] = true
 		}
@@ -219,9 +315,23 @@ func endedSessions(ctx context.Context, d Deps, b *builder, set *holderSet, conf
 		now[a.ID] = a
 	}
 	owners := newHolderScan(d.SessionOf, &builder{session: b.session, activity: now, procs: procs}, runs).owners
+	before, wasThere := &holderScan{byPID: map[int]Proc{}}, procKeys(b.procs)
+	for _, p := range b.procs {
+		before.byPID[p.PID] = p
+	}
 	for _, p := range procs {
 		delete(ended, owners[p.PID].id)
 		delete(ended, set.owner[procKey(p)])
+		if o := owners[p.PID]; !o.unread && !o.leftover {
+			continue
+		}
+		if !wasThere[procKey(p)] {
+			return nil
+		}
+		line, _ := before.line(before.byPID[p.PID])
+		for _, a := range line {
+			delete(ended, set.owner[procKey(a)])
+		}
 	}
 	var ids []int64
 	for id := range ended {

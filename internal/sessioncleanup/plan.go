@@ -60,6 +60,10 @@ type Request struct {
 	// confirmed: an apply stops them before it cleans up (stopConfirmed).
 	// Only the command's --stop-process sets it; NoTerminate wins over it.
 	StopProcesses []string
+	// orphansBefore, set by stopConfirmed, are the keys of the orphans that
+	// were there before the stop: the only ones the cleanup after it may
+	// signal (orphansIn). nil = no stop, every orphan as before.
+	orphansBefore map[string]bool
 	// Automatic marks a session plan or apply no owner asked for — the
 	// Desktop's cleanup when a placed session's agent exits (workbench
 	// cleanup --automatic): it obeys the workbench's cleanup mode as the
@@ -1378,7 +1382,7 @@ func sizedPath(it Item) string {
 }
 
 func (b *builder) orphanItems(root string) []Item {
-	orphans, _ := OrphansIn(b.procs, []string{root}, b.self)
+	orphans, _ := b.req.orphansIn(b.procs, root, b.self)
 	items := make([]Item, 0, len(orphans))
 	for _, p := range orphans {
 		items = append(items, Item{Key: procKey(p), Kind: KindProcess,

@@ -456,6 +456,42 @@ func TestProj18_StoppedFinishedSessionIsNotLive(t *testing.T) {
 		s.procs.onSignal = func(_ int, procs *stopProcs) { procs.list[0].PPID = 1 }
 		s.wantStays(s.stop(live(testSession), p), root, ReasonSessionInIt)
 	})
+	unread := envAnswer{err: errors.New("sysctl: input/output error")}
+	hidden := envAnswer{EnvSession: EnvSession{Hidden: true}}
+	for name, env := range map[string]envAnswer{"cannot be read": unread, "hides its environment": hidden} {
+		t.Run("a program started during the stop "+name, func(t *testing.T) {
+			s, root, p := setup(t)
+			s.env[702] = env
+			s.procs.onSignal = func(_ int, procs *stopProcs) {
+				procs.list = append(procs.list, hproc(702, 1, "/opt/bin/node", s.base))
+			}
+			s.wantStays(s.stop(live(testSession), p), root, ReasonSessionInIt)
+		})
+	}
+	t.Run("its child cannot be read", func(t *testing.T) {
+		s, root, p := setup(t)
+		s.env[701], s.env[702] = unread, unread
+		s.procs.list = append(s.procs.list, hproc(701, 700, "/opt/bin/node", s.base), hproc(702, 701, "/opt/bin/node", s.base))
+		s.procs.onSignal = func(_ int, procs *stopProcs) { // the child ends too, its own child stays
+			procs.drop(701)
+			procs.list[0].PPID = 1
+		}
+		s.wantStays(s.stop(live(testSession), p), root, ReasonSessionInIt)
+	})
+	t.Run("an unrelated program cannot be read", func(t *testing.T) {
+		s, root, p := setup(t)
+		s.env[801], s.env[802] = unread, hidden
+		s.procs.list = append(s.procs.list, hproc(801, 1, "/opt/bin/node", s.base), hproc(802, 1, "/bin/sleep", s.base))
+		s.wantGone(s.stop(live(testSession), p), root)
+	})
+	t.Run("a new program is of no session of the workbench", func(t *testing.T) {
+		s, root, p := setup(t)
+		s.env[801], s.env[802] = env(""), env("4242")
+		s.procs.onSignal = func(_ int, procs *stopProcs) {
+			procs.list = append(procs.list, hproc(801, 1, "/opt/bin/node", s.base), hproc(802, 1, "/opt/bin/node", s.base))
+		}
+		s.wantGone(s.stop(live(testSession), p), root)
+	})
 	t.Run("the hosts cannot be read again", func(t *testing.T) {
 		s, root, p := setup(t)
 		s.procs.onSignal = func(int, *stopProcs) { s.runsErr = errors.New("the session host does not answer") }
@@ -584,5 +620,201 @@ func TestStoppedIsReportedWhenTheCleanupFails(t *testing.T) {
 	wantStopped(t, res, outcome(p, StopExited, ""))
 	if !exists(root) {
 		t.Error("the worktree was removed")
+	}
+}
+
+// What the stop leaves behind without a parent looks like an orphan of the
+// worktree. Nobody confirmed it: it gets no signal and keeps its worktree.
+func TestProj18_StopMakesNoOrphanToSignal(t *testing.T) {
+	orphaned := func(procs *stopProcs, pid int) {
+		for i := range procs.list {
+			if procs.list[i].PID == pid {
+				procs.list[i].PPID = 1
+			}
+		}
+	}
+	t.Run("started after the listing", func(t *testing.T) {
+		f, root := holderFixture(t)
+		p := f.claude(700, root)
+		server := hproc(701, 700, filepath.Join(root, ".build", "server"), root)
+		f.env[701] = env("7")
+		s := newStopRun(f, p, server)
+		s.procs.onSignal = func(_ int, procs *stopProcs) { orphaned(procs, 701) }
+		res := s.stop(Request{}, p)
+		s.wantSignalled(700)
+		wantStopped(t, res, outcome(p, StopExited, ""))
+		s.wantStays(res, root, ReasonProcessRunning)
+		if slices.ContainsFunc(res.Items, func(it Item) bool { return it.Kind == KindProcess }) {
+			t.Errorf("the plan promises to end a process: %+v", res.Items)
+		}
+	})
+	t.Run("started during the stop", func(t *testing.T) {
+		f, root := holderFixture(t)
+		p := f.claude(700, root)
+		f.env[701] = env("7")
+		s := newStopRun(f, p)
+		s.procs.onSignal = func(_ int, procs *stopProcs) {
+			procs.list = append(procs.list, hproc(701, 1, filepath.Join(root, ".build", "server"), root))
+		}
+		res := s.stop(Request{}, p)
+		s.wantSignalled(700)
+		s.wantStays(res, root, ReasonProcessRunning)
+	})
+	t.Run("refused beside an unfinished session", func(t *testing.T) {
+		f, root := holderFixture(t)
+		root2 := f.ownWorktree(otherWT)
+		f.addSession(SessionActivity{ID: 9, WorkbenchID: testWorkbench, Title: "Other", AgentCwd: root2,
+			ReportedAt: time.Now().Add(-72 * time.Hour)})
+		p := f.claude(700, root)
+		child := hproc(701, 700, filepath.Join(root2, ".build", "server"), root2)
+		f.env[701] = env("7")
+		s := newStopRun(f, p, child)
+		s.procs.onSignal = func(_ int, procs *stopProcs) { orphaned(procs, 701) }
+		res := s.stop(Request{}, p, child)
+		s.wantSignalled(700)
+		wantStopped(t, res, outcome(p, StopExited, ""), outcome(child, StopRefused, ""))
+		s.wantGone(res, root)
+		s.wantStays(res, root2, ReasonProcessRunning)
+	})
+	t.Run("survived its signal", func(t *testing.T) {
+		f, root := holderFixture(t)
+		p := f.claude(700, root)
+		child := hproc(701, 700, filepath.Join(root, ".build", "server"), root)
+		f.env[701] = env("7")
+		s := newStopRun(f, p, child)
+		s.procs.ignores = map[int]bool{701: true}
+		s.procs.onSignal = func(pid int, procs *stopProcs) {
+			if pid == 700 {
+				orphaned(procs, 701)
+			}
+		}
+		res := s.stop(Request{}, p, child)
+		s.wantSignalled(700, 701)
+		wantStopped(t, res, outcome(p, StopExited, ""), outcome(child, StopSurvived, ""))
+		s.wantStays(res, root, ReasonProcessRunning)
+	})
+	// An orphan of one worktree that works in another is a holder there: the
+	// stop signals it, and the cleanup of the first does not signal it again.
+	t.Run("survived as an orphan of another worktree", func(t *testing.T) {
+		f, root := holderFixture(t)
+		root2 := f.ownWorktree(otherWT)
+		p := hproc(700, 1, filepath.Join(root2, ".build", "server"), root)
+		f.env[700] = env("7")
+		s := newStopRun(f, p)
+		s.procs.ignores = map[int]bool{700: true}
+		res := s.stop(Request{}, p)
+		s.wantSignalled(700)
+		wantStopped(t, res, outcome(p, StopSurvived, ""))
+		s.wantStays(res, root, ReasonProcessRunning)
+		s.wantStays(res, root2, ReasonProcessRunning)
+	})
+	// One that appears only once the cleanup ends its own orphans.
+	t.Run("started by an orphan as it ends", func(t *testing.T) {
+		f, root := holderFixture(t)
+		root2 := f.ownWorktree(otherWT)
+		p := f.claude(700, root)
+		orphan := hproc(501, 1, filepath.Join(root2, ".build", "server"), root2)
+		s := newStopRun(f, p, orphan)
+		s.procs.onSignal = func(pid int, procs *stopProcs) {
+			if pid == 501 {
+				procs.list = append(procs.list, hproc(502, 1, orphan.Exe, root2))
+			}
+		}
+		res := s.stop(Request{}, p)
+		s.wantSignalled(700, 501)
+		s.wantGone(res, root)
+		s.wantStays(res, root2, ReasonProcessRunning)
+	})
+}
+
+// A confirmed program that lost its parent before the stop is no holder any
+// more, but the cleanup itself ends it: the answer says so.
+func TestProj18_RefusedThenEndedAsOrphanIsExited(t *testing.T) {
+	f, root := holderFixture(t)
+	p := hproc(701, 1, filepath.Join(root, ".build", "server"), root)
+	s := newStopRun(f, p)
+	res := s.stop(Request{}, p)
+	s.wantSignalled(701)
+	wantStopped(t, res, outcome(p, StopExited, ""))
+	s.wantGone(res, root)
+
+	f, root = holderFixture(t)
+	p.Cwd, p.Exe = root, filepath.Join(root, ".build", "server")
+	s = newStopRun(f, p)
+	s.procs.errs = map[int]error{701: syscall.EPERM}
+	res = s.stop(Request{}, p)
+	wantStopped(t, res, outcome(p, StopRefused, ""))
+	s.wantStays(res, root, ReasonProcessRunning)
+}
+
+// The session is read again right before each of its processes is signalled.
+func TestProj18_ReopenedBeforeTheSignalIsRefused(t *testing.T) {
+	setup := func(t *testing.T) (*stopRun, string, Proc) {
+		f, root := holderFixture(t)
+		p := f.claude(700, root)
+		return newStopRun(f, p), root, p
+	}
+	t.Run("reopened", func(t *testing.T) {
+		s, root, p := setup(t)
+		s.store.afterActivityRead = func(st *fakeStore) { st.activity[0].Finished = false }
+		res := s.stop(Request{}, p)
+		s.wantSignalled()
+		wantStopped(t, res, outcome(p, StopRefused, ""))
+		s.wantStays(res, root, ReasonProcessRunning)
+		if s.clock.slept != 0 {
+			t.Errorf("waited %v for a process nobody signalled", s.clock.slept)
+		}
+	})
+	t.Run("reopened between two signals", func(t *testing.T) {
+		s, root, p := setup(t)
+		root2 := s.ownWorktree(otherWT)
+		q := s.claude(800, root2)
+		s.procs.list = append(s.procs.list, q)
+		s.procs.onSignal = func(int, *stopProcs) { s.store.activity[0].Finished = false }
+		res := s.stop(Request{}, p, q)
+		s.wantSignalled(700)
+		wantStopped(t, res, outcome(p, StopExited, ""), outcome(q, StopRefused, ""))
+		s.wantGone(res, root)
+		s.wantStays(res, root2, ReasonProcessRunning)
+	})
+	t.Run("the read fails", func(t *testing.T) {
+		s, root, p := setup(t)
+		s.store.activityOfErr = errors.New("database is locked")
+		res := s.stop(Request{}, p)
+		s.wantSignalled()
+		if len(res.Stopped) != 1 || res.Stopped[0].Outcome != StopFailed || !strings.Contains(res.Stopped[0].Error, "database is locked") {
+			t.Errorf("stopped = %+v, want failed with the error", res.Stopped)
+		}
+		s.wantStays(res, root, ReasonProcessRunning)
+	})
+	t.Run("the session was deleted", func(t *testing.T) {
+		s, root, p := setup(t)
+		s.addSession(SessionActivity{ID: 9, WorkbenchID: testWorkbench, Title: "Other", Finished: true})
+		s.env[700] = env("9")
+		s.store.afterActivityRead = func(st *fakeStore) { st.activity = st.activity[:1] }
+		res := s.stop(Request{}, p)
+		s.wantSignalled(700)
+		s.wantGone(res, root)
+	})
+}
+
+func TestProj18_MalformedKeySignalsNothing(t *testing.T) {
+	f, root := holderFixture(t)
+	p := f.claude(700, root)
+	for _, key := range []string{"", "700", "process:", "process:700", "process:700:", "process:700: ", "process:0:x", "process:-700:x",
+		"process:+700:x", "process:0700:x", "process:zsh:x", "worktree:700:x", "process:99999999999999999999:x"} {
+		s := newStopRun(f, p)
+		res, err := s.tryStop(context.Background(), Request{StopProcesses: []string{procKey(p), key}})
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", key)) {
+			t.Errorf("%q: Apply = %v, want an error that names it", key, err)
+		}
+		s.wantSignalled()
+		wantStopped(t, res)
+		if s.procs.scans != 0 || !exists(root) {
+			t.Errorf("%q: %d scans, worktree there %v; want nothing read or removed", key, s.procs.scans, exists(root))
+		}
+	}
+	if pid, start, err := ParseProcessKey(procKey(p)); pid != 700 || start != p.Start || err != nil {
+		t.Errorf("ParseProcessKey = %d, %q, %v", pid, start, err)
 	}
 }

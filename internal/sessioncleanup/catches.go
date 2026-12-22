@@ -226,9 +226,10 @@ func catchIgnoredWork(ctx context.Context, b *builder, w worktree) (string, stri
 }
 
 // catchProcesses is W5: a process inside that is not an orphan of this
-// session. The sweep never terminates, so an orphan blocks it too.
+// session, or an orphan the stop left behind (Request.orphansIn). The sweep
+// never terminates, so an orphan blocks it too.
 func catchProcesses(_ context.Context, b *builder, w worktree) (string, string, error) {
-	orphans, blockers := OrphansIn(b.procs, []string{w.Root}, b.self)
+	orphans, blockers := b.req.orphansIn(b.procs, w.Root, b.self)
 	if b.req.Sweep {
 		blockers = append(blockers, orphans...)
 	}

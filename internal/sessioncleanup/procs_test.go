@@ -369,10 +369,12 @@ func TestTerminate_EndsShells(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("ps/lsof flags and paths are macOS's")
 	}
-	started := func(t *testing.T, cmd *exec.Cmd, start func() (io.Reader, error)) {
-		out, err := start()
+	// start returns the shell's output and input; typed goes in once the
+	// cleanup that ends the shell is registered.
+	started := func(t *testing.T, cmd *exec.Cmd, typed string, start func() (io.Reader, io.Writer, error)) {
+		out, in, err := start()
 		if err != nil {
-			t.Fatal(err)
+			t.Fatal(err) // nothing was started
 		}
 		done := make(chan struct{})
 		go func() { _ = cmd.Wait(); close(done) }()
@@ -380,6 +382,9 @@ func TestTerminate_EndsShells(t *testing.T) {
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			<-done
 		})
+		if _, err := io.WriteString(in, typed); err != nil {
+			t.Fatal(err)
+		}
 		r := bufio.NewReader(out)
 		for {
 			line, err := r.ReadString('\n')
@@ -404,14 +409,14 @@ func TestTerminate_EndsShells(t *testing.T) {
 	t.Run("interactive zsh", func(t *testing.T) {
 		cmd := exec.Command("/bin/zsh", "-f", "-i")
 		cmd.Dir, cmd.Env = t.TempDir(), []string{"TERM=dumb", "PATH=/usr/bin:/bin"}
-		started(t, cmd, func() (io.Reader, error) {
+		// The echo of the typed line is not the answer.
+		started(t, cmd, "echo ready-$((3+4))\n", func() (io.Reader, io.Writer, error) {
 			tty, err := pty.Start(cmd) // its own session, so its own group
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			t.Cleanup(func() { _ = tty.Close() })
-			_, err = tty.WriteString("echo ready-$((3+4))\n") // the echo of the typed line is not the answer
-			return tty, err
+			return tty, tty, nil
 		})
 	})
 	t.Run("nohup script", func(t *testing.T) {
@@ -421,17 +426,17 @@ func TestTerminate_EndsShells(t *testing.T) {
 		}
 		cmd := exec.Command("/usr/bin/nohup", "/bin/sh", script)
 		cmd.Dir, cmd.SysProcAttr = t.TempDir(), &syscall.SysProcAttr{Setpgid: true}
-		started(t, cmd, func() (io.Reader, error) {
+		started(t, cmd, "", func() (io.Reader, io.Writer, error) {
 			in, err := cmd.StdinPipe() // held open: read blocks
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			t.Cleanup(func() { _ = in.Close() })
 			out, err := cmd.StdoutPipe()
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
-			return out, cmd.Start()
+			return out, in, cmd.Start()
 		})
 	})
 }

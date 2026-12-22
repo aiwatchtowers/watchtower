@@ -259,6 +259,10 @@ type fakeStore struct {
 	agentIDs          []db.AgentSessionID
 	uuidOwners        map[string][]int64
 	idsErr, ownersErr error
+	// afterActivityRead, when set, runs once after the first
+	// AllSessionActivity; activityOfErr fails every SessionActivityOf.
+	afterActivityRead func(*fakeStore)
+	activityOfErr     error
 	// afterSessionRead, when set, runs once after the first CleanupSession
 	// read: the database changing between two reads.
 	afterSessionRead func(*fakeStore)
@@ -409,10 +413,18 @@ func (s *fakeStore) AllSessionActivity(context.Context) ([]SessionActivity, erro
 	if s.activityReads++; s.activityReads == s.activityFailAt {
 		return nil, errors.New("activity: database is locked")
 	}
-	return s.activity, nil
+	rows := slices.Clone(s.activity)
+	if after := s.afterActivityRead; after != nil {
+		s.afterActivityRead = nil
+		after(s)
+	}
+	return rows, nil
 }
 
 func (s *fakeStore) SessionActivityOf(_ context.Context, id int64) (SessionActivity, bool, error) {
+	if s.activityOfErr != nil {
+		return SessionActivity{}, false, s.activityOfErr
+	}
 	for _, a := range s.activity {
 		if a.ID == id {
 			return a, true, nil
