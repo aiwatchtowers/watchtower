@@ -518,11 +518,13 @@ const inPerspective = element => {
 // Whether a transform or a zoom scales, turns or skews the element or anything
 // around it, up to the main page: then a point inside a frame there cannot be
 // worked out from outside. A move alone shows in the frame's box; a move in depth
-// does too, unless a perspective around it scales it.
-const isTurned = element => {
+// does too, unless a perspective around it scales it. `isStrict` counts any
+// transform and any perspective as well, moves included.
+const isTurned = (element, isStrict = false) => {
   for (let at = element, depth = 0; at; depth += 1) {
     if (depth >= 4096) return true;
     const style = getComputedStyle(at);
+    if (isStrict && (style.transform !== 'none' || style.perspective !== 'none')) return true;
     if (style.rotate !== 'none' || style.scale !== 'none' || !isMove(style.transform)) return true;
     if (movesInDepth(style) && inPerspective(at)) return true;
     const zoom = parseFloat(style.zoom);
@@ -777,6 +779,54 @@ const quiet = start => {
 // is in a closed shadow root this world cannot see.
 const frameCount = () => [...elements(document)].filter(element => isFrame(element) && get(element, 'contentWindow')).length;
 
+// MARK: Screenshot
+
+// The part of [x, y, width, height] within `clip`.
+const cutTo = ([x, y, width, height], [left, top, clipWidth, clipHeight]) => {
+  const [from, to] = [Math.max(x, left), Math.max(y, top)];
+  return [from, to, Math.min(x + width, left + clipWidth) - from, Math.min(y + height, top + clipHeight) - to];
+};
+
+// The visible part of every frame this world cannot enter, in this document's
+// viewport, through the frames it can, to any depth: what a screenshot paints grey.
+// A frame it can enter that holds one is painted whole when it, something around
+// it or its own page is drawn transformed, scaled, turned, zoomed or in
+// perspective: no arithmetic on turned pages.
+const shutFrames = depth => {
+  const view = [0, 0, innerWidth, innerHeight];
+  if (depth >= 64) return [view];
+  const found = [];
+  for (const element of elements(document)) {
+    if (!isFrame(element)) continue;
+    const box = call(element, 'getBoundingClientRect');
+    const whole = [box.left, box.top, box.width, box.height];
+    const inner = enter(element);
+    if (!inner) {
+      found.push(whole);
+      continue;
+    }
+    if (!inner.holdsShut()) continue;
+    const page = get(element, 'contentDocument');
+    const top = page && (get(page, 'body') || get(page, 'documentElement'));
+    if (!top || isTurned(top, true)) {
+      found.push(whole);
+      continue;
+    }
+    const start = originOf(element);
+    for (const [x, y, width, height] of inner.shutFrames(depth + 1)) {
+      found.push(cutTo([x + start.x, y + start.y, width, height], whole));
+    }
+  }
+  return found.map(rect => cutTo(rect, view)).filter(([, , width, height]) => width > 0 && height > 0);
+};
+
+// The same for the main page, in the points of what is seen of it.
+const closedFrames = () => {
+  const seen = visualViewport;
+  return shutFrames(0).map(([x, y, width, height]) =>
+    [(x - seen.offsetLeft) * seen.scale, (y - seen.offsetTop) * seen.scale, width * seen.scale, height * seen.scale]);
+};
+
 // The scripts of the agent that run. WebKit ends a call whose promise nothing
 // refers to any more, whenever it next collects garbage.
 const held = new Set();
@@ -786,6 +836,6 @@ const release = running => { held.delete(running); };
 Object.defineProperty(globalThis, '__wt', {
   value: Object.freeze({
     ready: true, host: ownHost, parts, read, locate, aimAt, focus, keyTarget, holdsShut, listen, keys, caretToEnd, select, quiet, hold, release,
-    frameCount
+    frameCount, shutFrames, closedFrames
   })
 });
