@@ -445,8 +445,8 @@ struct ChatFollowingScroll: View {
             // A hit not found or taken by the reader's hold was given up, not applied (fix round 2 G4).
             let watchesLanding = box.reading?.isLanding == true
             if watchesLanding {
-                box.place.willJump(to: ChatFeedLayout.rowID(target)) {
-                    [applied = context.onFocusApplied, abandoned = context.onFocusAbandoned] landing in
+                let (applied, abandoned) = (context.onFocusApplied, context.onFocusAbandoned)
+                box.place.willJump(to: ChatFeedLayout.rowID(target)) { landing in
                     landingEnded(landing, proxy: proxy)
                     switch landing {
                     case .landed, .interrupted: applied?()
