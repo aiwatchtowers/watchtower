@@ -514,6 +514,8 @@ final class SessionChatViewModel {
         var awaitsPlace = false
         /// When that end was drawn, for a place that is not reached.
         var endFrameMs: Int?
+        /// That end was the kept copy's (#3463): the record may have replaced it by the time the place is given up.
+        var endFrameKept = false
         let decoded = OSAllocatedUnfairLock<Int?>(initialState: nil)
     }
 
@@ -686,7 +688,10 @@ final class SessionChatViewModel {
     func newestBubbleAppeared() {
         guard open.start != nil, !open.finished else { return }
         guard !open.awaitsPlace else {
-            if open.endFrameMs == nil { open.endFrameMs = elapsedMs() }
+            if open.endFrameMs == nil {
+                open.endFrameMs = elapsedMs()
+                open.endFrameKept = keptAt != nil
+            }
             return
         }
         frameDrawn(at: nil)
@@ -697,7 +702,7 @@ final class SessionChatViewModel {
     func restoring(_ isRestoring: Bool) {
         guard open.start != nil, !open.finished, isRestoring != open.awaitsPlace else { return }
         open.awaitsPlace = isRestoring
-        if !isRestoring, let endFrameMs = open.endFrameMs { frameDrawn(at: endFrameMs) }
+        if !isRestoring, let endFrameMs = open.endFrameMs { frameDrawn(at: endFrameMs, kept: open.endFrameKept) }
     }
 
     /// The chat opened at its place, whose newest bubble may never come on screen.
@@ -706,11 +711,12 @@ final class SessionChatViewModel {
         newestBubbleAppeared()
     }
 
-    /// `ms`: when the frame was drawn, nil for now.
-    private func frameDrawn(at ms: Int?) {
+    /// `ms`: when the frame was drawn, nil for now. `kept`: whether that frame was the kept copy's, nil for what is on
+    /// screen now.
+    private func frameDrawn(at ms: Int?, kept: Bool? = nil) {
         // The source is what is on screen: a record that arrived and went away
         // before its bubble was drawn leaves the kept copy's frame.
-        if keptAt != nil, open.keptFrameMs == nil {
+        if kept ?? (keptAt != nil), open.keptFrameMs == nil {
             open.keptFrameMs = ms ?? elapsedMs()
             timingSource = .kept
         }

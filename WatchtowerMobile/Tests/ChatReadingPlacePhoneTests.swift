@@ -1203,6 +1203,24 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         }
     }
 
+    /// The whole chat does not come at all: the end drawn for the tail is where the chat opened, once the 3 s are over
+    /// (#3463), with no change of the feed to tell it.
+    func testAWorkchatWhoseWholeChatStallsIsMeasuredAtTheThreeSeconds() async throws {
+        let chat = try await workchat()
+        let timings = chat.root.env.chatRequests.timings
+        try await chat.publish(61...100, isPartial: true)
+        keep("e25", hidden: 40, newest: "e100", for: "session:10")
+        _ = try await openScreen(chat.view(store), env: chat.root.env, rows: Self.entryNames)
+        await settle()
+        clock.advance(2.8)
+        await settle()
+        XCTAssertNil(timings.last, "the place may still come")
+        clock.advance(0.3)
+        await settle()
+        XCTAssertEqual(feed.screensAway("e100"), 0)
+        XCTAssertNotNil(try XCTUnwrap(timings.last, "measured at the 3 s").firstFrameMs)
+    }
+
     /// The letter comes before the first rows, so the feed opens where they are and stays.
     func testALetterBeforeAWorkchatsFirstRowsLeavesThemInPlace() async throws {
         for isTyping in [false, true] {

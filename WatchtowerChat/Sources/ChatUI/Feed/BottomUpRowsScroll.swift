@@ -135,6 +135,8 @@ public struct BottomUpRowsScroll<Content: View>: View {
             box?.reading?.reader(.scrolled)
             box?.tellRestoring(onRestoring)
         }
+        // A loading that stalls is over at the 3 s with no change to tell it (#3463).
+        reading.onRestoringChanged = { [weak box, onRestoring] in box?.tellRestoring(onRestoring) }
         switch reading.change(from: old, to: new, at: readingPlace, isOpening: old == new) {
         case .asUsual, .nothing, .focus: break
         case .end: goToEnd(proxy)

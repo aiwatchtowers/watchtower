@@ -96,6 +96,12 @@ final class ChatFeedPlace {
     }
     /// Told each change of `holdsRead` (`ChatFeedContext.onReadHold`).
     var onHoldsRead: ((Bool) -> Void)?
+    /// Told when `isRestoring` may have changed with no change of the feed: a loading still on its way at the 3 s (#3463).
+    var onRestoringChanged: (() -> Void)?
+    private let schedule: ChatPlaceSchedule
+    /// When the current opening began, and the end of its 3 s while a loading is on its way.
+    private var openedAt: Date?
+    private var cancelDeadline: (() -> Void)?
     /// Loads the page a place further back needs (`ChatFeedContext.loadEarlierPage`).
     var loadPage: (@MainActor () async -> ChatEarlierOutcome)?
     /// Counts the openings: a page asked for by an earlier one, or before the feed left, moves nothing.
@@ -108,6 +114,7 @@ final class ChatFeedPlace {
         self.scroll = scroll
         self.content = content
         now = clock.now
+        schedule = clock.schedule
         let read = { [weak scroll] () -> ChatReadingPlaceKeeper.Reading? in
             guard let newest = content.newest, let scroll, let offset = scroll.offset,
                   let top = scroll.topmost(among: content.names, newest: newest) else { return nil }
@@ -145,6 +152,7 @@ final class ChatFeedPlace {
             scroll.holdsAtEnd = true
             restore = nil
             opening += 1
+            dropDeadline()
             landingOn = nil
             // A covered pane does not move, nor waits to; the next return decides afresh.
             scroll.stopLanding()
@@ -175,6 +183,7 @@ final class ChatFeedPlace {
             defer {
                 giveHold()
                 noteRead()
+                armDeadline()
             }
             return answer(step, isFresh: rowWent || startsLoading)
         }
@@ -191,6 +200,8 @@ final class ChatFeedPlace {
         hold = .restoring
         let openedAt = now()
         opening += 1
+        self.openedAt = openedAt
+        dropDeadline()
         content.isFreshAtHit = false
         openedRecord = place.store.record(for: place.key)
         restore = ChatPlaceRestore(record: openedRecord, openedAt: openedAt)
@@ -206,7 +217,30 @@ final class ChatFeedPlace {
         keeper.atEndChanged(isAtEnd)
         giveHold()
         noteRead()
+        armDeadline()
         return answer
+    }
+
+    /// A loading on its way is over at the 3 s, whether or not its rows come by then (#3463): the host is told, as the
+    /// rows would tell it.
+    private func armDeadline() {
+        guard cancelDeadline == nil, restore?.isOnItsWay == true, let openedAt else { return }
+        let armed = opening
+        let delay = max(0, openedAt.addingTimeInterval(ChatPlaceRestore.jumpWindow).timeIntervalSince(now()))
+        cancelDeadline = schedule(delay) { [weak self] in
+            guard let self else { return }
+            cancelDeadline = nil
+            guard armed == opening, restore?.isOnItsWay == true, let shown else { return }
+            if restore?.step(input(shown, at: now())) == .loadEarlier { askPage() }
+            giveHold()
+            noteRead()
+            onRestoringChanged?()
+        }
+    }
+
+    private func dropDeadline() {
+        cancelDeadline?()
+        cancelDeadline = nil
     }
 
     private func answer(_ step: ChatPlaceRestore.Step?, isFresh: Bool) -> Answer {
@@ -279,6 +313,7 @@ final class ChatFeedPlace {
         restore = nil
         landingOn = nil
         opening += 1
+        dropDeadline()
     }
 
     /// The restore asked for an earlier page. Its rows reach the feed as a change, which goes to the place in the same

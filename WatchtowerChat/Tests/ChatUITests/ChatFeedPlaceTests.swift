@@ -302,6 +302,37 @@ final class ChatFeedPlaceTests: XCTestCase {
         pages.answer(.loaded)
     }
 
+    /// #3463: the rows toward the place stall (the iPhone's Workchat draws a tail, the full chat never comes). At the 3 s
+    /// the feed is no longer on its way, and the host hears it then, not at some later change.
+    func testALoadingThatStallsIsOverAtTheThreeSeconds() throws {
+        let (bench, pages) = try askingAtOnce()
+        var told: [Bool] = []
+        bench.feed.onRestoringChanged = { [weak feed = bench.feed] in told.append(feed?.isRestoring == true) }
+        pages.waitForPage(1)
+        pages.answer(.loaded)
+        XCTAssertTrue(bench.feed.isRestoring)
+        XCTAssertTrue(bench.feed.holdsRead)
+        clock.advance(2.8)
+        XCTAssertTrue(bench.feed.isRestoring, "within the 3 s")
+        clock.advance(0.3)
+        XCTAssertFalse(bench.feed.isRestoring)
+        XCTAssertEqual(told, [false])
+        XCTAssertFalse(bench.feed.holdsRead, "the opening stays at its end")
+        XCTAssertEqual(pages.asked, 1)
+    }
+
+    /// The feed left before the 3 s: its deadline tells nothing.
+    func testALeftLoadingTellsNothingAtTheThreeSeconds() throws {
+        let (bench, pages) = try askingAtOnce()
+        var told = 0
+        bench.feed.onRestoringChanged = { told += 1 }
+        pages.waitForPage(1)
+        bench.feed.leave()
+        pages.answer(.loaded)
+        clock.advance(3.1)
+        XCTAssertEqual(told, 0)
+    }
+
     // MARK: - Pages after the 3 s
 
     /// A host's pages, each answered by hand.

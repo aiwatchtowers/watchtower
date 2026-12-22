@@ -380,6 +380,30 @@ final class SessionChatTimingTests: XCTestCase {
         sleeps.releaseAll()
     }
 
+    /// #3463: the kept copy's end was drawn while the feed was on its way to a place; the record came, and the place was
+    /// given up after. The frame on screen was the kept copy's, so that is the source.
+    func testAnEndDrawnFromTheKeptCopyKeepsItsSourceAfterTheRecord() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        try await demo.deleteChat("session_chat-11")
+        let timings = SessionChatOpenTimings()
+        let sleeps = HeldSleeps()
+        // Reads: appeared, kept end drawn, record arrived, then whatever comes.
+        let model = model(demo.store, script: [100, 100.05, 100.8, 101], sleeps: sleeps, timings: timings)
+        model.appeared()
+        model.restoring(true)
+        try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
+        model.newestBubbleAppeared()
+        try await demo.resendChat(now: now)
+        try await pollBounded({ model.chat != nil && model.keptAt == nil }, "the record never arrived")
+        XCTAssertNil(timings.last, "still on its way to the place")
+        model.restoring(false)
+        let timing = try XCTUnwrap(timings.last)
+        XCTAssertEqual(timing.source, .kept)
+        XCTAssertEqual(timing.firstFrameMs, 50)
+        XCTAssertEqual(timing.tapToRecordMs, 800)
+        sleeps.releaseAll()
+    }
+
     func testARecordBeforeTheKeptFrameIsAReplicaOpen() async throws {
         let demo = try await DemoReplica.make(self, now: now)
         try await demo.deleteChat("session_chat-11")
