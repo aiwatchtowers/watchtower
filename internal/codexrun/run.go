@@ -136,6 +136,9 @@ func Run(ctx context.Context, args []string, o Options) (exitCode int) {
 		return r.plain(args, err.Error())
 	}
 	sig, err = r.waitReady(server, socket)
+	// Before any stop: a kill of codex-run during it leaves the later
+	// steps to the guard, which must know the app-server behind a launcher.
+	r.nameNative(server, g)
 	if sig != nil {
 		r.stopServer(server, g, socket, sig)
 		return 128 + int(sig.(syscall.Signal))
@@ -144,7 +147,6 @@ func Run(ctx context.Context, args []string, o Options) (exitCode int) {
 		r.stopServer(server, g, socket, syscall.SIGTERM)
 		return r.plain(args, err.Error())
 	}
-	r.nameNative(server, g)
 
 	restore := saveTerminal()
 	screen, err := r.startScreen(plan.Codex, plan.screenArgs(socket))
@@ -185,7 +187,7 @@ func (g *guard) foundNoServer() bool {
 // the guard send it the later ones themselves.
 func (r *runner) nameNative(server *proc, g *guard) {
 	pid := server.cmd.Process.Pid
-	if n := server.native; n == pid || !childOf(n, pid) {
+	if n := server.native; n == 0 || n == pid || !childOf(n, pid) {
 		server.native = 0
 		return
 	}
@@ -419,10 +421,12 @@ func (p *proc) exitCode() int {
 
 // stopServer ends the app-server, and with it others and its guard g, and
 // removes its socket. others get sig; the app-server gets SIGTERM twice,
-// secondTerm apart, as its first one only drains a running turn (the
+// secondTerm apart, as its first one only drains a running turn. The
 // second and the SIGKILL also go to an app-server behind a launcher, which
-// passes on only the first). What is left after stopGrace gets SIGKILL. The guard is never signalled before
-// that: it ends by itself once the app-server has.
+// passes on only the first; after a hang-up of the whole group that pass
+// is spent, so such an app-server gets one SIGTERM and a running turn ends
+// by SIGKILL. What is left after stopGrace gets SIGKILL. The guard is never
+// signalled before that: it ends by itself once the app-server has.
 func (r *runner) stopServer(server *proc, g *guard, socket string, sig os.Signal, others ...*proc) {
 	if server.target == "" { // it never answered, but may have a socket
 		server.target, _ = os.Readlink(socket)

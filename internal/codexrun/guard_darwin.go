@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"sync"
 	"syscall"
@@ -57,7 +58,11 @@ func Guard(serverPid int, pipe *os.File, o GuardOptions) int {
 	if kill == nil {
 		kill = syscall.Kill
 	}
-	w, err := watch(serverPid, int(pipe.Fd()))
+	// The pipe is used by its fd alone: kept alive to the end, or the
+	// file's finalizer would close the fd at the next GC, and with it the
+	// kqueue's watch on codex-run's end.
+	defer runtime.KeepAlive(pipe)
+	w, err := watch(serverPid, pipe)
 	if errors.Is(err, unix.ESRCH) {
 		return 0 // the app-server is gone already: nothing to end
 	}
@@ -111,14 +116,19 @@ func Guard(serverPid int, pipe *os.File, o GuardOptions) int {
 	return 0
 }
 
-// watcher is one kqueue on the app-server's exit and the pipe, read by one
-// goroutine and, right before a kill, by Guard itself.
+// watcher is one kqueue on the app-server's exit and the pipe. One
+// goroutine reads it, so a one-shot exit event has one reader, which
+// records it before anyone asks again; Guard asks it for a fresh read
+// right before a kill.
 type watcher struct {
 	kq             int
-	wakeR, wakeW   *os.File      // ends the goroutine
-	changed        chan struct{} // a wakeup for Guard; it reads state
-	done           chan struct{} // closed when the goroutine returned
+	pipe           *os.File // held: its finalizer would close the fd under the kqueue
 	pipeFd, server int
+	wakeR, wakeW   int           // close's pipe: ends the goroutine
+	askR, askW     int           // settled's pipe: one more read of the kqueue
+	changed        chan struct{} // a wakeup for Guard; it reads state
+	answered       chan struct{} // the goroutine read the kqueue after an ask
+	done           chan struct{} // closed when the goroutine returned
 
 	mu   sync.Mutex
 	seen watchState
@@ -130,37 +140,57 @@ type watchState struct {
 	native                int // the app-server behind a launcher, 0 if none
 }
 
-func watch(serverPid, pipeFd int) (*watcher, error) {
-	// Two readers drain it: neither may block on bytes the other took.
-	if err := unix.SetNonblock(pipeFd, true); err != nil {
+func watch(serverPid int, pipe *os.File) (*watcher, error) {
+	w := &watcher{kq: -1, pipe: pipe, pipeFd: int(pipe.Fd()), server: serverPid,
+		wakeR: -1, wakeW: -1, askR: -1, askW: -1,
+		changed: make(chan struct{}, 1), answered: make(chan struct{}, 1), done: make(chan struct{})}
+	// Read without blocking: an ended pipe and an empty one look alike to
+	// the kqueue until EOF, and the goroutine must never sit in read(2).
+	if err := unix.SetNonblock(w.pipeFd, true); err != nil {
 		return nil, fmt.Errorf("pipe: %w", err)
 	}
-	kq, err := unix.Kqueue()
-	if err != nil {
+	var err error
+	if w.kq, err = unix.Kqueue(); err != nil {
 		return nil, fmt.Errorf("kqueue: %w", err)
 	}
-	unix.CloseOnExec(kq)
-	w := &watcher{kq: kq, pipeFd: pipeFd, server: serverPid,
-		changed: make(chan struct{}, 1), done: make(chan struct{})}
+	unix.CloseOnExec(w.kq)
 	// The exit first: an app-server that is gone fails it with ESRCH.
 	if err := w.add(serverPid, unix.EVFILT_PROC, unix.NOTE_EXIT); err != nil {
-		_ = unix.Close(kq)
-		return nil, err
-	}
-	if err := w.add(pipeFd, unix.EVFILT_READ, 0); err != nil {
-		_ = unix.Close(kq)
-		return nil, err
-	}
-	if w.wakeR, w.wakeW, err = os.Pipe(); err != nil {
-		_ = unix.Close(kq)
-		return nil, fmt.Errorf("pipe: %w", err)
-	}
-	if err := w.add(int(w.wakeR.Fd()), unix.EVFILT_READ, 0); err != nil {
 		w.closeFiles()
 		return nil, err
 	}
+	if err := w.add(w.pipeFd, unix.EVFILT_READ, 0); err != nil {
+		w.closeFiles()
+		return nil, err
+	}
+	for _, ends := range []*[2]*int{{&w.wakeR, &w.wakeW}, {&w.askR, &w.askW}} {
+		if err := newPipe(ends[0], ends[1]); err != nil {
+			w.closeFiles()
+			return nil, err
+		}
+		if err := w.add(*ends[0], unix.EVFILT_READ, 0); err != nil {
+			w.closeFiles()
+			return nil, err
+		}
+	}
 	go w.run()
 	return w, nil
+}
+
+// newPipe is a close-on-exec pipe that never blocks either end.
+func newPipe(r, w *int) error {
+	var p [2]int
+	if err := unix.Pipe(p[:]); err != nil {
+		return fmt.Errorf("pipe: %w", err)
+	}
+	*r, *w = p[0], p[1]
+	for _, fd := range p {
+		unix.CloseOnExec(fd)
+		if err := unix.SetNonblock(fd, true); err != nil {
+			return fmt.Errorf("pipe: %w", err)
+		}
+	}
+	return nil
 }
 
 func (w *watcher) add(ident, filter int, fflags uint32) error {
@@ -185,10 +215,20 @@ func (w *watcher) state() watchState {
 	return w.seen
 }
 
-// settled reads the kqueue without waiting and tells whether the guard is
-// over: the app-server has exited (0) or the kqueue failed (1).
+// settled has the goroutine read the kqueue once more and tells whether
+// the guard is over: the app-server has exited (0) or the kqueue failed
+// (1). The goroutine answers from a read made after the ask, and every
+// event queued before it comes in that read (the buffer holds one per
+// filter), so an exit the kernel reported before the ask is recorded.
 func (w *watcher) settled() (int, bool) {
-	w.poll()
+	if _, err := unix.Write(w.askW, []byte{0}); err != nil && !errors.Is(err, unix.EAGAIN) {
+		w.fail() // no fresh read: never signal on a stale one
+	} else {
+		select {
+		case <-w.answered:
+		case <-w.done: // it returned on the exit or a failure, both recorded
+		}
+	}
 	switch s := w.state(); {
 	case s.exited:
 		return 0, true
@@ -212,27 +252,11 @@ func (w *watcher) await(t <-chan time.Time) (int, bool) {
 	}
 }
 
-func (w *watcher) poll() {
-	events := make([]unix.Kevent_t, 4)
-	for {
-		n, err := unix.Kevent(w.kq, nil, events, &unix.Timespec{})
-		if errors.Is(err, unix.EINTR) {
-			continue
-		}
-		if err != nil {
-			w.fail()
-			return
-		}
-		w.handle(events[:n])
-		return
-	}
-}
-
 // run reads the kqueue until the app-server exits, the kqueue fails or
-// close wakes it.
+// close wakes it. It is the kqueue's only reader.
 func (w *watcher) run() {
 	defer close(w.done)
-	events := make([]unix.Kevent_t, 4)
+	events := make([]unix.Kevent_t, 8) // more than the filters: one read takes all
 	for {
 		n, err := unix.Kevent(w.kq, nil, events, nil)
 		if errors.Is(err, unix.EINTR) {
@@ -242,10 +266,14 @@ func (w *watcher) run() {
 			w.fail()
 			return
 		}
-		if stop := w.handle(events[:n]); stop {
-			return
+		stop, asked := w.handle(events[:n])
+		if asked {
+			select {
+			case w.answered <- struct{}{}:
+			default: // one is pending: Guard asks one at a time
+			}
 		}
-		if w.state().exited {
+		if stop || w.state().exited {
 			return
 		}
 	}
@@ -266,8 +294,8 @@ func (w *watcher) wake() {
 }
 
 // handle records one batch of events and tells whether close asked the
-// goroutine to stop.
-func (w *watcher) handle(events []unix.Kevent_t) (stop bool) {
+// goroutine to stop and whether settled asked for this read.
+func (w *watcher) handle(events []unix.Kevent_t) (stop, asked bool) {
 	w.mu.Lock()
 	changed := false
 	for _, ev := range events {
@@ -284,7 +312,15 @@ func (w *watcher) handle(events []unix.Kevent_t) (stop bool) {
 				unix.SetKevent(&del, w.pipeFd, unix.EVFILT_READ, unix.EV_DELETE)
 				_, _ = unix.Kevent(w.kq, []unix.Kevent_t{del}, nil, nil) // fails only if gone already
 			}
-		case ev.Filter == unix.EVFILT_READ && int(ev.Ident) == int(w.wakeR.Fd()):
+		case ev.Filter == unix.EVFILT_READ && int(ev.Ident) == w.askR:
+			var buf [16]byte
+			for { // EAGAIN once drained
+				if n, _ := unix.Read(w.askR, buf[:]); n <= 0 {
+					break
+				}
+			}
+			asked = true
+		case ev.Filter == unix.EVFILT_READ && int(ev.Ident) == w.wakeR:
 			stop = true
 		}
 	}
@@ -292,7 +328,7 @@ func (w *watcher) handle(events []unix.Kevent_t) (stop bool) {
 	if changed {
 		w.wake()
 	}
-	return stop
+	return stop, asked
 }
 
 // read takes what codex-run wrote: one "native <pid>" line, kept as the
@@ -326,14 +362,19 @@ func (w *watcher) read() {
 
 // close ends the goroutine and then frees the kqueue, never under it.
 func (w *watcher) close() {
-	_, _ = w.wakeW.Write([]byte{0})
+	_, _ = unix.Write(w.wakeW, []byte{0})
 	<-w.done
 	w.closeFiles()
 }
 
+// closeFiles frees what watch opened; codex-run's pipe stays open until
+// Guard returns.
 func (w *watcher) closeFiles() {
-	_ = unix.Close(w.kq)
-	_, _ = w.wakeR.Close(), w.wakeW.Close()
+	for _, fd := range []int{w.kq, w.wakeR, w.wakeW, w.askR, w.askW} {
+		if fd >= 0 {
+			_ = unix.Close(fd)
+		}
+	}
 }
 
 // childOf tells whether pid is a live (or not yet reaped) child of parent.

@@ -332,3 +332,25 @@ func TestCodexRunStopSendsTwoSigterms(t *testing.T) {
 		t.Errorf("the guard sent %q on a stop codex-run made itself", k)
 	}
 }
+
+// The guard reaches codex-run's pipe through its fd alone. Go collects the
+// garbage by itself at least every 2 minutes, and a collected *os.File
+// closes its fd: the guard would then never see codex-run end.
+func TestGuardKeepsItsPipeThroughAGarbageCollection(t *testing.T) {
+	g := newGuardRig(t, 0)
+	if g.ready != "ready\n" {
+		t.Fatalf("guard said %q, want ready", g.ready)
+	}
+	g.guard.send("gc", "")
+	g.guard.await("did gc")
+	_ = g.end.Close() // codex-run is gone
+	g.server.await("signal terminated")
+	g.server.send("exit", "0")
+	code, said := g.done()
+	if code != 0 {
+		t.Errorf("guard exit code = %d, want 0", code)
+	}
+	if got := kills(said); !slices.Equal(got, []string{"terminated"}) {
+		t.Errorf("guard sent %q, want one SIGTERM", got)
+	}
+}

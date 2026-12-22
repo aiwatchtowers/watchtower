@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -134,7 +135,8 @@ func (k *ctlClock) fire(d string) {
 	k.wait[d] = nil
 }
 
-// clock is the helper's ctlClock: every command it reads fires a duration.
+// clock is the helper's ctlClock: every command it reads fires a duration,
+// but "gc", which collects the garbage and says "did gc".
 func (c *ctlConn) clock() *ctlClock {
 	k := &ctlClock{c: c, fired: map[string]bool{}, wait: map[string][]chan time.Time{}}
 	go func() {
@@ -143,10 +145,27 @@ func (c *ctlConn) clock() *ctlClock {
 			if !ok {
 				return
 			}
+			if cmd.Do == "gc" {
+				collect()
+				c.event("did gc")
+				continue
+			}
 			k.fire(string(cmd.Arg))
 		}
 	}()
 	return k
+}
+
+// collect runs the garbage collector and every finalizer it queued, as Go
+// does by itself at least every 2 minutes. Finalizers run one after
+// another: once a later one ran, the earlier ones have.
+func collect() {
+	for range 2 {
+		ran := make(chan struct{})
+		runtime.SetFinalizer(new([16]int64), func(*[16]int64) { close(ran) })
+		runtime.GC()
+		<-ran
+	}
 }
 
 func runHelper(ctl string, args []string) int {
@@ -154,8 +173,6 @@ func runHelper(ctl string, args []string) int {
 	return Run(context.Background(), args, Options{SocketDir: os.Getenv(dirEnv), After: k.After, GuardExe: os.Getenv(guardEnv)})
 }
 
-// guardHelper is a guard whose clock the test moves and that reports every
-// signal it sends, as "kill <signal>", before sending it.
 // guardHelper is the guard with the ctl clock, reporting each kill: "kill
 // <signal>" to the app-server it was given, "kill <signal> native" to the
 // one codex-run named behind it.
@@ -184,7 +201,8 @@ func guardHelper(ctl, pid string) int {
 }
 
 // shimMain is npm's codex shim on a Node without execve: it starts the
-// app-server as its child, in its own group, passes on only the first
+// app-server as its child, in its own process group (no group of its own,
+// as npm's), passes on only the first
 // signal and ends as the child did.
 func shimMain(ctl string) {
 	sigs := make(chan os.Signal, 8)
@@ -301,6 +319,8 @@ func (p *peer) expect(want string) {
 			if e == want {
 				return
 			}
+		case <-p.r.limit:
+			p.t.Fatalf("%s: no %q before the test's deadline", p.Role, want)
 		case <-exited:
 			if syscall.Kill(p.PID, 0) == nil {
 				p.t.Fatalf("the process under test ended (%v) and left its %s", p.r.cmd.ProcessState, p.Role)
@@ -310,7 +330,6 @@ func (p *peer) expect(want string) {
 	}
 }
 
-// nextSignal is the next signal p got.
 // trySend is send to a peer that may have ended already.
 func (p *peer) trySend(do, arg string) {
 	b, _ := json.Marshal(command{Do: do, Arg: []byte(arg)})
@@ -321,32 +340,56 @@ func (p *peer) trySend(do, arg string) {
 // fails once p has ended without saying it.
 func (p *peer) await(want string) {
 	p.t.Helper()
-	for e := range p.events {
+	for {
+		e, ok := p.next()
+		if !ok {
+			p.t.Fatalf("%s ended without %q", p.Role, want)
+		}
 		if e == want {
 			return
 		}
 	}
-	p.t.Fatalf("%s ended without %q", p.Role, want)
 }
 
 // rest is everything p says until it ends.
 func (p *peer) rest() []string {
+	p.t.Helper()
 	var said []string
-	for e := range p.events {
+	for {
+		e, ok := p.next()
+		if !ok {
+			return said
+		}
 		said = append(said, e)
 	}
-	return said
 }
 
+// nextSignal is the next signal p got.
 func (p *peer) nextSignal() string {
 	p.t.Helper()
-	for e := range p.events {
+	for {
+		e, ok := p.next()
+		if !ok {
+			p.t.Fatalf("%s ended without a signal", p.Role)
+		}
 		if s, ok := strings.CutPrefix(e, "signal "); ok {
 			return s
 		}
 	}
-	p.t.Fatalf("%s ended without a signal", p.Role)
-	return ""
+}
+
+// next is p's next event, false once p has ended. A wait that would run
+// past the test's deadline fails the test instead, so the cleanup still
+// reaps every process.
+func (p *peer) next() (string, bool) {
+	p.t.Helper()
+	select {
+	case e, ok := <-p.events:
+		return e, ok
+	case <-p.r.limit:
+		p.t.Fatalf("%s: still waiting at the test's deadline", p.Role)
+		return "", false
+	}
 }
 
 func (p *peer) do(what, arg string) {
@@ -366,10 +409,11 @@ type rig struct {
 	peers  map[string]chan *peer
 	ctl    string // the socket every helper dials
 	exited chan struct{}
-	socks  string   // codex-run's socket folder
-	daemon string   // the folder codex keeps its own sockets in
-	errOut string   // its stderr, a file
-	env    []string // more environment for codex-run
+	limit  chan struct{} // closed shortly before the test binary's -timeout
+	socks  string        // codex-run's socket folder
+	daemon string        // the folder codex keeps its own sockets in
+	errOut string        // its stderr, a file
+	env    []string      // more environment for codex-run
 }
 
 // shortDir is a temp folder whose sockets fit sockaddr_un.
@@ -388,12 +432,25 @@ func newRig(t *testing.T) *rig {
 	if !GuardSupported() {
 		t.Skip("no guard on this system: codex-run runs plain Codex")
 	}
-	r := &rig{t: t, peers: map[string]chan *peer{}, exited: make(chan struct{}), socks: shortDir(t)}
+	r := &rig{t: t, peers: map[string]chan *peer{}, exited: make(chan struct{}), limit: deadline(t), socks: shortDir(t)}
 	r.daemon = filepath.Join(shortDir(t), "codex-daemon-"+strconv.Itoa(os.Getuid()))
 	if err := os.Mkdir(r.daemon, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return r
+}
+
+// deadline closes a little before go test's -timeout, which would end the
+// binary without any cleanup: a wait past it fails the test instead. It
+// never closes without a -timeout.
+func deadline(t *testing.T) chan struct{} {
+	limit := make(chan struct{})
+	if d, ok := t.Deadline(); ok {
+		left := time.Until(d)
+		stop := time.AfterFunc(left-min(left/10, 30*time.Second), func() { close(limit) })
+		t.Cleanup(func() { stop.Stop() })
+	}
+	return limit
 }
 
 // listenCtl opens the control socket the helper processes dial.
@@ -478,7 +535,6 @@ func (r *rig) accept(ln net.Listener) {
 	}
 }
 
-// peer waits for a process of role to start.
 // peer waits for role's hello. The process under test may end right after
 // it started role; its hello is then already queued, ahead of one dialled
 // now.
@@ -487,6 +543,8 @@ func (r *rig) peer(role string) *peer {
 	select {
 	case p := <-r.peers[role]:
 		return p
+	case <-r.limit:
+		r.t.Fatalf("no %s at the test's deadline", role)
 	case <-r.exited:
 	}
 	if p := r.queued(role); p != nil {
@@ -517,6 +575,8 @@ func (r *rig) queued(role string) *peer {
 	}
 }
 
+// up starts codex-run and its app-server, opens the app-server's socket and
+// waits for the screen.
 func (r *rig) up(stdin *os.File, args ...string) (server, screen *peer, target string) {
 	r.t.Helper()
 	r.start(stdin, args...)
@@ -548,7 +608,12 @@ func (r *rig) spawned() (server *peer) {
 }
 
 func (r *rig) wait() int {
-	<-r.exited
+	r.t.Helper()
+	select {
+	case <-r.exited:
+	case <-r.limit:
+		r.t.Fatalf("the process under test still runs at the test's deadline: %s", r.stderr())
+	}
 	return r.cmd.ProcessState.ExitCode()
 }
 
