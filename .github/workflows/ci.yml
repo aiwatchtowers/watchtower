@@ -14,12 +14,15 @@ on:
     - cron: "17 2 * * *"
 
 # One live run per branch and event: rapid successive pushes (or PR syncs)
-# cancel their stale predecessors. Cross-event dedupe (push vs pull_request
+# cancel their stale predecessors. A push to main is the exception: its run
+# goes to the end, and only the newest push waits behind it (GitHub keeps one
+# pending run per group); otherwise merges more often than a run's length
+# never let main finish one. Cross-event dedupe (push vs pull_request
 # firing together on a PR branch) is handled by the `gate` job below —
 # skipping shows neutral in the PR, unlike a cancelled run's red X.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.event.pull_request.head.ref || github.ref_name }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' || github.ref_name != 'main' }}
 
 env:
   GOFLAGS: -trimpath
