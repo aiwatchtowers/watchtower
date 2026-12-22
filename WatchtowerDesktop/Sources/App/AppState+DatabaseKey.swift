@@ -47,6 +47,11 @@ struct DatabaseKeyRecovery {
     /// Seams: the file read and the CLI.
     var readFile: @MainActor () -> RecoveryFileState = { AppState.readRecoveryFileState() }
     var cli: @MainActor () -> (any RecoveryCLI)? = { RecoveryCLIRunner.makeDefault() }
+    /// Choose recovery file…: the open panel, the copy into the workspace,
+    /// and why the last pick was refused.
+    var pickFile: @MainActor () -> URL? = { RecoveryFilePanels.choose() }
+    var installFile: @MainActor (URL) throws -> Void = { try AppState.installRecoveryFile(from: $0) }
+    var chooseFileError: String?
     /// Prepare to move and Forget (Settings → System → Database).
     let settingsCenter = DatabaseRecoveryCenter(cli: InstalledRecoveryCLI(), pasteboard: GeneralConcealedPasteboard())
     /// Home's recovery phrase card (AppState+RecoveryPhraseCard.swift): the
@@ -100,17 +105,49 @@ extension AppState {
     /// key screen shows after this database failed to open, so its path
     /// resolves; if it does not, the screen shows the no-file variant.
     static func readRecoveryFileState() -> RecoveryFileState {
-        let path: String
         do {
-            path = try DatabaseManager.resolveDBPath()
+            let (directory, keyID) = try recoveryFileLocation()
+            return DatabaseRecoveryFile.inspect(directory: directory, sidecarKeyID: keyID)
         } catch {
             NSLog("[Watchtower] recovery file not read: %@", error.localizedDescription)
             return .absent
         }
-        let directory = URL(fileURLWithPath: path).deletingLastPathComponent()
-        // A damaged sidecar has no key id to compare: the header rules still apply.
-        let keyID = (try? DatabaseKeySidecar.read(directory: directory))??.keyID
-        return DatabaseRecoveryFile.inspect(directory: directory, sidecarKeyID: keyID)
+    }
+
+    /// The live workspace's folder and its sidecar's key id. A damaged
+    /// sidecar has no key id to compare: the header rules still apply.
+    private static func recoveryFileLocation() throws -> (directory: URL, keyID: String?) {
+        let directory = URL(fileURLWithPath: try DatabaseManager.resolveDBPath()).deletingLastPathComponent()
+        return (directory, (try? DatabaseKeySidecar.read(directory: directory))??.keyID)
+    }
+
+    /// Save Recovery File…: the live workspace's file to the picked place.
+    static func saveRecoveryFile(to destination: URL) throws {
+        let (directory, keyID) = try recoveryFileLocation()
+        try DatabaseRecoveryFile.save(from: directory, sidecarKeyID: keyID, to: destination)
+    }
+
+    static func installRecoveryFile(from source: URL) throws {
+        let (directory, keyID) = try recoveryFileLocation()
+        try DatabaseRecoveryFile.install(from: source, into: directory, sidecarKeyID: keyID)
+    }
+
+    /// Choose recovery file…: checks the picked file, puts it in the
+    /// workspace and asks for its phrase right away. A refused file changes
+    /// nothing; its sentence shows under the buttons.
+    func chooseRecoveryFile() {
+        guard databaseKeyFailure == .keyMissing, !isDatabaseKeyActionRunning,
+              databaseKeyRecovery.unlock == nil, let source = databaseKeyRecovery.pickFile() else { return }
+        startFreshError = nil
+        databaseKeyRecovery.chooseFileError = nil
+        do {
+            try databaseKeyRecovery.installFile(source)
+        } catch {
+            databaseKeyRecovery.chooseFileError = DatabaseRecoveryFile.message(for: error)
+            return
+        }
+        refreshDatabaseRecoveryFile()
+        openRecoveryUnlock()
     }
 
     /// Enter recovery phrase…: only for a missing key with a ready file.
@@ -167,6 +204,7 @@ extension AppState {
         isDatabaseKeyActionRunning = true
         defer { isDatabaseKeyActionRunning = false }
         startFreshError = nil
+        databaseKeyRecovery.chooseFileError = nil
         databaseRestore.clearError()
         switch databaseKeyFailureSource {
         case .launch:
@@ -191,6 +229,7 @@ extension AppState {
         isDatabaseKeyActionRunning = true
         defer { isDatabaseKeyActionRunning = false }
         startFreshError = nil
+        databaseKeyRecovery.chooseFileError = nil
         switch await runStartFresh() {
         case let .failed(code, message):
             NSLog("[Watchtower] start fresh did not go through (%@): %@", code, message)

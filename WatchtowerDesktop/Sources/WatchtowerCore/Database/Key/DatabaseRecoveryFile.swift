@@ -21,7 +21,8 @@ package enum RecoveryFileState: Equatable, Sendable {
 /// Reads `dbkey.recovery`'s header with the rules of Go's `dbkey.ReadRecovery`
 /// (`internal/dbkey/recovery.go`; `internal/dbkey/testdata/recovery_fixture.json`
 /// pins them), then checks its key id against the sidecar's. It never derives
-/// or decrypts: only Go reads the secret (spec §5.8, Decision 11).
+/// or decrypts: only Go reads the secret (spec §5.8, Decision 11). `save` and
+/// `install` copy the sealed file as it is.
 package enum DatabaseRecoveryFile {
     package static let fileName = "dbkey.recovery"
 
@@ -49,6 +50,11 @@ package enum DatabaseRecoveryFile {
         } catch {
             return .unreadable
         }
+        return inspect(data: data, sidecarKeyID: sidecarKeyID)
+    }
+
+    /// The state of a recovery file's bytes: never `.absent`/`.unreadable`.
+    package static func inspect(data: Data, sidecarKeyID: String?) -> RecoveryFileState {
         guard let header = try? JSONDecoder().decode(Header.self, from: data), header.isValid else {
             return .corrupt
         }
@@ -56,6 +62,84 @@ package enum DatabaseRecoveryFile {
             return .otherKey
         }
         return .ready(createdAt: header.createdAt)
+    }
+
+    // MARK: - Save and choose
+
+    /// Why a file was not saved or installed, with the sentence to show.
+    package enum TransferError: Error, Equatable {
+        /// Not a recovery file (or a damaged one).
+        case notARecoveryFile
+        /// A recovery file for another database's key.
+        case otherDatabase
+        case unreadable(String)
+        case unwritable(String)
+
+        package var message: String {
+            switch self {
+            case .notARecoveryFile: DatabaseKeyCopy.chosenFileNotRecovery
+            case .otherDatabase: DatabaseKeyCopy.chosenFileOtherDatabase
+            case .unreadable(let reason): DatabaseKeyCopy.recoveryFileNotRead(reason: reason)
+            case .unwritable(let reason): DatabaseKeyCopy.recoveryFileNotSaved(reason: reason)
+            }
+        }
+    }
+
+    /// The sentence for a failed save or install.
+    package static func message(for error: any Error) -> String {
+        (error as? TransferError)?.message ?? error.localizedDescription
+    }
+
+    /// A recovery file is a few hundred bytes; a bigger pick is another file.
+    private static let maxSize = 64 * 1024
+
+    /// Copies `directory/dbkey.recovery` to `destination`, the place the
+    /// owner picked. Written in place, not atomically: the save panel's
+    /// consent covers that one file, and a temporary file beside it in
+    /// Downloads would raise a privacy prompt.
+    package static func save(from directory: URL, sidecarKeyID: String?, to destination: URL) throws {
+        let data = try readValid(directory.appendingPathComponent(fileName), sidecarKeyID: sidecarKeyID)
+        do {
+            try data.write(to: destination)
+        } catch {
+            throw TransferError.unwritable(error.localizedDescription)
+        }
+        // Best effort: a USB stick's file system may have no permissions.
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
+    }
+
+    /// Puts the picked `source`, whatever its name, into `directory` as
+    /// `dbkey.recovery` (0600, replaced in one rename). Only a well-formed
+    /// file for this database's key gets there; otherwise nothing changes.
+    package static func install(from source: URL, into directory: URL, sidecarKeyID: String?) throws {
+        let data = try readValid(source, sidecarKeyID: sidecarKeyID)
+        let temporary = directory.appendingPathComponent("\(fileName).tmp-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        guard FileManager.default.createFile(
+            atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600]
+        ) else {
+            throw TransferError.unwritable("the workspace folder can't be written")
+        }
+        guard rename(temporary.path, directory.appendingPathComponent(fileName).path) == 0 else {
+            throw TransferError.unwritable(String(cString: strerror(errno)))
+        }
+    }
+
+    private static func readValid(_ url: URL, sidecarKeyID: String?) throws -> Data {
+        let data: Data
+        do {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            data = try handle.read(upToCount: maxSize + 1) ?? Data()
+        } catch {
+            throw TransferError.unreadable(error.localizedDescription)
+        }
+        guard data.count <= maxSize else { throw TransferError.notARecoveryFile }
+        switch inspect(data: data, sidecarKeyID: sidecarKeyID) {
+        case .ready: return data
+        case .otherKey: throw TransferError.otherDatabase
+        case .absent, .corrupt, .unreadable: throw TransferError.notARecoveryFile
+        }
     }
 
     /// The file's fields, decoded with Go's semantics: a missing or null

@@ -74,7 +74,7 @@ since: 0.35.0
 Migration Assistant carries your Watchtower data and sign-ins; the recovery phrase carries the key.
 
 1. On the old Mac, open **Settings → System → Database**, choose **Prepare to move to a new Mac…**, then **Create Recovery Phrase**. Write the phrase down or save it in your password manager: Watchtower shows it once. **Copy** marks it private on the clipboard and clears it after two minutes if it is still there.
-2. Move with Migration Assistant, Mac to Mac. Not from a Time Machine backup: it holds no Watchtower data.
+2. Move with Migration Assistant, Mac to Mac. It carries the recovery file too. If you copy the Watchtower folder another way and the new Mac says it has no recovery file, choose **Save Recovery File…** on the old Mac and **Choose recovery file…** on the new one. Keep the file apart from the phrase. Not from a Time Machine backup: it holds no Watchtower data.
 3. Open Watchtower on the new Mac. It says **Watchtower can't unlock its database on this Mac.** Choose **Enter recovery phrase…**, type the phrase, press **Unlock**, then **Continue**. Your accounts keep working; nothing syncs again.
 4. Pair your iPhone again in **Settings → Mobile**.
 5. Back in **Settings → System → Database**, make a new phrase (**Prepare to move to a new Mac…** → **Replace Recovery Phrase**) or choose **Forget Recovery Phrase…**. The old phrase still opens copies of the folder made before.
