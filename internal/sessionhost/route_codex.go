@@ -74,15 +74,15 @@ func (a codexAnswer) turnResult() nativeResult {
 // Send starts a turn with text. After nativeUnknown for want of an answer
 // the connection stays open until the answer comes, it breaks or the run ends.
 // The socket and the thread come from one address, addr.
-func (r *codexRoute) Send(ctx context.Context, addr RegisterRouteMsg, text string) nativeResult {
+func (r *codexRoute) Send(ctx context.Context, addr RegisterRouteMsg, text string) (nativeResult, string) {
 	if addr.Socket == "" {
-		return nativeNotSent
+		return nativeNotSent, whyNoAddress
 	}
 	ctx, cancel := context.WithTimeout(ctx, codexAnswerLimit)
 	defer cancel()
 	ws, err := r.connect(ctx, addr.Socket)
 	if err != nil {
-		return nativeNotSent
+		return nativeNotSent, whyDialRefused
 	}
 	kept := false
 	defer func() {
@@ -99,15 +99,15 @@ func (r *codexRoute) Send(ctx context.Context, addr RegisterRouteMsg, text strin
 	go func() { answer <- readCodexAnswer(context.WithoutCancel(ctx), ws, codexTurnStartID) }()
 
 	if err := writeCodex(ctx, ws, map[string]any{"method": "initialized"}); err != nil {
-		return nativeNotSent
+		return nativeNotSent, whyChannelOver
 	}
 	// The line is not out yet: do not start on a connection known to be over.
 	if ctx.Err() != nil {
-		return nativeNotSent
+		return nativeNotSent, whyChannelOver
 	}
 	select {
 	case <-answer:
-		return nativeNotSent
+		return nativeNotSent, whyChannelOver
 	default:
 	}
 	if err := writeCodex(ctx, ws, map[string]any{
@@ -117,24 +117,33 @@ func (r *codexRoute) Send(ctx context.Context, addr RegisterRouteMsg, text strin
 			"input":               []map[string]any{{"type": "text", "text": text}},
 		},
 	}); err != nil {
-		return nativeUnknown // how much of the frame went out is not known
+		return nativeUnknown, "" // how much of the frame went out is not known
 	}
 
 	select {
 	case a := <-answer:
-		return a.turnResult()
+		return turnOutcome(a)
 	case <-r.runDone:
 	case <-ctx.Done():
 	}
 	// select picks by chance when the answer is there as well.
 	select {
 	case a := <-answer:
-		return a.turnResult()
+		return turnOutcome(a)
 	default:
 	}
 	kept = true
 	go r.awaitLate(ws, answer)
-	return nativeUnknown
+	return nativeUnknown, ""
+}
+
+// turnOutcome is Send's answer for a: a refusal is the only nativeNotSent.
+func turnOutcome(a codexAnswer) (nativeResult, string) {
+	res := a.turnResult()
+	if res == nativeNotSent {
+		return res, whyTurnRefused
+	}
+	return res, ""
 }
 
 // LateConfirmed is true once after a late answer, a turn id or a refusal, came

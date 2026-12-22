@@ -73,39 +73,39 @@ type claudeUserContent struct {
 
 // Send writes text to the socket and waits for its record. ctx may end it
 // earlier than claudeSendLimit.
-func (r *claudeRoute) Send(ctx context.Context, addr RegisterRouteMsg, text string) nativeResult {
+func (r *claudeRoute) Send(ctx context.Context, addr RegisterRouteMsg, text string) (nativeResult, string) {
 	ctx, cancel := context.WithTimeout(ctx, claudeSendLimit)
 	defer cancel()
 	if addr.Socket == "" || !filepath.IsAbs(addr.Transcript) {
-		return nativeNotSent
+		return nativeNotSent, whyNoAddress
 	}
 	nc, err := r.dial(ctx, addr.Socket)
 	if err != nil {
-		return nativeNotSent
+		return nativeNotSent, whyDialRefused
 	}
 	defer func() { _ = nc.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = nc.SetDeadline(time.Unix(1, 0)) })
 	defer stop()
 
 	if !claudeAccepts(nc, addr.Secret) || ctx.Err() != nil {
-		return nativeNotSent
+		return nativeNotSent, whyAuthRefused
 	}
 	offset, err := transcriptSize(addr.Transcript)
 	if err != nil {
-		return nativeNotSent // the line could never be confirmed
+		return nativeNotSent, whyNoTranscript // the line could never be confirmed
 	}
 	p := &claudePending{text: text, transcript: addr.Transcript, offset: offset, sent: time.Now()}
 	n, err := nc.Write(append(encode(claudeUserMsg{Type: "user",
 		Message: claudeUserContent{Role: "user", Content: text}}), '\n'))
 	if n == 0 {
-		return nativeNotSent
+		return nativeNotSent, whyNotWritten
 	}
 	r.pending = p
 	if err != nil || !r.watch(p).wait(ctx) {
-		return nativeUnknown
+		return nativeUnknown, ""
 	}
 	r.pending = nil
-	return nativeSent
+	return nativeSent, ""
 }
 
 // LateConfirmed looks once more for the line of a Send that ended unknown.

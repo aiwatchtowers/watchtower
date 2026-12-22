@@ -180,7 +180,7 @@ func (f *codexFixture) next() RegisterRouteMsg {
 func (f *codexFixture) send(want nativeResult, after time.Duration) {
 	f.t.Helper()
 	start := time.Now()
-	if got := f.route.Send(context.Background(), f.next(), codexLine); got != want {
+	if got, _ := f.route.Send(context.Background(), f.next(), codexLine); got != want {
 		f.t.Errorf("Send = %v, want %v", got, want)
 	}
 	if took := time.Since(start); took != after {
@@ -340,7 +340,7 @@ func TestCodexSendRefused(t *testing.T) {
 					cancel()
 				}
 			}
-			if got := f.route.Send(ctx, f.next(), codexLine); got != nativeNotSent {
+			if got, _ := f.route.Send(ctx, f.next(), codexLine); got != nativeNotSent {
 				t.Errorf("Send = %v, want nativeNotSent", got)
 			}
 			f.wantClosed(true)
@@ -353,16 +353,16 @@ func TestCodexSendRefused(t *testing.T) {
 		r := &codexRoute{
 			dial: func(context.Context, string) (net.Conn, error) { t.Error("dialled"); return nil, io.EOF },
 		}
-		if got := r.Send(t.Context(), RegisterRouteMsg{}, codexLine); got != nativeNotSent {
-			t.Errorf("Send = %v, want nativeNotSent", got)
+		if got, why := r.Send(t.Context(), RegisterRouteMsg{}, codexLine); got != nativeNotSent || why != whyNoAddress {
+			t.Errorf("Send = %v (%s), want nativeNotSent (%s)", got, why, whyNoAddress)
 		}
 	})
 	t.Run("dial fails", func(t *testing.T) {
 		r := &codexRoute{
 			dial: func(context.Context, string) (net.Conn, error) { return nil, errors.New("no socket") },
 		}
-		if got := r.Send(t.Context(), codexAddr, codexLine); got != nativeNotSent {
-			t.Errorf("Send = %v, want nativeNotSent", got)
+		if got, why := r.Send(t.Context(), codexAddr, codexLine); got != nativeNotSent || why != whyDialRefused {
+			t.Errorf("Send = %v (%s), want nativeNotSent (%s)", got, why, whyDialRefused)
 		}
 	})
 	t.Run("no websocket", func(t *testing.T) {
@@ -375,7 +375,7 @@ func TestCodexSendRefused(t *testing.T) {
 			r := &codexRoute{
 				dial: func(context.Context, string) (net.Conn, error) { return client, nil },
 			}
-			if got := r.Send(t.Context(), codexAddr, codexLine); got != nativeNotSent {
+			if got, _ := r.Send(t.Context(), codexAddr, codexLine); got != nativeNotSent {
 				t.Errorf("Send = %v, want nativeNotSent", got)
 			}
 			if _, err := server.Read(make([]byte, 1)); err == nil {
@@ -493,7 +493,7 @@ func TestCodexSendAnswerAtTheLimit(t *testing.T) {
 				time.Sleep(10 * time.Second)
 				p.send(codexTurnOK)
 			})
-			got := f.route.Send(t.Context(), f.next(), codexLine)
+			got, _ := f.route.Send(t.Context(), f.next(), codexLine)
 			if got != nativeSent && got != nativeUnknown {
 				t.Errorf("Send = %v", got)
 			}
@@ -629,7 +629,7 @@ func TestCodexSendUnknownAfter10sKeepsTheConnection(t *testing.T) {
 			})
 			ctx, cancel := context.WithCancel(t.Context())
 			time.AfterFunc(time.Second, cancel)
-			if got := f.route.Send(ctx, f.next(), codexLine); got != nativeUnknown {
+			if got, _ := f.route.Send(ctx, f.next(), codexLine); got != nativeUnknown {
 				t.Errorf("Send = %v, want nativeUnknown", got)
 			}
 			f.wantClosed(false)

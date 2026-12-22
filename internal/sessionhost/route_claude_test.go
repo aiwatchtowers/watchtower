@@ -263,9 +263,12 @@ func (r *claudeTestRoute) current() RegisterRouteMsg {
 func (r *claudeTestRoute) wantSend(t *testing.T, want nativeResult, took time.Duration) {
 	t.Helper()
 	start := time.Now()
-	got := r.Send(t.Context(), r.current(), claudeTestLine)
+	got, why := r.Send(t.Context(), r.current(), claudeTestLine)
 	if d := time.Since(start); got != want || d != took {
 		t.Errorf("Send = %v after %v, want %v after %v", got, d, want, took)
+	}
+	if (why != "") != (got == nativeNotSent) {
+		t.Errorf("Send = %v with reason %q: a reason goes with nativeNotSent only", got, why)
 	}
 	if (r.pending != nil) != (want == nativeUnknown) {
 		t.Errorf("pending = %v after %v", r.pending, want)
@@ -345,7 +348,7 @@ func TestClaudeSendEndsWithTheCaller(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 3100*time.Millisecond)
 				defer cancel()
 				start := time.Now()
-				got := r.Send(ctx, r.current(), claudeTestLine)
+				got, _ := r.Send(ctx, r.current(), claudeTestLine)
 				if d := time.Since(start); got != tc.want || d != 3100*time.Millisecond {
 					t.Errorf("Send = %v after %v, want %v after 3.1s", got, d, tc.want)
 				}

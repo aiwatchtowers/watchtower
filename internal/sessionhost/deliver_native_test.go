@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -35,16 +37,19 @@ type fakeRoute struct {
 	lateAsked int
 }
 
-func (r *fakeRoute) Send(ctx context.Context, to RegisterRouteMsg, text string) nativeResult {
+func (r *fakeRoute) Send(ctx context.Context, to RegisterRouteMsg, text string) (nativeResult, string) {
 	r.mu.Lock()
 	r.lines = append(r.lines, text)
 	r.to = append(r.to, to.Conversation)
 	f := r.send
 	r.mu.Unlock()
 	if f == nil {
-		return nativeSent
+		return nativeSent, ""
 	}
-	return f(ctx, text)
+	if res := f(ctx, text); res != nativeNotSent {
+		return res, ""
+	}
+	return nativeNotSent, whyDialRefused
 }
 
 func (r *fakeRoute) LateConfirmed() bool {
@@ -440,9 +445,15 @@ func TestNativeWriteGoesToTheCheckedAddress(t *testing.T) {
 // still goes to thread-a, the conversation that was checked.
 func TestNativeCodexWritesTheCheckedThread(t *testing.T) {
 	var h *nativeHost
+	// The /clear's registration, made on the peer's goroutine: no Fatal
+	// there, and a client and an address set up on the test's.
+	var reg *Client
+	var threadB RegisterRouteMsg
 	f := newCodex(t, func(p *codexPeer) {
 		p.read() // initialize: Send is past every look
-		h.register("thread-b")
+		if err := reg.RegisterRoute(context.Background(), threadB); err != nil {
+			t.Errorf("register thread-b: %v", err)
+		}
 		p.send(codexInitOK)
 		p.read() // initialized
 		p.read() // turn/start
@@ -457,8 +468,13 @@ func TestNativeCodexWritesTheCheckedThread(t *testing.T) {
 	h.stubSession = newStub(t, Options{newRoute: realRoute, Now: h.clock.Now, after: h.timers.after}, "codex", nativeScript)
 	h.started()
 	h.register("thread-a")
+	reg = h.hub()
+	threadB = RegisterRouteMsg{RunToken: h.token, Kind: sessionagent.RouteCodexAppServer, Socket: "/tmp/acme/c.sock", Conversation: "thread-b"}
 
 	wantOutcome(t, h.deliver(h.hub(), h.nreq("for a"), nil), OutcomeSubmitted, "")
+	// Ending the client's side ends the peer's reading too, so the wait for
+	// it is bounded even if the route kept its connection open.
+	_ = f.conn.Close()
 	<-f.peer.gone
 	if got := f.peer.methods(); got != "initialize initialized turn/start" {
 		t.Fatalf("client sent %q", got)
@@ -489,17 +505,42 @@ func TestStillForRefusesAnotherConversationsAddress(t *testing.T) {
 	}
 }
 
-// The flip during the re-check ends on A: the line goes to A, which was
-// chosen with the check of its conversation.
+// A flip that starts right after A's address was chosen (B registers) and
+// ends during the re-check (A again): the line goes to A, whose address was
+// read in the same look as the check of its conversation. An address read
+// in a second look would be B's, which shares A's socket, and the line
+// would go to thread-b.
 func TestNativeFlipBackDuringTheRecheckSendsToTheChecked(t *testing.T) {
-	h := newNative(t, "codex")
+	h := &nativeHost{
+		routes: &routeLog{},
+		clock:  &fakeClock{now: time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)},
+		timers: &timerLog{asked: make(chan fakeTimer, 64)},
+	}
+	// chose runs on the host's delivery goroutine: no Fatal there, and a
+	// client and an address set up on the test's.
+	var reg *Client
+	var threadB RegisterRouteMsg
+	var flips atomic.Int32
+	chose := func() {
+		flips.Add(1)
+		if err := reg.RegisterRoute(context.Background(), threadB); err != nil {
+			t.Errorf("register thread-b: %v", err)
+		}
+	}
+	h.stubSession = newStub(t, Options{newRoute: h.routes.make, Now: h.clock.Now, after: h.timers.after, chose: chose}, "codex", nativeScript)
+	h.started()
 	h.register("thread-a")
-	flip := func(context.Context) DeliverCheckReplyMsg {
-		h.register("thread-b")
+	reg = h.hub()
+	threadB = h.addr
+	threadB.Conversation = "thread-b"
+	back := func(context.Context) DeliverCheckReplyMsg {
 		h.register("thread-a")
 		return okCheck(context.Background())
 	}
-	wantOutcome(t, h.deliver(h.hub(), h.nreq("for a"), flip), OutcomeSubmitted, "")
+	wantOutcome(t, h.deliver(h.hub(), h.nreq("for a"), back), OutcomeSubmitted, "")
+	if n := flips.Load(); n != 1 {
+		t.Fatalf("the address was chosen %d times, want 1", n)
+	}
 	if got := h.route().conversations(); !slices.Equal(got, []string{"thread-a"}) {
 		t.Fatalf("the line went to %q, want thread-a", got)
 	}
@@ -646,6 +687,39 @@ func TestNativeNotSentPastes(t *testing.T) {
 	wantOutcome(t, h.deliver(cl, phone, nil), OutcomeHeld, HeldPromptHasText)
 	wantBytes(t, h.written(), nil, "over the draft")
 	wantLines(t, h.route(), "refused", "from the phone")
+}
+
+// C4: a dialog that comes up while the route refuses the line holds the
+// paste that follows, also for a line that would paste beside a dialog
+// (HoldIfPromptText false): not one byte goes into the dialog.
+func TestProj12_NativeRefusalHoldsAtADialogRaisedDuringSend(t *testing.T) {
+	h := newNative(t, "claude")
+	h.register("conversation-a")
+	entered, release := make(chan struct{}), make(chan struct{})
+	h.route().answer(func(context.Context, string) nativeResult {
+		close(entered)
+		<-release
+		return nativeNotSent
+	})
+	raw := dial(t, h.path)
+	r := h.nreq("refused")
+	r.ID = "dialog"
+	if r.HoldIfPromptText {
+		t.Fatal("the line must be one that pastes beside a dialog")
+	}
+	raw.send(Deliver, r)
+	raw.expect(DeliverCheck)
+	raw.send(DeliverCheckReply, DeliverCheckReplyMsg{ID: "dialog", Fresh: true, CanSubmit: true})
+	<-entered
+	h.hint(true) // the host has the dialog before the route answers
+	close(release)
+	var out DeliveredMsg
+	if err := json.Unmarshal(raw.expect(Delivered), &out); err != nil {
+		t.Fatal(err)
+	}
+	wantOutcome(t, out, OutcomeHeld, HeldDialog)
+	wantBytes(t, h.written(), nil, "the dialog")
+	wantLines(t, h.route(), "refused")
 }
 
 // A second reply to the route's re-check never answers the paste's.
@@ -1018,5 +1092,50 @@ func TestRelativeSocketIsMadeAbsolute(t *testing.T) {
 	}
 	if got != want || !strings.HasPrefix(got, "/") {
 		t.Fatalf("socket = %q, want %q", got, want)
+	}
+}
+
+// The host's native log lines carry a reason code for a refusal and never
+// the run token or the channel's secret.
+func TestNativeLogsCarryAReasonAndNoToken(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	h := &nativeHost{
+		routes: &routeLog{},
+		clock:  &fakeClock{now: time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)},
+		timers: &timerLog{asked: make(chan fakeTimer, 64)},
+	}
+	logf := func(f string, a ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, fmt.Sprintf(f, a...))
+	}
+	h.stubSession = newStub(t, Options{newRoute: h.routes.make, Now: h.clock.Now, after: h.timers.after, Logf: logf}, "claude", nativeScript)
+	h.started()
+	h.register("conversation-a")
+	cl := h.hub()
+
+	h.route().answerAll(nativeNotSent)
+	wantOutcome(t, h.deliver(cl, h.nreq("refused"), nil), OutcomeSubmitted, "")
+	h.route().answer(func(context.Context, string) nativeResult {
+		h.clock.advance(nativePasteBy + time.Millisecond)
+		return nativeNotSent
+	})
+	wantOutcome(t, h.deliver(cl, h.nreq("slow"), nil), OutcomeHeld, HeldNativeSlow)
+
+	mu.Lock()
+	defer mu.Unlock()
+	all := strings.Join(seen, "\n")
+	for _, want := range []string{"native_not_sent (" + whyDialRefused + ")", "native_slow (" + whyDialRefused + ")"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("no log line with %q in:\n%s", want, all)
+		}
+	}
+	for i, s := range seen {
+		for _, secret := range []string{h.token, h.addr.Secret} {
+			if secret != "" && strings.Contains(s, secret) {
+				t.Errorf("log line %d carries the run token or the secret", i)
+			}
+		}
 	}
 }
