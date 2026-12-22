@@ -248,6 +248,7 @@ struct ChatFollowingScroll: View {
                 .onDisappear {
                     box.blankCheck?.cancel()
                     box.blankCheck = nil
+                    box.place.dropRelease()
                     box.reading?.leave()
                 }
                 .onPreferenceChange(ContentFrameKey.self) { frame in
@@ -356,6 +357,7 @@ struct ChatFollowingScroll: View {
     }
 
     private func standAtPlace(_ proxy: ScrollViewProxy, going go: () -> Void) {
+        box.place.dropRelease()
         box.leaveBubble()
         box.tracker.restartTracking(following: false)
         sync()
@@ -387,6 +389,7 @@ struct ChatFollowingScroll: View {
     private func handle(_ change: ChatAutoScrollPolicy.ThreadChange, proxy: ScrollViewProxy) {
         switch change {
         case let .jumpToMessage(target):
+            box.place.dropRelease()
             box.leaveBubble()
             box.tracker.restartTracking(following: false)
             sync()
@@ -398,6 +401,8 @@ struct ChatFollowingScroll: View {
             proxy.scrollTo(ChatFeedLayout.rowID(target), anchor: follow.loadsEarlierAtTop ? .bottom : .center)
             context.onFocusApplied?()
         case .switchedConversation:
+            // A move held for the gesture was the last conversation's, or the last opening's.
+            box.place.dropRelease()
             box.tracker.restartTracking(following: true)
             sync()
             jumpToEnd(proxy)
@@ -450,8 +455,9 @@ struct ChatFollowingScroll: View {
 
     /// A move to the end the feed makes by itself (a new row, a turn started elsewhere, growth under a following feed).
     /// Under a gesture on the Mac the feed waits: pulled past its end it would be thrown back at every new row. Once let
-    /// go it moves, if the reader is still one it moves (`stillWanted`) and the feed is not at its end. The reader's own
-    /// acts never wait: they go through `followToEnd`.
+    /// go it moves, if the reader is still one it moves (`stillWanted`), somebody sees the feed and it is not at its end.
+    /// A switch, a restore, a focus or the feed going out of sight drops the move (`BottomUpPlace.dropRelease`). The
+    /// reader's own acts never wait: they go through `followToEnd`.
     private func followWhenReleased(
         _ proxy: ScrollViewProxy,
         ifStill stillWanted: @escaping () -> Bool,
@@ -460,7 +466,7 @@ struct ChatFollowingScroll: View {
         #if os(macOS)
         if box.place.isScrolledByReader {
             return box.place.whenReleased {
-                if stillWanted(), (box.place.offset ?? 0) > 1 { move() }
+                if stillWanted(), !box.isOutOfSight, (box.place.offset ?? 0) > 1 { move() }
             }
         }
         #endif

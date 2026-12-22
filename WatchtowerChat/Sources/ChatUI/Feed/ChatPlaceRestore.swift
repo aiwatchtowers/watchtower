@@ -120,6 +120,10 @@ struct ChatPlaceRestore {
     /// The feed could not get to the place or the hit: the old record stays.
     mutating func failed() { hold = .unfinished }
 
+    /// The reader's finger or gesture took the feed on its way: the opening is over, and the old record stays until
+    /// a step of theirs (`reader`).
+    mutating func yielded() { stop(.unfinished) }
+
     /// The page last asked for answered.
     mutating func paged(_ outcome: ChatEarlierOutcome) {
         guard isLoading else { return }

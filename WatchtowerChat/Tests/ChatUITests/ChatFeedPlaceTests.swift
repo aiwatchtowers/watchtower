@@ -119,6 +119,30 @@ final class ChatFeedPlaceTests: XCTestCase {
         XCTAssertEqual(bench.kept, "m2", "a letter moves nothing")
     }
 
+    /// The reader's gesture on the Mac took the feed before it got to the place, with no step of its own (momentum left
+    /// from the last chat, an end never told): where the feed stands is the opening's, so the record stays until a step
+    /// of the reader's, as after the iPhone's finger.
+    func testAGestureThatEndsTheLandingKeepsTheRecordUntilTheReadersStep() throws {
+        let bench = try bench()
+        let view = try XCTUnwrap(scrollView)
+        bench.scroll.onReaderScroll = { bench.feed.reader(.scrolled) }
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: view)
+        defer { NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: view) }
+        var ends: [BottomUpPlace.Landing] = []
+        XCTAssertTrue(bench.scroll.show("m2", hidden: 0) { landing in
+            ends.append(landing)
+            XCTAssertFalse(bench.feed.ended(landing))
+        }, "nothing for the caller to bring")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(ends, [.yielded])
+        XCTAssertEqual(bench.scroll.offset, 400, "the feed did not move")
+        rest()
+        XCTAssertEqual(bench.kept, "m2", "the opening's spot is not the reader's place")
+        view.contentView.scroll(to: NSPoint(x: 0, y: 300))
+        rest()
+        XCTAssertEqual(bench.kept, "m6", "the reader's step is")
+    }
+
     func testARowThatGoesOnTheWaySendsTheFeedToItsEnd() throws {
         let bench = try bench()
         XCTAssertEqual(bench.feed.change(from: shown(bench), to: shown(bench, without: 2), at: bench.place, isOpening: false), .end)

@@ -221,7 +221,7 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         scroll.isHeld = true
         scroll.contentOffset.y = 200
         land {}
-        XCTAssertEqual(ends, [.interrupted])
+        XCTAssertEqual(ends, [.yielded])
         XCTAssertEqual(scroll.contentOffset.y, 200, "the reader's place")
     }
 
@@ -242,7 +242,7 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         place.willJump(to: "row") { ends.append($0) }
         scroll.isHeld = true
         land {}
-        XCTAssertEqual(ends, [.interrupted])
+        XCTAssertEqual(ends, [.yielded])
         XCTAssertEqual(scroll.contentOffset.y, 200, "the reader's place")
     }
 

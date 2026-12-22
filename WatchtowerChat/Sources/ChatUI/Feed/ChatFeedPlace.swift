@@ -138,8 +138,9 @@ final class ChatFeedPlace {
             restore = nil
             opening += 1
             landingOn = nil
-            // A covered pane does not move; the next return decides afresh.
+            // A covered pane does not move, nor waits to; the next return decides afresh.
             scroll.stopLanding()
+            scroll.dropRelease()
             guard isNewChat, !wasShown else { return .nothing }
             keeper.show(place)
             return .end
@@ -213,7 +214,12 @@ final class ChatFeedPlace {
     func ended(_ landing: BottomUpPlace.Landing) -> Bool {
         guard landingOn != nil else { return false }
         landingOn = nil
-        if landing == .failed { restore?.failed() }
+        switch landing {
+        case .failed: restore?.failed()
+        // Where the reader's hold left the feed is the opening's, not theirs: their first step (`reader`) is.
+        case .yielded: restore?.yielded()
+        case .landed, .interrupted: break
+        }
         giveHold()
         return landing == .failed
     }
