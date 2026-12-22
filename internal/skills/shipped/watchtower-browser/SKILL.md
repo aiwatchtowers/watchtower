@@ -22,7 +22,7 @@ A browser in the Watchtower app for pages a plain fetch cannot get; prefer a con
 - `read --mode outline` first; `--find <text>` narrows it.
 - `--mode text`, `tables`, `links` or `aria` (refs like `e4`, later `f1e4`) if the outline is not enough.
 - A read is 4000 characters; a long page ends with "the rest starts at --offset N": read on, or set `--max-chars`. A result too large says "Full output in <path>": read that file as needed.
-- `eval <js>` for what a read cannot reach. The owner is asked each time (90 seconds); a script over 10,000 characters is refused. `screenshot` last: it costs the most; frames of other sites are grey in it.
+- `eval <js>` for what a read cannot reach. The owner is asked each time (90 seconds), so prefer `read` and `act`; a script over 10,000 characters is refused. `screenshot` last, the costliest; frames of other sites are grey.
 
 One verb per Bash call, nothing around it: no pipe, redirect, variable or `&&`. Put a URL, text or script with special characters whole in single quotes, on one line: `open 'https://example.com/?q=1&x=2'`, `read --find 'sign in'`, `eval 'document.title'`; inside a script use double quotes. Text with an apostrophe goes in double quotes, with plain ASCII and no `;`, `?`, `!` or `$`: `act o3 type "don't"`; `'don'\''t'` asks. Never glue the quote to the flag (`--find='sign in'`). A line break, tab, right-to-left text, some emoji or a path to a secret still asks (a card in a chat).
 
@@ -37,7 +37,7 @@ Exit 2: you can fix it; 3: Watchtower unreachable; 1: other.
 - `no_grant` (also "the grant has ended", "the browser restarted"): call `browser_request`. "Still being set up": retry in a minute.
 - `outside_grant`: ask again.
 - `owner_wheel`: the owner is using the browser; retry later. `eval` answers it whenever the owner has the wheel: do not loop on it. During a sign-in `screenshot` answers it too.
-- `off`: tell the owner to turn it on in the settings.
+- `off`: tell the owner.
 - `no_desktop`, "Open Watchtower and try again" or (Codex) "the Codex sandbox blocked the connection": tell the owner.
 - `timeout`: `read` before repeating an action.
 - `crashed`: `open` again; after a second, `browser_request`.
