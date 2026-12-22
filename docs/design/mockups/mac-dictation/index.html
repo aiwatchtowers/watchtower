@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>macOS dictation control</title>
+<meta name="claude:search" content="Clickable mockup of one microphone control for every text field of a Mac app. Click a field and the mic appears in it; click the mic and sample speech is typed at the caret. Shows a chat, a comment, a form, a search field and a quick capture window.">
+<style>
+:root{color-scheme:light dark;--desk:light-dark(#c9d8ea,#17202c);--win:light-dark(#f6f6f6,#2a2a2c);--well:light-dark(#fff,#1e1e1f);--ink:light-dark(#1d1d1f,#f2f2f4);--dim:light-dark(#66666b,#a5a5ab);--line:light-dark(#d2d2d6,#46464a);--quiet:light-dark(#e3e3e6,#47474b);--blue:light-dark(#0a66d8,#4c9bff)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--desk);color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,sans-serif;overflow-x:clip}
+main{max-width:1080px;margin:auto;padding:32px 20px 56px}
+h1{font-size:34px;line-height:1.1;margin:0 0 8px}main>p{max-width:66ch;margin:0 0 24px}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:20px;align-items:start}
+section{background:var(--win);border:1px solid var(--line);border-radius:12px;box-shadow:0 10px 28px #0003;overflow:hidden}
+h2{font-size:14px;margin:0;padding:10px 14px;border-bottom:1px solid var(--line)}
+.b{padding:14px;display:grid;gap:10px;font-size:14px}
+.b p{margin:0}.dim{color:var(--dim);font-size:13px}
+.f{position:relative;flex:1}
+textarea,input{display:block;width:100%;font:inherit;font-size:16px;line-height:1.4;color:var(--ink);background:var(--well);border:1px solid var(--line);border-radius:7px;padding:7px 38px 7px 10px;resize:none;outline:none}
+textarea:focus,input:focus{border-color:var(--blue);box-shadow:0 0 0 3px color-mix(in srgb,var(--blue) 30%,transparent)}
+.chat textarea{border-radius:18px;padding-left:14px}
+.row{display:flex;gap:8px;align-items:end}
+.mic{position:absolute;right:6px;bottom:6px;width:26px;height:26px;border:0;border-radius:50%;background:var(--quiet);color:var(--ink);display:none;place-items:center;padding:0;cursor:pointer}
+.f:focus-within .mic{display:grid}.mic:hover{background:var(--blue);color:#fff}
+.mic svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round}
+.sys{position:absolute;right:38px;bottom:calc(100% + 4px);background:var(--blue);color:#fff;border-radius:14px;padding:3px 10px;font-size:13px;display:none;pointer-events:none}
+.on .sys{display:block}
+.send{width:30px;height:30px;border-radius:50%;background:var(--blue);color:#fff;display:grid;place-items:center;flex:none;margin-bottom:3px}
+.btn{border-radius:6px;padding:4px 12px;border:1px solid var(--line);background:var(--well);font-size:14px}.pri{background:var(--blue);color:#fff;border-color:transparent}
+.end{display:flex;gap:8px;justify-content:flex-end}
+</style></head><body><main>
+<h1>One mic for every text field</h1>
+<p>Click into any field: the mic appears in its corner. Click the mic: macOS dictation starts and types at the caret. Here the speech is a sample; the blue bubble stands in for the one macOS draws itself.</p>
+<div class="g" id="g"></div>
+</main><script>{
+const mic='<svg viewBox="0 0 16 16"><rect x="5.7" y="1.5" width="4.6" height="8" rx="2.3" fill="currentColor"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5M5.8 14.5h4.4"/></svg>';
+const f=(id,ph,say,rows,val='')=>`<div class="f" data-say="${say}"><span class="sys">macOS is listening</span>${rows?`<textarea id="${id}" rows="${rows}" placeholder="${ph}" aria-label="${ph}">${val}</textarea>`:`<input id="${id}" placeholder="${ph}" aria-label="${ph}" value="${val}">`}<button class="mic" type="button" title="Dictate" aria-label="Dictate">${mic}</button></div>`;
+g.innerHTML=[
+['Chat',`<p>What changed in the release plan since Monday?</p><div class="row chat">${f('chat','Ask anything','and who owns the rollout checklist now',2)}<span class="send">↑</span></div><p class="dim">Today’s mic beside the field goes away; the same control sits in the field.</p>`],
+['Quick Capture (⌃⌥D)',`${f('qc','Say what’s on your mind','Group the weekly report by customer instead of by channel',4)}<div class="end"><span class="btn">Discard</span><span class="btn pri">Save</span></div><p class="dim">Opens with dictation already on. Save keeps the text as spoken; the first line becomes the title.</p>`],
+['New idea',`${f('title','Title','Weekly report by customer',0)}<span class="dim">Essence</span>${f('ess','Essence','Readers look for their customer first and the channel second',4)}<div class="end"><span class="btn pri">Create</span></div>`],
+['Comment and search',`${f('com','Write a comment','This needs a test for the restart case',2)}${f('search','Search','release checklist',0)}<input type="password" id="tok" aria-label="API token" placeholder="API token" autocomplete="off"><p class="dim">Password and token fields never get the mic.</p>`]
+].map(([h,b])=>`<section><h2>${h}</h2><div class="b">${b}</div></section>`).join('');
+let timer=null,live=null;
+const stop=()=>{clearInterval(timer);live?.classList.remove('on');live=null};
+g.addEventListener('mousedown',e=>{if(e.target.closest('.mic'))e.preventDefault()});
+g.addEventListener('click',e=>{const m=e.target.closest('.mic');if(!m)return;const box=m.parentNode;if(live===box)return stop();stop();
+const t=box.querySelector('textarea,input');t.focus({preventScroll:true});live=box;box.classList.add('on');const w=box.dataset.say.split(' ');
+timer=setInterval(()=>{if(!w.length)return stop();const s=t.value;t.value=s+(s&&!s.endsWith(' ')?' ':'')+w.shift()},170)});
+g.addEventListener('focusout',e=>{if(live&&live.contains(e.target)&&!live.contains(e.relatedTarget))stop()});
+document.getElementById('chat').focus({preventScroll:true});
+}</script></body></html>
