@@ -135,6 +135,8 @@ final class BrowserBoundaryRevivalTests: XCTestCase {
             page.proxy.release()
             await page.shown("http://" + next)
             XCTAssertEqual(page.proxy.openSockets, [])
+            // Asked, then loaded again once when the foreign page was closed.
+            XCTAssertEqual(page.proxy.requests.dropFirst(asked).filter { $0 == "GET " + next }.count, 2, "\(page.proxy.log)")
         }
     }
 

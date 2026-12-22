@@ -161,7 +161,7 @@ No migration. `browser_grants.signin_domains` and old `owner_allow` audit rows s
 | F9 | Stop, the switch, a new grant or the window closing while a popup is open | the popup closes with the browser | `testStopClosesThePopup` |
 | F10 | The agent's process exits, or its CLI times out, while the question is open | the question is withdrawn; a later click runs nothing | `testQuestionWithdrawnWhenClientLeaves` |
 | F11 | Stop, the switch, a new grant, a second crash or a sign-in while the question is open | withdrawn, the call answers with the reason | `testQuestionWithdrawnByEachEnd` |
-| F12 | The page goes elsewhere between Run once and the turn | refused, not run | `testRunOnceOnAnotherPageRunsNothing` |
+| F12 | The page goes to another host between Run once and the turn | refused, not run | `testRunOnceOnAnotherPageRunsNothing` |
 | F13 | The app quits while the question is open | the socket closes; the CLI reports `closed`; the audit row ends as unknown, as for any running call | `TestEvalAppQuitDuringQuestion` (Go) |
 | F14 | The app restarts | nothing of the question, the popup or foreign cookies survives: all are in memory | `testRestartKeepsNothingOfASignin` |
 | F15 | A frame moves while the picture is taken | the call fails and says to take it again | `testScreenshotRefusedWhenFramesMove` |
