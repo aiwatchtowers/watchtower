@@ -42,6 +42,9 @@ class HostedFeedTestCase: XCTestCase {
 
     /// Frames in the window, y down.
     final class Frames {
+        /// Every set of frames of the test, for `settle` to tell when nothing moves. Main thread only, as are the tests.
+        nonisolated(unsafe) static var all: [Frames] = []
+        init() { Self.all.append(self) }
         var byID: [String: CGRect] = [:]
         /// The view each frame is from: a row that moves is drawn anew before the old view goes.
         var owners: [String: UUID] = [:]
@@ -155,6 +158,7 @@ class HostedFeedTestCase: XCTestCase {
     override func tearDown() {
         windows.forEach { $0.close() }
         windows = []
+        Frames.all = []
         super.tearDown()
     }
 
@@ -185,15 +189,43 @@ class HostedFeedTestCase: XCTestCase {
         return view.subviews.lazy.compactMap(scrollView(in:)).first
     }
 
-    /// Lays the windows out without showing them.
+    /// Lays the windows out without showing them, until nothing has moved for three turns and at least `settleFloor`
+    /// has gone by; at most forty turns, as many as it always took before. Forty turns cost over a second on a CI runner,
+    /// where a turn is slower, and settling is most of these tests' time.
     func settle() {
+        let start = Date()
+        var last = stillLook(), still = 0
         for _ in 0..<40 {
             for window in windows {
                 window.contentView?.layoutSubtreeIfNeeded()
                 window.displayIfNeeded()
             }
             RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+            let now = stillLook()
+            still = now == last ? still + 1 : 0
+            last = now
+            if still >= 3, Date().timeIntervalSince(start) >= Self.settleFloor { return }
         }
+    }
+
+    /// The feed's own real-time waits that move nothing while they run come due within this: the poll for a gesture's
+    /// end (0.05 s) and the rest at the newest end (0.1 s). Below 0.05 s a test of the gesture fails.
+    static let settleFloor: TimeInterval = 0.1
+
+    /// What `settle` watches: every marked row and every scroll view's offset and content.
+    private func stillLook() -> [[String: CGRect]] {
+        var scrolls: [String: CGRect] = [:]
+        func walk(_ view: NSView, _ path: String) {
+            if let scroll = view as? NSScrollView {
+                scrolls[path + "o"] = scroll.contentView.bounds
+                scrolls[path + "c"] = scroll.documentView?.frame ?? .zero
+            }
+            for (index, sub) in view.subviews.enumerated() { walk(sub, path + ".\(index)") }
+        }
+        for (index, window) in windows.enumerated() {
+            if let view = window.contentView { walk(view, "\(index)") }
+        }
+        return [scrolls] + Frames.all.map(\.byID)
     }
 
     /// Lays the windows out until nothing has moved for ten turns, with no clock: a test of many steps would take minutes
