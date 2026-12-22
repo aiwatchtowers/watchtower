@@ -116,9 +116,16 @@ func startGroupOf(t *testing.T, cmd *exec.Cmd) <-chan struct{} {
 	return done
 }
 
+// The child's fd 3 is /dev/null, set here: left free, the child's own
+// first descriptor takes it, and when that is the runtime's kqueue (made at
+// its first timer, which under load can come before anything else) fstat
+// reports it as a FIFO on macOS, so the last case would pass the check.
 func TestCodexRunGuardCommandNeedsAPidAndAPipe(t *testing.T) {
+	devNull, err := os.Open(os.DevNull)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = devNull.Close() })
 	for _, args := range [][]string{{"0"}, {"-1"}, {"1", "extra"}, {strconv.Itoa(os.Getpid())}} {
-		p := startCLI(t, append([]string{"workbench", "codex-run", codexrun.GuardArg}, args...)...)
+		p := startCLIFiles(t, []*os.File{devNull}, append([]string{"workbench", "codex-run", codexrun.GuardArg}, args...)...)
 		var exit *exec.ExitError
 		require.True(t, errors.As(p.wait(), &exit), "%q", args)
 		assert.Equal(t, 2, exit.ExitCode(), "%q", args) // the last one: no pipe on fd 3
