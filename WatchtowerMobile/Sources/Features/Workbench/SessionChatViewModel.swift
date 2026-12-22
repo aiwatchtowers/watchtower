@@ -694,7 +694,7 @@ final class SessionChatViewModel {
             }
             return
         }
-        frameDrawn(at: nil)
+        frameDrawn(at: nil, kept: keptAt != nil)
     }
 
     /// The feed is on its way to a reading place, or stopped short of it: then the chat opened at its end, when that
@@ -711,12 +711,12 @@ final class SessionChatViewModel {
         newestBubbleAppeared()
     }
 
-    /// `ms`: when the frame was drawn, nil for now. `kept`: whether that frame was the kept copy's, nil for what is on
-    /// screen now.
-    private func frameDrawn(at ms: Int?, kept: Bool? = nil) {
-        // The source is what is on screen: a record that arrived and went away
+    /// `ms`: when the frame was drawn, nil for now. `kept`: whether that frame was the kept copy's, as it stood when
+    /// the frame was drawn.
+    private func frameDrawn(at ms: Int?, kept: Bool) {
+        // The source is what was on screen at the frame: a record that arrived and went away
         // before its bubble was drawn leaves the kept copy's frame.
-        if kept ?? (keptAt != nil), open.keptFrameMs == nil {
+        if kept, open.keptFrameMs == nil {
             open.keptFrameMs = ms ?? elapsedMs()
             timingSource = .kept
         }
