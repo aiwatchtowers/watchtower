@@ -443,11 +443,16 @@ struct ChatFollowingScroll: View {
             // A hit whose landing is watched is done with once the landing ends, however it ends (#3460): landed, taken
             // by the reader's hold, cut short by a send or Jump to latest, or not found. Only a feed covered on the way
             // keeps it for the next return: covering drops the landing with no end told (`BottomUpPlace.stopLanding`).
+            // A hit not found or taken by the reader's hold was given up, not applied (fix round 2 G4).
             let watchesLanding = box.reading?.isLanding == true
             if watchesLanding {
-                box.place.willJump(to: ChatFeedLayout.rowID(target)) { [applied = context.onFocusApplied] landing in
+                box.place.willJump(to: ChatFeedLayout.rowID(target)) {
+                    [applied = context.onFocusApplied, abandoned = context.onFocusAbandoned] landing in
                     landingEnded(landing, proxy: proxy)
-                    applied?()
+                    switch landing {
+                    case .landed, .interrupted: applied?()
+                    case .failed, .yielded: abandoned?()
+                    }
                 }
             } else {
                 box.place.willJump(toEnd: false)

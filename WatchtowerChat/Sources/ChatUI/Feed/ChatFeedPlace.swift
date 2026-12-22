@@ -278,8 +278,11 @@ final class ChatFeedPlace {
         landingOn = nil
         switch landing {
         case .failed: restore?.failed()
-        // Where the reader's hold left the feed is the opening's, not theirs: their first step (`reader`) is.
-        case .yielded: restore?.yielded()
+        // Where the reader's hold left the feed is the opening's, not theirs: their first step (`reader`) is. The hold
+        // took the feed off the hit, so a cover captures where it is (fix round 2 G3).
+        case .yielded:
+            restore?.yielded()
+            content.isFreshAtHit = false
         case .landed, .interrupted: break
         }
         giveHold()

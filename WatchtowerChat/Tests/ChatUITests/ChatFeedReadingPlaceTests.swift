@@ -410,12 +410,22 @@ final class ChatFeedReadingPlaceTests: HostedFeedTestCase {
         XCTAssertEqual(applied, 1)
     }
 
-    /// Fix round 1 F1 (#3460): only a cover keeps a hit whose landing is under way. A send or Jump to latest ends the
-    /// landing, and the hit is let go with it: the next showing stays at the end the reader went to, not at the hit.
+    /// Fix round 1 F1 (#3460): only a cover keeps a hit whose landing is under way. A send, Jump to latest or the
+    /// reader's gesture (fix round 2 G3, G4) ends the landing, and the hit is let go with it: the next showing stays
+    /// where the reader went, not at the hit. A landing the reader's gesture took is given up, not applied.
     func testAHitWhoseLandingTheReaderEndedIsLetGo() throws {
         let acts: [(String, (Hosted) -> Void)] = [
             ("send", { $0.source.ownSends += 1 }),
-            ("jump", { $0.source.jumpToEnd += 1 })
+            ("jump", { $0.source.jumpToEnd += 1 }),
+            ("gesture", { feed in
+                // A step of the reader's gesture, told by its live-scroll notice, while the jump to the row is under way.
+                let clip = feed.scroll.contentView
+                NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: feed.scroll)
+                clip.scroll(to: NSPoint(x: 0, y: max(0, clip.bounds.origin.y - 300)))
+                NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: feed.scroll)
+                feed.scroll.reflectScrolledClipView(clip)
+                NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: feed.scroll)
+            })
         ]
         for (name, act) in acts {
             let store = try makeStore()
@@ -423,7 +433,9 @@ final class ChatFeedReadingPlaceTests: HostedFeedTestCase {
             _ = try leaveAbove(first)
             close(first)
             let hit = source(Self.messages(1...60), store)
-            hit.onFocusApplied = { [weak hit] in hit?.focus = nil }
+            var applied = 0
+            hit.onFocusApplied = { [weak hit] in applied += 1; hit?.focus = nil }
+            hit.onFocusAbandoned = { [weak hit] in hit?.focus = nil }
             let feed = try open(hit)
             hit.focus = 20
             // The jump is issued and its landing not yet checked.
@@ -431,11 +443,13 @@ final class ChatFeedReadingPlaceTests: HostedFeedTestCase {
             act(feed)
             settle()
             XCTAssertNil(hit.focus, "\(name): the hit is let go")
+            if name == "gesture" { XCTAssertEqual(applied, 0, "the reader's gesture gives the hit up") }
+            let left = feed.fromEnd
             hit.isInSight = false
             settle()
             hit.isInSight = true
             settle()
-            XCTAssertEqual(feed.fromEnd, 0, accuracy: 1, "\(name): the return stays at the end")
+            XCTAssertEqual(feed.fromEnd, left, accuracy: 1, "\(name): the return stays where the reader went")
         }
     }
 
