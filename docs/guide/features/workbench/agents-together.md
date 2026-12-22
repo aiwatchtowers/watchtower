@@ -32,7 +32,7 @@ A message that waits 7 days with no run is dropped as expired, and its sender is
 
 **What stays yours.** A post, a claim or a message from another agent never answers your asks, approves anything or changes your instructions. A wake never happens while the session runs.
 
-**While you type.** Watchtower's messages reach a running Claude Code or Codex session through the agent's own input, not the terminal prompt. They arrive while you type, your draft stays as it is, and nothing is sent for you. A session with no such input yet (one just switched to another thread, for example) still gets the line typed, and then it waits for an empty prompt. Your own words from the phone still wait for an empty prompt. A session that was open before the update changes after you restart it. If Watchtower can't tell that a message arrived, the sender is told it **may have arrived** and nothing is sent twice.
+**While you type.** Watchtower's messages reach a running Claude Code or Codex session through the agent's own input, not the terminal prompt. They arrive while you type, your draft stays as it is, and nothing is sent for you. A session with no such input yet (one just switched to another thread, for example) still gets the line typed, after it waits for an empty prompt. Your own words from the phone still wait for an empty prompt. A session that was open before the update changes after you restart it. If Watchtower can't tell that a message arrived, the sender is told it **may have arrived** and nothing is sent twice.
 
 ## Using it
 
