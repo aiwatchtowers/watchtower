@@ -302,7 +302,7 @@ final class RelayChatClient: ChatClient {
         guard let replica else { return nil }
         let name = ChatFeed.recordName(conversationID: conversation)
         let read = try? replica.reader.read { db in
-            (try replica.payload(forRecordName: name, from: db), try replica.recordSeqs(of: .chatFeed, from: db)[name])
+            (try replica.payload(forRecordName: name, from: db), try replica.seq(forRecordName: name, from: db))
         }
         guard let payload = read?.0, let feed = try? ChatFeed.decode(payload: payload) else { return nil }
         return (feed, read?.1)
