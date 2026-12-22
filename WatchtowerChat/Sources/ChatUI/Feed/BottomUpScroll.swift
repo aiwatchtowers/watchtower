@@ -401,11 +401,21 @@ final class BottomUpPlace {
         ]
     }
 
-    /// iOS 26 moves the offset right after the content's height changes, with no item moved: on the way back from a
-    /// screen pushed over the feed the text went down by some 100 points. The pass opened here puts the offset back.
-    /// A jump landing, and the reader's own scrolling, keep what they do.
+    /// The feed came back into a window in this turn of the run loop.
+    private var isComingBack = false
+
+    /// The feed is back in a window, as after a screen pushed over it.
+    func cameBack() {
+        isComingBack = true
+        DispatchQueue.main.async { [weak self] in self?.isComingBack = false }
+        putStartRight()
+    }
+
+    /// On the way back from a screen pushed over the feed, iOS 26 lays it out to another height and moves the offset
+    /// right after, with no item moved: the reader's text went down by some 100 points. The pass opened here puts the
+    /// offset back. Only then: a pass left open into the next turn would take back the next scroll step.
     private func contentSizeChanged() {
-        if pass == nil, !isJumpLanding, !isScrolledByReader, scroll?.window != nil { openPass() }
+        if isComingBack, pass == nil, !isJumpLanding, !isScrolledByReader { openPass() }
         goToWanted()
     }
     #endif
@@ -1123,7 +1133,7 @@ struct BottomUpScrollFinder: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             find()
-            if window != nil { place?.putStartRight() }
+            if window != nil { place?.cameBack() }
         }
 
         func find() {
