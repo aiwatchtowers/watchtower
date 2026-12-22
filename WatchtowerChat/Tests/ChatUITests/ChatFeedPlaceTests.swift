@@ -319,6 +319,18 @@ final class ChatFeedPlaceTests: XCTestCase {
         pages.answer(.loaded)
     }
 
+    /// Fix round 1 F6: the deadline that fires at exactly the 3 s ends the loading too: the 3 s are over at their end.
+    func testALoadingIsOverAtExactlyTheThreeSeconds() throws {
+        let (bench, pages) = try askingAtOnce()
+        var told: [Bool] = []
+        bench.feed.onRestoringChanged = { [weak feed = bench.feed] in told.append(feed?.isRestoring == true) }
+        pages.waitForPage(1)
+        pages.answer(.loaded)
+        clock.advance(ChatPlaceRestore.jumpWindow)
+        XCTAssertFalse(bench.feed.isRestoring)
+        XCTAssertEqual(told, [false])
+    }
+
     /// #3463: the rows toward the place stall (the iPhone's Workchat draws a tail, the full chat never comes). At the 3 s
     /// the feed is no longer on its way, and the host hears it then, not at some later change.
     func testALoadingThatStallsIsOverAtTheThreeSeconds() throws {

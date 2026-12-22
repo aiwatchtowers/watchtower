@@ -242,7 +242,8 @@ struct ChatPlaceRestore {
         return first < item
     }
 
-    private func isInTime(_ input: Input) -> Bool { input.now.timeIntervalSince(openedAt) <= Self.jumpWindow }
+    /// The 3 s are over at their end: the deadline that fires then (`ChatFeedPlace.armDeadline`) finds them over.
+    private func isInTime(_ input: Input) -> Bool { input.now.timeIntervalSince(openedAt) < Self.jumpWindow }
 
     /// The rows from the oldest of the newest `loadLimit` messages on.
     private func newest(of rows: [Row]) -> [Row] {
