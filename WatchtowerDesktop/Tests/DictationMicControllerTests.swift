@@ -110,6 +110,54 @@ final class DictationMicControllerTests: XCTestCase {
         XCTAssertNil(controller.target, "the app lost the keyboard from the popover")
     }
 
+    /// It closes without a resign, and nothing else takes the keyboard.
+    func testClosingAnOwnedKeyWindowClearsTheTarget() {
+        let (controller, window, first, _) = focusedController()
+        let popover = makeWindow()
+        controller.ownsWindow = { $0 === popover }
+        resignKey(window)
+        becomeKey(popover)
+        runTurns()
+        XCTAssertTrue(controller.target?.anchor === first)
+        popover.close()
+        runTurns()
+        XCTAssertNil(controller.target)
+    }
+
+    /// An editor is locked and unlocked in place, with the focus in it.
+    func testLockingAFocusedTextClearsTheTargetUntilItIsUnlocked() {
+        let controller = makeController()
+        let (window, text) = makeKeyWindowWithText()
+        window.makeFirstResponder(text)
+        runTurns()
+        XCTAssertTrue(controller.target?.view === text)
+        text.isEditable = false
+        runTurns()
+        XCTAssertNil(controller.target)
+        XCTAssertTrue(window.firstResponder === text, "the focus did not move")
+        text.isEditable = true
+        runTurns()
+        XCTAssertTrue(controller.target?.view === text)
+    }
+
+    func testATextWithoutTheFocusIsNotWatchedForLocking() {
+        let controller = makeController()
+        let (window, text) = makeKeyWindowWithText()
+        for leave in [{ _ = window.makeFirstResponder(nil) }, { controller.stop() }, { window.close() }] {
+            controller.start()
+            becomeKey(window)
+            window.makeFirstResponder(text)
+            runTurns()
+            XCTAssertNotNil(controller.target)
+            leave()
+            runTurns()
+            text.isEditable = false
+            XCTAssertTrue(turns.isEmpty)
+            text.isEditable = true
+            turns = []
+        }
+    }
+
     func testAMissingSelectorObservesNothing() {
         let controller = makeController(available: false)
         let (window, first, _) = makeKeyWindow()
@@ -145,6 +193,24 @@ final class DictationMicControllerTests: XCTestCase {
         let controller = makeController()
         XCTAssertFalse(controller.startInTarget())
         XCTAssertEqual(sends, 0)
+    }
+
+    /// The action goes to the key window, which is the popover then.
+    func testStartWhileAnOwnedWindowIsKeySendsNothing() {
+        let (controller, window, first, _) = focusedController()
+        let popover = makeWindow()
+        controller.ownsWindow = { $0 === popover }
+        resignKey(window)
+        becomeKey(popover)
+        runTurns()
+        XCTAssertTrue(controller.target?.anchor === first)
+        XCTAssertFalse(controller.startInTarget())
+        XCTAssertEqual(sends, 0)
+        resignKey(popover)
+        becomeKey(window)
+        runTurns()
+        XCTAssertTrue(controller.startInTarget())
+        XCTAssertEqual(sends, 1)
     }
 
     /// The action goes to the first responder, so a target whose focus has
@@ -261,6 +327,14 @@ final class DictationMicControllerTests: XCTestCase {
         window.contentView?.addSubview(second)
         becomeKey(window)
         return (window, first, second)
+    }
+
+    private func makeKeyWindowWithText() -> (NSWindow, NSTextView) {
+        let window = makeWindow()
+        let text = NSTextView(frame: NSRect(x: 10, y: 10, width: 300, height: 60))
+        window.contentView?.addSubview(text)
+        becomeKey(window)
+        return (window, text)
     }
 
     private func becomeKey(_ window: NSWindow) {
