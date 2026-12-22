@@ -513,6 +513,59 @@ final class SessionLineDeliveryTests: XCTestCase {
         XCTAssertTrue(center.pasteHints.contains(s.id), "the typed line asks for its Return")
     }
 
+    /// Codex r2 #2 (PROJ-12): the session restarts between a native line's
+    /// send and its reply: the new run shows no paste hint for it.
+    func testARestartBetweenTheSendAndTheReplyShowsNoHint() async throws {
+        let (s, vm, _) = try await nativeSession()
+        processes[0].host.nativeFallsBack = true
+        vm.lineDelivery.hasHookState = { _ in false }
+        processes[0].host.event = { _ in } // the old run's event never reaches the new one
+        processes[0].host.onRequest = { [weak self] in
+            guard let self else { return }
+            self.processes[0].host.onRequest = nil
+            self.processes[0].onExit?(0)
+            self.center.start(s, fresh: false)
+        }
+
+        _ = await vm.lineDelivery.deliverLine(Self.reviewLine, key: .review(3), sessionID: s.id) { _ in }
+
+        XCTAssertFalse(center.pasteHints.contains(s.id), "the old run's line asks nothing of the new run")
+    }
+
+    /// Codex r2 #3: the paste hint of a native line left typed shows once,
+    /// whichever of the reply and the `left_typed` event comes first; the
+    /// owner's dismissal in between stays.
+    func testADismissedHintDoesNotComeBackAfterTheEvent() async throws { try await dismissedHint(eventFirst: true) }
+    func testADismissedHintDoesNotComeBackAfterTheReply() async throws { try await dismissedHint(eventFirst: false) }
+
+    private func dismissedHint(eventFirst: Bool) async throws {
+        do {
+            let (s, vm, _) = try await nativeSession()
+            let host = processes[0].host
+            host.nativeFallsBack = true
+            vm.lineDelivery.hasHookState = { _ in false }
+            center.dismissClipboardHint(sessionID: s.id)
+            if eventFirst {
+                let relay = host.event
+                host.event = { [weak self] event in
+                    relay(event)
+                    if event.kind == .leftTyped { self?.center.dismissClipboardHint(sessionID: s.id) }
+                }
+            } else {
+                host.defersLeftTyped = true
+            }
+
+            let result = await vm.lineDelivery.deliverLine(Self.reviewLine, key: .review(3), sessionID: s.id) { _ in }
+            XCTAssertEqual(result, .typed)
+            if !eventFirst {
+                XCTAssertTrue(center.pasteHints.contains(s.id), "the reply showed it")
+                center.dismissClipboardHint(sessionID: s.id)
+                host.sendDeferredEvents()
+            }
+            XCTAssertFalse(center.pasteHints.contains(s.id), "eventFirst=\(eventFirst): the dismissal stays")
+        }
+    }
+
     /// Codex 2 (#3436 fix round 1): a held paste waiting beside a native
     /// line queued behind a native send in flight is not retried on every
     /// sweep: one state read tries it once, and the end of the native send

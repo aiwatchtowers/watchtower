@@ -195,4 +195,32 @@ final class SpecReviewLoopCenterTests: XCTestCase {
         XCTAssertEqual(cli.reasons, ["session_gone"])
         XCTAssertEqual(delivery.lines.count, 1, "never sent again")
     }
+
+    /// Codex r2 #1: the same launch that marked a round `unknown` also ends
+    /// its loop when the session goes (no new center, never a new send).
+    func testUnknownRoundRevealsAGoneSessionInTheSameLaunch() async throws {
+        let ask = try await insertRound()
+        delivery.answers = [.unknown]
+        await center.poll()
+        await center.poll()
+        XCTAssertEqual(cli.asks, [], "a live session keeps its loop")
+
+        delivery.gone = true
+        await center.poll()
+        XCTAssertEqual(cli.asks, [ask])
+        XCTAssertEqual(cli.reasons, ["session_gone"])
+        XCTAssertEqual(delivery.lines.count, 1, "never sent again")
+    }
+
+    /// Rereview 2 minor: round 1's defaults value was a string array. It is
+    /// unreadable now and ignored cleanly (round 1 never shipped: no line
+    /// can have been marked by it), never a crash.
+    func testAnOldFormatMarkIsIgnoredAndOverwritten() async throws {
+        defaults.set(["1|2026-10-26T10:00:00Z"], forKey: SpecReviewLoopCenter.unknownKey)
+        let ask = try await insertRound()
+        delivery.answers = [.unknown]
+        await center.poll()
+        XCTAssertEqual(center.unknownAsks, [ask])
+        XCTAssertNotNil(defaults.dictionary(forKey: SpecReviewLoopCenter.unknownKey))
+    }
 }

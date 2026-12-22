@@ -277,12 +277,14 @@ final class SpecReviewLoopCenter {
 
     private func deliver(_ round: SpecReviewLoopQueries.PendingRound) async {
         let key = Self.key(round)
-        guard !delivered.contains(key), !revealed.contains(round.askID) else { return }
+        guard !revealed.contains(round.askID) else { return }
         if unknownRounds.contains(key) {
-            // Never sent again (P25); a gone session still ends the loop.
+            // Never sent again (P25), this launch or a later one; a gone
+            // session still ends the loop (SPECREVIEW-04).
             if delivery.specReviewSessionGone(sessionID: round.sessionID) { await revealGone(round.askID) }
             return
         }
+        guard !delivered.contains(key) else { return }
         let line = OwnerAskPrompt.specReviewLine(askID: round.askID, round: round.round, items: round.items)
         switch await delivery.deliverSpecReviewLine(line, askID: round.askID, sessionID: round.sessionID) {
         case .submitted, .typed, .copied:
