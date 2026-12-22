@@ -170,7 +170,7 @@ struct NotFullyCleanedSessionRow: View {
                 .fontWeight(.medium)
                 .lineLimit(1)
                 .truncationMode(.tail)
-            Text(Copy.rowLine(mark: vm.notFullyCleaned[session.id], cleaning: cleaning))
+            Text(Copy.rowLine(mark: vm.notFullyCleaned[session.id]?.text, cleaning: cleaning))
                 .font(.caption)
                 .foregroundStyle(Tone.warning)
                 .lineLimit(lineLimit)

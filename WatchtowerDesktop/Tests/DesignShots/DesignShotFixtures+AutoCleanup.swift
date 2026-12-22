@@ -123,7 +123,7 @@ enum AutoCleanupShotFixtures {
 
     /// States 7–9: a Not fully cleaned row in the finished group, its
     /// actions shown as on hover.
-    static func markedRow(title: String, mark: String?, cleaningAgain: Bool = false, width: CGFloat = panelWidth) -> AnyView {
+    static func markedRow(title: String, mark: NotFullyCleanedMark?, cleaningAgain: Bool = false, width: CGFloat = panelWidth) -> AnyView {
         withVM { vm in
             let row = session(3, title)
             vm.notFullyCleanedRows[workbenchID] = [row]
@@ -169,7 +169,7 @@ enum AutoCleanupShotFixtures {
         )
     }
 
-    private static func mark(result: SessionCleanupPlan?, runError: String? = nil) -> String? {
+    private static func mark(result: SessionCleanupPlan?, runError: String? = nil) -> NotFullyCleanedMark? {
         guard case let .notFullyCleaned(mark) = SessionAutoCleanupOutcome.evaluate(
             result: result, title: "T", runError: runError
         ) else {

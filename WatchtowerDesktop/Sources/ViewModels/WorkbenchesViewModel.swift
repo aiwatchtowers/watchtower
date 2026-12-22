@@ -303,7 +303,7 @@ final class WorkbenchesViewModel {
     /// A deleted session whose background cleanup could not remove
     /// everything: its "Not fully cleaned: …" line (`SessionAutoCleanupOutcome`).
     /// In memory: the next launch cleans the row up again.
-    var notFullyCleaned: [Int64: String] = [:]
+    var notFullyCleaned: [Int64: NotFullyCleanedMark] = [:]
     /// Per workbench, the Not fully cleaned rows (`fetchDeleting`, marked
     /// and not queued) for the finished group.
     var notFullyCleanedRows: [Int64: [TerminalSession]] = [:]
