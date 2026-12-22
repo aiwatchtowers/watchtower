@@ -92,10 +92,10 @@ extension WorkbenchesViewModel {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: wait.deadline)
         repeat {
-            if case let .some(.some(info)) = await hostRun(id) {
-                return pendingDeletes.ids.contains(id) ? .deleted(run: info) : .launched(info)
-            }
             do {
+                if case let .some(.some(info)) = await hostRun(id) {
+                    return try await isDeleting(id) ? .deleted(run: info) : .launched(info)
+                }
                 let now = self.now()
                 let read = try await dbPool.read { db -> (TerminalSessionQueries.GoStartRow, Bool, Bool)? in
                     guard let state = try TerminalSessionQueries.goStartRow(db, id: id) else { return nil }
@@ -110,8 +110,10 @@ extension WorkbenchesViewModel {
                 let pendingDelete = marked || pendingDeletes.ids.contains(id)
                 if let failure = state.failure { return pendingDelete ? .deleted(run: nil) : .failed(failure) }
                 if !starting, case let .some(run) = await hostRun(id) {
-                    if let run { return pendingDelete ? .deleted(run: run) : .launched(run) }
-                    return pendingDelete ? .deleted(run: nil) : .ended
+                    // A delete may have landed during the host call.
+                    let deleting = try await isDeleting(id)
+                    if let run { return deleting ? .deleted(run: run) : .launched(run) }
+                    return deleting ? .deleted(run: nil) : .ended
                 }
             } catch {
                 NSLog("WorkbenchesViewModel: session %lld's start could not be read: %@", id, error.localizedDescription)
@@ -119,6 +121,13 @@ extension WorkbenchesViewModel {
             await wait.sleep(wait.poll)
         } while clock.now < deadline
         return pendingDeletes.ids.contains(id) ? .deleted(run: nil) : .failed(GoSessionStartWait.timedOutReason)
+    }
+
+    /// Whether row `id` is being deleted as of now: gone, marked deleting, or
+    /// in the Undo batch (checked after the read, so none lands unseen).
+    private func isDeleting(_ id: Int64) async throws -> Bool {
+        let read = try await deleteMarkRead(id)
+        return !read.exists || read.mark != nil || pendingDeletes.ids.contains(id)
     }
 
     /// Row `id`'s newest run in the session host (this workspace's scope):
