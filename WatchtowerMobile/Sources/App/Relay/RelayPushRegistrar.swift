@@ -30,7 +30,8 @@ final class RelayPushRegistrar {
     private(set) var state = State.idle
     /// The send running; nil once it ended. A test awaits it.
     private(set) var sending: Task<Void, Never>?
-    /// `ACCOUNT_DELETED` from the push registration: the deletion's wipe (`RelayAccountDeletion.accountWasDeleted`).
+    /// `ACCOUNT_DELETED` from the push registration: the deletion's wipe (`RelayAccountDeletion.accountWasDeleted`). Only
+    /// for a send of the current identity: one that started before a wipe says nothing about the account after it.
     var onAccountDeleted: (@MainActor () async -> Void)?
 
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "RelayPush")
@@ -125,7 +126,9 @@ final class RelayPushRegistrar {
                 } catch {
                     if started == generation { state = .failed }
                     Self.logger.error("\(Self.failureLog(error), privacy: .public)")
-                    if RelayAccountDeletion.meansDeleted(error) { await onAccountDeleted?() }
+                    // Only the identity that sent: a wipe since (`forgetSent`, the one way the identity changes) means
+                    // this answer is about the deleted account, never the one a Restore made afterwards.
+                    if started == generation, RelayAccountDeletion.meansDeleted(error) { await onAccountDeleted?() }
                 }
             }
             sending = nil

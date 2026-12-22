@@ -270,6 +270,8 @@ final class RelayAccountCenter {
     /// How many relay events the loop has finished handling, in order: a test waits on it to know a handling ended (as
     /// on `lapseEndsFinished()`).
     @ObservationIgnored private(set) var handledEvents = 0
+    /// How many `Transaction.updates` deliveries the listener has finished handling: a test waits on it.
+    @ObservationIgnored private(set) var updatesHandled = 0
     /// How long an answered read stands for a slot check (relay client Phase 5, review M5).
     private static let slotCheckFresh: TimeInterval = 60
 
@@ -353,6 +355,7 @@ final class RelayAccountCenter {
         Task { [weak self] in
             for await transaction in updates {
                 await self?.update(transaction)
+                self?.updatesHandled += 1
             }
         }
     }
@@ -692,7 +695,10 @@ final class RelayAccountCenter {
     /// nil: no answer, and `.unknown` unless a newer read took over.
     private func fetchedState(generation: Int) async -> RelayAccountState? {
         do {
-            // A read registers a phone with no account id: none while a deletion is pending.
+            // A read registers a phone with no account id: none while a deletion is pending, and none after this
+            // phone's account was wiped (a wiped account stays gone until Buy or Restore, whose own account id comes
+            // first).
+            guard !wipedHere else { return nil }
             guard !link.registrationBlocked(), let account = try link.account() else {
                 phase = .unknown
                 return nil
@@ -725,6 +731,8 @@ final class RelayAccountCenter {
         for target in targets() {
             await target.relayAccountAnswered(paying: state.paying && !state.moved, macs: state.macs)
         }
+        // A newer read, or the account's wipe, came during those awaits: this answer writes no flag.
+        guard generation == readGeneration else { return .superseded }
         if state.moved {
             movedAway(generation: generation)
         } else if state.paying {
@@ -773,6 +781,8 @@ final class RelayAccountCenter {
     /// (`renewalAfterDeletionIsNotClaimed`). Nothing held back counts any more.
     /// The loop stops with the old session; the next identity begins a new one.
     func accountWasWiped() {
+        // A read in flight lands on a wiped account: it is dropped before it writes (`read`, `synced`, `apply`).
+        readGeneration += 1
         running = false
         lastPassAt = nil
         phase = .free(ended: false)
@@ -780,6 +790,13 @@ final class RelayAccountCenter {
         write(.movedAway)
         unconfirmed = nil
         lastAnswer = nil
+    }
+
+    /// This phone's relay account was deleted and no identity was made since (#3349): the automatic paths (a pass, a
+    /// StoreKit update, a slot check) read and claim nothing, as none may make a new identity unasked. Only Buy or
+    /// Restore makes one. A phone that never had an account is not held back: its first read registers it, as before.
+    private var wipedHere: Bool {
+        defaults.bool(forKey: RelayAccountDeletion.accountDeletedKey) && (try? link.hasIdentity()) != true
     }
 
     /// The relay said the account is gone: the deletion wipes it. True when it did.
@@ -1054,7 +1071,7 @@ final class RelayAccountCenter {
 
     /// Kept in the Keychain once known, so no call for a phone that has registered. nil holds the row back: no press.
     private func ownAccountID() async -> UUID? {
-        guard !link.registrationBlocked() else { return nil }
+        guard !wipedHere, !link.registrationBlocked() else { return nil }
         do {
             return try await link.account()?.accountID()
         } catch {
@@ -1119,7 +1136,7 @@ final class RelayAccountCenter {
     }
 
     private func send(_ transaction: RelayTransaction) async -> SubmitAnswer {
-        guard !link.registrationBlocked() else { return .unreachable }
+        guard !link.registrationBlocked(), !wipedHere else { return .unreachable }
         do {
             guard let account = try link.account() else { return .unreachable }
             switch try await account.submit(jws: transaction.jws) {

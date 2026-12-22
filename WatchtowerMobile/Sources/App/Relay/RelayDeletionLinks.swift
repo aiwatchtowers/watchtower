@@ -2,8 +2,10 @@ import Foundation
 import os
 
 /// The Macs' side of a relay account deletion, over the link flow and its host (`AppRoot`). A relay-only Mac is a
-/// registry row on a relay route, in any state: one that unlinked this phone itself needs no word and counts as told.
-/// The links still being finished (`LinkStore.promoted`) are not on the list.
+/// registry row on a relay route with no iCloud route to go to (`LinkRecord.otherRoute` nil, the test a lapse uses),
+/// in any state: one that unlinked this phone itself needs no word and counts as told. A Mac on the relay that also
+/// has an iCloud route is an iCloud Mac: it is not told, stays linked and lapses to iCloud. The links still being
+/// finished (`LinkStore.promoted`) are not on the list: the wipe drops them (`dropLinksInProgress`).
 @MainActor
 final class RelayDeletionLinks: RelayDeletionTowers {
     private weak var linking: LinkingViewModel?
@@ -23,15 +25,15 @@ final class RelayDeletionLinks: RelayDeletionTowers {
 
     func relayOnlyMacs() -> [RelayDeletionMac] {
         rows.compactMap { row in
-            guard case .hostedRelay(let mac) = row.link.route else { return nil }
+            guard case .hostedRelay(let mac) = row.link.route, row.link.otherRoute == nil else { return nil }
             return RelayDeletionMac(relayID: mac, name: row.link.macName)
         }
     }
 
-    /// An iCloud Mac's `relayID` is its hub id: the relay knows it by no id of its own.
-    func iCloudMacs() -> [RelayDeletionMac] {
+    func iCloudMacs() -> [String] {
         rows.compactMap { row in
-            row.link.route.cloudKitScope == nil ? nil : RelayDeletionMac(relayID: row.hubID, name: row.link.macName)
+            let onICloud = row.link.route.cloudKitScope != nil || row.link.otherRoute?.cloudKitScope != nil
+            return onICloud ? row.link.macName : nil
         }
     }
 
@@ -71,7 +73,7 @@ final class RelayDeletionLinks: RelayDeletionTowers {
             _ = await linking.endLink(row, farewell: false, keepRecordings: true)
         }
         if freeSlot {
-            _ = await linking.removeRelaySlot(mac.relayID, keepOnFailure: true)
+            _ = await linking.freeToldSlot(mac.relayID)
         }
     }
 
@@ -79,6 +81,10 @@ final class RelayDeletionLinks: RelayDeletionTowers {
         for target in targets() where target.isOnRelay {
             await target.lapseRelay()
         }
+    }
+
+    func dropLinksInProgress() async {
+        await linking?.dropRelayLinksInProgress()
     }
 
     func dropPending() {

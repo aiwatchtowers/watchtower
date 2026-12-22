@@ -10,7 +10,7 @@ import XCTest
 @MainActor
 final class FakeDeletionTowers: RelayDeletionTowers {
     var relayMacs: [RelayDeletionMac]
-    var cloudMacs: [RelayDeletionMac] = []
+    var cloudMacs: [String] = []
     /// The Macs whose farewell the relay saves.
     var delivers: Set<String>
     private(set) var sent: [String] = []
@@ -20,6 +20,7 @@ final class FakeDeletionTowers: RelayDeletionTowers {
     private(set) var freed: [String] = []
     private(set) var lapses = 0
     private(set) var pendingDrops = 0
+    private(set) var linkDrops = 0
     /// `sendFarewell` waits until `release()`.
     var parks = false
     private(set) var parked = false
@@ -38,7 +39,7 @@ final class FakeDeletionTowers: RelayDeletionTowers {
     }
 
     func relayOnlyMacs() -> [RelayDeletionMac] { relayMacs }
-    func iCloudMacs() -> [RelayDeletionMac] { cloudMacs }
+    func iCloudMacs() -> [String] { cloudMacs }
 
     func sendFarewell(_ mac: RelayDeletionMac) async -> Bool {
         if parks {
@@ -67,6 +68,10 @@ final class FakeDeletionTowers: RelayDeletionTowers {
 
     func lapseICloudMacs() async {
         lapses += 1
+    }
+
+    func dropLinksInProgress() async {
+        linkDrops += 1
     }
 
     func dropPending() {
@@ -138,6 +143,7 @@ final class RelayAccountDeletionTests: XCTestCase {
         XCTAssertTrue(towers.freed.isEmpty, "a deleted account frees its slots itself")
         XCTAssertEqual(towers.lapses, 1)
         XCTAssertEqual(towers.pendingDrops, 1)
+        XCTAssertEqual(towers.linkDrops, 1, "the links still finishing go too")
         XCTAssertEqual(bed.defaults.stringArray(forKey: RelayAccountDeletion.untoldKey), [])
     }
 
@@ -232,6 +238,46 @@ final class RelayAccountDeletionTests: XCTestCase {
         XCTAssertFalse(bed.defaults.bool(forKey: RelayAccountDeletion.accountDeletedKey))
     }
 
+    /// The no-marker half: after a Refused the relay forgot the phone; the probe's `UNAUTHENTICATED` with no marker
+    /// clears the flag and wipes nothing.
+    func testUnauthenticatedProbeWithNoMarkerNeverWipes() async throws {
+        bed.fake.failNext("deleteAccount", with: .forbidden)
+        await bed.makeDeletion(towers: towers).start()
+        XCTAssertTrue(bed.defaults.bool(forKey: RelayAccountDeletion.refusedKey))
+        try await deleteOnRelay()
+        bed.clock.advance(by: .seconds(RelayAccountDeletion.tombstoneLifetime + 86_400))
+
+        let next = relaunch().makeDeletion(towers: towers)
+        await next.resume()
+        XCTAssertEqual(next.state, .idle)
+        XCTAssertFalse(bed.defaults.bool(forKey: RelayAccountDeletion.refusedKey))
+        XCTAssertFalse(bed.defaults.bool(forKey: RelayAccountDeletion.accountDeletedKey))
+        XCTAssertTrue(try bed.relay.hasIdentity())
+    }
+
+    /// `UNAUTHENTICATED` on a marker one second short of the relay's 35 days is Refused; exactly 35 days is the wipe.
+    func testUnauthenticatedAtTheTombstoneBoundary() async throws {
+        for (offset, wipes) in [(TimeInterval(1), false), (0, true)] {
+            try await setUp()
+            try await deleteOnRelay()
+            // Pressed `offset` after the relay's deletion; checked when the relay has just forgotten the phone.
+            try bed.relay.setDeletionMarker(RelayDeletionMarker(
+                pressedAt: bed.clock.now().addingTimeInterval(offset), origin: bed.fake.origin, toldMacs: []))
+            bed.clock.advance(by: .seconds(RelayAccountDeletion.tombstoneLifetime))
+
+            let deletion = relaunch().makeDeletion(towers: towers)
+            await deletion.resume()
+            if wipes {
+                XCTAssertEqual(deletion.state, .deleted(untold: []), "exactly 35 days")
+                try assertWiped()
+            } else {
+                XCTAssertEqual(deletion.state, .refused(unlinked: ["Work Mac", "Studio Mac"]), "35 days less a second")
+                XCTAssertTrue(try bed.relay.hasIdentity())
+                XCTAssertFalse(bed.defaults.bool(forKey: RelayAccountDeletion.accountDeletedKey))
+            }
+        }
+    }
+
     func testOldMarkerUnauthenticatedWipes() async throws {
         bed.fake.crashAfterNext("deleteAccount")
         await bed.makeDeletion(towers: towers).start()
@@ -260,10 +306,12 @@ final class RelayAccountDeletionTests: XCTestCase {
     /// Each refusing answer: the told Mac is unlinked and its slot freed; the untold one keeps its link, and its kept
     /// farewell is dropped, never sent once the marker is gone.
     func testRefusedKeepsMacThatWasNotTold() async throws {
-        for answer: Relay_V1_ErrorCode in [.forbidden, .unspecified] {
+        // FORBIDDEN, UNAUTHENTICATED from a phone the probe finds known (each call fails past the client's own login
+        // again), and an error twice.
+        for answer: Relay_V1_ErrorCode in [.forbidden, .unauthenticated, .unspecified] {
             try await setUp()
             towers.delivers = [work.relayID]
-            bed.fake.failNext("deleteAccount", with: answer, times: 2)
+            bed.fake.failNext("deleteAccount", with: answer, times: 8)
             let deletion = bed.makeDeletion(towers: towers)
             await deletion.start()
 
@@ -507,7 +555,7 @@ final class RelayAccountDeletionTests: XCTestCase {
         while !towers.parked { await Task.yield() }
         let second = Task { await deletion.start() }
         let third = Task { await deletion.resume() }
-        await Task.yield()
+        try await bed.until("both joined") { deletion.joins == 2 }
         towers.release()
         await first.value
         await second.value
@@ -527,5 +575,145 @@ final class RelayAccountDeletionTests: XCTestCase {
         XCTAssertTrue(towers.sent.isEmpty)
         XCTAssertTrue(towers.unlinked.isEmpty)
         XCTAssertEqual(bed.ops.count, opsBefore)
+    }
+
+    // MARK: - Fix round 1 (#3349)
+
+    /// A late `ACCOUNT_DELETED` while the marker cannot be read (a locked Keychain): nothing is named or unlinked, the
+    /// identity stays; once it reads, the wipe runs on its told list.
+    func testLateAccountDeletedOnALockedMarkerWaits() async throws {
+        towers.delivers = [work.relayID]
+        bed.fake.crash()
+        let deletion = bed.makeDeletion(towers: towers)
+        await deletion.start()
+        XCTAssertEqual(deletion.state, .waiting)
+        bed.fake.restart()
+        try await deleteOnRelay()
+
+        bed.markerLocked = true
+        await deletion.accountWasDeleted()
+        XCTAssertEqual(deletion.state, .waiting)
+        XCTAssertTrue(towers.unlinked.isEmpty)
+        XCTAssertNil(bed.defaults.stringArray(forKey: RelayAccountDeletion.untoldKey), "no names on an unread marker")
+        XCTAssertFalse(bed.defaults.bool(forKey: RelayAccountDeletion.accountDeletedKey))
+        XCTAssertTrue(try bed.relay.hasIdentity())
+
+        bed.markerLocked = false
+        await deletion.accountWasDeleted()
+        XCTAssertEqual(deletion.state, .deleted(untold: ["Studio Mac"]), "the told Mac is not named")
+        try assertWiped()
+    }
+
+    /// A `relay_auth` key that does not parse never signs: the marker's local wipe on its told list, with no call.
+    func testCorruptIdentityWipesLocally() async throws {
+        try bed.relay.setDeletionMarker(RelayDeletionMarker(
+            pressedAt: bed.clock.now(), origin: bed.fake.origin, toldMacs: [work.relayID]))
+        let next = relaunch()
+        try next.corrupt("relay.auth")
+        let opsBefore = next.ops.count
+
+        let deletion = next.makeDeletion(towers: towers)
+        await deletion.resume()
+        XCTAssertEqual(deletion.state, .deleted(untold: ["Studio Mac"]))
+        XCTAssertEqual(next.ops.count, opsBefore, "no call")
+        XCTAssertNil(try marker)
+        XCTAssertNil(next.item("relay.auth"))
+    }
+
+    /// No identity, no account: Delete writes no marker and sends nothing.
+    func testStartWithNoIdentityWritesNoMarker() async throws {
+        let next = relaunch()
+        try next.removeItem("relay.auth")
+        try next.removeItem("relay.account")
+        let deletion = next.makeDeletion(towers: towers)
+        await deletion.start()
+
+        XCTAssertEqual(deletion.state, .notStarted)
+        XCTAssertNil(try marker)
+        XCTAssertTrue(towers.sent.isEmpty)
+        XCTAssertNil(next.item("relay.auth"), "no key made")
+    }
+
+    /// Two untold Macs of one name are two names.
+    func testUntoldMacsOfOneNameAreBothNamed() async throws {
+        let twin = RelayDeletionMac(relayID: "mac-work-2", name: "Work Mac")
+        towers.relayMacs = [work, twin]
+        towers.delivers = []
+        let deletion = bed.makeDeletion(towers: towers)
+        await deletion.start()
+        XCTAssertEqual(deletion.state, .deleted(untold: ["Work Mac", "Work Mac"]))
+    }
+
+    /// Killed after the wipe saved the names and before the links went: the next run finishes it, naming each Mac once.
+    func testKilledAfterTheNamesWereSavedFinishesTheWipe() async throws {
+        towers.delivers = []
+        bed.wipeFails = true
+        await bed.makeDeletion(towers: towers).start()
+        XCTAssertEqual(bed.defaults.stringArray(forKey: RelayAccountDeletion.untoldKey), ["Work Mac", "Studio Mac"])
+        towers.relayMacs = [work, studio] // The kill came before the unlinks.
+
+        let next = relaunch()
+        next.wipeFails = false
+        let deletion = next.makeDeletion(towers: towers)
+        await deletion.resume()
+        XCTAssertEqual(deletion.state, .deleted(untold: ["Work Mac", "Studio Mac"]), "each Mac once")
+        try assertWiped()
+    }
+
+    /// A renewal StoreKit delivers after the wipe, in the same process: nothing reads or claims, so no key is made and
+    /// nothing registers (spec step 5: only Buy or Restore makes a new identity).
+    func testRenewalAfterTheWipeInTheSameProcessRegistersNothing() async throws {
+        let token = try await bed.register()
+        let center = bed.makeCenter()
+        let deletion = bed.makeDeletion(towers: towers)
+        deletion.center = center
+        center.start()
+        await deletion.start()
+        try assertWiped()
+        let opsBefore = bed.ops.count
+
+        bed.store.emit(bed.row(id: 7, token: token, renewal: true))
+        try await bed.until("the renewal handled") { center.updatesHandled == 1 }
+        XCTAssertNil(bed.item("relay.auth"), "no key made")
+        XCTAssertEqual(bed.ops.count, opsBefore, "nothing registers or is sent")
+        XCTAssertEqual(bed.defaults.object(forKey: RelayAccountCenter.holdsSubscriptionKey) as? Bool, false)
+    }
+
+    /// A paying answer to a read asked before the wipe lands after it: it writes no flag of the deleted account.
+    func testAPayingAnswerHeldAcrossTheWipeWritesNothing() async throws {
+        let token = try await bed.register()
+        try await bed.fake.setEntitlement(accountID: token.uuidString.lowercased(), state: "active", for: .seconds(86_400 * 30))
+        let center = bed.makeCenter()
+        let deletion = bed.makeDeletion(towers: towers)
+        deletion.center = center
+        center.start()
+        bed.http.holdReadAnswers()
+        let pass = center.foreground()
+        try await bed.until("the read held") { bed.http.heldReads == 1 }
+
+        await deletion.start()
+        bed.http.releaseReads()
+        await pass?.value
+        try assertWiped()
+    }
+
+    /// The same, with the answer already in `apply` (a hub's slow write) when the wipe comes.
+    func testAPayingAnswerInsideApplyAcrossTheWipeWritesNothing() async throws {
+        let token = try await bed.register()
+        try await bed.fake.setEntitlement(accountID: token.uuidString.lowercased(), state: "active", for: .seconds(86_400 * 30))
+        let target = FakeLapseTarget(isOnRelay: false)
+        target.parksAnswer = true
+        bed.targets = [target]
+        let center = bed.makeCenter()
+        let deletion = bed.makeDeletion(towers: towers)
+        deletion.center = center
+        center.start()
+        let pass = center.foreground()
+        try await bed.until("the answer in apply") { target.answerParked }
+
+        await deletion.start()
+        target.releaseAnswer()
+        await pass?.value
+        try assertWiped()
     }
 }

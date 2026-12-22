@@ -331,6 +331,7 @@ final class AppRoot {
         )
         deletion.center = center
         center.onAccountDeleted = { [weak deletion] in await deletion?.accountWasDeleted() }
+        linking.onRelayAccountDeleted = { [weak deletion] in await deletion?.accountWasDeleted() }
         env.relayAccount = center
         env.relayDeletion = deletion
         linking.followSubscription(center)

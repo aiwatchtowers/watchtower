@@ -100,8 +100,10 @@ final class LinkingViewModel {
     @ObservationIgnored weak var host: (any LinkHost)? {
         didSet { refreshLinks() }
     }
+    /// `ACCOUNT_DELETED` from a slot removal: the relay account deletion's wipe (`RelayAccountDeletion.accountWasDeleted`).
+    @ObservationIgnored var onRelayAccountDeleted: (@MainActor () async -> Void)?
     @ObservationIgnored private let access: any LinkAccess
-    @ObservationIgnored private let store: LinkStore
+    @ObservationIgnored let store: LinkStore
     /// The device id is filled in when the link flow creates the device keys.
     @ObservationIgnored private(set) var identity: DeviceIdentity
     /// The phone's E2E keys: the device identity and each hub's link.
@@ -126,7 +128,7 @@ final class LinkingViewModel {
     /// The hub of the code being linked (`open`), from its check on: a
     /// kept farewell of that hub is not followed by a share leave.
     @ObservationIgnored private var linkingHubID: String?
-    nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "LinkingViewModel")
+    nonisolated static let logger = Logger(subsystem: "WatchtowerMobile", category: "LinkingViewModel")
 
     init(
         access: any LinkAccess,
@@ -1015,7 +1017,7 @@ final class LinkingViewModel {
     }
 
     /// Removes the keys stored for `hubID` (best effort, logged).
-    private func removeKeys(_ hubID: String) {
+    func removeKeys(_ hubID: String) {
         do {
             try keys.removeHubLink(hubID)
         } catch {
@@ -1288,7 +1290,7 @@ final class LinkingViewModel {
 
     /// Waits `farewellReadPause` with the slot removal already kept, so an app killed here frees the slot at its next
     /// launch. A cancelled wait just ends: the caller frees the slot anyway.
-    private func pauseForTheFarewell(beforeFreeing mac: String) async {
+    func pauseForTheFarewell(beforeFreeing mac: String) async {
         host?.keepSlotRemoval(mac)
         do {
             try await clock.sleep(for: Self.farewellReadPause)
@@ -1914,20 +1916,6 @@ extension LinkingViewModel {
         return freed
     }
 
-    /// `remove_slot` for the relay Mac `mac`. On failure the removal is kept for a retry at launch
-    /// (`keepOnFailure`). True once the slot is free (`Ok` or `NOT_FOUND`).
-    func removeRelaySlot(_ mac: String, keepOnFailure: Bool) async -> Bool {
-        do {
-            try await relay.removeSlot(mac: mac)
-            host?.forgetSlotRemoval(mac)
-            return true
-        } catch {
-            Self.logger.warning("relay slot removal failed: kept for the next launch")
-            if keepOnFailure { host?.keepSlotRemoval(mac) }
-            return false
-        }
-    }
-
     /// At launch, after the kept farewells: each kept slot removal again, unless a local link names that Mac (a
     /// row, a promoted link or a pending one): then the removal is dropped, never sent (it would free that link's
     /// slot). A slot freed leaves its Mac's relay farewell undeliverable: it is dropped.
@@ -1956,7 +1944,7 @@ extension LinkingViewModel {
     }
 
     /// A local link record names the relay Mac `mac`: a registry row, a promoted link in any state, or the pending one.
-    private func localLinkNames(_ mac: String) -> Bool {
+    func localLinkNames(_ mac: String) -> Bool {
         (host?.linkedHubs() ?? []).contains { $0.link.relayMacDeviceID == mac }
             || store.promoted.values.contains { $0.macDeviceID == mac }
             || store.pending?.link.relayMacDeviceID == mac

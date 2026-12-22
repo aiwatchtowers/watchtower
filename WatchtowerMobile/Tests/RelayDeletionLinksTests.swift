@@ -1,5 +1,7 @@
 import Foundation
 import WatchtowerE2ETesting
+import WatchtowerHostedRelay
+import WatchtowerRelayProto
 import WatchtowerSync
 import XCTest
 @testable import WatchtowerMobile
@@ -42,6 +44,7 @@ final class RelayDeletionLinksTests: XCTestCase {
 
         var relayLink = record(relayHub, name: "Work Mac")
         relayLink.setRelay(mac: mac.deviceID)
+        relayLink.hubTransports = [TransportKind.relay.rawValue]
         host.seed(relayLink)
         host.seed(record(cloudHub, name: "Studio Mac"))
     }
@@ -57,7 +60,19 @@ final class RelayDeletionLinksTests: XCTestCase {
 
     func testRelayOnlyMacsAreTheRelayRoutes() {
         XCTAssertEqual(towers.relayOnlyMacs(), [workMac])
-        XCTAssertEqual(towers.iCloudMacs(), [RelayDeletionMac(relayID: cloudHub, name: "Studio Mac")])
+        XCTAssertEqual(towers.iCloudMacs(), ["Studio Mac"])
+    }
+
+    /// A Mac on the relay that also offers iCloud (an iCloud link upgraded to Relay) is no relay-only Mac: it gets no
+    /// farewell and is not unlinked, it lapses to iCloud. Its name is the iCloud Macs' (#3349).
+    func testAMacWithAnICloudRouteIsNotRelayOnly() {
+        let upgradedHub = "3C1F0000-0000-4000-8000-000000000005"
+        var upgraded = record(upgradedHub, name: "Home Mac")
+        upgraded.setRelay(mac: RelayTestMac(seed: 12).deviceID)
+        host.seed(upgraded)
+
+        XCTAssertEqual(towers.relayOnlyMacs(), [workMac], "the relay-only Mac still gets its farewell")
+        XCTAssertEqual(towers.iCloudMacs(), ["Studio Mac", "Home Mac"])
     }
 
     /// The farewell is kept before it goes; while the deletion is pending the launch resend leaves it alone.
@@ -87,6 +102,7 @@ final class RelayDeletionLinksTests: XCTestCase {
         let left = RelayTestMac(seed: 11)
         var link = record(leftHub, name: "Old Mac")
         link.setRelay(mac: left.deviceID)
+        link.hubTransports = [TransportKind.relay.rawValue]
         host.seed(link, state: .unlinkedByMac)
 
         let sent = await towers.sendFarewell(RelayDeletionMac(relayID: left.deviceID, name: "Old Mac"))
@@ -105,6 +121,43 @@ final class RelayDeletionLinksTests: XCTestCase {
         await towers.unlink(workMac, freeSlot: true)
         XCTAssertEqual(relay.count("removeSlot"), 1)
         XCTAssertTrue(relay.slots.isEmpty)
+        XCTAssertEqual(clock.slept, 3, "the farewell's read pause first")
+        XCTAssertTrue(host.slotRemovals.isEmpty)
+    }
+
+    /// On a Refused the told Mac's slot is freed after the farewell's read pause, the removal kept during it: a kill
+    /// there frees the slot at the next launch (#3349).
+    func testFreeingATalkedToSlotKeepsItDuringThePause() async throws {
+        relay.slots = [mac.deviceID]
+        clock.parked = true
+        let unlink = Task { await towers.unlink(workMac, freeSlot: true) }
+        try await waitUntil { self.clock.parks == 1 }
+        XCTAssertEqual(host.slotRemovals, [mac.deviceID], "kept before the pause")
+        XCTAssertEqual(relay.count("removeSlot"), 0, "not freed before the Mac read the farewell")
+        unlink.cancel()
+        await unlink.value
+    }
+
+    /// `ACCOUNT_DELETED` from a slot removal is the deletion's wipe, not a removal kept for the next launch.
+    func testAccountDeletedFromASlotRemovalRunsTheWipe() async throws {
+        var wipes = 0
+        model.onRelayAccountDeleted = { wipes += 1 }
+        relay.fail("removeSlot", with: HostedRelayError.server(code: .accountDeleted, retryAfter: nil))
+
+        let freed = await model.removeRelaySlot(mac.deviceID, keepOnFailure: true)
+
+        XCTAssertFalse(freed)
+        try await waitUntil { wipes == 1 }
+        XCTAssertTrue(host.slotRemovals.isEmpty, "nothing kept to retry")
+    }
+
+    /// Polls the main actor until `done`, at most 5 s.
+    private func waitUntil(_ done: @escaping @MainActor () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        while !done() {
+            guard Date() < deadline else { return XCTFail("timed out") }
+            await Task.yield()
+        }
     }
 
     func testDropFarewellAndDropPending() async {

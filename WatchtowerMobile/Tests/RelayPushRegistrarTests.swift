@@ -1,4 +1,5 @@
 import WatchtowerHostedRelay
+import WatchtowerRelayProto
 import XCTest
 @testable import WatchtowerMobile
 
@@ -12,6 +13,8 @@ final class RelayPushRegistrarTests: XCTestCase {
         var identity = true
         var sent: [(token: String, environment: RelayPushEnvironment)] = []
         var failing = false
+        /// Thrown in place of `SendFailed` while `failing`.
+        var failure: (any Error)?
         /// Holds a send until `release()`.
         var gate: CheckedContinuation<Void, Never>?
         var holding = false
@@ -21,7 +24,7 @@ final class RelayPushRegistrarTests: XCTestCase {
             if holding {
                 await withCheckedContinuation { gate = $0 }
             }
-            if failing { throw SendFailed() }
+            if failing { throw failure ?? SendFailed() }
         }
 
         func release() {
@@ -379,6 +382,30 @@ final class RelayPushRegistrarTests: XCTestCase {
         registrar.reachable()
         await settled(registrar)
         XCTAssertEqual(bed.fake.pushRegistrations.map(\.token), [tokenHex])
+    }
+
+    /// `ACCOUNT_DELETED` from `register_push` reaches the deletion's wipe, but only for the identity that sent: a send
+    /// that started before a wipe (`forgetSent`) and lands after a Restore made a new account wipes nothing (#3349).
+    func testAccountDeletedReachesTheWipeOnlyForTheIdentityThatSent() async throws {
+        let wire = Wire()
+        wire.failing = true
+        wire.failure = HostedRelayError.server(code: .accountDeleted, retryAfter: nil)
+        var wipes = 0
+        let registrar = registrar(wire)
+        registrar.onAccountDeleted = { wipes += 1 }
+        registrar.foreground()
+        registrar.tokenArrived(token)
+        await settled(registrar)
+        XCTAssertEqual(wipes, 1, "the current identity's answer")
+
+        wire.holding = true
+        registrar.reachable()
+        try await poll({ wire.gate != nil }, "the send never began")
+        registrar.forgetSent() // The wipe; a Restore then makes a new account.
+        wire.holding = false
+        wire.release()
+        await settled(registrar)
+        XCTAssertEqual(wipes, 1, "a send of the wiped identity wipes nothing")
     }
 
     /// The center is the one reader of the session's events, and its identity points are the registrar's.

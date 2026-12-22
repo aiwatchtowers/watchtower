@@ -36,8 +36,23 @@ final class FakeLapseTarget: RelayLapseTarget {
     /// Every answered account read the center told this target of (relay client Phase 5, Task 17).
     private(set) var answers: [(paying: Bool, macs: [String])] = []
 
+    /// `relayAccountAnswered` waits until `releaseAnswer()`: a slow hub write while an answer is applied.
+    var parksAnswer = false
+    private(set) var answerParked = false
+    private var parkedAnswer: CheckedContinuation<Void, Never>?
+
     func relayAccountAnswered(paying: Bool, macs: [String]) async {
         answers.append((paying, macs))
+        if parksAnswer {
+            answerParked = true
+            await withCheckedContinuation { parkedAnswer = $0 }
+        }
+    }
+
+    func releaseAnswer() {
+        parksAnswer = false
+        parkedAnswer?.resume()
+        parkedAnswer = nil
     }
 
     func releaseEnd() {
@@ -388,6 +403,11 @@ final class AccountBed {
             reset: live.reset)
         let clock = clock
         return RelayAccountDeletion(link: link, towers: towers, defaults: defaults) { clock.now() }
+    }
+
+    /// Writes bytes that do not parse into the Keychain item `account` (`relay.auth`, `relay.account`).
+    func corrupt(_ account: String) throws {
+        try keychain.write(Data([1, 2, 3]), account: account, access: .afterFirstUnlock, group: nil, dataProtection: true)
     }
 
     /// Removes the Keychain item `account`, as a wipe killed part-way leaves it.

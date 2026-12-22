@@ -1132,6 +1132,20 @@ final class RelayLinkingTests: XCTestCase {
         XCTAssertEqual(host.linkedCalls.count, 1)
     }
 
+    /// The relay account's wipe drops a confirmed link still finishing (#3349): no later foreground resumes it, so no
+    /// relay op runs and no new identity is made for it.
+    func testTheAccountWipeDropsALinkStillFinishing() async throws {
+        try seedPromoted(relayCode(), state: .confirmed)
+
+        await makeModel().dropRelayLinksInProgress()
+        await makeModel().resumePromotedLinks()
+
+        XCTAssertEqual(relay.ops, [], "no vouch, no promote, no slot freed")
+        XCTAssertTrue(store.promoted.isEmpty)
+        XCTAssertFalse(try keysHeld())
+        XCTAssertFalse(log.events.contains { $0.hasPrefix("seal farewell") }, "no farewell")
+    }
+
     /// Ask #1804's "already linked" answer comes after the confirmed Relay link: a hub with both a linked row and a
     /// confirmed link still finishing takes an expired code to that finish, as before.
     func testAnExpiredCodeOfALinkedHubWithAConfirmedLinkStillFinishesIt() async throws {
