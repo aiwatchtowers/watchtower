@@ -143,6 +143,24 @@ final class LinkRoutePolicyTests: XCTestCase {
         readGate.open()
     }
 
+    /// The Deleted card's read (#3349): a caller whose bound runs out reads "unknown" (nil), not "no subscription";
+    /// StoreKit's own answer comes through as it is, a definite none included.
+    func testTheAnswerIsUnknownOnATimeoutAndStoreKitsOwnOtherwise() async {
+        let readGate = Gate()
+        let shared = SharedEntitlementRead(clock: FakeLinkClock(now: now)) {
+            await readGate.wait()
+            return false
+        }
+        let timedOut = await shared.answer {}
+        XCTAssertEqual(timedOut, .unknown, "a read that did not answer in time is unknown")
+        let late = Task { await shared.answer { await Gate().wait() } }
+        readGate.open()
+        let none = await late.value
+        XCTAssertEqual(none, .inactive, "StoreKit's definite none")
+        let held = await SharedEntitlementRead(clock: FakeLinkClock(now: now)) { true }.answer { await Gate().wait() }
+        XCTAssertEqual(held, .active)
+    }
+
     /// A caller already cancelled starts no read (review round 3).
     func testAnAlreadyCancelledCallerStartsNoRead() async {
         let shared = SharedEntitlementRead(clock: FakeLinkClock(now: now)) { true }

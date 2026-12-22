@@ -172,33 +172,47 @@ enum MacsModel {
 
     /// Who changed the Mac's transport last, inside the Connection footnote's sentence; nil when nobody did. A move
     /// for a lapse (`entitlement_expired`) is told only to a phone whose own subscription ended or moved
-    /// (`subscriptionEnded`): a paying phone, or one that never subscribed, is not told it ended (nil). After this phone
-    /// deleted its Relay account (`accountDeleted`, #3349) the lapse move says so, over the subscription's end.
+    /// (`subscriptionEnded`): a paying phone, or one that never subscribed, is not told it ended (nil). A move this
+    /// phone's Relay account deletion made (`movedByDeletion`, #3349) says so, over the subscription's end.
     static func switchedByText(
-        _ link: LinkRecord, ownDeviceID: String?, subscriptionEnded: Bool, accountDeleted: Bool = false
+        _ link: LinkRecord, ownDeviceID: String?, subscriptionEnded: Bool, accountDeletedAt: Date? = nil
     ) -> String? {
         guard let by = link.switchedBy, !by.isEmpty else { return nil }
+        if movedByDeletion(link, deletedAt: accountDeletedAt) { return "when \(RelayAccountDeletionCopy.routeDeleted)" }
+        if by == RelayAccountDeletion.deletedReason { return nil }
         if by == TransportFollowerPolicy.lapseReason {
-            if accountDeleted { return "when \(RelayAccountDeletionCopy.routeDeleted)" }
             return subscriptionEnded ? "when your subscription ended" : nil
         }
         return sameDevice(by, ownDeviceID) ? "by this iPhone" : "by another iPhone"
     }
 
+    /// The link moved for this phone's Relay account deletion (#3349, D4), while that deletion is the last word on the
+    /// account (`accountDeletedAt`, the wipe's time; nil once a later account pays): the wipe's own stamp on a tower it
+    /// moved (`RelayAccountDeletion.deletedReason`), or the Mac's lapse move answering it (at or after the wipe). A lapse
+    /// move before the wipe, on this or another tower, keeps its own reason.
+    static func movedByDeletion(_ link: LinkRecord, deletedAt: Date?) -> Bool {
+        guard let deletedAt, let by = link.switchedBy else { return false }
+        if by == RelayAccountDeletion.deletedReason { return true }
+        guard by == TransportFollowerPolicy.lapseReason, let at = link.switchedAt else { return false }
+        return at >= deletedAt
+    }
+
     /// "iCloud" or "Relay", then who switched it last and when ("switched by this iPhone, Today 10:42"); "your
     /// subscription ended" when the hub moved for a lapse and this phone's own subscription ended or moved
     /// (`subscriptionEnded`; a paying phone or one that never subscribed reads the plain name); "Switching…" while an
-    /// upgrade or a request runs; "your Relay account was deleted" for that move after this phone deleted its account
-    /// (`accountDeleted`, D4). Another phone's device id never shows: only "this iPhone" or "another iPhone".
+    /// upgrade or a request runs; "your Relay account was deleted" for a move this phone's deletion made
+    /// (`movedByDeletion`, D4). Another phone's device id never shows: only "this iPhone" or "another iPhone".
     static func transportLine(
-        _ link: LinkRecord, ownDeviceID: String?, inFlight: Bool, subscriptionEnded: Bool, accountDeleted: Bool = false, now: Date
+        _ link: LinkRecord, ownDeviceID: String?, inFlight: Bool, subscriptionEnded: Bool, accountDeletedAt: Date? = nil, now: Date
     ) -> String {
         if inFlight { return "Switching…" }
         let name = link.transport == .relay ? "Relay" : "iCloud"
         guard let by = link.switchedBy, !by.isEmpty else { return name }
         let who: String
-        if by == TransportFollowerPolicy.lapseReason, accountDeleted {
+        if movedByDeletion(link, deletedAt: accountDeletedAt) {
             who = RelayAccountDeletionCopy.routeDeleted
+        } else if by == RelayAccountDeletion.deletedReason {
+            return name
         } else if by == TransportFollowerPolicy.lapseReason {
             guard subscriptionEnded else { return name }
             who = "your subscription ended"

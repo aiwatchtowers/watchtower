@@ -77,15 +77,16 @@ struct RelayCardModel: Equatable {
     /// `unconfirmedPurchase` (`center.unconfirmed != nil`) replaces the card of `.free` and `.unknown`: the other
     /// phases have their own answer. `deletion` (#3349, D1–D8): a waiting, refused or not-started deletion puts its line
     /// and **Try Again** over the phase's; a finished one with no identity since is a free phone's card with the result,
-    /// and **Manage Subscription** while StoreKit still reports a subscription (`subscriptionActive`). `hasIdentity`: the
-    /// phone holds a relay account, so the delete row shows.
+    /// and **Manage Subscription** unless StoreKit definitely reports none (`subscription` `.inactive`; `.unknown` for a
+    /// timed-out or not yet finished read). `hasIdentity`: the phone holds a relay account, so the
+    /// delete row shows.
     init?(
         availability: RelayAvailability,
         phase: RelayAccountCenter.Phase,
         unconfirmedPurchase: Bool,
         deletion: RelayAccountDeletion.State = .idle,
         hasIdentity: Bool = false,
-        subscriptionActive: Bool = false
+        subscription: StoreKitSubscription = .inactive
     ) {
         guard case .available = availability else { return nil }
         var line: String?
@@ -127,7 +128,7 @@ struct RelayCardModel: Equatable {
             actionTitle = Self.restore
         }
         var face = Face(rows: cardRows, line: line, lineTone: lineTone, action: action, actionTitle: actionTitle)
-        Self.overlay(deletion, hasIdentity: hasIdentity, subscriptionActive: subscriptionActive, on: &face)
+        Self.overlay(deletion, hasIdentity: hasIdentity, subscription: subscription, on: &face)
         (cardRows, line, lineTone, action, actionTitle) = (face.rows, face.line, face.lineTone, face.action, face.actionTitle)
         rows = cardRows
         self.line = line
@@ -163,16 +164,18 @@ struct RelayCardModel: Equatable {
     private static func overlay(
         _ deletion: RelayAccountDeletion.State,
         hasIdentity: Bool,
-        subscriptionActive: Bool,
+        subscription: StoreKitSubscription,
         on face: inout Face
     ) {
         switch deletion {
         case let .deleted(untold) where !hasIdentity:
+            // Only StoreKit's definite none drops Manage Subscription; the line claims an active one only when it says so.
+            let manages = subscription != .inactive
             face.rows = [Row(title: relayTitle, value: notSubscribed)]
-            face.line = RelayAccountDeletionCopy.deletedLine(untold: untold, subscriptionActive: subscriptionActive)
+            face.line = RelayAccountDeletionCopy.deletedLine(untold: untold, subscriptionActive: subscription == .active)
             face.lineTone = .secondary
-            face.action = subscriptionActive ? .manageSubscription : .openSubscription
-            face.actionTitle = subscriptionActive ? RelayAccountDeletionCopy.manageSubscription : nil
+            face.action = manages ? .manageSubscription : .openSubscription
+            face.actionTitle = manages ? RelayAccountDeletionCopy.manageSubscription : nil
         case .waiting:
             (face.line, face.lineTone) = (RelayAccountDeletionCopy.waiting, .secondary)
             (face.action, face.actionTitle) = (.retryDeletion, RelayAccountDeletionCopy.tryAgain)

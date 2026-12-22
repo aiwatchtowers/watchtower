@@ -33,6 +33,13 @@ final class FakeLapseTarget: RelayLapseTarget {
         slotLosses += 1
     }
 
+    /// Each `markMovedByDeletion` time, with the lapses and slot losses before it (#3349).
+    private(set) var marks: [(at: Date, lapses: Int, slotLosses: Int)] = []
+
+    func markMovedByDeletion(at: Date) {
+        marks.append((at, lapses, slotLosses))
+    }
+
     /// Every answered account read the center told this target of (relay client Phase 5, Task 17).
     private(set) var answers: [(paying: Bool, macs: [String])] = []
 

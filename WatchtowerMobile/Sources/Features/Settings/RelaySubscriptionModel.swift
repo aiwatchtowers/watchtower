@@ -291,8 +291,7 @@ enum RelaySubscriptionPress {
         case .retry:
             return Task { await center?.recheck() }
         case .restore:
-            deletion?.dismissDeleted()
-            return restore(center: center, open: open)
+            return restore(center: center, deletion: deletion, open: open)
         case .deleteAccount:
             confirmDeletion()
             return nil
@@ -305,10 +304,22 @@ enum RelaySubscriptionPress {
         }
     }
 
+    /// Every Buy and Restore asks first (#3349): false while a deletion runs or waits (`RelayCardModel.buysBlocked`), as a
+    /// purchase then would make the account the deletion's retry deletes; otherwise a finished deletion's Deleted message
+    /// ends (`dismissDeleted`) and the press goes on.
+    static func mayBuy(_ deletion: RelayAccountDeletion?) -> Bool {
+        guard let deletion else { return true }
+        guard !RelayCardModel.buysBlocked(deletion.state) else { return false }
+        deletion.dismissDeleted()
+        return true
+    }
+
     /// The restore starts and the screen opens at once, so its S44 and then its result show there. The product's load goes
-    /// first: the restore takes over the state and the load only keeps the price, which S45 and S57 sell with.
+    /// first: the restore takes over the state and the load only keeps the price, which S45 and S57 sell with. nil, with
+    /// nothing started or opened, while `deletion` blocks it (`mayBuy`).
     @discardableResult
-    static func restore(center: RelayAccountCenter?, open: () -> Void) -> Task<Void, Never> {
+    static func restore(center: RelayAccountCenter?, deletion: RelayAccountDeletion? = nil, open: () -> Void) -> Task<Void, Never>? {
+        guard mayBuy(deletion) else { return nil }
         let load = Task { await center?.loadProduct() }
         let restore = Task { await center?.restore() }
         open()

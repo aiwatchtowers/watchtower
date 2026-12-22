@@ -5,10 +5,10 @@ import WatchtowerSync
 import XCTest
 @testable import WatchtowerMobile
 
-/// D1–D8: the Relay card's Delete Relay Account row, its confirmation and each answer, for the by-eye comparison with
+/// D1–D9: the Relay card's Delete Relay Account row, its confirmation and each answer, for the by-eye comparison with
 /// `docs/design/mockups/relay-account-deletion/` (#3349). Part of `SHOTS_ONLY=relay-phase4`. Work Mac is linked over
-/// iCloud, Home Mac over Relay alone. D4 and D7 run over a deletion whose wipe ran, so Work Mac's lapse line says the
-/// account was deleted.
+/// iCloud, Home Mac over Relay alone. D4 and D7 run over a deletion whose wipe ran and moved Work Mac, so its line says
+/// the account was deleted. D9 is onboarding Welcome after a deletion that unlinked the last Mac.
 extension ScreenshotTourTests {
     func captureDeletion(
         host: ScreenshotHost,
@@ -34,11 +34,11 @@ extension ScreenshotTourTests {
             _ phase: RelayAccountCenter.Phase,
             _ state: RelayAccountDeletion.State,
             identity: Bool = true,
-            active: Bool = false
+            subscription: StoreKitSubscription = .inactive
         ) throws -> RelayCardModel {
             try XCTUnwrap(RelayCardModel(
                 availability: .available(origin), phase: phase, unconfirmedPurchase: false, deletion: state,
-                hasIdentity: identity, subscriptionActive: active
+                hasIdentity: identity, subscription: subscription
             ))
         }
         var home = macLink("d-home", "Home Mac")
@@ -49,7 +49,7 @@ extension ScreenshotTourTests {
         let bothMacs = try macsLinking([work, home], now: now)
         let workOnly = try macsLinking([work], now: now)
         var workAfter = work
-        workAfter.switchedBy = TransportFollowerPolicy.lapseReason
+        workAfter.switchedBy = RelayAccountDeletion.deletedReason
         workAfter.switchedAt = at.addingTimeInterval(120)
         let afterDeletion = try macsLinking([workAfter], now: now)
         let paying = RelayAccountCenter.Phase.paying(grace: false, macs: ["d-home"])
@@ -73,22 +73,38 @@ extension ScreenshotTourTests {
         )
 
         let wiped = try makeDefaults()
+        wiped.set(at.addingTimeInterval(120), forKey: RelayAccountDeletion.accountDeletedAtKey)
         wiped.set(true, forKey: RelayAccountDeletion.accountDeletedKey)
         env.relayDeletion = RelayAccountDeletion(
             link: RelayAccountLink(hasIdentity: { false }, account: { nil }, events: { nil }), towers: FakeDeletionTowers([]),
             defaults: wiped
         )
         defer { env.relayDeletion = nil }
-        let deleted = try card(.free(ended: false), .deleted(untold: []), identity: false, active: true)
+        let deleted = try card(.free(ended: false), .deleted(untold: []), identity: false, subscription: .active)
         try await shot(
             "D4", "relay-delete-deleted", "bare stack, the deletion confirmed",
             NavigationStack { MacsView(card: deleted) }.environment(afterDeletion)
         )
-        let untold = try card(.free(ended: false), .deleted(untold: ["Home Mac"]), identity: false, active: true)
+        let untold = try card(.free(ended: false), .deleted(untold: ["Home Mac"]), identity: false, subscription: .active)
         try await shot(
             "D7", "relay-delete-deleted-untold", "bare stack, the deletion confirmed, Home Mac not told",
             NavigationStack { MacsView(card: untold) }.environment(afterDeletion)
         )
+        rows.append(try await captureDeletionOnboarding(host: host, origin: origin, now: now))
         return rows
+    }
+
+    /// D9: onboarding Welcome after a deletion that unlinked the last Mac (Home Mac not told), StoreKit's answer unknown.
+    private func captureDeletionOnboarding(host: ScreenshotHost, origin: RelayOrigin, now: Date) async throws -> ScreenshotHost.IndexRow {
+        let card = try XCTUnwrap(RelayCardModel(
+            availability: .available(origin), phase: .free(ended: false), unconfirmedPurchase: false,
+            deletion: .deleted(untold: ["Home Mac"]), hasIdentity: false, subscription: .unknown
+        ))
+        let view = WelcomeView(card: card).environment(try macsLinking([], now: now))
+        try await host.captureThree("D9-relay-delete-deleted-onboarding", view, narrowScroll: Self.toTheEnd)
+        return ScreenshotHost.IndexRow(
+            number: "D9", view: "WelcomeView", source: "Features/Onboarding/WelcomeView.swift",
+            reached: "Welcome, the deletion unlinked the last Mac, StoreKit's answer unknown, light/dark/narrow"
+        )
     }
 }

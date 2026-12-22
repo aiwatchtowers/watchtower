@@ -156,12 +156,12 @@ final class RelayCardModelTests: XCTestCase {
         _ phase: RelayAccountCenter.Phase,
         _ deletion: RelayAccountDeletion.State,
         identity: Bool = true,
-        subscriptionActive: Bool = false,
+        subscription: StoreKitSubscription = .inactive,
         unconfirmed: Bool = false
     ) throws -> RelayCardModel {
         try XCTUnwrap(RelayCardModel(
             availability: try available(), phase: phase, unconfirmedPurchase: unconfirmed, deletion: deletion,
-            hasIdentity: identity, subscriptionActive: subscriptionActive
+            hasIdentity: identity, subscription: subscription
         ))
     }
 
@@ -251,13 +251,13 @@ final class RelayCardModelTests: XCTestCase {
             XCTAssertEqual(plain.cardAction, .openSubscription)
             XCTAssertNil(plain.deleteRow)
 
-            let billed = try deletionCard(phase, .deleted(untold: []), identity: false, subscriptionActive: true)
+            let billed = try deletionCard(phase, .deleted(untold: []), identity: false, subscription: .active)
             XCTAssertEqual(billed.line, "Relay account deleted. Your Apple subscription is still active.")
             XCTAssertEqual(billed.action, .manageSubscription)
             XCTAssertEqual(billed.actionTitle, "Manage Subscription")
             XCTAssertNil(billed.cardAction)
         }
-        let untold = try deletionCard(.free(ended: false), .deleted(untold: ["Home Mac"]), identity: false, subscriptionActive: true)
+        let untold = try deletionCard(.free(ended: false), .deleted(untold: ["Home Mac"]), identity: false, subscription: .active)
         XCTAssertEqual(
             untold.line,
             "Relay account deleted. Home Mac wasn't told — remove this iPhone in Watchtower on that Mac. "
@@ -269,6 +269,19 @@ final class RelayCardModelTests: XCTestCase {
             "Relay account deleted. Home Mac wasn't told — remove this iPhone in Watchtower on that Mac. "
                 + "Lab Mac wasn't told — remove this iPhone in Watchtower on that Mac."
         )
+    }
+
+    /// StoreKit gave no answer in time (or none yet): the Deleted card still offers **Manage Subscription**, with no
+    /// claim that the subscription is active; only StoreKit's definite none leaves the plain card (#3349).
+    func testAnUnknownSubscriptionStillOffersManageSubscription() throws {
+        let unknown = try deletionCard(.free(ended: false), .deleted(untold: []), identity: false, subscription: .unknown)
+        XCTAssertEqual(unknown.line, "Relay account deleted.")
+        XCTAssertEqual(unknown.action, .manageSubscription)
+        XCTAssertEqual(unknown.actionTitle, "Manage Subscription")
+        XCTAssertNil(unknown.cardAction)
+        let none = try deletionCard(.free(ended: false), .deleted(untold: []), identity: false, subscription: .inactive)
+        XCTAssertEqual(none.action, .openSubscription)
+        XCTAssertNil(none.actionTitle)
     }
 
     /// A later Buy or Restore made a new account: its own card, with its own delete row.

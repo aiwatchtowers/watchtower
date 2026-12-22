@@ -77,8 +77,12 @@ final class FakeDeletionTowers: RelayDeletionTowers {
         lapseWaiter = nil
     }
 
-    func lapseICloudMacs() async {
+    /// The wipe's time of each `lapseICloudMacs`.
+    private(set) var lapsedAt: [Date] = []
+
+    func lapseICloudMacs(at: Date) async {
         lapses += 1
+        lapsedAt.append(at)
         if parksLapse {
             lapseParked = true
             await withCheckedContinuation { lapseWaiter = $0 }
@@ -157,6 +161,9 @@ final class RelayAccountDeletionTests: XCTestCase {
         XCTAssertEqual(towers.unlinked.sorted(), [studio.relayID, work.relayID])
         XCTAssertTrue(towers.freed.isEmpty, "a deleted account frees its slots itself")
         XCTAssertEqual(towers.lapses, 1)
+        let at = try XCTUnwrap(bed.defaults.object(forKey: RelayAccountDeletion.accountDeletedAtKey) as? Date)
+        XCTAssertEqual(towers.lapsedAt, [at], "the moved Macs are stamped with the wipe's time")
+        XCTAssertEqual(deletion.accountDeletedAt, at)
         XCTAssertEqual(towers.pendingDrops, 1)
         XCTAssertEqual(towers.linkDrops, 1, "the links still finishing go too")
         XCTAssertEqual(bed.defaults.stringArray(forKey: RelayAccountDeletion.untoldKey), [])
@@ -455,6 +462,30 @@ final class RelayAccountDeletionTests: XCTestCase {
         deletion.dismissDeleted()
         XCTAssertEqual(deletion.state, .idle)
         XCTAssertEqual(relaunch().makeDeletion(towers: towers).state, .idle)
+    }
+
+    /// Leaving the card's screen ends the Deleted message only once the Deleted card itself was on screen (E5): a card
+    /// shown before the deletion ended, or never shown, keeps it; a relaunch needs it seen again.
+    func testLeavingEndsTheDeletedMessageOnlyOnceTheDeletedCardWasSeen() async throws {
+        towers.delivers = []
+        let deletion = bed.makeDeletion(towers: towers)
+        deletion.deletedCardShown()
+        await deletion.start()
+        XCTAssertEqual(deletion.state, .deleted(untold: ["Work Mac", "Studio Mac"]))
+
+        deletion.cardScreenLeft()
+        XCTAssertEqual(deletion.state, .deleted(untold: ["Work Mac", "Studio Mac"]), "never on screen while Deleted")
+
+        deletion.deletedCardShown()
+        let next = relaunch().makeDeletion(towers: towers)
+        next.cardScreenLeft()
+        XCTAssertEqual(next.state, .deleted(untold: ["Work Mac", "Studio Mac"]), "seen in another process")
+
+        next.deletedCardShown()
+        next.cardScreenLeft()
+        XCTAssertEqual(next.state, .idle)
+        XCTAssertNil(bed.defaults.stringArray(forKey: RelayAccountDeletion.untoldKey))
+        XCTAssertFalse(next.deletedSeen)
     }
 
     /// A repeated wipe (another `ACCOUNT_DELETED`) adds its names to the line still shown, once each.

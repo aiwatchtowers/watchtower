@@ -17,12 +17,23 @@ protocol RelayLapseTarget: AnyObject {
     /// Every answered account read, before anything else acts on it (relay client Phase 5, Task 17): a link the relay
     /// refuses clears its term's mark or sets its cause by what the read shows.
     @MainActor func relayAccountAnswered(paying: Bool, macs: [String]) async
+    /// The relay account deletion's wipe moves this Mac off the relay (#3349): its link on the row takes
+    /// `RelayAccountDeletion.deletedReason` and `at` as who switched it and when, before the move, which keeps them (a
+    /// lost slot's move names nobody). A link not on the relay is left alone.
+    @MainActor func markMovedByDeletion(at: Date)
 }
 
 extension HubSession: RelayLapseTarget {
     var isOnRelay: Bool {
         if case .hostedRelay = route { return true }
         return false
+    }
+
+    func markMovedByDeletion(at: Date) {
+        guard var link = linkOnRow?(), link.transport == .relay else { return }
+        link.switchedBy = RelayAccountDeletion.deletedReason
+        link.switchedAt = at
+        _ = writeLinkOnRow?(link)
     }
 }
 
@@ -746,6 +757,7 @@ final class RelayAccountCenter {
         } else if state.paying {
             phase = .paying(grace: state.entitlement == .grace, macs: state.macs)
             defaults.removeObject(forKey: RelayAccountDeletion.accountDeletedKey)
+            defaults.removeObject(forKey: RelayAccountDeletion.accountDeletedAtKey)
             write(.holds)
             markPaying()
             answered(generation: generation)

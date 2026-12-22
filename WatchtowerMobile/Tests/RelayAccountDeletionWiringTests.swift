@@ -156,4 +156,55 @@ final class RelayAccountDeletionWiringTests: XCTestCase {
         await model.retryFarewells()
         XCTAssertTrue(log.events.contains("resend \(hubID)"))
     }
+
+    // MARK: - W6 fix round 1
+
+    /// The wipe stamps the tower it moves off the relay as the deletion's move, at the wipe's time, and the route line
+    /// reads it; a lapse move on another tower from before the wipe keeps its own reason (E3).
+    func testAWipesMoveSaysTheAccountWasDeletedOnTheTowerItMoved() async throws {
+        let (bed, deletion) = try await wired()
+        let before = Date()
+        await deletion.accountWasDeleted()
+        XCTAssertTrue(wiped(deletion), "\(deletion.state)")
+        let deletedAt = try XCTUnwrap(deletion.accountDeletedAt)
+        XCTAssertGreaterThanOrEqual(deletedAt, before)
+
+        let moved = try XCTUnwrap(bed.row())
+        XCTAssertEqual(moved.link.transport, .cloudKit)
+        XCTAssertEqual(moved.link.switchedBy, RelayAccountDeletion.deletedReason)
+        XCTAssertEqual(moved.link.switchedAt, deletedAt)
+
+        var other = LinkRecord(
+            hubID: "5D0D1000-0000-4000-8000-000000000007", macName: "Home Mac", scope: .private, ownerName: "",
+            userRecordName: "_owner-acme", nonce: "n-home", dataShareURL: nil, relayShareURL: nil, deviceID: moved.link.deviceID,
+            linkedAt: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        other.switchedBy = TransportFollowerPolicy.lapseReason
+        other.switchedAt = deletedAt.addingTimeInterval(-3_600)
+        let earlier = HubRow(
+            link: other, flavor: nil, sortOrder: 1, state: .linked, grantMissingSince: nil, lastHeartbeatAt: nil,
+            linkedOn: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        let lines = bed.root.env.hubListItems([moved, earlier], now: Date()).map(\.transportLine)
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertTrue(lines[0]?.hasPrefix("iCloud · your Relay account was deleted") == true, "\(lines)")
+        XCTAssertFalse(lines[1]?.contains("deleted") == true, "\(lines)")
+    }
+
+    /// A Mac paired over a Relay slot whose iCloud route only its owner's Apple ID opens, with the phone on another
+    /// account, has nowhere to go: the confirmation lists it as unlinked, and the wipe unlinks it and names it untold
+    /// when it got no word (E4).
+    func testAMacTheFollowerWouldLeaveBehindIsListedAndWipedAsUnlinked() async throws {
+        let bed = try await Bed.make(self, on: .relay, relayLinkOwner: "_owner-lab")
+        bed.root.wireRelayAccount { FakeSubscriptionStore() }
+        let deletion = try XCTUnwrap(bed.root.env.relayDeletion)
+
+        let macs = await deletion.confirmationMacs()
+        XCTAssertEqual(macs.unlinked, ["Work Mac"])
+        XCTAssertEqual(macs.onICloud, [])
+
+        await deletion.accountWasDeleted()
+        XCTAssertEqual(deletion.state, .deleted(untold: ["Work Mac"]))
+        XCTAssertNil(try bed.row(), "unlinked, not lapsed")
+    }
 }

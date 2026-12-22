@@ -12,11 +12,11 @@ struct RelayDeletionMac: Equatable, Sendable {
 
 /// The Macs' side, implemented over LinkHost and LinkingViewModel.
 @MainActor protocol RelayDeletionTowers: AnyObject {
-    /// The Macs linked over the relay alone: on a relay route with no iCloud route.
-    func relayOnlyMacs() -> [RelayDeletionMac]
+    /// The Macs linked over the relay alone: on a relay route with no iCloud route this phone's iCloud account opens.
+    func relayOnlyMacs() async -> [RelayDeletionMac]
     /// The names of the Macs with an iCloud route (some of them on the relay now). The relay knows them by no id the
     /// deletion uses: they are never told, never unlinked, they lapse.
-    func iCloudMacs() -> [String]
+    func iCloudMacs() async -> [String]
     /// The Mac's farewell, kept until it is out; true only when the relay saved it.
     func sendFarewell(_ mac: RelayDeletionMac) async -> Bool
     /// The Mac's kept farewell goes unsent.
@@ -24,9 +24,10 @@ struct RelayDeletionMac: Equatable, Sendable {
     /// The Mac's local link goes, with no farewell; `freeSlot` also frees its slot the way an unlink does: the
     /// farewell's read pause (the removal kept first), then `remove_slot`, kept on failure.
     func unlink(_ mac: RelayDeletionMac, freeSlot: Bool) async
-    /// Every Mac on the relay over an iCloud route goes back to iCloud: `lapseRelay` asks the Mac, and the saved
-    /// route moves to iCloud at once (`relaySlotLost`).
-    func lapseICloudMacs() async
+    /// Every Mac on the relay over an iCloud route goes back to iCloud: its link is stamped as moved by the deletion at
+    /// `at` (`markMovedByDeletion`), `lapseRelay` asks the Mac, and the saved route moves to iCloud at once
+    /// (`relaySlotLost`).
+    func lapseICloudMacs(at: Date) async
     /// The confirmed Relay links still finishing (`LinkStore.promoted`) stop and go, with no farewell and no slot
     /// freed: nothing resumes them into a new account.
     func dropLinksInProgress() async
@@ -60,6 +61,12 @@ final class RelayAccountDeletion {
     /// Set by the wipe; cleared by the first paying answer of a later account (`RelayAccountCenter`). Read off the main
     /// actor too: the relay session makes no new key unasked while it is set (`SharedRelaySession`).
     nonisolated static let accountDeletedKey = "relay.accountDeleted"
+    /// The wipe's time, written and cleared with `accountDeletedKey`: a Mac's lapse move at or after it answers the
+    /// deletion (`MacsModel.movedByDeletion`).
+    static let accountDeletedAtKey = "relay.accountDeletedAt"
+    /// The `switchedBy` the wipe stamps on each tower it moves off the relay, with the wipe's time (D4): the route line
+    /// says the account was deleted for that tower only. A later move (the Mac's own, another phone's) replaces it.
+    nonisolated static let deletedReason = "relay-account-deleted"
     /// The origin of the relay that confirmed the deletion while its marker could not be read (a locked Keychain): the
     /// next `resume()` on that relay wipes, marker or not, with no new call. A build on another relay drops it and wipes
     /// nothing, as with the marker's origin. Cleared by the wipe.
@@ -121,17 +128,37 @@ final class RelayAccountDeletion {
         await run { await self.wipeAfterDeleted() }
     }
 
-    /// The wipe ran here and no later account paid (`accountDeletedKey`): a lapse move reads "your Relay account was
-    /// deleted" (D4).
-    var accountDeleted: Bool { defaults.bool(forKey: Self.accountDeletedKey) }
+    /// When the wipe ran here, while no later account paid (`accountDeletedKey`); nil otherwise. A move it made reads
+    /// "your Relay account was deleted" (D4, `MacsModel.movedByDeletion`). The time is written first; a flag with
+    /// none reads as the earliest time, every lapse move then the deletion's.
+    var accountDeletedAt: Date? {
+        guard defaults.bool(forKey: Self.accountDeletedKey) else { return nil }
+        return defaults.object(forKey: Self.accountDeletedAtKey) as? Date ?? .distantPast
+    }
 
     /// The confirmation's Macs (D2), by name: the ones on the relay alone are unlinked, the ones with iCloud stay.
-    func confirmationMacs() -> (unlinked: [String], onICloud: [String]) {
-        (towers.relayOnlyMacs().map(\.name), towers.iCloudMacs())
+    func confirmationMacs() async -> (unlinked: [String], onICloud: [String]) {
+        (await towers.relayOnlyMacs().map(\.name), await towers.iCloudMacs())
+    }
+
+    /// The Deleted card itself was on screen in this process (E5); a relaunch shows it again until it is seen.
+    @ObservationIgnored private(set) var deletedSeen = false
+
+    /// The card is on screen: a Deleted state now counts as seen (`cardScreenLeft`).
+    func deletedCardShown() {
+        if case .deleted = state { deletedSeen = true }
+    }
+
+    /// The owner left the screen the card is on (not a push from it): a Deleted message seen there ends. One never on
+    /// screen (the card scrolled out of sight, another screen) stays.
+    func cardScreenLeft() {
+        guard deletedSeen else { return }
+        dismissDeleted()
     }
 
     /// The card was seen and left, or Buy or Restore was pressed.
     func dismissDeleted() {
+        deletedSeen = false
         defaults.removeObject(forKey: Self.untoldKey)
         if case .deleted = state { state = .idle }
     }
@@ -297,7 +324,7 @@ final class RelayAccountDeletion {
     /// it lands (a kill before that write counts as not told). Returns the marker as stored.
     private func tellMacs(_ start: RelayDeletionMarker) async -> RelayDeletionMarker {
         var marker = start
-        let owed = towers.relayOnlyMacs().filter { !start.toldMacs.contains($0.relayID) }
+        let owed = await towers.relayOnlyMacs().filter { !start.toldMacs.contains($0.relayID) }
         guard !owed.isEmpty else { return marker }
         let towers = towers
         await withTaskGroup(of: (String, Bool).self) { group in
@@ -399,7 +426,7 @@ final class RelayAccountDeletion {
     /// Step 4's Refused: the untold Macs' kept farewells go first (nothing may send them once the marker is gone), then
     /// the marker, then each told Mac is unlinked and its slot freed.
     private func refuse(_ marker: RelayDeletionMarker) async {
-        let macs = towers.relayOnlyMacs()
+        let macs = await towers.relayOnlyMacs()
         let told = macs.filter { marker.toldMacs.contains($0.relayID) }
         for mac in macs where !marker.toldMacs.contains(mac.relayID) {
             towers.dropFarewell(mac)
@@ -447,7 +474,7 @@ final class RelayAccountDeletion {
     /// next foreground finishes it.
     private func wipe(marker: RelayDeletionMarker?) async {
         center?.accountWipeBegan()
-        let macs = towers.relayOnlyMacs()
+        let macs = await towers.relayOnlyMacs()
         let told = Set(marker?.toldMacs ?? [])
         // Each untold Mac once: within this wipe by relay id, so two Macs of one name are two names. Only names are
         // saved (spec §4.2 step 5, no ids), so a repeated wipe matches by name: each saved name stands for one Mac of
@@ -463,11 +490,13 @@ final class RelayAccountDeletion {
             }
         }
         defaults.set(names, forKey: Self.untoldKey)
+        let at = now()
+        defaults.set(at, forKey: Self.accountDeletedAtKey)
         defaults.set(true, forKey: Self.accountDeletedKey)
         for mac in macs {
             await towers.unlink(mac, freeSlot: false)
         }
-        await towers.lapseICloudMacs()
+        await towers.lapseICloudMacs(at: at)
         defaults.removeObject(forKey: RelayAccountCenter.wasPayingKey)
         defaults.set(false, forKey: RelayAccountCenter.holdsSubscriptionKey)
         defaults.removeObject(forKey: Self.refusedKey)

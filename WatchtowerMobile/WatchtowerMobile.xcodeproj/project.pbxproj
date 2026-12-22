@@ -322,6 +322,7 @@
 		9C610711EE9CC1868303C95B /* RecordingsListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9493F3FE3EDF5AADD9EE4298 /* RecordingsListView.swift */; };
 		9CFADFF306242E96A50A2144 /* FileProtection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 030693C1BC5C1FF96BA914A7 /* FileProtection.swift */; };
 		9CFE3AB3216DB4B209C3223E /* LatencyDiagnosticsModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD28369A2BBD9321119FC85E /* LatencyDiagnosticsModelTests.swift */; };
+		9D2761FD50CFABD0C70C35F8 /* RelayAccountCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2E74ACBCBF27E7FEACED064 /* RelayAccountCard.swift */; };
 		9D354B3D6942E0AD14E45ACE /* WorkchatWiringTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14A19B11833D779D2BDA2BE0 /* WorkchatWiringTests.swift */; };
 		9D8B8940EB3B69B1B03F6335 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 6C3E438CAF4935002C6DAC61 /* PrivacyInfo.xcprivacy */; };
 		9DB9E7FF799F88B24C683675 /* ChatArtifactWebRTCTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80E5D6B23496B65F60CFCFF5 /* ChatArtifactWebRTCTests.swift */; };
@@ -948,6 +949,7 @@
 		C01B4C876D06E65BC3480F36 /* ImageAddMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageAddMenu.swift; sourceTree = "<group>"; };
 		C1A17B38FC88C637F01D152D /* WorkchatStateCardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkchatStateCardTests.swift; sourceTree = "<group>"; };
 		C1DA1ED32DECE2F79E00BBEE /* LinkingViewModelTests+MailboxStamp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LinkingViewModelTests+MailboxStamp.swift"; sourceTree = "<group>"; };
+		C2E74ACBCBF27E7FEACED064 /* RelayAccountCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayAccountCard.swift; sourceTree = "<group>"; };
 		C3F9240000D56B30D4AB7332 /* NotifyContent.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = NotifyContent.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		C4EB554F40657D972317144D /* WorkchatAgents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkchatAgents.swift; sourceTree = "<group>"; };
 		C58E2A79D0EEE81E96775305 /* ReplicaFreshness.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReplicaFreshness.swift; sourceTree = "<group>"; };
@@ -1772,6 +1774,7 @@
 				CE8A630A5D409247C5E01A5C /* MacStatusRow.swift */,
 				ACB75AFB86CD8FA28BE4C1B3 /* MacsView.swift */,
 				800E401925AF17732AD9C8F1 /* MacTransportModel.swift */,
+				C2E74ACBCBF27E7FEACED064 /* RelayAccountCard.swift */,
 				D7F02C482610CF100E788CF1 /* RelayAccountDeletionCopy.swift */,
 				6C4A6293238CB4D4340AF5CE /* RelayCardModel.swift */,
 				088E57AE5536807B7F6BCB48 /* RelaySubscriptionModel.swift */,
@@ -2220,6 +2223,7 @@
 				6612C16C080C84633E82CA43 /* RecordingView.swift in Sources */,
 				63F458A70788063BE8CE64C1 /* RecordingsListModel.swift in Sources */,
 				9C610711EE9CC1868303C95B /* RecordingsListView.swift in Sources */,
+				9D2761FD50CFABD0C70C35F8 /* RelayAccountCard.swift in Sources */,
 				46A5780712E8154F7DC024D1 /* RelayAccountCenter.swift in Sources */,
 				69D4319277ED0E3616FB5572 /* RelayAccountDeletion.swift in Sources */,
 				976A84F20C7975350918F481 /* RelayAccountDeletionCopy.swift in Sources */,

@@ -1525,6 +1525,58 @@ final class SettingsWiringTests: XCTestCase {
 
     // MARK: - Delete Relay Account (#3349, spec §4.1)
 
+    /// Onboarding Welcome's card (E2): the Towers card while the phone holds a relay key (its Delete row), the Deleted
+    /// card with the untold names and **Manage Subscription** after a deletion that unlinked the last Mac (StoreKit's
+    /// answer still unknown), and no card for a phone with no key and no deletion.
+    func testWelcomeShowsTheRelayCardOnlyWithAnAccountOrADeletion() async throws {
+        let bed = AccountBed()
+        bed.boundToOrigin = true
+        try await bed.register()
+        let center = bed.makeCenter()
+        let deletion = bed.makeDeletion(towers: FakeDeletionTowers([]))
+        func card(subscription: StoreKitSubscription = .unknown) throws -> RelayCardModel? {
+            let hasIdentity = try bed.relay.hasIdentity()
+            return WelcomeView.relayCard(
+                MacsView.relayCard(
+                    availability: bed.relay.availability, center: center, deletion: deletion, hasIdentity: hasIdentity,
+                    subscription: subscription
+                ),
+                deletion: deletion.state, hasIdentity: hasIdentity
+            )
+        }
+        XCTAssertEqual(try card()?.deleteRow?.title, "Delete Relay Account")
+
+        let last = RelayDeletionMac(relayID: RelayTestMac(seed: 9).deviceID, name: "Work Mac")
+        let towers = FakeDeletionTowers([last])
+        towers.delivers = []
+        let lastMac = bed.makeDeletion(towers: towers)
+        await lastMac.start()
+        XCTAssertEqual(lastMac.state, .deleted(untold: ["Work Mac"]))
+        let deleted = try XCTUnwrap(WelcomeView.relayCard(
+            MacsView.relayCard(
+                availability: bed.relay.availability, center: center, deletion: lastMac, hasIdentity: false,
+                subscription: .unknown
+            ),
+            deletion: lastMac.state, hasIdentity: false
+        ))
+        XCTAssertEqual(deleted.line, "Relay account deleted. Work Mac wasn't told — remove this iPhone in Watchtower on that Mac.")
+        XCTAssertEqual(deleted.actionTitle, "Manage Subscription")
+        XCTAssertNil(deleted.deleteRow)
+
+        lastMac.dismissDeleted()
+        XCTAssertFalse(try bed.relay.hasIdentity())
+        XCTAssertNil(
+            WelcomeView.relayCard(
+                MacsView.relayCard(
+                    availability: bed.relay.availability, center: center, deletion: lastMac, hasIdentity: false,
+                    subscription: .unknown
+                ),
+                deletion: lastMac.state, hasIdentity: false
+            ),
+            "no key, no deletion: no card"
+        )
+    }
+
     /// The Towers card over the real deletion: the row while the phone holds a key and only a confirmation behind it,
     /// Waiting with **Try Again** on no answer, the press running the deletion again, then the free card with no row and
     /// **Manage Subscription** while StoreKit still reports a subscription.
@@ -1537,7 +1589,7 @@ final class SettingsWiringTests: XCTestCase {
         func card(active: Bool = false) throws -> RelayCardModel {
             try XCTUnwrap(MacsView.relayCard(
                 availability: bed.relay.availability, center: center, deletion: deletion,
-                hasIdentity: try bed.relay.hasIdentity(), subscriptionActive: active
+                hasIdentity: try bed.relay.hasIdentity(), subscription: active ? .active : .inactive
             ))
         }
         XCTAssertEqual(try card().deleteRow?.title, "Delete Relay Account")
@@ -1570,14 +1622,39 @@ final class SettingsWiringTests: XCTestCase {
         XCTAssertNil(bed.defaults.stringArray(forKey: RelayAccountDeletion.untoldKey))
     }
 
-    /// D4 across a relaunch: the wipe's flag names the deletion on the lapse row of a new process; the first paying answer
-    /// of a later account clears it, and that account's own lapse reads "your subscription ended" again.
+    /// The shared guard every Buy and Restore goes through (#3349): blocked while the deletion runs or waits, and a press
+    /// that may buy ends the Deleted message.
+    func testMayBuyBlocksWhileTheDeletionWaitsAndEndsTheDeletedMessage() async throws {
+        let bed = AccountBed()
+        bed.boundToOrigin = true
+        try await bed.register()
+        let center = bed.makeCenter()
+        let deletion = bed.makeDeletion(towers: FakeDeletionTowers([]))
+        XCTAssertTrue(RelaySubscriptionPress.mayBuy(nil))
+        XCTAssertTrue(RelaySubscriptionPress.mayBuy(deletion))
+        bed.fake.crash()
+        await deletion.start()
+        XCTAssertFalse(RelaySubscriptionPress.mayBuy(deletion))
+        var opened = 0
+        XCTAssertNil(RelaySubscriptionPress.card(.restore, center: center, deletion: deletion) { opened += 1 })
+        XCTAssertEqual(opened, 0)
+        XCTAssertEqual(deletion.state, .waiting)
+        bed.fake.restart()
+        await deletion.start()
+        XCTAssertTrue(RelaySubscriptionPress.mayBuy(deletion))
+        XCTAssertEqual(deletion.state, .idle)
+    }
+
+    /// D4 across a relaunch: the wipe's flag names the deletion on the row it moved (its stamp) in a new process; the
+    /// first paying answer of a later account clears it, and that account's own lapse move reads "your subscription
+    /// ended" again.
     func testTheRouteLineSaysTheAccountWasDeletedAcrossARelaunchUntilALaterAccountPaysAndLapses() async throws {
         let first = AccountBed()
         first.boundToOrigin = true
         try await first.register()
         await first.makeDeletion(towers: FakeDeletionTowers([])).start()
         XCTAssertTrue(first.defaults.bool(forKey: RelayAccountDeletion.accountDeletedKey))
+        XCTAssertNotNil(first.defaults.object(forKey: RelayAccountDeletion.accountDeletedAtKey))
 
         let bed = AccountBed(relaunching: first)
         bed.boundToOrigin = true
@@ -1586,11 +1663,14 @@ final class SettingsWiringTests: XCTestCase {
         env.relayAccount = center
         env.relayDeletion = bed.makeDeletion(towers: FakeDeletionTowers([]))
         var link = macLink(TestHub.acme, "Acme Mac")
-        link.switchedBy = TransportFollowerPolicy.lapseReason
-        let row = HubRow(
-            link: link, flavor: nil, sortOrder: 0, state: .linked, grantMissingSince: nil, lastHeartbeatAt: Date(), linkedOn: Date()
-        )
-        func line() -> String? { env.hubListItems([row], now: Date()).first?.transportLine }
+        link.switchedBy = RelayAccountDeletion.deletedReason
+        func line() -> String? {
+            let row = HubRow(
+                link: link, flavor: nil, sortOrder: 0, state: .linked, grantMissingSince: nil, lastHeartbeatAt: Date(),
+                linkedOn: Date()
+            )
+            return env.hubListItems([row], now: Date()).first?.transportLine
+        }
         XCTAssertEqual(line(), "iCloud · your Relay account was deleted")
 
         let token = try await bed.register()
@@ -1599,11 +1679,13 @@ final class SettingsWiringTests: XCTestCase {
         await center.recheck()
         guard case .paying = center.phase else { return XCTFail("\(center.phase)") }
         XCTAssertFalse(bed.defaults.bool(forKey: RelayAccountDeletion.accountDeletedKey))
+        XCTAssertNil(bed.defaults.object(forKey: RelayAccountDeletion.accountDeletedAtKey))
         XCTAssertEqual(line(), "iCloud", "a paying phone is told nothing")
 
         try await bed.fake.setEntitlement(accountID: account, state: "revoked", for: .seconds(86_400))
         await center.recheck()
         XCTAssertEqual(center.phase, .free(ended: true))
+        link.switchedBy = TransportFollowerPolicy.lapseReason
         XCTAssertEqual(line(), "iCloud · your subscription ended")
     }
 }
