@@ -262,11 +262,16 @@ func (s *holderScan) guardWorktrees() {
 			continue
 		}
 		s.guards[root] = "session “" + a.Title + "”"
-		if a.Title == "" {
-			s.guards[root] = fmt.Sprintf("session %d", id)
+		if blank(a.Title) {
+			s.guards[root] = fallbackTitle(id)
 		}
 	}
 }
+
+func blank(title string) bool { return strings.TrimSpace(title) == "" }
+
+// fallbackTitle names a session that has a row but no title.
+func fallbackTitle(id int64) string { return fmt.Sprintf("session %d", id) }
 
 // innermost is the deepest listed worktree path is in, zero = none. Linked
 // worktrees often lie inside the main checkout, so a path is in several.
@@ -356,9 +361,13 @@ func (s *holderScan) claimedOwner(value string) procOwner {
 }
 
 // sessionOwner is session id of this workspace; one without a row was
-// deleted, and nothing of it is kept.
+// deleted, and nothing of it is kept. Only that one has an empty title: the
+// app reads it as deleted.
 func (s *holderScan) sessionOwner(id int64) procOwner {
 	a, known := s.activity[id]
+	if known && blank(a.Title) {
+		a.Title = fallbackTitle(id)
+	}
 	switch {
 	case !known:
 		return procOwner{id: id}

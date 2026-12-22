@@ -711,3 +711,34 @@ func TestHoldersOfSet(t *testing.T) {
 		t.Errorf("owner = %v", owned)
 	}
 }
+
+// The app reads an empty title with a session id as a deleted session, so a
+// session that exists is never listed without a title.
+func TestHolderOfASessionWithABlankTitle(t *testing.T) {
+	for _, tc := range []struct {
+		name, title string
+		gone        bool
+		want        string
+	}{
+		{name: "empty", want: "session 9"},
+		{name: "spaces", title: "  ", want: "session 9"},
+		{name: "titled", title: "T", want: "T"},
+		{name: "deleted row", gone: true, want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, root := holderFixture(t)
+			const other = 9
+			f.addSession(SessionActivity{ID: other, WorkbenchID: testWorkbench, Title: tc.title, Finished: true})
+			id := int64(other)
+			if tc.gone {
+				id = 99 // a session host's run whose row was deleted
+			}
+			f.runs = []sessionhost.HostRun{{Pid: 1400, Row: id, Scope: testScope}}
+			f.procs.list = []Proc{hproc(1400, 1, "/opt/bin/claude", root)}
+
+			if h := f.holder(1400); h.SessionID != id || h.SessionTitle != tc.want {
+				t.Errorf("session %d titled %q, want %d titled %q", h.SessionID, h.SessionTitle, id, tc.want)
+			}
+		})
+	}
+}
