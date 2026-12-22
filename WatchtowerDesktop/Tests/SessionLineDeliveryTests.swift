@@ -604,6 +604,55 @@ final class SessionLineDeliveryTests: XCTestCase {
         XCTAssertEqual(dismissals, 11, "every point where the hint was up")
     }
 
+    /// Codex r4 #1 (PROJ-12): an answer pasted after all, its reply before
+    /// its `left_typed`: the answer's typed bar takes over the line's "press
+    /// Return". Once the owner dismisses that bar, or presses Return, the
+    /// line's late `left_typed` asks for no Return of its own.
+    func testATypedAnswerBarSpeaksForItsLineAfterDismissOrReturn() async throws {
+        let (s, vm, _) = try await nativeSession()
+        let host = processes[0].host
+        host.nativeFallsBack = true
+        host.defersLeftTyped = true
+        vm.lineDelivery.hasHookState = { _ in false }
+        let center: TerminalCenter = center
+        let ends: [(String, () -> Void)] = [
+            ("dismissed", { center.dismissClipboardHint(sessionID: s.id) }),
+            ("submitted", { center.ownerInput(s.id, [0x0D]) })
+        ]
+        for (name, end) in ends {
+            let result = await vm.lineDelivery.deliverLine(Self.answerLine, key: .ask(7), sessionID: s.id) { _ in }
+            XCTAssertEqual(result, .typed, name)
+            center.showAnswerHint(.typed, sessionID: s.id) // the asks drawer's bar for a typed answer
+            end()
+            XCTAssertNil(center.answerHints[s.id], name)
+            host.sendDeferredEvents()
+            XCTAssertFalse(center.pasteHints.contains(s.id), "\(name): no Return asked for again")
+        }
+    }
+
+    /// Codex r4 #2 (PROJ-12): a review line pasted after all whose
+    /// `left_typed` comes while an answer's clipboard bar is up shows no hint
+    /// then. The owner's Dismiss of that bar pastes nothing, so the line's
+    /// reply still asks for its Return.
+    func testDismissingAnotherBarIsNoPasteOverALineLeftTyped() async throws {
+        let (s, vm, _) = try await nativeSession()
+        let host = processes[0].host
+        host.nativeFallsBack = true
+        host.defersLeftTyped = true
+        vm.lineDelivery.hasHookState = { _ in false }
+        center.showAnswerHint(.copied, sessionID: s.id)
+        host.beforeTypedReply = { [weak self] in
+            host.sendDeferredEvent(.leftTyped)
+            XCTAssertFalse(self?.center.pasteHints.contains(s.id) ?? true, "the clipboard bar is up")
+            self?.center.dismissClipboardHint(sessionID: s.id)
+        }
+
+        let review = await vm.lineDelivery.deliverLine(Self.reviewLine, key: .review(3), sessionID: s.id) { _ in }
+
+        XCTAssertEqual(review, .typed)
+        XCTAssertTrue(center.pasteHints.contains(s.id), "the line sits unsubmitted: its reply asks for Return")
+    }
+
     private enum HintStep { case reply, pasted, leftTyped }
 
     private static let hintOrders: [[HintStep]] = [

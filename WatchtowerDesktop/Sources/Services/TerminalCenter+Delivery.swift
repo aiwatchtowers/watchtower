@@ -158,7 +158,7 @@ extension TerminalCenter {
     private func replaceBars(_ sessionID: Int64, native: Bool) {
         guard native else {
             clipboardHints.remove(sessionID)
-            dropPasteHint(sessionID)
+            dropPasteHint(sessionID) // a bar cleared, nothing pasted yet: its `pasted` event follows
             answerHints[sessionID] = nil
             return
         }
@@ -178,7 +178,8 @@ extension TerminalCenter {
     /// connection, so it shows the hint unless the owner dismissed it or the
     /// event stream went past the line: a paste after its `left_typed` (the
     /// host sends a line's own `pasted` before that) is a later line's, and
-    /// has the last word (`LineEvent.pastedOver`). `own` is the delivery's
+    /// has the last word (`LineEvent.pastedOver`), or the owner's dismissal
+    /// (`PasteHint.isFinal`) does. `own` is the delivery's
     /// entry read before the reply applied it (nil: the prompt was cleared
     /// meanwhile).
     private func nativeLineReplied(
@@ -189,18 +190,21 @@ extension TerminalCenter {
         case .typed?, .copied?: answerHints[sessionID] = nil
         case .held?, .stillHeld?, .queued?, nil: break
         }
-        guard let own, own.event != .pastedOver else { return }
+        // `own`, not the entry: the reply drops an entry its event applied, and
+        // with it the owner's dismissal of the hint that event showed.
+        guard let own, own.event != .pastedOver, !own.hint.isFinal else { return }
         showPasteHint(sessionID, for: id)
     }
 
     /// Shows the paste hint ("press Return") for line `id`: the app's own
     /// (`ownLines`), another client's, or nil from a host before the id.
     /// Never over an ask's answer bar (`answerHints`), never again for an
-    /// own line whose hint the owner dismissed (`PasteHint.dismissed`).
+    /// own line whose hint the owner dismissed or an answer's typed bar took
+    /// over (`PasteHint.isFinal`).
     private func showPasteHint(_ sessionID: Int64, for id: String?) {
         guard answerHints[sessionID] == nil else { return }
         if let id, let own = ownLines[id] {
-            guard own.hint != .dismissed else { return }
+            guard !own.hint.isFinal else { return }
             ownLines[id]?.hint = .shown
         }
         pasteHints.insert(sessionID)
@@ -208,13 +212,17 @@ extension TerminalCenter {
 
     /// The session's paste hint goes without the owner (a paste, the next
     /// delivery, an answer's bar): an own line's shown hint is only cleared,
-    /// so its `left_typed` event, or its reply, may show it again. A line
-    /// whose `left_typed` came already is past: its reply shows nothing.
-    func clearPasteHint(_ sessionID: Int64) {
+    /// so its `left_typed` event, or its reply, may show it again. Only a
+    /// paste (`pasted`: a `pasted` event, the app's own paste) moves the
+    /// paste order on: a line whose `left_typed` came already is then past,
+    /// and its reply shows nothing. A bar cleared with nothing pasted (the
+    /// next delivery before its paste, an answer's bar, the owner's Dismiss
+    /// of another bar) leaves the order alone.
+    func clearPasteHint(_ sessionID: Int64, pasted: Bool) {
         pasteHints.remove(sessionID)
         for (id, own) in ownLines where own.sessionID == sessionID {
             if own.hint == .shown { ownLines[id]?.hint = .cleared }
-            if own.event == .leftTyped { ownLines[id]?.event = .pastedOver }
+            if pasted, own.event == .leftTyped { ownLines[id]?.event = .pastedOver }
         }
     }
 
@@ -270,7 +278,7 @@ extension TerminalCenter {
         switch event.kind {
         case .pasted:
             clipboardHints.remove(sessionID)
-            dropPasteHint(sessionID)
+            dropPasteHint(sessionID, pasted: true)
         case .leftTyped:
             if event.id == nil {
                 // A host before the id: no event will name the app's lines. A reply still to
@@ -334,8 +342,8 @@ extension TerminalCenter {
         answerHints[sessionID] = nil
     }
 
-    private func dropPasteHint(_ sessionID: Int64) {
-        clearPasteHint(sessionID)
+    private func dropPasteHint(_ sessionID: Int64, pasted: Bool = false) {
+        clearPasteHint(sessionID, pasted: pasted)
         sharedPrompts.remove(sessionID)
     }
 
@@ -373,13 +381,18 @@ extension TerminalCenter {
     }
 
     /// One own line's paste hint. `cleared` (a paste, the next delivery) is
-    /// not `dismissed` (the owner closed the bar): only the owner's dismissal
-    /// keeps the line's later reply or `left_typed` event from showing it.
+    /// not `dismissed` (the owner closed the bar) nor `answered` (an answer's
+    /// typed bar asks for the line's Return in its place, so its Dismiss or
+    /// the owner's Return is the line's too): only these two keep the line's
+    /// later reply or `left_typed` event from showing it.
     enum PasteHint: Equatable {
         case notShown
         case shown
         case cleared
         case dismissed
+        case answered
+
+        var isFinal: Bool { self == .dismissed || self == .answered }
     }
 
     /// The host left a line typed, or may have (`DraftModel.hostLeftTyped`), from its
@@ -408,10 +421,20 @@ extension TerminalCenter {
 
     /// An ask's answer line is waiting in or for a running session: its pane
     /// shows `hint` in place of the clipboard one. Never types anything.
+    /// A typed answer's bar asks for the Return of the line its reply left
+    /// typed, whose `left_typed` event has not come yet: that event then shows
+    /// no paste hint of its own, after the bar's Dismiss or the owner's
+    /// Return (`PasteHint.answered`).
     func showAnswerHint(_ hint: AnswerHint, sessionID: Int64) {
         guard states[sessionID] == .running else { return }
         clipboardHints.remove(sessionID)
-        clearPasteHint(sessionID)
+        clearPasteHint(sessionID, pasted: false)
+        if hint == .typed {
+            for (id, own) in ownLines where own.sessionID == sessionID && own.applied && own.event == .pending
+                && !own.hint.isFinal {
+                ownLines[id]?.hint = .answered
+            }
+        }
         answerHints[sessionID] = hint
     }
 

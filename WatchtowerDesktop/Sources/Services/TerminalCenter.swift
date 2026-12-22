@@ -628,13 +628,13 @@ final class TerminalCenter {
                                                       keepingFormatCharacters: keepingFormatCharacters) {
         case let .paste(bytes):
             clipboardHints.remove(sessionID)
-            clearPasteHint(sessionID)
+            clearPasteHint(sessionID, pasted: true)
             process.sendInput(bytes)
             drafts[sessionID, default: DraftModel()].appPasted(endingInBackslash: DraftModel.pasteEndsInBackslash(bytes))
             return .sent
         case let .clipboard(text):
             copyToClipboard(text)
-            clearPasteHint(sessionID)
+            clearPasteHint(sessionID, pasted: false)
             clipboardHints.insert(sessionID)
             return .copied
         }
