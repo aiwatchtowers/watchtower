@@ -200,6 +200,52 @@ final class StartNewSessionViaCLITests: XCTestCase {
                        [SessionHostAttachRequest(row: id, run: "run-\(id)")], "attached once to Go's run")
     }
 
+    /// A row another process's Go start wrote (an agent's start_session),
+    /// still Starting…: `starting_at` as Go's Begin stamps it.
+    private func goStartedRow(startingAt: String?) async throws -> TerminalSession {
+        let projectID = projectID
+        return try await pool.write { db in
+            let folder = try String.fetchOne(db, sql: "SELECT folder_path FROM projects WHERE id = ?", arguments: [projectID]) ?? ""
+            let row = try TerminalSessionQueries.create(db, .init(
+                projectID: projectID, kind: .claude, title: "sub", folderPath: folder,
+                claudeSessionID: UUID().uuidString.lowercased()
+            ))
+            try db.execute(sql: "UPDATE terminal_sessions SET starting_at = ? WHERE id = ?", arguments: [startingAt, row.id])
+            return row
+        }
+    }
+
+    /// #3471: opening a row another process's start is still placing never
+    /// launches it from the Desktop (that launched a second `claude` with the
+    /// same session id, no brief, in the bench folder): the pane waits
+    /// Starting… and attaches to the run that start launches.
+    func testOpeningARowAnotherStartIsPlacingOnlyAttaches() async throws {
+        let row = try await goStartedRow(startingAt: "2025-10-09T08:53:00Z") // 20 s before vm.now
+        var seen: [Bool] = [] // preparing, at each sleep of the wait
+        vm.goSessionStart = GoSessionStartWait(poll: .milliseconds(1), deadline: .seconds(5)) { [weak self] _ in
+            guard let self else { return }
+            if seen.isEmpty { launchRun(row: row.id) } // the other process's finish launches it
+            seen.append(vm.preparingSessions.contains(row.id))
+            await Task.yield()
+        }
+
+        await vm.open(row)
+
+        XCTAssertEqual(seen.first, true, "Starting… while the other start places it")
+        XCTAssertEqual(factoryCalls, 0, "no Swift process")
+        XCTAssertEqual(transports.reduce(0) { $0 + $1.sent(.launch).count }, 0, "no Launch from the Desktop")
+        let hosted = try XCTUnwrap(center.process(for: row.id) as? HostedTerminalSession)
+        await hosted.connecting?.value
+        let attaches = transports.flatMap { $0.sent(.attach) }
+        XCTAssertEqual(try attaches.map { try $0.decoded(SessionHostAttachRequest.self) },
+                       [SessionHostAttachRequest(row: row.id, run: "run-\(row.id)")], "attached to that start's run")
+        XCTAssertFalse(vm.preparingSessions.contains(row.id))
+        let launchGen = try await pool.read {
+            try Int.fetchOne($0, sql: "SELECT launch_gen FROM terminal_sessions WHERE id = ?", arguments: [row.id])
+        }
+        XCTAssertEqual(launchGen, 0, "the row was not touched for a launch")
+    }
+
     /// PROJ-17: a row deleted while Starting… never shows and never runs — the
     /// run Go launched for it meanwhile is stopped through the host.
     func testADeleteDuringPlacementNeverLaunches() async throws {

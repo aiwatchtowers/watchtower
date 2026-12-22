@@ -31,6 +31,14 @@ func (p *Port) Resume(ctx context.Context, sessionID int64) error {
 	return p.resume(ctx, sessionID, nil)
 }
 
+// ErrStillStarting is Resume's answer for a row a start is still placing
+// (Starting…, #3471): that start launches it; nothing was launched here.
+var ErrStillStarting = errors.New("the session is still starting: its start launches it")
+
+// ErrWakeStarting is Wake's ErrWakeSkipped for a row a start is still
+// placing: the message waits for the run that start brings up.
+var ErrWakeStarting = fmt.Errorf("%w: the session is still starting", ErrWakeSkipped)
+
 // ErrReopenBusy is Wake's answer when another open held the row's reopen
 // lock past the guard's LockWait: nothing was read or launched.
 var ErrReopenBusy = errors.New("another open of the session holds its reopen lock")
@@ -136,8 +144,12 @@ func (p *Port) resume(ctx context.Context, sessionID int64, g *WakeGuard) error 
 	d := p.d
 	d.host = p.control.lease
 	d.wake = g
-	if _, err := reopen(ctx, d, r); err != nil {
+	res, err := reopen(ctx, d, r)
+	if err != nil {
 		return err
+	}
+	if res.State == StateStarting {
+		return ErrStillStarting
 	}
 	info, ok, err := p.find(ctx, sessionID)
 	if err != nil {

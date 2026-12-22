@@ -9,5 +9,6 @@
   ],
   "move_failed_prefix": "Could not move the session into its worktree: ",
   "setup_not_run_prefix": "The worktree setup command did not run — run it in the terminal: ",
-  "agent_not_found_exit": {"code": 3, "error": "agent_not_found"}
+  "agent_not_found_exit": {"code": 3, "error": "agent_not_found"},
+  "starting_stale_seconds": 300
 }

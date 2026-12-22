@@ -143,6 +143,21 @@ package enum TerminalSessionQueries {
         return GoStartRow(failure: failedAt == nil ? nil : reason ?? "", notice: notice?.isEmpty == false ? notice : nil)
     }
 
+    /// Whether row `id` is still in a Go start's Starting… at `now` (#3471):
+    /// `starting_at` set by Go's Begin and not older than
+    /// `GoSessionStartContract.startingStale` (older = a start that died).
+    /// Go clears it once its finish ends — after the host holds the run —
+    /// so a row read as not starting has its run listed already. False for
+    /// a missing row. Read-only: Go writes the column.
+    package static func isGoStarting(_ db: Database, id: Int64, now: Date) throws -> Bool {
+        let cutoff = now.addingTimeInterval(-GoSessionStartContract.startingStale)
+        let stamp = ISO8601DateFormatter.string(from: cutoff, timeZone: .gmt, formatOptions: [.withInternetDateTime])
+        return try Bool.fetchOne(
+            db, sql: "SELECT starting_at IS NOT NULL AND starting_at > ? FROM terminal_sessions WHERE id = ?",
+            arguments: [stamp, id]
+        ) ?? false
+    }
+
     /// Whether row `id`'s agent called `finish_session` and has not worked
     /// since (`finished_at` set; Go clears it on any `working` write). False
     /// for a missing row. Read-only: Go writes the column.

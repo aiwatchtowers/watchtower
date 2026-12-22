@@ -1,0 +1,135 @@
+import Foundation
+import WatchtowerCore
+
+/// The wait on a Go start (`watchtower workbench session start`): the run Go
+/// launches for a row Starting… is attached to, never launched from Swift —
+/// the Desktop's own start (`startInGo`) and an open of a row another
+/// process's start is still placing (#3471, `attachToGoStart`).
+extension WorkbenchesViewModel {
+    /// A row another process's Go start is still placing, opened (#3471):
+    /// shown Starting… and attached to the run that start launches, exactly
+    /// as this Desktop's own start (`startInGo`) waits — nothing launches
+    /// from here. With no wait configured it only shows; the reattach adopts
+    /// the run later. A row deleted meanwhile is stopped and thrown.
+    func attachToGoStart(
+        _ row: TerminalSession, placement: Placement, ticket: Int?, checkLaunch: Bool
+    ) async throws -> TerminalSession {
+        placeInLayout(row, fresh: false, placement: placement, ticket: ticket)
+        guard let wait = goSessionStart, let agent = row.kind.agent else {
+            if checkLaunch { throw TargetStartError.inProgress }
+            return row
+        }
+        preparingSessions.insert(row.id)
+        defer { preparingSessions.remove(row.id) }
+        await hostReattach?.value
+        let outcome = await awaitGoLaunch(row.id, wait: wait)
+        if case let .deleted(run) = outcome {
+            await stopDeletedStart(row.id, run: run)
+            throw TargetStartError.closedElsewhere
+        }
+        // Go moved it into its worktree meanwhile, when it did.
+        let fetched = try? await dbPool.read { try TerminalSessionQueries.fetch($0, id: row.id) }
+        let placed = fetched.flatMap { $0 } ?? row
+        let isLatest = ticket.map { isLatestSwitch($0, projectID: placed.projectID) } ?? false
+        try await showGoOutcome(outcome, row: placed, agent: agent, focus: isLatest)
+        placeInLayout(placed, fresh: false, placement: placement, ticket: ticket)
+        await loadSessions(projectID: placed.projectID)
+        if checkLaunch { try goLaunchCheck(placed, outcome: outcome, agent: agent) }
+        return placed
+    }
+
+    /// The pane of a Go start: attached to Go's run (or, with the host gone
+    /// meanwhile, adopted by the reattach once it is back), or Go's failure
+    /// line. A row deleted just as it attached is stopped and thrown.
+    func showGoOutcome(_ outcome: GoLaunchOutcome, row: TerminalSession, agent: AgentKind, focus: Bool) async throws {
+        switch outcome {
+        case let .launched(info):
+            if let center = terminalCenter, center.sessionHost != nil {
+                center.adopt(row, info: info)
+            } else {
+                await reattachHostedSessions()
+            }
+            if await wasDeleted(row.id) {
+                await stopDeletedStart(row.id, run: info)
+                throw TargetStartError.failed(Self.deletedBeforeStart(row.id))
+            }
+            if focus { terminalCenter?.focus(row.id) }
+        case let .failed(reason):
+            terminalCenter?.refuseLaunch(row, reason: Self.goStartPaneLine(reason, agent: agent))
+        case .deleted:
+            break
+        }
+    }
+
+    /// Where Go's start of row `id` stands: its run in the session host (this
+    /// workspace's scope; the newest when the host holds several), the
+    /// failure Go recorded on the row, or the row deleted — gone, or in the
+    /// Undo batch, then with the run Go launched for it meanwhile. Asked
+    /// every `wait.poll` until `wait.deadline` of wall-clock time; past that
+    /// it failed. With no session host yet it keeps asking the row and waits
+    /// for one. A list or row read that fails is asked again on the next poll.
+    func awaitGoLaunch(_ id: Int64, wait: GoSessionStartWait) async -> GoLaunchOutcome {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: wait.deadline)
+        repeat {
+            let pendingDelete = pendingDeletes.ids.contains(id)
+            if let host = terminalCenter?.sessionHost, let listed = try? await host.list() {
+                let scope = terminalCenter?.sessionHostScope ?? ""
+                if let info = listed.filter({ $0.row == id && ($0.scope.isEmpty || $0.scope == scope) })
+                    .max(by: { $0.startedAtMs < $1.startedAtMs }) {
+                    return pendingDelete ? .deleted(run: info) : .launched(info)
+                }
+            }
+            do {
+                guard let state = try await dbPool.read({ try TerminalSessionQueries.goStartRow($0, id: id) }) else {
+                    return .deleted(run: nil)
+                }
+                if let failure = state.failure { return pendingDelete ? .deleted(run: nil) : .failed(failure) }
+            } catch {
+                NSLog("WorkbenchesViewModel: session %lld's start could not be read: %@", id, error.localizedDescription)
+            }
+            await wait.sleep(wait.poll)
+        } while clock.now < deadline
+        return pendingDeletes.ids.contains(id) ? .deleted(run: nil) : .failed(GoSessionStartWait.timedOutReason)
+    }
+
+    /// A row deleted while it was Starting…: the run Go launched for it is
+    /// stopped (the host's Stop, no worktree cleanup) and the pane closed.
+    /// With no run seen it is stopped anyway (idempotent): Go may have
+    /// launched it after the last host read (Go's finish also stops a run
+    /// whose row is gone right after its launch).
+    func stopDeletedStart(_ id: Int64, run: SessionHostSessionInfo?) async {
+        await terminalCenter?.close(sessionID: id)
+        guard run?.exited != true, let cli else { return }
+        do {
+            try await cli.sessionStop(sessionID: id)
+        } catch {
+            NSLog("WorkbenchesViewModel: the run of deleted session %lld could not be stopped: %@",
+                  id, error.localizedDescription)
+        }
+    }
+
+    /// `launchCheck` for a Go start: a missing agent — Go's reason, or a run
+    /// that exited 127 at once — is `agentNotFound`.
+    func goLaunchCheck(_ row: TerminalSession, outcome: GoLaunchOutcome, agent: AgentKind) throws {
+        switch outcome {
+        case let .failed(reason) where reason == GoSessionStartContract.agentNotFoundReason(agent.rawValue):
+            throw TargetStartError.agentNotFound(agent)
+        case let .launched(info) where info.exited && info.code == 127:
+            throw TargetStartError.agentNotFound(agent)
+        default:
+            try launchCheck(row)
+        }
+    }
+
+    /// The pane line of a start Go could not finish: a missing agent as the
+    /// Swift launch shows it (`TerminalLaunch.exitMessage`), else Go's reason
+    /// after the app's prefix, as the host-down line is.
+    static func goStartPaneLine(_ reason: String, agent: AgentKind) -> String {
+        if reason == GoSessionStartContract.agentNotFoundReason(agent.rawValue) {
+            return TerminalLaunch.exitMessage(code: 127, agent: agent)
+        }
+        let reason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "[Watchtower] " + (reason.isEmpty ? GoSessionStartWait.noReason : reason)
+    }
+}

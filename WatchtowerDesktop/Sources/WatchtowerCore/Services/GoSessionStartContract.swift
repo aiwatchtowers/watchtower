@@ -16,6 +16,10 @@ package enum GoSessionStartContract {
     /// agent_error when the agent's binary is missing.
     package static func agentNotFoundReason(_ agent: String) -> String { "\(agent) was not found" }
 
+    /// How old a row's `starting_at` may be and still mean Go's start is
+    /// placing it (Go's `db.TerminalSessionStartingStale`, #3471).
+    package static let startingStale: TimeInterval = 300
+
     /// The workbench's placement lock beside the database: every start —
     /// Go's finish, the Desktop's own launch path — holds it from deciding
     /// the place until the run is in the session host.
