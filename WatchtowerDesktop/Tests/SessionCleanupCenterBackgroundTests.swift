@@ -146,7 +146,7 @@ final class SessionCleanupCenterBackgroundTests: XCTestCase {
     }
 
     func testStopKeysAreFlagsOfTheApply() async throws {
-        let apply = Task { await center.applyInBackground(sessionID: 9, workbenchID: 2, stopping: ["process:1:a b"]) }
+        let apply = Task { await center.applyInBackground(sessionID: 9, workbenchID: 2) { ["process:1:a b"] } }
         let run = try await XCTUnwrapAsync(await started())
         run.send(Self.cleanDone)
         run.finish()

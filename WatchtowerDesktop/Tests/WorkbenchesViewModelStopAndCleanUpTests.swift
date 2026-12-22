@@ -35,8 +35,9 @@ final class WorkbenchesViewModelStopAndCleanUpTests: XCTestCase {
         gates = []
         streamers.forEach { $0.finishAll() }
         streamers = []
-        try? FileManager.default.removeItem(at: folder)
-        TestDatabase.cleanup(path: path)
+        // Either may be nil when setUpWithError threw.
+        if let folder { try? FileManager.default.removeItem(at: folder) }
+        if let path { TestDatabase.cleanup(path: path) }
         super.tearDown()
     }
 
@@ -216,7 +217,7 @@ final class WorkbenchesViewModelStopAndCleanUpTests: XCTestCase {
         vm.notFullyCleaned[row.id] = NotFullyCleanedMark(text: "held", heldByProcess: true)
         let limit = gate()
         vm.sessionCleanup?.backgroundSleep = { duration in
-            // The stop's own bound never passes here: the child exits on its stop.
+            // Only the 60 s limit is held; the stop's own bound passes at once.
             if duration == .seconds(60) { await limit.until(1) }
         }
         let (slow, second) = await press(vm, row.id, streamer, nth: 2)
@@ -376,6 +377,191 @@ final class WorkbenchesViewModelStopAndCleanUpTests: XCTestCase {
         XCTAssertFalse(vm.cleaningAfterStop.contains(row.id))
         streamer.applies.release()
         await vm.autoCleanupIdle()
+    }
+
+    // MARK: - Decided while the cleanup waits for the workbench's slot
+
+    private struct ReadFailure: LocalizedError {
+        var errorDescription: String? { "the database is busy" }
+    }
+
+    /// Confirms `row`'s sheet while another apply holds the workbench's
+    /// slot; returns once the row's cleanup waits for it.
+    private func confirmedBehindTheSlot(
+        _ vm: WorkbenchesViewModel, _ row: TerminalSession, _ streamer: StopAndCleanUpStreamer
+    ) async throws -> (center: SessionCleanupCenter, workbenchID: Int64) {
+        let center = try XCTUnwrap(vm.sessionCleanup)
+        let workbenchID = try XCTUnwrap(row.projectID)
+        let opened = await pressed(vm, row.id, streamer, Self.holders)
+        await center.acquireSlot(workbenchID: workbenchID)
+        let waiting = gate()
+        center.onSlotWait = { _ in waiting.hit() }
+        vm.confirmStop(try XCTUnwrap(opened))
+        await waiting.until(1)
+        return (center, workbenchID)
+    }
+
+    func testClosedElsewhereDuringTheSlotWaitStopsNothing() async throws {
+        let (vm, streamer) = makeVM(then: [.success(CleanupFixture.applied)])
+        let row = try await markedRow(vm)
+        let (center, workbenchID) = try await confirmedBehindTheSlot(vm, row, streamer)
+
+        vm.dropClosedElsewhere(row.id)
+        center.releaseSlot(workbenchID: workbenchID)
+        await vm.autoCleanupIdle()
+
+        assertNothingQueued(vm, streamer)
+        XCTAssertNil(vm.notFullyCleaned[row.id])
+        XCTAssertFalse(center.isApplying(workbenchID: workbenchID))
+    }
+
+    func testResumedElsewhereDuringTheSlotWaitStopsNothing() async throws {
+        let (vm, streamer) = makeVM(then: [.success(CleanupFixture.applied)])
+        let row = try await markedRow(vm)
+        let (center, workbenchID) = try await confirmedBehindTheSlot(vm, row, streamer)
+
+        try await pool.write { try TerminalSessionQueries.clearDeleteRequested($0, id: row.id) }
+        center.releaseSlot(workbenchID: workbenchID)
+        await vm.autoCleanupIdle()
+
+        assertNothingQueued(vm, streamer)
+        XCTAssertNil(vm.notFullyCleaned[row.id])
+        XCTAssertFalse(vm.cleaningAgain.contains(row.id))
+        let kept = try await exists(row.id)
+        XCTAssertTrue(kept)
+    }
+
+    /// The hub's event comes while the last check reads the mark.
+    func testClosedElsewhereDuringTheLastCheckStopsNothing() async throws {
+        let (vm, streamer) = makeVM(then: [.success(CleanupFixture.applied)])
+        let row = try await markedRow(vm)
+        let (center, workbenchID) = try await confirmedBehindTheSlot(vm, row, streamer)
+        let (reading, answer) = holdMarkRead(vm)
+
+        center.releaseSlot(workbenchID: workbenchID)
+        await reading.until(1)
+        vm.dropClosedElsewhere(row.id)
+        answer.hit()
+        await vm.autoCleanupIdle()
+
+        assertNothingQueued(vm, streamer)
+    }
+
+    func testQuitDuringTheLastCheckStartsNothing() async throws {
+        let (vm, streamer) = makeVM(then: [.success(CleanupFixture.applied)])
+        let row = try await markedRow(vm)
+        let (center, workbenchID) = try await confirmedBehindTheSlot(vm, row, streamer)
+        let (reading, answer) = holdMarkRead(vm)
+
+        center.releaseSlot(workbenchID: workbenchID)
+        await reading.until(1)
+        await vm.stopAutoCleanupForQuit()
+        answer.hit()
+        await vm.autoCleanupIdle()
+
+        XCTAssertEqual(streamer.applies.runs.count, 1, "nothing is spawned after the quit")
+        XCTAssertTrue(vm.autoCleanupStopKeys.isEmpty)
+        let marked = try await isMarked(row.id)
+        XCTAssertTrue(marked, "the next launch cleans it up")
+    }
+
+    /// The mark reads from now on: `reading` counts them, each waits for `answer`.
+    private func holdMarkRead(_ vm: WorkbenchesViewModel) -> (reading: CallSignal, answer: CallSignal) {
+        let (reading, answer) = (gate(), gate())
+        let read = vm.deleteMarkRead
+        vm.deleteMarkRead = { id in
+            reading.hit()
+            await answer.until(1)
+            return try await read(id)
+        }
+        return (reading, answer)
+    }
+
+    // MARK: - A mark that cannot be read
+
+    private func assertMarkedAndRetryable(
+        _ vm: WorkbenchesViewModel, _ row: TerminalSession, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        XCTAssertNotNil(vm.notFullyCleaned[row.id], "it says why", file: file, line: line)
+        XCTAssertNotNil(vm.notFullyCleanedRow(row.id), "still listed", file: file, line: line)
+        XCTAssertTrue(vm.markedRowIsFree(row.id), "a new press works", file: file, line: line)
+        XCTAssertFalse(vm.cleaningAgain.contains(row.id), file: file, line: line)
+        XCTAssertTrue(vm.cleaningAfterStop.isEmpty, file: file, line: line)
+        XCTAssertTrue(vm.autoCleanupStopKeys.isEmpty, file: file, line: line)
+        let marked = try await isMarked(row.id)
+        XCTAssertTrue(marked, "never deleted on a guess", file: file, line: line)
+    }
+
+    func testUnreadableMarkBeforeTheRunStartsNothingAndMarksTheRow() async throws {
+        // Before the slot is asked for.
+        let (vm, streamer) = makeVM(then: [.success(CleanupFixture.applied)])
+        let first = try await markedRow(vm)
+        let opened = await pressed(vm, first.id, streamer, Self.holders)
+        vm.deleteMarkRead = { _ in throw ReadFailure() }
+        vm.confirmStop(try XCTUnwrap(opened))
+        await vm.autoCleanupIdle()
+        XCTAssertEqual(streamer.applies.runs.count, 1)
+        try await assertMarkedAndRetryable(vm, first)
+        XCTAssertEqual(vm.notFullyCleaned[first.id]?.text.contains("the database is busy"), true)
+
+        // Once the slot is held.
+        let (other, otherStreamer) = makeVM(then: [.success(CleanupFixture.applied)])
+        let second = try await markedRow(other)
+        let (center, workbenchID) = try await confirmedBehindTheSlot(other, second, otherStreamer)
+        other.deleteMarkRead = { _ in throw ReadFailure() }
+        center.releaseSlot(workbenchID: workbenchID)
+        await other.autoCleanupIdle()
+        XCTAssertEqual(otherStreamer.applies.runs.count, 1)
+        try await assertMarkedAndRetryable(other, second)
+    }
+
+    func testUnreadableMarkAfterTheRunKeepsItsOutcome() async throws {
+        for (reply, held) in [(AutoCleanupFixture.processRunning, true), (CleanupFixture.applied, false)] {
+            let (vm, streamer) = makeVM(then: [.success(reply)])
+            let row = try await markedRow(vm)
+            streamer.applies.holdsCalls = true
+            let opened = await pressed(vm, row.id, streamer, Self.holders)
+            vm.confirmStop(try XCTUnwrap(opened))
+            await streamer.applies.untilHeld(1)
+            vm.deleteMarkRead = { _ in throw ReadFailure() }
+            streamer.applies.release()
+            await vm.autoCleanupIdle()
+
+            XCTAssertEqual(streamer.applies.runs.count, 2)
+            try await assertMarkedAndRetryable(vm, row)
+            XCTAssertEqual(vm.notFullyCleaned[row.id]?.heldByProcess, held)
+            XCTAssertEqual(vm.notFullyCleaned[row.id]?.text.contains("the database is busy"), !held)
+        }
+    }
+
+    // MARK: - A queued row that has not started
+
+    func testClosedElsewhereBeforeTheFirstTurnDropsTheKeys() async throws {
+        let (vm, streamer) = makeVM(then: [.success(CleanupFixture.applied)])
+        let row = try await markedRow(vm)
+        let opened = await pressed(vm, row.id, streamer, Self.holders)
+        // The worker's first turn comes after this synchronous stretch.
+        vm.confirmStop(try XCTUnwrap(opened))
+        XCTAssertEqual(vm.autoCleanupStopKeys[row.id], Self.allKeys)
+        vm.dropClosedElsewhere(row.id)
+        XCTAssertTrue(vm.autoCleanupStopKeys.isEmpty)
+
+        await vm.autoCleanupIdle()
+        assertNothingQueued(vm, streamer)
+    }
+
+    func testDiscardedWorkbenchBeforeTheFirstTurnDropsTheKeys() async throws {
+        let (vm, streamer) = makeVM(then: [.success(CleanupFixture.applied)])
+        let row = try await markedRow(vm)
+        let opened = await pressed(vm, row.id, streamer, Self.holders)
+        // The worker's first turn comes after this synchronous stretch.
+        vm.confirmStop(try XCTUnwrap(opened))
+        XCTAssertEqual(vm.autoCleanupStopKeys[row.id], Self.allKeys)
+        vm.discardAutoCleanup(workbenchID: try XCTUnwrap(row.projectID))
+        XCTAssertTrue(vm.autoCleanupStopKeys.isEmpty)
+
+        await vm.autoCleanupIdle()
+        assertNothingQueued(vm, streamer)
     }
 
     // MARK: - Someone else decides first
@@ -567,7 +753,7 @@ final class WorkbenchesViewModelStopAndCleanUpTests: XCTestCase {
         XCTAssertTrue(marked)
     }
 
-    /// A confirmed row still waiting behind another cleanup at the quit.
+    /// A confirmed row whose cleanup has not started yet at the quit.
     func testQuitDropsTheKeysOfAWaitingRow() async throws {
         let (vm, streamer) = makeVM(then: [.success(CleanupFixture.applied)])
         let row = try await markedRow(vm)

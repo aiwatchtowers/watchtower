@@ -131,6 +131,12 @@ package enum SessionAutoCleanupOutcome: Equatable, Sendable {
         NotFullyCleanedMark(text: "Not fully cleaned: the session could not be deleted — \(sentence(error)).")
     }
 
+    /// The mark of a row whose cleanup was not started since its delete mark
+    /// could not be read.
+    package static func unreadableMark(_ error: String) -> NotFullyCleanedMark {
+        NotFullyCleanedMark(text: "Not fully cleaned: the session could not be read — \(sentence(error)).")
+    }
+
     /// The mark of a row whose holding processes could not be listed.
     package static let listingFailedMark = NotFullyCleanedMark(text: "Not fully cleaned: could not list the processes")
 

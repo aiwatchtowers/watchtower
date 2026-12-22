@@ -730,19 +730,25 @@ final class SessionCleanupCenter {
     /// SIGTERM to its process group and SIGKILL `backgroundStopGrace` later;
     /// the slot is freed once it was reaped, and the outcome is
     /// `SessionAutoCleanupOutcome.timeoutRunError`. Leaves no phase: nothing
-    /// shows it but the deleted row's outcome. `keys`: the processes the
-    /// owner confirmed in the Stop and Clean Up sheet, which this run stops
-    /// first; every other caller passes none.
+    /// shows it but the deleted row's outcome.
+    ///
+    /// `stopping`: asked last, with the slot held (the wait for it can take
+    /// minutes): the processes the owner confirmed in the Stop and Clean Up
+    /// sheet, which this run stops first, or nil when the row is no longer
+    /// the caller's to clean; then nothing is spawned.
     func applyInBackground(
-        sessionID: Int64, workbenchID: Int64, stopping keys: [String] = []
+        sessionID: Int64,
+        workbenchID: Int64,
+        stopping: @MainActor () async -> [String]? = { [] }
     ) async -> BackgroundApply {
         await acquireSlot(workbenchID: workbenchID)
         defer { releaseSlot(workbenchID: workbenchID) }
         guard !backgroundStopped else { return BackgroundApply(runError: Self.quitRunError) }
         guard let streamer else { return BackgroundApply(runError: CLIRunnerError.binaryNotFound.localizedDescription) }
         let environment = Self.cleanupEnvironment(await baseEnvironment())
-        // The quit may have stopped the background applies during that
-        // wait: nothing is spawned after it. From here to the child's
+        guard let keys = await stopping() else { return BackgroundApply(runError: Self.refusedRunError) }
+        // The quit may have stopped the background applies during those
+        // waits: nothing is spawned after it. From here to the child's
         // registration nothing suspends, so the quit always sees it.
         guard !backgroundStopped else { return BackgroundApply(runError: Self.quitRunError) }
         var live = liveSessionIDs()
@@ -896,6 +902,7 @@ final class SessionCleanupCenter {
     }
 
     nonisolated static let quitRunError = "the app quit during the cleanup"
+    nonisolated static let refusedRunError = "the cleanup was not started"
 
     nonisolated private static func stop(_ child: SessionCleanupStream, within grace: Duration) {
         if let stopWithin = child.stopWithin { stopWithin(grace) } else { child.stop() }
