@@ -396,9 +396,17 @@ final class BottomUpPlace {
                 MainActor.assumeIsolated { self?.offsetChanged() }
             },
             scroll.observe(\.contentSize) { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.goToWanted() }
+                MainActor.assumeIsolated { self?.contentSizeChanged() }
             }
         ]
+    }
+
+    /// iOS 26 moves the offset right after the content's height changes, with no item moved: on the way back from a
+    /// screen pushed over the feed the text went down by some 100 points. The pass opened here puts the offset back.
+    /// A jump landing, and the reader's own scrolling, keep what they do.
+    private func contentSizeChanged() {
+        if pass == nil, !isJumpLanding, !isScrolledByReader, scroll?.window != nil { openPass() }
+        goToWanted()
     }
     #endif
 
