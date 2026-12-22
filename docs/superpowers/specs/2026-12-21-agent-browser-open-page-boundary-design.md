@@ -87,7 +87,7 @@ Cookies that other sites set during a sign-in stay in the browser's in-memory st
 - **Acts.** A click or a key press that would land in a foreign frame is refused with `failed`, "that is a frame of another site". This covers a ref on the frame element, an element that a foreign frame covers (the hit test finds the frame), and keyboard focus that sits inside one. Focus is checked before every key press: when the granted document's `activeElement`, followed through granted frames, is a foreign frame, the key is refused.
 - **Dialogs.** A dialog of a foreign page or frame is never reported to the agent. The browser answers every dialog by itself, as today: an alert closes, `confirm` gets no, `prompt` gets nothing. The owner does not see it. **Limit, documented in the guide:** a sign-in that asks through `confirm` or `prompt` takes the "no" branch. Showing dialogs to the owner is not in this work.
 - **Screenshots (author).** Each frame that the main document's script cannot enter is painted grey before the image leaves the app. The rectangles are read before and after the snapshot; if they differ, the call fails with "the page changed while the picture was taken: take it again". Granted frames of another origin are grey as well, because the main document cannot tell whose content a frame shows after it navigated; `read` covers them.
-- **`blocked` goes away (author).** `open` and `act` no longer list hosts whose scripts did not load. The field leaves the Swift reply, the Go client, `__wt.sources`, the wire fixture and the skill text. An older CLI that still reads the field sees it absent, which it treats as "none"; an older app that still sends it is ignored by the new CLI.
+- **`blocked` goes away (author).** `open` and `act` no longer list hosts whose scripts did not load. The field leaves the Swift reply, the Go client, `__wt.sources`, the wire fixture and the skill text. A CLI and an app of other versions do not meet: wire version 2 refuses the other's hello (`bad_hello`), so neither reads the other's replies.
 
 ## 5. The sign-in popup
 
@@ -165,7 +165,7 @@ No migration. `browser_grants.signin_domains` and old `owner_allow` audit rows s
 | F13 | The app quits while the question is open | the socket closes; the CLI reports `closed`; the audit row ends as unknown, as for any running call | `TestEvalAppQuitDuringQuestion` (Go) |
 | F14 | The app restarts | nothing of the question, the popup or foreign cookies survives: all are in memory | `testRestartKeepsNothingOfASignin` |
 | F15 | A frame moves while the picture is taken | the call fails and says to take it again | `testScreenshotRefusedWhenFramesMove` |
-| F16 | An old CLI (20 s limit) calls `eval` on a new app | the CLI gives up first; F10 withdraws the question | covered by F10 |
+| F16 | An old CLI (wire version 1) calls `eval`, or any verb, on a new app | refused at hello (`bad_hello`): no question, no script | `testBadHellos`, `TestBrowserWire_VersionOfTheEvalQuestion` |
 | F17 | The owner takes the wheel between Run once and the turn | `owner_wheel`, not run | `testAllowedEvalRefusedUnderTheOwnersWheel` |
 | F18 | The owner takes the wheel after a script ran | the page stays, the click and typed text too; the panel warns | `testTakeAfterAScriptKeepsThePage`, `testPanelWarnsOfAScriptUntilANewDocument` |
 | F19 | The owner takes the wheel while the question is open | Run once is disabled with the reason until Give back | `testRunOnceWaitsForGiveBack` |
