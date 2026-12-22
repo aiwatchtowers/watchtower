@@ -27,6 +27,8 @@ What the release contains, as the texts below describe it:
 
 **Category:** Productivity (primary), Developer Tools (secondary).
 
+**Content Rights:** "No, it does not contain, show, or access third-party content": the app ships no content of others; what it shows comes from the user's own Mac.
+
 **Copyright:** `2026 <developer account name>` (the name on the Apple developer account).
 
 **Promotional text** (≤ 170, editable without a new build) [161]:
@@ -168,6 +170,7 @@ Apple's questionnaire (2025–2026 version: 4+/9+/13+/16+/18+) has no separate A
 - **Price:** the app is free; Relay is an auto-renewable subscription (Paid Apps Agreement signed, product created — ask #2812).
 - **Availability:** all countries and regions, the EU included: the DSA trader status is declared (ask #2812).
 - **Release:** manual after approval (ask #142).
+- **Version:** the number on the version page is the app's real version (0.35.1 now), never 1.0. It must equal the `MARKETING_VERSION` of the attached build, which `make mobile-archive` takes from the Mac's version, so change it on the page when a newer build is submitted.
 - **Open: China mainland.** App Store Connect asks for two filings before distribution there: a Security Assessment (proof and report) and an AI-generated content (AIGC) services declaration. Neither is filed. Either file them or take China mainland out of the availability.
 - **Open: Apple silicon Macs.** "Make this app available" is on by default, which would offer the iPhone app in the Mac App Store beside the real Mac app. Not decided.
 
