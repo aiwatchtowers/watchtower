@@ -11,6 +11,10 @@ const maxAskedBy = 120
 // unnamedHelper stands for a helper with no known description.
 const unnamedHelper = "a helper"
 
+// AskedBy is askedBy for a card the gate does not file: the browser's, which
+// the chat's MCP server does (agentbrowser.CardChat).
+func AskedBy(description string) string { return askedBy(description) }
+
 // askedBy is a helper's description as a card shows it: one plain line, so
 // what the model wrote cannot look like the rest of the card. Breaks, tabs
 // and control characters are one space; bidirectional controls, which reorder

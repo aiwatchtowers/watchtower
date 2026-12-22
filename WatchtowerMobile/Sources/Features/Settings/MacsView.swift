@@ -163,10 +163,11 @@ struct MacsView: View {
     }
 
     /// A row opens its Mac's screen only with an available relay and a built account center (never on a dark build, whose
-    /// list is today's), and only for a linked Mac whose session runs: the screen exists for nothing else.
+    /// list is today's), and only for a linked Mac whose session runs: the screen exists for nothing else. Never for a
+    /// demo Mac: the tour shows the Relay card but its Macs stay on iCloud (#3353).
     static func opensDetail(account: RelayAccountCenter?, availability: RelayAvailability, row: HubRow?, session: HubSession?) -> Bool {
-        guard account != nil, case .available = availability, row?.state == .linked else { return false }
-        return session != nil
+        guard account != nil, case .available = availability, row?.state == .linked, let session else { return false }
+        return session.backend != .inMemoryDemo
     }
 
     @ViewBuilder private func macRow(_ item: HubListItem) -> some View {

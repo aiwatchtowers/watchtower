@@ -184,4 +184,27 @@ final class ReplicaKindTrackingTests: XCTestCase {
         try await poll({ !calendar.snapshot.events.isEmpty }, "the resume never started it")
         XCTAssertEqual(calendar.decodeCache.decodes(SliceKind.calendarEvent.rawValue), 1)
     }
+
+    /// #2683 review round 3: a form edit that only swaps an option for its NFD twin reaches the screens. Swift's
+    /// String == joins the two, so a snapshot compared that way would drop the read, and Run would check the old
+    /// form against itself.
+    func testAByteOnlyFormEditIsPublished() async throws {
+        let seeded = try await makeSeeded()
+        let workbench = WorkbenchReplicaModel()
+        workbench.start(store: seeded.store, gate: ReplicaObservationGate())
+        func record(_ option: String, at date: Date) throws -> CloudRecord {
+            let automation: [String: Any] = [
+                "id": 7, "name": "Release", "kind": "manual", "asks_first": false, "state": "runnable",
+                "inputs": [["key": "place", "label": "Place", "type": "select", "options": [option]]]
+            ]
+            return try DemoSeed.record(kind: .workbench, id: 98, json: DemoSeed.JSON.workbench(98, ["automations": [automation]]),
+                                       modifiedAt: date)
+        }
+        func option() -> String? { workbench.snapshot.workbench(98)?.automations?.first?.inputs.first?.options.first }
+        let nfc = "Caf\u{E9}", nfd = "Cafe\u{301}"
+        try await write([try record(nfc, at: now)], to: seeded)
+        try await pollBounded({ option().map { Array($0.utf8) } == Array(nfc.utf8) }, "the form never arrived")
+        try await write([try record(nfd, at: now.addingTimeInterval(1))], to: seeded)
+        try await pollBounded({ option().map { Array($0.utf8) } == Array(nfd.utf8) }, "the NFD edit never published")
+    }
 }

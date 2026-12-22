@@ -397,26 +397,38 @@ Workchat must look and behave the same. `WorkchatLiveLineTests`, `WorkchatLivePr
 
 ## 9. Part L — right panel, after #3215
 
-Starts from `main` with #3215 in it. If what merged differs from its §9, this section is revised before the work.
+Starts from `main` with #3215 in it. Compared with what merged (`4ee52c7054`) and revised.
+
+What #3215 gives the chat: `ChatInspectorMode.browser`, and per chat a `BrowserPanelModel` (`ChatViewModel.browserPanel`, nil on the landing and on a project page) with `browser`, `state`, `status`, `notice`, `isOpen`, `isInFront`, `autoOpened`; the site is the host of `address`, the last action is `lastAct`. Stop, the grant and the sign-in stay in its panel.
 
 - `ChatArtifactQueries.currentList(conversationID:)` reads the list with the current version rule, over the shared fixture of §2.
-- `ChatInspectorPolicy` separates "the panel is open" from "something is selected". Tabs: Artifacts and Sources always; Browser when #3215's rule says this chat has used it. Target and embedded chats have no Browser tab.
+- `ChatInspectorPolicy` separates "the panel is open" from "something is selected". Tabs: Artifacts and Sources always; Browser when this chat has a browser, or its panel is open or was opened in this run of the app. Nothing new is stored for it. Choosing the Browser tab opens the browser's panel. Target and embedded chats have no right panel, so no Browser tab.
+- The panel is open or closed for the whole Chats tab, stored per workspace beside its width. A browser that opened by itself does not change that: it shows in its own chat only.
+- Closing hides the panel and never ends anything: the browser goes on, an artifact's open edit is kept by Task 6's rule (`KeptArtifactEdits`). The list, another branch, another chat and another tab follow the same rule.
+- Another chat is never shown with its panel over the conversation (#3301). The line about a failed artifact save is also shown above a panel that covers the conversation.
+- While an artifact's edit is open the agent's first page opens the browser behind it; its tab is there.
 - Header button with the count: opens on the Artifacts tab's list, or closes the panel when that tab is showing. With no artifacts it has no number and opens the empty state.
 - Row fact, first that applies: "edited by you" (`edited`), "changed in the last answer" (its message is the newest answer), then for a table "N rows". Order: `created_at` of the current version, newest first. An in-place write by the tool also updates `created_at`.
-- List or artifact is remembered per chat while the app runs. Opening from the feed goes to the artifact; **‹ All N** goes to the list. If the open artifact is no longer on the visible branch, the panel returns to the list.
-- Following: the panel moves to a new version only if the newest was shown and no edit is open; otherwise "v5 is ready" with **Show**.
-- **Show changes** compares with the previous version on the visible branch, in `WatchtowerCore/Services/Chat/ArtifactDiff.swift`: a line comparison (`CollectionDifference`) with changed words marked inside paired lines; for a table, rows by position after the same comparison. It runs off the main actor and is cancelled when the version changes. Over 20,000 lines it marks whole lines only. Absent for `html` and `event`, for a first version and while editing.
-- Live line: while this chat's browser works it shows "<site> · <action>" from the state #3215 publishes. It adds no Stop.
+- List or artifact is remembered per chat while the app runs. Opening from the feed goes to the artifact; **‹ All N** goes to the list. If the open artifact is no longer on the visible branch, the panel returns to the list. The header button always goes to the list. After a restart every chat starts with the list.
+- Following: the panel moves to a new version only if the newest was shown and no edit is open; otherwise "v5 is ready" with **Show**. While an edit is open Task 6's line ("v5 appeared…") is the only one. A version picked while the next one is being written stays picked.
+- **Show changes** compares with the previous version on the visible branch, in `WatchtowerCore/Services/Chat/ArtifactDiff.swift`: a line comparison (`CollectionDifference`) with changed words marked inside paired lines; for a table, columns are found by their header names and rows are matched by what each column holds (tables with no common column name go by position). It runs off the main actor and is cancelled when the version changes. Over 20,000 lines it marks whole lines only. Absent for `html` and `event`, for a first version and while editing.
+- Live line: while an answer runs, this chat's browser step (a running Bash step, not one that waits for the owner, that is one plain `watchtower browser <verb>` call, told by the engine: the feed's step carries `browser`, the verb, read as the command gate reads the line; a running step carries no other word of the command; an ended one's summary has the start of the tool's result, as every tool's) is the line's current step, and the panel's model (read only: it makes no browser and opens no panel) shows a page with the agent at the wheel, the line says "<host> · <action>": the host of the panel's address, never the path, query or port, and the verb's words (open "opening a page", read and eval "reading the page", act and a verb this build does not know "working on the page", screenshot "taking a screenshot", login "handling the sign-in": it opens the sign-in and returns; not the last act's label, which is an element reference). `open` never names a site: the page that shows is the one being left. With the owner at the wheel, a sign-in, a blocked page or an offer, no page, a step that cannot be told for certain, or a helper's browser step (the helper is not the answer's own step), the line has no site. A browser step with no site shows its verb's words alone ("reading the page"): they are that step's own label. A step without a verb (an older engine included) shows its name, "Bash". A call approved on a card keeps "Waiting for your approval" until it ends, as every tool does. It follows the panel without waiting for a feed event, and adds no Stop.
 
 | Case | Result | Test |
 |---|---|---|
 | Panel open, nothing selected | List | L-T1 `ChatInspectorPolicyTests` (changed on purpose) |
-| New version while viewing an old one or editing | Line with **Show**, nothing moves | L-T2 `ArtifactPanelModelTests` |
+| New version while viewing an old one | Line with **Show**, nothing moves; while editing, Task 6's line | L-T2 `ArtifactPanelModelTests` |
 | Branch switched with an artifact open | List, or that branch's version | L-T3 `ArtifactPanelModelTests` |
 | Go and Swift on the same trees | Equal | L-T4 `TestCurrentChatArtifacts_Cases`, `ChatArtifactQueriesTests` |
 | Diff of each kind, empty, equal, large | As above | L-T5 `ArtifactDiffTests` |
-| Restart | Width and open state restored; the list is read again | L-T6 `ChatInspectorPolicyTests` |
-| Browser closed or its app part fails | The tab says what #3215 says; the live line drops the site | L-T7 `ChatLiveLineTests` |
+| Restart | Width and open state restored; the list is read again | L-T6 `ChatInspectorArtifactsTests` |
+| The list cannot be read | The rows read before stay; a line says so with **Try Again**; never "No artifacts" | L-T8 `ChatArtifactListModelTests` |
+| Two reads of the list at once, or the chat changed during one | The latest read wins | L-T8 `ChatArtifactListModelTests` |
+| Panel closed, list, branch, chat or tab changed with an edit open | The edit is kept and comes back with the artifact | L-T9 `ChatInspectorArtifactsTests`, `ChatArtifactEditKeepTests` |
+| Another chat chosen with the panel expanded | Its conversation is shown | L-T10 `ChatInspectorBrowserTests` |
+| The agent's first page during an edit | The browser opens behind, with its tab | L-T11 `ChatInspectorBrowserTests` |
+| A save fails behind an expanded panel | The line is above the panel | L-T12 `ChatInspectorArtifactsTests` |
+| Browser closed or its app part fails; owner at the wheel, sign-in, blocked page, no page, a step not told for certain, a helper's step | The tab says what #3215 says; the live line drops the site and shows the step's own label: for a browser step its verb's words | L-T7 `ChatLiveLineTests`, `ChatBrowserLiveLineTests` |
 
 ## 10. Contracts and guards
 

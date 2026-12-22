@@ -709,15 +709,21 @@ final class AppEnvironment {
     /// of the demo (replicas, recordings, the hold) in that one directory
     /// instead of the app's own places, and `defaults` its settings: the
     /// signed build's demo (`AppRoot.tour`) never touches a linked Mac's
-    /// files or choices. `setBadge` is the app icon's badge.
+    /// files or choices. `subscription` is the live app's environment: the
+    /// tour shows its relay and Relay account center (the card and the
+    /// subscription screen, #3353), so App Review reaches the purchase
+    /// without a Mac; the demo Macs stay on iCloud. `setBadge` is the app
+    /// icon's badge.
     static func demo(
         recordingsDirectory: URL? = nil,
         sandbox: URL? = nil,
         defaults: UserDefaults = .standard,
         energy: EnergyCounter? = nil,
+        subscription: AppEnvironment? = nil,
         setBadge: @escaping @MainActor (Int) -> Void = AppEnvironment.setAppBadge
     ) throws -> AppEnvironment {
-        let env = AppEnvironment(backend: .inMemoryDemo, defaults: defaults, setBadge: setBadge)
+        let env = AppEnvironment(backend: .inMemoryDemo, defaults: defaults, relay: subscription?.relay ?? .off, setBadge: setBadge)
+        env.relayAccount = subscription?.relayAccount
         let files = try sandbox.map { DemoFiles(replicas: $0, recordings: $0.appendingPathComponent("recordings", isDirectory: true)) }
             ?? DemoFiles(
                 replicas: applicationSupportDirectory(),

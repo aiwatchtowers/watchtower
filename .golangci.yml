@@ -1,7 +1,7 @@
 version: "2"
 
 run:
-  # Local runs (CI passes its own 10m, #2584). A full lint takes 4.5–6 min, but
+  # Local runs (CI passes its own: 10m hosted, 25m on the Mac). A full lint takes 4.5–6 min, but
   # scripts/lint-go.sh compiles from an empty cache, and on a Mac busy with other
   # sessions it ran past 10m with 0 issues (#3181).
   timeout: 20m
@@ -12,7 +12,11 @@ run:
 
 formatters:
   enable:
-    - goimports
+    # Not goimports: it walks the module cache for imports the compiler already
+    # checks, and was the heaviest step of a full lint (#3435). gofmt still
+    # sorts imports within a block; keeping third-party ones apart from the
+    # standard library is no longer enforced.
+    - gofmt
 
 linters:
   default: none

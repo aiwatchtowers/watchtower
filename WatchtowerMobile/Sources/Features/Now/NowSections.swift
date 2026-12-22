@@ -320,7 +320,7 @@ private struct NowRelayBanner: View {
     /// S61: the refused Macs' rows (the screenshot tour's override shows its own).
     private func termRows(banner: RelayBannerModel?, now: Date) -> [NowTermRow] {
         if let termRowsOverride { return termRowsOverride }
-        guard override == nil else { return [] }
+        guard override == nil, env.backend != .inMemoryDemo else { return [] }
         return NowTermRow.rows(
             links: linking.links, activeHubID: env.activeSession.hubID, activeBanner: banner,
             hold: env.relayAccount?.termHold ?? .none, now: now)
@@ -328,6 +328,8 @@ private struct NowRelayBanner: View {
 
     private func model(now: Date) -> RelayBannerModel? {
         if let override { return override }
+        // The tour's Macs stay on iCloud: the Relay account it borrows shows only on its card (#3353).
+        guard env.backend != .inMemoryDemo else { return nil }
         let session = env.activeSession
         let center = env.relayAccount
         let link = linking.links.first { $0.hubID == session.hubID }?.link

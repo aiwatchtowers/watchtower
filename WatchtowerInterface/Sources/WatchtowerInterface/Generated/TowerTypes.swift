@@ -16,6 +16,7 @@ public struct ActParams: Codable, Hashable, Sendable {
     public var argsSHA256: String?
     public var patch: RawJSON?
     public var always: Bool?
+    public var input: RawJSON?
     public var items: [ApproveAllItem]?
 
     public init(
@@ -32,6 +33,7 @@ public struct ActParams: Codable, Hashable, Sendable {
         argsSHA256: String? = nil,
         patch: RawJSON? = nil,
         always: Bool? = nil,
+        input: RawJSON? = nil,
         items: [ApproveAllItem]? = nil
     ) {
         self.contentHash = contentHash
@@ -47,6 +49,7 @@ public struct ActParams: Codable, Hashable, Sendable {
         self.argsSHA256 = argsSHA256
         self.patch = patch
         self.always = always
+        self.input = input
         self.items = items
     }
 
@@ -64,6 +67,7 @@ public struct ActParams: Codable, Hashable, Sendable {
         case argsSHA256 = "args_sha256"
         case patch
         case always
+        case input
         case items
     }
 }
@@ -766,17 +770,20 @@ public struct CardAutomation: Codable, Hashable, Sendable {
     public var name: String
     public var builtinID: String
     public var runID: Int64
+    public var inputs: RawJSON?
 
     public init(
         id: Int64,
         name: String,
         builtinID: String,
-        runID: Int64
+        runID: Int64,
+        inputs: RawJSON? = nil
     ) {
         self.id = id
         self.name = name
         self.builtinID = builtinID
         self.runID = runID
+        self.inputs = inputs
     }
 
     enum CodingKeys: String, CodingKey {
@@ -784,6 +791,7 @@ public struct CardAutomation: Codable, Hashable, Sendable {
         case name
         case builtinID = "builtin_id"
         case runID = "run_id"
+        case inputs
     }
 }
 

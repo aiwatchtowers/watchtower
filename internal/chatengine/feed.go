@@ -130,8 +130,12 @@ func ReadFeed(ctx context.Context, d *db.DB, conv, before int64, now time.Time, 
 		if err := chatFeedHelpersTx(ctx, tx, msgs, meta.liveTurn()); err != nil {
 			return err
 		}
+		helperWaits, err := helperWaitStepsTx(ctx, tx, msgs)
+		if err != nil {
+			return err
+		}
 		fillParts(msgs, meta, actions)
-		out = Feed{Conversation: meta, Messages: msgs, HasMore: len(window) < len(path.nodes), Artifacts: artifacts, Actions: actions, openEdits: openEdits}
+		out = Feed{Conversation: meta, Messages: msgs, HasMore: len(window) < len(path.nodes), Artifacts: artifacts, Actions: actions, openEdits: openEdits, helperWaits: helperWaits}
 		return nil
 	})
 	return out, err
@@ -274,6 +278,10 @@ type FeedStep struct {
 	OK      *bool         `json:"ok,omitempty"`
 	Summary string        `json:"summary"`
 	Sources []chat.Source `json:"sources"`
+	// Browser is the verb of a live step that runs and is one plain
+	// `watchtower browser` call (browserVerb), "" for any other. For the Mac's live line; never
+	// sent to the phone (WithoutHelpers), absent from an older engine.
+	Browser string `json:"browser,omitempty"`
 	// toolID is the call's id (linkHelperSteps); not on the wire.
 	toolID string
 }
@@ -377,6 +385,9 @@ type Feed struct {
 	// openEdits are the conversation's artifact_edit rows still to settle,
 	// what a subscription's reader watches (edit_rows.go); not on the wire.
 	openEdits map[int64]editRow
+	// helperWaits are the helper steps shown that another process may still
+	// mark as waiting, watched the same way (helper_waits.go).
+	helperWaits map[int64]struct{}
 }
 
 // chatFeedConversationTx is the feed's conversation meta and its leaf; ok
@@ -689,7 +700,9 @@ func applyLiveText(msgs []FeedMessage, turnID, text string, steps []chatstore.St
 				s.OK = boolPtr(true)
 			case chatstore.StepFailed:
 				s.OK = boolPtr(false)
-			case chatstore.StepRunning, chatstore.StepWaiting:
+			case chatstore.StepRunning:
+				s.Browser = browserVerb(st.Name, st.ArgsJSON)
+			case chatstore.StepWaiting:
 			}
 			if s.Sources == nil {
 				s.Sources = []chat.Source{}

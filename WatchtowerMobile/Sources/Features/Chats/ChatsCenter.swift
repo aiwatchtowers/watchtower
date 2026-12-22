@@ -226,6 +226,8 @@ final class ChatsCenter {
     ]
 
     private(set) var snapshot = ChatsSnapshot()
+    /// Off in the demo: its hub answers each open at once from memory, and a prefetch would only write feeds nobody asked for.
+    @ObservationIgnored var prefetches = true
     /// `createdAt` (the phone's clock, like `ChatsSnapshot.refusalAt`) of the newest chat action applied this run.
     private var appliedChatAt: Date?
     @ObservationIgnored let sender: ChatSender
@@ -689,6 +691,7 @@ final class ChatsCenter {
     /// One prefetch step when the hub answers now (a fetch ended, the app came back, a feed arrived, the patience
     /// of the one in flight ran out).
     func stepPrefetch() {
+        guard prefetches else { return }
         prefetch.step(list: snapshot.list, online: reachability?() ?? false)
     }
 

@@ -2,8 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- The app's privacy manifest (App Store ITMS-91053). Nothing is collected or tracked: the data
-	     stays in the owner's own iCloud and on their Mac. The required-reason APIs below are called by
+	<!-- The app's privacy manifest (App Store ITMS-91053). Nothing is tracked; over iCloud nothing
+	     is collected, and what the Relay server keeps is listed below. The required-reason APIs are called by
 	     the app and by WatchtowerKit, which links into it statically. GRDB ships its own manifest. -->
 	<key>NSPrivacyTracking</key>
 	<false/>

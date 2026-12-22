@@ -24,6 +24,15 @@ func ToolReference(t *testing.T) string {
 	return GuideSection(t, "Tool reference")
 }
 
+// FinishingAsDelivered is the body's Finishing a session section followed by
+// its full wording in the guide (pack v32).
+func FinishingAsDelivered(t *testing.T) string {
+	t.Helper()
+	_, body := WorkbenchSkill()
+	return skillSection(t, "\n"+string(body), "Finishing a session") + "\n\n" +
+		GuideSection(t, "Finishing a session")
+}
+
 // AskingTheOwnerAsDelivered is the body's Asking the owner section followed
 // by the review bullets that moved out of it.
 func AskingTheOwnerAsDelivered(t *testing.T) string {

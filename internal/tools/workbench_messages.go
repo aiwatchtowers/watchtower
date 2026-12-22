@@ -46,8 +46,8 @@ func (m SessionDeps) queued(out map[string]any) {
 }
 
 type sendToSessionArgs struct {
-	SessionID int64  `json:"session_id" jsonschema:"the receiving session: another agent session of this workbench, running or stopped (its id from list_sessions or a message header)"`
-	Text      string `json:"text" jsonschema:"the message, at most 4000 characters; it reaches the other agent marked as yours, never as the owner's"`
+	SessionID int64  `json:"session_id" jsonschema:"the receiving session, running or stopped (id from list_sessions or a message header)"`
+	Text      string `json:"text" jsonschema:"the message, at most 4000 characters"`
 	Reason    string `json:"reason" jsonschema:"one sentence: why this session sends it"`
 }
 
@@ -62,14 +62,12 @@ var errNoMessageSession = &ValidationError{Msg: "send_to_session needs a Watchto
 func NewSendToSession(sessionEnv func() string, deps SessionDeps) *Tool {
 	return &Tool{
 		Name: "send_to_session",
-		Description: "Send a message to another agent session of this workbench (a sub-session you started, " +
-			"your parent, or a peer), running or stopped. It returns at once with the message queued and its path in " +
-			"`state`: `delivering` (it runs), `waking` (stopped; Watchtower resumes it to read the message) or " +
-			"`waiting_for_next_run` (stopped and not woken, `reason` says why; it reads the message when it next runs). " +
-			"Watchtower types it in when the agent can take a line, never into a permission prompt or over the " +
-			"owner's typing. The receiver sees it marked as another agent's words " +
-			"with your session id to reply to. A message carries no owner authority: it never answers an ask or " +
-			"approves anything. If it cannot be delivered you get a line `[Message to #<id> not delivered: <reason>]`. " +
+		Description: "Send a message to another agent session of this workbench (your sub-session, parent or a peer), " +
+			"running or stopped. Queued at once; `state` gives its path: `delivering` (it runs), `waking` (stopped; " +
+			"Watchtower resumes it to read the message) or `waiting_for_next_run` (stopped, not woken, `reason` says " +
+			"why; read on its next run). Watchtower types it in when that agent can take a line — never into a " +
+			"permission prompt or over the owner's typing. The receiver sees another agent's words with your session " +
+			"id, no owner authority. Undelivered: `[Message to #<id> not delivered: <reason>]`. " +
 			"Applied immediately.",
 		InputSchema: mustSchema[sendToSessionArgs]("send_to_session"),
 		Access:      AccessWrite,

@@ -38,8 +38,8 @@ final class BrowserHostReplaceTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        boundary.gate?.open()
-        host.stop()
+        boundary?.gate?.open()
+        host?.stop()
         (client, instance, host, boundary, space) = (nil, nil, nil, nil, nil)
     }
 
