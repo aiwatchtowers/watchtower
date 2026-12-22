@@ -408,8 +408,12 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         let isWindow = action.targetFrame == nil
         if let frame = action.targetFrame, !frame.isMainFrame {
             guard !action.shouldPerformDownload, mayLoad(url, inMainFrame: false) else { return false }
-            frames.append(frame)
-            if frames.count > Self.frameLimit { frames.removeFirst() }
+            // Only frames of the grant are read: those of another site would push
+            // them out of the list.
+            if isGranted(url) {
+                frames.append(frame)
+                if frames.count > Self.frameLimit { frames.removeFirst() }
+            }
             return true
         }
         let isRedirect = redirect(action) == .yes

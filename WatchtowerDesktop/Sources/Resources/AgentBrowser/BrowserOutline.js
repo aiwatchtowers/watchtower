@@ -432,8 +432,10 @@ const parts = (mode, ref, hide) => {
 const isInGrant = () => {
   const origins = location.ancestorOrigins;
   if (!origins) return false;
+  // Spelled as the page's own host is: one trailing dot off.
   return [...origins].every(origin => {
-    try { return isGranted(new URL(origin).hostname); } catch { return false; }
+    const host = hostOf(origin);
+    return host !== '' && isGranted(host);
   });
 };
 
@@ -490,13 +492,36 @@ const isMove = matrix => {
   return kind === 'matrix3d' && values.length === 16 && unit.every((value, index) => values[index] === value) && values[15] === 1;
 };
 
-// Whether a transform or a translate moves the element in depth.
+// The parts of a value split at its spaces where no parenthesis is open: a calc()
+// has spaces of its own, and one may hold another. Null when the parentheses do
+// not close.
+const topParts = value => {
+  const parts = [];
+  let depth = 0, part = '';
+  for (const char of value.trim()) {
+    if (char === '(') depth++;
+    if (char === ')' && --depth < 0) return null;
+    if (depth === 0 && /\s/.test(char)) {
+      if (part) parts.push(part);
+      part = '';
+    } else part += char;
+  }
+  if (depth !== 0) return null;
+  if (part) parts.push(part);
+  return parts;
+};
+
+// Whether a transform or a translate moves the element in depth. A translate that
+// does not read as one to three lengths, or whose depth is not a plain zero, is
+// taken for one.
 const movesInDepth = style => {
   const [, list] = style.transform.match(/^matrix3d\((.*)\)$/) || [];
-  const z = list ? Number(list.split(',')[14]) : 0;
-  // Split where no parenthesis is open: a calc() has spaces of its own.
-  const [, , by] = style.translate === 'none' ? [] : style.translate.match(/(?:[^\s(]|\([^)]*\))+/g) || [];
-  return z !== 0 || (by !== undefined && parseFloat(by) !== 0);
+  if (list && Number(list.split(',')[14]) !== 0) return true;
+  if (style.translate === 'none') return false;
+  const parts = topParts(style.translate);
+  if (!parts || parts.length < 1 || parts.length > 3) return true;
+  const by = parts[2];
+  return by !== undefined && !(/^[-+]?[\d.]+[a-z%]*$/i.test(by) && parseFloat(by) === 0);
 };
 
 // The slot an element is shown in: also one of a closed shadow root, which this
