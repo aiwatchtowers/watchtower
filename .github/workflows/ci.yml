@@ -17,7 +17,10 @@ on:
 # cancel their stale predecessors. A push to main is the exception: its run
 # goes to the end, and only the newest push waits behind it (GitHub keeps one
 # pending run per group); otherwise merges more often than a run's length
-# never let main finish one. Cross-event dedupe (push vs pull_request
+# never let main finish one. The cost: a main run whose self-hosted job is
+# left queued (the Mac slept or went offline after the gate's pick) holds the
+# group until it is cancelled by hand; the pending push then runs and picks
+# again (scripts/ci-runner/README.md, "Keep the Mac awake"). Cross-event dedupe (push vs pull_request
 # firing together on a PR branch) is handled by the `gate` job below —
 # skipping shows neutral in the PR, unlike a cancelled run's red X.
 concurrency:

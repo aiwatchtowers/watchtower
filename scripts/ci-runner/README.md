@@ -148,7 +148,9 @@ covers them; Mobile App stays in the cloud.
 
    A Mac that sleeps between the gate's pick and the job's start leaves the
    job queued (GitHub drops it after 24 h): wake the Mac, or cancel and
-   re-run the workflow, which picks again.
+   re-run the workflow, which picks again. On main this matters more: a push
+   to main does not cancel main's running run (ci.yml's `concurrency`), so a
+   stuck main run holds every later push until it is cancelled.
 
 5. **Create the token the picker reads.** A fine-grained personal access
    token (not a classic one: every CI run reads the secret, so it gets
