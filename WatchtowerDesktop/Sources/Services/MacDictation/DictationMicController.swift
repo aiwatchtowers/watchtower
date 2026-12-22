@@ -16,6 +16,8 @@ final class DictationMicController {
     /// Whether a window is the mic's own (its popover): while such a window
     /// is key the field keeps the mic.
     @ObservationIgnored var ownsWindow: (NSWindow) -> Bool = { _ in false }
+    /// Runs right after `target` changed, so the mic leaves a closing window at once.
+    @ObservationIgnored var onTargetChange: () -> Void = {}
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let schedule: (@escaping @MainActor () -> Void) -> Void
@@ -171,6 +173,7 @@ final class DictationMicController {
         if let target, target.isSame(as: new) { return }
         if target == nil, new == nil { return }
         target = new
+        onTargetChange()
     }
 
     private func isFocused(_ target: DictationTarget) -> Bool {

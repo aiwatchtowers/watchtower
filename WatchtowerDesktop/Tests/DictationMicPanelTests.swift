@@ -1,0 +1,402 @@
+import AppKit
+import ChatUI
+import SwiftUI
+@testable import WatchtowerDesktop
+import XCTest
+
+/// The mic at real fields in real windows, which are never ordered in: a
+/// child panel of such a window is attached to it and stays off screen too.
+/// The next main-loop turn is a queue the test runs.
+@MainActor
+final class DictationMicPanelTests: XCTestCase {
+    private var turns: [@MainActor () -> Void] = []
+    private var sends = 0
+    private var controller: DictationMicController?
+    private var presenter: DictationMicPresenter?
+    private var windows: [NSWindow] = []
+    private var defaults = UserDefaults.standard
+    private var suite = ""
+
+    override func setUp() async throws {
+        try await super.setUp()
+        suite = "DictationMicPanelTests-\(UUID().uuidString)"
+        defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let dictation = MacDictation(
+            isAvailable: { true },
+            send: { [weak self] in
+                self?.sends += 1
+                return true
+            },
+            preference: { nil },
+            openSettings: {}
+        )
+        let schedule: (@escaping @MainActor () -> Void) -> Void = { [weak self] in self?.turns.append($0) }
+        let controller = DictationMicController(dictation: dictation, defaults: defaults, schedule: schedule)
+        let presenter = DictationMicPresenter(controller: controller, schedule: schedule)
+        presenter.start()
+        self.controller = controller
+        self.presenter = presenter
+    }
+
+    override func tearDown() async throws {
+        controller?.stop()
+        controller = nil
+        presenter = nil
+        turns = []
+        windows.forEach { $0.close() }
+        windows = []
+        defaults.removePersistentDomain(forName: suite)
+        try await super.tearDown()
+    }
+
+    // MARK: - The panel
+
+    func testThePanelNeverBecomesKeyOrMain() throws {
+        let (window, _) = try focusedField()
+        let panel = try panel()
+        XCTAssertFalse(panel.canBecomeKey)
+        XCTAssertFalse(panel.canBecomeMain)
+        XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel))
+        XCTAssertTrue(panel.parent === window)
+        XCTAssertFalse(panel.isVisible, "attached to a window that is not on screen, it is not either")
+    }
+
+    func testAClickKeepsTheKeyboardInTheField() throws {
+        let (window, _) = try focusedField()
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        try click(mic())
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertEqual(sends, 1)
+    }
+
+    func testOneStartPerClick() throws {
+        _ = try focusedField()
+        try click(mic())
+        try click(mic())
+        XCTAssertEqual(sends, 2)
+    }
+
+    func testOnePanelIsReusedBetweenFields() throws {
+        let first = NSTextField(frame: NSRect(x: 20, y: 20, width: 200, height: 22))
+        let second = NSTextField(frame: NSRect(x: 20, y: 60, width: 200, height: 22))
+        let window = makeWindow([first, second])
+        focus(first, in: window)
+        let panel = try panel()
+        XCTAssertEqual(panel.frame, corner(of: first))
+        focus(second, in: window)
+        XCTAssertTrue(try self.panel() === panel)
+        XCTAssertEqual(panel.frame, corner(of: second))
+
+        let third = NSTextField(frame: NSRect(x: 20, y: 20, width: 200, height: 22))
+        let other = makeWindow([third])
+        resignKey(window)
+        focus(third, in: other)
+        XCTAssertTrue(try self.panel() === panel, "also in another window")
+        XCTAssertTrue(panel.parent === other)
+        XCTAssertEqual(window.childWindows ?? [], [])
+    }
+
+    func testItFollowsTheFieldAndTheWindow() throws {
+        let field = NSTextField(frame: NSRect(x: 20, y: 20, width: 200, height: 22))
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 60))
+        box.autoresizingMask = [.minXMargin]
+        box.addSubview(field)
+        let window = makeWindow([box])
+        focus(field, in: window)
+        let panel = try panel()
+        func assertFollowed(_ change: String, _ apply: () -> Void) {
+            let before = panel.frame
+            apply()
+            runTurns()
+            XCTAssertNotEqual(panel.frame, before, change)
+            XCTAssertEqual(panel.frame, corner(of: field), change)
+        }
+        assertFollowed("the field moved") { field.setFrameOrigin(NSPoint(x: 10, y: 30)) }
+        assertFollowed("the field grew") { field.setFrameSize(NSSize(width: 240, height: 22)) }
+        assertFollowed("an ancestor moved") { box.setFrameOrigin(NSPoint(x: 15, y: 40)) }
+        assertFollowed("the window was resized") { window.setContentSize(NSSize(width: 500, height: 200)) }
+        assertFollowed("the window moved") { window.setFrameOrigin(NSPoint(x: 300, y: 300)) }
+    }
+
+    func testItHidesWhenTheFieldScrollsOut() throws {
+        let field = NSTextField(frame: NSRect(x: 20, y: 20, width: 200, height: 22))
+        let document = FlippedView(frame: NSRect(x: 0, y: 0, width: 300, height: 900))
+        document.addSubview(field)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 160))
+        scroll.documentView = document
+        let window = makeWindow([scroll])
+        focus(field, in: window)
+        let panel = try panel()
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 200))
+        runTurns()
+        XCTAssertNil(presenter?.host)
+        XCTAssertNil(panel.parent)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 10))
+        runTurns()
+        XCTAssertTrue(try self.panel() === panel)
+        XCTAssertEqual(panel.frame, corner(of: field))
+    }
+
+    func testItHidesWhenTheWindowCloses() throws {
+        let (window, _) = try focusedField()
+        let panel = try panel()
+        window.close()
+        XCTAssertNil(presenter?.host)
+        XCTAssertNil(panel.parent)
+        XCTAssertFalse(panel.isVisible)
+    }
+
+    func testAClosedWindowAndADroppedPresenterAreReleased() throws {
+        weak var closed: NSWindow?
+        try autoreleasepool {
+            let text = NSTextView.scrollableTextView()
+            text.frame = NSRect(x: 20, y: 20, width: 200, height: 60)
+            let window = makeWindow([text])
+            closed = window
+            focus(try XCTUnwrap(text.documentView), in: window)
+            XCTAssertNotNil(presenter?.host)
+            window.close()
+            windows = []
+        }
+        XCTAssertNil(closed)
+
+        let (window, field) = try focusedField()
+        weak let dropped = presenter
+        autoreleasepool { presenter = nil }
+        XCTAssertNil(dropped)
+        XCTAssertEqual(window.childWindows ?? [], [], "its panel goes with it")
+        field.setFrameOrigin(NSPoint(x: 30, y: 30))
+        XCTAssertTrue(turns.isEmpty, "nothing is observed any more")
+    }
+
+    /// Once the focus is gone, no ancestor of the old field is observed.
+    func testAFieldThatLostTheFocusIsNotFollowed() throws {
+        let (window, field) = try focusedField()
+        window.makeFirstResponder(nil)
+        runTurns()
+        XCTAssertNil(presenter?.host)
+        field.setFrameOrigin(NSPoint(x: 30, y: 30))
+        window.contentView?.setFrameSize(NSSize(width: 330, height: 170))
+        window.setFrameOrigin(NSPoint(x: 310, y: 310))
+        XCTAssertTrue(turns.isEmpty)
+    }
+
+    // MARK: - Popovers
+
+    /// A click outside a transient popover closes it, and a panel would be
+    /// outside. A popover cannot show over a window that is not on screen, so
+    /// this is the window class a popover uses, by its private name, which
+    /// the presenter's rule depends on.
+    func testInAPopoverItIsASubview() throws {
+        let popoverWindow = try XCTUnwrap(NSClassFromString("_NSPopoverWindow") as? NSWindow.Type)
+        let field = NSTextField(frame: NSRect(x: 20, y: 20, width: 200, height: 22))
+        let window = makeWindow([field], type: popoverWindow)
+        focus(field, in: window)
+        guard case .subview(let view) = try XCTUnwrap(presenter?.host) else { return XCTFail("a panel in a popover") }
+        XCTAssertTrue(view.superview === window.contentView)
+        XCTAssertEqual(window.convertToScreen(view.convert(view.bounds, to: nil)), corner(of: field))
+        XCTAssertEqual(window.childWindows ?? [], [])
+
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        try click(mic())
+        XCTAssertTrue(window.firstResponder === editor, "in the field's own window a click could take the keyboard")
+        XCTAssertEqual(sends, 1)
+
+        window.makeFirstResponder(nil)
+        runTurns()
+        XCTAssertNil(view.superview)
+        XCTAssertNil(presenter?.host)
+    }
+
+    // MARK: - Text
+
+    func testLongTextInATextFieldIsNeverUnderTheMic() throws {
+        let (window, field) = try focusedField()
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        XCTAssertEqual(try panel().frame, corner(of: field))
+        var wasOutside = false
+        for word in 1...30 {
+            editor.insertText("word\(word) ", replacementRange: editor.selectedRange())
+            runTurns()
+            let mic = try panel().frame
+            XCTAssertFalse(Self.glyphRects(of: editor).contains { $0.intersects(mic) }, "word \(word)")
+            wasOutside = wasOutside || mic.minX >= window.convertToScreen(field.convert(field.bounds, to: nil)).maxX
+        }
+        XCTAssertTrue(wasOutside, "the text reached the corner")
+        XCTAssertNotNil(editor.textLayoutManager, "still TextKit 2")
+
+        editor.selectAll(nil)
+        editor.insertText("", replacementRange: editor.selectedRange())
+        runTurns()
+        XCTAssertEqual(try panel().frame, corner(of: field), "back in the empty field")
+    }
+
+    /// The text and the caret as TextKit 2 and TextKit 1 lay them out.
+    func testTextRectsAreTheVisibleLinesAndTheCaret() throws {
+        let scroll = NSTextView.scrollableTextView()
+        scroll.frame = NSRect(x: 20, y: 20, width: 200, height: 60)
+        let text = try XCTUnwrap(scroll.documentView as? NSTextView)
+        let window = makeWindow([scroll])
+        text.string = String(repeating: "word ", count: 400) + "\n\nlast\n"
+        for textKit in [2, 1] {
+            if textKit == 1 { XCTAssertNotNil(text.layoutManager) }
+            for end in [0, text.string.utf16.count] {
+                text.setSelectedRange(NSRange(location: end, length: 0))
+                text.scrollRangeToVisible(text.selectedRange())
+                let rects = DictationTextRects.rects(of: text)
+                let visible = window.convertToScreen(scroll.convert(scroll.bounds, to: nil))
+                let glyphs = Self.glyphRects(of: text)
+                let message = "TextKit \(textKit), caret at \(end)"
+                XCTAssertFalse(glyphs.isEmpty, message)
+                XCTAssertTrue(rects.allSatisfy(visible.contains), message)
+                XCTAssertTrue(glyphs.allSatisfy { glyph in rects.contains { $0.insetBy(dx: -1, dy: -1).contains(glyph) } }, message)
+                let caret = text.firstRect(forCharacterRange: text.selectedRange(), actualRange: nil)
+                XCTAssertTrue(rects.contains { abs($0.minX - caret.minX) < 1 && abs($0.midY - caret.midY) < 2 }, message)
+                XCTAssertLessThan(rects.count, 10, message)
+            }
+            XCTAssertEqual(text.textLayoutManager != nil, textKit == 2, "reading the rects does not change TextKit")
+        }
+    }
+
+    func testCommentTextEditorKeepsRoom() throws {
+        let words = String(repeating: "full line of text ", count: 10)
+        let hosted = NSHostingView(rootView: CommentTextEditor(text: .constant(words)).frame(width: 300))
+        hosted.frame = NSRect(x: 10, y: 10, width: 300, height: 130)
+        let window = makeWindow([hosted])
+        settle(hosted)
+        let editor = try XCTUnwrap(Self.first(NSTextView.self, in: hosted))
+        let scroll = try XCTUnwrap(editor.enclosingScrollView)
+        XCTAssertEqual(scroll.frame.width, 300 - DictationMicMetrics.room)
+        focus(editor, in: window)
+
+        let mic = try panel().frame
+        let anchor = window.convertToScreen(scroll.convert(scroll.bounds, to: nil))
+        let well = window.convertToScreen(hosted.convert(hosted.bounds, to: nil))
+        XCTAssertEqual(mic.size, CGSize(width: DictationMicMetrics.size, height: DictationMicMetrics.size))
+        XCTAssertGreaterThanOrEqual(mic.minX, anchor.maxX, "in the room, right of the text")
+        XCTAssertEqual(mic.maxX, well.maxX - DictationMicMetrics.inset)
+        XCTAssertEqual(mic.minY, anchor.minY + DictationMicMetrics.inset)
+        let glyphs = Self.glyphRects(of: editor)
+        XCTAssertGreaterThan(glyphs.map(\.maxX).max() ?? 0, anchor.maxX - 60, "the lines are full")
+        XCTAssertFalse(glyphs.contains { $0.intersects(mic) })
+        // The height is measured at the narrower width: every line shows.
+        XCTAssertEqual(glyphs.count, words.utf16.count)
+        XCTAssertGreaterThan(scroll.frame.height, 60)
+    }
+
+    func testAccessibilityLabelAndTooltip() throws {
+        _ = try focusedField()
+        let mic = try mic()
+        XCTAssertTrue(mic.isAccessibilityElement())
+        XCTAssertEqual(mic.accessibilityLabel(), "Dictate")
+        XCTAssertEqual(mic.accessibilityRole(), .button)
+        XCTAssertEqual(mic.toolTip, "Dictate with macOS")
+        XCTAssertTrue(mic.acceptsFirstMouse(for: nil))
+    }
+
+    // MARK: - Helpers
+
+    private func makeWindow(_ views: [NSView], type: NSWindow.Type = NSWindow.self) -> NSWindow {
+        let window = type.init(
+            contentRect: NSRect(x: 200, y: 200, width: 320, height: 160), styleMask: [.titled, .resizable],
+            backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 160))
+        views.forEach(content.addSubview)
+        window.contentView = content
+        content.layoutSubtreeIfNeeded()
+        // A popover's window sizes its content by itself, here to nothing.
+        content.setFrameSize(NSSize(width: 320, height: 160))
+        windows.append(window)
+        return window
+    }
+
+    private func focus(_ view: NSView, in window: NSWindow) {
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        XCTAssertTrue(window.makeFirstResponder(view))
+        runTurns()
+    }
+
+    private func resignKey(_ window: NSWindow) {
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+    }
+
+    private func focusedField() throws -> (NSWindow, NSTextField) {
+        let field = NSTextField(frame: NSRect(x: 20, y: 20, width: 200, height: 22))
+        let window = makeWindow([field])
+        focus(field, in: window)
+        XCTAssertNotNil(presenter?.host)
+        return (window, field)
+    }
+
+    private func runTurns() {
+        while !turns.isEmpty { turns.removeFirst()() }
+    }
+
+    /// SwiftUI's layout, and the turn its height is measured on.
+    private func settle(_ view: NSView) {
+        for _ in 0..<5 {
+            view.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date())
+        }
+    }
+
+    private func panel() throws -> NSPanel {
+        guard case .panel(let panel) = try XCTUnwrap(presenter?.host) else {
+            throw NotAPanel()
+        }
+        return panel
+    }
+
+    private func mic() throws -> NSView {
+        switch try XCTUnwrap(presenter?.host) {
+        case .panel(let panel): try XCTUnwrap(Self.first(DictationMicView.self, in: XCTUnwrap(panel.contentView)))
+        case .subview(let view): view
+        }
+    }
+
+    /// The mic inside a one-line field: 18 pt, centred, 6 pt from its right edge.
+    private func corner(of field: NSTextField) -> CGRect {
+        guard let window = field.window else { return .null }
+        let rect = window.convertToScreen(field.convert(field.bounds, to: nil))
+        return CGRect(x: rect.maxX - 24, y: rect.minY + 2, width: 18, height: 18)
+    }
+
+    /// A click on the view under the pointer, which takes the keyboard if it
+    /// accepts it. A window that is not on screen drops mouse events, and a
+    /// button tracks the mouse through them, so the press is `performClick`.
+    private func click(_ view: NSView) throws {
+        let window = try XCTUnwrap(view.window)
+        let content = try XCTUnwrap(window.contentView)
+        let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+        let hit = try XCTUnwrap(content.hitTest(content.superview?.convert(point, from: nil) ?? point) as? NSButton)
+        XCTAssertTrue(hit === view)
+        if hit.acceptsFirstResponder { window.makeFirstResponder(hit) }
+        hit.performClick(nil)
+        runTurns()
+    }
+
+    /// Each visible character where the text view says it is, on screen:
+    /// not through the code under test.
+    private static func glyphRects(of text: NSTextView) -> [CGRect] {
+        guard let window = text.window else { return [] }
+        let visible = window.convertToScreen(text.convert(text.visibleRect, to: nil))
+        return (0..<text.string.utf16.count).compactMap { index in
+            let rect = text.firstRect(forCharacterRange: NSRange(location: index, length: 1), actualRange: nil)
+                .intersection(visible)
+            return rect.isEmpty ? nil : rect
+        }
+    }
+
+    private static func first<V: NSView>(_ type: V.Type, in view: NSView) -> V? {
+        if let match = view as? V { return match }
+        return view.subviews.lazy.compactMap { first(type, in: $0) }.first
+    }
+}
+
+private final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+private struct NotAPanel: Error {}

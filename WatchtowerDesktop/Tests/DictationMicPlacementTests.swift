@@ -1,0 +1,125 @@
+@testable import WatchtowerDesktop
+import XCTest
+
+/// Where the one mic stands, on plain rects: screen coordinates, y upwards.
+@MainActor
+final class DictationMicPlacementTests: XCTestCase {
+    private let window = CGRect(x: 0, y: 0, width: 800, height: 600)
+
+    func testInsideTheLowerRightCorner() {
+        XCTAssertEqual(
+            place(field(CGRect(x: 100, y: 100, width: 300, height: 80))),
+            .init(frame: CGRect(x: 368, y: 106, width: 26, height: 26), isOutside: false)
+        )
+    }
+
+    func testAOneLineFieldGetsASmallerCentredMic() throws {
+        let anchor = CGRect(x: 100, y: 100, width: 300, height: 22)
+        let mic = try XCTUnwrap(place(field(anchor)))
+        XCTAssertFalse(mic.isOutside)
+        XCTAssertEqual(mic.frame.size, CGSize(width: 18, height: 18))
+        XCTAssertEqual(mic.frame.midY, anchor.midY)
+        XCTAssertEqual(mic.frame.maxX, 394)
+    }
+
+    /// The mic is never under 16 pt, so a lower field cannot hold it.
+    func testAFieldLowerThanTheSmallestMicPutsItOutside() throws {
+        XCTAssertFalse(try XCTUnwrap(place(field(CGRect(x: 100, y: 100, width: 300, height: 16)))).isOutside)
+        let low = try XCTUnwrap(place(field(CGRect(x: 100, y: 100, width: 300, height: 15))))
+        XCTAssertTrue(low.isOutside)
+        XCTAssertEqual(low.frame, CGRect(x: 404, y: 100, width: 16, height: 16))
+    }
+
+    func testASearchFieldKeepsItsClearButtonFree() throws {
+        var search = field(CGRect(x: 100, y: 100, width: 300, height: 22))
+        let clearButton = CGRect(x: 376, y: 100, width: 22, height: 22)
+        search.clearButton = clearButton
+        let mic = try XCTUnwrap(place(search))
+        XCTAssertFalse(mic.isOutside)
+        XCTAssertEqual(mic.frame.maxX, clearButton.minX - 2)
+    }
+
+    func testANarrowFieldPutsItOutside() throws {
+        XCTAssertTrue(try XCTUnwrap(place(field(CGRect(x: 100, y: 100, width: 79, height: 22)))).isOutside)
+        XCTAssertFalse(try XCTUnwrap(place(field(CGRect(x: 100, y: 100, width: 80, height: 22)))).isOutside)
+    }
+
+    func testTextAtTheMicMovesItOutside() throws {
+        var full = field(CGRect(x: 100, y: 100, width: 300, height: 80))
+        full.text = [CGRect(x: 105, y: 160, width: 290, height: 14), CGRect(x: 105, y: 110, width: 270, height: 14)]
+        let mic = try XCTUnwrap(place(full))
+        XCTAssertTrue(mic.isOutside)
+        XCTAssertEqual(mic.frame.minX, 404, "4 pt right of the field")
+        XCTAssertFalse(full.text.contains { $0.intersects(mic.frame) })
+    }
+
+    /// Text on the lines above the mic does not reach it.
+    func testTextAboveTheMicLeavesItInside() throws {
+        var half = field(CGRect(x: 100, y: 100, width: 300, height: 80))
+        half.text = [CGRect(x: 105, y: 160, width: 290, height: 14)]
+        XCTAssertFalse(try XCTUnwrap(place(half)).isOutside)
+    }
+
+    func testItReturnsOnlyWhenClearByOneMicWidth() throws {
+        func isOutside(gap: CGFloat, wasOutside: Bool) throws -> Bool {
+            var typed = field(CGRect(x: 100, y: 100, width: 300, height: 80))
+            typed.text = [CGRect(x: 105, y: 110, width: 368 - gap - 105, height: 14)]
+            return try XCTUnwrap(DictationMicPlacement.place(typed, wasOutside: wasOutside)).isOutside
+        }
+        XCTAssertTrue(try isOutside(gap: 10, wasOutside: true))
+        XCTAssertFalse(try isOutside(gap: 27, wasOutside: true))
+        XCTAssertFalse(try isOutside(gap: 10, wasOutside: false), "inside it stays until the text touches it")
+    }
+
+    func testNoRoomOnTheRightGoesAbove() {
+        var narrow = field(CGRect(x: 740, y: 100, width: 50, height: 22))
+        XCTAssertEqual(place(narrow), .init(frame: CGRect(x: 772, y: 126, width: 18, height: 18), isOutside: true))
+        narrow.window = CGRect(x: 0, y: 0, width: 800, height: 130)
+        XCTAssertEqual(
+            place(narrow), .init(frame: CGRect(x: 772, y: 78, width: 18, height: 18), isOutside: true),
+            "no room above either: below"
+        )
+    }
+
+    func testNoRoomAnywhereHidesTheMic() {
+        var full = field(window)
+        full.text = [CGRect(x: 0, y: 0, width: 800, height: 600)]
+        XCTAssertNil(place(full))
+    }
+
+    func testReservedRoomIsUsedAndTextNeverMovesIt() {
+        var editor = field(CGRect(x: 100, y: 100, width: 300, height: 80))
+        editor.room = 32
+        editor.text = [CGRect(x: 100, y: 100, width: 300, height: 80)]
+        let inRoom = DictationMicPlacement.Result(frame: CGRect(x: 400, y: 106, width: 26, height: 26), isOutside: false)
+        XCTAssertEqual(place(editor), inRoom)
+        XCTAssertEqual(DictationMicPlacement.place(editor, wasOutside: true), inRoom)
+        editor.window.size.width = 420
+        XCTAssertNil(place(editor), "the room is out of the window")
+    }
+
+    func testAHalfScrolledFieldKeepsItInTheVisiblePart() throws {
+        var long = field(CGRect(x: 100, y: 100, width: 300, height: 300))
+        long.visible = CGRect(x: 100, y: 300, width: 300, height: 100)
+        let mic = try XCTUnwrap(place(long))
+        XCTAssertFalse(mic.isOutside)
+        XCTAssertTrue(long.visible.contains(mic.frame))
+        XCTAssertEqual(mic.frame, CGRect(x: 368, y: 306, width: 26, height: 26))
+    }
+
+    func testAScrolledOutFieldHidesIt() {
+        var gone = field(CGRect(x: 100, y: 100, width: 300, height: 80))
+        for visible in [CGRect.zero, .null, CGRect(x: 100, y: 300, width: 300, height: 100)] {
+            gone.visible = visible
+            XCTAssertNil(place(gone))
+        }
+    }
+
+    private func field(_ anchor: CGRect) -> DictationMicPlacement.Field {
+        .init(anchor: anchor, visible: anchor, window: window, room: 0, clearButton: nil, text: [])
+    }
+
+    private func place(_ field: DictationMicPlacement.Field) -> DictationMicPlacement.Result? {
+        DictationMicPlacement.place(field, wasOutside: false)
+    }
+}
