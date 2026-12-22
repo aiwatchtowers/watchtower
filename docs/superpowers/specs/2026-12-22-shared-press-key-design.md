@@ -29,7 +29,9 @@ New AOH migration **v10**, `internal/db/aoh_migrations/00010_aoh_owner_presses.s
 
 ```sql
 CREATE TABLE IF NOT EXISTS owner_presses (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT, -- host-local
     host        TEXT NOT NULL DEFAULT '',   -- '' = this host's row; a peer's row carries its host id
+    origin_id   INTEGER,                    -- the row's id on its writer host (NULL = this host's row)
     press_id    TEXT NOT NULL,              -- the phone's press id
     command     TEXT NOT NULL,              -- tower command (inbox.act)
     target      TEXT NOT NULL,              -- the request's target (card id) as sent
@@ -37,18 +39,19 @@ CREATE TABLE IF NOT EXISTS owner_presses (
     state       TEXT NOT NULL CHECK (state IN ('begun','done','void')),
     result_json TEXT NOT NULL DEFAULT '',   -- the stored answer once done
     request_id  TEXT NOT NULL,              -- the delivery that wrote it (diagnostics)
-    at          TEXT NOT NULL,              -- last write, UTC
-    PRIMARY KEY (host, press_id)
+    at          TEXT NOT NULL               -- last write, UTC
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_owner_presses_press ON owner_presses(host, press_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_owner_presses_origin ON owner_presses(host, origin_id);
 CREATE INDEX IF NOT EXISTS idx_owner_presses_at ON owner_presses(at);
 ```
 
-- **Journal class:** `HostScoped`, with natural key `(host, press_id)`. The receiver writes the sender's host id into `host`, as it does for the other host-scoped ledgers. Each host writes only its own rows. A host-scoped row ships with or without the lease and is never voided (AOH-04), so a record written under the lease still reaches the peer after the lease is gone. All columns ship; none is private.
+- **Journal class:** `HostScoped`, with natural key `(host, origin_id)`, the shape of `pipeline_runs` and `agent_actions`, and listed in the journal's `hostColumnTables`. The receiver writes the sender's host id into `host` and the sender's id into `origin_id`, as it does for the other host-scoped ledgers. (A plain key `(host, press_id)` does not work: Apply takes a key column's value from the logged key, which names the writer's own `host = ''`, so a peer row would land as an own row.) `UNIQUE (host, press_id)` keeps one row per press per host. Each host writes only its own rows. A host-scoped row ships with or without the lease and is never voided (AOH-04), so a record written under the lease still reaches the peer after the lease is gone. All columns ship; none is private.
 - The name avoids `handback_` (AOH-03), and the table is not `tower_requests`, which stays HostLocal.
 
 ### 3.2 The check (tower ledger, `internal/tower/ledger.go` `callWrite`)
 
-The new steps apply only to a call with a `press_id` that is `Replicated` and comes from the hub. A call that `LocalFor` marks local (a kept-local approval, ask #2728) writes no record. Its rows never ship, and approvals are never sent on.
+The new steps apply only to a call with a `press_id` that is `Replicated` and comes from the hub, for a command whose `Spec` names how to read its target and verb (`Spec.PressKeyFor`; `inbox.act` sets `inboxfeed.ActPressKey`, which gives an approval's verb as `approval:<approval_verb>`). The generic tower sees only raw params, so it cannot read them itself. A call that `LocalFor` marks local (a kept-local approval, ask #2728) writes no record. Its rows never ship, and approvals are never sent on.
 
 1. `tower_requests` by `request_id`, as today.
 2. **Press lookup, before the lease check.** Read every `owner_presses` row with this `press_id`, from both hosts:
@@ -76,7 +79,7 @@ The tower's lease probe is `Daemon.LeaseHolder` → `writerAllowed` → `host.Ho
 
 ### 3.4 Prune
 
-The tower's prune (`internal/tower/prune.go`) deletes `owner_presses` rows older than the hub ledger window (8 days, as for `tower_requests`), both hosts' rows. It runs under the journal's no-echo marker (`handback_applying`), so a prune logs nothing and ships nothing. Each host prunes by the same age.
+The tower's prune (`internal/tower/prune.go`) deletes `owner_presses` rows older than the hub ledger window (8 days, as for `tower_requests`), both hosts' rows. It runs under the journal's no-echo marker (`handback_applying`): one transaction inserts the marker, deletes the rows and deletes the marker (the `watermark.go` precedent), so a prune logs nothing and ships nothing. This makes the prune the marker's third writer beside Apply and the watermark code; the comment in `internal/aoh/journal/markers.go` that names its writers is updated. Each host prunes by the same age.
 
 ### 3.5 Writers and races
 
@@ -86,7 +89,7 @@ The tower's prune (`internal/tower/prune.go`) deletes `owner_presses` rows older
 | Journal Apply | peer's (`host = <peer>`) | upsert of the peer's row |
 | Tower prune | both | delete by age, no echo |
 
-- Two deliveries of one press on one host: the SQLite write lock serialises them, and the `(host, press_id)` key decides. The first commit wins. The second answers the stored result (guarded) or `unknown` (non-idempotent begun).
+- Two deliveries of one press on one host: the SQLite write lock serialises them, and the `UNIQUE (host, press_id)` index decides. The first commit wins. The second answers the stored result (guarded) or `unknown` (non-idempotent begun).
 - Apply never writes an own row, and the tower never writes a peer row, so those two writers never race on a row.
 - Prune against a live press older than 8 days: the phone's outbox and reroute end well inside the window (overlay expiry, outbox retries), as for `tower_requests`.
 - Two hosts each with their own row for one press can happen only in the expiry window above. Both rows are kept. The lookup reads both (`done` wins over `begun`).
@@ -178,11 +181,11 @@ No guard is weakened.
 Add `WriteParams.PressID`, run `make gen-interface`, and update the `ActRequest.json` golden.
 Tests: `GoldenRoundTripTests` (interface), `TestActRequestCarriesPressID` (`internal/tower/api`).
 
-**T2 — Table and classification.** Weight: mechanical. Depends on: none.
+**T2 — Table and classification.** Weight: hard (a migration and a journal class). Depends on: none.
 - AOH migration v10 and the `schema.sql` mirror.
 - `TestAllTablesExist`; regenerate the schema golden and the Desktop test schema.
-- Journal `TableSpec`: HostScoped, natural key `(host, press_id)`, every column listed.
-Tests: `TestAOHClassTableMatchesPlan`, `TestAOHColumnAllowListCoversSchema`, `TestAOHJournalTablesRepairable` (extended to v10), `TestAOHOwnerPressesShipWithoutLease` (new: a row written then the lease lost still ships, never voided).
+- Journal `TableSpec`: HostScoped, natural key `(host, origin_id)`, every column listed; the table joins `hostColumnTables`.
+Tests: `TestAOHClassTableMatchesPlan`, `TestAOHColumnAllowListCoversSchema`, `TestAOHJournalTablesRepairable` (extended to v10), `TestAOHOwnerPressesShipWithoutLease` (new: a row written then the lease lost still ships, never voided), `TestAOHOwnerPressesNeverCollide` (new: a peer row with the same press id lands beside the own row, under the peer's host, and is not logged back).
 
 **T3 — db access.** Weight: hard. Depends on: T2.
 Add `db.PressRecords(ctx, pressID)`, `BeginPressTx`, `DonePressTx`, `VoidPressTx` and `PrunePressRecords` (under the no-echo marker).
