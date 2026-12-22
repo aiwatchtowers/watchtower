@@ -100,7 +100,7 @@ func (a *Answerer) saveHeldLocked() {
 	if a.d.Held == nil {
 		return
 	}
-	recs := make([]heldRecord, 0, len(a.held)+len(a.sending))
+	recs := make([]heldRecord, 0, len(a.held)+len(a.sending)+len(a.unmarked))
 	for _, l := range a.held {
 		if l.askID != 0 {
 			recs = append(recs, heldRecord{Ask: l.askID, Session: l.sessionID, Run: l.run, Pinned: l.pinned})
@@ -111,6 +111,7 @@ func (a *Answerer) saveHeldLocked() {
 			recs = append(recs, heldRecord{Ask: l.askID, Session: l.sessionID, Run: l.run, Pinned: l.pinned, Sending: true})
 		}
 	}
+	recs = append(recs, a.unmarked...)
 	b, err := json.Marshal(recs)
 	if err == nil {
 		err = a.d.Held.SetMeta(a.d.HeldKey, string(b))
@@ -124,7 +125,8 @@ func (a *Answerer) saveHeldLocked() {
 // still answered (not delivered by the brief since) in the same session gets
 // its line again from owner_asks, native as on its first try (Held keeps
 // answer lines only). A record a retry was sending when the process ended is
-// never sent again: the ask, if still answered, is marked line_unknown.
+// never sent again: the ask, if still answered, is marked line_unknown; a
+// mark that fails keeps the record (still never sent) for a later try.
 func (a *Answerer) loadHeld() {
 	if a.d.Held == nil {
 		return
@@ -146,7 +148,8 @@ func (a *Answerer) loadHeld() {
 	for _, rec := range recs {
 		if rec.Sending {
 			if err := a.d.DB.MarkAskLineUnknown(rec.Ask); err != nil {
-				log.Printf("askanswer: ask %d: line_unknown not written", rec.Ask)
+				log.Printf("askanswer: ask %d: line_unknown not written, kept for a later try: %v", rec.Ask, err)
+				a.keepUnmarkedLocked(rec)
 			}
 			continue
 		}
@@ -245,8 +248,53 @@ func (a *Answerer) HeldAsks() []int64 {
 	return out
 }
 
-// deliverHeld tries the held lines pick selects, grouped by session.
+// keepUnmarkedLocked keeps an ask whose line_unknown write failed, once.
+func (a *Answerer) keepUnmarkedLocked(rec heldRecord) {
+	for _, r := range a.unmarked {
+		if r.Ask == rec.Ask {
+			return
+		}
+	}
+	rec.Sending = true
+	a.unmarked = append(a.unmarked, rec)
+}
+
+// markUnmarked writes line_unknown again for the asks a failed write left
+// (the write runs outside mu); one that is written leaves Held.
+func (a *Answerer) markUnmarked() {
+	a.mu.Lock()
+	todo := append([]heldRecord(nil), a.unmarked...)
+	a.mu.Unlock()
+	if len(todo) == 0 {
+		return
+	}
+	marked := map[int64]bool{}
+	for _, rec := range todo {
+		if err := a.d.DB.MarkAskLineUnknown(rec.Ask); err != nil {
+			log.Printf("askanswer: ask %d: line_unknown still not written: %v", rec.Ask, err)
+			continue
+		}
+		marked[rec.Ask] = true
+	}
+	if len(marked) == 0 {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	kept := a.unmarked[:0]
+	for _, r := range a.unmarked {
+		if !marked[r.Ask] {
+			kept = append(kept, r)
+		}
+	}
+	a.unmarked = kept
+	a.saveHeldLocked()
+}
+
+// deliverHeld tries the held lines pick selects, grouped by session; it
+// first marks again the asks a failed line_unknown write left.
 func (a *Answerer) deliverHeld(ctx context.Context, pick func(heldLine) bool) {
+	a.markUnmarked()
 	a.mu.Lock()
 	groups := map[int64][]heldLine{}
 	var order []int64

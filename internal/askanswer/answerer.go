@@ -161,6 +161,11 @@ type Answerer struct {
 	// sending is the held lines a retry took and is trying now: their
 	// records stay in Held, marked, so a restart never sends them again.
 	sending []heldLine
+	// unmarked is the asks whose line went out unconfirmed (a native line
+	// never confirmed, or a record a restart found sending) and whose
+	// line_unknown write failed: never sent again, kept in Held as sending
+	// records, and marked again at the next retry pass or start.
+	unmarked []heldRecord
 	// busy is the sessions a retry delivers into now: another retry leaves
 	// them alone, so one session's lines go one at a time and in order.
 	busy  map[int64]bool
@@ -448,7 +453,11 @@ func (a *Answerer) deliverUnsure(ctx context.Context, line heldLine) (string, bo
 func (a *Answerer) unknown(line heldLine) string {
 	if line.askID != 0 {
 		if err := a.d.DB.MarkAskLineUnknown(line.askID); err != nil {
-			log.Printf("askanswer: ask %d: line_unknown not written", line.askID)
+			log.Printf("askanswer: ask %d: line_unknown not written, kept for a later try: %v", line.askID, err)
+			a.mu.Lock()
+			a.keepUnmarkedLocked(heldRecord{Ask: line.askID, Session: line.sessionID, Run: line.run, Pinned: line.pinned, Sending: true})
+			a.saveHeldLocked()
+			a.mu.Unlock()
 		}
 	}
 	return DeliveryUnknown
