@@ -64,6 +64,8 @@ final class BrowserBoundaryCloseTests: XCTestCase {
             let form = "allowed.example.com/form\(target)"
             page.proxy.serve(form, .init(body: "<!doctype html>done", held: true))
             try await page.visitForeign("<form id=f method=post target=\(target) action='http://\(form)'><input name=a value=1></form>")
+            // A window opens over the page only under the owner's own press.
+            try page.boundary.ownerGestureAt = page.space.now
             try await page.run("f.submit()")
             await eventually("the form is on its way, \(target)") { page.proxy.requests.contains("POST " + form) }
             page.giveBack()

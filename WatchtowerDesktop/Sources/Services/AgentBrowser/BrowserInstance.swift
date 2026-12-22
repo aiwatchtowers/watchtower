@@ -119,6 +119,8 @@ final class BrowserInstance {
     @ObservationIgnored var refs = (page: -1, outline: 0, aria: 0)
 
     @ObservationIgnored var boundary: BrowserBoundaryApplying?
+    /// The sign-in window over the page, if one is open. No command sees it.
+    private(set) var popup: BrowserPopup?
     /// The second crash within `crashWindow`.
     @ObservationIgnored var onCrashedAgain: (() -> Void)?
     /// Opens a page after a crash (a seam for tests).
@@ -155,7 +157,7 @@ final class BrowserInstance {
         navigation.owner = self
         view.browser = self
         facts.follow(view)
-        wheel.isOnForeignPage = { [weak self] in (self?.boundary as? BrowserBoundary)?.isOnForeignPage ?? false }
+        wheel.isOnForeignPage = { [weak self] in self?.isOnForeignPage ?? false }
         wheel.onInput = { [weak self] in (self?.boundary as? BrowserBoundary)?.ownerGestureAt = $0 }
         wheel.onTake = { [weak self] in self?.ownerTook() }
         wheel.onReturn = { [weak self] in self?.ownerGaveBack() }
@@ -232,6 +234,34 @@ final class BrowserInstance {
         (boundary as? BrowserBoundary)?.ownerGestureAt = nil
     }
 
+    /// A press of the owner's is behind what the page asks for now.
+    var ownerJustPressed: Bool {
+        guard let at = (boundary as? BrowserBoundary)?.ownerGestureAt else { return false }
+        let since = clock().timeIntervalSince(at)
+        return since >= 0 && since <= BrowserBoundary.gestureWindow
+    }
+
+    /// A foreign page or a sign-in window is shown: the wheel stays with the owner.
+    var isOnForeignPage: Bool { popup != nil || (boundary as? BrowserBoundary)?.isOnForeignPage == true }
+
+    // MARK: - Sign-in windows
+
+    /// Opens a sign-in window in place of the one before.
+    func openPopup(_ configuration: WKWebViewConfiguration, boundary: BrowserBoundary) -> BrowserPopup {
+        popup?.close()
+        let popup = BrowserPopup(configuration, of: self, boundary: boundary)
+        self.popup = popup
+        wheel.pageChanged()
+        return popup
+    }
+
+    /// `popup` took its view away.
+    func popupClosed(_ closed: BrowserPopup) {
+        guard popup === closed else { return }
+        popup = nil
+        wheel.pageChanged()
+    }
+
     // MARK: - What ends
 
     /// What ends something that only lives for a while, such as the owner's foreign page.
@@ -249,6 +279,7 @@ final class BrowserInstance {
     /// Called by every way to such an end, before it does anything else and before the
     /// next command starts.
     func ended(_ end: End) {
+        popup?.close()
         if end == .ownersTurnOver { (boundary as? BrowserBoundary)?.wheelReturned() }
     }
 

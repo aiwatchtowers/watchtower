@@ -414,11 +414,18 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
             if isAsked { asked = nil }
             lastMain = url
         }
-        if mayLoad(url, inMainFrame: true), !isWindow || !isForeign(url) {
-            if !isWindow { letThrough(action, url, from: page, isAsked: isAsked, isRedirect: isRedirect) }
+        if isWindow {
+            // A foreign window goes on to `createWebViewWith`, which opens it over the page
+            // when the owner's press is behind it; there the popup applies `mayLoad`.
+            if mayLoad(url, inMainFrame: true) && !isForeign(url) || ownerMayRoam && isForeign(url) { return true }
+            refuseWindow(url)
+            return false
+        }
+        if mayLoad(url, inMainFrame: true) {
+            letThrough(action, url, from: page, isAsked: isAsked, isRedirect: isRedirect)
             return true
         }
-        if isWindow { refuseWindow(url) } else { showBlocked(url, in: view) }
+        showBlocked(url, in: view)
         return false
     }
 
@@ -491,7 +498,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         notice = (view.loadHTMLString(Self.closedPage(Self.name(url), domains: domains ?? []), baseURL: nil), .closed, url)
     }
 
-    private func reason(_ url: URL) -> String {
+    func reason(_ url: URL) -> String {
         guard isForeign(url) else { return Self.closedAddress }
         return ownerMayRoam ? Self.cannotClose : Self.notAllowed
     }
@@ -503,7 +510,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         + "so this browser opens only the sites the agent works on."
 
     /// The host, with a port that is in the way; the scheme of an address without one.
-    private static func name(_ url: URL) -> String {
+    static func name(_ url: URL) -> String {
         guard let host = url.host(percentEncoded: true), !host.isEmpty else { return (url.scheme ?? "") + ":" }
         return BrowserAddress.hasOtherPort(url) ? "\(host):\(url.port ?? 0)" : host
     }
@@ -664,16 +671,27 @@ extension BrowserBoundary: WKNavigationDelegate {
 // MARK: - Windows and dialogs
 
 extension BrowserBoundary: WKUIDelegate {
-    /// Never a window: an allowed address opens in this view, another is refused
-    /// and the page stays.
+    /// With the owner's wheel or an open sign-in, the owner's own press opens a sign-in
+    /// window over the page (`BrowserPopup`) for an empty, granted or foreign address.
+    /// Otherwise never a window: an allowed address opens in this view, another is
+    /// refused and the page stays.
     func webView(
         _ webView: WKWebView,
-        createWebViewWith _: WKWebViewConfiguration,
+        createWebViewWith configuration: WKWebViewConfiguration,
         for navigationAction: WKNavigationAction,
         windowFeatures _: WKWindowFeatures
     ) -> WKWebView? {
-        guard webView === instance?.webView, instance?.closed == nil,
-              let url = navigationAction.request.url, Self.isWeb(url) else { return nil }
+        guard webView === instance?.webView, let instance, instance.closed == nil else { return nil }
+        if ownerMayRoam {
+            let url = navigationAction.request.url
+            let isBlank = url.map { $0.absoluteString.isEmpty || $0.absoluteString == "about:blank" } ?? true
+            guard instance.ownerJustPressed, isBlank || url.map({ isGranted($0) || isForeign($0) }) == true else {
+                if let url { refuseWindow(url) }
+                return nil
+            }
+            return instance.openPopup(configuration, boundary: self).view
+        }
+        guard let url = navigationAction.request.url, Self.isWeb(url) else { return nil }
         guard isGranted(url) else {
             refuseWindow(url)
             return nil
