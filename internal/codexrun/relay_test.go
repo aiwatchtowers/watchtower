@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net"
 	"net/http"
@@ -67,7 +68,7 @@ type relayRig struct {
 	clock  *relayClock
 }
 
-func newRelayRig(t *testing.T) *relayRig {
+func newRelayRig(t *testing.T, opts ...func(*RelayOptions)) *relayRig {
 	t.Helper()
 	dir := shortDir(t)
 	r := &relayRig{t: t, limit: deadline(t), server: newFakeAppServer(t, dir), path: filepath.Join(dir, "r"),
@@ -79,7 +80,11 @@ func newRelayRig(t *testing.T) *relayRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.relay = NewRelay(ln, r.server.path, RelayOptions{Register: r.rec.register, Native: r.native, After: r.clock.after})
+	o := RelayOptions{Register: r.rec.register, Native: r.native, After: r.clock.after}
+	for _, f := range opts {
+		f(&o)
+	}
+	r.relay = NewRelay(ln, r.server.path, o)
 	t.Cleanup(r.relay.Close)
 	return r
 }
@@ -143,19 +148,22 @@ func pass(t *testing.T, from, to *websocket.Conn, msg string) {
 type recorder struct {
 	mu      sync.Mutex
 	got     []string
+	revs    []uint64
 	entered chan regCall
 }
 
 type regCall struct {
 	thread string
+	rev    uint64
 	answer chan error
 }
 
-func (rc *recorder) register(ctx context.Context, thread string) error {
+func (rc *recorder) register(ctx context.Context, thread string, rev uint64) error {
 	rc.mu.Lock()
 	rc.got = append(rc.got, thread)
+	rc.revs = append(rc.revs, rev)
 	rc.mu.Unlock()
-	c := regCall{thread: thread, answer: make(chan error, 1)}
+	c := regCall{thread: thread, rev: rev, answer: make(chan error, 1)}
 	select {
 	case rc.entered <- c:
 	case <-ctx.Done():
@@ -190,6 +198,11 @@ func (r *relayRig) next(want string) { r.call(want).answer <- nil }
 // refused is the relay's next registration, which fails.
 func (r *relayRig) refused(want string) { r.call(want).answer <- errors.New("host_timeout") }
 
+// refusedForGood is the relay's next registration, which the host refuses.
+func (r *relayRig) refusedForGood(want string) {
+	r.call(want).answer <- fmt.Errorf("%w: bad_route", ErrRefused)
+}
+
 // thread sends the screen's thread request msg: the host takes its "" and
 // only then does the app-server get it.
 func (r *relayRig) thread(screen, server *websocket.Conn, msg string) {
@@ -207,8 +220,8 @@ func (r *relayRig) settled(took int) {
 	r.rec.mu.Lock()
 	extra := slices.Clone(r.rec.got[took:])
 	r.rec.mu.Unlock()
-	if v, _, ok := r.relay.take(); ok {
-		extra = append(extra, v)
+	if v, ok := r.relay.take(); ok {
+		extra = append(extra, v.thread)
 	}
 	if len(extra) > 0 {
 		r.t.Errorf("registered more than expected: %q", extra)
@@ -437,6 +450,10 @@ func TestRelayRegistersTheScreensThread(t *testing.T) {
 			t.Error("the relay's link went while every request was held until taken")
 		}
 		r.settled(4)
+		// A value sent again keeps its revision; a newer value has a higher one.
+		if !slices.Equal(r.rec.revs, []uint64{1, 1, 2, 2}) {
+			t.Errorf("revisions = %v, want [1 1 2 2]", r.rec.revs)
+		}
 	})
 	t.Run("past Hold the request goes, and lines cannot be sent until a registration is taken", func(t *testing.T) {
 		r := newRelayRig(t)
@@ -497,7 +514,122 @@ func TestRelayRegistersTheScreensThread(t *testing.T) {
 	})
 }
 
+// N2: a host that keeps failing is asked less and less often, one that
+// refuses for good is not asked again, and the screen stalls for one Hold at
+// most: once the route is unknown, lines are pasted, so a request goes on.
+func TestRelayRegistrationLimits(t *testing.T) {
+	t.Run("each failure in a row doubles the pause, up to RetryMax; a taken one resets it", func(t *testing.T) {
+		r := newRelayRig(t, func(o *RelayOptions) { o.Hold = time.Hour }) // apart from every pause
+		screen, server := r.screen()
+		req := `{"id":1,"method":"thread/start","params":{}}`
+		send(t, screen, websocket.MessageText, req)
+		r.refused("")
+		for _, d := range []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, time.Second,
+			2 * time.Second, 4 * time.Second, 5 * time.Second, 5 * time.Second} {
+			r.fire(d)
+			r.refused("")
+		}
+		r.fire(relayRetryMax)
+		r.next("")
+		receive(t, server, websocket.MessageText, req)
+		pass(t, server, screen, `{"id":1,"result":{"thread":{"id":"thread-a"}}}`)
+		r.refused("thread-a")
+		r.fire(relayRetry)
+		r.next("thread-a")
+		r.settled(11)
+	})
+	t.Run("a registration refused for good is not sent again, and the route stays unknown", func(t *testing.T) {
+		r := newRelayRig(t)
+		screen, server := r.screen()
+		req1 := `{"id":1,"method":"thread/start","params":{}}`
+		send(t, screen, websocket.MessageText, req1)
+		r.refusedForGood("")
+		receive(t, server, websocket.MessageText, req1) // no Hold passed
+		if r.nativeUp() {
+			t.Fatal("the relay's link is there while the host holds the thread the screen left")
+		}
+		pass(t, server, screen, `{"id":1,"result":{"thread":{"id":"thread-a"}}}`)
+		a := r.call("thread-a")
+		req2 := `{"id":2,"method":"thread/start","params":{}}`
+		pass(t, screen, server, req2) // at once: the route is unknown
+		a.answer <- nil               // request 1's thread: the screen has left it
+		r.next("")
+		r.waitAck(2)
+		if !r.nativeUp() {
+			t.Error("the relay's link did not come back once the host took request 2's empty thread")
+		}
+		r.settled(3)
+	})
+	t.Run("once past Hold, a later request goes at once until a registration is taken", func(t *testing.T) {
+		r := newRelayRig(t)
+		screen, server := r.screen()
+		req1 := `{"id":1,"method":"thread/start","params":{}}`
+		send(t, screen, websocket.MessageText, req1)
+		r.refused("")
+		r.fire(relayHold)
+		receive(t, server, websocket.MessageText, req1)
+		pass(t, screen, server, `{"id":2,"method":"thread/start","params":{}}`) // no second Hold
+		r.next("")                                                              // request 2's, at once: no pause for a newer one
+		r.waitAck(2)
+		if !r.nativeUp() {
+			t.Error("the relay's link did not come back once the host took request 2's empty thread")
+		}
+		r.settled(2)
+	})
+	noRemove := func(o *RelayOptions) { o.remove = func(string) error { return fs.ErrPermission } }
+	for name, refuse := range map[string]func(*relayRig){
+		"past Hold":        func(r *relayRig) { r.refused(""); r.fire(relayHold) },
+		"refused for good": func(r *relayRig) { r.refusedForGood("") },
+	} {
+		t.Run("a link that cannot be removed breaks the relay; the request never goes: "+name, func(t *testing.T) {
+			r := newRelayRig(t, noRemove)
+			screen, server := r.screen()
+			send(t, screen, websocket.MessageText, `{"id":1,"method":"thread/start","params":{}}`)
+			refuse(r)
+			select {
+			case <-r.relay.Broken():
+			case <-r.limit:
+				t.Fatal("the relay did not break")
+			}
+			if err := r.relay.Err(); err == nil || !strings.Contains(err.Error(), "could not be removed") {
+				t.Errorf("Err = %v, want the link that stayed", err)
+			}
+			if _, msg, err := server.Read(t.Context()); err == nil {
+				t.Errorf("the app-server got %q, want nothing past a link that stayed", msg)
+			}
+			r.relay.Close()
+		})
+	}
+}
+
 func TestRelayFailures(t *testing.T) {
+	t.Run("the break is recorded before the screen's connection ends", func(t *testing.T) {
+		ending, resume := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		r := newRelayRig(t, func(o *RelayOptions) {
+			o.screenEnds = func() {
+				ending <- struct{}{}
+				<-resume
+			}
+		})
+		t.Cleanup(func() { once.Do(func() { close(resume) }) })
+		screen, server := r.screen()
+		_ = server.CloseNow()
+		select {
+		case <-ending:
+		case <-r.limit:
+			t.Fatal("the relay never ended the screen's connection")
+		}
+		select {
+		case <-r.relay.Broken():
+		default:
+			t.Error("the screen's connection ends before the link's break is recorded")
+		}
+		once.Do(func() { close(resume) })
+		if _, _, err := screen.Read(t.Context()); err == nil {
+			t.Error("the screen's connection did not end")
+		}
+	})
 	t.Run("the app-server does not answer", func(t *testing.T) {
 		dir := shortDir(t)
 		ln, err := net.Listen("unix", filepath.Join(dir, "r"))

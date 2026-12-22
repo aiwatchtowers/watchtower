@@ -229,6 +229,35 @@ func TestRegisterRouteKeepsACodexRunsEmptyThread(t *testing.T) {
 	}
 }
 
+// P30: a registration that reaches the host after a newer one of the same
+// writer (a retry read after the relay gave up on it) is answered as taken
+// and changes nothing: the host never goes back to the thread the screen left.
+func TestRegisterRouteIgnoresAnOlderRevision(t *testing.T) {
+	st := newStub(t, Options{}, "codex", tokenStub)
+	cl, token := st.hub(), st.childToken()
+	reg := func(thread string, rev uint64) RegisterRouteMsg {
+		t.Helper()
+		m := RegisterRouteMsg{RunToken: token, Kind: sessionagent.RouteCodexAppServer,
+			Socket: "/tmp/acme/c.sock", Conversation: thread, Revision: rev}
+		if err := cl.RegisterRoute(ctxT(t), m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	reg("thread-a", 1)
+	b := reg("thread-b", 3)
+	reg("thread-a", 2) // late
+	wantAddress(t, st.sess, b)
+	reg("", 1) // late
+	wantAddress(t, st.sess, b)
+	again := reg("thread-b", 3) // the newest sent again: taken again
+	wantAddress(t, st.sess, again)
+	wantAddress(t, st.sess, reg("", 4))
+	if usable, _, _ := st.sess.channelFor("thread-a"); usable {
+		t.Fatal("a late registration of thread-a takes its lines")
+	}
+}
+
 // P32: RouteThread answers the thread registered for the live run its token
 // names, and nothing to any other token. The reply never carries the token.
 func TestRouteThreadAnswersOnlyTheLiveRun(t *testing.T) {

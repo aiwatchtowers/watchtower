@@ -431,6 +431,29 @@ func TestFinishWhenMoreThanOneThingHappened(t *testing.T) {
 	}
 }
 
+// P31: a stop that comes during a broken relay's grace is a requested stop,
+// even when the app-server's end and the grace's end are there as well:
+// select picks any ready case, so grace looks for the stop once more.
+func TestGraceStillSeesAStopThatCameMeanwhile(t *testing.T) {
+	done := make(chan struct{})
+	close(done) // the app-server ended
+	for i := range 64 {
+		r := idleRunner()
+		r.after = func(time.Duration) <-chan time.Time {
+			r.sigs <- syscall.SIGHUP // the stop comes as the grace begins
+			c := make(chan time.Time, 1)
+			c <- time.Time{} // and the grace is over
+			return c
+		}
+		if got := r.grace(done); got != syscall.SIGHUP {
+			t.Fatalf("try %d: grace = %v, want the stop", i, got)
+		}
+	}
+	if got := idleRunner().grace(done); got != nil {
+		t.Errorf("grace without a stop = %v, want nil", got)
+	}
+}
+
 // Codex removes its link and its socket by itself, or makes them, at any
 // moment of a stop.
 func TestCodexRunRemovesASocketItsLinkNoLongerNames(t *testing.T) {

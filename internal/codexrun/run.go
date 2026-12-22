@@ -79,9 +79,10 @@ type Options struct {
 	// Register gives the session host the thread the screen opened ("" while
 	// it switches) at socket, for the run codex-run is; nil registers
 	// nothing. The relay calls it on a goroutine of its own, newest value
-	// only, and sends a failed one again; ctx ends when codex-run does. It
+	// only, with a revision that grows with each value, and sends a failed
+	// one again unless it wraps ErrRefused; ctx ends when codex-run does. It
 	// prints nothing: nothing may print under the screen.
-	Register func(ctx context.Context, socket, thread string) error
+	Register func(ctx context.Context, socket, thread string, revision uint64) error
 	// probed runs once the app-server's socket answered, before codex-run
 	// looks for a stop, and gets codex-run's own stop channel, which nothing
 	// else reads meanwhile; a seam for tests.
@@ -182,7 +183,7 @@ func Run(ctx context.Context, args []string, o Options) (exitCode int) {
 // relays the screen that connects to it. With register, its registrations
 // name the relay's own link to the app-server's socket (relayNative), which
 // the relay removes while the host may hold a thread the screen left.
-func (r *runner) startRelay(server *proc, socket string, register func(ctx context.Context, socket, thread string) error) (*Relay, error) {
+func (r *runner) startRelay(server *proc, socket string, register func(ctx context.Context, socket, thread string, revision uint64) error) (*Relay, error) {
 	target := server.target
 	if target == "" {
 		target = socket
@@ -194,7 +195,7 @@ func (r *runner) startRelay(server *proc, socket string, register func(ctx conte
 			return nil, errors.New("its relay socket did not open")
 		}
 		o.Native = native
-		o.Register = func(ctx context.Context, thread string) error { return register(ctx, native, thread) }
+		o.Register = func(ctx context.Context, thread string, rev uint64) error { return register(ctx, native, thread, rev) }
 	}
 	ln, err := net.Listen("unix", socket+relaySuffix)
 	if err != nil {
@@ -335,11 +336,7 @@ func (r *runner) finish(server *proc, g *guard, screen *proc, relay *Relay, sock
 	if broke && sig == nil && !server.ended() {
 		// The link breaks when the app-server dies: its exit code and
 		// output say more than the link's end. A stop still wins (P31).
-		select {
-		case <-server.done:
-		case sig = <-r.sigs:
-		case <-r.after(relayGrace):
-		}
+		sig = r.grace(server.done)
 	}
 	serverGone := server.ended()
 	screenEnded := screen.ended()
@@ -366,6 +363,24 @@ func (r *runner) finish(server *proc, g *guard, screen *proc, relay *Relay, sock
 		reportServer(server, "")
 	}
 	return screen.exitCode()
+}
+
+// grace waits relayGrace for done, the app-server's end. A stop signal that
+// comes meanwhile is returned, one queued as the wait ends too: select picks
+// any ready case, so the stop is looked for once more.
+func (r *runner) grace(done <-chan struct{}) os.Signal {
+	select {
+	case <-done:
+	case sig := <-r.sigs:
+		return sig
+	case <-r.after(relayGrace):
+	}
+	select {
+	case sig := <-r.sigs:
+		return sig
+	default:
+		return nil
+	}
 }
 
 // serverFailed tells an app-server that broke from one that ended well or by

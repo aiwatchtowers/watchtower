@@ -59,6 +59,11 @@ type RegisterRouteMsg struct {
 	// another conversation must not go to this address.
 	Conversation string `json:"conversation"`
 	Transcript   string `json:"transcript,omitempty"`
+	// Revision orders one writer's registrations: codex-run's relay numbers
+	// each clear and thread it sends, so one that arrives after a newer one
+	// (a retry the host read after the client gave up) never replaces it.
+	// The hook sends 0, as it did before; a 0 after a revision is older.
+	Revision uint64 `json:"revision,omitempty"`
 }
 
 // RouteThreadMsg is the payload of RouteThread: the token of the run whose
@@ -199,7 +204,9 @@ func (s *session) routeAddress() (RegisterRouteMsg, bool) {
 
 // setRoute stores m when s is the live run m's token names. A later
 // registration (a /clear starts another conversation) replaces the whole
-// address; a refused one leaves the earlier address in place.
+// address; a refused one leaves the earlier address in place. One older than
+// the address held (a lower Revision) is taken and dropped: its writer has
+// sent a newer one already.
 func (s *session) setRoute(m RegisterRouteMsg) (code string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -214,6 +221,9 @@ func (s *session) setRoute(m RegisterRouteMsg) (code string) {
 	// that of an agent it started itself, which inherits the token.
 	if s.native.addr != nil && s.native.addr.Socket != m.Socket {
 		return ErrorBadRoute
+	}
+	if s.native.addr != nil && m.Revision < s.native.addr.Revision {
+		return "" // superseded: answered as taken, so it is not sent again
 	}
 	m.RunToken = ""
 	s.native.addr = &m

@@ -240,29 +240,29 @@ func TestCodexLineFollowsTheScreensThread(t *testing.T) {
 		t.Fatal(err)
 	}
 	var down atomic.Bool // the host does not take registrations
-	registered := make(chan string, 64)
-	register := func(ctx context.Context, thread string) error {
+	register := func(ctx context.Context, thread string, rev uint64) error {
 		if down.Load() {
 			return errors.New("the host is down")
 		}
-		err := regHub.RegisterRoute(ctx, RegisterRouteMsg{
+		return regHub.RegisterRoute(ctx, RegisterRouteMsg{
 			RunToken: h.token, Kind: sessionagent.RouteCodexAppServer, Socket: native, Conversation: thread,
+			Revision: rev,
 		})
-		if err != nil {
-			return err
-		}
-		registered <- thread
-		return nil
 	}
+	// The relay's own word that the host took a thread and its link is back:
+	// a line sent after it goes natively.
+	registered := make(chan string, 64)
+	taken := func(thread string) { registered <- thread }
 	clock := &relayClock{asked: make(chan relayWait, 256)}
-	const hold, retry = time.Second, time.Millisecond
+	const hold, retry, retryMax = time.Second, time.Millisecond, 4 * time.Millisecond
 	relayPath := filepath.Join(filepath.Dir(server.path), "relay")
 	ln, err := net.Listen("unix", relayPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	relay := codexrun.NewRelay(ln, server.path, codexrun.RelayOptions{
-		Register: register, Native: native, After: clock.after, Hold: hold, Retry: retry,
+		Register: register, Native: native, After: clock.after, Hold: hold, Retry: retry, RetryMax: retryMax,
+		Taken: taken,
 	})
 	t.Cleanup(relay.Close)
 
@@ -342,7 +342,7 @@ func TestCodexLineFollowsTheScreensThread(t *testing.T) {
 	// The host takes no registration: the screen's request goes on past the
 	// hold, and with the screen on a thread the host was never told of, a
 	// line for the row's thread is pasted (P30), until the host takes one.
-	clock.fire(hold) // the holds of the requests above, all taken in time
+	clock.fire(hold) // the holds of the requests above, one each, all taken in time
 	down.Store(true)
 	screen.request("thread/start", map[string]any{})
 	clock.fire(hold)
@@ -355,11 +355,11 @@ func TestCodexLineFollowsTheScreensThread(t *testing.T) {
 		t.Fatalf("turn/start threads = %q, want %q: none to a thread the screen left", got, want)
 	}
 	down.Store(false)
-	// The relay may still be sending thread-f to the down host; every retry
+	// The relay may still be sending thread-f to the down host; every pause
 	// it waits for passes until the host has thread-f.
 	clock.take()
 	for _, w := range clock.kept {
-		if w.d == retry {
+		if w.d != hold {
 			w.ch <- time.Time{}
 		}
 	}
@@ -368,7 +368,7 @@ func TestCodexLineFollowsTheScreensThread(t *testing.T) {
 		case got := <-registered:
 			back = got == "thread-f"
 		case w := <-clock.asked:
-			if w.d == retry {
+			if w.d != hold {
 				w.ch <- time.Time{}
 			}
 		}

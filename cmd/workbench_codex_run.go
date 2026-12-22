@@ -56,22 +56,28 @@ var codexRunGuardFlag = strings.TrimPrefix(codexrun.GuardArg, "--")
 
 // codexRunRegister is codex-run's relay's registration: the thread the screen
 // shows ("" while it switches) at socket, for the run the session host
-// launched. nil outside such a run. The relay sends a failed one again; a
-// host that has no Codex channel (no FeatureRouteThread) or no longer knows
-// the run takes none, so that is no failure: nothing is native there.
-func codexRunRegister(getenv func(string) string) func(ctx context.Context, socket, thread string) error {
+// launched, with the relay's revision. nil outside such a run. The relay
+// sends a failed one again; a host that has no Codex channel (no
+// FeatureRouteThread) or no longer knows the run takes none, so that is no
+// failure: nothing is native there. Any other refusal of the host is for
+// good (codexrun.ErrRefused): sent again, it is refused again.
+func codexRunRegister(getenv func(string) string) func(ctx context.Context, socket, thread string, revision uint64) error {
 	token, host := getenv(sessionhost.RunTokenEnv), getenv(sessionhost.RunHostSocketEnv)
 	if token == "" || host == "" {
 		return nil
 	}
 	d := sessionstart.Dialer(dialSessionHost)
-	return func(ctx context.Context, socket, thread string) error {
+	return func(ctx context.Context, socket, thread string, revision uint64) error {
 		err := d.RegisterRoute(ctx, sessionhost.RegisterRouteMsg{
 			RunToken: token, Kind: sessionagent.RouteCodexAppServer, Socket: socket, Conversation: thread,
+			Revision: revision,
 		}, host, registerRouteWait)
 		var refused *sessionhost.HostError
-		if errors.Is(err, sessionhost.ErrFeatureMissing) || errors.As(err, &refused) && refused.Code == sessionhost.ErrorUnknownRun {
+		switch {
+		case errors.Is(err, sessionhost.ErrFeatureMissing), errors.As(err, &refused) && refused.Code == sessionhost.ErrorUnknownRun:
 			return nil
+		case refused != nil:
+			return fmt.Errorf("%w: %s", codexrun.ErrRefused, refused.Code)
 		}
 		return err //nolint:wrapcheck // the relay only retries it
 	}

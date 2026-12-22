@@ -26,6 +26,7 @@ type relayHost struct {
 	thread string
 	before []string
 	silent bool
+	refuse string // a RegisterRoute is refused with this code
 	routes chan sessionhost.RegisterRouteMsg
 	asks   chan string
 }
@@ -65,6 +66,11 @@ func (h *relayHost) serve(nc net.Conn) {
 			var m sessionhost.RegisterRouteMsg
 			_ = json.Unmarshal(p, &m)
 			h.routes <- m
+			if h.refuse != "" {
+				e, _ := json.Marshal(sessionhost.ErrorMsg{Message: h.refuse, Code: h.refuse})
+				_ = sessionhost.WriteFrame(nc, sessionhost.Error, e)
+				continue
+			}
 			_ = sessionhost.WriteFrame(nc, sessionhost.RouteRegistered, nil)
 		default:
 			return
@@ -158,7 +164,7 @@ func TestCodexOnAHostWithoutRouteThreadRegistersNothing(t *testing.T) {
 		register := codexRunRegister(os.Getenv)
 		require.NotNil(t, register)
 		for _, thread := range []string{"", codexTUISession} {
-			assert.NoError(t, register(t.Context(), "/s/cx-00000001-n", thread), "nothing to retry: the host takes no address")
+			assert.NoError(t, register(t.Context(), "/s/cx-00000001-n", thread, 1), "nothing to retry: the host takes no address")
 		}
 	})
 }
@@ -308,14 +314,36 @@ func TestCodexRunRegistersTheRelaysThread(t *testing.T) {
 		fakeRouteHost(t, h.serve)
 		register := codexRunRegister(os.Getenv)
 		require.NotNil(t, register)
-		require.NoError(t, register(t.Context(), "/s/cx-00000001", ""))
-		require.NoError(t, register(t.Context(), "/s/cx-00000001", codexTUISession))
-		for _, thread := range []string{"", codexTUISession} {
+		require.NoError(t, register(t.Context(), "/s/cx-00000001", "", 1))
+		require.NoError(t, register(t.Context(), "/s/cx-00000001", codexTUISession, 2))
+		for i, thread := range []string{"", codexTUISession} {
 			assert.Equal(t, sessionhost.RegisterRouteMsg{
 				RunToken: routeToken, Kind: sessionagent.RouteCodexAppServer, Socket: "/s/cx-00000001", Conversation: thread,
+				Revision: uint64(i + 1),
 			}, <-h.routes)
 		}
 	})
+	// N2: a refusal is the host's answer and comes again: the relay does not
+	// send it again. A run the host no longer knows takes nothing either.
+	for code, want := range map[string]error{
+		sessionhost.ErrorBadRoute:     codexrun.ErrRefused,
+		sessionhost.ErrorRouteRefused: codexrun.ErrRefused,
+		sessionhost.ErrorUnknownRun:   nil,
+	} {
+		t.Run("refused "+code, func(t *testing.T) {
+			setRouteEnv(t)
+			h := newRelayHost("")
+			h.refuse = code
+			fakeRouteHost(t, h.serve)
+			err := codexRunRegister(os.Getenv)(t.Context(), "/s/cx-00000001", "", 1)
+			if want == nil {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorIs(t, err, want)
+			assert.NotContains(t, err.Error(), routeToken)
+		})
+	}
 	t.Run("an older host is sent nothing", func(t *testing.T) {
 		setRouteEnv(t)
 		fakeRouteHost(t, func(nc net.Conn) {
@@ -325,7 +353,7 @@ func TestCodexRunRegistersTheRelaysThread(t *testing.T) {
 				}
 			}
 		})
-		assert.NoError(t, codexRunRegister(os.Getenv)(t.Context(), "/s/cx-00000001", codexTUISession))
+		assert.NoError(t, codexRunRegister(os.Getenv)(t.Context(), "/s/cx-00000001", codexTUISession, 1))
 	})
 	for _, missing := range []string{sessionhost.RunTokenEnv, sessionhost.RunHostSocketEnv} {
 		t.Run("without "+missing, func(t *testing.T) {

@@ -32,10 +32,11 @@ func (d Dialer) With(ctx context.Context, hostSocket string, wait time.Duration,
 // channel of the run m.RunToken names, within wait.
 //
 // A Codex app-server address is codex-run's relay's to write (P1): it names
-// the thread the screen shows, "" while the screen switches. A host that does
-// not announce FeatureRouteThread would refuse that "" and keep the thread
-// the screen left, and it is the one the hook registers on as before; there
-// RegisterRoute sends nothing and answers sessionhost.ErrFeatureMissing.
+// the thread the screen shows, "" while the screen switches, and the hook
+// never registers one. A host that does not announce FeatureRouteThread would
+// refuse that "" and keep the thread the screen left, so it gets no Codex
+// address at all and pastes every line: RegisterRoute sends nothing there and
+// answers sessionhost.ErrFeatureMissing.
 func (d Dialer) RegisterRoute(ctx context.Context, m sessionhost.RegisterRouteMsg, hostSocket string, wait time.Duration) error {
 	return d.With(ctx, hostSocket, wait, func(ctx context.Context, c *sessionhost.Client) error {
 		if m.Kind == sessionagent.RouteCodexAppServer && !c.Supports(sessionhost.FeatureRouteThread) {

@@ -34,26 +34,44 @@ const (
 	// relayHold is the longest a thread request waits for the host to take
 	// the empty registration before it goes to the app-server anyway.
 	relayHold = 2 * time.Second
-	// relayRetry is the pause before a failed registration is sent again.
-	relayRetry = 250 * time.Millisecond
+	// relayRetry is the first pause before a failed registration is sent
+	// again; each failure in a row doubles it, up to relayRetryMax.
+	relayRetry    = 250 * time.Millisecond
+	relayRetryMax = 5 * time.Second
 )
+
+// ErrRefused marks a registration the host refused for good (its answer is a
+// refusal, not silence): it is not sent again, and the route stays unknown
+// until a newer registration is taken.
+var ErrRefused = errors.New("the session host refused the registration")
 
 // RelayOptions is what a Relay needs besides its two sockets.
 type RelayOptions struct {
 	// Register gives the session host the thread the screen shows, "" while
-	// it switches; nil registers nothing. It gets the relay's context, which
-	// Close cancels. A failure is sent again, unless a newer value came.
-	Register func(ctx context.Context, thread string) error
+	// it switches, with its revision: each value the relay registers has a
+	// higher one, and the host drops one older than what it holds. nil
+	// registers nothing. It gets the relay's context, which Close cancels. A
+	// failure is sent again, unless a newer value came or it wraps ErrRefused.
+	Register func(ctx context.Context, thread string, revision uint64) error
 	// Native is the path the registrations name: a symlink to the
 	// app-server's socket that the relay made and owns. While the host may
 	// hold a thread the screen left (route unknown) the relay removes it, so
 	// a line the host gives the run's own channel cannot be sent and is
 	// pasted. "" for none.
 	Native string
-	// After is the clock, a seam for tests; nil is time.After.
+	// After is the clock, a seam for tests; nil is time.After. Each thread
+	// request asks it for one Hold.
 	After func(time.Duration) <-chan time.Time
-	// Hold and Retry replace relayHold and relayRetry when not zero.
-	Hold, Retry time.Duration
+	// Hold, Retry and RetryMax replace relayHold, relayRetry and
+	// relayRetryMax when not zero.
+	Hold, Retry, RetryMax time.Duration
+	// Taken runs once the host took thread's registration and the relay
+	// acted on it (Native is back if it was gone); a seam for tests, nil for
+	// none.
+	Taken func(thread string)
+
+	remove     func(string) error // removes Native; nil is os.Remove
+	screenEnds func()             // runs just before the relay ends the screen's connection
 }
 
 // Relay sits between the Codex screen and its app-server: it forwards every
@@ -66,8 +84,10 @@ type RelayOptions struct {
 // new is taken, and Native is gone meanwhile. A reply to the newest such
 // request that names a thread which is not ephemeral registers that thread.
 // One goroutine registers, the newest value only, and sends a failed one
-// again after Retry until it is taken or a newer one supersedes it. It is the
-// only writer of the run's address under codex-run.
+// again after a pause that doubles up to RetryMax until it is taken, refused
+// for good or superseded. While the route is unknown a thread request goes on
+// at once: lines are pasted already. It is the only writer of the run's
+// address under codex-run.
 type Relay struct {
 	ln     net.Listener
 	server string
@@ -85,10 +105,12 @@ type Relay struct {
 	pending map[string]uint64 // id of the screen's newest thread request → its number
 	last    uint64            // the number of the screen's newest thread request
 	// The mailbox: the newest registration not sent yet, with the number of
-	// the request it follows.
+	// the request it follows and its revision.
 	want    string
 	wantGen uint64
+	wantRev uint64
 	wantSet bool
+	rev     uint64        // the newest revision given
 	wake    chan struct{} // capacity 1
 	// acked is the number of the newest registration the host took; taken
 	// is closed and replaced at each.
@@ -116,6 +138,12 @@ func NewRelay(ln net.Listener, server string, o RelayOptions) *Relay {
 	}
 	if o.Retry == 0 {
 		o.Retry = relayRetry
+	}
+	if o.RetryMax == 0 {
+		o.RetryMax = relayRetryMax
+	}
+	if o.remove == nil {
+		o.remove = os.Remove
 	}
 	r := &Relay{
 		ln:     ln,
@@ -265,6 +293,7 @@ func (r *Relay) relay(w http.ResponseWriter, req *http.Request) error {
 	if err != nil {
 		err = fmt.Errorf("the app-server did not answer: %w", err)
 		r.fail(err) // before the screen hears of it
+		r.endingScreen()
 		http.Error(w, "the app-server did not answer", http.StatusBadGateway)
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush() // out before serve closes the connection
@@ -291,9 +320,16 @@ func (r *Relay) relay(w http.ResponseWriter, req *http.Request) error {
 	if err != nil {
 		r.fail(err) // before the screen's connection ends
 	}
+	r.endingScreen()
 	_, _ = up.CloseNow(), down.CloseNow()
 	<-ends
 	return err
+}
+
+func (r *Relay) endingScreen() {
+	if r.o.screenEnds != nil {
+		r.o.screenEnds()
+	}
 }
 
 // offered is the subprotocols the screen asked for, passed to the app-server.
@@ -324,7 +360,9 @@ func (r *Relay) pump(from, to *websocket.Conn, fromScreen bool) error {
 		if typ == websocket.MessageText {
 			if fromScreen {
 				if gen := r.request(msg); gen != 0 {
-					r.hold(gen)
+					if err := r.hold(gen); err != nil {
+						return err
+					}
 				}
 			} else {
 				r.reply(msg)
@@ -371,32 +409,37 @@ func (r *Relay) request(msg []byte) uint64 {
 }
 
 // hold returns once the host took a registration of request gen or a newer
-// one, after Hold, or at Close. Past Hold the route is unknown: Native goes
-// until such a registration is taken.
-func (r *Relay) hold(gen uint64) {
-	var limit <-chan time.Time
+// one, after Hold, or at Close. Past Hold, or at once while the route is
+// unknown already, the route is unknown until such a registration is taken:
+// Native is gone before hold returns. An error is a Native that could not be
+// removed: the request must not go on.
+func (r *Relay) hold(gen uint64) error {
+	limit := r.o.After(r.o.Hold)
 	for {
 		r.mu.Lock()
 		if r.acked >= gen {
 			r.mu.Unlock()
-			return
+			return nil
+		}
+		if r.unknown { // lines are pasted already: no wait for this one
+			err := r.setUnknown(gen)
+			r.mu.Unlock()
+			return err
 		}
 		taken := r.taken
 		r.mu.Unlock()
-		if limit == nil {
-			limit = r.o.After(r.o.Hold)
-		}
 		select {
 		case <-taken:
 		case <-r.ctx.Done():
-			return
+			return nil
 		case <-limit:
 			r.mu.Lock()
+			var err error
 			if r.acked < gen {
-				r.setUnknown(gen)
+				err = r.setUnknown(gen)
 			}
 			r.mu.Unlock()
-			return
+			return err
 		}
 	}
 }
@@ -452,31 +495,51 @@ func idKey(raw json.RawMessage) (string, bool) {
 	return b.String(), true
 }
 
-// put leaves thread, which follows request gen, in the mailbox; r.mu held.
+// put leaves thread, which follows request gen, in the mailbox with the next
+// revision; r.mu held.
 func (r *Relay) put(thread string, gen uint64) {
-	r.want, r.wantGen, r.wantSet = thread, gen, true
+	r.rev++
+	r.want, r.wantGen, r.wantRev, r.wantSet = thread, gen, r.rev, true
 	select {
 	case r.wake <- struct{}{}:
 	default: // a wake is queued: it takes this value too
 	}
 }
 
+// registration is one value of the mailbox.
+type registration struct {
+	thread   string
+	gen, rev uint64
+}
+
 // take empties the mailbox.
-func (r *Relay) take() (string, uint64, bool) {
+func (r *Relay) take() (registration, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	v, g, ok := r.want, r.wantGen, r.wantSet
+	v, ok := registration{r.want, r.wantGen, r.wantRev}, r.wantSet
 	r.wantSet = false
-	return v, g, ok
+	return v, ok
 }
 
 // again puts back a registration that failed, unless a newer one came.
-func (r *Relay) again(thread string, gen uint64) {
+func (r *Relay) again(v registration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.wantSet {
-		r.want, r.wantGen, r.wantSet = thread, gen, true
+		r.want, r.wantGen, r.wantRev, r.wantSet = v.thread, v.gen, v.rev, true
 	}
+}
+
+// refused records that the host refused the registration of request gen for
+// good: the route is unknown until a registration of gen or a newer one is
+// taken, and a request held for it goes on.
+func (r *Relay) refused(gen uint64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	err := r.setUnknown(gen)
+	close(r.taken) // wakes hold, which finds the route unknown
+	r.taken = make(chan struct{})
+	return err
 }
 
 // ack records that the host took the registration of request gen.
@@ -497,20 +560,26 @@ func (r *Relay) ack(gen uint64) {
 }
 
 // setUnknown removes Native until a registration of request gen or a newer
-// one is taken; r.mu held.
-func (r *Relay) setUnknown(gen uint64) {
-	r.unknown, r.unknownGen = true, gen
-	if r.o.Native != "" {
-		_ = os.Remove(r.o.Native)
+// one is taken; r.mu held. An error is a Native still there.
+func (r *Relay) setUnknown(gen uint64) error {
+	r.unknown, r.unknownGen = true, max(r.unknownGen, gen)
+	if r.o.Native == "" {
+		return nil
 	}
+	if err := r.o.remove(r.o.Native); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("its link to the app-server could not be removed: %w", err)
+	}
+	return nil
 }
 
 // drain sends the newest registration, one at a time, until Close; a failed
-// one again after Retry, unless a newer one came meanwhile.
+// one again after a pause that doubles up to RetryMax, unless a newer one
+// came meanwhile, and one refused for good never again.
 func (r *Relay) drain() {
 	defer close(r.drained)
+	pause := r.o.Retry
 	for {
-		thread, gen, ok := r.take()
+		v, ok := r.take()
 		if !ok {
 			select {
 			case <-r.ctx.Done():
@@ -521,23 +590,41 @@ func (r *Relay) drain() {
 		}
 		var err error
 		if r.o.Register != nil {
-			err = r.o.Register(r.ctx, thread)
+			err = r.o.Register(r.ctx, v.thread, v.rev)
 		}
 		if r.ctx.Err() != nil {
 			return
 		}
-		if err == nil {
-			r.ack(gen)
+		switch {
+		case err == nil:
+			pause = r.o.Retry
+			r.ack(v.gen)
+			if r.o.Taken != nil {
+				r.o.Taken(v.thread)
+			}
+			continue
+		case errors.Is(err, ErrRefused):
+			if err := r.refused(v.gen); err != nil {
+				r.abort(err)
+				return
+			}
 			continue
 		}
-		r.again(thread, gen)
+		r.again(v)
 		select {
 		case <-r.ctx.Done():
 			return
-		case <-r.o.After(r.o.Retry):
+		case <-r.o.After(pause):
 		case <-r.wake: // a newer one: no pause for it
 		}
+		pause = min(2*pause, r.o.RetryMax)
 	}
+}
+
+// abort breaks the link with err and ends the relay: the screen ends with it.
+func (r *Relay) abort(err error) {
+	r.fail(err)
+	r.cancel()
 }
 
 // oneConn is a listener of one connection, then nothing until Close.
