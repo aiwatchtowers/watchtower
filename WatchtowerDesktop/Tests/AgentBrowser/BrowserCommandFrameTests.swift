@@ -526,6 +526,57 @@ final class BrowserCommandFrameTests: XCTestCase {
         XCTAssertFalse(NSColorPanel.sharedColorPanelExists && NSColorPanel.shared.isVisible)
     }
 
+    /// A press on a container whose field has the keyboard gives the container the
+    /// keyboard: only the element itself holding it skips that (M2).
+    func testPressOnAContainerWhoseFieldHasTheKeyboardGoesToTheContainer() async throws {
+        let browser = try await fixture()
+        try await browser.open(html: """
+            <div id=box role=group aria-label=Box tabindex=0 onkeydown="out.textContent += event.target.id">
+            <input id=f aria-label=Field></div><p id=out></p>
+            """)
+        let aria = try await browser.read("aria")
+        let found = aria.firstMatch(of: #/group "Box"[^\n]*\[ref=((?:f\d+)?e\d+)\]/#)
+        let box = try XCTUnwrap(found.map { String($0.output.1) }, aria)
+        try await browser.run("f.focus()")
+        let answer = try await browser.act(box, "press", "a")
+        XCTAssertNil(answer.error, answer.line)
+        try await browser.settle()
+        let out = try await browser.text("out.textContent")
+        XCTAssertEqual(out, "box")
+    }
+
+    /// A time that is up before the press's focus script goes out: nothing ran (M5).
+    func testTimeUpBeforeThePressGaveTheKeyboardDidNotRun() async throws {
+        let browser = try await fixture()
+        try await browser.open(html: #"<input id=f onfocus="out.textContent += 'F'"><p id=out></p>"#)
+        _ = try await browser.read()
+        browser.host.commands.budget = { _ in .seconds(3) }
+        defer { browser.host.commands.beforeFocus = {} }
+        // Waits past the command's end, so no script of it can go out after.
+        browser.host.commands.beforeFocus = { try? await Task.sleep(for: .seconds(3)) }
+        let answer = try await browser.act("o1", "press", "a")
+        XCTAssertEqual(answer.error?.code, .timeout, answer.line)
+        XCTAssertEqual(answer.error?.notRun, true, answer.line)
+        let out = try await browser.text("out.textContent")
+        XCTAssertEqual(out, "")
+    }
+
+    /// A translate with a calc() in it is a flat move under a perspective too (M4).
+    func testClickIntoAFrameMovedByACalcUnderAPerspectiveGoes() async throws {
+        let browser = try await fixture()
+        browser.proxy.serve("allowed.example.com/inner", .html(
+            #"<body style="margin:0"><p id=out></p>"# + Self.frame("position:absolute;left:0;top:0;width:100px;height:50px;border:0")
+        ))
+        try await opened(browser, #"""
+            <div style="perspective:500px">
+            <iframe id=outer style="border:0;width:300px;height:150px;translate:calc(10% + 10px) 0px" src="/inner"></iframe>
+            </div>
+            """#)
+        let answer = try await browser.act(try await frameRef(browser))
+        XCTAssertNil(answer.error, answer.line)
+        try await assertNothingHeard(browser)
+    }
+
     func testFrameInAClosedShadowRootIsForeignToo() async throws {
         for nested in [false, true] {
             let browser = try await fixture()

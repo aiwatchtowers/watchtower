@@ -28,6 +28,8 @@ final class BrowserCommands: BrowserCommandHandler {
     var beforeAim: () async -> Void = {}
     /// After the frame list was compared, right before the last aim or focus (a seam for tests).
     var beforeLastAim: () async -> Void = {}
+    /// Right before a press gives the element the keyboard (a seam for tests).
+    var beforeFocus: () async -> Void = {}
     /// After a second in vain for the end of keys that had come (a seam for tests).
     var waitedInVain: () -> Void = {}
     /// Where a sign-in starts (a seam for tests, which have no https).
@@ -660,6 +662,9 @@ final class BrowserCommands: BrowserCommandHandler {
     /// the moment that script goes out the command may have done something, so nothing
     /// after it says "not run". One that found the keyboard there already moved nothing.
     private func press(_ key: BrowserInput.Key, _ ref: String, _ run: BrowserRun, _ page: Int) async throws {
+        await beforeFocus()
+        // The time may be up already, and then the script does not go out.
+        try run.check()
         run.instance.acted = .unheard
         let moved = try await focus(ref, run, sent: false, action: .press)
         if !moved { run.instance.acted = nil }

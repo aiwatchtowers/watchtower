@@ -494,7 +494,8 @@ const isMove = matrix => {
 const movesInDepth = style => {
   const [, list] = style.transform.match(/^matrix3d\((.*)\)$/) || [];
   const z = list ? Number(list.split(',')[14]) : 0;
-  const [, , by] = style.translate === 'none' ? [] : style.translate.split(' ');
+  // Split where no parenthesis is open: a calc() has spaces of its own.
+  const [, , by] = style.translate === 'none' ? [] : style.translate.match(/(?:[^\s(]|\([^)]*\))+/g) || [];
   return z !== 0 || (by !== undefined && parseFloat(by) !== 0);
 };
 
@@ -649,6 +650,13 @@ const hasKeyboard = element => {
   return !frame || hasKeyboard(frame);
 };
 
+// Whether the element itself has the keyboard, not something inside it.
+const holdsKeyboard = element => {
+  if (activeIn(get(element, 'ownerDocument')) !== element) return false;
+  const frame = windowOf(element).frameElement;
+  return !frame || hasKeyboard(frame);
+};
+
 // Where a key would go now, followed through shadow roots and the frames this world
 // may enter: "foreign" when the keyboard is in a frame of another site by its address,
 // "shut" when it is in another frame this world cannot enter.
@@ -668,7 +676,7 @@ const focus = (ref, force, action) => {
   if (!element) return { error: 'gone' };
   const why = action ? unfit(element, action) : null;
   if (why) return { error: why };
-  const moved = !!force && !hasKeyboard(element);
+  const moved = !!force && !holdsKeyboard(element);
   if (moved) {
     windowOf(element).focus();
     call(element, 'focus', { preventScroll: true });
