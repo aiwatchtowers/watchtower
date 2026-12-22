@@ -57,6 +57,17 @@ final class BrowserWireGoldenTests: XCTestCase {
         XCTAssertEqual(CommandAnswer(response: bare).blocked, ["cdn.example.net"])
     }
 
+    /// The owner's time to answer an eval question, as Go has it too.
+    func testEvalWaitIsTheFixtures() throws {
+        struct Waits: Decodable {
+            let evalWaitSeconds: Int
+            enum CodingKeys: String, CodingKey { case evalWaitSeconds = "eval_wait_seconds" }
+        }
+        let waits = try JSONDecoder().decode(Waits.self, from: Data(contentsOf: fixtures.appending(path: "waits.json")))
+        XCTAssertEqual(waits.evalWaitSeconds, 90)
+        XCTAssertEqual(BrowserWire.evalWait, .seconds(waits.evalWaitSeconds))
+    }
+
     /// The Go client takes a success without a result for an error, and
     /// arguments are always written.
     func testEmptyResultAndArgumentsAreWritten() throws {

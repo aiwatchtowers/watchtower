@@ -699,6 +699,62 @@ func TestBrowserEval_LargeResultGoesToTheGrantFolder(t *testing.T) {
 	assertWrapped(t, err.Error(), "page says hello")
 }
 
+// The Desktop's refusals of an eval the owner did not allow, or that never
+// ran, are its own words: never wrapped as what the page said.
+func TestEvalRefusalIsNotPageText(t *testing.T) {
+	for _, msg := range []string{
+		"the owner did not allow this script",
+		"another script is waiting for the owner",
+		"the page changed while the owner was asked",
+	} {
+		t.Run(msg, func(t *testing.T) {
+			f := newCLI(t)
+			f.granted(t, optNone, "example.com")
+			f.desk.On(browserwire.CmdEval, func(json.RawMessage) (any, *browserwire.Error) {
+				return nil, &browserwire.Error{Code: browserwire.CodeFailed, Message: msg, NotRun: true}
+			})
+			_, err := f.run(t, VerbEval, VerbArgs{JS: "document.title"})
+			requireWireCode(t, err, browserwire.CodeFailed)
+			assert.Equal(t, "failed: "+msg, err.Error())
+			assert.NotContains(t, err.Error(), "page content")
+		})
+	}
+}
+
+// A refused eval leaves one finished row: ok = 0, and nothing of the script
+// in it (the row has the refusal's size, not the script's).
+func TestRefusedEvalWritesOneFailedRow(t *testing.T) {
+	f := newCLI(t)
+	f.granted(t, optNone, "example.com")
+	const msg = "the owner did not allow this script"
+	f.desk.On(browserwire.CmdEval, func(json.RawMessage) (any, *browserwire.Error) {
+		return nil, &browserwire.Error{Code: browserwire.CodeFailed, Message: msg, NotRun: true}
+	})
+	script := "fetch('/x')" + strings.Repeat(" ", 500)
+	_, err := f.run(t, VerbEval, VerbArgs{JS: script})
+	requireWireCode(t, err, browserwire.CodeFailed)
+	rows := f.audit(t)
+	require.Len(t, rows, 1)
+	require.NotNil(t, rows[0].OK)
+	assert.False(t, *rows[0].OK)
+	assert.Equal(t, int64(len(err.Error())), rows[0].BytesOut)
+	assert.Less(t, rows[0].BytesOut, int64(len(script)))
+	assert.NotContains(t, rows[0].Tool+rows[0].Host, "fetch")
+}
+
+// F13: Watchtower quits while the owner is asked. The CLI reports closed and
+// the row stays unfinished: nobody knows whether the owner ran it.
+func TestEvalAppQuitDuringQuestion(t *testing.T) {
+	f := newCLI(t)
+	f.granted(t, optNone, "example.com")
+	f.desk.On(browserwire.CmdEval, func(json.RawMessage) (any, *browserwire.Error) { return nil, wiretest.Drop })
+	_, err := f.run(t, VerbEval, VerbArgs{JS: "document.title"})
+	requireWireCode(t, err, browserwire.CodeClosed)
+	rows := f.audit(t)
+	require.Len(t, rows, 1)
+	assert.Nil(t, rows[0].OK)
+}
+
 // A grant ended while its value was on the way: the Desktop has removed the
 // grant's folder, so nothing is left behind in it.
 func TestBrowserEval_GrantEndedMeanwhileLeavesNoFile(t *testing.T) {
