@@ -16,8 +16,10 @@ import (
 	"time"
 )
 
-// Version is Hello.V.
-const Version = 1
+// Version is Hello.V. Version 2 brought the owner's question before an eval
+// (EvalWait): neither end speaks to the other of version 1, which would run the
+// script with no question or give up while the question is open.
+const Version = 2
 
 // MaxLine caps one JSON line in either direction, its newline not counted
 // (connectwire's limit). A line counts only with its newline: a tail cut by the

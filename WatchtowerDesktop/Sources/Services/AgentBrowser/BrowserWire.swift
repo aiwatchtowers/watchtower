@@ -6,7 +6,7 @@ import Foundation
 /// `internal/browserwire`; both sides are pinned by the lines in
 /// `internal/browserwire/testdata/*.jsonl`.
 enum BrowserWire {
-    static let version = 1
+    static let version = 2
     /// The longest line in either direction, its newline not counted. A longer
     /// result goes into the grant's folder and the line carries its path.
     static let maxLine = 1 << 20

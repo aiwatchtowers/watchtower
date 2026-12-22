@@ -381,7 +381,7 @@ final class BrowserHostReplaceTests: XCTestCase {
 
     /// `browser status` sends no key: the refusal is the sign that the app runs.
     func testHelloWithoutAKeyIsAnswered() async throws {
-        for hello in [#"{"cwd":"/","pid":1,"v":1}"#, #"{"cwd":"","key":"","pid":1,"v":1}"#] {
+        for hello in [#"{"cwd":"/","pid":1,"v":\#(BrowserWire.version)}"#, #"{"cwd":"","key":"","pid":1,"v":\#(BrowserWire.version)}"#] {
             let client = try BrowserTestClient(space.socket)
             try client.send(hello)
             let line = await client.line()

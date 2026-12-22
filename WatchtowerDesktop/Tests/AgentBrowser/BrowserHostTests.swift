@@ -113,8 +113,12 @@ final class BrowserHostTests: XCTestCase {
     func testBadHellos() async throws {
         _ = try await started()
         let session = "session:\(space.session)"
-        let newer = try await BrowserTestClient(space.socket).hello(wire: session, cwd: space.folder, version: 2)
+        let newer = try await BrowserTestClient(space.socket).hello(wire: session, cwd: space.folder, version: BrowserWire.version + 1)
         XCTAssertEqual(try code(newer), .badHello)
+        // Version 1 knows no question before an eval: a CLI of it is refused, not served.
+        let older = try await BrowserTestClient(space.socket).hello(wire: session, cwd: space.folder, version: 1)
+        XCTAssertEqual(try code(older), .badHello)
+        XCTAssertEqual(BrowserWire.version, 2)
         let key = try await BrowserTestClient(space.socket).hello(wire: "tab:1", cwd: space.folder)
         XCTAssertEqual(try code(key), .badHello)
         let client = try BrowserTestClient(space.socket)

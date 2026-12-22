@@ -101,3 +101,17 @@ func TestBrowserWire_ErrorMessage(t *testing.T) {
 	assert.Equal(t, "closed: "+MsgClosed, (&Error{Code: CodeClosed, Message: MsgClosed}).Error())
 	assert.Equal(t, "failed", (&Error{Code: CodeFailed}).Error())
 }
+
+// An eval waits for the owner's answer on the Desktop (EvalWait). A Desktop of
+// version 1 runs it with no question, and a command of version 1 gives up after
+// its old budget while the question is still open: both ends refuse the other's
+// hello instead (the Desktop compares V for equality), so the version that brought
+// the question is 2.
+func TestBrowserWire_VersionOfTheEvalQuestion(t *testing.T) {
+	assert.Equal(t, 2, Version)
+	golden, err := os.ReadFile(filepath.Join("testdata", "hello.jsonl"))
+	require.NoError(t, err)
+	var hello Hello
+	require.NoError(t, json.Unmarshal(golden, &hello))
+	assert.Equal(t, Version, hello.V)
+}
