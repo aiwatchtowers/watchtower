@@ -74,8 +74,9 @@ type Options struct {
 	// GuardExe runs the guard; empty is this executable. A seam for tests.
 	GuardExe string
 	// probed runs once the app-server's socket answered, before codex-run
-	// looks for a stop; a seam for tests.
-	probed func()
+	// looks for a stop, and gets codex-run's own stop channel, which nothing
+	// else reads meanwhile; a seam for tests.
+	probed func(stop chan<- os.Signal)
 }
 
 type runner struct {
@@ -84,7 +85,7 @@ type runner struct {
 	ints  chan os.Signal // SIGINT, read only until a screen runs: it may be old later
 	env   []string
 
-	probed func()
+	probed func(stop chan<- os.Signal)
 }
 
 // Run runs args (`<codex> [-c value]… [resume <id>] [-- <prompt>]`) on this
@@ -354,7 +355,7 @@ func (r *runner) waitReady(server *proc, socket string) (sig os.Signal, err erro
 			// Now, as codex may remove its link before the socket behind it.
 			server.target, _ = os.Readlink(socket)
 			if r.probed != nil {
-				r.probed()
+				r.probed(r.sigs)
 			}
 			return r.waiting(), nil
 		}

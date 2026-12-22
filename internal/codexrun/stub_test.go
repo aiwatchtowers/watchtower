@@ -178,13 +178,19 @@ func runHelper(ctl string, args []string) int {
 	o := Options{SocketDir: os.Getenv(dirEnv), After: k.After, GuardExe: os.Getenv(guardEnv)}
 	if os.Getenv(probeEnv) != "" {
 		// A stop is in the runner's channel once this returns: the test
-		// signals after "probed", and this waits for its own copy of it.
+		// signals after "probed", this waits for its own copy of it and
+		// puts it in the runner's channel. os/signal feeds each channel in
+		// turn and never blocks, so that one may already hold its copy:
+		// then it is full, as no one reads it while the runner waits here.
 		got := make(chan os.Signal, 1)
 		signal.Notify(got, syscall.SIGTERM)
-		o.probed = func() {
+		o.probed = func(stop chan<- os.Signal) {
 			c.event("probed")
-			<-got
-			runtime.Gosched() // the runner's channel is fed in the same pass
+			sig := <-got
+			select {
+			case stop <- sig:
+			default: // os/signal's copy is there
+			}
 		}
 	}
 	return Run(context.Background(), args, o)
