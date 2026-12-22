@@ -42,9 +42,9 @@ final class BottomUpScrollBarEdgeTests: XCTestCase {
     }
 
     private var rows: some View {
-        BubbleFeed(readingPlace: nil, isInSight: true, reader: .none, rows: [], onPlaceReached: {}) {
+        BubbleFeed(readingPlace: nil, isInSight: true, reader: .none, rows: [], onPlaceReached: {}, items: {
             ForEach(0..<40) { _ in Text(Self.text).bottomUpItem() }
-        }
+        })
     }
 
     func testALongChatIsDrawnSharp() async throws {
