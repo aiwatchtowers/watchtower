@@ -314,7 +314,15 @@ struct HostedRelayLinkOps: RelayLinkOps {
     private func register() async throws {
         // A deletion is pending (or cannot be ruled out): no new account for a link.
         guard !relay.registrationBlocked() else { throw RelayRegistrationFailed(refusal: .unreachable) }
-        guard let account = try relay.account() else { throw HostedRelayPairing.Refusal.unreachable }
+        let built: HostedRelayAccount?
+        do {
+            built = try relay.account()
+        } catch is RelayRegistrationBlocked {
+            // The account was deleted here and no key made since (#3349): a known free phone, so the route offers
+            // Subscribe; only the owner's Buy or Restore makes a key.
+            throw HostedRelayPairing.Refusal.notPaying
+        }
+        guard let account = built else { throw HostedRelayPairing.Refusal.unreachable }
         do {
             _ = try await account.accountID()
         } catch {

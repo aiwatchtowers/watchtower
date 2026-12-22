@@ -637,7 +637,28 @@ final class RelayAccountDeletionTests: XCTestCase {
         XCTAssertEqual(resumed.state, .deleted(untold: ["Work Mac", "Studio Mac"]))
         XCTAssertEqual(next.ops.count, opsBefore, "no call")
         try assertWiped()
-        XCTAssertFalse(next.defaults.bool(forKey: RelayAccountDeletion.wipeOwedKey), "the wipe clears it")
+        XCTAssertNil(next.defaults.object(forKey: RelayAccountDeletion.wipeOwedKey), "the wipe clears it")
+    }
+
+    /// A wipe owed to one relay is not run on another: a build that talks to another relay drops the flag and wipes
+    /// nothing of that relay's identity (the marker's origin rule).
+    func testAWipeOwedToAnotherRelayWipesNothing() async throws {
+        try await deleteOnRelay()
+        bed.markerLocked = true
+        await bed.makeDeletion(towers: towers).accountWasDeleted()
+        XCTAssertEqual(bed.defaults.string(forKey: RelayAccountDeletion.wipeOwedKey), bed.fake.origin)
+
+        let moved = AccountBed(movedFrom: bed)
+        moved.boundToOrigin = true
+        bed = moved
+        _ = try await moved.register()
+        let resumed = moved.makeDeletion(towers: towers)
+        await resumed.resume()
+        XCTAssertNil(moved.defaults.object(forKey: RelayAccountDeletion.wipeOwedKey), "dropped")
+        XCTAssertTrue(towers.unlinked.isEmpty)
+        XCTAssertTrue(try moved.relay.hasIdentity(), "the other relay's identity is kept")
+        XCTAssertFalse(moved.defaults.bool(forKey: RelayAccountDeletion.accountDeletedKey))
+        XCTAssertNotEqual(resumed.state, .deleted(untold: ["Work Mac", "Studio Mac"]))
     }
 
     /// Only names are saved (spec §4.2 step 5): two untold Macs of one name, named by a wipe killed before the unlinks,

@@ -60,8 +60,9 @@ final class RelayAccountDeletion {
     /// Set by the wipe; cleared by the first paying answer of a later account (`RelayAccountCenter`). Read off the main
     /// actor too: the relay session makes no new key unasked while it is set (`SharedRelaySession`).
     nonisolated static let accountDeletedKey = "relay.accountDeleted"
-    /// Set when the relay confirmed the deletion but its marker could not be read (a locked Keychain): the next
-    /// `resume()` wipes, marker or not, with no new call. Cleared by the wipe.
+    /// The origin of the relay that confirmed the deletion while its marker could not be read (a locked Keychain): the
+    /// next `resume()` on that relay wipes, marker or not, with no new call. A build on another relay drops it and wipes
+    /// nothing, as with the marker's origin. Cleared by the wipe.
     static let wipeOwedKey = "relay.deletionWipeOwed"
     /// Set by a Refused; cleared by the probe's answer or a wipe.
     static let refusedKey = "relay.deletionRefused"
@@ -182,10 +183,20 @@ final class RelayAccountDeletion {
             return
         }
         // The relay already confirmed the deletion: the wipe, on the marker's told list if there is one, no call.
-        if defaults.bool(forKey: Self.wipeOwedKey) {
+        if let owed = defaults.string(forKey: Self.wipeOwedKey) {
+            guard owed == link.origin else {
+                Self.logger.notice("relay deletion: a wipe owed to another relay, dropped")
+                defaults.removeObject(forKey: Self.wipeOwedKey)
+                return await resumeOnTheRelay(marker)
+            }
             await wipe(marker: marker)
             return
         }
+        await resumeOnTheRelay(marker)
+    }
+
+    /// The resume with no wipe owed on this relay: a Refused's probe, or the marker's call.
+    private func resumeOnTheRelay(_ marker: RelayDeletionMarker?) async {
         guard let marker else {
             await probeAfterRefused()
             return
@@ -243,7 +254,8 @@ final class RelayAccountDeletion {
         } catch {
             // The relay's word is kept before anything else: the marker may be gone by the time the Keychain opens.
             Self.logger.notice("relay account deleted, its marker unreadable: the wipe is owed")
-            defaults.set(true, forKey: Self.wipeOwedKey)
+            // No origin (a relay that is off) never matches one, so nothing would be wiped on its word.
+            defaults.set(link.origin ?? "", forKey: Self.wipeOwedKey)
             state = .waiting
             return
         }
