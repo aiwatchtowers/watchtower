@@ -480,19 +480,26 @@ const originOf = frame => {
   };
 };
 
-// Whether a transform scales, turns or skews the element or anything around it, up
-// to the main page: then a point inside a frame there cannot be worked out from
-// outside. A move alone shows in the frame's box.
+// Whether a transform matrix only moves: in 2D or in depth, with no perspective.
+const isMove = matrix => {
+  if (matrix === 'none') return true;
+  const [, kind, list] = matrix.match(/^(matrix3d|matrix)\((.*)\)$/) || [];
+  const values = (list || '').split(',').map(Number);
+  if (kind === 'matrix') return values.length === 6 && values[0] === 1 && values[1] === 0 && values[2] === 0 && values[3] === 1;
+  const unit = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+  return kind === 'matrix3d' && values.length === 16 && unit.every((value, index) => values[index] === value) && values[15] === 1;
+};
+
+// Whether a transform or a zoom scales, turns or skews the element or anything
+// around it, up to the main page: then a point inside a frame there cannot be
+// worked out from outside. A move alone shows in the frame's box.
 const isTurned = element => {
   for (let at = element, depth = 0; at; depth += 1) {
     if (depth >= 4096) return true;
     const style = getComputedStyle(at);
-    if (style.rotate !== 'none' || style.scale !== 'none') return true;
-    const matrix = style.transform;
-    if (matrix !== 'none') {
-      const values = matrix.startsWith('matrix(') ? matrix.slice(7, -1).split(',').map(Number) : [];
-      if (values.length !== 6 || values[0] !== 1 || values[1] !== 0 || values[2] !== 0 || values[3] !== 1) return true;
-    }
+    if (style.rotate !== 'none' || style.scale !== 'none' || !isMove(style.transform)) return true;
+    const zoom = parseFloat(style.zoom);
+    if (Number.isFinite(zoom) && zoom !== 1) return true;
     let next = get(at, 'parentElement');
     if (!next) {
       const parent = get(at, 'parentNode');
@@ -513,11 +520,11 @@ const mayLandShut = frame => {
 
 // Whether a click at x, y of a document stays out of frames this world cannot enter,
 // through the frames it can, down to what lies at that point in the end.
-const landsInside = (hit, x, y) => {
+const landsInside = (hit, x, y, clicks) => {
   for (let at = hit, depth = 0; at && isFrame(at); depth += 1) {
     const inner = enter(at) && get(at, 'contentDocument');
     if (!inner || depth >= 64) return false;
-    if (isTurned(at)) return !mayLandShut(at);
+    if (isTurned(at)) return !clicks || !mayLandShut(at);
     const start = originOf(at);
     x -= start.x;
     y -= start.y;
@@ -528,8 +535,9 @@ const landsInside = (hit, x, y) => {
 
 // The box of an element in the main document's coordinates, through the frames
 // around it; an error when something lies over its middle, or the click would land
-// in a frame this world cannot enter.
-const place = element => {
+// in a frame this world cannot enter. `clicks`: a click of the Mac goes to that
+// point, which a scaled or turned frame on the way makes unknown.
+const place = (element, clicks) => {
   let box = [...call(element, 'getClientRects')].find(rect => rect.width >= 1 && rect.height >= 1);
   if (!box) return { error: 'hidden' };
   const window = windowOf(element);
@@ -538,14 +546,14 @@ const place = element => {
   let y = middle(box.top, box.bottom, window.innerHeight);
   for (let target = element; target;) {
     const hit = hitIn(get(target, 'ownerDocument'), x, y);
-    if (hit && (target === element ? !landsInside(hit, x, y) : isShut(hit))) return { error: 'foreign' };
+    if (hit && (target === element ? !landsInside(hit, x, y, clicks) : isShut(hit))) return { error: 'foreign' };
     // What is around it does not count: there the element is clipped, or lets
     // clicks through. The label of a field hands them on.
     const isThere = hit && (within(target, hit) || call(hit, 'closest', 'label')?.control === target);
     if (!isThere) return { error: 'covered' };
     const frame = windowOf(target).frameElement;
     if (!frame) break;
-    if (isTurned(frame) && mayLandShut(frame)) return { error: 'foreign' };
+    if (clicks && isTurned(frame) && mayLandShut(frame)) return { error: 'foreign' };
     const start = originOf(frame);
     x += start.x;
     y += start.y;
@@ -555,12 +563,6 @@ const place = element => {
   return { x: (x - seen.offsetLeft) * seen.scale, y: (y - seen.offsetTop) * seen.scale };
 };
 
-// Where the element is now, with no scrolling: asked once more right before the
-// click, after everything the act waited for.
-const aimAt = ref => {
-  const element = resolve(ref);
-  return element ? place(element) : { error: 'gone' };
-};
 
 const takesText = element => {
   const tag = get(element, 'localName');
@@ -571,20 +573,40 @@ const takesText = element => {
 
 const toMiddle = element => call(element, 'scrollIntoView', { block: 'center', inline: 'center', behavior: 'instant' });
 
-const locate = (ref, action) => {
-  const element = resolve(ref);
-  if (!element) return { error: 'gone' };
+// Why the element cannot take the action now, if it cannot.
+const unfit = (element, action) => {
   const tag = get(element, 'localName');
-  if (matches(element, ':disabled')) return { error: 'disabled' };
-  if (action === 'type' && !takesText(element)) return { error: 'textless' };
+  if (matches(element, ':disabled')) return 'disabled';
+  if (action === 'type' && !takesText(element)) return 'textless';
   // Both open a window of the system's, which the page cannot close.
   // A key does it as well.
   const opens = ['click', 'press'].includes(action);
-  if (opens && tag === 'select') return { error: 'select' };
-  if (opens && tag === 'input' && element.type === 'color') return { error: 'picker' };
+  if (opens && tag === 'select') return 'select';
+  if (opens && tag === 'input' && element.type === 'color') return 'picker';
+  return null;
+};
+
+// A click and a text, which starts with one, go to the point.
+const clicksFor = action => ['click', 'type'].includes(action);
+
+const locate = (ref, action) => {
+  const element = resolve(ref);
+  if (!element) return { error: 'gone' };
+  const why = unfit(element, action);
+  if (why) return { error: why };
   toMiddle(element);
   const isPlain = takesText(element) || ['checkbox', 'radio', 'range'].includes(get(element, 'type'));
-  return { ...place(element), isPlain };
+  return { ...place(element, clicksFor(action)), isPlain };
+};
+
+// Where the element is now, and whether it still takes the action, with no
+// scrolling: asked once more right before the click, after everything the act
+// waited for.
+const aimAt = (ref, action) => {
+  const element = resolve(ref);
+  if (!element) return { error: 'gone' };
+  const why = unfit(element, action);
+  return why ? { error: why } : place(element, clicksFor(action));
 };
 
 const activeIn = root => {
@@ -684,7 +706,7 @@ const select = (ref, wanted) => {
     || [...element.options].find(item => !item.disabled && clean(item.label) === clean(wanted));
   if (!option) return { error: 'option' };
   toMiddle(element);
-  const point = place(element);
+  const point = place(element, false);
   if (point.error) return point;
   option.selected = true;
   element.dispatchEvent(new Event('input', { bubbles: true }));

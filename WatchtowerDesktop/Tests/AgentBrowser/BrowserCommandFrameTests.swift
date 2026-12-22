@@ -321,6 +321,108 @@ final class BrowserCommandFrameTests: XCTestCase {
         try await assertNothingHeard(browser)
     }
 
+    /// The first ref of a role in the outline.
+    private func ref(_ role: String, _ browser: BoundaryFixture, line: UInt = #line) async throws -> String {
+        let outline = try await browser.read(line: line)
+        let found = outline.firstMatch(of: try Regex(role + #"[^\n]*\[(o\d+)\]"#))
+        return try XCTUnwrap(found.flatMap { $0.output[1].substring.map(String.init) }, outline, line: line)
+    }
+
+    /// An outer frame of the grant, `style` placed, whose page holds `html` and a frame of
+    /// another site in its top left corner, 200 by 100.
+    private func framed(_ browser: BoundaryFixture, _ style: String, _ html: String = "") async throws {
+        browser.proxy.serve("allowed.example.com/inner", .html(
+            #"<body style="margin:0"><p id=out></p>"# + html
+                + Self.frame("position:absolute;left:0;top:0;width:200px;height:100px;border:0")
+        ))
+        try await opened(browser, #"<iframe id=outer style="border:0;\#(style)" src="/inner"></iframe>"#)
+    }
+
+    /// A key is not sent to a point: a frame drawn scaled does not refuse it (K2).
+    func testKeyIntoATransformedFrameIsPressed() async throws {
+        let browser = try await fixture()
+        try await framed(browser, "width:300px;height:300px;transform:scale(2);transform-origin:0 0",
+                         #"<input id=f style="position:absolute;left:0;top:200px">"#)
+        let answer = try await browser.act(try await ref("textbox", browser), "press", "a")
+        XCTAssertNil(answer.error, answer.line)
+        let value = try await browser.text("outer.contentDocument.getElementById('f').value")
+        XCTAssertEqual(value, "a")
+        try await assertNothingHeard(browser)
+    }
+
+    /// A frame only moved in depth is drawn where its box is: a click into it goes (K2).
+    func testClickIntoAFrameMovedInDepthGoes() async throws {
+        let browser = try await fixture()
+        try await framed(browser, "width:300px;height:300px;transform:translate3d(0,0,1px)", """
+            <button style="position:absolute;left:0;top:200px" onclick="out.textContent += 'A'">Inner</button>
+            """)
+        let answer = try await browser.act(try await ref("button", browser))
+        XCTAssertNil(answer.error, answer.line)
+        let out = try await browser.text("outer.contentDocument.getElementById('out').textContent")
+        XCTAssertEqual(out, "A")
+        try await assertNothingHeard(browser)
+    }
+
+    /// A zoomed frame is drawn scaled as well (K2).
+    func testClickIntoAZoomedFrameThatHoldsAForeignOneRefused() async throws {
+        let browser = try await fixture()
+        try await framed(browser, "width:300px;height:150px;zoom:2")
+        assertRefused(try await browser.act(try await frameRef(browser)), notRun: true)
+        try await assertNothingHeard(browser)
+    }
+
+    /// A field the page turns into a color field while the act looks is not clicked:
+    /// that opens a window of the Mac (K3).
+    func testFieldTurnedIntoAColorFieldMeanwhileIsNotClicked() async throws {
+        let browser = try await fixture()
+        try await browser.open(html: "<input id=box>")
+        _ = try await browser.read()
+        defer {
+            browser.host.commands.beforeAct = {}
+            if NSColorPanel.sharedColorPanelExists { NSColorPanel.shared.orderOut(nil) }
+        }
+        browser.host.commands.beforeAct = { try? await browser.run("box.type = 'color'") }
+        let answer = try await browser.act("o1")
+        XCTAssertEqual(answer.error?.message, "a color field opens a window of the Mac; use eval", answer.line)
+        XCTAssertFalse(NSColorPanel.sharedColorPanelExists && NSColorPanel.shared.isVisible)
+    }
+
+    /// No click or key went out when the time ran out at the last look: the answer
+    /// says it did not run (K4).
+    func testTimeUpAtTheLastLookDidNotRun() async throws {
+        let browser = try await fixture()
+        try await browser.open(html: #"<button onclick="out.textContent += 'A'">Under</button><p id=out></p>"#)
+        _ = try await browser.read()
+        browser.host.commands.budget = { _ in .seconds(3) }
+        defer { browser.host.commands.beforeAim = {} }
+        browser.host.commands.beforeAim = { try? await browser.run("setTimeout(() => { for (;;) {} }, 0)") }
+        let answer = try await browser.act("o1")
+        XCTAssertEqual(answer.error?.code, .timeout, answer.line)
+        XCTAssertEqual(answer.error?.notRun, true, answer.line)
+    }
+
+    /// Where the world cannot see closed roots, a frame the page hides after the last
+    /// look for one and before the last look at the point closes the act (K1).
+    func testFrameHiddenAfterTheLastLookClosesTheAct() async throws {
+        BrowserScripts.world = WKContentWorld.world(name: "agent-plain")
+        let browser = try await fixture()
+        serveForeign(browser)
+        try await browser.open(html: #"<button onclick="out.textContent += 'A'">Under</button><p id=out></p>"#)
+        _ = try await browser.read()
+        defer { browser.host.commands.beforeAim = {} }
+        browser.host.commands.beforeAim = {
+            try? await browser.run("""
+                const holder = document.createElement('div'); document.body.append(holder);
+                holder.attachShadow({ mode: 'closed' }).innerHTML = '<iframe src="http://captcha.example.net/c"></iframe>'
+                """)
+        }
+        let answer = try await browser.act("o1")
+        XCTAssertEqual(answer.error?.message, "this page hides a frame of another site: ask the owner to do this step", answer.line)
+        XCTAssertEqual(answer.error?.notRun, true, answer.line)
+        let out = try await browser.text("out.textContent")
+        XCTAssertEqual(out, "")
+    }
+
     /// Where the world cannot see closed roots, a frame the page hides while the act
     /// finds its element still closes it, right before the click (F5).
     func testFrameHiddenWhileTheActLooksClosesIt() async throws {

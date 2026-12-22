@@ -24,6 +24,8 @@ final class BrowserCommands: BrowserCommandHandler {
     var beforeAnswer: () async -> Void = {}
     /// Right before an act's last look for a hidden frame, after the element was found (a seam for tests).
     var beforeAct: () async -> Void = {}
+    /// After that look, right before the last look at the element's place or the keyboard (a seam for tests).
+    var beforeAim: () async -> Void = {}
     /// After a second in vain for the end of keys that had come (a seam for tests).
     var waitedInVain: () -> Void = {}
     /// Where a sign-in starts (a seam for tests, which have no https).
@@ -518,8 +520,15 @@ final class BrowserCommands: BrowserCommandHandler {
         do {
             return try await perform(args, run)
         } catch let failure as Failure {
-            throw run.instance.withActed(failure)
+            throw run.instance.withActed(Self.unsent(failure, run))
         }
+    }
+
+    /// The time that ran out before any click, key or choice went to the page: the
+    /// command did not run, though the page's answer was not waited for.
+    private static func unsent(_ failure: Failure, _ run: BrowserRun) -> Failure {
+        guard failure.code == .timeout, failure.notRun == nil, run.instance.acted == nil else { return failure }
+        return Failure(.timeout, failure.message, notRun: true)
     }
 
     private func perform(_ args: ActArguments, _ run: BrowserRun) async throws -> Answer {
@@ -541,16 +550,20 @@ final class BrowserCommands: BrowserCommandHandler {
         switch args.action {
         case .click:
             await beforeAct()
-            try await unhidden(run)
-            point = try await aim(args.ref, run)
+            let frames = try await unhidden(run)
+            await beforeAim()
+            point = try await aim(args.ref, args.action, run)
+            try await unchanged(frames, run)
             try ready(run, page, isFirst: true)
             try BrowserInput.click(point, in: run.instance)
             run.instance.acted = .unheard
             mayMove = !isPlain
         case .type:
             await beforeAct()
-            try await unhidden(run)
-            point = try await aim(args.ref, run)
+            let frames = try await unhidden(run)
+            await beforeAim()
+            point = try await aim(args.ref, args.action, run)
+            try await unchanged(frames, run)
             try ready(run, page, isFirst: true)
             try BrowserInput.click(point, in: run.instance)
             run.instance.acted = .unheard
@@ -560,9 +573,11 @@ final class BrowserCommands: BrowserCommandHandler {
             try await focus(args.ref, run, sent: false)
             guard let key = BrowserInput.key(named: text) else { break }
             await beforeAct()
-            try await unhidden(run)
+            let frames = try await unhidden(run)
+            await beforeAim()
             // The last word before the key: where the keyboard is now.
             try await focus(args.ref, run, sent: false, force: false)
+            try await unchanged(frames, run)
             try ready(run, page)
             try BrowserInput.press(key, in: run.instance)
             run.instance.acted = .unheard
@@ -621,8 +636,21 @@ final class BrowserCommands: BrowserCommandHandler {
 
     /// Asked first, and again right before the event: finding the element, scrolling
     /// to it and focusing it all give the page time to mount such a frame.
-    private func unhidden(_ run: BrowserRun) async throws {
-        if try await BrowserPageReader(run: run).hasHiddenFrame() { throw Self.hidden }
+    /// Returns WebKit's frames as they were looked at, where the world cannot see
+    /// closed roots; nil where it can.
+    @discardableResult
+    private func unhidden(_ run: BrowserRun) async throws -> [String]? {
+        guard let look = try await BrowserPageReader(run: run).lookForHiddenFrame() else { return nil }
+        if look.isHidden { throw Self.hidden }
+        return look.frames
+    }
+
+    /// Asked after the last look at the point or the keyboard, which the page may have
+    /// used to mount a frame where the agent's script cannot see it: any frame that
+    /// came, went or loaded since the look for a hidden one closes the act.
+    private func unchanged(_ frames: [String]?, _ run: BrowserRun) async throws {
+        guard let frames else { return }
+        guard try await BrowserPageReader(run: run).frames() == frames else { throw Self.hidden }
     }
 
     /// `sent`: a click or a key of this command went to the page already. `force`
@@ -636,8 +664,8 @@ final class BrowserCommands: BrowserCommandHandler {
 
     /// The point to click at, asked once more after everything the act waited for:
     /// meanwhile the page may have put a frame of another site there, or moved it.
-    private func aim(_ ref: String, _ run: BrowserRun) async throws -> CGPoint {
-        try Self.point(try await done("aimAt", [("ref", ref)], run), in: run.instance.webView)
+    private func aim(_ ref: String, _ action: ActArguments.Action, _ run: BrowserRun) async throws -> CGPoint {
+        try Self.point(try await done("aimAt", [("ref", ref), ("how", action.rawValue)], run), in: run.instance.webView)
     }
 
     /// A place the page gave, in the view's points.

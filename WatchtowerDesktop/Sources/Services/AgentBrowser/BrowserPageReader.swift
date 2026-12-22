@@ -49,17 +49,52 @@ struct BrowserPageReader {
     /// can (`BrowserScripts.seesClosedRoots`). WebKit's own list of frames is the
     /// measure; without it, or without an answer, a frame may be hidden.
     func hasHiddenFrame() async throws -> Bool {
-        if BrowserScripts.seesClosedRoots { return false }
+        try await lookForHiddenFrame()?.isHidden ?? false
+    }
+
+    /// What a look for a hidden frame found, and WebKit's frames it looked at.
+    struct HiddenLook {
+        let isHidden: Bool
+        /// Nil when WebKit gave none.
+        let frames: [String]?
+    }
+
+    /// Nil where the world sees closed roots: there nothing is looked for.
+    func lookForHiddenFrame() async throws -> HiddenLook? {
+        if BrowserScripts.seesClosedRoots { return nil }
+        guard let root = try await frameTree() else { return HiddenLook(isHidden: true, frames: nil) }
+        return HiddenLook(isHidden: try await isHiding(root), frames: Self.frames(root))
+    }
+
+    /// WebKit's frames now, each by its origin and address, in the order of its tree:
+    /// what changes when a frame comes, goes or loads another page. Nil when WebKit
+    /// gives none.
+    func frames() async throws -> [String]? {
+        try await frameTree().flatMap(Self.frames)
+    }
+
+    private func frameTree() async throws -> NSObject? {
         let view = run.instance.webView
         let selector = Self.framesSelector
-        guard view.responds(to: selector) else { return true }
+        guard view.responds(to: selector) else { return nil }
         typealias Frames = @convention(c) (AnyObject, Selector, @escaping @convention(block) (NSObject?) -> Void) -> Void
         let frames = unsafeBitCast(view.method(for: selector), to: Frames.self)
         let root: NSObject?? = try await run.wait(Self.frameLimit) { done in
             frames(view, selector) { done(.success($0)) }
         }
-        guard let root, let root else { return true }
-        return try await isHiding(root)
+        return root.flatMap { $0 }
+    }
+
+    private static func frames(_ node: NSObject) -> [String]? {
+        guard let info = node.value(forKey: "info") as? WKFrameInfo,
+              let children = node.value(forKey: "childFrames") as? [NSObject] else { return nil }
+        let origin = info.securityOrigin
+        var list = ["\(origin.protocol)://\(origin.host):\(origin.port) \(info.request.url?.absoluteString ?? "")"]
+        for child in children {
+            guard let more = frames(child) else { return nil }
+            list += more
+        }
+        return list
     }
 
     /// One node of WebKit's tree: a document of the grant whose script finds fewer frames
