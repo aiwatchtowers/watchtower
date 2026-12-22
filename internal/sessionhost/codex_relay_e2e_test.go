@@ -3,6 +3,7 @@ package sessionhost
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -123,17 +125,75 @@ func (s *relayAppServer) serve(ws *websocket.Conn) {
 	}
 }
 
-func (s *relayAppServer) holdNextThread() chan struct{} {
+// holdNextThread holds the next thread reply until release; t.Cleanup
+// releases it too, so a test that stops early leaves no handler waiting.
+func (s *relayAppServer) holdNextThread(t *testing.T) (release func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.gate = make(chan struct{})
-	return s.gate
+	gate := make(chan struct{})
+	s.gate = gate
+	var once sync.Once
+	release = func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+	return release
 }
 
 func (s *relayAppServer) turnThreads() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.turns)
+}
+
+// relayClock is the relay's clock: a wait passes only when the test fires it.
+type relayClock struct {
+	asked chan relayWait
+	kept  []relayWait
+}
+
+type relayWait struct {
+	d  time.Duration
+	ch chan time.Time
+}
+
+func (k *relayClock) after(d time.Duration) <-chan time.Time {
+	w := relayWait{d: d, ch: make(chan time.Time, 1)}
+	k.asked <- w
+	return w.ch
+}
+
+// take moves every wait asked so far into kept.
+func (k *relayClock) take() {
+	for {
+		select {
+		case w := <-k.asked:
+			k.kept = append(k.kept, w)
+		default:
+			return
+		}
+	}
+}
+
+// fire passes every kept wait of d, once one has been asked for; the waits
+// fired are taken out.
+func (k *relayClock) fire(d time.Duration) {
+	for {
+		k.take()
+		var rest []relayWait
+		fired := false
+		for _, w := range k.kept {
+			if w.d == d {
+				w.ch <- time.Time{}
+				fired = true
+				continue
+			}
+			rest = append(rest, w)
+		}
+		k.kept = rest
+		if fired {
+			return
+		}
+		k.kept = append(k.kept, <-k.asked) // go test's -timeout bounds a missing one
+	}
 }
 
 // relayScreen is Codex's screen on the relay: it opens threads.
@@ -163,7 +223,7 @@ func (sc *relayScreen) reply() {
 // P30: a line goes to the thread the screen shows, through every way the
 // screen changes it, and is pasted while the screen is between two threads.
 func TestCodexLineFollowsTheScreensThread(t *testing.T) {
-	server := newRelayAppServer(t, "thread-a", "thread-b", "thread-c", "thread-d", "thread-e")
+	server := newRelayAppServer(t, "thread-a", "thread-b", "thread-c", "thread-d", "thread-e", "thread-f")
 	h := &nativeHost{
 		clock:  &fakeClock{now: time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)},
 		timers: &timerLog{asked: make(chan fakeTimer, 64)},
@@ -173,23 +233,37 @@ func TestCodexLineFollowsTheScreensThread(t *testing.T) {
 	h.started()
 	hub, regHub := h.hub(), h.hub()
 
-	// codex-run's relay, registering as cmd's codexRunRegister does.
-	registered := make(chan string, 16)
-	register := func(ctx context.Context, thread string) {
+	// codex-run's relay, registering as cmd's codexRunRegister does, through
+	// its own link to the app-server.
+	native := filepath.Join(filepath.Dir(server.path), "n")
+	if err := os.Symlink(server.path, native); err != nil {
+		t.Fatal(err)
+	}
+	var down atomic.Bool // the host does not take registrations
+	registered := make(chan string, 64)
+	register := func(ctx context.Context, thread string) error {
+		if down.Load() {
+			return errors.New("the host is down")
+		}
 		err := regHub.RegisterRoute(ctx, RegisterRouteMsg{
-			RunToken: h.token, Kind: sessionagent.RouteCodexAppServer, Socket: server.path, Conversation: thread,
+			RunToken: h.token, Kind: sessionagent.RouteCodexAppServer, Socket: native, Conversation: thread,
 		})
-		if err != nil && ctx.Err() == nil {
-			t.Errorf("register %q: %v", thread, err)
+		if err != nil {
+			return err
 		}
 		registered <- thread
+		return nil
 	}
+	clock := &relayClock{asked: make(chan relayWait, 256)}
+	const hold, retry = time.Second, time.Millisecond
 	relayPath := filepath.Join(filepath.Dir(server.path), "relay")
 	ln, err := net.Listen("unix", relayPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	relay := codexrun.NewRelay(ln, server.path, register)
+	relay := codexrun.NewRelay(ln, server.path, codexrun.RelayOptions{
+		Register: register, Native: native, After: clock.after, Hold: hold, Retry: retry,
+	})
 	t.Cleanup(relay.Close)
 
 	client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -250,7 +324,7 @@ func TestCodexLineFollowsTheScreensThread(t *testing.T) {
 
 	// The screen opens a thread whose reply is held: the row still names
 	// thread-d, the screen has left it, and the line is pasted.
-	release := server.holdNextThread()
+	release := server.holdNextThread(t)
 	screen.request("thread/start", map[string]any{})
 	until("")
 	r := h.req("between threads")
@@ -260,8 +334,44 @@ func TestCodexLineFollowsTheScreensThread(t *testing.T) {
 	if got := server.turnThreads(); !slices.Equal(got, want) {
 		t.Fatalf("turn/start threads = %q, want %q: none while the screen switches", got, want)
 	}
-	close(release)
+	release()
 	screen.reply()
 	until("thread-e")
 	line("thread-e", "after the held start")
+
+	// The host takes no registration: the screen's request goes on past the
+	// hold, and with the screen on a thread the host was never told of, a
+	// line for the row's thread is pasted (P30), until the host takes one.
+	clock.fire(hold) // the holds of the requests above, all taken in time
+	down.Store(true)
+	screen.request("thread/start", map[string]any{})
+	clock.fire(hold)
+	screen.reply()
+	r = h.req("host down")
+	r.AllowNative, r.Conversation = true, "thread-e"
+	wantOutcome(t, h.deliver(hub, r, nil), OutcomeSubmitted, "")
+	wantBytes(t, h.written(), cat(paste("host down"), []byte{0x0D}), "pasted while the host has no registration")
+	if got := server.turnThreads(); !slices.Equal(got, want) {
+		t.Fatalf("turn/start threads = %q, want %q: none to a thread the screen left", got, want)
+	}
+	down.Store(false)
+	// The relay may still be sending thread-f to the down host; every retry
+	// it waits for passes until the host has thread-f.
+	clock.take()
+	for _, w := range clock.kept {
+		if w.d == retry {
+			w.ch <- time.Time{}
+		}
+	}
+	for back := false; !back; {
+		select {
+		case got := <-registered:
+			back = got == "thread-f"
+		case w := <-clock.asked:
+			if w.d == retry {
+				w.ch <- time.Time{}
+			}
+		}
+	}
+	line("thread-f", "after the host is back")
 }

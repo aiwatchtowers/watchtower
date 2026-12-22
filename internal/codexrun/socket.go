@@ -23,6 +23,9 @@ var socketNames = regexp.MustCompile(`^cx-[0-9a-f]{8}$`)
 // relayNames are the relays' sockets, each beside its app-server's link.
 var relayNames = regexp.MustCompile(`^cx-[0-9a-f]{8}` + relaySuffix + `$`)
 
+// nativeNames are the relays' own links to the app-server's socket.
+var nativeNames = regexp.MustCompile(`^cx-[0-9a-f]{8}` + relayNative + `$`)
+
 func newSocketName() string {
 	b := make([]byte, 4)
 	_, _ = rand.Read(b) // never fails
@@ -31,9 +34,9 @@ func newSocketName() string {
 
 // sweep removes the socket links in dir that a killed codex-run left:
 // links with its names, older than staleAge, that no app-server answers.
-// Then the relay sockets of those runs: older than staleAge, with no link
-// beside them. A relay socket is never dialled: a live relay would take the
-// dial for its screen. Best effort: what it cannot read or remove stays for
+// Then the relay sockets and the relays' own links of those runs: older
+// than staleAge, with no app-server link beside them. Neither is dialled: a
+// live relay would take the dial for its screen. Best effort: what it cannot read or remove stays for
 // the next start.
 func sweep(dir string, now time.Time) {
 	entries, err := os.ReadDir(dir)
@@ -42,14 +45,20 @@ func sweep(dir string, now time.Time) {
 	}
 	sweepLinks(dir, entries, now)
 	for _, e := range entries {
-		if e.Type() != os.ModeSocket || !relayNames.MatchString(e.Name()) {
+		var suffix string
+		switch {
+		case e.Type() == os.ModeSocket && relayNames.MatchString(e.Name()):
+			suffix = relaySuffix
+		case e.Type() == os.ModeSymlink && nativeNames.MatchString(e.Name()):
+			suffix = relayNative
+		default:
 			continue
 		}
 		info, err := e.Info()
 		if err != nil || now.Sub(info.ModTime()) <= staleAge {
 			continue
 		}
-		link := filepath.Join(dir, strings.TrimSuffix(e.Name(), relaySuffix))
+		link := filepath.Join(dir, strings.TrimSuffix(e.Name(), suffix))
 		if _, err := os.Lstat(link); errors.Is(err, fs.ErrNotExist) {
 			_ = os.Remove(filepath.Join(dir, e.Name()))
 		}

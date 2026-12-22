@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -54,19 +55,25 @@ var workbenchCodexRunCmd = &cobra.Command{
 var codexRunGuardFlag = strings.TrimPrefix(codexrun.GuardArg, "--")
 
 // codexRunRegister is codex-run's relay's registration: the thread the screen
-// shows ("" while it switches) at the app-server's socket, for the run the
-// session host launched. nil outside such a run. A failure is silent: the
-// host pastes then, and nothing may print under the screen.
-func codexRunRegister(getenv func(string) string) func(ctx context.Context, socket, thread string) {
+// shows ("" while it switches) at socket, for the run the session host
+// launched. nil outside such a run. The relay sends a failed one again; a
+// host that has no Codex channel (no FeatureRouteThread) or no longer knows
+// the run takes none, so that is no failure: nothing is native there.
+func codexRunRegister(getenv func(string) string) func(ctx context.Context, socket, thread string) error {
 	token, host := getenv(sessionhost.RunTokenEnv), getenv(sessionhost.RunHostSocketEnv)
 	if token == "" || host == "" {
 		return nil
 	}
 	d := sessionstart.Dialer(dialSessionHost)
-	return func(ctx context.Context, socket, thread string) {
-		_ = d.RegisterRoute(ctx, sessionhost.RegisterRouteMsg{
+	return func(ctx context.Context, socket, thread string) error {
+		err := d.RegisterRoute(ctx, sessionhost.RegisterRouteMsg{
 			RunToken: token, Kind: sessionagent.RouteCodexAppServer, Socket: socket, Conversation: thread,
 		}, host, registerRouteWait)
+		var refused *sessionhost.HostError
+		if errors.Is(err, sessionhost.ErrFeatureMissing) || errors.As(err, &refused) && refused.Code == sessionhost.ErrorUnknownRun {
+			return nil
+		}
+		return err //nolint:wrapcheck // the relay only retries it
 	}
 }
 

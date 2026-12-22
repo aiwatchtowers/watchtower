@@ -10,9 +10,11 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/coder/websocket"
 )
@@ -21,58 +23,123 @@ import (
 // cx-<hex>-r.
 const relaySuffix = "-r"
 
+// relayNative names the relay's link to the app-server's socket, which the
+// registrations name: cx-<hex>-n.
+const relayNative = "-n"
+
 // threadMethods are the screen's requests that open the thread it shows.
 var threadMethods = map[string]bool{"thread/start": true, "thread/resume": true, "thread/fork": true}
 
+const (
+	// relayHold is the longest a thread request waits for the host to take
+	// the empty registration before it goes to the app-server anyway.
+	relayHold = 2 * time.Second
+	// relayRetry is the pause before a failed registration is sent again.
+	relayRetry = 250 * time.Millisecond
+)
+
+// RelayOptions is what a Relay needs besides its two sockets.
+type RelayOptions struct {
+	// Register gives the session host the thread the screen shows, "" while
+	// it switches; nil registers nothing. It gets the relay's context, which
+	// Close cancels. A failure is sent again, unless a newer value came.
+	Register func(ctx context.Context, thread string) error
+	// Native is the path the registrations name: a symlink to the
+	// app-server's socket that the relay made and owns. While the host may
+	// hold a thread the screen left (route unknown) the relay removes it, so
+	// a line the host gives the run's own channel cannot be sent and is
+	// pasted. "" for none.
+	Native string
+	// After is the clock, a seam for tests; nil is time.After.
+	After func(time.Duration) <-chan time.Time
+	// Hold and Retry replace relayHold and relayRetry when not zero.
+	Hold, Retry time.Duration
+}
+
 // Relay sits between the Codex screen and its app-server: it forwards every
 // message both ways unchanged and reads only the screen's thread/start,
-// thread/resume and thread/fork requests and their replies. Forwarding such
-// a request registers an empty thread; a reply that names a thread which is
-// not ephemeral registers that thread. register runs on a goroutine of its
-// own, newest value only, so a slow host never holds a message up. It is the
+// thread/resume and thread/fork requests and their replies.
+//
+// Such a request registers the empty thread, and goes to the app-server only
+// once the host took it (P30: a line must never go to a thread the screen
+// left), or after Hold: the route is unknown then until a registration as
+// new is taken, and Native is gone meanwhile. A reply to the newest such
+// request that names a thread which is not ephemeral registers that thread.
+// One goroutine registers, the newest value only, and sends a failed one
+// again after Retry until it is taken or a newer one supersedes it. It is the
 // only writer of the run's address under codex-run.
 type Relay struct {
-	ln       net.Listener
-	client   *http.Client
-	register func(ctx context.Context, thread string)
+	ln     net.Listener
+	server string
+	client *http.Client
+	o      RelayOptions
 
 	ctx    context.Context
 	cancel context.CancelFunc
-	done   chan struct{} // closed once the relay ended; err is set then
+	done   chan struct{} // closed once the relay ended
+	broken chan struct{} // closed once the link broke; err is set then
+	once   sync.Once
 	err    error
 
 	mu      sync.Mutex
-	pending map[string]uint64 // ids of the screen's thread requests → their number
+	pending map[string]uint64 // id of the screen's newest thread request → its number
 	last    uint64            // the number of the screen's newest thread request
+	// The mailbox: the newest registration not sent yet, with the number of
+	// the request it follows.
+	want    string
+	wantGen uint64
+	wantSet bool
+	wake    chan struct{} // capacity 1
+	// acked is the number of the newest registration the host took; taken
+	// is closed and replaced at each.
+	acked uint64
+	taken chan struct{}
+	// unknown: a request went out before its registration was taken; it
+	// ends with a taken registration of a request at least as new.
+	unknown    bool
+	unknownGen uint64
+	closed     bool
 
-	box     latest
 	drained chan struct{} // closed once the registering goroutine returned
 }
 
 // NewRelay accepts exactly one connection on ln, the screen's, and connects
-// it to the app-server listening at the unix socket server. register (nil:
-// none) gets the relay's context, which Close cancels. ln is closed once the
-// screen connected, which removes its socket.
-func NewRelay(ln net.Listener, server string, register func(ctx context.Context, thread string)) *Relay {
+// it to the app-server listening at the unix socket server. ln is closed
+// once the screen connected, which removes its socket.
+func NewRelay(ln net.Listener, server string, o RelayOptions) *Relay {
 	ctx, cancel := context.WithCancel(context.Background())
+	if o.After == nil {
+		o.After = time.After
+	}
+	if o.Hold == 0 {
+		o.Hold = relayHold
+	}
+	if o.Retry == 0 {
+		o.Retry = relayRetry
+	}
 	r := &Relay{
-		ln: ln,
+		ln:     ln,
+		server: server,
 		client: &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, "unix", server)
 		}}},
-		register: register,
-		ctx:      ctx,
-		cancel:   cancel,
-		done:     make(chan struct{}),
-		pending:  map[string]uint64{},
-		box:      latest{wake: make(chan struct{}, 1)},
-		drained:  make(chan struct{}),
+		o:       o,
+		ctx:     ctx,
+		cancel:  cancel,
+		done:    make(chan struct{}),
+		broken:  make(chan struct{}),
+		pending: map[string]uint64{},
+		wake:    make(chan struct{}, 1),
+		taken:   make(chan struct{}),
+		drained: make(chan struct{}),
 	}
 	go r.drain()
 	go func() {
 		defer close(r.done)
-		r.err = r.serve()
+		if err := r.serve(); err != nil {
+			r.fail(err)
+		}
 	}()
 	return r
 }
@@ -81,19 +148,48 @@ func NewRelay(ln net.Listener, server string, register func(ctx context.Context,
 // Close was called.
 func (r *Relay) Done() <-chan struct{} { return r.done }
 
-// Err is why the relay ended, read after Done: nil when the screen left its
-// side (its own end follows) or Close ended it; otherwise the link between
-// the screen and the app-server broke.
-func (r *Relay) Err() error { return r.err }
+// Broken closes once the link between the screen and the app-server broke,
+// before the relay ends the screen's connection: a screen that exits at
+// once on that end is never taken for one that left by itself.
+func (r *Relay) Broken() <-chan struct{} { return r.broken }
 
-// Close ends the relay and its registrations, and returns once nothing of it
-// runs. A registration under way gets its context cancelled.
+// Err is why the link broke, read after Broken; nil before, and when the
+// screen left its side (its own end follows) or Close ended the relay.
+func (r *Relay) Err() error {
+	select {
+	case <-r.broken:
+		return r.err
+	default:
+		return nil
+	}
+}
+
+// fail records the link's failure once; one after Close is none.
+func (r *Relay) fail(err error) {
+	if err = r.unlessClosed(err); err == nil {
+		return
+	}
+	r.once.Do(func() {
+		r.err = err
+		close(r.broken)
+	})
+}
+
+// Close ends the relay and its registrations, removes Native, and returns
+// once nothing of it runs. A registration under way gets its context
+// cancelled.
 func (r *Relay) Close() {
 	r.cancel()
 	_ = r.ln.Close() // already closed once the screen connected
 	<-r.done
 	<-r.drained
 	r.client.CloseIdleConnections()
+	r.mu.Lock()
+	r.closed = true
+	if r.o.Native != "" {
+		_ = os.Remove(r.o.Native)
+	}
+	r.mu.Unlock()
 }
 
 // serve takes the screen's connection and relays it until one side ends.
@@ -167,8 +263,13 @@ func (r *Relay) relay(w http.ResponseWriter, req *http.Request) error {
 		Subprotocols: offered(req),
 	})
 	if err != nil {
+		err = fmt.Errorf("the app-server did not answer: %w", err)
+		r.fail(err) // before the screen hears of it
 		http.Error(w, "the app-server did not answer", http.StatusBadGateway)
-		return fmt.Errorf("the app-server did not answer: %w", err)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush() // out before serve closes the connection
+		}
+		return err
 	}
 	defer func() { _ = up.CloseNow() }()
 	var chosen []string
@@ -187,6 +288,9 @@ func (r *Relay) relay(w http.ResponseWriter, req *http.Request) error {
 	go func() { ends <- r.pump(down, up, true) }()
 	go func() { ends <- r.pump(up, down, false) }()
 	err = <-ends
+	if err != nil {
+		r.fail(err) // before the screen's connection ends
+	}
 	_, _ = up.CloseNow(), down.CloseNow()
 	<-ends
 	return err
@@ -219,7 +323,9 @@ func (r *Relay) pump(from, to *websocket.Conn, fromScreen bool) error {
 		}
 		if typ == websocket.MessageText {
 			if fromScreen {
-				r.request(msg)
+				if gen := r.request(msg); gen != 0 {
+					r.hold(gen)
+				}
 			} else {
 				r.reply(msg)
 			}
@@ -235,8 +341,9 @@ func (r *Relay) pump(from, to *websocket.Conn, fromScreen bool) error {
 
 // request notes a screen's thread request before it is forwarded, so its
 // reply is never read first, and registers the empty thread: the screen
-// leaves the one it showed.
-func (r *Relay) request(msg []byte) {
+// leaves the one it showed. It returns the request's number, 0 for any
+// other message.
+func (r *Relay) request(msg []byte) uint64 {
 	var m struct {
 		ID     json.RawMessage `json:"id"`
 		Method string          `json:"method"`
@@ -245,20 +352,53 @@ func (r *Relay) request(msg []byte) {
 		} `json:"params"`
 	}
 	if json.Unmarshal(msg, &m) != nil || !threadMethods[m.Method] || len(m.ID) == 0 {
-		return
+		return 0
 	}
 	if m.Params.Ephemeral != nil && *m.Params.Ephemeral {
-		return // the screen's title helpers: not the thread it shows
+		return 0 // the screen's title helpers: not the thread it shows
 	}
 	key, ok := idKey(m.ID)
 	if !ok {
-		return
+		return 0
 	}
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.last++
+	clear(r.pending) // an older request's reply can no longer register
 	r.pending[key] = r.last
-	r.mu.Unlock()
-	r.box.put("")
+	r.put("", r.last)
+	return r.last
+}
+
+// hold returns once the host took a registration of request gen or a newer
+// one, after Hold, or at Close. Past Hold the route is unknown: Native goes
+// until such a registration is taken.
+func (r *Relay) hold(gen uint64) {
+	var limit <-chan time.Time
+	for {
+		r.mu.Lock()
+		if r.acked >= gen {
+			r.mu.Unlock()
+			return
+		}
+		taken := r.taken
+		r.mu.Unlock()
+		if limit == nil {
+			limit = r.o.After(r.o.Hold)
+		}
+		select {
+		case <-taken:
+		case <-r.ctx.Done():
+			return
+		case <-limit:
+			r.mu.Lock()
+			if r.acked < gen {
+				r.setUnknown(gen)
+			}
+			r.mu.Unlock()
+			return
+		}
+	}
 }
 
 // reply registers the thread a reply to the screen's newest thread request
@@ -289,19 +429,18 @@ func (r *Relay) reply(msg []byte) {
 	if !ok {
 		return
 	}
+	failed := (len(m.Error) > 0 && !bytes.Equal(m.Error, []byte("null"))) || m.Result == nil || m.Result.Thread == nil ||
+		m.Result.Thread.ID == "" || m.Result.Thread.Ephemeral
+	// The check and the mailbox under one lock: a newer request's "" can
+	// never be replaced by this thread.
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	n, ok := r.pending[key]
 	delete(r.pending, key)
-	newest := n == r.last
-	r.mu.Unlock()
-	if !ok || !newest {
+	if !ok || n != r.last || failed {
 		return
 	}
-	if (len(m.Error) > 0 && !bytes.Equal(m.Error, []byte("null"))) || m.Result == nil || m.Result.Thread == nil ||
-		m.Result.Thread.ID == "" || m.Result.Thread.Ephemeral {
-		return
-	}
-	r.box.put(m.Result.Thread.ID)
+	r.put(m.Result.Thread.ID, n)
 }
 
 // idKey is a JSON-RPC id in one spelling: a string or a number.
@@ -313,45 +452,92 @@ func idKey(raw json.RawMessage) (string, bool) {
 	return b.String(), true
 }
 
-// drain sends the newest registration, one at a time, until Close.
-func (r *Relay) drain() {
-	defer close(r.drained)
-	for {
-		select {
-		case <-r.ctx.Done():
-			return
-		case <-r.box.wake:
-		}
-		if thread, ok := r.box.take(); ok && r.register != nil {
-			r.register(r.ctx, thread)
-		}
-	}
-}
-
-// latest holds the newest value put; take empties it.
-type latest struct {
-	mu   sync.Mutex
-	val  string
-	set  bool
-	wake chan struct{} // capacity 1
-}
-
-func (l *latest) put(v string) {
-	l.mu.Lock()
-	l.val, l.set = v, true
-	l.mu.Unlock()
+// put leaves thread, which follows request gen, in the mailbox; r.mu held.
+func (r *Relay) put(thread string, gen uint64) {
+	r.want, r.wantGen, r.wantSet = thread, gen, true
 	select {
-	case l.wake <- struct{}{}:
+	case r.wake <- struct{}{}:
 	default: // a wake is queued: it takes this value too
 	}
 }
 
-func (l *latest) take() (string, bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	v, ok := l.val, l.set
-	l.set = false
-	return v, ok
+// take empties the mailbox.
+func (r *Relay) take() (string, uint64, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	v, g, ok := r.want, r.wantGen, r.wantSet
+	r.wantSet = false
+	return v, g, ok
+}
+
+// again puts back a registration that failed, unless a newer one came.
+func (r *Relay) again(thread string, gen uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.wantSet {
+		r.want, r.wantGen, r.wantSet = thread, gen, true
+	}
+}
+
+// ack records that the host took the registration of request gen.
+func (r *Relay) ack(gen uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if gen > r.acked {
+		r.acked = gen
+		close(r.taken)
+		r.taken = make(chan struct{})
+	}
+	if r.unknown && gen >= r.unknownGen {
+		r.unknown = false
+		if r.o.Native != "" && !r.closed {
+			_ = os.Symlink(r.server, r.o.Native)
+		}
+	}
+}
+
+// setUnknown removes Native until a registration of request gen or a newer
+// one is taken; r.mu held.
+func (r *Relay) setUnknown(gen uint64) {
+	r.unknown, r.unknownGen = true, gen
+	if r.o.Native != "" {
+		_ = os.Remove(r.o.Native)
+	}
+}
+
+// drain sends the newest registration, one at a time, until Close; a failed
+// one again after Retry, unless a newer one came meanwhile.
+func (r *Relay) drain() {
+	defer close(r.drained)
+	for {
+		thread, gen, ok := r.take()
+		if !ok {
+			select {
+			case <-r.ctx.Done():
+				return
+			case <-r.wake:
+			}
+			continue
+		}
+		var err error
+		if r.o.Register != nil {
+			err = r.o.Register(r.ctx, thread)
+		}
+		if r.ctx.Err() != nil {
+			return
+		}
+		if err == nil {
+			r.ack(gen)
+			continue
+		}
+		r.again(thread, gen)
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-r.o.After(r.o.Retry):
+		case <-r.wake: // a newer one: no pause for it
+		}
+	}
 }
 
 // oneConn is a listener of one connection, then nothing until Close.

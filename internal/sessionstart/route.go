@@ -2,6 +2,8 @@ package sessionstart
 
 import (
 	"context"
+	"errors"
+	"os"
 	"time"
 
 	"watchtower/internal/sessionagent"
@@ -43,15 +45,39 @@ func (d Dialer) RegisterRoute(ctx context.Context, m sessionhost.RegisterRouteMs
 	})
 }
 
+// routeThreadPoll is the pause between two reads of RouteThread's wait.
+const routeThreadPoll = 50 * time.Millisecond
+
 // RouteThread reads the conversation registered for the live run runToken
-// names on the host at hostSocket, within wait: "" when none is.
-func (d Dialer) RouteThread(ctx context.Context, runToken, hostSocket string, wait time.Duration) (string, error) {
+// names on the host at hostSocket: "" when none is. A non-empty want waits
+// for that conversation, reading again until it is registered or wait is up,
+// and then answers the last one read; the conversation of another run is
+// never taken for it. The error is the first read's, or the host's.
+func (d Dialer) RouteThread(ctx context.Context, runToken, want, hostSocket string, wait time.Duration) (string, error) {
 	var thread string
+	read := false
 	err := d.With(ctx, hostSocket, wait, func(ctx context.Context, c *sessionhost.Client) error {
-		var err error
-		thread, err = c.RouteThread(ctx, runToken)
-		return err //nolint:wrapcheck // names the operation already
+		for {
+			got, err := c.RouteThread(ctx, runToken)
+			if err != nil {
+				return err //nolint:wrapcheck // names the operation already
+			}
+			thread, read = got, true
+			if want == "" || got == want {
+				return nil
+			}
+			t := time.NewTimer(routeThreadPoll)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return nil
+			case <-t.C:
+			}
+		}
 	})
+	if read && ctx.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded)) {
+		err = nil // the wait is up: the last one read stands
+	}
 	return thread, err
 }
 

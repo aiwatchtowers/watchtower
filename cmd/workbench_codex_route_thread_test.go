@@ -20,16 +20,18 @@ import (
 
 // relayHost is a session host that knows codex-run's relay (it announces
 // FeatureRouteThread): it answers RouteThread with thread (never, when
-// silent) and records every RegisterRoute and every RouteThread token.
+// silent; first with each of before, in order, when set) and records every
+// RegisterRoute and every RouteThread token.
 type relayHost struct {
 	thread string
+	before []string
 	silent bool
 	routes chan sessionhost.RegisterRouteMsg
 	asks   chan string
 }
 
 func newRelayHost(thread string) *relayHost {
-	return &relayHost{thread: thread, routes: make(chan sessionhost.RegisterRouteMsg, 8), asks: make(chan string, 8)}
+	return &relayHost{thread: thread, routes: make(chan sessionhost.RegisterRouteMsg, 8), asks: make(chan string, 64)}
 }
 
 func (h *relayHost) serve(nc net.Conn) {
@@ -53,7 +55,11 @@ func (h *relayHost) serve(nc net.Conn) {
 			if h.silent {
 				continue
 			}
-			reply, _ := json.Marshal(sessionhost.RouteThreadReplyMsg{Thread: h.thread})
+			thread := h.thread
+			if len(h.before) > 0 {
+				thread, h.before = h.before[0], h.before[1:]
+			}
+			reply, _ := json.Marshal(sessionhost.RouteThreadReplyMsg{Thread: thread})
 			_ = sessionhost.WriteFrame(nc, sessionhost.RouteThreadReply, reply)
 		case sessionhost.RegisterRoute:
 			var m sessionhost.RegisterRouteMsg
@@ -75,26 +81,32 @@ func (h *relayHost) noRoute(t *testing.T) {
 	}
 }
 
+// codexStarts are the starts a codex row's hook sees under codex-run; asks
+// is whether the hook asks the host for the relay's thread.
+var codexStarts = []struct {
+	stored, source, id string
+	asks               bool
+}{
+	{"", "startup", codexTUISession, false},
+	{codexTUISession, "startup", codexTUISession, false},
+	{codexTUISession, "resume", codexTUISession, false},
+	{codexTUISession, "clear", briefClearedID, false},
+	{codexTUISession, "compact", codexTUISession, false},
+	{briefClearedID, "startup", codexTUISession, true}, // the screen's /new
+}
+
 // P1: under codex-run its relay is the run's only writer of the address; the
-// hook registers nothing on a host that takes the relay's registrations. On
-// an older host it registers as before (TestHookRegistersOwnConversation's
-// codex cases, whose host announces no feature).
+// hook registers nothing and dials the host only to read the relay's thread.
 func TestCodexHookUnderCodexRunDoesNotRegister(t *testing.T) {
-	for _, tc := range []struct{ stored, source, id string }{
-		{"", "startup", codexTUISession},
-		{codexTUISession, "startup", codexTUISession},
-		{codexTUISession, "resume", codexTUISession},
-		{codexTUISession, "clear", briefClearedID},
-		{codexTUISession, "compact", codexTUISession},
-		{briefClearedID, "startup", codexTUISession}, // the screen's /new
-	} {
+	for _, tc := range codexStarts {
 		t.Run(tc.source+" stored "+strconv.FormatBool(tc.stored != ""), func(t *testing.T) {
 			setRouteEnv(t)
 			h := newRelayHost(tc.id)
-			fakeRouteHost(t, h.serve)
+			dials := fakeRouteHost(t, h.serve)
 			_, errOut := codexStart(t, tc.stored, tc.source, tc.id)
 			assert.Empty(t, errOut)
 			h.noRoute(t)
+			assert.Equal(t, tc.asks, dials.dials == 1, "dials = %d", dials.dials)
 		})
 	}
 	t.Run("plain codex dials no host", func(t *testing.T) {
@@ -105,6 +117,49 @@ func TestCodexHookUnderCodexRunDoesNotRegister(t *testing.T) {
 		_, errOut := codexStart(t, codexTUISession, "clear", briefClearedID)
 		assert.Empty(t, errOut)
 		assert.Zero(t, dials.dials)
+	})
+}
+
+// P1, P30: a host that takes native lines but not the relay's registrations
+// (no FeatureRouteThread) is sent no Codex address by the hook nor by the
+// relay, so it holds none and pastes every line.
+func TestCodexOnAHostWithoutRouteThreadRegistersNothing(t *testing.T) {
+	nativeOnly := func(t *testing.T) func(nc net.Conn) {
+		return func(nc net.Conn) {
+			if ft, _, err := sessionhost.ReadFrame(nc); err != nil || ft != sessionhost.Hello {
+				return
+			}
+			hello, _ := json.Marshal(sessionhost.HelloMsg{Version: sessionhost.ProtocolVersion, Features: []string{
+				sessionhost.FeaturePromptState, sessionhost.FeatureRowGuard, sessionhost.FeatureNativeLine,
+			}})
+			if sessionhost.WriteFrame(nc, sessionhost.HelloOK, hello) != nil {
+				return
+			}
+			if ft, _, err := sessionhost.ReadFrame(nc); err == nil {
+				t.Errorf("a host without route_thread was sent frame %#x", ft)
+			}
+		}
+	}
+	for _, tc := range codexStarts {
+		t.Run("hook "+tc.source+" stored "+strconv.FormatBool(tc.stored != ""), func(t *testing.T) {
+			setRouteEnv(t)
+			fakeRouteHost(t, nativeOnly(t))
+			_, errOut := codexStart(t, tc.stored, tc.source, tc.id)
+			if tc.asks {
+				assert.Contains(t, errOut, "ignored", "the start is planned as without codex-run")
+			} else {
+				assert.Empty(t, errOut)
+			}
+		})
+	}
+	t.Run("relay", func(t *testing.T) {
+		setRouteEnv(t)
+		fakeRouteHost(t, nativeOnly(t))
+		register := codexRunRegister(os.Getenv)
+		require.NotNil(t, register)
+		for _, thread := range []string{"", codexTUISession} {
+			assert.NoError(t, register(t.Context(), "/s/cx-00000001-n", thread), "nothing to retry: the host takes no address")
+		}
 	})
 }
 
@@ -150,14 +205,33 @@ func TestCodexStartupMovesTheRowToTheRouteThread(t *testing.T) {
 			`SELECT COALESCE(agent_watch_issue, '') FROM terminal_sessions WHERE id = `+strconv.FormatInt(row, 10)), "the watch issue is cleared")
 		h.noRoute(t)
 	})
+	t.Run("the relay registers the new thread after the hook asks", func(t *testing.T) {
+		setRouteEnv(t)
+		database, row, run := codexStartupOnto(t, briefClearedID)
+		h := newRelayHost(codexTUISession)
+		h.before = []string{"", briefClearedID} // switching, then still the old thread
+		var errOut string
+		synctest.Test(t, func(t *testing.T) {
+			fakeRouteHost(t, h.serve)
+			_, errOut = run()
+		})
+
+		assert.Empty(t, errOut)
+		assert.Len(t, h.asks, 3, "asked until the startup's own id")
+		assert.Equal(t, codexTUISession, codexRow(t, database, row).ClaudeSessionID.String, "the row moves")
+	})
 	t.Run("a nested codex exec", func(t *testing.T) {
 		setRouteEnv(t)
-		h := newRelayHost(briefClearedID) // the screen still shows the stored thread
-		fakeRouteHost(t, h.serve)
 		database, row, run := codexStartupOnto(t, briefClearedID)
 		before := rowSnapshot(t, database, row)
-
-		_, errOut := run()
+		h := newRelayHost(briefClearedID) // the screen still shows the stored thread
+		var errOut string
+		synctest.Test(t, func(t *testing.T) {
+			fakeRouteHost(t, h.serve)
+			start := time.Now()
+			_, errOut = run()
+			assert.Equal(t, time.Second, time.Since(start), "it waits the whole limit for its own id")
+		})
 
 		assert.Equal(t, before, rowSnapshot(t, database, row), "nothing moves")
 		assert.Equal(t, ignoredStart(row), errOut)
@@ -165,12 +239,13 @@ func TestCodexStartupMovesTheRowToTheRouteThread(t *testing.T) {
 	})
 	t.Run("the relay switches: no thread yet", func(t *testing.T) {
 		setRouteEnv(t)
-		h := newRelayHost("")
-		fakeRouteHost(t, h.serve)
 		database, row, run := codexStartupOnto(t, briefClearedID)
 		before := rowSnapshot(t, database, row)
-
-		_, errOut := run()
+		var errOut string
+		synctest.Test(t, func(t *testing.T) {
+			fakeRouteHost(t, newRelayHost("").serve)
+			_, errOut = run()
+		})
 
 		assert.Equal(t, before, rowSnapshot(t, database, row))
 		assert.Equal(t, ignoredStart(row), errOut)
@@ -233,8 +308,8 @@ func TestCodexRunRegistersTheRelaysThread(t *testing.T) {
 		fakeRouteHost(t, h.serve)
 		register := codexRunRegister(os.Getenv)
 		require.NotNil(t, register)
-		register(t.Context(), "/s/cx-00000001", "")
-		register(t.Context(), "/s/cx-00000001", codexTUISession)
+		require.NoError(t, register(t.Context(), "/s/cx-00000001", ""))
+		require.NoError(t, register(t.Context(), "/s/cx-00000001", codexTUISession))
 		for _, thread := range []string{"", codexTUISession} {
 			assert.Equal(t, sessionhost.RegisterRouteMsg{
 				RunToken: routeToken, Kind: sessionagent.RouteCodexAppServer, Socket: "/s/cx-00000001", Conversation: thread,
@@ -250,7 +325,7 @@ func TestCodexRunRegistersTheRelaysThread(t *testing.T) {
 				}
 			}
 		})
-		codexRunRegister(os.Getenv)(t.Context(), "/s/cx-00000001", codexTUISession)
+		assert.NoError(t, codexRunRegister(os.Getenv)(t.Context(), "/s/cx-00000001", codexTUISession))
 	})
 	for _, missing := range []string{sessionhost.RunTokenEnv, sessionhost.RunHostSocketEnv} {
 		t.Run("without "+missing, func(t *testing.T) {

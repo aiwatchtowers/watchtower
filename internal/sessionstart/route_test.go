@@ -19,14 +19,15 @@ type fakeRouteHost struct {
 	features []string
 	reply    func(sessionhost.FrameType, []byte) (sessionhost.FrameType, []byte)
 	mute     bool // never answers the hello
+	many     bool // answers every request, not only the first
 	asked    chan sessionhost.FrameType
 	payload  chan []byte
 }
 
 func (h *fakeRouteHost) dial(ctx context.Context, _ string) (*sessionhost.Client, error) {
 	clientEnd, hostEnd := net.Pipe()
-	h.asked = make(chan sessionhost.FrameType, 1)
-	h.payload = make(chan []byte, 1)
+	h.asked = make(chan sessionhost.FrameType, 64)
+	h.payload = make(chan []byte, 64)
 	go func() {
 		defer func() { _ = hostEnd.Close() }()
 		if _, _, err := sessionhost.ReadFrame(hostEnd); err != nil || h.mute {
@@ -37,15 +38,21 @@ func (h *fakeRouteHost) dial(ctx context.Context, _ string) (*sessionhost.Client
 		if sessionhost.WriteFrame(hostEnd, sessionhost.HelloOK, hello) != nil {
 			return
 		}
-		ft, p, err := sessionhost.ReadFrame(hostEnd)
-		if err != nil {
-			return
-		}
-		h.asked <- ft
-		h.payload <- p
-		if h.reply != nil {
-			rt, rp := h.reply(ft, p)
-			_ = sessionhost.WriteFrame(hostEnd, rt, rp)
+		for {
+			ft, p, err := sessionhost.ReadFrame(hostEnd)
+			if err != nil {
+				return
+			}
+			h.asked <- ft
+			h.payload <- p
+			if h.reply != nil {
+				rt, rp := h.reply(ft, p)
+				_ = sessionhost.WriteFrame(hostEnd, rt, rp)
+			}
+			if !h.many {
+				_, _, _ = sessionhost.ReadFrame(hostEnd) // until the client goes
+				return
+			}
 		}
 	}()
 	return sessionhost.NewClient(ctx, clientEnd) //nolint:wrapcheck // the real Dial's error
@@ -137,7 +144,7 @@ func TestRouteThreadThroughTheDialer(t *testing.T) {
 			h := &fakeRouteHost{features: newHost, reply: func(sessionhost.FrameType, []byte) (sessionhost.FrameType, []byte) {
 				return sessionhost.RouteThreadReply, []byte(`{"thread":"thread-b"}`)
 			}}
-			got, err := Dialer(h.dial).RouteThread(t.Context(), "tok", "host.sock", time.Second)
+			got, err := Dialer(h.dial).RouteThread(t.Context(), "tok", "", "host.sock", time.Second)
 			if err != nil || got != "thread-b" {
 				t.Fatalf("RouteThread = %q, %v; want thread-b", got, err)
 			}
@@ -150,10 +157,44 @@ func TestRouteThreadThroughTheDialer(t *testing.T) {
 			}
 		})
 	})
+	t.Run("it waits for the wanted thread and takes no other", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			answers := []string{"", "thread-old", "thread-new"}
+			h := &fakeRouteHost{features: newHost, many: true, reply: func(sessionhost.FrameType, []byte) (sessionhost.FrameType, []byte) {
+				thread := answers[0]
+				if len(answers) > 1 {
+					answers = answers[1:]
+				}
+				return sessionhost.RouteThreadReply, []byte(`{"thread":"` + thread + `"}`)
+			}}
+			got, err := Dialer(h.dial).RouteThread(t.Context(), "tok", "thread-new", "host.sock", time.Second)
+			if err != nil || got != "thread-new" {
+				t.Fatalf("RouteThread = %q, %v; want thread-new after two other answers", got, err)
+			}
+			if n := len(h.asked); n != 3 {
+				t.Errorf("asked %d times, want 3", n)
+			}
+		})
+	})
+	t.Run("the wanted thread never comes: the last one read, within the wait", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := &fakeRouteHost{features: newHost, many: true, reply: func(sessionhost.FrameType, []byte) (sessionhost.FrameType, []byte) {
+				return sessionhost.RouteThreadReply, []byte(`{"thread":"thread-old"}`)
+			}}
+			start := time.Now()
+			got, err := Dialer(h.dial).RouteThread(t.Context(), "tok", "thread-new", "host.sock", time.Second)
+			if err != nil || got != "thread-old" {
+				t.Fatalf("RouteThread = %q, %v; want the last thread read", got, err)
+			}
+			if waited := time.Since(start); waited > time.Second {
+				t.Errorf("waited %v, want the 1 s bound", waited)
+			}
+		})
+	})
 	t.Run("an old host is never asked", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			h := &fakeRouteHost{features: oldHost}
-			if _, err := Dialer(h.dial).RouteThread(t.Context(), "tok", "host.sock", time.Second); !errors.Is(err, sessionhost.ErrFeatureMissing) {
+			if _, err := Dialer(h.dial).RouteThread(t.Context(), "tok", "", "host.sock", time.Second); !errors.Is(err, sessionhost.ErrFeatureMissing) {
 				t.Fatalf("RouteThread = %v, want ErrFeatureMissing", err)
 			}
 			h.nothingAsked(t)
@@ -163,7 +204,7 @@ func TestRouteThreadThroughTheDialer(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			h := &fakeRouteHost{features: newHost} // takes the request, never answers
 			start := time.Now()
-			if got, err := Dialer(h.dial).RouteThread(t.Context(), "tok", "host.sock", time.Second); err == nil {
+			if got, err := Dialer(h.dial).RouteThread(t.Context(), "tok", "", "host.sock", time.Second); err == nil {
 				t.Fatalf("RouteThread = %q, nil on a silent host", got)
 			}
 			if waited := time.Since(start); waited > time.Second {

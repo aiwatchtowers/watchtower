@@ -304,7 +304,11 @@ func stubMain(ctl string) {
 		case "drop": // the app-server ends its side of the screen's connection
 			_ = (<-stubWS).CloseNow()
 		case "connect": // as the screen: connect to --remote
-			if connectWS() != nil {
+			if connectWS(false) != nil {
+				os.Exit(91)
+			}
+		case "connect-exit": // as "connect", and exit 0 once the link is closed
+			if connectWS(true) != nil {
 				os.Exit(91)
 			}
 		case "disconnect": // the screen leaves its side
@@ -345,7 +349,7 @@ func serveWS() {
 	_ = hs.Serve(stubListener)
 }
 
-func connectWS() error {
+func connectWS(exitOnClose bool) error {
 	i := slices.Index(os.Args, "--remote")
 	if i < 0 || i+1 >= len(os.Args) {
 		return errors.New("no --remote")
@@ -363,6 +367,9 @@ func connectWS() error {
 	go func() {
 		for {
 			if _, _, err := c.Read(context.Background()); err != nil {
+				if exitOnClose {
+					os.Exit(0)
+				}
 				return
 			}
 		}

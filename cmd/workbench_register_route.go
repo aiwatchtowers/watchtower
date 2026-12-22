@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"watchtower/internal/agentkind"
-	"watchtower/internal/codexrun"
 	"watchtower/internal/db"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionhost"
@@ -91,21 +90,17 @@ func registerRoute(ctx context.Context, agent string, ev hookEvent, getenv func(
 			return nil
 		}
 	case sessionagent.RouteCodexAppServer:
-		m.Socket = getenv(codexrun.SocketEnv)
+		// codex-run's relay is the run's only writer (P1): it names the
+		// thread the screen shows, which this hook cannot know. A host
+		// without FeatureRouteThread gets no registration at all, so its
+		// lines are pasted; plain Codex has no channel to register.
+		return nil
 	}
 	socket := getenv(sessionhost.RunHostSocketEnv)
 	if m.RunToken == "" || m.Socket == "" || socket == "" {
 		return nil
 	}
-	return sessionstart.Dialer(dialSessionHost).With(ctx, socket, registerRouteWait, func(ctx context.Context, c *sessionhost.Client) error {
-		if m.Kind == sessionagent.RouteCodexAppServer && c.Supports(sessionhost.FeatureRouteThread) {
-			// codex-run's relay is the run's only writer (P1): it names the
-			// thread the screen shows, which this hook cannot know. An
-			// older host takes the hook's registration, as before.
-			return nil
-		}
-		return c.RegisterRoute(ctx, m) //nolint:wrapcheck // names the operation already
-	})
+	return sessionstart.Dialer(dialSessionHost).RegisterRoute(ctx, m, socket, registerRouteWait)
 }
 
 // routeFailureCode is all a failed registration says.

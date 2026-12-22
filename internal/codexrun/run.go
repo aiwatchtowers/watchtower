@@ -57,6 +57,9 @@ const (
 	// a process it started.
 	outputDelay = 200 * time.Millisecond
 	tailSize    = 4 << 10
+	// relayGrace is how long a broken relay waits for the app-server's own
+	// end, which then names the cause.
+	relayGrace = 500 * time.Millisecond
 )
 
 // leaveScreen undoes the terminal modes of a Codex screen that a signal
@@ -74,11 +77,11 @@ type Options struct {
 	// GuardExe runs the guard; empty is this executable. A seam for tests.
 	GuardExe string
 	// Register gives the session host the thread the screen opened ("" while
-	// it switches) at the app-server's socket, for the run codex-run is; nil
-	// registers nothing. The relay calls it on a goroutine of its own, newest
-	// value only; ctx ends when codex-run does. Its failure is silent: the
-	// host pastes then, and nothing may print under the screen.
-	Register func(ctx context.Context, socket, thread string)
+	// it switches) at socket, for the run codex-run is; nil registers
+	// nothing. The relay calls it on a goroutine of its own, newest value
+	// only, and sends a failed one again; ctx ends when codex-run does. It
+	// prints nothing: nothing may print under the screen.
+	Register func(ctx context.Context, socket, thread string) error
 	// probed runs once the app-server's socket answered, before codex-run
 	// looks for a stop, and gets codex-run's own stop channel, which nothing
 	// else reads meanwhile; a seam for tests.
@@ -176,22 +179,31 @@ func Run(ctx context.Context, args []string, o Options) (exitCode int) {
 }
 
 // startRelay opens the relay's socket beside the app-server's link and
-// relays the screen that connects to it. Its registrations name the link,
-// the address the session host dials.
-func (r *runner) startRelay(server *proc, socket string, register func(ctx context.Context, socket, thread string)) (*Relay, error) {
-	ln, err := net.Listen("unix", socket+relaySuffix)
-	if err != nil {
-		return nil, errors.New("its relay socket did not open")
-	}
+// relays the screen that connects to it. With register, its registrations
+// name the relay's own link to the app-server's socket (relayNative), which
+// the relay removes while the host may hold a thread the screen left.
+func (r *runner) startRelay(server *proc, socket string, register func(ctx context.Context, socket, thread string) error) (*Relay, error) {
 	target := server.target
 	if target == "" {
 		target = socket
 	}
-	var reg func(ctx context.Context, thread string)
+	o := RelayOptions{After: r.after}
 	if register != nil {
-		reg = func(ctx context.Context, thread string) { register(ctx, socket, thread) }
+		native := socket + relayNative
+		if err := os.Symlink(target, native); err != nil {
+			return nil, errors.New("its relay socket did not open")
+		}
+		o.Native = native
+		o.Register = func(ctx context.Context, thread string) error { return register(ctx, native, thread) }
 	}
-	return NewRelay(ln, target, reg), nil
+	ln, err := net.Listen("unix", socket+relaySuffix)
+	if err != nil {
+		if o.Native != "" {
+			_ = os.Remove(o.Native)
+		}
+		return nil, errors.New("its relay socket did not open")
+	}
+	return NewRelay(ln, target, o), nil
 }
 
 // guard is the started guard and codex-run's end of its pipe: the guard
@@ -291,30 +303,22 @@ func (r *runner) startGuard(server *proc, exe string) (*guard, os.Signal, error)
 // ends, not what was seen first: a stop signal, the screen's own end, and
 // only then a lost app-server.
 //
-// A relay that broke (nil: none) stops the session like a lost app-server;
-// one whose screen left its side only waits for the screen's own end.
+// A relay whose link broke (nil: none) stops the session like a lost
+// app-server, even when the screen ended on that break; the app-server's own
+// end, if it comes within relayGrace, is what the line names then. One whose
+// screen left its side only waits for the screen's own end.
 func (r *runner) finish(server *proc, g *guard, screen *proc, relay *Relay, socket string, restore func()) int {
 	var sig os.Signal
-	var relayDone <-chan struct{}
+	var broken <-chan struct{}
 	if relay != nil {
-		relayDone = relay.Done()
+		broken = relay.Broken()
 		defer relay.Close()
 	}
-	broke, serverGone := false, false
-wait:
-	for {
-		select {
-		case <-screen.done:
-		case <-server.done:
-		case sig = <-r.sigs:
-		case <-relayDone:
-			if relay.Err() == nil {
-				relayDone = nil // the screen left: its end follows
-				continue
-			}
-			broke, serverGone = true, server.ended()
-		}
-		break wait
+	select {
+	case <-screen.done:
+	case <-server.done:
+	case sig = <-r.sigs:
+	case <-broken:
 	}
 	if sig == nil {
 		select {
@@ -322,8 +326,24 @@ wait:
 		default:
 		}
 	}
+	broke := false
+	select {
+	case <-broken: // recorded before the screen heard of it
+		broke = true
+	default:
+	}
+	if broke && sig == nil && !server.ended() {
+		// The link breaks when the app-server dies: its exit code and
+		// output say more than the link's end. A stop still wins (P31).
+		select {
+		case <-server.done:
+		case sig = <-r.sigs:
+		case <-r.after(relayGrace):
+		}
+	}
+	serverGone := server.ended()
 	screenEnded := screen.ended()
-	lost := sig == nil && !screenEnded
+	lost := sig == nil && (!screenEnded || broke)
 	failed := sig == nil && server.ended() && serverFailed(server.cmd.ProcessState)
 
 	send := sig
