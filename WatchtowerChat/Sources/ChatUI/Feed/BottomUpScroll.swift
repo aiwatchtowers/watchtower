@@ -243,8 +243,9 @@ final class BottomUpPlace {
     private var liveSince: TimeInterval?
     /// A gesture silent for so long is taken for over, should its end never be told.
     static let liveLasts: TimeInterval = 5
-    /// When a gesture that began before this opening (`newOpening`) last moved the feed; nil with none. Its momentum may
-    /// go on, but it is no scrolling of this chat's reader: the feed stands where the opening put it.
+    /// When the opening that a gesture began before (`newOpening`) came; nil with none. Its momentum may go on, but it is
+    /// no scrolling of this chat's reader: the feed stands where the opening put it. For `liveLasts` from the opening at
+    /// most, steps put back or not: an input that tells no start of its own is not held off for longer.
     private var leftoverSince: TimeInterval?
     /// Where the feed was before a step nothing has claimed yet: one in the caller's own scroll to a row, or in a
     /// leftover gesture. The live scroll notice that AppKit posts right after a step of the reader's claims it
@@ -317,7 +318,6 @@ final class BottomUpPlace {
         let from = unclaimedFrom
         unclaimedFrom = nil
         if isLeftover {
-            leftoverSince = clock()
             if let from { move(to: from) }
             return
         }
@@ -611,7 +611,7 @@ final class BottomUpPlace {
     /// does not move the new chat (`leftoverSince`). Only a gesture begun after it is this reader's.
     func newOpening() {
         #if os(macOS)
-        if isScrolledByReader { leftoverSince = liveSince }
+        if isScrolledByReader { leftoverSince = clock() }
         liveSince = nil
         #endif
         dropRelease()
@@ -925,11 +925,13 @@ final class BottomUpPlace {
         // The reader's finger, or on the Mac a step of their gesture (not a move of the place's own under it, nor a step
         // nothing claimed yet), ends a jump to a place or to a row.
         #if os(macOS)
-        let isUnclaimed = isStep && !isMoving && (isCallersScroll || isLeftover)
-        if !isMoving { noteUnclaimed(isUnclaimed ? previous : nil) }
+        let isLeftoverStep = isStep && !isMoving && isLeftover
+        let isUnclaimed = isLeftoverStep || isStep && !isMoving && isCallersScroll
+        if !isMoving { noteUnclaimed(isUnclaimed ? previous : nil, isLeftover: isLeftoverStep) }
         if isGoingToRow, !isMoving, !isUnclaimed, readerHoldsFeed { yieldToReadersHold() }
         #else
         let isUnclaimed = false
+        let isLeftoverStep = false
         if isGoingToRow, readerHoldsFeed { yieldToReadersHold() }
         #endif
         landWhenSized()
@@ -937,7 +939,8 @@ final class BottomUpPlace {
         if !isMoving { goToWanted() }
         yieldToReader()
         landAtEnd()
-        if pass == nil, !isMoving, !isJumping { scrolled(isStep: isStep && !isUnclaimed) }
+        // A leftover step is put back by its notice, so it changed nothing: one that stays is reported in the next turn.
+        if pass == nil, !isMoving, !isJumping, !isLeftoverStep { scrolled(isStep: isStep && !isUnclaimed) }
         guard !isMoving, let pass, let offset, abs(offset - pass.target) > 0.5 else { return }
         self.pass?.putRight = true
         move(to: pass.target)
@@ -964,13 +967,18 @@ final class BottomUpPlace {
     /// notice (`liveScrolled`).
     private var isCallersScroll: Bool { rowCheck != nil }
 
-    /// A step's claim is only good in the turn of the step: a notice comes right after the step it is for.
-    private func noteUnclaimed(_ from: CGFloat?) {
+    /// A step's claim is only good in the turn of the step: a notice comes right after the step it is for. A leftover
+    /// step nothing put back (no notice came, as for a key's scroll) is reported then, as a change: its own report was
+    /// held so that a step put back cancels no timer of the place's.
+    private func noteUnclaimed(_ from: CGFloat?, isLeftover: Bool) {
         unclaimedFrom = from
         guard from != nil else { return }
         unclaimedSteps += 1
         DispatchQueue.main.async { [weak self, unclaimedSteps] in
-            if self?.unclaimedSteps == unclaimedSteps { self?.unclaimedFrom = nil }
+            guard let self, self.unclaimedSteps == unclaimedSteps else { return }
+            let isKept = unclaimedFrom != nil
+            unclaimedFrom = nil
+            if isKept, isLeftover, pass == nil, !isMoving, !isJumping { scrolled(isStep: false) }
         }
     }
     #endif

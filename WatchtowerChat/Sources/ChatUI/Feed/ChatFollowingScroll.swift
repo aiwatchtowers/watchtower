@@ -322,6 +322,10 @@ struct ChatFollowingScroll: View {
         let change = old == new
             ? ChatAutoScrollPolicy.mountChange(new.thread)
             : ChatAutoScrollPolicy.threadChange(from: old.thread, to: new.thread)
+        // Another conversation opens, however the change is answered (a search hit in it comes as a jump): a gesture
+        // begun in the last one is not this reader's. Only here, not at every jump to the end: one in the same chat (an
+        // `.end` answer, a landing that failed) leaves the reader's gesture theirs.
+        if old.thread.conversationID != new.thread.conversationID { box.place.newOpening() }
         guard let shown = new.shown, let place = context.readingPlace else {
             box.reading?.end()
             box.reading = nil
@@ -401,8 +405,9 @@ struct ChatFollowingScroll: View {
             proxy.scrollTo(ChatFeedLayout.rowID(target), anchor: follow.loadsEarlierAtTop ? .bottom : .center)
             context.onFocusApplied?()
         case .switchedConversation:
-            // A move held for the gesture was the last conversation's, or the last opening's, and so is the gesture.
-            box.place.newOpening()
+            // A move held for the gesture was the last conversation's, or the last opening's. The gesture is ended only by
+            // a real switch (`update`, `ChatFeedPlace.change`): this case also carries an `.end` in the same chat.
+            box.place.dropRelease()
             box.tracker.restartTracking(following: true)
             sync()
             jumpToEnd(proxy)

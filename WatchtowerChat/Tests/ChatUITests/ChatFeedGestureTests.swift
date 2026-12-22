@@ -107,6 +107,42 @@ final class ChatFeedGestureTests: HostedFeedTestCase {
         XCTAssertNotEqual(store.record(for: "b")?.item, kept.item)
     }
 
+    /// The pane is covered and shown again under the reader's gesture, and the feed goes to its end as an opening of the
+    /// same chat. It is no other chat: the gesture is still the reader's, and moves the feed.
+    func testAGestureGoesOnOverAJumpToTheEndInTheSameChat() throws {
+        let source = try source(Self.messages(1...60))
+        let feed = try open(source)
+        hand.advance(5)
+        settle()
+        XCTAssertEqual(feed.fromEnd, 0, accuracy: 1)
+        beginGesture(feed)
+        source.isInSight = false
+        settle()
+        source.isInSight = true
+        settle()
+        XCTAssertEqual(feed.fromEnd, 0, accuracy: 1, "shown again at its end")
+        momentum(feed, up: 200)
+        XCTAssertEqual(feed.fromEnd, 200, accuracy: 2, "the gesture moves the feed")
+        endGesture(feed)
+    }
+
+    /// A feed without a reading place: the reader flicks in one chat and a search hit opens another, the switch coming
+    /// as a jump to the hit. What is left of the flick does not move the hit.
+    func testAFlickInTheLastChatDoesNotMoveASearchHitInTheNext() throws {
+        let feed = try open(messages: Self.messages(1...60))
+        beginGesture(feed)
+        momentum(feed, up: 200)
+        feed.source.conversation = 2
+        feed.source.messages = Self.messages(101...160)
+        feed.source.focus = 120
+        settle()
+        let hit = try XCTUnwrap(feed.top("m120"), "the hit is laid out")
+        momentum(feed, up: 40)
+        momentum(feed, up: 40)
+        XCTAssertEqual(try XCTUnwrap(feed.top("m120")), hit, accuracy: 2, "the flick does not move it")
+        endGesture(feed)
+    }
+
     /// A row came under the gesture to a feed that follows; the pane is covered before the gesture ends. Nobody sees
     /// the feed then: the held move is not made. In sight it is.
     func testAMoveHeldForTheGestureDoesNotMoveAFeedOutOfSight() throws {

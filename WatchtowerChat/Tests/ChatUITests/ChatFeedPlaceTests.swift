@@ -416,6 +416,27 @@ final class ChatFeedPlaceTests: XCTestCase {
         XCTAssertEqual(bench.kept, "m5")
     }
 
+    /// A gesture begun in the last chat goes on in this one, which stays at its end after a restore that did not reach
+    /// its place. Its steps are put back: they move nothing, so they neither end the 15 s at the end nor change the
+    /// record. Its own report never left (`BottomUpPlace.noteUnclaimed`).
+    func testAStepOfALeftoverGestureLeavesTheStayAndTheRecord() throws {
+        let (bench, pages) = try loadingLate()
+        let view = try XCTUnwrap(scrollView)
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: view)
+        bench.scroll.newOpening()
+        for step in [380, 360] as [CGFloat] {
+            view.contentView.scroll(to: NSPoint(x: 0, y: step))
+            NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: view)
+            XCTAssertEqual(bench.scroll.offset, 400, "put back")
+            pages.turn()
+        }
+        rest()
+        XCTAssertEqual(bench.store.record(for: "a"), old)
+        clock.advance(14)
+        XCTAssertEqual(bench.kept, "m5", "the 15 s at the end ran on and replaced it")
+        pages.answer(.loaded)
+    }
+
     func testAPageThatBringsThePlaceAfterThreeSecondsMovesNothing() throws {
         let (bench, pages) = try loadingLate()
         XCTAssertEqual(bench.feed.change(from: shown(bench, from: 5, hasEarlier: true), to: shown(bench, hasEarlier: true),

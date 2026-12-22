@@ -706,6 +706,54 @@ final class BottomUpPlaceTests: XCTestCase {
         XCTAssertEqual(readerSteps, 1)
     }
 
+    /// What is left of a gesture from before the opening is held off for `liveLasts` from the opening, however steadily
+    /// it goes on: an input that tells no start of its own (a new touch in the old momentum) is the reader's after that.
+    func testALeftoverGestureIsHeldOffFiveSecondsFromTheOpeningAtMost() throws {
+        let (place, _) = open()
+        let scroll = try XCTUnwrap(place.scroll)
+        var now: TimeInterval = 100
+        place.clock = { now }
+        var readerSteps = 0
+        place.onReaderScroll = { readerSteps += 1 }
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        place.newOpening()
+        for second in 1...4 {
+            now = 100 + TimeInterval(second)
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: 470))
+            NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+            XCTAssertEqual(place.offset, 480, "second \(second): put back")
+            turn()
+        }
+        now = 105.5
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 470))
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        XCTAssertEqual(place.offset, 470, "past 5 s from the opening the steps move the feed")
+        XCTAssertEqual(readerSteps, 1, "and are the reader's")
+    }
+
+    /// A leftover step that is put back changed nothing, and reports nothing. One that no notice came for, and so stays,
+    /// is reported in the next turn, as a change.
+    func testAPutBackStepReportsNoChange() throws {
+        let (place, _) = open()
+        let scroll = try XCTUnwrap(place.scroll)
+        var changes = 0
+        place.onChange = { changes += 1 }
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        place.newOpening()
+        turn()
+        changes = 0
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 470))
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        turn()
+        XCTAssertEqual(place.offset, 480)
+        XCTAssertEqual(changes, 0, "a step put back is no change")
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 460))
+        XCTAssertEqual(changes, 0, "held until its notice could come")
+        turn()
+        XCTAssertEqual(place.offset, 460)
+        XCTAssertEqual(changes, 1, "a step no notice came for stays, and is reported")
+    }
+
     /// The feed leaves the screen while its view has no height: the layouts after that are handled as ever.
     func testAStoppedLandingLeavesThePlaceWorking() throws {
         let (place, _) = open()
