@@ -260,3 +260,43 @@ func TestFailSessionMessage_SessionDeletedMidDelivery(t *testing.T) {
 	state, _ = messageState(t, d, id)
 	assert.Equal(t, "failed", state)
 }
+
+// A notice about its From session (a parent's notice about its child) is
+// dropped once that child's row is gone: the parent could not look it up.
+// The row still fails; a child still in its delete's Undo window exists, so
+// its parent is told.
+func TestFailSessionMessage_NoticeAboutAGoneChildIsDropped(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	parentNotice := func(child, parent int64) *SessionMessage {
+		return &SessionMessage{WorkbenchID: wb, FromSessionID: nullID(child), ToSessionID: nullID(parent),
+			Kind: "failure", Text: "about the child", Notice: true, AboutFrom: true}
+	}
+	notices := func(parent int64) int {
+		var n int
+		require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM session_messages WHERE notice = 1 AND to_session_id = ?`, parent).Scan(&n))
+		return n
+	}
+
+	parent, child := newTestSession(t, d, wb), newTestSession(t, d, wb)
+	id := newTestMessage(t, d, wb, child, parent)
+	_, err := d.ClaimSessionMessage(ctx, id)
+	require.NoError(t, err)
+	_, err = d.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, child)
+	require.NoError(t, err)
+	require.NoError(t, d.FailSessionMessage(ctx, id, "delivery_unknown", parentNotice(child, parent)))
+	state, _ := messageState(t, d, id)
+	assert.Equal(t, "failed", state)
+	assert.Zero(t, notices(parent))
+
+	// In the Undo window the row is still there: the parent is told.
+	deleting := newTestSession(t, d, wb)
+	id = newTestMessage(t, d, wb, deleting, parent)
+	_, err = d.ClaimSessionMessage(ctx, id)
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE terminal_sessions SET delete_requested_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?`, deleting)
+	require.NoError(t, err)
+	require.NoError(t, d.FailSessionMessage(ctx, id, "delivery_unknown", parentNotice(deleting, parent)))
+	assert.Equal(t, 1, notices(parent))
+}

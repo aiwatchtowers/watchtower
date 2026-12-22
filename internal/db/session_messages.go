@@ -35,6 +35,10 @@ type SessionMessage struct {
 	// GoalArmed: the goal's scope is its handed-over sessions
 	// (watchman_agent_line), not its whole session tree.
 	GoalArmed bool
+	// AboutFrom marks a notice whose text is about its From session (a
+	// parent's notice about its child) and sends the reader to look it up:
+	// it is dropped once that row is gone. Not stored.
+	AboutFrom bool
 }
 
 // ErrSessionMessageNotPending is a settle or requeue of a message that is
@@ -301,7 +305,9 @@ func (db *DB) FailSessionMessage(ctx context.Context, id int64, reason string, n
 // insertNoticeTx queues notice n (nil: none) against the sessions as they
 // are now: a session deleted while its line was out leaves the notice
 // without that end, and a notice whose receiver is gone is dropped (nobody
-// is left to tell), so the row's failure is still written.
+// is left to tell), as is an AboutFrom notice whose From is gone (nothing
+// left to look up); the row's failure is still written. A row in its
+// delete's Undo window still exists.
 func insertNoticeTx(ctx context.Context, tx *sql.Tx, n *SessionMessage) error {
 	if n == nil {
 		return nil
@@ -321,7 +327,7 @@ func insertNoticeTx(ctx context.Context, tx *sql.Tx, n *SessionMessage) error {
 			return fmt.Errorf("queueing a notice: reading session %d: %w", end.Int64, err)
 		}
 	}
-	if !out.ToSessionID.Valid {
+	if !out.ToSessionID.Valid || out.AboutFrom && !out.FromSessionID.Valid {
 		return nil
 	}
 	_, err := insertSessionMessage(ctx, tx, out)

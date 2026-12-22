@@ -507,10 +507,14 @@ func (c *Client) Deliver(ctx context.Context, r DeliverReq, check func(context.C
 	if !c.Supports(FeatureNativeLine) {
 		r.AllowNative = false
 	}
+	// wrote: a byte of the request went out, so the host may have read it
+	// and the line is maybe-sent; none (a context done first, or a write
+	// refused outright) is not sent.
 	wrote := false
 	_, p, err := c.do(ctx, func() (FrameType, []byte, error) {
-		wrote = true
-		if err := WriteFrame(c.nc, Deliver, encode(r)); err != nil {
+		n, err := writeFrameN(c.nc, Deliver, encode(r))
+		wrote = n > 0
+		if err != nil {
 			return 0, nil, err
 		}
 		for {

@@ -20,8 +20,9 @@ var ErrHostV1 = errors.New("sessionhost: a v1 host is running")
 // HelloOK's features (an adopted older host); nothing was sent.
 var ErrFeatureMissing = errors.New("sessionhost: the host does not serve this request")
 
-// ErrDeliverNotWritten is a Deliver that ended (its context done) before a
-// byte of the request was written: the host never saw the line (#3436).
+// ErrDeliverNotWritten is a Deliver that ended before a byte of its request
+// went out (its context done first, or the write refused with nothing
+// written): the host never saw the line (#3436). A partial write is not it.
 var ErrDeliverNotWritten = errors.New("sessionhost: the delivery was not written")
 
 // HostError is an Error frame the host answered a request with.

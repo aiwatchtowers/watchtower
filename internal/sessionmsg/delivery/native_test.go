@@ -415,3 +415,22 @@ func TestWakesKeepQueueOrder(t *testing.T) {
 	w.del.Tick(t.Context())
 	assert.Equal(t, []int64{first, second}, w.port.resumes())
 }
+
+// A child deleted while its finish line was out: the row still fails, and
+// the parent gets no notice sending it to look up a child it cannot list.
+func TestParentNotToldAboutADeletedChild(t *testing.T) {
+	w := newWorld(t)
+	parent := w.session(t, "Lead", "waiting", 0)
+	child := w.session(t, "API", "waiting", parent)
+	w.port.setRun(parent, runStart, true)
+	id := w.queue(t, sessionmsg.KindFinished, child, parent, "done")
+	w.port.answer = func(handlers.DeliverRequest) (handlers.DeliverResult, error, bool) {
+		_, err := w.d.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, child)
+		require.NoError(t, err)
+		return handlers.DeliverResult{Outcome: handlers.DeliverUnknown}, nil, true
+	}
+
+	w.del.Tick(t.Context())
+	assert.Equal(t, "failed", w.row(t, id).state)
+	assert.Empty(t, w.toSession(t, parent))
+}

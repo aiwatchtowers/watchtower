@@ -490,7 +490,7 @@ func parentNotice(m db.SessionMessage) *db.SessionMessage {
 		return nil
 	}
 	return &db.SessionMessage{WorkbenchID: m.WorkbenchID, FromSessionID: m.FromSessionID, ToSessionID: m.ToSessionID,
-		Kind: sessionmsg.KindFailure, Text: sessionmsg.ParentNoticeLine(m.FromSessionID.Int64), Notice: true}
+		Kind: sessionmsg.KindFailure, Text: sessionmsg.ParentNoticeLine(m.FromSessionID.Int64), Notice: true, AboutFrom: true}
 }
 
 // notRunning is a claimed row whose run ended before any byte was pasted: a
