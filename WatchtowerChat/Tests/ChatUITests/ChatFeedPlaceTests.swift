@@ -119,6 +119,23 @@ final class ChatFeedPlaceTests: XCTestCase {
         XCTAssertEqual(bench.kept, "m2", "a letter moves nothing")
     }
 
+    /// The same chat mounted again (`old == new`: SwiftUI shows a covered feed anew) is an opening, as a feed with no
+    /// place is (#3466): its restore runs afresh, so a gesture begun before it is no reader's of this showing. A feed
+    /// only covered and shown again is no opening (`ChatFeedGestureTests.testAGestureGoesOnOverAJumpToTheEndInTheSameChat`).
+    func testTheSameChatMountedAgainEndsAGestureBegunBeforeIt() throws {
+        let bench = try bench()
+        XCTAssertFalse(bench.feed.ended(.landed))
+        rest()
+        let view = try XCTUnwrap(scrollView)
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: view)
+        defer { NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: view) }
+        XCTAssertTrue(bench.scroll.isScrolledByReader)
+        _ = bench.feed.change(from: shown(bench), to: shown(bench), at: bench.place, isOpening: false)
+        XCTAssertTrue(bench.scroll.isScrolledByReader, "a change of the same chat leaves the gesture the reader's")
+        _ = bench.feed.change(from: shown(bench), to: shown(bench), at: bench.place, isOpening: true)
+        XCTAssertFalse(bench.scroll.isScrolledByReader, "mounted again: the gesture is over for it")
+    }
+
     /// The reader's gesture on the Mac took the feed before it got to the place, with no step of its own (momentum left
     /// from the last chat, an end never told): where the feed stands is the opening's, so the record stays until a step
     /// of the reader's, as after the iPhone's finger.
