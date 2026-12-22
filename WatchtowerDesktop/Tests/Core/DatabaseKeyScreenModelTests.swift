@@ -14,7 +14,7 @@ final class DatabaseKeyScreenModelTests: XCTestCase {
 
     func testButtonsPerVariant() {
         let expected: [(DatabaseKeyFailure, [Action])] = [
-            (.keyMissing, [.startFresh, .checkAgain, .quit]),
+            (.keyMissing, [.chooseRecoveryFile, .startFresh, .checkAgain, .quit]),
             (.wrongKey, [.startFresh, .reportProblem, .quit]),
             (.damaged, [.startFresh, .reportProblem, .quit]),
             (.notThisBuild, [.quit]),
@@ -40,12 +40,12 @@ final class DatabaseKeyScreenModelTests: XCTestCase {
         }
     }
 
-    /// §8.1: no file → Check Again; wrong key → Report a Problem… (Check
+    /// §8.1, #1342: no file → Choose recovery file…; wrong key → Report a Problem… (Check
     /// Again would loop); locked to the signed app → Quit; not available yet
     /// and couldn't read → Try Again.
     func testDefaultButtonPerVariant() {
         let expected: [(DatabaseKeyFailure, Action)] = [
-            (.keyMissing, .checkAgain), (.wrongKey, .reportProblem), (.damaged, .reportProblem), (.notThisBuild, .quit),
+            (.keyMissing, .chooseRecoveryFile), (.wrongKey, .reportProblem), (.damaged, .reportProblem), (.notThisBuild, .quit),
             (.locked, .tryAgain), (.keychain(status: -25293), .tryAgain), (.sidecarCorrupt, .tryAgain)
         ]
         for (failure, action) in expected {
@@ -220,15 +220,15 @@ final class DatabaseKeyScreenModelTests: XCTestCase {
     /// A missing key: the buttons, default and body follow the recovery file.
     func testKeyMissingVariantsPerRecoveryFile() {
         let expected: [(RecoveryFileState, [Action], Action, String)] = [
-            (.ready(createdAt: "2026-12-12T10:00:00Z"), [.enterRecoveryPhrase, .startFresh, .quit], .enterRecoveryPhrase,
+            (.ready(createdAt: "2026-12-12T10:00:00Z"), [.enterRecoveryPhrase, .chooseRecoveryFile, .startFresh, .quit], .enterRecoveryPhrase,
              "The key that opens it stays on the Mac that created it. Enter the recovery phrase you made on your old Mac."),
-            (.absent, [.startFresh, .checkAgain, .quit], .checkAgain, DatabaseKeyCopy.noRecoveryFileBody),
-            (.corrupt, [.startFresh, .checkAgain, .quit], .checkAgain,
-             "This folder's recovery file is damaged and can't be used. If your old Mac still works, make a new "
-                + "recovery phrase there and move again. Otherwise, start fresh."),
-            (.otherKey, [.startFresh, .checkAgain, .quit], .checkAgain,
+            (.absent, [.chooseRecoveryFile, .startFresh, .checkAgain, .quit], .chooseRecoveryFile, DatabaseKeyCopy.noRecoveryFileBody),
+            (.corrupt, [.chooseRecoveryFile, .startFresh, .checkAgain, .quit], .chooseRecoveryFile,
+             "This folder's recovery file is damaged and can't be used. If your old Mac still works, save its "
+                + "recovery file there and choose it here. Otherwise, start fresh."),
+            (.otherKey, [.chooseRecoveryFile, .startFresh, .checkAgain, .quit], .chooseRecoveryFile,
              "This folder's recovery file belongs to a different Watchtower database. If your old Mac still works, "
-                + "make a new recovery phrase there and move again. Otherwise, start fresh.")
+                + "save its recovery file there and choose it here. Otherwise, start fresh.")
         ]
         for (recovery, actions, defaultAction, body) in expected {
             let model = DatabaseKeyScreenModel(failure: .keyMissing, recovery: recovery)

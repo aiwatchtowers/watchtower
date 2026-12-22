@@ -13,8 +13,8 @@ kind: tip
 since: 0.35.0
 -->
 
-- **The key that opens it stays on the Mac that created it. Enter the recovery phrase you made on your old Mac.** with **Enter recovery phrase…**, **Start fresh** and **Quit**: the folder has a recovery file.
-- The same title with **… this folder has no recovery file.**, **This folder's recovery file is damaged and can't be used.** or **This folder's recovery file belongs to a different Watchtower database.**, and **Start fresh**, **Check Again** and **Quit**.
+- **The key that opens it stays on the Mac that created it. Enter the recovery phrase you made on your old Mac.** with **Enter recovery phrase…**, **Choose recovery file…**, **Start fresh** and **Quit**: the folder has a recovery file.
+- The same title with **… this folder has no recovery file.**, **This folder's recovery file is damaged and can't be used.** or **This folder's recovery file belongs to a different Watchtower database.**, and **Choose recovery file…**, **Start fresh**, **Check Again** and **Quit**.
 - The same title with **The key on this Mac doesn't open this database, and a recovery phrase can't help.** and **Start fresh**, **Report a Problem…** and **Quit**.
 - The same title with **This database file is damaged and can't be opened. Start fresh, or send a report with Report a Problem… so we can look into it.** and the same three buttons.
 - **Watchtower's database key is not available yet.** with **Try Again** and **Quit**.
@@ -36,7 +36,7 @@ Watchtower's database is encrypted with a key that stays in this Mac's Keychain 
 
 1. **Enter recovery phrase…** is there (in a terminal, **can't unlock its database**: open Watchtower, or run `watchtower db key recovery unlock`): choose it, type the phrase (spaces, dashes and lowercase are fine), press **Unlock**, then **Continue**. Your accounts keep working; pair your iPhone again in **Settings → Mobile**.
 2. **That phrase doesn't open this recovery file.**: check each group of four and try again. The text you typed stays in the field.
-3. No recovery file, a damaged one, or another database's: if the old Mac still works, open Watchtower there, choose **Settings → System → Database** → **Prepare to move to a new Mac…** and create a phrase. Then move again with Migration Assistant, or copy the old Mac's `dbkey.recovery` from its workspace folder (`~/.local/share/watchtower/<workspace>/`) into the same folder here. Choose **Check Again**, then step 1.
+3. No recovery file, a damaged one, or another database's: if the old Mac still works, open Watchtower there, choose **Settings → System → Database** → **Prepare to move to a new Mac…** and create a phrase. Under the phrase, choose **Save Recovery File…** (it is also in **Settings → System → Database**) and bring the file here, for example with AirDrop. Choose **Choose recovery file…**, pick it, and type the phrase: step 1. **This isn't a Watchtower recovery file, or it's damaged.** or **This recovery file belongs to a different Watchtower database.** means another file was picked; nothing was changed.
 4. **Not available yet** (in a terminal, **not available until you log in once after a restart**): log in to the Mac once after a restart, then **Try Again** or run the command again.
 5. **Couldn't read its database key**: **Try Again**. After an update, Try Again also finishes an encryption that stopped half-way. If it stays, use **Report a Problem…**; the report names the key error without any of your data.
 6. **Its key file (dbkey.json) is damaged** (in a terminal, or in the report): quit Watchtower, move `dbkey.json` out of the workspace folder (`~/.local/share/watchtower/<workspace>/`), and open Watchtower again. It then asks for your recovery phrase: step 1.
@@ -71,7 +71,7 @@ Home opens, and **Settings → System → Database** says **Encrypted · the key
 
 ## If it didn't
 
-- **Check Again** keeps the same screen: the recovery file is still missing, damaged or from another database. Make a new phrase on the old Mac and copy its `dbkey.recovery` again.
+- **Check Again** keeps the same screen: the recovery file is still missing, damaged or from another database. Save the recovery file on the old Mac again and pick it with **Choose recovery file…**.
 - After an unlock, make a new phrase or forget it in **Settings → System → Database**: the old phrase still opens copies of the folder made before.
 - Run `watchtower db key status` and read the **Keychain:** and **Recovery phrase:** lines, then [report a problem](README.md#report-a-problem).
 

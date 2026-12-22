@@ -19,6 +19,8 @@ package struct DatabaseSettingsModel: Equatable, Sendable {
     /// Forget Recovery Phrase…: a `mac` key and a recovery file present
     /// (ready, damaged or another database's).
     package let showsForget: Bool
+    /// Save Recovery File…: a `mac` key and a recovery file that matches it.
+    package let showsSaveFile: Bool
 
     /// Dates in the system's medium date style ("Dec 14, 2026") in
     /// `locale` and `timeZone`.
@@ -48,7 +50,8 @@ package struct DatabaseSettingsModel: Equatable, Sendable {
                 restoredLine: status.restoredAt.map { DatabaseKeyCopy.restoredOn(date($0)) },
                 keyProblemLine: status.failure.map { DatabaseKeyScreenModel(failure: $0).title },
                 showsPrepare: status.failure == nil,
-                showsForget: recovery != .absent
+                showsForget: recovery != .absent,
+                showsSaveFile: { if case .ready = recovery { true } else { false } }()
             )
         }
     }
@@ -59,7 +62,8 @@ package struct DatabaseSettingsModel: Equatable, Sendable {
         restoredLine: String? = nil,
         keyProblemLine: String? = nil,
         showsPrepare: Bool = false,
-        showsForget: Bool = false
+        showsForget: Bool = false,
+        showsSaveFile: Bool = false
     ) {
         self.statusLine = statusLine
         self.recoveryLine = recoveryLine
@@ -67,6 +71,7 @@ package struct DatabaseSettingsModel: Equatable, Sendable {
         self.keyProblemLine = keyProblemLine
         self.showsPrepare = showsPrepare
         self.showsForget = showsForget
+        self.showsSaveFile = showsSaveFile
     }
 
     /// The Prepare sheet offers Replace when a recovery file is there.
