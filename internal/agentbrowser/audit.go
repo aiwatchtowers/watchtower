@@ -49,7 +49,7 @@ func (c *call) startAudit(ctx context.Context, askID int64) (int64, error) {
 
 // finishAudit writes the outcome of row id. A call whose process was
 // stopped, whose Desktop closed (F2) or that got no answer in time has none:
-// its row stays unfinished. A timeout before the command ran has one. A
+// its row stays unfinished. A timeout or a close before the command ran has one. A
 // failed write is logged and leaves the row unfinished too.
 func (c *call) finishAudit(ctx context.Context, id int64, res Result, callErr error) {
 	if ctx.Err() != nil || outcomeUnknown(callErr) {
@@ -66,13 +66,15 @@ func (c *call) finishAudit(ctx context.Context, id int64, res Result, callErr er
 	}
 }
 
-// outcomeUnknown reports a call that may or may not have done its work.
+// outcomeUnknown reports a call that may or may not have done its work. A
+// closed browser or a timeout leaves it unknown, unless the Desktop says the
+// call never ran (an eval whose question Stop withdrew): that is a refusal.
 func outcomeUnknown(err error) bool {
 	var we *browserwire.Error
 	if !errors.As(err, &we) {
 		return false
 	}
-	return we.Code == browserwire.CodeClosed || (we.Code == browserwire.CodeTimeout && !we.NotRun)
+	return (we.Code == browserwire.CodeClosed || we.Code == browserwire.CodeTimeout) && !we.NotRun
 }
 
 // codeOf is the *browserwire.Error code in err, "" without one.

@@ -219,6 +219,20 @@ func (c *Client) VouchHub(ctx context.Context, hubPub ed25519.PublicKey) error {
 	return err
 }
 
+// DeleteAccount deletes this phone's relay account. nil means deleted, and so does an *Error with
+// ACCOUNT_DELETED (an earlier call deleted it). FORBIDDEN means nothing was deleted; any other error
+// does not tell whether the account was deleted.
+func (c *Client) DeleteAccount(ctx context.Context) error {
+	resp, err := c.Do(ctx, &relayv1.Request{Op: &relayv1.Request_DeleteAccount{DeleteAccount: &relayv1.DeleteAccount{}}})
+	if err != nil {
+		return err
+	}
+	if resp.GetOk() == nil {
+		return errors.New("relay: delete_account answered without Ok: deletion not confirmed")
+	}
+	return nil
+}
+
 // Login opens a new session by challenge-response.
 func (c *Client) Login(ctx context.Context) error {
 	c.loginMu.Lock()

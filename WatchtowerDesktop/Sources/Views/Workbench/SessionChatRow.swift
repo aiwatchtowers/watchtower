@@ -68,9 +68,11 @@ struct WorkchatFeed {
         partActions.showsSources = false
         partActions.offersContinue = false
         if let onAnswer { partActions.sendFixedText = onAnswer }
-        var context = ChatFeedContext(isTurnRunning: onAnswer == nil || isWorking || answerPending,
+        var context = ChatFeedContext(isTurnRunning: isWorking || answerPending,
                                       partActions: partActions,
                                       rowActions: rowActions)
+        // Read-only: the cards are locked, but no answer is being written.
+        context.holdsTurns = onAnswer == nil
         context.compact = true
         context.agentTextHighlighting = highlighting
         context.margins = EdgeInsets(top: Spacing.medium, leading: Spacing.medium, bottom: Spacing.medium,

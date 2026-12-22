@@ -1,4 +1,5 @@
 import WatchtowerHostedRelay
+import WatchtowerRelayProto
 import XCTest
 @testable import WatchtowerMobile
 
@@ -12,6 +13,8 @@ final class RelayPushRegistrarTests: XCTestCase {
         var identity = true
         var sent: [(token: String, environment: RelayPushEnvironment)] = []
         var failing = false
+        /// Thrown in place of `SendFailed` while `failing`.
+        var failure: (any Error)?
         /// Holds a send until `release()`.
         var gate: CheckedContinuation<Void, Never>?
         var holding = false
@@ -21,7 +24,7 @@ final class RelayPushRegistrarTests: XCTestCase {
             if holding {
                 await withCheckedContinuation { gate = $0 }
             }
-            if failing { throw SendFailed() }
+            if failing { throw failure ?? SendFailed() }
         }
 
         func release() {
@@ -196,6 +199,83 @@ final class RelayPushRegistrarTests: XCTestCase {
         XCTAssertEqual(registrar.state, .idle)
     }
 
+    // MARK: - A relay account deletion (#3349)
+
+    /// Nothing goes while a deletion is pending; after the session's reset the token sent for the old identity is owed
+    /// again, and a send in flight at the reset records nothing.
+    func testPushTokenSentAgainAfterReset() async throws {
+        let wire = Wire()
+        var blocked = true
+        let registrar = RelayPushRegistrar(
+            availability: available, environment: .sandbox, hasIdentity: { wire.identity }, registrationBlocked: { blocked },
+            send: wire.send
+        )
+        registrar.foreground()
+        registrar.tokenArrived(token)
+        await settled(registrar)
+        XCTAssertTrue(wire.sent.isEmpty, "blocked by the deletion")
+
+        blocked = false
+        registrar.reachable()
+        await settled(registrar)
+        registrar.reachable()
+        await settled(registrar)
+        XCTAssertEqual(wire.sent.map(\.token), [tokenHex])
+
+        registrar.forgetSent()
+        XCTAssertEqual(registrar.state, .idle)
+        registrar.reachable()
+        await settled(registrar)
+        XCTAssertEqual(wire.sent.map(\.token), [tokenHex, tokenHex])
+
+        wire.holding = true
+        registrar.tokenArrived(Data([0x01, 0x02]))
+        try await poll({ wire.gate != nil }, "the send never began")
+        registrar.forgetSent()
+        wire.holding = false
+        wire.release()
+        await settled(registrar)
+        XCTAssertEqual(registrar.state, .idle, "the send in flight at the reset recorded nothing")
+        registrar.foreground()
+        await settled(registrar)
+        XCTAssertEqual(wire.sent.map(\.token), [tokenHex, tokenHex, "0102", "0102"])
+    }
+
+    /// A marker written after the send was queued and before it started: the send asks again and nothing reaches the
+    /// relay.
+    func testAMarkerWrittenBeforeTheSendStartsSendsNothing() async throws {
+        let bed = AccountBed()
+        _ = try await bed.register()
+        let registrar = RelayPushRegistrar.live(relay: bed.relay, environment: .sandbox)
+        registrar.foreground()
+        let before = bed.ops.count
+
+        registrar.tokenArrived(token)
+        XCTAssertNotNil(registrar.sending, "queued")
+        try bed.relay.setDeletionMarker(RelayDeletionMarker(pressedAt: Date(), origin: bed.fake.origin, toldMacs: []))
+        await settled(registrar)
+
+        XCTAssertEqual(Array(bed.ops.dropFirst(before)), [])
+        XCTAssertEqual(registrar.state, .idle)
+    }
+
+    /// A reset and a foreground between the send's queueing and its start: the stale send is skipped, and the event
+    /// that came meanwhile still sends the token for the new identity.
+    func testAnEventWhileASkippedSendWasQueuedStillSends() async {
+        let wire = Wire()
+        let registrar = registrar(wire)
+        registrar.foreground()
+
+        registrar.tokenArrived(token)
+        XCTAssertNotNil(registrar.sending, "queued")
+        registrar.forgetSent()
+        registrar.foreground()
+        await settled(registrar)
+
+        XCTAssertEqual(wire.sent.map(\.token), [tokenHex])
+        XCTAssertEqual(registrar.state, .sent(tokenHash: RelayPushRegistrar.hash(tokenHex)))
+    }
+
     // MARK: - A background launch
 
     /// A push launch stays frugal, as the account center's does: nothing goes out until the app is first active.
@@ -302,6 +382,30 @@ final class RelayPushRegistrarTests: XCTestCase {
         registrar.reachable()
         await settled(registrar)
         XCTAssertEqual(bed.fake.pushRegistrations.map(\.token), [tokenHex])
+    }
+
+    /// `ACCOUNT_DELETED` from `register_push` reaches the deletion's wipe, but only for the identity that sent: a send
+    /// that started before a wipe (`forgetSent`) and lands after a Restore made a new account wipes nothing (#3349).
+    func testAccountDeletedReachesTheWipeOnlyForTheIdentityThatSent() async throws {
+        let wire = Wire()
+        wire.failing = true
+        wire.failure = HostedRelayError.server(code: .accountDeleted, retryAfter: nil)
+        var wipes = 0
+        let registrar = registrar(wire)
+        registrar.onAccountDeleted = { wipes += 1 }
+        registrar.foreground()
+        registrar.tokenArrived(token)
+        await settled(registrar)
+        XCTAssertEqual(wipes, 1, "the current identity's answer")
+
+        wire.holding = true
+        registrar.reachable()
+        try await poll({ wire.gate != nil }, "the send never began")
+        registrar.forgetSent() // The wipe; a Restore then makes a new account.
+        wire.holding = false
+        wire.release()
+        await settled(registrar)
+        XCTAssertEqual(wipes, 1, "a send of the wiped identity wipes nothing")
     }
 
     /// The center is the one reader of the session's events, and its identity points are the registrar's.

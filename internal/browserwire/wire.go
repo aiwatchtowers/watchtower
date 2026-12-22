@@ -16,8 +16,10 @@ import (
 	"time"
 )
 
-// Version is Hello.V.
-const Version = 1
+// Version is Hello.V. Version 2 brought the owner's question before an eval
+// (EvalWait): neither end speaks to the other of version 1, which would run the
+// script with no question or give up while the question is open.
+const Version = 2
 
 // MaxLine caps one JSON line in either direction, its newline not counted
 // (connectwire's limit). A line counts only with its newline: a tail cut by the
@@ -32,6 +34,11 @@ const HelloTimeout = 5 * time.Second
 // while the owner has it, before it answers owner_wheel (spec §8). It comes
 // on top of the command's Budget.
 const WheelWait = 60 * time.Second
+
+// EvalWait is how long the Desktop waits for the owner to answer the
+// question an eval opens ("Run once" or "Do not run") before it takes no
+// answer as no. testdata/waits.json pins it for the Swift side too.
+const EvalWait = 90 * time.Second
 
 // callSlack is what the client waits past a call's budget: the Desktop
 // answers within the budget, the slack covers the socket and the parsing.
@@ -64,12 +71,15 @@ func Budget(cmd string) time.Duration {
 
 // callTimeout is the client's deadline for one call: its budget plus 5 s,
 // and WheelWait before that for the commands that take the wheel, so the
-// Desktop's owner_wheel answer arrives before the client gives up.
+// Desktop's owner_wheel answer arrives before the client gives up. An eval
+// waits EvalWait more for the owner's answer to its question.
 func callTimeout(cmd string) time.Duration {
 	d := Budget(cmd) + callSlack
 	switch cmd {
 	case CmdOpen, CmdAct, CmdLoginOpen:
 		d += WheelWait
+	case CmdEval:
+		d += EvalWait
 	}
 	return d
 }

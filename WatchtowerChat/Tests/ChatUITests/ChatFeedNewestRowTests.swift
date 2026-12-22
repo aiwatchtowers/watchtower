@@ -14,6 +14,7 @@ final class ChatFeedNewestRowTests: XCTestCase {
 
     private struct Feed: View {
         let source: Source
+        /// Off, the context names no `follow`: the feed takes its own.
         let follows: Bool
         let frames: Frames
 
@@ -25,7 +26,7 @@ final class ChatFeedNewestRowTests: XCTestCase {
                 follow.anchorsBottom = true
                 context.follow = follow
             }
-            return ChatFeedView(messages: source.messages, context: context)
+            return ChatFeedView(messages: source.messages, context: context, reader: .none)
                 .environment(\.chatFeedMeasuresItems, true)
                 .onPreferenceChange(ChatFeedItemFramesKey.self) { [frames] items in
                     MainActor.assumeIsolated { frames.items = items.map(\.frame) }
@@ -71,36 +72,34 @@ final class ChatFeedNewestRowTests: XCTestCase {
 
     /// The reader scrolled up inside a long reply that is still being written: the text they read stays put.
     func testAReplyThatGrowsDoesNotMoveTheReaderInsideIt() throws {
-        for follows in [false, true] {
-            let source = Source(), frames = Frames()
-            func reply(_ lines: Int) -> ChatFeed.Message {
-                let text = (1...lines).map { "Line \($0) of the reply." }.joined(separator: "\n\n")
-                return ChatUIFixtures.message(200, role: "assistant", text: text)
-            }
-            source.messages = Self.messages(150...199) + [reply(80)]
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 700), styleMask: [.titled],
-                                  backing: .buffered, defer: true)
-            window.isReleasedWhenClosed = false
-            let host = NSHostingView(rootView: Feed(source: source, follows: follows, frames: frames))
-            window.contentView = host
-            defer { window.close() }
+        let source = Source(), frames = Frames()
+        func reply(_ lines: Int) -> ChatFeed.Message {
+            let text = (1...lines).map { "Line \($0) of the reply." }.joined(separator: "\n\n")
+            return ChatUIFixtures.message(200, role: "assistant", text: text)
+        }
+        source.messages = Self.messages(150...199) + [reply(80)]
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 700), styleMask: [.titled],
+                              backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: Feed(source: source, follows: true, frames: frames))
+        window.contentView = host
+        defer { window.close() }
+        settle(window, frames)
+        let scroll = try XCTUnwrap(Self.scrollView(in: host))
+        for _ in 0..<10 {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: scroll.contentView.bounds.origin.y + 40))
+            scroll.reflectScrolledClipView(scroll.contentView)
             settle(window, frames)
-            let scroll = try XCTUnwrap(Self.scrollView(in: host))
-            for _ in 0..<10 {
-                scroll.contentView.scroll(to: NSPoint(x: 0, y: scroll.contentView.bounds.origin.y + 40))
-                scroll.reflectScrolledClipView(scroll.contentView)
-                settle(window, frames)
-            }
+        }
+        settle(window, frames)
+        let tallest = { frames.items.max { $0.height < $1.height } ?? .zero }
+        let before = tallest()
+        XCTAssertGreaterThan(before.maxY, 900, "the reader is up inside the reply")
+        for lines in [81, 84, 95] {
+            source.messages = Self.messages(150...199) + [reply(lines)]
             settle(window, frames)
-            let tallest = { frames.items.max { $0.height < $1.height } ?? .zero }
-            let before = tallest()
-            XCTAssertGreaterThan(before.maxY, 900, "the reader is up inside the reply; follows: \(follows)")
-            for lines in [81, 84, 95] {
-                source.messages = Self.messages(150...199) + [reply(lines)]
-                settle(window, frames)
-                XCTAssertGreaterThan(tallest().height, before.height, "the reply grew; follows: \(follows)")
-                XCTAssertEqual(tallest().minY, before.minY, accuracy: 2, "at \(lines) lines; follows: \(follows)")
-            }
+            XCTAssertGreaterThan(tallest().height, before.height, "the reply grew")
+            XCTAssertEqual(tallest().minY, before.minY, accuracy: 2, "at \(lines) lines")
         }
     }
 

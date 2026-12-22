@@ -38,7 +38,7 @@ struct WorkchatComposer: View {
                     .padding(.top, Spacing.compact)
             }
             ChatComposerField(
-                text: $model.draft,
+                text: $model.typedDraft,
                 isStreaming: working,
                 config: ChatComposerFieldConfig(
                     placeholder: Self.placeholder,

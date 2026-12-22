@@ -146,7 +146,6 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
 
     struct Harness: View {
         @ObservedObject var feed: Feed
-        let follows: Bool
         var started: ((ChatFeedBlankProbe.Event) -> Void)?
         var checked: ((ChatFeedBlankProbe.Event) -> Void)?
         var repairChecked: ((ChatFeedBlankHooks.RepairCheck) -> Void)?
@@ -156,20 +155,16 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
 
         var body: some View {
             var context = ChatFeedContext()
-            if follows {
-                var follow = ChatFeedFollow(conversationID: feed.conversationID)
-                follow.anchorsBottom = true
-                context.follow = follow
-            } else {
-                context.conversationID = feed.conversationID
-            }
+            var follow = ChatFeedFollow(conversationID: feed.conversationID)
+            follow.anchorsBottom = true
+            context.follow = follow
             if feed.invisibleRows {
                 context.systemRow = { _ in AnyView(Color.clear.frame(height: 0)) }
             }
             if let footer = feed.footer {
                 context.footer = AnyView(Text(footer).frame(height: 900))
             }
-            return ChatFeedView(messages: feed.messages, context: context)
+            return ChatFeedView(messages: feed.messages, context: context, reader: .none)
                 .environment(\.chatFeedBlankHooks, ChatFeedBlankHooks(
                     delay: .zero, sink: sink, started: started, checked: checked, repairChecked: repairChecked
                 ))
@@ -244,21 +239,19 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
     }
 
     func testTheProbeFindsTheItemsOfAFeedOnOpenAndOnASwitch() {
-        for follows in [true, false] {
-            var reports: [ChatFeedBlankProbe.Report] = []
-            let feed = Feed()
-            feed.messages = Self.messages(60)
-            let view = host(Harness(feed: feed, follows: follows) { reports.append($0) })
-            drain(view, for: 10) { reports.count == 1 }
-            feed.conversationID = 8
-            feed.messages = Self.messages(40, from: 1000)
-            drain(view, for: 10) { reports.count == 2 }
+        var reports: [ChatFeedBlankProbe.Report] = []
+        let feed = Feed()
+        feed.messages = Self.messages(60)
+        let view = host(Harness(feed: feed) { reports.append($0) })
+        drain(view, for: 10) { reports.count == 1 }
+        feed.conversationID = 8
+        feed.messages = Self.messages(40, from: 1000)
+        drain(view, for: 10) { reports.count == 2 }
 
-            XCTAssertEqual(reports.map(\.event), [.appear, .switched], "follows=\(follows)")
-            for report in reports {
-                XCTAssertGreaterThan(report.items.count, 0, report.line)
-                XCTAssertFalse(report.isBlank, report.line)
-            }
+        XCTAssertEqual(reports.map(\.event), [.appear, .switched])
+        for report in reports {
+            XCTAssertGreaterThan(report.items.count, 0, report.line)
+            XCTAssertFalse(report.isBlank, report.line)
         }
     }
 
@@ -266,7 +259,7 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         var reports: [ChatFeedBlankProbe.Report] = []
         let feed = Feed()
         feed.messages = Self.messages(20)
-        let view = host(Harness(feed: feed, follows: false) { reports.append($0) })
+        let view = host(Harness(feed: feed) { reports.append($0) })
         drain(view, for: 10) { reports.count == 1 }
         feed.conversationID = 8
         feed.messages = []
@@ -277,54 +270,50 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
     }
 
     func testMessagesThatArriveAfterOpeningAreChecked() {
-        for follows in [true, false] {
-            var reports: [ChatFeedBlankProbe.Report] = []
-            var checked: [ChatFeedBlankProbe.Event] = []
-            let feed = Feed()
-            let view = host(Harness(
-                feed: feed, follows: follows, checked: { checked.append($0) }, sink: { reports.append($0) }
-            ))
-            // The open's check ran and wrote nothing.
-            drain(view, for: 10) { !checked.isEmpty }
-            XCTAssertEqual(checked, [.appear], "follows=\(follows)")
-            XCTAssertEqual(reports, [], "an empty feed is not checked, follows=\(follows)")
-            feed.messages = Self.messages(30)
-            drain(view, for: 10) { !reports.isEmpty }
-            XCTAssertEqual(reports.map(\.event), [.loaded], "follows=\(follows)")
-            XCTAssertEqual(reports.first?.messageCount, 30)
-        }
+        var reports: [ChatFeedBlankProbe.Report] = []
+        var checked: [ChatFeedBlankProbe.Event] = []
+        let feed = Feed()
+        let view = host(Harness(
+            feed: feed, checked: { checked.append($0) }, sink: { reports.append($0) }
+        ))
+        // The open's check ran and wrote nothing.
+        drain(view, for: 10) { !checked.isEmpty }
+        XCTAssertEqual(checked, [.appear])
+        XCTAssertEqual(reports, [], "an empty feed is not checked")
+        feed.messages = Self.messages(30)
+        drain(view, for: 10) { !reports.isEmpty }
+        XCTAssertEqual(reports.map(\.event), [.loaded])
+        XCTAssertEqual(reports.first?.messageCount, 30)
     }
 
     func testAWindowThatSlidesIsNotASwitch() {
-        for follows in [true, false] {
-            var reports: [ChatFeedBlankProbe.Report] = []
-            var started: [ChatFeedBlankProbe.Event] = []
-            var slid = false
-            let feed = Feed()
-            feed.messages = Self.messages(40)
-            let view = host(Harness(
-                feed: feed, follows: follows, started: { started.append($0) }, slid: { slid = true },
-                sink: { reports.append($0) }
-            ))
-            drain(view, for: 10) { reports.count == 1 }
-            // Workchat's window and the phone's snapshot drop their first entry as a new one arrives.
-            feed.messages = Array(feed.messages.dropFirst()) + Self.messages(1, from: 41)
-            // The feed has the slid window before the app comes back, so a check the slide started is not folded into
-            // the activation's. Then the fence: the activation starts a check of its own, after any of the slide's.
-            drain(view, for: 10) { slid }
-            XCTAssertTrue(slid, "follows=\(follows)")
-            NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
-            drain(view, for: 10) { reports.count == 2 }
-            XCTAssertEqual(started, [.appear, .active], "follows=\(follows)")
-            XCTAssertEqual(reports.map(\.event), [.appear, .active], "follows=\(follows)")
-        }
+        var reports: [ChatFeedBlankProbe.Report] = []
+        var started: [ChatFeedBlankProbe.Event] = []
+        var slid = false
+        let feed = Feed()
+        feed.messages = Self.messages(40)
+        let view = host(Harness(
+            feed: feed, started: { started.append($0) }, slid: { slid = true },
+            sink: { reports.append($0) }
+        ))
+        drain(view, for: 10) { reports.count == 1 }
+        // Workchat's window and the phone's snapshot drop their first entry as a new one arrives.
+        feed.messages = Array(feed.messages.dropFirst()) + Self.messages(1, from: 41)
+        // The feed has the slid window before the app comes back, so a check the slide started is not folded into
+        // the activation's. Then the fence: the activation starts a check of its own, after any of the slide's.
+        drain(view, for: 10) { slid }
+        XCTAssertTrue(slid)
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        drain(view, for: 10) { reports.count == 2 }
+        XCTAssertEqual(started, [.appear, .active])
+        XCTAssertEqual(reports.map(\.event), [.appear, .active])
     }
 
     func testComingBackToTheAppIsChecked() {
         var reports: [ChatFeedBlankProbe.Report] = []
         let feed = Feed()
         feed.messages = Self.messages(20)
-        let view = host(Harness(feed: feed, follows: true) { reports.append($0) })
+        let view = host(Harness(feed: feed) { reports.append($0) })
         drain(view, for: 10) { reports.count == 1 }
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
         drain(view, for: 10) { reports.count == 2 }
@@ -358,7 +347,8 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         var reports: [ChatFeedBlankProbe.Report] = []
         let feed = Feed()
         feed.messages = Self.messages(20)
-        let view = host(Harness(feed: feed, follows: false) { reports.append($0) })
+        // The probe's own reports: the feed's jumps to its end meanwhile are the repair's tests'.
+        let view = host(Harness(feed: feed) { if $0.event != .repaired { reports.append($0) } })
         drain(view, for: 10) { reports.count == 1 }
         feed.invisibleRows = true
         feed.conversationID = 8
@@ -383,7 +373,7 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         let repairs = { reports.filter { $0.event == .repaired }.count }
         let cap = ChatFollowingScroll.maxBlankRepairs
         var spentChecks: [ChatFeedBlankHooks.RepairCheck] = []
-        let view = host(Harness(feed: feed, follows: true, repairChecked: { check in
+        let view = host(Harness(feed: feed, repairChecked: { check in
             if repairs() >= cap { spentChecks.append(check) }
         }, sink: { reports.append($0) }))
         drain(view, for: 10) { repairs() >= cap }
@@ -414,7 +404,7 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         var spentChecks: [ChatFeedBlankHooks.RepairCheck] = []
         /// Since when every repair check found the feed clear.
         var clearSince: ContinuousClock.Instant?
-        let view = host(Harness(feed: feed, follows: true, repairChecked: { check in
+        let view = host(Harness(feed: feed, repairChecked: { check in
             checks.append(check)
             if repairs() - spellStart >= cap { spentChecks.append(check) }
             clearSince = check.blank ? nil : clearSince ?? .now
@@ -458,7 +448,7 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         let feed = Feed()
         feed.messages = Self.messages(3)
         feed.footer = "A streaming reply taller than the viewport"
-        let view = host(Harness(feed: feed, follows: true) { reports.append($0) })
+        let view = host(Harness(feed: feed) { reports.append($0) })
         drain(view, for: 10) { !reports.isEmpty }
         XCTAssertEqual(reports.count, 1)
         XCTAssertFalse(reports.first?.isBlank ?? true, reports.first?.line ?? "no report")

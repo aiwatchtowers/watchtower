@@ -16,6 +16,24 @@ extension HostedRelayTransport {
 /// #2771: a socket event's pull runs beside the event reader, which no longer waits for it. The event keeps its read
 /// when the pull it joined fails, and a stale attach (an earlier one, a stopped one) starts none.
 extension HostedRelayTransportTests {
+    /// Starts `transport` and returns once the connect's own events are read. The connect owes each zone one record-less
+    /// event, which may come after the socket is live and after `start()`'s pull has read every record: a test that goes
+    /// on before it takes that late event for its own (#3279).
+    func startPastTheConnectsReads(
+        _ transport: HostedRelayTransport, file: StaticString = #filePath, line: UInt = #line
+    ) async {
+        let read = OSAllocatedUnfairLock<Set<CloudZoneID>>(initialState: [])
+        await transport.observeLaneEvents { zone, _ in read.withLock { _ = $0.insert(zone) } }
+        await transport.start()
+        await waitUntilLive(await transport.session, file: file, line: line)
+        await settle("the connect's first reads ended", file: file, line: line) {
+            // In this order: an idle read before the second zone's event says nothing about that event's pull.
+            guard read.withLock({ $0 }) == Set(CloudZoneID.allCases) else { return false }
+            return await transport.eventPullsIdle
+        }
+        await transport.observeLaneEvents(nil)
+    }
+
     /// Fails the next `times` reads of `zone` over HTTPS (nil: every one); counts them all.
     func failReads(_ intercepting: InterceptingRelayHTTP, _ zone: String, times: Int?) -> OSAllocatedUnfairLock<Int> {
         let reads = OSAllocatedUnfairLock(initialState: 0)
@@ -94,14 +112,7 @@ extension HostedRelayTransportTests {
         let mailboxZone = mailbox(mac, phone)
         let store = try TransportStore.inMemory()
         let (transport, _) = try await makeTransport(phone, mac: mac, store: store)
-        await transport.start()
-        await waitUntilLive(await transport.session)
-        // The connect owes each zone one read, which may start after the socket is live: the baseline is taken after both.
-        await settle("the connect's first reads ended") {
-            let reads = (try? (self.changesSinces(self.dataZone(mac)), self.changesSinces(mailboxZone))) ?? ([], [])
-            guard !reads.0.isEmpty, !reads.1.isEmpty else { return false }
-            return await transport.eventPullsIdle
-        }
+        await startPastTheConnectsReads(transport)
         let generation = await transport.attachGeneration
 
         let reads = try changesSinces(mailboxZone)
@@ -136,11 +147,7 @@ extension HostedRelayTransportTests {
         try await macSave(mac, mailboxZone, "m1")
         let store = try TransportStore.inMemory()
         let (transport, _) = try await makeTransport(phone, mac: mac, store: store)
-        await transport.start()
-        await waitUntilLive(await transport.session)
-        await settle("the connect's first reads ended") {
-            await transport.eventPullsIdle && (try? self.names(store, .relay)) == ["m1"]
-        }
+        await startPastTheConnectsReads(transport)
 
         // A data event's pull waits on its attachment's download; the app leaving cancels it there.
         defer { intercepting.releaseGet() }
@@ -203,12 +210,7 @@ extension HostedRelayTransportTests {
         try await macSave(mac, mailboxZone, "m1")
         let store = try TransportStore.inMemory()
         let (transport, _) = try await makeTransport(phone, mac: mac, store: store)
-        await transport.start()
-        await waitUntilLive(await transport.session)
-        await settle("the connect's first reads ended") {
-            await transport.eventPullsIdle
-                && (try? self.names(store, .data)) == ["d1"] && (try? self.names(store, .relay)) == ["m1"]
-        }
+        await startPastTheConnectsReads(transport)
         intercepting.holdNextGet { _ in true }
         let attachment = try await macUpload(mac, data, Data("blob".utf8))
         try await macSave(mac, data, "d2", attachmentID: attachment)

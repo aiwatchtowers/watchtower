@@ -163,15 +163,21 @@ final class AutomationEditorCenterTests: XCTestCase {
         try await super.tearDown()
     }
 
-    private func makeCenter(draftCache: (any DatabaseWriter)? = nil) -> AutomationEditorCenter {
+    private func makeCenter(
+        draftCache: (any DatabaseWriter)? = nil,
+        presenter: StartFormPresenting? = nil,
+        launcher: AutomationRunLauncher? = nil
+    ) -> AutomationEditorCenter {
         let sleeper: TestSleeper = sleeper
         let sleep: (Duration) async -> Void = { await sleeper.sleep($0) }
+        let cli = AutomationsCLI(runner: runner)
         return AutomationEditorCenter(
-            cli: AutomationsCLI(runner: runner),
+            cli: cli,
             grants: { [weak self] _ in self?.grants ?? [] },
             refresh: { [weak self] id in self?.refreshed.append(id) },
             draftCache: draftCache,
-            sleep: sleep
+            sleep: sleep,
+            launcher: launcher ?? AutomationRunLauncher(cli: cli, presenter: presenter)
         )
     }
 
@@ -1121,6 +1127,30 @@ final class AutomationEditorCenterTests: XCTestCase {
             ["Cards new each run → kept current"])
     }
 
+    /// `inputs` is hashed when the recipe has a start form (AUTO-06): adding,
+    /// changing or removing the form reads in words ("[]" = no form).
+    func testConfirmSheetNamesTheInputsChange() {
+        let form = #"[{"key":"days","label":"Days back","type":"number","default":7}]"#
+        let other = #"[{"key":"days","label":"Days back","type":"number","default":14}]"#
+        let days7 = "Days back (key days; number; default 7)"
+        XCTAssertEqual(
+            AutomationChangePresentation.lines([AutomationChange(field: "inputs", old: form, new: other),
+                                                AutomationChange(field: "inputs", old: "[]", new: form),
+                                                AutomationChange(field: "inputs", old: form, new: "[]")],
+                                               known: true, confirmedBefore: true),
+            ["Start form \(days7) → Days back (key days; number; default 14)", "Start form none → \(days7)",
+             "Start form \(days7) → none"])
+        // A removed field: old → new shows it gone.
+        let two = #"[{"key":"days","label":"Days back","type":"number","default":7},"#
+            + #"{"key":"dry","label":"Dry","type":"toggle","default":true}]"#
+        XCTAssertEqual(AutomationChangePresentation.line(AutomationChange(field: "inputs", old: two, new: form)),
+                       "Start form \(days7) · Dry (key dry; toggle; default on) → \(days7)")
+        // A form this build cannot read is shown as Go wrote it, never hidden.
+        XCTAssertEqual(AutomationChangePresentation.line(AutomationChange(field: "inputs", old: "[]",
+                                                                          new: #"[{"key":"x"}]"#)),
+                       #"Start form none → [{"key":"x"}]"#)
+    }
+
     func testConfirmSheetUnknownChangesSaysSo() {
         XCTAssertEqual(AutomationChangePresentation.lines([], known: false, confirmedBefore: true),
                        ["What changed is not known — review the whole recipe"])
@@ -1151,6 +1181,7 @@ final class AutomationEditorCenterTests: XCTestCase {
 
     func testPreviewSendsTheTextOnStdinAndKeepsTheResult() async throws {
         runner.on("preview") { _ in Self.previewJSON(title: "Waiting") }
+        runner.on("validate") { _ in try Fixtures.validateJSON(approval: "h1") }
         let center = makeCenter()
         await center.beginEdit(7, chatNewestText: nil)
         let text = try XCTUnwrap(center.drafts[7]).renderedText()
@@ -1170,9 +1201,209 @@ final class AutomationEditorCenterTests: XCTestCase {
         XCTAssertEqual(tokens, 120)
     }
 
+    /// D9: the Look step's Dry run of a draft with a start form opens the
+    /// form first and sends its values to `preview`. The form is the one
+    /// `validate --json` read from the draft (`fields.inputs`); a draft
+    /// without one previews as before.
+    func testLookDryRunWithInputsShowsForm() async throws {
+        let inputs = try JSONSerialization.jsonObject(with: Data(StartFormSample.inputsJSON.utf8))
+        let validated = try JSONSerialization.data(withJSONObject: [
+            "ok": true, "errors": [String](), "slug": "digest", "name": "Digest", "scope": "personal",
+            "approval_hash": "h1", "content_hash": "c2", "permissions": [String](), "outputs": ["inbox"],
+            "widening": [String](),
+            "fields": ["trigger": "manual", "trigger_kind": "manual", "missed": "run_once", "concurrency": "1",
+                       "budget": ["tokens": 50000, "minutes": 5], "inputs": inputs] as [String: Any]
+        ] as [String: Any])
+        runner.on("validate") { _ in validated }
+        runner.on("preview") { _ in Self.previewJSON(title: "Report") }
+        let presenter = RecordingStartFormPresenter()
+        presenter.onPresent = { model, submit in
+            model.setText("OPS", for: "project")
+            _ = await submit(model.payload())
+        }
+        let center = makeCenter(presenter: presenter)
+        await center.beginEdit(7, chatNewestText: nil)
+
+        center.runPreview(7)
+        await untilObserved { center.previewResults[7] != nil }
+
+        XCTAssertEqual(presenter.presented.map(\.subject.name), ["Digest"])
+        XCTAssertEqual(runner.invocations.last, ["automations", "preview", "--stdin", "--json", "--slug", "digest",
+                                                 "--input", #"{"days":7,"project":"OPS"}"#])
+        XCTAssertNotNil(center.previewResults[7])
+
+        // Cancel: nothing runs, the pane keeps what it showed.
+        let before = center.previewResults[7]
+        let calls = runner.invocations.filter { $0[1] == "preview" }.count
+        presenter.onPresent = { _, _ in }
+        center.runPreview(7)
+        await untilObserved { !center.isPreviewRunning(7) }
+        XCTAssertEqual(runner.invocations.filter { $0[1] == "preview" }.count, calls)
+        XCTAssertEqual(center.previewResults[7], before)
+    }
+
+    /// `validate --json` of the sample draft with the sample start form.
+    private static func validatedWithForm() throws -> Data {
+        let inputs = try JSONSerialization.jsonObject(with: Data(StartFormSample.inputsJSON.utf8))
+        return try JSONSerialization.data(withJSONObject: [
+            "ok": true, "errors": [String](), "slug": "digest", "name": "Digest", "scope": "personal",
+            "approval_hash": "h1", "content_hash": "c2", "permissions": [String](), "outputs": ["inbox"],
+            "widening": [String](),
+            "fields": ["trigger": "manual", "trigger_kind": "manual", "missed": "run_once", "concurrency": "1",
+                       "budget": ["tokens": 50000, "minutes": 5], "inputs": inputs] as [String: Any]
+        ] as [String: Any])
+    }
+
+    /// Stop while only the form is up: the form closes, `preview` never
+    /// runs. The pane is not "running" (no Stop) until Run is pressed.
+    func testStopWhileTheFormIsUpClosesItAndRunsNothing() async throws {
+        let validated = try Self.validatedWithForm()
+        runner.on("validate") { _ in validated }
+        runner.on("preview") { _ in Self.previewJSON(title: "Never") }
+        let presenter = RecordingStartFormPresenter.holdingUntilDismissed()
+        let center = makeCenter(presenter: presenter)
+        await center.beginEdit(7, chatNewestText: nil)
+
+        await withCheckedContinuation { (up: CheckedContinuation<Void, Never>) in
+            presenter.onUp = { up.resume() }
+            center.runPreview(7)
+        }
+        XCTAssertFalse(center.isPreviewRunning(7), "only the form is up: no running pane, no Stop")
+        center.cancelPreview(7)
+
+        XCTAssertEqual(presenter.dismissed, 1, "Stop closes the form")
+        XCTAssertFalse(center.isPreviewRunning(7))
+        XCTAssertNil(center.previewResults[7])
+        XCTAssertFalse(runner.invocations.contains { $0[1] == "preview" })
+    }
+
+    /// A built-in's copy takes no start form, so its Dry run checks nothing
+    /// first: no `validate` call.
+    func testBuiltinDraftDryRunCallsNoValidate() async throws {
+        var show = try XCTUnwrap(JSONSerialization.jsonObject(with: Fixtures.showJSON()) as? [String: Any])
+        show["builtin"] = try JSONSerialization.jsonObject(with: BuiltinAutomationDetailDecodingTests.golden())
+        let showData = try JSONSerialization.data(withJSONObject: show)
+        runner.on("show") { _ in showData }
+        runner.on("validate") { _ in try Fixtures.validateJSON(approval: "h1") }
+        runner.on("preview") { _ in Self.previewJSON(title: "Brief") }
+        let center = makeCenter()
+        await center.beginEdit(7, chatNewestText: nil)
+        XCTAssertNotNil(center.drafts[7]?.detail.builtin, "a built-in's draft")
+        let checks = runner.invocations.filter { $0[1] == "validate" }.count
+
+        center.runPreview(7)
+        await untilObserved { center.previewResults[7] != nil }
+
+        XCTAssertEqual(runner.invocations.filter { $0[1] == "validate" }.count, checks)
+        XCTAssertTrue(runner.invocations.contains { $0[1] == "preview" })
+    }
+
+    /// Stop while the draft is still being checked (no form yet): the
+    /// stopped run never opens its form later, and nothing runs.
+    func testStopBeforeTheFormOpensNothingLater() async throws {
+        let validated = try Self.validatedWithForm()
+        runner.on("validate") { _ in validated }
+        runner.on("preview") { _ in Self.previewJSON(title: "Never") }
+        let presenter = RecordingStartFormPresenter()
+        let center = makeCenter(presenter: presenter)
+        await center.beginEdit(7, chatNewestText: nil)
+        runner.hold("validate")
+
+        center.runPreview(7)
+        await runner.until { $0.isHolding }
+        center.cancelPreview(7)
+        runner.release()
+        await center.lastPreviewTask?.value
+
+        XCTAssertEqual(presenter.presented.count, 0, "a stopped Dry run opens no form")
+        XCTAssertFalse(runner.invocations.contains { $0[1] == "preview" })
+        XCTAssertFalse(center.isPreviewRunning(7))
+    }
+
+    /// Dry run while another start form is up brings that form forward at
+    /// once — no check, no run started behind it (D15).
+    func testDryRunWhileAnotherFormIsUpBringsItForwardAtOnce() async throws {
+        runner.on("validate") { _ in try Fixtures.validateJSON(approval: "h1") }
+        let presenter = RecordingStartFormPresenter.holdingUntilDismissed()
+        let launcher = AutomationRunLauncher(cli: AutomationsCLI(runner: runner), presenter: presenter)
+        let center = makeCenter(launcher: launcher)
+        await center.beginEdit(7, chatNewestText: nil)
+        let other = StartFormSubject(id: 99, name: "Other", lead: "",
+                                     inputs: [StartFormField(key: "note", label: "Note", type: .text)], mode: .run)
+        var open: Task<Void, Never>?
+        await withCheckedContinuation { (up: CheckedContinuation<Void, Never>) in
+            presenter.onUp = { up.resume() }
+            open = Task { _ = try? await launcher.run(other) }
+        }
+
+        center.runPreview(7)
+
+        XCTAssertEqual(presenter.broughtForward, 1, "at once, before any check")
+        XCTAssertFalse(center.isPreviewRunning(7))
+        presenter.dismiss()
+        await open?.value
+        XCTAssertFalse(runner.invocations.contains { $0[1] == "validate" })
+    }
+
+    /// Stop after Run: the form closes and the `preview` call in flight is
+    /// cancelled (its CLI process terminated).
+    func testStopAfterRunCancelsThePreview() async throws {
+        let validated = try Self.validatedWithForm()
+        runner.on("validate") { _ in validated }
+        runner.on("preview") { _ in Self.previewJSON(title: "Never") }
+        runner.holdUntilCancelled("preview")
+        let presenter = RecordingStartFormPresenter.holdingUntilDismissed(submitting: ["project": "WT"])
+        let center = makeCenter(presenter: presenter)
+        await center.beginEdit(7, chatNewestText: nil)
+
+        center.runPreview(7)
+        await runner.until { $0.isWaitingForCancel }
+        XCTAssertTrue(center.isPreviewRunning(7), "Run pressed: the pane runs")
+        center.cancelPreview(7)
+
+        await runner.until { $0.sawCancel }
+        XCTAssertEqual(presenter.dismissed, 1)
+        XCTAssertFalse(center.isPreviewRunning(7))
+        XCTAssertNil(center.previewResults[7])
+    }
+
+    /// F8: a check held for the bytes on screen is reused — Dry run calls
+    /// no second `validate`.
+    func testDryRunReusesAFreshCheck() async throws {
+        runner.on("preview") { _ in Self.previewJSON(title: "A") }
+        let center = makeCenter()
+        await center.beginEdit(7, chatNewestText: nil)
+        let hash = AutomationDraftColumnModel.contentHash(try XCTUnwrap(center.drafts[7]).renderedText())
+        runner.on("validate") { _ in try Fixtures.validateJSON(approval: "h1", contentHash: hash) }
+        await center.check(7)
+        let checks = runner.invocations.filter { $0[1] == "validate" }.count
+        XCTAssertGreaterThan(checks, 0)
+
+        center.runPreview(7)
+        await untilObserved { center.previewResults[7] != nil }
+
+        XCTAssertEqual(runner.invocations.filter { $0[1] == "validate" }.count, checks, "the held check is fresh")
+    }
+
+    /// F8: a check held for other bytes is not trusted — Dry run checks again.
+    func testDryRunRevalidatesAStaleCheck() async throws {
+        runner.on("preview") { _ in Self.previewJSON(title: "A") }
+        runner.on("validate") { _ in try Fixtures.validateJSON(approval: "h1", contentHash: "other-bytes") }
+        let center = makeCenter()
+        await center.beginEdit(7, chatNewestText: nil)
+        await center.check(7)
+        let checks = runner.invocations.filter { $0[1] == "validate" }.count
+
+        center.runPreview(7)
+        await untilObserved { center.previewResults[7] != nil }
+
+        XCTAssertEqual(runner.invocations.filter { $0[1] == "validate" }.count, checks + 1)
+    }
+
     func testPreviewFlagsForAWorkbenchRecipeAndANewWorkbenchDraft() async throws {
         runner.on("show") { _ in try Fixtures.showJSON(scope: "workbench") }
         runner.on("preview") { _ in Self.previewJSON(title: "A") }
+        runner.on("validate") { _ in try Fixtures.validateJSON(approval: "h1") }
         let center = makeCenter()
         await center.beginEdit(7, chatNewestText: nil)
         center.runPreview(7)
@@ -1194,6 +1425,7 @@ final class AutomationEditorCenterTests: XCTestCase {
     /// would.
     func testPreviewOutlivesThePressingView() async throws {
         runner.on("preview") { _ in Self.previewJSON(title: "Kept") }
+        runner.on("validate") { _ in try Fixtures.validateJSON(approval: "h1") }
         runner.hold("preview")
         let center = makeCenter()
         await center.beginEdit(7, chatNewestText: nil)
@@ -1215,6 +1447,7 @@ final class AutomationEditorCenterTests: XCTestCase {
 
     func testCancelPreviewTerminatesTheCLIAndKeepsThePreviousState() async throws {
         runner.on("preview") { _ in Self.previewJSON(title: "First") }
+        runner.on("validate") { _ in try Fixtures.validateJSON(approval: "h1") }
         let center = makeCenter()
         await center.beginEdit(7, chatNewestText: nil)
         center.runPreview(7)
@@ -1237,6 +1470,7 @@ final class AutomationEditorCenterTests: XCTestCase {
 
     func testPreviewCLIFailureIsFailedNeverEmpty() async throws {
         runner.on("preview") { _ in throw CLIRunnerError.nonZeroExit(code: 1, stderr: "refusing to dry-run a recipe preview") }
+        runner.on("validate") { _ in try Fixtures.validateJSON(approval: "h1") }
         let center = makeCenter()
         await center.beginEdit(7, chatNewestText: nil)
         center.runPreview(7)
@@ -1254,6 +1488,7 @@ final class AutomationEditorCenterTests: XCTestCase {
 
     func testPreviewPressWhileRunningIsIgnored() async throws {
         runner.on("preview") { _ in Self.previewJSON(title: "A") }
+        runner.on("validate") { _ in try Fixtures.validateJSON(approval: "h1") }
         runner.hold("preview")
         let center = makeCenter()
         await center.beginEdit(7, chatNewestText: nil)

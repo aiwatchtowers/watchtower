@@ -58,25 +58,51 @@ struct WelcomeFeature: Equatable {
 }
 
 /// First run, and after an unlink: what Watchtower is, the scan, and the
-/// checklist for a Mac that shows no code.
+/// checklist for a Mac that shows no code. Under the content, the Relay card while the phone holds a relay account or
+/// a deletion is not idle (#3349, E2): its Delete row, or the Deleted card once the last Mac went with the account.
 struct WelcomeView: View {
     @Environment(LinkingViewModel.self) private var linking
     @Environment(\.startDemoTour) private var startDemoTour
+    /// A card to show in place of the environment's (the screenshot tour's D9); its actions do nothing.
+    private let cardOverride: RelayCardModel?
+    /// The card's `.openSubscription` and `.restore` push the subscription screen.
+    @State private var showsSubscription = false
+
+    init(card: RelayCardModel? = nil) {
+        cardOverride = card
+    }
+
+    /// Welcome's card: Settings → Towers' (`model`), only while the phone holds a relay key or a deletion is not idle; a
+    /// phone that never had an account sees no card here.
+    static func relayCard(
+        _ model: RelayCardModel?, deletion: RelayAccountDeletion.State, hasIdentity: Bool
+    ) -> RelayCardModel? {
+        guard hasIdentity || deletion != .idle else { return nil }
+        return model
+    }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                // Scrolls at accessibility text sizes; the buttons stay pinned.
+                // Scrolls at accessibility text sizes; the buttons stay pinned. The Relay card scrolls with the content: pinned
+                // too, it overflows the screen at those sizes.
                 ScrollView {
-                    content
-                        .padding(.horizontal, Spacing.page)
-                        .padding(.top, Spacing.large)
+                    VStack(spacing: Spacing.page) {
+                        content
+                        RelayAccountCard(
+                            onboarding: true, override: cardOverride, initialDeletion: nil,
+                            showsSubscription: $showsSubscription
+                        )
+                    }
+                    .padding(.horizontal, Spacing.page)
+                    .padding(.top, Spacing.large)
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 buttons
                     .padding(.horizontal, Spacing.page)
                     .padding(.vertical, Spacing.large)
             }
+            .navigationDestination(isPresented: $showsSubscription) { RelaySubscriptionView() }
         }
     }
 

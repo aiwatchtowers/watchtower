@@ -29,7 +29,7 @@ public enum ChatMessageParts {
 
     /// The text part's derived parts, in reading order: Markdown and artifacts as they appear, the card last.
     static func split(_ part: ChatPart, final: Bool, isLastText: Bool = true) -> [ChatPart] {
-        guard let payload = try? part.decodePayload(ChatTextPayload.self) else { return [part] }
+        guard let payload = ChatTextPayload.read(part) else { return [part] }
         let (rest, card) = ChatQuestionParser.parse(payload.text, final: final)
         var out: [ChatPart] = []
         for segment in ArtifactParser.parse(rest, final: final).segments {

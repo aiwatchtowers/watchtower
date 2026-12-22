@@ -106,6 +106,16 @@ kind: tip
 since: 0.24.0
 action: nav:targets
 -->
+<!-- learn
+id: targets-move-to
+title: File a target under another
+text: Right-click a target and choose **Move to…** to put it under another one, or **Move to Top Level** to take it out.
+area: tasks
+level: next
+kind: tip
+since: 0.35.1
+action: nav:targets
+-->
 
 1. Press **⌘N** in the Targets tab (or the **+** in the toolbar). Write the target in your own words.
 2. Press **Enter** to brief the assistant, or **⌘Enter** to just create. **Shift+Enter** adds a line.

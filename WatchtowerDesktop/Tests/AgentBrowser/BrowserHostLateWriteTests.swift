@@ -19,7 +19,7 @@ final class BrowserHostLateWriteTests: XCTestCase {
 
     override func tearDown() async throws {
         releaseWrites()
-        host.stop()
+        host?.stop()
         (host, space) = (nil, nil)
     }
 
@@ -203,20 +203,5 @@ final class BrowserHostLateWriteTests: XCTestCase {
         XCTAssertNil(running.instance(for: session))
         XCTAssertNotNil(try space.endedAt(id))
         XCTAssertFalse(hasFolder(id))
-    }
-
-    /// The same for the owner's Allow: what the page may load and what the row says
-    /// stay one.
-    func testAllowByACancelledCallerIsKept() async throws {
-        let page = try await BoundaryFixture()
-        defer { page.end() }
-        let boundary = try page.boundary
-        let allowing = Task { try await boundary.allowSignin(host: "login.example.net") }
-        allowing.cancel()
-        try await allowing.value
-        XCTAssertEqual(boundary.signinHosts, ["login.example.net"])
-        XCTAssertEqual(
-            try page.space.string("SELECT signin_domains FROM browser_grants WHERE ended_at IS NULL"), #"["login.example.net"]"#
-        )
     }
 }

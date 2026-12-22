@@ -23,7 +23,7 @@ with the browser_request tool and drives it with these commands; Watchtower must
   open <url>         open a page of the granted domains
   read               show it as an outline with refs, text, tables or links
   act <ref> <action> click, type, press or select at a ref
-  eval <js>          run a script beside the page and print its value
+  eval <js>          run a script in the page; the owner is asked each time and has 90 seconds to answer
   screenshot         save a picture of the visible page
   login <host>       ask the owner to sign in; run again to save the login
 

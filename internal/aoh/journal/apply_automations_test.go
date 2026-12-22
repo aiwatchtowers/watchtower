@@ -170,21 +170,22 @@ func TestAOHApplyPrimaryUpdateKeepsOwnRecipeContent(t *testing.T) {
 }
 
 // Every column the primary's indexer derives from the recipe file (name,
-// trigger, policies, budgets, permissions, outputs, removed_at) is the
+// trigger, policies, budgets, permissions, outputs, start form, removed_at) is the
 // primary's too: an AOH update never overwrites them there. enabled stays
 // last writer wins (the owner may toggle a recipe on either host).
 func TestAOHApplyPrimaryUpdateKeepsFileDerivedColumns(t *testing.T) {
 	p, a := journalDB(t), aohDB(t)
 	s := &fakeSaver{}
 	insertOwnerRecipe(t, p, 4, "mine", "mac text")
+	mustExec(t, p, `UPDATE automations SET inputs_json = '[{"name":"mac"}]' WHERE id = 4`)
 	const fileCols = `name || '|' || trigger_kind || '|' || trigger_spec || '|' || missed_policy || '|' || concurrency || '|' ||
-		budget_tokens || '|' || budget_minutes || '|' || pause_timeout_hours || '|' || permissions_json || '|' || outputs_json || '|' || COALESCE(removed_at, '-')`
+		budget_tokens || '|' || budget_minutes || '|' || pause_timeout_hours || '|' || permissions_json || '|' || outputs_json || '|' || inputs_json || '|' || COALESCE(removed_at, '-')`
 	want := str(t, p, `SELECT `+fileCols+` FROM automations WHERE id = 4`)
 	applyAll(t, a, atAOHWithRecipes(t), send(t, testWriter(p), s))
 
 	mustExec(t, a, `UPDATE automations SET name = 'aoh name', trigger_kind = 'schedule', trigger_spec = 'every 1h', missed_policy = 'skip',
 		concurrency = 'queue', budget_tokens = 99, budget_minutes = 98, pause_timeout_hours = 97, permissions_json = '["aoh"]',
-		outputs_json = '["aoh"]', removed_at = '2026-12-01T10:00:00Z', enabled = 1 WHERE slug = 'mine'`)
+		outputs_json = '["aoh"]', inputs_json = '[]', removed_at = '2026-12-01T10:00:00Z', enabled = 1 WHERE slug = 'mine'`)
 	applyAll(t, p, atPrimary, send(t, aohWriter(a), s))
 	assert.Equal(t, want, str(t, p, `SELECT `+fileCols+` FROM automations WHERE id = 4`), "the file's columns stay the primary's")
 	assert.Equal(t, 1, count(t, p, `SELECT enabled FROM automations WHERE id = 4`), "enabled is last writer wins")

@@ -87,4 +87,122 @@ final class RelayAvailabilityTests: XCTestCase {
             XCTAssertFalse(relay.isBuilt, "no relay session")
         }
     }
+
+    // MARK: - Account deletion (#3349)
+
+    private let marker = RelayDeletionMarker(pressedAt: Date(), origin: "https://relay.example.com", toldMacs: [])
+
+    /// A reset leaves the identity's items as they are and builds a new session over a new identity object; a wipe
+    /// then leaves a new key and a new account behind.
+    @MainActor
+    func testResetBuildsNewSessionAndIdentity() async throws {
+        let bed = AccountBed()
+        let first = try await bed.register()
+        let key = bed.item("relay.auth")
+        let old = try XCTUnwrap(try bed.relay.session())
+
+        bed.relay.reset()
+        XCTAssertFalse(bed.relay.isBuilt)
+        let rebuilt = try XCTUnwrap(try bed.relay.session())
+        XCTAssertFalse(rebuilt === old, "a new session")
+        let again = try await bed.register()
+        XCTAssertEqual(again, first, "the same account: nothing was removed")
+        XCTAssertEqual(bed.item("relay.auth"), key)
+
+        try bed.relay.wipe()
+        XCTAssertFalse(bed.relay.isBuilt)
+        let second = try await bed.register()
+        XCTAssertNotEqual(second, first, "a new account")
+        XCTAssertNotNil(bed.item("relay.auth"))
+        XCTAssertNotEqual(bed.item("relay.auth"), key, "a new key")
+        XCTAssertFalse(try XCTUnwrap(try bed.relay.session()) === rebuilt)
+    }
+
+    /// A register that was in flight when the wipe ran lands after it: it stores no account id, key or attest key id
+    /// on the wiped phone, and builds no session.
+    @MainActor
+    func testCallInFlightAtResetDoesNotReviveSession() async throws {
+        let bed = AccountBed()
+        bed.http.holdRegisterAnswers()
+        let account = try XCTUnwrap(try bed.relay.account())
+        let call = Task { try await account.accountID() }
+        try await bed.until("the register is in flight") { bed.http.isHoldingRegister }
+
+        try bed.relay.wipe()
+        bed.http.releaseRegisters()
+        let result = await call.result
+
+        XCTAssertThrowsError(try result.get())
+        for item in ["relay.account", "relay.auth", "relay.attestkey"] {
+            XCTAssertNil(bed.item(item), item)
+        }
+        XCTAssertFalse(bed.relay.isBuilt, "the late answer built no session")
+    }
+
+    /// A marker blocks registration, and so does a marker the Keychain cannot read: it never reads as "no deletion".
+    @MainActor
+    func testUnreadableMarkerBlocksRegistration() async throws {
+        struct Locked: Error {}
+        XCTAssertFalse(SharedRelaySession.registrationBlocked { nil })
+        XCTAssertTrue(SharedRelaySession.registrationBlocked { self.marker })
+        XCTAssertTrue(SharedRelaySession.registrationBlocked { throw Locked() })
+
+        let bed = AccountBed()
+        bed.markerLocked = true
+        let center = bed.makeCenter()
+        center.start()
+        await center.foreground()?.value
+        await center.buy()
+
+        XCTAssertFalse(bed.ops.contains("register"), "\(bed.ops)")
+        XCTAssertNil(bed.item("relay.account"))
+        XCTAssertEqual(bed.store.accountTokens, [], "no purchase without an account")
+    }
+
+    /// With a marker and no key, nothing creates one: the session is not built and a Mac link registers nothing, so
+    /// "a marker with no key" still says to finish the wipe.
+    @MainActor
+    func testAMarkerWithNoKeyBuildsNothing() async throws {
+        let bed = AccountBed()
+        try bed.relay.setDeletionMarker(marker)
+
+        XCTAssertThrowsError(try bed.relay.session()) { XCTAssertEqual($0 as? RelayRegistrationBlocked, RelayRegistrationBlocked()) }
+        do {
+            _ = try await HostedRelayLinkOps(relay: bed.relay).accountState()
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertNotNil(error as? RelayRegistrationFailed, "\(error)")
+        }
+
+        XCTAssertEqual(bed.ops, [])
+        XCTAssertNil(bed.item("relay.auth"))
+        XCTAssertNil(bed.item("relay.account"))
+        XCTAssertNotNil(bed.item("relay.deletePending"))
+    }
+
+    /// With a marker and a key, the session is built over that key (the deletion call logs in with it), but no client
+    /// registers: not a new session's (a transport's start), nor a retired one's.
+    @MainActor
+    func testAMarkerWithAKeyBuildsButNeverRegisters() async throws {
+        let bed = AccountBed()
+        _ = try await bed.register()
+        let key = bed.item("relay.auth")
+        let old = try XCTUnwrap(try bed.relay.session()).client
+        try bed.relay.setDeletionMarker(marker)
+        bed.relay.reset()
+        let before = bed.ops.count
+
+        let client = try XCTUnwrap(try bed.relay.session()).client
+        for registering in [client, old] {
+            do {
+                _ = try await registering.register()
+                XCTFail("expected a refusal")
+            } catch {
+                XCTAssertEqual(error as? RelayRegistrationBlocked, RelayRegistrationBlocked())
+            }
+        }
+
+        XCTAssertEqual(Array(bed.ops.dropFirst(before)), [])
+        XCTAssertEqual(bed.item("relay.auth"), key)
+    }
 }

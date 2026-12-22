@@ -1,6 +1,6 @@
-# Artifact edits by passages in Chats
+# How an artifact changes in Chats
 
-In the main chat, the assistant can change a part of an artifact by replacing exact pieces of its text instead of writing the whole artifact again. This page covers the card it leaves, its approvals, and what happens when you edit at the same time.
+An artifact changes as the assistant writes a new version, or, in the main chat, replaces exact pieces of its text instead of writing the whole artifact again. This page covers watching a version being written, comparing versions, the card an edit by passages leaves, its approvals, and what happens when you edit at the same time.
 
 ## Why use it
 
@@ -32,9 +32,44 @@ action: nav:chat
 
 The panel opens by itself only for an artifact you watch being written, and never replaces a panel where you have an edit open. A finished artifact, and an edit by passages, update a panel that is already open; to see them, click their card.
 
+### While the assistant writes an artifact
+<!-- learn
+id: artifacts-writing-progress
+title: Watch an artifact being written
+text: Click an artifact's card while the assistant writes it to see its size grow, or **Show source** for the text.
+area: assistant
+level: next
+kind: feature
+since: 0.34.0
+action: nav:chat
+-->
+
+Its card in the chat shows a spinner and the size written so far; in the main chat on the Mac, click it to open the panel. A first version shows a placeholder, with **Show source** for the text so far.
+
+A new version is written behind the one you see: a banner reads **Writing v4… · 34 KB**, and **Updated to v4** shows for a moment when it lands. If you look at an older version when a newer one lands, the version you chose stays and a line reads **v5 is ready** with **Show**.
+
+If the answer stops before it ends, the panel says the new version holds what was written so far; if the answer fails, it says the version you see is unchanged.
+
+**✕** closes the panel, and so does **Esc** while you are in it; it stays closed for the rest of that answer. If you open another artifact meanwhile, that one stays on screen and the new one waits in the list; the next answer opens what it writes again.
+
+### Compare versions with Show changes
+<!-- learn
+id: artifact-edits-show-changes
+title: See what changed in an artifact
+text: Press **Show changes** under an artifact to compare it with the version before, line by line.
+area: assistant
+level: next
+kind: feature
+since: 0.35.1
+action: nav:chat
+-->
+
+**Show changes** under an artifact compares the version you see with the one before it in the answers you see. Removed lines have a **−**, added lines a **+**, and the changed words in them stand out; a table is compared row by row, and a message with its address too (To, Cc and Subject, or the Slack channel and the link or thread it opens). Press it again to get the text back. A first version, an HTML page and an event have no such button, and it goes away while you edit.
+
 ## When it's empty or wrong
 
 - **The edit says "changed since".** Someone made a newer version. Ask the chat again.
+- **The size stops growing and shows a + while the assistant is still writing.** The live preview stops at a size limit; the full version appears when the answer ends.
 - **A comment is missing.** A comment on a version that is not on the branch you see stays hidden until you return to that answer.
 
 ## Related
