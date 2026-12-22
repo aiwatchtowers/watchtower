@@ -2,10 +2,13 @@ package sessionhost
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"net"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 // shortConn is a connection whose every Write sends n bytes and fails.
@@ -53,8 +56,11 @@ func TestDeliverTooLargeIsRefusedNotRetried(t *testing.T) {
 	c := &Client{nc: countConn{Conn: client, wrote: &wrote}, turn: make(chan struct{}, 1)}
 	_, err := c.Deliver(context.Background(), DeliverReq{Row: 1, Run: "r1", Launch: 1, Text: strings.Repeat("x", MaxPayload)},
 		func(context.Context) DeliverCheckReplyMsg { return DeliverCheckReplyMsg{} })
+	if !errors.Is(err, ErrDeliverTooLarge) {
+		t.Fatalf("err = %v, want ErrDeliverTooLarge", err)
+	}
 	if !errors.Is(err, ErrFrameTooLarge) {
-		t.Fatalf("err = %v, want ErrFrameTooLarge", err)
+		t.Errorf("err = %v does not wrap ErrFrameTooLarge", err)
 	}
 	if errors.Is(err, ErrDeliverNotWritten) {
 		t.Errorf("an oversized Deliver reads as not written, so it would be requeued: %v", err)
@@ -64,5 +70,38 @@ func TestDeliverTooLargeIsRefusedNotRetried(t *testing.T) {
 	}
 	if c.dead.Load() {
 		t.Error("the refusal closed a connection nothing was written on")
+	}
+}
+
+// A reply too large to read comes after the request went out, so the host
+// may have taken the line: it is neither the pre-I/O refusal nor not
+// written, and the caller must not read it as "nothing was sent" (#3436).
+func TestDeliverOversizedReplyIsNotTheRefusal(t *testing.T) {
+	client, host := net.Pipe()
+	t.Cleanup(func() { _ = client.Close(); _ = host.Close() })
+	served := make(chan error, 1)
+	go func() {
+		if _, _, err := ReadFrame(host); err != nil {
+			served <- err
+			return
+		}
+		// A Delivered header announcing more than MaxPayload bytes.
+		hdr := []byte{byte(Delivered), 0, 0, 0, 0}
+		binary.BigEndian.PutUint32(hdr[1:], MaxPayload+1)
+		_, err := host.Write(hdr)
+		served <- err
+	}()
+	c := &Client{nc: client, turn: make(chan struct{}, 1)}
+	_, err := c.Deliver(context.Background(), DeliverReq{Row: 1, Run: "r1", Launch: 1, Text: "line"},
+		func(context.Context) DeliverCheckReplyMsg { return DeliverCheckReplyMsg{} })
+	require.NoError(t, <-served)
+	if !errors.Is(err, ErrFrameTooLarge) {
+		t.Fatalf("err = %v, want ErrFrameTooLarge from the reply", err)
+	}
+	if errors.Is(err, ErrDeliverTooLarge) {
+		t.Errorf("an oversized reply reads as the pre-I/O refusal: %v", err)
+	}
+	if errors.Is(err, ErrDeliverNotWritten) {
+		t.Errorf("an oversized reply reads as not written: %v", err)
 	}
 }

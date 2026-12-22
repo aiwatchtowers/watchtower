@@ -443,7 +443,7 @@ func TestTooLargeLineFailsOnce(t *testing.T) {
 	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
 	w.port.setRun(to, runStart, true)
 	w.port.answer = func(handlers.DeliverRequest) (handlers.DeliverResult, error, bool) {
-		return handlers.DeliverResult{}, fmt.Errorf("delivering into session %d: deliver: %w", to, sessionhost.ErrFrameTooLarge), true
+		return handlers.DeliverResult{}, fmt.Errorf("delivering into session %d: deliver: %w", to, sessionhost.ErrDeliverTooLarge), true
 	}
 	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
 
@@ -454,4 +454,54 @@ func TestTooLargeLineFailsOnce(t *testing.T) {
 	assert.Equal(t, "failed", r.state)
 	assert.Equal(t, sessionmsg.ReasonTooLarge, r.reason)
 	requireTold(t, w, from, sessionmsg.FailureLine(to, sessionmsg.ReasonTooLarge))
+}
+
+// A reply too large to read came after the request went out: the line may
+// have landed, so it is no too_large refusal. The row fails unconfirmed,
+// the sender is told so, and it is never requeued (#3436).
+func TestOversizedReplyIsUnconfirmed(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+	w.port.setRun(to, runStart, true)
+	w.port.answer = func(handlers.DeliverRequest) (handlers.DeliverResult, error, bool) {
+		return handlers.DeliverResult{}, fmt.Errorf("delivering into session %d: deliver: %w", to, sessionhost.ErrFrameTooLarge), true
+	}
+	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+
+	w.del.Tick(t.Context())
+	w.del.Tick(t.Context())
+	assert.Len(t, w.port.deliveries(), 1, "never requeued")
+	assert.Equal(t, row{state: "failed", reason: sessionmsg.ReasonDeliveryUnknown}, w.row(t, id))
+	requireTold(t, w, from, sessionmsg.UnconfirmedLine(to))
+}
+
+// A too_large row whose receiver was deleted while the request was refused
+// still fails, with its sender's line in the same write: no error, nothing
+// left delivering (#3436).
+func TestTooLargeWithReceiverDeleted(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+	w.port.setRun(to, runStart, true)
+	w.port.answer = func(handlers.DeliverRequest) (handlers.DeliverResult, error, bool) {
+		_, err := w.d.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, to)
+		require.NoError(t, err)
+		return handlers.DeliverResult{}, fmt.Errorf("delivering into session %d: deliver: %w", to, sessionhost.ErrDeliverTooLarge), true
+	}
+	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+
+	w.del.Tick(t.Context())
+	assert.Equal(t, row{state: "failed", reason: sessionmsg.ReasonTooLarge}, w.row(t, id))
+	var delivering int
+	require.NoError(t, w.d.QueryRow(`SELECT COUNT(*) FROM session_messages WHERE state = 'delivering'`).Scan(&delivering))
+	assert.Zero(t, delivering)
+	told := w.toSession(t, from)
+	require.Len(t, told, 1)
+	assert.Equal(t, sessionmsg.FailureLine(to, sessionmsg.ReasonTooLarge), told[0].Text)
+	assert.False(t, told[0].FromSessionID.Valid, "the deleted receiver's end is blank")
+	w.logMu.Lock()
+	defer w.logMu.Unlock()
+	for _, l := range w.logs {
+		assert.NotContains(t, l, "FOREIGN KEY")
+		assert.NotContains(t, l, "telling session")
+	}
 }

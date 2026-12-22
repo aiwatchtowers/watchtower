@@ -397,9 +397,12 @@ func (d *Deliverer) settle(ctx context.Context, m db.SessionMessage, res handler
 		d.notSentYet(ctx, m, err)
 		return
 	}
-	if errors.Is(err, sessionhost.ErrFrameTooLarge) { // nothing went out; a requeue would loop
+	// Refused before any I/O: nothing went out, and a requeue would loop. An
+	// oversized reply (ErrFrameTooLarge alone) came after the request went
+	// out, so it is any other error below: the line may have landed.
+	if errors.Is(err, sessionhost.ErrDeliverTooLarge) {
 		d.logf("message %d: delivering into session %d: %v", m.ID, to, err)
-		d.fail(ctx, m, sessionmsg.ReasonTooLarge, true)
+		d.failClaimed(ctx, m, sessionmsg.ReasonTooLarge)
 		return
 	}
 	if err != nil {
@@ -485,6 +488,24 @@ func (d *Deliverer) failUnconfirmed(ctx context.Context, m db.SessionMessage, se
 	}
 	if m.Kind != sessionmsg.KindMessage {
 		d.logf("%s message %d to session %d may not have arrived", m.Kind, m.ID, m.ToSessionID.Int64)
+	}
+}
+
+// failClaimed fails a claimed row that never went out with reason and, in
+// the same transaction, queues its sender's failure line (a message's only;
+// any other kind is dropped, logged): a stop between the two never leaves a
+// failed row untold, and a sender or receiver deleted meanwhile drops or
+// blanks that end of the notice instead of failing the write (#3436).
+func (d *Deliverer) failClaimed(ctx context.Context, m db.SessionMessage, reason string) {
+	d.done(m.ID)
+	to := m.ToSessionID.Int64
+	notice := senderNotice(m, sessionmsg.FailureLine(to, reason))
+	if err := d.DB.FailSessionMessage(ctx, m.ID, reason, notice); err != nil {
+		d.logf("%v", err)
+		return
+	}
+	if m.Kind != sessionmsg.KindMessage {
+		d.logf("%s message %d to session %d dropped: %s", m.Kind, m.ID, to, reason)
 	}
 }
 

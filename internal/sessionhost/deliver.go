@@ -511,7 +511,7 @@ func (c *Client) Deliver(ctx context.Context, r DeliverReq, check func(context.C
 	// before any I/O, and never reads as not written (that is requeued).
 	req := encode(r)
 	if len(req) > MaxPayload {
-		return DeliveredMsg{}, fmt.Errorf("deliver: %w", ErrFrameTooLarge)
+		return DeliveredMsg{}, fmt.Errorf("deliver: %w", ErrDeliverTooLarge)
 	}
 	// wrote: a byte of the request went out, so the host may have read it
 	// and the line is maybe-sent; none (a context done first, or a write
