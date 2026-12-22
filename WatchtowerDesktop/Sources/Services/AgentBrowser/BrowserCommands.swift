@@ -65,13 +65,14 @@ final class BrowserCommands: BrowserCommandHandler {
     var writeFile: @Sendable (Data, _ folder: String, _ name: String, _ ext: String) throws -> String = BrowserResultFile.write
 
     /// macOS lets an app in the background nap: a pause of 2 ms can then take up to
-    /// about 0.1 s, so a long text, which waits for the page after each few keys, may run
+    /// about 0.1 s, so a long text, which waits for the page after every key, may run
     /// out of its time.
     /// `latencyCritical` because without it the pauses stay several times too long.
     static let awake: ProcessInfo.ActivityOptions = [.userInitiatedAllowingIdleSystemSleep, .latencyCritical]
 
-    /// The most text `type` takes.
-    static let typeLimit = 10_000
+    /// The most text `type` takes. Each key waits for its own focus check (about 5.5 ms),
+    /// so the command's 15 s holds about 2,700 characters: a longer text would end half typed.
+    static let typeLimit = 2_000
 
     typealias Command = BrowserWire.Command
     typealias Failure = BrowserWire.Failure

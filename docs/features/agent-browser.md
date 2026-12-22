@@ -181,7 +181,7 @@ The skill `watchtower-browser` (`devpack.BrowserSkillName`) and the allow line `
 | `eval` | the owner refuses, does not answer, or the question is withdrawn | refused with `notRun`; the audit row ends `ok=0` | `TestRefusedEvalWritesOneFailedRow` (Go), `testEvalNoAnswerIsNo`, `testQuestionWithdrawnByEachEnd` |
 | a popup | the page's process dies, the page replaces the popup, Stop or the switch | the popup closes; its late callbacks do nothing | `BrowserPopupTests` |
 | `screenshot` | a frame moves, or a hostile page unhides a hidden one, while the picture is taken | refused: "the page changed while the picture was taken: take it again" | `BrowserScreenshotMaskTests`, `BrowserCommandFrameTests` |
-| the app or the command line is older than the other | the old field `blocked`, or a 20 s `eval` limit | the new side ignores `blocked`; an old CLI gives up first and the question is withdrawn | `TestOpenIgnoresBlockedHosts` |
+| the app or the command line is older than the other | a wire version other than 2 | refused at hello (`bad_hello`): every verb fails until both are the same build; the app copies its CLI at each launch | `TestBrowserWire_VersionOfTheEvalQuestion`, `TestBrowserWire_HelloRefusalIsTheError` |
 | `log` | unknown session | succeeds and prints "no browser calls recorded for session N"; only a missing `--session`/`--chat` is an error | `TestBrowserLogUnknownSession` |
 | `enable` / `disable` | under an agent | refused | `TestBrowserEnableRefusedUnderAnAgent`, `TestBrowserDisableRefusedUnderAnAgent` |
 | folder remove, workbench delete | an old `watchtower-browser` entry | removed if ours | `TestWorkbenchRemoveTakesTheOldBrowserMCPEntry` |
