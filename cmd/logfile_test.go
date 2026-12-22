@@ -251,14 +251,15 @@ func TestRotatingFile_SharedFollowsAnotherWritersRotation(t *testing.T) {
 	require.NotContains(t, string(old), "from b")
 }
 
-// Shared mode with writers overlapping: the lock lets one rotate, so no
-// generation is lost (the cap holds all the lines in one rotation).
-func TestRotatingFile_SharedOverlappingWritersLoseNothing(t *testing.T) {
+// A stress smoke test: overlapping writers never corrupt a line or fail. A
+// write that finds the lock busy drops its line, so the count is at most all
+// of them. The lock itself is guarded by TestRotatingFile_SharedWriteHoldsTheLock.
+func TestRotatingFile_SharedOverlappingWritersSmoke(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "shared.log")
 	const writers, lines = 4, 40
 	var wg sync.WaitGroup
 	for range writers {
-		w, err := newRotatingFile(path, 2000) // 160 lines of 20 bytes: one rotation
+		w, err := newRotatingFile(path, 2000)
 		require.NoError(t, err)
 		w.shared = true
 		t.Cleanup(func() { _ = w.Close() })
@@ -266,16 +267,54 @@ func TestRotatingFile_SharedOverlappingWritersLoseNothing(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range lines {
-				_, _ = w.Write([]byte(strings.Repeat("x", 19) + "\n"))
+				_, err := w.Write([]byte(strings.Repeat("x", 19) + "\n"))
+				assert.NoError(t, err)
 			}
 		}()
 	}
 	wg.Wait()
-	cur, err := os.ReadFile(path)
+	cur, _ := os.ReadFile(path)
+	old, _ := os.ReadFile(path + ".1")
+	all := string(cur) + string(old)
+	assert.Equal(t, strings.Count(all, "\n"), strings.Count(all, strings.Repeat("x", 19)+"\n"), "every line is whole")
+	assert.LessOrEqual(t, strings.Count(all, "\n"), writers*lines)
+}
+
+// A busy lock drops the line at once, with no error.
+func TestRotatingFile_SharedBusyLockDropsTheLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shared.log")
+	w, err := newRotatingFile(path, 64)
 	require.NoError(t, err)
-	old, err := os.ReadFile(path + ".1")
+	defer func() { _ = w.Close() }()
+	w.shared = true
+	held, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	require.NoError(t, err)
-	require.Equal(t, writers*lines, strings.Count(string(cur)+string(old), "x\n"))
+	defer func() { _ = held.Close() }()
+	require.NoError(t, syscall.Flock(int(held.Fd()), syscall.LOCK_EX)) // another process's hold
+	n, err := w.Write([]byte("dropped\n"))
+	require.NoError(t, err)
+	require.Equal(t, 8, n)
+	b, _ := os.ReadFile(path)
+	require.Empty(t, string(b), "the line is dropped while the lock is held")
+	require.NoError(t, syscall.Flock(int(held.Fd()), syscall.LOCK_UN))
+	_, err = w.Write([]byte("kept\n"))
+	require.NoError(t, err)
+	b, _ = os.ReadFile(path)
+	require.Equal(t, "kept\n", string(b))
+}
+
+// A new generation starts with no retry threshold from the old one.
+func TestRotatingFile_SharedFollowResetsRetryAfter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shared.log")
+	w, err := newRotatingFile(path, 64)
+	require.NoError(t, err)
+	defer func() { _ = w.Close() }()
+	w.shared = true
+	w.retryAfter = 1000
+	require.NoError(t, os.Rename(path, path+".1")) // another process rotated
+	_, err = w.Write([]byte("x\n"))
+	require.NoError(t, err)
+	require.Zero(t, w.retryAfter)
 }
 
 // A rotation that fails in shared mode is noted once per cap, like the plain one.

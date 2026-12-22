@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -114,6 +115,9 @@ func (r *rotatingFile) Write(p []byte) (int, error) {
 	defer r.mu.Unlock()
 	if r.shared {
 		unlock, err := r.lockShared()
+		if errors.Is(err, errLogLockBusy) {
+			return len(p), nil // best effort: never wait on another process; the line is dropped
+		}
 		if err != nil {
 			return 0, err
 		}
@@ -145,6 +149,9 @@ func (r *rotatingFile) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+// errLogLockBusy: another process holds the lock; a shared write never waits.
+var errLogLockBusy = errors.New("the log is locked by another process")
+
 // lockShared takes the flock of the sibling "<path>.lock": whoever holds it
 // owns the inode check, the append and the rotation, so two processes never
 // rotate one generation twice.
@@ -153,8 +160,11 @@ func (r *rotatingFile) lockShared() (unlock func(), err error) {
 	if err != nil {
 		return nil, fmt.Errorf("opening log lock: %w", err)
 	}
-	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
+	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = lf.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errLogLockBusy
+		}
 		return nil, fmt.Errorf("locking the log: %w", err)
 	}
 	return func() { _ = lf.Close() }, nil // closing releases the lock
@@ -205,6 +215,7 @@ func (r *rotatingFile) follow() {
 	}
 	_ = r.f.Close()
 	r.f = f
+	r.retryAfter = 0 // a new generation: the old file's failure size means nothing
 	if info, err := f.Stat(); err == nil {
 		r.n = info.Size()
 	}
