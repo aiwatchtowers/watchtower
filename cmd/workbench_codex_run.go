@@ -80,6 +80,7 @@ func codexRunLog(dir string) func(string) {
 				f = nil
 				return
 			}
+			f.shared = true // other codex-run processes write the same file
 		}
 		_, _ = fmt.Fprintf(f, "%s codex-run %d: %s\n", time.Now().UTC().Format(time.RFC3339), os.Getpid(), line)
 	}

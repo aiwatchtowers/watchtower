@@ -39,6 +39,9 @@ type rotatingFile struct {
 	// onOpen, when set, is called with the live file after the first open
 	// and after each rotation (the detached daemon points its stderr at it).
 	onOpen func(*os.File)
+	// shared: other processes append to and rotate the same path, so each
+	// write first reopens it when the path no longer names the open file.
+	shared bool
 }
 
 // newRotatingFile opens path for appending and returns a writer that keeps it
@@ -104,6 +107,9 @@ func followStderr(f *os.File) {
 func (r *rotatingFile) Write(p []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.shared {
+		r.follow()
+	}
 
 	n, err := r.f.Write(p)
 	r.n += int64(n)
@@ -123,6 +129,32 @@ func (r *rotatingFile) Write(p []byte) (int, error) {
 		r.n = 0
 	}
 	return n, nil
+}
+
+// follow reopens the path when it no longer names the open file (another
+// process rotated it), so a line never lands in a renamed generation. The
+// size is then the new file's. A reopen that fails keeps the old handle.
+func (r *rotatingFile) follow() {
+	cur, err := r.f.Stat()
+	if err != nil {
+		return
+	}
+	if onDisk, err := os.Stat(r.path); err == nil && os.SameFile(cur, onDisk) {
+		r.n = onDisk.Size() // others append too: the size is the file's
+		return
+	}
+	f, err := os.OpenFile(r.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+	if r.onOpen != nil {
+		r.onOpen(f)
+	}
+	_ = r.f.Close()
+	r.f = f
+	if info, err := f.Stat(); err == nil {
+		r.n = info.Size()
+	}
 }
 
 // rotate renames the current generation aside and starts a fresh file.

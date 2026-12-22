@@ -158,7 +158,10 @@ func (r *relayRig) logged(logs chan string, want string) {
 // must name want (when set) and follow no refusal: a turn/start whose outcome
 // is not known is never refused. The gate logs a refusal before its
 // connection ends, so a refusal is always seen here.
-func (r *relayRig) gateEnded(logs chan string, want string) {
+func (r *relayRig) gateEnded(logs chan string, want string) { r.gateEndedLine(logs, want) }
+
+// gateEndedLine is gateEnded, returning the line.
+func (r *relayRig) gateEndedLine(logs chan string, want string) string {
 	r.t.Helper()
 	for {
 		select {
@@ -170,12 +173,25 @@ func (r *relayRig) gateEnded(logs chan string, want string) {
 				if want != "" && !strings.Contains(line, want) {
 					r.t.Fatalf("the host connection ended with %q, want %q", line, want)
 				}
-				return
+				return line
 			}
 		case <-r.limit:
 			r.t.Fatal("the gate never ended the host's connection")
 		}
 	}
+}
+
+// failConn is a connection whose writes fail once fail is set.
+type failConn struct {
+	net.Conn
+	fail atomic.Bool
+}
+
+func (c *failConn) Write(p []byte) (int, error) {
+	if c.fail.Load() {
+		return 0, syscall.EPIPE
+	}
+	return c.Conn.Write(p) //nolint:wrapcheck // a test double
 }
 
 // unanswered expects the host's connection to end with no message: a
@@ -244,13 +260,18 @@ func TestRelayGateFailures(t *testing.T) {
 		r.relay.fwd.Lock() // blocks until startTurn let go
 		defer r.relay.fwd.Unlock()
 	}
-	t.Run("the app-server's side is gone before the write", func(t *testing.T) {
+	// The write itself fails while the app-server's side stays up: the up
+	// pump's read keeps blocked, so the gate always reaches the write.
+	t.Run("the write of the turn/start fails", func(t *testing.T) {
 		logs := make(chan string, 16)
-		r, _, _, host, hostServer, _ := gateRig(t, gateLogs(logs))
-		_ = hostServer.CloseNow()
+		wrapped := make(chan *failConn, 4)
+		r, _, _, host, _, _ := gateRig(t, gateLogs(logs), func(o *RelayOptions) {
+			o.gateWrap = func(c net.Conn) net.Conn { fc := &failConn{Conn: c}; wrapped <- fc; return fc }
+		})
+		(<-wrapped).fail.Store(true) // the one connection of gateRig's host
 		send(t, host, websocket.MessageText, turn)
 		unanswered(t, host)
-		r.gateEnded(logs, "")
+		r.gateEnded(logs, "a turn/start to the app-server failed")
 		free(r)
 	})
 	t.Run("the app-server ends after the turn/start went out", func(t *testing.T) {
@@ -282,6 +303,50 @@ func TestRelayGateFailures(t *testing.T) {
 	})
 }
 
+// No text a peer chose reaches the log: a close reason is not in the line.
+func TestRelayGateLogsNoPeerText(t *testing.T) {
+	logs := make(chan string, 16)
+	r, _, _, host, hostServer, _ := gateRig(t, gateLogs(logs))
+	pass(t, host, hostServer, `{"id":2,"method":"turn/start","params":{"threadId":"A"}}`)
+	_ = hostServer.Close(websocket.StatusInternalError, "peer-chosen-reason")
+	unanswered(t, host)
+	line := r.gateEndedLine(logs, "")
+	if strings.Contains(line, "peer-chosen-reason") || !strings.Contains(line, "status 1011") {
+		t.Errorf("got %q, want the close status and no reason", line)
+	}
+}
+
+// A host that ends its connection after a delivered message is the normal
+// case: nothing is logged for it.
+func TestRelayGateLogsNothingForANormalClose(t *testing.T) {
+	logs := make(chan string, 16)
+	ended := make(chan struct{}, 4)
+	r, _, _, host, hostServer, _ := gateRig(t, gateLogs(logs), func(o *RelayOptions) {
+		o.gateEnds = func() { ended <- struct{}{} }
+	})
+	pass(t, host, hostServer, `{"id":2,"method":"turn/start","params":{"threadId":"A"}}`)
+	pass(t, hostServer, host, `{"id":2,"result":{"turn":{"id":"t1"}}}`)
+	_ = host.CloseNow()
+	select {
+	case <-ended:
+	case <-r.limit:
+		t.Fatal("the gate never ended the host's connection")
+	}
+	select {
+	case line := <-logs:
+		t.Errorf("a normal close logged %q", line)
+	default:
+	}
+}
+
+// closeSpy notes that its listener was closed.
+type closeSpy struct {
+	net.Listener
+	closed *atomic.Bool
+}
+
+func (l *closeSpy) Close() error { l.closed.Store(true); return l.Listener.Close() }
+
 func TestRelayGateAcceptFails(t *testing.T) {
 	emfile := &net.OpError{Op: "accept", Net: "unix", Err: os.NewSyscallError("accept", syscall.EMFILE)}
 	flaky := func(fail ...error) func(*RelayOptions) {
@@ -295,8 +360,21 @@ func TestRelayGateAcceptFails(t *testing.T) {
 	})
 	t.Run("any other failure closes the gate, logged", func(t *testing.T) {
 		logs := make(chan string, 16)
-		r, _, _, _, _, _ := gateRig(t, flaky(errors.New("broken")), gateLogs(logs))
+		var closed atomic.Bool
+		var closedAtLog atomic.Bool
+		r, _, _, _, _, _ := gateRig(t, flaky(errors.New("broken")), func(o *RelayOptions) {
+			o.Gate = &closeSpy{Listener: o.Gate, closed: &closed}
+			o.Log = func(line string) {
+				if strings.Contains(line, "accept failed") {
+					closedAtLog.Store(closed.Load())
+				}
+				logs <- line
+			}
+		})
 		r.logged(logs, "the gate closed: accept failed: broken")
+		if !closedAtLog.Load() {
+			t.Error("the gate logged its close before the listener was closed")
+		}
 		if _, err := os.Lstat(r.gate); !os.IsNotExist(err) {
 			t.Errorf("the gate's socket after its close = %v, want gone", err)
 		}

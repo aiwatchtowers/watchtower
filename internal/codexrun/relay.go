@@ -94,10 +94,12 @@ type RelayOptions struct {
 	// none.
 	Taken func(thread string)
 
-	remove     func(string) error // removes Native; nil is os.Remove
-	screenEnds func()             // runs just before the relay ends the screen's first connection
-	peer       func(net.Conn) int // the process that connected, 0 when unknown; nil is peerPid
-	laterEnds  func(id uint64)    // runs once a later screen connection ended
+	remove     func(string) error      // removes Native; nil is os.Remove
+	screenEnds func()                  // runs just before the relay ends the screen's first connection
+	peer       func(net.Conn) int      // the process that connected, 0 when unknown; nil is peerPid
+	laterEnds  func(id uint64)         // runs once a later screen connection ended
+	gateEnds   func()                  // runs once a host connection through the gate ended, after its log line
+	gateWrap   func(net.Conn) net.Conn // wraps the gate's connections to the app-server; nil is none
 }
 
 // Relay sits between the Codex screen and its app-server: it forwards every
@@ -123,7 +125,9 @@ type Relay struct {
 	ln     net.Listener
 	server string
 	client *http.Client
-	o      RelayOptions
+	// gateClient is client for the gate's own connections to the app-server.
+	gateClient *http.Client
+	o          RelayOptions
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -216,6 +220,17 @@ func NewRelay(ln net.Listener, server string, o RelayOptions) *Relay {
 		taken:   make(chan struct{}),
 		drained: make(chan struct{}),
 	}
+	r.gateClient = r.client
+	if o.gateWrap != nil {
+		r.gateClient = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			c, err := d.DialContext(ctx, "unix", server)
+			if err != nil {
+				return nil, err //nolint:wrapcheck // the dial's own error
+			}
+			return o.gateWrap(c), nil
+		}}}
+	}
 	r.link = server
 	if o.Gate != nil {
 		r.link = o.Gate.Addr().String()
@@ -276,6 +291,7 @@ func (r *Relay) Close() {
 	<-r.drained
 	r.gates.Wait()
 	r.client.CloseIdleConnections()
+	r.gateClient.CloseIdleConnections()
 	r.mu.Lock()
 	r.closed = true
 	if r.o.Native != "" {
@@ -387,7 +403,7 @@ func (r *Relay) serveConn(c net.Conn, ctx context.Context, handle func(http.Resp
 		ConnState: func(_ net.Conn, s http.ConnState) {
 			if s == http.StateClosed {
 				select {
-				case result <- errors.New("the screen's connection ended before it opened"):
+				case result <- errors.New("a connection ended before it opened"):
 				default:
 				}
 			}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -36,10 +37,10 @@ func (r *Relay) serveGate() {
 		c, err := r.o.Gate.Accept()
 		if err != nil {
 			if r.ctx.Err() != nil || !acceptAgain(err) {
-				if r.ctx.Err() == nil {
-					r.log("the gate closed: accept failed: %v", err)
-				}
 				_ = r.o.Gate.Close() // dials fail at once: the host pastes
+				if r.ctx.Err() == nil {
+					r.log("the gate closed: accept failed: %v", err) // after the close: a log line is a signal that it is done
+				}
 				return
 			}
 			pause = min(max(2*pause, relayAcceptRetry), relayAcceptRetryMax)
@@ -54,32 +55,59 @@ func (r *Relay) serveGate() {
 		r.gates.Add(1)
 		go func() {
 			defer r.gates.Done()
-			if err := r.serveConn(c, r.ctx, r.gateConn); err != nil && r.ctx.Err() == nil {
+			err := r.serveConn(c, r.ctx, r.gateConn)
+			if err != nil && r.ctx.Err() == nil {
 				r.log("a host connection through the gate ended: %v", err)
 			}
+			if r.o.gateEnds != nil {
+				r.o.gateEnds()
+			}
 		}()
+	}
+}
+
+// hostEnded is the end of the host's side of a gate connection: the host
+// closed it, which it does after each message it has delivered. Not a failure,
+// so it is not logged.
+type hostEnded struct{ error }
+
+// describeErr is err for codex-run.log: a fixed category or a close status,
+// never err's own text, which can carry a close reason a peer chose.
+func describeErr(err error) string {
+	switch status := websocket.CloseStatus(err); {
+	case status != -1:
+		return fmt.Sprintf("the peer closed the connection with status %d", int(status))
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timed out"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, io.EOF), errors.Is(err, net.ErrClosed), errors.Is(err, io.ErrClosedPipe):
+		return "the connection ended"
+	default:
+		return "a network error"
 	}
 }
 
 // gateConn connects one of the host's connections to the app-server and
 // pumps messages both ways until one side ends. The host's side carries
 // initialize, initialized and turn/start only; anything else goes nowhere.
+// The host's side ending is nil: only a failure is returned.
 func (r *Relay) gateConn(w http.ResponseWriter, req *http.Request) error {
 	dialCtx, cancel := context.WithTimeout(req.Context(), gateLimit)
 	stop := context.AfterFunc(r.ctx, cancel)
 	up, _, err := websocket.Dial(dialCtx, "ws://localhost/", &websocket.DialOptions{ //nolint:bodyclose // Dial closes the body itself
-		HTTPClient: r.client, CompressionMode: websocket.CompressionDisabled,
+		HTTPClient: r.gateClient, CompressionMode: websocket.CompressionDisabled,
 	})
 	stop()
 	cancel()
 	if err != nil {
 		http.Error(w, "the app-server did not answer", http.StatusBadGateway)
-		return fmt.Errorf("the app-server did not answer: %w", err)
+		return fmt.Errorf("the app-server did not answer: %s", describeErr(err))
 	}
 	defer func() { _ = up.CloseNow() }()
 	down, err := websocket.Accept(w, req, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
-		return fmt.Errorf("the host's connection did not open: %w", err)
+		return fmt.Errorf("the host's connection did not open: %s", describeErr(err))
 	}
 	defer func() { _ = down.CloseNow() }()
 	up.SetReadLimit(-1)
@@ -92,11 +120,12 @@ func (r *Relay) gateConn(w http.ResponseWriter, req *http.Request) error {
 		defer close(a.gone)
 		for {
 			typ, msg, err := up.Read(r.ctx)
-			if err == nil {
-				err = down.Write(r.ctx, typ, msg)
-			}
 			if err != nil {
-				ends <- err
+				ends <- fmt.Errorf("the app-server's side ended: %s", describeErr(err))
+				return
+			}
+			if err := down.Write(r.ctx, typ, msg); err != nil {
+				ends <- hostEnded{err}
 				return
 			}
 			a.answered(msg)
@@ -105,6 +134,9 @@ func (r *Relay) gateConn(w http.ResponseWriter, req *http.Request) error {
 	err = <-ends
 	_, _ = up.CloseNow(), down.CloseNow()
 	<-ends
+	if errors.As(err, new(hostEnded)) {
+		return nil
+	}
 	return err
 }
 
@@ -217,7 +249,7 @@ func (r *Relay) gatePump(down, up *websocket.Conn, a *gateAnswers) error {
 	for {
 		typ, msg, err := down.Read(r.ctx)
 		if err != nil {
-			return err
+			return hostEnded{err}
 		}
 		if typ != websocket.MessageText {
 			continue
@@ -250,23 +282,23 @@ func (r *Relay) gatePump(down, up *websocket.Conn, a *gateAnswers) error {
 		if !hasID {
 			continue // a notification: no answer
 		}
-		r.log("the gate refused a %s request: the screen does not show its thread", gateMethodName(m.method))
+		r.log("the gate refused %s request: the screen does not show its thread", gateMethodName(m.method))
 		out, _ := json.Marshal(map[string]any{"id": m.id, "error": map[string]any{
 			"code": gateRefused, "message": "not forwarded: the screen does not show this thread",
 		}})
 		if err := down.Write(r.ctx, websocket.MessageText, out); err != nil {
-			return err
+			return hostEnded{err}
 		}
 	}
 }
 
-// gateMethodName is method for the log: one of the host's own, or "other"
+// gateMethodName is method for the log: one of the host's own, or "another"
 // (no text a host's peer chose reaches the log).
 func gateMethodName(method string) string {
 	if method == "turn/start" {
-		return method
+		return "a turn/start"
 	}
-	return "other"
+	return "another"
 }
 
 // gateDeadline is a context of the relay's that ends after gateLimit on its
@@ -289,7 +321,10 @@ func (r *Relay) gateDeadline() (ctx context.Context, release func()) {
 func (r *Relay) forward(up *websocket.Conn, msg []byte) error {
 	ctx, release := r.gateDeadline()
 	defer release()
-	return up.Write(ctx, websocket.MessageText, msg)
+	if err := up.Write(ctx, websocket.MessageText, msg); err != nil {
+		return fmt.Errorf("a message to the app-server failed: %s", describeErr(err))
+	}
+	return nil
 }
 
 // startTurn writes the turn/start msg, request id, to the app-server when
@@ -309,7 +344,7 @@ func (r *Relay) startTurn(up *websocket.Conn, msg []byte, thread, id string, a *
 	ctx, release := r.gateDeadline()
 	defer release()
 	if err := up.Write(ctx, websocket.MessageText, msg); err != nil {
-		return true, fmt.Errorf("a turn/start to the app-server failed: %w", err)
+		return true, fmt.Errorf("a turn/start to the app-server failed: %s", describeErr(err))
 	}
 	select {
 	case <-got:

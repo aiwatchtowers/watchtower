@@ -223,3 +223,28 @@ func TestNewSyncLogWriter_NarrowsAnExistingWorkspace(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
 }
+
+// Two writers on one path (concurrent codex-run processes): once one rotated
+// it, the other's next line goes to the new file, not the renamed one.
+func TestRotatingFile_SharedFollowsAnotherWritersRotation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shared.log")
+	a, err := newRotatingFile(path, 32)
+	require.NoError(t, err)
+	defer func() { _ = a.Close() }()
+	b, err := newRotatingFile(path, 32)
+	require.NoError(t, err)
+	defer func() { _ = b.Close() }()
+	a.shared, b.shared = true, true
+
+	_, err = a.Write([]byte(strings.Repeat("a", 40) + "\n")) // past the cap: a rotates
+	require.NoError(t, err)
+	_, err = b.Write([]byte("from b\n"))
+	require.NoError(t, err)
+
+	cur, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "from b\n", string(cur), "b's line must land in the new file")
+	old, err := os.ReadFile(path + ".1")
+	require.NoError(t, err)
+	require.NotContains(t, string(old), "from b")
+}
