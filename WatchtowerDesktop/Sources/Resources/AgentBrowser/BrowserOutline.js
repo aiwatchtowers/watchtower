@@ -805,24 +805,11 @@ const cutTo = ([x, y, width, height], [left, top, clipWidth, clipHeight]) => {
   return [from, to, Math.min(x + width, left + clipWidth) - from, Math.min(y + height, top + clipHeight) - to];
 };
 
-// Whether the element or anything it is drawn inside, up to the main page, paints
-// outside its box: a filter (a blur, a shadow) or a reflection.
-const paintsOutside = element => {
-  for (let at = element, depth = 0; at; depth += 1) {
-    if (depth >= 4096) return true;
-    const style = getComputedStyle(at);
-    if (style.filter !== 'none' || (style.webkitBoxReflect || 'none') !== 'none') return true;
-    try { at = drawnParent(at, true); } catch { return true; }
-  }
-  return false;
-};
-
 // The visible part of every frame this world cannot enter, in this document's
 // viewport, through the frames it can, to any depth: what a screenshot paints grey.
 // A frame it can enter that holds one is painted whole when it, something around
 // it or its own page is drawn transformed, scaled, turned, zoomed or in
-// perspective: no arithmetic on turned pages. Null when a frame this world cannot
-// enter paints outside its box: then the whole view is grey.
+// perspective: no arithmetic on turned pages.
 const shutFrames = depth => {
   const view = [0, 0, innerWidth, innerHeight];
   if (depth >= 64) return [view];
@@ -833,7 +820,6 @@ const shutFrames = depth => {
     const whole = [box.left, box.top, box.width, box.height];
     const inner = enter(element);
     if (!inner) {
-      if (paintsOutside(element)) return null;
       found.push(whole);
       continue;
     }
@@ -841,81 +827,80 @@ const shutFrames = depth => {
     const page = get(element, 'contentDocument');
     const top = page && (get(page, 'body') || get(page, 'documentElement'));
     if (!top || isTurned(top, true)) {
-      if (paintsOutside(element)) return null;
       found.push(whole);
       continue;
     }
     const start = originOf(element);
-    const deeper = inner.shutFrames(depth + 1);
-    if (!deeper) return null;
-    for (const [x, y, width, height] of deeper) {
+    for (const [x, y, width, height] of inner.shutFrames(depth + 1)) {
       found.push(cutTo([x + start.x, y + start.y, width, height], whole));
     }
   }
   return found.map(rect => cutTo(rect, view)).filter(([, , width, height]) => width > 0 && height > 0);
 };
 
-// What changes the page since the first read, which two equal reads around a
-// picture may not show: a frame that moved and came back. Counts the changes to
-// elements, their attributes (style included) and children, in the document and
-// every shadow root this world finds, a scroll or a resize to another place or
-// size than at the last read, and the start and end of animations and transitions.
-// A CSS animation between its events, or a change in a closed shadow root this
-// world cannot see, does not count.
-const changed = { count: 0, roots: new WeakSet(), observer: null, at: '' };
-const placeNow = () => [scrollX, scrollY, innerWidth, innerHeight].join(',');
-const watchChanges = () => {
-  const note = () => { changed.count += 1; };
-  changed.observer = new MutationObserver(note);
-  changed.observer.observe(document, { subtree: true, childList: true, attributes: true });
-  const moved = event => {
-    const target = event.target;
-    if ((target === document || target === window) && placeNow() === changed.at) return;
-    note();
-  };
-  call(window, 'addEventListener', 'scroll', moved, true);
-  call(window, 'addEventListener', 'resize', moved, true);
-  for (const kind of ['animationstart', 'animationend', 'animationiteration', 'animationcancel',
-    'transitionrun', 'transitionstart', 'transitionend', 'transitioncancel']) {
-    call(window, 'addEventListener', kind, note, true);
-  }
+// The same for the main page, in the points of what is seen of it.
+const closedFrames = () => {
+  const seen = visualViewport;
+  return shutFrames(0).map(([x, y, width, height]) =>
+    [(x - seen.offsetLeft) * seen.scale, (y - seen.offsetTop) * seen.scale, width * seen.scale, height * seen.scale]);
 };
 
-// This document's mark of change, with those of every frame it can enter.
-const changes = depth => {
-  if (!changed.observer) watchChanges();
-  if (call(changed.observer, 'takeRecords').length) changed.count += 1;
-  changed.at = placeNow();
-  let roots = 0;
-  const inside = [];
+// While a picture is taken, the frames this world cannot enter are not drawn at
+// all: a filter, a reflection or a blur behind glass then has nothing of them to
+// spread. Each gets an inline `visibility: hidden !important`, with no transition
+// that would keep it visible for a while; what its own style said before is kept
+// here, with what was set, to be put back after the picture.
+const hideRules = [['transition', 'none'], ['visibility', 'hidden']];
+let hidden = [];
+let hiddenIn = [];
+
+// Hides them, here and in every frame this world can enter; false when one still
+// shows. Below 64 levels a frame is hidden whole.
+const hideShut = depth => {
+  showShut();
+  let isHeld = true;
   for (const element of elements(document)) {
-    const root = get(element, 'shadowRoot');
-    if (root) {
-      roots += 1;
-      if (!changed.roots.has(root)) {
-        changed.roots.add(root);
-        changed.observer.observe(root, { subtree: true, childList: true, attributes: true });
-      }
-    }
     if (!isFrame(element)) continue;
     const inner = enter(element);
-    inside.push(inner && depth < 64 ? inner.changes(depth + 1) : '-');
+    if (inner && depth < 64) {
+      hiddenIn.push(inner);
+      isHeld = inner.hideShut(depth + 1) && isHeld;
+      continue;
+    }
+    const style = get(element, 'style');
+    const saved = hideRules.map(([name, value]) => {
+      const before = [call(style, 'getPropertyValue', name), call(style, 'getPropertyPriority', name)];
+      call(style, 'setProperty', name, value, 'important');
+      return { name, before, set: call(style, 'getPropertyValue', name) };
+    });
+    hidden.push({ element, saved });
+    isHeld = isHeld && getComputedStyle(element).visibility === 'hidden';
   }
-  return `${id}:${changed.count}:${roots}:${changed.at}[${inside.join(',')}]`;
+  return isHeld;
 };
 
-// The same for the main page, in the points of what is seen of it, with the mark of
-// change. `whole`: the whole view is grey.
-const closedFrames = () => {
-  const mark = changes(0);
-  const frames = shutFrames(0);
-  const seen = visualViewport;
-  return {
-    changes: mark,
-    whole: !frames,
-    frames: (frames || []).map(([x, y, width, height]) =>
-      [(x - seen.offsetLeft) * seen.scale, (y - seen.offsetTop) * seen.scale, width * seen.scale, height * seen.scale]),
-  };
+// Puts back what the frames' own style said; false when one showed meanwhile, or
+// the page wrote its style since, which then stays as the page wrote it.
+const showShut = () => {
+  let isHeld = true;
+  for (const { element, saved } of hidden) {
+    isHeld = isHeld && getComputedStyle(element).visibility === 'hidden';
+    const style = get(element, 'style');
+    for (const { name, before: [value, priority], set } of saved) {
+      if (call(style, 'getPropertyValue', name) !== set || call(style, 'getPropertyPriority', name) !== 'important') {
+        isHeld = false;
+        continue;
+      }
+      if (value) call(style, 'setProperty', name, value, priority);
+      else call(style, 'removeProperty', name);
+    }
+  }
+  hidden = [];
+  for (const inner of hiddenIn) {
+    try { isHeld = inner.showShut() && isHeld; } catch { isHeld = false; }
+  }
+  hiddenIn = [];
+  return isHeld;
 };
 
 // The scripts of the agent that run. WebKit ends a call whose promise nothing
@@ -927,6 +912,6 @@ const release = running => { held.delete(running); };
 Object.defineProperty(globalThis, '__wt', {
   value: Object.freeze({
     ready: true, host: ownHost, parts, read, locate, aimAt, focus, keyTarget, holdsShut, listen, keys, caretToEnd, select, quiet, hold, release,
-    frameCount, shutFrames, closedFrames, changes
+    frameCount, shutFrames, closedFrames, hideShut, showShut
   })
 });

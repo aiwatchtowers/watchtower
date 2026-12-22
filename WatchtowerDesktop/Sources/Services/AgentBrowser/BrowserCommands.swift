@@ -1004,12 +1004,13 @@ final class BrowserCommands: BrowserCommandHandler {
 
     static let changedWhileTaken = Failure(.failed, "the page changed while the picture was taken: take it again")
 
-    /// Every frame the main document's script cannot enter is grey in the picture,
-    /// granted frames of another origin included; the whole view where one paints
-    /// outside its box. Its rectangles and the page's mark of change are read before
-    /// and after the picture; when they differ, or a frame is hidden where the world
-    /// of the scripts cannot see, no picture goes out. Nothing is written before all
-    /// of that has passed, so a call that fails leaves no file.
+    /// Every frame the main document's script cannot enter is hidden while the picture
+    /// is taken, and grey in it, granted frames of another origin included. Their
+    /// rectangles are read before and after the picture; when they differ, a frame
+    /// showed meanwhile, or one is hidden where the world of the scripts cannot see,
+    /// no picture goes out. The frames get their own style back on every way out, a
+    /// stopped browser's page aside, which is gone. Nothing is written before all of
+    /// that has passed, so a call that fails leaves no file.
     private func screenshot(_ run: BrowserRun, _ grant: LiveGrant) async throws -> Answer {
         try await page(run)
         let page = run.boundary.loads.committed
@@ -1017,27 +1018,12 @@ final class BrowserCommands: BrowserCommandHandler {
         let reader = BrowserPageReader(run: run)
         if try await reader.hasHiddenFrame() { throw Self.hidden }
         let viewport = view.bounds.size
-        let before = try await closedFrames(run, else: Self.noPage)
-        await beforeShot()
-        let image: NSImage
-        do {
-            guard let taken: NSImage = try await run.wait(nil, { done in
-                view.takeSnapshot(with: nil) { image, error in
-                    done(image.map { .success($0) } ?? .failure(error ?? Failure(.failed, "the page gave no picture")))
-                }
-            }) else { throw Failure(.failed, "the page gave no picture") }
-            image = taken
-        } catch {
-            if !(error is Failure) { try await run.pause(.milliseconds(200)) }
-            throw error
-        }
-        let after = try await closedFrames(run, else: Self.changedWhileTaken)
+        let (before, image, after) = try await pictureWithFramesHidden(run)
         if try await reader.hasHiddenFrame() { throw Self.hidden }
         try checkPage(run)
         guard run.boundary.loads.committed == page else { throw Failure(.failed, "the page changed meanwhile; take the screenshot again") }
         guard before == after, view.bounds.size == viewport else { throw Self.changedWhileTaken }
-        let grey = after.whole ? [CGRect(origin: .zero, size: viewport)] : after.rects
-        guard let painted = paint(image, grey, viewport),
+        guard let painted = paint(image, after, viewport),
               let picture = painted.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             throw Failure(.failed, "the page gave no picture")
         }
@@ -1047,23 +1033,56 @@ final class BrowserCommands: BrowserCommandHandler {
         return .fields(["path": .string(try await write(png, "shot", "png", grant, run))])
     }
 
-    /// What one read of the frames gave: the rectangles in the view's points, whether
-    /// the whole view is grey, and the page's mark of change.
-    private struct ClosedFrames: Equatable {
-        let rects: [CGRect]
-        let whole: Bool
-        let changes: String
+    /// The first read of the frames, the picture with them hidden, the second read.
+    /// The frames are shown again before it returns or throws.
+    private func pictureWithFramesHidden(_ run: BrowserRun) async throws -> ([CGRect], NSImage, [CGRect]) {
+        var isShown = true
+        do {
+            let before = try await closedFrames(run, else: Self.noPage)
+            isShown = false
+            let isHidden = try await run.script("if (globalThis.__wt?.ready !== true) return null; return __wt.hideShut(0)") as? Bool == true
+            await beforeShot()
+            let image = try await snapshot(run)
+            let after = try await closedFrames(run, else: Self.changedWhileTaken)
+            let isHeld = try await showFrames(run)
+            isShown = true
+            guard isHidden, isHeld else { throw Self.changedWhileTaken }
+            return (before, image, after)
+        } catch {
+            // Best effort: a stopped browser's page is gone, and the frames with it.
+            if !isShown { _ = try? await showFrames(run) }
+            throw error
+        }
     }
 
-    /// The frames of `__wt.closedFrames()`. A page that gives no answer, or one that
-    /// is not of that shape, gets no picture: `failure` says why.
-    private func closedFrames(_ run: BrowserRun, else failure: Failure) async throws -> ClosedFrames {
+    /// Gives the hidden frames their own style back; false when one showed meanwhile.
+    private func showFrames(_ run: BrowserRun) async throws -> Bool {
+        try await run.script("if (globalThis.__wt?.ready !== true) return null; return __wt.showShut()") as? Bool == true
+    }
+
+    private func snapshot(_ run: BrowserRun) async throws -> NSImage {
+        let view = run.instance.webView
+        do {
+            guard let taken: NSImage = try await run.wait(nil, { done in
+                view.takeSnapshot(with: nil) { image, error in
+                    done(image.map { .success($0) } ?? .failure(error ?? Failure(.failed, "the page gave no picture")))
+                }
+            }) else { throw Failure(.failed, "the page gave no picture") }
+            return taken
+        } catch {
+            if !(error is Failure) { try await run.pause(.milliseconds(200)) }
+            throw error
+        }
+    }
+
+    /// The frames of `__wt.closedFrames()`, in the view's points. A page that gives no
+    /// answer, or one that is no list of rectangles, gets no picture: `failure` says why.
+    private func closedFrames(_ run: BrowserRun, else failure: Failure) async throws -> [CGRect] {
         let found = frameReply(try await run.script("if (globalThis.__wt?.ready !== true) return null; return __wt.closedFrames()"))
-        guard let reply = found as? [String: Any], let list = reply["frames"] as? [Any],
-              let whole = reply["whole"] as? Bool, let changes = reply["changes"] as? String else { throw failure }
+        guard let list = found as? [Any] else { throw failure }
         let view = run.instance.webView
         let scale = view.pageZoom * view.magnification
-        let rects = try list.map { item in
+        return try list.map { item in
             guard let rect = item as? [Any], rect.count == 4 else { throw failure }
             let values = try rect.map { value in
                 guard let number = value as? NSNumber, number.doubleValue.isFinite else { throw failure }
@@ -1071,6 +1090,5 @@ final class BrowserCommands: BrowserCommandHandler {
             }
             return CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
         }
-        return ClosedFrames(rects: rects, whole: whole, changes: changes)
     }
 }
