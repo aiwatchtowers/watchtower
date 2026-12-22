@@ -2,7 +2,7 @@
 
 **Target:** #3483 · **Date:** 2026-12-22 · **Status:** draft for review
 **Design:** [docs/design/mockups/mac-dictation/design.md](../../design/mockups/mac-dictation/design.md) (approved in
-ask #2944; its section "Added after the first approval" is a new round and needs its own approval)
+ask #2944, the added screens in ask #2955)
 
 ## Problem
 
@@ -24,7 +24,12 @@ never set it up. The app must drop its own dictation and offer macOS dictation w
 - D7 — AI cleanup (`dictate clean`, prompt `dictation.clean`) is removed. Source: ask #2944.
 - D8 — Meeting recording and transcription do not change for the user. Source: ask #2944.
 
-Proposals of this spec, open for the owner in this review:
+- D9 — The added screens: the "Turn on Dictation" popover, the mic outside a full field, the strip under the two web
+  editors (if dictation types there), empty meeting notes as a text field, the question before Generate replaces notes,
+  and a second click that does not stop dictation. Source: ask #2955. It settles P1, P2 and P7 and the look of P6; they
+  stay below for their reasons.
+
+Proposals of this spec, open for the owner in this review (P3, P4, P5 and the HTML artifacts part of P6):
 
 - P1 — A click only starts dictation; a second click does not stop it. **This differs from the approved mockup**, where
   the second click stopped it and a "macOS is listening" bubble showed. Reason: the app has no public way to know
