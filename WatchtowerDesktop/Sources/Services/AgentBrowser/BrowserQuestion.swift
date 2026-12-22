@@ -47,9 +47,11 @@ final class BrowserQuestion: Identifiable {
         self.host = host
         self.grantID = grantID
         self.onAnswer = onAnswer
-        isOver = Self.over(after: BrowserWire.evalWait, on: clock)
-        timer = Task { [weak self, clock] in
-            guard (try? await clock.sleep(for: BrowserWire.evalWait)) != nil, !Task.isCancelled else { return }
+        // One deadline, from the opening, for the timer and for a late Run once.
+        let end = Self.deadline(after: BrowserWire.evalWait, on: clock)
+        isOver = end.isOver
+        timer = Task { [weak self] in
+            guard (try? await end.sleep()) != nil, !Task.isCancelled else { return }
             self?.give(.doNotRun)
         }
     }
@@ -68,9 +70,12 @@ final class BrowserQuestion: Identifiable {
         waiting.forEach { $0.resume(returning: answer) }
     }
 
-    private static func over<C: Clock<Duration>>(after wait: Duration, on clock: C) -> () -> Bool {
+    /// `wait` from now on `clock`: whether it is over, and a sleep until then.
+    private static func deadline<C: Clock<Duration>>(
+        after wait: Duration, on clock: C
+    ) -> (isOver: () -> Bool, sleep: () async throws -> Void) {
         let end = clock.now.advanced(by: wait)
-        return { clock.now >= end }
+        return ({ clock.now >= end }, { try await clock.sleep(until: end, tolerance: nil) })
     }
 
     /// The answer once there is one. A cancelled caller withdraws the question.

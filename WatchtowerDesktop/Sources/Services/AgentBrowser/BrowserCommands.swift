@@ -840,6 +840,7 @@ final class BrowserCommands: BrowserCommandHandler {
         await beforeScript()
         try script.approved(run)
         // What it leaves behind in the document may move the page later.
+        let ranBefore = run.boundary.scriptRan
         script.hasBegun = true
         run.beginScript()
         let trimmed = js.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ";")))
@@ -849,9 +850,14 @@ final class BrowserCommands: BrowserCommandHandler {
         } catch let error as WKError where Self.message(error)?.hasPrefix("SyntaxError") ?? false {
             // Every error of the script itself is caught inside, so it did not parse,
             // and nothing of it ran. WebKit has other exceptions, after which it did.
-            // The try before did not parse, so nothing of it ran; the page may have changed since.
+            // Its mark goes; the body is marked only once it is sent. The page may have
+            // changed since, so the owner's Run once is checked again.
+            run.scriptDidNotRun(ranBefore: ranBefore)
+            script.hasBegun = false
             await beforeScript()
             try script.approved(run)
+            script.hasBegun = true
+            run.beginScript()
             do {
                 value = try await run.script(Self.evalBody("{\n\(js)\n}"))
             } catch let error as WKError where error.code == .javaScriptExceptionOccurred {

@@ -195,6 +195,20 @@ final class BrowserQuestionTests: XCTestCase {
         try await assertNothingRan(browser)
     }
 
+    /// One deadline: a timer whose task starts late still ends the question when the
+    /// 90 seconds from its opening are over, the same moment Run once turns into no.
+    func testLateTimerEndsTheQuestionAtTheDeadline() async throws {
+        let clock = TowerTestClock()
+        let question = BrowserQuestion(script: "1", host: BoundaryFixture.allowed, grantID: 1, clock: clock)
+        // No suspension since the question opened: its timer has not started yet.
+        clock.advance(by: .seconds(30))
+        await eventually("the timer waits") { clock.sleeperCount == 1 }
+        clock.advance(by: .seconds(59))
+        XCTAssertNil(question.given, "open at 89 s")
+        clock.advance(by: .seconds(1))
+        await eventually("no answer is no at 90 s") { question.given == .doNotRun }
+    }
+
     // MARK: - What withdraws it
 
     /// F10.
@@ -339,6 +353,8 @@ final class BrowserQuestionTests: XCTestCase {
             let (name, js, at, refusal, change) = (item.name, item.js, item.at, item.refusal, item.change)
             let browser = try await fixture([BoundaryFixture.allowed, BoundaryFixture.other])
             var sends = 0
+            // The hook holds the browser, which holds the hook.
+            defer { browser.host.commands.beforeScript = {} }
             browser.host.commands.beforeScript = {
                 sends += 1
                 guard sends == at else { return }
@@ -349,6 +365,35 @@ final class BrowserQuestionTests: XCTestCase {
             let answer = try await asked.answer()
             XCTAssertEqual(answer.error, refusal, "\(name): \(answer.line)")
             XCTAssertEqual(sends, at, name)
+            try await assertNothingRan(browser)
+        }
+    }
+
+    /// A function body is first tried as an expression; when that does not parse,
+    /// nothing of it ran. A send of the body that is then refused leaves the mark
+    /// of an earlier script as it was: a later sign-in does not end the page for it.
+    func testRefusedSecondTryKeepsTheMarkOfScripts() async throws {
+        for ranBefore in [false, true] {
+            let browser = try await fixture()
+            if ranBefore {
+                let first = try await asking(browser, "1")
+                first.question.give(.runOnce)
+                let answer = try await first.answer()
+                XCTAssertNil(answer.error, answer.line)
+            }
+            let boundary = try browser.boundary
+            XCTAssertEqual(boundary.scriptRan, ranBefore)
+            var sends = 0
+            defer { browser.host.commands.beforeScript = {} }
+            browser.host.commands.beforeScript = { [weak browser] in
+                sends += 1
+                if sends == 2 { browser?.instance.wheel.takeOver() }
+            }
+            let asked = try await asking(browser)
+            asked.question.give(.runOnce)
+            let answer = try await asked.answer()
+            XCTAssertEqual(answer.error, Self.ownersWheel, "ran before: \(ranBefore): \(answer.line)")
+            XCTAssertEqual(boundary.scriptRan, ranBefore, "ran before: \(ranBefore)")
             try await assertNothingRan(browser)
         }
     }
