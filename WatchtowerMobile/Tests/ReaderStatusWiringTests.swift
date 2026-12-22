@@ -69,6 +69,32 @@ final class ReaderStatusWiringTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(try bed.keys.hubLink(hubID)).hasEphemeralState, "no key erased before the hub's word")
     }
 
+    /// The relay account deletion moved this row to iCloud while no session ran (#3349, C4): its next session lists
+    /// the relay actions with no echo as Not delivered before anything flushes, and the row's mark goes. None of them
+    /// goes out over iCloud unasked.
+    func testADeletionsMoveWithNoSessionListsTheRelayActionsAtTheNextOpen() async throws {
+        let bed = try await Bed.make(self, on: .relay)
+        let session = try await bed.orderedSession()
+        try await bed.sendTwoActions(session)
+
+        // The deletion's pass, with this session counted as not running.
+        let pass = RelayDeletionLinks(linking: bed.root.linking) { [] }
+        let saved = await pass.lapseICloudMacs(reason: RelayAccountDeletion.deletedReason)
+        XCTAssertTrue(saved)
+        XCTAssertEqual(try bed.row()?.link.transport, .cloudKit)
+        XCTAssertEqual(try bed.row()?.link.relayActionsOwed, true)
+
+        try await bed.relaunch(self)
+        let next = try bed.session()
+        await next.waitForBoot()
+
+        let listed = try Bed.rows(next, .undelivered)
+        XCTAssertEqual(listed.count, 2, "both relay actions listed")
+        XCTAssertEqual(Set(listed.map(\.undeliveredReason)), [.refused])
+        XCTAssertEqual(try bed.row()?.link.relayActionsOwed, false, "the mark goes once listed")
+        XCTAssertEqual(try bed.row()?.link.transport, .cloudKit)
+    }
+
     /// F29c: the slot comes back before the hub acted: the keybox sealed to the offer still opens and merges.
     func testSlotLostThenSlotBackBeforeTheHubActsKeepsTheLink() async throws {
         let bed = try await Bed.make(self, on: .relay, hubTransports: ["relay"])

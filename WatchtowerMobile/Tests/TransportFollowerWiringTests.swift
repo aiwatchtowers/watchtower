@@ -547,7 +547,7 @@ final class Bed {
         // As the app builds it: no new relay key unasked once the account was deleted here (#3349).
         let shared = SharedRelaySession(
             config: RelayConfig.parse(fake.origin),
-            deletedHere: { defaults.bool(forKey: RelayAccountDeletion.accountDeletedKey) },
+            deletedHere: { RelayAccountDeletion.wipedHere(defaults) },
             parts: { parts }
         )
         let phone = try XCTUnwrap(try shared.session()).client

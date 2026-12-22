@@ -901,6 +901,8 @@ final class HubSession {
 
     /// Demo seed or engine start: everything before the first fetch.
     private func startTransport() async {
+        // Before anything flushes: relay actions a deletion's move left owed are listed as Not delivered (#3349).
+        await listRelayActionsOwed()
         // Before any fetch: the feed's `resend_from` needs both ids (with the device id the init set), or it
         // throws and the feed keeps its token, stalling every later action.
         await outbox.setHubID(hubID)

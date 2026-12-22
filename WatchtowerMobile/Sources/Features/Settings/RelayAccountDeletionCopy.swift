@@ -15,10 +15,15 @@ enum RelayAccountDeletionCopy {
     static let refused = "Relay didn't confirm the deletion."
     static let deleted = "Relay account deleted."
     static let stillActive = "Your Apple subscription is still active."
-    /// The wipe of an identity that never signs again (no call could delete the account), in place of `deleted`.
-    static let reset = "Relay was reset on this iPhone, and the account ends with the subscription."
+    /// The wipe of an identity that never signs again (no call could delete the account), in place of `deleted`. The
+    /// relay erases the account's data 7 days after the subscription ends; the account record stays (I2).
+    static let reset = "Relay was reset on this iPhone. Its Relay data is erased 7 days after the subscription ends — "
+        + "cancel it in Apple's subscriptions."
     /// A Mac's route line after the wipe moved it off the relay (D4), where a lapse says "your subscription ended".
     static let routeDeleted = "your Relay account was deleted"
+    /// A Mac's route line after a reset's wipe moved it off the relay (`RelayAccountDeletion.resetReason`): nothing was
+    /// deleted, so it never says so (I1).
+    static let routeReset = "Relay was reset on this iPhone"
 
     private static let erases = "Relay erases your account, this iPhone's keys and its push token."
     private static let expires = "Data still waiting for your towers expires within 14 days, backup copies within 35 days."

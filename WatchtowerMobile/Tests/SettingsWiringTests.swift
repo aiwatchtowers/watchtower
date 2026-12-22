@@ -1598,6 +1598,78 @@ final class SettingsWiringTests: XCTestCase {
         }, "the Deleted card under the unopened Macs: \(labels)")
     }
 
+    /// The unopened list over a real deletion (C8): the Deleted card seen there ends once the list itself leaves the
+    /// screen, as on Towers. No override: the card is the environment's.
+    func testLeavingTheUnopenedListEndsTheDeletedCardSeenThere() async throws {
+        HostedStack.setAccessibilityAutomation(true)
+        defer { HostedStack.setAccessibilityAutomation(false) }
+        let bed = AccountBed()
+        bed.boundToOrigin = true
+        try await bed.register()
+        let deletion = bed.makeDeletion(towers: FakeDeletionTowers([]))
+        await deletion.start()
+        XCTAssertEqual(deletion.state, .deleted(untold: []))
+        let defaults = try makeDefaults()
+        let env = AppEnvironment(backend: .inMemoryDemo, defaults: defaults, relay: bed.relay)
+        env.relayAccount = bed.makeCenter()
+        env.relayDeletion = deletion
+        let root = try AppRoot.demo(env, defaults: defaults)
+        // The root swaps the unopened list for another screen (a Mac opened), as `AppRoot`'s content does.
+        let shown = UnopenedListShown()
+        let host = HostedStack(UnopenedListSwap(shown: shown), env: root.env, linking: root.linking)
+        defer { host.close() }
+        var labels: [String] = []
+        XCTAssertTrue(host.pump {
+            labels = HostedStack.accessibilityLabels(in: host.window)
+            return labels.contains { $0.contains(RelayAccountDeletionCopy.deleted) } && deletion.deletedSeen
+        }, "the Deleted card seen: \(labels)")
+        XCTAssertEqual(deletion.state, .deleted(untold: []), "still on screen: the message stays")
+
+        shown.on = false
+        XCTAssertTrue(host.pump { deletion.state == .idle }, "the list left: the message ends")
+    }
+
+    /// The unopened list with no relay key and no deletion running shows no Relay card (Welcome's rule, M4): no
+    /// override, the card is the environment's. Once a key exists the card is there, and adds more than its row.
+    func testTheUnopenedListShowsNoCardWithNoKeyAndNoDeletion() async throws {
+        HostedStack.setAccessibilityAutomation(true)
+        defer { HostedStack.setAccessibilityAutomation(false) }
+        let bed = AccountBed()
+        bed.boundToOrigin = true
+        let deletion = bed.makeDeletion(towers: FakeDeletionTowers([]))
+        let defaults = try makeDefaults()
+        let env = AppEnvironment(backend: .inMemoryDemo, defaults: defaults, relay: bed.relay)
+        env.relayAccount = bed.makeCenter()
+        env.relayDeletion = deletion
+        let root = try AppRoot.demo(env, defaults: defaults)
+        XCTAssertFalse(try bed.relay.hasIdentity())
+        XCTAssertEqual(deletion.state, .idle)
+
+        func labels() -> [String] {
+            let host = HostedStack(UnopenedMacsView {}, env: root.env, linking: root.linking)
+            defer { host.close() }
+            var labels: [String] = []
+            _ = host.pump {
+                labels = HostedStack.accessibilityLabels(in: host.window)
+                return labels.contains("Try Again") && (labels.contains { $0.contains(RelayAccountDeletionCopy.deleteRow) }
+                    || (try? bed.relay.hasIdentity()) != true)
+            }
+            return labels
+        }
+        let without = labels()
+        XCTAssertTrue(without.contains("Try Again"), "the list is on screen: \(without)")
+        XCTAssertFalse(without.contains { $0.contains(RelayAccountDeletionCopy.deleteRow) })
+
+        try await bed.register()
+        let with = labels()
+        let card = Set(with).subtracting(without)
+        XCTAssertTrue(card.contains { $0.contains(RelayAccountDeletionCopy.deleteRow) }, "the card with a key: \(with)")
+        XCTAssertTrue(
+            card.contains { !$0.contains(RelayAccountDeletionCopy.deleteRow) },
+            "with no key the whole card was missing, not only its row: \(card)"
+        )
+    }
+
     /// The Towers card over the real deletion: the row while the phone holds a key and only a confirmation behind it,
     /// Waiting with **Try Again** on no answer, the press running the deletion again, then the free card with no row and
     /// **Manage Subscription** while StoreKit still reports a subscription.
@@ -1708,6 +1780,25 @@ final class SettingsWiringTests: XCTestCase {
         XCTAssertEqual(center.phase, .free(ended: true))
         link.switchedBy = TransportFollowerPolicy.lapseReason
         XCTAssertEqual(line(), "iCloud · your subscription ended")
+    }
+}
+
+/// Whether `UnopenedListSwap` shows the unopened list.
+@MainActor @Observable
+private final class UnopenedListShown {
+    var on = true
+}
+
+/// The unopened list, or another screen in its place once `shown` turns off.
+private struct UnopenedListSwap: View {
+    let shown: UnopenedListShown
+
+    var body: some View {
+        if shown.on {
+            UnopenedMacsView {}
+        } else {
+            Text("Another screen")
+        }
     }
 }
 

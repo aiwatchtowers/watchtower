@@ -31,8 +31,10 @@ struct RelayDeletionMac: Equatable, Sendable {
     /// farewell's read pause (the removal kept first), then `remove_slot`, kept on failure.
     func unlink(_ mac: RelayDeletionMac, freeSlot: Bool) async
     /// Every Mac on the relay over an iCloud route goes back to iCloud: `lapseRelay` asks the Mac, and the saved route
-    /// moves to iCloud at once (`relaySlotLostByDeletion`), its write naming the deletion.
-    func lapseICloudMacs() async
+    /// moves to iCloud at once (`relaySlotLostByDeletion`), its write naming `reason` (`deletedReason`, or `resetReason`
+    /// for a reset). The iCloud account is the one the wipe's last `split` read. false when a move with no session to
+    /// make it was not saved: the wipe stays owed (C6).
+    func lapseICloudMacs(reason: String) async -> Bool
     /// The confirmed Relay links still finishing (`LinkStore.promoted`) stop and go, with no farewell and no slot
     /// freed: nothing resumes them into a new account.
     func dropLinksInProgress() async
@@ -54,7 +56,8 @@ final class RelayAccountDeletion {
     enum State: Equatable {
         case idle, deleting, waiting, notStarted
         /// The account is gone; `untold` names the Macs that were not told (Mac display names). `reset`: only this
-        /// iPhone's side went (an identity that never signs again); the relay's account ends with the subscription.
+        /// iPhone's side went (an identity that never signs again); the relay erases the account's data 7 days after
+        /// the subscription ends, and its account record stays.
         case deleted(untold: [String], reset: Bool = false)
         /// The relay refused, or did not confirm; `unlinked` names the told Macs this unlinked.
         case refused(unlinked: [String])
@@ -66,21 +69,35 @@ final class RelayAccountDeletion {
     static let untoldKey = "relay.deletedUntold"
     /// The Deleted card's `reset`, written and cleared with `untoldKey`.
     static let resetKey = "relay.deletionReset"
-    /// Set by the wipe; cleared by the first paying answer of a later account (`RelayAccountCenter`). Read off the main
-    /// actor too: the relay session makes no new key unasked while it is set (`SharedRelaySession`).
+    /// Set by the wipe after the relay confirmed the deletion; cleared by the first paying answer of a later account
+    /// (`RelayAccountCenter`). Read off the main actor too: the relay session makes no new key unasked while it is set
+    /// (`SharedRelaySession`, `wipedHere`).
     nonisolated static let accountDeletedKey = "relay.accountDeleted"
+    /// Set by a reset's wipe (`dropCorruptIdentity`) in place of `accountDeletedKey`: no relay confirmed anything, so
+    /// nothing says the account was deleted, but no new key is made unasked either. Cleared with `accountDeletedKey`.
+    nonisolated static let accountResetKey = "relay.accountReset"
     /// The wipe's time, written and cleared with `accountDeletedKey`: a Mac's lapse move at or after it answers the
     /// deletion (`MacsModel.movedByDeletion`).
     static let accountDeletedAtKey = "relay.accountDeletedAt"
     /// The `switchedBy` the wipe stamps on each tower it moves off the relay, with the wipe's time (D4): the route line
     /// says the account was deleted for that tower only. A later move (the Mac's own, another phone's) replaces it.
     nonisolated static let deletedReason = "relay-account-deleted"
+    /// The `switchedBy` a reset's wipe stamps in place of `deletedReason`: the route line says Relay was reset on this
+    /// iPhone, never that the account was deleted.
+    nonisolated static let resetReason = "relay-reset"
     /// The origin of the relay that confirmed the deletion while its marker could not be read (a locked Keychain): the
     /// next `resume()` on that relay wipes, marker or not, with no new call. A build on another relay drops it and wipes
     /// nothing, as with the marker's origin. Cleared by the wipe.
-    static let wipeOwedKey = "relay.deletionWipeOwed"
+    /// While it names the relay this build talks to, nothing registers there (`SharedRelaySession.owesWipe`), so no
+    /// Buy or Restore makes a key the owed wipe would then erase (C2).
+    nonisolated static let wipeOwedKey = "relay.deletionWipeOwed"
     /// Set by a Refused; cleared by the probe's answer or a wipe.
     static let refusedKey = "relay.deletionRefused"
+    /// Whether the account was wiped here (deleted or reset) and no later account paid: no new key unasked.
+    nonisolated static func wipedHere(_ defaults: UserDefaults) -> Bool {
+        defaults.bool(forKey: accountDeletedKey) || defaults.bool(forKey: accountResetKey)
+    }
+
     /// The relay forgets a deleted phone after this long: `UNAUTHENTICATED` on an older marker means deleted.
     static let tombstoneLifetime: TimeInterval = 35 * 86_400
 
@@ -249,7 +266,9 @@ final class RelayAccountDeletion {
                 try link.setDeletionMarker(marker)
             }
         } catch KeyStoreError.corrupt {
-            await rewriteCorruptMarker()
+            // The Macs the owner just confirmed are the ones this deletion tells, as with a readable marker (M2); Try
+            // Again confirmed none.
+            await rewriteCorruptMarker(confirmed: confirmed ?? [])
             return
         } catch {
             Self.logger.error("relay deletion not started: the marker was not saved")
@@ -267,7 +286,7 @@ final class RelayAccountDeletion {
             if owesWipeHere {
                 await wipe(marker: nil)
             } else {
-                await rewriteCorruptMarker()
+                await rewriteCorruptMarker(confirmed: [])
             }
             return
         } catch {
@@ -300,7 +319,8 @@ final class RelayAccountDeletion {
     }
 
     /// False when the marker ended here: another relay's (dropped, nothing sent) or one whose key is gone (the relay
-    /// had confirmed: the wipe finishes with no call, before anything makes a new key).
+    /// had confirmed, or the key was a reset's: the wipe finishes with no call, before anything makes a new key, as the
+    /// wipe it finishes began: a reset's flag is written before the key goes, M1).
     private func keepsMarker(_ marker: RelayDeletionMarker) async -> Bool {
         guard marker.origin == link.origin else {
             Self.logger.notice("relay deletion marker of another relay: dropped")
@@ -314,7 +334,7 @@ final class RelayAccountDeletion {
         }
         do {
             guard try link.hasIdentity() else {
-                await wipe(marker: marker)
+                await wipe(marker: marker, reset: defaults.bool(forKey: Self.resetKey))
                 return false
             }
         } catch KeyStoreError.corrupt {
@@ -328,23 +348,24 @@ final class RelayAccountDeletion {
     }
 
     /// A `relay_auth` key or account id that does not parse never signs again: the local wipe, on the marker's told
-    /// list. The relay's account is not deleted; it ends with the subscription (`reset`).
+    /// list. The relay's account is not deleted: its data goes 7 days after the subscription ends (`reset`).
     private func dropCorruptIdentity(_ marker: RelayDeletionMarker) async {
         Self.logger.error("relay identity unreadable for good: wiped locally")
         await wipe(marker: marker, reset: true)
     }
 
     /// A marker that does not parse names no Macs and no relay, while the key may still sign: it is written again as
-    /// a fresh marker on this relay with no Macs told or confirmed, and the call goes with the kept key. Only the
-    /// relay's answer wipes; no answer keeps the key. A marker not written again starts nothing.
-    private func rewriteCorruptMarker() async {
+    /// a fresh marker on this relay with no Macs told and the press's `confirmed`, as a new one would get (none on a
+    /// resume or Try Again: nobody confirmed anything), and the call goes with the kept key. Only the relay's answer wipes; no
+    /// answer keeps the key. A marker not written again starts nothing.
+    private func rewriteCorruptMarker(confirmed: [String]) async {
         Self.logger.error("relay deletion marker unreadable: written again with no Macs")
         state = .deleting
         guard let origin = link.origin else {
             state = .notStarted
             return
         }
-        let marker = RelayDeletionMarker(pressedAt: now(), origin: origin, toldMacs: [], confirmedUnlinked: [])
+        let marker = RelayDeletionMarker(pressedAt: now(), origin: origin, toldMacs: [], confirmedUnlinked: confirmed)
         do {
             try link.setDeletionMarker(marker)
         } catch {
@@ -563,7 +584,10 @@ final class RelayAccountDeletion {
     /// G3), the paying flags go, the kept farewells and slot removals go, and the session and the identity (the marker
     /// last). A Keychain error there keeps the marker: the next foreground finishes it. With no marker the relay's
     /// word is kept instead (`wipeOwedKey`, before the cleanup, cleared once it is done). `reset`: no relay confirmed it
-    /// (`dropCorruptIdentity`).
+    /// (`dropCorruptIdentity`): `accountResetKey` and `resetReason` in place of the deletion's flag and stamp, so nothing
+    /// says the account was deleted (I1). A tower move with no session that was not saved stops the wipe before the
+    /// identity goes: the marker stays (and a confirmed deletion's wipe is owed, so the resume makes no call), and the
+    /// resume moves it again (C6).
     private func wipe(marker: RelayDeletionMarker?, reset: Bool = false) async {
         center?.accountWipeBegan()
         if marker == nil, let origin = link.origin { defaults.set(origin, forKey: Self.wipeOwedKey) }
@@ -587,18 +611,29 @@ final class RelayAccountDeletion {
         }
         defaults.set(names, forKey: Self.untoldKey)
         defaults.set(reset, forKey: Self.resetKey)
-        let at = marker?.pressedAt ?? now()
-        defaults.set(at, forKey: Self.accountDeletedAtKey)
-        defaults.set(true, forKey: Self.accountDeletedKey)
+        if reset {
+            defaults.set(true, forKey: Self.accountResetKey)
+        } else {
+            let at = marker?.pressedAt ?? now()
+            defaults.set(at, forKey: Self.accountDeletedAtKey)
+            defaults.set(true, forKey: Self.accountDeletedKey)
+        }
         for mac in macs {
             await towers.unlink(mac, freeSlot: false)
         }
-        await towers.lapseICloudMacs()
+        let moved = await towers.lapseICloudMacs(reason: reset ? Self.resetReason : Self.deletedReason)
         defaults.removeObject(forKey: RelayAccountCenter.wasPayingKey)
         defaults.set(false, forKey: RelayAccountCenter.holdsSubscriptionKey)
         defaults.removeObject(forKey: Self.refusedKey)
         await towers.dropLinksInProgress()
         towers.dropPending()
+        guard moved else {
+            Self.logger.error("relay deletion: a tower's move to iCloud not saved, the wipe kept for the next foreground")
+            if !reset, let origin = link.origin { defaults.set(origin, forKey: Self.wipeOwedKey) }
+            center?.accountWipeStopped()
+            state = .waiting
+            return
+        }
         do {
             try link.wipe()
         } catch {

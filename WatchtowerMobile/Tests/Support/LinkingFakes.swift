@@ -101,8 +101,12 @@ final class FakeLinkAccess: LinkAccess {
         return status
     }
 
+    /// Runs inside `identity`, before it answers: what happens while the account is read.
+    var onIdentity: (@MainActor () -> Void)?
+
     func identity() async throws -> String {
         accountAsks += 1
+        onIdentity?()
         if let identityError { throw identityError }
         return userRecordNameValue
     }
@@ -727,7 +731,11 @@ final class FakeLinkHost: LinkHost {
         }
     }
 
+    /// While set, every route write fails (`persistRoute` answers false and writes nothing).
+    var routeWritesFail = false
+
     func persistRoute(_ link: LinkRecord) -> Bool {
+        guard !routeWritesFail else { return false }
         guard let index = rows.firstIndex(where: { $0.hubID == link.hubID }) else { return false }
         rows[index].link = link
         return true

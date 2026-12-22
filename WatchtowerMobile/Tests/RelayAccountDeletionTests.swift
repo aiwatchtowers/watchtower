@@ -84,12 +84,19 @@ final class FakeDeletionTowers: RelayDeletionTowers {
         lapseWaiter = nil
     }
 
-    func lapseICloudMacs() async {
+    /// The `reason` each lapse got (`deletedReason`, `resetReason`).
+    private(set) var lapseReasons: [String] = []
+    /// While set, every lapse answers that a move was not saved (C6).
+    var moveFails = false
+
+    func lapseICloudMacs(reason: String) async -> Bool {
         lapses += 1
+        lapseReasons.append(reason)
         if parksLapse {
             lapseParked = true
             await withCheckedContinuation { lapseWaiter = $0 }
         }
+        return !moveFails
     }
 
     func dropLinksInProgress() async {
@@ -715,7 +722,8 @@ final class RelayAccountDeletionTests: XCTestCase {
         bed.fake.failNext("deleteAccount", with: .forbidden)
         let deletion = bed.makeDeletion(towers: towers)
         await deletion.start()
-        XCTAssertEqual(deletion.state, .refused(unlinked: []))
+        // The press's confirmed Macs were told (M2), so Refused unlinks them as with a readable marker.
+        XCTAssertEqual(deletion.state, .refused(unlinked: ["Work Mac", "Studio Mac"]))
         XCTAssertTrue(try bed.relay.hasIdentity())
         XCTAssertNil(try marker)
     }
@@ -904,6 +912,129 @@ final class RelayAccountDeletionTests: XCTestCase {
         XCTAssertEqual(next.ops.count, opsBefore, "no call")
         XCTAssertNil(try marker)
         XCTAssertNil(next.item("relay.auth"))
+        // Nothing says the account was deleted (I1): the reset's own flag and stamp.
+        XCTAssertFalse(next.defaults.bool(forKey: RelayAccountDeletion.accountDeletedKey))
+        XCTAssertNil(next.defaults.object(forKey: RelayAccountDeletion.accountDeletedAtKey))
+        XCTAssertNil(deletion.accountDeletedAt)
+        XCTAssertTrue(next.defaults.bool(forKey: RelayAccountDeletion.accountResetKey))
+        XCTAssertTrue(RelayAccountDeletion.wipedHere(next.defaults), "no new key unasked")
+        XCTAssertEqual(towers.lapseReasons, [RelayAccountDeletion.resetReason])
+    }
+
+    /// Killed inside a reset's wipe after the key went: the relaunch finishes it as a reset, with no word of a deletion
+    /// (M1).
+    func testAResetKilledAfterTheKeyWentFinishesAsAReset() async throws {
+        try bed.relay.setDeletionMarker(RelayDeletionMarker(
+            pressedAt: bed.clock.now(), origin: bed.fake.origin, toldMacs: [work.relayID]))
+        let next = relaunch()
+        try next.corrupt("relay.auth")
+        next.wipeFails = true
+        let first = next.makeDeletion(towers: towers)
+        await first.resume()
+        XCTAssertEqual(first.state, .waiting)
+        try next.removeItem("relay.auth") // The kill came after the key went, before the marker did.
+        let opsBefore = next.ops.count
+
+        let again = relaunch()
+        let deletion = again.makeDeletion(towers: towers)
+        await deletion.resume()
+
+        XCTAssertEqual(deletion.state, .deleted(untold: ["Studio Mac"], reset: true))
+        XCTAssertEqual(again.ops.count, opsBefore, "no call")
+        XCTAssertFalse(again.defaults.bool(forKey: RelayAccountDeletion.accountDeletedKey))
+        XCTAssertNil(deletion.accountDeletedAt)
+        XCTAssertEqual(towers.lapseReasons.last, RelayAccountDeletion.resetReason)
+    }
+
+    /// A press on an unreadable marker writes it again with the Macs the owner just confirmed (M2): those are told, no
+    /// other.
+    func testAPressOnACorruptMarkerKeepsTheConfirmedMacs() async throws {
+        try bed.corrupt("relay.deletePending")
+        bed.fake.crash()
+        let deletion = bed.makeDeletion(towers: towers)
+        await deletion.start(confirmed: [work.relayID])
+        XCTAssertEqual(deletion.state, .waiting)
+        XCTAssertEqual(try marker?.confirmedUnlinked, [work.relayID])
+        XCTAssertEqual(towers.sent, [work.relayID], "the confirmed Mac is told, the other is not")
+        XCTAssertEqual(try marker?.toldMacs, [work.relayID])
+    }
+
+    /// An unreadable marker with a wipe owed to this relay finishes the wipe, with no call (M5).
+    func testACorruptMarkerWithAWipeOwedHereWipesWithNoCall() async throws {
+        try await deleteOnRelay()
+        bed.defaults.set(bed.fake.origin, forKey: RelayAccountDeletion.wipeOwedKey)
+        try bed.corrupt("relay.deletePending")
+        let callsBefore = deleteCalls
+
+        let deletion = bed.makeDeletion(towers: towers)
+        await deletion.resume()
+
+        XCTAssertEqual(deleteCalls, callsBefore, "no delete_account")
+        XCTAssertEqual(deletion.state, .deleted(untold: ["Work Mac", "Studio Mac"]))
+        XCTAssertFalse(try bed.relay.hasIdentity())
+        XCTAssertNil(bed.defaults.object(forKey: RelayAccountDeletion.wipeOwedKey))
+    }
+
+    /// A tower's move to iCloud that was not saved stops the wipe before the key goes (C6): the marker stays, the wipe
+    /// is owed, and the next foreground moves it again and finishes with no call.
+    func testAMoveNotSavedKeepsTheWipeOwed() async throws {
+        towers.moveFails = true
+        let deletion = bed.makeDeletion(towers: towers)
+        await deletion.start()
+        XCTAssertEqual(deletion.state, .waiting)
+        XCTAssertNotNil(try marker, "the marker stays")
+        XCTAssertTrue(try bed.relay.hasIdentity(), "the key stays")
+        XCTAssertEqual(bed.defaults.string(forKey: RelayAccountDeletion.wipeOwedKey), bed.fake.origin)
+        let callsBefore = deleteCalls
+
+        towers.moveFails = false
+        let next = relaunch().makeDeletion(towers: towers)
+        await next.resume()
+        XCTAssertEqual(next.state, .deleted(untold: []))
+        XCTAssertEqual(deleteCalls, callsBefore, "no second delete_account")
+        XCTAssertEqual(towers.lapses, 2, "moved again")
+        try assertWiped()
+        XCTAssertNil(bed.defaults.object(forKey: RelayAccountDeletion.wipeOwedKey))
+    }
+
+    /// While a wipe is owed to this relay, Restore makes no key the owed wipe would then erase (C2): it fails as while
+    /// a deletion is pending. Once the wipe ran, Restore makes one, and it stays.
+    func testRestoreWaitsForAnOwedWipe() async throws {
+        try await deleteOnRelay()
+        bed.wipeFails = true
+        await bed.makeDeletion(towers: towers).accountWasDeleted()
+        XCTAssertEqual(bed.defaults.string(forKey: RelayAccountDeletion.wipeOwedKey), bed.fake.origin)
+        let next = relaunch()
+        try next.removeItem("relay.auth") // The kill came after the key went.
+
+        let center = next.makeCenter()
+        await center.restore()
+        XCTAssertEqual(center.purchase, .restoreFailed)
+        XCTAssertNil(next.item("relay.auth"), "no key made while the wipe is owed")
+        XCTAssertThrowsError(try next.relay.account(press: true), "nor through the session itself")
+
+        let deletion = next.makeDeletion(towers: towers)
+        deletion.center = center
+        await deletion.resume()
+        XCTAssertEqual(deletion.state, .deleted(untold: ["Work Mac", "Studio Mac"]))
+        XCTAssertNil(next.defaults.object(forKey: RelayAccountDeletion.wipeOwedKey))
+
+        await center.restore()
+        XCTAssertNotNil(next.item("relay.auth"), "Restore makes the key once the wipe ran")
+        await deletion.resume()
+        XCTAssertNotNil(next.item("relay.auth"), "and no wipe erases it")
+    }
+
+    /// After a corrupt marker was written again, an auth failure answer does not wipe (C1, kept rejected).
+    func testAnAuthFailureAfterACorruptMarkerRewriteDoesNotWipe() async throws {
+        try bed.corrupt("relay.deletePending")
+        bed.fake.failNext("deleteAccount", with: .unauthenticated, times: 8)
+        let deletion = bed.makeDeletion(towers: towers)
+        await deletion.resume()
+        XCTAssertEqual(deletion.state, .refused(unlinked: []))
+        XCTAssertTrue(try bed.relay.hasIdentity(), "the key stays")
+        XCTAssertNotEqual(deletion.state, .deleted(untold: ["Work Mac", "Studio Mac"]))
+        XCTAssertFalse(bed.defaults.bool(forKey: RelayAccountDeletion.accountDeletedKey))
     }
 
     /// No identity, no account: Delete writes no marker and sends nothing.

@@ -17,10 +17,10 @@ protocol RelayLapseTarget: AnyObject {
     /// Every answered account read, before anything else acts on it (relay client Phase 5, Task 17): a link the relay
     /// refuses clears its term's mark or sets its cause by what the read shows.
     @MainActor func relayAccountAnswered(paying: Bool, macs: [String]) async
-    /// The relay account deletion's wipe (#3349): `relaySlotLost`, and the move to iCloud it makes takes
-    /// `RelayAccountDeletion.deletedReason` as who switched it, in the same registry write, at the move's own time
-    /// (G3). No move, no stamp: the row keeps its history (F4).
-    @MainActor func relaySlotLostByDeletion() async
+    /// The relay account deletion's wipe (#3349): `relaySlotLost`, and the move to iCloud it makes takes `reason`
+    /// (`RelayAccountDeletion.deletedReason`, or `resetReason` for a reset) as who switched it, in the same registry
+    /// write, at the move's own time (G3). No move, no stamp: the row keeps its history (F4).
+    @MainActor func relaySlotLostByDeletion(by reason: String) async
 }
 
 extension HubSession: RelayLapseTarget {
@@ -55,6 +55,8 @@ struct RelayAccountLink {
     /// The relay device id of the key the session signs with now; nil with none. Builds nothing
     /// (`SharedRelaySession.speaker()`): a call's `ACCOUNT_DELETED` wipes only while its key is still this one.
     var speaker: @MainActor () -> String? = { nil }
+    /// A deletion's wipe is owed to this relay (`SharedRelaySession.owesWipe`): nothing registers until it ran (C2).
+    var owesWipe: @MainActor () -> Bool = { false }
 
     static func live(_ relay: SharedRelaySession) -> Self {
         Self(
@@ -67,15 +69,16 @@ struct RelayAccountLink {
             setDeletionMarker: { try relay.setDeletionMarker($0) },
             wipe: { try relay.wipe() },
             reset: { relay.reset() },
-            speaker: { relay.speaker() }
+            speaker: { relay.speaker() },
+            owesWipe: { relay.owesWipe() }
         )
     }
 
-    /// Whether nothing may register with the relay now: a deletion is pending or its marker is unreadable
-    /// (`SharedRelaySession.registrationBlocked`).
+    /// Whether nothing may register with the relay now: a deletion is pending, its marker is unreadable, or its wipe
+    /// is owed to this relay (`SharedRelaySession.registrationBlocked`).
     @MainActor
     func registrationBlocked() -> Bool {
-        SharedRelaySession.registrationBlocked { try deletionMarker() }
+        SharedRelaySession.registrationBlocked { try deletionMarker() } || owesWipe()
     }
 }
 
@@ -760,6 +763,7 @@ final class RelayAccountCenter {
             phase = .paying(grace: state.entitlement == .grace, macs: state.macs)
             defaults.removeObject(forKey: RelayAccountDeletion.accountDeletedKey)
             defaults.removeObject(forKey: RelayAccountDeletion.accountDeletedAtKey)
+            defaults.removeObject(forKey: RelayAccountDeletion.accountResetKey)
             write(.holds)
             markPaying()
             answered(generation: generation)
@@ -831,11 +835,11 @@ final class RelayAccountCenter {
         if !pressRunning, purchase != .loadingProduct { purchase = product.map(PurchaseState.ready) ?? .idle }
     }
 
-    /// This phone's relay account was deleted and no identity was made since (#3349): the automatic paths (a pass, a
+    /// This phone's relay account was deleted or reset here and no identity was made since (#3349): the automatic paths (a pass, a
     /// StoreKit update, a slot check) read and claim nothing, as none may make a new identity unasked. Only Buy or
     /// Restore makes one. A phone that never had an account is not held back: its first read registers it, as before.
     private var wipedHere: Bool {
-        defaults.bool(forKey: RelayAccountDeletion.accountDeletedKey) && (try? link.hasIdentity()) != true
+        RelayAccountDeletion.wipedHere(defaults) && (try? link.hasIdentity()) != true
     }
 
     /// The relay said the account is gone: the deletion wipes it, while `speaker` (the key the call was signed with) is

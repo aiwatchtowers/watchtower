@@ -33,11 +33,15 @@ final class FakeLapseTarget: RelayLapseTarget {
         slotLosses += 1
     }
 
-    /// The lapses before each `relaySlotLostByDeletion` (#3349).
+    /// The lapses before each `relaySlotLostByDeletion` (#3349), and the reason each got.
     private(set) var deletionMoves: [Int] = []
+    private(set) var deletionReasons: [String] = []
+    /// Runs inside `lapseRelay`, after it counted: a test's step while the deletion awaits this target (C5).
+    var onLapse: (@MainActor () -> Void)?
 
-    func relaySlotLostByDeletion() async {
+    func relaySlotLostByDeletion(by reason: String) async {
         deletionMoves.append(lapses)
+        deletionReasons.append(reason)
     }
 
     /// Every answered account read the center told this target of (relay client Phase 5, Task 17).
@@ -76,6 +80,7 @@ final class FakeLapseTarget: RelayLapseTarget {
 
     func lapseRelay() async {
         lapses += 1
+        onLapse?()
         if parksLapse {
             await withCheckedContinuation { parkedLapse = $0; lapseParked = true }
         }
@@ -387,7 +392,8 @@ final class AccountBed {
         self.defaults = defaults
         relay = SharedRelaySession(
             config: RelayConfig.parse(fake.origin),
-            deletedHere: { defaults.bool(forKey: RelayAccountDeletion.accountDeletedKey) },
+            deletedHere: { RelayAccountDeletion.wipedHere(defaults) },
+            wipeOwedTo: { defaults.string(forKey: RelayAccountDeletion.wipeOwedKey) },
             parts: { parts }
         )
     }
@@ -444,7 +450,8 @@ final class AccountBed {
                 if self?.markerLocked == true { throw KeychainLocked() }
                 return try live.deletionMarker()
             },
-            setDeletionMarker: live.setDeletionMarker, wipe: live.wipe, reset: live.reset, speaker: live.speaker)
+            setDeletionMarker: live.setDeletionMarker, wipe: live.wipe, reset: live.reset, speaker: live.speaker,
+            owesWipe: live.owesWipe)
         let clock = clock
         return RelayAccountCenter(
             link: link, store: store, defaults: defaults, now: { clock.now() }, targets: { [weak self] in self?.targets ?? [] }

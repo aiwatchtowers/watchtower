@@ -330,6 +330,9 @@ struct UnopenedMacsView: View {
             .navigationTitle("Towers")
             .navigationDestination(isPresented: $showsSubscription) { RelaySubscriptionView() }
         }
+        // The list itself left (a Mac opened, the last one was forgotten): the Deleted card seen here goes, as on the
+        // Towers screen (C8). The stack stays on screen while the subscription screen is pushed inside it.
+        .onDisappear { env.relayDeletion?.cardScreenLeft() }
         .confirmationDialog(
             asking?.title ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
             titleVisibility: .visible, presenting: asking

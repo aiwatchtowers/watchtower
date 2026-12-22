@@ -242,7 +242,8 @@ final class RelayCardModelTests: XCTestCase {
     func testAResetSaysRelayWasResetHere() throws {
         let model = try deletionCard(
             .free(ended: false), .deleted(untold: ["Home Mac"], reset: true), identity: false, subscription: .active)
-        XCTAssertEqual(model.line, "Relay was reset on this iPhone, and the account ends with the subscription. "
+        XCTAssertEqual(model.line, "Relay was reset on this iPhone. Its Relay data is erased 7 days after the "
+            + "subscription ends — cancel it in Apple's subscriptions. "
             + "Home Mac wasn't told — remove this iPhone in Watchtower on that Mac.")
         XCTAssertEqual(model.action, .manageSubscription)
     }

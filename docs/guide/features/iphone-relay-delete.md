@@ -30,7 +30,7 @@ Deleting doesn't cancel your subscription: Apple keeps charging you until you ca
 - **"Relay didn't confirm the deletion."** Nothing was deleted, and only the towers named as unlinked were. **Try Again** asks you to confirm again.
 - **"Nothing was deleted. Try again."** The iPhone couldn't save the request, so nothing was sent. Press **Try Again**.
 - **A tower named as not told after "Relay account deleted."** It wasn't reachable. Open Watchtower on that Mac and remove this iPhone there.
-- **"Relay was reset on this iPhone, and the account ends with the subscription."** The iPhone's Relay keys were damaged, so it couldn't reach your account and only reset Relay here. Cancel in Apple's subscriptions; the account ends with it.
+- **"Relay was reset on this iPhone. Its Relay data is erased 7 days after the subscription ends."** The iPhone's Relay keys were damaged, so it couldn't reach your account and only reset Relay here. The account isn't deleted. Cancel in Apple's subscriptions; its data goes 7 days after that. Towers moved to iCloud read "Relay was reset on this iPhone".
 - **No Delete Relay Account row.** The iPhone has no Relay account.
 
 ## Related

@@ -248,7 +248,7 @@ final class RelayAccountDeletionWiringTests: XCTestCase {
         let before = try XCTUnwrap(bed.row()).link
         let session = try XCTUnwrap(bed.root.env.sessions[bed.hubID])
 
-        await session.relaySlotLostByDeletion()
+        await session.relaySlotLostByDeletion(by: RelayAccountDeletion.deletedReason)
         let after = try XCTUnwrap(bed.row()).link
         XCTAssertEqual(after.transport, .relay, "the follower left it behind")
         XCTAssertEqual(after.switchedBy, before.switchedBy)

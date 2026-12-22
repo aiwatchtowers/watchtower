@@ -10,6 +10,9 @@ import os
 final class RelayDeletionLinks: RelayDeletionTowers {
     private weak var linking: LinkingViewModel?
     private let targets: @MainActor () -> [any RelayLapseTarget]
+    /// The iCloud account the last `split` read, kept for the wipe's `lapseICloudMacs` (M3): the Macs it moves to
+    /// iCloud are the ones that split counted as iCloud Macs, on one read. Taken by the lapse.
+    private var splitRead: AccountRead?
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "RelayDeletion")
 
     init(linking: LinkingViewModel, targets: @escaping @MainActor () -> [any RelayLapseTarget]) {
@@ -35,6 +38,7 @@ final class RelayDeletionLinks: RelayDeletionTowers {
 
     func split() async -> (relayOnly: [RelayDeletionMac], onICloud: [String]) {
         let account = await accountIfAsked()
+        splitRead = AccountRead(account: account)
         var relayOnly: [RelayDeletionMac] = []
         var onICloud: [String] = []
         for row in rows {
@@ -64,6 +68,11 @@ final class RelayDeletionLinks: RelayDeletionTowers {
         guard link.userRecordName.isEmpty, !link.ownerName.isEmpty else { return true }
         guard case .some(.some(let account)) = account else { return false }
         return account == link.ownerName
+    }
+
+    /// One read of the phone's iCloud account (`accountIfAsked`).
+    private struct AccountRead {
+        let account: String??
     }
 
     /// The phone's iCloud account, read only when a link on the relay depends on it (`movesToICloud`); `.none` when
@@ -114,39 +123,58 @@ final class RelayDeletionLinks: RelayDeletionTowers {
         }
     }
 
-    func lapseICloudMacs() async {
-        for target in targets() where target.isOnRelay {
+    /// Each session on the relay is asked in turn, a session that opened meanwhile included; then, with no await
+    /// left, the rows with no session move (`moveRowsWithNoSession`), on the account the wipe's `split` read.
+    func lapseICloudMacs(reason: String) async -> Bool {
+        let read: AccountRead
+        if let splitRead {
+            read = splitRead
+        } else {
+            read = AccountRead(account: await accountIfAsked())
+        }
+        splitRead = nil
+        var asked: [any RelayLapseTarget] = []
+        while let target = targets().first(where: { target in target.isOnRelay && !asked.contains { $0 === target } }) {
+            asked.append(target)
             await target.lapseRelay()
             // The lapse only asks the Mac to move; the saved route moves now (the slot went with the account), so a
             // relaunch before the Mac acts opens iCloud, not a relay route that would need a new account (#3349). The
-            // move's own write names the deletion; a move that does not happen leaves the row as it was (F4).
-            await target.relaySlotLostByDeletion()
+            // move's own write names `reason`; a move that does not happen leaves the row as it was (F4).
+            await target.relaySlotLostByDeletion(by: reason)
         }
-        await moveRowsWithNoSession()
+        return moveRowsWithNoSession(account: read.account, reason: reason)
     }
 
     /// A row on the relay with an iCloud route to go to whose session is not running (it never opened, or the Mac is
     /// not on screen yet) has no follower to move it: its saved route moves here, as the follower's move would, so a
     /// relaunch opens iCloud and not a relay route the account no longer serves (#3349). It leaves no relay mailbox
-    /// to drain: that went with the account. Read after the sessions moved theirs, so a running session's row is
-    /// written by its own follower only; a row forgotten meanwhile is not written (`updateLink` finds none).
-    private func moveRowsWithNoSession() async {
-        guard let linking, let host = linking.host else { return }
+    /// to drain: that went with the account. Its relay actions with no echo are owed the slot loss's listing as Not
+    /// delivered (`relayActionsOwed`), done by its next session before anything flushes (C4).
+    ///
+    /// The writers of such a row: a running session's follower (its own move), this pass, and a session opening (its
+    /// open reads the row). This runs on the main actor with no await (C5): the running set is read here, so a session
+    /// that opened during the lapses was asked above and its row is its follower's; one that opens after this reads
+    /// the row already moved. false when a move was not saved (C6).
+    private func moveRowsWithNoSession(account: String??, reason: String) -> Bool {
+        guard let linking, let host = linking.host else { return true }
         let running = Set(targets().compactMap(\.relayMacDeviceID))
-        let account = await accountIfAsked()
+        var saved = true
         for row in rows {
             guard case .hostedRelay(let mac) = row.link.route, !running.contains(mac),
                   Self.movesToICloud(row.link, account: account) else { continue }
             var moved = row.link
             moved.setCloudKit(left: nil)
-            moved.switchedBy = RelayAccountDeletion.deletedReason
+            moved.switchedBy = reason
             moved.switchedAt = linking.clock.now()
             moved.transportRequest = nil
             moved.hubOnRelayAt = nil
+            moved.relayActionsOwed = true
             if !host.persistRoute(moved) {
                 Self.logger.error("relay deletion: a Mac's move to iCloud not saved")
+                saved = false
             }
         }
+        return saved
     }
 
     func dropLinksInProgress() async {

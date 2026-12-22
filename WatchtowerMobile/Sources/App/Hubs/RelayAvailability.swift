@@ -75,19 +75,25 @@ final class SharedRelaySession: @unchecked Sendable {
     private var identity: KeychainRelayIdentity?
     /// The last reset's ending of the old session: the next session dials only after it (one socket per device).
     private var ending: Task<Void, Never>?
-    /// Whether this phone's relay account was deleted and wiped here (`RelayAccountDeletion.accountDeletedKey`): no
+    /// Whether this phone's relay account was deleted or reset and wiped here (`RelayAccountDeletion.wipedHere`): no
     /// new `relay_auth` key then but on the owner's Buy or Restore (`account(press: true)`), so no saved Relay route,
     /// link op or reader makes a new account unasked (#3349).
     private let deletedHere: @Sendable () -> Bool
+    /// The origin a deletion's wipe is owed to (`RelayAccountDeletion.wipeOwedKey`); nil when none. While it is this
+    /// relay's, no key is made, not even on a press: the owed wipe would erase it (C2). The wipe itself runs at the
+    /// next launch, foreground or Try Again, and the press after it makes the key.
+    private let wipeOwedTo: @Sendable () -> String?
 
     /// `parts` is called only for a configured origin, at most once. Parts that cannot be built (a build
     /// without its Keychain group) leave the relay off, logged: the app still boots on CloudKit.
     init(
         config: RelayConfig,
         deletedHere: @escaping @Sendable () -> Bool = { false },
+        wipeOwedTo: @escaping @Sendable () -> String? = { nil },
         parts makeParts: () throws -> RelayParts
     ) {
         self.deletedHere = deletedHere
+        self.wipeOwedTo = wipeOwedTo
         guard config.origin != nil else {
             availability = .off(.notConfigured)
             parts = nil
@@ -118,6 +124,7 @@ final class SharedRelaySession: @unchecked Sendable {
         availability = .off(.notConfigured)
         parts = nil
         deletedHere = { false }
+        wipeOwedTo = { nil }
     }
 
     /// Whether the session was built.
@@ -140,8 +147,10 @@ final class SharedRelaySession: @unchecked Sendable {
         if let built { return (built, identity) }
         // While a deletion is pending an existing key still serves (the deletion call and its retry log in with it),
         // but none is created: a marker with no key is the sign to finish the wipe. After the wipe only the owner's
-        // Buy or Restore creates one (`deletedHere`).
-        let blocked = Self.registrationBlocked { try identity.deletionMarker() } || (!press && deletedHere())
+        // Buy or Restore creates one (`deletedHere`). While a wipe is owed to this relay none is created at all.
+        let owed = wipeOwedTo
+        let owesWipe: @Sendable () -> Bool = { owed() == origin.string }
+        let blocked = Self.registrationBlocked { try identity.deletionMarker() } || owesWipe() || (!press && deletedHere())
         let signer: any RelaySigner
         if blocked {
             guard let existing = try identity.existingSigner() else { throw RelayRegistrationBlocked() }
@@ -150,9 +159,9 @@ final class SharedRelaySession: @unchecked Sendable {
             signer = try identity.signer()
         }
         // Every register of this client (a transport's start, an account op) asks again: no register once the
-        // identity is retired or while a deletion is pending.
+        // identity is retired, while a deletion is pending or while its wipe is owed here.
         let registrationBlocked: @Sendable () -> Bool = {
-            identity.isRetired || Self.registrationBlocked { try identity.deletionMarker() }
+            identity.isRetired || Self.registrationBlocked { try identity.deletionMarker() } || owesWipe()
         }
         let client = HostedRelayClient(
             origin: origin,
@@ -223,11 +232,17 @@ final class SharedRelaySession: @unchecked Sendable {
         try keychainIdentity()?.setDeletionMarker(marker)
     }
 
-    /// Whether nothing may register with the relay now: a deletion is pending, or its marker cannot be read. Every
-    /// path that would make a new account or send for one (the purchase's account id, the claim sweep, the account
-    /// ops, `register_push`) asks this first. False while `.off`.
+    /// Whether nothing may register with the relay now: a deletion is pending, its marker cannot be read, or its wipe
+    /// is owed here (`owesWipe`). Every path that would make a new account or send for one (the purchase's account id,
+    /// the claim sweep, the account ops, `register_push`) asks this first. False while `.off`.
     func registrationBlocked() -> Bool {
-        Self.registrationBlocked { try deletionMarker() }
+        Self.registrationBlocked { try deletionMarker() } || owesWipe()
+    }
+
+    /// Whether a deletion's wipe is owed to this relay (`RelayAccountDeletion.wipeOwedKey`); false while `.off`.
+    func owesWipe() -> Bool {
+        guard case .available(let origin) = availability else { return false }
+        return wipeOwedTo() == origin.string
     }
 
     /// True for a marker and for a read that throws: an unreadable marker is never "no deletion".

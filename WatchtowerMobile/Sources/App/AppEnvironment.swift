@@ -681,11 +681,12 @@ final class AppEnvironment {
 
     /// The live app's relay: the origin from Info.plist (`RelayConfig`); with none, nothing relay-shaped is built
     /// and DeviceCheck is never asked (the dark ship of every Release build). `defaults` say whether the account was
-    /// deleted here, which keeps every unasked use from making a new one.
+    /// deleted or reset here, which keeps every unasked use from making a new one, and whether its wipe is owed.
     nonisolated static func liveRelay(bundle: Bundle = .main, defaults: UserDefaults = .standard) -> SharedRelaySession {
         SharedRelaySession(
             config: RelayConfig.from(bundle: bundle),
-            deletedHere: { defaults.bool(forKey: RelayAccountDeletion.accountDeletedKey) },
+            deletedHere: { RelayAccountDeletion.wipedHere(defaults) },
+            wipeOwedTo: { defaults.string(forKey: RelayAccountDeletion.wipeOwedKey) },
             parts: { try RelayParts.live(bundle: bundle) }
         )
     }

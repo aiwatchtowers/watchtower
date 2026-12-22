@@ -40,8 +40,28 @@ extension HubSession {
         await transportRequester?.slotLost()
     }
 
-    func relaySlotLostByDeletion() async {
-        await transportRequester?.slotLost(by: RelayAccountDeletion.deletedReason)
+    func relaySlotLostByDeletion(by reason: String) async {
+        await transportRequester?.slotLost(by: reason)
+    }
+
+    /// The relay account deletion moved this hub's row to iCloud while no session ran (`LinkRecord.relayActionsOwed`,
+    /// #3349, C4): its relay actions with no echo are listed as Not delivered, as the slot loss lists them for a running
+    /// session, before anything flushes; then the mark goes. The relay account and its mailboxes are gone, so none of
+    /// them is ever written there again, and none may go out over iCloud unasked. A listing that fails keeps the mark
+    /// and holds this outbox's flushes, so nothing goes out until a later open lists them; a kill between the listing
+    /// and the mark's removal lists again at the next open (rows already listed stay so).
+    func listRelayActionsOwed() async {
+        guard var link = linkOnRow?(), link.relayActionsOwed else { return }
+        do {
+            let listed = try await outbox.listUnechoedAsUndelivered(reason: .refused)
+            readerStatusLogger.notice("relay deletion: \(listed, privacy: .public) relay actions listed as not delivered")
+        } catch {
+            readerStatusLogger.error("relay deletion: relay actions not listed, flushes held")
+            await outbox.holdFlushes()
+            return
+        }
+        link.relayActionsOwed = false
+        if writeLinkOnRow?(link) != true { readerStatusLogger.error("relay deletion: the listed mark not cleared") }
     }
 
     /// The Mac's relay device id while this session runs over the relay; nil on iCloud.
