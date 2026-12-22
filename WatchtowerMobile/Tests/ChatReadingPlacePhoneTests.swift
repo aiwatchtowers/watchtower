@@ -622,12 +622,26 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         try await turnUntil("covered") { self.feed.scroll?.window == nil }
         await settle()
         UIView.setAnimationsEnabled(true)
+        defer { UIView.setAnimationsEnabled(false) }
         sight.path = []
-        try await turnUntil("back") { self.feed.scroll?.window === window }
+        var popAnimated = false
+        try await turnUntil("back") {
+            popAnimated = popAnimated || Self.isInTransition(window)
+            return self.feed.scroll?.window === window
+        }
+        try await turnUntil("the pop animates") { popAnimated = popAnimated || Self.isInTransition(window); return popAnimated }
+        try await turnUntil("the pop is over") { !Self.isInTransition(window) }
         await settle()
-        await settle()
-        UIView.setAnimationsEnabled(false)
         try assertTop(names, is: before.item, before.hidden)
+    }
+
+    /// A navigation controller of the window's is in an animated push or pop.
+    private static func isInTransition(_ window: UIWindow) -> Bool {
+        func walk(_ controller: UIViewController) -> Bool {
+            (controller as? UINavigationController)?.transitionCoordinator?.isAnimated == true
+                || controller.children.contains(where: walk) || controller.presentedViewController.map(walk) == true
+        }
+        return window.rootViewController.map(walk) ?? false
     }
 
     /// A chat push or a hit shows its chat in place of the one on screen, which may be the same one.

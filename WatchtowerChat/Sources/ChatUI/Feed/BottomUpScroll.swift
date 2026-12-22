@@ -995,8 +995,9 @@ final class BottomUpPlace {
         let isUnclaimed = false
         let isLeftoverStep = false
         if isGoingToRow, readerHoldsFeed { yieldToReadersHold() }
-        // A finger that came down after the pass opened: its step is the reader's, not iOS's move to put back.
-        if pass?.comesBack == true, isScrolledByReader { pass = nil }
+        // A finger that came down after the pass opened and drags the feed: its step is the reader's, not iOS's move to
+        // put back. A finger that only rests on it keeps the pass, which holds the text under it.
+        if pass?.comesBack == true, isStep, scroll?.isDragging == true { pass = nil }
         #endif
         landWhenSized()
         // SwiftUI lands the caller's `scrollTo` at the row's top, and once more after the place was reached.
