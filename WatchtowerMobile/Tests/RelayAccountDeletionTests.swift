@@ -1006,4 +1006,51 @@ final class RelayAccountDeletionTests: XCTestCase {
         XCTAssertEqual(towers.sent, [work.relayID])
         XCTAssertEqual(deletion.state, .deleted(untold: ["Studio Mac"]))
     }
+
+    // MARK: - Fix round 5 (#3349)
+
+    /// A confirmed Mac the owner unlinked by hand while the deletion waited has no link row: its farewell (the hand
+    /// unlink's) stays queued after a Refused, so the slot is never freed without telling it. A Mac with a row still
+    /// has its farewell dropped (K1).
+    func testRefusedKeepsTheFarewellOfAConfirmedMacUnlinkedByHand() async throws {
+        towers.delivers = [work.relayID]
+        bed.fake.crash()
+        let deletion = bed.makeDeletion(towers: towers)
+        await deletion.start(confirmed: [work.relayID, studio.relayID])
+        XCTAssertEqual(deletion.state, .waiting)
+        XCTAssertEqual(towers.kept, [studio.relayID])
+
+        towers.relayMacs = [work]
+        bed.fake.restart()
+        bed.fake.failNext("deleteAccount", with: .forbidden)
+        await deletion.retry()
+        XCTAssertEqual(deletion.state, .refused(unlinked: ["Work Mac"]))
+        XCTAssertEqual(towers.kept, [studio.relayID], "the hand unlink's farewell stays")
+        XCTAssertEqual(towers.dropped, [work.relayID])
+    }
+
+    /// `ACCOUNT_DELETED` seen while the Keychain was locked leaves a wipe owed to this relay; Try Again with no marker
+    /// then runs that wipe: no dialog, no farewell, no second delete (K2).
+    func testTryAgainWithAWipeOwedHereWipesWithNoDialog() async throws {
+        try await deleteOnRelay()
+        let callsBefore = deleteCalls
+        bed.markerLocked = true
+        let deletion = bed.makeDeletion(towers: towers)
+        await deletion.accountWasDeleted()
+        XCTAssertEqual(deletion.state, .waiting)
+        XCTAssertEqual(bed.defaults.string(forKey: RelayAccountDeletion.wipeOwedKey), bed.fake.origin)
+
+        bed.markerLocked = false
+        XCTAssertFalse(deletion.tryAgainAsks)
+        var asked = false
+        await RelaySubscriptionPress.card(
+            .retryDeletion, center: nil, deletion: deletion, open: {}, confirmDeletion: { asked = true }
+        )?.value
+        XCTAssertFalse(asked, "no dialog")
+        XCTAssertTrue(towers.sent.isEmpty, "no farewell")
+        XCTAssertEqual(deleteCalls, callsBefore, "no delete call")
+        XCTAssertEqual(deletion.state, .deleted(untold: ["Work Mac", "Studio Mac"]))
+        try assertWiped()
+        XCTAssertNil(bed.defaults.object(forKey: RelayAccountDeletion.wipeOwedKey))
+    }
 }

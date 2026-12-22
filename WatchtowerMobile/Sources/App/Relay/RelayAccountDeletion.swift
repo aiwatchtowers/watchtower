@@ -123,20 +123,35 @@ final class RelayAccountDeletion {
     }
 
     /// **Try Again** with a marker set: the deletion goes on with the marker's Macs. With none set it starts nothing:
-    /// a new run needs the owner's confirmation first (`tryAgainAsks`, H1).
+    /// a new run needs the owner's confirmation first (`tryAgainAsks`, H1). A wipe owed to this relay wins: it runs
+    /// the resume's owed-wipe path, with no call and no farewell (K2).
     func retry() async {
-        await run { await self.press(confirmed: nil) }
+        await run {
+            if self.owesWipeHere {
+                await self.resumeMarker()
+            } else {
+                await self.press(confirmed: nil)
+            }
+        }
     }
 
-    /// Try Again finds no marker (Refused, not started, a wipe owed whose marker is gone): it opens the confirmation
-    /// (D2) instead of a run, so no Mac is told on a read the owner did not see (H1). An unreadable marker counts as
-    /// set: the run reports what it finds.
+    /// Try Again finds no marker (Refused, not started): it opens the confirmation (D2) instead of a run, so no Mac is
+    /// told on a read the owner did not see (H1). A wipe owed to this relay never asks: the relay already deleted the
+    /// account, so Try Again only finishes the wipe (K2). An unreadable marker counts as set: the run reports what it
+    /// finds.
     var tryAgainAsks: Bool {
+        guard !owesWipeHere else { return false }
         do {
             return try link.deletionMarker() == nil
         } catch {
             return false
         }
+    }
+
+    /// `ACCOUNT_DELETED` was seen under a locked Keychain on the relay this build talks to (`wipeAfterDeleted`).
+    private var owesWipeHere: Bool {
+        guard let owed = defaults.string(forKey: Self.wipeOwedKey), let origin = link.origin else { return false }
+        return owed == origin
     }
 
     /// Launch and foreground: a set marker goes on; after a Refused the account is probed once.
@@ -465,11 +480,14 @@ final class RelayAccountDeletion {
 
     /// Step 4's Refused: every farewell this deletion may have kept goes first (nothing may send them once the marker
     /// is gone): the confirmed Macs', the told ones' and the relay-only ones', by relay id whatever their route reads
-    /// now (H2). Then the marker, then each told Mac is unlinked and its slot freed. The told ones are the marker's, by
-    /// id, on whichever route they are now (F2, H3): a Mac that was told dropped this phone.
+    /// now (H2), but only for a Mac that still has a link row. A Mac the owner unlinked by hand meanwhile has none, and
+    /// its farewell is the hand unlink's own, so it stays (K1). Then the marker, then each told Mac is unlinked and its
+    /// slot freed. The told ones are the marker's, by id, on whichever route they are now (F2, H3): a Mac that was told
+    /// dropped this phone.
     private func refuse(_ marker: RelayDeletionMarker) async {
         let told = towers.macs(relayIDs: marker.toldMacs)
-        var kept = Set(marker.toldMacs).union(marker.confirmedUnlinked ?? [])
+        let named = Set(marker.toldMacs).union(marker.confirmedUnlinked ?? [])
+        var kept = Set(towers.macs(relayIDs: named.sorted()).map(\.relayID))
         for mac in await towers.relayOnlyMacs() { kept.insert(mac.relayID) }
         for relayID in kept.sorted() {
             towers.dropFarewell(relayID: relayID)
