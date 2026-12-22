@@ -27,13 +27,14 @@ enum WorkbenchHostedDemo {
         return root
     }
 
-    /// Activates the first element labelled `label` in any window of the scene (a menu draws in its own) that takes
-    /// the activation; whether one did. On iOS 26 a toolbar button is there twice: the bar's own element, which does
-    /// not activate, and the SwiftUI button inside it.
+    /// Activates an element labelled `label` in the first window of the scene that has one (a menu draws in its own):
+    /// the first of them that takes the activation; whether one did. On iOS 26 a toolbar button is there twice: the
+    /// bar's own element, which does not activate, and the SwiftUI button inside it. A window further on is not tried.
     static func activate(_ label: String) -> Bool {
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
         for window in windows where !window.isHidden {
-            if elements(labelled: label, in: window).contains(where: { $0.accessibilityActivate() }) { return true }
+            let found = elements(labelled: label, in: window)
+            if !found.isEmpty { return found.contains { $0.accessibilityActivate() } }
         }
         return false
     }

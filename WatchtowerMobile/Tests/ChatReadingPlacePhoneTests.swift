@@ -606,6 +606,30 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         try assertTop(names, is: before.item, before.hidden)
     }
 
+    /// Back from a pushed screen with the animated pop a reader gets: the text is where it was once the pop is over.
+    func testTheTextStaysOverAnAnimatedReturn() async throws {
+        let chat = mainChat(Self.messages[100..<200], hit: 120)
+        let names = Self.names(101...200)
+        let (window, sight) = try await openScreen(chat.view, rows: names)
+        try await turnUntil("the hit is shown") { self.feed.screensAway("m120") == 0 }
+        await settle()
+        let scroll = try XCTUnwrap(feed.scroll)
+        scroll.contentOffset.y -= 2 * scroll.bounds.height
+        await settle()
+        let before = try top(names)
+        clock.advance(5)
+        sight.path = [1]
+        try await turnUntil("covered") { self.feed.scroll?.window == nil }
+        await settle()
+        UIView.setAnimationsEnabled(true)
+        sight.path = []
+        try await turnUntil("back") { self.feed.scroll?.window === window }
+        await settle()
+        await settle()
+        UIView.setAnimationsEnabled(false)
+        try assertTop(names, is: before.item, before.hidden)
+    }
+
     /// A chat push or a hit shows its chat in place of the one on screen, which may be the same one.
     func testAnotherHitInTheOpenChatIsGoneTo() async throws {
         let root = try await WorkbenchHostedDemo.root(self)
