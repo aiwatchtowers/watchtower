@@ -145,7 +145,7 @@ final class BrowserHost {
         } catch is CancellationError {
             return []
         } catch {
-            log.error("agent browser: ending the grants of the last run failed: \(error.localizedDescription, privacy: .public)")
+            log.error("agent browser: ending the grants of the last run failed: \(error.localizedDescription)")
             return []
         }
     }
@@ -181,7 +181,7 @@ final class BrowserHost {
         do {
             return try await store.cookieSource(grantID: grant)
         } catch {
-            Self.log.error("agent browser: reading a grant failed: \(error.localizedDescription, privacy: .public)")
+            Self.log.error("agent browser: reading a grant failed: \(error.localizedDescription)")
             return nil
         }
     }
@@ -225,7 +225,7 @@ final class BrowserHost {
         do {
             return try await end()
         } catch {
-            log.error("agent browser: ending a grant failed, will retry: \(error.localizedDescription, privacy: .public)")
+            log.error("agent browser: ending a grant failed, will retry: \(error.localizedDescription)")
             return nil
         }
     }
@@ -276,7 +276,7 @@ final class BrowserHost {
             let live = Set(instances.values.map(\.id.uuidString))
             for id in reading.open.subtracting(live) { owed[id] = .max }
         } catch {
-            Self.log.error("agent browser: reading the sessions failed: \(error.localizedDescription, privacy: .public)")
+            Self.log.error("agent browser: reading the sessions failed: \(error.localizedDescription)")
         }
         await settle()
     }
@@ -290,7 +290,7 @@ final class BrowserHost {
                 for try await _ in observation.values(in: pool) { await self?.recheck() }
             } catch {
                 // The tick still reads.
-                Self.log.error("agent browser: watching the database failed: \(error.localizedDescription, privacy: .public)")
+                Self.log.error("agent browser: watching the database failed: \(error.localizedDescription)")
             }
         }
     }
@@ -496,7 +496,7 @@ final class BrowserHost {
         if invalid > 0 { parts.onInvalidCookies(invalid) }
     }
 
-    nonisolated private static var log: Logger { BrowserSocketServer.log }
+    nonisolated private static var log: BrowserLog { BrowserSocketServer.log }
 }
 
 /// A cookie as the CLI sends it (Playwright's storage state).
