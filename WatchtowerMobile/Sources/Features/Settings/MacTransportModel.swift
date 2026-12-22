@@ -67,6 +67,7 @@ struct MacTransportModel: Equatable {
         macName: String,
         ownDeviceID: String?,
         accountDeletedAt: Date? = nil,
+        accountReset: Bool = false,
         now: Date
     ) {
         guard case .available = availability else {
@@ -78,7 +79,7 @@ struct MacTransportModel: Equatable {
         }
         let choice = Decision(
             link: link, grant: grant, phase: phase, unconfirmedPurchase: unconfirmedPurchase, session: session,
-            macName: macName, ownDeviceID: ownDeviceID, accountDeletedAt: accountDeletedAt, now: now
+            macName: macName, ownDeviceID: ownDeviceID, accountDeletedAt: accountDeletedAt, accountReset: accountReset, now: now
         ).choice
         rows = choice.rows
         footnote = choice.footnote
@@ -126,6 +127,7 @@ struct MacTransportModel: Equatable {
         let macName: String
         let ownDeviceID: String?
         let accountDeletedAt: Date?
+        let accountReset: Bool
         let now: Date
 
         private var onRelay: Bool { link.transport == .relay }
@@ -265,7 +267,8 @@ struct MacTransportModel: Equatable {
         /// Paying on iCloud (S09), or on the relay whatever the account says (S08): the way back stays open.
         private func settledRule() -> Choice {
             let footnote = MacTransportModel.footnote(
-                link, ownDeviceID: ownDeviceID, subscriptionEnded: phase.subscriptionEnded, accountDeletedAt: accountDeletedAt, now: now
+                link, ownDeviceID: ownDeviceID, subscriptionEnded: phase.subscriptionEnded, accountDeletedAt: accountDeletedAt,
+                accountReset: accountReset, now: now
             )
             if onRelay {
                 if let blocked = iCloudBlocked {
@@ -314,10 +317,11 @@ struct MacTransportModel: Equatable {
 
     /// "Applies to every phone of this Mac.", then who changed it last and when, when anyone did.
     private static func footnote(
-        _ link: LinkRecord, ownDeviceID: String?, subscriptionEnded: Bool, accountDeletedAt: Date?, now: Date
+        _ link: LinkRecord, ownDeviceID: String?, subscriptionEnded: Bool, accountDeletedAt: Date?, accountReset: Bool, now: Date
     ) -> String {
         let by = MacsModel.switchedByText(
-            link, ownDeviceID: ownDeviceID, subscriptionEnded: subscriptionEnded, accountDeletedAt: accountDeletedAt
+            link, ownDeviceID: ownDeviceID, subscriptionEnded: subscriptionEnded, accountDeletedAt: accountDeletedAt,
+            accountReset: accountReset
         )
         guard let who = by else { return appliesToEveryPhone }
         guard let at = link.switchedAt else { return "\(appliesToEveryPhone) Last changed \(who)." }

@@ -10,9 +10,6 @@ import os
 final class RelayDeletionLinks: RelayDeletionTowers {
     private weak var linking: LinkingViewModel?
     private let targets: @MainActor () -> [any RelayLapseTarget]
-    /// The iCloud account the last `split` read, kept for the wipe's `lapseICloudMacs` (M3): the Macs it moves to
-    /// iCloud are the ones that split counted as iCloud Macs, on one read. Taken by the lapse.
-    private var splitRead: AccountRead?
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "RelayDeletion")
 
     init(linking: LinkingViewModel, targets: @escaping @MainActor () -> [any RelayLapseTarget]) {
@@ -36,9 +33,8 @@ final class RelayDeletionLinks: RelayDeletionTowers {
         await split().relayOnly
     }
 
-    func split() async -> (relayOnly: [RelayDeletionMac], onICloud: [String]) {
+    func split() async -> RelayDeletionSplit {
         let account = await accountIfAsked()
-        splitRead = AccountRead(account: account)
         var relayOnly: [RelayDeletionMac] = []
         var onICloud: [String] = []
         for row in rows {
@@ -48,7 +44,7 @@ final class RelayDeletionLinks: RelayDeletionTowers {
                 onICloud.append(row.link.macName)
             }
         }
-        return (relayOnly, onICloud)
+        return RelayDeletionSplit(relayOnly: relayOnly, onICloud: onICloud, account: account)
     }
 
     func macs(relayIDs: [String]) -> [RelayDeletionMac] {
@@ -68,11 +64,6 @@ final class RelayDeletionLinks: RelayDeletionTowers {
         guard link.userRecordName.isEmpty, !link.ownerName.isEmpty else { return true }
         guard case .some(.some(let account)) = account else { return false }
         return account == link.ownerName
-    }
-
-    /// One read of the phone's iCloud account (`accountIfAsked`).
-    private struct AccountRead {
-        let account: String??
     }
 
     /// The phone's iCloud account, read only when a link on the relay depends on it (`movesToICloud`); `.none` when
@@ -124,15 +115,9 @@ final class RelayDeletionLinks: RelayDeletionTowers {
     }
 
     /// Each session on the relay is asked in turn, a session that opened meanwhile included; then, with no await
-    /// left, the rows with no session move (`moveRowsWithNoSession`), on the account the wipe's `split` read.
-    func lapseICloudMacs(reason: String) async -> Bool {
-        let read: AccountRead
-        if let splitRead {
-            read = splitRead
-        } else {
-            read = AccountRead(account: await accountIfAsked())
-        }
-        splitRead = nil
+    /// left, the rows with no session move (`moveRowsWithNoSession`), on the account the wipe's own `split` read
+    /// (`account`, F6).
+    func lapseICloudMacs(reason: String, account: String??) async -> Bool {
         var asked: [any RelayLapseTarget] = []
         while let target = targets().first(where: { target in target.isOnRelay && !asked.contains { $0 === target } }) {
             asked.append(target)
@@ -142,7 +127,7 @@ final class RelayDeletionLinks: RelayDeletionTowers {
             // move's own write names `reason`; a move that does not happen leaves the row as it was (F4).
             await target.relaySlotLostByDeletion(by: reason)
         }
-        return moveRowsWithNoSession(account: read.account, reason: reason)
+        return moveRowsWithNoSession(account: account, reason: reason)
     }
 
     /// A row on the relay with an iCloud route to go to whose session is not running (it never opened, or the Mac is

@@ -210,7 +210,7 @@ final class RelayDeletionLinksTests: XCTestCase {
         let onRelay = FakeLapseTarget(isOnRelay: true)
         let onICloud = FakeLapseTarget(isOnRelay: false)
         targets = [onRelay, onICloud]
-        let saved = await towers.lapseICloudMacs(reason: RelayAccountDeletion.deletedReason)
+        let saved = await towers.lapseICloudMacs(reason: RelayAccountDeletion.deletedReason, account: .some("_owner-acme"))
         XCTAssertTrue(saved)
         XCTAssertEqual(targets.map(\.lapses), [1, 0])
         XCTAssertEqual(onRelay.deletionMoves, [1], "moved once, after the lapse asked the Mac")
@@ -232,7 +232,7 @@ final class RelayDeletionLinksTests: XCTestCase {
         host.seed(live)
         targets = [FakeLapseTarget(isOnRelay: true, relayMacDeviceID: liveMac)]
 
-        let saved = await towers.lapseICloudMacs(reason: RelayAccountDeletion.deletedReason)
+        let saved = await towers.lapseICloudMacs(reason: RelayAccountDeletion.deletedReason, account: .some("_owner-acme"))
         XCTAssertTrue(saved)
 
         let links = Dictionary(uniqueKeysWithValues: host.linkedHubs().map { ($0.hubID, $0.link) })
@@ -259,12 +259,32 @@ final class RelayDeletionLinksTests: XCTestCase {
         let asks = access.accountAsks
         access.userRecordNameValue = "_owner-other"
 
-        let saved = await towers.lapseICloudMacs(reason: RelayAccountDeletion.deletedReason)
+        let saved = await towers.lapseICloudMacs(reason: RelayAccountDeletion.deletedReason, account: split.account)
 
         XCTAssertTrue(saved)
         XCTAssertEqual(access.accountAsks, asks, "no second read of the account")
         let moved = try XCTUnwrap(host.linkedHubs().first { $0.hubID == idleHub }?.link)
         XCTAssertEqual(moved.transport, .cloudKit, "moved as the split counted it")
+    }
+
+    /// A confirmation's split that reads another account between the wipe's split and its lapse changes nothing: the
+    /// lapse moves on the wipe's own read, which it is handed (F6); no read shared between the two is left to overwrite.
+    func testAnOverlappingConfirmationReadDoesNotChangeTheLapse() async throws {
+        let idleHub = "3C1F0000-0000-4000-8000-000000000005"
+        var idle = record(idleHub, name: "Home Mac")
+        idle.setRelay(mac: RelayTestMac(seed: 12).deviceID)
+        host.seed(idle)
+        let wipes = await towers.split()
+        XCTAssertTrue(wipes.onICloud.contains("Home Mac"))
+        access.userRecordNameValue = "_owner-other"
+        let confirmation = await towers.split()
+        XCTAssertFalse(confirmation.onICloud.contains("Home Mac"), "the second read counts it relay-only")
+
+        let saved = await towers.lapseICloudMacs(reason: RelayAccountDeletion.deletedReason, account: wipes.account)
+
+        XCTAssertTrue(saved)
+        let moved = try XCTUnwrap(host.linkedHubs().first { $0.hubID == idleHub }?.link)
+        XCTAssertEqual(moved.transport, .cloudKit, "moved as the wipe's split counted it")
     }
 
     /// A session that opened while the deletion awaited another one's lapse is asked too, and its row is its
@@ -280,7 +300,7 @@ final class RelayDeletionLinksTests: XCTestCase {
         first.onLapse = { [weak self] in self?.targets.append(opened) }
         targets = [first]
 
-        let saved = await towers.lapseICloudMacs(reason: RelayAccountDeletion.deletedReason)
+        let saved = await towers.lapseICloudMacs(reason: RelayAccountDeletion.deletedReason, account: .some("_owner-acme"))
 
         XCTAssertTrue(saved)
         XCTAssertEqual(opened.lapses, 1, "the session that opened meanwhile was asked")
@@ -290,8 +310,8 @@ final class RelayDeletionLinksTests: XCTestCase {
         XCTAssertNil(row.switchedBy)
     }
 
-    /// A session that opened while the account was read (no split before it) is asked, and the pass does not write
-    /// its row: the running set is read after the last await (C5).
+    /// A session that opened while the wipe's split read the account is asked, and the pass does not write its row:
+    /// the running set is read after the last await (C5).
     func testASessionOpenedDuringTheAccountReadIsNotOverwritten() async throws {
         let lateHub = "3C1F0000-0000-4000-8000-000000000005"
         let lateMac = RelayTestMac(seed: 12).deviceID
@@ -300,8 +320,9 @@ final class RelayDeletionLinksTests: XCTestCase {
         host.seed(late)
         let opened = FakeLapseTarget(isOnRelay: true, relayMacDeviceID: lateMac)
         access.onIdentity = { [weak self] in self?.targets.append(opened) }
+        let split = await towers.split()
 
-        _ = await towers.lapseICloudMacs(reason: RelayAccountDeletion.deletedReason)
+        _ = await towers.lapseICloudMacs(reason: RelayAccountDeletion.deletedReason, account: split.account)
 
         XCTAssertEqual(opened.lapses, 1)
         let row = try XCTUnwrap(host.linkedHubs().first { $0.hubID == lateHub }?.link)
@@ -317,7 +338,7 @@ final class RelayDeletionLinksTests: XCTestCase {
         let running = FakeLapseTarget(isOnRelay: true, relayMacDeviceID: mac.deviceID)
         targets = [running]
 
-        _ = await towers.lapseICloudMacs(reason: RelayAccountDeletion.resetReason)
+        _ = await towers.lapseICloudMacs(reason: RelayAccountDeletion.resetReason, account: .some("_owner-acme"))
 
         XCTAssertEqual(running.deletionReasons, [RelayAccountDeletion.resetReason])
         let moved = try XCTUnwrap(host.linkedHubs().first { $0.hubID == idleHub }?.link)
@@ -332,7 +353,7 @@ final class RelayDeletionLinksTests: XCTestCase {
         host.seed(idle)
         host.routeWritesFail = true
 
-        let saved = await towers.lapseICloudMacs(reason: RelayAccountDeletion.deletedReason)
+        let saved = await towers.lapseICloudMacs(reason: RelayAccountDeletion.deletedReason, account: .some("_owner-acme"))
 
         XCTAssertFalse(saved)
     }

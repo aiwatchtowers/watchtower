@@ -42,7 +42,9 @@ final class FakeDeletionTowers: RelayDeletionTowers {
     var otherRelayMacs: [RelayDeletionMac] = []
 
     func relayOnlyMacs() -> [RelayDeletionMac] { relayMacs }
-    func split() -> (relayOnly: [RelayDeletionMac], onICloud: [String]) { (relayMacs, cloudMacs) }
+    /// The account each split reads, handed back with it (F6).
+    var account: String?? = .some("_owner-acme")
+    func split() -> RelayDeletionSplit { RelayDeletionSplit(relayOnly: relayMacs, onICloud: cloudMacs, account: account) }
     func macs(relayIDs: [String]) -> [RelayDeletionMac] {
         (relayMacs + otherRelayMacs).filter { relayIDs.contains($0.relayID) }
     }
@@ -84,14 +86,16 @@ final class FakeDeletionTowers: RelayDeletionTowers {
         lapseWaiter = nil
     }
 
-    /// The `reason` each lapse got (`deletedReason`, `resetReason`).
+    /// The `reason` each lapse got (`deletedReason`, `resetReason`), and the `account` (F6).
     private(set) var lapseReasons: [String] = []
+    private(set) var lapseAccounts: [String??] = []
     /// While set, every lapse answers that a move was not saved (C6).
     var moveFails = false
 
-    func lapseICloudMacs(reason: String) async -> Bool {
+    func lapseICloudMacs(reason: String, account: String??) async -> Bool {
         lapses += 1
         lapseReasons.append(reason)
+        lapseAccounts.append(account)
         if parksLapse {
             lapseParked = true
             await withCheckedContinuation { lapseWaiter = $0 }
@@ -946,6 +950,70 @@ final class RelayAccountDeletionTests: XCTestCase {
         XCTAssertEqual(towers.lapseReasons.last, RelayAccountDeletion.resetReason)
     }
 
+    /// A reset killed after the key went, its Deleted card then dismissed (Buy or Restore pressed, or the card seen and
+    /// left): the relaunch still finishes it as a reset. The wipe's own flag holds what it began, not the card's (F1).
+    func testAResetKilledThenItsCardDismissedStillFinishesAsAReset() async throws {
+        try bed.relay.setDeletionMarker(RelayDeletionMarker(
+            pressedAt: bed.clock.now(), origin: bed.fake.origin, toldMacs: [work.relayID]))
+        let next = relaunch()
+        try next.corrupt("relay.auth")
+        next.wipeFails = true
+        let first = next.makeDeletion(towers: towers)
+        await first.resume()
+        try next.removeItem("relay.auth") // The kill came after the key went, before the marker did.
+        first.dismissDeleted()
+        XCTAssertFalse(next.defaults.bool(forKey: RelayAccountDeletion.resetKey), "the card's flag went")
+
+        let again = relaunch()
+        let deletion = again.makeDeletion(towers: towers)
+        await deletion.resume()
+
+        XCTAssertEqual(deletion.state, .deleted(untold: [], reset: true))
+        XCTAssertFalse(again.defaults.bool(forKey: RelayAccountDeletion.accountDeletedKey), "no word of a deletion")
+        XCTAssertEqual(towers.lapseReasons.last, RelayAccountDeletion.resetReason)
+        XCTAssertNil(again.defaults.object(forKey: RelayAccountDeletion.wipeIsResetKey), "gone with the identity")
+    }
+
+    /// A reset's wipe whose tower move was not saved stops on this iPhone with no deletion promise (F2); a confirmed
+    /// deletion's says the account is deleted and the iPhone is finishing.
+    func testAMoveNotSavedFinishesHereWithHonestWords() async throws {
+        try bed.relay.setDeletionMarker(RelayDeletionMarker(
+            pressedAt: bed.clock.now(), origin: bed.fake.origin, toldMacs: [work.relayID]))
+        let next = relaunch()
+        try next.corrupt("relay.auth")
+        towers.moveFails = true
+        let deletion = next.makeDeletion(towers: towers)
+        await deletion.resume()
+        XCTAssertEqual(deletion.state, .finishing(reset: true))
+        XCTAssertNil(next.defaults.object(forKey: RelayAccountDeletion.wipeOwedKey), "a reset owes the relay nothing")
+    }
+
+    /// A reset after an earlier deletion (a later account that never paid): the deletion's flag and time go, so the
+    /// reset's moves never read as that deletion's (P2). And a deletion after a reset drops the reset's flag.
+    func testAResetDropsAnEarlierDeletionsFlag() async throws {
+        bed.defaults.set(true, forKey: RelayAccountDeletion.accountDeletedKey)
+        bed.defaults.set(bed.clock.now(), forKey: RelayAccountDeletion.accountDeletedAtKey)
+        try bed.relay.setDeletionMarker(RelayDeletionMarker(
+            pressedAt: bed.clock.now(), origin: bed.fake.origin, toldMacs: [work.relayID]))
+        let next = relaunch()
+        try next.corrupt("relay.auth")
+        let deletion = next.makeDeletion(towers: towers)
+        await deletion.resume()
+
+        XCTAssertEqual(deletion.state, .deleted(untold: ["Studio Mac"], reset: true))
+        XCTAssertFalse(next.defaults.bool(forKey: RelayAccountDeletion.accountDeletedKey))
+        XCTAssertNil(next.defaults.object(forKey: RelayAccountDeletion.accountDeletedAtKey))
+        XCTAssertNil(deletion.accountDeletedAt)
+        XCTAssertTrue(deletion.accountReset)
+    }
+
+    /// The wipe's lapse moves on the account its own split read (F6).
+    func testTheWipesLapseGetsItsOwnSplitsAccount() async throws {
+        towers.account = .some("_owner-wipe")
+        await bed.makeDeletion(towers: towers).start()
+        XCTAssertEqual(towers.lapseAccounts, [.some("_owner-wipe")])
+    }
+
     /// A press on an unreadable marker writes it again with the Macs the owner just confirmed (M2): those are told, no
     /// other.
     func testAPressOnACorruptMarkerKeepsTheConfirmedMacs() async throws {
@@ -981,7 +1049,7 @@ final class RelayAccountDeletionTests: XCTestCase {
         towers.moveFails = true
         let deletion = bed.makeDeletion(towers: towers)
         await deletion.start()
-        XCTAssertEqual(deletion.state, .waiting)
+        XCTAssertEqual(deletion.state, .finishing(reset: false), "the relay confirmed: it finishes here (F2)")
         XCTAssertNotNil(try marker, "the marker stays")
         XCTAssertTrue(try bed.relay.hasIdentity(), "the key stays")
         XCTAssertEqual(bed.defaults.string(forKey: RelayAccountDeletion.wipeOwedKey), bed.fake.origin)

@@ -306,13 +306,29 @@ final class MacsModelTests: XCTestCase {
         let reset = link(.cloudKit, by: RelayAccountDeletion.resetReason, at: at)
         for ended in [true, false] {
             let line = MacsModel.transportLine(
-                reset, ownDeviceID: "device-1", inFlight: false, subscriptionEnded: ended, now: now
+                reset, ownDeviceID: "device-1", inFlight: false, subscriptionEnded: ended, accountReset: true, now: now
             )
             XCTAssertEqual(line, "iCloud · Relay was reset on this iPhone, Today 10:42")
             XCTAssertFalse(line.contains(RelayAccountDeletionCopy.routeDeleted))
-            let footnote = MacsModel.switchedByText(reset, ownDeviceID: "device-1", subscriptionEnded: ended)
+            let footnote = MacsModel.switchedByText(
+                reset, ownDeviceID: "device-1", subscriptionEnded: ended, accountReset: true
+            )
             XCTAssertEqual(footnote, "when Relay was reset on this iPhone")
             XCTAssertFalse(footnote?.contains(RelayAccountDeletionCopy.routeDeleted) ?? false)
+        }
+    }
+
+    /// Once a later account pays (`accountReset` false), a reset's move reads the plain route name, as a deletion's does
+    /// (F3): the reset is no longer the last word on the account.
+    func testAResetsMoveReadsThePlainNameOnceALaterAccountPays() {
+        let (at, now) = morning
+        let reset = link(.cloudKit, by: RelayAccountDeletion.resetReason, at: at)
+        for ended in [true, false] {
+            XCTAssertEqual(
+                MacsModel.transportLine(reset, ownDeviceID: "device-1", inFlight: false, subscriptionEnded: ended, now: now),
+                "iCloud"
+            )
+            XCTAssertNil(MacsModel.switchedByText(reset, ownDeviceID: "device-1", subscriptionEnded: ended))
         }
     }
 

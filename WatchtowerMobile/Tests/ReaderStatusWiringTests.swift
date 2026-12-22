@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import GRDB
 import WatchtowerE2ETesting
 @testable import WatchtowerSync
 import XCTest
@@ -79,7 +80,8 @@ final class ReaderStatusWiringTests: XCTestCase {
 
         // The deletion's pass, with this session counted as not running.
         let pass = RelayDeletionLinks(linking: bed.root.linking) { [] }
-        let saved = await pass.lapseICloudMacs(reason: RelayAccountDeletion.deletedReason)
+        let split = await pass.split()
+        let saved = await pass.lapseICloudMacs(reason: RelayAccountDeletion.deletedReason, account: split.account)
         XCTAssertTrue(saved)
         XCTAssertEqual(try bed.row()?.link.transport, .cloudKit)
         XCTAssertEqual(try bed.row()?.link.relayActionsOwed, true)
@@ -93,6 +95,95 @@ final class ReaderStatusWiringTests: XCTestCase {
         XCTAssertEqual(Set(listed.map(\.undeliveredReason)), [.refused])
         XCTAssertEqual(try bed.row()?.link.relayActionsOwed, false, "the mark goes once listed")
         XCTAssertEqual(try bed.row()?.link.transport, .cloudKit)
+    }
+
+    /// F4: the next session's outbox starts held while its link owes the listing: a foreground flush that runs before
+    /// the listing writes none of the relay actions over iCloud; they are listed, never sent.
+    func testAnOwedListingHoldsFlushesFromTheSessionsStart() async throws {
+        let bed = try await Bed.make(self, on: .relay)
+        let session = try await bed.orderedSession()
+        await session.outbox.holdFlushes() // The relay never got them: both stay queued.
+        for target in ["target-41", "target-42"] {
+            _ = try await session.outbox.enqueue(kind: .targetDone, entityRecordName: target)
+        }
+        try await lapseWithNoSession(bed)
+
+        try await bed.relaunch(self)
+        let next = try bed.session()
+        _ = try? await next.outbox.flush() // Ahead of the boot's listing on the outbox's chain.
+        await next.waitForBoot()
+
+        XCTAssertEqual(try Bed.rows(next, .undelivered).count, 2)
+        XCTAssertEqual(try Self.everWritten(next), 0, "no relay action went out over iCloud")
+        XCTAssertEqual(try bed.row()?.link.relayActionsOwed, false)
+    }
+
+    /// F4: the mark's clear fails: flushes stay held, so an action queued after the move waits; the next open lists
+    /// again below the cutoff the first one saved, so that later action is never listed, and the hold goes.
+    func testAFailedClearKeepsTheHoldAndTheNextOpenListsNothingNewer() async throws {
+        let bed = try await Bed.make(self, on: .relay)
+        let session = try await bed.orderedSession()
+        try await bed.sendTwoActions(session)
+        try await lapseWithNoSession(bed)
+
+        try await bed.relaunch(self)
+        let next = try bed.session()
+        let write = next.writeLinkOnRow
+        next.writeLinkOnRow = { link in link.relayActionsOwed ? write?(link) ?? false : false }
+        await next.waitForBoot()
+        XCTAssertEqual(try Bed.rows(next, .undelivered).count, 2)
+        XCTAssertEqual(try bed.row()?.link.relayActionsOwed, true, "the clear failed: the mark stays")
+        XCTAssertNotNil(try bed.row()?.link.relayActionsBelow, "the cutoff saved before the listing")
+        let late = try await next.outbox.enqueue(kind: .targetDone, entityRecordName: "target-43")
+        _ = try? await next.outbox.flush()
+        XCTAssertEqual(try Bed.rows(next, .queued).map(\.id), [late], "held: not written")
+
+        try await bed.relaunch(self)
+        let third = try bed.session()
+        await third.waitForBoot()
+        XCTAssertFalse(try Bed.rows(third, .undelivered).map(\.id).contains(late), "newer than the cutoff: not listed")
+        XCTAssertEqual(try Bed.rows(third, .undelivered).count, 2)
+        XCTAssertEqual(try bed.row()?.link.relayActionsOwed, false)
+        XCTAssertNil(try bed.row()?.link.relayActionsBelow)
+        _ = try? await third.outbox.flush()
+        XCTAssertEqual(try Bed.rows(third, .queued).count, 0, "the hold went: the later action was written")
+    }
+
+    /// F4: the listing cannot start (its cutoff not saved): nothing is listed, flushes stay held and the mark stays for
+    /// the next open.
+    func testAListingThatCannotStartKeepsFlushesHeld() async throws {
+        let bed = try await Bed.make(self, on: .relay)
+        let session = try await bed.orderedSession()
+        await session.outbox.holdFlushes()
+        _ = try await session.outbox.enqueue(kind: .targetDone, entityRecordName: "target-41")
+        try await lapseWithNoSession(bed)
+
+        try await bed.relaunch(self)
+        let next = try bed.session()
+        next.writeLinkOnRow = { _ in false }
+        await next.waitForBoot()
+        _ = try? await next.outbox.flush()
+
+        XCTAssertEqual(try Bed.rows(next, .queued).count, 1, "not listed, not written")
+        XCTAssertEqual(try Self.everWritten(next), 0)
+        XCTAssertEqual(try bed.row()?.link.relayActionsOwed, true)
+    }
+
+    /// The deletion's pass with the bed's session counted as not running: its row moves to iCloud, owing the listing.
+    private func lapseWithNoSession(_ bed: Bed) async throws {
+        let pass = RelayDeletionLinks(linking: bed.root.linking) { [] }
+        let split = await pass.split()
+        let saved = await pass.lapseICloudMacs(reason: RelayAccountDeletion.deletedReason, account: split.account)
+        XCTAssertTrue(saved)
+        XCTAssertEqual(try bed.row()?.link.relayActionsOwed, true)
+    }
+
+    /// The ordered actions this replica ever wrote to a transport.
+    private static func everWritten(_ session: HubSession) throws -> Int {
+        try session.store.reader.read { db in
+            try Int.fetchOne(
+                db, sql: "SELECT COUNT(*) FROM pending_actions WHERE action_seq IS NOT NULL AND sent_at IS NOT NULL") ?? 0
+        }
     }
 
     /// F29c: the slot comes back before the hub acted: the keybox sealed to the offer still opens and merges.

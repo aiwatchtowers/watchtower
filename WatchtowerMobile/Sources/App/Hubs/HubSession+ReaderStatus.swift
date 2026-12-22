@@ -46,22 +46,52 @@ extension HubSession {
 
     /// The relay account deletion moved this hub's row to iCloud while no session ran (`LinkRecord.relayActionsOwed`,
     /// #3349, C4): its relay actions with no echo are listed as Not delivered, as the slot loss lists them for a running
-    /// session, before anything flushes; then the mark goes. The relay account and its mailboxes are gone, so none of
-    /// them is ever written there again, and none may go out over iCloud unasked. A listing that fails keeps the mark
-    /// and holds this outbox's flushes, so nothing goes out until a later open lists them; a kill between the listing
-    /// and the mark's removal lists again at the next open (rows already listed stay so).
+    /// session; then the mark goes. The relay account and its mailboxes are gone, so none of them is ever written there
+    /// again, and none may go out over iCloud unasked. The outbox started held (`heldUntilListed`, F4) and stays so
+    /// until the listing and the mark's removal both succeeded: an action queued meanwhile waits, and only the ones
+    /// below the cutoff (`LinkRecord.relayActionsBelow`, saved before the listing) are listed, now or at a later open
+    /// that retries. A cutoff, a listing or a clear that fails keeps the mark and the hold for this session; the next
+    /// transport start lists again (rows already listed stay so).
     func listRelayActionsOwed() async {
-        guard var link = linkOnRow?(), link.relayActionsOwed else { return }
+        guard var link = linkOnRow?(), link.relayActionsOwed else {
+            // Nothing is owed (or the mark this session opened on has gone since): no hold of this kind stays.
+            await outbox.releaseListedHold()
+            return
+        }
+        let below: UInt64
+        if let kept = link.relayActionsBelow ?? relayActionsCutoff {
+            below = kept
+        } else {
+            // The mark came after this session opened (its link owed none), or its seq was not read then: hold, and the
+            // cutoff is the outbox's now.
+            await outbox.holdUntilListed()
+            guard let read = try? store.nextActionSeq() else {
+                readerStatusLogger.error("relay deletion: no cutoff read, flushes held")
+                return
+            }
+            below = read
+        }
+        if link.relayActionsBelow == nil {
+            link.relayActionsBelow = below
+            guard writeLinkOnRow?(link) == true else {
+                readerStatusLogger.error("relay deletion: the cutoff not saved, flushes held")
+                return
+            }
+        }
         do {
-            let listed = try await outbox.listUnechoedAsUndelivered(reason: .refused)
+            let listed = try await outbox.listUnechoedAsUndelivered(reason: .refused, below: below)
             readerStatusLogger.notice("relay deletion: \(listed, privacy: .public) relay actions listed as not delivered")
         } catch {
             readerStatusLogger.error("relay deletion: relay actions not listed, flushes held")
-            await outbox.holdFlushes()
             return
         }
         link.relayActionsOwed = false
-        if writeLinkOnRow?(link) != true { readerStatusLogger.error("relay deletion: the listed mark not cleared") }
+        link.relayActionsBelow = nil
+        guard writeLinkOnRow?(link) == true else {
+            readerStatusLogger.error("relay deletion: the listed mark not cleared, flushes held")
+            return
+        }
+        await outbox.releaseListedHold()
     }
 
     /// The Mac's relay device id while this session runs over the relay; nil on iCloud.

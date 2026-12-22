@@ -11,6 +11,10 @@ enum RelayAccountDeletionCopy {
     static let manageSubscription = "Manage Subscription"
     static let tryAgain = "Try Again"
     static let waiting = "Your account will be deleted when Relay is reachable."
+    /// The wipe stopped on this iPhone after the relay confirmed the deletion (F2): nothing waits for Relay.
+    static let finishingDeleted = "Relay account deleted. Finishing on this iPhone…"
+    /// The same stop in a reset's wipe: no relay confirmed a deletion, so the line promises none.
+    static let finishingReset = "Finishing on this iPhone…"
     static let notStarted = "Nothing was deleted. Try again."
     static let refused = "Relay didn't confirm the deletion."
     static let deleted = "Relay account deleted."

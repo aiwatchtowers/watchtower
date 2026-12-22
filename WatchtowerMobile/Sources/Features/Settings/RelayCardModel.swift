@@ -67,7 +67,16 @@ struct RelayCardModel: Equatable {
     /// A deletion runs or waits for the relay's answer: nothing may buy or restore, which would make a new account the
     /// deletion's retry then deletes. A Refused, a not-started and a finished deletion give them back.
     static func buysBlocked(_ deletion: RelayAccountDeletion.State) -> Bool {
-        deletion == .deleting || deletion == .waiting
+        switch deletion {
+        case .deleting, .waiting, .finishing: true
+        default: false
+        }
+    }
+
+    /// A deletion that waits for the relay or finishes on this iPhone offers no Delete row: **Try Again** is the same.
+    private static func waitsOrFinishes(_ deletion: RelayAccountDeletion.State) -> Bool {
+        if case .finishing = deletion { return true }
+        return deletion == .waiting
     }
 
     /// What pressing the card itself does: `action` when no link row performs it.
@@ -136,7 +145,7 @@ struct RelayCardModel: Equatable {
         self.actionTitle = actionTitle
         let buys = actionTitle != nil && (action == .restore || action == .openSubscription)
         actionEnabled = !(buys && Self.buysBlocked(deletion))
-        if hasIdentity, deletion != .waiting {
+        if hasIdentity, !Self.waitsOrFinishes(deletion) {
             let busy = deletion == .deleting
             deleteRow = DeleteRow(title: busy ? RelayAccountDeletionCopy.deleting : RelayAccountDeletionCopy.deleteRow, busy: busy)
         } else {
@@ -179,6 +188,10 @@ struct RelayCardModel: Equatable {
             face.actionTitle = manages ? RelayAccountDeletionCopy.manageSubscription : nil
         case .waiting:
             (face.line, face.lineTone) = (RelayAccountDeletionCopy.waiting, .secondary)
+            (face.action, face.actionTitle) = (.retryDeletion, RelayAccountDeletionCopy.tryAgain)
+        case let .finishing(reset):
+            let line = reset ? RelayAccountDeletionCopy.finishingReset : RelayAccountDeletionCopy.finishingDeleted
+            (face.line, face.lineTone) = (line, .secondary)
             (face.action, face.actionTitle) = (.retryDeletion, RelayAccountDeletionCopy.tryAgain)
         case let .refused(unlinked):
             (face.line, face.lineTone) = (RelayAccountDeletionCopy.refusedLine(unlinked: unlinked), .red)

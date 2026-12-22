@@ -174,13 +174,20 @@ enum MacsModel {
     /// for a lapse (`entitlement_expired`) is told only to a phone whose own subscription ended or moved
     /// (`subscriptionEnded`): a paying phone, or one that never subscribed, is not told it ended (nil). A move this
     /// phone's Relay account deletion made (`movedByDeletion`, #3349) says so, over the subscription's end; one a reset
-    /// made (`RelayAccountDeletion.resetReason`) says Relay was reset, never that the account was deleted.
+    /// made (`RelayAccountDeletion.resetReason`) says Relay was reset, never that the account was deleted, and only while
+    /// that reset is the last word on the account (`accountReset`, F3): once a later account pays, nil.
     static func switchedByText(
-        _ link: LinkRecord, ownDeviceID: String?, subscriptionEnded: Bool, accountDeletedAt: Date? = nil
+        _ link: LinkRecord,
+        ownDeviceID: String?,
+        subscriptionEnded: Bool,
+        accountDeletedAt: Date? = nil,
+        accountReset: Bool = false
     ) -> String? {
         guard let by = link.switchedBy, !by.isEmpty else { return nil }
         if movedByDeletion(link, deletedAt: accountDeletedAt) { return "when \(RelayAccountDeletionCopy.routeDeleted)" }
-        if by == RelayAccountDeletion.resetReason { return "when \(RelayAccountDeletionCopy.routeReset)" }
+        if by == RelayAccountDeletion.resetReason {
+            return accountReset ? "when \(RelayAccountDeletionCopy.routeReset)" : nil
+        }
         if by == RelayAccountDeletion.deletedReason { return nil }
         if by == TransportFollowerPolicy.lapseReason {
             return subscriptionEnded ? "when your subscription ended" : nil
@@ -204,9 +211,17 @@ enum MacsModel {
     /// subscription ended" when the hub moved for a lapse and this phone's own subscription ended or moved
     /// (`subscriptionEnded`; a paying phone or one that never subscribed reads the plain name); "Switching…" while an
     /// upgrade or a request runs; "your Relay account was deleted" for a move this phone's deletion made
-    /// (`movedByDeletion`, D4); "Relay was reset on this iPhone" for a reset's move. Another phone's device id never shows: only "this iPhone" or "another iPhone".
+    /// (`movedByDeletion`, D4); "Relay was reset on this iPhone" for a reset's move while that reset is the last word on the
+    /// account (`accountReset`, F3; the plain name once a later account pays). Another phone's device id never shows:
+    /// only "this iPhone" or "another iPhone".
     static func transportLine(
-        _ link: LinkRecord, ownDeviceID: String?, inFlight: Bool, subscriptionEnded: Bool, accountDeletedAt: Date? = nil, now: Date
+        _ link: LinkRecord,
+        ownDeviceID: String?,
+        inFlight: Bool,
+        subscriptionEnded: Bool,
+        accountDeletedAt: Date? = nil,
+        accountReset: Bool = false,
+        now: Date
     ) -> String {
         if inFlight { return "Switching…" }
         let name = link.transport == .relay ? "Relay" : "iCloud"
@@ -215,6 +230,7 @@ enum MacsModel {
         if movedByDeletion(link, deletedAt: accountDeletedAt) {
             who = RelayAccountDeletionCopy.routeDeleted
         } else if by == RelayAccountDeletion.resetReason {
+            guard accountReset else { return name }
             who = RelayAccountDeletionCopy.routeReset
         } else if by == RelayAccountDeletion.deletedReason {
             return name

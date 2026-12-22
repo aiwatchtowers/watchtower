@@ -210,6 +210,25 @@ final class RelayCardModelTests: XCTestCase {
         ])
     }
 
+    /// F2: a wipe that stopped on this iPhone (a move not saved) says it finishes here, never that Relay must be
+    /// reachable; a reset's line promises no deletion. The row is hidden, buys wait, **Try Again** finishes it.
+    func testFinishingSaysItFinishesOnThisIPhone() throws {
+        for phase in Self.everyPhase {
+            let deleted = try deletionCard(phase, .finishing(reset: false))
+            XCTAssertEqual(deleted.line, "Relay account deleted. Finishing on this iPhone…", "\(phase)")
+            let reset = try deletionCard(phase, .finishing(reset: true))
+            XCTAssertEqual(reset.line, "Finishing on this iPhone…", "\(phase)")
+            for model in [deleted, reset] {
+                XCTAssertEqual(lineTone(model), .secondary, "\(phase)")
+                XCTAssertEqual(model.action, .retryDeletion, "\(phase)")
+                XCTAssertEqual(model.actionTitle, "Try Again", "\(phase)")
+                XCTAssertNil(model.deleteRow, "\(phase)")
+            }
+        }
+        XCTAssertTrue(RelayCardModel.buysBlocked(.finishing(reset: false)))
+        XCTAssertTrue(RelayCardModel.buysBlocked(.finishing(reset: true)))
+    }
+
     /// D5: red, the told Macs named, **Try Again**, the row stays.
     func testRefusedNamesTheUnlinkedMacsAndOffersTryAgain() throws {
         let table: [([String], String)] = [

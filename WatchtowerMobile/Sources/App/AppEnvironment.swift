@@ -162,7 +162,7 @@ final class AppEnvironment {
         let items = HubListModel.items(
             rows: rows, unreadable: unreadable, sessions: sessions, unopened: unopenedHubIDs,
             showsTransport: relayAccount != nil, subscriptionEnded: relayAccount?.phase.subscriptionEnded ?? false,
-            accountDeletedAt: relayDeletion?.accountDeletedAt,
+            accountDeletedAt: relayDeletion?.accountDeletedAt, accountReset: relayDeletion?.accountReset ?? false,
             termHold: relayAccount?.termHold ?? .none, activeHubID: activeHubID, now: now
         )
         return HubListModel.workspace(items, workspaceListing)
