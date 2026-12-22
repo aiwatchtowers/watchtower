@@ -20,7 +20,7 @@ never set it up. The app must drop its own dictation and offer macOS dictation w
   field that shows its text in clear (for example a calendar's secret feed URL) is an ordinary field.
 - D5 — The chat's mic button goes; the chat field gets the same control. Source: ask #2944.
 - D6 — Quick Capture stays as a plain text field that opens with macOS dictation on; the text is saved as spoken and
-  its first line is the title. Source: ask #2944. With dictation off, or not known to be on, it opens for typing only. Source: ask #2965.
+  its first line is the title. Source: ask #2944. With dictation off it opens for typing only. Source: ask #2965.
 - D7 — AI cleanup (`dictate clean`, prompt `dictation.clean`) is removed. Source: ask #2944.
 - D8 — Meeting recording and transcription do not change for the user. Source: ask #2944.
 
@@ -29,7 +29,7 @@ never set it up. The app must drop its own dictation and offer macOS dictation w
   and a second click that does not stop dictation. Source: ask #2955. It settles P1, P2 and P7 and the look of P6; they
   stay below for their reasons.
 
-Proposals of this spec, open for the owner in this review (P3, P4, P5 and the HTML artifacts part of P6):
+Proposals of this spec, open for the owner in this review (P3, P4, P5, P8 and the HTML artifacts part of P6):
 
 - P1 — A click only starts dictation; a second click does not stop it. **This differs from the approved mockup**, where
   the second click stopped it and a "macOS is listening" bubble showed. Reason: the app has no public way to know
@@ -53,6 +53,8 @@ Proposals of this spec, open for the owner in this review (P3, P4, P5 and the HT
 
 - P7 — Generate asks "Replace your notes?" when the notes have text. Today it writes over them without a question; that
   matters more now that notes start by hand.
+- P8 — Quick Capture also opens for typing only when the app cannot read whether dictation is on. The owner decided the
+  "off" case (ask #2965); this extends it to a missing preference. The cost is one click on the mic there. See S3.
 
 ## What was checked
 
