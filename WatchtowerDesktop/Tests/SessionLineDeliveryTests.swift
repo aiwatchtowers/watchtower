@@ -566,6 +566,90 @@ final class SessionLineDeliveryTests: XCTestCase {
         }
     }
 
+    /// Codex r3: the reply comes before both host events. The `pasted` event
+    /// clears the hint the reply showed; that is no dismissal, so the line's
+    /// `left_typed` shows it again.
+    func testAReplyBeforeBothEventsLeavesTheHintUp() async throws {
+        let (s, vm, _) = try await nativeSession()
+        let shown = await pasteHintAfter([.reply, .pasted, .leftTyped], session: s, vm: vm)
+        XCTAssertTrue(shown.final, "the line sits unsubmitted: its hint is up")
+    }
+
+    /// Codex r3: every order of the reply and the line's two events ends
+    /// right. The host sends a line's `pasted` before its `left_typed`, so a
+    /// `pasted` after the `left_typed` is a later line's paste: the hint goes
+    /// with it, and a reply after the event does not bring it back.
+    func testThePasteHintEndsRightInEveryOrder() async throws {
+        let (s, vm, _) = try await nativeSession()
+        for order in Self.hintOrders {
+            let shown = await pasteHintAfter(order, session: s, vm: vm)
+            let expected = order.firstIndex(of: .pasted)! < order.firstIndex(of: .leftTyped)! // swiftlint:disable:this force_unwrapping
+            XCTAssertEqual(shown.final, expected, "\(order)")
+        }
+    }
+
+    /// Codex r2 #3, r3: whenever the owner dismisses the line's hint, in any
+    /// order of the reply and the two events, it does not come back.
+    func testADismissedHintStaysDismissedInEveryOrder() async throws {
+        let (s, vm, _) = try await nativeSession()
+        var dismissals = 0
+        for order in Self.hintOrders {
+            for step in order.indices {
+                let shown = await pasteHintAfter(order, dismissingAfter: step, session: s, vm: vm)
+                guard shown.dismissed else { continue }
+                dismissals += 1
+                XCTAssertFalse(shown.final, "\(order), dismissed after step \(step)")
+            }
+        }
+        XCTAssertEqual(dismissals, 11, "every point where the hint was up")
+    }
+
+    private enum HintStep { case reply, pasted, leftTyped }
+
+    private static let hintOrders: [[HintStep]] = [
+        [.reply, .pasted, .leftTyped], [.reply, .leftTyped, .pasted], [.pasted, .reply, .leftTyped],
+        [.pasted, .leftTyped, .reply], [.leftTyped, .reply, .pasted], [.leftTyped, .pasted, .reply]
+    ]
+
+    /// A native line pasted after all and left typed, in a fresh run of `s`:
+    /// its reply and its `pasted` and `left_typed` events reach the app in
+    /// `order`; the owner dismisses the bar after step `dismissingAfter` if
+    /// it is up then. Whether the paste hint is up at the end.
+    private func pasteHintAfter(
+        _ order: [HintStep], dismissingAfter: Int? = nil, session s: TerminalSession, vm: WorkbenchesViewModel
+    ) async -> (final: Bool, dismissed: Bool) {
+        if let last = processes.last, center.states[s.id] == .running {
+            last.onExit?(0)
+            center.start(s, fresh: false)
+        }
+        let host = processes[processes.count - 1].host
+        host.nativeLine = true
+        host.nativeFallsBack = true
+        host.defersPasted = true
+        host.defersLeftTyped = true
+        vm.lineDelivery.hasHookState = { _ in false }
+        var dismissed = false
+        let center: TerminalCenter = center
+        func arrive(_ step: Int) {
+            switch order[step] {
+            case .reply: break // the reply is the end of `deliverLine`
+            case .pasted: host.sendDeferredEvent(.pasted)
+            case .leftTyped: host.sendDeferredEvent(.leftTyped)
+            }
+            if step == dismissingAfter, center.pasteHints.contains(s.id) {
+                center.dismissClipboardHint(sessionID: s.id)
+                dismissed = true
+            }
+        }
+        let replyStep = order.firstIndex(of: .reply) ?? 0
+        host.beforeTypedReply = { (0..<replyStep).forEach(arrive) }
+        let result = await vm.lineDelivery.deliverLine(Self.reviewLine, key: .review(3), sessionID: s.id) { _ in }
+        XCTAssertEqual(result, .typed, "\(order)")
+        (replyStep..<order.count).forEach(arrive)
+        host.beforeTypedReply = nil
+        return (center.pasteHints.contains(s.id), dismissed)
+    }
+
     /// Codex 2 (#3436 fix round 1): a held paste waiting beside a native
     /// line queued behind a native send in flight is not retried on every
     /// sweep: one state read tries it once, and the end of the native send

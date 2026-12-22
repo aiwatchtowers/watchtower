@@ -117,9 +117,9 @@ extension TerminalCenter {
         }
         // The process object survives a restart: the run token tells the runs apart.
         let sameRun = processes[sessionID] === process && runs[sessionID] == startedRun
-        let hintShown = ownLines[id]?.hinted ?? false
+        let own = ownLines[id] // read before the reply applies it
         ownLineReplied(id, sessionID: sessionID, outcome: outcome, sameRun: sameRun, endsInBackslash: endsInBackslash)
-        nativeLineReplied(id, sessionID, native: native, outcome: outcome, sameRun: sameRun, hintShown: hintShown)
+        nativeLineReplied(id, sessionID, native: native, outcome: outcome, sameRun: sameRun, own: own)
         switch outcome {
         case .submitted:
             return .submitted
@@ -174,20 +174,47 @@ extension TerminalCenter {
     /// tells the owner what to do (it would hide this line's "press
     /// Return"): it goes, and the line's own bar shows. An answer's waiting
     /// bar set meanwhile stays.
-    /// The hint is shown once per delivery, by whichever of the reply and
-    /// the `left_typed` event comes first: an owner's dismissal in between
-    /// is not undone by the second.
+    /// The reply says what the line's `left_typed` event says, on another
+    /// connection, so it shows the hint unless the owner dismissed it or the
+    /// event stream went past the line: a paste after its `left_typed` (the
+    /// host sends a line's own `pasted` before that) is a later line's, and
+    /// has the last word (`LineEvent.pastedOver`). `own` is the delivery's
+    /// entry read before the reply applied it (nil: the prompt was cleared
+    /// meanwhile).
     private func nativeLineReplied(
-        _ id: String, _ sessionID: Int64, native: Bool, outcome: DeliverOutcome, sameRun: Bool, hintShown: Bool
+        _ id: String, _ sessionID: Int64, native: Bool, outcome: DeliverOutcome, sameRun: Bool, own: OwnLine?
     ) {
         guard native, outcome == .typed, sameRun else { return }
         switch answerHints[sessionID] {
         case .typed?, .copied?: answerHints[sessionID] = nil
         case .held?, .stillHeld?, .queued?, nil: break
         }
-        if answerHints[sessionID] == nil, !hintShown {
-            pasteHints.insert(sessionID)
-            ownLines[id]?.hinted = true
+        guard let own, own.event != .pastedOver else { return }
+        showPasteHint(sessionID, for: id)
+    }
+
+    /// Shows the paste hint ("press Return") for line `id`: the app's own
+    /// (`ownLines`), another client's, or nil from a host before the id.
+    /// Never over an ask's answer bar (`answerHints`), never again for an
+    /// own line whose hint the owner dismissed (`PasteHint.dismissed`).
+    private func showPasteHint(_ sessionID: Int64, for id: String?) {
+        guard answerHints[sessionID] == nil else { return }
+        if let id, let own = ownLines[id] {
+            guard own.hint != .dismissed else { return }
+            ownLines[id]?.hint = .shown
+        }
+        pasteHints.insert(sessionID)
+    }
+
+    /// The session's paste hint goes without the owner (a paste, the next
+    /// delivery, an answer's bar): an own line's shown hint is only cleared,
+    /// so its `left_typed` event, or its reply, may show it again. A line
+    /// whose `left_typed` came already is past: its reply shows nothing.
+    func clearPasteHint(_ sessionID: Int64) {
+        pasteHints.remove(sessionID)
+        for (id, own) in ownLines where own.sessionID == sessionID {
+            if own.hint == .shown { ownLines[id]?.hint = .cleared }
+            if own.event == .leftTyped { ownLines[id]?.event = .pastedOver }
         }
     }
 
@@ -251,15 +278,13 @@ extension TerminalCenter {
                 // line (`\` unknown): a false hold at worst, never a false empty.
                 ownLines = ownLines.filter { $0.value.sessionID != sessionID || !$0.value.applied }
             }
-            let hinted = event.id.flatMap { ownLines[$0] }?.hinted ?? false
+            // Before `lineLeftTyped`, which drops an entry the reply applied: the
+            // hint shows unless the owner dismissed it for this line (a `pasted`
+            // since the reply showed it only cleared it).
+            if let id = event.id { ownLines[id]?.event = .leftTyped }
+            showPasteHint(sessionID, for: event.id)
             lineLeftTyped(sessionID, id: event.id, endsInBackslash: event.endsInBackslash)
             if event.besideText { sharedPrompts.insert(sessionID) }
-            // An ask's answer shows its own bar (`answerHints`); a reply
-            // that showed this line's hint already is not repeated.
-            if answerHints[sessionID] == nil, !hinted {
-                pasteHints.insert(sessionID)
-                if let id = event.id { ownLines[id]?.hinted = true }
-            }
         case .submitted:
             break
         }
@@ -296,14 +321,21 @@ extension TerminalCenter {
         NSLog("TerminalCenter: session %lld: Return withheld — %@", sessionID, reason)
     }
 
+    /// The owner closed the pane's bar: an own line whose paste hint it was
+    /// never shows it again (its later reply or `left_typed` event).
     func dismissClipboardHint(sessionID: Int64) {
+        if pasteHints.contains(sessionID) {
+            for (id, own) in ownLines where own.sessionID == sessionID && own.hint == .shown {
+                ownLines[id]?.hint = .dismissed
+            }
+        }
         clipboardHints.remove(sessionID)
         dropPasteHint(sessionID)
         answerHints[sessionID] = nil
     }
 
     private func dropPasteHint(_ sessionID: Int64) {
-        pasteHints.remove(sessionID)
+        clearPasteHint(sessionID)
         sharedPrompts.remove(sessionID)
     }
 
@@ -325,8 +357,29 @@ extension TerminalCenter {
         let sessionID: Int64
         let keysAtStart: Int
         var applied = false
-        /// The reply already showed the line's paste hint: the event does not again.
-        var hinted = false
+        /// The line's paste hint, from its reply or its `left_typed` event.
+        var hint = PasteHint.notShown
+        /// Where the session's event stream is with this line.
+        var event = LineEvent.pending
+    }
+
+    /// The event stream and one own line: its `left_typed` has not come
+    /// (`pending`), came (`leftTyped`), or a paste cleared the hint after it
+    /// (`pastedOver`: a later line's paste; the line's reply shows nothing).
+    enum LineEvent: Equatable {
+        case pending
+        case leftTyped
+        case pastedOver
+    }
+
+    /// One own line's paste hint. `cleared` (a paste, the next delivery) is
+    /// not `dismissed` (the owner closed the bar): only the owner's dismissal
+    /// keeps the line's later reply or `left_typed` event from showing it.
+    enum PasteHint: Equatable {
+        case notShown
+        case shown
+        case cleared
+        case dismissed
     }
 
     /// The host left a line typed, or may have (`DraftModel.hostLeftTyped`), from its
@@ -358,7 +411,7 @@ extension TerminalCenter {
     func showAnswerHint(_ hint: AnswerHint, sessionID: Int64) {
         guard states[sessionID] == .running else { return }
         clipboardHints.remove(sessionID)
-        pasteHints.remove(sessionID)
+        clearPasteHint(sessionID)
         answerHints[sessionID] = hint
     }
 

@@ -34,6 +34,12 @@ final class FakeHostDelivery {
     /// sends it (`sendDeferredEvents`): the event and the requester's reply
     /// travel on different connections, so the reply may come first.
     var defersLeftTyped = false
+    /// Holds each `pasted` event back the same way.
+    var defersPasted = false
+    /// Runs as a line is left typed, after its events went (or were held
+    /// back), before its `.typed` reply: events sent here reach the app
+    /// before the reply.
+    var beforeTypedReply: (() -> Void)?
     private(set) var deferredEvents: [SessionHostDeliveryEvent] = []
     /// Whether a permission dialog is up (the host's PromptHint): the
     /// owner's keys then change nothing.
@@ -173,6 +179,12 @@ final class FakeHostDelivery {
         held.forEach(event)
     }
 
+    /// Sends the first held-back event of `kind`.
+    func sendDeferredEvent(_ kind: SessionHostDeliveryEvent.Kind) {
+        guard let index = deferredEvents.firstIndex(where: { $0.kind == kind }) else { return }
+        event(deferredEvents.remove(at: index))
+    }
+
     /// Leaves `line` typed: its `left_typed` names the request and says
     /// whether the line ends in `\` (a line with a pause never does).
     private func leaveTyped(_ line: SessionDeliverLine, besideText: Bool, endsInBackslash: Bool = false) -> DeliverOutcome {
@@ -182,10 +194,12 @@ final class FakeHostDelivery {
             row: 0, run: "", kind: .leftTyped, besideText: besideText, id: line.id, endsInBackslash: endsInBackslash
         )
         if defersLeftTyped { deferredEvents.append(typedEvent) } else { event(typedEvent) }
+        beforeTypedReply?()
         return .typed
     }
 
     private func send(_ kind: SessionHostDeliveryEvent.Kind) {
-        event(SessionHostDeliveryEvent(row: 0, run: "", kind: kind))
+        let sent = SessionHostDeliveryEvent(row: 0, run: "", kind: kind)
+        if kind == .pasted, defersPasted { deferredEvents.append(sent) } else { event(sent) }
     }
 }
