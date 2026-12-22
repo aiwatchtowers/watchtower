@@ -26,7 +26,9 @@ protocol BrowserBoundaryApplying: AnyObject {
     func prepare(_ grant: LiveGrant, for view: WKWebView) async throws -> @MainActor () -> Void
 
     /// Makes the page ready for a sign-in; `domains` must be those of the grant in force.
-    func apply(domains: [String]) async throws
+    /// Says how the page was restarted, nil when it stays as it is.
+    @discardableResult
+    func apply(domains: [String]) async throws -> BrowserBoundary.Restart?
 }
 
 /// No boundary: every grant is refused, so nothing is ever opened without one.
@@ -36,7 +38,7 @@ final class NoBrowserBoundary: BrowserBoundaryApplying {
 
     func prepare(_: LiveGrant, for _: WKWebView) async throws -> @MainActor () -> Void { throw refusal }
 
-    func apply(domains _: [String]) async throws { throw refusal }
+    func apply(domains _: [String]) async throws -> BrowserBoundary.Restart? { throw refusal }
 
     private var refusal: BrowserWire.Failure { .init(.failed, "this browser has no boundary and opens no pages") }
 }

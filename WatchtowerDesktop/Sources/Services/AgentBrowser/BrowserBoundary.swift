@@ -214,16 +214,21 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
 
     /// Makes the page ready for a sign-in; `domains` must be those of the grant in
     /// force. What a script of the agent left behind, a timer say, must not be there
-    /// when the owner signs in: a page one ran in is loading anew when this returns,
-    /// and what was typed into it is lost.
-    func apply(domains: [String]) async throws {
+    /// when the owner signs in: a page one ran in has ended when this returns, and what
+    /// was typed into it is lost. It is loading anew (`.loadedAgain`), or, when the
+    /// request that brought it cannot be repeated, an empty page took its place
+    /// (`.ended`). Nil when no script ran and the page stays as it is.
+    @discardableResult
+    func apply(domains: [String]) async throws -> Restart? {
         guard let instance, instance.closed == nil, let now = self.domains, now == domains else {
             throw BrowserWire.Failure(.noGrant, "these are not the domains of the grant in force")
         }
-        guard scriptRan else { return }
-        guard restartPage() != .cannot else {
+        guard scriptRan else { return nil }
+        let restart = restartPage()
+        guard restart != .cannot else {
             throw BrowserWire.Failure(.failed, "this macOS does not let Watchtower close the page before a sign-in")
         }
+        return restart
     }
 
     // MARK: - The wheel comes back

@@ -288,6 +288,27 @@ final class BrowserBoundarySigninTests: XCTestCase {
         XCTAssertEqual(count("allowed.example.com/start", page), 1)
     }
 
+    /// The page a form brought, a script of the agent ran in, and a sign-in for its host:
+    /// the page ends without its form being sent again, and the sign-in address loads in
+    /// its place rather than an empty page.
+    func testSigninOverAFormResultLoadsTheSigninAddress() async throws {
+        page.host.commands.signinAddress = { URL(string: "http://\($0)/signin") }
+        page.proxy.serve("allowed.example.com/signin", .html("Sign in here"))
+        page.proxy.serve("allowed.example.com/sent", .html("done"))
+        try await page.show("/form", "<form id=f method=post action='http://allowed.example.com/sent'><input name=a value=1></form>")
+        try await page.run("f.submit()")
+        await page.shown("http://allowed.example.com/sent")
+        let boundary = try page.boundary
+        boundary.scriptEnds(boundary.scriptBegins())
+        XCTAssertTrue(boundary.scriptRan)
+        try await openSignin()
+        await page.shown("http://allowed.example.com/signin")
+        let text = try await page.text("document.body.textContent")
+        XCTAssertEqual(text, "Sign in here")
+        XCTAssertNotNil(page.instance.signin)
+        XCTAssertEqual(page.proxy.requests.filter { $0.hasSuffix("allowed.example.com/sent") }, ["POST allowed.example.com/sent"])
+    }
+
     /// What could not be closed again does not open: by address, click, sign-in or Back.
     func testNoForeignPageOpensWithoutTheWayToEndIt() async throws {
         for keepsPages in [false, true] {

@@ -55,15 +55,18 @@ extension BrowserCommands {
         let signin = BrowserSignin(host: host, ref: args.ref)
         let isThere = boundary.shown?.host(percentEncoded: true) == host && boundary.blockedURL == nil
         instance.signin = signin
+        let restart: BrowserBoundary.Restart?
         do {
-            try await boundary.apply(domains: grant.domains)
+            restart = try await boundary.apply(domains: grant.domains)
             try run.check()
         } catch {
             if instance.signin == signin { instance.forgetSignin() }
             throw error
         }
         // The site may send the browser on to another one, where the owner has his account.
-        if !isThere { boundary.load(url) }
+        // A page of the host that ended empty (a form's result, say) gives way to the
+        // sign-in address: the form is not sent again.
+        if !isThere || restart == .ended { boundary.load(url) }
         return .fields(["host": .string(host), "ref": .string(args.ref)])
     }
 

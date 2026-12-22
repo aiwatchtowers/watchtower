@@ -209,10 +209,11 @@ final class FakeBoundary: BrowserBoundaryApplying {
         return {}
     }
 
-    func apply(domains: [String]) async throws {
+    func apply(domains: [String]) async throws -> BrowserBoundary.Restart? {
         await gate?.pass()
         if let error { throw error }
         applied.append(domains)
+        return nil
     }
 }
 
