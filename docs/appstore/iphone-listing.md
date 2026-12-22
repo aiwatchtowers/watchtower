@@ -27,7 +27,7 @@ What the release contains, as the texts below describe it:
 
 **Category:** Productivity (primary), Developer Tools (secondary).
 
-**Content Rights:** "No, it does not contain, show, or access third-party content": the app ships no content of others; what it shows comes from the user's own Mac.
+**Content Rights:** "No, it does not contain, show, or access third-party content": the app ships no third-party content; it shows only the user's own data, synced from their own Mac.
 
 **Copyright:** `2026 <developer account name>` (the name on the Apple developer account).
 
@@ -157,7 +157,7 @@ Apple's questionnaire (2025–2026 version: 4+/9+/13+/16+/18+) has no separate A
 | Mature Themes: Alcohol, Tobacco or Drug Use | None |
 | Mature Themes: Dating and Relationships | No (a No/Yes question) |
 | Medical or Wellness: Medical or Treatment Information | **Infrequent** |
-| Medical or Wellness: Health or Wellness Topics | No (a No/Yes question) |
+| Medical or Wellness: Health or Wellness Topics | **Yes** (a No/Yes question, no Infrequent) — the user's AI chat can answer a question about health just as it can one about treatment; the app itself offers no such content |
 | Sexuality or Nudity, Violence (all items) | None |
 | Chance-Based Activities (all items) | None / No |
 | Additional Information: Age Categories and Override | Not Applicable — the licence is Apple's standard EULA, with no age minimum of ours |
@@ -168,11 +168,11 @@ Apple's questionnaire (2025–2026 version: 4+/9+/13+/16+/18+) has no separate A
 ## Price, availability, release (#180)
 
 - **Price:** the app is free; Relay is an auto-renewable subscription (Paid Apps Agreement signed, product created — ask #2812).
-- **Availability:** all countries and regions, the EU included: the DSA trader status is declared (ask #2812).
+- **Availability:** all countries and regions, the EU included: the DSA trader status is declared (ask #2812). China mainland is still open, see below.
 - **Release:** manual after approval (ask #142).
 - **Version:** the number on the version page is the app's real version (0.35.1 now), never 1.0. It must equal the `MARKETING_VERSION` of the attached build, which `make mobile-archive` takes from the Mac's version, so change it on the page when a newer build is submitted.
 - **Open: China mainland.** App Store Connect asks for two filings before distribution there: a Security Assessment (proof and report) and an AI-generated content (AIGC) services declaration. Neither is filed. Either file them or take China mainland out of the availability.
-- **Open: Apple silicon Macs.** "Make this app available" is on by default, which would offer the iPhone app in the Mac App Store beside the real Mac app. Not decided.
+- **Open: Apple silicon Macs and Apple Vision Pro.** Both are on by default. On a Mac this would offer the iPhone app in the Mac App Store, while the real Mac app is distributed outside it. Not decided.
 
 ## Screenshots (#179)
 
