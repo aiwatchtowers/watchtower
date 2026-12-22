@@ -47,6 +47,23 @@ final class SessionAutoCleanupOutcomeTests: XCTestCase {
         SessionCleanupItem(key: "branch:x", kind: .branch, action: .keep, reason: SessionCleanupReason(code: code))
     }
 
+    private func markOf(_ outcome: Outcome) -> NotFullyCleanedMark? {
+        guard case let .notFullyCleaned(mark) = outcome else { return nil }
+        return mark
+    }
+
+    private func markText(_ outcome: Outcome) -> String? { markOf(outcome)?.text }
+
+    private func stopped(_ outcome: String, pid: Int = 5410, name: String = "zsh") -> StoppedProcess {
+        StoppedProcess(key: "process:\(pid):s", pid: pid, name: name, outcome: outcome)
+    }
+
+    private func busyResult(_ stopped: [StoppedProcess], reason: String = "process_running") -> SessionCleanupPlan {
+        var plan = result([worktree("a", reason: reason)])
+        plan.stopped = stopped
+        return plan
+    }
+
     // MARK: Groups
 
     /// Spec §3's table, literally.
@@ -118,8 +135,8 @@ final class SessionAutoCleanupOutcomeTests: XCTestCase {
         )
         XCTAssertEqual(Outcome.group(half), .couldNot)
         XCTAssertEqual(
-            Outcome.evaluate(result: result([worktree("a", done: true), half]), title: "T", runError: nil),
-            .notFullyCleaned(mark: "Not fully cleaned: 1 branch — could not be removed.")
+            markText(Outcome.evaluate(result: result([worktree("a", done: true), half]), title: "T", runError: nil)),
+            "Not fully cleaned: 1 branch — could not be removed."
         )
     }
 
@@ -262,51 +279,105 @@ final class SessionAutoCleanupOutcomeTests: XCTestCase {
             branch("feat/x", reason: "unpushed_commits")
         ])
         XCTAssertEqual(
-            Outcome.evaluate(result: busy, title: "T", runError: nil),
-            .notFullyCleaned(mark: "Not fully cleaned: 1 worktree — a process is running in it.")
+            markText(Outcome.evaluate(result: busy, title: "T", runError: nil)),
+            "Not fully cleaned: 1 worktree — a process is running in it."
         )
 
         let mixed = result([
             worktree("a", reason: "git_refused"), branch("b", reason: "moved"), branch("c", reason: "moved")
         ])
         XCTAssertEqual(
-            Outcome.evaluate(result: mixed, title: "T", runError: "watchtower exited with code 1"),
-            .notFullyCleaned(mark: "Not fully cleaned: 1 worktree, 2 branches — git refused, moved since the check.")
+            markText(Outcome.evaluate(result: mixed, title: "T", runError: "watchtower exited with code 1")),
+            "Not fully cleaned: 1 worktree, 2 branches — git refused, moved since the check."
         )
 
         let failed = result([worktree("a", error: "permission denied")])
         XCTAssertEqual(
-            Outcome.evaluate(result: failed, title: "T", runError: nil),
-            .notFullyCleaned(mark: "Not fully cleaned: 1 worktree — could not be removed.")
+            markText(Outcome.evaluate(result: failed, title: "T", runError: nil)),
+            "Not fully cleaned: 1 worktree — could not be removed."
         )
     }
 
     func testRunErrorMark() {
         XCTAssertEqual(
-            Outcome.evaluate(result: nil, title: "T", runError: "watchtower exited with code 1"),
-            .notFullyCleaned(mark: "Not fully cleaned: the cleanup could not run — watchtower exited with code 1.")
+            markText(Outcome.evaluate(result: nil, title: "T", runError: "watchtower exited with code 1")),
+            "Not fully cleaned: the cleanup could not run — watchtower exited with code 1."
         )
         // A run that failed as a whole fails even with a clean-looking result.
         XCTAssertEqual(
-            Outcome.evaluate(result: result([]), title: "T", runError: "watchtower exited with code 1"),
-            .notFullyCleaned(mark: "Not fully cleaned: the cleanup could not run — watchtower exited with code 1.")
+            markText(Outcome.evaluate(result: result([]), title: "T", runError: "watchtower exited with code 1")),
+            "Not fully cleaned: the cleanup could not run — watchtower exited with code 1."
         )
         XCTAssertEqual(
-            Outcome.evaluate(result: nil, title: "T", runError: nil),
-            .notFullyCleaned(mark: "Not fully cleaned: the cleanup could not run — it printed no result.")
+            markText(Outcome.evaluate(result: nil, title: "T", runError: nil)),
+            "Not fully cleaned: the cleanup could not run — it printed no result."
         )
     }
 
     func testTimeoutMark() {
         XCTAssertEqual(
-            Outcome.evaluate(result: nil, title: "T", runError: Outcome.timeoutRunError),
-            .notFullyCleaned(mark: "Not fully cleaned: the cleanup took longer than 10 minutes.")
+            markText(Outcome.evaluate(result: nil, title: "T", runError: Outcome.timeoutRunError)),
+            "Not fully cleaned: the cleanup took longer than 10 minutes."
         )
     }
 
     /// The clean apply's row could not be deleted (board #1716 review).
     func testDeleteFailedMark() {
-        XCTAssertEqual(SessionAutoCleanupOutcome.deleteFailedMark("database is locked."),
+        XCTAssertEqual(SessionAutoCleanupOutcome.deleteFailedMark("database is locked.").text,
                        "Not fully cleaned: the session could not be deleted — database is locked.")
+    }
+
+    // MARK: Held by a process (spec 2026-12-22-stop-and-clean-up)
+
+    func testHeldByProcess() {
+        for code in ["process_running", "process_unknown"] {
+            XCTAssertEqual(markOf(Outcome.evaluate(result: busyResult([], reason: code), title: "T", runError: nil))?.heldByProcess, true, code)
+        }
+        XCTAssertEqual(markOf(Outcome.evaluate(result: busyResult([], reason: "git_refused"), title: "T", runError: nil))?.heldByProcess, false)
+        XCTAssertEqual(markOf(Outcome.evaluate(result: nil, title: "T", runError: "watchtower exited with code 1"))?.heldByProcess, false)
+        XCTAssertFalse(Outcome.deleteFailedMark("database is locked").heldByProcess)
+    }
+
+    func testOneSurvivorIsNamed() {
+        XCTAssertEqual(
+            markText(Outcome.evaluate(result: busyResult([stopped("survived")]), title: "T", runError: nil)),
+            "Not fully cleaned: 1 worktree — zsh (pid 5410) did not stop."
+        )
+    }
+
+    /// The first survived or failed one is named, the rest counted; an
+    /// exited or refused one is neither.
+    func testSeveralSurvivorsAreCounted() {
+        let plan = busyResult([
+            stopped("exited", pid: 5400, name: "claude"), stopped("survived"),
+            stopped("failed", pid: 5411, name: "node"), stopped("refused", pid: 5412, name: "make"),
+            stopped("survived", pid: 5413, name: "python3")
+        ], reason: "process_unknown")
+        XCTAssertEqual(
+            markText(Outcome.evaluate(result: plan, title: "T", runError: nil)),
+            "Not fully cleaned: 1 worktree — zsh (pid 5410) and 2 more did not stop."
+        )
+    }
+
+    func testRefusedOrExitedKeepsTheReasonText() {
+        let plan = busyResult([stopped("refused"), stopped("exited", pid: 5411)])
+        XCTAssertEqual(
+            markText(Outcome.evaluate(result: plan, title: "T", runError: nil)),
+            "Not fully cleaned: 1 worktree — a process is running in it."
+        )
+    }
+
+    /// A survivor does not rename a mark no process holds.
+    func testSurvivorWithoutAHeldItemKeepsTheReasonText() {
+        let plan = busyResult([stopped("survived")], reason: "git_refused")
+        XCTAssertEqual(
+            markText(Outcome.evaluate(result: plan, title: "T", runError: nil)),
+            "Not fully cleaned: 1 worktree — git refused."
+        )
+    }
+
+    func testListingFailedMark() {
+        XCTAssertEqual(Outcome.listingFailedMark.text, "Not fully cleaned: could not list the processes")
+        XCTAssertFalse(Outcome.listingFailedMark.heldByProcess)
     }
 }
