@@ -1,4 +1,5 @@
 import AppKit
+import WebKit
 import WatchtowerTestSupport
 import XCTest
 @testable import WatchtowerDesktop
@@ -111,6 +112,38 @@ final class BrowserWheelTests: XCTestCase {
         XCTAssertEqual(value, "Ann")
         XCTAssertTrue(windows[0].firstResponder === field, "\(String(describing: windows[0].firstResponder))")
         XCTAssertEqual(browser.instance.wheel.holder, .agent)
+    }
+
+    /// A sign-in window covers the page: the page's own script cannot give it the
+    /// keyboard, inner views included, and what the owner types never reaches it. Once
+    /// the window closes the page may have the keyboard again.
+    func testCoveredPageCannotTakeTheKeyboardByScript() async throws {
+        let browser = try await fixture(html: "<input id=i aria-label=Name>")
+        let window = windows[0]
+        let content = try XCTUnwrap(window.contentView)
+        window.contentView = NSView(frame: content.frame)
+        window.contentView?.addSubview(browser.view)
+        let page = try XCTUnwrap(browser.view as? BrowserWebView)
+        browser.instance.wheel.takeOver()
+
+        let popup = browser.instance.openPopup(WKWebViewConfiguration(), boundary: try browser.boundary)
+        popup.view.frame = browser.view.frame
+        window.contentView?.addSubview(popup.view)
+        try await browser.run("document.getElementById('i').focus()")
+        try await browser.settle()
+        XCTAssertFalse(page.hasKeyboard, "\(String(describing: window.firstResponder))")
+        window.sendEvent(try key("x", in: window))
+        try await browser.settle()
+        let covered = try await browser.text("document.getElementById('i').value")
+        XCTAssertEqual(covered, "", "a key reached the covered page")
+
+        popup.close()
+        try await browser.run("document.getElementById('i').blur(); document.getElementById('i').focus()")
+        await eventually("the page took the keyboard") { page.hasKeyboard }
+        window.sendEvent(try key("y", in: window))
+        try await browser.settle()
+        let uncovered = try await browser.text("document.getElementById('i').value")
+        XCTAssertEqual(uncovered, "y", "the same key reaches the page once it is uncovered")
     }
 
     // MARK: - The agent waits

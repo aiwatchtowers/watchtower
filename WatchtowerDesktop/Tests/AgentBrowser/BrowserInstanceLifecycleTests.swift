@@ -200,6 +200,8 @@ final class BrowserInstanceLifecycleTests: XCTestCase {
         let popup: BrowserPopup
         /// The popup keeps it weakly.
         let boundary: BrowserBoundary
+        /// The page under the popup.
+        let page: BrowserWebView
     }
 
     /// A browser with a question open and, after the owner's take-over, a popup too.
@@ -212,12 +214,15 @@ final class BrowserInstanceLifecycleTests: XCTestCase {
         let popup = instance.openPopup(WKWebViewConfiguration(), boundary: boundary)
         XCTAssertTrue(instance.popup === popup)
         XCTAssertTrue(instance.question === question)
-        return Open(client: client, instance: instance, question: question, popup: popup, boundary: boundary)
+        let page = try XCTUnwrap(instance.webView as? BrowserWebView)
+        XCTAssertTrue(page.isCovered)
+        return Open(client: client, instance: instance, question: question, popup: popup, boundary: boundary, page: page)
     }
 
     private func assertBothEnded(_ open: Open, _ why: String, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertNil(open.instance.popup, "\(why): the popup", file: file, line: line)
         XCTAssertTrue(open.popup.isClosed, "\(why): the popup's view", file: file, line: line)
+        XCTAssertFalse(open.page.isCovered, "\(why): the page is uncovered", file: file, line: line)
         XCTAssertNil(open.instance.question, "\(why): the question", file: file, line: line)
         guard case .withdrawn = open.question.given else {
             return XCTFail("\(why): the question was \(String(describing: open.question.given))", file: file, line: line)
@@ -246,6 +251,7 @@ final class BrowserInstanceLifecycleTests: XCTestCase {
         crashed.instance.webContentProcessDidTerminate()
         XCTAssertNil(crashed.instance.popup, "the first crash ends the popup")
         XCTAssertTrue(crashed.popup.isClosed)
+        XCTAssertFalse(crashed.page.isCovered, "the first crash uncovers the page")
         XCTAssertTrue(crashed.instance.question === crashed.question, "the first crash leaves the question")
         XCTAssertNil(crashed.question.given)
 
@@ -253,6 +259,7 @@ final class BrowserInstanceLifecycleTests: XCTestCase {
         crashed.instance.wheel.giveBack()
         XCTAssertNil(crashed.instance.popup, "Give back ends the popup")
         XCTAssertTrue(again.isClosed)
+        XCTAssertFalse(crashed.page.isCovered, "Give back uncovers the page")
         XCTAssertTrue(crashed.instance.question === crashed.question, "Give back leaves the question")
         XCTAssertNil(crashed.question.given)
 

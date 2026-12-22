@@ -64,9 +64,14 @@ final class BrowserQuestionViewTests: XCTestCase {
             XCTAssertEqual(BrowserQuestionView.visible("a\(Character(hidden))b"), "a\\u{\(hex)}b", "U+\(hex)")
         }
 
-        // A backslash of the script's own is doubled, so no text passes for a number.
+        // Backslashes stay as written, but for those that would make a number of ours:
+        // before `u{` or a number they are doubled, so no text passes for one.
+        XCTAssertEqual(BrowserQuestionView.visible(#"/\d/"#), #"/\d/"#)
+        XCTAssertEqual(BrowserQuestionView.visible(#"a\\b \n"#), #"a\\b \n"#)
         XCTAssertEqual(BrowserQuestionView.visible(#"\u{202E}"#), #"\\u{202E}"#)
         XCTAssertEqual(BrowserQuestionView.visible("\u{202E}"), #"\u{202E}"#)
+        XCTAssertEqual(BrowserQuestionView.visible(#"\\u{202E}"#), #"\\\\u{202E}"#)
+        XCTAssertEqual(BrowserQuestionView.visible("\\\u{202E}"), #"\\\u{202E}"#)
 
         // A Windows line end is a line end; a lone carriage return is shown.
         XCTAssertEqual(BrowserQuestionView.visible("one\r\ntwo"), "one\ntwo")

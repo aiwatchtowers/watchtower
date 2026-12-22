@@ -55,9 +55,13 @@ final class BrowserWebView: WKWebView {
     var hasKeyboard: Bool { (window?.firstResponder as? NSView)?.isDescendant(of: self) ?? false }
 
     /// A sign-in window lies over the page: the page gives the keyboard up and cannot
-    /// take it back, so what the owner types never reaches a page out of sight.
+    /// take it back, neither by a click nor by a script of its own (inner views
+    /// included), so what the owner types never reaches a page out of sight. Leaves
+    /// `mayTakeKeyboard` as it is, so the page has its old rule again once uncovered,
+    /// whoever took or gave the wheel meanwhile.
     var isCovered = false {
         didSet {
+            suppressFocus()
             guard isCovered, hasKeyboard else { return }
             window?.makeFirstResponder(nil)
         }
@@ -75,11 +79,14 @@ final class BrowserWebView: WKWebView {
     /// Whether the page may make itself the keyboard's target. A click of the owner's
     /// does that in any case. Not public: without it a page always may.
     var mayTakeKeyboard = true {
-        didSet {
-            guard responds(to: Self.suppressFocus) else { return }
-            typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
-            unsafeBitCast(method(for: Self.suppressFocus), to: Setter.self)(self, Self.suppressFocus, !mayTakeKeyboard)
-        }
+        didSet { suppressFocus() }
+    }
+
+    /// The page's own focus changes are shut while it may not take the keyboard or is covered.
+    private func suppressFocus() {
+        guard responds(to: Self.suppressFocus) else { return }
+        typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
+        unsafeBitCast(method(for: Self.suppressFocus), to: Setter.self)(self, Self.suppressFocus, !mayTakeKeyboard || isCovered)
     }
 
     private static let detectCover = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
