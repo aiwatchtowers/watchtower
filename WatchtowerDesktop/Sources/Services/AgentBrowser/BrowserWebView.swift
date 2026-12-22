@@ -54,6 +54,22 @@ final class BrowserWebView: WKWebView {
     /// Whether what is typed goes to this page.
     var hasKeyboard: Bool { (window?.firstResponder as? NSView)?.isDescendant(of: self) ?? false }
 
+    /// A sign-in window lies over the page: the page gives the keyboard up and cannot
+    /// take it back, so what the owner types never reaches a page out of sight.
+    var isCovered = false {
+        didSet {
+            guard isCovered, hasKeyboard else { return }
+            window?.makeFirstResponder(nil)
+        }
+    }
+
+    override var acceptsFirstResponder: Bool { !isCovered && super.acceptsFirstResponder }
+
+    override func becomeFirstResponder() -> Bool {
+        guard !isCovered else { return false }
+        return super.becomeFirstResponder()
+    }
+
     private static let suppressFocus = NSSelectorFromString("_setShouldSuppressFirstResponderChanges:")
 
     /// Whether the page may make itself the keyboard's target. A click of the owner's

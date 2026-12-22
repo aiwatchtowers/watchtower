@@ -368,6 +368,11 @@ final class BrowserPanelModelTests: XCTestCase {
         XCTAssertEqual(panel.statusLines, [Self.waitsLine])
         try await browser.visitForeign()
         await eventually("the line says so") { panel.statusLines == [Self.hiddenLine] }
+        // A script of the agent's still running when the foreign page came: its
+        // warning goes under the line of who uses the browser.
+        let pages = try browser.boundary.scriptBegins()
+        XCTAssertEqual(panel.statusLines, [Self.hiddenLine, Self.scriptLine])
+        try browser.boundary.scriptEnds(pages)
         panel.giveBack()
         await eventually("the agent has it again") { panel.statusLines == [Self.agentLine] }
     }

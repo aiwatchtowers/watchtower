@@ -295,14 +295,41 @@ final class BrowserInstanceLifecycleTests: XCTestCase {
         }
     }
 
-    /// The popup does not take the keyboard from the page unless the owner clicks in it.
-    func testPopupDoesNotTakeTheKeyboard() async throws {
+    /// While a sign-in window covers the page, the page has the keyboard no more and
+    /// cannot take it back; the window does not take it either unless the owner clicks
+    /// in it. Once it closes the page may have it again.
+    func testPopupKeepsTheKeyboardOffTheCoveredPage() async throws {
+        try WindowServerTestGate.skipIfAbsent()
         let (client, instance) = try await browser()
         _ = try await install(client, instance)
-        let boundary = BrowserBoundary(instance: instance)
-        let popup = instance.openPopup(WKWebViewConfiguration(), boundary: boundary)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let page = try XCTUnwrap(instance.webView as? BrowserWebView)
+        page.frame = window.contentView?.bounds ?? .zero
+        window.contentView?.addSubview(page)
+        instance.wheel.takeOver()
+        XCTAssertTrue(window.makeFirstResponder(page))
+        XCTAssertTrue(page.hasKeyboard, "the owner types in the page")
+
+        let popup = instance.openPopup(WKWebViewConfiguration(), boundary: BrowserBoundary(instance: instance))
         let view = try XCTUnwrap(popup.view as? BrowserWebView)
         XCTAssertFalse(view.mayTakeKeyboard)
+        view.frame = window.contentView?.bounds ?? .zero
+        window.contentView?.addSubview(view)
+        XCTAssertFalse(page.hasKeyboard, "the covered page gave the keyboard up")
+        XCTAssertFalse(view.hasKeyboard, "the window did not take it by itself")
+        // The window takes the keyboard itself when the page refuses it.
+        window.makeFirstResponder(page)
+        XCTAssertFalse(page.hasKeyboard, "the covered page cannot take it back")
+        XCTAssertFalse(page.acceptsFirstResponder)
+
+        popup.close()
+        XCTAssertTrue(page.acceptsFirstResponder)
+        XCTAssertTrue(window.makeFirstResponder(page))
+        XCTAssertTrue(page.hasKeyboard, "uncovered, the page may have it again")
     }
 
     // MARK: - The queue

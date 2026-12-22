@@ -256,6 +256,7 @@ final class BrowserInstance {
         popup?.close()
         let popup = BrowserPopup(configuration, of: self, boundary: boundary)
         self.popup = popup
+        (webView as? BrowserWebView)?.isCovered = true
         wheel.pageChanged()
         return popup
     }
@@ -264,6 +265,7 @@ final class BrowserInstance {
     func popupClosed(_ closed: BrowserPopup) {
         guard popup === closed else { return }
         popup = nil
+        (webView as? BrowserWebView)?.isCovered = false
         wheel.pageChanged()
     }
 

@@ -278,12 +278,17 @@ final class BrowserPanelModel {
         return browser.wheel.holder == .agent && browser.signin?.state != .open
     }
 
-    func runOnce() {
-        guard canRunOnce else { return }
-        question?.give(.runOnce)
+    /// Runs the script of `shown`, the question whose script the owner saw; a newer
+    /// one in its place gets nothing.
+    func runOnce(_ shown: BrowserQuestion) {
+        guard canRunOnce, question === shown else { return }
+        shown.give(.runOnce)
     }
 
-    func doNotRun() { question?.give(.doNotRun) }
+    func doNotRun(_ shown: BrowserQuestion) {
+        guard question === shown else { return }
+        shown.give(.doNotRun)
+    }
 
     // MARK: - The sign-in window
 

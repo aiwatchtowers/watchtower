@@ -35,10 +35,10 @@ struct BrowserQuestionView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             HStack(spacing: Spacing.regular) {
-                Button("Run once", action: model.runOnce)
+                Button("Run once") { model.runOnce(question) }
                     .buttonStyle(.kitPrimary)
                     .disabled(!model.canRunOnce)
-                Button("Do not run", action: model.doNotRun)
+                Button("Do not run") { model.doNotRun(question) }
                     .buttonStyle(.kitSecondary)
             }
             .controlSize(.small)
@@ -64,12 +64,18 @@ struct BrowserQuestionView: View {
     }
 
     /// The script with every character that hides itself or turns the text around
-    /// shown by its number, `\u{202E}`; newlines and tabs stay.
+    /// shown by its number, `\u{202E}`; newlines and tabs stay, a Windows line end is a
+    /// newline. A backslash of the script's own is doubled, so no text of the script
+    /// passes for such a number.
     static func visible(_ script: String) -> String {
         var shown = ""
-        shown.unicodeScalars.reserveCapacity(script.unicodeScalars.count)
-        for scalar in script.unicodeScalars {
-            if scalar == "\n" || scalar == "\t" || !isHidden(scalar) {
+        let scalars = Array(script.unicodeScalars)
+        shown.unicodeScalars.reserveCapacity(scalars.count)
+        for (index, scalar) in scalars.enumerated() {
+            if scalar == "\r", index + 1 < scalars.count, scalars[index + 1] == "\n" { continue }
+            if scalar == "\\" {
+                shown += "\\\\"
+            } else if scalar == "\n" || scalar == "\t" || !isHidden(scalar) {
                 shown.unicodeScalars.append(scalar)
             } else {
                 let hex = String(scalar.value, radix: 16, uppercase: true)
@@ -81,8 +87,15 @@ struct BrowserQuestionView: View {
 
     private static func isHidden(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.properties.generalCategory {
-        case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .surrogate, .unassigned: true
-        default: false
+        case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .surrogate, .unassigned: return true
+        default: break
+        }
+        switch scalar.value {
+        // Blank letters: Hangul fillers and the braille blank.
+        case 0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800: return true
+        // The combining grapheme joiner, variation selectors and tags.
+        case 0x034F, 0xFE00...0xFE0F, 0xE0100...0xE01EF, 0xE0000...0xE007F: return true
+        default: return false
         }
     }
 }

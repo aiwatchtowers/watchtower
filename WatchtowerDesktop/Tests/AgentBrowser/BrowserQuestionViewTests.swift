@@ -53,9 +53,47 @@ final class BrowserQuestionViewTests: XCTestCase {
         XCTAssertEqual(BrowserQuestionView.visible("one\n\ttwo"), "one\n\ttwo")
         XCTAssertEqual(BrowserQuestionView.visible("plain «text» é"), "plain «text» é")
 
+        // Hiding characters of the newer kinds: fillers, a braille blank, variation
+        // selectors and tags.
+        for hidden: Unicode.Scalar in [
+            "\u{3164}", "\u{115F}", "\u{1160}", "\u{034F}", "\u{2800}", "\u{FE00}", "\u{FE0F}",
+            "\u{E0100}", "\u{E01EF}", "\u{E0000}", "\u{E0041}", "\u{E007F}", "\u{FFA0}"
+        ] {
+            let digits = String(hidden.value, radix: 16, uppercase: true)
+            let hex = String(repeating: "0", count: max(0, 4 - digits.count)) + digits
+            XCTAssertEqual(BrowserQuestionView.visible("a\(Character(hidden))b"), "a\\u{\(hex)}b", "U+\(hex)")
+        }
+
+        // A backslash of the script's own is doubled, so no text passes for a number.
+        XCTAssertEqual(BrowserQuestionView.visible(#"\u{202E}"#), #"\\u{202E}"#)
+        XCTAssertEqual(BrowserQuestionView.visible("\u{202E}"), #"\u{202E}"#)
+
+        // A Windows line end is a line end; a lone carriage return is shown.
+        XCTAssertEqual(BrowserQuestionView.visible("one\r\ntwo"), "one\ntwo")
+        XCTAssertEqual(BrowserQuestionView.visible("one\rtwo"), #"one\u{000D}two"#)
+
         let (browser, panel) = try await fixture()
         _ = try ask(browser, "x = 1\u{202E}2")
         XCTAssertNoThrow(try view(panel).inspect().find(text: #"x = 1\u{202E}2"#))
+    }
+
+    /// The buttons answer the question whose script they show: a newer one in its
+    /// place gets nothing from a press on the old view, nor does the old question.
+    func testButtonsAnswerOnlyTheShownQuestion() async throws {
+        let (browser, panel) = try await fixture()
+        let shown = try ask(browser, "first()")
+        let old = try view(panel)
+        let newer = try ask(browser, "second()")
+        XCTAssertTrue(panel.question === newer)
+
+        try old.inspect().find(button: "Run once").tap()
+        try old.inspect().find(button: "Do not run").tap()
+        XCTAssertNil(newer.given, "the newer question got no answer")
+        XCTAssertNil(shown.given, "the replaced question got no answer")
+        XCTAssertTrue(panel.question === newer)
+
+        try view(panel).inspect().find(button: "Run once").tap()
+        XCTAssertEqual(newer.given, .runOnce)
     }
 
     /// F19: while the owner has the wheel the script cannot run, and the time to answer
@@ -71,9 +109,9 @@ final class BrowserQuestionViewTests: XCTestCase {
         XCTAssertFalse(panel.canRunOnce)
         XCTAssertTrue(try view(panel).inspect().find(button: "Run once").isDisabled())
         XCTAssertNoThrow(try view(panel).inspect().find(text: "Give the browser back to run this script"))
-        panel.runOnce()
+        panel.runOnce(refused)
         XCTAssertNil(refused.given, "Run once does nothing while the owner has the wheel")
-        panel.doNotRun()
+        panel.doNotRun(refused)
         XCTAssertEqual(refused.given, .doNotRun)
 
         // Active again after Give back.
@@ -83,7 +121,7 @@ final class BrowserQuestionViewTests: XCTestCase {
         XCTAssertTrue(panel.canRunOnce)
         XCTAssertFalse(try view(panel).inspect().find(button: "Run once").isDisabled())
         XCTAssertThrowsError(try view(panel).inspect().find(text: "Give the browser back to run this script"))
-        panel.runOnce()
+        panel.runOnce(allowed)
         XCTAssertEqual(allowed.given, .runOnce)
 
         // The 90 seconds go on while the owner has the wheel.

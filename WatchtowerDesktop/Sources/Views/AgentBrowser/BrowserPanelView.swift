@@ -50,13 +50,18 @@ struct BrowserPanelView<Expand: View>: View {
         .detailBackground()
     }
 
-    @ViewBuilder private var page: some View {
+    /// The page, and over it a sign-in window whatever the page shows.
+    private var page: some View {
+        ZStack {
+            pageContent
+            if let popup = model.popup { BrowserPopupView(model: model, popup: popup).id(ObjectIdentifier(popup)) }
+        }
+    }
+
+    @ViewBuilder private var pageContent: some View {
         if model.hasPage, let browser = model.browser {
             BrowserPageView(webView: browser.webView, placement: browser.placement)
                 .overlay { BrowserActMarker(act: model.lastAct) }
-                .overlay {
-                    if let popup = model.popup { BrowserPopupView(model: model, popup: popup).id(ObjectIdentifier(popup)) }
-                }
         } else {
             SandboxedHTMLView(content: .page(BrowserStartPage.html(session: title)))
         }
