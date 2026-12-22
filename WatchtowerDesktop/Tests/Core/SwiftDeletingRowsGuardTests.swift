@@ -31,7 +31,7 @@ final class SwiftDeletingRowsGuardTests: XCTestCase {
             Allowed(count: 1, why: "one row by id: a start's failure and notice"),
         "WatchtowerCore/Database/Queries/TerminalSessionQueries.swift:isGoStarting":
             Allowed(count: 1, why: "one row by id: whether its start still places it (#3471); "
-                + "callers refuse a deleting row before"),
+                + "callers refuse a deleting row before, or in the same read (the attach's wait)"),
         "WatchtowerCore/Database/Queries/TerminalSessionQueries.swift:isFinished":
             Allowed(count: 1, why: "one row by id"),
         "WatchtowerCore/Database/Queries/TerminalSessionQueries.swift:fetchCleanupRecord":

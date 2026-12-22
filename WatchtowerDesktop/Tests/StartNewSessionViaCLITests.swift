@@ -348,6 +348,41 @@ final class StartNewSessionViaCLITests: XCTestCase {
         XCTAssertFalse(vm.preparingSessions.contains(row.id))
     }
 
+    /// PROJ-17 on the attach: the delete committed while the pane waited and
+    /// kept the row deleting (Not fully cleaned — out of the Undo batch, the
+    /// mark set); the other start then ends with no run. The row is not
+    /// reopened — that would clear the mark and launch it without a Resume.
+    func testARowMarkedDeletingWhileAttachedIsNotReopened() async throws {
+        let row = try await goStartedRow(startingAt: "2025-10-09T08:53:00Z")
+        let pool = try XCTUnwrap(pool)
+        _ = attachWait { n in
+            guard n == 1 else { return }
+            try? await pool.write {
+                try $0.execute(
+                    sql: "UPDATE terminal_sessions SET delete_requested_at = ?, starting_at = NULL WHERE id = ?",
+                    arguments: ["2025-10-09T08:53:10Z", row.id]
+                )
+            }
+        }
+
+        do {
+            try await vm.resume(row)
+            XCTFail("a row marked deleting while attached does not open")
+        } catch let error as WorkbenchesViewModel.TargetStartError {
+            XCTAssertEqual(error, .closedElsewhere)
+        }
+
+        XCTAssertFalse(vm.pendingDeletes.ids.contains(row.id))
+        XCTAssertEqual(launchesSent, 0)
+        XCTAssertEqual(factoryCalls, 0)
+        let gen = try await launchGen(row.id)
+        XCTAssertEqual(gen, 0, "the row was not touched for a launch")
+        let mark = try await pool.read { try TerminalSessionQueries.deleteRequestMark($0, id: row.id).mark }
+        XCTAssertEqual(mark, "2025-10-09T08:53:10Z", "the delete mark stays")
+        XCTAssertNil(center.process(for: row.id))
+        XCTAssertFalse(vm.preparingSessions.contains(row.id))
+    }
+
     /// The other start recorded its failure while the pane waited: the pane
     /// shows Go's reason, nothing launches here.
     func testAFailureRecordedWhileAttachedShowsInThePane() async throws {

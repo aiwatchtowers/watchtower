@@ -77,8 +77,10 @@ extension WorkbenchesViewModel {
 
     /// Where Go's start of row `id` stands: its run in the session host (this
     /// workspace's scope; the newest when the host holds several), the
-    /// failure Go recorded on the row, or the row deleted — gone, or in the
-    /// Undo batch, then with the run Go launched for it meanwhile. Asked
+    /// failure Go recorded on the row, or the row deleted — gone, in the
+    /// Undo batch, or marked deleting (`delete_requested_at`, read with the
+    /// row: a committed delete that kept it, PROJ-17), then with the run Go
+    /// launched for it meanwhile. Asked
     /// every `wait.poll` until `wait.deadline` of wall-clock time; past that
     /// it failed. With no session host yet it keeps asking the row and waits
     /// for one. A list or row read that fails is asked again on the next poll.
@@ -90,18 +92,22 @@ extension WorkbenchesViewModel {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: wait.deadline)
         repeat {
-            let pendingDelete = pendingDeletes.ids.contains(id)
             if case let .some(.some(info)) = await hostRun(id) {
-                return pendingDelete ? .deleted(run: info) : .launched(info)
+                return pendingDeletes.ids.contains(id) ? .deleted(run: info) : .launched(info)
             }
             do {
                 let now = self.now()
-                let read = try await dbPool.read { db -> (TerminalSessionQueries.GoStartRow, Bool)? in
+                let read = try await dbPool.read { db -> (TerminalSessionQueries.GoStartRow, Bool, Bool)? in
                     guard let state = try TerminalSessionQueries.goStartRow(db, id: id) else { return nil }
-                    return (state, followsMark ? try TerminalSessionQueries.isGoStarting(db, id: id, now: now) : true)
+                    let marked = try TerminalSessionQueries.deleteRequestMark(db, id: id).mark != nil
+                    return (state, followsMark ? try TerminalSessionQueries.isGoStarting(db, id: id, now: now) : true, marked)
                 }
                 guard let read else { return .deleted(run: nil) }
-                let (state, starting) = read
+                let (state, starting, marked) = read
+                // In the Undo batch, or its delete committed with the row
+                // kept (Not fully cleaned, a phone's close): a run Go may
+                // have launched is stopped, never attached or reopened.
+                let pendingDelete = marked || pendingDeletes.ids.contains(id)
                 if let failure = state.failure { return pendingDelete ? .deleted(run: nil) : .failed(failure) }
                 if !starting, case let .some(run) = await hostRun(id) {
                     if let run { return pendingDelete ? .deleted(run: run) : .launched(run) }
