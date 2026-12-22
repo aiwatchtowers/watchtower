@@ -813,6 +813,28 @@ final class BottomUpPlaceTests: XCTestCase {
         XCTAssertEqual(changes, before, "the momentum's step is not reported as a key's")
     }
 
+    /// Fix round 3 H2 (#3466): the last chat's momentum takes the new one to its end, and a notice with no step (a layout)
+    /// comes before the momentum's own notice puts it back. Nothing is reported at the end the reader never reached:
+    /// a report there reads the newest reply as read.
+    func testALeftoverStepAtTheEndIsNotReportedBeforeItIsPutBack() throws {
+        let (place, _) = open()
+        let scroll = try XCTUnwrap(place.scroll)
+        var seen: [CGFloat?] = []
+        place.onChange = { seen.append(place.offset) }
+        place.onReaderScroll = { seen.append(place.offset) }
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        place.newOpening()
+        turn()
+        seen = []
+        scroll.contentView.scroll(to: .zero)
+        NotificationCenter.default.post(name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        XCTAssertFalse(seen.contains { ($0 ?? 0) <= 1 }, "nothing told at the end before the put-back: \(seen)")
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        XCTAssertEqual(place.offset, 480, "put back")
+        turn()
+        XCTAssertFalse(seen.contains { ($0 ?? 0) <= 1 }, "nor after it: \(seen)")
+    }
+
     /// What is left of a gesture is held off for `liveLasts` from the opening, not from the gesture's start (#3466).
     func testALeftoverGestureCountsItsFiveSecondsFromTheOpening() throws {
         let (place, _) = open()
