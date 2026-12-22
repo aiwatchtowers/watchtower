@@ -28,7 +28,8 @@ Not in scope: the Clean Up screen, the iPhone, SIGKILL, unticking single process
 | A process is matched to its session through the session hosts, then its environment | own choice, see "Whose process it is" |
 | Programs a listed process started are shown on its row and stopped with it; they cannot be unticked | own choice, see "Rows" |
 | Nothing is stopped in a worktree that a process or session we may not stop keeps | own choice: the stop would gain nothing |
-| A process whose owner cannot be read or proved is not stopped; the owner ends it by hand | own choice: fail closed |
+| **A leftover whose owner macOS hides can be stopped; its row says the owner is unknown** (needs this review's approval) | own choice, see "Leftovers" |
+| A process whose owner could not be read because of an error is not stopped; the owner ends it by hand | own choice: fail closed |
 | Agents cannot list or stop processes with this command | own choice, see "The command" |
 | A confirmation is used once and does not survive a restart of the app | own choice, see "Failures" |
 
@@ -53,7 +54,7 @@ The catches after W5 (unpushed commits, a git operation, a nested repository, ig
 The number of a session is unique only inside one workspace, so a number alone proves nothing. Two sources are used, in this order:
 
 1. **The session hosts.** The current host and the earlier ones (`LegacySockets`) list their live runs with pid, row and `Scope` (the workspace). A process that is such a run, or descends from one, belongs to that row of that workspace.
-2. **The environment.** Otherwise `WATCHTOWER_TERMINAL_SESSION_ID` is read from the process (`sysctl kern.procargs2`). macOS returns no environment for its own binaries (`/bin/zsh`), so such a process counts as **hidden**, not as one without the variable. The walk goes from the process up through its ancestors to the first one that is not hidden, and that one decides: it has the variable or it does not. If the walk reaches pid 1 with every process on it hidden, nothing is proved. This is the case of a `/bin/zsh` that lost its parent. The number is believed only when that row exists here and belongs to the session's workbench.
+2. **The environment.** Otherwise `WATCHTOWER_TERMINAL_SESSION_ID` is read from the process (`sysctl kern.procargs2`). macOS returns no environment for its own binaries (`/bin/zsh`), so such a process counts as **hidden**, not as one without the variable. The walk goes from the process up through its ancestors to the first one that is not hidden, and that one decides: it has the variable or it does not. If the walk reaches pid 1 with every process on it hidden, it is a **leftover**, see below. The number is believed only when that row exists here and belongs to the session's workbench.
 
 A new optional `Deps.SessionOf` holds both reads (nil = the real ones).
 
@@ -65,9 +66,18 @@ A new optional `Deps.SessionOf` holds both reads (nil = the real ones).
 | A host run of another workspace | Will not stop: it belongs to another Watchtower workspace | no |
 | Only the environment names it, and no such row is in this workbench | Will not stop: could not tell whose it is | no |
 | The deciding process has no variable, or the walk meets an ancestor of another user (`login` in a terminal app) | Not a Watchtower session | yes |
-| Every process up to pid 1 is hidden, or a read failed on the way | Will not stop: could not tell whose it is | no |
+| A leftover: every process up to pid 1 is hidden | Could not tell whose it is: it has no running parent | yes |
+| A read failed on the way | Will not stop: could not tell whose it is | no |
 
-These are never stopped either, whatever the session:
+**Leftovers.** A `/bin/zsh` or `/bin/sleep` that lost its parent is the case this button was asked for, and nothing can prove whose it was. Refusing it would keep its worktree for good. It is offered, and the row carries the warning in amber, because three things bound the risk:
+
+- It is not a live session: the hosts name every live run, and a leftover neither is one nor descends from one. At most it is a background program some session left behind.
+- If an unfinished session works in the same worktree, nothing there is stopped (below).
+- The owner confirms it by name, pid and folder.
+
+What remains: a background program that an unfinished session of another worktree left running here can be stopped. The owner's rule from ask #2922 (never stop an unfinished session's process) cannot be checked for it, so the row says so and this review decides.
+
+These are never stopped, whatever the session:
 
 - a process of another user: "Will not stop: it runs as another user";
 - a process whose folder the scan cannot see: "Will not stop: could not see its folder";
@@ -90,7 +100,7 @@ Interactive zsh and bash ignore SIGTERM and exit on SIGHUP; a shell script under
 
 Both forms belong to `watchtower workbench cleanup --session N`:
 
-- `--processes --json` — read-only, on the read-only database handle, signals nothing. Prints `{"processes":[{"key","pid","name","worktree","folder","worktree_stays","session_id","session_title","finished_at","stoppable","refusal","programs":[{"key","pid","name"}]}]}`. A program outside the worktree has an empty `key`; `worktree_stays` is a reason code of today or empty. `refusal` is a code: `session_unfinished`, `unknown_owner`, `other_workspace`, `other_user`, `unknown_folder`, `watchtower`, `worktree_kept` (with `kept_by`, the text of the holder or session that keeps it).
+- `--processes --json` — read-only, on the read-only database handle, signals nothing. Prints `{"processes":[{"key","pid","name","worktree","folder","worktree_stays","session_id","session_title","finished_at","stoppable","leftover","refusal","programs":[{"key","pid","name"}]}]}`. A program outside the worktree has an empty `key`; `worktree_stays` is a reason code of today or empty. `refusal` is a code: `session_unfinished`, `unknown_owner`, `other_workspace`, `other_user`, `unknown_folder`, `watchtower`, `worktree_kept` (with `kept_by`, the text of the holder or session that keeps it).
 - `--apply --stop-process <key>` (repeatable) — `<key>` is today's `process:<pid>:<start>`.
 
 Both are refused with exit 2 inside a terminal session (`WATCHTOWER_TERMINAL_SESSION_ID` is set), and with `--sweep` or `--automatic`. `--stop-process` also needs `--apply` and refuses `--item`. The agents' allow rule covers `workbench cleanup`, so the refusal is what keeps an agent out. `Request.StopProcesses` is set by this flag only: `AutoRun`, the repository pass, the daemon and the phone's close never set it, and `NoTerminate` wins over it.
@@ -158,7 +168,7 @@ None is weakened or renamed.
 
 ## Contract and docs
 
-PROJ-18 is amended (ask #2922): besides orphans, the cleanup signals a process inside the session's worktrees only when the owner confirmed that process in the app, only with SIGTERM (for a shell also SIGHUP), and never one of an unfinished session. Automatic, sweep, phone and agent runs never do. `docs/inventory/workbench.md` (entry and changelog), `docs/features/workbench.md`, its summary in `docs/features/README.md` and the guide page change in the same PR.
+PROJ-18 is amended (ask #2922): besides orphans, the cleanup signals a process inside the session's worktrees only when the owner confirmed that process in the app, only with SIGTERM (for a shell also SIGHUP), and never one it can tell belongs to an unfinished session. Automatic, sweep, phone and agent runs never do. `docs/inventory/workbench.md` (entry and changelog), `docs/features/workbench.md`, its summary in `docs/features/README.md` and the guide page change in the same PR.
 
 PR #1195 is open and touches `deps.go` and the same docs; whichever merges second resolves the conflict.
 
@@ -166,7 +176,7 @@ PR #1195 is open and touches `deps.go` and the same docs; whichever merges secon
 
 | Promise | Task | Test |
 |---|---|---|
-| Session from the hosts first, then own environment, then ancestors; a failed read refuses | 1 | `TestProj18_HolderSessionFromHostRun`, `TestProj18_HolderSessionFromAncestors`, `TestProj18_UnreadableHolderIsNotStoppable`, `TestProj18_HiddenShellWithoutParentIsNotStoppable` |
+| Session from the hosts first, then own environment, then ancestors; a failed read refuses | 1 | `TestProj18_HolderSessionFromHostRun`, `TestProj18_HolderSessionFromAncestors`, `TestProj18_UnreadableHolderIsNotStoppable`, `TestProj18_LeftoverIsOfferedAsUnknown`, `TestProj18_LeftoverBesideUnfinishedSessionIsNotStoppable` |
 | The same number in another workspace is never stopped | 1 | `TestProj18_OtherWorkspacesSessionIsNotStoppable` (host run; environment only) |
 | A silent host fails the listing and the apply before any signal; an absent one does not | 1, 3 | `TestProj18_SilentSessionHostSignalsNothing`, `TestHoldersWithoutASessionHost` |
 | A host gone between listing and stop | 2 | `TestProj18_HostGoneAfterListingRechecksOwner` |
