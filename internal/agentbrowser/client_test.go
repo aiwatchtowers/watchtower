@@ -755,6 +755,38 @@ func TestEvalAppQuitDuringQuestion(t *testing.T) {
 	assert.Nil(t, rows[0].OK)
 }
 
+// A browser closed while the owner was asked (Stop) is a refusal the Desktop
+// says never ran: the row ends ok=0. A closed answer that does not say so, and
+// a socket that drops with no answer, leave the outcome unknown.
+func TestEvalClosedRefusalEndsTheRow(t *testing.T) {
+	cases := map[string]struct {
+		answer *browserwire.Error
+		ended  bool
+	}{
+		"Stop withdrew the question": {&browserwire.Error{Code: browserwire.CodeClosed, Message: "the browser was stopped", NotRun: true}, true},
+		"closed under the call":      {&browserwire.Error{Code: browserwire.CodeClosed, Message: browserwire.MsgClosed}, false},
+		"the socket dropped":         {wiretest.Drop, false},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newCLI(t)
+			f.granted(t, optNone, "example.com")
+			f.desk.On(browserwire.CmdEval, func(json.RawMessage) (any, *browserwire.Error) { return nil, c.answer })
+			_, err := f.run(t, VerbEval, VerbArgs{JS: "document.title"})
+			requireWireCode(t, err, browserwire.CodeClosed)
+			rows := f.audit(t)
+			require.Len(t, rows, 1)
+			if !c.ended {
+				assert.Nil(t, rows[0].OK)
+				return
+			}
+			require.NotNil(t, rows[0].OK)
+			assert.False(t, *rows[0].OK)
+			assert.Equal(t, int64(len(err.Error())), rows[0].BytesOut)
+		})
+	}
+}
+
 // A grant ended while its value was on the way: the Desktop has removed the
 // grant's folder, so nothing is left behind in it.
 func TestBrowserEval_GrantEndedMeanwhileLeavesNoFile(t *testing.T) {

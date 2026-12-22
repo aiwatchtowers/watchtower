@@ -180,6 +180,21 @@ final class BrowserQuestionTests: XCTestCase {
         XCTAssertEqual(browser.view.title, "second")
     }
 
+    /// The 90 seconds are firm: a Run once that comes when they are over, before the
+    /// timer's own wake-up has run, is no.
+    func testRunOnceAfterTheTimeIsNo() async throws {
+        let clock = TowerTestClock()
+        let browser = try await fixture(clock: clock)
+        let asked = try await asking(browser)
+        await clock.waitForSleeper(at: .seconds(90))
+        clock.advance(by: .seconds(90))
+        // No suspension since the advance: the timer's task has not run yet.
+        asked.question.give(.runOnce)
+        let answer = try await asked.answer()
+        XCTAssertEqual(answer.error, Self.notAllowed, answer.line)
+        try await assertNothingRan(browser)
+    }
+
     // MARK: - What withdraws it
 
     /// F10.
@@ -205,6 +220,10 @@ final class BrowserQuestionTests: XCTestCase {
                 browser.proxy.serve(BoundaryFixture.allowed + "/", .html("Sign in"))
                 let opened = try await browser.command("login_open", ["host": BoundaryFixture.allowed, "ref": "ask:1"])
                 XCTAssertNil(opened.error, opened.line)
+            }),
+            ("the switch", .off, { browser in
+                try browser.space.execute("UPDATE projects SET agent_browser = 0")
+                await browser.host.recheck()
             }),
             ("a second crash", .crashed, { browser in
                 browser.instance.webContentProcessDidTerminate()
@@ -294,6 +313,44 @@ final class BrowserQuestionTests: XCTestCase {
         let answer = try await asked.answer()
         XCTAssertEqual(answer.error, Self.ownersWheel, answer.line)
         try await assertNothingRan(browser)
+    }
+
+    /// After Run once, the host and the wheel are checked again at the last moment
+    /// before each send of the script, the second try of a function body included:
+    /// what changes while the command waits for the page refuses it.
+    func testApprovalHoldsUntilTheScriptIsSent() async throws {
+        let expression = "(document.title = 'ran', 1)"
+        struct Case {
+            let name: String, js: String, at: Int, refusal: Failure
+            let change: @MainActor (BoundaryFixture) async throws -> Void
+        }
+        let cases = [
+            Case(name: "the wheel, an expression", js: expression, at: 1, refusal: Self.ownersWheel) { $0.instance.wheel.takeOver() },
+            Case(name: "the wheel, the second try of a body", js: Self.marks, at: 2, refusal: Self.ownersWheel) {
+                $0.instance.wheel.takeOver()
+            },
+            Case(name: "another host", js: expression, at: 1, refusal: Self.pageChanged) { browser in
+                browser.proxy.serve(BoundaryFixture.other + "/p", .html("Other"))
+                try browser.go("http://\(BoundaryFixture.other)/p")
+                await browser.shown("http://\(BoundaryFixture.other)/p")
+            }
+        ]
+        for item in cases {
+            let (name, js, at, refusal, change) = (item.name, item.js, item.at, item.refusal, item.change)
+            let browser = try await fixture([BoundaryFixture.allowed, BoundaryFixture.other])
+            var sends = 0
+            browser.host.commands.beforeScript = {
+                sends += 1
+                guard sends == at else { return }
+                do { try await change(browser) } catch { XCTFail("\(name): \(error)") }
+            }
+            let asked = try await asking(browser, js)
+            asked.question.give(.runOnce)
+            let answer = try await asked.answer()
+            XCTAssertEqual(answer.error, refusal, "\(name): \(answer.line)")
+            XCTAssertEqual(sends, at, name)
+            try await assertNothingRan(browser)
+        }
     }
 
     // MARK: - Only the owner answers

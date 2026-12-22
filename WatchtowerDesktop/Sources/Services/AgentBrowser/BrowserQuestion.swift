@@ -32,6 +32,8 @@ final class BrowserQuestion: Identifiable {
     @ObservationIgnored private var waiting: [CheckedContinuation<Answer, Never>] = []
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private let onAnswer: (BrowserQuestion) -> Void
+    /// Whether the owner's time to answer is over, by the question's clock.
+    @ObservationIgnored private let isOver: () -> Bool
 
     /// `clock` counts the owner's time to answer; `onAnswer` hears of the first answer.
     init(
@@ -45,15 +47,18 @@ final class BrowserQuestion: Identifiable {
         self.host = host
         self.grantID = grantID
         self.onAnswer = onAnswer
+        isOver = Self.over(after: BrowserWire.evalWait, on: clock)
         timer = Task { [weak self, clock] in
             guard (try? await clock.sleep(for: BrowserWire.evalWait)) != nil, !Task.isCancelled else { return }
             self?.give(.doNotRun)
         }
     }
 
-    /// The first answer wins; the later ones do nothing.
+    /// The first answer wins; the later ones do nothing. Run once after the time
+    /// is over is no, even before the timer's own wake-up has run.
     func give(_ answer: Answer) {
         guard given == nil else { return }
+        let answer = answer == .runOnce && isOver() ? .doNotRun : answer
         given = answer
         timer?.cancel()
         timer = nil
@@ -61,6 +66,11 @@ final class BrowserQuestion: Identifiable {
         let waiting = waiting
         self.waiting = []
         waiting.forEach { $0.resume(returning: answer) }
+    }
+
+    private static func over<C: Clock<Duration>>(after wait: Duration, on clock: C) -> () -> Bool {
+        let end = clock.now.advanced(by: wait)
+        return { clock.now >= end }
     }
 
     /// The answer once there is one. A cancelled caller withdraws the question.
