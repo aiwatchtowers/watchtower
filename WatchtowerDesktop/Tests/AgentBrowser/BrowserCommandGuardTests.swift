@@ -331,10 +331,18 @@ final class BrowserCommandGuardTests: XCTestCase {
     func testActWhoseTimeIsUpDoesNotAct() async throws {
         let browser = try await fixture(html: Self.clicks)
         _ = try await browser.read()
-        browser.host.commands.budget = { $0 == "act" ? .seconds(2) : .seconds(15) }
+        let time = BrowserTestTime()
+        browser.host.commands.use(time)
         // The time passes just before the event.
-        browser.host.commands.beforeInput = { Thread.sleep(forTimeInterval: 2.1) }
+        var passed = 0
+        browser.host.commands.beforeInput = {
+            passed += 1
+            time.jump(by: .seconds(20))
+        }
         let answer = try await browser.act("o1")
+        browser.host.commands.beforeInput = {}
+        time.reset()
+        XCTAssertEqual(passed, 1)
         XCTAssertEqual(answer.error?.code, .timeout)
         XCTAssertEqual(answer.error?.notRun, true)
         let text = try await browser.read("text")
@@ -635,11 +643,20 @@ final class BrowserCommandGuardTests: XCTestCase {
         browser.host.commands.budget = Self.noHurry
         var waits = 0
         browser.host.commands.waitedInVain = { waits += 1 }
+        // Each look at the time is a quarter of a second later: a second in which the
+        // end of a key may still come passes without a wait on the Mac's clock.
+        var (time, looks) = (ContinuousClock.now, 0)
+        browser.host.commands.keyClock = {
+            looks += 1
+            time += .milliseconds(250)
+            return time
+        }
         let answer = try await browser.act("o1", "type", text)
         // Read at once: a success means that no key is still on its way.
         let value = try await browser.text("document.querySelector('input').value")
         XCTAssertNil(answer.error, answer.line)
         XCTAssertEqual(value, text)
+        XCTAssertGreaterThan(looks, 0, "the typing never looked at the key clock")
         XCTAssertLessThanOrEqual(waits, 1, "the typing waited for keys that had come")
     }
 

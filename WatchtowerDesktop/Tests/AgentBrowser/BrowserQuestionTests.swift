@@ -398,6 +398,32 @@ final class BrowserQuestionTests: XCTestCase {
         }
     }
 
+    /// The run checks its time once more right before the script goes out: a time
+    /// up there sends nothing, and the answer says so, for both tries (codex P2).
+    func testTimeUpRightBeforeTheScriptGoesOutSaysNotRun() async throws {
+        for (js, at) in [("(document.title = 'ran', 1)", 1), (Self.marks, 2)] {
+            let browser = try await fixture()
+            let boundary = try browser.boundary
+            let time = BrowserTestTime()
+            browser.host.commands.use(time)
+            var sends = 0
+            defer { browser.host.commands.beforeScript = {} }
+            browser.host.commands.beforeScript = {
+                sends += 1
+                if sends == at { time.jump(by: .seconds(60)) }
+            }
+            let asked = try await asking(browser, js)
+            asked.question.give(.runOnce)
+            let answer = try await asked.answer()
+            time.reset()
+            XCTAssertEqual(sends, at, js)
+            XCTAssertEqual(answer.error?.code, .timeout, "\(js): \(answer.line)")
+            XCTAssertEqual(answer.error?.notRun, true, "\(js): \(answer.line)")
+            XCTAssertFalse(boundary.scriptRan, js)
+            try await assertNothingRan(browser)
+        }
+    }
+
     // MARK: - Only the owner answers
 
     /// BROWSER-04: no command of the socket answers the question, whatever it carries.

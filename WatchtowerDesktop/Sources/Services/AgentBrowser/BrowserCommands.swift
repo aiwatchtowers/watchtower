@@ -38,6 +38,11 @@ final class BrowserCommands: BrowserCommandHandler {
     var frameReply: (Any?) -> Any? = { $0 }
     /// What time it is for a command's run (a seam for tests, which end a command's time without waiting for it).
     var clock: () -> ContinuousClock.Instant = { .now }
+    /// How a command's run sleeps until a time of `clock`'s (a seam for tests, with `clock`).
+    var sleep: BrowserRun.Sleep = BrowserRun.realSleep
+    /// What time it is for the second in which keys that had come may still end (a
+    /// seam for tests, which let that second pass without waiting for it).
+    var keyClock: () -> ContinuousClock.Instant = { .now }
     /// After a second in vain for the end of keys that had come (a seam for tests).
     var waitedInVain: () -> Void = {}
     /// Where a sign-in starts (a seam for tests, which have no https).
@@ -181,7 +186,7 @@ final class BrowserCommands: BrowserCommandHandler {
         _ = instance.takeDialogs()
         guard let boundary = instance.boundary as? BrowserBoundary else { throw Failure(.failed, "the browser has no boundary") }
         let grant = try grant(of: instance)
-        let run = BrowserRun(instance, boundary, until: deadline, duringSignin: duringSignin, now: clock)
+        let run = BrowserRun(instance, boundary, until: deadline, duringSignin: duringSignin, now: clock, sleep: sleep)
         defer { run.endScript() }
         do {
             let answer = try await op(run, grant)
@@ -337,7 +342,7 @@ final class BrowserCommands: BrowserCommandHandler {
         guard instance.closed == nil else { return instance.closed ?? failure }
         var isOwners: Bool { run.boundary.ownerMayRoam }
         guard !isOwners else { return failure }
-        let ping = BrowserRun(instance, run.boundary, until: .now + .seconds(1))
+        let ping = BrowserRun(instance, run.boundary, until: run.now() + .seconds(1), now: run.now, sleep: run.sleep)
         do {
             _ = try await ping.script("return 1")
             return failure
@@ -361,8 +366,8 @@ final class BrowserCommands: BrowserCommandHandler {
     /// agent's to use.
     private func page(_ run: BrowserRun) async throws {
         // One that never ends loading is used as it is.
-        let end = ContinuousClock.now + min(.seconds(5), run.left / 3)
-        while run.instance.webView.isLoading, .now < end { try await run.pause(.milliseconds(50)) }
+        let end = run.now() + min(.seconds(5), run.left / 3)
+        while run.instance.webView.isLoading, run.now() < end { try await run.pause(.milliseconds(50)) }
         try checkPage(run)
     }
 
@@ -834,7 +839,7 @@ final class BrowserCommands: BrowserCommandHandler {
     /// element, else throws. A script may overtake a key, so one the page has not seen
     /// is lost only after a second in which it answers and nothing more comes.
     private func arrive(_ count: Int, isLast: Bool, _ ref: String, _ typing: inout Typing, _ run: BrowserRun) async throws {
-        var (last, since) = ([0, 0], ContinuousClock.now)
+        var (last, since) = ([0, 0], keyClock())
         let before = typing.sent - count
         while run.boundary.loads.committed == typing.page {
             guard isLast || typing.isThere(run) else { throw Self.gone }
@@ -859,8 +864,8 @@ final class BrowserCommands: BrowserCommandHandler {
                 let isEndUnheard = isLast && answer["target"] as? String != "ok"
                 if isRight, over >= count || !typing.waitsForEnd || isEndUnheard { return }
                 if last != [taken, over] {
-                    (last, since) = ([taken, over], .now)
-                } else if since.duration(to: .now) >= .seconds(1) {
+                    (last, since) = ([taken, over], keyClock())
+                } else if since.duration(to: keyClock()) >= .seconds(1) {
                     typing.isOpen = false
                     guard isRight else { throw Self.gone }
                     // It went to a frame of another origin, or the page dropped its listeners.
@@ -870,7 +875,7 @@ final class BrowserCommands: BrowserCommandHandler {
                 }
             } else {
                 // It is busy: the keys wait there too.
-                since = .now
+                since = keyClock()
             }
             try await run.pause(.milliseconds(2))
         }
@@ -946,12 +951,15 @@ final class BrowserCommands: BrowserCommandHandler {
         try script.approved(run)
         // What it leaves behind in the document may move the page later.
         let ranBefore = run.boundary.scriptRan
-        script.hasBegun = true
-        run.beginScript()
+        // Marked as it goes out, after the run's last check: a time up before then sent nothing.
+        let begin = {
+            script.hasBegun = true
+            run.beginScript()
+        }
         let trimmed = js.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ";")))
         let value: Any?
         do {
-            value = try await run.script(Self.evalBody("(\n\(trimmed)\n)"))
+            value = try await run.script(Self.evalBody("(\n\(trimmed)\n)"), sending: begin)
         } catch let error as WKError where Self.message(error)?.hasPrefix("SyntaxError") ?? false {
             // Every error of the script itself is caught inside, so it did not parse,
             // and nothing of it ran. WebKit has other exceptions, after which it did.
@@ -961,10 +969,8 @@ final class BrowserCommands: BrowserCommandHandler {
             script.hasBegun = false
             await beforeScript()
             try script.approved(run)
-            script.hasBegun = true
-            run.beginScript()
             do {
-                value = try await run.script(Self.evalBody("{\n\(js)\n}"))
+                value = try await run.script(Self.evalBody("{\n\(js)\n}"), sending: begin)
             } catch let error as WKError where error.code == .javaScriptExceptionOccurred {
                 throw Failure(.failed, String((Self.message(error) ?? "the script does not parse").prefix(2000)))
             }
@@ -1062,7 +1068,7 @@ final class BrowserCommands: BrowserCommandHandler {
     /// be over. A stopped browser's page is gone, and the frames with it.
     private func showFramesAfterAFailure(_ run: BrowserRun) async {
         guard run.instance.closed == nil else { return }
-        let own = BrowserRun(run.instance, run.boundary, until: run.now() + Self.showBudget, now: run.now)
+        let own = BrowserRun(run.instance, run.boundary, until: run.now() + Self.showBudget, now: run.now, sleep: run.sleep)
         do {
             _ = try await showFrames(own)
         } catch {

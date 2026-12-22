@@ -189,7 +189,7 @@ final class BrowserTestClient: @unchecked Sendable {
 
     func hello(_ key: BrowserKey, cwd: String) async -> String? { await hello(wire: key.wire, cwd: cwd) }
 
-    func hello(wire key: String, cwd: String, version: Int = 1) async -> String? {
+    func hello(wire key: String, cwd: String, version: Int = BrowserWire.version) async -> String? {
         try? send(#"{"cwd":"\#(cwd)","key":"\#(key)","pid":1,"v":\#(version)}"#)
         return await line()
     }
@@ -286,4 +286,75 @@ func eventually(
     }
     XCTFail("never happened: \(what) (waited \(start.duration(to: .now)))", file: file, line: line)
     return false
+}
+
+/// A command's time in a test: the Mac's own, which the test moves ahead at once,
+/// so that no test waits for a command's time to run out. Give `now` and `sleep` to
+/// the commands' `clock` and `sleep`.
+@MainActor
+final class BrowserTestTime {
+    private var ahead: Duration = .zero
+    private var jumps: [Duration] = []
+    private var sleepers: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var woken: Set<Int> = []
+    private var nextID = 0
+    /// How many moves of `jumpAtNextSleeps` were taken.
+    private(set) var jumped = 0
+
+    func now() -> ContinuousClock.Instant { .now + ahead }
+
+    /// Moves the time ahead; whoever sleeps looks at it again.
+    func jump(by time: Duration) {
+        ahead += time
+        let all = sleepers
+        sleepers = [:]
+        all.values.forEach { $0.resume() }
+    }
+
+    /// The next sleeps move the time ahead, one move each, as they begin: what the
+    /// command sent before its sleep is out already.
+    func jumpAtNextSleeps(_ moves: [Duration]) { jumps = moves }
+
+    /// Back to the Mac's time, with no moves left.
+    func reset() {
+        jumps = []
+        ahead = .zero
+    }
+
+    func sleep(until end: ContinuousClock.Instant) async throws {
+        if !jumps.isEmpty {
+            jumped += 1
+            jump(by: jumps.removeFirst())
+        }
+        while now() < end {
+            try Task.checkCancellation()
+            nextID += 1
+            let id = nextID
+            let real = end - ahead
+            let timer = Task { [weak self] in
+                try? await Task.sleep(until: real, clock: .continuous)
+                self?.wake(id)
+            }
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    if woken.remove(id) != nil { continuation.resume() } else { sleepers[id] = continuation }
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in self?.wake(id) }
+            }
+            timer.cancel()
+        }
+    }
+
+    private func wake(_ id: Int) {
+        if let sleeper = sleepers.removeValue(forKey: id) { sleeper.resume() } else { woken.insert(id) }
+    }
+}
+
+extension BrowserCommands {
+    /// The run of every command goes by `time`.
+    func use(_ time: BrowserTestTime) {
+        clock = { MainActor.assumeIsolated { time.now() } }
+        sleep = { try await time.sleep(until: $0) }
+    }
 }

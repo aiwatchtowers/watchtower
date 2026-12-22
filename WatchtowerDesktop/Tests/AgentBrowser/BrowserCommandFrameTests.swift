@@ -394,10 +394,20 @@ final class BrowserCommandFrameTests: XCTestCase {
         let browser = try await fixture()
         try await browser.open(html: #"<button onclick="out.textContent += 'A'">Under</button><p id=out></p>"#)
         _ = try await browser.read()
-        browser.host.commands.budget = { _ in .seconds(3) }
+        let time = BrowserTestTime()
+        browser.host.commands.use(time)
         defer { browser.host.commands.beforeAim = {} }
-        browser.host.commands.beforeAim = { try? await browser.run("setTimeout(() => { for (;;) {} }, 0)") }
+        var aimed = 0
+        browser.host.commands.beforeAim = {
+            aimed += 1
+            try? await browser.run("setTimeout(() => { for (;;) {} }, 0)")
+            // The look that hangs, then the ping after it, find their times up.
+            time.jumpAtNextSleeps([.seconds(20), .seconds(2)])
+        }
         let answer = try await browser.act("o1")
+        time.reset()
+        XCTAssertEqual(aimed, 1)
+        XCTAssertGreaterThan(time.jumped, 0, "the time was never moved")
         XCTAssertEqual(answer.error?.code, .timeout, answer.line)
         XCTAssertEqual(answer.error?.notRun, true, answer.line)
     }
@@ -490,16 +500,74 @@ final class BrowserCommandFrameTests: XCTestCase {
         try await assertNothingHeard(browser)
     }
 
+    /// A translate whose length nests one function in another moves in depth too: the
+    /// third part counts, not a piece of the first (I2). One that does not split into
+    /// one to three lengths is taken for depth.
+    func testClickIntoAFrameMovedInDepthByNestedMathRefused() async throws {
+        let browser = try await fixture()
+        browser.proxy.serve("allowed.example.com/inner", .html(
+            #"<body style="margin:0"><p id=out></p>"# + Self.frame("position:absolute;left:0;top:0;width:100px;height:50px;border:0")
+        ))
+        try await opened(browser, #"""
+            <div style="perspective:500px">
+            <iframe id=outer style="border:0;width:300px;height:150px;translate:min(max(10%, 1px), 20px) 0px 30px" src="/inner"></iframe>
+            </div>
+            """#)
+        let computed = try await browser.text("getComputedStyle(outer).translate")
+        XCTAssertEqual(computed, "min(max(10%, 1px), 20px) 0px 30px", "the test needs the nested form")
+        assertRefused(try await browser.act(try await frameRef(browser)), notRun: true)
+        try await assertNothingHeard(browser)
+    }
+
+    /// The frames of another site do not take the places of the grant's in the app's
+    /// list of frames, which holds 50: a page with many of them still reads its own
+    /// frame (codex P2).
+    func testManyForeignFramesLeaveTheGrantedFrameRead() async throws {
+        let browser = try await fixture()
+        browser.proxy.serve("frames.allowed.example.com/inner", .html("<p>Inner text</p>"))
+        let foreign = (1...60).map { #"<iframe src="http://captcha.example.net/c?\#($0)"></iframe>"# }.joined()
+        try await browser.open(html: #"<p>Outer</p><iframe src="http://frames.allowed.example.com/inner"></iframe>"# + foreign)
+        await eventually("every foreign frame was asked for") {
+            browser.proxy.requests.filter { $0.hasPrefix("GET \(Self.captcha)/c?") }.count >= 60
+        }
+        let text = try await browser.read("text")
+        XCTAssertTrue(text.contains("[frame: frames.allowed.example.com]\nInner text"), text)
+    }
+
+    /// A page whose address spells its host with a trailing dot is the grant's host:
+    /// its frames of the grant are read (codex P3).
+    func testFrameUnderAHostWithATrailingDotIsRead() async throws {
+        let browser = try await fixture()
+        browser.proxy.serve("frames.allowed.example.com/inner", .html("<p>Inner text</p>"))
+        let page = #"<p>Outer</p><iframe src="http://frames.allowed.example.com/inner"></iframe>"#
+        browser.proxy.serve("allowed.example.com./dot", .html(page))
+        let answer = try await browser.command("open", ["url": "http://allowed.example.com./dot"])
+        XCTAssertNil(answer.error, answer.line)
+        await eventually("the frame was asked for") { browser.proxy.requests.contains("GET frames.allowed.example.com/inner") }
+        let text = try await browser.read("text")
+        XCTAssertTrue(text.contains("Outer"), text)
+        XCTAssertTrue(text.contains("[frame: frames.allowed.example.com]\nInner text"), text)
+    }
+
     /// The press gives the field the keyboard, which runs the page's focus handlers:
     /// a time that runs out after that is no "not run" (L4).
     func testTimeUpAfterThePressGaveTheKeyboardIsNoNotRun() async throws {
         let browser = try await fixture()
         try await browser.open(html: #"<input id=f onfocus="out.textContent += 'F'"><p id=out></p>"#)
         _ = try await browser.read()
-        browser.host.commands.budget = { _ in .seconds(3) }
+        let time = BrowserTestTime()
+        browser.host.commands.use(time)
         defer { browser.host.commands.beforeAct = {} }
-        browser.host.commands.beforeAct = { try? await browser.run("setTimeout(() => { for (;;) {} }, 0)") }
+        var looked = 0
+        browser.host.commands.beforeAct = {
+            looked += 1
+            try? await browser.run("setTimeout(() => { for (;;) {} }, 0)")
+            time.jumpAtNextSleeps([.seconds(20), .seconds(2)])
+        }
         let answer = try await browser.act("o1", "press", "a")
+        time.reset()
+        XCTAssertEqual(looked, 1)
+        XCTAssertGreaterThan(time.jumped, 0, "the time was never moved")
         XCTAssertEqual(answer.error?.code, .timeout, answer.line)
         XCTAssertNil(answer.error?.notRun, answer.line)
     }
@@ -550,11 +618,18 @@ final class BrowserCommandFrameTests: XCTestCase {
         let browser = try await fixture()
         try await browser.open(html: #"<input id=f onfocus="out.textContent += 'F'"><p id=out></p>"#)
         _ = try await browser.read()
-        browser.host.commands.budget = { _ in .seconds(3) }
+        let time = BrowserTestTime()
+        browser.host.commands.use(time)
         defer { browser.host.commands.beforeFocus = {} }
-        // Waits past the command's end, so no script of it can go out after.
-        browser.host.commands.beforeFocus = { try? await Task.sleep(for: .seconds(3)) }
+        var focused = 0
+        // The command's end passes, so no script of it can go out after.
+        browser.host.commands.beforeFocus = {
+            focused += 1
+            time.jump(by: .seconds(20))
+        }
         let answer = try await browser.act("o1", "press", "a")
+        time.reset()
+        XCTAssertEqual(focused, 1)
         XCTAssertEqual(answer.error?.code, .timeout, answer.line)
         XCTAssertEqual(answer.error?.notRun, true, answer.line)
         let out = try await browser.text("out.textContent")

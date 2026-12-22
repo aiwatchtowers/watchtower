@@ -16,6 +16,11 @@ final class BrowserRun {
     private var script: Int?
     /// What time it is (a seam for tests, which end a command's time without waiting for it).
     let now: () -> ContinuousClock.Instant
+    /// Sleeps until a time of `now`'s (a seam for tests, with `now`).
+    let sleep: Sleep
+
+    typealias Sleep = @MainActor (ContinuousClock.Instant) async throws -> Void
+    static let realSleep: Sleep = { try await Task.sleep(until: $0, clock: .continuous) }
 
     /// What a command may do while a sign-in is open or a foreign page is shown: the agent
     /// never works, looks or listens where the owner's own account is open.
@@ -32,10 +37,11 @@ final class BrowserRun {
         _ boundary: BrowserBoundary,
         until deadline: ContinuousClock.Instant,
         duringSignin: DuringSignin = .allowed,
-        now: @escaping () -> ContinuousClock.Instant = { .now }
+        now: @escaping () -> ContinuousClock.Instant = { .now },
+        sleep: @escaping Sleep = BrowserRun.realSleep
     ) {
         self.duringSignin = duringSignin
-        self.now = now
+        (self.now, self.sleep) = (now, sleep)
         foreignLoads = boundary.foreignLoads
         self.instance = instance
         self.boundary = boundary
@@ -109,14 +115,15 @@ final class BrowserRun {
     /// command's own end.
     func wait<T>(_ limit: Duration? = nil, _ start: (@escaping (Result<T, Error>) -> Void) -> Void) async throws -> T? {
         try check()
-        let end = min(deadline, limit.map { .now + $0 } ?? deadline)
+        let end = min(deadline, limit.map { now() + $0 } ?? deadline)
         var timer: Task<Void, Never>?
         defer { timer?.cancel() }
+        let sleep = sleep
         return try await withCheckedThrowingContinuation { continuation in
             let answer = OneAnswer<T?>(continuation)
             let late = end >= deadline
             timer = Task {
-                guard (try? await Task.sleep(until: end, clock: .continuous)) != nil else { return }
+                guard (try? await sleep(end)) != nil else { return }
                 answer.give(late ? .failure(Self.late) : .success(nil))
             }
             start { answer.give($0.map(Optional.some)) }
@@ -124,13 +131,19 @@ final class BrowserRun {
     }
 
     /// Runs a function body in the agent's world. Nil after `limit`, or when the
-    /// page went away under it.
+    /// page went away under it. `sending` is told right before the body goes out,
+    /// after the last check: a time up before then sends nothing.
     func script(
-        _ body: String, _ arguments: [String: Any] = [:], in frame: WKFrameInfo? = nil, limit: Duration? = nil
+        _ body: String,
+        _ arguments: [String: Any] = [:],
+        in frame: WKFrameInfo? = nil,
+        limit: Duration? = nil,
+        sending: () -> Void = {}
     ) async throws -> Any? {
         let view = instance.webView
         do {
             let value: Any? = try await wait(limit) { done in
+                sending()
                 view.callAsyncJavaScript(body, arguments: arguments, in: frame, in: BrowserScripts.world) { done($0) }
             }
             try check()
