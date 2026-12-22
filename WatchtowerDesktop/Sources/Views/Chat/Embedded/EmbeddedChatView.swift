@@ -48,11 +48,15 @@ struct EmbeddedChatView<Accessory: View, Footer: View>: View {
     @ViewBuilder var accessory: (ChatThreadItem) -> Accessory
     @ViewBuilder var footer: () -> Footer
     @State private var artifact: ChatArtifactContent?
+    @State private var isInSight = true
+    /// Nil where no app state is given: the chat then opens at its end.
+    @Environment(AppState.self) private var appState: AppState?
 
     var body: some View {
-        let feed = EmbeddedChatFeed(engine: engine, density: density, accessory: accessory) { artifact = $0 }
+        let feed = feed
         VStack(spacing: 0) {
-            ChatUI.ChatFeedView(messages: feed.messages, context: feed.context(follows: true))
+            ChatUI.ChatFeedView(messages: feed.messages, context: feed.context(follows: true), reader: engine.readerSignals)
+                .feedInSight($isInSight)
             footer()
             if showsComposer {
                 EmbeddedChatComposer(engine: engine, placeholder: placeholder,
@@ -63,6 +67,13 @@ struct EmbeddedChatView<Accessory: View, Footer: View>: View {
         .embeddedArtifactSheet($artifact)
         .macChatStyle(hooks: .app, look: .embedded)
         .showsActionCards(of: engine.actionFeed)
+    }
+
+    private var feed: EmbeddedChatFeed<Accessory> {
+        var feed = EmbeddedChatFeed(engine: engine, density: density, accessory: accessory) { artifact = $0 }
+        feed.readingPlaces = appState?.readingPlaceStore
+        feed.isInSight = isInSight
+        return feed
     }
 }
 
@@ -126,6 +137,9 @@ struct EmbeddedChatFeed<Accessory: View> {
     /// The surface's line under the newest reply while another process runs
     /// its turn (`EmbeddedChatEngine.turnHeldElsewhere`); nil draws none.
     var runningElsewhereLine: String?
+    /// The workspace's reading places and whether the reader sees the feed, for a chat with a scroll of its own.
+    var readingPlaces: ChatReadingPlaceStore?
+    var isInSight = true
 
     /// The streaming reply when it is the last row: drawn after the rows by its own view.
     private var streaming: (live: LiveTurn, item: ChatThreadItem)? {
@@ -172,6 +186,12 @@ struct EmbeddedChatFeed<Accessory: View> {
         if follows {
             context.follow = ChatFeedFollow(conversationID: engine.spec.key.conversationID,
                                             liveMessageID: engine.liveTurn?.messageID)
+            context.isInSight = isInSight
+            context.liveReplyName = streaming.map { ChatFeedLayout.rowID($0.item.id) }
+            if let readingPlaces,
+               let key = ChatReadingPlaceKey.embedded(engine.spec.key, isKept: engine.spec.persistence != .memory) {
+                context.readingPlace = ChatReadingPlace(key: key, store: readingPlaces)
+            }
         }
         return context
     }
@@ -398,7 +418,7 @@ struct EmbeddedChatComposer: View {
             status: Self.status(of: engine, hidesError: hidesError),
             onCancelQueued: { engine.cancelQueued() },
             input: ChatComposerField(
-                text: $engine.draft,
+                text: $engine.typedDraft,
                 isStreaming: engine.isBusy,
                 config: ChatComposerFieldConfig(
                     placeholder: engine.visibleQuotes.isEmpty ? placeholder : ChatComposerModel.quotePlaceholder,

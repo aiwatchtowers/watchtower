@@ -278,6 +278,7 @@ Workbench
 
 Automations & AI
 - Chats (features/ai-chat.md)
+- Where a chat opens (features/where-a-chat-opens.md)
 - Lists, links and long pastes in the message box (features/ai-chat-composer.md)
 - How an artifact changes in Chats (features/ai-chat-artifact-edits.md)
 - Helpers and waiting chats in Chats (features/ai-chat-helpers.md)

@@ -1,3 +1,4 @@
+import ChatUI
 import Foundation
 import Observation
 import os
@@ -206,6 +207,7 @@ final class DeviceSettings {
         // A link made again starts with a silent first fetch.
         defaults.removeObject(forKey: SharedAlertPoster.postedDefaultsKey(hubID: hubID))
         defaults.removeObject(forKey: BoardFoldStore.key(hubID: hubID))
+        defaults.removeObject(forKey: ChatReadingPlaceStore.defaultsKey(scope: hubID))
     }
 
     func setTypingRequested(_ value: Bool) async {

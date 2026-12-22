@@ -373,7 +373,7 @@ struct AddEmailAccountView: View {
 
     private func askAssistantAboutError(_ error: String) {
         openAssistant()
-        setupChatVM?.sendConnectionError(error)
+        setupChatVM?.sendConnectionError(error, pressed: true)
     }
 
     private func connectIMAP() {
@@ -404,7 +404,7 @@ struct AddEmailAccountView: View {
                 // it can explain the error in plain words (snapshot only —
                 // never the password value).
                 if showAssistant, let err = imapError, let chatVM = setupChatVM {
-                    chatVM.sendConnectionError(err)
+                    chatVM.sendConnectionError(err, pressed: false)
                 }
             }
         }
