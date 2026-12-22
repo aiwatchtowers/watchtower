@@ -119,7 +119,7 @@ type listCommentsArgs struct {
 	// DocumentID stays in the schema only so a call that still sends it gets
 	// documentsReplaced rather than an unknown-property error.
 	DocumentID  *int64 `json:"document_id,omitempty" jsonschema:"removed: documents were replaced by asks; any value is refused"`
-	NewForAgent *bool  `json:"new_for_agent,omitempty" jsonschema:"only what is new for you (open owner comments, unanswered owner replies); default true when no id is given"`
+	NewForAgent *bool  `json:"new_for_agent,omitempty" jsonschema:"only what is new for you (open owner comments, unanswered owner replies); default true without an id"`
 }
 
 type workbenchCommentView struct {
@@ -140,9 +140,8 @@ const documentsReplaced = "documents were replaced by asks — use ask_owner (ki
 // everything new for the agent.
 func NewListComments() *Tool {
 	return &Tool{
-		Name: "list_comments",
-		Description: "List comments on this workbench: on a target (target_id) or — by default — every owner " +
-			"comment new for you.",
+		Name:        "list_comments",
+		Description: "List this workbench's comments: on a target (target_id) or, by default, every owner comment new for you.",
 		InputSchema: mustSchema[listCommentsArgs]("list_comments"),
 		Access:      AccessRead,
 		Surfaces:    workbenchSurfaces,
@@ -211,9 +210,8 @@ type addCommentArgs struct {
 func NewAddComment(sessionEnv func() string) *Tool {
 	return &Tool{
 		Name: "add_comment",
-		Description: "Comment on a workbench target (target_id) or reply to a comment (parent_id) — questions for " +
-			"the owner, blockers, done-summaries only. The owner is notified; keep working meanwhile. " +
-			"Applied immediately.",
+		Description: "Comment on a workbench target (target_id) or reply to a comment (parent_id). The owner is notified; keep " +
+			"working meanwhile. Applied immediately.",
 		InputSchema: mustSchema[addCommentArgs]("add_comment"),
 		Access:      AccessWrite,
 		Surfaces:    workbenchSurfaces,

@@ -76,6 +76,10 @@ public actor ActionOutbox {
     var retrying: Set<String> = []
     /// Set by `holdFlushes()` once the hub moved to another transport: this outbox writes nothing more (rule 13).
     var flushesHeld = false
+    /// Set at init (`heldUntilListed`) for a session whose outbox still holds actions owed a listing (an app's route
+    /// moved with no session to list them): nothing flushes until `releaseListedHold()`. Apart from `flushesHeld`, so a
+    /// transport move's `releaseFlushes()` never lifts it.
+    var heldUntilListed: Bool
     /// Tests only: awaited by `retry(id:)` right after it claims the row, so a test can hold one Retry there.
     var retryClaimedHook: (@Sendable () async -> Void)?
     let logger = Logger(subsystem: "WatchtowerKit", category: "ActionOutbox")
@@ -85,10 +89,12 @@ public actor ActionOutbox {
         store: ReplicaStore,
         deviceID: String? = nil,
         route: HubRoute = .cloudKit(.private),
+        heldUntilListed: Bool = false,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.transport = transport
         self.store = store
+        self.heldUntilListed = heldUntilListed
         self.deviceID = linkedDeviceID(deviceID)
         self.route = route
         self.now = now

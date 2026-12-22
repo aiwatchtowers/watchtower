@@ -1,6 +1,6 @@
 # Headless host
 
-Relay isn't in the current version of Watchtower for iPhone, and a headless host links a phone only over Relay.
+A headless host links a phone only over [Relay](iphone-relay.md).
 
 A headless host runs your workbenches on a Linux box or on a Mac without the Watchtower app, and you drive them from your iPhone. It suits a small always-on machine with no screen, like a Raspberry Pi on a shelf.
 

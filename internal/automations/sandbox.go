@@ -395,6 +395,9 @@ type TriggerInfo struct {
 	Truncated    bool
 	DryRun       bool
 	Reply        map[string]any
+	// Input is the start form's values (trigger.input), validated and
+	// completed with defaults; non-nil exactly when the recipe has a form.
+	Input map[string]any
 }
 
 // scriptRunID is trigger.run_id: OriginRunID, or RunID when unset.
@@ -420,6 +423,9 @@ func (t TriggerInfo) jsObject() map[string]any {
 	}
 	if t.Reply != nil {
 		m["reply"] = t.Reply
+	}
+	if t.Input != nil {
+		m["input"] = t.Input
 	}
 	return m
 }

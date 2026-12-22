@@ -67,7 +67,7 @@ func init() {
 			}
 			return v
 		})
-	verb("eval <js>", "Run a script beside the page and print its value", cobra.ExactArgs(1), agentbrowser.VerbEval,
+	verb("eval <js>", "Run a script in the page. The owner is asked each time and has 90 seconds to answer.", cobra.ExactArgs(1), agentbrowser.VerbEval,
 		func(a []string) agentbrowser.VerbArgs { return agentbrowser.VerbArgs{JS: a[0]} })
 	verb("screenshot", "Save a picture of the visible page and print its path", cobra.NoArgs, agentbrowser.VerbScreenshot, none)
 	verb("login <host>", "Ask the owner to sign in to a granted host; run it again to save the login", cobra.ExactArgs(1), agentbrowser.VerbLogin,

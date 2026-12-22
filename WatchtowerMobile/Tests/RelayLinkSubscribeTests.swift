@@ -77,14 +77,20 @@ final class RelayLinkSubscribeTests: XCTestCase {
 
     /// The link ops over a `FakeHostedRelay` on which this phone never registered (no Settings press, no hub on Relay).
     private func hostedRelay(entitled: Bool = false) -> (FakeHostedRelay, HostedRelayLinkOps) {
+        let (fake, ops, _) = hostedRelay(entitled: entitled, deletedHere: false)
+        return (fake, ops)
+    }
+
+    /// The same, `deletedHere` as the app's `relay.accountDeleted` flag (#3349), with the session it runs on.
+    private func hostedRelay(entitled: Bool, deletedHere: Bool) -> (FakeHostedRelay, HostedRelayLinkOps, SharedRelaySession) {
         let relayClock = ManualRelayClock(now: Date())
         let fake = FakeHostedRelay(attest: .off, clock: relayClock)
         let parts = RelayParts(
             attest: FakeAppAttest(), keychain: InMemoryKeychainBackend(), keychainGroup: nil, http: fake.http,
             sockets: fake.sockets, clock: relayClock
         )
-        let shared = SharedRelaySession(config: RelayConfig.parse(fake.origin)) { parts }
-        return (fake, HostedRelayLinkOps(relay: shared) { entitled })
+        let shared = SharedRelaySession(config: RelayConfig.parse(fake.origin), deletedHere: { deletedHere }, parts: { parts })
+        return (fake, HostedRelayLinkOps(relay: shared) { entitled }, shared)
     }
 
     private func registrations(_ fake: FakeHostedRelay) -> Int {
@@ -111,6 +117,31 @@ final class RelayLinkSubscribeTests: XCTestCase {
         XCTAssertEqual(model.phase, .failed(.macOnRelay(macName: "build-box")))
         XCTAssertEqual(registrations(fake), 1, "registered once, for both scans")
         XCTAssertTrue(host.pairings.isEmpty)
+    }
+
+    /// A phone whose relay account was deleted here (#3349) and that has no tower left: a Relay-only code is a known
+    /// free phone, told it needs Relay with Subscribe on offer, not that Relay is unreachable. Nothing registers and no
+    /// key is made until the owner's Buy (the press path), which makes one.
+    func testAPhoneWhoseAccountWasDeletedHereIsOfferedSubscribeOnARelayCode() async throws {
+        let (fake, ops, shared) = hostedRelay(entitled: false, deletedHere: true)
+        let model = makeModel(relay: ops)
+
+        await model.open(code().url())
+        XCTAssertEqual(model.phase, .failed(.needsRelay(macName: "build-box")))
+        XCTAssertTrue(model.offersSubscribe(hasAccountCenter: true))
+        XCTAssertEqual(registrations(fake), 0)
+        XCTAssertFalse(try shared.hasIdentity(), "no key made")
+
+        model.dismiss()
+        let payload = code(transport: .cloudKit, cloudKit: true)
+        macLinks(payload)
+        await model.open(payload.url())
+        XCTAssertEqual(model.phase, .linked(macName: "build-box"), "an iCloud hub still links over iCloud")
+        XCTAssertEqual(registrations(fake), 0)
+
+        _ = try await XCTUnwrap(try shared.account(press: true)).accountID()
+        XCTAssertTrue(try shared.hasIdentity(), "Buy makes the key")
+        XCTAssertEqual(registrations(fake), 1)
     }
 
     /// A plain iCloud code (no relay identity) never asks the relay anything, so never registers.

@@ -6,7 +6,7 @@ This version is for the first App Store release **with Relay and its subscriptio
 
 **Before submission** (each blocks the release the texts describe):
 
-- A Release archive with the production relay origin (#3348): today Release forces `WATCHTOWER_RELAY_ORIGIN` empty, so `make mobile-archive` has no Relay, no paywall and no chat. Test the sandbox purchase on that archive, not on the staging TestFlight build.
+- A Release archive with the production relay origin (#3348): `make mobile-appstore` builds it with the origin read from a file outside the repo (`scripts/relay-origin.sh appstore`, which refuses the staging origin); `make mobile-archive` still forces `WATCHTOWER_RELAY_ORIGIN` empty and has no Relay, no paywall and no chat. Build it only once production relay answers `/healthz`. Test the sandbox purchase on that archive, not on the staging TestFlight build.
 - Account deletion in the app (#3349), for guideline 5.1.1(v): Relay gives the phone an account id, and the purchase screen gets one before StoreKit opens.
 - The sandbox purchase from the demo is run once: Try the Demo → Apps → Towers → Relay → Subscribe (#3353), on a real iPhone with the Release archive above. The card needs the relay origin and App Attest, so a simulator or a build without the origin does not show it. Nobody has run this purchase yet.
 

@@ -141,6 +141,9 @@ final class CLILineStreamTests: XCTestCase {
         var size = MemoryLayout<kinfo_proc>.stride
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
         guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0 else { return false }
+        // A killed process closes its files (so the stream sees EOF) while it is
+        // still exiting and not yet a zombie; under load that window is long.
+        if info.kp_proc.p_flag & P_WEXIT != 0 { return false }
         return Int32(info.kp_proc.p_stat) != SZOMB
     }
 }

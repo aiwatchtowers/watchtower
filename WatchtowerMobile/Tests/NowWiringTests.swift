@@ -657,4 +657,31 @@ final class NowWiringTests: XCTestCase {
         XCTAssertEqual(center.purchase, .noSubscriptionFound)
         XCTAssertNotNil(center.product, "the load went first: S45 can sell")
     }
+
+    /// #3349: the banner's Restore goes through the same guard as the card's. While a deletion waits it starts nothing and
+    /// opens nothing; after a finished deletion it ends the Deleted message, as the card's Restore does.
+    @MainActor
+    func testTheBannersRestoreHonoursTheDeletion() async throws {
+        let bed = AccountBed()
+        bed.boundToOrigin = true
+        try await bed.register()
+        let center = bed.makeCenter()
+        let deletion = bed.makeDeletion(towers: FakeDeletionTowers([]))
+        bed.fake.crash()
+        await deletion.start()
+        XCTAssertEqual(deletion.state, .waiting)
+        var opened = 0
+        XCTAssertNil(RelayBannerPress.run(.restore, session: nil, center: center, deletion: deletion) { opened += 1 })
+        XCTAssertEqual(opened, 0)
+        XCTAssertEqual(bed.store.restoreCalls, 0, "no restore while the deletion waits")
+
+        bed.fake.restart()
+        await deletion.start()
+        XCTAssertEqual(deletion.state, .deleted(untold: []))
+        let press = RelayBannerPress.run(.restore, session: nil, center: center, deletion: deletion) { opened += 1 }
+        XCTAssertEqual(deletion.state, .idle, "the Deleted message ends")
+        XCTAssertEqual(opened, 1)
+        _ = await press?.value
+        XCTAssertEqual(bed.store.restoreCalls, 1)
+    }
 }

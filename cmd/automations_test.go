@@ -456,7 +456,7 @@ func TestAutomationsCLI_ShowJSONKeys(t *testing.T) {
 		"disabled_reason", "disabled_at",
 		"runnable", "needs_confirmation", "parse_error", "content_hash", "approval_hash", "confirmed_hash", "widening", "grants",
 		"changes", "changes_known", "changed_by", "changed_at", "auto_tools", "llm_auto_writes", "feeds_sources_to_llm",
-		"builtin", "watch", "policy_blocked")
+		"builtin", "watch", "policy_blocked", "inputs")
 }
 
 func TestAutomationsCLI_ValidateJSONKeys(t *testing.T) {
@@ -572,7 +572,7 @@ func TestAutomationsCLI_RunsStepsOutputsJSONKeys(t *testing.T) {
 	wantKeys(t, rows[0], "id", "automation_id", "trigger", "scheduled_for", "event_cycle", "rerun_of", "status",
 		"waiting_reason", "recipe_hash", "budget_tokens", "budget_minutes", "input_tokens", "output_tokens",
 		"tokens_estimated", "reported_cost_usd", "active_ms", "error", "error_kind", "summary", "queued_at",
-		"started_at", "finished_at")
+		"started_at", "finished_at", "input")
 	steps := runAutomationsJSONList(t, "steps", idArg(runID))
 	require.NotEmpty(t, steps)
 	wantKeys(t, steps[0], "id", "run_id", "seq", "kind", "name", "args_json", "result_summary", "status", "auto",
@@ -1204,24 +1204,44 @@ func TestAutomationsCLI_ValidateJSONFields(t *testing.T) {
 	recipe := func(trigger string) string {
 		return "---\nname: Acme\n" + trigger + "missed: skip\nconcurrency: 2\nbudget:\n  tokens: 50000\n  minutes: 3\n---\n```js\nreturn 1\n```\n"
 	}
-	cases := []struct{ name, trigger, want string }{
-		{"schedule", "trigger:\n  schedule: \"0 9 * * 1-5\"\n", "schedule: 0 9 * * 1-5"},
-		{"event", "trigger:\n  event:\n    type: slack.new_messages\n    where:\n      channel: acme-*\n      account: acme\n", `event: slack.new_messages where account="acme", channel="acme-*"`},
-		{"manual", "trigger:\n  manual: true\n", "manual"},
+	cases := []struct{ name, trigger, want, kind string }{
+		{"schedule", "trigger:\n  schedule: \"0 9 * * 1-5\"\n", "schedule: 0 9 * * 1-5", "schedule"},
+		{"event", "trigger:\n  event:\n    type: slack.new_messages\n    where:\n      channel: acme-*\n      account: acme\n", `event: slack.new_messages where account="acme", channel="acme-*"`, "event"},
+		{"manual", "trigger:\n  manual: true\n", "manual", "manual"},
+		{"button", "trigger:\n  button: {label: Go}\n", "button", "button"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			path := writeRecipe(t, t.TempDir(), "acme", recipe(c.trigger))
 			v := runAutomationsJSON(t, "validate", path)
 			require.Equal(t, true, v["ok"], "%v", v["errors"])
-			assert.Equal(t, map[string]any{"trigger": c.want, "missed": "skip", "concurrency": "2", "artifacts": "feed",
-				"budget": map[string]any{"tokens": float64(50000), "minutes": float64(3)}}, v["fields"])
+			assert.Equal(t, map[string]any{"trigger": c.want, "trigger_kind": c.kind, "missed": "skip", "concurrency": "2",
+				"artifacts": "feed", "budget": map[string]any{"tokens": float64(50000), "minutes": float64(3)}}, v["fields"])
 		})
 	}
+	// A watch recipe (a personal sync trigger) keeps its kind: the Desktop
+	// gives it no start form (the CLI refuses --input for it); its trigger
+	// line stays as before.
+	watch := "---\nname: Acme watch\ntrigger:\n  sync: custom_tracks\npermissions: [track:scan]\n---\n```js\nlog(1);\n```\n"
+	wv := runAutomationsJSON(t, "validate", writeRecipe(t, t.TempDir(), "acme-watch", watch))
+	require.Equal(t, true, wv["ok"], "%v", wv["errors"])
+	assert.Equal(t, "sync", wv["fields"].(map[string]any)["trigger_kind"])
+	assert.Equal(t, "manual", wv["fields"].(map[string]any)["trigger"])
 	living := "---\nname: Acme\ntrigger:\n  manual: true\noutputs: [inbox]\nartifacts: living\n---\n```js\nreturn 1\n```\n"
 	lv := runAutomationsJSON(t, "validate", writeRecipe(t, t.TempDir(), "acme", living))
 	require.Equal(t, true, lv["ok"], "%v", lv["errors"])
 	assert.Equal(t, "living", lv["fields"].(map[string]any)["artifacts"])
+	// A start form is a hashed field too (AUTO-06): fields.inputs is the
+	// normalised schema, as automations.InputsJSON writes it; a recipe
+	// without a form has no inputs key (the cases above pin the exact map).
+	form := "---\nname: Acme\ntrigger:\n  manual: true\ninputs:\n  - {key: project, label: Project, type: select, options: [ACME, OPS], default: ACME}\n" +
+		"  - {key: days, label: Days back, type: number, min: 1, default: 7}\n---\n```js\nreturn 1\n```\n"
+	fv := runAutomationsJSON(t, "validate", writeRecipe(t, t.TempDir(), "acme", form))
+	require.Equal(t, true, fv["ok"], "%v", fv["errors"])
+	assert.Equal(t, []any{
+		map[string]any{"key": "project", "label": "Project", "type": "select", "options": []any{"ACME", "OPS"}, "default": "ACME"},
+		map[string]any{"key": "days", "label": "Days back", "type": "number", "default": float64(7), "min": float64(1)},
+	}, fv["fields"].(map[string]any)["inputs"])
 	bad := runAutomationsJSON(t, "validate", writeRecipe(t, t.TempDir(), "acme", "broken"))
 	assert.Equal(t, map[string]any{}, bad["fields"])
 }

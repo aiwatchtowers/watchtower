@@ -643,32 +643,13 @@ func (c *call) replyInto(ctx context.Context, g db.BrowserGrant, cmd string, arg
 
 // place is where the page is.
 type place struct {
-	// Blocked are the hosts outside the grant that the page takes its styles
-	// and scripts from; none from a Desktop that does not look.
-	Blocked []string `json:"blocked"`
-	Title   string   `json:"title"`
-	URL     string   `json:"url"`
+	Title string `json:"title"`
+	URL   string `json:"url"`
 }
 
 func (p place) String() string {
-	return wrapPage(newNonce(), "Address: "+head(p.URL)+"\nTitle: "+head(p.Title)+p.blockedLine()) +
+	return wrapPage(newNonce(), "Address: "+head(p.URL)+"\nTitle: "+head(p.Title)) +
 		cutNote("address", p.URL) + cutNote("title", p.Title)
-}
-
-// maxBlockedHosts is how many blocked hosts an answer names.
-const maxBlockedHosts = 5
-
-// blockedLine names the first of p's blocked hosts; "" without one, so an
-// ordinary answer costs nothing more.
-func (p place) blockedLine() string {
-	if len(p.Blocked) == 0 {
-		return ""
-	}
-	names := strings.Join(p.Blocked[:min(len(p.Blocked), maxBlockedHosts)], ", ")
-	if more := len(p.Blocked) - maxBlockedHosts; more > 0 {
-		names += fmt.Sprintf(" and %d more", more)
-	}
-	return "\nBlocked: styles or scripts from " + names + " are outside the grant"
 }
 
 func (c *call) open(ctx context.Context, g db.BrowserGrant) (Result, error) {
@@ -741,8 +722,10 @@ func (c *call) eval(ctx context.Context, g db.BrowserGrant) (Result, error) {
 		JS string `json:"js"`
 	}{c.args.JS}, &out)
 	var we *browserwire.Error
-	if errors.As(err, &we) && we.Code == browserwire.CodeFailed {
-		// What the script threw: the page's words.
+	if errors.As(err, &we) && we.Code == browserwire.CodeFailed && !we.NotRun {
+		// What the script threw: the page's words. A refusal before it ran
+		// (the owner said no, another question, another page) is the
+		// Desktop's own text and stays as it is.
 		return Result{}, we.WithMessage(wrapPage(newNonce(), head(we.Message)))
 	}
 	if err != nil {

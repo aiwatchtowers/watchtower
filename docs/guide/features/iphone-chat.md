@@ -10,14 +10,14 @@ You think of a question away from your desk: "what did the vendor say about rene
 ## Availability
 <!-- learn: none -->
 
-Chat on the phone needs Relay. Relay isn't in the current version of Watchtower for iPhone.
+Chat on the phone needs [Relay](iphone-relay.md).
 
-Until then the **Chats** tab explains what is missing, for example **Chat works over Relay**, with **Switch to Relay…**. With iCloud as the transport, chat stays on the Mac. Chat also needs the Mac's chat permission for this phone, which is on by default, and an up-to-date Watchtower on the Mac (**Update Watchtower on your Mac** otherwise). If your organization limits what phones may read, the tab says **Chat is turned off by your organization**.
+Without it the **Chats** tab explains what is missing, for example **Chat works over Relay**, with **Switch to Relay…**. With iCloud as the transport, chat stays on the Mac. Chat also needs the Mac's chat permission for this phone, which is on by default, and an up-to-date Watchtower on the Mac (**Update Watchtower on your Mac** otherwise). If your organization limits what phones may read, the tab says **Chat is turned off by your organization**.
 
 ## How it works
 <!-- learn: none -->
 
-Your phone never talks to an AI provider. It sends your message to your tower, the tower runs it with your provider (up to three chats at once, shared with the Mac) and writes the answer into the same chats the Mac shows. The phone shows the answer as it grows (**Thinking…** first) and keeps a copy of the chats you opened, so you can read them when the Mac is asleep.
+Your phone never talks to an AI provider. It sends your message to your tower, the tower runs it with your provider (up to three chats at once, shared with the Mac) and writes the answer into the same chats the Mac shows. The phone shows the answer as it grows and keeps a copy of the chats you opened, so you can read them when the Mac is asleep.
 
 One answer runs per chat at a time, and it streams live on both devices whichever one started it; **Stop** works from either. Pressing Send while an answer is running, on either device, queues your message above the field; it goes when the answer finishes. An answer keeps running when the Mac's background service restarts, and ends when you quit Watchtower on the Mac. Your message shows **Sending…** at once, then **Tower picked it up**; if stalled, **Waiting for your Mac…** (or tower).
 
@@ -35,14 +35,14 @@ Opening a chat loads its newest 60 messages; **Load earlier messages** brings ol
 ### Ask something
 <!-- learn: none -->
 
-**✎** starts a chat. Above the field, the project chip can be changed until the first message. **@** mentions a person, channel or issue and **/** picks a skill; both show as chips above the field. **+** attaches a photo, a picture from your library or a file (images to 5 MB, PDF to 32 MB, text to 256 KB, 30 MB per message; a large photo is made smaller first). To paste a copied image, touch and hold the field and tap **Paste**. A message takes 4 images, 32 files; they outlive a restart. Return continues a list, and a long paste becomes a chip you tap to read ([details](ai-chat-composer.md)). While an answer runs, whoever runs it, the button is **Stop** with an empty field and Send with text in it: the message waits above the field (**Queued · sends when the answer ends**) with **Edit** and **✕**, and takes the files attached to it. Stopping the answer, a failed answer or leaving the chat puts queued messages back in the field; while the Mac can't be reached they wait (**Queued · sends when Watchtower is back**).
+**✎** starts a chat. Above the field, the project chip can be changed until the first message. **@** mentions a person, channel or issue and **/** picks a skill; both show as chips above the field. **+** attaches a photo, a picture from your library or a file (images to 5 MB, PDF to 32 MB, text to 256 KB, 30 MB per message; a large photo is made smaller first). To paste a copied image, touch and hold the field, tap **Paste**. A message takes 4 images, 32 files; files saved with a draft outlive a restart. Return continues a list, and a long paste becomes a chip you tap to read ([details](ai-chat-composer.md)). While an answer runs, whoever runs it, the button is **Stop** with an empty field and Send with text in it: the message waits above the field (**Queued · sends when the answer ends**) with **Edit** and **✕**, and takes the files attached to it. Stopping the answer, a failed answer or leaving the chat puts queued messages back in the field; while the Mac can't be reached they wait (**Queued · sends when Watchtower is back**).
 
-Touch and hold your own message for **Edit**. On the last answer, **Regenerate** and the **‹ 1/2 ›** arrows move between versions. Touch and hold a finished answer for **Ask about this**, choose a passage in the sheet, and it waits above the field with a **Comment (optional)** line, then rides along with your next message. Nothing new is sent or queued while the Mac is offline: the field and buttons turn off, and your text stays in the field.
+Touch and hold your own message for **Edit**. **Regenerate** shows while no answer runs, but fails on quota-stopped replies; the **‹ 1/2 ›** arrows, on any answer with versions, switch them. Touch and hold a finished answer for **Ask about this**, choose a passage in the sheet, and it waits above the field with a **Comment (optional)** line, then rides along with your next message. While the Mac is offline the field and buttons turn off and your text stays.
 
 ### Choose the model
 <!-- learn: none -->
 
-The model pill above the field works as on the Mac, and you can change it between answers in any chat. **Preferred + reserve · Auto** lets your tower move to the reserve provider when the preferred one reaches its limit; **Only Claude · <model>** keeps the chat on one provider. A chat that moved shows **Current provider:** above the pill and a card saying why; once the preferred provider can be tried, the card offers **Use Claude** (your preferred provider's name) for the next answer. The list holds the models your Mac knows, and availability updates when your chats change.
+The model pill above the field works as on the Mac, and you can change it between answers in any chat. **Preferred + reserve · Auto** lets your tower move to the reserve provider when the preferred one reaches its limit; **Only Claude · <model>** keeps the chat on one provider. A chat that moved shows **Current provider:** above the pill and a card saying why; once the preferred provider can be tried, the card offers **Use Claude** (your preferred provider's name) for the next answer. The list holds the models your Mac knows.
 
 ### Approve what the assistant wants to do
 <!-- learn: none -->
@@ -67,5 +67,5 @@ An artifact card opens a sheet: documents, tables and code as text, **Open in Ma
 ## Related
 
 - [iPhone](iphone.md) and [iPhone: Relay](iphone-relay.md)
-- [AI chat](ai-chat.md)
+- [AI chat](ai-chat.md), [where it opens](where-a-chat-opens.md)
 - [Tune the Inbox](inbox-tune.md): the Inbox's Tune chat, not listed under **Chats**

@@ -38,7 +38,9 @@ enum InboxTourFrames {
         ("R5 List presses — going, refused", "inbox-list-pressed"),
         ("R5 Brief History", "inbox-brief-history"),
         ("R5 Past brief day", "inbox-brief-day"),
-        ("C1 Tune sheet", "inbox-tune-sheet")
+        ("C1 Tune sheet", "inbox-tune-sheet"),
+        ("C1 Tune sheet above its newest end", "inbox-tune-scrolled-back"),
+        ("C1 Watchman chat above its newest end", "inbox-watchman-scrolled-back")
     ]
 }
 
@@ -50,6 +52,8 @@ extension ScreenshotTourTests {
         var alone: AnyView?
         /// The Inbox's state message sits under Now's parts on the root: the frame is drawn scrolled to it.
         var showsStateMessage = false
+        /// A chat drawn scrolled above its newest end.
+        var scrolledBack = false
     }
 
     /// Every Inbox frame in the full app (the tab bar with its badge), light and dark; the Reply… sheet on its own.
@@ -67,7 +71,7 @@ extension ScreenshotTourTests {
                 made.shot.inputs.macAway = asOf
             }
             if let alone = made.alone {
-                try await host.capture(slug, alone)
+                try await host.capture(slug, alone, scrolledBack: made.scrolledBack)
             } else {
                 env.navigation.tab = .inbox
                 env.navigation.inboxPath = NavigationPath(made.path)
@@ -201,6 +205,12 @@ extension ScreenshotTourTests {
             frame.shot.scrollsToHistory = true
         case "inbox-tune-sheet":
             frame.alone = AnyView(tuneSheet(inbox: center, inputs: frame.shot.inputs))
+        case "inbox-tune-scrolled-back":
+            frame.alone = AnyView(tuneSheet(inbox: center, inputs: frame.shot.inputs, earlier: longMessages(now: now)))
+            frame.scrolledBack = true
+        case "inbox-watchman-scrolled-back":
+            frame.alone = AnyView(watchmanChat(inbox: center, inputs: frame.shot.inputs))
+            frame.scrolledBack = true
         case "inbox-brief-day":
             let day = Seed.briefHistory(now: now)[0].date
             frame.path = [.card(Seed.brief), .briefDay(day)]
@@ -213,9 +223,9 @@ extension ScreenshotTourTests {
 
 extension ScreenshotTourTests {
     /// The Tune sheet over a tour center: a remembered rule, a reply that proposed a route, its Needs approval card
-    /// and a proposal the Mac already decided.
+    /// and a proposal the Mac already decided, under the `earlier` messages.
     @MainActor
-    static func tuneSheet(inbox: InboxCenter, inputs: InboxInputs) -> InboxTuneSheet {
+    static func tuneSheet(inbox: InboxCenter, inputs: InboxInputs, earlier: [ChatFeed.Message] = []) -> InboxTuneSheet {
         let chats = ChatsCenter(sender: ChatSender { _, _, _ in "tour" })
         let at = inputs.now
         let remember = ChatPart(
@@ -223,27 +233,53 @@ extension ScreenshotTourTests {
             fallback: ChatPartFallback(text: "Remembered for all chats: keep replies short")
         )
         let owner = "remember: keep replies short. Why is the release thread in Needs reply?"
-        let messages = [
-            ChatFeed.Message(id: 1, role: "user", text: owner, createdAt: at.addingTimeInterval(-120), parts: [
+        let messages = earlier + [
+            ChatFeed.Message(id: 101, role: "user", text: owner, createdAt: at.addingTimeInterval(-120), parts: [
                 ChatPart(kind: ChatPartKind.text, payload: .object(["text": .string(owner)]), fallback: ChatPartFallback(text: owner)),
                 remember
             ]),
-            ChatFeed.Message(id: 2, role: "assistant", text: "It mentions you twice. I proposed a rule that files bot posts there under Release.",
+            ChatFeed.Message(id: 102, role: "assistant", text: "It mentions you twice. I proposed a rule that files bot posts there under Release.",
                              createdAt: at.addingTimeInterval(-90))
         ]
         let tune = TuneFeed(
             feed: ChatFeed(conversation: .init(id: 3, title: "Tune"), messages: messages), running: false, stoppable: false,
             turnID: nil, startedBy: nil,
             proposals: [
-                TuneFeed.Proposal(actionID: 90, tool: "propose_inbox_route", status: "applied", messageID: 2),
-                TuneFeed.Proposal(actionID: 101, tool: "propose_inbox_route", status: "pending", messageID: 2)
+                TuneFeed.Proposal(actionID: 90, tool: "propose_inbox_route", status: "applied", messageID: 102),
+                TuneFeed.Proposal(actionID: 101, tool: "propose_inbox_route", status: "pending", messageID: 102)
             ],
             notice: nil, more: false
         )
         var snapshot = ChatsSnapshot()
         snapshot.tuneFeeds[3] = tune
         chats.apply(snapshot)
-        let gate = ChatsGateInputs(
+        let session = chats.tuneSession(folderID: DemoSeed.Inbox.rootID, deviceID: "phone")
+        session.conversation.adopt(3)
+        return InboxTuneSheet(session: session, chats: chats, inbox: inbox, shot: InboxTuneShot(gate: tuneGate(at: at), inbox: inputs))
+    }
+
+    /// A session's Watchman chat (`WatchmanChatView.pane`), without its status card.
+    @MainActor
+    static func watchmanChat(inbox: InboxCenter, inputs: InboxInputs) -> some View {
+        let chats = ChatsCenter(sender: ChatSender { _, _, _ in "tour" })
+        var snapshot = ChatsSnapshot()
+        snapshot.tuneFeeds[4] = TuneFeed(
+            feed: ChatFeed(conversation: .init(id: 4, title: "Goal"), messages: longMessages(now: inputs.now)), running: false,
+            stoppable: false, turnID: nil, startedBy: nil, proposals: [], notice: nil, more: false
+        )
+        chats.apply(snapshot)
+        let session = chats.watchmanChat(sessionID: 412, targetID: 318, deviceID: "phone")
+        session.conversation.adopt(4)
+        let pane = TuneChatPane(session: session, chats: chats, inbox: inbox,
+                                shot: InboxTuneShot(gate: tuneGate(at: inputs.now), inbox: inputs), takesFiles: true) { EmptyView() }
+        return NavigationStack {
+            pane.navigationTitle("Watchman").navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+    /// A connected Mac that serves the chats, and a phone allowed to chat.
+    private static func tuneGate(at: Date) -> ChatsGateInputs {
+        ChatsGateInputs(
             heartbeat: HeartbeatPayload(
                 updatedAt: at, appVersion: "1.0", hubID: "hub", macName: DemoSeed.macName, flavor: .default, lastPublishAt: nil,
                 lastRelayAt: nil, relayBacklog: 0, accounts: [], enabledAt: at, ownerUser: "", sharing: .none, hubKind: nil,
@@ -254,8 +290,24 @@ extension ScreenshotTourTests {
                                startSessionsAllowed: false, chatAllowed: true),
             refusal: nil, list: nil, mac: .online
         )
-        let session = chats.tuneSession(folderID: DemoSeed.Inbox.rootID, deviceID: "phone")
-        session.conversation.adopt(3)
-        return InboxTuneSheet(session: session, chats: chats, inbox: inbox, shot: InboxTuneShot(gate: gate, inbox: inputs))
+    }
+}
+
+// MARK: - A chat above its newest end
+
+extension ScreenshotTourTests {
+    /// Twenty messages, for a feed scrolled above its newest end; ids from 1.
+    static func longMessages(now: Date) -> [ChatFeed.Message] {
+        (Int64(1)...20).map { id in
+            let asks = !id.isMultiple(of: 2)
+            let text = asks ? "What is still open in week \(id) of the plan?"
+                : "Two items are open: the SSO deadline and the export API. Both have an owner, and neither blocks the release."
+            return ChatFeed.Message(id: id, role: asks ? "user" : "assistant", text: text,
+                                    createdAt: now.addingTimeInterval(Double(id - 21) * 60))
+        }
+    }
+
+    static func longChat(now: Date) -> ChatFeed {
+        ChatFeed(conversation: .init(id: DemoSeed.Chat.Feeds.roadmap, title: "Q3 roadmap summary"), messages: longMessages(now: now))
     }
 }

@@ -211,7 +211,7 @@ final class EmailSetupChatViewModelTests: XCTestCase {
             self.makeSnapshot(host: "imap.gmail.com", hasPassword: true,
                               lastConnectionError: "AUTHENTICATIONFAILED invalid credentials")
         }
-        vm.sendConnectionError("AUTHENTICATIONFAILED invalid credentials")
+        vm.sendConnectionError("AUTHENTICATIONFAILED invalid credentials", pressed: false)
         try await waitUntil { !vm.isStreaming }
 
         XCTAssertEqual(vm.messages.first?.role, .user)

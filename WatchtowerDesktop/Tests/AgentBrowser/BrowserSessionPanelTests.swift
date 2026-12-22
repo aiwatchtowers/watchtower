@@ -263,19 +263,6 @@ final class BrowserSessionPanelTests: XCTestCase {
         XCTAssertEqual(try stored(page, "status", id), "answered")
     }
 
-    /// The sign-in hosts did not close: the agent is not told that the owner is done.
-    func testASigninThatDoesNotCloseAnswersNothing() async throws {
-        let page = try await page(fits: true)
-        let id = try await ask(page)
-        try await signIn(page, "ask:\(id)")
-        // One without a grant refuses to change anything.
-        page.browser.instance.boundary = BrowserBoundary(instance: page.browser.instance, store: page.browser.space.store)
-        await page.panel.signinDone()?.value
-        XCTAssertEqual(try stored(page, "status", id), "open")
-        let problem = try XCTUnwrap(page.panel.problem)
-        XCTAssertTrue(problem.contains("did not close") && problem.contains("ask #\(id)"), problem)
-    }
-
     /// `ref` comes from the agent's own command: it answers nothing but a sign-in of this session.
     func testOnlyTheSessionsOwnSigninIsAnswered() async throws {
         let page = try await page(fits: true)

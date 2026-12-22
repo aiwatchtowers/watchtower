@@ -33,7 +33,7 @@ enum WorkchatPastedImageShotFixtures {
                                     attachmentPaths: [sending])
         context.footer = AnyView(WorkchatOutgoingBubble(line: line, onCancel: {}, onShowTerminal: {}))
         return AnyView(
-            ChatUI.ChatFeedView(messages: feed.messages, context: context)
+            ChatUI.ChatFeedView(messages: feed.messages, context: context, reader: .none)
                 .macChatStyle(hooks: .app, look: .workchat)
                 .detailBackground()
         )

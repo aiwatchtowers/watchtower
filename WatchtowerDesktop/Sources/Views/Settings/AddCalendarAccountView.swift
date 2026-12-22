@@ -315,7 +315,7 @@ struct AddCalendarAccountView: View {
 
     private func askAssistantAboutError(_ error: String) {
         openAssistant()
-        setupChatVM?.sendConnectionError(error)
+        setupChatVM?.sendConnectionError(error, pressed: true)
     }
 
     private func connectCalDAV() {
@@ -340,7 +340,7 @@ struct AddCalendarAccountView: View {
                 // it can explain the error in plain words (snapshot only —
                 // never the password value).
                 if showAssistant, let err = caldavError, let chatVM = setupChatVM {
-                    chatVM.sendConnectionError(err)
+                    chatVM.sendConnectionError(err, pressed: false)
                 }
             }
         }
@@ -361,7 +361,7 @@ struct AddCalendarAccountView: View {
                 // Snapshot only — the secret feed URL itself never reaches
                 // the assistant, just the fact that the field is filled.
                 if showAssistant, let err = icsError, let chatVM = setupChatVM {
-                    chatVM.sendConnectionError(err)
+                    chatVM.sendConnectionError(err, pressed: false)
                 }
             }
         }

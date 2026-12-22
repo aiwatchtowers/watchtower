@@ -492,6 +492,7 @@ struct WatchtowerApp: App {
 
         Window("Keyboard Shortcuts", id: KeyboardShortcutsView.sceneID) {
             KeyboardShortcutsView()
+                .environment(appState)
         }
         .defaultSize(width: 620, height: 720)
 

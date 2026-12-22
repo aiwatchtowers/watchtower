@@ -1,3 +1,4 @@
+import ChatUI
 import CryptoKit
 import Foundation
 import Observation
@@ -43,12 +44,20 @@ final class AppEnvironment {
     @ObservationIgnored let relay: SharedRelaySession
     /// The Relay subscription, built only while the relay is available (`AppRoot.wireRelayAccount`).
     var relayAccount: RelayAccountCenter?
+    /// The relay account's deletion, built with the center (`AppRoot.wireRelayAccount`).
+    var relayDeletion: RelayAccountDeletion?
+    /// Whether StoreKit holds a current Relay subscription on this device, read without a sync (`AppRoot.live`);
+    /// `.unknown` when StoreKit gave no answer in time. The reader is nil on the demo and in tests. The Deleted card offers
+    /// **Manage Subscription** unless StoreKit definitely reports none (D4, D7).
+    @ObservationIgnored var relayEntitlement: (@Sendable () async -> StoreKitSubscription)?
     /// The selected tab and the Calendar stack.
     let navigation = AppNavigation()
     /// The ready recaps the owner has opened on this phone.
     let recordingsSeen: RecordingsSeenStore
     /// The boards' folded groups and lanes, per hub (#1781).
     let boardFolds: BoardFoldStore
+    /// Where the reader left each hub's chats.
+    let readingPlaces: ChatReadingPlaceStores
     /// The ended sessions the owner marked seen on Now, per hub.
     let endedSeen: NowEndedSeenStore
     /// Every hub's session, by hub id.
@@ -129,6 +138,7 @@ final class AppEnvironment {
         }
         recordingsSeen = RecordingsSeenStore(defaults: defaults)
         boardFolds = BoardFoldStore(defaults: defaults)
+        readingPlaces = ChatReadingPlaceStores(defaults: defaults)
         endedSeen = NowEndedSeenStore(defaults: defaults)
         observeBadge()
     }
@@ -156,6 +166,7 @@ final class AppEnvironment {
         let items = HubListModel.items(
             rows: rows, unreadable: unreadable, sessions: sessions, unopened: unopenedHubIDs,
             showsTransport: relayAccount != nil, subscriptionEnded: relayAccount?.phase.subscriptionEnded ?? false,
+            accountDeletedAt: relayDeletion?.accountDeletedAt, accountReset: relayDeletion?.accountReset ?? false,
             termHold: relayAccount?.termHold ?? .none, activeHubID: activeHubID, now: now
         )
         return HubListModel.workspace(items, workspaceListing)
@@ -165,6 +176,7 @@ final class AppEnvironment {
     /// scene phase the others have and its role.
     func add(_ session: HubSession) {
         sessions[session.hubID] = session
+        session.chats.readingPlaces = readingPlaces.store(scope: session.hubID)
         if case .available = relay.availability { session.deviceSettings.reportsWorkAlertsOff = true }
         // A linked session added after a changed reading (Try Again reopening a Mac while the app is in the
         // foreground, so no touch fires) owes its record now.
@@ -299,6 +311,8 @@ final class AppEnvironment {
         for hubID in order {
             sessions[hubID]?.setActive(active)
         }
+        // iOS may end the app any time after this.
+        if !active { readingPlaces.flushAll() }
     }
 
     /// One fetch of every session at once; true when any succeeded.
@@ -673,9 +687,15 @@ final class AppEnvironment {
     }
 
     /// The live app's relay: the origin from Info.plist (`RelayConfig`); with none, nothing relay-shaped is built
-    /// and DeviceCheck is never asked (the dark ship of every Release build).
-    nonisolated static func liveRelay(bundle: Bundle = .main) -> SharedRelaySession {
-        SharedRelaySession(config: RelayConfig.from(bundle: bundle)) { try RelayParts.live(bundle: bundle) }
+    /// and DeviceCheck is never asked (the dark ship of every Release build). `defaults` say whether the account was
+    /// deleted or reset here, which keeps every unasked use from making a new one, and whether its wipe is owed.
+    nonisolated static func liveRelay(bundle: Bundle = .main, defaults: UserDefaults = .standard) -> SharedRelaySession {
+        SharedRelaySession(
+            config: RelayConfig.from(bundle: bundle),
+            deletedHere: { RelayAccountDeletion.wipedHere(defaults) },
+            wipeOwedTo: { defaults.string(forKey: RelayAccountDeletion.wipeOwedKey) },
+            parts: { try RelayParts.live(bundle: bundle) }
+        )
     }
 
     /// The demo on an unsigned build (simulator, CI): one session over the

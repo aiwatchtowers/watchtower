@@ -74,6 +74,45 @@ final class RecipeFrontmatterTests: XCTestCase {
         XCTAssertNil(RecipeFrontmatter.block(in: "---\nname: never closed\n"))
     }
 
+    private struct SpliceCase: Decodable {
+        let name: String
+        let frontmatter: String
+        let kept: String
+    }
+
+    /// The splice cases shared with Go's
+    /// `TestSpliceCases_KeptTextDecodesLikeTheDocument`, which pins each
+    /// case's kept text to what yaml.v3 reads from the whole frontmatter.
+    private func spliceCases() throws -> [SpliceCase] {
+        let fixture = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // Core
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // WatchtowerDesktop
+            .deletingLastPathComponent() // repo root
+            .appendingPathComponent("internal/automations/testdata/splice_cases.json")
+        return try JSONDecoder().decode([SpliceCase].self, from: Data(contentsOf: fixture))
+    }
+
+    /// A Form-segment save carries the keys the form does not render —
+    /// `artifacts:` and the start form's `inputs:` — through verbatim before
+    /// the closing `---`, each value whole (quoted or spaced keys, flow
+    /// collections continued at column 0, block scalars with their trailing
+    /// blank lines, comments inside), and nothing else (spec §5).
+    func testSpliceKeepsInputsAndArtifacts() throws {
+        let cases = try spliceCases()
+        XCTAssertFalse(cases.isEmpty)
+        let open = String(RecipeFrontmatter.render(Self.sample).dropLast("---\n".count))
+        for spliceCase in cases {
+            let spliced = RecipeFrontmatter.splice(Self.sample, into: spliceCase.frontmatter + Self.body)
+            let expected = spliceCase.kept.isEmpty
+                ? RecipeFrontmatter.render(Self.sample) + Self.body
+                : open + spliceCase.kept + "---\n" + Self.body
+            XCTAssertEqual(Array(spliced.utf8), Array(expected.utf8), spliceCase.name)
+            // A second splice keeps them once, not twice.
+            XCTAssertEqual(RecipeFrontmatter.splice(Self.sample, into: spliced), spliced, spliceCase.name)
+        }
+    }
+
     func testQuotesSpecialCharacters() {
         var f = Self.sample
         f.name = "a: b # c"

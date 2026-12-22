@@ -46,12 +46,8 @@ func (b *BuiltinContext) browserCall(line string) (run string, secret, ok bool) 
 	if b.ConversationID <= 0 {
 		return "", false, false
 	}
-	prog, rest, ok := cutProgram(line)
+	prog, rest, words, ok := plainBrowserCall(line)
 	if !ok {
-		return "", false, false
-	}
-	words, ok := browserWords(rest)
-	if !ok || !browserVerbLine(prog, words) {
 		return "", false, false
 	}
 	self, err := selfBinary()
@@ -78,6 +74,54 @@ func (b *BuiltinContext) browserCall(line string) (run string, secret, ok bool) 
 		return "", true, false
 	}
 	return run, false, true
+}
+
+// plainBrowserCall reads a line that is exactly one plain browser verb, by
+// its words alone: whose program it is, and whether a word names a secret,
+// is the gate's to say.
+func plainBrowserCall(line string) (prog, rest string, words []string, ok bool) {
+	if prog, rest, ok = cutProgram(line); !ok {
+		return "", "", nil, false
+	}
+	if words, ok = plainBrowserWords(prog, rest); !ok {
+		return "", "", nil, false
+	}
+	return prog, rest, words, true
+}
+
+// plainBrowserWords are the words after the program word of such a line.
+func plainBrowserWords(prog, rest string) (words []string, ok bool) {
+	if words, ok = browserWords(rest); !ok || !browserVerbLine(prog, words) {
+		return nil, false
+	}
+	return words, true
+}
+
+// BrowserVerb is the verb (browserVerbs) of a Bash call's input whose whole
+// command is one plain "watchtower browser <verb>", as the gate reads it
+// (plainBrowserCall); "" for any other, and never another word of it. It is a
+// label: it decides nothing and touches no file, so it tells the program by
+// its path's last part, and a line the gate then refuses still has its verb.
+func BrowserVerb(input json.RawMessage) string {
+	in, err := parseObject(input)
+	if err != nil {
+		return ""
+	}
+	line, ok, err := in.str("command")
+	if err != nil || !ok {
+		return ""
+	}
+	// The name first: the line of any other program is not read.
+	prog, rest, ok := cutProgram(line)
+	if !ok || prog != "watchtower" &&
+		(!filepath.IsAbs(prog) || filepath.Clean(prog) != prog || filepath.Base(prog) != "watchtower") {
+		return ""
+	}
+	words, ok := plainBrowserWords(prog, rest)
+	if !ok {
+		return ""
+	}
+	return words[1] // plainBrowserWords: one of browserVerbs
 }
 
 // browserVerbLine reports a program word and the words after it as one plain

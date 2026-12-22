@@ -129,8 +129,9 @@ extension ReplicaStore {
         try writer.write { db in try Self.setMeta(db, Self.orderedActionsKey, "1") }
     }
 
-    /// The seq the next ordered action gets: 1 when none was drawn yet.
-    func nextActionSeq() throws -> UInt64 {
+    /// The seq the next ordered action gets: 1 when none was drawn yet. Every ordered action already in this outbox has
+    /// a lower one.
+    public func nextActionSeq() throws -> UInt64 {
         try writer.read { db in try Self.nextActionSeq(db) }
     }
 

@@ -32,7 +32,7 @@ Each Claude Code or Codex session has a terminal that keeps running while you us
 
 New sessions open in **Terminal** for login or trust prompts. Existing sessions reopen in their last mode.
 
-Claude Code's own notices show as quiet lines. When a helper agent or a background command finishes, its line shows a green ✓ (worked), a red ✕ (failed) or a grey mark (stopped or unknown), the agent's name and how it went, such as `finished · 9 tools · 43.5k tokens · 1m 29s`. Click it for the result, **Open output** and **Details** (the task's ids). A message from another session is one grey line; click it for details.
+Claude Code's own notices show as quiet lines. When a helper agent or a background command finishes, its line shows a green ✓ (worked), a red ✕ (failed) or a grey mark (stopped or unknown), the agent's name and how it went, such as `finished · 9 tools · 43.5k tokens · 1m 29s`. Click it for the result, **Open output** and **Details**. A message from another session is one grey line; click it for details.
 
 Once the session ends, the field gives way to **Session finished. The history stays readable.** Finished subagents still open from the agents button.
 
@@ -91,7 +91,7 @@ action: nav:projects
 
 When the agent asks for a permission, a card such as **Claude wants to run a command** shows the request, with **Allow**, **Deny** and **Show in Terminal**. Your answer counts for this one call. Codex sessions get no card: answer them in the terminal.
 
-A shortened request, or an edit of Watchtower or shell settings, gets **Deny** only, with a note. To allow it, click **Show in Terminal** and answer there, where the whole request shows. **Show in Terminal** also makes the terminal the mode the session opens in.
+A shortened request, or an edit of Watchtower or shell settings, gets **Deny** only, with a note. To allow it, click **Show in Terminal** and answer there, where the whole request shows. **Show in Terminal** also makes the terminal the session's mode, unless the terminal already showed.
 
 ### Answer the agent's asks
 
@@ -113,7 +113,7 @@ action: nav:projects
 
 In the agent's text, a target number (`#42`), a commit hash, a file path and a command in code (`git …`, `make …`, `./scripts/…`) are coloured, in code or not. Click `#42` to show it on the Board, a path to open the file in **Files**, a hash or command to copy it. A path is coloured only when it is a file in the session's folder.
 
-Dates (`2026-11-16`), times (`14:30`), `PR #12` and `ask #990` are coloured too, also when the number sits in code after the word (PR `#12`); a click on them does nothing.
+Dates (`2026-11-16`), times (`14:30`), `PR #12` and `ask #990` are coloured too, also in code after the word (PR `#12`); clicking does nothing.
 
 ### Read messages between agents
 <!-- learn
@@ -150,7 +150,7 @@ changed: Agents left the conversation; finished ones sit under Done in the list.
 
 Subagents never show in the conversation. The agents button above the field (two people and a count) opens the list: **WORKING** rows show the type, task, latest action and timer, and **Done · N** lists every finished subagent, newest first. Click a row to read that agent's chat in the same pane, with **‹ Back** and a path bar that starts at **Workchat**; subagents are read-only.
 
-The button shows the working count, a dimmed **✓ N** when only finished agents remain, and **?** when the agent state is unavailable (not the same as none running). Done is collapsed while agents work and opens by itself when none do; your own choice wins until you quit.
+The button shows the working count, a dimmed **✓ N** when only finished agents remain, and **?** when the agent state is unavailable. Done is collapsed while agents work and opens by itself when none do; your own choice wins until you quit.
 
 While the agent works, the line reads **This turn · N steps** with the step that runs now and its time. Click the line, or press ⌥↓ in the field, to show the newest six steps above it (older ones as "N earlier steps"); it starts closed, and Workchat remembers your choice per pane. It goes away when the turn ends or a permission card shows.
 
@@ -166,6 +166,6 @@ While the agent works, the line reads **This turn · N steps** with the step tha
 
 ## Related
 
-- [Sessions](sessions.md), [Asks](asks.md)
+- [Sessions](sessions.md), [Asks](asks.md), [Where a chat opens](../where-a-chat-opens.md)
 
 For developers: [docs/features/session-chat-feed.md](../../../features/session-chat-feed.md)

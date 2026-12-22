@@ -162,14 +162,28 @@ func readGrantCard(d *db.DB, logf func(string, ...any), g db.BrowserGrant, again
 // it to the conversation's turn.
 type CardChat struct {
 	Surface, TurnID string
+	// ToolUseID is the id of the call the card is for, as the chat's stream
+	// names it; "" when the caller does not know it, and then the card names
+	// nobody.
+	ToolUseID string
+	// WithAsker is a card's reason with the helper that asked, given by its
+	// description, as the gate of the chat words it (this package does not
+	// import chat). nil names nobody.
+	WithAsker func(reason, description string) string
 }
 
-func (c CardChat) card(conversationID int64, key string, hosts []string, reason string) (db.AgentAction, error) {
+// card is the row of a card; asker's helper is named in its Reason only: the
+// args keep the agent's own words.
+func (c CardChat) card(conversationID int64, key string, hosts []string, reason string, asker db.ChatCaller) (db.AgentAction, error) {
 	args, err := json.Marshal(cardArgs{Hosts: hosts, Reason: reason, InstanceKey: key})
 	if err != nil {
 		return db.AgentAction{}, err
 	}
-	return db.AgentAction{ArgsJSON: string(args), Reason: reason, Surface: c.Surface, ConversationID: conversationID,
+	shown := reason
+	if asker.HelperStepID != 0 && c.WithAsker != nil {
+		shown = c.WithAsker(reason, asker.HelperDescription)
+	}
+	return db.AgentAction{ArgsJSON: string(args), Reason: shown, Surface: c.Surface, ConversationID: conversationID,
 		TurnID: c.TurnID}, nil
 }
 
@@ -201,7 +215,7 @@ func ChatSigninCard(d *db.DB) SigninFiler {
 			at.TurnID = lease.TurnID
 		}
 		card, err := at.card(id, key, []string{host}, "The agent's browser is open on "+host+
-			" for you to sign in. Done saves the login; Cancel saves nothing.")
+			" for you to sign in. Done saves the login; Cancel saves nothing.", db.ChatCaller{}) // a shell's verb knows no caller
 		if err != nil {
 			return "", false, err
 		}
