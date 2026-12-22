@@ -18,7 +18,11 @@ Each host dedupes only by `request_id`, in its own `tower_requests` ledger, whic
 - **A queued press from before the update** has no `press_id`. When the phone reroutes it, the phone uses the row's own `request_id` as the press id. That value is stable across relaunches, and the first send wrote nothing (it was refused `not_holder`), so no record can be missing.
 - **Compatibility.**
   - Old phone → new hub: no `press_id`, so no press record. The behaviour is today's: `request_id` dedup only.
-  - New phone → old hub: Go's decoder drops the unknown field, so the old hub does no dedup. The phone therefore resends a `not_holder` press only when **both** hubs of the pair announce the capability (next item). Otherwise the refusal stays on the row with its Retry, and nothing is sent on (Open question 2).
+  - New phone → old hub: Go's decoder drops the unknown field, so the old hub does no dedup. What the phone does while either hub of the pair lacks the capability (next item) is **pending the owner (Open question 2)**. The two options are:
+    - **(a) Proposal:** resend a `not_holder` press only when both hubs announce `press_ids`. Otherwise the refusal stays on the row with its Retry. This suspends main's reroute (#3275, codex #8) for a mixed-version pair only.
+    - **(b)** Keep main's reroute for a mixed pair, with today's double-apply windows, until both hubs announce it.
+
+    The rest of this spec is written for (a). Under (b), §3.6's argument does not hold for presses rerouted during the skew.
   - Capability: the heartbeat gets `capabilities.press_ids: "on"` (`wire.HeartbeatCapabilities.PressIDs`). A hub sets it when its tower honours `press_id`. An absent key means an older hub. The Kit decodes it in `HeartbeatPayload`.
 
 ## 3. Dedup on the hosts
@@ -32,7 +36,8 @@ CREATE TABLE IF NOT EXISTS owner_presses (
     host        TEXT NOT NULL DEFAULT '',   -- '' = this host's row; a peer's row carries its host id
     press_id    TEXT NOT NULL,              -- the phone's press id
     command     TEXT NOT NULL,              -- tower command (inbox.act)
-    params_hash TEXT NOT NULL,              -- sha256 of the params without request_id and press_id
+    target      TEXT NOT NULL,              -- the request's target (card id) as sent
+    verb        TEXT NOT NULL,              -- the request's verb as sent
     state       TEXT NOT NULL CHECK (state IN ('begun','done','void')),
     result_json TEXT NOT NULL DEFAULT '',   -- the stored answer once done
     request_id  TEXT NOT NULL,              -- the delivery that wrote it (diagnostics)
@@ -51,7 +56,7 @@ The new steps apply only to a call with a `press_id` that is `Replicated` and co
 
 1. `tower_requests` by `request_id`, as today.
 2. **Press lookup, before the lease check.** Read every `owner_presses` row with this `press_id`, from both hosts:
-   - a row with another `command` or `params_hash`: refuse `unsupported` ("the press id belongs to another action");
+   - a row with another `command`, `target` or `verb`: refuse `unsupported` ("the press id belongs to another action"). Only these three plain strings are compared. There is no hash over the params, because two hub versions can encode them differently. This check only catches a phone bug. The phone never reuses a press id for another `InboxPress.key` (§4.1), and the refusal drops the row's press id, so its Retry is a new press;
    - any `done` row: answer its `result_json` and apply nothing. A non-holder answers it too, since this is a read;
    - else any `begun` row: answer `unknown` and apply nothing (the same as a begun `tower_requests` row);
    - else (no row, or only `void` rows): go on.
@@ -71,7 +76,7 @@ The new steps apply only to a call with a `press_id` that is `Replicated` and co
 The tower's lease probe is `Daemon.LeaseHolder` → `writerAllowed` → `host.Host.HeldNow`. `HeldNow` is false until the **takeover gate** opens (`gateEpoch`). After a take, the runner first applies up to max(the old writer's `final_seq`, the newest complete seq seen right after the take). It is also false while a hand-back is under way (`handingBack`).
 
 - **Lease moved by hand-back** (A → B). A stops writing once the hand-back starts (`HeldNow` false), ships its tail and releases with `final_seq`. B refuses every press `not_holder` until it has applied up to `final_seq`. So B has every record A wrote before B accepts a write. A press A applied (record `done`) or began (`begun`) is answered from that record on B, and nothing is applied twice.
-- **Lease moved by expiry** (A cut off from the relay past the lease TTL). B opens its gate at the newest complete seq it saw. A's records written but not yet shipped are missing. If a second delivery of the same press reaches B, B applies it again. This is the same residual window `owner_actions` documents ("a holder that applies and then is gone"). It needs three things together: the press applied on A, A cut off before its next ship, and a second copy of the press heading for B. A and B never apply at the same time: the lease deadline is the bound (`ReadHeld`), and both writes re-check the lease under the write lock. See Open question 3.
+- **Lease moved by expiry** (A cut off from the relay past the lease TTL). B opens its gate at the newest complete seq it saw, so A's records written but not yet shipped are missing. If a second delivery of the same press reaches B, B applies it again. It needs three things together: the press applied on A, A cut off before its next ship, and a second copy of the press heading for B. A and B never apply at the same time: the lease deadline is the bound (`ReadHeld`), and both writes re-check the lease under the write lock. **Whether this window is accepted is pending the owner (Open question 3).** The proposal accepts it, as `owner_actions` does ("a holder that applies and then is gone"). The alternative ships the record before answering.
 
 ### 3.4 Prune
 
@@ -90,12 +95,23 @@ The tower's prune (`internal/tower/prune.go`) deletes `owner_presses` rows older
 - Prune against a live press older than 8 days: the phone's outbox and reroute end well inside the window (overlay expiry, outbox retries), as for `tower_requests`.
 - Two hosts each with their own row for one press can happen only in the expiry window above. Both rows are kept. The lookup reads both (`done` wins over `begun`).
 
+### 3.6 A pair on two versions
+
+An older host's Apply drops rows of a table it does not know: `applier.row` logs "a table that never ships; dropped" and returns `rowSkipped`. So `owner_presses` rows shipped by an updated host are lost on an older peer. Nothing reships them after that peer updates, and no backfill is planned. This is safe under proposal (a) of §2. While either hub lacks `press_ids`, the phone sends no press on, so every press id goes to one host only. Its record matters only on the host that wrote it, and that host still has it. After both hubs announce `press_ids`, a press id can reach both hosts, and every record from then on ships to a peer that keeps it. A record dropped during the skew belongs to a press that never went to the other host. The gate is read at each resend decision, not once, so a hub updated mid-wait counts as soon as its heartbeat says so. Under option (b) this does not hold: a press rerouted during the skew can be applied on both hosts, which is today's risk. `journal.Format` is not bumped, because a bump would stall every hand-back between mismatched versions to protect a table that (a) makes unnecessary.
+
 ## 4. Phone
 
 ### 4.1 What the phone does
 
-- **Mint.** `InboxCenter.press` gives a new tap a `press_id`. `InboxPress` keeps it on the row while the row is busy, refused or rerouting. The value is in `inflight`, `answered`, the `rerouting` entry and the outbox row's params, so a relaunch reads it back from the outbox row. A Retry of the row reuses it: the outbox Retry resends the stored request unchanged, and a live refusal's Retry builds the request with the refused press's `press_id`. Once the row's press is applied, the row drops it, and the next tap is a new press.
-- **Resend.** `InboxPress.resent` copies `press_id` unchanged and keeps the `:resend` request id. A press with no `press_id` gets its own request id as the press id. Main's `AOHResendPolicy`, `carries`, the queued-press `reroute` (codex #8) and `resentOn` stay. The resend is sent only when both hubs announce `press_ids` (§2).
+- **Mint.** `InboxPress.key` names a row and its params. `InboxCenter.press` gives a new tap a `press_id` and keeps it per `InboxPress.key`. The value lives in `inflight`, `answered`, the `rerouting` entry and the outbox row's params, so after a relaunch it is read back from the outbox row.
+- **Lifetime: the id is kept while the press may still apply somewhere.** That is while the row is busy, rerouting, refused `not_holder`, or "Not delivered" in an outbox. A Retry in these states reuses the id: the outbox Retry resends the stored request unchanged, and a live `not_holder` refusal's Retry builds the request with the refused press's `press_id`. The id is **dropped**, so the next tap or Retry mints a new one, after:
+  - an `ok`, including a stored answer;
+  - any refusal other than `not_holder`, including `unsupported`. Nothing was recorded or it is `void`, so a new id loses nothing;
+  - `unknown`. Then the row shows the unknown state as today ("check on the Mac"). Once the row offers a press again, that press is the owner's new gesture under a new id. A press left `begun` on a host therefore answers `unknown` only to deliveries of that same id (outbox redeliveries, a reroute), never to the owner's next tap. Nothing waits out the 8-day prune. This matches `tower_requests`, where an unknown request id also stays unknown and the owner's next press gets a fresh request id.
+
+  Edited params (a changed Reply draft, other Run Now input) make another `InboxPress.key`, so they always get a new id and never reach the host's target/verb check under the old one.
+- **Resend.** `InboxPress.resent` copies `press_id` unchanged and keeps the `:resend` request id. A press with no `press_id` gets its own request id as the press id. Main's `AOHResendPolicy`, `carries`, the queued-press `reroute` (codex #8) and `resentOn` stay. For a mixed-version pair, the resend rule is pending Open question 2; this spec is written for proposal (a), where the press is sent on only when both hubs announce `press_ids`.
+- **An applied press clears the other hub's refusal** (the target's second case). Both hubs refused press P `not_holder`. The second hub's refusal stays in its `answered` and on its row, because while the phone shows that hub it is the only visible refusal. When the owner's Retry of P then succeeds on the first hub, the session that got the `ok` calls `AppEnvironment.pressApplied(P)`. That calls `InboxCenter.forgetPress(P)` on the pair's other session, which drops its `answered` entries and its `rerouting` entry carrying `press_id` P. If the lease comes back to the second hub in the same process, no refusal or Retry is shown for P. If the drop is missed (a stored answer that reached neither session, for example), the stale Retry still sends P, and the host answers P's stored result, so the row settles as applied and nothing runs twice. This replaces the branch's row-keyed `forgetHandedAnswers`/`pressQueued`, which dropped refusals when a press was queued, not applied. Keying by press id drops only the refusals of the press that ran.
 - **Holder row busy.** The holder's row may be busy when the resend arrives. If it is busy with the **same** `press_id`, the press is already on its way there, so the reroute counts as sent: the refusing hub's row is dismissed. If it is busy with another press id, the resend is not sent and the refusal stays (main's rule).
 - **UI.** The row reads busy while a send or a reroute wait is open. The busy-while-rerouting state is kept from round 1 (`rerouting` → `.busy`) for the display only. Correctness no longer depends on it. When the wait ends unsent, the refusal comes back with its Retry. An `ok` from either hub, including a stored answer, settles the row as applied. `unknown` shows as unknown, as today.
 
@@ -119,8 +135,9 @@ They all tried to keep two deliveries of one press from both running. The host n
 
 - **Host closed or hub off.** The press waits in that hub's outbox, as today. When it is delivered, the press lookup answers any record the peer shipped meanwhile.
 - **Applied, answer lost.** The same `request_id` is redelivered, and `tower_requests` answers. Another delivery of the press (a Retry, a resend) is answered by the press record.
-- **Crash between begin and act** (non-idempotent). The row stays `begun`, and every later delivery on either host answers `unknown`. This matches the begun `tower_requests` row and AGENT-05.
-- **Crash after the act, before `done`.** The row stays `begun` and answers `unknown`, never a second act.
+- **Crash between begin and act** (non-idempotent). The row stays `begun`. Every later delivery **of that press id** on either host answers `unknown`. This matches the begun `tower_requests` row and AGENT-05. The phone drops the id on `unknown` (§4.1), so the owner's next press is a new id. A stuck `begun` row blocks only redeliveries, never the owner, and it goes with the 8-day prune. There is no timed "begun → void" step: a host cannot tell "crashed before the act" from "crashed after it", and voiding would let a redelivery run the act twice.
+- **Crash after the act, before `done`.** The row stays `begun` and answers `unknown`, never a second act. The exit is the same as above.
+- **Refused `unsupported`** (a press id paired with another card or verb, which only a phone bug produces). Nothing is recorded. The phone drops the id, so the row's Retry is a new press and runs.
 - **Crash after commit, before ship.** The record and the effect are in `handback_log` and ship on the next run (`TestAOHKillBetweenWriteAndShipEqualsUninterrupted` covers the mechanism).
 - **Ship half done** (record and effect in adjacent batches). If the record lands first, the non-holder answers `ok` while its feed lacks the card for one batch. If the effect lands first, the non-holder has no record and refuses `not_holder`, and the phone reroutes to the holder, which answers from its record. Either way the press is applied once.
 - **Lease flips mid-press.** Before the begin: `not_holder`, nothing written, no record. Between the begin and the write: the handler's fenced write refuses, the row goes `void`, and the reroute runs it on the new holder. After the write: the record is `done` or `begun`, and the new holder (hand-back) has it before its gate opens (§3.3).
@@ -129,6 +146,8 @@ They all tried to keep two deliveries of one press from both running. The host n
 - **Row dismissed by another action's echo** (Claude minor, round 4). The taker and dismissal guards are gone. A refusal still waiting on a reroute stays on its row until the reroute ends.
 - **Phone restart mid-wait.** The live wait is lost. The queued row's `not_holder` settlement reroutes it with the same `press_id` (main's `reroute`).
 - **Host restart.** Records are in the database, so a restart changes nothing.
+- **Both hubs refused, then the Retry applied on one** (the target's second case). The other hub's session drops its refusal of that press id (`forgetPress`, §4.1). When the lease comes back to it in the same process, nothing is shown for that press. If the drop was missed, its Retry sends the same press id and gets the stored `ok`, so nothing runs twice.
+- **Pair on two versions.** The older hub drops shipped `owner_presses` rows, and nothing reships them (§3.6). Under proposal (a) nothing is sent on during the skew, so no press id is on both hosts, and the dropped records are never needed. Under (b) a press rerouted during the skew can apply twice, as today.
 - **Gap-voided effect.** A write in a lease-loss gap whose effect is a `Journal`-class row is voided by the void pass, while its host-scoped record still ships. Today that is Run Now's `automation_runs` row. The peer would then answer `done` for a run that was dropped. This needs the lease to lapse between the write's lease check and its COMMIT, which is the limit `docs/features/always-on-hub.md` already names for a run's finish. See Open question 4.
 
 ## 6. Guard tests and existing tests
@@ -154,6 +173,10 @@ Grepped in `docs/inventory/` and in the tests of the touched code (`internal/tow
 No guard is weakened.
 
 ## 7. Tasks
+
+**Failing first.** Each listed test that covers a behaviour change (every one except the pure regeneration tests `GoldenRoundTripTests`, `TestAOHClassTableMatchesPlan`, `TestAOHColumnAllowListCoversSchema`, `TestAllTablesExist` and the schema goldens) is first written and shown failing on the unfixed code, and the failure is quoted in the task's hand-back. Both cases of #3277 are named:
+- **Case 1, double send:** `testATimeoutWhileTheResendEnqueuesAppliesOnce`, `TestAOHPressRefusedNotHolderThenAppliedOnHolderOnce`.
+- **Case 2, a stale refusal on the second host:** `testARefusalOnTheSecondHostGoesOnceTheSamePressAppliedOnTheFirst`.
 
 **T1 — `press_id` on the wire.** Weight: mechanical. Depends on: none.
 Add `WriteParams.PressID`, run `make gen-interface`, and update the `ActRequest.json` golden.
@@ -181,7 +204,7 @@ Tests (`internal/tower`):
 - `TestPressID_LeaseLostBeforeWriteVoids`
 - `TestPressID_PeerDoneRowAnswersOnNonHolder`
 - `TestPressID_PeerBegunRowAnswersUnknown`
-- `TestPressID_ParamsMismatchRefused`
+- `TestPressID_OtherTargetOrVerbRefusedUnsupported` (a mismatched target or verb is refused `unsupported`, writes nothing, and leaves the existing row as it was)
 - `TestPressID_LocalCallWritesNoRecord`
 - `TestPressID_SocketOriginIgnored`
 - `TestPressID_AbsentKeyUnchanged`
@@ -214,6 +237,12 @@ Tests (`WatchtowerMobile`):
 - `testATimeoutWhileTheResendEnqueuesAppliesOnce` (codex P2 #1, two fake hubs sharing a press store)
 - `testARelaunchRerouteAndAnOutboxRetryApplyOnce` (codex P2 #2)
 - `testAReroutedRefusalIsNotDismissedByAnotherEcho` (Claude minor)
+- `testARefusalOnTheSecondHostGoesOnceTheSamePressAppliedOnTheFirst` (#3277 case 2: both hubs refuse `not_holder`; the Retry gets `ok` on the first hub; the lease moves back to the second hub in the same process; its row shows no refusal or Retry for the press)
+- `testAStaleRefusalRetryOfAnAppliedPressSettlesFromTheStoredAnswer` (the `forgetPress` drop missed: the Retry carries the same press id, the fake host answers its stored `ok`, and the press is applied once)
+- `testAnUnknownAnswerDropsThePressID` (after `unknown`, the next press on the row carries a new press id)
+- `testAnUnsupportedRefusalMintsANewPressIDOnRetry`
+- `testAnEditedDraftIsANewPress` (changed params get a new press id)
+- `testAPressDuringSkewGoesToOneHostOnly` (one hub without `press_ids`: the `not_holder` refusal stays with its Retry, and nothing is sent to the other hub)
 
 **T8 — Docs.** Weight: mechanical. Depends on: T4, T7.
 - `docs/features/always-on-hub.md`: rewrite the `not_holder` paragraph and add an "Owner presses" entry with writers and tests.
@@ -234,19 +263,24 @@ Tests: none (doc).
 | Old hubs: no resend | T5, T7 | `testNoResendWhenAHubLacksPressIDs` |
 | Old phones unchanged | T4 | `TestPressID_AbsentKeyUnchanged` |
 | Prune ships nothing | T3, T4 | `TestPrunePressRecordsLogsNothing`, `TestPrunePressRecordsByAge` |
+| A stale refusal on the other hub goes once the press applied (#3277 case 2) | T7 | `testARefusalOnTheSecondHostGoesOnceTheSamePressAppliedOnTheFirst`, `testAStaleRefusalRetryOfAnAppliedPressSettlesFromTheStoredAnswer` |
+| A stuck `begun` blocks only redeliveries; the owner's next press is new | T4, T7 | `TestPressID_BegunAnswersUnknown`, `testAnUnknownAnswerDropsThePressID` |
+| A mismatched press id is refused and the Retry is a new press | T4, T7 | `TestPressID_OtherTargetOrVerbRefusedUnsupported`, `testAnUnsupportedRefusalMintsANewPressIDOnRetry`, `testAnEditedDraftIsANewPress` |
+| Skew: nothing is sent on, so dropped records are never needed (proposal (a)) | T7 | `testAPressDuringSkewGoesToOneHostOnly`, `testNoResendWhenAHubLacksPressIDs` |
 | The three open findings closed | T7 | `testATimeoutWhileTheResendEnqueuesAppliesOnce`, `testARelaunchRerouteAndAnOutboxRetryApplyOnce`, `testAReroutedRefusalIsNotDismissedByAnotherEcho` |
 
 ## Decisions
 
+- ask #2791: fix #3277 now ("Чинить сейчас").
 - ask #2914: a shared press key. A resend carries the original press's id, the hosts dedupe by it (Go and phone), and the phone's state machine is simplified.
 - AOH spec P1: only the writer-lease holder applies a replicated write. The non-holder refuses `not_holder` with nothing written.
 - ask #2728: a kept-local approval runs on the Mac whatever the lease. It writes no press record and is never sent on.
 - ask #2739: a kept-local approve or retry that inserts a bare-id row is refused `not_holder`, "press it again later". This is unchanged, and its later press is a new tap.
-- codex #8 (always-on-hub.md, accepted): a queued press refused `not_holder` is rerouted once from its settlement. This is kept, and it now carries the press id.
+- codex #8 (always-on-hub.md, accepted): a queued press refused `not_holder` is rerouted once from its settlement. This is kept, and it now carries the press id. Whether it still runs for a mixed-version pair is Open question 2, not decided here.
 
 ## Open questions
 
 1. **AOH-03 wording.** May the AOH-03 Observable get the sentence "`tower_requests` stays local; the press ledger `owner_presses` ships (host-scoped)"? The guard test is unchanged and nothing is weakened, but the entry is enforced.
-2. **Version skew.** While either hub of the pair lacks `press_ids`, should the phone send nothing on (proposed: the refusal stays with Retry), or keep main's reroute, which can still double-apply?
+2. **Version skew.** While either hub of the pair lacks `press_ids`, should the phone (a) send nothing on, so the refusal stays with its Retry (proposed; this suspends #3275/codex #8's reroute for that pair only, and makes the records an older hub drops harmless, §3.6), or (b) keep main's reroute, which can still double-apply during the skew?
 3. **Expiry window.** A press applied on a host that then loses the relay past the lease TTL, with a second copy reaching the other host, applies twice (as with `owner_actions`). Accept it (proposed), or make the holder ship the record before answering the phone (`ShipThrough`)? The second costs a relay round trip on every phone press in a linked workspace and still does not cover the case where the answer is lost.
 4. **Gap-voided Run Now.** Accept that the peer may answer `done` for a Run Now whose run row a void pass dropped (proposed, the same limit as a run's finish), or record Run Now presses in a `Journal`-class table so that they are voided together?
