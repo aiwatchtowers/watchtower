@@ -334,6 +334,8 @@ struct ChatFollowingScroll: View {
         // `.end` answer, a landing that failed) leaves the reader's gesture theirs.
         if old.thread.conversationID != new.thread.conversationID { box.place.newOpening() }
         guard let shown = new.shown, let place = context.readingPlace else {
+            // A feed with no place holds no read.
+            if box.reading?.holdsRead == true { context.onReadHold?(false) }
             box.reading?.end()
             box.reading = nil
             return handle(change, proxy: proxy)
@@ -343,6 +345,7 @@ struct ChatFollowingScroll: View {
         )
         box.reading = reading
         reading.loadPage = context.loadEarlierPage
+        reading.onHoldsRead = context.onReadHold
         // Not through `readerDid`: this view holds the box, and the box would hold this view.
         box.place.onReaderScroll = { [weak reading, abandoned = context.onFocusAbandoned] in
             if reading?.reader(.scrolled) == true { abandoned?() }

@@ -250,6 +250,58 @@ final class ChatFeedPlaceTests: XCTestCase {
         XCTAssertNil(changed.store.record(for: "b"))
     }
 
+    // MARK: - The read held above the end (#3456)
+
+    /// A place or a hit holds the read through the landing and while the reader stays above; at the end it goes.
+    func testAnOpeningAboveTheEndHoldsTheReadUntilTheEnd() throws {
+        for (focus, answer) in [(nil, .place(item: "m2", hidden: 0)), (3, .focus(3))] as [(Int64?, ChatFeedPlace.Answer)] {
+            let bench = try bench(focus: focus, expecting: answer)
+            XCTAssertTrue(bench.feed.holdsRead, "on its way")
+            XCTAssertFalse(bench.feed.ended(.landed))
+            XCTAssertTrue(bench.feed.holdsRead, "landed above the end")
+            bench.feed.reader(.scrolled)
+            XCTAssertTrue(bench.feed.holdsRead, "a step that stays above")
+            try XCTUnwrap(scrollView).contentView.scroll(to: .zero)
+            XCTAssertFalse(bench.feed.holdsRead, "at the end")
+        }
+    }
+
+    /// The landing is under way while the feed still stands at its end: that is not the reader reaching it.
+    func testTheEndBeforeTheLandingDoesNotReleaseTheRead() throws {
+        let bench = try bench()
+        try XCTUnwrap(scrollView).contentView.scroll(to: .zero)
+        XCTAssertTrue(bench.feed.holdsRead)
+        XCTAssertFalse(bench.feed.ended(.landed))
+        XCTAssertFalse(bench.feed.holdsRead, "it landed at the end")
+    }
+
+    /// No record, or one left at the end with nothing new: the feed opens at its end and holds nothing.
+    func testAnOpeningAtTheEndHoldsNoRead() throws {
+        for record in [nil, ChatReadingPlaceRecord(item: "m9", hidden: 0, newest: "m9", atEnd: true, savedAt: Date(timeIntervalSince1970: 0))] {
+            let bench = try bench()
+            bench.feed.leave()
+            if let record { bench.store.keep(record, for: "b") }
+            var told: [Bool] = []
+            bench.feed.onHoldsRead = { told.append($0) }
+            let other = ChatReadingPlace(key: "b", store: bench.store)
+            XCTAssertEqual(bench.feed.change(from: nil, to: shown(bench, key: "b"), at: other, isOpening: true), .end)
+            XCTAssertFalse(bench.feed.holdsRead)
+            XCTAssertEqual(told, [false], "the last opening's hold goes")
+        }
+    }
+
+    /// Pages on their way to the place hold the read; past the 3 s the feed stays at its end, which lets it go.
+    func testPagesTowardThePlaceHoldTheReadUntilTheThreeSeconds() throws {
+        let (bench, pages) = try askingAtOnce()
+        XCTAssertTrue(bench.feed.holdsRead, "the place may still come")
+        pages.waitForPage(1)
+        clock.advance(3.1)
+        _ = bench.feed.change(from: shown(bench, from: 5, hasEarlier: true), to: shown(bench, from: 4, hasEarlier: true),
+                              at: bench.place, isOpening: false)
+        XCTAssertFalse(bench.feed.holdsRead, "the opening stays at its end")
+        pages.answer(.loaded)
+    }
+
     // MARK: - Pages after the 3 s
 
     /// A host's pages, each answered by hand.

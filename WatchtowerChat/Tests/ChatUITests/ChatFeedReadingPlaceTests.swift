@@ -173,6 +173,41 @@ final class ChatFeedReadingPlaceTests: HostedFeedTestCase {
         XCTAssertEqual(again.fromEnd, 0, accuracy: 1, "it follows")
     }
 
+    /// Decision 455 (#3456): a chat that opens above its end, over a reply the reader has not seen, keeps that reply
+    /// unread until the reader reaches the end; one that opens at its end lets it be read at once.
+    func testAChatOpenedAboveANewReplyHoldsTheReadUntilTheEnd() throws {
+        let store = try makeStore()
+        let first = try open(source(Self.messages(1...60), store))
+        _ = try leaveAbove(first)
+        close(first)
+        var holds: [Bool] = []
+        let above = source(Self.messages(1...60) + [Self.reply(61, lines: 1)], store)
+        above.onReadHold = { holds.append($0) }
+        let again = try open(above)
+        rest()
+        XCTAssertGreaterThan(again.fromEnd, 100, "at the place")
+        XCTAssertEqual(holds.last, true, "the new reply stays unread")
+        scroll(again, up: 200)
+        rest()
+        XCTAssertEqual(holds.last, true, "still above the end")
+        go(again, to: 0)
+        rest()
+        XCTAssertEqual(holds.last, false, "read at the end")
+        close(again)
+
+        let atEnd = try makeStore()
+        let left = try open(source(Self.messages(1...60), atEnd))
+        rest()
+        close(left)
+        var endHolds: [Bool] = []
+        let end = source(Self.messages(1...60), atEnd)
+        end.onReadHold = { endHolds.append($0) }
+        let opened = try open(end)
+        rest()
+        XCTAssertEqual(opened.fromEnd, 0, accuracy: 1)
+        XCTAssertFalse(endHolds.contains(true), "an opening at the end is read at once")
+    }
+
     func testAnAnswerThatGrewOpensAtTheTextLastSeen() throws {
         let store = try makeStore()
         let messages = Self.messages(1...59)

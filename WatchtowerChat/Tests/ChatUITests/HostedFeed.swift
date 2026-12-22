@@ -25,6 +25,7 @@ class HostedFeedTestCase: XCTestCase {
         @ObservationIgnored var onFollowing: (Bool) -> Void = { _ in }
         @ObservationIgnored var onFocusApplied: () -> Void = {}
         @ObservationIgnored var onFocusAbandoned: () -> Void = {}
+        @ObservationIgnored var onReadHold: (Bool) -> Void = { _ in }
         var readingPlace: ChatReadingPlace?
         var isInSight = true
         var focusIsPager = false
@@ -129,6 +130,7 @@ class HostedFeedTestCase: XCTestCase {
             context.focusMessageID = source.focus
             context.onFocusApplied = { [source] in source.onFocusApplied() }
             context.onFocusAbandoned = { [source] in source.onFocusAbandoned() }
+            context.onReadHold = { [source] in source.onReadHold($0) }
             context.readingPlace = source.readingPlace
             context.isInSight = source.isInSight
             context.liveReplyName = source.liveReplyName

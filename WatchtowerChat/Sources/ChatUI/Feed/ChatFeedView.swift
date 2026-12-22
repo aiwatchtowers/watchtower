@@ -91,6 +91,10 @@ public struct ChatFeedContext {
     /// The reader scrolled, sent, typed or jumped while the feed waited for `focusMessageID`: the host lets it go. Only
     /// a feed with a `readingPlace` calls it.
     public var onFocusAbandoned: (() -> Void)?
+    /// The feed opened above its end at its reading place or a search hit, and the reader has not reached the end since
+    /// (true), or it stands there now (false): the host keeps the newest reply unread meanwhile (decision 455). Only a
+    /// feed with a `readingPlace` calls it, and only on a change; a new chat's opening tells its own.
+    public var onReadHold: ((Bool) -> Void)?
     /// Where this chat's reading place is kept; nil keeps none, and the feed opens at its end.
     public var readingPlace: ChatReadingPlace?
     /// Loads the page before the first loaded message, for a reading place further back (the host's
