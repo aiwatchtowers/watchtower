@@ -546,6 +546,8 @@ func TestCodexRunSweepsStaleSockets(t *testing.T) {
 		link("cx-00000004", socket(filepath.Join(outside, "foreign"), false), old),
 		relay("cx-00000001-r", old),                     // its link goes in the same sweep
 		relay("cx-00000009-r", old),                     // no link beside it
+		relay("cx-00000001-g", old),                     // a relay's gate: its link goes in the same sweep
+		relay("cx-00000009-g", old),                     // no link beside it
 		link("cx-00000002-n", inDaemon("missing"), old), // a relay's own link: its app-server link goes too
 		link("cx-00000009-n", inDaemon("dead"), old),    // no app-server link beside it
 	}
@@ -557,6 +559,8 @@ func TestCodexRunSweepsStaleSockets(t *testing.T) {
 		link("watchtower-sh.sock", socket(inDaemon("host"), false), old), inDaemon("host"),
 		relay("cx-00000005-r", old),                  // its run is alive
 		relay("cx-0000000b-r", time.Second),          // a run that just started
+		relay("cx-00000005-g", old),                  // its run is alive
+		relay("cx-0000000b-g", time.Second),          // a run that just started
 		relayFile,                                    // not a socket
 		relay("cx-0000000d-x", old),                  // not a relay's name
 		link("cx-00000005-n", inDaemon("live"), old), // its run is alive

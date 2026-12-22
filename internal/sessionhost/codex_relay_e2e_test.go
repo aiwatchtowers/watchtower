@@ -31,6 +31,10 @@ type relayAppServer struct {
 	fresh []string      // the ids of the threads start and fork open, in order
 	gate  chan struct{} // non-nil: the next thread reply waits for it to close
 	turns []string      // the threadId of every turn/start
+	// initGate non-nil: the next initialize's reply waits for it to close,
+	// once initAsked is closed.
+	initGate  chan struct{}
+	initAsked chan struct{}
 }
 
 func newRelayAppServer(t *testing.T, fresh ...string) *relayAppServer {
@@ -95,6 +99,14 @@ func (s *relayAppServer) serve(ws *websocket.Conn) {
 		var result any
 		switch m.Method {
 		case "initialize":
+			s.mu.Lock()
+			gate, asked := s.initGate, s.initAsked
+			s.initGate, s.initAsked = nil, nil
+			s.mu.Unlock()
+			if gate != nil {
+				close(asked)
+				<-gate
+			}
 			result = map[string]any{"userAgent": "codex"}
 		case "thread/start", "thread/fork", "thread/resume":
 			s.mu.Lock()
@@ -136,6 +148,19 @@ func (s *relayAppServer) holdNextThread(t *testing.T) (release func()) {
 	release = func() { once.Do(func() { close(gate) }) }
 	t.Cleanup(release)
 	return release
+}
+
+// holdNextInitialize holds the reply to the next initialize until release;
+// asked closes once that initialize came. t.Cleanup releases it too.
+func (s *relayAppServer) holdNextInitialize(t *testing.T) (asked <-chan struct{}, release func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	gate, a := make(chan struct{}), make(chan struct{})
+	s.initGate, s.initAsked = gate, a
+	var once sync.Once
+	release = func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+	return a, release
 }
 
 func (s *relayAppServer) turnThreads() []string {
@@ -223,7 +248,7 @@ func (sc *relayScreen) reply() {
 // P30: a line goes to the thread the screen shows, through every way the
 // screen changes it, and is pasted while the screen is between two threads.
 func TestCodexLineFollowsTheScreensThread(t *testing.T) {
-	server := newRelayAppServer(t, "thread-a", "thread-b", "thread-c", "thread-d", "thread-e", "thread-f")
+	server := newRelayAppServer(t, "thread-a", "thread-b", "thread-c", "thread-d", "thread-e", "thread-f", "thread-g")
 	h := &nativeHost{
 		clock:  &fakeClock{now: time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)},
 		timers: &timerLog{asked: make(chan fakeTimer, 64)},
@@ -234,9 +259,13 @@ func TestCodexLineFollowsTheScreensThread(t *testing.T) {
 	hub, regHub := h.hub(), h.hub()
 
 	// codex-run's relay, registering as cmd's codexRunRegister does, through
-	// its own link to the app-server.
-	native := filepath.Join(filepath.Dir(server.path), "n")
-	if err := os.Symlink(server.path, native); err != nil {
+	// its own link to its gate.
+	native, gatePath := filepath.Join(filepath.Dir(server.path), "n"), filepath.Join(filepath.Dir(server.path), "g")
+	gate, err := net.Listen("unix", gatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(gatePath, native); err != nil {
 		t.Fatal(err)
 	}
 	var down atomic.Bool // the host does not take registrations
@@ -261,7 +290,7 @@ func TestCodexLineFollowsTheScreensThread(t *testing.T) {
 		t.Fatal(err)
 	}
 	relay := codexrun.NewRelay(ln, server.path, codexrun.RelayOptions{
-		Register: register, Native: native, After: clock.after, Hold: hold, Retry: retry, RetryMax: retryMax,
+		Register: register, Native: native, Gate: gate, After: clock.after, Hold: hold, Retry: retry, RetryMax: retryMax,
 		Taken: taken,
 	})
 	t.Cleanup(relay.Close)
@@ -374,4 +403,36 @@ func TestCodexLineFollowsTheScreensThread(t *testing.T) {
 		}
 	}
 	line("thread-f", "after the host is back")
+
+	// A line's connection opened while the screen showed thread-f; its
+	// initialize is held while the screen moves to thread-g. Its turn/start
+	// for thread-f reaches no thread: the gate refuses it, and the line is
+	// pasted (P30).
+	asked, releaseInit := server.holdNextInitialize(t)
+	type delivered struct {
+		out DeliveredMsg
+		err error
+	}
+	done := make(chan delivered, 1)
+	r = h.req("opened before the switch")
+	r.AllowNative, r.Conversation = true, "thread-f"
+	go func() {
+		out, err := hub.Deliver(ctxT(t), r, okCheck)
+		done <- delivered{out, err}
+	}()
+	<-asked // go test's -timeout bounds a missing one
+	screen.request("thread/start", map[string]any{})
+	screen.reply()
+	until("thread-g")
+	releaseInit()
+	d := <-done
+	if d.err != nil {
+		t.Fatal(d.err)
+	}
+	wantOutcome(t, d.out, OutcomeSubmitted, "")
+	wantBytes(t, h.written(), cat(paste("opened before the switch"), []byte{0x0D}), "pasted: the screen left its thread")
+	if got := server.turnThreads(); !slices.Equal(got, want) {
+		t.Fatalf("turn/start threads = %q, want %q: none to the thread the screen left", got, want)
+	}
+	line("thread-g", "after the switch")
 }

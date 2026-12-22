@@ -181,27 +181,37 @@ func Run(ctx context.Context, args []string, o Options) (exitCode int) {
 
 // startRelay opens the relay's socket beside the app-server's link and
 // relays the screen that connects to it. With register, its registrations
-// name the relay's own link to the app-server's socket (relayNative), which
-// the relay removes while the host may hold a thread the screen left.
+// name the relay's own link (relayNative) to its gate (relayGate), the
+// host's way to the app-server: the relay removes the link while the host
+// may hold a thread the screen left, and the gate forwards a turn/start only
+// for the thread the screen shows.
 func (r *runner) startRelay(server *proc, socket string, register func(ctx context.Context, socket, thread string, revision uint64) error) (*Relay, error) {
 	target := server.target
 	if target == "" {
 		target = socket
 	}
 	o := RelayOptions{After: r.after}
+	undo := func() {}
 	if register != nil {
-		native := socket + relayNative
-		if err := os.Symlink(target, native); err != nil {
+		gate, err := net.Listen("unix", socket+relayGate)
+		if err != nil {
 			return nil, errors.New("its relay socket did not open")
 		}
-		o.Native = native
+		native := socket + relayNative
+		if err := os.Symlink(socket+relayGate, native); err != nil {
+			_ = gate.Close() // removes its socket
+			return nil, errors.New("its relay socket did not open")
+		}
+		o.Native, o.Gate = native, gate
 		o.Register = func(ctx context.Context, thread string, rev uint64) error { return register(ctx, native, thread, rev) }
+		undo = func() {
+			_ = os.Remove(native)
+			_ = gate.Close()
+		}
 	}
 	ln, err := net.Listen("unix", socket+relaySuffix)
 	if err != nil {
-		if o.Native != "" {
-			_ = os.Remove(o.Native)
-		}
+		undo()
 		return nil, errors.New("its relay socket did not open")
 	}
 	return NewRelay(ln, target, o), nil

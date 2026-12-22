@@ -336,14 +336,49 @@ func TestRelayLaterConnectionEnds(t *testing.T) {
 	})
 	t.Run("a reply read after its connection began to end registers nothing", func(t *testing.T) {
 		r := newRelayRig(t)
-		const conn = 7
-		if gen := r.relay.request(conn, []byte(`{"id":1,"method":"thread/resume","params":{"threadId":"B"}}`)); gen == 0 {
+		sc := screenConn{ctx: t.Context(), id: 7}
+		if gen := r.relay.request(sc.id, []byte(`{"id":1,"method":"thread/resume","params":{"threadId":"B"}}`)); gen == 0 {
 			t.Fatal("the resume was not taken for a thread request")
 		}
 		r.next("")
-		r.relay.ending(conn)
-		r.relay.reply(conn, []byte(`{"id":1,"result":{"thread":{"id":"B"}}}`))
-		r.settled(1)
+		if err := r.relay.ending(sc); err != nil {
+			t.Fatal(err)
+		}
+		r.next("") // ending empties the route: the newest request came on it
+		r.relay.reply(sc.id, []byte(`{"id":1,"result":{"thread":{"id":"B"}}}`))
+		r.settled(2)
+	})
+	t.Run("the connection of the newest request begins to end: the thread it asked for, taken meanwhile, opens nothing", func(t *testing.T) {
+		taken := make(chan string, 16)
+		r := newRelayRig(t, func(o *RelayOptions) { o.Taken = func(thread string) { taken <- thread } })
+		sc := screenConn{ctx: t.Context(), id: 7}
+		if gen := r.relay.request(sc.id, []byte(`{"id":1,"method":"thread/resume","params":{"threadId":"B"}}`)); gen == 0 {
+			t.Fatal("the resume was not taken for a thread request")
+		}
+		r.next("")
+		r.tookThread(taken, "")
+		r.relay.reply(sc.id, []byte(`{"id":1,"result":{"thread":{"id":"B"}}}`))
+		late := r.call("B") // under way while the connection ends
+		if err := r.relay.ending(sc); err != nil {
+			t.Fatal(err)
+		}
+		if r.nativeUp() {
+			t.Error("Native is there once the connection of the newest request began to end")
+		}
+		late.answer <- nil
+		r.tookThread(taken, "B")
+		if r.nativeUp() || r.relay.shows("B") {
+			t.Error("the thread the ending connection asked for opened the run's own channel")
+		}
+		r.next("")
+		r.tookThread(taken, "")
+		if !r.nativeUp() {
+			t.Error("Native did not come back once the host took the empty thread")
+		}
+		if err := r.relay.left(sc.id); err != nil {
+			t.Fatal(err)
+		}
+		r.settled(3) // left adds nothing: ending emptied the route already
 	})
 	t.Run("a held request's Native cannot be removed after the app-server ended its connection: the run breaks", func(t *testing.T) {
 		r := newRelayRig(t, func(o *RelayOptions) {

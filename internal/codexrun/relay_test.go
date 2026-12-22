@@ -85,6 +85,7 @@ type relayRig struct {
 	server *fakeAppServer
 	path   string
 	native string
+	gate   string // the relay's gate, Native's target
 	rec    *recorder
 	clock  *relayClock
 }
@@ -104,15 +105,19 @@ func newRelayRigOn(t *testing.T, wrap func(net.Listener) net.Listener, opts ...f
 	t.Helper()
 	dir := shortDir(t)
 	r := &relayRig{t: t, limit: deadline(t), server: newFakeAppServer(t, dir), path: filepath.Join(dir, "r"),
-		native: filepath.Join(dir, "n"), rec: &recorder{entered: make(chan regCall)}, clock: newRelayClock()}
-	if err := os.Symlink(r.server.path, r.native); err != nil {
+		native: filepath.Join(dir, "n"), gate: filepath.Join(dir, "g"), rec: &recorder{entered: make(chan regCall)}, clock: newRelayClock()}
+	gate, err := net.Listen("unix", r.gate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(r.gate, r.native); err != nil {
 		t.Fatal(err)
 	}
 	ln, err := net.Listen("unix", r.path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := RelayOptions{Register: r.rec.register, Native: r.native, After: r.clock.after,
+	o := RelayOptions{Register: r.rec.register, Native: r.native, Gate: gate, After: r.clock.after,
 		peer: func(net.Conn) int { return rigScreenPid }}
 	for _, f := range opts {
 		f(&o)
@@ -271,7 +276,7 @@ func (r *relayRig) nativeUp() bool {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		r.t.Fatal(err)
 	}
-	return err == nil && target == r.server.path
+	return err == nil && target == r.gate
 }
 
 // asked returns once the relay has waited d n times in all, those waits

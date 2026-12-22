@@ -338,6 +338,17 @@ func runCodexSessionStateHook(stdin io.Reader, stderr io.Writer) {
 	reportStateHookError(stderr, recordCodexHookState(stderr, row, in, at))
 }
 
+// promptRouteWait bounds a prompt's ask for the route thread, the dial
+// included. A prompt comes after the screen shows its thread, so the relay
+// has already registered it; only the session host's taking that
+// registration (codex-run's local dial) may still be under way. A SessionStart
+// waits the whole registerRouteWait instead: it runs before the relay sees
+// the thread's reply. The short bound keeps a prompt whose thread the route
+// never shows (a nested codex under the same run, a relay that ended) from
+// paying a full second on each prompt; one that misses the take, under heavy
+// load, leaves the row where it was, and the next prompt asks again.
+const promptRouteWait = 300 * time.Millisecond
+
 // followCodexRouteThread moves row onto a main-thread UserPromptSubmit's
 // session when that session is the thread codex-run's relay registered: an
 // in-screen /resume runs no SessionStart, so the resumed thread's first
@@ -354,7 +365,7 @@ func followCodexRouteThread(stderr io.Writer, row db.TerminalSession, in hookEve
 	if in.Event != "UserPromptSubmit" || in.AgentID != "" {
 		return row
 	}
-	thread := askCodexRouteThread(stderr, "session state", row, in.SessionID, getenv)
+	thread := askCodexRouteThread(stderr, "session state", row, in.SessionID, promptRouteWait, getenv)
 	if thread == "" || thread != in.SessionID {
 		return row
 	}

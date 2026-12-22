@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"net"
 	"path/filepath"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/codexrun"
 	"watchtower/internal/db"
@@ -76,7 +78,7 @@ func TestCodexPromptMovesTheRowToTheRouteThread(t *testing.T) {
 			fakeRouteHost(t, newRelayHost(briefClearedID).serve) // a nested run's prompt
 			start := time.Now()
 			_, errOut = run()
-			assert.Equal(t, time.Second, time.Since(start), "it waits the one limit for its own id")
+			assert.Equal(t, promptRouteWait, time.Since(start), "it waits the one limit for its own id")
 		})
 
 		assert.Equal(t, before, rowSnapshot(t, database, row))
@@ -128,7 +130,7 @@ func TestCodexPromptMovesTheRowToTheRouteThread(t *testing.T) {
 			fakeRouteHost(t, h.serve)
 			start := time.Now()
 			_, errOut = run()
-			assert.Equal(t, time.Second, time.Since(start), "exactly the one limit")
+			assert.Equal(t, promptRouteWait, time.Since(start), "exactly the one limit")
 		})
 
 		assert.Equal(t, before, rowSnapshot(t, database, row))
@@ -151,4 +153,95 @@ func TestCodexPromptMovesTheRowToTheRouteThread(t *testing.T) {
 		assert.Equal(t, before, rowSnapshot(t, database, row))
 		assert.Equal(t, ignoredPrompt(row), errOut)
 	})
+}
+
+// codexEventOf is the recorded codex hook payload name with fields set over it.
+func codexEventOf(t *testing.T, name string, set map[string]any) string {
+	t.Helper()
+	var ev map[string]any
+	require.NoError(t, json.Unmarshal(codexHookFixture(t, name), &ev))
+	for k, v := range set {
+		ev[k] = v
+	}
+	raw, err := json.Marshal(ev)
+	require.NoError(t, err)
+	return string(raw)
+}
+
+// A prompt comes after the screen shows its thread, so it waits only for the
+// host to take the relay's registration (promptRouteWait, not a full
+// second): a host that takes it a moment late still moves the row.
+func TestCodexPromptRouteWait(t *testing.T) {
+	setRouteEnv(t)
+	database, row, run := codexPromptOnto(t, briefClearedID)
+	synctest.Test(t, func(t *testing.T) {
+		h := newRelayHost(codexTUISession)
+		h.before = []string{"", briefClearedID} // switching, then not yet taken
+		fakeRouteHost(t, h.serve)
+		start := time.Now()
+		_, errOut := run()
+		assert.Empty(t, errOut)
+		assert.Less(t, time.Since(start), promptRouteWait, "it answers as soon as the host has the thread")
+	})
+	s := codexRow(t, database, row)
+	assert.Equal(t, codexTUISession, s.ClaudeSessionID.String)
+	assert.Equal(t, codexTUIRollout, s.TranscriptPath.String)
+	assert.Less(t, promptRouteWait, registerRouteWait, "a prompt never waits a SessionStart's bound")
+}
+
+// The move, the run's mark and the transcript path are one transaction: a
+// write that fails part-way leaves the row on its old id, so the next prompt
+// finds the id still to move and makes the whole move again. Before, the id
+// committed alone and the row stayed on the new thread with no transcript
+// path for good: the next prompt's id matched and nothing repaired it.
+func TestCodexPromptMoveIsOneTransaction(t *testing.T) {
+	setRouteEnv(t)
+	h := newRelayHost(codexTUISession)
+	fakeRouteHost(t, h.serve)
+	database, row, run := codexPromptOnto(t, briefClearedID)
+	before := rowSnapshot(t, database, row)
+	_, err := database.Exec(`CREATE TRIGGER fail_path BEFORE UPDATE OF agent_transcript_path ON terminal_sessions
+		WHEN NEW.agent_transcript_path IS NOT NULL BEGIN SELECT RAISE(ABORT, 'injected path failure'); END`)
+	require.NoError(t, err)
+
+	_, errOut := run()
+
+	assert.Contains(t, errOut, "watchtower: session state: row not moved to the resumed thread: storing the transcript path:")
+	assert.Contains(t, errOut, "injected path failure")
+	assert.Equal(t, before, rowSnapshot(t, database, row), "nothing of the move is left")
+
+	_, err = database.Exec(`DROP TRIGGER fail_path`)
+	require.NoError(t, err)
+	_, errOut = run()
+
+	assert.Empty(t, errOut)
+	assert.Len(t, h.asks, 2, "the next prompt asks again: the id is still to move")
+	s := codexRow(t, database, row)
+	assert.Equal(t, codexTUISession, s.ClaudeSessionID.String, "the next prompt moves the row")
+	assert.Equal(t, codexTUIRollout, s.TranscriptPath.String, "with its transcript path")
+	assert.Equal(t, agentStateWorking, s.AgentState.String)
+}
+
+// Only a main-thread prompt moves the row: a subagent's prompt, and the
+// other state events, of the route thread neither move it nor ask the host.
+func TestCodexOnlyMainPromptFollowsTheRouteThread(t *testing.T) {
+	for name, payload := range map[string]func(t *testing.T) string{
+		"a subagent prompt": func(t *testing.T) string {
+			return codexEventOf(t, "user_prompt_submit", map[string]any{"agent_id": "agent-1", "agent_type": "worker"})
+		},
+		"a tool result":       func(t *testing.T) string { return string(codexHookFixture(t, "post_tool_use")) },
+		"a permission dialog": func(t *testing.T) string { return string(codexHookFixture(t, "permission_request")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			setRouteEnv(t)
+			dials := fakeRouteHost(t, newRelayHost(codexTUISession).serve)
+			database, row, _ := codexPromptOnto(t, briefClearedID)
+			before := rowSnapshot(t, database, row)
+
+			runCodexHook(t, payload(t), "session-state", "--agent", "codex")
+
+			assert.Zero(t, dials.dials, "the host is not asked")
+			assert.Equal(t, before, rowSnapshot(t, database, row), "the row stays on its thread")
+		})
+	}
 }

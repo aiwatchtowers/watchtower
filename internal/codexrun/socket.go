@@ -23,8 +23,11 @@ var socketNames = regexp.MustCompile(`^cx-[0-9a-f]{8}$`)
 // relayNames are the relays' sockets, each beside its app-server's link.
 var relayNames = regexp.MustCompile(`^cx-[0-9a-f]{8}` + relaySuffix + `$`)
 
-// nativeNames are the relays' own links to the app-server's socket.
+// nativeNames are the relays' own links to their gates.
 var nativeNames = regexp.MustCompile(`^cx-[0-9a-f]{8}` + relayNative + `$`)
+
+// gateNames are the relays' gates, each beside its app-server's link.
+var gateNames = regexp.MustCompile(`^cx-[0-9a-f]{8}` + relayGate + `$`)
 
 func newSocketName() string {
 	b := make([]byte, 4)
@@ -34,7 +37,7 @@ func newSocketName() string {
 
 // sweep removes the socket links in dir that a killed codex-run left:
 // links with its names, older than staleAge, that no app-server answers.
-// Then the relay sockets and the relays' own links of those runs: older
+// Then the relay sockets, gates and the relays' own links of those runs: older
 // than staleAge, with no app-server link beside them. Neither is dialled: a
 // live relay would take the dial for its screen. Best effort: what it cannot read or remove stays for
 // the next start.
@@ -49,6 +52,8 @@ func sweep(dir string, now time.Time) {
 		switch {
 		case e.Type() == os.ModeSocket && relayNames.MatchString(e.Name()):
 			suffix = relaySuffix
+		case e.Type() == os.ModeSocket && gateNames.MatchString(e.Name()):
+			suffix = relayGate
 		case e.Type() == os.ModeSymlink && nativeNames.MatchString(e.Name()):
 			suffix = relayNative
 		default:
