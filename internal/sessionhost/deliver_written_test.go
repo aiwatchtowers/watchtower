@@ -94,7 +94,12 @@ func TestDeliverOversizedReplyIsNotTheRefusal(t *testing.T) {
 	c := &Client{nc: client, turn: make(chan struct{}, 1)}
 	_, err := c.Deliver(context.Background(), DeliverReq{Row: 1, Run: "r1", Launch: 1, Text: "line"},
 		func(context.Context) DeliverCheckReplyMsg { return DeliverCheckReplyMsg{} })
-	require.NoError(t, <-served)
+	// A Deliver that returned without writing leaves the host in ReadFrame:
+	// closing the client's end ends that read, so the wait below fails the
+	// test instead of hanging it. A host that wrote its header is past its
+	// write already (a pipe write returns once the reader took the bytes).
+	_ = client.Close()
+	require.NoError(t, <-served, "the host never read the request")
 	if !errors.Is(err, ErrFrameTooLarge) {
 		t.Fatalf("err = %v, want ErrFrameTooLarge from the reply", err)
 	}

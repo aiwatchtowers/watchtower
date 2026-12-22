@@ -680,9 +680,10 @@ func (d *Deliverer) submittedAt(sessionID int64) time.Time {
 }
 
 // clearPromptFlags sets prompt_cleared_at on every typed message whose text
-// left the receiver's prompt: the session or its run is gone, a prompt was
-// submitted after the paste (a UserPromptSubmit's `working` with no tool
-// run), or the host reads the prompt empty. An unknown read keeps the flag.
+// left the receiver's prompt: the session or its run is gone, the host
+// reads the prompt empty, or (only where the host's read is unknown) a
+// prompt was submitted after the paste (a UserPromptSubmit's `working` with
+// no tool run). An unknown read with no such submit keeps the flag.
 func (d *Deliverer) clearPromptFlags(ctx context.Context, runs map[int64]time.Time) {
 	rows, err := d.DB.UnclearedPromptMessages(ctx)
 	if err != nil {
@@ -721,19 +722,22 @@ func (d *Deliverer) promptCleared(ctx context.Context, m db.SessionMessage, runs
 	if !running || started.After(deliveredAt) {
 		return true
 	}
-	if target.AgentState.String == "working" && !target.ToolRun && target.AgentStateAt.After(deliveredAt) {
-		return true // a prompt was submitted after the paste
-	}
+	// A UserPromptSubmit after the paste (`working`, no tool run) is a
+	// submit only where the host cannot read the prompt: a native line fires
+	// it too without touching the prompt (#3436), so a host's read wins.
+	submitted := target.AgentState.String == "working" && !target.ToolRun && target.AgentStateAt.After(deliveredAt)
 	live, ok, err := d.Port.Live(ctx, to)
 	if err != nil {
 		d.logf("message %d: reading session %d: %v", m.ID, to, err)
-		return false
+		return submitted
 	}
 	if !ok || live.Exited {
 		return true
 	}
-	holds, known := d.promptState(ctx, to, live.Run)
-	return known && !holds
+	if holds, known := d.promptState(ctx, to, live.Run); known {
+		return !holds
+	}
+	return submitted
 }
 
 // promptHolds: the host is known to read text in the run's prompt. An
