@@ -122,6 +122,31 @@ final class RelayDeletionLinks: RelayDeletionTowers {
             // move's own write names the deletion; a move that does not happen leaves the row as it was (F4).
             await target.relaySlotLostByDeletion()
         }
+        await moveRowsWithNoSession()
+    }
+
+    /// A row on the relay with an iCloud route to go to whose session is not running (it never opened, or the Mac is
+    /// not on screen yet) has no follower to move it: its saved route moves here, as the follower's move would, so a
+    /// relaunch opens iCloud and not a relay route the account no longer serves (#3349). It leaves no relay mailbox
+    /// to drain: that went with the account. Read after the sessions moved theirs, so a running session's row is
+    /// written by its own follower only; a row forgotten meanwhile is not written (`updateLink` finds none).
+    private func moveRowsWithNoSession() async {
+        guard let linking, let host = linking.host else { return }
+        let running = Set(targets().compactMap(\.relayMacDeviceID))
+        let account = await accountIfAsked()
+        for row in rows {
+            guard case .hostedRelay(let mac) = row.link.route, !running.contains(mac),
+                  Self.movesToICloud(row.link, account: account) else { continue }
+            var moved = row.link
+            moved.setCloudKit(left: nil)
+            moved.switchedBy = RelayAccountDeletion.deletedReason
+            moved.switchedAt = linking.clock.now()
+            moved.transportRequest = nil
+            moved.hubOnRelayAt = nil
+            if !host.persistRoute(moved) {
+                Self.logger.error("relay deletion: a Mac's move to iCloud not saved")
+            }
+        }
     }
 
     func dropLinksInProgress() async {

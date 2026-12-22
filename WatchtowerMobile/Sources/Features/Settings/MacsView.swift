@@ -259,13 +259,23 @@ struct FinishingLinkRow: View {
 /// Mac that opened went. Each is listed with its problem and **Forget**;
 /// **Try Again** builds their sessions again (`AppRoot.reopenHubs`), and
 /// **Add Mac** scans while a place is free. Forgetting the last one leaves
-/// Welcome.
+/// Welcome. Under them, Welcome's Relay card (#3349): Delete Relay Account
+/// stays reachable when no saved Mac opens.
 struct UnopenedMacsView: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(LinkingViewModel.self) private var linking
     let retry: @MainActor () async -> Void
+    /// A card to show in place of the environment's (a test's); its actions do nothing.
+    private let cardOverride: RelayCardModel?
     @State private var asking: MacsModel.Ask?
     @State private var retrying = false
+    /// The card's `.openSubscription` and `.restore` push the subscription screen.
+    @State private var showsSubscription = false
+
+    init(card: RelayCardModel? = nil, retry: @escaping @MainActor () async -> Void) {
+        cardOverride = card
+        self.retry = retry
+    }
 
     var body: some View {
         let items = env.hubListItems(linking.links, unreadable: linking.unreadableHubIDs, now: .now)
@@ -307,9 +317,18 @@ struct UnopenedMacsView: View {
                     .disabled(!canAdd || linking.isBusy)
                     .macsListRow()
                 }
+                // Welcome's rule: only while the phone holds a relay key or a deletion is not idle.
+                Section {
+                    RelayAccountCard(
+                        onboarding: true, override: cardOverride, initialDeletion: nil,
+                        showsSubscription: $showsSubscription
+                    )
+                    .macsListRow()
+                }
             }
             .macsList()
             .navigationTitle("Towers")
+            .navigationDestination(isPresented: $showsSubscription) { RelaySubscriptionView() }
         }
         .confirmationDialog(
             asking?.title ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),

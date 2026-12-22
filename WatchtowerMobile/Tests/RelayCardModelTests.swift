@@ -238,6 +238,15 @@ final class RelayCardModelTests: XCTestCase {
         XCTAssertEqual(model.deleteRow, RelayCardModel.DeleteRow(title: "Delete Relay Account", busy: false))
     }
 
+    /// A reset (an identity that never signs again) says so instead of "deleted": no relay confirmed it.
+    func testAResetSaysRelayWasResetHere() throws {
+        let model = try deletionCard(
+            .free(ended: false), .deleted(untold: ["Home Mac"], reset: true), identity: false, subscription: .active)
+        XCTAssertEqual(model.line, "Relay was reset on this iPhone, and the account ends with the subscription. "
+            + "Home Mac wasn't told — remove this iPhone in Watchtower on that Mac.")
+        XCTAssertEqual(model.action, .manageSubscription)
+    }
+
     /// D4 and D7: the free phone's card, the result line, and **Manage Subscription** only while StoreKit reports a
     /// current subscription; without one the card opens the subscription screen as a free phone's does.
     func testDeletedIsTheFreeCardWithTheResultLine() throws {

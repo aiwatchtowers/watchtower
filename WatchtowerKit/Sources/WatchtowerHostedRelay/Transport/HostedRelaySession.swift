@@ -212,12 +212,14 @@ public actor HostedRelaySession {
     }
 
     /// Publishes an error that stops the relay (`.unsupportedVersion`, an App Attest
-    /// `.notSupported`/`.updateRequired`); false for any other.
+    /// `.notSupported`/`.updateRequired`, `ACCOUNT_DELETED`); false for any other.
     @discardableResult
     nonisolated func publishStop(_ error: HostedRelayError) -> Bool {
         switch error {
         case .unsupportedVersion:
             publish(.unsupportedVersion)
+        case .server(code: .accountDeleted, _):
+            publish(.accountDeleted)
         case .attestation(.notSupported), .attestation(.updateRequired):
             if case .attestation(let outcome) = error { publish(.attestation(outcome)) }
         default:

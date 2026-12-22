@@ -358,8 +358,6 @@ final class AccountBed {
     var boundToOrigin = false
     /// The deletion marker's write throws, as on a locked Keychain (#3349).
     var markerWriteFails = false
-    /// The deletion marker's read throws `KeyStoreError.corrupt`: an item that does not decode.
-    var markerCorrupt = false
     /// The identity's wipe throws with nothing removed, as on a locked Keychain.
     var wipeFails = false
 
@@ -401,7 +399,6 @@ final class AccountBed {
             origin: live.origin, hasIdentity: live.hasIdentity, account: live.account, events: { nil },
             deletionMarker: { [weak self] in
                 if self?.markerLocked == true { throw KeychainLocked() }
-                if self?.markerCorrupt == true { throw KeyStoreError.corrupt("marker") }
                 return try live.deletionMarker()
             },
             setDeletionMarker: { [weak self] marker in
@@ -447,7 +444,7 @@ final class AccountBed {
                 if self?.markerLocked == true { throw KeychainLocked() }
                 return try live.deletionMarker()
             },
-            setDeletionMarker: live.setDeletionMarker, wipe: live.wipe, reset: live.reset)
+            setDeletionMarker: live.setDeletionMarker, wipe: live.wipe, reset: live.reset, speaker: live.speaker)
         let clock = clock
         return RelayAccountCenter(
             link: link, store: store, defaults: defaults, now: { clock.now() }, targets: { [weak self] in self?.targets ?? [] }

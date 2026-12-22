@@ -15,6 +15,8 @@ enum RelayAccountDeletionCopy {
     static let refused = "Relay didn't confirm the deletion."
     static let deleted = "Relay account deleted."
     static let stillActive = "Your Apple subscription is still active."
+    /// The wipe of an identity that never signs again (no call could delete the account), in place of `deleted`.
+    static let reset = "Relay was reset on this iPhone, and the account ends with the subscription."
     /// A Mac's route line after the wipe moved it off the relay (D4), where a lapse says "your subscription ended".
     static let routeDeleted = "your Relay account was deleted"
 
@@ -42,10 +44,11 @@ enum RelayAccountDeletionCopy {
     }
 
     /// The Deleted line (D4, D7): each Mac that was not told, then the Apple subscription while StoreKit reports one.
-    static func deletedLine(untold: [String], subscriptionActive: Bool) -> String {
-        var sentences = [deleted]
+    /// `reset`: the reset line, which already names the subscription.
+    static func deletedLine(untold: [String], subscriptionActive: Bool, reset: Bool = false) -> String {
+        var sentences = [reset ? Self.reset : deleted]
         sentences += untold.map { "\($0) wasn't told — remove this iPhone in Watchtower on that Mac." }
-        if subscriptionActive { sentences.append(stillActive) }
+        if subscriptionActive, !reset { sentences.append(stillActive) }
         return sentences.joined(separator: " ")
     }
 

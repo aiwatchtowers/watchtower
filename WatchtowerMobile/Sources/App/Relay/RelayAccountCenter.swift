@@ -52,6 +52,9 @@ struct RelayAccountLink {
     var wipe: @MainActor () throws -> Void = {}
     /// Ends the session; the next use builds a new one (`SharedRelaySession.reset()`).
     var reset: @MainActor () -> Void = {}
+    /// The relay device id of the key the session signs with now; nil with none. Builds nothing
+    /// (`SharedRelaySession.speaker()`): a call's `ACCOUNT_DELETED` wipes only while its key is still this one.
+    var speaker: @MainActor () -> String? = { nil }
 
     static func live(_ relay: SharedRelaySession) -> Self {
         Self(
@@ -63,7 +66,8 @@ struct RelayAccountLink {
             deletionMarker: { try relay.deletionMarker() },
             setDeletionMarker: { try relay.setDeletionMarker($0) },
             wipe: { try relay.wipe() },
-            reset: { relay.reset() }
+            reset: { relay.reset() },
+            speaker: { relay.speaker() }
         )
     }
 
@@ -381,9 +385,10 @@ final class RelayAccountCenter {
             return
         }
         guard let events else { return }
+        let speaker = link.speaker()
         Task { [weak self] in
             for await event in events {
-                await self?.handle(event)
+                await self?.handle(event, speaker: speaker)
                 self?.handledEvents += 1
             }
         }
@@ -597,11 +602,13 @@ final class RelayAccountCenter {
             purchase = pressFailure
             return nil
         }
+        var speaker: String?
         do {
             guard let account = try (link.pressAccount ?? link.account)() else {
                 purchase = pressFailure
                 return nil
             }
+            speaker = link.speaker()
             let id = try await account.accountID()
             identityAppeared()
             return id
@@ -610,7 +617,7 @@ final class RelayAccountCenter {
         } catch {
             Self.logger.error("relay account: no account id: \(Self.code(error), privacy: .public)")
             purchase = pressFailure
-            await wipeIfDeleted(error)
+            await wipeIfDeleted(error, speaker: speaker)
         }
         return nil
     }
@@ -706,6 +713,7 @@ final class RelayAccountCenter {
 
     /// nil: no answer, and `.unknown` unless a newer read took over.
     private func fetchedState(generation: Int) async -> RelayAccountState? {
+        var speaker: String?
         do {
             // A read registers a phone with no account id: none while a deletion is pending, and none after this
             // phone's account was wiped (a wiped account stays gone until Buy or Restore, whose own account id comes
@@ -715,10 +723,11 @@ final class RelayAccountCenter {
                 phase = .unknown
                 return nil
             }
+            speaker = link.speaker()
             return try await account.state()
         } catch {
             Self.logger.notice("relay account: read failed: \(Self.code(error), privacy: .public)")
-            if await wipeIfDeleted(error) { return nil }
+            if await wipeIfDeleted(error, speaker: speaker) { return nil }
             if generation == readGeneration {
                 phase = .unknown
                 await lapseIfOwed()
@@ -817,6 +826,9 @@ final class RelayAccountCenter {
         write(.movedAway)
         unconfirmed = nil
         lastAnswer = nil
+        // The S26 latch and a press's outcome belonged to the wiped account; a press still running settles its own.
+        pendingEntitlementSince = nil
+        if !pressRunning, purchase != .loadingProduct { purchase = product.map(PurchaseState.ready) ?? .idle }
     }
 
     /// This phone's relay account was deleted and no identity was made since (#3349): the automatic paths (a pass, a
@@ -826,10 +838,16 @@ final class RelayAccountCenter {
         defaults.bool(forKey: RelayAccountDeletion.accountDeletedKey) && (try? link.hasIdentity()) != true
     }
 
-    /// The relay said the account is gone: the deletion wipes it. True when it did.
+    /// The relay said the account is gone: the deletion wipes it, while `speaker` (the key the call was signed with) is
+    /// still the session's. An answer of an older key (wiped since, a Restore's new key in its place) wipes nothing.
+    /// True for the relay's word, wiped or not.
     @discardableResult
-    private func wipeIfDeleted(_ error: any Error) async -> Bool {
+    private func wipeIfDeleted(_ error: any Error, speaker: String?) async -> Bool {
         guard RelayAccountDeletion.meansDeleted(error) else { return false }
+        guard speaker == link.speaker() else {
+            Self.logger.notice("relay account: ACCOUNT_DELETED for an older key, ignored")
+            return true
+        }
         await onAccountDeleted?()
         return true
     }
@@ -883,8 +901,10 @@ final class RelayAccountCenter {
 
     // MARK: - Events
 
-    private func handle(_ event: HostedRelayEvent) async {
+    private func handle(_ event: HostedRelayEvent, speaker: String?) async {
         switch event {
+        case .accountDeleted:
+            await wipeIfDeleted(HostedRelayError.server(code: .accountDeleted, retryAfter: nil), speaker: speaker)
         case .control(.entitlementExpired, _), .entitlementInactive:
             await syncThenLapse()
         case .control(.subscriptionMoved, _):
@@ -1099,11 +1119,14 @@ final class RelayAccountCenter {
     /// Kept in the Keychain once known, so no call for a phone that has registered. nil holds the row back: no press.
     private func ownAccountID() async -> UUID? {
         guard !wipedHere, !link.registrationBlocked() else { return nil }
+        var speaker: String?
         do {
-            return try await link.account()?.accountID()
+            guard let account = try link.account() else { return nil }
+            speaker = link.speaker()
+            return try await account.accountID()
         } catch {
             Self.logger.notice("relay account: no account id for a row: \(Self.code(error), privacy: .public)")
-            await wipeIfDeleted(error)
+            await wipeIfDeleted(error, speaker: speaker)
             return nil
         }
     }
@@ -1164,8 +1187,10 @@ final class RelayAccountCenter {
 
     private func send(_ transaction: RelayTransaction) async -> SubmitAnswer {
         guard !link.registrationBlocked(), !wipedHere else { return .unreachable }
+        var speaker: String?
         do {
             guard let account = try link.account() else { return .unreachable }
+            speaker = link.speaker()
             switch try await account.submit(jws: transaction.jws) {
             case .active, .grace: return .entitled
             case .none, .expired, .revoked: return .refused(.refused)
@@ -1181,7 +1206,7 @@ final class RelayAccountCenter {
             }
         } catch {
             Self.logger.notice("relay account: submit failed: \(Self.code(error), privacy: .public)")
-            await wipeIfDeleted(error)
+            await wipeIfDeleted(error, speaker: speaker)
             return .unreachable
         }
     }

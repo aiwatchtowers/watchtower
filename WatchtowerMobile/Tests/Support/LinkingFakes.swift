@@ -727,6 +727,12 @@ final class FakeLinkHost: LinkHost {
         }
     }
 
+    func persistRoute(_ link: LinkRecord) -> Bool {
+        guard let index = rows.firstIndex(where: { $0.hubID == link.hubID }) else { return false }
+        rows[index].link = link
+        return true
+    }
+
     func requestNotificationPermission() async {
         permissionRequests += 1
     }

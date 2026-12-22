@@ -217,6 +217,32 @@ final class RelayDeletionLinksTests: XCTestCase {
         XCTAssertTrue(onICloud.deletionMoves.isEmpty)
     }
 
+    /// A Mac with an iCloud route and no running session has no follower to move it: its saved route moves to iCloud,
+    /// stamped by the deletion. A running session's row is its follower's; a relay-only row stays for the unlink.
+    func testARowWithNoSessionMovesToICloud() async throws {
+        let idleHub = "3C1F0000-0000-4000-8000-000000000005"
+        let liveHub = "3C1F0000-0000-4000-8000-000000000007"
+        let liveMac = RelayTestMac(seed: 14).deviceID
+        var idle = record(idleHub, name: "Home Mac")
+        idle.setRelay(mac: RelayTestMac(seed: 12).deviceID)
+        host.seed(idle)
+        var live = record(liveHub, name: "Lab Mac")
+        live.setRelay(mac: liveMac)
+        host.seed(live)
+        targets = [FakeLapseTarget(isOnRelay: true, relayMacDeviceID: liveMac)]
+
+        await towers.lapseICloudMacs()
+
+        let links = Dictionary(uniqueKeysWithValues: host.linkedHubs().map { ($0.hubID, $0.link) })
+        let moved = try XCTUnwrap(links[idleHub])
+        XCTAssertEqual(moved.transport, .cloudKit)
+        XCTAssertNil(moved.leftTransport, "no relay mailbox is left to drain")
+        XCTAssertEqual(moved.switchedBy, RelayAccountDeletion.deletedReason)
+        XCTAssertEqual(moved.switchedAt, clock.now())
+        XCTAssertEqual(links[liveHub]?.transport, .relay, "the running session's follower moves its own row")
+        XCTAssertEqual(links[relayHub]?.transport, .relay, "a relay-only Mac is unlinked, not moved")
+    }
+
     /// The marker's told Macs are found by id whatever their iCloud route reads now (F2): one the account read now
     /// counts as moving is still the told one.
     func testMacsByRelayIDFindAToldMacOnAnyAccount() async {

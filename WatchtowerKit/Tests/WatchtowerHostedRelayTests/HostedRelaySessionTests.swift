@@ -437,6 +437,20 @@ final class HostedRelaySessionTests: HostedRelayScenarioCase {
         await eventually { collected.events.contains(.attestation(.updateRequired)) }
     }
 
+    /// A deleted account met by the session's own login (the account read, a 4403 close's re-login) reaches
+    /// `events`, where the phone's account center wipes on it (#3349).
+    func testAnAccountDeletedStopIsReported() async throws {
+        let relay = try requireFake("fails the phone's login (fake only, R15)")
+        let (phone, _, _) = try await paired(macs: [])
+        let session = HostedRelaySession(client: phone)
+        let collected = collect(session.events)
+        relay.expireSessions(of: phone.deviceID)
+        relay.failNext("login", with: .accountDeleted)
+        await session.readAccountState()
+        await eventually { collected.events.contains(.accountDeleted) }
+        XCTAssertTrue(session.publishStop(.server(code: .accountDeleted, retryAfter: nil)), "the socket's stop too")
+    }
+
     /// An owner attaching to an open socket is told its state at once.
     func testAnOwnerAttachingToAnOpenSocketGetsItsState() async throws {
         let (phone, _, macs) = try await paired(macs: [1])

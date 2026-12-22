@@ -2,6 +2,7 @@ import GRDB
 import SwiftUI
 import UIKit
 import WatchtowerE2ETesting
+import WatchtowerHostedRelay
 import WatchtowerKit
 import WatchtowerSync
 import XCTest
@@ -1575,6 +1576,26 @@ final class SettingsWiringTests: XCTestCase {
             ),
             "no key, no deletion: no card"
         )
+    }
+
+    /// No saved Mac opens: the unopened list carries Welcome's Relay card, so Delete Relay Account and the Deleted card
+    /// stay reachable.
+    func testTheUnopenedListCarriesTheRelayCard() async throws {
+        HostedStack.setAccessibilityAutomation(true)
+        defer { HostedStack.setAccessibilityAutomation(false) }
+        let defaults = try makeDefaults()
+        let root = try AppRoot.demo(AppEnvironment(backend: .inMemoryDemo, defaults: defaults), defaults: defaults)
+        let card = try XCTUnwrap(RelayCardModel(
+            availability: .available(try RelayOrigin("https://relay.example.com")), phase: .free(ended: false),
+            unconfirmedPurchase: false, deletion: .deleted(untold: []), hasIdentity: false, subscription: .inactive
+        ))
+        let host = HostedStack(UnopenedMacsView(card: card) {}, env: root.env, linking: root.linking)
+        defer { host.close() }
+        var labels: [String] = []
+        XCTAssertTrue(host.pump {
+            labels = HostedStack.accessibilityLabels(in: host.window)
+            return labels.contains { $0.contains(RelayAccountDeletionCopy.deleted) }
+        }, "the Deleted card under the unopened Macs: \(labels)")
     }
 
     /// The Towers card over the real deletion: the row while the phone holds a key and only a confirmation behind it,

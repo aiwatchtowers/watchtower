@@ -504,6 +504,38 @@ final class RelayAccountDeletionTests: XCTestCase {
         try assertWiped()
     }
 
+    /// A read the old key sent that answers `ACCOUNT_DELETED` after a Restore made a new key wipes nothing: the
+    /// deletion is bound to the key that asked.
+    func testALateDeletedAnswerOfAnOldKeyLeavesTheNewOne() async throws {
+        let center = bed.makeCenter()
+        var wipes = 0
+        center.onAccountDeleted = { wipes += 1 }
+        center.start()
+        await center.foreground()?.value
+        try await deleteOnRelay()
+        bed.http.holdReadAnswers()
+        let read = Task { await center.refresh() }
+        try await bed.until("the old key's read answered") { bed.http.isHoldingRead }
+
+        try bed.relay.wipe()
+        try await bed.register() // Restore: a new key
+        bed.http.releaseReads()
+        await read.value
+        XCTAssertEqual(wipes, 0, "the old key's answer")
+        XCTAssertTrue(try bed.relay.hasIdentity())
+    }
+
+    /// `ACCOUNT_DELETED` from the session's own login (a 4403 close, the account read) reaches the wipe.
+    func testAnAccountDeletedEventWipes() async throws {
+        let center = bed.makeCenter()
+        var wipes = 0
+        center.onAccountDeleted = { wipes += 1 }
+        center.start()
+        try await bed.until("the event loop") { bed.eventStreams == 1 }
+        bed.emit(.accountDeleted)
+        try await bed.until("the wipe") { wipes == 1 }
+    }
+
     // MARK: - Kills and restarts
 
     func testKilledAfterOkWipesOnNextLaunch() async throws {
@@ -665,15 +697,60 @@ final class RelayAccountDeletionTests: XCTestCase {
         XCTAssertTrue(try bed.relay.hasIdentity())
     }
 
-    /// An unreadable marker names no relay: it is never sent again; the local wipe drops it.
-    func testCorruptMarkerWipesLocally() async throws {
-        bed.markerCorrupt = true
-        let opsBefore = bed.ops.count
+    /// An unreadable marker is written again with no Macs and the call goes with the kept key: only the relay's Ok
+    /// wipes. No Mac is told, so each one the wipe unlinks is named.
+    func testCorruptMarkerIsWrittenAgainAndSent() async throws {
+        try bed.corrupt("relay.deletePending")
         let deletion = bed.makeDeletion(towers: towers)
         await deletion.resume()
-        XCTAssertEqual(bed.ops.count, opsBefore)
-        XCTAssertFalse(try bed.relay.hasIdentity())
+        XCTAssertEqual(deleteCalls, 1)
+        XCTAssertTrue(towers.sent.isEmpty, "a marker naming no Macs tells none")
         XCTAssertEqual(deletion.state, .deleted(untold: ["Work Mac", "Studio Mac"]))
+        try assertWiped()
+    }
+
+    /// The rewritten marker's `FORBIDDEN` is Refused, the key kept.
+    func testCorruptMarkerRefusedKeepsTheKey() async throws {
+        try bed.corrupt("relay.deletePending")
+        bed.fake.failNext("deleteAccount", with: .forbidden)
+        let deletion = bed.makeDeletion(towers: towers)
+        await deletion.start()
+        XCTAssertEqual(deletion.state, .refused(unlinked: []))
+        XCTAssertTrue(try bed.relay.hasIdentity())
+        XCTAssertNil(try marker)
+    }
+
+    /// No answer to the rewritten marker's call waits on it, the key kept.
+    func testCorruptMarkerWithNoAnswerWaits() async throws {
+        try bed.corrupt("relay.deletePending")
+        bed.fake.crash()
+        let deletion = bed.makeDeletion(towers: towers)
+        await deletion.resume()
+        XCTAssertEqual(deletion.state, .waiting)
+        XCTAssertTrue(try bed.relay.hasIdentity())
+        XCTAssertEqual(try marker?.toldMacs, [])
+        XCTAssertEqual(try marker?.confirmedUnlinked, [])
+    }
+
+    /// An unsolicited `ACCOUNT_DELETED` with no marker whose wipe stops at a Keychain error owes the wipe: Try Again
+    /// and the next foreground finish it with no call.
+    func testAStoppedWipeWithNoMarkerIsOwed() async throws {
+        try await deleteOnRelay()
+        bed.wipeFails = true
+        let deletion = bed.makeDeletion(towers: towers)
+        await deletion.accountWasDeleted()
+        XCTAssertEqual(deletion.state, .waiting)
+        XCTAssertEqual(bed.defaults.string(forKey: RelayAccountDeletion.wipeOwedKey), bed.fake.origin)
+        XCTAssertFalse(deletion.tryAgainAsks, "Try Again finishes the wipe")
+
+        bed.wipeFails = false
+        bed.fake.crash()
+        let opsBefore = bed.ops.count
+        await deletion.resume()
+        XCTAssertEqual(deletion.state, .deleted(untold: ["Work Mac", "Studio Mac"]))
+        XCTAssertEqual(bed.ops.count, opsBefore, "no call")
+        XCTAssertNil(bed.defaults.string(forKey: RelayAccountDeletion.wipeOwedKey))
+        XCTAssertFalse(try bed.relay.hasIdentity())
     }
 
     func testRenewalAfterDeletionIsNotClaimed() async throws {
@@ -822,7 +899,8 @@ final class RelayAccountDeletionTests: XCTestCase {
 
         let deletion = next.makeDeletion(towers: towers)
         await deletion.resume()
-        XCTAssertEqual(deletion.state, .deleted(untold: ["Studio Mac"]))
+        XCTAssertEqual(deletion.state, .deleted(untold: ["Studio Mac"], reset: true), "no relay confirmed it")
+        XCTAssertEqual(relaunch().makeDeletion(towers: towers).state, .deleted(untold: ["Studio Mac"], reset: true))
         XCTAssertEqual(next.ops.count, opsBefore, "no call")
         XCTAssertNil(try marker)
         XCTAssertNil(next.item("relay.auth"))

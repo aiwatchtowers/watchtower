@@ -215,6 +215,8 @@ protocol LinkHost: AnyObject {
     func markRemovedByMac(_ hubID: String) async
     /// The removal check's first look at `hubID` (#64), kept on its row.
     func setGrantMissingSince(_ date: Date?, hubID: String)
+    /// Writes a row's route fields; false when the row is gone or the write failed.
+    func persistRoute(_ link: LinkRecord) -> Bool
     func requestNotificationPermission() async
     /// Selects the Inbox tab.
     func openInbox()

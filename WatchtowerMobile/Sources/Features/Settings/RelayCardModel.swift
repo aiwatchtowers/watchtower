@@ -168,11 +168,12 @@ struct RelayCardModel: Equatable {
         on face: inout Face
     ) {
         switch deletion {
-        case let .deleted(untold) where !hasIdentity:
+        case let .deleted(untold, reset) where !hasIdentity:
             // Only StoreKit's definite none drops Manage Subscription; the line claims an active one only when it says so.
             let manages = subscription != .inactive
             face.rows = [Row(title: relayTitle, value: notSubscribed)]
-            face.line = RelayAccountDeletionCopy.deletedLine(untold: untold, subscriptionActive: subscription == .active)
+            face.line = RelayAccountDeletionCopy.deletedLine(
+                untold: untold, subscriptionActive: subscription == .active, reset: reset)
             face.lineTone = .secondary
             face.action = manages ? .manageSubscription : .openSubscription
             face.actionTitle = manages ? RelayAccountDeletionCopy.manageSubscription : nil

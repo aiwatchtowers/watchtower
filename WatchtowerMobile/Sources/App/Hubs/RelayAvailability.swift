@@ -201,6 +201,17 @@ final class SharedRelaySession: @unchecked Sendable {
 
     // MARK: - Account deletion (#3349)
 
+    /// The relay device id of the key the session signs with: the built session's, else the stored key's; nil with no
+    /// key or while `.off`. Builds nothing and creates no key.
+    func speaker() -> String? {
+        guard case .available = availability, let parts else { return nil }
+        return lock.withLock {
+            if let built { return built.client.deviceID }
+            guard let signer = try? currentIdentity(parts).existingSigner() else { return nil }
+            return RelayAuthMessages.deviceID(publicKey: signer.publicKey)
+        }
+    }
+
     /// The marker of a pending account deletion (`relay.deletePending`); nil while `.off` or when none is stored.
     /// Throws when the Keychain cannot say (locked, unreadable).
     func deletionMarker() throws -> RelayDeletionMarker? {
