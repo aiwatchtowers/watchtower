@@ -154,8 +154,11 @@ final class RelayDeletionLinksTests: XCTestCase {
     /// A removal's `ACCOUNT_DELETED` answered after a wipe is the deleted account's, not one bought or restored since:
     /// it wipes nothing. A removal sent after the wipe still does.
     func testASlotRemovalAnsweredAfterAWipeWipesNothing() async throws {
+        // Each removal's own counter: the late answer's wipe would be spawned before the second's, so it would have
+        // run (main-actor jobs of one priority run in order) by the time the second's has.
+        var lateWipes = 0
         var wipes = 0
-        model.onRelayAccountDeleted = { wipes += 1 }
+        model.onRelayAccountDeleted = { lateWipes += 1 }
         let deleted = HostedRelayError.server(code: .accountDeleted, retryAfter: nil)
         relay.fail("removeSlot", with: deleted, deleted)
         relay.park("removeSlot")
@@ -165,10 +168,12 @@ final class RelayDeletionLinksTests: XCTestCase {
         await towers.dropLinksInProgress()
         relay.release("removeSlot")
         _ = await late.value
+        model.onRelayAccountDeleted = { wipes += 1 }
         _ = await model.removeRelaySlot(mac.deviceID, keepOnFailure: true)
 
         try await waitUntil { wipes >= 1 }
-        XCTAssertEqual(wipes, 1, "only the removal sent after the wipe")
+        XCTAssertEqual(lateWipes, 0, "the answer from before the wipe wipes nothing")
+        XCTAssertEqual(wipes, 1, "the removal sent after the wipe does")
     }
 
     /// Polls the main actor until `done`, at most 5 s.
