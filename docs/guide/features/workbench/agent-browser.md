@@ -74,7 +74,7 @@ The switches: in the workbench's header, the ⋯ menu, **Project Setup…**, gro
 - **"Watchtower closed during the call; the page is gone."** The app quit during the call. Open it and ask again.
 - **The agent says "the agent browser is off".** The switch is off. Turn it on: for a session in the workbench header's ⋯ menu, **Project Setup…**, group **Agent**; for the main chat in Settings, **Profile**.
 - **A folder set up with version 0.34 or older: no browser skill, or a failed `watchtower-browser` server in each new session.** Press **Re-run Setup** in the header ⋯ menu, once per workbench; it covers all its folders.
-- **"the agent browser works only in the main AI Chat and in workbench sessions".** Other chats, such as a target's chat, have no browser.
+- **"the agent browser works only in the main AI Chat and in workbench sessions".** Other chats, such as a target's chat, and Codex chats have no browser.
 - **The agent waits.** You took over, or a sign-in is open. Press **Give back to agent** or **Done**. After 2 minutes without your input the browser goes back by itself, except in a sign-in, with a sign-in window open, or on a site the agent may not use.
 - **"The page did not open: …".** Open the address again, or **Stop** and ask anew.
 - **The panel says "The page crashed twice in a minute, so the browser was closed."** The grant ended with it. The agent has to ask for the sites again.
