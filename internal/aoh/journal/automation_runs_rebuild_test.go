@@ -22,8 +22,10 @@ func TestAOHTriggersSurviveAutomationRunsRebuild(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "wt.db")
 			d, err := db.Open(path)
 			require.NoError(t, err)
-			// Back to a file before 00250 and 00251.
+			// Back to a file before 00250: undo what 00251 and later add.
 			_, err = d.Exec(`ALTER TABLE automations DROP COLUMN inputs_json`)
+			require.NoError(t, err)
+			_, err = d.Exec(`ALTER TABLE terminal_sessions DROP COLUMN starting_at`)
 			require.NoError(t, err)
 			_, err = d.Exec(`DELETE FROM goose_db_version WHERE version_id >= 250`)
 			require.NoError(t, err)
