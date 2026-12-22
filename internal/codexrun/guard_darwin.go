@@ -221,7 +221,7 @@ func (w *watcher) state() watchState {
 // event queued before it comes in that read (the buffer holds one per
 // filter), so an exit the kernel reported before the ask is recorded.
 func (w *watcher) settled() (int, bool) {
-	if _, err := unix.Write(w.askW, []byte{0}); err != nil && !errors.Is(err, unix.EAGAIN) {
+	if err := writeByte(w.askW); err != nil && !errors.Is(err, unix.EAGAIN) {
 		w.fail() // no fresh read: never signal on a stale one
 	} else {
 		select {
@@ -360,9 +360,23 @@ func (w *watcher) read() {
 	}
 }
 
-// close ends the goroutine and then frees the kqueue, never under it.
+// writeByte writes one byte to fd and retries an interrupted call: a signal
+// must not read as a failed write.
+func writeByte(fd int) error {
+	for {
+		_, err := unix.Write(fd, []byte{0})
+		if !errors.Is(err, unix.EINTR) {
+			return err //nolint:wrapcheck // the caller tells EAGAIN
+		}
+	}
+}
+
+// close ends the goroutine and then frees the kqueue, never under it. The
+// wake is the end of the pipe: its read side then reports the end, and
+// there is no write that could fail and leave the wait below for ever.
 func (w *watcher) close() {
-	_, _ = unix.Write(w.wakeW, []byte{0})
+	_ = unix.Close(w.wakeW)
+	w.wakeW = -1
 	<-w.done
 	w.closeFiles()
 }

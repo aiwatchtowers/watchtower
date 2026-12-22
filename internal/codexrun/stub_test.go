@@ -34,6 +34,7 @@ const (
 	guardEnv = "CODEXRUN_TEST_GUARD_EXE"  // codex-run's Options.GuardExe
 	muteEnv  = "CODEXRUN_TEST_GUARD_MUTE" // a guard that never says ready
 	shimEnv  = "CODEXRUN_TEST_SHIM"       // the app-server behind npm's old shim
+	probeEnv = "CODEXRUN_TEST_PROBE"      // codex-run holds at its first answer from the socket
 )
 
 func TestMain(m *testing.M) {
@@ -157,20 +158,36 @@ func (c *ctlConn) clock() *ctlClock {
 }
 
 // collect runs the garbage collector and every finalizer it queued, as Go
-// does by itself at least every 2 minutes. Finalizers run one after
-// another: once a later one ran, the earlier ones have.
+// does by itself at least every 2 minutes. Finalizers of one batch run
+// newest first, so a sentinel of a later GC may run before the older
+// finalizers: each round therefore waits for its own sentinel and then
+// yields once more, giving the finalizer goroutine the rest of the queue.
 func collect() {
-	for range 2 {
+	for range 3 {
 		ran := make(chan struct{})
 		runtime.SetFinalizer(new([16]int64), func(*[16]int64) { close(ran) })
 		runtime.GC()
 		<-ran
+		runtime.Gosched()
 	}
 }
 
 func runHelper(ctl string, args []string) int {
-	k := dialCtl(ctl, "run").clock()
-	return Run(context.Background(), args, Options{SocketDir: os.Getenv(dirEnv), After: k.After, GuardExe: os.Getenv(guardEnv)})
+	c := dialCtl(ctl, "run")
+	k := c.clock()
+	o := Options{SocketDir: os.Getenv(dirEnv), After: k.After, GuardExe: os.Getenv(guardEnv)}
+	if os.Getenv(probeEnv) != "" {
+		// A stop is in the runner's channel once this returns: the test
+		// signals after "probed", and this waits for its own copy of it.
+		got := make(chan os.Signal, 1)
+		signal.Notify(got, syscall.SIGTERM)
+		o.probed = func() {
+			c.event("probed")
+			<-got
+			runtime.Gosched() // the runner's channel is fed in the same pass
+		}
+	}
+	return Run(context.Background(), args, o)
 }
 
 // guardHelper is the guard with the ctl clock, reporting each kill: "kill
@@ -201,9 +218,8 @@ func guardHelper(ctl, pid string) int {
 }
 
 // shimMain is npm's codex shim on a Node without execve: it starts the
-// app-server as its child, in its own process group (no group of its own,
-// as npm's), passes on only the first
-// signal and ends as the child did.
+// app-server as its child, in codex-run's process group as npm's does,
+// passes on only the first signal and ends as the child did.
 func shimMain(ctl string) {
 	sigs := make(chan os.Signal, 8)
 	signal.Notify(sigs, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT)
@@ -566,7 +582,11 @@ func (r *rig) queued(role string) *peer {
 	if _, err := fmt.Fprintln(c, `{"Role":"sentinel"}`); err != nil {
 		r.t.Fatal(err)
 	}
-	<-r.peers["sentinel"]
+	select {
+	case <-r.peers["sentinel"]:
+	case <-r.limit:
+		r.t.Fatalf("no sentinel at the test's deadline: a helper stalls before its hello")
+	}
 	select {
 	case p := <-r.peers[role]:
 		return p

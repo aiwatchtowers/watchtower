@@ -73,6 +73,9 @@ type Options struct {
 	After func(time.Duration) <-chan time.Time
 	// GuardExe runs the guard; empty is this executable. A seam for tests.
 	GuardExe string
+	// probed runs once the app-server's socket answered, before codex-run
+	// looks for a stop; a seam for tests.
+	probed func()
 }
 
 type runner struct {
@@ -80,6 +83,8 @@ type runner struct {
 	sigs  chan os.Signal // SIGHUP and SIGTERM: stop
 	ints  chan os.Signal // SIGINT, read only until a screen runs: it may be old later
 	env   []string
+
+	probed func()
 }
 
 // Run runs args (`<codex> [-c value]… [resume <id>] [-- <prompt>]`) on this
@@ -88,7 +93,7 @@ type runner struct {
 // process it started has ended: the session host stops killing the group
 // once codex-run is gone.
 func Run(ctx context.Context, args []string, o Options) (exitCode int) {
-	r := &runner{after: o.After, sigs: make(chan os.Signal, 1), ints: make(chan os.Signal, 1), env: envWithoutSocket(os.Environ())}
+	r := &runner{after: o.After, sigs: make(chan os.Signal, 1), ints: make(chan os.Signal, 1), env: envWithoutSocket(os.Environ()), probed: o.probed}
 	if r.after == nil {
 		r.after = time.After
 	}
@@ -348,6 +353,9 @@ func (r *runner) waitReady(server *proc, socket string) (sig os.Signal, err erro
 			_ = conn.Close()
 			// Now, as codex may remove its link before the socket behind it.
 			server.target, _ = os.Readlink(socket)
+			if r.probed != nil {
+				r.probed()
+			}
 			return r.waiting(), nil
 		}
 		select {

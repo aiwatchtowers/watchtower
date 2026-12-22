@@ -81,7 +81,17 @@ func newGuardRig(t *testing.T, serverPid int) *guardRig {
 	g.exited = startGroup(t, g.cmd)
 	_, _ = pr.Close(), readyW.Close()
 	g.guard = g.peer("guard")
-	g.ready, _ = bufio.NewReader(readyR).ReadString('\n') // EOF once it ended
+	// EOF once it ended; a guard that stalls stops at the rig's deadline.
+	said := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(readyR).ReadString('\n')
+		said <- line
+	}()
+	select {
+	case g.ready = <-said:
+	case <-g.limit:
+		t.Fatal("the guard said nothing at the test's deadline")
+	}
 	return g
 }
 
@@ -285,6 +295,32 @@ func TestCodexRunKilledGuardReachesTheServerBehindAShim(t *testing.T) {
 	// The shim may end with its child before the guard's last kill.
 	if !slices.Equal(got, want) && !slices.Equal(got, append(want, "killed")) {
 		t.Errorf("guard sent %q, want %q, then maybe killed", got, want)
+	}
+}
+
+// A stop that comes just as the socket answers: codex-run names the
+// app-server behind the shim to its guard before it acts, so once only
+// codex-run is killed the guard still reaches that app-server.
+func TestCodexRunStopAtTheFirstAnswerLeavesTheNativeToTheGuard(t *testing.T) {
+	r := newRig(t)
+	r.env = []string{shimEnv + "=1", probeEnv + "=1"}
+	r.start(nil, launchArgs...)
+	server := r.spawned()
+	server.do("listen", filepath.Join(r.daemon, "sock"))
+	r.run.send("fire", readyPoll.String())
+	r.run.await("probed")
+	if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	server.await("signal terminated") // passed on by the shim: its one pass
+	if err := syscall.Kill(r.cmd.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	r.guard.send("fire", secondTerm.String())
+	r.guard.send("fire", stopGrace.String())
+	said := kills(r.guard.rest())
+	if !slices.Contains(said, "terminated native") || !slices.Contains(said, "killed native") {
+		t.Errorf("guard sent %q, want it to reach the app-server behind the shim", said)
 	}
 }
 
