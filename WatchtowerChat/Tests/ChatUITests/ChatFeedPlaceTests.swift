@@ -319,6 +319,40 @@ final class ChatFeedPlaceTests: XCTestCase {
         pages.answer(.loaded)
     }
 
+    /// Fix round 1 F2: a search hit not among the rows yet (its page is on the way) holds the read while the feed waits at
+    /// its end; the host giving the hit up lets it go there.
+    func testAHitStillLoadingHoldsTheRead() throws {
+        let hit = try bench(focus: 30, expecting: .end)
+        try XCTUnwrap(scrollView).contentView.scroll(to: .zero)
+        XCTAssertTrue(hit.feed.holdsRead, "the hit may still take the feed up")
+        _ = hit.feed.change(from: shown(hit, focus: 30), to: shown(hit, to: 30, focus: 30), at: hit.place, isOpening: false)
+        XCTAssertTrue(hit.feed.holdsRead, "on its way to the hit")
+        XCTAssertFalse(hit.feed.ended(.landed))
+        try XCTUnwrap(scrollView).contentView.scroll(to: NSPoint(x: 0, y: 1))
+        try XCTUnwrap(scrollView).contentView.scroll(to: .zero)
+        XCTAssertFalse(hit.feed.holdsRead, "the reader is at the end after the hit")
+
+        let given = try bench(focus: 30, expecting: .end)
+        try XCTUnwrap(scrollView).contentView.scroll(to: .zero)
+        XCTAssertTrue(given.feed.holdsRead)
+        _ = given.feed.change(from: shown(given, focus: 30), to: shown(given), at: given.place, isOpening: false)
+        XCTAssertFalse(given.feed.holdsRead, "the host gave the hit up, and the feed is at its end")
+    }
+
+    /// Fix round 1 F3: the feed covered on its way to the place keeps the read held; its layout at the end while nobody
+    /// sees it is not the reader reaching the end.
+    func testACoveredFeedAtItsEndKeepsTheReadHeld() throws {
+        let bench = try bench()
+        XCTAssertTrue(bench.feed.holdsRead)
+        _ = bench.feed.change(from: shown(bench), to: shown(bench, isInSight: false), at: bench.place, isOpening: false)
+        try XCTUnwrap(scrollView).contentView.scroll(to: .zero)
+        XCTAssertTrue(bench.feed.holdsRead, "nobody saw the end")
+        _ = bench.feed.change(from: shown(bench, isInSight: false), to: shown(bench), at: bench.place, isOpening: false)
+        XCTAssertTrue(bench.feed.holdsRead, "back on its way to the place")
+        bench.feed.reader(.jumped)
+        XCTAssertFalse(bench.feed.holdsRead, "the reader went to the end in sight")
+    }
+
     /// Fix round 1 F6: the deadline that fires at exactly the 3 s ends the loading too: the 3 s are over at their end.
     func testALoadingIsOverAtExactlyTheThreeSeconds() throws {
         let (bench, pages) = try askingAtOnce()

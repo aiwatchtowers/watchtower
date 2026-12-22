@@ -264,6 +264,8 @@ final class ChatFeedPlace {
             // The end stays while the pages load; the rows they bring keep what is shown in place.
             return isFresh ? .end : .asUsual
         case .wait, .stay, nil:
+            // A hit whose page is on its way may still take the feed up (fix round 1 F2).
+            if restore?.isWaitingForFocus == true { holdsRead = true }
             guard isFresh else { return .asUsual }
             landingOn = nil
             return .end
@@ -375,9 +377,10 @@ final class ChatFeedPlace {
         keeper.atEndChanged(isAtEnd)
     }
 
-    /// The reader is at the end, with no landing or page on its way that may still take the feed up.
+    /// The reader is at the end in sight, with no landing, page or search hit on its way that may still take the feed up.
+    /// A covered feed laid out at its end is no reader there (fix round 1 F3).
     private func noteRead() {
-        if holdsRead, isAtEnd, !isRestoring { holdsRead = false }
+        if holdsRead, isAtEnd, keeper.isInSight, !isRestoring, restore?.isWaitingForFocus != true { holdsRead = false }
     }
 
     private func note(_ new: Shown) {

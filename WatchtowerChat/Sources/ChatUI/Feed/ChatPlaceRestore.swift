@@ -82,6 +82,8 @@ struct ChatPlaceRestore {
     }
     /// A page may still take the feed to its place.
     var isOnItsWay: Bool { if case .loading = phase { true } else { false } }
+    /// A search hit is not among the rows yet: its page may still take the feed up.
+    var isWaitingForFocus: Bool { if case .waitingForFocus = phase { true } else { false } }
 
     init(record: ChatReadingPlaceRecord?, openedAt: Date) {
         self.record = record
