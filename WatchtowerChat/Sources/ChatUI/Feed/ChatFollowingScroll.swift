@@ -357,7 +357,10 @@ struct ChatFollowingScroll: View {
         case let .focus(id): handle(.jumpToMessage(id), proxy: proxy)
         case let .place(item, hidden):
             standAtPlace(proxy) {
-                let isLaidOut = box.place.show(item, hidden: hidden) { landingEnded($0, proxy: proxy) }
+                let isLaidOut = box.place.show(
+                    item, hidden: hidden, among: rowNames(shown), bring: { proxy.scrollTo($0, anchor: .bottom) },
+                    onLanding: { landingEnded($0, proxy: proxy) }
+                )
                 if !isLaidOut { proxy.scrollTo(item, anchor: .bottom) }
             }
         case .here: standAtPlace(proxy) {}
@@ -365,6 +368,13 @@ struct ChatFollowingScroll: View {
         // The pager's focus holds the text over a page. The feed held it or went elsewhere, so the focus is done with; kept,
         // it would be a jump at some later change.
         if answer != .asUsual, follow.focusIsPager, loadedFocus != nil { context.onFocusApplied?() }
+    }
+
+    /// The rows a place may be on, oldest first.
+    private func rowNames(_ shown: ChatFeedPlace.Shown) -> [String] {
+        var names = shown.messages.map(\.name)
+        if let live = shown.liveReplyName, !names.contains(live) { names.append(live) }
+        return names
     }
 
     private func standAtPlace(_ proxy: ScrollViewProxy, going go: () -> Void) {

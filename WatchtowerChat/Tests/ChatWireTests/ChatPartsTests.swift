@@ -136,6 +136,37 @@ final class ChatPartsTests: XCTestCase {
     }
 
     /// The Kit's `chat_feed.json`, its `parts` removed when asked (a Mac one version behind).
+    /// The flat text part's payload is built by hand: it is the same value the wire's coders make of `{text, text_cut}`,
+    /// whatever the text holds.
+    func testFlatTextPartIsWhatTheWireCodersMake() throws {
+        struct Wire: Encodable {
+            let text: String
+            let textCut: Bool
+        }
+        let texts = ["Done", "a \"quote\", a back\\slash, a/slash and\ttab\nlines", "émoji 👩‍💻 e\u{301} \u{1FEF}``", "\u{0}x"]
+        for text in texts {
+            for cut in [false, true] {
+                let message = ChatFeed.Message(id: 1, role: "user", text: text, textCut: cut, createdAt: .distantPast)
+                let wire = try ChatWireCoder.makeDecoder().decode(
+                    ChatJSONValue.self, from: ChatWireCoder.makeEncoder().encode(Wire(text: text, textCut: cut))
+                )
+                let part = try XCTUnwrap(message.resolvedParts.first)
+                XCTAssertEqual(part.kind, ChatPartKind.text)
+                XCTAssertEqual(part.payload, wire, text)
+                // String equality is canonical: "e" + U+0301 equals "é". The scalars show a text that was normalised.
+                XCTAssertEqual(scalars(part.payload), scalars(wire), text)
+                XCTAssertEqual(scalars(part.payload), Array(text.unicodeScalars), text)
+                XCTAssertEqual(Array(part.fallback.text.unicodeScalars), Array(text.unicodeScalars), text)
+                XCTAssertEqual(part.fallback.actions, [])
+            }
+        }
+    }
+
+    private func scalars(_ payload: ChatJSONValue?) -> [Unicode.Scalar]? {
+        guard case .object(let object)? = payload, case .string(let text)? = object["text"] else { return nil }
+        return Array(text.unicodeScalars)
+    }
+
     private func feedFixture(strippingParts: Bool) throws -> ChatFeed {
         var data = try Data(contentsOf: ChatWireFixtures.kitFixture("workbench/chat_feed.json"))
         if strippingParts {

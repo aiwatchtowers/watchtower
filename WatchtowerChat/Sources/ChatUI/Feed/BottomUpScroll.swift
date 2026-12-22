@@ -233,8 +233,24 @@ final class BottomUpPlace {
     var onReaderScroll: (() -> Void)?
     /// Also at the newest end the text on screen is held: nobody sees what comes there.
     var holdsAtEnd = false
-    /// The row a jump to a place is going to, and how much of it is to be above the view.
-    private var wanted: (name: String, hidden: CGFloat)?
+    /// The row a jump to a place is going to, how much of it is to be above the view, the rows it is among, oldest
+    /// first (none: not known), and the caller's `scrollTo` for a row the phone's own search did not find (once).
+    private var wanted: (name: String, hidden: CGFloat, rows: [String], bring: ((String) -> Void)?)?
+    #if DEBUG
+    /// How jumps to a row that was not laid out found it, for tests: the phone's seek, the walk from the newest end, the
+    /// caller's `scrollTo` once both missed (`brought`), or the caller's `scrollTo` in the update of `show`.
+    struct Finds: Equatable {
+        var seek = 0
+        var walk = 0
+        var brought = 0
+        var scrolledTo = 0
+    }
+    private(set) var finds = Finds()
+    /// Tests: the seek and the walk find nothing, as when both miss a row that is loaded.
+    static var seekAndWalkMiss = false
+    /// Tests: the landing's first turn finds the feed not ready, as when it gets its size only by the second.
+    static var firstTurnNotReady = false
+    #endif
 
     /// How a jump to a row ended.
     enum Landing {
@@ -769,15 +785,24 @@ final class BottomUpPlace {
 
     /// Puts the top of the view `hidden` points below the row's top, or at its end when the row is shorter, before the
     /// next frame is drawn. A row that is not laid out is brought in by the caller's `scrollTo` in the same update, or
-    /// looked for from the newest end; false then. `onLanding` is told how it ended, unless another jump to a row takes
-    /// its place or the feed leaves (`stopLanding`). A view with no height yet lands as soon as it has one.
+    /// looked for from the newest end; false then. On the iPhone a feed already on screen looks for it itself, near
+    /// where `rows` (oldest first) put it, at the landing's first turn, and true says there is nothing to bring: iOS 26
+    /// lays out every row on the way of a `scrollTo`. Only when that search and the walk from the newest end both miss
+    /// is the row brought by `bring`, the caller's `scrollTo`. `onLanding` is told how it ended, unless another jump to a row
+    /// takes its place or the feed leaves (`stopLanding`). A view with no height yet lands as soon as it has one.
     /// Under the reader's gesture on the Mac nothing moves: the landing yields at its first turn (`land`), also when the
     /// gesture ends before it, and true says there is nothing for the caller to bring.
     @discardableResult
-    func show(_ name: String, hidden: CGFloat, onLanding: ((Landing) -> Void)? = nil) -> Bool {
+    func show(
+        _ name: String,
+        hidden: CGFloat,
+        among rows: [String] = [],
+        bring: ((String) -> Void)? = nil,
+        onLanding: ((Landing) -> Void)? = nil
+    ) -> Bool {
         self.onLanding = nil
         willJump(toEnd: false)
-        wanted = (name, hidden)
+        wanted = (name, hidden, rows, bring)
         self.onLanding = onLanding
         #if os(macOS)
         if readerHoldsFeed {
@@ -787,6 +812,12 @@ final class BottomUpPlace {
         }
         #endif
         goToWanted()
+        #if !os(macOS)
+        if wantedOffset == nil, canLand, rows.contains(name) { return true }
+        #endif
+        #if DEBUG
+        if wantedOffset == nil { finds.scrolledTo += 1 }
+        #endif
         return wantedOffset != nil
     }
 
@@ -886,19 +917,30 @@ final class BottomUpPlace {
         // the iPhone the finger's first move does (`offsetChanged`).
         if readerHoldsFeed || yieldsAtLanding { return yieldToReadersHold() }
         #endif
+        #if DEBUG
+        if !Self.firstTurnNotReady { landOnWanted() }
+        #else
         landOnWanted()
-        after(Self.landsAgain(landing)) { [weak self] in
-            guard let self, jumps == jump else { return }
-            #if os(macOS)
-            if readerHoldsFeed { return yieldToReadersHold() }
-            #endif
-            landOnWanted()
-            guard jumps == jump else { return }
-            guard canLand else { return waitsForSize = true }
-            let hasLanded = wantedOffset != nil
-            endJump()
-            if jumps == jump { endLanding(hasLanded ? .landed : .failed) }
+        #endif
+        after(Self.landsAgain(landing)) { [weak self] in self?.landAgain(jump, settlesBring: true) }
+    }
+
+    /// The landing's later turn: lands once more and tells how it ended. The caller's `scrollTo` issued only at this
+    /// turn (the feed was not ready at the first) gets one more turn of its own to settle before that.
+    private func landAgain(_ jump: Int, settlesBring: Bool) {
+        guard jumps == jump else { return }
+        #if os(macOS)
+        if readerHoldsFeed { return yieldToReadersHold() }
+        #endif
+        let brought = landOnWanted()
+        guard jumps == jump else { return }
+        if brought, settlesBring {
+            return after(Self.landsAgain(landing)) { [weak self] in self?.landAgain(jump, settlesBring: false) }
         }
+        guard canLand else { return waitsForSize = true }
+        let hasLanded = wantedOffset != nil
+        endJump()
+        if jumps == jump { endLanding(hasLanded ? .landed : .failed) }
     }
 
     /// The offset of the wanted place; nil while its row is not laid out.
@@ -919,27 +961,102 @@ final class BottomUpPlace {
     }
 
     /// Ends a jump to a place: in the layouts that brought the row its frame may have been a guess, and SwiftUI did not
-    /// see the moves made inside them.
-    private func landOnWanted() {
-        guard wanted != nil, canLand else { return }
+    /// see the moves made inside them. True: the caller's `scrollTo` was issued, and the row comes in a later layout.
+    @discardableResult
+    private func landOnWanted() -> Bool {
+        guard wanted != nil, canLand else { return false }
         let jump = jumps
-        for step in 0..<Self.walk where wantedOffset == nil && jumps == jump {
+        let wasMissing = wantedOffset == nil
+        #if !os(macOS)
+        seekWanted()
+        #endif
+        #if DEBUG
+        if wasMissing, wantedOffset != nil { finds.seek += 1 }
+        let walks = !Self.seekAndWalkMiss
+        #else
+        let walks = true
+        #endif
+        let seekFound = wantedOffset != nil
+        for step in 0..<Self.walk where walks && wantedOffset == nil && jumps == jump {
             let next = CGFloat(step) * viewHeight
             guard next < contentHeight else { break }
             move(to: next)
             layOut()
         }
+        #if DEBUG
+        if wasMissing, !seekFound, wantedOffset != nil { finds.walk += 1 }
+        #endif
+        #if !os(macOS)
+        // The row is loaded but neither found it: the caller's `scrollTo` brings it, once, and a later turn of the
+        // landing puts it in place.
+        if wantedOffset == nil, jumps == jump, let wanted, wanted.rows.contains(wanted.name), let bring = wanted.bring {
+            self.wanted?.bring = nil
+            #if DEBUG
+            finds.brought += 1
+            #endif
+            bring(wanted.name)
+            return true
+        }
+        #endif
         // The rows around it get their true heights there, which may move it: a few rounds at most.
         for _ in 0..<5 {
-            guard jumps == jump, let target = wantedOffset else { return }
+            guard jumps == jump, let target = wantedOffset else { return false }
             move(to: target + 1)
             layOut()
-            guard jumps == jump, let now = wantedOffset else { return }
+            guard jumps == jump, let now = wantedOffset else { return false }
             move(to: now)
             layOut()
-            if abs(now - target) < 0.5, wantedOffset == offset { return }
+            if abs(now - target) < 0.5, wantedOffset == offset { return false }
+        }
+        return false
+    }
+
+    #if !os(macOS)
+    /// Looks for the wanted row that is not laid out near where its place among the rows puts it, then a view height at
+    /// a time toward it, by the rows that come on screen; what it cannot find is looked for from the newest end.
+    private func seekWanted() {
+        guard wantedOffset == nil, let wanted, let index = wanted.rows.firstIndex(of: wanted.name) else { return }
+        #if DEBUG
+        if Self.seekAndWalkMiss { return }
+        #endif
+        let jump = jumps
+        let order = Dictionary(wanted.rows.enumerated().map { ($1, $0) }) { first, _ in first }
+        // The newest end is at 0: the rows after it are below it.
+        let below = CGFloat(wanted.rows.count - 1 - index) / CGFloat(wanted.rows.count)
+        var next = min(max(0, contentHeight - viewHeight), max(0, contentHeight * below - viewHeight / 2))
+        var lastDirection: CGFloat = 0
+        var reversals = 0
+        for _ in 0..<Self.walk where jumps == jump {
+            move(to: next)
+            layOut()
+            guard jumps == jump, wantedOffset == nil, let offset else { return }
+            let seen = placeNow(at: offset).onScreen.compactMap { $0.name.flatMap { order[$0] } }
+            let direction: CGFloat
+            if seen.isEmpty {
+                // Only rows without a name: the loading row at the oldest end, or cards under the rows at the newest.
+                direction = offset + viewHeight / 2 > contentHeight / 2 ? -1 : 1
+            } else if seen.allSatisfy({ $0 > index }) {
+                // Only rows newer than it: it is further from the newest end.
+                direction = 1
+            } else if seen.allSatisfy({ $0 < index }) {
+                direction = -1
+            } else {
+                return
+            }
+            // Turned back: the heights moved under the steps and it went past the row. Half the step corrects that, twice
+            // at most; after that it would go to and fro, and the walk, or the caller's `scrollTo`, finds it.
+            if lastDirection != 0, direction != lastDirection {
+                reversals += 1
+                if reversals > 2 { return }
+            }
+            lastDirection = direction
+            let step = direction * viewHeight / CGFloat(1 << reversals)
+            // The laid out rows may have changed the content's height.
+            next = min(max(0, contentHeight - viewHeight), max(0, offset + step))
+            if abs(next - offset) < 0.5 { return }
         }
     }
+    #endif
 
     /// The jump to a place is over: from here on the row is held like any other, and what was put off meanwhile is done.
     private func endWanted() {
