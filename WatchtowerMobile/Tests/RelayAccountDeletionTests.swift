@@ -38,8 +38,14 @@ final class FakeDeletionTowers: RelayDeletionTowers {
         for waiter in parked { waiter.resume() }
     }
 
+    /// Macs on a relay route the account read now counts as moving to iCloud: no relay-only Mac, but found by id.
+    var otherRelayMacs: [RelayDeletionMac] = []
+
     func relayOnlyMacs() -> [RelayDeletionMac] { relayMacs }
-    func iCloudMacs() -> [String] { cloudMacs }
+    func split() -> (relayOnly: [RelayDeletionMac], onICloud: [String]) { (relayMacs, cloudMacs) }
+    func macs(relayIDs: [String]) -> [RelayDeletionMac] {
+        (relayMacs + otherRelayMacs).filter { relayIDs.contains($0.relayID) }
+    }
 
     func sendFarewell(_ mac: RelayDeletionMac) async -> Bool {
         if parks {
@@ -62,6 +68,7 @@ final class FakeDeletionTowers: RelayDeletionTowers {
 
     func unlink(_ mac: RelayDeletionMac, freeSlot: Bool) async {
         relayMacs.removeAll { $0 == mac }
+        otherRelayMacs.removeAll { $0 == mac }
         unlinked.append(mac.relayID)
         if freeSlot { freed.append(mac.relayID) }
     }
@@ -162,11 +169,46 @@ final class RelayAccountDeletionTests: XCTestCase {
         XCTAssertTrue(towers.freed.isEmpty, "a deleted account frees its slots itself")
         XCTAssertEqual(towers.lapses, 1)
         let at = try XCTUnwrap(bed.defaults.object(forKey: RelayAccountDeletion.accountDeletedAtKey) as? Date)
-        XCTAssertEqual(towers.lapsedAt, [at], "the moved Macs are stamped with the wipe's time")
+        XCTAssertEqual(towers.lapsedAt, [at], "the moved Macs are stamped with the deletion's time")
         XCTAssertEqual(deletion.accountDeletedAt, at)
         XCTAssertEqual(towers.pendingDrops, 1)
         XCTAssertEqual(towers.linkDrops, 1, "the links still finishing go too")
         XCTAssertEqual(bed.defaults.stringArray(forKey: RelayAccountDeletion.untoldKey), [])
+    }
+
+    /// The deletion's time is the press, not the wipe (F3): a Mac that followed the lapse while the answer was lost
+    /// switched before the wipe, and must still read as moved by the deletion.
+    func testTheDeletionsTimeIsThePress() async throws {
+        bed.fake.crashAfterNext("deleteAccount")
+        let deletion = bed.makeDeletion(towers: towers)
+        await deletion.start()
+        let pressedAt = try XCTUnwrap(try marker?.pressedAt)
+
+        bed.clock.advance(by: .seconds(3_600))
+        bed.fake.restart()
+        await deletion.start()
+        XCTAssertEqual(deletion.state, .deleted(untold: []))
+        XCTAssertEqual(deletion.accountDeletedAt, pressedAt)
+        XCTAssertEqual(towers.lapsedAt, [pressedAt])
+        var lapsed = LinkRecord(
+            hubID: "5D0D1000-0000-4000-8000-000000000008", macName: "Home Mac", scope: .private, ownerName: "",
+            userRecordName: "_owner-acme", nonce: "n", dataShareURL: nil, relayShareURL: nil, deviceID: "device-1",
+            linkedAt: pressedAt.addingTimeInterval(-86_400)
+        )
+        lapsed.switchedBy = TransportFollowerPolicy.lapseReason
+        lapsed.switchedAt = pressedAt.addingTimeInterval(60)
+        XCTAssertTrue(
+            MacsModel.movedByDeletion(lapsed, deletedAt: deletion.accountDeletedAt),
+            "a lapse between the press and the wipe reads as the deletion's"
+        )
+    }
+
+    /// The confirmation splits the Macs on one account read, each in one list (F1).
+    func testConfirmationListsEachMacOnce() async {
+        towers.cloudMacs = ["Home Mac"]
+        let macs = await bed.makeDeletion(towers: towers).confirmationMacs()
+        XCTAssertEqual(macs.unlinked, ["Work Mac", "Studio Mac"])
+        XCTAssertEqual(macs.onICloud, ["Home Mac"])
     }
 
     func testAccountDeletedAnswerWipes() async throws {
@@ -359,6 +401,26 @@ final class RelayAccountDeletionTests: XCTestCase {
         await next.resume()
         XCTAssertEqual(next.state, .refused(unlinked: ["Work Mac"]))
         XCTAssertEqual(towers.unlinked, [work.relayID])
+    }
+
+    /// A told Mac the account read at Refused counts as moving to iCloud (it fails, or reads the owner's) is still
+    /// unlinked and its slot freed (F2): the marker's ids decide, it dropped this phone.
+    func testRefusedUnlinksAToldMacWhateverTheAccountReadsNow() async throws {
+        towers.delivers = [work.relayID]
+        bed.fake.crash()
+        await bed.makeDeletion(towers: towers).start()
+        XCTAssertEqual(try marker?.toldMacs, [work.relayID])
+
+        towers.relayMacs = [studio]
+        towers.otherRelayMacs = [work]
+        bed.fake.restart()
+        bed.fake.failNext("deleteAccount", with: .forbidden)
+        let next = relaunch().makeDeletion(towers: towers)
+        await next.resume()
+        XCTAssertEqual(next.state, .refused(unlinked: ["Work Mac"]))
+        XCTAssertEqual(towers.unlinked, [work.relayID])
+        XCTAssertEqual(towers.freed, [work.relayID])
+        XCTAssertEqual(towers.dropped, [studio.relayID], "the untold Mac's farewell still goes")
     }
 
     /// Refused, then the account turns out deleted after all (a probe at the next launch): the Mac the Refused kept

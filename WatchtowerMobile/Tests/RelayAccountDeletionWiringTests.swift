@@ -207,4 +207,50 @@ final class RelayAccountDeletionWiringTests: XCTestCase {
         XCTAssertEqual(deletion.state, .deleted(untold: ["Work Mac"]))
         XCTAssertNil(try bed.row(), "unlinked, not lapsed")
     }
+
+    // MARK: - W6 fix round 2
+
+    /// An iCloud account that cannot be read at the confirmation leaves the owner-gated Mac behind: it is listed as
+    /// unlinked, never as staying, and in one list only (F1).
+    func testAnUnreadableAccountListsTheOwnerGatedMacAsUnlinked() async throws {
+        let bed = try await Bed.make(self, on: .relay, relayLinkOwner: "_owner-lab")
+        bed.root.wireRelayAccount { FakeSubscriptionStore() }
+        let deletion = try XCTUnwrap(bed.root.env.relayDeletion)
+        bed.access.userRecordNameValue = "_owner-lab"
+        bed.access.status = .noAccount
+
+        let macs = await deletion.confirmationMacs()
+        XCTAssertEqual(macs.unlinked, ["Work Mac"])
+        XCTAssertEqual(macs.onICloud, [])
+    }
+
+    /// The confirmation listed the owner-gated Mac as staying (the owner's account); the phone is on another account
+    /// at the wipe, which unlinks it: Deleted names it, the owner is never left unwarned (F1).
+    func testAMacListedAsStayingButUnlinkedAtTheWipeIsNamed() async throws {
+        let bed = try await Bed.make(self, on: .relay, relayLinkOwner: "_owner-lab")
+        bed.root.wireRelayAccount { FakeSubscriptionStore() }
+        let deletion = try XCTUnwrap(bed.root.env.relayDeletion)
+        bed.access.userRecordNameValue = "_owner-lab"
+        let macs = await deletion.confirmationMacs()
+        XCTAssertEqual(macs.onICloud, ["Work Mac"])
+
+        bed.access.userRecordNameValue = "_owner-other"
+        await deletion.accountWasDeleted()
+        XCTAssertEqual(deletion.state, .deleted(untold: ["Work Mac"]))
+        XCTAssertNil(try bed.row())
+    }
+
+    /// The deletion's move that the follower does not make (the phone's account opens no iCloud route for this Mac)
+    /// writes no deletion stamp: who switched the Mac and when stay as they were (F4).
+    func testADeletionMoveTheFollowerCannotMakeLeavesTheStampAlone() async throws {
+        let bed = try await Bed.make(self, on: .relay, relayLinkOwner: "_owner-lab")
+        let before = try XCTUnwrap(bed.row()).link
+        let session = try XCTUnwrap(bed.root.env.sessions[bed.hubID])
+
+        await session.relaySlotLost(movedByDeletionAt: Date())
+        let after = try XCTUnwrap(bed.row()).link
+        XCTAssertEqual(after.transport, .relay, "the follower left it behind")
+        XCTAssertEqual(after.switchedBy, before.switchedBy)
+        XCTAssertEqual(after.switchedAt, before.switchedAt)
+    }
 }

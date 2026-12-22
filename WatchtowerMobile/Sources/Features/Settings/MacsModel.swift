@@ -187,9 +187,10 @@ enum MacsModel {
     }
 
     /// The link moved for this phone's Relay account deletion (#3349, D4), while that deletion is the last word on the
-    /// account (`accountDeletedAt`, the wipe's time; nil once a later account pays): the wipe's own stamp on a tower it
-    /// moved (`RelayAccountDeletion.deletedReason`), or the Mac's lapse move answering it (at or after the wipe). A lapse
-    /// move before the wipe, on this or another tower, keeps its own reason.
+    /// account (`accountDeletedAt`, the press's time; nil once a later account pays): the wipe's own stamp on a tower it
+    /// moved (`RelayAccountDeletion.deletedReason`), or the Mac's lapse move answering it (at or after the press, F3:
+    /// the Mac may lapse before this phone's wipe). A lapse move before the press, on this or another tower, keeps its
+    /// own reason.
     static func movedByDeletion(_ link: LinkRecord, deletedAt: Date?) -> Bool {
         guard let deletedAt, let by = link.switchedBy else { return false }
         if by == RelayAccountDeletion.deletedReason { return true }

@@ -3,8 +3,7 @@ import os
 
 /// The Macs' side of a relay account deletion, over the link flow and its host (`AppRoot`). A relay-only Mac is a
 /// registry row on a relay route with no iCloud route to go to (`LinkRecord.otherRoute` nil, or an iCloud route only
-/// the owner's Apple ID opens while the phone is on another: `movesToICloud`, the test the follower moves it by), in
-/// any state: one that unlinked this phone itself needs no word and counts as told. A Mac on the relay that also
+/// the owner's Apple ID opens while the phone is on another or on none it can read: `movesToICloud`), in any state: one that unlinked this phone itself needs no word and counts as told. A Mac on the relay that also
 /// has an iCloud route is an iCloud Mac: it is not told, stays linked and lapses to iCloud. The links still being
 /// finished (`LinkStore.promoted`) are not on the list: the wipe drops them (`dropLinksInProgress`).
 @MainActor
@@ -25,33 +24,39 @@ final class RelayDeletionLinks: RelayDeletionTowers {
     }
 
     func relayOnlyMacs() async -> [RelayDeletionMac] {
-        let account = await accountIfAsked()
-        return rows.compactMap { row in
-            guard case .hostedRelay(let mac) = row.link.route, !Self.movesToICloud(row.link, account: account) else {
-                return nil
-            }
-            return RelayDeletionMac(relayID: mac, name: row.link.macName)
-        }
+        await split().relayOnly
     }
 
-    func iCloudMacs() async -> [String] {
+    func split() async -> (relayOnly: [RelayDeletionMac], onICloud: [String]) {
         let account = await accountIfAsked()
-        return rows.compactMap { row in
-            if row.link.route.cloudKitScope != nil { return row.link.macName }
-            return Self.movesToICloud(row.link, account: account) ? row.link.macName : nil
+        var relayOnly: [RelayDeletionMac] = []
+        var onICloud: [String] = []
+        for row in rows {
+            if case .hostedRelay(let mac) = row.link.route, !Self.movesToICloud(row.link, account: account) {
+                relayOnly.append(RelayDeletionMac(relayID: mac, name: row.link.macName))
+            } else {
+                onICloud.append(row.link.macName)
+            }
+        }
+        return (relayOnly, onICloud)
+    }
+
+    func macs(relayIDs: [String]) -> [RelayDeletionMac] {
+        rows.compactMap { row in
+            guard case .hostedRelay(let mac) = row.link.route, relayIDs.contains(mac) else { return nil }
+            return RelayDeletionMac(relayID: mac, name: row.link.macName)
         }
     }
 
     /// Whether a link on the relay goes to iCloud when its relay ends, the test the follower moves it by
     /// (`TransportFollower.ownerAccountDecides`): it has an iCloud route, and a link made over a Relay pairing slot (no
     /// `userRecordName`, a named owner) has it only on the owner's Apple ID. Another account leaves it with no route:
-    /// it is relay-only. An account that cannot be read (`nil`) counts as the owner's, as the follower's later read may
-    /// still find it.
+    /// it is relay-only. An account that cannot be read (`nil`) counts as another one: the follower does not move on
+    /// it, and the owner is warned of more Macs going, never fewer (#3349, F1).
     private static func movesToICloud(_ link: LinkRecord, account: String??) -> Bool {
         guard link.otherRoute != nil else { return false }
-        guard link.userRecordName.isEmpty, !link.ownerName.isEmpty, case .some(.some(let account)) = account else {
-            return true
-        }
+        guard link.userRecordName.isEmpty, !link.ownerName.isEmpty else { return true }
+        guard case .some(.some(let account)) = account else { return false }
         return account == link.ownerName
     }
 
@@ -105,11 +110,11 @@ final class RelayDeletionLinks: RelayDeletionTowers {
 
     func lapseICloudMacs(at: Date) async {
         for target in targets() where target.isOnRelay {
-            target.markMovedByDeletion(at: at)
             await target.lapseRelay()
             // The lapse only asks the Mac to move; the saved route moves now (the slot went with the account), so a
-            // relaunch before the Mac acts opens iCloud, not a relay route that would need a new account (#3349).
-            await target.relaySlotLost()
+            // relaunch before the Mac acts opens iCloud, not a relay route that would need a new account (#3349). The
+            // move's own write names the deletion; a move that does not happen leaves the row as it was (F4).
+            await target.relaySlotLost(movedByDeletionAt: at)
         }
     }
 

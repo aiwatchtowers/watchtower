@@ -61,7 +61,7 @@ final class RelayDeletionLinksTests: XCTestCase {
 
     func testRelayOnlyMacsAreTheRelayRoutes() async {
         let relayOnly = await towers.relayOnlyMacs()
-        let onICloud = await towers.iCloudMacs()
+        let onICloud = await towers.split().onICloud
         XCTAssertEqual(relayOnly, [workMac])
         XCTAssertEqual(onICloud, ["Studio Mac"])
     }
@@ -75,7 +75,7 @@ final class RelayDeletionLinksTests: XCTestCase {
         host.seed(upgraded)
 
         let relayOnly = await towers.relayOnlyMacs()
-        let onICloud = await towers.iCloudMacs()
+        let onICloud = await towers.split().onICloud
         XCTAssertEqual(relayOnly, [workMac], "the relay-only Mac still gets its farewell")
         XCTAssertEqual(onICloud, ["Studio Mac", "Home Mac"])
     }
@@ -205,7 +205,7 @@ final class RelayDeletionLinksTests: XCTestCase {
         XCTAssertTrue(host.slotRemovals.isEmpty)
     }
 
-    /// Each Mac on the relay is stamped as the deletion's move at the wipe's time, before it is asked and moved.
+    /// Each Mac on the relay is asked, then moved by a move stamped with the deletion's time; nothing else stamps it.
     func testLapseICloudMacsAsksOnlyTheOnesOnRelay() async throws {
         let onRelay = FakeLapseTarget(isOnRelay: true)
         let onICloud = FakeLapseTarget(isOnRelay: false)
@@ -213,17 +213,34 @@ final class RelayDeletionLinksTests: XCTestCase {
         let at = clock.now()
         await towers.lapseICloudMacs(at: at)
         XCTAssertEqual(targets.map(\.lapses), [1, 0])
-        let mark = try XCTUnwrap(onRelay.marks.first)
-        XCTAssertEqual(onRelay.marks.count, 1)
-        XCTAssertEqual(mark.at, at)
-        XCTAssertEqual(mark.lapses, 0, "stamped before the lapse")
-        XCTAssertEqual(mark.slotLosses, 0, "and before the move")
-        XCTAssertTrue(onICloud.marks.isEmpty)
+        let move = try XCTUnwrap(onRelay.deletionMoves.first)
+        XCTAssertEqual(onRelay.deletionMoves.count, 1)
+        XCTAssertEqual(move.at, at)
+        XCTAssertEqual(move.lapses, 1, "moved after the lapse asked the Mac")
+        XCTAssertEqual(targets.map(\.slotLosses), [0, 0], "no unstamped move")
+        XCTAssertTrue(onICloud.deletionMoves.isEmpty)
+    }
+
+    /// The marker's told Macs are found by id whatever their iCloud route reads now (F2): one the account read now
+    /// counts as moving is still the told one.
+    func testMacsByRelayIDFindAToldMacOnAnyAccount() async {
+        let upgradedHub = "3C1F0000-0000-4000-8000-000000000005"
+        let homeID = RelayTestMac(seed: 12).deviceID
+        var upgraded = record(upgradedHub, name: "Home Mac")
+        upgraded.setRelay(mac: homeID)
+        host.seed(upgraded)
+
+        XCTAssertEqual(
+            towers.macs(relayIDs: [homeID, mac.deviceID]),
+            [workMac, RelayDeletionMac(relayID: homeID, name: "Home Mac")]
+        )
+        XCTAssertEqual(towers.macs(relayIDs: ["unknown"]), [])
     }
 
     /// A Mac on the relay whose iCloud route only the owner's Apple ID opens (paired over a Relay slot), with the phone
     /// on another account, has no iCloud to go to: the follower leaves it behind (`ownerAccountDecides`), so the deletion
-    /// lists it as unlinked and the wipe unlinks it. On the owner's account, or with an unreadable account, it moves.
+    /// lists it as unlinked and the wipe unlinks it. On the owner's account it moves; an unreadable account counts as
+    /// another, in one list only (F1: warn more, never less).
     func testAMacOnlyTheOwnersAccountOpensIsRelayOnlyOnAnotherAccount() async {
         let slotHub = "3C1F0000-0000-4000-8000-000000000006"
         let slotMac = RelayTestMac(seed: 13)
@@ -236,18 +253,19 @@ final class RelayDeletionLinksTests: XCTestCase {
         let lab = RelayDeletionMac(relayID: slotMac.deviceID, name: "Lab Mac")
 
         var relayOnly = await towers.relayOnlyMacs()
-        var onICloud = await towers.iCloudMacs()
+        var onICloud = await towers.split().onICloud
         XCTAssertEqual(relayOnly, [workMac, lab])
         XCTAssertEqual(onICloud, ["Studio Mac"])
 
         access.userRecordNameValue = "_owner-lab"
         relayOnly = await towers.relayOnlyMacs()
-        onICloud = await towers.iCloudMacs()
+        onICloud = await towers.split().onICloud
         XCTAssertEqual(relayOnly, [workMac], "the owner's account follows it to iCloud")
         XCTAssertEqual(onICloud, ["Studio Mac", "Lab Mac"])
 
         access.status = .noAccount
-        relayOnly = await towers.relayOnlyMacs()
-        XCTAssertEqual(relayOnly, [workMac], "an unreadable account decides nothing: it lapses")
+        let unread = await towers.split()
+        XCTAssertEqual(unread.relayOnly, [workMac, lab], "an unreadable account leaves it behind: it is unlinked")
+        XCTAssertEqual(unread.onICloud, ["Studio Mac"], "and never listed as staying too")
     }
 }

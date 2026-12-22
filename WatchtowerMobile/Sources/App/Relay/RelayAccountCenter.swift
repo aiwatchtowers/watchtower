@@ -17,23 +17,16 @@ protocol RelayLapseTarget: AnyObject {
     /// Every answered account read, before anything else acts on it (relay client Phase 5, Task 17): a link the relay
     /// refuses clears its term's mark or sets its cause by what the read shows.
     @MainActor func relayAccountAnswered(paying: Bool, macs: [String]) async
-    /// The relay account deletion's wipe moves this Mac off the relay (#3349): its link on the row takes
-    /// `RelayAccountDeletion.deletedReason` and `at` as who switched it and when, before the move, which keeps them (a
-    /// lost slot's move names nobody). A link not on the relay is left alone.
-    @MainActor func markMovedByDeletion(at: Date)
+    /// The relay account deletion's wipe (#3349): `relaySlotLost`, and the move to iCloud it makes takes
+    /// `RelayAccountDeletion.deletedReason` and `at` as who switched it and when, in the same registry write. No move,
+    /// no stamp: the row keeps its history (F4).
+    @MainActor func relaySlotLost(movedByDeletionAt at: Date) async
 }
 
 extension HubSession: RelayLapseTarget {
     var isOnRelay: Bool {
         if case .hostedRelay = route { return true }
         return false
-    }
-
-    func markMovedByDeletion(at: Date) {
-        guard var link = linkOnRow?(), link.transport == .relay else { return }
-        link.switchedBy = RelayAccountDeletion.deletedReason
-        link.switchedAt = at
-        _ = writeLinkOnRow?(link)
     }
 }
 
