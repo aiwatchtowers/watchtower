@@ -322,6 +322,10 @@ func TestProj18_HoldersThatAreNeverStopped(t *testing.T) {
 		{"the beta app", RefusalWatchtower, func(_ *fixture, p *Proc) {
 			p.Exe = "/Applications/Watchtower Beta.app/Contents/MacOS/WatchtowerDesktop"
 		}},
+		{"the app, its executable unseen", RefusalWatchtower, func(_ *fixture, p *Proc) {
+			p.Exe, p.Name = "", "/Applications/Watchtower Beta.app/Contents/MacOS/WatchtowerDesktop"
+		}},
+		{"the app, only its bare name seen", RefusalWatchtower, func(_ *fixture, p *Proc) { p.Exe, p.Name = "", "WatchtowerDesktop" }},
 		{"the CLI on its own", RefusalWatchtower, func(_ *fixture, p *Proc) { p.Exe = "/usr/local/bin/watchtower" }},
 		{"the CLI, its executable unseen", RefusalWatchtower, func(_ *fixture, p *Proc) { p.Exe, p.Name = "", "watchtower" }},
 		{"the CLI under a program that is no holder", RefusalWatchtower, func(f *fixture, p *Proc) {
@@ -461,6 +465,72 @@ func TestProj18_HolderOfTwoWorktrees(t *testing.T) {
 		// The worktree it holds now stays as well, so its other holder does.
 		wantRefused(t, f.holder(1001), RefusalWorktreeKept, "server (pid 1000)")
 	}
+}
+
+// A claude that started a session host: the host is its child and works in
+// its folder, and a signal to the host would end every session in it.
+func TestProj18_HostOfAnotherWorkspaceIsNotStoppable(t *testing.T) {
+	f, root := holderFixture(t)
+	f.addSession(SessionActivity{ID: 8, WorkbenchID: testWorkbench, Title: "U"})
+	f.env[1500], f.env[1501] = env("7"), env("7")
+	f.procs.list = []Proc{hproc(1500, 1, "/opt/bin/claude", root), hproc(1501, 1500, "/usr/local/bin/watchtower", root),
+		hproc(1502, 1501, "/opt/bin/claude", "/"), hproc(1503, 1501, "/opt/bin/claude", "/")}
+	f.runs = []sessionhost.HostRun{{Pid: 1502, Row: testSession, Scope: "other"}}
+	wantRefused(t, f.holder(1500), RefusalOtherWorkspace, "")
+	wantRefused(t, f.holder(1501), RefusalOtherWorkspace, "")
+
+	// With an unfinished session here below it too, the rows name that one.
+	f.runs = append(f.runs, sessionhost.HostRun{Pid: 1503, Row: 8, Scope: testScope})
+	for _, pid := range []int{1500, 1501} {
+		h := f.holder(pid)
+		wantRefused(t, h, RefusalSessionUnfinished, "")
+		if h.SessionID != 8 || h.SessionTitle != "U" {
+			t.Errorf("row = %+v, want it to name the unfinished session", h)
+		}
+	}
+}
+
+// The guard of an unfinished session covers every worktree a holder is in,
+// whatever keeps that worktree, and only the innermost one.
+func TestProj18_GuardOfEveryWorktreeAHolderIsIn(t *testing.T) {
+	setup := func(t *testing.T) (f *fixture, built, works string) {
+		f, built = holderFixture(t)
+		works = f.ownWorktree(otherWT)
+		f.addSession(SessionActivity{ID: 8, WorkbenchID: testWorkbench, Title: "U", AgentCwd: filepath.Join(built, "sub"),
+			ReportedAt: time.Now().Add(-72 * time.Hour)})
+		return f, built, works
+	}
+	t.Run("kept for uncommitted changes", func(t *testing.T) {
+		f, built, works := setup(t)
+		writeFile(t, filepath.Join(built, "new.txt"), "x\n")
+		f.procs.list = []Proc{hproc(1599, 1, "/opt/bin/term", "/"), hproc(1600, 1599, built+"/bin/server", works)}
+		wantRefused(t, f.holder(1600), RefusalWorktreeKept, "session “U”")
+	})
+	t.Run("an orphan of it", func(t *testing.T) {
+		f, built, works := setup(t)
+		f.procs.list = []Proc{hproc(1600, 1, built+"/bin/server", works)}
+		wantRefused(t, f.holder(1600), RefusalWorktreeKept, "session “U”")
+	})
+	t.Run("the main checkout", func(t *testing.T) {
+		f := newFixture(t)
+		f.env = map[int]envAnswer{}
+		inside := filepath.Join(".claude", "worktrees", "wt")
+		gitIn(t, f.repo, "worktree", "add", "-q", "-b", "feature/in", inside)
+		root := filepath.Join(f.repo, inside)
+		gitIn(t, root, "push", "-q", "-u", "origin", "feature/in")
+		f.record(root, "feature/in")
+		f.store.activity = []SessionActivity{{ID: 8, WorkbenchID: testWorkbench, Title: "U", AgentCwd: f.repo}}
+		f.procs.list = []Proc{hproc(1600, 1, "/opt/bin/node", root)}
+		wantStoppable(t, f.holder(1600), 0, "", "")
+
+		// Built in the main checkout: does not count.
+		f.procs.list[0].Exe = f.repo + "/bin/server"
+		wantStoppable(t, f.holder(1600), 0, "", "")
+
+		// Built in the worktree and working in the main checkout: does.
+		f.procs.list = []Proc{hproc(1599, 1, "/opt/bin/term", "/"), hproc(1600, 1599, root+"/bin/server", f.repo)}
+		wantRefused(t, f.holder(1600), RefusalWorktreeKept, "session “U”")
+	})
 }
 
 func TestHolderRowsGroupPrograms(t *testing.T) {

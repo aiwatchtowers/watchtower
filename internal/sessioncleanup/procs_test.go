@@ -486,6 +486,12 @@ func TestParseProcArgs(t *testing.T) {
 	buf := func(argc uint32, rest string) []byte {
 		return append(binary.NativeEndian.AppendUint32(nil, argc), rest...)
 	}
+	// path is the executable path as the kernel writes it: padded to 8 bytes.
+	path := func(p string) string {
+		p += "\x00"
+		return p + strings.Repeat("\x00", (8-len(p)%8)%8)
+	}
+	opt, sleep := path("/opt/x"), path("/bin/sleep")
 	const name = sessionstart.SessionRowEnv
 	for _, c := range []struct {
 		label string
@@ -493,21 +499,26 @@ func TestParseProcArgs(t *testing.T) {
 		want  EnvSession
 		fails bool
 	}{
-		{"the variable", buf(2, "/opt/x\x00\x00\x00x\x00arg\x00A=1\x00"+name+"=7\x00\x00ptr=\x00"), EnvSession{Value: "7"}, false},
-		{"another variable", buf(1, "/opt/x\x00x\x00A=1\x00"+name+"_OLD=7\x00"), EnvSession{}, false},
-		{"the variable as an argument", buf(2, "/opt/x\x00x\x00"+name+"=7\x00A=1\x00"), EnvSession{}, false},
-		{"an empty argument", buf(3, "/opt/x\x00x\x00\x00y\x00"+name+"=7\x00"), EnvSession{Value: "7"}, false},
-		{"set twice: the first counts, as getenv reads it", buf(1, "/opt/x\x00x\x00"+name+"=7\x00"+name+"=8\x00"), EnvSession{Value: "7"}, false},
-		{"set and empty", buf(1, "/opt/x\x00x\x00"+name+"=\x00"), EnvSession{}, false},
-		{"no environment", buf(2, "/bin/sleep\x00\x00\x00/bin/sleep\x0020\x00"), EnvSession{Hidden: true}, false},
-		{"no environment, padded", buf(1, "/bin/sleep\x00/bin/sleep\x00\x00\x00"), EnvSession{Hidden: true}, false},
+		{"the variable", buf(2, opt+"x\x00arg\x00A=1\x00"+name+"=7\x00\x00ptr=\x00"), EnvSession{Value: "7"}, false},
+		{"another variable", buf(1, opt+"x\x00A=1\x00"+name+"_OLD=7\x00"), EnvSession{}, false},
+		{"the variable as an argument", buf(2, opt+"x\x00"+name+"=7\x00A=1\x00"), EnvSession{}, true},
+		{"an empty first argument", buf(1, opt+"\x00"+name+"=7\x00"), EnvSession{}, true},
+		{"an empty first argument, then another variable", buf(1, opt+"\x00A=1\x00"+name+"=7\x00"), EnvSession{}, true},
+		{"an empty first argument after a path that needs no padding", buf(1, path("/opt/xy")+"\x00A=1\x00"+name+"=7\x00"), EnvSession{}, true},
+		{"a path that needs no padding", buf(1, path("/opt/xy")+"x\x00"+name+"=7\x00"), EnvSession{Value: "7"}, false},
+		{"less padding than the kernel writes", buf(1, "/bin/sleep\x00x\x00"+name+"=7\x00"), EnvSession{}, true},
+		{"an empty argument", buf(3, opt+"x\x00\x00y\x00"+name+"=7\x00"), EnvSession{Value: "7"}, false},
+		{"set twice: the first counts, as getenv reads it", buf(1, opt+"x\x00"+name+"=7\x00"+name+"=8\x00"), EnvSession{Value: "7"}, false},
+		{"set and empty", buf(1, opt+"x\x00"+name+"=\x00"), EnvSession{}, false},
+		{"no environment", buf(2, sleep+"/bin/sleep\x0020\x00"), EnvSession{Hidden: true}, false},
+		{"no environment, padded", buf(1, sleep+"/bin/sleep\x00\x00\x00"), EnvSession{Hidden: true}, false},
 		{"empty", nil, EnvSession{}, true},
 		{"shorter than argc", []byte{1, 0}, EnvSession{}, true},
-		{"no argument", buf(0, "/opt/x\x00"), EnvSession{}, true},
+		{"no argument", buf(0, opt), EnvSession{}, true},
 		{"cut in the path", buf(1, "/opt/x"), EnvSession{}, true},
-		{"cut before an argument", buf(3, "/opt/x\x00x\x00arg\x00"), EnvSession{}, true},
-		{"cut in an argument", buf(2, "/opt/x\x00x\x00ar"), EnvSession{}, true},
-		{"cut in the environment", buf(1, "/opt/x\x00x\x00A=1\x00"+name+"=1"), EnvSession{}, true},
+		{"cut before an argument", buf(3, opt+"x\x00arg\x00"), EnvSession{}, true},
+		{"cut in an argument", buf(2, opt+"x\x00ar"), EnvSession{}, true},
+		{"cut in the environment", buf(1, opt+"x\x00A=1\x00"+name+"=1"), EnvSession{}, true},
 	} {
 		got, err := parseProcArgs(c.buf)
 		if got != c.want || (err != nil) != c.fails {

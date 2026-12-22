@@ -110,16 +110,12 @@ type procOwner struct {
 	leftover          bool
 }
 
-func (o procOwner) unfinished() bool { return o.refusal == RefusalSessionUnfinished }
-
 // heldTree is a worktree kept by a process.
 type heldTree struct {
 	b *builder
 	w worktree
 	// inside are the pids of its blockers and of the orphans in it.
 	inside map[int]bool
-	// guard is an unfinished session whose agent works inside, "" = none.
-	guard string
 }
 
 // holderProc is one process that keeps a worktree.
@@ -141,7 +137,9 @@ type holderScan struct {
 	workbench int64
 	envs      map[int]envRead
 	trees     []heldTree
-	holders   []*holderProc // in pid order
+	listed    []worktree        // every worktree of the parts, kept or not
+	guards    map[string]string // root -> the unfinished session whose agent works in it
+	holders   []*holderProc     // in pid order
 	holderOf  map[int]*holderProc
 	owners    map[int]procOwner
 }
@@ -178,8 +176,10 @@ func holdersOf(ctx context.Context, d Deps, parts []*builder) (*holderSet, error
 	}
 	s := newHolderScan(d.SessionOf, parts[0], runs)
 	for _, b := range parts {
+		s.listed = append(s.listed, b.repo.worktrees...)
 		s.collect(b)
 	}
+	s.guardWorktrees()
 	s.placeHolders()
 	s.refuseByOwner(parts[0].self)
 	s.spread()
@@ -216,7 +216,7 @@ func (s *holderScan) collect(b *builder) {
 			continue
 		}
 		orphans, blockers := OrphansIn(s.procs, []string{w.Root}, b.self)
-		tree := heldTree{b: b, w: w, inside: map[int]bool{}, guard: s.unfinishedSessionIn(w.Root)}
+		tree := heldTree{b: b, w: w, inside: map[int]bool{}}
 		for _, p := range slices.Concat(orphans, blockers) {
 			tree.inside[p.PID] = true
 		}
@@ -248,21 +248,34 @@ func (s *holderScan) placeHolders() {
 // sessionOver: nothing of the session is kept any more.
 func sessionOver(a SessionActivity) bool { return a.Finished || a.DeleteRequested }
 
-// unfinishedSessionIn names the unfinished session whose agent works in
-// root. Unlike W6 it does not ask how long ago it reported: it guards what a
-// signal would end, not what a cleanup would remove.
-func (s *holderScan) unfinishedSessionIn(root string) string {
+// guardWorktrees names, per worktree, the unfinished session whose agent
+// works in it. Unlike W6 it does not ask how long ago the session reported:
+// it guards what a signal would end, not what a cleanup would remove.
+func (s *holderScan) guardWorktrees() {
+	s.guards = map[string]string{}
 	for _, id := range slices.Sorted(maps.Keys(s.activity)) {
 		a := s.activity[id]
-		if a.AgentCwd == "" || sessionOver(a) || !pathWithin(a.AgentCwd, root) {
+		root := s.innermost(a.AgentCwd).Root
+		if root == "" || sessionOver(a) || s.guards[root] != "" {
 			continue
 		}
+		s.guards[root] = "session “" + a.Title + "”"
 		if a.Title == "" {
-			return fmt.Sprintf("session %d", id)
+			s.guards[root] = fmt.Sprintf("session %d", id)
 		}
-		return "session “" + a.Title + "”"
 	}
-	return ""
+}
+
+// innermost is the deepest listed worktree path is in, zero = none. Linked
+// worktrees often lie inside the main checkout, so a path is in several.
+func (s *holderScan) innermost(path string) worktree {
+	var best worktree
+	for _, w := range s.listed {
+		if path != "" && pathWithin(path, w.Root) && len(w.Root) > len(best.Root) {
+			best = w
+		}
+	}
+	return best
 }
 
 // line is p and its ancestors, without pid 1. whole is false when it does
@@ -354,7 +367,7 @@ func (s *holderScan) sessionOwner(id int64) procOwner {
 }
 
 // refuseByOwner sets each holder's own refusal: what it is first, then whose
-// it is, then an unfinished session among what it started.
+// it is, then whose what it started is.
 func (s *holderScan) refuseByOwner(self int) {
 	cleanup := map[int]bool{self: true}
 	if p, ok := s.byPID[self]; ok {
@@ -369,21 +382,31 @@ func (s *holderScan) refuseByOwner(self int) {
 			h.refusal = RefusalOtherUser
 		case h.Cwd == "":
 			h.refusal = RefusalUnknownFolder
-		case watchtowerApp(h.Exe) || cleanup[h.PID]:
+		case partOfApp(h.Proc) || cleanup[h.PID]:
 			h.refusal = RefusalWatchtower
 		default:
 			h.refusal = h.owner.refusal
 		}
 	}
+	// An unfinished session goes first: its row can name it.
+	s.refuseAbove(RefusalSessionUnfinished, func(h *holderProc, owner procOwner) { h.owner = owner })
+	s.refuseAbove(RefusalOtherWorkspace, func(*holderProc, procOwner) {})
+}
+
+// refuseAbove refuses every holder that started, at any depth, a process
+// whose owner is refused by code: a signal to the holder (a session host, or
+// the agent that started one) would end that process too.
+func (s *holderScan) refuseAbove(code string, mark func(h *holderProc, owner procOwner)) {
 	for _, p := range s.procs {
 		owner := s.owners[p.PID]
-		if !owner.unfinished() {
+		if owner.refusal != code {
 			continue
 		}
 		line, _ := s.line(p)
 		for _, a := range line {
 			if h := s.holderOf[a.PID]; h != nil && h.refusal == "" {
-				h.refusal, h.owner = RefusalSessionUnfinished, owner
+				h.refusal = code
+				mark(h, owner)
 			}
 		}
 	}
@@ -422,12 +445,23 @@ func (s *holderScan) keptBy(h *holderProc) string {
 			return fmt.Sprintf("%s (pid %d)", holderName(o.Proc), o.PID)
 		}
 	}
-	for _, t := range h.trees {
-		if s.trees[t].guard != "" {
-			return s.trees[t].guard
-		}
+	if by := s.guards[s.innermost(h.Cwd).Root]; by != "" {
+		return by
+	}
+	// A program built in the main checkout is not of a session there.
+	if built := s.innermost(h.Exe); !built.Main {
+		return s.guards[built.Root]
 	}
 	return ""
+}
+
+// partOfApp: p runs from a Watchtower*.app bundle; by its name when its
+// executable is not known.
+func partOfApp(p Proc) bool {
+	if p.Exe != "" {
+		return watchtowerApp(p.Exe)
+	}
+	return watchtowerApp(p.Name) || strings.HasPrefix(procLabel(p), "Watchtower")
 }
 
 // holderName is procLabel, but claude for Claude Code's own install, whose
