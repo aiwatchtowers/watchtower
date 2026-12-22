@@ -174,19 +174,24 @@ type DraftTarget struct {
 // widening and dry-run it in memory with the draft bounds, writing nothing
 // (AUTO-12). Unlike the chat tool it dry-runs an indexed unconfirmed recipe
 // too: the D16 refusal guards the chat path only, and the CLI refuses
-// under every agent marker before it gets here (AUTO-06).
-func EvaluateDraft(ctx context.Context, d Deps, text string, target DraftTarget) (*DraftResult, error) {
+// under every agent marker before it gets here (AUTO-06). input is the
+// start form's values for the dry run (the CLI's --input; nil = the form's
+// defaults): values the draft's form refuses are the call's error, before
+// any model call.
+func EvaluateDraft(ctx context.Context, d Deps, text string, target DraftTarget, input json.RawMessage) (*DraftResult, error) {
 	a := draftArgs{RecipeText: text, Slug: target.Slug, WorkbenchID: target.WorkbenchID, BuiltinID: target.BuiltinID}
-	return evaluate(ctx, d, a, evalOptions{allowUnconfirmed: true})
+	return evaluate(ctx, d, a, evalOptions{allowUnconfirmed: true, input: input})
 }
 
 // evalOptions tunes evaluate: the chat conversation whose read budget the
-// dry run spends (READ-01; 0 = none) and whether a draft equal to an indexed
-// unconfirmed recipe may be dry-run. The zero value refuses it (D16, the
-// chat path); only the owner's preview, EvaluateDraft, allows it.
+// dry run spends (READ-01; 0 = none), whether a draft equal to an indexed
+// unconfirmed recipe may be dry-run — the zero value refuses it (D16, the
+// chat path); only the owner's preview, EvaluateDraft, allows it — and the
+// dry run's start-form values (nil = the defaults).
 type evalOptions struct {
 	conversation     int64
 	allowUnconfirmed bool
+	input            json.RawMessage
 }
 
 // draft runs evaluate and, on the editor surface, caches its result — or its
@@ -246,6 +251,13 @@ func evaluate(ctx context.Context, d Deps, a draftArgs, opts evalOptions) (*Draf
 		res.Errors = append(res.Errors, err.Error())
 		return res, nil
 	}
+	switch {
+	case opts.input == nil:
+	case scope.BuiltinID == "" && r.Trigger.Kind == automations.TriggerSync: // a watch (custom_tracks slot)
+		return nil, errors.New(automations.MsgWatchTakesNoInput)
+	case len(r.Inputs) == 0:
+		return nil, noStartForm(r.Name)
+	}
 	res.OK = true
 	res.Manifest = manifestOf(r, m, a.Slug)
 	if res.Widening, err = draftWidening(d.DB, scope, a.Slug, res.Manifest.Permissions); err != nil {
@@ -268,7 +280,13 @@ func evaluate(ctx context.Context, d Deps, a draftArgs, opts evalOptions) (*Draf
 		}
 		b.Primitives = withReadPrimitives(b.Primitives, d.DB) // a dry run calls the read primitives
 	}
-	rep, err := automations.DryRunInMemory(ctx, b, r, automations.DryRunOptions{Budget: draftBudget(r.Budget), ConversationID: opts.conversation})
+	rep, err := automations.DryRunInMemory(ctx, b, r, automations.DryRunOptions{
+		Budget: draftBudget(r.Budget), ConversationID: opts.conversation, Input: opts.input,
+	})
+	var inputErr *automations.InputError
+	if errors.As(err, &inputErr) {
+		return nil, inputErr // the values the form refuses, worded as `automations run` words them
+	}
 	if err != nil {
 		return nil, fmt.Errorf("draft_automation: %w", err)
 	}
@@ -276,6 +294,15 @@ func evaluate(ctx context.Context, d Deps, a draftArgs, opts evalOptions) (*Draf
 		return nil, err
 	}
 	return res, nil
+}
+
+// noStartForm refuses start-form values for a draft without a form, worded
+// as `automations run` refuses them ("<Name> has no start form").
+func noStartForm(name string) error {
+	if name == "" {
+		name = "this automation"
+	}
+	return fmt.Errorf("%s has no start form", name)
 }
 
 // draftBudget bounds a draft's dry run by the recipe's budget and

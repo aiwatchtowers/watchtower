@@ -413,7 +413,7 @@ func IndexRow(slug, path string, data []byte, contentHash string, scope Scope) (
 	a.Name, a.TriggerKind, a.TriggerSpec, a.MissedPolicy = r.Name, string(r.Trigger.Kind), spec, string(r.Missed)
 	a.Concurrency, a.BudgetTokens, a.BudgetMinutes = r.Concurrency, r.Budget.Tokens, r.Budget.Minutes
 	a.PauseTimeoutHours, a.PermissionsJSON, a.OutputsJSON = r.PauseTimeoutHours, string(perms), string(outs)
-	a.ApprovalHash = ApprovalHash(r)
+	a.ApprovalHash, a.InputsJSON = ApprovalHash(r), InputsJSON(r.Inputs)
 	return a, nil
 }
 
@@ -468,7 +468,7 @@ func withParseErrorDefaults(a db.Automation, msg string) db.Automation {
 	a.ParseError = msg
 	a.TriggerSpec, a.MissedPolicy = "{}", string(MissedRunOnce)
 	a.Concurrency, a.BudgetTokens, a.BudgetMinutes = DefaultConcurrency, DefaultBudgetTokens, DefaultBudgetMinutes
-	a.PauseTimeoutHours, a.PermissionsJSON, a.OutputsJSON = DefaultPauseTimeoutHours, "[]", "[]"
+	a.PauseTimeoutHours, a.PermissionsJSON, a.OutputsJSON, a.InputsJSON = DefaultPauseTimeoutHours, "[]", "[]", "[]"
 	return a
 }
 
@@ -542,14 +542,14 @@ type indexFields struct {
 	Path, Name, TriggerKind, TriggerSpec, MissedPolicy     string
 	Concurrency, BudgetTokens, BudgetMinutes, PauseTimeout int
 	PermissionsJSON, OutputsJSON, RecipeText, ContentHash  string
-	ApprovalHash, ParseError                               string
+	ApprovalHash, ParseError, InputsJSON                   string
 }
 
 func fieldsOf(a db.Automation) indexFields {
 	return indexFields{
 		a.Slug, a.Scope, a.ProjectID, a.Path, a.Name, a.TriggerKind, a.TriggerSpec, a.MissedPolicy,
 		a.Concurrency, a.BudgetTokens, a.BudgetMinutes, a.PauseTimeoutHours,
-		a.PermissionsJSON, a.OutputsJSON, a.RecipeText, a.ContentHash, a.ApprovalHash, a.ParseError,
+		a.PermissionsJSON, a.OutputsJSON, a.RecipeText, a.ContentHash, a.ApprovalHash, a.ParseError, a.InputsJSON,
 	}
 }
 
