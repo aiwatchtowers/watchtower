@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -37,11 +38,14 @@ const (
 	muteEnv  = "CODEXRUN_TEST_GUARD_MUTE" // a guard that never says ready
 	shimEnv  = "CODEXRUN_TEST_SHIM"       // the app-server behind npm's old shim
 	probeEnv = "CODEXRUN_TEST_PROBE"      // codex-run holds at its first answer from the socket
+	dialEnv  = "CODEXRUN_TEST_DIAL"       // a process that dials this socket and holds it until stdin ends
 )
 
 func TestMain(m *testing.M) {
 	ctl := os.Getenv(ctlEnv)
 	switch {
+	case os.Getenv(dialEnv) != "":
+		os.Exit(dialHelper(os.Getenv(dialEnv)))
 	case ctl == "":
 		os.Exit(m.Run())
 	case len(os.Args) > 1 && os.Args[1] == "run":
@@ -53,6 +57,18 @@ func TestMain(m *testing.M) {
 	default:
 		stubMain(ctl)
 	}
+}
+
+// dialHelper connects to the unix socket path and holds the connection
+// until its stdin ends.
+func dialHelper(path string) int {
+	c, err := net.Dial("unix", path) //nolint:gosec // the test's own socket
+	if err != nil {
+		return 2
+	}
+	defer func() { _ = c.Close() }()
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	return 0
 }
 
 type hello struct {

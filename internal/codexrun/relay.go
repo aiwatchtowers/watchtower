@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/coder/websocket"
@@ -38,6 +39,11 @@ const (
 	// again; each failure in a row doubles it, up to relayRetryMax.
 	relayRetry    = 250 * time.Millisecond
 	relayRetryMax = 5 * time.Second
+	// relayAcceptRetry is the first pause after a later connection could
+	// not be accepted for a passing cause (too many open files); each such
+	// failure in a row doubles it, up to relayAcceptRetryMax.
+	relayAcceptRetry    = 5 * time.Millisecond
+	relayAcceptRetryMax = time.Second
 )
 
 // ErrRefused marks a registration the host refused for good (its answer is a
@@ -64,7 +70,7 @@ type RelayOptions struct {
 	// pasted. "" for none.
 	Native string
 	// After is the clock, a seam for tests; nil is time.After. Each thread
-	// request asks it for one Hold.
+	// request asks it for one Hold, and each failed accept for one pause.
 	After func(time.Duration) <-chan time.Time
 	// Hold, Retry and RetryMax replace relayHold, relayRetry and
 	// relayRetryMax when not zero.
@@ -117,6 +123,7 @@ type Relay struct {
 	pending map[pendingKey]uint64 // the screen's newest thread request → its number
 	last    uint64                // the number of the screen's newest thread request
 	lastOn  uint64                // the screen connection it came on
+	gone    map[uint64]bool       // later screen connections seen ending: their replies register nothing
 	// The mailbox: the newest registration not sent yet, with the number of
 	// the request it follows and its revision.
 	want    string
@@ -129,10 +136,13 @@ type Relay struct {
 	// is closed and replaced at each.
 	acked uint64
 	taken chan struct{}
-	// unknown: a request went out before its registration was taken; it
-	// ends with a taken registration of a request at least as new.
+	// unknown: a request went out before its registration was taken, or
+	// the screen connection of the newest request ended; it ends once the
+	// host takes the registration of the revision newest then, or a newer
+	// one. Revisions, not request numbers: a registration of the same
+	// request that the host takes late (a thread the screen left) is older.
 	unknown    bool
-	unknownGen uint64
+	unknownRev uint64
 	closed     bool
 
 	drained chan struct{} // closed once the registering goroutine returned
@@ -175,6 +185,7 @@ func NewRelay(ln net.Listener, server string, o RelayOptions) *Relay {
 		done:    make(chan struct{}),
 		broken:  make(chan struct{}),
 		pending: map[pendingKey]uint64{},
+		gone:    map[uint64]bool{},
 		wake:    make(chan struct{}, 1),
 		taken:   make(chan struct{}),
 		drained: make(chan struct{}),
@@ -273,12 +284,23 @@ func (r *Relay) serve() error {
 // until ln closes; one from any other process is closed at once.
 func (r *Relay) acceptLater(ctx context.Context, pid int, later *sync.WaitGroup, accepting chan struct{}) {
 	defer close(accepting)
+	var pause time.Duration
 	for {
 		c, err := r.ln.Accept()
 		if err != nil {
-			_ = r.ln.Close() // closed already, or broken: nothing more is accepted
-			return
+			if !acceptAgain(err) {
+				_ = r.ln.Close() // closed already, or broken: nothing more is accepted
+				return
+			}
+			pause = min(max(2*pause, relayAcceptRetry), relayAcceptRetryMax)
+			select {
+			case <-ctx.Done():
+				return // serve closes ln
+			case <-r.o.After(pause):
+			}
+			continue
 		}
+		pause = 0
 		if r.o.peer(c) != pid {
 			_ = c.Close()
 			continue
@@ -290,6 +312,18 @@ func (r *Relay) acceptLater(ctx context.Context, pid int, later *sync.WaitGroup,
 			_ = r.serveConn(c, sc) // its end ends only it
 		}()
 	}
+}
+
+// acceptAgain tells whether a failed Accept may work later: the process or
+// the system ran out of descriptors or memory for a moment, or the screen
+// gave up the connection before it was taken.
+func acceptAgain(err error) bool {
+	for _, e := range []syscall.Errno{syscall.EMFILE, syscall.ENFILE, syscall.ENOBUFS, syscall.ENOMEM, syscall.ECONNABORTED, syscall.EINTR} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
 }
 
 // newConn numbers a screen connection.
@@ -396,6 +430,9 @@ func (r *Relay) relay(sc screenConn, w http.ResponseWriter, req *http.Request) e
 	go func() { ends <- r.pump(sc, down, up, true) }()
 	go func() { ends <- r.pump(sc, up, down, false) }()
 	err = <-ends
+	if !sc.first {
+		r.ending(sc.id)
+	}
 	switch {
 	case sc.first:
 		if err != nil {
@@ -406,11 +443,24 @@ func (r *Relay) relay(sc screenConn, w http.ResponseWriter, req *http.Request) e
 		r.abort(err) // a held line could reach a thread no screen shows
 	}
 	_, _ = up.CloseNow(), down.CloseNow()
-	<-ends
+	// The other side can end with a stuck Native too: a request held while
+	// the app-server ended this connection.
+	if err2 := <-ends; errors.Is(err2, errNativeStuck) {
+		r.abort(err2)
+		if err == nil {
+			err = err2
+		}
+	}
 	if !sc.first {
 		if sc.ctx.Err() == nil {
-			r.left(sc.id)
+			if lerr := r.left(sc.id); lerr != nil {
+				r.abort(lerr)
+				if err == nil {
+					err = lerr
+				}
+			}
 		}
+		r.forget(sc.id)
 		if r.o.laterEnds != nil {
 			r.o.laterEnds(sc.id)
 		}
@@ -445,6 +495,9 @@ func (r *Relay) pump(sc screenConn, from, to *websocket.Conn, fromScreen bool) e
 		typ, msg, err := from.Read(sc.ctx)
 		if err != nil {
 			if fromScreen {
+				if !sc.first {
+					r.ending(sc.id) // a reply after this registers nothing
+				}
 				return nil
 			}
 			return fmt.Errorf("the app-server's connection ended: %w", err)
@@ -508,10 +561,28 @@ type pendingKey struct {
 	id   string
 }
 
-// left notes the end of a later screen connection: if the screen's newest
-// thread request came on it, no screen shows the thread it asked for, so the
-// empty thread is registered.
-func (r *Relay) left(conn uint64) {
+// ending marks a later screen connection as ending: a reply read on it from
+// now on registers nothing, as no screen may show its thread.
+func (r *Relay) ending(conn uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.gone[conn] = true
+}
+
+// forget drops the mark of a later screen connection that ended.
+func (r *Relay) forget(conn uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.gone, conn)
+}
+
+// left notes the end of a later screen connection. If the screen's newest
+// thread request came on it, answered or not, no screen connection that
+// asked for that thread is left, so the thread the screen shows is not
+// known: the empty thread is registered, and the route is unknown (Native
+// gone) until the host takes it, since meanwhile it may hold the thread
+// that connection asked for. An error is a Native that could not be removed.
+func (r *Relay) left(conn uint64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for k := range r.pending {
@@ -519,9 +590,11 @@ func (r *Relay) left(conn uint64) {
 			delete(r.pending, k)
 		}
 	}
-	if r.last != 0 && r.lastOn == conn {
-		r.put("", r.last)
+	if r.last == 0 || r.lastOn != conn {
+		return nil
 	}
+	r.put("", r.last)
+	return r.setUnknown()
 }
 
 // hold returns once the host took a registration of request gen or a newer
@@ -538,7 +611,7 @@ func (r *Relay) hold(ctx context.Context, gen uint64) error {
 			return nil
 		}
 		if r.unknown { // lines are pasted already: no wait for this one
-			err := r.setUnknown(gen)
+			err := r.setUnknown()
 			r.mu.Unlock()
 			return err
 		}
@@ -552,7 +625,7 @@ func (r *Relay) hold(ctx context.Context, gen uint64) error {
 			r.mu.Lock()
 			var err error
 			if r.acked < gen {
-				err = r.setUnknown(gen)
+				err = r.setUnknown()
 			}
 			r.mu.Unlock()
 			return err
@@ -596,7 +669,7 @@ func (r *Relay) reply(conn uint64, msg []byte) {
 	defer r.mu.Unlock()
 	n, ok := r.pending[pendingKey{conn, key}]
 	delete(r.pending, pendingKey{conn, key})
-	if !ok || n != r.last || failed {
+	if !ok || n != r.last || failed || r.gone[conn] {
 		return
 	}
 	r.put(m.Result.Thread.ID, n)
@@ -653,20 +726,21 @@ func (r *Relay) again(v registration) {
 	}
 }
 
-// refused records that the host refused the registration of request gen for
-// good: the route is unknown until a registration of gen or a newer one is
-// taken, and a request held for it goes on.
-func (r *Relay) refused(gen uint64) error {
+// refused records that the host refused a registration for good: the route
+// is unknown until a newer registration is taken, and a request held for it
+// goes on.
+func (r *Relay) refused() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	err := r.setUnknown(gen)
+	err := r.setUnknown()
 	close(r.taken) // wakes hold, which finds the route unknown
 	r.taken = make(chan struct{})
 	return err
 }
 
-// ack records that the host took the registration of request gen.
-func (r *Relay) ack(gen uint64) {
+// ack records that the host took the registration of request gen, of
+// revision rev.
+func (r *Relay) ack(gen, rev uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if gen > r.acked {
@@ -674,7 +748,7 @@ func (r *Relay) ack(gen uint64) {
 		close(r.taken)
 		r.taken = make(chan struct{})
 	}
-	if r.unknown && gen >= r.unknownGen {
+	if r.unknown && rev >= r.unknownRev {
 		r.unknown = false
 		if r.o.Native != "" && !r.closed {
 			_ = os.Symlink(r.server, r.o.Native)
@@ -682,10 +756,10 @@ func (r *Relay) ack(gen uint64) {
 	}
 }
 
-// setUnknown removes Native until a registration of request gen or a newer
-// one is taken; r.mu held. An error is a Native still there.
-func (r *Relay) setUnknown(gen uint64) error {
-	r.unknown, r.unknownGen = true, max(r.unknownGen, gen)
+// setUnknown removes Native until the host takes the newest registration
+// given so far or a newer one; r.mu held. An error is a Native still there.
+func (r *Relay) setUnknown() error {
+	r.unknown, r.unknownRev = true, r.rev
 	if r.o.Native == "" {
 		return nil
 	}
@@ -725,13 +799,13 @@ func (r *Relay) drain() {
 		switch {
 		case err == nil:
 			pause = r.o.Retry
-			r.ack(v.gen)
+			r.ack(v.gen, v.rev)
 			if r.o.Taken != nil {
 				r.o.Taken(v.thread)
 			}
 			continue
 		case errors.Is(err, ErrRefused):
-			if err := r.refused(v.gen); err != nil {
+			if err := r.refused(); err != nil {
 				r.abort(err)
 				return
 			}

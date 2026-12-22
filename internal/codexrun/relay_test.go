@@ -25,11 +25,24 @@ import (
 type fakeAppServer struct {
 	path  string
 	conns chan *websocket.Conn
+	mu    sync.Mutex
+	gone  map[*websocket.Conn]chan struct{}
+}
+
+// drop ends the app-server's side of connection c and its handler.
+func (s *fakeAppServer) drop(c *websocket.Conn) {
+	_ = c.CloseNow()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if g, ok := s.gone[c]; ok {
+		close(g)
+		delete(s.gone, c)
+	}
 }
 
 func newFakeAppServer(t *testing.T, dir string) *fakeAppServer {
 	t.Helper()
-	s := &fakeAppServer{path: filepath.Join(dir, "s"), conns: make(chan *websocket.Conn, 4)}
+	s := &fakeAppServer{path: filepath.Join(dir, "s"), conns: make(chan *websocket.Conn, 4), gone: map[*websocket.Conn]chan struct{}{}}
 	ln, err := net.Listen("unix", s.path)
 	if err != nil {
 		t.Fatal(err)
@@ -41,8 +54,15 @@ func newFakeAppServer(t *testing.T, dir string) *fakeAppServer {
 			return
 		}
 		c.SetReadLimit(-1)
+		gone := make(chan struct{})
+		s.mu.Lock()
+		s.gone[c] = gone
+		s.mu.Unlock()
 		s.conns <- c
-		<-stop
+		select {
+		case <-stop:
+		case <-gone:
+		}
 	})}
 	served := make(chan struct{})
 	go func() {
@@ -69,7 +89,18 @@ type relayRig struct {
 	clock  *relayClock
 }
 
+// rigScreenPid is the process every screen connection of a rig comes from
+// unless an option says otherwise: the real lookup is darwin's only.
+const rigScreenPid = 4242
+
 func newRelayRig(t *testing.T, opts ...func(*RelayOptions)) *relayRig {
+	t.Helper()
+	return newRelayRigOn(t, nil, opts...)
+}
+
+// newRelayRigOn is newRelayRig whose relay listens through wrap(ln), when
+// wrap is not nil.
+func newRelayRigOn(t *testing.T, wrap func(net.Listener) net.Listener, opts ...func(*RelayOptions)) *relayRig {
 	t.Helper()
 	dir := shortDir(t)
 	r := &relayRig{t: t, limit: deadline(t), server: newFakeAppServer(t, dir), path: filepath.Join(dir, "r"),
@@ -81,9 +112,13 @@ func newRelayRig(t *testing.T, opts ...func(*RelayOptions)) *relayRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := RelayOptions{Register: r.rec.register, Native: r.native, After: r.clock.after}
+	o := RelayOptions{Register: r.rec.register, Native: r.native, After: r.clock.after,
+		peer: func(net.Conn) int { return rigScreenPid }}
 	for _, f := range opts {
 		f(&o)
+	}
+	if wrap != nil {
+		ln = wrap(ln)
 	}
 	r.relay = NewRelay(ln, r.server.path, o)
 	t.Cleanup(r.relay.Close)
