@@ -465,6 +465,43 @@ final class WorkbenchesViewModelStopAndCleanUpTests: XCTestCase {
         XCTAssertTrue(marked, "the next launch cleans it up")
     }
 
+    /// The quit's first step (`commitPendingDeletesForQuit`) stops the queue
+    /// before the applies are stopped: a cleanup still waiting for its slot
+    /// must not start in between, only to be ended part-way.
+    func testQuitsFirstStepStartsNoWaitingStop() async throws {
+        let (vm, streamer) = makeVM(then: [.success(CleanupFixture.applied)])
+        let row = try await markedRow(vm)
+        let (center, workbenchID) = try await confirmedBehindTheSlot(vm, row, streamer)
+        vm.quitDeleteTimeout = { _, _ in }
+
+        await vm.commitPendingDeletesForQuit()
+        center.releaseSlot(workbenchID: workbenchID)
+        await vm.autoCleanupIdle()
+
+        XCTAssertEqual(streamer.applies.runs.count, 1, "nothing is spawned once the queue stopped")
+        let marked = try await isMarked(row.id)
+        XCTAssertTrue(marked, "the next launch cleans it up")
+    }
+
+    /// The same when the quit's first step comes during the last check.
+    func testQuitsFirstStepDuringTheLastCheckStartsNothing() async throws {
+        let (vm, streamer) = makeVM(then: [.success(CleanupFixture.applied)])
+        let row = try await markedRow(vm)
+        let (center, workbenchID) = try await confirmedBehindTheSlot(vm, row, streamer)
+        let (reading, answer) = holdMarkRead(vm)
+        vm.quitDeleteTimeout = { _, _ in }
+
+        center.releaseSlot(workbenchID: workbenchID)
+        await reading.until(1)
+        await vm.commitPendingDeletesForQuit()
+        answer.hit()
+        await vm.autoCleanupIdle()
+
+        XCTAssertEqual(streamer.applies.runs.count, 1, "nothing is spawned once the queue stopped")
+        let marked = try await isMarked(row.id)
+        XCTAssertTrue(marked, "the next launch cleans it up")
+    }
+
     /// The mark reads from now on: `reading` counts them, each waits for `answer`.
     private func holdMarkRead(_ vm: WorkbenchesViewModel) -> (reading: CallSignal, answer: CallSignal) {
         let (reading, answer) = (gate(), gate())
