@@ -358,3 +358,25 @@ extension BrowserCommands {
         sleep = { try await time.sleep(until: $0) }
     }
 }
+
+/// The clock of `arrive`'s quiet second, a quarter of a second later at each look: a
+/// second in which the end of a key may still come passes without a wait on the Mac's
+/// clock.
+@MainActor
+final class BrowserKeyTime {
+    private(set) var looks = 0
+    private var time = ContinuousClock.now
+
+    func look() -> ContinuousClock.Instant {
+        looks += 1
+        time += .milliseconds(250)
+        return time
+    }
+}
+
+extension BrowserCommands {
+    /// Typing's quiet second goes by `time`.
+    func use(_ time: BrowserKeyTime) {
+        keyClock = { MainActor.assumeIsolated { time.look() } }
+    }
+}

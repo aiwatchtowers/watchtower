@@ -780,20 +780,6 @@ final class BrowserCommands: BrowserCommandHandler {
         }
     }
 
-    /// The first characters go one by one: a field that hands the keyboard on does it
-    /// there. Then a few at a time, or a long text would not end in time.
-    private static let (single, atOnce) = (32, 16)
-
-    /// The next keys to send before the page is asked. Enter and Tab are the ones that
-    /// move the keyboard or the page, so nothing follows them unseen, and the last key
-    /// goes alone: it may send a form that must be right by then. `alone` while the page
-    /// holds a frame the agent's script cannot enter: each key is checked before it goes.
-    private static func next(_ keys: [BrowserInput.Key], from start: Int, alone: Bool) -> ArraySlice<BrowserInput.Key> {
-        guard !alone, start >= single, start < keys.count - 1 else { return keys[start...start] }
-        let part = keys[start..<min(start + atOnce, keys.count - 1)]
-        return part.firstIndex { ["\r", "\t"].contains($0.characters) }.map { part[...$0] } ?? part
-    }
-
     /// A key counts as typed only when the page saw it reach the element; the next
     /// ones are sent after that, while the element has the keyboard and its page stays.
     /// What the element makes of them is the page's matter. The last key may move the
@@ -812,15 +798,13 @@ final class BrowserCommands: BrowserCommandHandler {
                 } while run.boundary.mayLeave
                 guard state["target"] as? String == "ok" else { throw Self.foreign(sent: true) }
                 guard state["focused"] as? Bool == true, typing.isThere(run) else { throw typing.sent == 0 ? Self.keyless : Self.gone }
-                // Checked at the start of each part: a frame that comes meanwhile makes the next ones single.
-                let part = Self.next(keys, from: typing.sent, alone: state["frames"] as? Bool != false)
-                for key in part {
-                    try ready(run, page)
-                    try BrowserInput.press(key, in: run.instance)
-                    (typing.sent, typing.isOpen) = (typing.sent + 1, true)
-                    run.instance.acted = typing.acted
-                }
-                try await arrive(part.count, isLast: typing.sent == keys.count, ref, &typing, run)
+                // Focus is checked before every key: the text may be a secret, and a page
+                // may give the keyboard to a frame of another site after any key.
+                try ready(run, page)
+                try BrowserInput.press(keys[typing.sent], in: run.instance)
+                (typing.sent, typing.isOpen) = (typing.sent + 1, true)
+                run.instance.acted = typing.acted
+                try await arrive(1, isLast: typing.sent == keys.count, ref, &typing, run)
             }
         } catch {
             // Anything but a refusal of the command's own is a page that left.
@@ -860,7 +844,8 @@ final class BrowserCommands: BrowserCommandHandler {
                 typing.isOpen = taken < count
                 let isRight = taken >= count && (isLast || answer["focused"] as? Bool == true)
                 // The end of a last key that moved the keyboard into a frame the script
-                // cannot enter goes there, where no one hears it.
+                // cannot enter goes there: the agent's script does not hear it, the
+                // frame's page may (one keyup, no default action).
                 let isEndUnheard = isLast && answer["target"] as? String != "ok"
                 if isRight, over >= count || !typing.waitsForEnd || isEndUnheard { return }
                 if last != [taken, over] {

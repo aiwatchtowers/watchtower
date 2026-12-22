@@ -152,6 +152,42 @@ final class BrowserCommandFrameTests: XCTestCase {
         }
     }
 
+    /// A sandboxed frame of another site has an opaque origin, "null" among the inner
+    /// frame's ancestors: it is no host of the grant, and the granted frame in it is
+    /// not read (N1).
+    func testGrantedFrameInsideASandboxedForeignOneIsNotRead() async throws {
+        let browser = try await fixture(window: false)
+        browser.proxy.serve("frames.allowed.example.com/inner", .html("""
+            <p>INNER SECRET</p><button>Inner button</button><script>onload = () => fetch('/inner-loaded')</script>
+            """))
+        browser.proxy.serve(Self.captcha + "/outer", .html(#"<iframe src="http://frames.allowed.example.com/inner"></iframe>"#))
+        try await browser.open(html: """
+            <p>Outer text</p><iframe sandbox="allow-scripts" src="http://captcha.example.net/outer"></iframe>
+            """)
+        await eventually("the inner frame has loaded") { browser.proxy.contacted("frames.allowed.example.com/inner-loaded") }
+        for mode in ["outline", "text"] {
+            let text = try await browser.read(mode)
+            XCTAssertTrue(text.contains(Self.foreignLine), "\(mode): \(text)")
+            XCTAssertFalse(text.contains("INNER SECRET"), "\(mode): \(text)")
+            XCTAssertFalse(text.contains("Inner button"), "\(mode): \(text)")
+        }
+    }
+
+    /// A sandboxed frame of a granted address has an opaque origin too: its host is
+    /// the host of its address, and it is read (N1).
+    func testSandboxedFrameOfAGrantedAddressIsRead() async throws {
+        let browser = try await fixture(window: false)
+        browser.proxy.serve("frames.allowed.example.com/inner", .html("""
+            <p>Inner text</p><script>onload = () => fetch('/inner-loaded')</script>
+            """))
+        try await browser.open(html: """
+            <p>Outer text</p><iframe sandbox="allow-scripts" src="http://frames.allowed.example.com/inner"></iframe>
+            """)
+        await eventually("the inner frame has loaded") { browser.proxy.contacted("frames.allowed.example.com/inner-loaded") }
+        let text = try await browser.read("text")
+        XCTAssertTrue(text.contains("[frame: frames.allowed.example.com]\nInner text"), text)
+    }
+
     // MARK: - Acts
 
     func testClickIntoAForeignFrameRefused() async throws {
@@ -182,8 +218,8 @@ final class BrowserCommandFrameTests: XCTestCase {
         try await assertNothingHeard(browser)
     }
 
-    /// Past the first keys a text goes a few at a time, but not while the page holds a
-    /// frame the agent cannot enter: there each key is checked before it is sent (F1).
+    /// Each key of a long text is checked before it is sent, so one the page hands to a
+    /// frame the agent cannot enter is the last to go (F1).
     func testLongTextNearAForeignFrameIsCheckedKeyByKey() async throws {
         let browser = try await fixture()
         try await opened(browser, """
@@ -194,6 +230,37 @@ final class BrowserCommandFrameTests: XCTestCase {
         assertRefused(try await browser.act("o1", "type", text), notRun: false)
         let late = try await browser.text("late.value")
         XCTAssertEqual(late, String(text.prefix(40)))
+        try await assertNothingHeard(browser)
+    }
+
+    /// Focus is checked before every key: a frame of another site that the page puts
+    /// in and gives the keyboard in the middle of a long text, where nothing was
+    /// before, gets no key, the Enter and the Tab after it included (spec §4).
+    func testFrameMountedInTheMiddleOfALongTextGetsNoKey() async throws {
+        let browser = try await fixture()
+        serveForeign(browser)
+        // After the 36th key the page puts the frame in and gives it the keyboard once
+        // it has loaded; each key meanwhile holds the page a while, so it does load.
+        try await browser.open(html: """
+            <input id=late onkeyup="if (this.value.length === 36 && !window.c) put()"
+              onkeydown="if (window.c) { const end = performance.now() + 40; while (performance.now() < end) {} }">
+            <script>
+            function put() {
+              const frame = document.createElement('iframe');
+              frame.id = 'c';
+              frame.onload = () => frame.focus();
+              frame.src = 'http://captcha.example.net/c';
+              document.body.append(frame);
+            }
+            </script>
+            """)
+        _ = try await browser.read()
+        let text = String(repeating: "abcdefghij", count: 4) + "klmnopqrs\ntuvw\txyz"
+        assertRefused(try await browser.act("o1", "type", text), notRun: false)
+        await eventually("the frame has loaded") { browser.proxy.contacted(Self.captcha + "/loaded") }
+        let late = try await browser.text("late.value")
+        XCTAssertTrue(text.hasPrefix(late) && late.count >= 36, late)
+        XCTAssertFalse(late.contains("\n"), late)
         try await assertNothingHeard(browser)
     }
 
@@ -246,7 +313,8 @@ final class BrowserCommandFrameTests: XCTestCase {
             <input id=f onkeydown="if (event.key === 'Tab') { event.preventDefault(); c.focus() }">\(Self.frame())
             """)
         _ = try await browser.read()
-        // The end of that key goes to the frame, where no one hears it: nothing to wait for.
+        // The end of that key goes to the frame, where the agent's script does not hear
+        // it (the frame's page may): nothing to wait for. The frame hears no key press.
         var waits = 0
         browser.host.commands.waitedInVain = { waits += 1 }
         let answer = try await browser.act("o1", "type", "ab\t")

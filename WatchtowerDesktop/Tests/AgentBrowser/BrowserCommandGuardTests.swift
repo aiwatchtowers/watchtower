@@ -643,20 +643,14 @@ final class BrowserCommandGuardTests: XCTestCase {
         browser.host.commands.budget = Self.noHurry
         var waits = 0
         browser.host.commands.waitedInVain = { waits += 1 }
-        // Each look at the time is a quarter of a second later: a second in which the
-        // end of a key may still come passes without a wait on the Mac's clock.
-        var (time, looks) = (ContinuousClock.now, 0)
-        browser.host.commands.keyClock = {
-            looks += 1
-            time += .milliseconds(250)
-            return time
-        }
+        let time = BrowserKeyTime()
+        browser.host.commands.use(time)
         let answer = try await browser.act("o1", "type", text)
         // Read at once: a success means that no key is still on its way.
         let value = try await browser.text("document.querySelector('input').value")
         XCTAssertNil(answer.error, answer.line)
         XCTAssertEqual(value, text)
-        XCTAssertGreaterThan(looks, 0, "the typing never looked at the key clock")
+        XCTAssertGreaterThan(time.looks, 0, "the typing never looked at the key clock")
         XCTAssertLessThanOrEqual(waits, 1, "the typing waited for keys that had come")
     }
 
@@ -664,7 +658,10 @@ final class BrowserCommandGuardTests: XCTestCase {
         let text = String(repeating: "pear ", count: 12)
         for length in [30, 60] {
             let browser = try await opened("<input aria-label=One oninput=\"if (value.length === 20) two.focus()\"><input id=two aria-label=Two>")
+            let time = BrowserKeyTime()
+            browser.host.commands.use(time)
             let answer = try await browser.act("o1", "type", String(text.prefix(length)))
+            XCTAssertGreaterThan(time.looks, 0, "the typing never looked at the key clock")
             XCTAssertEqual(answer.error?.code, .failed, answer.line)
             XCTAssertTrue(answer.error?.message.contains("20 of \(length)") ?? false, answer.line)
             let two = try await browser.text("two.value")
@@ -831,8 +828,11 @@ final class BrowserCommandGuardTests: XCTestCase {
         _ = try await browser.read()
         let inner = try await browser.act("o2", "type", "some words")
         XCTAssertNil(inner.error, inner.line)
-        // The keys go in 50 parts. One that waits in vain costs a second: one may, not each.
+        // Each key is a part of its own. One that waits in vain costs a quiet second, on
+        // the key clock here: one may, not each.
         browser.host.commands.budget = Self.noHurry
+        let time = BrowserKeyTime()
+        browser.host.commands.use(time)
         var (events, waits) = (0, 0)
         browser.host.commands.waitedInVain = { waits += 1 }
         let text = String(repeating: "pear ", count: 60)
@@ -842,6 +842,7 @@ final class BrowserCommandGuardTests: XCTestCase {
         XCTAssertNil(answer.error, answer.line)
         XCTAssertEqual(events, 1 + text.count, "the click and each key")
         XCTAssertLessThanOrEqual(waits, 1, "the typing waited for keys that had come")
+        XCTAssertGreaterThan(time.looks, 0, "the typing never looked at the key clock")
         let frames = try await browser.text("document.querySelectorAll('iframe').length")
         XCTAssertEqual(frames, "0", "the frame went while the text was typed")
         let value = try await browser.text("document.querySelector('input').value")

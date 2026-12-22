@@ -35,8 +35,15 @@ const hostOf = address => {
   try { return new URL(address, get(document, 'baseURI')).hostname.replace(/\.$/, ''); } catch { return ''; }
 };
 const isGranted = host => grantedDomains.some(domain => host === domain || host.endsWith('.' + domain));
-// An empty or srcdoc frame has the origin of the page that made it.
-const ownHost = hostOf(self.origin);
+// The host of an origin, read with no base: an opaque one ("null", of a sandboxed
+// frame) is no host, where a base would make it the document's own.
+const originHost = origin => {
+  if (origin === 'null') return '';
+  try { return new URL(origin).hostname.replace(/\.$/, ''); } catch { return ''; }
+};
+// An empty or srcdoc frame has the origin of the page that made it. A sandboxed one
+// has an opaque origin: its host is that of its own address, and none in srcdoc.
+const ownHost = self.origin === 'null' ? originHost(location.origin) : originHost(self.origin);
 if (!isGranted(ownHost)) return;
 
 // This world may see closed shadow roots, and then WebKit's own ones of fields and
@@ -432,9 +439,9 @@ const parts = (mode, ref, hide) => {
 const isInGrant = () => {
   const origins = location.ancestorOrigins;
   if (!origins) return false;
-  // Spelled as the page's own host is: one trailing dot off.
+  // Spelled as the page's own host is, one trailing dot off; an opaque one is none.
   return [...origins].every(origin => {
-    const host = hostOf(origin);
+    const host = originHost(origin);
     return host !== '' && isGranted(host);
   });
 };
@@ -772,8 +779,7 @@ const listen = (element, fresh) => {
 };
 
 // How it went with the last keys, and where the next would go: a page may hand the
-// keyboard to a frame after any key. `isNext` starts a new record for those to come,
-// and tells whether the page holds a frame this world cannot enter.
+// keyboard to a frame after any key. `isNext` starts a new record for those to come.
 const keys = (ref, isNext) => {
   const element = resolve(ref);
   if (isNext) {
@@ -781,8 +787,7 @@ const keys = (ref, isNext) => {
     listen(element, { taken: 0, over: 0 });
   }
   const target = keyTarget();
-  const answer = { ...record, target, focused: target === 'ok' && !!element && hasKeyboard(element) };
-  return isNext ? { ...answer, frames: holdsShut() } : answer;
+  return { ...record, target, focused: target === 'ok' && !!element && hasKeyboard(element) };
 };
 
 // What is typed goes behind what is there.
@@ -907,8 +912,6 @@ const hideGroups = [
 ];
 const declarations = style => hideGroups.map(group =>
   group.map(name => [call(style, 'getPropertyValue', name), call(style, 'getPropertyPriority', name)]));
-// The same, each group as one text to compare.
-const declared = style => declarations(style).map(group => JSON.stringify(group));
 let hidden = [];
 let hiddenIn = [];
 let hiddenDepth = 0;
@@ -945,7 +948,7 @@ const hideShut = depth => {
     const style = get(element, 'style');
     const old = declarations(style);
     for (const [name, value] of hideRules) call(style, 'setProperty', name, value, 'important');
-    hidden.push({ element, before, old, ours: declared(style), set: call(element, 'getAttribute', 'style') });
+    hidden.push({ element, before, old, ours: declarations(style), set: call(element, 'getAttribute', 'style') });
     isHeld = isHeld && getComputedStyle(element).visibility === 'hidden';
   }
   isTouched = false;
@@ -969,14 +972,25 @@ const sameFrames = () => {
 };
 
 // Puts each group of declarations the hiding wrote back as it was, through the
-// style object, which a page's policy on style attributes does not govern. Only a
-// group that still holds what the hiding set, unless `all`: whatever the page wrote
-// stays.
+// style object, which a page's policy on style attributes does not govern. A group
+// that still holds what the hiding set goes back whole (so does every one with
+// `all`), a shorthand given through a variable too. In one the page wrote a part of,
+// each longhand that still holds the hiding's goes back alone: whatever the page
+// wrote stays.
 const putBack = (element, old, ours, all) => {
   const style = get(element, 'style');
-  const now = declared(style);
+  const now = declarations(style);
+  const same = (one, other) => JSON.stringify(one) === JSON.stringify(other);
   hideGroups.forEach((group, index) => {
-    if (!all && now[index] !== ours[index]) return;
+    if (!all && !same(now[index], ours[index])) {
+      group.forEach((name, at) => {
+        if (at === 0 || !same(now[index][at], ours[index][at])) return;
+        const [was, important] = old[index][at];
+        if (was) call(style, 'setProperty', name, was, important);
+        else call(style, 'removeProperty', name);
+      });
+      return;
+    }
     const [[value, priority], ...longhands] = old[index];
     if (value) return call(style, 'setProperty', group[0], value, priority);
     call(style, 'removeProperty', group[0]);
