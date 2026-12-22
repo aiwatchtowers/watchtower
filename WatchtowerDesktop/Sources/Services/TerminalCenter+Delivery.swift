@@ -20,7 +20,20 @@ extension TerminalCenter {
         /// answer in time) before it said what it did: the line may be in
         /// the prompt, submitted or not. The pane asks for Return.
         case mayBeTyped
+        /// A line that may go through the run's own channel (`allowNative`)
+        /// that the channel did not confirm, or whose delivery broke after
+        /// the request went out: it may have reached the session. Never
+        /// sent again, never "typed", no paste hint (P25).
+        case unknown
         case noSession
+    }
+
+    /// The session's host may send a line through the run's own channel
+    /// (`native_line`): a native line then takes `SessionLineDelivery`'s
+    /// guard of its own, beside the paste's.
+    func nativeLine(_ sessionID: Int64) -> Bool {
+        guard states[sessionID] == .running, let process = processes[sessionID] else { return false }
+        return process.hostDelivers && process.nativeLine
     }
 
     /// "Hand to Claude Code" (spec 2026-10-02 §9.5) and every line the app
@@ -51,6 +64,8 @@ extension TerminalCenter {
         delay: Duration? = nil,
         holdIfPromptText: Bool = false,
         copyingWithoutPaste: Bool = true,
+        allowNative: Bool = false,
+        conversation: String = "",
         refresh: @escaping @MainActor () async -> Bool = { true },
         submitIf canSubmit: @escaping @MainActor () -> Bool
     ) async -> HandoffDelivery {
@@ -66,17 +81,20 @@ extension TerminalCenter {
                                      keepingFormatCharacters: keepingFormatCharacters, delay: delay,
                                      refresh: refresh, submitIf: canSubmit)
         }
+        let native = allowNative && process.nativeLine
         var line = SessionDeliverLine(
             id: "mac-\(UUID().uuidString)", text: text, keepLineBreaks: keepingLineBreaks,
-            keepFormat: keepingFormatCharacters, settle: delay, submitIf: false, holdIfPromptText: holdIfPromptText
+            keepFormat: keepingFormatCharacters, settle: delay, submitIf: false, holdIfPromptText: holdIfPromptText,
+            allowNative: native, conversation: native ? conversation : ""
         )
         let id = line.id
         ownLines[id] = OwnLine(sessionID: sessionID, keysAtStart: ownerKeys[sessionID, default: 0])
-        delivering[sessionID, default: 0] += 1
-        defer {
-            delivering[sessionID, default: 1] -= 1
-            if delivering[sessionID] == 0 { delivering[sessionID] = nil }
-        }
+        // A native line writes nothing into the prompt while it waits for
+        // its confirmation: a paste does not wait for it (P9). Should the
+        // host paste it instead, the host's own pending Return holds the
+        // next line's Return, and its `pasted` event shows it.
+        countDelivering(sessionID, native: native, by: 1)
+        defer { countDelivering(sessionID, native: native, by: -1) }
         // The next delivery replaces the bars of the last one.
         clipboardHints.remove(sessionID)
         dropPasteHint(sessionID)
@@ -121,9 +139,22 @@ extension TerminalCenter {
             logWithheld(sessionID, "the delivery's connection ended before the host answered")
             if sameRun { pasteHints.insert(sessionID) }
             return .mayBeTyped
+        case .unknown:
+            // It may have reached the session through its channel: no
+            // paste hint, no Return asked for, never sent again (P25).
+            logWithheld(sessionID, "the session's channel did not confirm the line")
+            return .unknown
         case .noSession:
             return .noSession
         }
+    }
+
+    /// A paste going to the session (`delivering`) — a native line never
+    /// counts (P9).
+    private func countDelivering(_ sessionID: Int64, native: Bool, by step: Int) {
+        guard !native else { return }
+        let count = delivering[sessionID, default: 0] + step
+        delivering[sessionID] = count > 0 ? count : nil
     }
 
     /// Why a v1-only host's line is not typed: no bracketed paste for a line that may not use the clipboard, or
@@ -159,7 +190,7 @@ extension TerminalCenter {
         switch outcome {
         case .typed where sameRun, .interrupted where sameRun:
             lineLeftTyped(sessionID, id: id, endsInBackslash: endsInBackslash)
-        case .typed, .interrupted, .submitted, .held, .noPasteMode, .noSession:
+        case .typed, .interrupted, .submitted, .held, .noPasteMode, .noSession, .unknown:
             ownLines[id] = nil
         }
     }

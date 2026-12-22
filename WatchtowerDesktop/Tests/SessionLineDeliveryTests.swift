@@ -24,6 +24,8 @@ private final class LineProbeSession: TerminalSessionProcess {
     let host = FakeHostDelivery()
     /// False: a v1-only host, the app types the line itself.
     var hostDelivers = true
+    /// The host announced `native_line`.
+    var nativeLine: Bool { host.nativeLine }
 
     init() {
         host.write = { [weak self] in self?.inputs.append($0) }
@@ -37,6 +39,25 @@ private final class LineProbeSession: TerminalSessionProcess {
 
     func deliver(_ line: SessionDeliverLine, check: @escaping @MainActor () async -> DeliverCheckReply) async -> DeliverOutcome {
         await host.deliver(line, check: check)
+    }
+}
+
+/// The session's own channel in the stand-in host: each native send waits
+/// for the test's `confirm` (the channel's confirmation), no wall clock.
+@MainActor
+private final class NativeChannel {
+    private(set) var started: [String] = []
+    private var waiting: [CheckedContinuation<DeliverOutcome, Never>] = []
+    var inFlight: Int { waiting.count }
+
+    func send(_ line: SessionDeliverLine) async -> DeliverOutcome {
+        started.append(line.text)
+        return await withCheckedContinuation { waiting.append($0) }
+    }
+
+    func confirm(_ outcome: DeliverOutcome = .submitted) {
+        guard !waiting.isEmpty else { return }
+        waiting.removeFirst().resume(returning: outcome)
     }
 }
 
@@ -135,6 +156,195 @@ final class SessionLineDeliveryTests: XCTestCase {
         await vm.asks.load(projectID: project)
         vm.asks.drafts.update(id) { $0.picks["a"] = .init(labels: ["Yes"]) }
         return try XCTUnwrap(vm.asks.openAsks[project]?.first { $0.id == id })
+    }
+
+    // MARK: - Native lines (P9, P17, P25)
+
+    private func waitUntil(_ condition: () -> Bool) async {
+        while !condition() { await Task.yield() }
+    }
+
+    /// A running session whose host announced `native_line`; its native
+    /// sends wait on the returned channel.
+    private func nativeSession() async throws -> (TerminalSession, WorkbenchesViewModel, NativeChannel) {
+        let (_, s, _) = try await seed()
+        let channel = NativeChannel()
+        for process in processes {
+            process.host.nativeLine = true
+            process.host.nativeSend = { await channel.send($0) }
+        }
+        return (s, makeVM(), channel)
+    }
+
+    private static let answerLine = "Ask #7 answered — read it with get_ask 7."
+    private static let reviewLine = "Review round #3 sent (1 comment) — read it with get_review 3 using the watchtower-workbench skill."
+
+    func testGoesNativeForEveryLineKey() {
+        let keys: [(SessionLineDelivery.LineKey, Bool)] = [
+            (.ask(1), true), (.review(2), true), (.specReview(3), true), (.specReviewQuestion(4), true),
+            (.input("action-1"), false), (.input("watchman-correction:5"), false),
+            (.workchat(UUID()), false), (.watchmanCorrection(6), false)
+        ]
+        for (key, native) in keys {
+            XCTAssertEqual(key.goesNative, native, "\(key)")
+        }
+    }
+
+    /// The channel did not confirm the line: it may have arrived, so it is
+    /// neither typed nor queued again, and no later read sends it.
+    func testUnknownIsNotTypedAndNotRetried() async throws {
+        let (s, vm, _) = try await nativeSession()
+        processes[0].host.nativeSend = { _ in .unknown }
+        var events: [SessionLineDelivery.HeldEvent] = []
+
+        let delivery = await vm.lineDelivery.deliverLine(Self.answerLine, key: .ask(7), sessionID: s.id) {
+            events.append($0)
+        }
+
+        XCTAssertEqual(delivery, .unknown)
+        XCTAssertEqual(processes[0].host.lines.map(\.allowNative), [true])
+        XCTAssertTrue(typed.isEmpty)
+        XCTAssertTrue(vm.lineDelivery.heldKeys(sessionID: s.id).isEmpty)
+        vm.lineDelivery.statesRead()
+        await vm.lineDelivery.settled()
+        XCTAssertEqual(processes[0].host.lines.count, 1, "never sent again")
+        XCTAssertTrue(events.isEmpty)
+    }
+
+    /// A native line the host held (`native_busy`) goes on the next read.
+    func testHeldNativeReasonIsRetried() async throws {
+        let (s, vm, _) = try await nativeSession()
+        var answers: [DeliverOutcome] = [.held("native_busy"), .submitted]
+        processes[0].host.nativeSend = { _ in answers.removeFirst() }
+        var events: [SessionLineDelivery.HeldEvent] = []
+
+        let delivery = await vm.lineDelivery.deliverLine(Self.reviewLine, key: .review(3), sessionID: s.id) {
+            events.append($0)
+        }
+
+        XCTAssertEqual(delivery, .held)
+        XCTAssertEqual(vm.lineDelivery.heldKeys(sessionID: s.id), [.review(3)])
+        vm.lineDelivery.statesRead()
+        await vm.lineDelivery.settled()
+        XCTAssertEqual(events, [.tried(.submitted)])
+        XCTAssertEqual(processes[0].host.lines.map(\.allowNative), [true, true])
+        XCTAssertTrue(typed.isEmpty)
+    }
+
+    /// REVIEW-04 under P17: a review round's line goes through the channel
+    /// beside the owner's half-typed text — nothing typed over the draft.
+    func testReviewLineGoesNativeBesideADraft() async throws {
+        let (s, vm, _) = try await nativeSession()
+        processes[0].host.nativeSend = { _ in .submitted }
+        processes[0].onOwnerInput?(Array("fix the".utf8))
+        XCTAssertTrue(center.promptHoldsText(s.id))
+
+        let delivery = await vm.lineDelivery.deliverLine(Self.reviewLine, key: .review(3), sessionID: s.id) { _ in }
+
+        XCTAssertEqual(delivery, .submitted)
+        XCTAssertEqual(processes[0].host.lines.map(\.allowNative), [true])
+        XCTAssertEqual(processes[0].host.lines.first?.text, Self.reviewLine)
+        XCTAssertTrue(typed.isEmpty, "nothing typed over the draft: \(typedText)")
+        XCTAssertTrue(center.promptHoldsText(s.id), "the owner's draft is still there")
+    }
+
+    /// A native line cut off (`unknown`) never asks the owner for a Return.
+    func testBrokenNativeLineNeverAsksForReturn() async throws {
+        let (s, vm, _) = try await nativeSession()
+        processes[0].host.nativeSend = { _ in .unknown }
+
+        let delivery = await vm.lineDelivery.deliverLine(Self.answerLine, key: .ask(7), sessionID: s.id) { _ in }
+
+        XCTAssertEqual(delivery, .unknown)
+        XCTAssertNotEqual(delivery, .typed)
+        XCTAssertTrue(typed.isEmpty)
+        XCTAssertFalse(center.pasteHints.contains(s.id), "no paste hint")
+        XCTAssertFalse(vm.lineDelivery.wasCutOff(.ask(7)))
+    }
+
+    /// P9: a native line waiting for its confirmation holds no paste.
+    func testPasteDoesNotWaitForANativeSend() async throws {
+        let (s, vm, channel) = try await nativeSession()
+        let answer = Task { await vm.lineDelivery.deliverLine(Self.answerLine, key: .ask(7), sessionID: s.id) { _ in } }
+        await waitUntil { channel.inFlight == 1 }
+        XCTAssertFalse(center.promptHoldsText(s.id), "a native line in flight holds no prompt")
+
+        // 1. A Workchat line goes at once, never queued.
+        let chat = await vm.lineDelivery.deliverLine("first", key: .workchat(UUID()), sessionID: s.id) { _ in }
+        XCTAssertEqual(chat, .submitted)
+        XCTAssertEqual(typed.count, 2)
+        XCTAssertTrue(typedText.first?.contains("first") == true)
+
+        // 2. One held before goes at the next state read.
+        vm.lineDelivery.refreshStates = { false }
+        var heldEvents: [SessionLineDelivery.HeldEvent] = []
+        let held = await vm.lineDelivery.deliverLine("second", key: .workchat(UUID()), sessionID: s.id) {
+            heldEvents.append($0)
+        }
+        XCTAssertEqual(held, .held)
+        vm.lineDelivery.refreshStates = { true }
+        vm.lineDelivery.statesRead()
+        await vm.lineDelivery.settled()
+        XCTAssertEqual(heldEvents, [.tried(.submitted)])
+        XCTAssertEqual(channel.inFlight, 1, "the answer still waits")
+
+        // 3. Two native lines still go one after the other.
+        var reviewEvents: [SessionLineDelivery.HeldEvent] = []
+        let review = await vm.lineDelivery.deliverLine(Self.reviewLine, key: .review(3), sessionID: s.id) {
+            reviewEvents.append($0)
+        }
+        XCTAssertEqual(review, .queued)
+        XCTAssertEqual(channel.started, [Self.answerLine])
+        channel.confirm()
+        let answered = await answer.value
+        XCTAssertEqual(answered, .submitted)
+        await waitUntil { channel.started.count == 2 }
+        XCTAssertEqual(channel.started, [Self.answerLine, Self.reviewLine])
+        channel.confirm()
+        await vm.lineDelivery.settled()
+        XCTAssertEqual(reviewEvents, [.tried(.submitted)])
+        XCTAssertEqual(typed.count, 4, "the native lines typed nothing")
+
+        // 4. Without `native_line` every line shares one queue, as today.
+        processes[0].host.nativeLine = false
+        var queued: SessionLineDelivery.Delivery?
+        onPause = { [weak vm] in
+            guard let vm, queued == nil else { return }
+            queued = await vm.lineDelivery.deliverLine("third", key: .workchat(UUID()), sessionID: s.id) { _ in }
+        }
+        let pasted = await vm.lineDelivery.deliverLine(Self.answerLine, key: .ask(8), sessionID: s.id) { _ in }
+        XCTAssertEqual(pasted, .submitted)
+        XCTAssertEqual(queued, .queued)
+        await vm.lineDelivery.settled()
+        XCTAssertEqual(processes[0].host.lines.suffix(2).map(\.allowNative), [false, false])
+        XCTAssertTrue(typedText.last { $0 != "\r" }?.contains("third") == true)
+    }
+
+    /// P25: an answer the host held (`native_busy`) and whose retry the
+    /// session's channel did not confirm: the text under the ask changes
+    /// from the held text to "may not have reached", and nothing asks for
+    /// a Return.
+    func testHeldAnswerThenUnknownTellsTheOwner() async throws {
+        let (p, s, askID) = try await seed()
+        var answers: [DeliverOutcome] = [.held("native_busy"), .unknown]
+        processes[0].host.nativeLine = true
+        processes[0].host.nativeSend = { _ in answers.removeFirst() }
+        let vm = makeVM()
+        let ask = try await answerableAsk(vm, project: p, id: askID)
+
+        let delivery = await vm.asks.answer(ask)
+
+        XCTAssertEqual(delivery, .held)
+        XCTAssertEqual(vm.asks.answerNotices[askID]?.text, OwnerAsksViewModel.answerHeldNote)
+        await vm.asks.deliverHeldAnswers()
+        XCTAssertEqual(vm.asks.answerNotices[askID], .delivered(.unknown))
+        XCTAssertEqual(vm.asks.answerNotices[askID]?.text, "May not have reached the session. The answer is saved.")
+        XCTAssertTrue(typed.isEmpty, "nothing typed")
+        XCTAssertNotEqual(center.answerHints[s.id], .typed, "no Return asked for")
+        XCTAssertFalse(center.pasteHints.contains(s.id))
+        XCTAssertEqual(processes[0].host.lines.map(\.allowNative), [true, true])
+        await vm.asks.deliverHeldAnswers()
+        XCTAssertEqual(processes[0].host.lines.count, 2, "never sent again")
     }
 
     /// Only the Workchat keeps line breaks (ask #421): an input line with a

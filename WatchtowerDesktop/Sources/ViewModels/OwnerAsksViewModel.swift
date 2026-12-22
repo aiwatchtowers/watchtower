@@ -65,6 +65,7 @@ final class OwnerAsksViewModel {
             case .delivered(.held): OwnerAsksViewModel.answerHeldNote(for: agent)
             case .delivered(.queued): OwnerAsksViewModel.answerQueuedNote
             case .delivered(.noSession): OwnerAsksViewModel.noSessionNote
+            case .delivered(.unknown): OwnerAsksViewModel.answerUnknownNote
             case .withdrawn: OwnerAsksViewModel.withdrawnNote
             }
         }
@@ -106,6 +107,9 @@ final class OwnerAsksViewModel {
     nonisolated static let answerStillHeldNote =
         "Still waiting for the permission prompt — Dismiss to send the answer through the session's brief instead"
     nonisolated static let answerQueuedNote = "Answer saved — sending after the previous answer"
+    /// The session's channel did not confirm the line (`.unknown`, P25):
+    /// it is not sent again; the answer is in the session's next brief.
+    nonisolated static let answerUnknownNote = "May not have reached the session. The answer is saved."
     nonisolated static let answerTypedNote = "Answer typed into the terminal — press Return to send"
     /// `answerTypedNote` when the prompt holds other text not sent too, such
     /// as a hand-off that crossed the answer (`TerminalCenter.sharedPrompts`).
@@ -1456,7 +1460,8 @@ final class OwnerAsksViewModel {
         case .copied: .copied
         case .held: .held
         case .queued: .queued
-        case .submitted, .noSession: nil
+        // An unknown line asks for no Return: it may have arrived (P25).
+        case .submitted, .noSession, .unknown: nil
         }
         guard let hint, let center = terminalCenter else { return }
         center.showAnswerHint(hint, sessionID: sessionID)

@@ -193,6 +193,7 @@ package enum WatchmanJournalCopy {
     /// a merge: a v1 limit).
     package static func outcome(_ item: WatchmanItem) -> String {
         if item.delivery == "no_session" { return sessionEnded }
+        if let line = lineOutcome(item) { return line }
         switch item.outcome {
         case "owner_first": return ownerFirst
         case "superseded": return superseded
@@ -207,6 +208,31 @@ package enum WatchmanJournalCopy {
             return item.kind == "drive" ? "Target finished" : "Answered in the session"
         }
     }
+
+    /// An answer or a review round whose line has not reached the session
+    /// for sure (`delivery` `unknown` or `held`, P18/P25); nil for any other
+    /// outcome — a parked or handed item keeps its reason.
+    private static func lineOutcome(_ item: WatchmanItem) -> String? {
+        let review: Bool
+        switch item.outcome {
+        case "answered": review = false
+        case "approved", "changes": review = true
+        default: return nil
+        }
+        switch item.delivery {
+        case "unknown": return mayNotHaveReached
+        case "held": return review ? reviewedWaiting : answeredWaiting
+        default: return nil
+        }
+    }
+
+    /// Delivery `unknown`: the line went through the session's channel,
+    /// which did not confirm it; it is not sent again.
+    package static let mayNotHaveReached = "may not have reached the session"
+    /// Delivery `held`: answered, the line not in the session yet.
+    package static let answeredWaiting = "Answered, waiting to reach the session"
+    /// Delivery `held` of a review round.
+    package static let reviewedWaiting = "Reviewed, waiting to reach the session"
 
     /// A task check that closed a task: what it was before.
     private static func closedTask(_ item: WatchmanItem) -> String {

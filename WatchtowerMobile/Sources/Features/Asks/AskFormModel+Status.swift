@@ -16,6 +16,9 @@ extension AskFormModel {
                 online ? BoardWriteText.sending : BoardWriteText.waitingForMac, answer: overlay?.answerLabel))
         }
         guard let row = snapshot.answerRow(ask.id) else {
+            // P25: the tower marks an answered ask whose line went unconfirmed; that replaces the echo's
+            // caption ("Held until the session is free") and outlives a restart, which forgets the echo.
+            if ask.lineUnknown == true { return .applied(AskDelivery.unknown.text) }
             if let applied { return .applied(applied.text) }
             // The echo removed the row and its delivery has not reached the answerer yet: still on its way.
             return overlay == nil ? .none : sending()

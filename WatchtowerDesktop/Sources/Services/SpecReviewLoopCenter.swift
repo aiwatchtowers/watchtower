@@ -227,6 +227,11 @@ final class SpecReviewLoopCenter {
         switch await delivery.deliverSpecReviewLine(line, askID: round.askID, sessionID: round.sessionID) {
         case .submitted, .typed, .copied:
             delivered.insert(key)
+        case .unknown:
+            // It may have reached the author: never sent again (P25); the
+            // round stays stored for the next brief.
+            NSLog("SpecReviewLoop: ask %lld: %@", round.askID, SessionLineDelivery.reviewUnknownNote)
+            delivered.insert(key)
         case .held, .queued:
             break
         case .noSession:

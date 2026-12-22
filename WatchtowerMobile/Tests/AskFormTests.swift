@@ -917,6 +917,36 @@ final class AskFormTests: XCTestCase {
         XCTAssertEqual(AppliedAnswer(delivery: nil).text, "Answer saved on the tower")
     }
 
+    /// P25: an answered ask the tower marks `line_unknown` shows "may not have reached" in place of the held
+    /// caption, also after a restart (which forgets the echo); an ask without the field keeps today's text.
+    func testLineUnknownReplacesTheHeldCaption() async throws {
+        let fixture = try await makeFixture()
+        let open = try makeAsk(140, ["kind": "check", "payload": ["checklist": [["id": "1", "text": "Open"]]]])
+        let model = AskViewModel(askID: 140, drafts: fixture.drafts, answerer: fixture.answerer)
+        model.setNote("All good")
+        await model.send(open)
+        try await echo(fixture, .applied, result: ["delivery": .string("held")])
+        try await poll { fixture.answerer.applied[140] != nil }
+        XCTAssertEqual(try formOf(model, try replica([open], store: fixture.store)).status,
+                       .applied("Held until the session is free"))
+
+        let unknown = try makeAsk(140, ["kind": "check", "status": "answered", "line_unknown": true])
+        XCTAssertEqual(unknown.lineUnknown, true)
+        XCTAssertEqual(try formOf(model, try replica([unknown], store: fixture.store)).status,
+                       .applied("May not have reached the session — the answer is saved on the tower"))
+
+        let restarted = try await makeFixture()
+        let fresh = AskViewModel(askID: 140, drafts: restarted.drafts, answerer: restarted.answerer)
+        XCTAssertNil(restarted.answerer.applied[140])
+        XCTAssertEqual(try formOf(fresh, try replica([unknown], store: restarted.store)).status,
+                       .applied("May not have reached the session — the answer is saved on the tower"))
+
+        let answered = try makeAsk(140, ["kind": "check", "status": "answered"])
+        XCTAssertNil(answered.lineUnknown)
+        XCTAssertEqual(try formOf(model, try replica([answered], store: fixture.store)).status,
+                       .applied("Held until the session is free"), "without the field the echo's caption stays")
+    }
+
     /// Live link R5: an answer adds an `ask_answer` overlay. Between the applied echo (which removes the row) and
     /// the asks slice, Now keeps "Sending answer…" instead of offering the ask again, and the form shows the
     /// delivery; the slice that closes the ask drops the overlay.

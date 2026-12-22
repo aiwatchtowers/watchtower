@@ -578,6 +578,14 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         XCTAssertNil(ask.verdictOptional)
     }
 
+    /// P25: `line_unknown` rides on an answered ask; absent on every other.
+    func testAnAskDecodesLineUnknown() throws {
+        var answered = try object("owner_ask_review")
+        answered["line_unknown"] = true
+        XCTAssertEqual(try OwnerAsk.decode(payload: try data(answered)).lineUnknown, true)
+        XCTAssertNil(try OwnerAsk.decode(payload: try fixture("owner_ask_review")).lineUnknown)
+    }
+
     func testClosedCheckAskFixture() throws {
         let ask = try OwnerAsk.decode(payload: try fixture("owner_ask_closed"))
         XCTAssertEqual(ask.kind, .check)

@@ -94,6 +94,41 @@ final class WatchmanJournalCopyTests: XCTestCase {
                        "The ask was withdrawn before the answer")
     }
 
+    /// P25: a line the session's channel did not confirm is not "answered".
+    func testUnknownDeliveryIsNotAnswered() {
+        let created = date("2026-11-17T02:00:00Z")
+        for outcome in ["answered", "approved", "changes"] {
+            XCTAssertEqual(Copy.outcome(WatchmanItem(id: 1, outcome: outcome, delivery: "unknown", createdAt: created)),
+                           "may not have reached the session", outcome)
+        }
+    }
+
+    /// P18: a held line is answered, not yet in the session.
+    func testHeldDeliveryIsNotAnswered() {
+        let created = date("2026-11-17T02:00:00Z")
+        XCTAssertEqual(Copy.outcome(WatchmanItem(id: 1, outcome: "answered", delivery: "held", createdAt: created)),
+                       "Answered, waiting to reach the session")
+        for outcome in ["approved", "changes"] {
+            XCTAssertEqual(Copy.outcome(WatchmanItem(id: 2, outcome: outcome, delivery: "held", createdAt: created)),
+                           "Reviewed, waiting to reach the session", outcome)
+        }
+        XCTAssertEqual(Copy.outcome(WatchmanItem(id: 3, outcome: "answered", delivery: "submitted", createdAt: created)),
+                       "Answered in the session", "a sent line keeps today's text")
+    }
+
+    /// A parked or handed item reads its reason whatever its delivery.
+    func testParkedReviewKeepsItsReason() {
+        let created = date("2026-11-17T02:00:00Z")
+        for delivery in ["held", "unknown"] {
+            XCTAssertEqual(Copy.outcome(WatchmanItem(id: 1, kind: "review_code", outcome: "parked",
+                                                     parkReason: "needs the owner", delivery: delivery, createdAt: created)),
+                           "Parked: needs the owner", delivery)
+            XCTAssertEqual(Copy.outcome(WatchmanItem(id: 2, outcome: "handed",
+                                                     rationale: "a design call", delivery: delivery, createdAt: created)),
+                           "Handed to you: a design call", delivery)
+        }
+    }
+
     func testMergeRelevanceAndDriveCopy() {
         let created = date("2026-11-17T05:12:00Z")
         XCTAssertEqual(Copy.kindName("merge"), "Merge")

@@ -68,6 +68,10 @@ struct SessionHostHello: Codable, Equatable {
     /// 2026-11-18 §5, D41): the daemon learns a prompt was cleared through
     /// it, so the owner needs no Dismiss.
     static let promptStateFeature = "prompt_state"
+    /// A delivery may go through the run's own channel (Go
+    /// `FeatureNativeLine`, `DeliverReq.AllowNative`): a host without it
+    /// never gets `allow_native` and never answers `unknown`.
+    static let nativeLineFeature = "native_line"
 }
 
 struct SessionHostErrorMessage: Codable, Equatable {
@@ -192,8 +196,19 @@ final class SessionHostClient {
 
     /// How long a delivery waits for the host's answer: its pause (Go
     /// `MaxSettle`, 5 s) and the re-check (`CheckTimeout`, 5 s), with room.
-    static let deliverTimeout: Duration = .seconds(15)
+    static let deliverTimeout: Duration = SessionHostDeliverLimits.pasteTimeout
+    /// How long a delivery with `allowNative` waits: above the host's
+    /// longest native delivery (Go `HostLongestNative`, 25 s; P22,
+    /// `internal/sessionhost/testdata/native_limits.json`).
+    static let nativeDeliverTimeout: Duration = SessionHostDeliverLimits.nativeTimeout
     private var lastDeliveryID = 0
+    /// The wait of a delivery's watchdog (a test seam: a test clock).
+    var deliverSleep: (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+
+    /// The host announced `native_line` in its last HelloOK.
+    var hostSendsNative: Bool {
+        hostFeatures?.contains(SessionHostHello.nativeLineFeature) == true
+    }
 
     /// Asks the host to type `request.text` into the session `request`
     /// names (PROJ-12): the host pastes it, and only after its pause and a
@@ -202,7 +217,11 @@ final class SessionHostClient {
     /// the control connection's requests never wait behind its pause. An
     /// empty `id` is filled in. Throws when the host cannot be reached,
     /// speaks protocol 1, refuses the request or does not answer within
-    /// `deliverTimeout`; nothing is known to be typed then.
+    /// `deliverTimeout`; nothing is known to be typed then. A request with
+    /// `allowNative` goes only to a host that announced `native_line` (an
+    /// older one gets today's paste request) and waits
+    /// `nativeDeliverTimeout`; once it went out, a closed connection or no
+    /// answer in time is `.unknown` (P25), never `deliveryInterrupted`.
     func deliver(_ request: DeliverRequest, check: @escaping @MainActor () async -> DeliverCheckReply) async throws -> DeliverOutcome {
         guard speaksV2 else { throw SessionHostError.host("the session host speaks protocol \(hostVersion)") }
         var request = request
@@ -210,21 +229,27 @@ final class SessionHostClient {
             lastDeliveryID += 1
             request.id = "d\(lastDeliveryID)"
         }
+        if request.allowNative, !hostSendsNative {
+            request.allowNative = false
+            request.conversation = ""
+        }
         let transport = makeTransport(socketPath)
         let call = DeliverCall(request: request, transport: transport, check: check)
         defer { transport.close() }
         do {
             try await transport.open(
                 onFrame: { [weak call] frame in call?.received(frame) },
-                onClose: { [weak call] in call?.finish(.failure(SessionHostError.deliveryInterrupted)) }
+                onClose: { [weak call] in call?.broke() }
             )
         } catch {
             throw SessionHostError.disconnected
         }
+        let limit = request.allowNative ? Self.nativeDeliverTimeout : Self.deliverTimeout
+        let sleep = deliverSleep
         let watchdog = Task { [weak call] in
-            try? await Task.sleep(for: Self.deliverTimeout)
+            await sleep(limit)
             guard !Task.isCancelled else { return }
-            call?.finish(.failure(SessionHostError.deliveryInterrupted))
+            call?.broke()
         }
         defer { watchdog.cancel() }
         return try await call.run()
@@ -493,6 +518,8 @@ private final class DeliverCall {
     private let check: @MainActor () async -> DeliverCheckReply
     private var continuation: CheckedContinuation<DeliverOutcome, any Error>?
     private var result: Result<DeliverOutcome, any Error>?
+    /// The Deliver frame went out.
+    private var sent = false
 
     init(request: DeliverRequest, transport: any SessionHostTransport, check: @escaping @MainActor () async -> DeliverCheckReply) {
         self.request = request
@@ -509,7 +536,21 @@ private final class DeliverCall {
             self.continuation = continuation
             transport.send(.json(.hello, SessionHostHello(version: SessionHostHello.protocolVersion)))
             transport.send(.json(.deliver, request))
+            sent = true
         }
+    }
+
+    /// The connection ended, or no answer came in time. A request with
+    /// `allowNative` that went out may have reached the session through
+    /// its channel: `.unknown`, never sent again and never "typed" (P25).
+    /// One that never went out wrote nothing. A paste request keeps
+    /// `deliveryInterrupted` (it may sit in the prompt).
+    func broke() {
+        guard request.allowNative else {
+            finish(.failure(SessionHostError.deliveryInterrupted))
+            return
+        }
+        finish(sent ? .success(.unknown) : .failure(SessionHostError.disconnected))
     }
 
     func received(_ frame: SessionHostFrame) {
