@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,12 +23,14 @@ import (
 )
 
 // The test binary plays every process: codex-run itself (`run <args…>`), its
+// guard (the guard's own arguments, with this package's Guard), its
 // app-server (`app-server …`) and its screen or a plain Codex (any other
 // arguments). Each one connects to the test's control socket, says who it is
 // and then does only what the test tells it, so no test waits on a clock.
 const (
-	ctlEnv = "CODEXRUN_TEST_CTL"
-	dirEnv = "CODEXRUN_TEST_SOCKET_DIR"
+	ctlEnv   = "CODEXRUN_TEST_CTL"
+	dirEnv   = "CODEXRUN_TEST_SOCKET_DIR"
+	guardEnv = "CODEXRUN_TEST_GUARD_EXE" // codex-run's Options.GuardExe
 )
 
 func TestMain(m *testing.M) {
@@ -37,6 +40,8 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	case len(os.Args) > 1 && os.Args[1] == "run":
 		os.Exit(runHelper(ctl, os.Args[2:]))
+	case len(os.Args) == 5 && slices.Equal(os.Args[1:4], []string{"workbench", "codex-run", GuardArg}):
+		os.Exit(guardHelper(ctl, os.Args[4]))
 	default:
 		stubMain(ctl)
 	}
@@ -125,8 +130,8 @@ func (k *ctlClock) fire(d string) {
 	k.wait[d] = nil
 }
 
-func runHelper(ctl string, args []string) int {
-	c := dialCtl(ctl, "run")
+// clock is the helper's ctlClock: every command it reads fires a duration.
+func (c *ctlConn) clock() *ctlClock {
 	k := &ctlClock{c: c, fired: map[string]bool{}, wait: map[string][]chan time.Time{}}
 	go func() {
 		for {
@@ -137,7 +142,27 @@ func runHelper(ctl string, args []string) int {
 			k.fire(string(cmd.Arg))
 		}
 	}()
-	return Run(context.Background(), args, Options{SocketDir: os.Getenv(dirEnv), After: k.After})
+	return k
+}
+
+func runHelper(ctl string, args []string) int {
+	k := dialCtl(ctl, "run").clock()
+	return Run(context.Background(), args, Options{SocketDir: os.Getenv(dirEnv), After: k.After, GuardExe: os.Getenv(guardEnv)})
+}
+
+// guardHelper is a guard whose clock the test moves and that reports every
+// signal it sends, as "kill <signal>", before sending it.
+func guardHelper(ctl, pid string) int {
+	c := dialCtl(ctl, "guard")
+	k := c.clock()
+	n, err := strconv.Atoi(pid)
+	if err != nil {
+		return 91
+	}
+	return Guard(n, os.NewFile(3, "pipe"), GuardOptions{After: k.After, Signal: func(pid int, sig syscall.Signal) error {
+		c.event("kill " + sig.String())
+		return syscall.Kill(pid, sig)
+	}})
 }
 
 // stubListener keeps the stub's socket open: a collected one closes.
@@ -224,7 +249,7 @@ func (p *peer) expect(want string) {
 			}
 		case <-exited:
 			if syscall.Kill(p.PID, 0) == nil {
-				p.t.Fatalf("codex-run ended (%v) and left its %s", p.r.cmd.ProcessState, p.Role)
+				p.t.Fatalf("the process under test ended (%v) and left its %s", p.r.cmd.ProcessState, p.Role)
 			}
 			exited = nil // p ended before it: read what p still said
 		}
@@ -249,16 +274,19 @@ func (p *peer) do(what, arg string) {
 	p.expect("did " + what)
 }
 
-// rig is one codex-run under test, a real process in its own group.
+// rig is one codex-run under test, a real process in its own group, or one
+// guard (guard_test.go).
 type rig struct {
 	t      *testing.T
 	cmd    *exec.Cmd
 	run    *peer
+	guard  *peer // once up saw it
 	peers  map[string]chan *peer
 	exited chan struct{}
-	socks  string // codex-run's socket folder
-	daemon string // the folder codex keeps its own sockets in
-	errOut string // its stderr, a file
+	socks  string   // codex-run's socket folder
+	daemon string   // the folder codex keeps its own sockets in
+	errOut string   // its stderr, a file
+	env    []string // more environment for codex-run
 }
 
 // shortDir is a temp folder whose sockets fit sockaddr_un.
@@ -274,12 +302,31 @@ func shortDir(t *testing.T) string {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
+	if !GuardSupported() {
+		t.Skip("no guard on this system: codex-run runs plain Codex")
+	}
 	r := &rig{t: t, peers: map[string]chan *peer{}, exited: make(chan struct{}), socks: shortDir(t)}
 	r.daemon = filepath.Join(shortDir(t), "codex-daemon-"+strconv.Itoa(os.Getuid()))
 	if err := os.Mkdir(r.daemon, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return r
+}
+
+// listenCtl opens the control socket the helper processes dial.
+func (r *rig) listenCtl() string {
+	r.t.Helper()
+	ctl := filepath.Join(shortDir(r.t), "ctl")
+	ln, err := net.Listen("unix", ctl)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(func() { _ = ln.Close() })
+	for _, role := range []string{"run", "guard", "server", "screen"} {
+		r.peers[role] = make(chan *peer, 2)
+	}
+	go r.accept(ln)
+	return ctl
 }
 
 // start runs codex-run with args after the codex binary.
@@ -289,16 +336,7 @@ func (r *rig) start(stdin *os.File, args ...string) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	ctl := filepath.Join(shortDir(r.t), "ctl")
-	ln, err := net.Listen("unix", ctl)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	r.t.Cleanup(func() { _ = ln.Close() })
-	for _, role := range []string{"run", "server", "screen"} {
-		r.peers[role] = make(chan *peer, 2)
-	}
-	go r.accept(ln)
+	ctl := r.listenCtl()
 
 	errFile, err := os.CreateTemp(r.t.TempDir(), "stderr")
 	if err != nil {
@@ -309,6 +347,7 @@ func (r *rig) start(stdin *os.File, args ...string) {
 	r.cmd = exec.Command(exe, append([]string{"run", exe}, args...)...)
 	r.cmd.Env = append(os.Environ(), ctlEnv+"="+ctl, dirEnv+"="+r.socks,
 		SocketEnv+"=/of/an/outer/session", "GORACE=atexit_sleep_ms=0")
+	r.cmd.Env = append(r.cmd.Env, r.env...)
 	if stdin != nil {
 		r.cmd.Stdin = stdin
 	}
@@ -371,6 +410,10 @@ func (r *rig) up(stdin *os.File, args ...string) (server, screen *peer, target s
 	target = filepath.Join(r.daemon, "sock")
 	server.do("listen", target)
 	r.run.send("fire", readyPoll.String())
+	r.guard = r.peer("guard")
+	if want := []string{"workbench", "codex-run", GuardArg, strconv.Itoa(server.PID)}; !slices.Equal(r.guard.Args, want) {
+		r.t.Errorf("guard args = %q, want %q", r.guard.Args, want)
+	}
 	return server, r.peer("screen"), target
 }
 
@@ -387,9 +430,13 @@ func (r *rig) stderr() string {
 	return string(b)
 }
 
-// noTrace fails when a process of peers is alive or a socket is left.
+// noTrace fails when a process of peers or the guard is alive or a socket is
+// left.
 func (r *rig) noTrace(peers ...*peer) {
 	r.t.Helper()
+	if r.guard != nil {
+		peers = append(peers, r.guard)
+	}
 	for _, p := range peers {
 		if err := syscall.Kill(p.PID, 0); !errors.Is(err, syscall.ESRCH) {
 			r.t.Errorf("the %s is still there after codex-run ended (%v)", p.Role, err)

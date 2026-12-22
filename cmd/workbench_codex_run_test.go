@@ -1,15 +1,20 @@
 package cmd
 
 import (
+	"bufio"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/codexrun"
 )
 
 // testCodexSocketDirEnv is codex-run's socket folder in a runCLIEnv
@@ -40,9 +45,11 @@ func TestCodexRunCommand(t *testing.T) {
 	got, err := os.ReadFile(codex + ".args")
 	require.NoError(t, err)
 	assert.Equal(t, strings.Join(args, "\n")+"\n", string(got))
-	listen, err := os.ReadFile(codex + ".listen")
-	require.NoError(t, err)
-	assert.Equal(t, socks, filepath.Dir(strings.TrimPrefix(string(listen), "unix://")))
+	if codexrun.GuardSupported() { // elsewhere codex-run starts no app-server
+		listen, err := os.ReadFile(codex + ".listen")
+		require.NoError(t, err)
+		assert.Equal(t, socks, filepath.Dir(strings.TrimPrefix(string(listen), "unix://")))
+	}
 	assert.Equal(t, 1, strings.Count(p.stderr.String(), "\n"), "only the reason for plain Codex: %q", p.stderr.String())
 }
 
@@ -52,5 +59,62 @@ func TestCodexRunCommandNeedsTheDashes(t *testing.T) {
 		var exit *exec.ExitError
 		require.True(t, errors.As(p.wait(), &exit), "%q", args)
 		assert.Equal(t, 2, exit.ExitCode(), "%q", args)
+	}
+}
+
+// The hidden guard entry: codex-run starts the binary as
+// `workbench codex-run --codex-run-guard <pid>` with its pipe on fd 3. The
+// guard says ready, and once the pipe ends it stops the app-server (here a
+// sleep, which the first SIGTERM ends) and exits 0.
+func TestCodexRunGuardCommand(t *testing.T) {
+	if !codexrun.GuardSupported() {
+		t.Skip("no guard on this system")
+	}
+	server := exec.Command("/bin/sleep", "600")
+	server.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	require.NoError(t, server.Start())
+	serverDone := make(chan error, 1)
+	go func() { serverDone <- server.Wait() }()
+	t.Cleanup(func() {
+		_ = syscall.Kill(-server.Process.Pid, syscall.SIGKILL) // ESRCH once it ended
+		<-serverDone
+	})
+
+	pr, pw, err := os.Pipe()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pr.Close(); _ = pw.Close() })
+	g := exec.Command(os.Args[0], "workbench", "codex-run", codexrun.GuardArg, strconv.Itoa(server.Process.Pid))
+	g.Env = append(os.Environ(), runCLIEnv+"=1", "GORACE=atexit_sleep_ms=0")
+	g.ExtraFiles = []*os.File{pr}
+	g.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	out, err := g.StdoutPipe()
+	require.NoError(t, err)
+	require.NoError(t, g.Start())
+	guardDone := make(chan error, 1)
+	t.Cleanup(func() {
+		_ = syscall.Kill(-g.Process.Pid, syscall.SIGKILL)
+		<-guardDone
+	})
+	_ = pr.Close()
+	line, _ := bufio.NewReader(out).ReadString('\n')
+	go func() { guardDone <- g.Wait() }()
+	require.Equal(t, "ready\n", line)
+
+	_ = pw.Close() // codex-run is gone
+	var exit *exec.ExitError
+	require.True(t, errors.As(<-serverDone, &exit))
+	serverDone <- exit // for the cleanup
+	assert.Equal(t, syscall.SIGTERM, exit.Sys().(syscall.WaitStatus).Signal())
+	err = <-guardDone
+	guardDone <- err
+	require.NoError(t, err)
+}
+
+func TestCodexRunGuardCommandNeedsAPidAndAPipe(t *testing.T) {
+	for _, args := range [][]string{{"0"}, {"-1"}, {"1", "extra"}, {strconv.Itoa(os.Getpid())}} {
+		p := startCLI(t, append([]string{"workbench", "codex-run", codexrun.GuardArg}, args...)...)
+		var exit *exec.ExitError
+		require.True(t, errors.As(p.wait(), &exit), "%q", args)
+		assert.Equal(t, 2, exit.ExitCode(), "%q", args) // the last one: no pipe on fd 3
 	}
 }

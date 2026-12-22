@@ -3,6 +3,8 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -12,6 +14,11 @@ import (
 
 // codexSocketDir is a seam: no test touches this Mac's real socket folder.
 var codexSocketDir = sessionhost.OwnSocketDir
+
+// codexRunGuardPid is the hidden guard mode's app-server: codex-run starts
+// itself as `workbench codex-run --codex-run-guard <pid>` with its pipe on
+// fd 3 (codexrun.Guard).
+var codexRunGuardPid int
 
 var workbenchCodexRunCmd = &cobra.Command{
 	Use:   "codex-run -- <codex> [args...]",
@@ -23,6 +30,9 @@ var workbenchCodexRunCmd = &cobra.Command{
 	// A terminal's launcher: reads no config and opens no database.
 	PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if cmd.Flags().Changed(codexRunGuardFlag) {
+			return runCodexGuard(args)
+		}
 		if cmd.ArgsLenAtDash() != 0 || len(args) == 0 {
 			return usageError("usage: watchtower workbench %s", cmd.Use)
 		}
@@ -37,4 +47,25 @@ var workbenchCodexRunCmd = &cobra.Command{
 	},
 }
 
-func init() { workbenchCmd.AddCommand(workbenchCodexRunCmd) }
+var codexRunGuardFlag = strings.TrimPrefix(codexrun.GuardArg, "--")
+
+// runCodexGuard is the guard: it ends the app-server once the codex-run that
+// started it is gone. Its stdout is codex-run's, for "ready" alone.
+func runCodexGuard(args []string) error {
+	// Only codex-run's pipe: the end of anything else would signal the pid.
+	// Checked before an *os.File owns fd 3, which may be another's then.
+	var st syscall.Stat_t
+	if err := syscall.Fstat(3, &st); len(args) != 0 || codexRunGuardPid <= 0 || err != nil || uint32(st.Mode)&syscall.S_IFMT != syscall.S_IFIFO {
+		return usageError("usage: watchtower workbench codex-run %s <app-server pid>, with codex-run's pipe on fd 3", codexrun.GuardArg)
+	}
+	if code := codexrun.Guard(codexRunGuardPid, os.NewFile(3, "codex-run"), codexrun.GuardOptions{}); code != 0 {
+		return &exitCodeError{code: code, err: errQuietExit}
+	}
+	return nil
+}
+
+func init() {
+	workbenchCodexRunCmd.Flags().IntVar(&codexRunGuardPid, codexRunGuardFlag, 0, "")
+	_ = workbenchCodexRunCmd.Flags().MarkHidden(codexRunGuardFlag) // it is defined just above
+	workbenchCmd.AddCommand(workbenchCodexRunCmd)
+}

@@ -5,6 +5,7 @@
 package codexrun
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -26,12 +28,29 @@ import (
 // SocketEnv tells the app-server's children (the hooks) its socket.
 const SocketEnv = "WATCHTOWER_CODEX_SOCKET"
 
+// GuardArg is the hidden mode of `workbench codex-run`: `workbench codex-run
+// --codex-run-guard <server pid>`, with the read end of codex-run's pipe on
+// fd 3 and "ready" on stdout once it watches.
+const GuardArg = "--codex-run-guard"
+
+// GuardOptions is what Guard takes besides the app-server and the pipe; the
+// zero value is the real clock and kill(2).
+type GuardOptions struct {
+	// After is the clock, a seam for tests; nil is time.After.
+	After func(time.Duration) <-chan time.Time
+	// Signal sends sig to pid, a seam for tests; nil is syscall.Kill.
+	Signal func(pid int, sig syscall.Signal) error
+}
+
 const (
 	readyLimit = 10 * time.Second
 	readyPoll  = 50 * time.Millisecond
 	// stopGrace stays under the session host's own 3 s: the host kills the
 	// group only while codex-run is alive.
 	stopGrace = 2 * time.Second
+	// secondTerm is the pause before the app-server's second SIGTERM: its
+	// first one only drains the running turn.
+	secondTerm = 200 * time.Millisecond
 	// outputDelay is how long an ended app-server's output may stay open in
 	// a process it started.
 	outputDelay = 200 * time.Millisecond
@@ -50,6 +69,8 @@ type Options struct {
 	SocketDir string
 	// After is the clock, a seam for tests; nil is time.After.
 	After func(time.Duration) <-chan time.Time
+	// GuardExe runs the guard; empty is this executable. A seam for tests.
+	GuardExe string
 }
 
 type runner struct {
@@ -88,6 +109,9 @@ func Run(ctx context.Context, args []string, o Options) (exitCode int) {
 	if o.SocketDir == "" {
 		return r.plain(args, "no private folder for its socket")
 	}
+	if !GuardSupported() {
+		return r.plain(args, "nothing on this system would end it after a kill of codex-run")
+	}
 	sweep(o.SocketDir, time.Now())
 	socket := filepath.Join(o.SocketDir, newSocketName())
 	server, err := r.startServer(plan, socket)
@@ -96,21 +120,102 @@ func Run(ctx context.Context, args []string, o Options) (exitCode int) {
 	}
 	sig, err := r.waitReady(server, socket)
 	if sig != nil {
-		r.stopServer(server, socket, sig)
+		r.stopServer(server, nil, socket, sig)
 		return 128 + int(sig.(syscall.Signal))
 	}
 	if err != nil {
-		r.stopServer(server, socket, syscall.SIGTERM)
+		r.stopServer(server, nil, socket, syscall.SIGTERM)
+		return r.plain(args, err.Error())
+	}
+	g, sig, err := r.startGuard(server, o.GuardExe)
+	if sig != nil {
+		r.stopServer(server, g, socket, sig)
+		return 128 + int(sig.(syscall.Signal))
+	}
+	if err != nil {
+		g.kill() // first: its pipe must not end while the app-server lives
+		r.stopServer(server, nil, socket, syscall.SIGTERM)
 		return r.plain(args, err.Error())
 	}
 
 	restore := saveTerminal()
 	screen, err := r.startScreen(plan.Codex, plan.screenArgs(socket))
 	if err != nil {
-		r.stopServer(server, socket, syscall.SIGTERM)
+		r.stopServer(server, g, socket, syscall.SIGTERM)
 		return r.plain(args, "its screen did not start")
 	}
-	return r.finish(server, screen, socket, restore)
+	return r.finish(server, g, screen, socket, restore)
+}
+
+// guard is the started guard and codex-run's end of its pipe: the guard
+// ends the app-server once that end closes, so it stays open until the
+// app-server is reaped. Without a guard (nil) there is nothing to end.
+type guard struct {
+	p *proc
+	w *os.File
+}
+
+// kill ends a guard that must not act: SIGKILL, reap, then close the pipe.
+func (g *guard) kill() {
+	if g == nil {
+		return
+	}
+	_ = g.p.cmd.Process.Kill() // an ended guard answers ErrProcessDone
+	<-g.p.done
+	_ = g.w.Close()
+}
+
+// startGuard starts the guard of server and waits until it watches. A
+// signal that asks codex-run to stop meanwhile comes back as sig, with the
+// guard. On an error the guard, if any, is returned for kill.
+func (r *runner) startGuard(server *proc, exe string) (*guard, os.Signal, error) {
+	if exe == "" {
+		var err error
+		if exe, err = os.Executable(); err != nil {
+			return nil, nil, fmt.Errorf("its guard did not start: %w", err)
+		}
+	}
+	// Both pipes are close-on-exec: only the guard gets the read end of the
+	// one and the write end of the other.
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		return nil, nil, fmt.Errorf("its guard did not start: %w", err)
+	}
+	readyR, readyW, err := os.Pipe()
+	if err != nil {
+		_, _ = pr.Close(), pw.Close()
+		return nil, nil, fmt.Errorf("its guard did not start: %w", err)
+	}
+	defer func() { _ = readyR.Close() }()
+	cmd := exec.Command(exe, "workbench", "codex-run", GuardArg, strconv.Itoa(server.cmd.Process.Pid))
+	cmd.Env = r.env
+	cmd.ExtraFiles = []*os.File{pr}
+	cmd.Stdout = readyW // stdin and stderr: the null device, never the terminal
+	p, err := start(cmd, nil)
+	_, _ = pr.Close(), readyW.Close()
+	if err != nil {
+		_ = pw.Close()
+		return nil, nil, fmt.Errorf("its guard did not start: %w", err)
+	}
+	g := &guard{p: p, w: pw}
+	ready := make(chan bool, 1)
+	go func() {
+		line, _ := bufio.NewReader(readyR).ReadString('\n') // EOF once the guard ended
+		ready <- line == "ready\n"
+	}()
+	select {
+	case ok := <-ready:
+		if !ok { // it ended, or said something else
+			return g, nil, errors.New("its guard did not start")
+		}
+		return g, r.waiting(), nil
+	case <-r.after(readyLimit):
+		return g, nil, fmt.Errorf("its guard was not ready in %s", readyLimit)
+	case sig := <-r.sigs:
+		return g, sig, nil
+	case sig := <-r.ints:
+		return g, sig, nil
+	}
 }
 
 // finish waits for the end of the session, ends what is left of it and
@@ -118,7 +223,7 @@ func Run(ctx context.Context, args []string, o Options) (exitCode int) {
 // hang-up reaches the whole group), so a fixed order says why the session
 // ends, not what was seen first: a stop signal, the screen's own end, and
 // only then a lost app-server.
-func (r *runner) finish(server, screen *proc, socket string, restore func()) int {
+func (r *runner) finish(server *proc, g *guard, screen *proc, socket string, restore func()) int {
 	var sig os.Signal
 	select {
 	case <-screen.done:
@@ -139,7 +244,7 @@ func (r *runner) finish(server, screen *proc, socket string, restore func()) int
 	if send == nil {
 		send = syscall.SIGTERM
 	}
-	r.stopServer(server, socket, send, screen)
+	r.stopServer(server, g, socket, send, screen)
 	if !screenEnded {
 		restore()
 	}
@@ -282,13 +387,35 @@ func (p *proc) exitCode() int {
 	return p.cmd.ProcessState.ExitCode()
 }
 
-// stopServer ends the app-server, and with it others, and removes its
-// socket.
-func (r *runner) stopServer(server *proc, socket string, sig os.Signal, others ...*proc) {
+// stopServer ends the app-server, and with it others and its guard g, and
+// removes its socket. others get sig; the app-server gets SIGTERM twice,
+// secondTerm apart, as its first one only drains a running turn. What is
+// left after stopGrace gets SIGKILL. The guard is never signalled before
+// that: it ends by itself once the app-server has.
+func (r *runner) stopServer(server *proc, g *guard, socket string, sig os.Signal, others ...*proc) {
 	if server.target == "" { // it never answered, but may have a socket
 		server.target, _ = os.Readlink(socket)
 	}
-	r.stop(sig, append(others, server)...)
+	signalAll(sig, others)
+	_ = server.cmd.Process.Signal(syscall.SIGTERM) // an ended child answers ErrProcessDone
+	grace := r.after(stopGrace)
+	select {
+	case <-server.done:
+	case <-r.after(secondTerm):
+		_ = server.cmd.Process.Signal(syscall.SIGTERM)
+	case <-grace:
+		fired := make(chan time.Time)
+		close(fired)
+		grace = fired
+	}
+	ps := append(slices.Clip(others), server)
+	if g != nil {
+		ps = append(ps, g.p) // after the app-server: it is reaped first
+	}
+	reap(grace, ps...)
+	if g != nil {
+		_ = g.w.Close()
+	}
 	if server.target == "" { // or made one just now
 		server.target, _ = os.Readlink(socket)
 	}
@@ -299,7 +426,12 @@ func (r *runner) stopServer(server *proc, socket string, sig os.Signal, others .
 // once all are reaped.
 func (r *runner) stop(sig os.Signal, ps ...*proc) {
 	signalAll(sig, ps)
-	grace := r.after(stopGrace)
+	reap(r.after(stopGrace), ps...)
+}
+
+// reap waits for ps in order and sends SIGKILL to all that are left once
+// grace has passed.
+func reap(grace <-chan time.Time, ps ...*proc) {
 	for _, p := range ps {
 		select {
 		case <-p.done:

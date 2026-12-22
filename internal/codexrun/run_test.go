@@ -154,7 +154,7 @@ func TestCodexRunLeavesNoProcess(t *testing.T) {
 			if err := r.cmd.Process.Signal(sig); err != nil {
 				t.Fatal(err)
 			}
-			server.expect("signal " + sig.String())
+			server.expect("signal terminated") // the screen gets sig, the app-server SIGTERM
 			screen.expect("signal " + sig.String())
 			r.run.send("fire", stopGrace.String())
 			if code := r.wait(); code != 128+int(syscall.SIGKILL) {
@@ -169,7 +169,7 @@ func TestCodexRunLeavesNoProcess(t *testing.T) {
 			if err := r.cmd.Process.Signal(sig); err != nil {
 				t.Fatal(err)
 			}
-			server.expect("signal " + sig.String())
+			server.expect("signal terminated")
 			r.run.send("fire", stopGrace.String())
 			if code := r.wait(); code != 128+int(sig) {
 				t.Errorf("exit code = %d, want %d", code, 128+int(sig))
@@ -280,7 +280,7 @@ func TestCodexRunInterrupted(t *testing.T) {
 		if err := r.cmd.Process.Signal(syscall.SIGINT); err != nil {
 			t.Fatal(err)
 		}
-		server.expect("signal interrupt")
+		server.expect("signal terminated") // codex-run's stop: the app-server always gets SIGTERM
 		server.send("exit", "0")
 		if code := r.wait(); code != 130 {
 			t.Errorf("exit code = %d, want 130", code)
@@ -412,7 +412,7 @@ func TestFinishWhenMoreThanOneThingHappened(t *testing.T) {
 				}
 				return p
 			}
-			code := r.finish(sh(c.server), sh(c.screen), filepath.Join(t.TempDir(), "none"), func() {})
+			code := r.finish(sh(c.server), nil, sh(c.screen), filepath.Join(t.TempDir(), "none"), func() {})
 			if code != c.code {
 				t.Errorf("exit code = %d, want %d", code, c.code)
 			}
