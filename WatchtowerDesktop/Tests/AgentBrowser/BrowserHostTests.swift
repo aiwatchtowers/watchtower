@@ -445,6 +445,33 @@ final class BrowserHostTests: XCTestCase {
         XCTAssertEqual(next, .success(3))
     }
 
+    /// The test's client: one that the test closes while a call of its own waits gets
+    /// that call back at once, as a CLI that left. It must not wait out its budget and
+    /// then fail whichever test runs by then.
+    func testClosedClientEndsItsOwnWaitingCall() async throws {
+        let gate = BrowserGate()
+        let handler = FakeHandler { request, _ in
+            await gate.pass()
+            return .success(request.id)
+        }
+        _ = try await started { $0.handler = handler }
+        let client = try await space.client()
+        _ = try await client.ensure()
+        var outcome: String?
+        Task {
+            do {
+                outcome = "answered: \(try await client.call("act", within: 40))"
+            } catch {
+                outcome = error is BrowserTestClient.Left ? "left" : "failed: \(error)"
+            }
+        }
+        await eventually("the call waits") { gate.arrived == 1 }
+        client.close()
+        await eventually("the call came back") { outcome != nil }
+        XCTAssertEqual(outcome, "left")
+        gate.open()
+    }
+
     func testCommandsWithoutABrowserOrAHandler() async throws {
         _ = try await started()
         let client = try await space.client()

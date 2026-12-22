@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import GRDB
+import os
 import WatchtowerTestSupport
 import WebKit
 import XCTest
@@ -139,16 +140,26 @@ final class BrowserWorkspace {
 final class BrowserTestClient: @unchecked Sendable {
     private let fd: Int32
     private var buffer = Data()
-    private var isClosed = false
+    /// Whether the test closed this end.
+    private let left = OSAllocatedUnfairLock(initialState: false)
+
+    /// What a call of a client that the test closed throws: the CLI left, no answer comes.
+    struct Left: Error {}
 
     init(_ path: String) throws { fd = try UnixSocket.connect(path) }
 
-    deinit { close() }
+    // Only here: a reader holds the client, so none can poll a number used again.
+    deinit { Darwin.close(fd) }
 
+    /// The CLI leaves: the app reads the end, and a call of this client that waits
+    /// wakes at once. A descriptor closed under a blocked poll would wake nothing, and
+    /// the call would fail at the end of its budget, in whichever test runs by then.
     func close() {
-        guard !isClosed else { return }
-        isClosed = true
-        Darwin.close(fd)
+        left.withLock { hasLeft in
+            guard !hasLeft else { return }
+            hasLeft = true
+            _ = Darwin.shutdown(fd, SHUT_RDWR)
+        }
     }
 
     func send(_ line: String) throws {
@@ -189,6 +200,7 @@ final class BrowserTestClient: @unchecked Sendable {
     ) async throws -> BrowserWire.Response {
         try send(#"{"args":\#(args),"cmd":"\#(cmd)","id":\#(id)}"#)
         let reply = await line(within: seconds)
+        if reply == nil, left.withLock({ $0 }) { throw Left() }
         return try BrowserWire.decode(BrowserWire.Response.self, from: Data(try XCTUnwrap(reply).utf8))
     }
 
