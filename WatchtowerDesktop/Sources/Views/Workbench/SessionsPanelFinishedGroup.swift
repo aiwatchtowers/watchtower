@@ -118,7 +118,9 @@ struct SessionsPanelSessionRow: View {
 /// summary, on the kit row's warning-tone plate. **Clean Up Again**,
 /// **Delete Anyway** and **Show in Clean Up** are plain row buttons that
 /// show on hover; their space is always laid out, so the row never changes
-/// height. While Clean Up Again runs the line reads "Cleaning up…" and they
+/// height. A row a running process keeps marked shows **Stop and Clean Up…**
+/// in place of Clean Up Again (spec 2026-12-22-stop-and-clean-up-design);
+/// it stays, turned off, while that cleanup runs. While Clean Up Again runs the line reads "Cleaning up…" and they
 /// are off. In a narrow panel the line keeps to one line and the actions
 /// move into a ⋯ menu. A click opens the session's report (with its
 /// Cleanup section), never the session. No ⌘1…⌘9 number: it is not in the
@@ -136,6 +138,12 @@ struct NotFullyCleanedSessionRow: View {
     static let narrowWidth: CGFloat = 230
 
     private var cleaning: Bool { vm.cleaningAgain.contains(session.id) }
+    /// The first action: Stop and Clean Up… for a row a process holds, and
+    /// for the one whose stop is running (its mark is already cleared).
+    private var retry: RowAction {
+        let held = vm.notFullyCleaned[session.id]?.heldByProcess == true
+        return held || vm.cleaningAfterStop.contains(session.id) ? .stopAndCleanUp : .cleanUpAgain
+    }
     private var actionsOff: Bool { cleaning || vm.autoCleanupBusy.contains(session.id) }
     private var showsActions: Bool { cleaning || hoveredRow == session.id }
 
@@ -193,7 +201,7 @@ struct NotFullyCleanedSessionRow: View {
             HStack(spacing: Spacing.compact) { actions }
             VStack(alignment: .leading, spacing: Spacing.tight) {
                 HStack(spacing: Spacing.compact) {
-                    button(.cleanUpAgain)
+                    button(retry)
                     button(.deleteAnyway)
                 }
                 button(.showInCleanUp)
@@ -206,18 +214,20 @@ struct NotFullyCleanedSessionRow: View {
         .accessibilityHidden(!showsActions)
     }
 
-    private enum RowAction: CaseIterable { case cleanUpAgain, deleteAnyway, showInCleanUp }
+    private enum RowAction { case cleanUpAgain, stopAndCleanUp, deleteAnyway, showInCleanUp }
 
     /// The three actions in order: the inline buttons, the ⋯ menu and the
     /// context menu are all built from `button(_:)`.
     private var actions: some View {
-        ForEach(RowAction.allCases, id: \.self) { button($0) }
+        ForEach([retry, .deleteAnyway, .showInCleanUp], id: \.self) { button($0) }
     }
 
     private func button(_ action: RowAction) -> some View {
         let (vm, id) = (vm, session.id)
         let (title, help, run): (String, String, () -> Void) = switch action {
         case .cleanUpAgain: (Copy.cleanUpAgain, Copy.cleanUpAgainHelp, { vm.cleanUpAgain(id) })
+        case .stopAndCleanUp:
+            (SessionStopPresentation.rowButton, SessionStopPresentation.rowButtonHelp, { Task { await vm.stopAndCleanUp(id) } })
         case .deleteAnyway: (Copy.deleteAnyway, Copy.deleteAnywayHelp, { Task { await vm.deleteAnyway(id) } })
         case .showInCleanUp: (Copy.showInCleanUp, Copy.showInCleanUpHelp, { vm.showInCleanUp(id) })
         }
