@@ -26,7 +26,7 @@ package struct MeetingTranscript: Codable, FetchableRecord, PersistableRecord {
     package let langStats: String
     package let transcriptText: String
     package let summaryJSON: String?
-    package let notesMD: String?
+    package var notesMD: String?
     package let segmentsJSON: String?
     package let speakersJSON: String?
     package let chaptersJSON: String?

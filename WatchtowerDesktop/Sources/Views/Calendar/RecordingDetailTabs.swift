@@ -402,21 +402,38 @@ struct FollowupDraftSheet: View {
 /// debounced autosave) → Copy puts HTML + raw markdown on the pasteboard so
 /// pasting into Slack/Mail keeps the formatting.
 struct RecordingNotesTab: View {
-    let transcript: MeetingTranscript
     let notesMD: String?
     /// MEETPRIV-01: Generate gives way to `PrivateRecordingNotice`; the
     /// owner's own notes stay editable.
     let isPrivate: Bool
     let onGenerate: () -> Void
+    /// Notes are being generated, or Replace waits for its save: the editor
+    /// is locked.
     let isGenerating: Bool
     let generationError: String?
     let onSave: (String) -> Void
 
-    @State private var draft: String = ""
-    @State private var isEditing = false
+    @State private var draft: RecordingNotesDraft
     @State private var copied = false
-    @State private var saveTask: Task<Void, Never>?
-    @Environment(\.dictationCenter) private var dictationCenter
+
+    /// `draft` is given by tests only.
+    init(
+        notesMD: String?,
+        isPrivate: Bool,
+        onGenerate: @escaping () -> Void,
+        isGenerating: Bool,
+        generationError: String?,
+        onSave: @escaping (String) -> Void,
+        draft: RecordingNotesDraft? = nil
+    ) {
+        self.notesMD = notesMD
+        self.isPrivate = isPrivate
+        self.onGenerate = onGenerate
+        self.isGenerating = isGenerating
+        self.generationError = generationError
+        self.onSave = onSave
+        _draft = State(initialValue: draft ?? RecordingNotesDraft(notes: notesMD))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -425,9 +442,9 @@ struct RecordingNotesTab: View {
                     PrivateRecordingNotice()
                 } else {
                     Button {
-                        onGenerate()
+                        generatePressed()
                     } label: {
-                        Label(notesMD == nil ? "Generate" : "Re-generate",
+                        Label(RecordingNotesRules.opensAsEditor(notes: notesMD) ? "Generate" : "Re-generate",
                               systemImage: "sparkles")
                             .font(.caption)
                     }
@@ -435,11 +452,6 @@ struct RecordingNotesTab: View {
                     .controlSize(.small)
                     .disabled(isGenerating)
                 }
-
-                // Appending into `draft` rides the existing debounced autosave for
-                // free; isDisabled honors the same lock as the editor below so
-                // dictation can't route around the generation adoption guard.
-                DictationButton(text: $draft, mode: .note, targetID: "notes.\(transcript.id ?? 0)", isDisabled: isGenerating)
 
                 if isGenerating {
                     ProgressView().controlSize(.small)
@@ -450,11 +462,11 @@ struct RecordingNotesTab: View {
 
                 Spacer()
 
-                if !draft.isEmpty {
+                if hasText {
                     Button {
-                        isEditing.toggle()
+                        draft.isEditing.toggle()
                     } label: {
-                        Label(isEditing ? "Done" : "Edit", systemImage: isEditing ? "checkmark" : "pencil")
+                        Label(draft.isEditing ? "Done" : "Edit", systemImage: draft.isEditing ? "checkmark" : "pencil")
                             .font(.caption)
                     }
                     .buttonStyle(.bordered)
@@ -466,8 +478,8 @@ struct RecordingNotesTab: View {
                         // (Slack, Mail, Notes) take the HTML, plain-text
                         // editors get the markdown.
                         let item = NSPasteboardItem()
-                        item.setString(MarkdownToHTML.convert(draft), forType: .html)
-                        item.setString(draft, forType: .string)
+                        item.setString(MarkdownToHTML.convert(draft.text), forType: .html)
+                        item.setString(draft.text, forType: .string)
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.writeObjects([item])
                         copied = true
@@ -487,72 +499,62 @@ struct RecordingNotesTab: View {
                     .foregroundStyle(.red)
             }
 
-            if notesMD == nil && draft.isEmpty && !isGenerating {
+            if !hasText && !isGenerating {
                 Text("Generate publishable meeting notes from the transcript, edit them, then copy anywhere.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
-            // Highlight rides the whole editor slot (both modes): dictation
-            // appends into `draft` in the rendered view too, not just the
-            // TextEditor (see the autosave comment below).
-            Group {
-                if isEditing {
-                    TextEditor(text: $draft)
-                        .font(.callout)
-                        // Editing is locked during generation so the finished AI output
-                        // can never clobber text typed mid-run (adoption guard below).
-                        .disabled(isGenerating)
-                        .scrollContentBackground(.hidden)
-                        .padding(6)
-                        .background(Color(.textBackgroundColor).opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
-                } else {
-                    ScrollView {
-                        MarkdownView(text: draft)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(10)
-                    }
-                    .background(Color(.textBackgroundColor).opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+            if draft.isEditing {
+                TextEditor(text: editorText)
+                    .font(.callout)
+                    // Editing is locked during generation so the finished AI output
+                    // can never clobber text typed mid-run.
+                    .disabled(isGenerating)
+                    .scrollContentBackground(.hidden)
+                    .padding(Spacing.compact)
+                    .background(Color(.textBackgroundColor).opacity(0.6), in: RoundedRectangle(cornerRadius: Radius.row))
+            } else {
+                ScrollView {
+                    MarkdownView(text: draft.text)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(Spacing.cozy)
                 }
+                .background(Color(.textBackgroundColor).opacity(0.6), in: RoundedRectangle(cornerRadius: Radius.row))
             }
-            .dictationHighlight(targetID: "notes.\(transcript.id ?? 0)", center: dictationCenter)
         }
         .padding(12)
-        // On the VStack, not the TextEditor, so dictation appending into the
-        // rendered (non-editing) view still rides the debounced autosave.
-        .onChange(of: draft) { _, newValue in
-            scheduleSave(newValue)
-        }
-        .onAppear { draft = notesMD ?? "" }
-        .onChange(of: notesMD) { _, newValue in
-            // Generation finished (or another window edited) — adopt the DB
-            // value only when the local draft isn't ahead of it.
-            if let newValue, draft != newValue, saveTask == nil {
-                draft = newValue
-            }
-        }
-        .onDisappear {
-            saveTask?.cancel()
-            saveTask = nil
-            flushSave()
+        .onChange(of: draft.text) { draft.edited(save: onSave) }
+        .onChange(of: notesMD) { _, notes in draft.notesChanged(to: notes) }
+        .onDisappear { draft.leave(isLocked: isGenerating, save: onSave) }
+        .alert("Replace your notes?", isPresented: $draft.asksReplace) {
+            Button("Replace", role: .destructive) { generate() }
+            Button("Cancel", role: .cancel) {}
         }
     }
 
-    private func scheduleSave(_ text: String) {
-        guard text != (notesMD ?? "") else { return }
-        saveTask?.cancel()
-        saveTask = Task {
-            try? await Task.sleep(for: .milliseconds(800))
-            guard !Task.isCancelled else { return }
-            onSave(text)
-            saveTask = nil
+    /// Refuses text while locked: `.disabled` stops the mouse only, an editor
+    /// that has the focus would still take keys and dictation.
+    private var editorText: Binding<String> {
+        Binding(get: { draft.text }, set: { if !isGenerating { draft.text = $0 } })
+    }
+
+    private var hasText: Bool {
+        !RecordingNotesRules.opensAsEditor(notes: draft.text)
+    }
+
+    private func generatePressed() {
+        if RecordingNotesRules.asksBeforeGenerate(draft: draft.text) {
+            draft.asksReplace = true
+        } else {
+            generate()
         }
     }
 
-    private func flushSave() {
-        if draft != (notesMD ?? "") {
-            onSave(draft)
-        }
+    /// The pending edit first, so its save can't land over the new notes.
+    private func generate() {
+        draft.flush(save: onSave)
+        onGenerate()
     }
 }
 
