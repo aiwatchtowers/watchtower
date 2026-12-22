@@ -25,14 +25,23 @@ never set it up. The app must drop its own dictation and offer macOS dictation w
 
 Proposals of this spec, open for the owner in this review:
 
-- P1 — A click only starts dictation. The mic shows no "listening" state and does not stop dictation: macOS draws its
-  own indicator, and the app has no public way to know whether dictation runs. A guessed state would be wrong as soon
-  as macOS stops by itself.
-- P2 — A right click on the mic offers "Open Dictation Settings…". It is the way out when dictation is off.
-- P3 — The Settings → Features toggle that keeps ML engines in memory is removed: only the app's own dictation reads
-  it, so it would do nothing.
-- P4 — Learn's `dictation.used` is set when macOS accepts a start from the mic or Quick Capture. The app cannot see
-  which text was dictated.
+- P1 — A click only starts dictation; a second click does not stop it. **This differs from the approved mockup**, where
+  the second click stopped it and a "macOS is listening" bubble showed. Reason: the app has no public way to know
+  whether dictation runs, so a toggle would be wrong as soon as macOS stops by itself. macOS draws its own indicator;
+  dictation ends when the field loses focus, or by the system's own means.
+- P2 — When dictation is off, the way out must be visible without a right click. What the click does depends on probe
+  T0, see S2. The right click "Open Dictation Settings…" is only an extra.
+- P3 — The Settings → Features toggle "Keep ML engines in memory" is removed. It writes two settings: the engine
+  lifetime of the app's own dictation, which goes, and "preload before meetings", which stays and has its own toggle in
+  Settings → Meetings. A value the user already chose for meetings is kept.
+- P4 — Learn's `dictation.used` is set when macOS accepted a start and the text of that field grew before it lost
+  focus (Quick Capture: before Save). Only the length is compared. Opening Quick Capture alone does not count. Typing
+  after a start does count: the app cannot tell typed text from dictated text.
+- P5 — A model downloaded only for the old dictation stays on disk, because the meeting recorder may use the same
+  file. The guide page says so and names the folder.
+- P6 — The app's own web editors (the code editor and the automation recipe editor) get the mic too, if probe T0 shows
+  that macOS dictation types into them. HTML artifacts do not: their pages are untrusted content and the app puts no
+  script into them. The terminal was named as not covered in the approved design (ask #2944).
 
 ## What was checked
 
@@ -46,9 +55,12 @@ A throwaway AppKit/SwiftUI app on macOS 27, with dictation on, and the system lo
 | Can focus be observed? | Yes: KVO on `NSWindow.firstResponder` reports an editable `NSTextView` for `TextField` (the field editor) and `TextEditor`, and `NSSecureTextView` for `SecureField` |
 | Can the app tell that dictation runs? | No public API. CoreAudio's "device is running" stayed 0 during dictation |
 
-**Not checked:** what macOS shows when dictation is off (that needs a change of the owner's system setting); macOS 14
-to 26; recognised text arriving in the field (nobody spoke). `startDictation:` is the action of the system's own
-Edit → Start Dictation item, but AppKit's headers do not declare it. So the app asks `responds(to:)` first (F1).
+**Not checked yet, all in T0 before the build:** what macOS shows when dictation is off; recognised text arriving in a
+field; dictation in the web editors; whether a click on the mic closes a popover. macOS 14 to 26 stays unchecked unless
+such a Mac is at hand.
+
+`startDictation:` is the action of the system's own Edit → Start Dictation item, but AppKit's headers do not declare
+it. So the app asks `responds(to:)` first (F1).
 
 ## Design
 
@@ -69,11 +81,36 @@ Edit → Start Dictation item, but AppKit's headers do not declare it. So the ap
 - A borderless, non-activating child panel of the field's window with `canBecomeKey == false`, so the click never takes
   the keyboard from the field. `OpenQuicklyPanel` is the precedent for a child panel. One panel is reused.
 - Position: the anchor's lower right corner, inside. For an `NSSearchField` it stands left of the clear button. If the
-  anchor is narrower than 80 pt it stands just outside the right edge.
+  anchor is narrower than 80 pt it stands outside.
+- **It never covers text.** The fields the app draws itself (`ChatComposerField`, `CommentTextEditor`) reserve room on
+  the right, as in the mockup. In every other field, when text or the caret reaches the mic's rectangle, the mic moves
+  just outside the field: to the right, or above the right corner when the window has no room there. It returns inside
+  when the text is clear of it by one mic width, so it does not jump on each letter. Outside, it can overlap a
+  neighbouring control while the field is full and focused.
 - It follows the frame of the anchor and its ancestors, clip view scrolling and window resize. It hides when the anchor
   is scrolled out of its clip view, hidden, or out of its window.
 - Look: DesignKit tokens, as in the mockup. Accessibility label "Dictate"; tooltip "Dictate with macOS".
-- Right click: "Open Dictation Settings…" opens the Keyboard pane of System Settings (P2).
+- **Dictation is off.** If T0 shows that macOS itself offers to turn it on, a click just calls it. If macOS stays
+  silent, the click opens a small popover, "Turn on Dictation in System Settings", with a button that opens the Keyboard
+  pane. The signal for "off" then comes from T0 too; without a reliable one, that popover is shown on the very first
+  click of an install, next to the start. T0's result is written here before T2 starts.
+- Right click: "Open Dictation Settings…" opens the same pane.
+- **Popovers.** If T0 shows that a click on the panel closes a transient popover, the mic is a subview of the popover's
+  content view there, not a panel.
+
+### S2a — Web editors (P6)
+
+- The two editor pages are the app's own. A small script reports to the app when an editable element gains or loses
+  focus; a read-only code view reports nothing. The controller shows the mic in the web view's lower right corner while
+  that web view has the keyboard and its last report is "editable". A page reload or a crashed web process clears it.
+- If T0 shows that dictation does not type into these editors, they get no mic and the owner is told.
+
+### S2b — Meeting notes
+
+- Today an empty Notes tab has no text field: Edit appears only when text exists, and dictation is the only way to start
+  notes by hand. With dictation gone the tab opens as an editor while the notes are empty, for private recordings too.
+- It does not leave editing when the first letter is typed. When Generate fills empty notes, the tab switches to the
+  rendered view, as today. The editor stays locked while notes are generated.
 
 ### S3 — Quick Capture
 
@@ -104,8 +141,9 @@ Edit → Start Dictation item, but AppKit's headers do not declare it. So the ap
 - Kept for old data: "Dictation clean-up" in `LLMPurposeNames` (past ledger rows) and the `dictation-<UUID>.txt` rule
   in `StaleTempSweep`.
 - Go: `cmd/dictate.go`, prompt `dictation.clean` and its instructions, its line in `internal/digest/models.go`.
-- No migration. Old `UserDefaults` keys stay unread. A model downloaded only for dictation stays on disk: the meeting
-  recorder may use the same file, so the app does not delete it.
+- The list of AI commands is a pair, `internal/aiconsent/testdata/model_commands.json` and `ModelCommands.swift`:
+  `dictate clean` leaves both in one commit.
+- No migration. Old `UserDefaults` keys stay unread. For downloaded models see P5.
 
 ### S6 — Documents
 
@@ -120,12 +158,14 @@ Edit → Start Dictation item, but AppKit's headers do not declare it. So the ap
 | # | Failure | Behaviour | Test |
 |---|---|---|---|
 | F1 | A macOS version does not answer `startDictation:` | No mic appears; Quick Capture opens as a plain text field | T1, T3 |
-| F2 | Dictation is off | macOS decides what to show (not checked). The field keeps focus and text; the right click opens Settings | T2 |
+| F2 | Dictation is off | As S2 "Dictation is off". The field keeps focus and text | T0, T2 |
 | F3 | The field or window goes away, or focus moves, while dictating | macOS ends dictation; the mic hides or moves; no reference to the old window stays | T1, T2 |
 | F4 | The app quits or restarts while dictating | macOS ends dictation. Text in a saved draft survives as typed text does. An unsaved Quick Capture is lost, as today. The controller has no stored state to restore | T1 |
 | F5 | Quick Capture's Save fails or the daemon is down | The error shows, the text stays, Save works again and makes one idea | T3 |
 | F6 | Quick Capture is closed before its editor has focus | The pending start is dropped; nothing is dictated into another window | T3 |
 | F7 | A meeting recording starts or runs during dictation | Both go on; macOS shares the microphone. Dictated words are also in the recording | T4 (the recorder no longer waits for dictation) |
+| F8 | A web editor page reloads or its process dies | The mic hides until the page reports an editable focus again | T7 |
+| F9 | Notes are being generated while the empty Notes tab is open | The editor is locked, so there is no mic; the result replaces only an empty draft, as today | T4 |
 
 ## Writers of the same data and races
 
@@ -146,6 +186,7 @@ Edit → Start Dictation item, but AppKit's headers do not declare it. So the ap
 | `TranscriptionModelProvisionerTests` (dictation purpose), `TranscriptionSettingsTests` | Yes | Dictation cases go; meeting cases stay |
 | `QuickCaptureViewModelTests`, `QuickCaptureTowerTests` | Yes | Rewritten for S3; the one-idea-per-retry assertions stay |
 | `cmd/audit_cli_test.go`, `cmd/ai_background_test.go`, `internal/digest/models_test.go`, `internal/prompts/defaults_extra_test.go` | Yes: they list the command and the prompt | Their dictation entries go |
+| `ModelCommandsTests` (Swift) and the Go test of `model_commands.json` | Yes, if only one side changes | Both sides change in T5 |
 | Learn vocabulary tests (Go and Swift) | No: the signal name stays | — |
 | `docs/guide` tests (cards, 8 KB per page) | Only if a removed card is still referenced | Run with the guide change |
 
@@ -155,19 +196,22 @@ Edit → Start Dictation item, but AppKit's headers do not declare it. So the ap
 
 | Task | Delivers | Tests |
 |---|---|---|
+| T0 | Probe with a throwaway app, results written into this spec: dictation off, spoken text in a field, a click in a transient and a semitransient popover, both web editors. Needs the owner's consent: it takes focus and switches a system setting off and on again | Manual, results in "What was checked" |
 | T1 | S1: target rule, controller, `MacDictation` | `DictationTargetTests` in real windows: `TextField`, vertical `TextField`, `TextEditor`, `SecureField`, read-only text, search field; window close and focus change; selector missing |
-| T2 | S2: the mic panel, P2, P4 | `DictationMicPanelTests`: never key, focus kept after a click, one start per click, position in the four cases, hides on scroll-out, menu item URL, Learn flag only when accepted |
+| T2 | S2: the mic panel, P2, P4 | `DictationMicPanelTests`: never key, focus kept after a click, one start per click, inside and outside positions, text never under the mic, hides on scroll-out, field in a popover, dictation-off path, Learn flag only when the text grew |
 | T3 | S3: Quick Capture | `QuickCaptureViewModelTests`: one start per opening, no start after close, last words saved, title rule, empty text, failed Save then retry makes one idea |
-| T4 | S4, S5 Desktop removal | Chip tests with `chipsKey`; recorder live-pass tests; a scan test that no source names `DictationCenter` |
-| T5 | S5 Go removal | The four Go tests above |
-| T6 | S6 documents | `go test ./docs/guide`, Learn tests |
+| T4 | S2b, S4, S5 Desktop removal, P3 | Notes: empty tab is an editor, stays one while typing, private recording, Generate switches to the rendered view; chip tests with `chipsKey`; recorder live-pass tests; a scan test that no source names `DictationCenter` |
+| T5 | S5 Go removal and both copies of the command list | The four Go tests above, `go test ./internal/aiconsent`, `ModelCommandsTests` |
+| T6 | S6 documents, P5 | `go test ./docs/guide`, Learn tests |
+| T7 | S2a: web editors | Page script tests: editable, read-only, blur, reload; controller shows and hides the mic |
+| T8 | Check of the built app with a voice before the release: a chat field, a one-line field, a popover, Quick Capture, a web editor | Manual, result in the PR |
 
-T1, T5: no dependency. T2 and T3 after T1. T4 after T2 and T3. T6 after T4 and T5.
+T0 first. T1 after T0. T2 and T3 after T1. T7 after T2. T4 after T2 and T3. T5 after T4, because the app calls the
+command until then. T6 after T5. T8 last.
 
 ## Not covered
 
-- The workbench terminal and the web-based editors (the code viewer and diff, HTML artifacts): they are not AppKit
-  text fields, so the app cannot tell when an editable place in them has the keyboard. The system's own dictation
-  shortcut is not affected by this change.
+- The workbench terminal: named in the approved design as needing its own check.
+- HTML artifacts and previews: untrusted pages, see P6.
 - The iPhone: its keyboard has its own dictation key.
 - AI cleanup of dictated text.
