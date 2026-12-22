@@ -4,7 +4,7 @@
 
 **Goal:** Watchtower's own lines (agent messages, ask answers, review and service lines) reach a running Claude or Codex session through the harness's own input channel, so a draft in the prompt neither blocks them nor is touched.
 
-**Architecture:** The session host owns the route. A SessionStart hook registers the run's channel in the host's memory; `Deliver` with `allow_native` tries that channel first and falls back to today's paste only when no byte of the line was written. Claude uses its messaging socket and is confirmed from the transcript; Codex runs behind `workbench codex-run`, which starts an app-server, and is confirmed by the turn id.
+**Architecture:** The session host owns the route. A channel is registered in the host's memory (Claude: its SessionStart hook; Codex: the `codex-run` relay); `Deliver` with `allow_native` tries that channel first and falls back to today's paste only when no byte of the line was written. Claude uses its messaging socket and is confirmed from the transcript; Codex runs behind `workbench codex-run`, which starts an app-server, and is confirmed by the turn id.
 
 **Tech Stack:** Go 1.26 (`internal/sessionhost`, `internal/sessionstart`, `internal/sessionmsg/delivery`, `internal/askanswer`, `cmd`), `github.com/coder/websocket` (already a direct dependency), SwiftUI (WatchtowerDesktop, WatchtowerMobile).
 
@@ -278,7 +278,7 @@ func Run(ctx context.Context, args []string, o Options) (exitCode int)
 - [ ] **Step 5: Run** `go test -race ./internal/codexrun` and `go test ./cmd -run CodexRun`. Expected: PASS.
 - [ ] **Step 6: Commit** `feat(cmd): codex-run starts Codex behind its app-server (#3436)`. Nothing uses it yet.
 - [ ] **Step 7: Live checks** of the built wrapper, in disposable folders with a branch-built binary, a scratch workspace and the `CODEX_HOME` of Step 1.
-  - P21 again, now through `codex-run`: no new hook question, and the hook registers on start and resume.
+  - P21 again, now through `codex-run`: no new hook question, and the relay registers on start and resume; the hook only follows the row (P32).
   - After a native line sent with `turn/start`: the session's state turns `working`, then idle; a second line right after the first arrives once.
   - P13: kill `codex-run` with SIGKILL; list what is left after 5 s. The next start removes the link and the socket once they are 1 minute old.
   - P15: a sandboxed command tries to connect to the link and to the resolved socket, in `read-only` and `workspace-write`.

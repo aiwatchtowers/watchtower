@@ -329,7 +329,7 @@ Codex writes a native line as an ordinary user message, as it does for a paste, 
 | The channel refuses slowly (more than 10 s since the request) | `held`, nothing written; the next try is a paste |
 | The parent does not confirm a finish line | Row `failed`; the parent gets a notice that points at `list_sessions` |
 | Claude takes the line, but the confirmation comes after 15 s | `unknown`; the route comes back at the next line |
-| The messaging token is stale or wrong | Not refused within 200 ms, as first assumed: the socket takes the line and nothing confirms it, so the line ends `unknown` after 15 s and the route is off for the run; nothing is lost or duplicated |
+| The messaging token is stale or wrong | Not refused within 200 ms, as first assumed: the socket takes the line and nothing confirms it, so the line ends `unknown` after 15 s and the route is off for the run; the line may have arrived and is never sent again |
 | Claude changes its transcript format | The same: one `unknown` per run, then paste |
 | App-server does not start | Plain Codex; paste |
 | App-server dies later | The Codex screen loses its server. `codex-run` reports the lost server and exits with an error, so the session shows as stopped and can be resumed |
@@ -353,7 +353,7 @@ Codex writes a native line as an ordinary user message, as it does for a paste, 
 | `watchman_items.delivery` | The twin after its first try; the retry of a held line; the daemon's start | The start runs alone, before the first pass. After it, the retry: it writes over an empty value or `held`, and a `held` that comes late never replaces its outcome |
 | `owner_asks.line_unknown` | The Go answerer that sent the line (hub or twin) | Set once, only on an ask that is `answered`; nothing clears it, and `delivered` makes it invisible |
 | An ask's answer line | App or hub, whichever stored the answer | Unchanged: the store is one guarded update |
-| Session start and first line | The hook registers; a line arrives first | The line takes the paste, with today's rules |
+| Session start and first line | The hook (Claude) or the relay (Codex) registers; a line arrives first | The line takes the paste, with today's rules |
 
 ## Security
 
