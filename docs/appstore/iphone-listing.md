@@ -148,15 +148,18 @@ Apple's questionnaire (2025–2026 version: 4+/9+/13+/16+/18+) has no separate A
 | Capabilities: Unrestricted Web Access | **No** — the artifact view loads nothing from the network; links open in the default browser, outside the app |
 | Capabilities: User-Generated Content | No — nothing is shared with other users |
 | Capabilities: Social Media / Messaging and Chat | No / No — chat is with the user's own AI, not with other people |
+| Capabilities: Social Media Disabled for Users Under 13 | **No** — a mandatory question even when Social Media is No; Yes would claim that the app has social features and calls the Declared Age Range API, and it does neither |
 | Capabilities: Shared Location / Advertising | No / No |
 | Mature Themes: Profanity or Crude Humor | **Infrequent** |
 | Mature Themes: Horror or Fear Themes | None |
 | Mature Themes: Alcohol, Tobacco or Drug Use | None |
-| Mature Themes: Dating and Relationships | None |
+| Mature Themes: Dating and Relationships | No (a No/Yes question) |
 | Medical or Wellness: Medical or Treatment Information | **Infrequent** |
-| Medical or Wellness: Health or Wellness Topics | None |
+| Medical or Wellness: Health or Wellness Topics | No (a No/Yes question) |
 | Sexuality or Nudity, Violence (all items) | None |
 | Chance-Based Activities (all items) | None / No |
+| Additional Information: Age Categories and Override | Not Applicable — the licence is Apple's standard EULA, with no age minimum of ours |
+| Additional Information: Age Suitability URL (optional) | empty |
 
 **Result: 13+.** Answering every item None would give 4+, which an AI assistant that can answer anything would not honestly earn; 13+ also matches general-purpose AI chat apps. Guideline 5.1.2(i) (sharing personal data with a third-party AI): a chat written on the phone travels sealed to the user's own Mac, which sends it to the AI provider the user set up there, under the user's own provider account; neither the app nor our server sends anything to an AI provider. The privacy policy states this flow ("AI chat" and "AI and your data"), and the user chose and connected the provider on the Mac.
 
@@ -165,6 +168,8 @@ Apple's questionnaire (2025–2026 version: 4+/9+/13+/16+/18+) has no separate A
 - **Price:** the app is free; Relay is an auto-renewable subscription (Paid Apps Agreement signed, product created — ask #2812).
 - **Availability:** all countries and regions, the EU included: the DSA trader status is declared (ask #2812).
 - **Release:** manual after approval (ask #142).
+- **Open: China mainland.** App Store Connect asks for two filings before distribution there: a Security Assessment (proof and report) and an AI-generated content (AIGC) services declaration. Neither is filed. Either file them or take China mainland out of the availability.
+- **Open: Apple silicon Macs.** "Make this app available" is on by default, which would offer the iPhone app in the Mac App Store beside the real Mac app. Not decided.
 
 ## Screenshots (#179)
 
