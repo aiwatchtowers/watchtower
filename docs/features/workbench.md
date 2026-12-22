@@ -117,7 +117,7 @@
 
 ## Codex behind its app-server: live checks (#3436)
 
-`watchtower workbench codex-run -- <codex> <flags> [resume <id>] [-- <prompt>]` starts `codex app-server --listen unix://<link>` and the normal screen with `--remote`. **No session uses it yet:** the first round's SIGKILL check failed, and in the second round, through the relay and the guard, the in-screen `/resume` check failed; after the relay learned to take the screen's later connections and the first prompt's hook learned to move the row, `/resume` passes (see "Second round" below). So `CodexLaunchArgs` still starts plain Codex and lines go by paste.
+`watchtower workbench codex-run -- <codex> <flags> [resume <id>] [-- <prompt>]` starts `codex app-server --listen unix://<link>` and the normal screen with `--remote`. **Workbench Codex sessions start through it:** `CodexLaunchArgs` launches `<watchtower> workbench codex-run -- <codex> <flags>` (the Binary is watchtower; `PathPrepend` stays codex's folder for the npm shim's node). The first round's SIGKILL check failed and the second round's in-screen `/resume` check failed at first; after the relay learned to take the screen's later connections and the first prompt's hook learned to move the row, `/resume` passes too (see "Second round" below). Where `codex-run` cannot run natively (no guard off macOS, a line it cannot split) it runs plain Codex and lines go by paste.
 
 Checked 2026-12-21 on macOS 27.0 with Codex 0.166.0, a branch build, a scratch workspace and `CODEX_HOME`, a scratch `watchtower session-host`, and a stub model server. A native line is `initialize`, `initialized`, `turn/start` from a second WebSocket connection.
 
