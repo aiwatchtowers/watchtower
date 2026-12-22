@@ -239,3 +239,28 @@ func TestPortDeliverPassesTheConversation(t *testing.T) {
 	assert.True(t, reqs[2].AllowNative)
 	assert.Empty(t, reqs[2].Conversation, "no id recorded: the host pastes")
 }
+
+// A delivery cancelled after its connection is dialled but before the
+// request is written wrote nothing: ErrDeliverNotSent, so the line goes back
+// to the queue instead of failing as maybe-delivered.
+func TestPortDeliverCancelBeforeTheWriteIsNotSent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := testDeps()
+		h := newDeliverHost(d.scope())
+		p := hostPort(h, d)
+		defer func() { _ = p.Close() }()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		dial := h.dialer()
+		p.deliver.dial = func(dctx context.Context) (*sessionhost.Client, error) {
+			c, err := dial(dctx)
+			cancel()
+			return c, err
+		}
+		_, err := p.Deliver(ctx, handlers.DeliverRequest{SessionID: 2, Run: 1, Text: "line"})
+		require.Error(t, err)
+		assert.ErrorIs(t, err, askanswer.ErrDeliverNotSent)
+		reqs, _ := h.seen()
+		assert.Empty(t, reqs)
+	})
+}

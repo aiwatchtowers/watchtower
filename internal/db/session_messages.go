@@ -271,10 +271,8 @@ func (db *DB) FailInFlightSessionMessages(ctx context.Context, reason string, no
 			return err
 		}
 		for _, m := range failed {
-			if n := notice(m); n != nil {
-				if _, err := insertSessionMessage(ctx, tx, *n); err != nil {
-					return err
-				}
+			if err := insertNoticeTx(ctx, tx, notice(m)); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -296,12 +294,38 @@ func (db *DB) FailSessionMessage(ctx context.Context, id int64, reason string, n
 		if err := requireMessageMoved(res, err, id, "failing"); err != nil {
 			return err
 		}
-		if notice == nil {
-			return nil
-		}
-		_, err = insertSessionMessage(ctx, tx, *notice)
-		return err
+		return insertNoticeTx(ctx, tx, notice)
 	})
+}
+
+// insertNoticeTx queues notice n (nil: none) against the sessions as they
+// are now: a session deleted while its line was out leaves the notice
+// without that end, and a notice whose receiver is gone is dropped (nobody
+// is left to tell), so the row's failure is still written.
+func insertNoticeTx(ctx context.Context, tx *sql.Tx, n *SessionMessage) error {
+	if n == nil {
+		return nil
+	}
+	out := *n
+	for _, end := range []*sql.NullInt64{&out.FromSessionID, &out.ToSessionID} {
+		if !end.Valid {
+			continue
+		}
+		var one int
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM terminal_sessions WHERE id = ?`, end.Int64).Scan(&one)
+		if errors.Is(err, sql.ErrNoRows) {
+			*end = sql.NullInt64{}
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("queueing a notice: reading session %d: %w", end.Int64, err)
+		}
+	}
+	if !out.ToSessionID.Valid {
+		return nil
+	}
+	_, err := insertSessionMessage(ctx, tx, out)
+	return err
 }
 
 // ClearPromptFlag records that message id's text left the receiver's

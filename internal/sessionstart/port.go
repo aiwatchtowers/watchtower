@@ -258,6 +258,9 @@ func (p *Port) Deliver(ctx context.Context, r handlers.DeliverRequest) (handlers
 		req.AllowNative, req.Conversation = true, p.conversation(r.SessionID)
 	}
 	out, err := c.Deliver(ctx, req, check)
+	if errors.Is(err, sessionhost.ErrDeliverNotWritten) {
+		return handlers.DeliverResult{}, fmt.Errorf("%w: %w", askanswer.ErrDeliverNotSent, err)
+	}
 	if err != nil {
 		return handlers.DeliverResult{}, fmt.Errorf("delivering into session %d: %w", r.SessionID, err)
 	}

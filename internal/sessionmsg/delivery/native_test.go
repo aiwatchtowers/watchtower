@@ -218,7 +218,8 @@ func TestNotSentRowGoesBack(t *testing.T) {
 		w.del.Tick(t.Context())
 		assert.Equal(t, row{state: "failed", reason: sessionmsg.ReasonDeliveryUnknown}, w.row(t, id))
 		assert.Len(t, w.port.deliveries(), 1, "never sent again")
-		requireTold(t, w, from, sessionmsg.DeliveryUnknownLine(to))
+		// A native-capable line: unconfirmed, not "stopped while typed".
+		requireTold(t, w, from, sessionmsg.UnconfirmedLine(to))
 	})
 }
 
@@ -395,4 +396,22 @@ func (w *world) toSessionRowID(t *testing.T, id int64) int64 {
 	var rowID int64
 	require.NoError(t, w.d.QueryRow(`SELECT id FROM session_messages WHERE to_session_id = ?`, id).Scan(&rowID))
 	return rowID
+}
+
+// A tick's wakes go in queue order even when a recipient's first row is one
+// that never wakes (a notice): grouping the stopped rows by recipient would
+// wake that recipient, through its later row, ahead of one queued before it.
+func TestWakesKeepQueueOrder(t *testing.T) {
+	w := newWorld(t)
+	from := w.session(t, "A", "waiting", 0)
+	first, second := w.session(t, "First", "waiting", 0), w.session(t, "Second", "waiting", 0)
+	_, err := w.d.InsertSessionMessage(t.Context(), db.SessionMessage{WorkbenchID: w.wb,
+		FromSessionID: nullID(from), ToSessionID: nullID(second), Kind: sessionmsg.KindFailure,
+		Text: "notice", Notice: true, CreatedAt: sentAt.Format(time.RFC3339)})
+	require.NoError(t, err)
+	w.queue(t, sessionmsg.KindMessage, from, first, "one")
+	w.queue(t, sessionmsg.KindMessage, from, second, "two")
+
+	w.del.Tick(t.Context())
+	assert.Equal(t, []int64{first, second}, w.port.resumes())
 }

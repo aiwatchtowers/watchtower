@@ -507,7 +507,9 @@ func (c *Client) Deliver(ctx context.Context, r DeliverReq, check func(context.C
 	if !c.Supports(FeatureNativeLine) {
 		r.AllowNative = false
 	}
+	wrote := false
 	_, p, err := c.do(ctx, func() (FrameType, []byte, error) {
+		wrote = true
 		if err := WriteFrame(c.nc, Deliver, encode(r)); err != nil {
 			return 0, nil, err
 		}
@@ -536,6 +538,9 @@ func (c *Client) Deliver(ctx context.Context, r DeliverReq, check func(context.C
 			}
 		}
 	})
+	if err != nil && !wrote {
+		return DeliveredMsg{}, fmt.Errorf("deliver: %w: %w", ErrDeliverNotWritten, err)
+	}
 	if err != nil {
 		return DeliveredMsg{}, fmt.Errorf("deliver: %w", err)
 	}

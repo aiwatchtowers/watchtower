@@ -215,38 +215,38 @@ func (d *Deliverer) Tick(ctx context.Context) {
 	}
 	// One goroutine per running recipient, its rows in queue order: a
 	// recipient slow to confirm a line never holds a line to another one up.
-	// The rows to stopped recipients (wakes) share one goroutine, in queue
-	// order, so a tick's wakes keep their order. The tick ends when every
-	// group has, so upkeep and the prompt flags never overlap a delivery.
+	// The rows to stopped recipients (wakes) share one goroutine in plain
+	// queue order, not grouped, so a tick's wakes keep their order. The tick
+	// ends when every lane has, so upkeep and the prompt flags never overlap
+	// a delivery.
 	tried := wakes{}
-	var running, stopped []int64
+	var running []int64
+	var stopped []db.SessionMessage
 	groups := map[int64][]db.SessionMessage{}
 	for _, m := range queued {
 		to := m.ToSessionID.Int64
+		if _, up := runs[to]; !up || !m.ToSessionID.Valid {
+			stopped = append(stopped, m)
+			continue
+		}
 		if _, ok := groups[to]; !ok {
-			if _, up := runs[to]; up && m.ToSessionID.Valid {
-				running = append(running, to)
-			} else {
-				stopped = append(stopped, to)
-			}
+			running = append(running, to)
 		}
 		groups[to] = append(groups[to], m)
 	}
-	lane := func(tos ...int64) {
-		for _, to := range tos {
-			for _, m := range groups[to] {
-				if ctx.Err() != nil {
-					return
-				}
-				d.deliver(ctx, m, runs, tried)
+	lane := func(rows []db.SessionMessage) {
+		for _, m := range rows {
+			if ctx.Err() != nil {
+				return
 			}
+			d.deliver(ctx, m, runs, tried)
 		}
 	}
 	var wg sync.WaitGroup
 	for _, to := range running {
-		wg.Go(func() { lane(to) })
+		wg.Go(func() { lane(groups[to]) })
 	}
-	wg.Go(func() { lane(stopped...) })
+	wg.Go(func() { lane(stopped) })
 	wg.Wait()
 	if ctx.Err() != nil {
 		return
@@ -399,7 +399,11 @@ func (d *Deliverer) settle(ctx context.Context, m db.SessionMessage, res handler
 	}
 	if err != nil {
 		d.logf("message %d: delivering into session %d: %v", m.ID, to, err)
-		d.failUnconfirmed(ctx, m, sessionmsg.DeliveryUnknownLine(to))
+		line := sessionmsg.DeliveryUnknownLine(to)
+		if goesNative(m) { // it may have gone natively: no paste to speak of
+			line = sessionmsg.UnconfirmedLine(to)
+		}
+		d.failUnconfirmed(ctx, m, line)
 		return
 	}
 	now := d.now()

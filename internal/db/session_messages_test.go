@@ -205,3 +205,58 @@ func TestSessionMessage_NoticeRoundTrips(t *testing.T) {
 	assert.Equal(t, plain, queued[1].ID)
 	assert.False(t, queued[1].Notice)
 }
+
+// A session deleted while its line was out never blocks the row's failure
+// (#3436): a notice to a deleted session is dropped, one from a deleted
+// session loses its sender; in-flight rows at a restart likewise.
+func TestFailSessionMessage_SessionDeletedMidDelivery(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	notice := func(from, to int64) *SessionMessage {
+		return &SessionMessage{WorkbenchID: wb, FromSessionID: nullID(from), ToSessionID: nullID(to),
+			Kind: "failure", Text: "notice", Notice: true}
+	}
+	noticesTo := func(id int64) int {
+		var n int
+		require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM session_messages WHERE notice = 1 AND to_session_id = ?`, id).Scan(&n))
+		return n
+	}
+
+	// The sender is deleted mid-Deliver: its notice has nobody to go to.
+	a, b := newTestSession(t, d, wb), newTestSession(t, d, wb)
+	id := newTestMessage(t, d, wb, a, b)
+	_, err := d.ClaimSessionMessage(ctx, id)
+	require.NoError(t, err)
+	_, err = d.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, a)
+	require.NoError(t, err)
+	require.NoError(t, d.FailSessionMessage(ctx, id, "delivery_unknown", notice(b, a)))
+	state, reason := messageState(t, d, id)
+	assert.Equal(t, []string{"failed", "delivery_unknown"}, []string{state, reason})
+	assert.Zero(t, noticesTo(a))
+
+	// The receiver is deleted: the sender is still told, from nobody.
+	c, e := newTestSession(t, d, wb), newTestSession(t, d, wb)
+	id = newTestMessage(t, d, wb, c, e)
+	_, err = d.ClaimSessionMessage(ctx, id)
+	require.NoError(t, err)
+	_, err = d.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, e)
+	require.NoError(t, err)
+	require.NoError(t, d.FailSessionMessage(ctx, id, "delivery_unknown", notice(e, c)))
+	state, _ = messageState(t, d, id)
+	assert.Equal(t, "failed", state)
+	assert.Equal(t, 1, noticesTo(c))
+
+	// A restart's sweep, its sender gone.
+	f, g := newTestSession(t, d, wb), newTestSession(t, d, wb)
+	id = newTestMessage(t, d, wb, f, g)
+	_, err = d.ClaimSessionMessage(ctx, id)
+	require.NoError(t, err)
+	_, err = d.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, f)
+	require.NoError(t, err)
+	failed, err := d.FailInFlightSessionMessages(ctx, "unknown_after_restart", func(SessionMessage) *SessionMessage { return notice(g, f) })
+	require.NoError(t, err)
+	require.Len(t, failed, 1)
+	state, _ = messageState(t, d, id)
+	assert.Equal(t, "failed", state)
+}
