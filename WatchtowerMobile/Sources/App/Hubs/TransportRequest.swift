@@ -201,10 +201,10 @@ final class TransportRequester {
     }
 
     /// The relay account answered with the Mac in none of this phone's slots (relay client Phase 5): the policy
-    /// withdraws and, with an iCloud route, moves there. `stamp`: who switched and when, written by that move only
-    /// (the relay account deletion's, #3349).
-    func slotLost(stamp: (by: String, at: Date)? = nil) async {
-        _ = await follower.handle(.slotLost, stamp: stamp)
+    /// withdraws and, with an iCloud route, moves there. `by`: who switched, written by that move only (the relay
+    /// account deletion's, #3349).
+    func slotLost(by: String? = nil) async {
+        _ = await follower.handle(.slotLost, by: by)
     }
 
     /// The subscription is paying again: a lapse's request (open, or kept after its day) is withdrawn and cleared. An

@@ -33,11 +33,11 @@ final class FakeLapseTarget: RelayLapseTarget {
         slotLosses += 1
     }
 
-    /// Each `relaySlotLost(movedByDeletionAt:)` time, with the lapses before it (#3349).
-    private(set) var deletionMoves: [(at: Date, lapses: Int)] = []
+    /// The lapses before each `relaySlotLostByDeletion` (#3349).
+    private(set) var deletionMoves: [Int] = []
 
-    func relaySlotLost(movedByDeletionAt at: Date) async {
-        deletionMoves.append((at, lapses))
+    func relaySlotLostByDeletion() async {
+        deletionMoves.append(lapses)
     }
 
     /// Every answered account read the center told this target of (relay client Phase 5, Task 17).

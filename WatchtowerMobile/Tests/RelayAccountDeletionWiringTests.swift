@@ -172,7 +172,8 @@ final class RelayAccountDeletionWiringTests: XCTestCase {
         let moved = try XCTUnwrap(bed.row())
         XCTAssertEqual(moved.link.transport, .cloudKit)
         XCTAssertEqual(moved.link.switchedBy, RelayAccountDeletion.deletedReason)
-        XCTAssertEqual(moved.link.switchedAt, deletedAt)
+        let switchedAt = try XCTUnwrap(moved.link.switchedAt)
+        XCTAssertEqual(switchedAt.timeIntervalSince(deletedAt), 0, accuracy: 60, "the move's own time")
 
         var other = LinkRecord(
             hubID: "5D0D1000-0000-4000-8000-000000000007", macName: "Home Mac", scope: .private, ownerName: "",
@@ -247,10 +248,65 @@ final class RelayAccountDeletionWiringTests: XCTestCase {
         let before = try XCTUnwrap(bed.row()).link
         let session = try XCTUnwrap(bed.root.env.sessions[bed.hubID])
 
-        await session.relaySlotLost(movedByDeletionAt: Date())
+        await session.relaySlotLostByDeletion()
         let after = try XCTUnwrap(bed.row()).link
         XCTAssertEqual(after.transport, .relay, "the follower left it behind")
         XCTAssertEqual(after.switchedBy, before.switchedBy)
         XCTAssertEqual(after.switchedAt, before.switchedAt)
+    }
+
+    // MARK: - W6 fix round 3
+
+    /// The account read the owner's at the confirmation (the Mac stays) and cannot be read at the press: the Mac gets
+    /// no farewell and is not told; the wipe, reading it relay-only, unlinks it and names it (G1).
+    func testAMacConfirmedStayingGetsNoFarewellWhenThePressReadsNoAccount() async throws {
+        let bed = try await Bed.make(self, on: .relay, relayLinkOwner: "_owner-lab")
+        bed.root.wireRelayAccount { FakeSubscriptionStore() }
+        let deletion = try XCTUnwrap(bed.root.env.relayDeletion)
+        bed.access.userRecordNameValue = "_owner-lab"
+        let macs = await deletion.confirmationMacs()
+        XCTAssertEqual(macs.onICloud, ["Work Mac"])
+        XCTAssertEqual(macs.unlinkedIDs, [])
+
+        bed.access.status = .noAccount
+        await deletion.start(confirmed: macs.unlinkedIDs)
+        XCTAssertEqual(deletion.state, .deleted(untold: ["Work Mac"]), "never told, so named")
+        XCTAssertNil(try bed.row())
+    }
+
+    /// A told Mac (nil at the press makes it relay-only) that reads as the owner's at the wipe is unlinked, not moved
+    /// to iCloud: it dropped this phone (G2).
+    func testAToldMacThatReadsTheOwnersAtTheWipeIsUnlinked() async throws {
+        let bed = try await Bed.make(self, on: .relay, relayLinkOwner: "_owner-lab")
+        bed.root.wireRelayAccount { FakeSubscriptionStore() }
+        let deletion = try XCTUnwrap(bed.root.env.relayDeletion)
+        bed.access.userRecordNameValue = "_owner-lab"
+        try bed.rootRelay.setDeletionMarker(RelayDeletionMarker(
+            pressedAt: Date(), origin: bed.fake.origin, toldMacs: [bed.mac.deviceID],
+            confirmedUnlinked: [bed.mac.deviceID]))
+
+        await deletion.accountWasDeleted()
+        XCTAssertEqual(deletion.state, .deleted(untold: []))
+        XCTAssertNil(try bed.row(), "unlinked, not moved")
+    }
+
+    /// A move the deletion stamps a day after the press keeps its own time: "Last changed" shows the move's day, the
+    /// route line still reads deleted (by the reason, G3).
+    func testADeletionMoveKeepsItsOwnTime() async throws {
+        let (bed, deletion) = try await wired()
+        let pressedAt = Date().addingTimeInterval(-86_400)
+        try bed.rootRelay.setDeletionMarker(RelayDeletionMarker(
+            pressedAt: pressedAt, origin: bed.fake.origin, toldMacs: [], confirmedUnlinked: []))
+        let before = Date()
+
+        await deletion.accountWasDeleted()
+        XCTAssertTrue(wiped(deletion), "\(deletion.state)")
+        XCTAssertEqual(deletion.accountDeletedAt, pressedAt)
+        let moved = try XCTUnwrap(bed.row())
+        XCTAssertEqual(moved.link.switchedBy, RelayAccountDeletion.deletedReason)
+        let switchedAt = try XCTUnwrap(moved.link.switchedAt)
+        XCTAssertEqual(switchedAt.timeIntervalSince(before), 0, accuracy: 60, "the move's time, not the press")
+        let line = bed.root.env.hubListItems([moved], now: Date()).first?.transportLine
+        XCTAssertTrue(line?.hasPrefix("iCloud · your Relay account was deleted") == true, "\(String(describing: line))")
     }
 }

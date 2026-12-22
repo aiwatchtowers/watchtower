@@ -11,11 +11,15 @@ public struct RelayDeletionMarker: Codable, Equatable, Sendable {
     public var origin: String
     /// Relay device ids of the Macs already told about the deletion.
     public var toldMacs: [String]
+    /// Relay device ids of the Macs the owner's confirmation listed as unlinked: the only ones told, on every run of
+    /// this deletion. Nil on a marker written before it was kept (decodes as absent): the run then reads them anew.
+    public var confirmedUnlinked: [String]?
 
-    public init(pressedAt: Date, origin: String, toldMacs: [String]) {
+    public init(pressedAt: Date, origin: String, toldMacs: [String], confirmedUnlinked: [String]? = nil) {
         self.pressedAt = pressedAt
         self.origin = origin
         self.toldMacs = toldMacs
+        self.confirmedUnlinked = confirmedUnlinked
     }
 }
 

@@ -108,13 +108,13 @@ final class RelayDeletionLinks: RelayDeletionTowers {
         }
     }
 
-    func lapseICloudMacs(at: Date) async {
+    func lapseICloudMacs() async {
         for target in targets() where target.isOnRelay {
             await target.lapseRelay()
             // The lapse only asks the Mac to move; the saved route moves now (the slot went with the account), so a
             // relaunch before the Mac acts opens iCloud, not a relay route that would need a new account (#3349). The
             // move's own write names the deletion; a move that does not happen leaves the row as it was (F4).
-            await target.relaySlotLost(movedByDeletionAt: at)
+            await target.relaySlotLostByDeletion()
         }
     }
 

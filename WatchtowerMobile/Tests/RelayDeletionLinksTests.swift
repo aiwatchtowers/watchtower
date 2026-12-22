@@ -205,18 +205,14 @@ final class RelayDeletionLinksTests: XCTestCase {
         XCTAssertTrue(host.slotRemovals.isEmpty)
     }
 
-    /// Each Mac on the relay is asked, then moved by a move stamped with the deletion's time; nothing else stamps it.
+    /// Each Mac on the relay is asked, then moved by a move that names the deletion; nothing else stamps it.
     func testLapseICloudMacsAsksOnlyTheOnesOnRelay() async throws {
         let onRelay = FakeLapseTarget(isOnRelay: true)
         let onICloud = FakeLapseTarget(isOnRelay: false)
         targets = [onRelay, onICloud]
-        let at = clock.now()
-        await towers.lapseICloudMacs(at: at)
+        await towers.lapseICloudMacs()
         XCTAssertEqual(targets.map(\.lapses), [1, 0])
-        let move = try XCTUnwrap(onRelay.deletionMoves.first)
-        XCTAssertEqual(onRelay.deletionMoves.count, 1)
-        XCTAssertEqual(move.at, at)
-        XCTAssertEqual(move.lapses, 1, "moved after the lapse asked the Mac")
+        XCTAssertEqual(onRelay.deletionMoves, [1], "moved once, after the lapse asked the Mac")
         XCTAssertEqual(targets.map(\.slotLosses), [0, 0], "no unstamped move")
         XCTAssertTrue(onICloud.deletionMoves.isEmpty)
     }

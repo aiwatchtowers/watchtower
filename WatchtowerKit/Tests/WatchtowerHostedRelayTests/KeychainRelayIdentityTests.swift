@@ -273,6 +273,23 @@ final class KeychainRelayIdentityTests: XCTestCase {
         XCTAssertEqual(stored(backend), ["relay.auth"], "nil deletes the marker alone")
     }
 
+    /// The confirmed set is kept with the marker; a marker written without it (an earlier build) still reads, with
+    /// none (#3349, G1).
+    func testMarkerKeepsTheConfirmedSetAndReadsOneWithout() throws {
+        let backend = RecordingRelayKeychain()
+        let identity = KeychainRelayIdentity(backend: backend, group: group)
+        var confirmed = marker
+        confirmed.confirmedUnlinked = ["work-mac"]
+        try identity.setDeletionMarker(confirmed)
+        XCTAssertEqual(try KeychainRelayIdentity(backend: backend, group: group).deletionMarker(), confirmed)
+
+        let old = #"{"pressedAt":10,"origin":"https://relay.example.com","toldMacs":["work-mac"]}"#
+        backend.plant("relay.deletePending", Data(old.utf8), group: group)
+        let read = try XCTUnwrap(try identity.deletionMarker())
+        XCTAssertEqual(read.toldMacs, ["work-mac"])
+        XCTAssertNil(read.confirmedUnlinked)
+    }
+
     /// "Cannot be read" is never "no marker": the caller must not go on as if nothing were pending.
     func testUnreadableMarkerThrows() throws {
         let backend = RecordingRelayKeychain()

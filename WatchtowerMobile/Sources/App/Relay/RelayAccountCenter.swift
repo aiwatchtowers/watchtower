@@ -18,9 +18,9 @@ protocol RelayLapseTarget: AnyObject {
     /// refuses clears its term's mark or sets its cause by what the read shows.
     @MainActor func relayAccountAnswered(paying: Bool, macs: [String]) async
     /// The relay account deletion's wipe (#3349): `relaySlotLost`, and the move to iCloud it makes takes
-    /// `RelayAccountDeletion.deletedReason` and `at` as who switched it and when, in the same registry write. No move,
-    /// no stamp: the row keeps its history (F4).
-    @MainActor func relaySlotLost(movedByDeletionAt at: Date) async
+    /// `RelayAccountDeletion.deletedReason` as who switched it, in the same registry write, at the move's own time
+    /// (G3). No move, no stamp: the row keeps its history (F4).
+    @MainActor func relaySlotLostByDeletion() async
 }
 
 extension HubSession: RelayLapseTarget {

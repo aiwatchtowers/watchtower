@@ -125,13 +125,14 @@ final class TransportFollower {
 
     /// One input through the policy, its commands executed: true once decided (a control's `markHandled`, or a
     /// marker's decision), false when the policy leaves it for later or a step could not be done. Decisions of this
-    /// hub run one at a time, in call order. `stamp`: who switched and when, written by a move to iCloud this input
-    /// makes in place of the policy's (the relay account deletion's, #3349); nothing when no move is written.
-    func handle(_ input: FollowerInput, stamp: (by: String, at: Date)? = nil) async -> Bool {
+    /// hub run one at a time, in call order. `stampedBy`: who switched, written by a move to iCloud this input makes in
+    /// place of the policy's (the relay account deletion's, #3349), at the move's own time; nothing when no move is
+    /// written.
+    func handle(_ input: FollowerInput, by stampedBy: String? = nil) async -> Bool {
         let previous = lastDecision
         let decision = Task {
             _ = await previous?.value
-            return await self.decide(input, stamp: stamp)
+            return await self.decide(input, stampedBy: stampedBy)
         }
         lastDecision = decision
         return await decision.value
@@ -142,7 +143,7 @@ final class TransportFollower {
         case unread, owner, another
     }
 
-    private func decide(_ input: FollowerInput, account: Account = .unread, stamp: (by: String, at: Date)?) async -> Bool {
+    private func decide(_ input: FollowerInput, account: Account = .unread, stampedBy: String?) async -> Bool {
         guard let host, let asked = host.followerLink(hubID: hubID) else { return false }
         let canUseRelay = await relayUse(input, asked, host)
         // Read again after the relay call: the row may have moved meanwhile.
@@ -163,7 +164,7 @@ final class TransportFollower {
                 return false
             }
             // Decided again on the row as it stands after the read.
-            return await decide(input, account: read == link.ownerName ? .owner : .another, stamp: stamp)
+            return await decide(input, account: read == link.ownerName ? .owner : .another, stampedBy: stampedBy)
         }
         // A move to iCloud ends a move marked before (while the phone was on another account, say), which parks the feed.
         if link.macMoved != nil, Self.movesToCloudKit(commands), !commands.contains(.clearMoved) { commands.append(.clearMoved) }
@@ -172,7 +173,7 @@ final class TransportFollower {
             return false
         }
         return await execute(
-            commands, next: next, link: link, input: input, canUseRelay: canUseRelay, stamp: stamp, host: host
+            commands, next: next, link: link, input: input, canUseRelay: canUseRelay, stampedBy: stampedBy, host: host
         )
     }
 
@@ -260,16 +261,16 @@ final class TransportFollower {
         }
     }
 
-    /// The commands gathered into one plan.
-    /// The move with `stamp` as who switched it and when, for a move to iCloud: the deletion's stamp rides the move's
-    /// own write, so no move writes none (#3349, F4).
+    /// The move with `stampedBy` as who switched it, for a move to iCloud, at the move's own time (G3): the deletion's
+    /// reason rides the move's own write, so no move writes none (#3349, F4).
     private static func stamped(
-        _ move: (to: TransportKind, by: String, at: Date)?, _ stamp: (by: String, at: Date)?
+        _ move: (to: TransportKind, by: String, at: Date)?, _ stampedBy: String?
     ) -> (to: TransportKind, by: String, at: Date)? {
-        guard let move, let stamp, move.to == .cloudKit else { return move }
-        return (move.to, stamp.by, stamp.at)
+        guard let move, let stampedBy, move.to == .cloudKit else { return move }
+        return (move.to, stampedBy, move.at)
     }
 
+    /// The commands gathered into one plan.
     private static func plan(_ commands: [FollowerCommand]) -> Plan {
         var plan = Plan()
         for command in commands {
@@ -301,7 +302,7 @@ final class TransportFollower {
         link: LinkRecord,
         input: FollowerInput,
         canUseRelay: RelayUse,
-        stamp: (by: String, at: Date)?,
+        stampedBy: String?,
         host: any TransportFollowerHost
     ) async -> Bool {
         let plan = Self.plan(commands)
@@ -314,7 +315,7 @@ final class TransportFollower {
         guard await moveOutbox(plan, moves: moves) else { return false }
         await keySource(input, plan, host: host)
         let effects = RequestEffects(plan: plan, moves: moves, endedRequest: await requestLeftBehind(plan, link: link))
-        if let move = Self.stamped(plan.move, stamp), !persist(move, next: next, effects: effects, host: host) {
+        if let move = Self.stamped(plan.move, stampedBy), !persist(move, next: next, effects: effects, host: host) {
             // Nothing moved: the session goes on on its route, so its outbox writes there again.
             if moves { await outbox.releaseFlushes() }
             return false

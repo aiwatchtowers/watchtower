@@ -84,12 +84,8 @@ final class FakeDeletionTowers: RelayDeletionTowers {
         lapseWaiter = nil
     }
 
-    /// The wipe's time of each `lapseICloudMacs`.
-    private(set) var lapsedAt: [Date] = []
-
-    func lapseICloudMacs(at: Date) async {
+    func lapseICloudMacs() async {
         lapses += 1
-        lapsedAt.append(at)
         if parksLapse {
             lapseParked = true
             await withCheckedContinuation { lapseWaiter = $0 }
@@ -169,7 +165,6 @@ final class RelayAccountDeletionTests: XCTestCase {
         XCTAssertTrue(towers.freed.isEmpty, "a deleted account frees its slots itself")
         XCTAssertEqual(towers.lapses, 1)
         let at = try XCTUnwrap(bed.defaults.object(forKey: RelayAccountDeletion.accountDeletedAtKey) as? Date)
-        XCTAssertEqual(towers.lapsedAt, [at], "the moved Macs are stamped with the deletion's time")
         XCTAssertEqual(deletion.accountDeletedAt, at)
         XCTAssertEqual(towers.pendingDrops, 1)
         XCTAssertEqual(towers.linkDrops, 1, "the links still finishing go too")
@@ -189,7 +184,6 @@ final class RelayAccountDeletionTests: XCTestCase {
         await deletion.start()
         XCTAssertEqual(deletion.state, .deleted(untold: []))
         XCTAssertEqual(deletion.accountDeletedAt, pressedAt)
-        XCTAssertEqual(towers.lapsedAt, [pressedAt])
         var lapsed = LinkRecord(
             hubID: "5D0D1000-0000-4000-8000-000000000008", macName: "Home Mac", scope: .private, ownerName: "",
             userRecordName: "_owner-acme", nonce: "n", dataShareURL: nil, relayShareURL: nil, deviceID: "device-1",
@@ -208,7 +202,50 @@ final class RelayAccountDeletionTests: XCTestCase {
         towers.cloudMacs = ["Home Mac"]
         let macs = await bed.makeDeletion(towers: towers).confirmationMacs()
         XCTAssertEqual(macs.unlinked, ["Work Mac", "Studio Mac"])
+        XCTAssertEqual(macs.unlinkedIDs, [work.relayID, studio.relayID])
         XCTAssertEqual(macs.onICloud, ["Home Mac"])
+    }
+
+    /// The press tells only the Macs the confirmation listed as unlinked, though another reads relay-only now; the
+    /// marker keeps that set, so a relaunch tells no other either (G1).
+    func testThePressTellsOnlyTheConfirmedMacs() async throws {
+        bed.fake.crash()
+        await bed.makeDeletion(towers: towers).start(confirmed: [work.relayID])
+        XCTAssertEqual(towers.sent, [work.relayID], "the Mac the confirmation kept gets no farewell")
+        XCTAssertEqual(try marker?.toldMacs, [work.relayID])
+        XCTAssertEqual(try marker?.confirmedUnlinked, [work.relayID])
+
+        bed.fake.restart()
+        let next = relaunch().makeDeletion(towers: towers)
+        await next.resume()
+        XCTAssertEqual(towers.sent, [work.relayID], "nor after a relaunch")
+        XCTAssertEqual(next.state, .deleted(untold: ["Studio Mac"]), "unlinked at the wipe untold: named")
+    }
+
+    /// A marker with no confirmed set (written before it was kept) tells the relay-only Macs read at the run.
+    func testAMarkerWithNoConfirmedSetTellsTheRelayOnlyMacs() async throws {
+        try bed.relay.setDeletionMarker(RelayDeletionMarker(pressedAt: bed.clock.now(), origin: bed.fake.origin, toldMacs: []))
+        let deletion = bed.makeDeletion(towers: towers)
+        await deletion.resume()
+        XCTAssertEqual(towers.sent.sorted(), [studio.relayID, work.relayID])
+        XCTAssertEqual(deletion.state, .deleted(untold: []))
+    }
+
+    /// A told Mac the wipe's account read counts as moving to iCloud is unlinked, not lapsed: it dropped this phone
+    /// (G2). It is not named, it was told.
+    func testTheWipeUnlinksAToldMacWhateverTheAccountReadsNow() async throws {
+        towers.delivers = [work.relayID]
+        bed.fake.crash()
+        await bed.makeDeletion(towers: towers).start(confirmed: [work.relayID])
+        XCTAssertEqual(try marker?.toldMacs, [work.relayID])
+
+        towers.relayMacs = []
+        towers.otherRelayMacs = [work]
+        bed.fake.restart()
+        let next = relaunch().makeDeletion(towers: towers)
+        await next.resume()
+        XCTAssertEqual(next.state, .deleted(untold: []))
+        XCTAssertEqual(towers.unlinked, [work.relayID])
     }
 
     func testAccountDeletedAnswerWipes() async throws {

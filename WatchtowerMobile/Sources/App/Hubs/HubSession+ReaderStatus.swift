@@ -40,8 +40,8 @@ extension HubSession {
         await transportRequester?.slotLost()
     }
 
-    func relaySlotLost(movedByDeletionAt at: Date) async {
-        await transportRequester?.slotLost(stamp: (RelayAccountDeletion.deletedReason, at))
+    func relaySlotLostByDeletion() async {
+        await transportRequester?.slotLost(by: RelayAccountDeletion.deletedReason)
     }
 
     /// The Mac's relay device id while this session runs over the relay; nil on iCloud.
