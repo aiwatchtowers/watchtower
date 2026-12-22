@@ -59,6 +59,12 @@ final class ChatFeedTests: XCTestCase {
         ])
     }
 
+    func testAStepNamesItsBrowserVerb() throws {
+        let decode = { try ChatWireCoder.makeDecoder().decode(ChatFeed.Step.self, from: Data($0.utf8)) } as (String) throws -> ChatFeed.Step
+        XCTAssertEqual(try decode(#"{"name":"Bash","summary":"","sources":[],"browser":"read"}"#).browserVerb, "read")
+        XCTAssertNil(try decode(#"{"name":"Bash","summary":"","sources":[]}"#).browserVerb)  // an older engine
+    }
+
     /// An engine one version behind, and the phone's feed, send no helpers.
     func testOlderEngineDecodesWithoutHelpers() throws {
         let message = try decode(ChatFeed.Message.self, #"{"id":7,"role":"assistant","text":"Done.","created_at":1}"#)

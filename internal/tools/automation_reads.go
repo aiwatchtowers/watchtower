@@ -105,7 +105,7 @@ type listInboxArgs struct {
 	Priority    string `json:"priority,omitempty" jsonschema:"high, medium or low"`
 	TriggerType string `json:"trigger_type,omitempty" jsonschema:"only items of this trigger type, e.g. mention, dm, jira_assigned, calendar_invite, email_received"`
 	Since       string `json:"since,omitempty" jsonschema:"only items created at or after this RFC 3339 time"`
-	Limit       int    `json:"limit,omitempty" jsonschema:"max results, 0 = default (50), capped at 200"`
+	Limit       int    `json:"limit,omitempty" jsonschema:"0 = default (50), at most 200"`
 }
 
 type inboxItemResult struct {
@@ -186,7 +186,7 @@ type listCalendarEventsArgs struct {
 	From    string `json:"from" jsonschema:"start of the range (inclusive), RFC 3339"`
 	To      string `json:"to" jsonschema:"end of the range (exclusive), RFC 3339, after from"`
 	Account string `json:"account,omitempty" jsonschema:"only this calendar account: a Google account's label or address, or a CalDAV/ICS account's label"`
-	Limit   int    `json:"limit,omitempty" jsonschema:"max results, 0 = default (50), capped at 200"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"0 = default (50), at most 200"`
 }
 
 type calendarEventResult struct {
@@ -315,7 +315,7 @@ func calendarEventOf(e db.CalendarRangeEvent) (calendarEventResult, error) {
 type listMeetingRecapsArgs struct {
 	Since string `json:"since,omitempty" jsonschema:"only recaps of meetings that started at or after this RFC 3339 time (a recap with no event: its creation time)"`
 	Until string `json:"until,omitempty" jsonschema:"only recaps of meetings that started before this RFC 3339 time"`
-	Limit int    `json:"limit,omitempty" jsonschema:"max results, 0 = default (50), capped at 200"`
+	Limit int    `json:"limit,omitempty" jsonschema:"0 = default (50), at most 200"`
 }
 
 type getMeetingRecapArgs struct {
@@ -457,7 +457,7 @@ func recapValue(raw string) (any, bool) {
 type listMeetingNotesArgs struct {
 	EventID string `json:"event_id,omitempty" jsonschema:"the calendar event whose notes to list (in their order)"`
 	Since   string `json:"since,omitempty" jsonschema:"only notes added or edited at or after this RFC 3339 time; give event_id, since, or both"`
-	Limit   int    `json:"limit,omitempty" jsonschema:"max results, 0 = default (50), capped at 200"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"0 = default (50), at most 200"`
 }
 
 type meetingNoteResult struct {
@@ -518,7 +518,7 @@ func NewListMeetingNotes() *Tool {
 
 type listDayPlansArgs struct {
 	Since string `json:"since,omitempty" jsonschema:"only plans dated on or after this date, YYYY-MM-DD"`
-	Limit int    `json:"limit,omitempty" jsonschema:"max results, 0 = default (50), capped at 200"`
+	Limit int    `json:"limit,omitempty" jsonschema:"0 = default (50), at most 200"`
 }
 
 type getDayPlanArgs struct {
@@ -712,7 +712,7 @@ func dayPlanItemOf(it db.DayPlanItem) (dayPlanItemResult, error) {
 type listRemindersArgs struct {
 	Status    string `json:"status,omitempty" jsonschema:"pending (default), done, dismissed or all"`
 	DueBefore string `json:"due_before,omitempty" jsonschema:"only reminders due before this RFC 3339 time"`
-	Limit     int    `json:"limit,omitempty" jsonschema:"max results, 0 = default (50), capped at 200"`
+	Limit     int    `json:"limit,omitempty" jsonschema:"0 = default (50), at most 200"`
 }
 
 type reminderResult struct {
@@ -767,7 +767,7 @@ type listJiraSprintsArgs struct {
 	Project string `json:"project,omitempty" jsonschema:"only sprints of this project's boards, e.g. PAY"`
 	BoardID int64  `json:"board_id,omitempty" jsonschema:"only sprints of this board"`
 	State   string `json:"state,omitempty" jsonschema:"active, future or closed"`
-	Limit   int    `json:"limit,omitempty" jsonschema:"max results, 0 = default (50), capped at 200"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"0 = default (50), at most 200"`
 }
 
 type jiraSprintResult struct {
@@ -821,7 +821,7 @@ type listJiraReleasesArgs struct {
 	Project         string `json:"project,omitempty" jsonschema:"only releases of this project, e.g. PAY"`
 	Released        *bool  `json:"released,omitempty" jsonschema:"true = only released versions, false = only unreleased"`
 	IncludeArchived bool   `json:"include_archived,omitempty" jsonschema:"also list archived versions (default false)"`
-	Limit           int    `json:"limit,omitempty" jsonschema:"max results, 0 = default (50), capped at 200"`
+	Limit           int    `json:"limit,omitempty" jsonschema:"0 = default (50), at most 200"`
 }
 
 type jiraReleaseResult struct {

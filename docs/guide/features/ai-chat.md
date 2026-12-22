@@ -186,7 +186,7 @@ Press **⌘/** (**Help** → **Ask Watchtower…**) on any tab to open the chat 
 
 ### Artifacts
 
-Documents, tables, drafts, events, code and HTML pages open in the artifact panel beside the chat, to edit, comment, export or present. On the Claude provider you can ask for a page, deck or doc on claude.ai instead. See [Artifacts in Chats](ai-chat-artifacts.md).
+Documents, tables, drafts, events, code and HTML pages open in the artifact panel beside the chat, to edit, comment, export or present. The **N artifacts** button in the toolbar lists them all. On the Claude provider you can ask for a page, deck or doc on claude.ai instead. See [Artifacts in Chats](ai-chat-artifacts.md).
 
 ### Ask about a passage
 <!-- learn

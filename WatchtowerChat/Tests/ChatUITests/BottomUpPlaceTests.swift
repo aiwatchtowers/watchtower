@@ -507,6 +507,57 @@ final class BottomUpPlaceTests: XCTestCase {
         XCTAssertEqual(ends, [.interrupted], "once")
     }
 
+    /// A trackpad gesture on the Mac is the reader's, as the iPhone's finger: a step of it ends a jump to a place.
+    func testAGestureStepEndsAJumpToAPlace() throws {
+        let (place, _) = open()
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        let scroll = try XCTUnwrap(place.scroll)
+        scroll.setFrameSize(NSSize(width: 100, height: 0))
+        var ends: [BottomUpPlace.Landing] = []
+        place.show("row", hidden: 10) { ends.append($0) }
+        turn()
+        XCTAssertEqual(ends, [], "it waits for a height")
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        XCTAssertTrue(place.isScrolledByReader)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 300))
+        XCTAssertEqual(ends, [.interrupted])
+        scroll.setFrameSize(NSSize(width: 100, height: 100))
+        turn()
+        XCTAssertEqual(ends, [.interrupted], "once")
+        XCTAssertEqual(place.offset, 300, "where the reader took it")
+    }
+
+    /// A gesture still under way when the place would land: the landing would fight it, so it ends there.
+    func testAGestureUnderWayEndsTheLandingOfAPlace() throws {
+        let (place, _) = open()
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        let scroll = try XCTUnwrap(place.scroll)
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        var ends: [BottomUpPlace.Landing] = []
+        place.show("row", hidden: 10) { ends.append($0) }
+        turn()
+        XCTAssertEqual(ends, [.interrupted])
+        // Over, the gesture leaves the next one alone.
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+        place.show("row", hidden: 10) { ends.append($0) }
+        turn()
+        XCTAssertEqual(ends, [.interrupted, .landed])
+        XCTAssertEqual(place.offset, 840)
+    }
+
+    /// The caller's scroll to a row under a gesture: the check of it finds the reader's gesture, not the row.
+    func testAGestureUnderWayEndsAJumpToARow() throws {
+        let (place, _) = open()
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        let scroll = try XCTUnwrap(place.scroll)
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        var ends: [BottomUpPlace.Landing] = []
+        place.willJump(to: "row") { ends.append($0) }
+        turn()
+        XCTAssertEqual(ends, [.interrupted])
+        XCTAssertEqual(place.offset, 480, "nothing moved it")
+    }
+
     /// The feed leaves the screen while its view has no height: the layouts after that are handled as ever.
     func testAStoppedLandingLeavesThePlaceWorking() throws {
         let (place, _) = open()

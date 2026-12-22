@@ -142,6 +142,15 @@ func TestBrowserRequestDeps_NameThisBinary(t *testing.T) {
 	assert.Empty(t, browserRequestDeps(true).Bin)
 }
 
+// The browser's card words the helper that asked as the gate's cards do
+// (reasonWithAsker over the gate's plain line), a nameless one included.
+func TestBrowserRequestDeps_NameTheHelperAsTheGateDoes(t *testing.T) {
+	withAsker := browserRequestDeps(true).WithAsker
+	require.NotNil(t, withAsker)
+	assert.Equal(t, "read the docs\nAsked by: Read the acme notes", withAsker("read the docs", "Read\n\tthe acme\u202e notes"))
+	assert.Equal(t, "read the docs\nAsked by: a helper", withAsker("read the docs", " "))
+}
+
 func TestMCP_ChatBrowserRequiresChat(t *testing.T) {
 	resetMCPFlags(t)
 	mcpFlagChatBrowser = true

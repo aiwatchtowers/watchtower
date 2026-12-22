@@ -233,6 +233,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(AgentBrowserShotFixtures.shots)
     }
 
+    /// The right panel of the Chats tab: the list, the empty list, one artifact (chat finish §9).
+    func testChatArtifactsShotsRender() throws {
+        try renderShots(ChatArtifactsShotFixtures.shots)
+    }
+
     func testDatabaseKeyShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("launch-database-key-") })
     }

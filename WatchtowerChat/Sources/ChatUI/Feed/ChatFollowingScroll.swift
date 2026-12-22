@@ -408,7 +408,10 @@ struct ChatFollowingScroll: View {
             scheduleBlankCheck(proxy: proxy)
         case .turnStarted, .newLastRow:
             // The reader's own press is `followSend`'s: a turn started elsewhere moves only a reader at the end.
-            if isFollowing || box.isAtBubble { followToEnd(proxy) }
+            if isFollowing || box.isAtBubble {
+                followWhenReleased(proxy, ifStill: { box.tracker.following || box.isAtBubble },
+                                   move: { followToEnd(proxy) })
+            }
         case .none:
             break
         }
@@ -431,6 +434,8 @@ struct ChatFollowingScroll: View {
         }
     }
 
+    /// To the newest end at once, following again: the reader's own act (Send, the host's jump, the jump button) or a
+    /// move `followWhenReleased` let through.
     private func followToEnd(_ proxy: ScrollViewProxy) {
         box.tracker.repinToLatest()
         sync()
@@ -441,6 +446,25 @@ struct ChatFollowingScroll: View {
         box.leaveBubble()
         box.place.willJump(toEnd: true, lasting: seconds, ifStalled: seconds > 0 ? { followToEnd(proxy) } : nil)
         proxy.scrollTo(Self.bottomID, anchor: .top)
+    }
+
+    /// A move to the end the feed makes by itself (a new row, a turn started elsewhere, growth under a following feed).
+    /// Under a gesture on the Mac the feed waits: pulled past its end it would be thrown back at every new row. Once let
+    /// go it moves, if the reader is still one it moves (`stillWanted`) and the feed is not at its end. The reader's own
+    /// acts never wait: they go through `followToEnd`.
+    private func followWhenReleased(
+        _ proxy: ScrollViewProxy,
+        ifStill stillWanted: @escaping () -> Bool,
+        move: @escaping () -> Void
+    ) {
+        #if os(macOS)
+        if box.place.isScrolledByReader {
+            return box.place.whenReleased {
+                if stillWanted(), (box.place.offset ?? 0) > 1 { move() }
+            }
+        }
+        #endif
+        move()
     }
 
     /// Feeds one measurement to the tracker and pulls a following view down when the content grew under it.
@@ -454,7 +478,7 @@ struct ChatFollowingScroll: View {
         let pull = box.tracker.observeMeasurement(current, endIsKnown: !box.place.endIsGuessed)
         box.noteBubble()
         sync()
-        if pull { jumpToEnd(proxy) }
+        if pull { followWhenReleased(proxy, ifStill: { box.tracker.following }, move: { jumpToEnd(proxy) }) }
         guard follow.loadsEarlierAtTop, context.hasEarlier else { return }
         // The loading row appeared before this scroll registered, or the content is still short.
         if (wasFollowing && !box.tracker.following && earlierRowVisible) || isShort(viewportHeight: viewportHeight) {
