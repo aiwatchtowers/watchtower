@@ -375,6 +375,7 @@ final class BrowserHostTests: XCTestCase {
     // MARK: - Calls
 
     /// F8: calls of one browser run one at a time in arrival order, also over two connections.
+    /// The answers are matched by id: two that end close together may arrive either way round.
     func testCallsOfOneInstanceRunInOrder() async throws {
         let gate = BrowserGate()
         var events: [String] = []
@@ -403,9 +404,8 @@ final class BrowserHostTests: XCTestCase {
         XCTAssertEqual(events, ["1+"])
         gate.open()
         _ = try await one
-        let two = await first.line()
-        let three = await first.line()
-        XCTAssertEqual([two, three], [#"{"id":2,"result":{}}"#, #"{"id":3,"result":{}}"#])
+        let answers = [await first.line(), await first.line()].map { $0 ?? "none" }.sorted()
+        XCTAssertEqual(answers, [#"{"id":2,"result":{}}"#, #"{"id":3,"result":{}}"#])
         XCTAssertEqual(events, ["1+", "1-", "2+", "2-", "3+", "3-"])
     }
 
