@@ -594,6 +594,29 @@ final class BrowserScreenshotMaskTests: XCTestCase {
         XCTAssertEqual(after, "600px|var(--moves)|visible")
     }
 
+    /// A page that wrote one transition longhand of a hidden frame keeps it, and the
+    /// others the hiding wrote go back one by one: the frame's transitions work (N2).
+    func testScreenshotGivesBackTheTransitionLonghandsThePageLeft() async throws {
+        let browser = try await fixture()
+        try await openWithForeignFrame(browser, "long", more: #"""
+            <iframe id=g style="position:absolute;left:300px;top:20px;width:100px;height:100px;transition:opacity 2s ease-in 1s"
+              src="http://\#(Self.captcha)/long"></iframe>
+            """#)
+        let longhands = """
+            ['property', 'duration', 'timing-function', 'delay'].map(name => {
+              const longhand = 'transition-' + name;
+              return g.style.getPropertyValue(longhand) + (g.style.getPropertyPriority(longhand) ? '!' : '');
+            }).join('|')
+            """
+        let before = try await browser.text(longhands)
+        XCTAssertEqual(before, "opacity|2s|ease-in|1s")
+        defer { browser.host.commands.beforeShot = {} }
+        browser.host.commands.beforeShot = { await Self.runOrFail(browser, "g.style.transitionDuration = '3s'") }
+        try await assertRefused(browser, Self.changedText)
+        let after = try await browser.text(longhands + " + '|' + getComputedStyle(g).visibility")
+        XCTAssertEqual(after, "opacity|3s|ease-in|1s|visible")
+    }
+
     /// An SVG document of the grant holds a frame through a foreign object: its
     /// elements have no style of their own, and every hidden frame is shown again (I1).
     func testScreenshotGivesTheFramesBackInAnSVGDocument() async throws {
