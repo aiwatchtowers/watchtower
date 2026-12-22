@@ -1183,12 +1183,12 @@ final class BottomUpPlace {
     /// step nothing put back (no notice came, as for a key's scroll) is reported then, as a change: its own report was
     /// held so that a step put back cancels no timer of the place's.
     private func noteUnclaimed(_ from: CGFloat?, isLeftover: Bool) {
-        // Only a step overwrites a step: a notice with none (another size, a layout) leaves the momentum's step to its own
-        // notice (fix round 1 F5).
-        if from != nil, unclaimedFrom != nil, unclaimedIsLeftover { isLeftoverKept = true }
+        // Only a step overwrites a step: a notice with none (another size, a layout) leaves a pending step, the
+        // momentum's leftover included, untouched for its own live-scroll notice to claim or put back (#3466).
+        guard from != nil else { return }
+        if unclaimedFrom != nil, unclaimedIsLeftover { isLeftoverKept = true }
         unclaimedFrom = from
         unclaimedIsLeftover = isLeftover
-        guard from != nil else { return }
         unclaimedSteps += 1
         DispatchQueue.main.async { [weak self, unclaimedSteps] in
             guard let self, self.unclaimedSteps == unclaimedSteps else { return }

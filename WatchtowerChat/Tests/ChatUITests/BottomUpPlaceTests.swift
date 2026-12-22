@@ -807,6 +807,7 @@ final class BottomUpPlaceTests: XCTestCase {
         scroll.contentView.scroll(to: NSPoint(x: 0, y: 460))
         NotificationCenter.default.post(name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        XCTAssertEqual(place.offset, 480, "the momentum's step is put back by its notice (fix round 2 G1)")
         let before = changes
         turn()
         XCTAssertEqual(changes, before, "the momentum's step is not reported as a key's")
