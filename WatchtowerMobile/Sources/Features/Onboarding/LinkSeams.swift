@@ -49,6 +49,9 @@ protocol RelayLinkOps: Sendable {
     /// Whether this device holds a current Relay entitlement (StoreKit), read without an App Store sync: the route
     /// rule's tie-breaker when the paying check gets no answer on an iCloud Mac's code.
     func holdsRelayEntitlement() async -> Bool
+    /// A relay account deletion is pending, or its marker cannot be read (`SharedRelaySession.registrationBlocked`):
+    /// its relay farewells are the deletion's to send.
+    func deletionPending() -> Bool
 }
 
 /// A phone's claim of its relay id in its `device` record (`RelayIDProof.sign`).
@@ -67,6 +70,8 @@ extension RelayLinkOps {
     func relayIDProof(hubID: String, deviceID: UUID) throws -> RelayIDClaim {
         try relayIDProof(hubID: try WireBytes.hubUUID(hubID), deviceID: deviceID)
     }
+
+    func deletionPending() -> Bool { false }
 }
 
 /// The relay while it is off: never asked, since nothing routes to it.
@@ -210,6 +215,8 @@ protocol LinkHost: AnyObject {
     func markRemovedByMac(_ hubID: String) async
     /// The removal check's first look at `hubID` (#64), kept on its row.
     func setGrantMissingSince(_ date: Date?, hubID: String)
+    /// Writes a row's route fields; false when the row is gone or the write failed.
+    func persistRoute(_ link: LinkRecord) -> Bool
     func requestNotificationPermission() async
     /// Selects the Inbox tab.
     func openInbox()

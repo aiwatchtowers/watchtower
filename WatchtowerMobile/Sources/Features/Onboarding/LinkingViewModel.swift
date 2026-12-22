@@ -100,13 +100,17 @@ final class LinkingViewModel {
     @ObservationIgnored weak var host: (any LinkHost)? {
         didSet { refreshLinks() }
     }
+    /// `ACCOUNT_DELETED` from a slot removal: the relay account deletion's wipe (`RelayAccountDeletion.accountWasDeleted`).
+    @ObservationIgnored var onRelayAccountDeleted: (@MainActor () async -> Void)?
+    /// The account wipes seen (`dropRelayLinksInProgress`): a removal's late answer from before one wipes nothing.
+    @ObservationIgnored var relayWipes = 0
     @ObservationIgnored private let access: any LinkAccess
-    @ObservationIgnored private let store: LinkStore
+    @ObservationIgnored let store: LinkStore
     /// The device id is filled in when the link flow creates the device keys.
-    @ObservationIgnored private var identity: DeviceIdentity
+    @ObservationIgnored private(set) var identity: DeviceIdentity
     /// The phone's E2E keys: the device identity and each hub's link.
     @ObservationIgnored private let keys: any PhoneKeyStore
-    @ObservationIgnored private let clock: any LinkClock
+    @ObservationIgnored let clock: any LinkClock
     /// `retryFarewells` sent a kept relay farewell: `retrySlotRemovals` gives it `farewellReadPause`.
     @ObservationIgnored private var relayFarewellResent = false
     /// The relay's account ops (off: never asked); the upgrade from iCloud (`RelayUpgrader`, through `AppRoot`) uses them too.
@@ -126,7 +130,7 @@ final class LinkingViewModel {
     /// The hub of the code being linked (`open`), from its check on: a
     /// kept farewell of that hub is not followed by a share leave.
     @ObservationIgnored private var linkingHubID: String?
-    nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "LinkingViewModel")
+    nonisolated static let logger = Logger(subsystem: "WatchtowerMobile", category: "LinkingViewModel")
 
     init(
         access: any LinkAccess,
@@ -1015,7 +1019,7 @@ final class LinkingViewModel {
     }
 
     /// Removes the keys stored for `hubID` (best effort, logged).
-    private func removeKeys(_ hubID: String) {
+    func removeKeys(_ hubID: String) {
         do {
             try keys.removeHubLink(hubID)
         } catch {
@@ -1288,7 +1292,7 @@ final class LinkingViewModel {
 
     /// Waits `farewellReadPause` with the slot removal already kept, so an app killed here frees the slot at its next
     /// launch. A cancelled wait just ends: the caller frees the slot anyway.
-    private func pauseForTheFarewell(beforeFreeing mac: String) async {
+    func pauseForTheFarewell(beforeFreeing mac: String) async {
         host?.keepSlotRemoval(mac)
         do {
             try await clock.sleep(for: Self.farewellReadPause)
@@ -1395,7 +1399,7 @@ final class LinkingViewModel {
         for farewell in kept {
             let hubID = farewell.hubID
             let iCloud = farewell.route.cloudKitScope != nil
-            if iCloud, account == nil { continue }
+            if iCloud ? account == nil : relay.deletionPending() { continue }
             // Read again at its turn: a relink dropped it (`LinkHost.linked`), or an unlink replaced it.
             guard host.pendingFarewells().contains(where: { $0.isSame(as: farewell) }), !ending.contains(hubID) else { continue }
             if isLinked(hubID) || (iCloud && farewell.userRecordName != account) {
@@ -1563,7 +1567,7 @@ final class LinkingViewModel {
     /// hub's zones are gone: no farewell, no leave. Removing the hub's
     /// replica takes the outbox and the recordings sealed under this link
     /// with it; held audio is sealed again under the next link.
-    private func endLink(_ row: HubRow, farewell sendsFarewell: Bool, keepRecordings: Bool) async -> LocalWipe {
+    func endLink(_ row: HubRow, farewell sendsFarewell: Bool, keepRecordings: Bool) async -> LocalWipe {
         guard let host else { return LocalWipe() }
         let hubID = row.hubID
         ending.insert(hubID)
@@ -1592,7 +1596,7 @@ final class LinkingViewModel {
         return wipe
     }
 
-    private func deviceRecord(hubID: String, for device: LinkedDevice, linkNonce: String?, unlinked: Bool = false) throws -> CloudRecord {
+    func deviceRecord(hubID: String, for device: LinkedDevice, linkNonce: String?, unlinked: Bool = false) throws -> CloudRecord {
         guard let host else { throw CancellationError() }
         let payload = host.devicePayload(hubID: hubID, for: device, linkNonce: linkNonce, unlinked: unlinked, now: clock.now())
         return try CloudRecordFactory.record(for: payload, modifiedAt: payload.updatedAt)
@@ -1858,8 +1862,10 @@ extension LinkingViewModel {
         return .linked
     }
 
-    /// At launch and on every foreground: one automatic attempt per confirmed link (`.needsOwner` waits).
+    /// At launch and on every foreground: one automatic attempt per confirmed link (`.needsOwner` waits). None while a
+    /// relay account deletion is pending: its wipe drops them.
     func resumePromotedLinks() async {
+        guard !relay.deletionPending() else { return }
         await resumer.resumeAll()
         refreshLinks()
     }
@@ -1914,25 +1920,12 @@ extension LinkingViewModel {
         return freed
     }
 
-    /// `remove_slot` for the relay Mac `mac`. On failure the removal is kept for a retry at launch
-    /// (`keepOnFailure`). True once the slot is free (`Ok` or `NOT_FOUND`).
-    private func removeRelaySlot(_ mac: String, keepOnFailure: Bool) async -> Bool {
-        do {
-            try await relay.removeSlot(mac: mac)
-            host?.forgetSlotRemoval(mac)
-            return true
-        } catch {
-            Self.logger.warning("relay slot removal failed: kept for the next launch")
-            if keepOnFailure { host?.keepSlotRemoval(mac) }
-            return false
-        }
-    }
-
     /// At launch, after the kept farewells: each kept slot removal again, unless a local link names that Mac (a
     /// row, a promoted link or a pending one): then the removal is dropped, never sent (it would free that link's
-    /// slot). A slot freed leaves its Mac's relay farewell undeliverable: it is dropped.
+    /// slot). A slot freed leaves its Mac's relay farewell undeliverable: it is dropped. None while a relay account
+    /// deletion is pending: its wipe drops them (the account's slots go with it).
     func retrySlotRemovals() async {
-        guard let host else { return }
+        guard let host, !relay.deletionPending() else { return }
         let owesPause = relayFarewellResent
         relayFarewellResent = false
         if owesPause, !host.pendingSlotRemovals().isEmpty {
@@ -1956,7 +1949,7 @@ extension LinkingViewModel {
     }
 
     /// A local link record names the relay Mac `mac`: a registry row, a promoted link in any state, or the pending one.
-    private func localLinkNames(_ mac: String) -> Bool {
+    func localLinkNames(_ mac: String) -> Bool {
         (host?.linkedHubs() ?? []).contains { $0.link.relayMacDeviceID == mac }
             || store.promoted.values.contains { $0.macDeviceID == mac }
             || store.pending?.link.relayMacDeviceID == mac

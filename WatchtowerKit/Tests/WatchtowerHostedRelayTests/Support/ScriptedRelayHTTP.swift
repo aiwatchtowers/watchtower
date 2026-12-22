@@ -300,7 +300,11 @@ struct RelayClientHarness {
     let client: HostedRelayClient
 
     /// `storedKey`: the device registered earlier, so a login sends an assertion.
-    init(storedKey: Bool = true, onGoingAway: (@Sendable () -> Void)? = nil) throws {
+    init(
+        storedKey: Bool = true,
+        registrationBlocked: (@Sendable () -> Bool)? = nil,
+        onGoingAway: (@Sendable () -> Void)? = nil
+    ) throws {
         keys = InMemoryAppAttestKeyStore(keyID: storedKey ? fake.makeKeyID() : nil)
         sockets = ScriptedRelayDialer(clock: clock)
         origin = try RelayOrigin(Self.originString)
@@ -313,6 +317,7 @@ struct RelayClientHarness {
             http: http,
             sockets: sockets,
             clock: clock,
+            registrationBlocked: registrationBlocked,
             onGoingAway: onGoingAway
         )
     }

@@ -173,6 +173,49 @@ final class HostedRelayConnectionTests: XCTestCase {
         await refused.close()
     }
 
+    /// A deleted account (relay `delete_account`): the relay closes the phone's socket with 4403 and refuses its login
+    /// with `ACCOUNT_DELETED`. The close alone decides nothing: it logs in at once, and the login's answer stops the
+    /// connection, no more dials. Without the stop the loop would redial for ever.
+    func testADeletedAccountStopsTheConnection() async throws {
+        // Mid-connection: the close, then the login.
+        let harness = try RelayClientHarness()
+        let clock = harness.clock.manual
+        let connection = await harness.client.connect(zones: [])
+        let events = EventProbe(connection) { _ = clock.advanceToNextSleeper(shorterThan: .seconds(10)) }
+        _ = await events.next()
+        harness.http.script("challenge", [.error(.accountDeleted)])
+        try XCTUnwrap(harness.sockets.sockets.first).closeFromServer(4403)
+        let rest = await take(2, events)
+        XCTAssertEqual(rest, [.disconnected, .stopped(.server(code: .accountDeleted, retryAfter: nil))])
+        XCTAssertEqual(harness.sockets.dials.count, 1)
+
+        // At hello: the relay closes with 4403 before `HelloOk`.
+        let early = try RelayClientHarness()
+        let earlyClock = early.clock.manual
+        var challenge = Relay_V1_Response()
+        challenge.challenge.nonce = ScriptedRelayHTTP.nonce
+        early.http.script("challenge", [.ok(challenge), .error(.accountDeleted)])
+        early.sockets.script([.socket(ScriptedRelaySocket(hello: .close(4403)))])
+        let refused = await early.client.connect(zones: [])
+        let refusedEvents = EventProbe(refused) { _ = earlyClock.advanceToNextSleeper(shorterThan: .seconds(10)) }
+        let all = await take(1, refusedEvents)
+        XCTAssertEqual(all, [.stopped(.server(code: .accountDeleted, retryAfter: nil))])
+        XCTAssertEqual(early.sockets.dials.count, 1)
+
+        // A first login refused: the phone was deleted before this process ran.
+        let cold = try RelayClientHarness()
+        let coldClock = cold.clock.manual
+        cold.http.script("challenge", [.error(.accountDeleted)])
+        let gone = await cold.client.connect(zones: [])
+        let goneEvents = EventProbe(gone) { _ = coldClock.advanceToNextSleeper(shorterThan: .seconds(10)) }
+        let first = await take(1, goneEvents)
+        XCTAssertEqual(first, [.stopped(.server(code: .accountDeleted, retryAfter: nil))])
+        XCTAssertEqual(cold.sockets.dials.count, 0)
+        await connection.close()
+        await refused.close()
+        await gone.close()
+    }
+
     func testAbnormalCloseKeepsExponentialBackoff() async throws {
         let harness = try RelayClientHarness()
         harness.sockets.script(Array(repeating: .socket(ScriptedRelaySocket(hello: .close(1006))), count: 3))

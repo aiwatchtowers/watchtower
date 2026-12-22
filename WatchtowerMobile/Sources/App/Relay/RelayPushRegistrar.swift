@@ -14,6 +14,9 @@ import WatchtowerHostedRelay
 /// pass waits for it: a process iOS never brings forward leaves the relay with the token the last open sent. A failure
 /// stays owed, for the next `reachable()` or `foreground()`, one that landed during the send included; there is no timer.
 ///
+/// Nothing is sent while a relay account deletion is pending or its marker is unreadable (`registrationBlocked`);
+/// after the relay session's reset, `forgetSent()` makes the token owed again, for the new identity.
+///
 /// Built only while the relay is available (`AppRoot.wireRelayPush`): with an empty origin nothing here exists.
 @MainActor
 final class RelayPushRegistrar {
@@ -27,16 +30,22 @@ final class RelayPushRegistrar {
     private(set) var state = State.idle
     /// The send running; nil once it ended. A test awaits it.
     private(set) var sending: Task<Void, Never>?
+    /// `ACCOUNT_DELETED` from the push registration: the deletion's wipe (`RelayAccountDeletion.accountWasDeleted`). Only
+    /// for a send of the current identity: one that started before a wipe says nothing about the account after it.
+    var onAccountDeleted: (@MainActor () async -> Void)?
 
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "RelayPush")
 
     private let availability: RelayAvailability
     private let environment: RelayPushEnvironment?
     private let hasIdentity: () -> Bool
+    private let registrationBlocked: () -> Bool
     private let send: (String, RelayPushEnvironment) async throws -> Void
     /// The token, as hex.
     private var token: String?
     private var sentToken: String?
+    /// Bumped by `forgetSent()`: a send that started before it records nothing.
+    private var generation = 0
     /// The app has been active in this process.
     private var foregrounded = false
     /// A `reachable()` or `foreground()` landed during the running send: if it fails, it retries once it ends.
@@ -46,11 +55,13 @@ final class RelayPushRegistrar {
         availability: RelayAvailability,
         environment: RelayPushEnvironment?,
         hasIdentity: @escaping () -> Bool,
+        registrationBlocked: @escaping () -> Bool = { false },
         send: @escaping (String, RelayPushEnvironment) async throws -> Void
     ) {
         self.availability = availability
         self.environment = environment
         self.hasIdentity = hasIdentity
+        self.registrationBlocked = registrationBlocked
         self.send = send
     }
 
@@ -60,6 +71,7 @@ final class RelayPushRegistrar {
             availability: relay.availability,
             environment: environment,
             hasIdentity: { (try? relay.hasIdentity()) == true },
+            registrationBlocked: { relay.registrationBlocked() },
             send: { token, environment in
                 guard let account = try relay.account() else { throw HostedRelayPairing.Refusal.unreachable }
                 try await account.registerPush(token: token, environment: environment)
@@ -89,17 +101,35 @@ final class RelayPushRegistrar {
         sendIfOwed()
     }
 
+    /// The relay session was reset (`SharedRelaySession.reset()`): the token the old identity sent is owed again, to
+    /// go at the next event once nothing blocks it. A send running now records nothing.
+    func forgetSent() {
+        generation += 1
+        sentToken = nil
+        state = .idle
+    }
+
     private func sendIfOwed() {
         guard case .available = availability, foregrounded, sending == nil, let token, token != sentToken,
-              let environment, hasIdentity() else { return }
+              let environment, hasIdentity(), !registrationBlocked() else { return }
+        let started = generation
         sending = Task {
-            do {
-                try await send(token, environment)
-                sentToken = token
-                state = .sent(tokenHash: Self.hash(token))
-            } catch {
-                state = .failed
-                Self.logger.error("\(Self.failureLog(error), privacy: .public)")
+            // Asked again as the send starts: a marker written, a wipe or a reset since it was queued sends nothing,
+            // and an event that came meanwhile is retried below as after a send.
+            if started == generation, hasIdentity(), !registrationBlocked() {
+                do {
+                    try await send(token, environment)
+                    if started == generation {
+                        sentToken = token
+                        state = .sent(tokenHash: Self.hash(token))
+                    }
+                } catch {
+                    if started == generation { state = .failed }
+                    Self.logger.error("\(Self.failureLog(error), privacy: .public)")
+                    // Only the identity that sent: a wipe since (`forgetSent`, the one way the identity changes) means
+                    // this answer is about the deleted account, never the one a Restore made afterwards.
+                    if started == generation, RelayAccountDeletion.meansDeleted(error) { await onAccountDeleted?() }
+                }
             }
             sending = nil
             // A token that changed during the send, or an event that landed in it; else a failure waits for the next event.
