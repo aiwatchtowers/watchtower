@@ -20,7 +20,7 @@ final class BrowserBoundaryAllowTests: XCTestCase {
     override func tearDown() async throws {
         compiling?.open()
         writing.values.forEach { $0.open() }
-        page.end()
+        page?.end()
         page = nil
     }
 

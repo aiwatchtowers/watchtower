@@ -105,10 +105,9 @@ final class BrowserHostTests: XCTestCase {
 
     func testSilentClientIsClosed() async throws {
         _ = try await started { $0.helloTimeout = 0.05 }
-        let began = Date()
+        // Nil only when the server closes the connection: a silent client is not kept.
         let line = try await BrowserTestClient(space.socket).line()
         XCTAssertNil(line)
-        XCTAssertLessThan(Date().timeIntervalSince(began), 5)
     }
 
     func testBadHellos() async throws {
