@@ -609,41 +609,20 @@ func TestBrowserOpen(t *testing.T) {
 	assert.NotContains(t, f.desk.Cmds()[opens:], browserwire.CmdOpen)
 }
 
-// A page whose styles and scripts come from outside the grant says so, as the
-// page's words: the names are from the page. One without says nothing, and so
-// does a Watchtower that does not look.
-func TestBrowserBlockedHosts(t *testing.T) {
+// A Watchtower from before the open page boundary still names the hosts a page
+// takes its styles and scripts from; the answer leaves them out: foreign
+// subresources load now, so the list says nothing.
+func TestOpenIgnoresBlockedHosts(t *testing.T) {
 	f := newCLI(t)
 	f.granted(t, optNone, "example.com")
-	seven := []string{"a.example.net", "b.example.net", "c.example.net", "d.example.net", "e.example.net", "f.example.net", "g.example.net"}
-	for name, tc := range map[string]struct {
-		blocked any
-		want    string
-	}{
-		"one":   {seven[:1], "\nBlocked: styles or scripts from a.example.net are outside the grant\n"},
-		"five":  {seven[:5], "\nBlocked: styles or scripts from a.example.net, b.example.net, c.example.net, d.example.net, e.example.net are outside the grant\n"},
-		"seven": {seven, "\nBlocked: styles or scripts from a.example.net, b.example.net, c.example.net, d.example.net, e.example.net and 2 more are outside the grant\n"},
-		"none":  {[]string{}, ""},
-		"older": {nil, ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			reply := map[string]any{"url": "https://example.com/", "title": "Acme", "changed": true}
-			if tc.blocked != nil {
-				reply["blocked"] = tc.blocked
-			}
-			f.desk.Answer(browserwire.CmdOpen, reply)
-			f.desk.Answer(browserwire.CmdAct, reply)
-			for verb, args := range map[string]VerbArgs{VerbOpen: {URL: "example.com"}, VerbAct: {Ref: "o1", Action: "click"}} {
-				res, err := f.run(t, verb, args)
-				require.NoError(t, err)
-				if tc.want == "" {
-					assert.NotContains(t, res.Text, "Blocked", verb)
-					continue
-				}
-				assert.Contains(t, res.Text, tc.want, verb)
-				assert.NotContains(t, outsidePage(t, res.Text), "Blocked", verb)
-			}
-		})
+	reply := map[string]any{"url": "https://example.com/", "title": "Acme", "changed": true, "blocked": []string{"cdn.example.net"}}
+	f.desk.Answer(browserwire.CmdOpen, reply)
+	f.desk.Answer(browserwire.CmdAct, reply)
+	for verb, args := range map[string]VerbArgs{VerbOpen: {URL: "example.com"}, VerbAct: {Ref: "o1", Action: "click"}} {
+		res, err := f.run(t, verb, args)
+		require.NoError(t, err)
+		assert.NotContains(t, res.Text, "Blocked:", verb)
+		assert.NotContains(t, res.Text, "cdn.example.net", verb)
 	}
 }
 
@@ -734,6 +713,94 @@ func TestBrowserEval_LargeResultGoesToTheGrantFolder(t *testing.T) {
 	_, err = f.run(t, VerbEval, VerbArgs{JS: "x"})
 	requireWireCode(t, err, browserwire.CodeFailed)
 	assertWrapped(t, err.Error(), "page says hello")
+}
+
+// The Desktop's refusals of an eval the owner did not allow, or that never
+// ran, are its own words: never wrapped as what the page said.
+func TestEvalRefusalIsNotPageText(t *testing.T) {
+	for _, msg := range []string{
+		"the owner did not allow this script",
+		"another script is waiting for the owner",
+		"the page changed while the owner was asked",
+	} {
+		t.Run(msg, func(t *testing.T) {
+			f := newCLI(t)
+			f.granted(t, optNone, "example.com")
+			f.desk.On(browserwire.CmdEval, func(json.RawMessage) (any, *browserwire.Error) {
+				return nil, &browserwire.Error{Code: browserwire.CodeFailed, Message: msg, NotRun: true}
+			})
+			_, err := f.run(t, VerbEval, VerbArgs{JS: "document.title"})
+			requireWireCode(t, err, browserwire.CodeFailed)
+			assert.Equal(t, "failed: "+msg, err.Error())
+			assert.NotContains(t, err.Error(), "page content")
+		})
+	}
+}
+
+// A refused eval leaves one finished row: ok = 0, and nothing of the script
+// in it (the row has the refusal's size, not the script's).
+func TestRefusedEvalWritesOneFailedRow(t *testing.T) {
+	f := newCLI(t)
+	f.granted(t, optNone, "example.com")
+	const msg = "the owner did not allow this script"
+	f.desk.On(browserwire.CmdEval, func(json.RawMessage) (any, *browserwire.Error) {
+		return nil, &browserwire.Error{Code: browserwire.CodeFailed, Message: msg, NotRun: true}
+	})
+	script := "fetch('/x')" + strings.Repeat(" ", 500)
+	_, err := f.run(t, VerbEval, VerbArgs{JS: script})
+	requireWireCode(t, err, browserwire.CodeFailed)
+	rows := f.audit(t)
+	require.Len(t, rows, 1)
+	require.NotNil(t, rows[0].OK)
+	assert.False(t, *rows[0].OK)
+	assert.Equal(t, int64(len(err.Error())), rows[0].BytesOut)
+	assert.Less(t, rows[0].BytesOut, int64(len(script)))
+	assert.NotContains(t, rows[0].Tool+rows[0].Host, "fetch")
+}
+
+// F13: Watchtower quits while the owner is asked. The CLI reports closed and
+// the row stays unfinished: nobody knows whether the owner ran it.
+func TestEvalAppQuitDuringQuestion(t *testing.T) {
+	f := newCLI(t)
+	f.granted(t, optNone, "example.com")
+	f.desk.On(browserwire.CmdEval, func(json.RawMessage) (any, *browserwire.Error) { return nil, wiretest.Drop })
+	_, err := f.run(t, VerbEval, VerbArgs{JS: "document.title"})
+	requireWireCode(t, err, browserwire.CodeClosed)
+	rows := f.audit(t)
+	require.Len(t, rows, 1)
+	assert.Nil(t, rows[0].OK)
+}
+
+// A browser closed while the owner was asked (Stop) is a refusal the Desktop
+// says never ran: the row ends ok=0. A closed answer that does not say so, and
+// a socket that drops with no answer, leave the outcome unknown.
+func TestEvalClosedRefusalEndsTheRow(t *testing.T) {
+	cases := map[string]struct {
+		answer *browserwire.Error
+		ended  bool
+	}{
+		"Stop withdrew the question": {&browserwire.Error{Code: browserwire.CodeClosed, Message: "the browser was stopped", NotRun: true}, true},
+		"closed under the call":      {&browserwire.Error{Code: browserwire.CodeClosed, Message: browserwire.MsgClosed}, false},
+		"the socket dropped":         {wiretest.Drop, false},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newCLI(t)
+			f.granted(t, optNone, "example.com")
+			f.desk.On(browserwire.CmdEval, func(json.RawMessage) (any, *browserwire.Error) { return nil, c.answer })
+			_, err := f.run(t, VerbEval, VerbArgs{JS: "document.title"})
+			requireWireCode(t, err, browserwire.CodeClosed)
+			rows := f.audit(t)
+			require.Len(t, rows, 1)
+			if !c.ended {
+				assert.Nil(t, rows[0].OK)
+				return
+			}
+			require.NotNil(t, rows[0].OK)
+			assert.False(t, *rows[0].OK)
+			assert.Equal(t, int64(len(err.Error())), rows[0].BytesOut)
+		})
+	}
 }
 
 // A grant ended while its value was on the way: the Desktop has removed the

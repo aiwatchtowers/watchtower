@@ -16,9 +16,23 @@ struct BrowserChip: View {
             }
             .buttonStyle(.plain)
             .fixedSize()
-            .help(model.isOpen ? "Show the browser panel" : "Open the browser panel")
+            .overlay(alignment: .topTrailing) {
+                // A script waits for the owner's answer; the panel does not open by itself.
+                if Self.hasQuestion(model) {
+                    Circle()
+                        .fill(Tone.error)
+                        .frame(width: IconSize.stateDot, height: IconSize.stateDot)
+                        .accessibilityLabel("A script waits for your answer")
+                }
+            }
+            .help(Self.hasQuestion(model)
+                ? "A script waits for your answer in the browser panel"
+                : model.isOpen ? "Show the browser panel" : "Open the browser panel")
         }
     }
+
+    /// A question about a script of the agent's waits in the panel.
+    static func hasQuestion(_ model: BrowserPanelModel) -> Bool { model.question != nil }
 
     /// Nil while there is nothing to open.
     static func text(for model: BrowserPanelModel) -> String? {
@@ -31,7 +45,6 @@ struct BrowserChip: View {
         } else if !model.hasPage {
             return nil
         }
-        if case .signinPrompt = model.state { name = "🌐 sign-in" }
         if model.isOpen { return status == .owner && name == "🌐 browser" ? name + " · you" : name }
         guard let host else { return name + " — open" }
         return "\(name) · \(host) — open"

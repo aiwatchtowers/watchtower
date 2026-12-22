@@ -1,5 +1,6 @@
 import SwiftUI
 import ViewInspector
+import WebKit
 import WatchtowerTestSupport
 import XCTest
 @testable import WatchtowerCore
@@ -129,6 +130,25 @@ final class BrowserDrawerTests: XCTestCase {
         try panelView().inspect().find(button: "Stop").tap()
         await eventually("the browser stopped") { panel.browser == nil }
         XCTAssertThrowsError(try panelView().inspect().find(button: "Take over"))
+    }
+
+    /// A sign-in window stays in sight, with its Close, whatever the page under it
+    /// shows: the start page included.
+    func testPopupShowsOverTheStartPage() async throws {
+        let (browser, vm) = try await fixture()
+        let panel = try XCTUnwrap(vm.browserPanel(browser.space.session, projectID: browser.space.workbench))
+        func panelView() -> BrowserPanelView<EmptyView> {
+            BrowserPanelView(model: panel, title: "Invoices", onClose: {}, expand: { EmptyView() })
+        }
+        XCTAssertFalse(panel.hasPage)
+        let popup = browser.instance.openPopup(WKWebViewConfiguration(), boundary: try browser.boundary)
+        XCTAssertTrue(panel.popup === popup)
+        XCTAssertNoThrow(try panelView().inspect().find(SandboxedHTMLView.self), "the start page")
+        XCTAssertNoThrow(try panelView().inspect().find(BrowserPopupView.self), "the sign-in window")
+        try panelView().inspect().find(BrowserPopupView.self).find(button: "Close").tap()
+        XCTAssertTrue(popup.isClosed)
+        XCTAssertNil(panel.popup)
+        XCTAssertThrowsError(try panelView().inspect().find(BrowserPopupView.self))
     }
 }
 

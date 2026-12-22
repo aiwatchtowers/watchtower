@@ -562,3 +562,42 @@ func TestBrowserWire_PeerChangedOnRedialRefused(t *testing.T) {
 		assert.Empty(t, <-got, "nothing is written to a process that was not checked")
 	})
 }
+
+// The Desktop asks the owner before it runs a script and waits up to
+// EvalWait for the answer: the client is still there when the script's
+// result comes back 100 s later, and gives up only past 15 + 5 + 90 s.
+func TestEvalClientWaitsForTheOwner(t *testing.T) {
+	t.Run("the answer after the owner's Run once is taken", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			stubPeer(t, nil)
+			pipeDesktop(t, func(c net.Conn) {
+				r := acceptHello(t, c)
+				_, _ = r.ReadBytes('\n')
+				time.Sleep(EvalWait + 10*time.Second) // fake clock: the owner, then the script
+				_, _ = c.Write([]byte(`{"id":1,"result":{"text":"42"}}` + "\n"))
+			})
+			c, err := Dial(context.Background(), "/w/browser.sock", testHello)
+			require.NoError(t, err)
+			defer func() { _ = c.Close() }()
+			var out struct{ Text string }
+			require.NoError(t, c.Call(context.Background(), CmdEval, map[string]string{"js": "6*7"}, &out))
+			assert.Equal(t, "42", out.Text)
+		})
+	})
+	t.Run("no answer at all times out at 110 s", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			stubPeer(t, nil)
+			pipeDesktop(t, func(c net.Conn) {
+				r := acceptHello(t, c)
+				_, _ = r.ReadBytes('\n')
+				_, _ = r.ReadBytes('\n')
+			})
+			c, err := Dial(context.Background(), "/w/browser.sock", testHello)
+			require.NoError(t, err)
+			defer func() { _ = c.Close() }()
+			start := time.Now()
+			requireCode(t, c.Call(context.Background(), CmdEval, nil, nil), CodeTimeout)
+			assert.Equal(t, 110*time.Second, time.Since(start))
+		})
+	})
+}

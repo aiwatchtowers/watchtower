@@ -6,12 +6,15 @@ import Foundation
 /// `internal/browserwire`; both sides are pinned by the lines in
 /// `internal/browserwire/testdata/*.jsonl`.
 enum BrowserWire {
-    static let version = 1
+    static let version = 2
     /// The longest line in either direction, its newline not counted. A longer
     /// result goes into the grant's folder and the line carries its path.
     static let maxLine = 1 << 20
     /// How long a connected client has to send its hello.
     static let helloTimeout: TimeInterval = 5
+    /// How long an `eval` waits for the owner's answer to its question; no answer
+    /// is no. Go's `browserwire.EvalWait`; `testdata/waits.json` pins both.
+    static let evalWait: Duration = .seconds(90)
 
     enum Command {
         static let ensure = "ensure"
