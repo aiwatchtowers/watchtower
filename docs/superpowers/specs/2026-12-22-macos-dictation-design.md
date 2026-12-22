@@ -20,7 +20,7 @@ never set it up. The app must drop its own dictation and offer macOS dictation w
   field that shows its text in clear (for example a calendar's secret feed URL) is an ordinary field.
 - D5 — The chat's mic button goes; the chat field gets the same control. Source: ask #2944.
 - D6 — Quick Capture stays as a plain text field that opens with macOS dictation on; the text is saved as spoken and
-  its first line is the title. Source: ask #2944. With dictation off it opens for typing only. Source: ask #2965.
+  its first line is the title. Source: ask #2944. With dictation off, or not known to be on, it opens for typing only. Source: ask #2965.
 - D7 — AI cleanup (`dictate clean`, prompt `dictation.clean`) is removed. Source: ask #2944.
 - D8 — Meeting recording and transcription do not change for the user. Source: ask #2944.
 
@@ -80,7 +80,8 @@ speakers, and the probe logged only the length of the text:
 | What happens on a click with dictation off? | The call returns true and macOS opens its own window (owner "Dictation"). The app stops being active. After it, the preference read 1 again |
 | Does `stopDictation:` stop it? | No sign of it: the call returns true, macOS logs a skipped start, and text keeps arriving |
 
-Not checked: macOS 14 to 26, unless such a Mac is at hand; whether macOS shows its window again after a refusal; whether
+Not checked: macOS 14 to 26, unless such a Mac is at hand; what the preference reads on a Mac where dictation was
+never turned on; whether macOS shows its window again after a refusal; whether
 words not yet typed are lost when the field loses focus (macOS logs "cancelled", so the design assumes they are).
 
 `startDictation:` is the action of the system's own Edit → Start Dictation item, but AppKit's headers do not declare
@@ -155,11 +156,12 @@ it. So the app asks `responds(to:)` first (F1).
 - States shrink to editing, saving, saved. The window has a `TextEditor`, Save and Cancel. ⌃⌥D and the tray's
   "New Voice Idea" open it as today.
 - On open it takes focus. When its window is key and its editor is the first responder, `MacDictation.start()` runs
-  once per opening, unless the preference `Dictation Enabled` reads 0 at that moment.
-- **Dictation is off (reads 0).** Nothing starts by itself: macOS would open its own window and take the focus each
-  time, even from a user who only wants to type. The window opens as a plain text field with the mic in it, and a click
-  on the mic goes by S2, so macOS offers to turn dictation on. A missing value counts as unknown and starts: if
-  dictation is off then, macOS may show its window.
+  once per opening, only if the preference `Dictation Enabled` reads 1 at that moment.
+- **The preference reads 0 or is missing.** Nothing starts by itself: macOS could open its own window and take the
+  focus each time, even from a user who only wants to type. The window opens as a plain text field with the mic in it,
+  and a click on the mic goes by S2, so macOS offers to turn dictation on. Missing is treated as off here because a Mac
+  where dictation was never set up may have no value (not checked: the probe saw 0 only after a manual switch-off).
+  The cost: if a macOS version drops or renames the preference, Quick Capture needs one click on the mic to start.
 - Save first resigns the first responder, which ends dictation and commits text still being composed, and reads the text
   on the next main-loop turn. What the window shows at Save is what is saved. Words macOS has not typed yet are lost;
   the window does not wait for them, because the app cannot know that any are coming.
@@ -248,7 +250,7 @@ it. So the app asks `responds(to:)` first (F1).
 | T0 | **Done.** Probe with a throwaway app | Results in "What was checked" |
 | T1 | S1: target rule, controller, `MacDictation` | `DictationTargetTests` in real windows: `TextField`, vertical `TextField`, `TextEditor`, `SecureField`, read-only text, search field; window close and focus change; selector missing |
 | T2 | S2: the mic panel, P2, P4 | `DictationMicPanelTests`: never key, focus kept after a click, one start per click, inside and outside positions, text never under the mic, hides on scroll-out, field in a popover, no popover on a first click; popover on a repeat click without new text when the preference reads 0 or is missing; none when it reads 1, when the text grew, or when the app was inactive in between; Learn flag only when the text grew |
-| T3 | S3: Quick Capture | `QuickCaptureViewModelTests`: one start per opening, no start when the preference reads 0 (typing and Save still work), a start when it reads 1 or is missing, the preference read again at each opening, no start after close, composed text saved, title rule, empty text, failed Save then retry makes one idea |
+| T3 | S3: Quick Capture | `QuickCaptureViewModelTests`: one start per opening, a start only when the preference reads 1, none when it reads 0 or is missing (typing, Save and the mic still work), the preference read again at each opening, no start after close, composed text saved, title rule, empty text, failed Save then retry makes one idea |
 | T4 | S2b, S4, S5 Desktop removal, P3 | Notes: empty tab is an editor, stays one while typing, private recording, Generate switches to the rendered view, asks when there is text, Cancel starts nothing, a failure keeps the notes; chip tests with `chipsKey`; recorder live-pass tests; a scan test that no source names `DictationCenter` |
 | T5 | S5 Go removal and both copies of the command list | The four Go tests above (`cmd/ai_background_test.go` reads `model_commands.json`), `ModelCommandsTests` |
 | T6 | S6 documents, P5 | `go test ./docs/guide`, Learn tests |
