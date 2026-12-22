@@ -14,6 +14,8 @@ final class BrowserRun {
     private let foreignLoads: Int
     private let duringSignin: DuringSignin
     private var script: Int?
+    /// What time it is (a seam for tests, which end a command's time without waiting for it).
+    let now: () -> ContinuousClock.Instant
 
     /// What a command may do while a sign-in is open or a foreign page is shown: the agent
     /// never works, looks or listens where the owner's own account is open.
@@ -29,9 +31,11 @@ final class BrowserRun {
         _ instance: BrowserInstance,
         _ boundary: BrowserBoundary,
         until deadline: ContinuousClock.Instant,
-        duringSignin: DuringSignin = .allowed
+        duringSignin: DuringSignin = .allowed,
+        now: @escaping () -> ContinuousClock.Instant = { .now }
     ) {
         self.duringSignin = duringSignin
+        self.now = now
         foreignLoads = boundary.foreignLoads
         self.instance = instance
         self.boundary = boundary
@@ -39,7 +43,7 @@ final class BrowserRun {
         (replacements, crashes) = (boundary.replacements, instance.crashes)
     }
 
-    var left: Duration { ContinuousClock.now.duration(to: deadline) }
+    var left: Duration { now().duration(to: deadline) }
 
     /// A script of the agent's is about to run in the page. Over with the command.
     func beginScript() { script = boundary.scriptBegins() }
@@ -77,7 +81,7 @@ final class BrowserRun {
         if instance.crashes != crashes {
             throw BrowserWire.Failure(.crashed, "the page crashed and was loaded again; read it before you go on")
         }
-        if ContinuousClock.now >= deadline { throw Self.late }
+        if now() >= deadline { throw Self.late }
     }
 
     /// For the commands that look at the page. A foreign page let through since the

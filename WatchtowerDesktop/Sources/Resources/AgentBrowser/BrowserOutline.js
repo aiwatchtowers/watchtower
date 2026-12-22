@@ -848,16 +848,25 @@ const closedFrames = () => {
 // While a picture is taken, the frames this world cannot enter are not drawn at
 // all: a filter, a reflection or a blur behind glass then has nothing of them to
 // spread. Each gets an inline `visibility: hidden !important`, with no transition
-// that would keep it visible for a while; what its own style said before is kept
-// here, with what was set, to be put back after the picture.
+// that would keep it visible for a while. Its whole style attribute as it was, or
+// that it had none, is kept here with the one written, to be put back after the
+// picture exactly.
 const hideRules = [['transition', 'none'], ['visibility', 'hidden']];
 let hidden = [];
 let hiddenIn = [];
+let hiddenDepth = 0;
+let isHiding = false;
+// Any write to a hidden frame's style while the picture is taken, even one that
+// puts back what was there.
+let watcher = null;
+let isTouched = false;
 
 // Hides them, here and in every frame this world can enter; false when one still
 // shows. Below 64 levels a frame is hidden whole.
 const hideShut = depth => {
   showShut();
+  isHiding = true;
+  hiddenDepth = depth;
   let isHeld = true;
   for (const element of elements(document)) {
     if (!isFrame(element)) continue;
@@ -867,33 +876,73 @@ const hideShut = depth => {
       isHeld = inner.hideShut(depth + 1) && isHeld;
       continue;
     }
+    const before = call(element, 'hasAttribute', 'style') ? call(element, 'getAttribute', 'style') : null;
     const style = get(element, 'style');
-    const saved = hideRules.map(([name, value]) => {
-      const before = [call(style, 'getPropertyValue', name), call(style, 'getPropertyPriority', name)];
-      call(style, 'setProperty', name, value, 'important');
-      return { name, before, set: call(style, 'getPropertyValue', name) };
-    });
-    hidden.push({ element, saved });
+    for (const [name, value] of hideRules) call(style, 'setProperty', name, value, 'important');
+    hidden.push({ element, before, set: call(element, 'getAttribute', 'style') });
     isHeld = isHeld && getComputedStyle(element).visibility === 'hidden';
   }
+  isTouched = false;
+  watcher = new MutationObserver(() => { isTouched = true; });
+  for (const { element } of hidden) watcher.observe(element, { attributes: true, attributeFilter: ['style'] });
   return isHeld;
 };
 
-// Puts back what the frames' own style said; false when one showed meanwhile, or
-// the page wrote its style since, which then stays as the page wrote it.
+// Whether the frames here now are the ones hidden: one put in or rendered anew
+// while the picture was taken never was.
+const sameFrames = () => {
+  const own = new Set(hidden.map(({ element }) => element));
+  const inners = new Set(hiddenIn);
+  for (const element of elements(document)) {
+    if (!isFrame(element)) continue;
+    const inner = enter(element);
+    if (inner && hiddenDepth < 64 ? !inners.has(inner) : !own.has(element)) return false;
+  }
+  return true;
+};
+
+// A frame whose style the page wrote since it was hidden: each property the hiding
+// set, down to its longhands, that still holds what was set gets its value from
+// before back; whatever the page wrote stays.
+const showTouched = (element, before, set) => {
+  const style = get(element, 'style');
+  const [was, ours] = [before, set].map(text => {
+    const scratch = call(document, 'createElement', 'div');
+    if (text !== null) call(scratch, 'setAttribute', 'style', text);
+    return get(scratch, 'style');
+  });
+  const value = (from, name) => [call(from, 'getPropertyValue', name), call(from, 'getPropertyPriority', name)];
+  for (let index = 0; index < get(ours, 'length'); index += 1) {
+    const name = call(ours, 'item', index);
+    const [mine, old, now] = [ours, was, style].map(from => value(from, name));
+    if (mine[0] === old[0] && mine[1] === old[1]) continue;
+    if (now[0] !== mine[0] || now[1] !== mine[1]) continue;
+    if (old[0]) call(style, 'setProperty', name, old[0], old[1]);
+    else call(style, 'removeProperty', name);
+  }
+};
+
+// Puts back what the frames' own style said, exactly; false when one showed
+// meanwhile, the page wrote a hidden frame's style, or a frame is here that was not
+// hidden. What the page wrote since stays as the page wrote it.
 const showShut = () => {
   let isHeld = true;
-  for (const { element, saved } of hidden) {
+  if (watcher) {
+    isHeld = !isTouched && watcher.takeRecords().length === 0;
+    watcher.disconnect();
+    watcher = null;
+  }
+  if (isHiding) isHeld = sameFrames() && isHeld;
+  isHiding = false;
+  for (const { element, before, set } of hidden) {
     isHeld = isHeld && getComputedStyle(element).visibility === 'hidden';
-    const style = get(element, 'style');
-    for (const { name, before: [value, priority], set } of saved) {
-      if (call(style, 'getPropertyValue', name) !== set || call(style, 'getPropertyPriority', name) !== 'important') {
-        isHeld = false;
-        continue;
-      }
-      if (value) call(style, 'setProperty', name, value, priority);
-      else call(style, 'removeProperty', name);
+    if (call(element, 'getAttribute', 'style') !== set) {
+      isHeld = false;
+      showTouched(element, before, set);
+      continue;
     }
+    if (before === null) call(element, 'removeAttribute', 'style');
+    else call(element, 'setAttribute', 'style', before);
   }
   hidden = [];
   for (const inner of hiddenIn) {

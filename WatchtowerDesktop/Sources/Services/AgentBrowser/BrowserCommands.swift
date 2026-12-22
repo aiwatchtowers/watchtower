@@ -36,6 +36,8 @@ final class BrowserCommands: BrowserCommandHandler {
     var paint: (NSImage, [CGRect], CGSize) -> NSImage? = { BrowserScreenshotMask.paint($0, frames: $1, viewport: $2) }
     /// Each reply of a screenshot's read of the frames, as the page gave it (a seam for tests).
     var frameReply: (Any?) -> Any? = { $0 }
+    /// What time it is for a command's run (a seam for tests, which end a command's time without waiting for it).
+    var clock: () -> ContinuousClock.Instant = { .now }
     /// After a second in vain for the end of keys that had come (a seam for tests).
     var waitedInVain: () -> Void = {}
     /// Where a sign-in starts (a seam for tests, which have no https).
@@ -177,7 +179,7 @@ final class BrowserCommands: BrowserCommandHandler {
         _ = instance.takeDialogs()
         guard let boundary = instance.boundary as? BrowserBoundary else { throw Failure(.failed, "the browser has no boundary") }
         let grant = try grant(of: instance)
-        let run = BrowserRun(instance, boundary, until: deadline, duringSignin: duringSignin)
+        let run = BrowserRun(instance, boundary, until: deadline, duringSignin: duringSignin, now: clock)
         defer { run.endScript() }
         do {
             let answer = try await op(run, grant)
@@ -1049,11 +1051,26 @@ final class BrowserCommands: BrowserCommandHandler {
             guard isHidden, isHeld else { throw Self.changedWhileTaken }
             return (before, image, after)
         } catch {
-            // Best effort: a stopped browser's page is gone, and the frames with it.
-            if !isShown { _ = try? await showFrames(run) }
+            if !isShown { await showFramesAfterAFailure(run) }
             throw error
         }
     }
+
+    /// The frames' style back after a failure, with time of its own: the command's may
+    /// be over. A stopped browser's page is gone, and the frames with it.
+    private func showFramesAfterAFailure(_ run: BrowserRun) async {
+        guard run.instance.closed == nil else { return }
+        let own = BrowserRun(run.instance, run.boundary, until: run.now() + Self.showBudget, now: run.now)
+        do {
+            _ = try await showFrames(own)
+        } catch {
+            BrowserSocketServer.log.error(
+                "agent browser: the frames of a failed screenshot were not shown again: \(error.localizedDescription, privacy: .public)"
+            )
+        }
+    }
+
+    static let showBudget: Duration = .seconds(2)
 
     /// Gives the hidden frames their own style back; false when one showed meanwhile.
     private func showFrames(_ run: BrowserRun) async throws -> Bool {

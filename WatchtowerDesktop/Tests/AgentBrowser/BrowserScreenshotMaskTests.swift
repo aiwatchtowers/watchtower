@@ -243,14 +243,84 @@ final class BrowserScreenshotMaskTests: XCTestCase {
 
     private static let view = CGRect(x: 0, y: 0, width: 1280, height: 800)
 
-    /// A frame that moves away and back while the picture is taken leaves both reads
-    /// equal; it is hidden all the while, so nothing of it shows anywhere.
+    /// Frame f's computed visibility and its whole style attribute.
+    private static let frameStyle = "getComputedStyle(f).visibility + '|' + f.getAttribute('style')"
+
+    /// The page puts a fresh frame in the place of the hidden one while the picture is
+    /// taken, and the hidden one out of view, its style untouched: the rectangles are
+    /// the same, but the new frame was never hidden.
+    func testScreenshotRefusedWhenAFrameIsSwapped() async throws {
+        let browser = try await fixture()
+        try await openWithForeignFrame(browser)
+        defer { browser.host.commands.beforeShot = {} }
+        browser.host.commands.beforeShot = {
+            await Self.runOrFail(browser, """
+                const fresh = document.createElement('iframe');
+                fresh.style.cssText = f.style.cssText;
+                fresh.style.removeProperty('visibility');
+                fresh.style.removeProperty('transition');
+                fresh.src = f.src;
+                document.body.append(fresh);
+                const away = document.createElement('div');
+                away.style.cssText = 'position:absolute;left:-3000px;top:0';
+                document.body.append(away);
+                away.append(f);
+                """)
+        }
+        try await assertRefused(browser, Self.changedText)
+    }
+
+    /// The page shows a hidden frame and hides it again with the very same style while
+    /// the picture is taken: nothing differs after it, but the write is seen.
+    func testScreenshotRefusedWhenAFrameIsShownAndHiddenAgain() async throws {
+        let browser = try await fixture()
+        try await openWithForeignFrame(browser)
+        defer { browser.host.commands.beforeShot = {} }
+        browser.host.commands.beforeShot = {
+            await Self.runOrFail(browser, """
+                const hiding = f.getAttribute('style');
+                f.style.setProperty('visibility', 'visible', 'important');
+                f.getBoundingClientRect();
+                f.setAttribute('style', hiding);
+                """)
+        }
+        try await assertRefused(browser, Self.changedText)
+    }
+
+    /// The command's time ends after the frames were hidden: they are shown again with
+    /// time of their own, though the command's is over.
+    func testScreenshotShowsTheFramesAgainAfterItsTimeEnded() async throws {
+        let browser = try await fixture()
+        try await openWithForeignFrame(browser)
+        let ownStyle = try await browser.text(Self.frameStyle)
+        XCTAssertTrue(ownStyle.hasPrefix("visible|"), ownStyle)
+        var ahead: Duration = .zero
+        defer {
+            browser.host.commands.beforeShot = {}
+            browser.host.commands.clock = { .now }
+        }
+        browser.host.commands.clock = { .now + ahead }
+        browser.host.commands.beforeShot = { ahead = .seconds(3600) }
+        let answer = try await browser.command("screenshot")
+        XCTAssertEqual(answer.error?.code, .timeout, answer.line)
+        XCTAssertEqual(browser.files(), [])
+        let style = try await browser.text(Self.frameStyle)
+        XCTAssertEqual(style, ownStyle, "the frame is shown again")
+    }
+
+    /// A frame that moves away and back while the picture is taken, its own style
+    /// untouched, leaves both reads equal; it is hidden all the while, so nothing of it
+    /// shows anywhere. (A write to its own style refuses the picture.)
     func testScreenshotShowsNothingOfAFrameThatMovesAndReturns() async throws {
         let browser = try await fixture()
         try await openWithForeignFrame(browser)
         defer { browser.host.commands.beforeShot = {} }
         browser.host.commands.beforeShot = {
-            await Self.runOrFail(browser, "f.style.left = '300px'; f.getBoundingClientRect(); f.style.left = '10px'")
+            await Self.runOrFail(browser, """
+                document.body.style.cssText = 'margin:0;position:relative;left:300px';
+                f.getBoundingClientRect();
+                document.body.style.cssText = 'margin:0';
+                """)
         }
         let picture = try await shot(browser)
         XCTAssertFalse(picture.hasRedTint(in: Self.view), "a red pixel")
@@ -306,6 +376,7 @@ final class BrowserScreenshotMaskTests: XCTestCase {
         let browser = try await fixture()
         try await openWithForeignFrame(browser)
         defer { browser.host.commands.frameReply = { $0 } }
+        let ownStyle = try await browser.text(Self.frameStyle)
         let bad: [(String, Any?)] = [
             ("no script", nil),
             ("no list", "none"),
@@ -323,6 +394,8 @@ final class BrowserScreenshotMaskTests: XCTestCase {
                 XCTAssertEqual(answer.error?.code, .failed, "\(what), read \(read): \(answer.line)")
                 XCTAssertEqual(answer.error?.message, message, "\(what), read \(read)")
                 XCTAssertEqual(browser.files(), [], "\(what), read \(read)")
+                let style = try await browser.text(Self.frameStyle)
+                XCTAssertEqual(style, ownStyle, "\(what), read \(read): the frame is shown again")
             }
         }
     }
@@ -431,28 +504,41 @@ final class BrowserScreenshotMaskTests: XCTestCase {
 
     // MARK: - The frames' own style
 
-    /// After a picture, and after a refused one, each foreign frame's own inline
-    /// visibility and transition are what the page had set, also none.
+    /// After a picture, and after a refused one, each foreign frame's style attribute
+    /// is what the page had: the same text, a longhand kept, none where there was none.
     func testScreenshotGivesTheFramesTheirStyleBack() async throws {
         let browser = try await fixture()
         try await openWithForeignFrame(browser, "own", more: #"""
+            <style>#h { position:absolute; left:20px; top:300px; width:100px; height:100px }</style>
             <iframe id=g style="position:absolute;left:300px;top:20px;width:100px;height:100px;visibility:visible;transition:opacity 2s"
               src="http://\#(Self.captcha)/own"></iframe>
+            <iframe id=h src="http://\#(Self.captcha)/own"></iframe>
+            <iframe id=k style="position:absolute;left:300px;top:300px;width:100px;height:100px;transition-duration:2s"
+              src="http://\#(Self.captcha)/own"></iframe>
             """#)
-        let style = "[f, g].map(e => ['visibility', 'transition']"
-            + ".map(n => e.style.getPropertyValue(n) + '!' + e.style.getPropertyPriority(n)).join(',')).join(';')"
+        let style = "[f, g, h, k].map(e => e.hasAttribute('style') ? e.getAttribute('style') : '(none)').join(' | ')"
         let before = try await browser.text(style)
-        XCTAssertTrue(before.hasPrefix("!,!;visible!,opacity 2s"), before)
+        XCTAssertTrue(before.contains("visibility:visible;transition:opacity 2s"), before)
+        XCTAssertTrue(before.contains(" | (none) | "), before)
+        XCTAssertTrue(before.hasSuffix("transition-duration:2s"), before)
 
         _ = try await shot(browser)
         let afterShot = try await browser.text(style)
         XCTAssertEqual(afterShot, before, "after a picture")
 
         defer { browser.host.commands.beforeShot = {} }
-        browser.host.commands.beforeShot = { await Self.runOrFail(browser, "g.style.left = '600px'") }
+        browser.host.commands.beforeShot = { await Self.runOrFail(browser, "document.body.style.cssText = 'position:relative;left:5px'") }
         try await assertRefusedAfterAShot(browser)
         let afterRefusal = try await browser.text(style)
         XCTAssertEqual(afterRefusal, before, "after a refusal")
+
+        // A page that writes another property of a hidden frame keeps it; the hiding is taken back.
+        browser.host.commands.beforeShot = { await Self.runOrFail(browser, "g.style.left = '600px'") }
+        try await assertRefusedAfterAShot(browser)
+        let moved = try await browser.text("g.getAttribute('style')")
+        XCTAssertEqual(
+            moved, "position: absolute; left: 600px; top: 20px; width: 100px; height: 100px; visibility: visible; transition: opacity 2s;"
+        )
 
         // A page that shows a frame while the picture is taken gets none, and keeps its own value.
         browser.host.commands.beforeShot = { await Self.runOrFail(browser, "f.style.setProperty('visibility', 'visible', 'important')") }
