@@ -52,6 +52,9 @@ func (r *Relay) serveGate() {
 			continue
 		}
 		pause = 0
+		if r.o.gateHostWrap != nil {
+			c = r.o.gateHostWrap(c)
+		}
 		r.gates.Add(1)
 		go func() {
 			defer r.gates.Done()
@@ -125,7 +128,11 @@ func (r *Relay) gateConn(w http.ResponseWriter, req *http.Request) error {
 				return
 			}
 			if err := down.Write(r.ctx, typ, msg); err != nil {
-				ends <- hostEnded{err}
+				if a.pending() { // the answer may be lost: the delivery's outcome stays unknown
+					ends <- fmt.Errorf("the host's side ended before it took the answer to a turn/start: %s", describeErr(err))
+				} else {
+					ends <- hostEnded{err}
+				}
 				return
 			}
 			a.answered(msg)
@@ -155,6 +162,13 @@ func (a *gateAnswers) expect(id string) <-chan struct{} {
 	defer a.mu.Unlock()
 	a.id, a.got = id, make(chan struct{})
 	return a.got
+}
+
+// pending reports whether a turn/start's answer is awaited, not yet passed on.
+func (a *gateAnswers) pending() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.got != nil
 }
 
 // answered notes msg, passed to the host: the awaited answer when it is a

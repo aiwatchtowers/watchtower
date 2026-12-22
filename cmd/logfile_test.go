@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -247,4 +249,72 @@ func TestRotatingFile_SharedFollowsAnotherWritersRotation(t *testing.T) {
 	old, err := os.ReadFile(path + ".1")
 	require.NoError(t, err)
 	require.NotContains(t, string(old), "from b")
+}
+
+// Shared mode with writers overlapping: the lock lets one rotate, so no
+// generation is lost (the cap holds all the lines in one rotation).
+func TestRotatingFile_SharedOverlappingWritersLoseNothing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shared.log")
+	const writers, lines = 4, 40
+	var wg sync.WaitGroup
+	for range writers {
+		w, err := newRotatingFile(path, 2000) // 160 lines of 20 bytes: one rotation
+		require.NoError(t, err)
+		w.shared = true
+		t.Cleanup(func() { _ = w.Close() })
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range lines {
+				_, _ = w.Write([]byte(strings.Repeat("x", 19) + "\n"))
+			}
+		}()
+	}
+	wg.Wait()
+	cur, err := os.ReadFile(path)
+	require.NoError(t, err)
+	old, err := os.ReadFile(path + ".1")
+	require.NoError(t, err)
+	require.Equal(t, writers*lines, strings.Count(string(cur)+string(old), "x\n"))
+}
+
+// A rotation that fails in shared mode is noted once per cap, like the plain one.
+func TestRotatingFile_SharedRotationFailureIsNotedOncePerCap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shared.log")
+	require.NoError(t, os.Mkdir(path+".1", 0o755))
+	w, err := newRotatingFile(path, 64)
+	require.NoError(t, err)
+	defer func() { _ = w.Close() }()
+	w.shared = true
+	for range 8 {
+		n, err := w.Write([]byte(strings.Repeat("x", 19) + "\n"))
+		require.NoError(t, err)
+		require.Equal(t, 20, n)
+	}
+	b, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, 2, strings.Count(string(b), "continuing without rotation"))
+}
+
+// A shared write holds the flock of "<path>.lock" while it checks, appends and rotates.
+func TestRotatingFile_SharedWriteHoldsTheLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shared.log")
+	w, err := newRotatingFile(path, 64)
+	require.NoError(t, err)
+	defer func() { _ = w.Close() }()
+	w.shared = true
+	var tried error
+	w.inLock = func() {
+		other, err := os.OpenFile(path+".lock", os.O_RDWR, 0o600)
+		require.NoError(t, err)
+		defer func() { _ = other.Close() }()
+		tried = syscall.Flock(int(other.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	}
+	_, err = w.Write([]byte("x\n"))
+	require.NoError(t, err)
+	require.ErrorIs(t, tried, syscall.EWOULDBLOCK, "another process must be shut out during a write")
+	other, err := os.OpenFile(path+".lock", os.O_RDWR, 0o600)
+	require.NoError(t, err)
+	defer func() { _ = other.Close() }()
+	require.NoError(t, syscall.Flock(int(other.Fd()), syscall.LOCK_EX|syscall.LOCK_NB), "the lock must be free after the write")
 }

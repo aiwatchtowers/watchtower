@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	"watchtower/internal/config"
@@ -42,6 +43,10 @@ type rotatingFile struct {
 	// shared: other processes append to and rotate the same path, so each
 	// write first reopens it when the path no longer names the open file.
 	shared bool
+	// retryAfter (shared mode): the size under which a failed rotation is
+	// not tried again, so a failing one is noted once per cap, not per line.
+	retryAfter int64
+	inLock     func() // a test's: runs in a shared write, under the lock
 }
 
 // newRotatingFile opens path for appending and returns a writer that keeps it
@@ -108,7 +113,16 @@ func (r *rotatingFile) Write(p []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.shared {
+		unlock, err := r.lockShared()
+		if err != nil {
+			return 0, err
+		}
+		defer unlock()
+		if r.inLock != nil {
+			r.inLock()
+		}
 		r.follow()
+		return r.writeShared(p)
 	}
 
 	n, err := r.f.Write(p)
@@ -127,6 +141,45 @@ func (r *rotatingFile) Write(p []byte) (int, error) {
 		fmt.Fprintf(r.f, "%s log rotation: %v (continuing without rotation)\n",
 			time.Now().Format("2006/01/02 15:04:05"), rotErr)
 		r.n = 0
+	}
+	return n, nil
+}
+
+// lockShared takes the flock of the sibling "<path>.lock": whoever holds it
+// owns the inode check, the append and the rotation, so two processes never
+// rotate one generation twice.
+func (r *rotatingFile) lockShared() (unlock func(), err error) {
+	lf, err := os.OpenFile(r.path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("opening log lock: %w", err)
+	}
+	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
+		_ = lf.Close()
+		return nil, fmt.Errorf("locking the log: %w", err)
+	}
+	return func() { _ = lf.Close() }, nil // closing releases the lock
+}
+
+// writeShared appends p and rotates when the file is past the cap, under the
+// lock. A rotation that fails is noted and not retried until the file has
+// grown by another cap.
+func (r *rotatingFile) writeShared(p []byte) (int, error) {
+	n, err := r.f.Write(p)
+	r.n += int64(n)
+	if err != nil {
+		return n, err
+	}
+	if r.n <= r.maxSize || r.n <= r.retryAfter {
+		return n, nil
+	}
+	if rotErr := r.rotate(); rotErr != nil {
+		fmt.Fprintf(r.f, "%s log rotation: %v (continuing without rotation)\n",
+			time.Now().Format("2006/01/02 15:04:05"), rotErr)
+		if info, err := r.f.Stat(); err == nil {
+			r.retryAfter = info.Size() + r.maxSize
+		}
+	} else {
+		r.retryAfter = 0
 	}
 	return n, nil
 }

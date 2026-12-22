@@ -268,10 +268,36 @@ func TestRelayGateFailures(t *testing.T) {
 		r, _, _, host, _, _ := gateRig(t, gateLogs(logs), func(o *RelayOptions) {
 			o.gateWrap = func(c net.Conn) net.Conn { fc := &failConn{Conn: c}; wrapped <- fc; return fc }
 		})
-		(<-wrapped).fail.Store(true) // the one connection of gateRig's host
+		select {
+		case fc := <-wrapped:
+			fc.fail.Store(true) // the one connection of gateRig's host
+		case <-r.limit:
+			t.Fatal("the gate's connection to the app-server never went through gateWrap")
+		}
 		send(t, host, websocket.MessageText, turn)
 		unanswered(t, host)
 		r.gateEnded(logs, "a turn/start to the app-server failed")
+		free(r)
+	})
+	// The host's side breaks while the answer is on its way: the host may
+	// never have it, so this is logged (and the connection ends unanswered).
+	t.Run("the host's side fails before it took the answer", func(t *testing.T) {
+		logs := make(chan string, 16)
+		wrapped := make(chan *failConn, 4)
+		r, _, _, host, hostServer, _ := gateRig(t, gateLogs(logs), func(o *RelayOptions) {
+			o.gateHostWrap = func(c net.Conn) net.Conn { fc := &failConn{Conn: c}; wrapped <- fc; return fc }
+		})
+		var fc *failConn // the gate accepted one connection only: gateRig's host's
+		select {
+		case fc = <-wrapped:
+		case <-r.limit:
+			t.Fatal("the host's connection never went through gateHostWrap")
+		}
+		send(t, host, websocket.MessageText, turn)
+		receive(t, hostServer, websocket.MessageText, turn)
+		fc.fail.Store(true)
+		send(t, hostServer, websocket.MessageText, `{"id":2,"result":{"turn":{"id":"t1"}}}`)
+		r.gateEnded(logs, "before it took the answer to a turn/start")
 		free(r)
 	})
 	t.Run("the app-server ends after the turn/start went out", func(t *testing.T) {

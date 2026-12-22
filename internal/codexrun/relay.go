@@ -94,12 +94,13 @@ type RelayOptions struct {
 	// none.
 	Taken func(thread string)
 
-	remove     func(string) error      // removes Native; nil is os.Remove
-	screenEnds func()                  // runs just before the relay ends the screen's first connection
-	peer       func(net.Conn) int      // the process that connected, 0 when unknown; nil is peerPid
-	laterEnds  func(id uint64)         // runs once a later screen connection ended
-	gateEnds   func()                  // runs once a host connection through the gate ended, after its log line
-	gateWrap   func(net.Conn) net.Conn // wraps the gate's connections to the app-server; nil is none
+	remove       func(string) error      // removes Native; nil is os.Remove
+	screenEnds   func()                  // runs just before the relay ends the screen's first connection
+	peer         func(net.Conn) int      // the process that connected, 0 when unknown; nil is peerPid
+	laterEnds    func(id uint64)         // runs once a later screen connection ended
+	gateEnds     func()                  // runs once a host connection through the gate ended, after its log line
+	gateHostWrap func(net.Conn) net.Conn // wraps each host connection the gate accepts; nil is none
+	gateWrap     func(net.Conn) net.Conn // wraps the gate's connections to the app-server; nil is none
 }
 
 // Relay sits between the Codex screen and its app-server: it forwards every
