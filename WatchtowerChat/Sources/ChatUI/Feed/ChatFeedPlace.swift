@@ -294,6 +294,9 @@ final class ChatFeedPlace {
             landingOn = nil
             keeper.readerActed()
         }
+        // A send or Jump to latest is the reader's own move off a hit, unlike a scroll, which may be SwiftUI landing its
+        // jump again: where it takes the feed is their place (fix round 1 F1).
+        if act == .sent || act == .jumped { content.isFreshAtHit = false }
         restore?.reader(act)
         giveHold()
         noteEnd()

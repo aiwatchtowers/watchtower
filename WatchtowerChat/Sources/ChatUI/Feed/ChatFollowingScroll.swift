@@ -437,13 +437,14 @@ struct ChatFollowingScroll: View {
             box.leaveBubble()
             box.tracker.restartTracking(following: false)
             sync()
-            // A hit whose landing is watched is done with once it lands (#3460): a feed covered on the way, or a jump that
-            // failed, keeps it for the next return.
+            // A hit whose landing is watched is done with once the landing ends, however it ends (#3460): landed, taken
+            // by the reader's hold, cut short by a send or Jump to latest, or not found. Only a feed covered on the way
+            // keeps it for the next return: covering drops the landing with no end told (`BottomUpPlace.stopLanding`).
             let watchesLanding = box.reading?.isLanding == true
             if watchesLanding {
                 box.place.willJump(to: ChatFeedLayout.rowID(target)) { [applied = context.onFocusApplied] landing in
                     landingEnded(landing, proxy: proxy)
-                    if landing == .landed { applied?() }
+                    applied?()
                 }
             } else {
                 box.place.willJump(toEnd: false)
