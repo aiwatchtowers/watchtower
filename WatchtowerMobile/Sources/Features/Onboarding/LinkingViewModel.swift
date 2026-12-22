@@ -103,10 +103,10 @@ final class LinkingViewModel {
     @ObservationIgnored private let access: any LinkAccess
     @ObservationIgnored private let store: LinkStore
     /// The device id is filled in when the link flow creates the device keys.
-    @ObservationIgnored private var identity: DeviceIdentity
+    @ObservationIgnored private(set) var identity: DeviceIdentity
     /// The phone's E2E keys: the device identity and each hub's link.
     @ObservationIgnored private let keys: any PhoneKeyStore
-    @ObservationIgnored private let clock: any LinkClock
+    @ObservationIgnored let clock: any LinkClock
     /// `retryFarewells` sent a kept relay farewell: `retrySlotRemovals` gives it `farewellReadPause`.
     @ObservationIgnored private var relayFarewellResent = false
     /// The relay's account ops (off: never asked); the upgrade from iCloud (`RelayUpgrader`, through `AppRoot`) uses them too.
@@ -1395,7 +1395,7 @@ final class LinkingViewModel {
         for farewell in kept {
             let hubID = farewell.hubID
             let iCloud = farewell.route.cloudKitScope != nil
-            if iCloud, account == nil { continue }
+            if iCloud ? account == nil : relay.deletionPending() { continue }
             // Read again at its turn: a relink dropped it (`LinkHost.linked`), or an unlink replaced it.
             guard host.pendingFarewells().contains(where: { $0.isSame(as: farewell) }), !ending.contains(hubID) else { continue }
             if isLinked(hubID) || (iCloud && farewell.userRecordName != account) {
@@ -1563,7 +1563,7 @@ final class LinkingViewModel {
     /// hub's zones are gone: no farewell, no leave. Removing the hub's
     /// replica takes the outbox and the recordings sealed under this link
     /// with it; held audio is sealed again under the next link.
-    private func endLink(_ row: HubRow, farewell sendsFarewell: Bool, keepRecordings: Bool) async -> LocalWipe {
+    func endLink(_ row: HubRow, farewell sendsFarewell: Bool, keepRecordings: Bool) async -> LocalWipe {
         guard let host else { return LocalWipe() }
         let hubID = row.hubID
         ending.insert(hubID)
@@ -1592,7 +1592,7 @@ final class LinkingViewModel {
         return wipe
     }
 
-    private func deviceRecord(hubID: String, for device: LinkedDevice, linkNonce: String?, unlinked: Bool = false) throws -> CloudRecord {
+    func deviceRecord(hubID: String, for device: LinkedDevice, linkNonce: String?, unlinked: Bool = false) throws -> CloudRecord {
         guard let host else { throw CancellationError() }
         let payload = host.devicePayload(hubID: hubID, for: device, linkNonce: linkNonce, unlinked: unlinked, now: clock.now())
         return try CloudRecordFactory.record(for: payload, modifiedAt: payload.updatedAt)
@@ -1916,7 +1916,7 @@ extension LinkingViewModel {
 
     /// `remove_slot` for the relay Mac `mac`. On failure the removal is kept for a retry at launch
     /// (`keepOnFailure`). True once the slot is free (`Ok` or `NOT_FOUND`).
-    private func removeRelaySlot(_ mac: String, keepOnFailure: Bool) async -> Bool {
+    func removeRelaySlot(_ mac: String, keepOnFailure: Bool) async -> Bool {
         do {
             try await relay.removeSlot(mac: mac)
             host?.forgetSlotRemoval(mac)

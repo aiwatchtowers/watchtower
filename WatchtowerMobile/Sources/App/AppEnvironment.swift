@@ -43,6 +43,8 @@ final class AppEnvironment {
     @ObservationIgnored let relay: SharedRelaySession
     /// The Relay subscription, built only while the relay is available (`AppRoot.wireRelayAccount`).
     var relayAccount: RelayAccountCenter?
+    /// The relay account's deletion, built with the center (`AppRoot.wireRelayAccount`).
+    var relayDeletion: RelayAccountDeletion?
     /// The selected tab and the Calendar stack.
     let navigation = AppNavigation()
     /// The ready recaps the owner has opened on this phone.

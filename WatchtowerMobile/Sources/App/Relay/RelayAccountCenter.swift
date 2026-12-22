@@ -208,6 +208,8 @@ final class RelayAccountCenter {
 
     /// Hears the identity points and `.reachable(true)` (this center is the one reader of the session's events).
     @ObservationIgnored var pushRegistrar: RelayPushRegistrar?
+    /// `ACCOUNT_DELETED` from a call here: the deletion's wipe (`RelayAccountDeletion.accountWasDeleted`).
+    @ObservationIgnored var onAccountDeleted: (@MainActor () async -> Void)?
     @ObservationIgnored private let link: RelayAccountLink
     @ObservationIgnored private let store: any RelaySubscriptionStore
     @ObservationIgnored private let defaults: UserDefaults
@@ -216,6 +218,8 @@ final class RelayAccountCenter {
 
     /// The event loop, the updates task and the first pass have been started.
     @ObservationIgnored private var running = false
+    /// `Transaction.updates` is read once per process, whatever number of accounts it sees.
+    @ObservationIgnored private var listening = false
     /// When a pass last reached the relay: a pass that did not leaves the next foreground free to try.
     @ObservationIgnored private var lastPassAt: Date?
     /// The `lapseEnded()` calls still out, one per hub: none holds an answer, a loop or another hub.
@@ -343,6 +347,8 @@ final class RelayAccountCenter {
         running = true
         phase = .checking
         startEventLoop()
+        guard !listening else { return }
+        listening = true
         let updates = store.updates()
         Task { [weak self] in
             for await transaction in updates {
@@ -589,6 +595,7 @@ final class RelayAccountCenter {
         } catch {
             Self.logger.error("relay account: no account id: \(Self.code(error), privacy: .public)")
             purchase = pressFailure
+            await wipeIfDeleted(error)
         }
         return nil
     }
@@ -693,6 +700,7 @@ final class RelayAccountCenter {
             return try await account.state()
         } catch {
             Self.logger.notice("relay account: read failed: \(Self.code(error), privacy: .public)")
+            if await wipeIfDeleted(error) { return nil }
             if generation == readGeneration {
                 phase = .unknown
                 await lapseIfOwed()
@@ -721,6 +729,7 @@ final class RelayAccountCenter {
             movedAway(generation: generation)
         } else if state.paying {
             phase = .paying(grace: state.entitlement == .grace, macs: state.macs)
+            defaults.removeObject(forKey: RelayAccountDeletion.accountDeletedKey)
             write(.holds)
             markPaying()
             answered(generation: generation)
@@ -758,6 +767,27 @@ final class RelayAccountCenter {
         guard !wasPaying else { return }
         wasPaying = true
         defaults.set(true, forKey: Self.wasPayingKey)
+    }
+
+    /// The deletion wiped the account: a free phone with no claim, so a later renewal is not sent to a new account
+    /// (`renewalAfterDeletionIsNotClaimed`). Nothing held back counts any more.
+    /// The loop stops with the old session; the next identity begins a new one.
+    func accountWasWiped() {
+        running = false
+        lastPassAt = nil
+        phase = .free(ended: false)
+        clearWasPaying()
+        write(.movedAway)
+        unconfirmed = nil
+        lastAnswer = nil
+    }
+
+    /// The relay said the account is gone: the deletion wipes it. True when it did.
+    @discardableResult
+    private func wipeIfDeleted(_ error: any Error) async -> Bool {
+        guard RelayAccountDeletion.meansDeleted(error) else { return false }
+        await onAccountDeleted?()
+        return true
     }
 
     /// The moved or ended banner's **OK**.
@@ -1029,6 +1059,7 @@ final class RelayAccountCenter {
             return try await link.account()?.accountID()
         } catch {
             Self.logger.notice("relay account: no account id for a row: \(Self.code(error), privacy: .public)")
+            await wipeIfDeleted(error)
             return nil
         }
     }
@@ -1106,6 +1137,7 @@ final class RelayAccountCenter {
             }
         } catch {
             Self.logger.notice("relay account: submit failed: \(Self.code(error), privacy: .public)")
+            await wipeIfDeleted(error)
             return .unreachable
         }
     }

@@ -334,16 +334,28 @@ final class AccountBed {
     var markerLocked = false
     /// The center's flags belong to the relay (as in the app). Off, a test plants flags with no relay named.
     var boundToOrigin = false
+    /// The deletion marker's write throws, as on a locked Keychain (#3349).
+    var markerWriteFails = false
+    /// The deletion marker's read throws `KeyStoreError.corrupt`: an item that does not decode.
+    var markerCorrupt = false
+    /// The identity's wipe throws with nothing removed, as on a locked Keychain.
+    var wipeFails = false
 
     private struct KeychainLocked: Error {}
 
-    /// `movedFrom`: the same phone (Keychain, defaults) in a build that talks to another relay (#3357).
-    init(sharing other: AccountBed? = nil, movedFrom old: AccountBed? = nil) {
-        let clock = other?.clock ?? old?.clock ?? ManualRelayClock(now: Date())
+    /// `movedFrom`: the same phone (Keychain, defaults) in a build that talks to another relay (#3357). `relaunching`:
+    /// the same phone and relay in a new process; `reinstall` also starts its defaults empty, as iOS does (#3349).
+    init(
+        sharing other: AccountBed? = nil,
+        movedFrom old: AccountBed? = nil,
+        relaunching prior: AccountBed? = nil,
+        reinstall: Bool = false
+    ) {
+        let clock = other?.clock ?? old?.clock ?? prior?.clock ?? ManualRelayClock(now: Date())
         self.clock = clock
-        fake = other?.fake ?? FakeHostedRelay(
+        fake = other?.fake ?? prior?.fake ?? FakeHostedRelay(
             origin: old == nil ? "https://relay.example.com" : "https://production.example.com", attest: .off, clock: clock)
-        let keychain = old?.keychain ?? InMemoryKeychainBackend()
+        let keychain = old?.keychain ?? prior?.keychain ?? InMemoryKeychainBackend()
         self.keychain = keychain
         let http = SubmitGateHTTP(inner: fake.http)
         self.http = http
@@ -351,7 +363,36 @@ final class AccountBed {
             attest: attest, keychain: keychain, keychainGroup: nil, http: http, sockets: fake.sockets, clock: clock
         )
         relay = SharedRelaySession(config: RelayConfig.parse(fake.origin)) { parts }
-        defaults = old?.defaults ?? UserDefaults(suiteName: "relay-account-\(UUID().uuidString)") ?? .standard
+        let kept = reinstall ? nil : prior?.defaults
+        defaults = old?.defaults ?? kept ?? UserDefaults(suiteName: "relay-account-\(UUID().uuidString)") ?? .standard
+    }
+
+    /// The account's deletion over this phone (#3349), on the relay's origin and the bed's clock.
+    func makeDeletion(towers: any RelayDeletionTowers) -> RelayAccountDeletion {
+        let live = RelayAccountLink.live(relay)
+        let link = RelayAccountLink(
+            origin: live.origin, hasIdentity: live.hasIdentity, account: live.account, events: { nil },
+            deletionMarker: { [weak self] in
+                if self?.markerLocked == true { throw KeychainLocked() }
+                if self?.markerCorrupt == true { throw KeyStoreError.corrupt("marker") }
+                return try live.deletionMarker()
+            },
+            setDeletionMarker: { [weak self] marker in
+                if marker != nil, self?.markerWriteFails == true { throw KeyStoreError.locked }
+                try live.setDeletionMarker(marker)
+            },
+            wipe: { [weak self] in
+                if self?.wipeFails == true { throw KeyStoreError.locked }
+                try live.wipe()
+            },
+            reset: live.reset)
+        let clock = clock
+        return RelayAccountDeletion(link: link, towers: towers, defaults: defaults) { clock.now() }
+    }
+
+    /// Removes the Keychain item `account`, as a wipe killed part-way leaves it.
+    func removeItem(_ account: String) throws {
+        try keychain.delete(account: account, group: nil)
     }
 
     /// A center over this phone. A new one is a relaunch: its refused set and its state start empty.

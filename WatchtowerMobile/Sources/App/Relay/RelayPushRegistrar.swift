@@ -30,6 +30,8 @@ final class RelayPushRegistrar {
     private(set) var state = State.idle
     /// The send running; nil once it ended. A test awaits it.
     private(set) var sending: Task<Void, Never>?
+    /// `ACCOUNT_DELETED` from the push registration: the deletion's wipe (`RelayAccountDeletion.accountWasDeleted`).
+    var onAccountDeleted: (@MainActor () async -> Void)?
 
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "RelayPush")
 
@@ -123,6 +125,7 @@ final class RelayPushRegistrar {
                 } catch {
                     if started == generation { state = .failed }
                     Self.logger.error("\(Self.failureLog(error), privacy: .public)")
+                    if RelayAccountDeletion.meansDeleted(error) { await onAccountDeleted?() }
                 }
             }
             sending = nil

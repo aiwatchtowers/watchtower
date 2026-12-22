@@ -1,0 +1,401 @@
+import Foundation
+import Observation
+import os
+import WatchtowerHostedRelay
+import WatchtowerSync
+
+/// A Mac on the deletion's list: its relay device id and the name the owner knows it by.
+struct RelayDeletionMac: Equatable, Sendable {
+    let relayID: String
+    let name: String
+}
+
+/// The Macs' side, implemented over LinkHost and LinkingViewModel.
+@MainActor protocol RelayDeletionTowers: AnyObject {
+    /// The Macs linked over the relay alone.
+    func relayOnlyMacs() -> [RelayDeletionMac]
+    /// The Macs linked over iCloud (some of them may be on the relay too).
+    func iCloudMacs() -> [RelayDeletionMac]
+    /// The Mac's farewell, kept until it is out; true only when the relay saved it.
+    func sendFarewell(_ mac: RelayDeletionMac) async -> Bool
+    /// The Mac's kept farewell goes unsent.
+    func dropFarewell(_ mac: RelayDeletionMac)
+    /// The Mac's local link goes, with no farewell; `freeSlot` also frees its slot (`remove_slot`, kept on failure).
+    func unlink(_ mac: RelayDeletionMac, freeSlot: Bool) async
+    /// Every Mac on the relay over an iCloud route goes back to iCloud (`lapseRelay`).
+    func lapseICloudMacs() async
+    /// Kept farewells and slot removals.
+    func dropPending()
+}
+
+/// Deletes the phone's relay account (Apple 5.1.1(v), #3349): the relay-only Macs are told first, then
+/// `delete_account`, then the local wipe. A Keychain marker (`relay.deletePending`, written before anything leaves) keeps
+/// a deletion across a kill or a reinstall; while it is set nothing registers (`registrationBlocked`) and only this
+/// class sends the Macs' farewells. Every answer of the relay ends the deletion, done or refused; only a missing answer
+/// keeps it waiting, for the next launch, foreground or **Try Again**.
+///
+/// The other writers of the same data: `RelayAccountCenter` (the paying flags, `relay.accountDeleted` cleared by a
+/// paying answer), `LinkingViewModel` (links, kept farewells and slot removals: its launch resend skips relay farewells
+/// while the marker is set) and `SharedRelaySession` (the identity). One run at a time here: a second trigger joins it.
+@MainActor @Observable
+final class RelayAccountDeletion {
+    enum State: Equatable {
+        case idle, deleting, waiting, notStarted
+        /// The account is gone; `untold` names the Macs that were not told (Mac display names).
+        case deleted(untold: [String])
+        /// The relay refused, or did not confirm; `unlinked` names the told Macs this unlinked.
+        case refused(unlinked: [String])
+    }
+
+    private(set) var state: State = .idle
+
+    /// The Deleted card's "wasn't told" names, no ids; kept until the card was seen and left (`dismissDeleted`).
+    static let untoldKey = "relay.deletedUntold"
+    /// Set by the wipe; cleared by the first paying answer of a later account (`RelayAccountCenter`).
+    static let accountDeletedKey = "relay.accountDeleted"
+    /// Set by a Refused; cleared by the probe's answer or a wipe.
+    static let refusedKey = "relay.deletionRefused"
+    /// The relay forgets a deleted phone after this long: `UNAUTHENTICATED` on an older marker means deleted.
+    static let tombstoneLifetime: TimeInterval = 35 * 86_400
+
+    @ObservationIgnored weak var center: RelayAccountCenter?
+    @ObservationIgnored var pushRegistrar: RelayPushRegistrar?
+    @ObservationIgnored private let link: RelayAccountLink
+    @ObservationIgnored private let towers: any RelayDeletionTowers
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let now: @MainActor () -> Date
+    /// The run in progress: a second trigger joins it.
+    @ObservationIgnored private var flight: Task<Void, Never>?
+    /// The probe after a Refused ran in this process.
+    @ObservationIgnored private var probed = false
+    nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "RelayDeletion")
+
+    init(
+        link: RelayAccountLink,
+        towers: any RelayDeletionTowers,
+        defaults: UserDefaults,
+        now: @escaping @MainActor () -> Date = { Date() }
+    ) {
+        self.link = link
+        self.towers = towers
+        self.defaults = defaults
+        self.now = now
+        if let untold = defaults.stringArray(forKey: Self.untoldKey) { state = .deleted(untold: untold) }
+    }
+
+    /// Whether `error` is the relay's word that this phone's account was deleted.
+    nonisolated static func meansDeleted(_ error: any Error) -> Bool {
+        if case HostedRelayError.server(code: .accountDeleted, _) = error { return true }
+        return false
+    }
+
+    // MARK: - Triggers
+
+    /// Delete Account, and Try Again.
+    func start() async {
+        await run { await self.press() }
+    }
+
+    /// Launch and foreground: a set marker goes on; after a Refused the account is probed once.
+    func resume() async {
+        await run { await self.resumeMarker() }
+    }
+
+    /// `ACCOUNT_DELETED` from any other call, marker or not: the wipe, after a run in progress.
+    func accountWasDeleted() async {
+        if let flight { await flight.value }
+        if case .deleted = state, (try? link.hasIdentity()) == false { return }
+        await run { await self.wipe(marker: self.readableMarker()) }
+    }
+
+    /// The card was seen and left, or Buy or Restore was pressed.
+    func dismissDeleted() {
+        defaults.removeObject(forKey: Self.untoldKey)
+        if case .deleted = state { state = .idle }
+    }
+
+    /// One run at a time: a call while one runs waits for it and starts nothing.
+    private func run(_ body: @escaping @MainActor () async -> Void) async {
+        if let flight {
+            await flight.value
+            return
+        }
+        let task = Task { await body() }
+        flight = task
+        await task.value
+        flight = nil
+    }
+
+    // MARK: - Steps (spec §4.2)
+
+    /// Step 1: the marker before anything leaves; a set one is resumed instead.
+    private func press() async {
+        state = .deleting
+        let marker: RelayDeletionMarker
+        do {
+            if let set = try link.deletionMarker() {
+                guard await keepsMarker(set) else { return }
+                marker = set
+            } else {
+                guard let origin = link.origin else {
+                    state = .notStarted
+                    return
+                }
+                marker = RelayDeletionMarker(pressedAt: now(), origin: origin, toldMacs: [])
+                try link.setDeletionMarker(marker)
+            }
+        } catch KeyStoreError.corrupt {
+            await dropCorruptMarker()
+            return
+        } catch {
+            Self.logger.error("relay deletion not started: the marker was not saved")
+            state = .notStarted
+            return
+        }
+        await delete(marker)
+    }
+
+    private func resumeMarker() async {
+        let marker: RelayDeletionMarker?
+        do {
+            marker = try link.deletionMarker()
+        } catch KeyStoreError.corrupt {
+            await dropCorruptMarker()
+            return
+        } catch {
+            // A locked Keychain: the next foreground looks again; nothing registers meanwhile.
+            Self.logger.notice("relay deletion marker unreadable: waiting")
+            return
+        }
+        guard let marker else {
+            await probeAfterRefused()
+            return
+        }
+        state = .deleting
+        guard await keepsMarker(marker) else { return }
+        await delete(marker)
+    }
+
+    /// False when the marker ended here: another relay's (dropped, nothing sent) or one whose key is gone (the relay
+    /// had confirmed: the wipe finishes with no call, before anything makes a new key).
+    private func keepsMarker(_ marker: RelayDeletionMarker) async -> Bool {
+        guard marker.origin == link.origin else {
+            Self.logger.notice("relay deletion marker of another relay: dropped")
+            do {
+                try link.setDeletionMarker(nil)
+                state = .idle
+            } catch {
+                state = .waiting
+            }
+            return false
+        }
+        do {
+            guard try link.hasIdentity() else {
+                await wipe(marker: marker)
+                return false
+            }
+        } catch {
+            state = .waiting
+            return false
+        }
+        return true
+    }
+
+    /// An unreadable marker names no relay, so the call is never sent again: the local wipe drops it.
+    private func dropCorruptMarker() async {
+        Self.logger.error("relay deletion marker unreadable for good: wiped locally")
+        await wipe(marker: nil)
+    }
+
+    /// Steps 2–4.
+    private func delete(_ start: RelayDeletionMarker) async {
+        state = .deleting
+        let marker = await tellMacs(start)
+        switch await deleteAnswer(marker) {
+        case .deleted:
+            await wipe(marker: marker)
+        case .refused:
+            await refuse(marker)
+        case .noAnswer:
+            state = .waiting
+        }
+    }
+
+    /// Step 2: each relay-only Mac not told yet gets its farewell, in parallel; each one out is written to the marker as
+    /// it lands (a kill before that write counts as not told). Returns the marker as stored.
+    private func tellMacs(_ start: RelayDeletionMarker) async -> RelayDeletionMarker {
+        var marker = start
+        let owed = towers.relayOnlyMacs().filter { !start.toldMacs.contains($0.relayID) }
+        guard !owed.isEmpty else { return marker }
+        let towers = towers
+        await withTaskGroup(of: (String, Bool).self) { group in
+            for mac in owed {
+                group.addTask { @MainActor in (mac.relayID, await towers.sendFarewell(mac)) }
+            }
+            for await (relayID, sent) in group where sent {
+                var next = marker
+                next.toldMacs.append(relayID)
+                do {
+                    try link.setDeletionMarker(next)
+                    marker = next
+                } catch {
+                    Self.logger.error("relay deletion: a told Mac not written to the marker")
+                }
+            }
+        }
+        return marker
+    }
+
+    private enum Answer {
+        case deleted, refused, noAnswer
+    }
+
+    /// Steps 3–4: `delete_account`; any error that confirms nothing is sent once more at once.
+    private func deleteAnswer(_ marker: RelayDeletionMarker) async -> Answer {
+        var repeated = false
+        while true {
+            do {
+                guard let account = try link.account() else { return .noAnswer }
+                try await account.deleteAccount()
+                return .deleted
+            } catch {
+                switch Self.kind(of: error) {
+                case .deleted:
+                    return .deleted
+                case .forbidden:
+                    return .refused
+                case .noAnswer:
+                    return .noAnswer
+                case .unauthenticated:
+                    // The phone is known: an error that confirms nothing, as below.
+                    if let answer = await unknownPhone(marker) { return answer }
+                    if repeated { return .refused }
+                    repeated = true
+                case .notConfirmed:
+                    if repeated { return .refused }
+                    repeated = true
+                }
+            }
+        }
+    }
+
+    /// `UNAUTHENTICATED` after the client's own login again: only the login challenge says whether the relay knows this
+    /// phone. A deleted one answers `ACCOUNT_DELETED`; an unknown one is deleted only on a marker older than the relay
+    /// keeps a deletion's tombstone. nil: the relay knows the phone.
+    private func unknownPhone(_ marker: RelayDeletionMarker) async -> Answer? {
+        do {
+            guard let account = try link.account() else { return .noAnswer }
+            try await account.probe()
+            return nil
+        } catch {
+            switch Self.kind(of: error) {
+            case .deleted:
+                return .deleted
+            case .unauthenticated:
+                return now().timeIntervalSince(marker.pressedAt) >= Self.tombstoneLifetime ? .deleted : .refused
+            case .noAnswer:
+                return .noAnswer
+            case .forbidden, .notConfirmed:
+                return .refused
+            }
+        }
+    }
+
+    private enum ErrorKind {
+        case deleted, forbidden, unauthenticated, noAnswer, notConfirmed
+    }
+
+    private static func kind(of error: any Error) -> ErrorKind {
+        switch error {
+        case HostedRelayError.server(code: .accountDeleted, _): .deleted
+        case HostedRelayError.server(code: .forbidden, _): .forbidden
+        case HostedRelayError.server(code: .unauthenticated, _): .unauthenticated
+        case HostedRelayError.unreachable, HostedRelayError.server(code: .unavailable, _), is CancellationError,
+             is RelayRegistrationBlocked, is KeyStoreError: .noAnswer
+        default: .notConfirmed
+        }
+    }
+
+    /// Step 4's Refused: the untold Macs' kept farewells go first (nothing may send them once the marker is gone), then
+    /// the marker, then each told Mac is unlinked and its slot freed.
+    private func refuse(_ marker: RelayDeletionMarker) async {
+        let macs = towers.relayOnlyMacs()
+        let told = macs.filter { marker.toldMacs.contains($0.relayID) }
+        for mac in macs where !marker.toldMacs.contains(mac.relayID) {
+            towers.dropFarewell(mac)
+        }
+        do {
+            try link.setDeletionMarker(nil)
+        } catch {
+            // Kept: the next launch sends the call again.
+            Self.logger.error("relay deletion refused, the marker not removed")
+            state = .waiting
+            return
+        }
+        defaults.set(true, forKey: Self.refusedKey)
+        probed = true
+        for mac in told {
+            await towers.unlink(mac, freeSlot: true)
+        }
+        state = .refused(unlinked: told.map(\.name))
+    }
+
+    /// After a Refused, once per launch: the login challenge. `ACCOUNT_DELETED` is the wipe; any other answer clears
+    /// the flag; no answer keeps it for the next launch.
+    private func probeAfterRefused() async {
+        guard defaults.bool(forKey: Self.refusedKey), !probed else { return }
+        probed = true
+        do {
+            guard let account = try link.account() else { return }
+            try await account.probe()
+            defaults.removeObject(forKey: Self.refusedKey)
+        } catch {
+            switch Self.kind(of: error) {
+            case .deleted:
+                await wipe(marker: nil)
+            case .noAnswer:
+                probed = false
+            case .forbidden, .unauthenticated, .notConfirmed:
+                defaults.removeObject(forKey: Self.refusedKey)
+            }
+        }
+    }
+
+    /// Step 5. Every relay-only Mac still linked goes; the ones the marker does not list as told (no marker: none) are
+    /// named, saved before anything else. Then the iCloud Macs lapse, the paying flags go, the kept farewells and slot
+    /// removals go, and the session and the identity (the marker last). A Keychain error there keeps the marker: the
+    /// next foreground finishes it.
+    private func wipe(marker: RelayDeletionMarker?) async {
+        let macs = towers.relayOnlyMacs()
+        let told = Set(marker?.toldMacs ?? [])
+        var names = defaults.stringArray(forKey: Self.untoldKey) ?? []
+        for mac in macs where !told.contains(mac.relayID) && !names.contains(mac.name) {
+            names.append(mac.name)
+        }
+        defaults.set(names, forKey: Self.untoldKey)
+        defaults.set(true, forKey: Self.accountDeletedKey)
+        for mac in macs {
+            await towers.unlink(mac, freeSlot: false)
+        }
+        await towers.lapseICloudMacs()
+        defaults.removeObject(forKey: RelayAccountCenter.wasPayingKey)
+        defaults.set(false, forKey: RelayAccountCenter.holdsSubscriptionKey)
+        defaults.removeObject(forKey: Self.refusedKey)
+        towers.dropPending()
+        do {
+            try link.wipe()
+        } catch {
+            Self.logger.error("relay deletion: the wipe stopped at a Keychain error, kept for the next foreground")
+            state = .waiting
+            return
+        }
+        pushRegistrar?.forgetSent()
+        center?.accountWasWiped()
+        state = .deleted(untold: names)
+    }
+
+    /// The marker, nil when there is none or it cannot be read.
+    private func readableMarker() -> RelayDeletionMarker? {
+        try? link.deletionMarker()
+    }
+}

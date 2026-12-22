@@ -276,6 +276,10 @@ struct HostedRelayLinkOps: RelayLinkOps {
         await entitlement()
     }
 
+    func deletionPending() -> Bool {
+        relay.registrationBlocked()
+    }
+
     private func pairing() throws -> HostedRelayPairing {
         guard let session = try relay.session() else { throw HostedRelayPairing.Refusal.unreachable }
         return HostedRelayPairing(session: session)

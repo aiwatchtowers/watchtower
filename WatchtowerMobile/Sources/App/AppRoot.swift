@@ -318,14 +318,21 @@ final class AppRoot {
         )
     }
 
-    /// Builds and starts the Relay account center, only while the relay is available: with an empty origin `makeStore`
-    /// is never called, so nothing touches StoreKit.
+    /// Builds and starts the Relay account center and the account's deletion, only while the relay is available: with
+    /// an empty origin `makeStore` is never called, so nothing touches StoreKit.
     func wireRelayAccount(makeStore: () -> (any RelaySubscriptionStore)?) {
         guard case .available = env.relay.availability, let store = makeStore() else { return }
-        let center = RelayAccountCenter(link: .live(env.relay), store: store, defaults: defaults) { [weak env] in
+        let targets: @MainActor () -> [any RelayLapseTarget] = { [weak env] in
             env.map { Array($0.sessions.values) } ?? []
         }
+        let center = RelayAccountCenter(link: .live(env.relay), store: store, defaults: defaults, targets: targets)
+        let deletion = RelayAccountDeletion(
+            link: .live(env.relay), towers: RelayDeletionLinks(linking: linking, targets: targets), defaults: defaults
+        )
+        deletion.center = center
+        center.onAccountDeleted = { [weak deletion] in await deletion?.accountWasDeleted() }
         env.relayAccount = center
+        env.relayDeletion = deletion
         linking.followSubscription(center)
         center.start()
     }
@@ -337,6 +344,8 @@ final class AppRoot {
         let registrar = RelayPushRegistrar.live(relay: env.relay, environment: environment)
         relayPush = registrar
         env.relayAccount?.pushRegistrar = registrar
+        env.relayDeletion?.pushRegistrar = registrar
+        registrar.onAccountDeleted = { [weak env] in await env?.relayDeletion?.accountWasDeleted() }
     }
 
     /// The launch's clean-up: links saved before encryption go first (their
@@ -411,6 +420,8 @@ final class AppRoot {
             await launched?.value
             if !isDemo {
                 let endWork = startWork?("hub-farewells")
+                // A pending deletion first: its relay farewells are its own, and a wipe drops what is kept.
+                await env.relayDeletion?.resume()
                 await linking.retryFarewells()
                 // A Relay Mac's farewell first, then its slot removal; then the confirmed links go on.
                 await linking.retrySlotRemovals()
