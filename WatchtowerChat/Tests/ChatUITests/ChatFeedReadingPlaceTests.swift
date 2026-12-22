@@ -385,6 +385,31 @@ final class ChatFeedReadingPlaceTests: HostedFeedTestCase {
         XCTAssertEqual(applied, 1)
     }
 
+    /// #3460: the hit is the host's until its row lands. Covered on the way, the feed lands nowhere, so the hit stays
+    /// and the return goes to it, not to the place from before.
+    func testASearchHitCoveredBeforeItLandsIsKept() throws {
+        let store = try makeStore()
+        let first = try open(source(Self.messages(1...60), store))
+        let place = try leaveAbove(first)
+        close(first)
+        let hit = source(Self.messages(1...60), store)
+        var applied = 0
+        hit.onFocusApplied = { [weak hit] in applied += 1; hit?.focus = nil }
+        let feed = try open(hit)
+        try assertTop(place.id, place.top, in: feed)
+        hit.focus = 20
+        // The jump is issued and its landing not yet checked: the check waits for the run loop.
+        feed.window.contentView?.layoutSubtreeIfNeeded()
+        hit.isInSight = false
+        settle()
+        XCTAssertEqual(applied, 0, "it never landed")
+        XCTAssertEqual(hit.focus, 20)
+        hit.isInSight = true
+        settle()
+        XCTAssertNotNil(shown(feed, from: 0, to: 600)["m20"], "the return goes to the hit")
+        XCTAssertEqual(applied, 1)
+    }
+
     func testThePagersFocusIsNotASearchHit() throws {
         let store = try makeStore()
         let first = try open(source(Self.messages(1...60), store))

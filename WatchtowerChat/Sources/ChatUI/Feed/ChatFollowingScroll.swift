@@ -437,13 +437,19 @@ struct ChatFollowingScroll: View {
             box.leaveBubble()
             box.tracker.restartTracking(following: false)
             sync()
-            if box.reading?.isLanding == true {
-                box.place.willJump(to: ChatFeedLayout.rowID(target)) { landingEnded($0, proxy: proxy) }
+            // A hit whose landing is watched is done with once it lands (#3460): a feed covered on the way, or a jump that
+            // failed, keeps it for the next return.
+            let watchesLanding = box.reading?.isLanding == true
+            if watchesLanding {
+                box.place.willJump(to: ChatFeedLayout.rowID(target)) { [applied = context.onFocusApplied] landing in
+                    landingEnded(landing, proxy: proxy)
+                    if landing == .landed { applied?() }
+                }
             } else {
                 box.place.willJump(toEnd: false)
             }
             proxy.scrollTo(ChatFeedLayout.rowID(target), anchor: follow.loadsEarlierAtTop ? .bottom : .center)
-            context.onFocusApplied?()
+            if !watchesLanding { context.onFocusApplied?() }
         case .switchedConversation:
             // A move held for the gesture was the last conversation's, or the last opening's. The gesture is ended only by
             // a real switch (`update`, `ChatFeedPlace.change`): this case also carries an `.end` in the same chat.
