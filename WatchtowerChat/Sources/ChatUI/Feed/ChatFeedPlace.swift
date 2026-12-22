@@ -161,11 +161,14 @@ final class ChatFeedPlace {
             keeper.changed()
             let rows = input(new, at: now())
             let wasLoading = restore?.isLoading == true
+            // A capture may have replaced the record since the opening: the pages look for its place, and a page must find
+            // this one unchanged (#3462).
+            let current = place.store.record(for: place.key)
+            if !wasLoading, let current { restore?.aim(at: current) }
             var step = restore?.step(rows)
-            // The rows that came no longer reach back to the place. A capture may have replaced the record since the
-            // opening; from here on it is this one that a page must find unchanged.
+            // The rows that came no longer reach back to the place.
             let startsLoading = step == .loadEarlier && !wasLoading
-            if startsLoading { openedRecord = place.store.record(for: place.key) }
+            if startsLoading { openedRecord = current }
             // Its row went on the way: the feed goes to its end, also while the page that may bring it back loads.
             let rowWent = !startsLoading && landingOn.map { !content.names.contains($0) } ?? false
             if rowWent { step = restore?.rowWent(rows) }

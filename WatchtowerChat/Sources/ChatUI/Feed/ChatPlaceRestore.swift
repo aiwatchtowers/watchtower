@@ -56,7 +56,7 @@ struct ChatPlaceRestore {
         case over
     }
 
-    private let record: ChatReadingPlaceRecord?
+    private var record: ChatReadingPlaceRecord?
     private let openedAt: Date
     private var phase = Phase.opening
     /// Every row there has been, so a missed one is answered once.
@@ -115,6 +115,13 @@ struct ChatPlaceRestore {
             return .end
         }
         return open(input)
+    }
+
+    /// The keeper's record since the opening (#3462): the feed rested somewhere, and that is the place a later page looks
+    /// for. A loading keeps the one it looks for; it stops once the record changes (`Input.isRecordKept`).
+    mutating func aim(at record: ChatReadingPlaceRecord) {
+        guard !isLoading else { return }
+        self.record = record
     }
 
     /// The feed could not get to the place or the hit: the old record stays.

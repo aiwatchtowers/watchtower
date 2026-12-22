@@ -489,6 +489,30 @@ final class ChatFeedPlaceTests: XCTestCase {
         pages.answer(.loaded)
     }
 
+    /// #3462: the feed landed and the keeper captured where it stands (m5), not the opening's row (m2). The tower's rows
+    /// then leave both out, and the pages toward the place come after the 3 s: they look for the record the keeper
+    /// holds, so the one that brings m5 back ends the loading and m5 stays the record.
+    func testLatePagesLookForTheRecordCapturedBeforeTheyStarted() throws {
+        let bench = try bench()
+        XCTAssertFalse(bench.feed.ended(.landed))
+        rest()
+        XCTAssertEqual(bench.kept, "m5", "captured after the landing")
+        let pages = Pages()
+        bench.feed.loadPage = { await pages.load() }
+        // Rows written before the opening, the place's out of them.
+        XCTAssertEqual(bench.feed.change(from: shown(bench), to: shown(bench, from: 7, to: 12, hasEarlier: true), at: bench.place,
+                                         isOpening: false), .end)
+        pages.waitForPage(1)
+        clock.advance(3.1)
+        XCTAssertEqual(bench.feed.change(from: shown(bench, from: 7, to: 12, hasEarlier: true),
+                                         to: shown(bench, from: 5, to: 12, hasEarlier: true), at: bench.place, isOpening: false), .asUsual)
+        pages.answer(.loaded)
+        pages.turn()
+        XCTAssertEqual(pages.asked, 1, "m5 is among the rows")
+        clock.advance(15)
+        XCTAssertEqual(bench.kept, "m5")
+    }
+
     func testAPageThatBringsThePlaceAfterThreeSecondsMovesNothing() throws {
         let (bench, pages) = try loadingLate()
         XCTAssertEqual(bench.feed.change(from: shown(bench, from: 5, hasEarlier: true), to: shown(bench, hasEarlier: true),
