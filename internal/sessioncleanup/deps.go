@@ -239,6 +239,7 @@ type SessionActivity struct {
 	ReportedAt  time.Time // agent_state_at; zero = never reported
 	LastActive  time.Time // last_active_at
 	Finished    bool
+	FinishedAt  string // finished_at, RFC 3339 UTC; "" = none or unreadable
 	// DeleteRequested: the row has delete_requested_at (board #1716).
 	DeleteRequested bool
 	// Kind is the row's kind ("shell" for a plain terminal) and Folder its
