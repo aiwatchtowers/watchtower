@@ -57,6 +57,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(DesignShotCatalog.all)
     }
 
+    /// The Quick Capture window alone (#3483).
+    func testQuickCaptureShotsRender() throws {
+        try renderShots(QuickCaptureShotFixtures.shots)
+    }
+
     /// Inbox builder A's shots alone (mockups a-01 … a-11).
     func testInboxBuilderAShotsRender() throws {
         try renderShots(InboxBuilderAShotFixtures.shots)

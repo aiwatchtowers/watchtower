@@ -780,6 +780,7 @@ enum DesignShotCatalog {
             }
         ] + ProviderFallbackShotFixtures.shots
         + SoftwareUpdateShotFixtures.shots // The Software Update window, required update included (#2096).
+        + QuickCaptureShotFixtures.shots // A plain text window over macOS dictation (#3483).
         + OnboardingAgentShotFixtures.shots
         + OnboardingStepLiveShotFixtures.shots
         + MobileSettingsShotFixtures.Frame.allCases.map { frame in

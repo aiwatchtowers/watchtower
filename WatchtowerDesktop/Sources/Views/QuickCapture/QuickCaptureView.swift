@@ -1,450 +1,301 @@
+import AppKit
+import DesignKit
 import SwiftUI
 import WatchtowerCore
 import WatchtowerInterface
 
-/// The window's rendering state, derived from `DictationCenter`'s (shared,
-/// app-wide) phase plus this VM's own local outcome — a pure function so the
-/// derivation is testable without a real `DictationCenter`/mic/CLI. Kept
-/// separate from `DictationPhase` because quick capture also needs states
-/// `DictationCenter` has no notion of: it not having won the shared slot at
-/// all, and the terminal (result/saved) states this VM alone tracks.
-enum QuickCaptureState: Equatable {
-    /// `start` was rejected — another target's dictation (or the meeting
-    /// recorder) already owns the shared slot. `center.phase` in that case
-    /// belongs to whatever DOES own it and must not be read as ours.
-    case unavailable
-    case loading
-    case recording
-    case paused
-    /// Stop pressed — the buffered audio is being transcribed.
-    case stopping
-    case cleaning
-    /// `raw` is `center.lastRaw` — present whenever something was actually
-    /// transcribed before the failure (e.g. a cleanup failure), so the
-    /// speech itself is never silently lost.
-    case failed(message: String, raw: String?)
-    case resultReady(DictationCleanResult)
-    case saved(Int64)
-
-    static func derive(
-        ownsCapture: Bool,
-        phase: DictationPhase,
-        lastRaw: String?,
-        result: DictationCleanResult?,
-        savedIdeaID: Int64?
-    ) -> Self {
-        // A result or a saved id is this VM's own outcome — it stays true
-        // regardless of what the shared center moved on to afterward (e.g.
-        // `activeTargetID` already cleared once the dictation finished).
-        if let savedIdeaID { return .saved(savedIdeaID) }
-        if let result { return .resultReady(result) }
-        guard ownsCapture else { return .unavailable }
-        switch phase {
-        case .idle: return .loading
-        case .recording: return .recording
-        case .paused: return .paused
-        case .stopping: return .stopping
-        case .cleaning: return .cleaning
-        case .failed(let message): return .failed(message: message, raw: lastRaw)
-        }
-    }
-}
-
-/// Screen-local state for the tray "New Voice Idea" window. Deliberately NOT
-/// an AppState center like `DictationCenter` — it owns nothing long-running,
-/// only the save-as-idea step after dictation finishes, so it can live and
-/// die with the window: closing it cancels the in-flight capture by design
-/// (see `QuickCaptureView`'s `onDisappear`).
+/// Screen-local state of the "New Voice Idea" window: a plain text the user
+/// types or speaks to macOS dictation, saved as one idea. It lives and dies
+/// with the window (docs/superpowers/specs/2026-12-22-macos-dictation-design.md, S3).
 @MainActor
 @Observable
 final class QuickCaptureViewModel {
-    static let targetID = "quick-capture"
+    enum State: Equatable { case editing, saving, saved }
 
-    var liveText: String = ""
-    var result: DictationCleanResult?
-    var savedIdeaID: Int64?
-    var error: String?
-    /// True while an idea's write is in flight (see `insertIdea`).
-    private(set) var isSaving = false
+    var text = ""
+    private(set) var state = State.editing
+    private(set) var error: String?
+    /// 0: queued for the always-on hub, which gives the idea its id.
+    private(set) var savedIdeaID: Int?
 
-    private var center: DictationCenter?
+    @ObservationIgnored private let preference: () -> Int?
+    @ObservationIgnored private let startDictation: () -> Bool
+    /// This opening has not tried to start dictation yet.
+    @ObservationIgnored private var startPending = false
+    /// Tells a save that outlived its window from the opening on screen.
+    @ObservationIgnored private var opening = 0
 
-    /// True once `start` actually won the shared dictation slot. False means
-    /// another target (or the meeting recorder) already owns it — in which
-    /// case `center.phase`/`activeTargetID` describe THAT capture, not this
-    /// window's, and must never be acted on from here (the M1 fix-round
-    /// bug: closing quick capture while another surface was dictating used
-    /// to call `center.cancel()` unconditionally and kill it).
-    var ownsCapture: Bool {
-        center?.activeTargetID == Self.targetID
+    init(preference: @escaping () -> Int?, startDictation: @escaping () -> Bool) {
+        self.preference = preference
+        self.startDictation = startDictation
     }
 
-    var state: QuickCaptureState {
-        QuickCaptureState.derive(
-            ownsCapture: ownsCapture,
-            phase: center?.phase ?? .idle,
-            lastRaw: center?.lastRaw,
-            result: result,
-            savedIdeaID: savedIdeaID
-        )
-    }
-
-    /// Starts dictating into a fixed target id — one Quick Capture window can
-    /// only ever run one capture, so there's no per-instance id to mint.
-    /// `DictationCenter.start` is a no-op while another dictation (or the
-    /// meeting recorder) already holds the slot — `ownsCapture` afterward is
-    /// how the caller tells the two cases apart.
-    func start(center: DictationCenter) {
-        self.center = center
-        // A reused window scene must not show a previous run's outcome
-        // ("Saved ✓", an old result or error) over a hot mic.
-        result = nil
-        savedIdeaID = nil
+    /// The window scene is reused, so nothing of the last opening may stay.
+    func opened() {
+        opening += 1
+        text = ""
+        state = .editing
         error = nil
-        liveText = ""
-        center.start(
-            targetID: Self.targetID,
-            mode: .idea,
-            onLiveText: { [weak self] text in self?.liveText = text },
-            onResult: { [weak self] result in self?.result = result }
-        )
+        savedIdeaID = nil
+        startPending = true
     }
 
-    func stop() {
-        guard ownsCapture else { return }
-        center?.stop()
+    /// The editor has the keyboard: starts dictation, once per opening and
+    /// only when it is known to be on. Otherwise macOS could open its own
+    /// window over a user who only wants to type.
+    func editorIsTarget() {
+        guard startPending else { return }
+        startPending = false
+        if preference() == 1 { _ = startDictation() }
     }
 
-    /// Pause/resume ride the same ownership gate as `stop()`/`cancel()` — a
-    /// quick capture that never won the shared slot must not touch whichever
-    /// capture did.
-    func pause() {
-        guard ownsCapture else { return }
-        center?.pause()
+    func closed() {
+        opening += 1
+        startPending = false
+        text = ""
     }
 
-    func resume() {
-        guard ownsCapture else { return }
-        center?.resume()
-    }
+    /// People press Esc to end macOS dictation; it must not drop their text.
+    var closesOnEscape: Bool { state == .editing && Self.title(of: text) == nil }
 
-    /// Walks away from the capture entirely — the window-close path. Gated
-    /// on ownership: a quick capture that never won the slot (or whose
-    /// capture already finished and the slot moved to something else) must
-    /// never touch another surface's in-flight dictation.
-    func cancel() {
-        guard ownsCapture else { return }
-        center?.cancel()
-    }
-
-    /// Leaves a failed dictation and starts a fresh one in its place.
-    func retry() {
-        guard ownsCapture, let center else { return }
-        center.retry()
-        start(center: center)
-    }
-
-    /// Inserts the cleaned result as a manual, owner-authored idea. A nil or
-    /// empty result (nothing dictated, or a cleanup that came back empty)
-    /// inserts nothing and surfaces an error instead.
-    func save(tower: (any TowerSending)?) async {
-        guard let result else {
-            error = "Nothing was dictated."
-            return
-        }
-        await insertIdea(text: result.text, title: result.title, tower: tower)
-    }
-
-    /// Saves whatever was transcribed before a cleanup (or later) failure —
-    /// the "never lose the speech" fallback for the `.failed` state, using
-    /// `center.lastRaw` since no `DictationCleanResult` was ever produced.
-    func saveRaw(tower: (any TowerSending)?) async {
-        guard let raw = center?.lastRaw else {
-            error = "Nothing was dictated."
-            return
-        }
-        await insertIdea(text: raw, title: nil, tower: tower)
-    }
-
-    /// Go writes the idea (`ideas.create`, #1170 Task 12); a second Save
-    /// while one is pending is ignored, so one dictation saves one idea. The
-    /// press's key is the idea's text: Save again after a failure with no
-    /// answer re-sends the same request_id, so a first send that landed is
-    /// answered from the ledger instead of saving the idea twice.
-    private func insertIdea(text: String, title: String?, tower: (any TowerSending)?) async {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            error = "Nothing was dictated."
-            return
-        }
-        guard !isSaving else { return }
-        isSaving = true
-        defer { isSaving = false }
-        let finalTitle = title ?? String(text.prefix(80))
+    /// Go writes the idea (`ideas.create`); a second Save while one is
+    /// pending is ignored. The press's key is the idea's text: Save again
+    /// after a failure with no answer re-sends the same request_id, so a
+    /// first send that landed is not saved twice. `endEditing` ends dictation
+    /// and commits text still being composed, which is read a turn later.
+    func save(tower: (any TowerSending)?, endEditing: () -> Void, nextTurn: () async -> Void) async {
+        guard state == .editing else { return }
+        state = .saving
+        error = nil
+        let opening = opening
+        endEditing()
+        let committed = text
+        await nextTurn()
+        // Closed in that one turn: the text is gone, but Save was pressed first.
+        let essence = opening == self.opening ? text : committed
+        guard let title = Self.title(of: essence) else { return finish(opening, error: "Nothing to save.") }
         do {
             guard let tower else { throw TowerWriteError(TowerText.daemonDown) }
-            let created: CreatedResult = try await tower.perform(.ideasCreate, key: "quick-capture|\(finalTitle)|\(text)") {
-                IdeaCreateRequest(requestID: $0, kind: "idea", title: finalTitle, essence: text)
+            let created: CreatedResult = try await tower.perform(.ideasCreate, key: "quick-capture|\(title)|\(essence)") {
+                IdeaCreateRequest(requestID: $0, kind: "idea", title: title, essence: essence)
             }
-            error = nil
-            // 0: queued for the always-on hub, which holds the writer lease
-            // (`pendingAction`); the idea gets its id there.
-            savedIdeaID = (created.pendingAction ?? 0) > 0 ? 0 : created.id
+            guard opening == self.opening else { return }
+            savedIdeaID = (created.pendingAction ?? 0) > 0 ? 0 : Int(created.id)
+            state = .saved
         } catch {
-            self.error = "Failed to save idea: \(error.localizedDescription)"
+            finish(opening, error: "Failed to save idea: \(error.localizedDescription)")
         }
+    }
+
+    private func finish(_ opening: Int, error: String) {
+        guard opening == self.opening else { return }
+        self.error = error
+        state = .editing
+    }
+
+    /// The first non-empty line, trimmed and cut to 80 characters; nil for
+    /// white space only.
+    static func title(of text: String) -> String? {
+        text.split(whereSeparator: \.isNewline)
+            .lazy
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty }
+            .map { String($0.prefix(80)) }
     }
 }
 
-/// Compact floating window opened from the tray or the ⌃⌥D global hotkey:
-/// dictation starts the instant the window appears, so speaking is the only
-/// action quick capture asks for.
+/// The compact floating window opened from the tray or the global ⌃⌥D.
 struct QuickCaptureView: View {
     /// The window scene id, shared by the `Window` declaration and every
     /// `openWindow` call site in `WatchtowerApp`.
     static let sceneID = "quick-capture"
 
-    @Environment(\.dictationCenter) private var center
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openWindow) private var openWindow
 
-    @State private var viewModel = QuickCaptureViewModel()
+    var body: some View {
+        QuickCaptureContent(
+            mic: appState.dictationMic,
+            tower: { appState.screenTower },
+            close: { dismiss() },
+            openIdea: { id in
+                // Same "leave the tray, come back as a normal app" move the
+                // tray's own "Open Watchtower" action makes — quick capture
+                // may have been triggered while the app had no visible window.
+                ActivationPolicyDecision.becomeRegularAndActivate()
+                openWindow(id: TrayAppDelegate.mainWindowSceneID)
+                appState.navigateToIdea(id)
+                dismiss()
+            }
+        )
+    }
+}
+
+/// What the window shows, apart from the app's environment, so tests host it.
+struct QuickCaptureContent: View {
+    private let mic: DictationMicController
+    private let tower: () -> (any TowerSending)?
+    private let close: () -> Void
+    private let openIdea: (Int) -> Void
+
+    @State private var viewModel: QuickCaptureViewModel
+    @State private var anchor = WindowAnchor()
+    @FocusState private var editorFocused: Bool
+
+    private static let editorHeight: CGFloat = 120
+
+    init(
+        mic: DictationMicController,
+        tower: @escaping () -> (any TowerSending)?,
+        close: @escaping () -> Void,
+        openIdea: @escaping (Int) -> Void
+    ) {
+        self.mic = mic
+        self.tower = tower
+        self.close = close
+        self.openIdea = openIdea
+        _viewModel = State(initialValue: QuickCaptureViewModel(
+            preference: mic.dictation.preference, startDictation: mic.startInTarget
+        ))
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: Spacing.medium) {
             Text("New Voice Idea")
                 .font(.headline)
-
-            content
-
+            if viewModel.state == .saved {
+                savedState
+            } else {
+                editor
+            }
             if let error = viewModel.error {
                 Text(error)
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Tone.error)
             }
         }
-        .padding(16)
+        .padding(Spacing.large)
         .frame(width: 360)
+        .background(WindowAnchorView(anchor: anchor))
+        .onExitCommand {
+            if viewModel.closesOnEscape { close() }
+        }
         .onAppear {
-            guard let center else { return }
-            viewModel.start(center: center)
+            viewModel.opened()
+            editorFocused = true
+            startIfTarget()
         }
-        .onDisappear {
-            viewModel.cancel()
+        .onDisappear { viewModel.closed() }
+        .onChange(of: mic.target.map { ObjectIdentifier($0.view) }) { startIfTarget() }
+        .onChange(of: viewModel.state) { _, state in
+            // The editor was locked during the save, which takes its focus.
+            if state == .editing { editorFocused = true }
         }
-        .onChange(of: viewModel.savedIdeaID) { _, savedIdeaID in
-            // Confirmation is a courtesy, not a decision point — quick capture
-            // is meant to be hands-free, so it closes itself a beat after a
-            // successful save rather than waiting on the owner to dismiss it.
-            guard savedIdeaID != nil else { return }
-            Task {
-                try? await Task.sleep(for: .seconds(2))
-                dismiss()
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var content: some View {
-        switch viewModel.state {
-        case .unavailable:
-            unavailableState
-        case .loading:
-            loadingState(text: "Loading…")
-        case .recording:
-            recordingState
-        case .paused:
-            pausedState
-        case .stopping:
-            loadingState(text: center?.modelDownload.map { $0.progressLine(now: Date()) } ?? "Transcribing…")
-        case .cleaning:
-            loadingState(text: "Cleaning up…")
-        case let .failed(message, raw):
-            failedState(message: message, raw: raw)
-        case .resultReady(let result):
-            resultPreview(result)
-        case .saved(let ideaID):
-            savedState(ideaID: ideaID)
+        // Confirmation is a courtesy, not a decision point: the window closes
+        // itself a beat after a save. A window closed before that cancels it.
+        .task(id: viewModel.savedIdeaID) {
+            guard viewModel.savedIdeaID != nil, (try? await Task.sleep(for: .seconds(2))) != nil else { return }
+            close()
         }
     }
 
-    private var unavailableState: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Dictation is busy elsewhere — try again in a moment.")
-                .foregroundStyle(.secondary)
-            Button("Close") { dismiss() }
-        }
-    }
-
-    private func loadingState(text: String) -> some View {
-        HStack(spacing: 6) {
-            ProgressView()
-                .controlSize(.small)
-            Text(text)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    /// While the engine loads: the first dictation's download with its
-    /// progress (#744), else a plain "Loading model…".
-    static func listeningText(_ center: DictationCenter) -> String {
-        guard center.isEngineLoading else { return "Listening…" }
-        if let download = center.modelDownload, case .downloading = download.state {
-            return download.progressLine(now: Date()) + " (one-time). Speak freely, nothing is lost."
-        }
-        return "Loading model… speak freely, nothing is lost."
-    }
-
-    private var recordingState: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "mic.fill")
-                    .foregroundStyle(.red)
-                    .symbolEffect(.pulse)
-                if let center {
-                    // The mic is already hot and buffering while the engine
-                    // loads — loading presents as "already listening", and
-                    // Stop still finalizes (buffered speech is delivered).
-                    Text(Self.listeningText(center))
-                        .foregroundStyle(.secondary)
-                    MicLevelBars(level: center.micLevel)
-                    timerText(center)
-                } else {
-                    Text("Listening…")
-                        .foregroundStyle(.secondary)
-                }
-            }
-            liveTextScroll
-            HStack {
-                Button("Pause") { viewModel.pause() }
-                Button("Stop") { viewModel.stop() }
-                    .buttonStyle(.borderedProminent)
-                Button("Cancel") {
-                    viewModel.cancel()
-                    dismiss()
-                }
-            }
-        }
-    }
-
-    private var pausedState: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "pause.fill")
-                    .foregroundStyle(.secondary)
-                Text("Paused")
-                    .foregroundStyle(.secondary)
-                if let center {
-                    timerText(center)
-                }
-            }
-            liveTextScroll
-            HStack {
-                Button("Resume") { viewModel.resume() }
-                Button("Stop") { viewModel.stop() }
-                    .buttonStyle(.borderedProminent)
-                Button("Cancel") {
-                    viewModel.cancel()
-                    dismiss()
-                }
-            }
-        }
-    }
-
-    private var liveTextScroll: some View {
-        ScrollView {
-            Text(viewModel.liveText.isEmpty ? "Say what's on your mind." : viewModel.liveText)
+    private var editor: some View {
+        VStack(alignment: .leading, spacing: Spacing.medium) {
+            TextEditor(text: $viewModel.text)
                 .font(.body)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .frame(maxHeight: 160)
-    }
-
-    /// The elapsed-time readout; paused time never ticks (`elapsed()` freezes
-    /// while no recording span is open, so the 1 s tick cadence just
-    /// re-renders the same label). The TimelineView only drives the refresh —
-    /// the value itself comes from the center's monotonic clock.
-    private func timerText(_ center: DictationCenter) -> some View {
-        TimelineView(.periodic(from: .now, by: 1)) { _ in
-            Text(DictationButton.timerLabel(center.elapsed()))
-                .font(.caption)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private func failedState(message: String, raw: String?) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(message)
-                .foregroundStyle(.red)
-            if let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text("What was captured before the failure:")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                ScrollView {
-                    Text(raw)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                .focused($editorFocused)
+                .disabled(viewModel.state == .saving)
+                .scrollContentBackground(.hidden)
+                .overlay(alignment: .topLeading) {
+                    if viewModel.text.isEmpty {
+                        Text("Say what’s on your mind")
+                            .foregroundStyle(.tertiary)
+                            .padding(.leading, TextEditorMetrics.linePadding)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                 }
-                .frame(maxHeight: 120)
-                Button("Save as idea") { saveRaw() }
-                    .buttonStyle(.borderedProminent)
+                .accessibilityLabel("Say what’s on your mind")
+                .padding(Spacing.compact)
+                .frame(height: Self.editorHeight)
+                .background(Surface.text, in: RoundedRectangle(cornerRadius: Radius.control))
+                .overlay(RoundedRectangle(cornerRadius: Radius.control).stroke(.separator, lineWidth: Stroke.hairline))
+            HStack(spacing: Spacing.regular) {
+                Spacer()
+                Button("Discard", action: close)
+                    .buttonStyle(.kitSecondary)
+                // Always on: text still being composed is not in `text` yet.
+                Button("Save", action: save)
+                    .buttonStyle(.kitPrimary)
+                    .keyboardShortcut(.return, modifiers: .command)
             }
-            HStack {
-                Button("Retry") { viewModel.retry() }
-                Button("Close") { dismiss() }
-            }
+            .disabled(viewModel.state == .saving)
         }
     }
 
-    private func resultPreview(_ result: DictationCleanResult) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let title = result.title {
-                Text(title).font(.subheadline.bold())
-            }
-            ScrollView {
-                Text(result.text)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(maxHeight: 160)
-            HStack {
-                Button("Save") { save() }
-                    .buttonStyle(.borderedProminent)
-                Button("Discard") { dismiss() }
-            }
-        }
-    }
-
-    private func savedState(ideaID: Int64) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private var savedState: some View {
+        VStack(alignment: .leading, spacing: Spacing.regular) {
+            let ideaID = viewModel.savedIdeaID ?? 0
             Text(ideaID > 0 ? "Saved ✓" : "Queued for your always-on hub ✓")
-                .foregroundStyle(.green)
+                .foregroundStyle(Tone.success)
             if ideaID > 0 {
-                Button("Open Ideas") {
-                    // Same "leave the tray, come back as a normal app" move the
-                    // tray's own "Open Watchtower" action makes — quick capture
-                    // may have been triggered while the app had no visible window.
-                    ActivationPolicyDecision.becomeRegularAndActivate()
-                    openWindow(id: TrayAppDelegate.mainWindowSceneID)
-                    appState.navigateToIdea(Int(ideaID))
-                    dismiss()
-                }
+                Button("Open Ideas") { openIdea(ideaID) }
+                    .buttonStyle(.kitSecondary)
             }
         }
     }
 
-    private func save() {
-        guard appState.databaseManager != nil else {
-            viewModel.error = "No database available."
-            return
-        }
-        Task { await viewModel.save(tower: appState.screenTower) }
+    /// The controller's target is this window's: its only text is the editor.
+    private func startIfTarget() {
+        guard let window = anchor.view?.window, mic.target?.view.window === window else { return }
+        viewModel.editorIsTarget()
     }
 
-    private func saveRaw() {
-        guard appState.databaseManager != nil else {
-            viewModel.error = "No database available."
-            return
+    /// The press ends dictation at once. Text still being composed is not in
+    /// `text`, and losing the focus does not put it there: it is read here,
+    /// and written back in the task, because SwiftUI overwrites `text` with
+    /// the older one when it is set inside a button's action.
+    private func save() {
+        let window = anchor.view?.window
+        let editor = window?.firstResponder as? NSTextView
+        window?.makeFirstResponder(nil)
+        let composing = editor?.hasMarkedText() == true
+        let shown = editor?.string
+        if composing { editor?.inputContext?.discardMarkedText() }
+        Task {
+            await viewModel.save(
+                tower: tower(),
+                endEditing: {
+                    guard composing, let shown else { return }
+                    viewModel.text = shown
+                    editor?.unmarkText()
+                },
+                nextTurn: { await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } } }
+            )
         }
-        Task { await viewModel.saveRaw(tower: appState.screenTower) }
     }
+}
+
+/// `NSTextView`'s own space before a line, where the placeholder starts.
+private enum TextEditorMetrics {
+    static let linePadding: CGFloat = 5
+}
+
+/// A view of the window, held weakly: the window owns the state that holds this.
+@MainActor
+private final class WindowAnchor {
+    weak var view: NSView?
+}
+
+private struct WindowAnchorView: NSViewRepresentable {
+    let anchor: WindowAnchor
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        anchor.view = view
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
 }
