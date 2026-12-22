@@ -143,7 +143,8 @@ struct BrowserSettle {
     /// What a command keeps of its time for its answer: one that has acted says so.
     static let margin: Duration = .seconds(1)
     /// How long after a click a page may still change its address by itself, with
-    /// nothing that tells (GitHub does).
+    /// nothing that tells (GitHub does). By the page's own clock once it has heard
+    /// the click: on a busy Mac the page may run later than the app.
     static let lateAddress: Duration = .milliseconds(2200)
     private static let step: Duration = .milliseconds(50)
 
@@ -157,6 +158,10 @@ struct BrowserSettle {
         let document: String
         let count: Int
         let quiet: Duration
+        /// Whether the page heard a click or a key; not when a frame took it.
+        let isActHeard: Bool
+        /// Whether `lateAddress` is up since then, by the page's clock.
+        let isLateOver: Bool
     }
 
     /// Taken before the action; `watched` is what `activity` said then, nil when the
@@ -173,7 +178,8 @@ struct BrowserSettle {
         let value: Any?
         do {
             value = try await run.script(
-                "return globalThis.__wt?.ready === true ? __wt.quiet(start) : null", ["start": start], limit: min(limit, .seconds(2))
+                "return globalThis.__wt?.ready === true ? __wt.quiet(start, late) : null",
+                ["start": start, "late": lateAddress / .milliseconds(1)], limit: min(limit, .seconds(2))
             )
         } catch let failure as BrowserWire.Failure {
             throw failure
@@ -182,7 +188,9 @@ struct BrowserSettle {
         }
         guard let now = value as? [String: Any], let document = now["id"] as? String, let count = now["count"] as? Int,
               let quiet = now["quiet"] as? Double, let quiet = Int(exactly: quiet.rounded()) else { return nil }
-        return Activity(document: document, count: count, quiet: .milliseconds(quiet))
+        let isLateOver = now["isLateOver"] as? Bool
+        return Activity(document: document, count: count, quiet: .milliseconds(quiet),
+                        isActHeard: isLateOver != nil, isLateOver: isLateOver == true)
     }
 
     /// A window the page asked for since, to a host that may not open.
@@ -245,7 +253,8 @@ struct BrowserSettle {
             let hasMoved = hasMoved
             guard let seen = try await Self.activity(run, start: false, limit: ContinuousClock.now.duration(to: end)) else { continue }
             (last, isSeen) = (seen, true)
-            let mayStillMove = mayMove && !hasMoved && start.duration(to: .now) < Self.lateAddress
+            let isLateOver = seen.isActHeard ? seen.isLateOver : start.duration(to: .now) >= Self.lateAddress
+            let mayStillMove = mayMove && !hasMoved && !isLateOver
             if seen.quiet >= Self.quiet, !mayStillMove { break }
         }
         // A page that never ends loading may have changed all the same.

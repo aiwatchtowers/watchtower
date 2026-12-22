@@ -16,7 +16,8 @@ const maxExtraSources = 200
 
 // applyHelper stores one event of a helper (a short sub-agent of the answer)
 // in its own transaction, as it arrives (CHAT-02). The rows are written by
-// this, by finalize and by db.MarkChatTurnSessionLost.
+// this, by finalize and by db.MarkChatTurnSessionLost; the chat's MCP server
+// only sets waiting on an open step (db.MarkChatHelperStepWaiting).
 //
 // After a hub restart the turn is replayed from its start through a new
 // Turn, so every write is an upsert that changes nothing already stored. A

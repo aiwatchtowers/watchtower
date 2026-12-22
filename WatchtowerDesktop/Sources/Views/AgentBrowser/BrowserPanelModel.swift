@@ -36,6 +36,8 @@ final class BrowserPanelModel {
     private let host: BrowserHost
     /// Where a session is now. Without it (a chat) the panel always opens, in front.
     @ObservationIgnored var opening: (@MainActor () -> Opening)?
+    /// A chat's answer to the first page: true while the owner edits an artifact there. The panel then opens behind it.
+    @ObservationIgnored var opensBehind: (@MainActor () -> Bool)?
     /// Answers what the owner was asked the sign-in with: `ref` and the end he chose.
     /// Nil when that is settled, else why it is still open.
     @ObservationIgnored var answer: (@MainActor (_ ref: String, _ end: BrowserSignin.State) async -> String?)?
@@ -46,6 +48,10 @@ final class BrowserPanelModel {
     private(set) var isOpen = false
     /// It opened by itself for the browser there is now, which it does once.
     private(set) var autoOpened = false
+    /// It was open at some time in this run of the app.
+    private(set) var wasOpened = false
+    /// The place it shares has a tab for it.
+    var isOffered: Bool { browser != nil || isOpen || wasOpened }
     /// Of the tabs it shares its place with, the browser's is in front.
     private(set) var isInFront = false
     /// The owner made the panel cover the session beside it.
@@ -207,7 +213,9 @@ final class BrowserPanelModel {
     // MARK: - The panel
 
     /// The owner's click on the chip or on a card.
-    func open() { (isOpen, isInFront) = (true, true) }
+    func open() { (isOpen, isInFront, wasOpened) = (true, true, true) }
+
+    private func openBehind() { (isOpen, wasOpened) = (true, true) }
 
     /// The owner closed the panel. The browser goes on and the chip stays.
     func close() {
@@ -444,11 +452,11 @@ final class BrowserPanelModel {
         }
         guard hasOpened else { return }
         autoOpened = true
-        guard let opening else { return open() }
+        guard let opening else { return opensBehind?() == true ? openBehind() : open() }
         guard isFollowing, !isOpen else { return }
         switch opening() {
         case .no: break
-        case .behind: isOpen = true
+        case .behind: openBehind()
         case .inFront: open()
         }
     }

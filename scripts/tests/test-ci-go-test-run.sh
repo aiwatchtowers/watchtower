@@ -129,7 +129,7 @@ want_lines=(
     "scripts/ci-go-test-run.sh 'TestRun_KeyOrigin/unsupported' ./internal/dbencrypt"
 )
 for w in "${want_lines[@]}"; do
-    printf '%s\n' "$wrapped" | grep -qxF -- "$w" && echo "ok: Linux job runs: $w" || note_fail "Linux job lost: $w"
+    grep -qxF -- "$w" <<<"$wrapped" && echo "ok: Linux job runs: $w" || note_fail "Linux job lost: $w"
 done
 stage3="$(printf '%s\n' "$wrapped" | grep -F ' ./internal/fsutil ./internal/dbencrypt' || true)"
 if [ -z "$stage3" ]; then
@@ -140,7 +140,7 @@ else
         case "|$re|" in *"|$name|"*) echo "ok: Stage 3 regex has $name" ;; *) note_fail "Stage 3 regex lost $name" ;; esac
     done
 fi
-printf '%s\n' "$job" | grep -qE '^ +(run: +)?go test .*-run' \
+grep -qE '^ +(run: +)?go test .*-run' <<<"$job" \
     && note_fail "a go test -run step in the Linux job bypasses scripts/ci-go-test-run.sh" \
     || echo "ok: every go test -run in the Linux job goes through the wrapper"
 

@@ -23,12 +23,12 @@ Watchtower must be open: the browser lives in the app. If it is closed, the agen
 The browser is on by default. The agent asks for sites first: it names them and the reason. In a session this is an ask; in the main chat it is a card. You pick one of:
 
 - **Allow, saved logins** (on the chat card: **Allow, with my saved logins**): the logins the browser saved before.
-- **Allow, cookies from Chrome** or **Allow, cookies from Firefox**: your sign-ins from that browser, on top of the saved logins, for the granted sites only. Chrome makes macOS ask for Keychain access; that prompt is your consent.
+- **Allow, cookies from Chrome** or **Allow, cookies from Firefox**: your sign-ins from that browser, on top of the saved logins, for the granted sites only. From Chrome they come from the profile you used last. Chrome makes macOS ask for Keychain access; that prompt is your consent.
 - **Allow, no cookies**: a clean browser.
 
 To refuse, dismiss the ask, or press **Deny** on the card. To change the sites, write your own list in **Other** on the ask, separated by commas or spaces. On the card, press **Edit sites** and change the list there. A site covers its subdomains: `example.com` also grants `app.example.com`. A shared hosting name such as `github.io` cannot be granted; grant the site's own subdomain. Watchman never answers this for you.
 
-The panel opens by itself the first time the agent opens a page. In a session that happens only if there is room beside the terminal; in a chat it opens in front of the conversation. If you close it, it stays closed. The chip "🌐 browser" brings it back: it sits in the session header, or in the chat's toolbar. In a session the panel's drawer has two tabs, **Browser** and **Asks**. A chat shows **Artifact**, **Sources** and **Browser** tabs when more than one is open. Plain `http://` pages open too, but a login or cookie on such a page travels unencrypted. Audio and video do not load below macOS 27.
+The panel opens by itself the first time the agent opens a page. In a session that happens only if there is room beside the terminal; in a chat it opens in front of the conversation, or behind its tab while you edit an artifact there. If you close it, it stays closed. The chip "🌐 browser" brings it back: it sits in the session header, or in the chat's toolbar. In a session the panel's drawer has two tabs, **Browser** and **Asks**. A chat's panel always has the tabs **Artifacts** and **Sources**; **Browser** joins them once the chat has a browser. While the assistant works in its browser, the line over the main chat's message box says what it does and on which site, such as **example.com · reading the page**. Plain `http://` pages open too, but a login or cookie on such a page travels unencrypted. Audio and video do not load below macOS 27.
 
 A page outside the granted sites does not load, even from your own click. The panel shows a page headed "Blocked:" with the site's name, and says this browser opens only the sites you allowed.
 
@@ -67,7 +67,9 @@ The switches: in the workbench's header, the ⋯ menu, **Project Setup…**, gro
 - **The agent waits.** You have the wheel, or a sign-in is open. Press **Give back to agent** or **Done**.
 - **"The page did not open: …".** The panel names the reason. Open the address again, or **Stop** and ask anew.
 - **The panel says "The page crashed twice in a minute, so the browser was closed."** The grant ended with it. The agent has to ask for the sites again.
-- **A site shows a login page after a cookie import.** Some sites refuse copied cookies. Sign in in the panel.
+- **Cookies were not imported.** The agent names the reason. If macOS blocked it, turn on Watchtower in System Settings → Privacy & Security → Full Disk Access, then grant again.
+- **A site shows a login page after a cookie import.** The cookies may be from another Chrome profile: open the right one in Chrome, then grant again. Some sites refuse copied cookies: sign in in the panel.
+- **A passkey does not work.** Pick another way to sign in, or sign in in Chrome and grant with its cookies.
 - **A site says the browser is not supported, or refuses the sign-in.** Some sites turn away browsers built into an app. Watchtower does not work around that. Use your own browser for such a site.
 - **A site wants a name and password in a browser window of its own (HTTP login).** The panel cannot show that window, so the site answers that you are not authorized.
 - **A site on another port does not open.** Only the usual web ports work, so an address such as `example.com:8443` is blocked.

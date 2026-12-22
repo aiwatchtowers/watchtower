@@ -14,6 +14,9 @@ final class BrowserPanelCenter {
 
     init(host: BrowserHost? = nil) { self.host = host }
 
+    /// The panel of `key` if there is one; never makes one, so a reader that only looks leaves no browser behind.
+    func existingModel(for key: BrowserKey) -> BrowserPanelModel? { host == nil ? nil : models[key] }
+
     /// `opening`: how a session's panel opens by itself; nil leaves what the model has.
     func model(for key: BrowserKey, opening: (@MainActor () -> BrowserPanelModel.Opening)? = nil) -> BrowserPanelModel? {
         guard let host else { return nil }

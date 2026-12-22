@@ -44,7 +44,7 @@ final class ChatInspectorBrowserTests: XCTestCase {
 
         try await browser.open(html: "One")
         await eventually("the browser is in front") { chat.inspectorMode == .browser }
-        XCTAssertEqual(chat.openInspectorModes, [.sources, .browser])
+        XCTAssertEqual(chat.inspectorModes, [.artifacts, .sources, .browser])
 
         // The owner goes back to the sources: the next page does not take them away.
         chat.showInspector(.sources)
@@ -71,6 +71,7 @@ final class ChatInspectorBrowserTests: XCTestCase {
         XCTAssertFalse(chat.isInspectorExpanded)
         chat.select(conversationID: id)
         XCTAssertEqual(chat.inspectorMode, .browser)
+        XCTAssertFalse(chat.isInspectorExpanded)
         chat.showLanding(inProject: nil)
         XCTAssertNil(chat.browserPanel, "the landing has no chat")
     }
@@ -123,14 +124,106 @@ final class ChatInspectorBrowserTests: XCTestCase {
         return (browser, chat, id)
     }
 
-    /// The agent's browser comes in front of an open edit: the same panel waits behind it with the text, also after the
-    /// browser is closed, and an artifact opened meanwhile comes in front of the browser.
+    /// The agent's first page, with its edit or behind another tab of the panel: the browser opens behind, with its tab.
+    private func openBehind(_ browser: BoundaryFixture, _ chat: ChatViewModel, shows mode: ChatInspectorMode = .artifacts) async throws {
+        try await browser.open(html: "One")
+        await eventually("the browser opened") { chat.browserPanel?.isOpen == true }
+        XCTAssertEqual(chat.inspectorMode, mode, "nothing comes in front of an open edit")
+        XCTAssertEqual(chat.inspectorModes, [.artifacts, .sources, .browser])
+    }
+
+    func testTheFirstPageOpensBehindAnOpenEdit() async throws {
+        let (browser, chat, _) = try await editing()
+        try await openBehind(browser, chat)
+        XCTAssertEqual(chat.artifactPanel?.editText, "mine")
+        chat.artifactPanel?.cancelEdit()
+        XCTAssertEqual(chat.inspectorMode, .artifacts, "it does not come forward later by itself")
+        chat.showInspector(.browser)
+        XCTAssertEqual(chat.inspectorMode, .browser)
+    }
+
+    func testTheFirstPageOpensBehindAnEditUnderTheSources() async throws {
+        let (browser, chat, _) = try await editing()
+        chat.openSources(messageID: 1, sources: sources)
+        try await openBehind(browser, chat, shows: .sources)
+    }
+
+    /// The owner is in another chat meanwhile: back in this one the edit is in front.
+    func testTheFirstPageOpensBehindTheEditOfAnotherChat() async throws {
+        let (browser, chat, id) = try await editing()
+        chat.select(conversationID: try browser.space.chat())
+        try await browser.open(html: "One")
+        await eventually("the page is there") { chat.browserPanels.model(for: .chat(id))?.isOpen == true }
+        chat.select(conversationID: id)
+        XCTAssertEqual(chat.inspectorMode, .artifacts)
+        XCTAssertEqual(chat.artifactPanel?.editText, "mine")
+        XCTAssertTrue(chat.inspectorModes.contains(.browser))
+    }
+
+    /// No edit on screen: an artifact only read, or an edit the owner closed the panel over, holds nothing back.
+    func testTheFirstPageComesInFrontWithoutAnEdit() async throws {
+        for closes in [false, true] {
+            let (browser, chat, _) = try await editing()
+            if closes { chat.closeInspector() } else { chat.artifactPanel?.cancelEdit() }
+            try await browser.open(html: "One")
+            await eventually("the browser is in front") { chat.inspectorMode == .browser }
+        }
+    }
+
+    /// Another chat is shown as its conversation, also when the panel stays open there (board #3301).
+    func testAnotherChatIsNeverShownExpanded() async throws {
+        let (browser, chat, id) = try await editing()
+        let other = try browser.space.chat()
+        chat.toggleInspectorExpanded()
+        XCTAssertTrue(chat.isInspectorExpanded)
+        chat.select(conversationID: other)
+        XCTAssertEqual(chat.inspectorMode, .artifacts)
+        XCTAssertFalse(chat.isInspectorExpanded)
+        chat.browserPanel?.open()
+        XCTAssertFalse(chat.isInspectorExpanded)
+        chat.toggleInspectorExpanded()
+        chat.select(conversationID: id)
+        XCTAssertFalse(chat.isInspectorExpanded)
+        chat.select(conversationID: other)
+        XCTAssertEqual(chat.inspectorMode, .browser)
+        XCTAssertFalse(chat.isInspectorExpanded, "an open browser does not hide this chat's conversation")
+    }
+
+    /// The Browser tab: never before this chat's browser, then for the rest of the run; choosing it opens the panel.
+    func testTheBrowserTabIsOfferedOnceThisChatHadOne() async throws {
+        let (browser, chat, id) = try await fixture()
+        chat.select(conversationID: try browser.space.chat())
+        chat.showArtifactsList()
+        XCTAssertEqual(chat.inspectorModes, [.artifacts, .sources], "this chat has no browser")
+        chat.select(conversationID: id)
+        XCTAssertEqual(chat.inspectorModes, [.artifacts, .sources, .browser], "a granted browser without a page yet")
+        XCTAssertEqual(chat.inspectorMode, .artifacts)
+        try await browser.open(html: "One")
+        await eventually("the browser is in front") { chat.inspectorMode == .browser }
+        chat.closeInspector()
+        XCTAssertNil(chat.inspectorMode)
+        chat.showArtifactsList()
+        XCTAssertEqual(chat.inspectorModes, [.artifacts, .sources, .browser])
+        chat.showInspector(.browser)
+        XCTAssertEqual(chat.inspectorMode, .browser)
+        XCTAssertNotNil(chat.browserPanel?.browser, "closing the panel stopped nothing")
+        try browser.space.execute("INSERT INTO agent_browser_settings (id, chats) VALUES (1, 0)")
+        await browser.host.recheck()
+        await eventually("the browser went, the list stays") { chat.inspectorMode == .artifacts }
+        XCTAssertTrue(chat.inspectorModes.contains(.browser))
+        chat.select(conversationID: try browser.space.chat())
+        XCTAssertEqual(chat.inspectorModes, [.artifacts, .sources])
+        XCTAssertNotEqual(chat.conversationID, id)
+    }
+
+    /// The browser comes in front of an open edit by the owner's choice: the same panel waits behind it with the text,
+    /// also after the browser is closed, and an artifact opened meanwhile comes in front of the browser.
     func testTheBrowserInFrontKeepsTheEdit() async throws {
         let (browser, chat, _) = try await editing()
         let panel = try XCTUnwrap(chat.artifactPanel)
-        try await browser.open(html: "One")
-        await eventually("the browser is in front") { chat.inspectorMode == .browser }
-        XCTAssertEqual(chat.openInspectorModes, [.artifacts, .browser])
+        try await openBehind(browser, chat)
+        chat.showInspector(.browser)
+        XCTAssertEqual(chat.inspectorMode, .browser)
         XCTAssertTrue(chat.artifactPanel === panel)
         chat.openArtifact(key: "plan")
         XCTAssertEqual(chat.inspectorMode, .artifacts)
@@ -147,8 +240,7 @@ final class ChatInspectorBrowserTests: XCTestCase {
     func testLeavingWithTheBrowserInFrontKeepsTheEdit() async throws {
         let (browser, chat, id) = try await editing()
         let other = try browser.space.chat()
-        try await browser.open(html: "One")
-        await eventually("the browser is in front") { chat.inspectorMode == .browser }
+        try await openBehind(browser, chat)
         for exit in [{ chat.closeInspector() }, { chat.select(conversationID: other) }, { chat.showLanding() }] {
             // closeInspector() closed the browser on the first round: open it again so every exit leaves it in front.
             chat.browserPanel?.open()
@@ -169,8 +261,8 @@ final class ChatInspectorBrowserTests: XCTestCase {
         let client = RecordingChatClient()
         let (browser, chat, _) = try await editing(client)
         client.answer = { _ in .refused(code: "closed", message: "") }
-        try await browser.open(html: "One")
-        await eventually("the browser is in front") { chat.inspectorMode == .browser }
+        try await openBehind(browser, chat)
+        chat.showInspector(.browser)
         await chat.artifactPanel?.saveEdit()
         XCTAssertEqual(chat.errorMessage, Self.unsavedLine)
         chat.showInspector(.artifacts)

@@ -77,6 +77,14 @@ func registerRegistry(s *mcpsdk.Server, database *db.DB, reg *tools.Registry, bi
 	registerGetAction(s, database, reg, binding)
 }
 
+// toolUseID is the id Claude Code gives a call in its _meta: that of the
+// tool_use in the chat's stream, so a helper's call is told from the chat's
+// own. "" when the client says none.
+func toolUseID(meta mcpsdk.Meta) string {
+	id, _ := meta["claudecode/toolUseId"].(string)
+	return id
+}
+
 // withClientName is binding with ClientName set to the connection's MCP
 // client name (`initialize` clientInfo.name) on the targets surface (`mcp
 // --targets`), whose proposals show it on the card — display only, never a
@@ -100,7 +108,9 @@ func readToolHandler(reg *tools.Registry, tool *tools.Tool, binding tools.Bindin
 		if refused != nil {
 			return refused, nil
 		}
-		data, err := reg.CallRead(ctx, tool.Name, args, binding)
+		b := binding
+		b.ToolUseID = toolUseID(req.Params.Meta)
+		data, err := reg.CallRead(ctx, tool.Name, args, b)
 		if err != nil {
 			var verr *tools.ValidationError
 			if errors.As(err, &verr) {
