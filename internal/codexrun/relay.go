@@ -431,7 +431,7 @@ func (r *Relay) hold(gen uint64) error {
 		select {
 		case <-taken:
 		case <-r.ctx.Done():
-			return nil
+			return r.ctx.Err() // the request must not go on
 		case <-limit:
 			r.mu.Lock()
 			var err error
@@ -521,6 +521,13 @@ func (r *Relay) take() (registration, bool) {
 	return v, ok
 }
 
+// newerPending reports whether a registration newer than revision rev waits.
+func (r *Relay) newerPending(rev uint64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.wantSet && r.wantRev > rev
+}
+
 // again puts back a registration that failed, unless a newer one came.
 func (r *Relay) again(v registration) {
 	r.mu.Lock()
@@ -578,6 +585,7 @@ func (r *Relay) setUnknown(gen uint64) error {
 func (r *Relay) drain() {
 	defer close(r.drained)
 	pause := r.o.Retry
+	var sent uint64 // the revision the last attempt carried
 	for {
 		v, ok := r.take()
 		if !ok {
@@ -587,6 +595,9 @@ func (r *Relay) drain() {
 			case <-r.wake:
 			}
 			continue
+		}
+		if v.rev != sent {
+			sent, pause = v.rev, r.o.Retry // a newer registration does not inherit the old backoff
 		}
 		var err error
 		if r.o.Register != nil {
@@ -611,11 +622,19 @@ func (r *Relay) drain() {
 			continue
 		}
 		r.again(v)
-		select {
-		case <-r.ctx.Done():
-			return
-		case <-r.o.After(pause):
-		case <-r.wake: // a newer one: no pause for it
+		timer := r.o.After(pause)
+	wait:
+		for {
+			select {
+			case <-r.ctx.Done():
+				return
+			case <-timer:
+				break wait
+			case <-r.wake:
+				if r.newerPending(v.rev) { // a newer one: no pause for it
+					break wait
+				}
+			}
 		}
 		pause = min(2*pause, r.o.RetryMax)
 	}

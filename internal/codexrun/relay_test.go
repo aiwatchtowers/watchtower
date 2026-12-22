@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -538,6 +539,59 @@ func TestRelayRegistrationLimits(t *testing.T) {
 		r.next("thread-a")
 		r.settled(11)
 	})
+	t.Run("a newer registration starts at the first pause, not at the one older failures built", func(t *testing.T) {
+		r := newRelayRig(t, func(o *RelayOptions) { o.Hold = time.Hour })
+		screen, server := r.screen()
+		req1 := `{"id":1,"method":"thread/start","params":{}}`
+		send(t, screen, websocket.MessageText, req1)
+		r.refused("")
+		r.fire(relayRetry)
+		r.refused("")
+		r.fire(2 * relayRetry)
+		r.refused("") // revision 1 now waits a second
+		r.asked(4*relayRetry, 1)
+		r.fire(time.Hour) // the Hold passes: request 1 goes on, so request 2 is read
+		receive(t, server, websocket.MessageText, req1)
+		send(t, screen, websocket.MessageText, `{"id":2,"method":"thread/start","params":{}}`)
+		c := r.call("")
+		if c.rev != 2 {
+			t.Fatalf("registered revision %d, want 2", c.rev)
+		}
+		c.answer <- errors.New("host_timeout")
+		r.asked(relayRetry, 1) // not the second the old failures built
+	})
+	t.Run("a wake with no newer registration pending does not skip the pause", func(t *testing.T) {
+		var calls atomic.Int32
+		var paused atomic.Bool
+		early := make(chan bool, 1)
+		r := newRelayRig(t, func(o *RelayOptions) {
+			o.Hold = time.Hour
+			reg := o.Register
+			o.Register = func(ctx context.Context, th string, rev uint64) error {
+				if calls.Add(1) == 3 {
+					early <- !paused.Load()
+				}
+				return reg(ctx, th, rev)
+			}
+		})
+		screen, server := r.screen()
+		req1 := `{"id":1,"method":"thread/start","params":{}}`
+		send(t, screen, websocket.MessageText, req1)
+		c1 := r.call("") // under way while request 2 comes: its wake is queued
+		r.fire(time.Hour)
+		receive(t, server, websocket.MessageText, req1)
+		req2 := `{"id":2,"method":"thread/start","params":{}}`
+		pass(t, screen, server, req2) // registration 2 is in the mailbox
+		c1.answer <- nil
+		r.refused("") // registration 2 fails; the wake of its own put is still queued
+		r.asked(relayRetry, 1)
+		paused.Store(true)
+		r.fire(relayRetry)
+		r.next("")
+		if <-early {
+			t.Error("the retry went before the pause passed")
+		}
+	})
 	t.Run("a registration refused for good is not sent again, and the route stays unknown", func(t *testing.T) {
 		r := newRelayRig(t)
 		screen, server := r.screen()
@@ -603,8 +657,23 @@ func TestRelayRegistrationLimits(t *testing.T) {
 }
 
 func TestRelayFailures(t *testing.T) {
+	t.Run("a cancel during the hold never forwards the request", func(t *testing.T) {
+		r := newRelayRig(t, func(o *RelayOptions) { o.Hold = time.Hour })
+		screen, server := r.screen()
+		send(t, screen, websocket.MessageText, `{"id":1,"method":"thread/start","params":{}}`)
+		r.asked(time.Hour, 1) // held
+		r.relay.abort(errors.New("broken"))
+		<-r.relay.Done()
+		// A request still held at the cancel is an error, which pump drops.
+		if err := r.relay.hold(1); err == nil {
+			t.Error("hold after the cancel = nil, want an error: the request would go on")
+		}
+		if _, msg, err := server.Read(t.Context()); err == nil {
+			t.Errorf("the app-server got %q after the cancel", msg)
+		}
+	})
 	t.Run("the break is recorded before the screen's connection ends", func(t *testing.T) {
-		ending, resume := make(chan struct{}), make(chan struct{})
+		ending, resume := make(chan struct{}, 1), make(chan struct{})
 		var once sync.Once
 		r := newRelayRig(t, func(o *RelayOptions) {
 			o.screenEnds = func() {
