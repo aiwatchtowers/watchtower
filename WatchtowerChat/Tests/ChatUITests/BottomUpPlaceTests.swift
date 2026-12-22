@@ -794,6 +794,24 @@ final class BottomUpPlaceTests: XCTestCase {
         XCTAssertEqual(changes, 1, "the key's step stays, and is reported")
     }
 
+    /// Fix round 1 F5: a notice of the clip with no step, between a momentum step and its live notice, is no key's step:
+    /// nothing more is reported for the momentum's step once its turn is over.
+    func testANoticeWithNoStepKeepsNoLeftoverStep() throws {
+        let (place, _) = open()
+        let scroll = try XCTUnwrap(place.scroll)
+        var changes = 0
+        place.onChange = { changes += 1 }
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        place.newOpening()
+        turn()
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 460))
+        NotificationCenter.default.post(name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        let before = changes
+        turn()
+        XCTAssertEqual(changes, before, "the momentum's step is not reported as a key's")
+    }
+
     /// What is left of a gesture is held off for `liveLasts` from the opening, not from the gesture's start (#3466).
     func testALeftoverGestureCountsItsFiveSecondsFromTheOpening() throws {
         let (place, _) = open()

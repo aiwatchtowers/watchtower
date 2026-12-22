@@ -1183,7 +1183,9 @@ final class BottomUpPlace {
     /// step nothing put back (no notice came, as for a key's scroll) is reported then, as a change: its own report was
     /// held so that a step put back cancels no timer of the place's.
     private func noteUnclaimed(_ from: CGFloat?, isLeftover: Bool) {
-        if unclaimedFrom != nil, unclaimedIsLeftover { isLeftoverKept = true }
+        // Only a step overwrites a step: a notice with none (another size, a layout) leaves the momentum's step to its own
+        // notice (fix round 1 F5).
+        if from != nil, unclaimedFrom != nil, unclaimedIsLeftover { isLeftoverKept = true }
         unclaimedFrom = from
         unclaimedIsLeftover = isLeftover
         guard from != nil else { return }
