@@ -384,9 +384,16 @@ final class SessionLineDelivery {
               let run = center.runs[sessionID] else { return .noSession }
         // Read before the guard: without a conversation the host pastes the
         // line, so it goes as a paste, under the paste's guard.
-        let conversation = goesNative(key, sessionID: sessionID) ? await self.conversation(sessionID) ?? "" : ""
+        let nativeKind = goesNative(key, sessionID: sessionID)
+        let conversation = nativeKind ? await self.conversation(sessionID) ?? "" : ""
+        // The session may have started a new run during the read: the line
+        // was meant for the one before (PROJ-12), and must not queue under
+        // the new run's stamp.
+        guard center.liveIDs.contains(sessionID), center.runs[sessionID] == run else { return .noSession }
         let native = !conversation.isEmpty
-        guard !isGoing(native: native, sessionID: sessionID) else { return .queued }
+        // A native-kind paste waits for a native send too: the host may be
+        // pasting that one (no usable channel), and the app cannot tell.
+        guard !isGoing(native: nativeKind, sessionID: sessionID) else { return .queued }
         if native { nativeDelivering.insert(sessionID) } else { delivering.insert(sessionID) }
         defer {
             if native { nativeDelivering.remove(sessionID) } else { delivering.remove(sessionID) }
@@ -494,7 +501,9 @@ final class SessionLineDelivery {
     }
 
     /// A paste waits only for a paste, never for a native send's
-    /// confirmation (P9). A native line waits for a native one, and for a
+    /// confirmation (P9). A line of a native kind waits for a native one —
+    /// whether it goes natively or, with no conversation, as a paste: the
+    /// line in flight may be a fallback the host is pasting — and for a
     /// paste going now too: should the host paste it after all (no usable
     /// channel), it would land in that paste's pause, and both would stay
     /// in the prompt unsent.

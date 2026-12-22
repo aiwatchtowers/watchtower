@@ -438,6 +438,81 @@ final class SessionLineDeliveryTests: XCTestCase {
         XCTAssertEqual(channel.started, [Self.answerLine])
     }
 
+    /// Codex r1 #1 (PROJ-12): the session starts a new run while the
+    /// line's conversation is read, and the new run has a paste in its
+    /// pause. The line was meant for the old run: it goes nowhere, never
+    /// queued under the new run's stamp.
+    func testANewRunDuringTheConversationReadDropsTheLine() async throws {
+        let (s, vm, channel) = try await nativeSession()
+        var release: CheckedContinuation<Void, Never>?
+        var inPause = false
+        onPause = {
+            guard !inPause else { return } // only the first paste waits
+            inPause = true
+            await withCheckedContinuation { release = $0 }
+        }
+        var chat: Task<SessionLineDelivery.Delivery, Never>?
+        vm.lineDelivery.conversation = { [weak self, weak vm] _ in
+            guard let self, let vm, chat == nil else { return Self.conversationID }
+            self.processes[0].onExit?(0)
+            self.center.start(s, fresh: false)
+            chat = Task { await vm.lineDelivery.deliverLine("first", key: .workchat(UUID()), sessionID: s.id) { _ in } }
+            await self.waitUntil { inPause }
+            return Self.conversationID
+        }
+        var events: [SessionLineDelivery.HeldEvent] = []
+
+        let answer = await vm.lineDelivery.deliverLine(Self.answerLine, key: .ask(7), sessionID: s.id) { events.append($0) }
+
+        XCTAssertEqual(answer, .noSession)
+        XCTAssertTrue(vm.lineDelivery.heldKeys(sessionID: s.id).isEmpty, "not queued under the new run")
+        release?.resume()
+        _ = await chat?.value
+        for _ in 0..<100 { await Task.yield() }
+        XCTAssertTrue(channel.started.isEmpty, "the old run's answer never reaches the new conversation")
+        while channel.inFlight > 0 { channel.confirm() } // ends a wrong send, so a failing run does not hang
+        await vm.lineDelivery.settled()
+        XCTAssertTrue(events.isEmpty)
+    }
+
+    /// Codex r1 #4: a native-kind line with no conversation (a paste) waits
+    /// for a native send in flight — that send may be a fallback the host
+    /// is pasting — instead of pasting beside it.
+    func testANativeKindPasteWaitsForANativeSend() async throws {
+        let (s, vm, channel) = try await nativeSession()
+        let first = Task { await vm.lineDelivery.deliverLine(Self.answerLine, key: .ask(7), sessionID: s.id) { _ in } }
+        await waitUntil { channel.inFlight == 1 }
+        vm.lineDelivery.conversation = { _ in nil }
+        var events: [SessionLineDelivery.HeldEvent] = []
+
+        let second = await vm.lineDelivery.deliverLine(Self.reviewLine, key: .review(3), sessionID: s.id) { events.append($0) }
+
+        XCTAssertEqual(second, .queued)
+        XCTAssertTrue(typed.isEmpty, "nothing pasted beside the line in flight")
+        channel.confirm()
+        _ = await first.value
+        await vm.lineDelivery.settled()
+        XCTAssertEqual(events, [.tried(.submitted)])
+        XCTAssertEqual(processes[0].host.lines.map(\.allowNative), [true, false])
+    }
+
+    /// Codex r1 #5: a native-capable review line the host pasted after all
+    /// (no usable channel) and left typed replaces an earlier answer's
+    /// "on the clipboard" bar with its own "press Return".
+    func testANativeLinePastedAfterAllShowsItsReturnBar() async throws {
+        let (s, vm, _) = try await nativeSession()
+        processes[0].host.nativeFallsBack = true
+        vm.lineDelivery.hasHookState = { _ in false } // no hooks: the line stays typed
+        center.showAnswerHint(.copied, sessionID: s.id)
+
+        let review = await vm.lineDelivery.deliverLine(Self.reviewLine, key: .review(3), sessionID: s.id) { _ in }
+
+        XCTAssertEqual(review, .typed)
+        XCTAssertEqual(processes[0].host.lines.map(\.allowNative), [true])
+        XCTAssertNil(center.answerHints[s.id], "the old answer's clipboard bar is gone")
+        XCTAssertTrue(center.pasteHints.contains(s.id), "the typed line asks for its Return")
+    }
+
     /// Codex 2 (#3436 fix round 1): a held paste waiting beside a native
     /// line queued behind a native send in flight is not retried on every
     /// sweep: one state read tries it once, and the end of the native send

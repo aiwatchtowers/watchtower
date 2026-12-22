@@ -15,6 +15,9 @@ protocol SpecReviewLineDelivering: AnyObject {
     /// The round's line will not be asked for again (its loop ended): a
     /// line filed after it in the session's order may go now.
     func forgetSpecReviewLine(askID: Int64)
+    /// The session is surely gone: the launch's reattach of hosted runs is
+    /// done and no run of it is live (`.noSession`'s rule, without a send).
+    func specReviewSessionGone(sessionID: Int64) -> Bool
 }
 
 extension SessionLineDelivery: SpecReviewLineDelivering {
@@ -24,6 +27,10 @@ extension SessionLineDelivery: SpecReviewLineDelivering {
 
     func forgetSpecReviewLine(askID: Int64) {
         specReviewLines.forget(.specReview(askID))
+    }
+
+    func specReviewSessionGone(sessionID: Int64) -> Bool {
+        hostRunsSettled && !isLive(sessionID)
     }
 
     /// One try of a spec review line (a round's or a thread question's),
@@ -125,8 +132,9 @@ extension WorkbenchCLI: SpecReviewRevealing {}
 ///   (`OwnerAskPrompt.specReviewLine`), keyed by the round's `finished_at`;
 ///   a held or queued line is tried again on the next poll; a line whose
 ///   delivery was not confirmed (`unknown`) is never sent again, after a
-///   relaunch neither (`unknownKey` in the defaults, while its round is
-///   pending), and its row says so (`unknownAsks`, P25);
+///   relaunch neither (`unknownKey` in the defaults, per database, while
+///   its round is pending), and its row says so (`unknownAsks`, P25); such
+///   a round still ends its loop when its session is gone;
 /// - when the session is not running, the loop ends (`spec-review reveal
 ///   --reason session_gone`, once per ask per run) and the owner gets the ask;
 /// - `hidden` lists the asks in a loop for the stack's **Show Now**, which
@@ -145,8 +153,9 @@ final class SpecReviewLoopCenter {
     /// (`unknown`): their row shows `SessionLineDelivery.reviewUnknownNote`.
     private(set) var unknownAsks: Set<Int64> = []
 
-    /// The defaults key of the rounds whose line went `unknown`, as
-    /// `ask id|finished_at`.
+    /// The defaults key of the rounds whose line went `unknown`: a
+    /// dictionary by database file path (each workspace prunes only its
+    /// own), of `ask id|finished_at` lists.
     nonisolated static let unknownKey = "specReviewLoop.unknownRounds"
 
     @ObservationIgnored private let dbPool: DatabasePool
@@ -176,14 +185,20 @@ final class SpecReviewLoopCenter {
         self.defaults = defaults
     }
 
-    /// The rounds whose line went `unknown`, kept across launches.
+    /// This database's rounds whose line went `unknown`, kept across
+    /// launches; other workspaces' entries are left alone.
     private var unknownRounds: Set<String> {
-        get { Set(defaults.stringArray(forKey: Self.unknownKey) ?? []) }
+        get {
+            let all = defaults.dictionary(forKey: Self.unknownKey) as? [String: [String]]
+            return Set(all?[dbPool.path] ?? [])
+        }
         set {
-            if newValue.isEmpty {
+            var all = defaults.dictionary(forKey: Self.unknownKey) as? [String: [String]] ?? [:]
+            all[dbPool.path] = newValue.isEmpty ? nil : newValue.sorted()
+            if all.isEmpty {
                 defaults.removeObject(forKey: Self.unknownKey)
             } else {
-                defaults.set(newValue.sorted(), forKey: Self.unknownKey)
+                defaults.set(all, forKey: Self.unknownKey)
             }
         }
     }
@@ -262,7 +277,12 @@ final class SpecReviewLoopCenter {
 
     private func deliver(_ round: SpecReviewLoopQueries.PendingRound) async {
         let key = Self.key(round)
-        guard !delivered.contains(key), !unknownRounds.contains(key), !revealed.contains(round.askID) else { return }
+        guard !delivered.contains(key), !revealed.contains(round.askID) else { return }
+        if unknownRounds.contains(key) {
+            // Never sent again (P25); a gone session still ends the loop.
+            if delivery.specReviewSessionGone(sessionID: round.sessionID) { await revealGone(round.askID) }
+            return
+        }
         let line = OwnerAskPrompt.specReviewLine(askID: round.askID, round: round.round, items: round.items)
         switch await delivery.deliverSpecReviewLine(line, askID: round.askID, sessionID: round.sessionID) {
         case .submitted, .typed, .copied:
@@ -278,14 +298,19 @@ final class SpecReviewLoopCenter {
         case .held, .queued:
             break
         case .noSession:
-            // Once per run: a failure is left to the daemon's sweep, which
-            // ends a loop whose session is gone too.
-            revealed.insert(round.askID)
-            do {
-                try await cli.specReviewReveal(askID: round.askID, reason: "session_gone")
-            } catch {
-                NSLog("SpecReviewLoop: ask %lld: reveal failed: %@", round.askID, "\(error)")
-            }
+            await revealGone(round.askID)
+        }
+    }
+
+    /// Ends the ask's loop for a gone session. Once per run: a failure is
+    /// left to the daemon's sweep, which ends a loop whose session is gone
+    /// too.
+    private func revealGone(_ askID: Int64) async {
+        revealed.insert(askID)
+        do {
+            try await cli.specReviewReveal(askID: askID, reason: "session_gone")
+        } catch {
+            NSLog("SpecReviewLoop: ask %lld: reveal failed: %@", askID, "\(error)")
         }
     }
 }

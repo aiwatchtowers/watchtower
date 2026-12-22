@@ -47,6 +47,9 @@ final class FakeHostDelivery {
     var nativeLine = false
     /// The native send's answer (the channel's confirmation, or none).
     var nativeSend: (SessionDeliverLine) async -> DeliverOutcome = { _ in .submitted }
+    /// The channel is not usable (Go `channelFor`): a line with
+    /// `allowNative` is pasted as any other.
+    var nativeFallsBack = false
     /// A line of this fake sits in the prompt without its Return.
     var leftTyped = false
     /// The owner's draft, by the host's draft model.
@@ -107,7 +110,7 @@ final class FakeHostDelivery {
         lines.append(line)
         onRequest?()
         if let forced { return forced }
-        if nativeLine, line.allowNative { return await nativeSend(line) }
+        if nativeLine, line.allowNative, !nativeFallsBack { return await nativeSend(line) }
         guard bracketedPaste() else { return .noPasteMode }
         // A line in its pause holds the prompt too (the host's pending Return).
         let besideText = leftTyped || draft.holdsText || pausing > 0

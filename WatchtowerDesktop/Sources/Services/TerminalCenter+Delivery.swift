@@ -116,6 +116,7 @@ extension TerminalCenter {
         }
         let sameRun = processes[sessionID] === process
         ownLineReplied(id, sessionID: sessionID, outcome: outcome, sameRun: sameRun, endsInBackslash: endsInBackslash)
+        nativeLineReplied(sessionID, native: native, outcome: outcome, sameRun: sameRun)
         switch outcome {
         case .submitted:
             return .submitted
@@ -162,6 +163,21 @@ extension TerminalCenter {
         case .held?, .stillHeld?, .queued?: answerHints[sessionID] = nil
         case .typed?, .copied?, nil: break
         }
+    }
+
+    /// A native-capable line the host pasted after all (no usable channel)
+    /// and left typed — the channel never answers `typed`. The prompt now
+    /// holds it, so an earlier answer's typed or copied bar no longer
+    /// tells the owner what to do (it would hide this line's "press
+    /// Return"): it goes, and the line's own bar shows. An answer's waiting
+    /// bar set meanwhile stays.
+    private func nativeLineReplied(_ sessionID: Int64, native: Bool, outcome: DeliverOutcome, sameRun: Bool) {
+        guard native, outcome == .typed, sameRun else { return }
+        switch answerHints[sessionID] {
+        case .typed?, .copied?: answerHints[sessionID] = nil
+        case .held?, .stillHeld?, .queued?, nil: break
+        }
+        if answerHints[sessionID] == nil { pasteHints.insert(sessionID) }
     }
 
     /// A paste going to the session (`delivering`) — a native line never

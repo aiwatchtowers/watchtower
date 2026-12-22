@@ -16,6 +16,9 @@ private final class FakeLineDelivery: SpecReviewLineDelivering {
 
     private(set) var forgotten: [Int64] = []
     func forgetSpecReviewLine(askID: Int64) { forgotten.append(askID) }
+
+    var gone = false
+    func specReviewSessionGone(sessionID: Int64) -> Bool { gone }
 }
 
 @MainActor
@@ -152,6 +155,44 @@ final class SpecReviewLoopCenterTests: XCTestCase {
         await center.poll()
         XCTAssertEqual(delivery.lines.count, 2, "the next round goes")
         XCTAssertTrue(center.unknownAsks.isEmpty)
-        XCTAssertNil(defaults.stringArray(forKey: SpecReviewLoopCenter.unknownKey), "the old round's mark is gone")
+        XCTAssertNil(defaults.dictionary(forKey: SpecReviewLoopCenter.unknownKey), "the old round's mark is gone")
+    }
+
+    /// Codex r1 #2: the marks are per database — another workspace's
+    /// center pruning its own pending rounds leaves this one's alone.
+    func testUnknownMarksBelongToTheirOwnDatabase() async throws {
+        _ = try await insertRound()
+        delivery.answers = [.unknown]
+        await center.poll()
+        XCTAssertEqual(delivery.lines.count, 1)
+
+        let (otherPool, otherPath) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: otherPath) }
+        let other = SpecReviewLoopCenter(dbPool: otherPool, delivery: FakeLineDelivery(), cli: FakeReveal(), defaults: defaults)
+        await other.poll()
+
+        center.stop()
+        center = SpecReviewLoopCenter(dbPool: pool, delivery: delivery, cli: cli, defaults: defaults)
+        await center.poll()
+        XCTAssertEqual(delivery.lines.count, 1, "workspace A's unconfirmed line is not sent again")
+    }
+
+    /// Codex r1 #3: an unconfirmed round is never sent again, yet its loop
+    /// still ends when its session is gone (SPECREVIEW-04).
+    func testUnknownRoundStillRevealsAGoneSession() async throws {
+        let ask = try await insertRound()
+        delivery.answers = [.unknown]
+        await center.poll()
+        center.stop()
+        center = SpecReviewLoopCenter(dbPool: pool, delivery: delivery, cli: cli, defaults: defaults)
+        await center.poll()
+        XCTAssertEqual(cli.asks, [], "a live session keeps its loop")
+
+        delivery.gone = true
+        await center.poll()
+        await center.poll()
+        XCTAssertEqual(cli.asks, [ask])
+        XCTAssertEqual(cli.reasons, ["session_gone"])
+        XCTAssertEqual(delivery.lines.count, 1, "never sent again")
     }
 }
