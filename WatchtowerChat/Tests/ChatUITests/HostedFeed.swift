@@ -189,28 +189,44 @@ class HostedFeedTestCase: XCTestCase {
         return view.subviews.lazy.compactMap(scrollView(in:)).first
     }
 
-    /// Lays the windows out without showing them, until nothing has moved for three turns and at least `settleFloor`
-    /// has gone by; at most forty turns, as many as it always took before. Forty turns cost over a second on a CI runner,
-    /// where a turn is slower, and settling is most of these tests' time.
+    /// Lays the windows out without showing them, until nothing has moved for three turns, no feed has work due on time
+    /// alone (`FeedWorkDue`) and at least `settleFloor` has gone by. Forty turns at most, as it always took, unless a
+    /// feed's work is still due then (a relayout held back by its limit, up to a second): then until `settleWall`.
+    /// Forty fixed turns cost over a second on a CI runner, where a turn is slower, and settling is most of these
+    /// tests' time.
     func settle() {
         let start = Date()
-        var last = stillLook(), still = 0
-        for _ in 0..<40 {
+        var last = stillLook(), still = 0, turns = 0
+        while true {
             for window in windows {
                 window.contentView?.layoutSubtreeIfNeeded()
                 window.displayIfNeeded()
             }
             RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+            turns += 1
             let now = stillLook()
             still = now == last ? still + 1 : 0
             last = now
-            if still >= 3, Date().timeIntervalSince(start) >= Self.settleFloor { return }
+            let elapsed = Date().timeIntervalSince(start)
+            let isDue = Self.feedHasWorkDue
+            if still >= 3, !isDue, elapsed >= Self.settleFloor { return }
+            if turns >= 40, !isDue || elapsed >= Self.settleWall { return }
         }
     }
 
-    /// The feed's own real-time waits that move nothing while they run come due within this: the poll for a gesture's
-    /// end (0.05 s) and the rest at the newest end (0.1 s). Below 0.05 s a test of the gesture fails.
+    /// Only a debug build of ChatUI tells (`swift test` builds one).
+    private static var feedHasWorkDue: Bool {
+        #if DEBUG
+        FeedWorkDue.any
+        #else
+        false
+        #endif
+    }
+
+    /// A margin kept from before the feeds told their due work: SwiftUI's own updates after a change.
     static let settleFloor: TimeInterval = 0.1
+    /// Past the longest wait of the feed's own: a settle never hangs on a feed that keeps scheduling work.
+    static let settleWall: TimeInterval = 2
 
     /// What `settle` watches: every marked row and every scroll view's offset and content.
     private func stillLook() -> [[String: CGRect]] {

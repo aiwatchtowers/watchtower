@@ -93,6 +93,13 @@ struct ChatFollowingScroll: View {
         var distance: CGFloat = 0
         var trackedHeight: CGFloat = 1_000_000
         var contentHeight: CGFloat = 0
+
+        init() {
+            #if DEBUG
+            FeedWorkDue.watch(self) { $0.blankCheck != nil }
+            #endif
+        }
+
         private var shifted: CGFloat = 0
         private var viewportHeight: CGFloat?
         private var bubble = Bubble.none

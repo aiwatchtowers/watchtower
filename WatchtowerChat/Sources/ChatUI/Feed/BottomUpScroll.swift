@@ -141,6 +141,12 @@ private struct ScrollBarStrip: ViewModifier {
 /// stack in the same pass is put right.
 @MainActor
 final class BottomUpPlace {
+    init() {
+        #if DEBUG
+        FeedWorkDue.watch(self) { $0.hasWorkDue }
+        #endif
+    }
+
     /// The content's own space: an item's frame there changes with the layout, not with scrolling.
     static let contentSpace = "bottom-up-content"
 
@@ -208,6 +214,9 @@ final class BottomUpPlace {
     #endif
     private var relayouts = BottomUpRelayoutLimit()
     private var selfMoves = BottomUpSelfMoves()
+    /// Work of `after` not run yet; the polls that wait for the reader's gesture to end are counted apart.
+    private var due = 0
+    private var readerWaits = 0
     /// Seconds that only go up, and where a report of a feed that keeps moving goes. Tests set both.
     var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     var report: (String) -> Void = BottomUpMovesLog.write
@@ -614,7 +623,7 @@ final class BottomUpPlace {
         let wait = isScrolledByReader ? 0.1 : relayouts.wait(at: clock())
         if wait > 0 {
             if !isScrolledByReader, startIsPassed { note(.held) }
-            DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.layOutAgainWhenStill() }
+            after(wait, forReader: isScrolledByReader) { [weak self] in self?.layOutAgainWhenStill() }
             return
         }
         layOutAgain()
@@ -652,7 +661,7 @@ final class BottomUpPlace {
     }
 
     private func awaitRelease() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+        after(0.05, forReader: true) { [weak self] in
             guard let self, let work = afterRelease else { return }
             guard !isScrolledByReader else { return awaitRelease() }
             afterRelease = nil
@@ -799,7 +808,8 @@ final class BottomUpPlace {
             show(name, hidden: 0, onLanding: onLanding)
         }
         rowCheck = check
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.landsAgain(landing), execute: check)
+        // `after` counts the check as due until it runs or is dropped.
+        after(Self.landsAgain(landing)) { if !check.isCancelled { check.perform() } }
     }
 
     /// Some of the row is in the view; one that only touches its edge is not.
@@ -844,6 +854,22 @@ final class BottomUpPlace {
         DispatchQueue.main.async { [weak self, jumps] in self?.land(jumps) }
     }
 
+    /// Runs `work` in `seconds` on the main queue, counted in `hasWorkDue` until then. A wait `forReader` is due only
+    /// once the reader's gesture is over.
+    private func after(_ seconds: TimeInterval, forReader: Bool = false, _ work: @escaping () -> Void) {
+        if forReader { readerWaits += 1 } else { due += 1 }
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+            if forReader { self?.readerWaits -= 1 } else { self?.due -= 1 }
+            work()
+        }
+    }
+
+    /// The feed will move or change by itself on time alone: a jump is landing, or a check, a relayout, a rest or what
+    /// waited for a gesture now over is scheduled. Read only by tests, which take no step until it is false.
+    var hasWorkDue: Bool {
+        due > 0 || Date() < landsBy || (readerWaits > 0 && !isScrolledByReader)
+    }
+
     /// SwiftUI lands its own jump to a row once more: the Mac in the next turn, the iPhone maybe some layouts later.
     private static func landsAgain(_ landing: TimeInterval) -> TimeInterval {
         #if os(macOS)
@@ -861,7 +887,7 @@ final class BottomUpPlace {
         if readerHoldsFeed || yieldsAtLanding { return yieldToReadersHold() }
         #endif
         landOnWanted()
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.landsAgain(landing)) { [weak self] in
+        after(Self.landsAgain(landing)) { [weak self] in
             guard let self, jumps == jump else { return }
             #if os(macOS)
             if readerHoldsFeed { return yieldToReadersHold() }
@@ -951,7 +977,7 @@ final class BottomUpPlace {
         landsBy = Date().addingTimeInterval(seconds + landing)
         jumps += 1
         note(.jump)
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self, jumps] in
+        after(seconds) { [weak self, jumps] in
             guard let self, self.jumps == jumps else { return }
             if wanted != nil { land(jumps) } else { endJump(ifStalled: ifStalled) }
         }
@@ -1092,7 +1118,7 @@ final class BottomUpPlace {
     /// still come before the start, and the text is held then. What is under way at that time calls this when done.
     private func rest() {
         guard isScrolled, let offset, offset <= 1 else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.1, landsBy.timeIntervalSinceNow)) { [weak self, jumps] in
+        after(max(0.1, landsBy.timeIntervalSinceNow)) { [weak self, jumps] in
             // A jump since then rests on its own.
             guard let self, self.jumps == jumps, let offset = self.offset, offset <= 1, !isLayingOutAgain, !isJumping else { return }
             isScrolled = false
