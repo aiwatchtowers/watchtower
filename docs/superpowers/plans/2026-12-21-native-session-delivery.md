@@ -72,7 +72,8 @@ type RegisterRouteMsg struct {
 	Kind       string `json:"kind"` // sessionagent route kind
 	Socket     string `json:"socket"`
 	Secret     string `json:"secret,omitempty"`
-	Thread     string `json:"thread,omitempty"`
+	Conversation string `json:"conversation"` // R9: the hook's session_id (Claude) or the screen's thread (Codex)
+	Revision   uint64 `json:"revision,omitempty"` // codex-run's relay only
 	Transcript string `json:"transcript,omitempty"`
 }
 func (c *Client) RegisterRoute(ctx context.Context, m RegisterRouteMsg) error
@@ -175,7 +176,7 @@ func claudeConfirms(record []byte, text string) bool
 type codexRoute struct {
 	address func() (RegisterRouteMsg, bool)
 	dial    func(ctx context.Context, path string) (net.Conn, error)
-	late    func()        // called once when a late answer arrives
+	// R12: no late callback; the route has `LateConfirmed() bool` like claudeRoute, asked by the host before the next line
 	runDone <-chan struct{} // closes the kept connection
 }
 func (r *codexRoute) Send(ctx context.Context, text string) nativeResult
@@ -188,7 +189,7 @@ The wire is JSON-RPC in WebSocket text frames over the unix socket: URI `ws://lo
   - `TestCodexSendRefused`: a JSON-RPC error to `initialize` or to `turn/start`, or a failed dial, gives `nativeNotSent` (P6).
   - `TestCodexSendClosedAfterRequest`: `nativeUnknown` at once (P6).
   - `TestCodexSendSkipsForeignTraffic`: notifications of 1 MiB and an approval request come before the answer; the send is confirmed and nothing was written back for the approval.
-  - `TestCodexSendUnknownAfter10sKeepsTheConnection`: `nativeUnknown` at 10 s; a later turn id **or** refusal calls `late` once and closes; a break calls it never; the end of the run closes the connection and leaves no goroutine.
+  - `TestCodexSendUnknownAfter10sKeepsTheConnection`: `nativeUnknown` at 10 s; a later turn id **or** refusal makes `LateConfirmed()` true once and closes (R12); a break calls it never; the end of the run closes the connection and leaves no goroutine.
 - [ ] **Step 2: Run** `go test ./internal/sessionhost -run Codex`. Expected: the new tests do not compile.
 - [ ] **Step 3: Implement** with `coder/websocket`, an `http.Client` whose transport dials the given connection, and a read limit of 16 MiB. A frame over it breaks the connection. A failure to write the `turn/start` frame is `nativeUnknown`: the library cannot say how much went out.
 - [ ] **Step 4: Run** `go test -race ./internal/sessionhost -run Codex`. Expected: PASS.
@@ -347,7 +348,7 @@ func newRelay(listen net.Listener, server string, register func(thread string)) 
   - `TestCodexRunRelayFailure` (P31): the relay socket cannot be opened → the app-server is stopped and plain Codex starts; a forward fails → the screen is stopped, one line on the terminal, exit code 1, everything reaped.
 - [ ] **Step 2: Host tests, failing.** `TestRouteThreadAnswersOnlyTheLiveRun`: the live run's token gets the registered thread; an old token, an unknown token and a run with no route get `""`; the reply never carries the token. Bump the host protocol's feature list so an old host is recognised (the hook then behaves as today).
 - [ ] **Step 3: Hook tests, failing** (`cmd`):
-  - `TestCodexHookUnderCodexRunDoesNotRegister` (P1): with `WATCHTOWER_CODEX_SOCKET` set, no `RegisterRoute` reaches a fake host; without it (plain Codex) it does, as today.
+  - `TestCodexHookUnderCodexRunDoesNotRegister` (P1): with `WATCHTOWER_CODEX_SOCKET` set, no `RegisterRoute` reaches a fake host; plain Codex has no route to register, so none does either (`TestCodexOnAHostWithoutRouteThreadRegistersNothing`).
   - `TestCodexStartupMovesTheRowToTheRouteThread` (P32): `startup` with a new id equal to `RouteThread` moves the row, stores the transcript path, marks the run and clears the watch issue; an id that differs (a nested `codex exec`) moves nothing; the host does not answer within the 1 s wait → today's plan; plain Codex is unchanged.
 - [ ] **Step 4: The end-to-end test, failing** (P30) — `TestCodexLineFollowsTheScreensThread` in `internal/sessionhost`: a fake screen and a fake app-server joined by the real relay; the real host with `codexRoute`; the fake server accepts `turn/start` on any thread and records it. The screen opens A, then B by `/new`, `/clear`, `/resume` and fork; after each step a line is delivered with the row moved to the new thread, and once while B's reply is held. Assert: no `turn/start` names a thread other than the screen's last one; while the reply is held the line is pasted. Then swap the relay's `register` for the hook's registration of the old thread and see the test fail; write the failure into the report.
 - [ ] **Step 5: Implement.** The relay listens on `cx-<hex>-r` beside the server's socket, accepts exactly one screen connection, dials the server (the resolved link), and pumps both directions; it parses only the screen's requests of the three methods and the matching replies by id. `register` runs on its own goroutine through `sessionstart.RegisterRoute` with the run token and host socket from the environment and `Kind = RouteCodexAppServer`, `Socket` = the server's link. The relay socket is removed with the others and swept by the same `cx-` rule.
