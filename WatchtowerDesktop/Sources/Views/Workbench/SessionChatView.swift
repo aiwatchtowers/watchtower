@@ -60,9 +60,13 @@ struct SessionChatView: View {
         projectID: Int64,
         hostPane: WorkspacePane? = nil,
         composerFocus: UUID? = nil,
-        composerAutoFocus: Bool = false
+        composerAutoFocus: Bool = false,
+        windowStep: Int = SessionFeedWindow.step
     ) {
         self.vm = vm
+        // `windowStep`: how many entries the window shows and grows by; a test sets a small one to hold entries back in
+        // a short pane.
+        _window = State(initialValue: SessionFeedWindow(step: windowStep))
         self.sessionID = sessionID
         self.projectID = projectID
         self.hostPane = hostPane ?? .sessionChat(sessionID)

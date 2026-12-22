@@ -546,6 +546,29 @@ final class ChatReadingPlaceMacTests: XCTestCase {
         await bench.close(screen)
     }
 
+    /// Fix round 3 H3 (G2, #3458): the store keeps a failed page's error after its pane is gone. A short pane whose window
+    /// holds entries back still widens over them by layout, which reads nothing; it asks no page again.
+    func testAShortPaneWidensOverHeldEntriesPastAKeptPageError() async throws {
+        let runner = SessionRunner(tail: 99...100, pages: [99: 79...98])
+        runner.page.release()
+        runner.pagesFail = true
+        let (vm, _) = try await sessionChat(runner)
+        vm.isTabOnScreen = { true }
+        let first = await bench.open(SessionChatView(vm: vm, sessionID: 5, projectID: 1))
+        await bench.settle()
+        await bench.close(first)
+        let store = try XCTUnwrap(vm.feedStores[5])
+        XCTAssertNotNil(store.earlierPageError, "the failure is kept")
+        let asked = runner.page.asked
+        let screen = await bench.open(SessionChatView(vm: vm, sessionID: 5, projectID: 1, windowStep: 1))
+        await bench.settle()
+        await bench.rest()
+        // Entry 100 is the owner's bubble, which `texts` does not read; 99, the agent's, is the one held back.
+        XCTAssertTrue(try screen.texts.keys.contains(99), "the window widened over the held entry")
+        XCTAssertEqual(runner.page.asked, asked, "and read no page")
+        await bench.close(screen)
+    }
+
     // MARK: - The Tune chat's cards
 
     /// A reader in the cards under a reply being written has read all of it; the cards are no part of it (P7b).
