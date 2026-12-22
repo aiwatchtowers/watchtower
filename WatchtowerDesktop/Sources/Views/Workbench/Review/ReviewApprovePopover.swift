@@ -76,6 +76,8 @@ enum ReviewApprovePresentation {
         case .typed: ("line pasted — press Return in the terminal", true)
         case .copied: ("copied — paste it into the terminal", false)
         case .queued: ("the agent gets the line next", false)
+        // It may have arrived; never sent again (P25).
+        case .unknown: (SessionLineDelivery.reviewUnknownNote, false)
         case .held, .noSession, nil: ("the agent will see it in its next brief", false)
         }
     }

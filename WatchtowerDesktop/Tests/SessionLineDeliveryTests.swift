@@ -24,6 +24,8 @@ private final class LineProbeSession: TerminalSessionProcess {
     let host = FakeHostDelivery()
     /// False: a v1-only host, the app types the line itself.
     var hostDelivers = true
+    /// The host announced `native_line`.
+    var nativeLine: Bool { host.nativeLine }
 
     init() {
         host.write = { [weak self] in self?.inputs.append($0) }
@@ -37,6 +39,25 @@ private final class LineProbeSession: TerminalSessionProcess {
 
     func deliver(_ line: SessionDeliverLine, check: @escaping @MainActor () async -> DeliverCheckReply) async -> DeliverOutcome {
         await host.deliver(line, check: check)
+    }
+}
+
+/// The session's own channel in the stand-in host: each native send waits
+/// for the test's `confirm` (the channel's confirmation), no wall clock.
+@MainActor
+private final class NativeChannel {
+    private(set) var started: [String] = []
+    private var waiting: [CheckedContinuation<DeliverOutcome, Never>] = []
+    var inFlight: Int { waiting.count }
+
+    func send(_ line: SessionDeliverLine) async -> DeliverOutcome {
+        started.append(line.text)
+        return await withCheckedContinuation { waiting.append($0) }
+    }
+
+    func confirm(_ outcome: DeliverOutcome = .submitted) {
+        guard !waiting.isEmpty else { return }
+        waiting.removeFirst().resume(returning: outcome)
     }
 }
 
@@ -135,6 +156,589 @@ final class SessionLineDeliveryTests: XCTestCase {
         await vm.asks.load(projectID: project)
         vm.asks.drafts.update(id) { $0.picks["a"] = .init(labels: ["Yes"]) }
         return try XCTUnwrap(vm.asks.openAsks[project]?.first { $0.id == id })
+    }
+
+    // MARK: - Native lines (P9, P17, P25)
+
+    private func waitUntil(_ condition: () -> Bool) async {
+        while !condition() { await Task.yield() }
+    }
+
+    /// A running session whose host announced `native_line`; its native
+    /// sends wait on the returned channel.
+    private func nativeSession() async throws -> (TerminalSession, WorkbenchesViewModel, NativeChannel) {
+        let (_, s, _) = try await seed()
+        let channel = NativeChannel()
+        for process in processes {
+            process.host.nativeLine = true
+            process.host.nativeSend = { await channel.send($0) }
+        }
+        let vm = makeVM()
+        vm.lineDelivery.conversation = { _ in Self.conversationID }
+        return (s, vm, channel)
+    }
+
+    /// A redacted placeholder for the conversation the session's row holds.
+    private static let conversationID = "conv-1"
+
+    private static let answerLine = "Ask #7 answered — read it with get_ask 7."
+    private static let reviewLine = "Review round #3 sent (1 comment) — read it with get_review 3 using the watchtower-workbench skill."
+
+    func testGoesNativeForEveryLineKey() {
+        let keys: [(SessionLineDelivery.LineKey, Bool)] = [
+            (.ask(1), true), (.review(2), true), (.specReview(3), true), (.specReviewQuestion(4), true),
+            (.input("action-1"), false), (.input("watchman-correction:5"), false),
+            (.workchat(UUID()), false), (.watchmanCorrection(6), false)
+        ]
+        for (key, native) in keys {
+            XCTAssertEqual(key.goesNative, native, "\(key)")
+        }
+    }
+
+    /// The channel did not confirm the line: it may have arrived, so it is
+    /// neither typed nor queued again, and no later read sends it.
+    func testUnknownIsNotTypedAndNotRetried() async throws {
+        let (s, vm, _) = try await nativeSession()
+        processes[0].host.nativeSend = { _ in .unknown }
+        var events: [SessionLineDelivery.HeldEvent] = []
+
+        let delivery = await vm.lineDelivery.deliverLine(Self.answerLine, key: .ask(7), sessionID: s.id) {
+            events.append($0)
+        }
+
+        XCTAssertEqual(delivery, .unknown)
+        XCTAssertEqual(processes[0].host.lines.map(\.allowNative), [true])
+        XCTAssertTrue(typed.isEmpty)
+        XCTAssertTrue(vm.lineDelivery.heldKeys(sessionID: s.id).isEmpty)
+        vm.lineDelivery.statesRead()
+        await vm.lineDelivery.settled()
+        XCTAssertEqual(processes[0].host.lines.count, 1, "never sent again")
+        XCTAssertTrue(events.isEmpty)
+    }
+
+    /// A native line the host held (`native_busy`) goes on the next read.
+    func testHeldNativeReasonIsRetried() async throws {
+        let (s, vm, _) = try await nativeSession()
+        var answers: [DeliverOutcome] = [.held("native_busy"), .submitted]
+        processes[0].host.nativeSend = { _ in answers.removeFirst() }
+        var events: [SessionLineDelivery.HeldEvent] = []
+
+        let delivery = await vm.lineDelivery.deliverLine(Self.reviewLine, key: .review(3), sessionID: s.id) {
+            events.append($0)
+        }
+
+        XCTAssertEqual(delivery, .held)
+        XCTAssertEqual(vm.lineDelivery.heldKeys(sessionID: s.id), [.review(3)])
+        vm.lineDelivery.statesRead()
+        await vm.lineDelivery.settled()
+        XCTAssertEqual(events, [.tried(.submitted)])
+        XCTAssertEqual(processes[0].host.lines.map(\.allowNative), [true, true])
+        XCTAssertTrue(typed.isEmpty)
+    }
+
+    /// REVIEW-04 under P17: a review round's line goes through the channel
+    /// beside the owner's half-typed text — nothing typed over the draft.
+    func testReviewLineGoesNativeBesideADraft() async throws {
+        let (s, vm, _) = try await nativeSession()
+        processes[0].host.nativeSend = { _ in .submitted }
+        processes[0].onOwnerInput?(Array("fix the".utf8))
+        XCTAssertTrue(center.promptHoldsText(s.id))
+
+        let delivery = await vm.lineDelivery.deliverLine(Self.reviewLine, key: .review(3), sessionID: s.id) { _ in }
+
+        XCTAssertEqual(delivery, .submitted)
+        XCTAssertEqual(processes[0].host.lines.map(\.allowNative), [true])
+        XCTAssertEqual(processes[0].host.lines.first?.text, Self.reviewLine)
+        XCTAssertTrue(typed.isEmpty, "nothing typed over the draft: \(typedText)")
+        XCTAssertTrue(center.promptHoldsText(s.id), "the owner's draft is still there")
+    }
+
+    /// A native line cut off (`unknown`) never asks the owner for a Return.
+    func testBrokenNativeLineNeverAsksForReturn() async throws {
+        let (s, vm, _) = try await nativeSession()
+        processes[0].host.nativeSend = { _ in .unknown }
+
+        let delivery = await vm.lineDelivery.deliverLine(Self.answerLine, key: .ask(7), sessionID: s.id) { _ in }
+
+        XCTAssertEqual(delivery, .unknown)
+        XCTAssertNotEqual(delivery, .typed)
+        XCTAssertTrue(typed.isEmpty)
+        XCTAssertFalse(center.pasteHints.contains(s.id), "no paste hint")
+        XCTAssertFalse(vm.lineDelivery.wasCutOff(.ask(7)))
+    }
+
+    /// P9: a native line waiting for its confirmation holds no paste.
+    func testPasteDoesNotWaitForANativeSend() async throws {
+        let (s, vm, channel) = try await nativeSession()
+        let answer = Task { await vm.lineDelivery.deliverLine(Self.answerLine, key: .ask(7), sessionID: s.id) { _ in } }
+        await waitUntil { channel.inFlight == 1 }
+        XCTAssertFalse(center.promptHoldsText(s.id), "a native line in flight holds no prompt")
+
+        // 1. A Workchat line goes at once, never queued.
+        let chat = await vm.lineDelivery.deliverLine("first", key: .workchat(UUID()), sessionID: s.id) { _ in }
+        XCTAssertEqual(chat, .submitted)
+        XCTAssertEqual(typed.count, 2)
+        XCTAssertTrue(typedText.first?.contains("first") == true)
+
+        // 2. One held before goes at the next state read.
+        vm.lineDelivery.refreshStates = { false }
+        var heldEvents: [SessionLineDelivery.HeldEvent] = []
+        let held = await vm.lineDelivery.deliverLine("second", key: .workchat(UUID()), sessionID: s.id) {
+            heldEvents.append($0)
+        }
+        XCTAssertEqual(held, .held)
+        vm.lineDelivery.refreshStates = { true }
+        vm.lineDelivery.statesRead()
+        await vm.lineDelivery.settled()
+        XCTAssertEqual(heldEvents, [.tried(.submitted)])
+        XCTAssertEqual(channel.inFlight, 1, "the answer still waits")
+
+        // 3. Two native lines still go one after the other.
+        var reviewEvents: [SessionLineDelivery.HeldEvent] = []
+        let review = await vm.lineDelivery.deliverLine(Self.reviewLine, key: .review(3), sessionID: s.id) {
+            reviewEvents.append($0)
+        }
+        XCTAssertEqual(review, .queued)
+        XCTAssertEqual(channel.started, [Self.answerLine])
+        channel.confirm()
+        let answered = await answer.value
+        XCTAssertEqual(answered, .submitted)
+        await waitUntil { channel.started.count == 2 }
+        XCTAssertEqual(channel.started, [Self.answerLine, Self.reviewLine])
+        channel.confirm()
+        await vm.lineDelivery.settled()
+        XCTAssertEqual(reviewEvents, [.tried(.submitted)])
+        XCTAssertEqual(typed.count, 4, "the native lines typed nothing")
+
+        // 4. Without `native_line` every line shares one queue, as today.
+        processes[0].host.nativeLine = false
+        var queued: SessionLineDelivery.Delivery?
+        onPause = { [weak vm] in
+            guard let vm, queued == nil else { return }
+            queued = await vm.lineDelivery.deliverLine("third", key: .workchat(UUID()), sessionID: s.id) { _ in }
+        }
+        let pasted = await vm.lineDelivery.deliverLine(Self.answerLine, key: .ask(8), sessionID: s.id) { _ in }
+        XCTAssertEqual(pasted, .submitted)
+        XCTAssertEqual(queued, .queued)
+        await vm.lineDelivery.settled()
+        XCTAssertEqual(processes[0].host.lines.suffix(2).map(\.allowNative), [false, false])
+        XCTAssertTrue(typedText.last { $0 != "\r" }?.contains("third") == true)
+    }
+
+    /// P25: an answer the host held (`native_busy`) and whose retry the
+    /// session's channel did not confirm: the text under the ask changes
+    /// from the held text to "may not have reached", and nothing asks for
+    /// a Return.
+    func testHeldAnswerThenUnknownTellsTheOwner() async throws {
+        let (p, s, askID) = try await seed()
+        var answers: [DeliverOutcome] = [.held("native_busy"), .unknown]
+        processes[0].host.nativeLine = true
+        processes[0].host.nativeSend = { _ in answers.removeFirst() }
+        let vm = makeVM()
+        vm.lineDelivery.conversation = { _ in Self.conversationID }
+        let ask = try await answerableAsk(vm, project: p, id: askID)
+
+        let delivery = await vm.asks.answer(ask)
+
+        XCTAssertEqual(delivery, .held)
+        XCTAssertEqual(vm.asks.answerNotices[askID]?.text, OwnerAsksViewModel.answerHeldNote)
+        await vm.asks.deliverHeldAnswers()
+        XCTAssertEqual(vm.asks.answerNotices[askID], .delivered(.unknown))
+        XCTAssertEqual(vm.asks.answerNotices[askID]?.text, "May not have reached the session. The answer is saved.")
+        XCTAssertTrue(typed.isEmpty, "nothing typed")
+        XCTAssertNotEqual(center.answerHints[s.id], .typed, "no Return asked for")
+        XCTAssertFalse(center.pasteHints.contains(s.id))
+        XCTAssertEqual(processes[0].host.lines.map(\.allowNative), [true, true])
+        await vm.asks.deliverHeldAnswers()
+        XCTAssertEqual(processes[0].host.lines.count, 2, "never sent again")
+        // Codex 5: the retried answer's warning stays in sight after the drawer is gone.
+        XCTAssertEqual(vm.asks.quickNotices(projectID: p).map(\.ask.id), [askID])
+    }
+
+    /// Codex 5 (#3436 fix round 1): an answer sent from the drawer whose line
+    /// the channel did not confirm closes the drawer, so its warning shows
+    /// where the Quick notices do (banner and stack) until dismissed.
+    func testAnUnconfirmedDrawerAnswerKeepsAVisibleWarning() async throws {
+        let (p, _, askID) = try await seed()
+        processes[0].host.nativeLine = true
+        processes[0].host.nativeSend = { _ in .unknown }
+        let vm = makeVM()
+        vm.lineDelivery.conversation = { _ in Self.conversationID }
+        let ask = try await answerableAsk(vm, project: p, id: askID)
+
+        let delivery = await vm.asks.answer(ask)
+
+        XCTAssertEqual(delivery, .unknown)
+        let notices = vm.asks.quickNotices(projectID: p)
+        XCTAssertEqual(notices.map(\.ask.id), [askID])
+        XCTAssertEqual(notices.first.map { vm.asks.noticeText($0.notice, ask: $0.ask) },
+                       OwnerAsksViewModel.answerUnknownNote)
+        vm.asks.dismissNotice(askID: askID)
+        XCTAssertTrue(vm.asks.quickNotices(projectID: p).isEmpty)
+    }
+
+    /// I1 / codex 8 (#3436 fix round 1): a native line writes nothing into
+    /// the prompt, so the "press Return" bar of a line pasted before it stays.
+    func testANativeLineKeepsAnotherLinesReturnBar() async throws {
+        let (s, vm, _) = try await nativeSession()
+        processes[0].host.nativeSend = { _ in .submitted }
+        vm.lineDelivery.refreshStates = { true }
+        vm.lineDelivery.hasHookState = { _ in false } // no hooks: the paste waits for the owner's Return
+        let chat = await vm.lineDelivery.deliverLine("first", key: .workchat(UUID()), sessionID: s.id) { _ in }
+        XCTAssertEqual(chat, .typed)
+        XCTAssertTrue(center.pasteHints.contains(s.id))
+
+        let answer = await vm.lineDelivery.deliverLine(Self.answerLine, key: .ask(7), sessionID: s.id) { _ in }
+
+        XCTAssertEqual(answer, .submitted)
+        XCTAssertTrue(center.pasteHints.contains(s.id), "the pasted line still asks for its Return")
+    }
+
+    /// Codex 1 (#3436 fix round 1): a native-kind line to a session whose
+    /// row holds no conversation is pasted by the host, so it goes as a
+    /// paste: without `allow_native`, and queued behind a paste in its pause
+    /// rather than pasted beside it.
+    func testANativeLineWithoutAConversationIsAPaste() async throws {
+        let (s, vm, channel) = try await nativeSession()
+        vm.lineDelivery.conversation = { _ in nil }
+        var queued: SessionLineDelivery.Delivery?
+        onPause = { [weak vm] in
+            guard let vm, queued == nil else { return }
+            queued = await vm.lineDelivery.deliverLine(Self.answerLine, key: .ask(7), sessionID: s.id) { _ in }
+        }
+
+        let chat = await vm.lineDelivery.deliverLine("first", key: .workchat(UUID()), sessionID: s.id) { _ in }
+
+        XCTAssertEqual(chat, .submitted)
+        XCTAssertEqual(queued, .queued)
+        await vm.lineDelivery.settled()
+        XCTAssertTrue(channel.started.isEmpty)
+        XCTAssertEqual(processes[0].host.lines.map(\.allowNative), [false, false])
+        XCTAssertTrue(typedText.last { $0 != "\r" }?.contains("get_ask 7") == true, "\(typedText)")
+    }
+
+    /// Codex 1: a native line with a conversation waits for a paste in its
+    /// pause too — the host may still paste it (no usable channel).
+    func testANativeLineWaitsForAPasteGoingNow() async throws {
+        let (s, vm, channel) = try await nativeSession()
+        var queued: SessionLineDelivery.Delivery?
+        onPause = { [weak vm] in
+            guard let vm, queued == nil else { return }
+            queued = await vm.lineDelivery.deliverLine(Self.answerLine, key: .ask(7), sessionID: s.id) { _ in }
+        }
+
+        let chat = await vm.lineDelivery.deliverLine("first", key: .workchat(UUID()), sessionID: s.id) { _ in }
+
+        XCTAssertEqual(chat, .submitted)
+        XCTAssertEqual(queued, .queued)
+        XCTAssertTrue(channel.started.isEmpty, "nothing sent during the paste's pause")
+        await waitUntil { channel.inFlight == 1 }
+        channel.confirm()
+        await vm.lineDelivery.settled()
+        XCTAssertEqual(channel.started, [Self.answerLine])
+    }
+
+    /// Codex r1 #1 (PROJ-12): the session starts a new run while the
+    /// line's conversation is read, and the new run has a paste in its
+    /// pause. The line was meant for the old run: it goes nowhere, never
+    /// queued under the new run's stamp.
+    func testANewRunDuringTheConversationReadDropsTheLine() async throws {
+        let (s, vm, channel) = try await nativeSession()
+        var release: CheckedContinuation<Void, Never>?
+        var inPause = false
+        onPause = {
+            guard !inPause else { return } // only the first paste waits
+            inPause = true
+            await withCheckedContinuation { release = $0 }
+        }
+        var chat: Task<SessionLineDelivery.Delivery, Never>?
+        vm.lineDelivery.conversation = { [weak self, weak vm] _ in
+            guard let self, let vm, chat == nil else { return Self.conversationID }
+            self.processes[0].onExit?(0)
+            self.center.start(s, fresh: false)
+            chat = Task { await vm.lineDelivery.deliverLine("first", key: .workchat(UUID()), sessionID: s.id) { _ in } }
+            await self.waitUntil { inPause }
+            return Self.conversationID
+        }
+        var events: [SessionLineDelivery.HeldEvent] = []
+
+        let answer = await vm.lineDelivery.deliverLine(Self.answerLine, key: .ask(7), sessionID: s.id) { events.append($0) }
+
+        XCTAssertEqual(answer, .noSession)
+        XCTAssertTrue(vm.lineDelivery.heldKeys(sessionID: s.id).isEmpty, "not queued under the new run")
+        release?.resume()
+        _ = await chat?.value
+        for _ in 0..<100 { await Task.yield() }
+        XCTAssertTrue(channel.started.isEmpty, "the old run's answer never reaches the new conversation")
+        while channel.inFlight > 0 { channel.confirm() } // ends a wrong send, so a failing run does not hang
+        await vm.lineDelivery.settled()
+        XCTAssertTrue(events.isEmpty)
+    }
+
+    /// Codex r1 #4: a native-kind line with no conversation (a paste) waits
+    /// for a native send in flight — that send may be a fallback the host
+    /// is pasting — instead of pasting beside it.
+    func testANativeKindPasteWaitsForANativeSend() async throws {
+        let (s, vm, channel) = try await nativeSession()
+        let first = Task { await vm.lineDelivery.deliverLine(Self.answerLine, key: .ask(7), sessionID: s.id) { _ in } }
+        await waitUntil { channel.inFlight == 1 }
+        vm.lineDelivery.conversation = { _ in nil }
+        var events: [SessionLineDelivery.HeldEvent] = []
+
+        let second = await vm.lineDelivery.deliverLine(Self.reviewLine, key: .review(3), sessionID: s.id) { events.append($0) }
+
+        XCTAssertEqual(second, .queued)
+        XCTAssertTrue(typed.isEmpty, "nothing pasted beside the line in flight")
+        channel.confirm()
+        _ = await first.value
+        await vm.lineDelivery.settled()
+        XCTAssertEqual(events, [.tried(.submitted)])
+        XCTAssertEqual(processes[0].host.lines.map(\.allowNative), [true, false])
+    }
+
+    /// Codex r1 #5: a native-capable review line the host pasted after all
+    /// (no usable channel) and left typed replaces an earlier answer's
+    /// "on the clipboard" bar with its own "press Return".
+    func testANativeLinePastedAfterAllShowsItsReturnBar() async throws {
+        let (s, vm, _) = try await nativeSession()
+        processes[0].host.nativeFallsBack = true
+        vm.lineDelivery.hasHookState = { _ in false } // no hooks: the line stays typed
+        center.showAnswerHint(.copied, sessionID: s.id)
+
+        let review = await vm.lineDelivery.deliverLine(Self.reviewLine, key: .review(3), sessionID: s.id) { _ in }
+
+        XCTAssertEqual(review, .typed)
+        XCTAssertEqual(processes[0].host.lines.map(\.allowNative), [true])
+        XCTAssertNil(center.answerHints[s.id], "the old answer's clipboard bar is gone")
+        XCTAssertTrue(center.pasteHints.contains(s.id), "the typed line asks for its Return")
+    }
+
+    /// Codex r2 #2 (PROJ-12): the session restarts between a native line's
+    /// send and its reply: the new run shows no paste hint for it.
+    func testARestartBetweenTheSendAndTheReplyShowsNoHint() async throws {
+        let (s, vm, _) = try await nativeSession()
+        processes[0].host.nativeFallsBack = true
+        vm.lineDelivery.hasHookState = { _ in false }
+        processes[0].host.event = { _ in } // the old run's event never reaches the new one
+        processes[0].host.onRequest = { [weak self] in
+            guard let self else { return }
+            self.processes[0].host.onRequest = nil
+            self.processes[0].onExit?(0)
+            self.center.start(s, fresh: false)
+        }
+
+        _ = await vm.lineDelivery.deliverLine(Self.reviewLine, key: .review(3), sessionID: s.id) { _ in }
+
+        XCTAssertFalse(center.pasteHints.contains(s.id), "the old run's line asks nothing of the new run")
+    }
+
+    /// Codex r2 #3: the paste hint of a native line left typed shows once,
+    /// whichever of the reply and the `left_typed` event comes first; the
+    /// owner's dismissal in between stays.
+    func testADismissedHintDoesNotComeBackAfterTheEvent() async throws { try await dismissedHint(eventFirst: true) }
+    func testADismissedHintDoesNotComeBackAfterTheReply() async throws { try await dismissedHint(eventFirst: false) }
+
+    private func dismissedHint(eventFirst: Bool) async throws {
+        do {
+            let (s, vm, _) = try await nativeSession()
+            let host = processes[0].host
+            host.nativeFallsBack = true
+            vm.lineDelivery.hasHookState = { _ in false }
+            center.dismissClipboardHint(sessionID: s.id)
+            if eventFirst {
+                let relay = host.event
+                host.event = { [weak self] event in
+                    relay(event)
+                    if event.kind == .leftTyped { self?.center.dismissClipboardHint(sessionID: s.id) }
+                }
+            } else {
+                host.defersLeftTyped = true
+            }
+
+            let result = await vm.lineDelivery.deliverLine(Self.reviewLine, key: .review(3), sessionID: s.id) { _ in }
+            XCTAssertEqual(result, .typed)
+            if !eventFirst {
+                XCTAssertTrue(center.pasteHints.contains(s.id), "the reply showed it")
+                center.dismissClipboardHint(sessionID: s.id)
+                host.sendDeferredEvents()
+            }
+            XCTAssertFalse(center.pasteHints.contains(s.id), "eventFirst=\(eventFirst): the dismissal stays")
+        }
+    }
+
+    /// Codex r3: the reply comes before both host events. The `pasted` event
+    /// clears the hint the reply showed; that is no dismissal, so the line's
+    /// `left_typed` shows it again.
+    func testAReplyBeforeBothEventsLeavesTheHintUp() async throws {
+        let (s, vm, _) = try await nativeSession()
+        let shown = await pasteHintAfter([.reply, .pasted, .leftTyped], session: s, vm: vm)
+        XCTAssertTrue(shown.final, "the line sits unsubmitted: its hint is up")
+    }
+
+    /// Codex r3: every order of the reply and the line's two events ends
+    /// right. The host sends a line's `pasted` before its `left_typed`, so a
+    /// `pasted` after the `left_typed` is a later line's paste: the hint goes
+    /// with it, and a reply after the event does not bring it back.
+    func testThePasteHintEndsRightInEveryOrder() async throws {
+        let (s, vm, _) = try await nativeSession()
+        for order in Self.hintOrders {
+            let shown = await pasteHintAfter(order, session: s, vm: vm)
+            let expected = order.firstIndex(of: .pasted)! < order.firstIndex(of: .leftTyped)! // swiftlint:disable:this force_unwrapping
+            XCTAssertEqual(shown.final, expected, "\(order)")
+        }
+    }
+
+    /// Codex r2 #3, r3: whenever the owner dismisses the line's hint, in any
+    /// order of the reply and the two events, it does not come back.
+    func testADismissedHintStaysDismissedInEveryOrder() async throws {
+        let (s, vm, _) = try await nativeSession()
+        var dismissals = 0
+        for order in Self.hintOrders {
+            for step in order.indices {
+                let shown = await pasteHintAfter(order, dismissingAfter: step, session: s, vm: vm)
+                guard shown.dismissed else { continue }
+                dismissals += 1
+                XCTAssertFalse(shown.final, "\(order), dismissed after step \(step)")
+            }
+        }
+        XCTAssertEqual(dismissals, 11, "every point where the hint was up")
+    }
+
+    /// Codex r4 #1 (PROJ-12): an answer pasted after all, its reply before
+    /// its `left_typed`: the answer's typed bar takes over the line's "press
+    /// Return". Once the owner dismisses that bar, or presses Return, the
+    /// line's late `left_typed` asks for no Return of its own.
+    func testATypedAnswerBarSpeaksForItsLineAfterDismissOrReturn() async throws {
+        let (s, vm, _) = try await nativeSession()
+        let host = processes[0].host
+        host.nativeFallsBack = true
+        host.defersLeftTyped = true
+        vm.lineDelivery.hasHookState = { _ in false }
+        let center: TerminalCenter = center
+        let ends: [(String, () -> Void)] = [
+            ("dismissed", { center.dismissClipboardHint(sessionID: s.id) }),
+            ("submitted", { center.ownerInput(s.id, [0x0D]) })
+        ]
+        for (name, end) in ends {
+            let result = await vm.lineDelivery.deliverLine(Self.answerLine, key: .ask(7), sessionID: s.id) { _ in }
+            XCTAssertEqual(result, .typed, name)
+            center.showAnswerHint(.typed, sessionID: s.id) // the asks drawer's bar for a typed answer
+            end()
+            XCTAssertNil(center.answerHints[s.id], name)
+            host.sendDeferredEvents()
+            XCTAssertFalse(center.pasteHints.contains(s.id), "\(name): no Return asked for again")
+        }
+    }
+
+    /// Codex r4 #2 (PROJ-12): a review line pasted after all whose
+    /// `left_typed` comes while an answer's clipboard bar is up shows no hint
+    /// then. The owner's Dismiss of that bar pastes nothing, so the line's
+    /// reply still asks for its Return.
+    func testDismissingAnotherBarIsNoPasteOverALineLeftTyped() async throws {
+        let (s, vm, _) = try await nativeSession()
+        let host = processes[0].host
+        host.nativeFallsBack = true
+        host.defersLeftTyped = true
+        vm.lineDelivery.hasHookState = { _ in false }
+        center.showAnswerHint(.copied, sessionID: s.id)
+        host.beforeTypedReply = { [weak self] in
+            host.sendDeferredEvent(.leftTyped)
+            XCTAssertFalse(self?.center.pasteHints.contains(s.id) ?? true, "the clipboard bar is up")
+            self?.center.dismissClipboardHint(sessionID: s.id)
+        }
+
+        let review = await vm.lineDelivery.deliverLine(Self.reviewLine, key: .review(3), sessionID: s.id) { _ in }
+
+        XCTAssertEqual(review, .typed)
+        XCTAssertTrue(center.pasteHints.contains(s.id), "the line sits unsubmitted: its reply asks for Return")
+    }
+
+    private enum HintStep { case reply, pasted, leftTyped }
+
+    private static let hintOrders: [[HintStep]] = [
+        [.reply, .pasted, .leftTyped], [.reply, .leftTyped, .pasted], [.pasted, .reply, .leftTyped],
+        [.pasted, .leftTyped, .reply], [.leftTyped, .reply, .pasted], [.leftTyped, .pasted, .reply]
+    ]
+
+    /// A native line pasted after all and left typed, in a fresh run of `s`:
+    /// its reply and its `pasted` and `left_typed` events reach the app in
+    /// `order`; the owner dismisses the bar after step `dismissingAfter` if
+    /// it is up then. Whether the paste hint is up at the end.
+    private func pasteHintAfter(
+        _ order: [HintStep], dismissingAfter: Int? = nil, session s: TerminalSession, vm: WorkbenchesViewModel
+    ) async -> (final: Bool, dismissed: Bool) {
+        if let last = processes.last, center.states[s.id] == .running {
+            last.onExit?(0)
+            center.start(s, fresh: false)
+        }
+        let host = processes[processes.count - 1].host
+        host.nativeLine = true
+        host.nativeFallsBack = true
+        host.defersPasted = true
+        host.defersLeftTyped = true
+        vm.lineDelivery.hasHookState = { _ in false }
+        var dismissed = false
+        let center: TerminalCenter = center
+        func arrive(_ step: Int) {
+            switch order[step] {
+            case .reply: break // the reply is the end of `deliverLine`
+            case .pasted: host.sendDeferredEvent(.pasted)
+            case .leftTyped: host.sendDeferredEvent(.leftTyped)
+            }
+            if step == dismissingAfter, center.pasteHints.contains(s.id) {
+                center.dismissClipboardHint(sessionID: s.id)
+                dismissed = true
+            }
+        }
+        let replyStep = order.firstIndex(of: .reply) ?? 0
+        host.beforeTypedReply = { (0..<replyStep).forEach(arrive) }
+        let result = await vm.lineDelivery.deliverLine(Self.reviewLine, key: .review(3), sessionID: s.id) { _ in }
+        XCTAssertEqual(result, .typed, "\(order)")
+        (replyStep..<order.count).forEach(arrive)
+        host.beforeTypedReply = nil
+        return (center.pasteHints.contains(s.id), dismissed)
+    }
+
+    /// Codex 2 (#3436 fix round 1): a held paste waiting beside a native
+    /// line queued behind a native send in flight is not retried on every
+    /// sweep: one state read tries it once, and the end of the native send
+    /// is what lets the queued native line go.
+    func testAQueuedNativeLineDoesNotChurnTheSweeps() async throws {
+        let (s, vm, channel) = try await nativeSession()
+        var reads = 0
+        vm.lineDelivery.refreshStates = { reads += 1; return true }
+        let first = Task { await vm.lineDelivery.deliverLine(Self.answerLine, key: .ask(7), sessionID: s.id) { _ in } }
+        await waitUntil { channel.inFlight == 1 }
+        let review = await vm.lineDelivery.deliverLine(Self.reviewLine, key: .review(3), sessionID: s.id) { _ in }
+        XCTAssertEqual(review, .queued)
+        vm.lineDelivery.refreshStates = { reads += 1; return false }
+        let held = await vm.lineDelivery.deliverLine("second", key: .workchat(UUID()), sessionID: s.id) { _ in }
+        XCTAssertEqual(held, .held)
+
+        vm.lineDelivery.statesRead()
+        for _ in 0..<100 { await Task.yield() }
+        let afterOneSweep = reads
+        for _ in 0..<100 { await Task.yield() }
+        guard reads == afterOneSweep else {
+            XCTFail("the sweeps wake each other while the native send waits: \(afterOneSweep) → \(reads) reads")
+            vm.lineDelivery.refreshStates = { true } // ends the churn: the held paste goes
+            channel.confirm()
+            _ = await first.value
+            await waitUntil { channel.inFlight == 1 }
+            channel.confirm()
+            await vm.lineDelivery.settled()
+            return
+        }
+        await vm.lineDelivery.settled()
+        XCTAssertEqual(channel.inFlight, 1)
+
+        vm.lineDelivery.refreshStates = { true }
+        channel.confirm()
+        _ = await first.value
+        await waitUntil { channel.inFlight == 1 }
+        channel.confirm()
+        await vm.lineDelivery.settled()
+        XCTAssertEqual(channel.started, [Self.answerLine, Self.reviewLine])
     }
 
     /// Only the Workchat keeps line breaks (ask #421): an input line with a

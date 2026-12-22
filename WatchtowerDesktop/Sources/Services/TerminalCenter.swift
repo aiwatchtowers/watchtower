@@ -28,6 +28,10 @@ protocol TerminalSessionProcess: AnyObject {
     /// False for a run in a v1-only host — one an app update left running —
     /// whose lines the app types itself (`sendInput`), as before v2.
     var hostDelivers: Bool { get }
+    /// The host may send a line through the run's own channel
+    /// (`native_line`, `SessionDeliverLine.allowNative`). False for a host
+    /// without the feature, and for a fake unless it says otherwise.
+    var nativeLine: Bool { get }
     /// The session host types `line` into the current run (PROJ-12; Go
     /// `sessionhost.Deliver`): one bracketed paste, then — only after the
     /// pause and `check`'s fresh answer — one Return of its own. The host
@@ -88,6 +92,7 @@ extension TerminalSessionProcess {
     var exitRequested: Bool { false }
     /// A test fake stands in for a v2 host unless it says otherwise.
     var hostDelivers: Bool { true }
+    var nativeLine: Bool { false }
 
     var onOwnerFocus: (() -> Void)? {
         get { nil }
@@ -129,6 +134,11 @@ struct SessionDeliverLine: Equatable {
     var submitIf: Bool
     /// Hold the line, nothing written, while the prompt holds text.
     var holdIfPromptText = false
+    /// The host may send it through the run's own channel
+    /// (`DeliverRequest.allowNative`); only set for a host with `native_line`.
+    var allowNative = false
+    /// The conversation id the row holds (`DeliverRequest.conversation`).
+    var conversation = ""
 }
 
 /// Process-group signalling seam, so tests never signal a real process.
@@ -618,13 +628,13 @@ final class TerminalCenter {
                                                       keepingFormatCharacters: keepingFormatCharacters) {
         case let .paste(bytes):
             clipboardHints.remove(sessionID)
-            pasteHints.remove(sessionID)
+            clearPasteHint(sessionID, pasted: true)
             process.sendInput(bytes)
             drafts[sessionID, default: DraftModel()].appPasted(endingInBackslash: DraftModel.pasteEndsInBackslash(bytes))
             return .sent
         case let .clipboard(text):
             copyToClipboard(text)
-            pasteHints.remove(sessionID)
+            clearPasteHint(sessionID, pasted: false)
             clipboardHints.insert(sessionID)
             return .copied
         }

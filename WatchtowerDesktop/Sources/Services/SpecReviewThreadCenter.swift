@@ -248,6 +248,38 @@ final class SpecReviewThreadCenter {
         startPolling()
     }
 
+    /// One try of a question's line; true when it closed the question (its
+    /// session is gone).
+    private func deliverQuestion(_ pending: PendingQuestion) async -> Bool {
+        switch await delivery.deliverSpecReviewQuestion(pending.line, questionID: pending.id,
+                                                        sessionID: pending.sessionID) {
+        case .submitted:
+            undelivered[pending.id] = nil
+            delivered.insert(pending.id)
+        case .typed:
+            // In the session, not sent: the owner presses Return.
+            undelivered[pending.id] = nil
+            delivered.insert(pending.id)
+            tell(pending.thread, Self.typedNotice)
+        case .copied:
+            undelivered[pending.id] = nil
+            delivered.insert(pending.id)
+            tell(pending.thread, Self.copiedNotice)
+        case .unknown:
+            // It may have reached the author: never sent again (P25).
+            undelivered[pending.id] = nil
+            delivered.insert(pending.id)
+            tell(pending.thread, SessionLineDelivery.reviewUnknownNote)
+        case .held, .queued:
+            break
+        case .noSession:
+            undelivered[pending.id] = nil
+            await close(pending.id)
+            return true
+        }
+        return false
+    }
+
     /// One pass: types the questions not typed yet, then sends the
     /// follow-up of each question that closed. Not private: tests drive it.
     func poll() async {
@@ -263,27 +295,7 @@ final class SpecReviewThreadCenter {
                 delivery.forgetSpecReviewQuestion(questionID: pending.id)
                 continue
             }
-            switch await delivery.deliverSpecReviewQuestion(pending.line, questionID: pending.id,
-                                                            sessionID: pending.sessionID) {
-            case .submitted:
-                undelivered[pending.id] = nil
-                delivered.insert(pending.id)
-            case .typed:
-                // In the session, not sent: the owner presses Return.
-                undelivered[pending.id] = nil
-                delivered.insert(pending.id)
-                tell(pending.thread, Self.typedNotice)
-            case .copied:
-                undelivered[pending.id] = nil
-                delivered.insert(pending.id)
-                tell(pending.thread, Self.copiedNotice)
-            case .held, .queued:
-                break
-            case .noSession:
-                undelivered[pending.id] = nil
-                await close(pending.id)
-                closed = true
-            }
+            if await deliverQuestion(pending) { closed = true }
         }
         if closed {
             readNumber = nextRead()
