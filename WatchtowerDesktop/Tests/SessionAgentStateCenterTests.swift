@@ -320,17 +320,14 @@ final class SessionAgentStateCenterTests: XCTestCase {
         XCTAssertEqual(center.statuses, [:])
     }
 
-    /// A closed session changes only through its asks or a finish, so app
-    /// activation, the tab appearing and an answer each read once — with no
-    /// session live and no loop.
     /// #3459: the Workchat feed keeps no end before the first read; a failed read is no read.
     func testHasReadOnlyAfterAReadIsApplied() async throws {
         final class Fails: @unchecked Sendable { var on = true }
         let fails = Fails()
-        let center = makeCenter(read: { _ in
+        let center = makeCenter { _ in
             if fails.on { throw CancellationError() }
             return []
-        })
+        }
         XCTAssertFalse(center.hasRead)
         await center.poll()
         XCTAssertFalse(center.hasRead, "the read failed")
@@ -339,6 +336,9 @@ final class SessionAgentStateCenterTests: XCTestCase {
         XCTAssertTrue(center.hasRead)
     }
 
+    /// A closed session changes only through its asks or a finish, so app
+    /// activation, the tab appearing and an answer each read once — with no
+    /// session live and no loop.
     func testActivationAndTheTabAppearingReadWithNoLiveSession() async throws {
         let center = makeCenter()
         center.start()
