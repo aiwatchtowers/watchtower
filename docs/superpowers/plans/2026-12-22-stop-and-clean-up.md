@@ -329,7 +329,7 @@ var holdersSleep: @Sendable (Duration) async -> Void // seam
 - [ ] **Step 1:** Amend PROJ-18 with the spec's "Contract and docs" wording and `ask #2922`, `ask #2928`, and list every new `TestProj18_*` name among its guards. Nothing else in the entry changes.
 - [ ] **Step 2:** The feature note gets the two flags, the owner table, the refusal codes, the live-session rule and the limits; its summary in `README.md` gets one sentence.
 - [ ] **Step 3:** The guide tells the owner what the button does, what it never stops and what a leftover is, following `docs/guide/WRITING.md`. The page is at the 8192-byte limit: cut as much as you add, without dropping a fact.
-- [ ] **Step 4:** Run `go test ./docs/guide` and `scripts/leak-check.sh`: PASS. Commit `docs: Stop and Clean Up in the contract, note and guide (#2999)`.
+- [ ] **Step 4:** Run `go test ./docs/guide` and `scripts/leak-check.sh origin/main..HEAD`: PASS. Commit `docs: Stop and Clean Up in the contract, note and guide (#2999)`.
 
 ---
 
