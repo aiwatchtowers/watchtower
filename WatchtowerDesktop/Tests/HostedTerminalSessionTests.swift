@@ -21,6 +21,8 @@ final class FakeSessionHostTransport: SessionHostTransport {
     var forgetDropsListed = false
     /// How many Lists fail with an Error frame before they are answered.
     var failedLists = 0
+    /// Called on each List, before it is answered.
+    var onList: (() -> Void)?
     /// The protocol version the host answers a Hello with.
     var helloVersion = SessionHostHello.protocolVersion
     /// Answers as a v1 host does: a hello of any other version is refused
@@ -42,6 +44,7 @@ final class FakeSessionHostTransport: SessionHostTransport {
 
     func send(_ frame: SessionHostFrame) {
         sent.append(frame)
+        if frame.type == .list { onList?() }
         let count = sent(frame.type).count
         let woken = sendWaiters.filter { $0.type == frame.type && $0.count <= count }
         sendWaiters.removeAll { $0.type == frame.type && $0.count <= count }

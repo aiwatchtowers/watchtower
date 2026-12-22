@@ -36,6 +36,30 @@ final class TerminalSessionQueriesTests: XCTestCase {
         }
     }
 
+    /// #3471: a row Go's start is still placing reads as starting while its
+    /// `starting_at` is set and younger than `startingStale`; an older mark
+    /// is a start that died (it no longer holds the row), a cleared one an
+    /// ended start, a missing row never starting.
+    func testIsGoStartingFollowsTheMarkAndItsAge() throws {
+        let queue = try TestDatabase.create()
+        let now = Date(timeIntervalSince1970: 1_760_000_000) // 2025-10-09T08:53:20Z
+        try queue.write { db in
+            let project = try TestDatabase.insertWorkbench(db)
+            let row = try TerminalSessionQueries.create(db, claude(project))
+            func mark(_ value: String?) throws {
+                try db.execute(sql: "UPDATE terminal_sessions SET starting_at = ? WHERE id = ?", arguments: [value, row.id])
+            }
+            XCTAssertFalse(try TerminalSessionQueries.isGoStarting(db, id: row.id, now: now), "no mark")
+            try mark("2025-10-09T08:53:00Z")
+            XCTAssertTrue(try TerminalSessionQueries.isGoStarting(db, id: row.id, now: now), "a fresh start")
+            try mark("2025-10-09T08:48:00Z")
+            XCTAssertFalse(try TerminalSessionQueries.isGoStarting(db, id: row.id, now: now), "older than 5 min: dead")
+            try mark(nil)
+            XCTAssertFalse(try TerminalSessionQueries.isGoStarting(db, id: row.id, now: now), "ended")
+            XCTAssertFalse(try TerminalSessionQueries.isGoStarting(db, id: row.id + 99, now: now), "missing row")
+        }
+    }
+
     func testInsertClaudeWithoutIDIsRejected() throws {
         let queue = try TestDatabase.create()
         try queue.write { db in

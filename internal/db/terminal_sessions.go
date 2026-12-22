@@ -1123,6 +1123,10 @@ type NewTerminalSession struct {
 	// (00209); ParentSessionID the session starting it as a sub-session.
 	WorkbenchFolderID int64
 	ParentSessionID   int64
+	// StartingAt marks the row Starting… across processes (starting_at,
+	// 00253, #3471): Go's start writes it with the row and clears it when
+	// its finish ends. Zero = not starting.
+	StartingAt time.Time
 }
 
 // CreateTerminalSession inserts a new session row with the same columns as
@@ -1149,11 +1153,11 @@ type contextExecer interface {
 func createTerminalSession(ctx context.Context, q contextExecer, n NewTerminalSession) (int64, error) {
 	res, err := q.ExecContext(ctx, `INSERT INTO terminal_sessions
 		(project_id, kind, title, target_id, folder_path, claude_session_id,
-		 worktree_branch, worktree_base, automation_run_id, workbench_folder_id, parent_session_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 worktree_branch, worktree_base, automation_run_id, workbench_folder_id, parent_session_id, starting_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sessionNullID(n.WorkbenchID), n.Kind, n.Title, sessionNullID(n.TargetID), n.FolderPath, sessionNullText(n.ClaudeSessionID),
 		sessionNullText(n.WorktreeBranch), sessionNullText(n.WorktreeBase), sessionNullID(n.AutomationRunID),
-		sessionNullID(n.WorkbenchFolderID), sessionNullID(n.ParentSessionID))
+		sessionNullID(n.WorkbenchFolderID), sessionNullID(n.ParentSessionID), startingStamp(n.StartingAt))
 	if err != nil {
 		return 0, fmt.Errorf("creating terminal session: %w", err)
 	}
@@ -1232,12 +1236,13 @@ func (db *DB) setLaunchError(ctx context.Context, id int64, reason string, at ti
 		reason = string(r[:launchErrorRunes])
 	}
 	stamp := AgentStateStamp(at)
+	// A failed launch also ends a start's Starting… (starting_at, #3471).
 	query := `UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = ?,
-		agent_failed_at = ?, agent_error = ?, finished_at = NULL
+		agent_failed_at = ?, agent_error = ?, finished_at = NULL, starting_at = NULL
 		WHERE id = ?`
 	if keepFinished {
 		query = `UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = ?,
-		agent_failed_at = ?, agent_error = ?
+		agent_failed_at = ?, agent_error = ?, starting_at = NULL
 		WHERE id = ?`
 	}
 	res, err := db.ExecContext(ctx, query, stamp, stamp, reason, id)
@@ -1248,6 +1253,49 @@ func (db *DB) setLaunchError(ctx context.Context, id int64, reason string, at ti
 		return fmt.Errorf("recording the launch error of terminal session %d: %w", id, err)
 	} else if n == 0 {
 		return ErrTerminalSessionNotFound
+	}
+	return nil
+}
+
+// TerminalSessionStartingStale is how old a row's starting_at may be and
+// still count (#3471): past it the start that wrote it died (killed, a
+// crash, a reboot) without clearing it, and the row opens as any other.
+// Longer than any start's finish (cmd's finishBudget is 3 minutes). The
+// Desktop's twin is GoSessionStartContract.startingStale.
+const TerminalSessionStartingStale = 5 * time.Minute
+
+// startingStampLayout is starting_at's format: UTC to the second, so the
+// text compares in time order.
+const startingStampLayout = "2006-01-02T15:04:05Z"
+
+func startingStamp(at time.Time) any {
+	if at.IsZero() {
+		return nil
+	}
+	return at.UTC().Format(startingStampLayout)
+}
+
+// TerminalSessionStarting reports whether row id is still in a start's
+// Starting… at now: its starting_at is set and not older than
+// TerminalSessionStartingStale. A row that is gone is not starting.
+func TerminalSessionStarting(ctx context.Context, q Querier, id int64, now time.Time) (bool, error) {
+	var starting bool
+	err := q.QueryRowContext(ctx, `SELECT starting_at IS NOT NULL AND starting_at > ? FROM terminal_sessions WHERE id = ?`,
+		now.Add(-TerminalSessionStartingStale).UTC().Format(startingStampLayout), id).Scan(&starting)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading whether terminal session %d is starting: %w", id, err)
+	}
+	return starting, nil
+}
+
+// ClearTerminalSessionStarting ends row id's Starting… (starting_at NULL):
+// its start ended, launched or not. A row that is gone is no error.
+func (db *DB) ClearTerminalSessionStarting(ctx context.Context, id int64) error {
+	if _, err := db.ExecContext(ctx, `UPDATE terminal_sessions SET starting_at = NULL WHERE id = ? AND starting_at IS NOT NULL`, id); err != nil {
+		return fmt.Errorf("ending the start of terminal session %d: %w", id, err)
 	}
 	return nil
 }

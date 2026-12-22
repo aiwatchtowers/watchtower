@@ -17,6 +17,7 @@ import (
 
 	"watchtower/internal/agentbus"
 	"watchtower/internal/agentkind"
+	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionhost"
@@ -43,6 +44,7 @@ func TestDesktopContractFixture(t *testing.T) {
 			Code  int    `json:"code"`
 			Error string `json:"error"`
 		} `json:"agent_not_found_exit"`
+		StartingStaleSeconds int `json:"starting_stale_seconds"`
 	}
 	require.NoError(t, json.Unmarshal(b, &f))
 	require.NotEmpty(t, f.Lock)
@@ -58,6 +60,7 @@ func TestDesktopContractFixture(t *testing.T) {
 	assert.Equal(t, f.SetupNotRunPrefix, SetupNotRunPrefix)
 	assert.Equal(t, f.Exit.Code, AgentNotFoundExit)
 	assert.Equal(t, f.Exit.Error, AgentNotFoundClass)
+	assert.Equal(t, time.Duration(f.StartingStaleSeconds)*time.Second, db.TerminalSessionStartingStale)
 }
 
 func (w *world) notice(id int64) string {

@@ -810,12 +810,23 @@ extension WorkbenchesViewModel {
         // shown): no launch, so no new generation that would refuse the
         // retry's reclaim (#2965). Decided before the write.
         let focusOnly = terminalCenter?.states[session.id] == .running
+        // A row another process's Go start is still placing (Starting…,
+        // `starting_at`, #3471 — an agent's start_session, the phone, an
+        // automation) is that start's to launch, with its brief, in its
+        // worktree: read in the same write as the touch, so the row is
+        // never touched or launched here, only attached to once it runs.
+        let now = self.now()
+        var goStarting = false
         do {
             opened = try await dbPool.write { db in
                 guard let current = try TerminalSessionQueries.fetch(db, id: session.id) else {
                     throw TerminalSessionQueryError.notFound(session.id)
                 }
                 if !owned, try TerminalSessionQueries.deleteRequestMark(db, id: session.id).mark != nil { return nil }
+                if !focusOnly, try TerminalSessionQueries.isGoStarting(db, id: session.id, now: now) {
+                    goStarting = true
+                    return current
+                }
                 try TerminalSessionQueries.touch(db, id: session.id, launch: !focusOnly)
                 return try TerminalSessionQueries.fetch(db, id: session.id) ?? current
             }
@@ -831,6 +842,9 @@ extension WorkbenchesViewModel {
             )
         }
         guard let row = opened else { throw TargetStartError.closingElsewhere }
+        if goStarting {
+            return try await reopenGoStarting(row, placement: placement, ticket: ticket, checkLaunch: checkLaunch)
+        }
         resumeFailed.remove(row.id)
         let refusal = await activate(row, fresh: false, prompt: nil, placement: placement, ticket: ticket)
         if checkLaunch {
@@ -839,6 +853,19 @@ extension WorkbenchesViewModel {
             try launchCheck(row)
         }
         return row
+    }
+
+    /// `reopen` of a row another process's Go start is still placing: it
+    /// attaches to that start's run (`attachToGoStart`); a start that ended
+    /// with no run and no failure (#3471) leaves the row to open as any
+    /// other, its Starting… now read as over.
+    private func reopenGoStarting(
+        _ row: TerminalSession, placement: Placement, ticket: Int?, checkLaunch: Bool
+    ) async throws -> TerminalSession {
+        if let attached = try await attachToGoStart(row, placement: placement, ticket: ticket, checkLaunch: checkLaunch) {
+            return attached
+        }
+        return try await reopen(row, placement: placement, ticket: ticket, checkLaunch: checkLaunch)
     }
 
     /// "Start fresh" after a failed resume: a new agent session under the
@@ -1532,77 +1559,6 @@ extension WorkbenchesViewModel {
         }
     }
 
-    /// The pane of a Go start: attached to Go's run (or, with the host gone
-    /// meanwhile, adopted by the reattach once it is back), or Go's failure
-    /// line. A row deleted just as it attached is stopped and thrown.
-    private func showGoOutcome(_ outcome: GoLaunchOutcome, row: TerminalSession, agent: AgentKind, focus: Bool) async throws {
-        switch outcome {
-        case let .launched(info):
-            if let center = terminalCenter, center.sessionHost != nil {
-                center.adopt(row, info: info)
-            } else {
-                await reattachHostedSessions()
-            }
-            if await wasDeleted(row.id) {
-                await stopDeletedStart(row.id, run: info)
-                throw TargetStartError.failed(Self.deletedBeforeStart(row.id))
-            }
-            if focus { terminalCenter?.focus(row.id) }
-        case let .failed(reason):
-            terminalCenter?.refuseLaunch(row, reason: Self.goStartPaneLine(reason, agent: agent))
-        case .deleted:
-            break
-        }
-    }
-
-    /// Where Go's start of row `id` stands: its run in the session host (this
-    /// workspace's scope; the newest when the host holds several), the
-    /// failure Go recorded on the row, or the row deleted — gone, or in the
-    /// Undo batch, then with the run Go launched for it meanwhile. Asked
-    /// every `wait.poll` until `wait.deadline` of wall-clock time; past that
-    /// it failed. With no session host yet it keeps asking the row and waits
-    /// for one. A list or row read that fails is asked again on the next poll.
-    private func awaitGoLaunch(_ id: Int64, wait: GoSessionStartWait) async -> GoLaunchOutcome {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: wait.deadline)
-        repeat {
-            let pendingDelete = pendingDeletes.ids.contains(id)
-            if let host = terminalCenter?.sessionHost, let listed = try? await host.list() {
-                let scope = terminalCenter?.sessionHostScope ?? ""
-                if let info = listed.filter({ $0.row == id && ($0.scope.isEmpty || $0.scope == scope) })
-                    .max(by: { $0.startedAtMs < $1.startedAtMs }) {
-                    return pendingDelete ? .deleted(run: info) : .launched(info)
-                }
-            }
-            do {
-                guard let state = try await dbPool.read({ try TerminalSessionQueries.goStartRow($0, id: id) }) else {
-                    return .deleted(run: nil)
-                }
-                if let failure = state.failure { return pendingDelete ? .deleted(run: nil) : .failed(failure) }
-            } catch {
-                NSLog("WorkbenchesViewModel: session %lld's start could not be read: %@", id, error.localizedDescription)
-            }
-            await wait.sleep(wait.poll)
-        } while clock.now < deadline
-        return pendingDeletes.ids.contains(id) ? .deleted(run: nil) : .failed(GoSessionStartWait.timedOutReason)
-    }
-
-    /// A row deleted while it was Starting…: the run Go launched for it is
-    /// stopped (the host's Stop, no worktree cleanup) and the pane closed.
-    /// With no run seen it is stopped anyway (idempotent): Go may have
-    /// launched it after the last host read (Go's finish also stops a run
-    /// whose row is gone right after its launch).
-    private func stopDeletedStart(_ id: Int64, run: SessionHostSessionInfo?) async {
-        await terminalCenter?.close(sessionID: id)
-        guard run?.exited != true, let cli else { return }
-        do {
-            try await cli.sessionStop(sessionID: id)
-        } catch {
-            NSLog("WorkbenchesViewModel: the run of deleted session %lld could not be stopped: %@",
-                  id, error.localizedDescription)
-        }
-    }
-
     /// A row Go could not move into the worktree it made: as on the Swift
     /// path, the failure (naming the kept worktree) is reported, the
     /// never-run row deleted and dropped from the layout.
@@ -1621,30 +1577,6 @@ extension WorkbenchesViewModel {
         return .failed(message)
     }
 
-    /// `launchCheck` for a Go start: a missing agent — Go's reason, or a run
-    /// that exited 127 at once — is `agentNotFound`.
-    private func goLaunchCheck(_ row: TerminalSession, outcome: GoLaunchOutcome, agent: AgentKind) throws {
-        switch outcome {
-        case let .failed(reason) where reason == GoSessionStartContract.agentNotFoundReason(agent.rawValue):
-            throw TargetStartError.agentNotFound(agent)
-        case let .launched(info) where info.exited && info.code == 127:
-            throw TargetStartError.agentNotFound(agent)
-        default:
-            try launchCheck(row)
-        }
-    }
-
-    /// The pane line of a start Go could not finish: a missing agent as the
-    /// Swift launch shows it (`TerminalLaunch.exitMessage`), else Go's reason
-    /// after the app's prefix, as the host-down line is.
-    static func goStartPaneLine(_ reason: String, agent: AgentKind) -> String {
-        if reason == GoSessionStartContract.agentNotFoundReason(agent.rawValue) {
-            return TerminalLaunch.exitMessage(code: 127, agent: agent)
-        }
-        let reason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
-        return "[Watchtower] " + (reason.isEmpty ? GoSessionStartWait.noReason : reason)
-    }
-
     /// The CLI's own sentence for a refused start (its stderr), else the
     /// error's description.
     private static func cliReason(_ error: Error) -> String {
@@ -1658,13 +1590,13 @@ extension WorkbenchesViewModel {
     /// Whether the owner deleted the new row while its start placed it: it
     /// waits in the Undo batch, or the batch already committed. A failed
     /// read is not a delete.
-    private func wasDeleted(_ id: Int64) async -> Bool {
+    func wasDeleted(_ id: Int64) async -> Bool {
         if pendingDeletes.ids.contains(id) { return true }
         let exists = try? await dbPool.read { try TerminalSessionQueries.fetch($0, id: id) != nil }
         return exists == false
     }
 
-    private static func deletedBeforeStart(_ id: Int64) -> String { "Session #\(id) was deleted before it started." }
+    static func deletedBeforeStart(_ id: Int64) -> String { "Session #\(id) was deleted before it started." }
 
     /// Writes the new row; a failure is reported and thrown.
     private func insertSession(_ new: TerminalSessionQueries.NewSession, ticket: Int?) async throws -> TerminalSession {
@@ -1682,7 +1614,7 @@ extension WorkbenchesViewModel {
     /// the caller's failure, thrown, never a success. It is only logged: a
     /// background session has no pane to show it, and an on-screen one
     /// shows `.unavailable` in its pane already.
-    private func launchCheck(_ row: TerminalSession) throws {
+    func launchCheck(_ row: TerminalSession) throws {
         guard let failure = launchFailure(row) else { return }
         NSLog("WorkbenchesViewModel: session %lld did not launch: %@", row.id, failure)
         if let agent = terminalCenter?.missingAgent[row.id] { throw TargetStartError.agentNotFound(agent) }
@@ -1802,7 +1734,7 @@ extension WorkbenchesViewModel {
     /// Places `row` in its own project's layout when its switch is still
     /// the latest; a fresh row opens in its terminal either way. Safe to
     /// repeat: a start places its row at once and again after the launch.
-    private func placeInLayout(_ row: TerminalSession, fresh: Bool, placement: Placement, ticket: Int?) {
+    func placeInLayout(_ row: TerminalSession, fresh: Bool, placement: Placement, ticket: Int?) {
         guard let projectID = row.projectID else { return }
         let isLatest = ticket.map { isLatestSwitch($0, projectID: projectID) } ?? false
         var updated = layout(projectID: projectID)

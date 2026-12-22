@@ -462,6 +462,7 @@ func Start(ctx context.Context, d Deps, r handlers.StartRequest) (handlers.Start
 		return res, err
 	}
 	defer done()
+	defer st.endStarting(ctx)
 	if err := st.finish(ctx); err != nil {
 		tellParentOfFailedStart(ctx, d, st.id, err)
 		return handlers.StartResult{SessionID: st.id, State: StateFailed}, err
@@ -516,6 +517,10 @@ func Finish(ctx context.Context, d Deps, sessionID int64, place, brief string, p
 	defer func() {
 		tellParentOfFailedStart(ctx, d, sessionID, err)
 	}()
+	// However it ends, this start leaves the row's Starting… (#3471): any
+	// other launcher may open it from then on. A finish that dies before
+	// this runs leaves starting_at to go stale.
+	defer (&newStart{d: d, id: sessionID}).endStarting(ctx)
 	choice, err := parseChoice(place)
 	if err != nil {
 		return err
@@ -826,6 +831,10 @@ func (s *newStart) insert(ctx context.Context) error {
 		n.Title = s.title
 	}
 	n.AutomationRunID = s.automationRun
+	// Starting… across processes (#3471): until finish ends, no other
+	// launcher (the Desktop's open, a reopen, a wake) launches the row
+	// without its brief in the folder it is about to leave.
+	n.StartingAt = s.d.now()
 	if a, ok := sessionagent.For(s.agent); ok && a.Caps().AppSessionID {
 		s.claudeID = NewSessionID()
 		n.ClaudeSessionID = s.claudeID
@@ -851,6 +860,16 @@ func (s *newStart) insert(ctx context.Context) error {
 	s.id = id
 	setStarting(id, &startingRow{workbench: s.wb.id, benchFolder: s.wb.bench.ID, folder: s.wb.folder})
 	return nil
+}
+
+// endStarting ends the row's Starting… (starting_at, #3471) once its start
+// is over: launched (the host holds the run, so a launcher that reads the
+// row after this finds it there) or failed. Written past a cancelled ctx;
+// a failed write is logged and left to go stale.
+func (s *newStart) endStarting(ctx context.Context) {
+	if err := s.d.DB.ClearTerminalSessionStarting(context.WithoutCancel(ctx), s.id); err != nil {
+		log.Printf("sessionstart: session %d: its Starting… could not be ended (%s)", s.id, errClass(err))
+	}
 }
 
 // recheck is insert's in-transaction check of the folder and the parent.
@@ -1499,6 +1518,20 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 	var unlockOnce sync.Once
 	release := func() { unlockOnce.Do(unlock) }
 	defer release()
+	// A row a start is still placing (Starting…, #3471) is launched by that
+	// start, in its place and with its brief, never from here. Read before
+	// the host: the start ends Starting… only once the host holds its run,
+	// so a row read as not starting has that run listed below.
+	starting, err := db.TerminalSessionStarting(ctx, d.DB, r.id, d.now())
+	if err != nil {
+		return handlers.StartResult{}, err //nolint:wrapcheck // names the row
+	}
+	if starting {
+		if d.wake != nil {
+			return handlers.StartResult{}, ErrWakeStarting
+		}
+		return handlers.StartResult{SessionID: r.id, State: StateStarting}, nil
+	}
 	c, done, err := d.lease(ctx)
 	if err != nil {
 		return handlers.StartResult{}, err
