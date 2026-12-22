@@ -121,6 +121,15 @@ final class RelayAccountDeletion {
         await run { await self.wipeAfterDeleted() }
     }
 
+    /// The wipe ran here and no later account paid (`accountDeletedKey`): a lapse move reads "your Relay account was
+    /// deleted" (D4).
+    var accountDeleted: Bool { defaults.bool(forKey: Self.accountDeletedKey) }
+
+    /// The confirmation's Macs (D2), by name: the ones on the relay alone are unlinked, the ones with iCloud stay.
+    func confirmationMacs() -> (unlinked: [String], onICloud: [String]) {
+        (towers.relayOnlyMacs().map(\.name), towers.iCloudMacs())
+    }
+
     /// The card was seen and left, or Buy or Restore was pressed.
     func dismissDeleted() {
         defaults.removeObject(forKey: Self.untoldKey)

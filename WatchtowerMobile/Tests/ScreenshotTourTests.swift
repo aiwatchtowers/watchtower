@@ -996,7 +996,7 @@ final class ScreenshotTourTests: XCTestCase {
     // MARK: - Relay client Phase 4 (mockup section 8, S01 upward)
 
     /// A link flow whose Macs are `links` (the fake host's), for Settings → Macs.
-    private func macsLinking(_ links: [LinkRecord], now: Date) throws -> LinkingViewModel {
+    func macsLinking(_ links: [LinkRecord], now: Date) throws -> LinkingViewModel {
         let clock = FakeLinkClock(now: now)
         let host = FakeLinkHost(log: LinkEventLog())
         for link in links {
@@ -1089,6 +1089,7 @@ final class ScreenshotTourTests: XCTestCase {
         )
         env.relayAccount = neverStarted // the frames after S07 run over the never-started center again
 
+        rows += try await captureDeletion(host: host, origin: origin, at: at, now: now)
         rows += try await captureDiagnostics(host: host)
         rows += try await captureConnection(host: host, origin: origin, now: now) { macLink($0, $1, relay: $2) }
         rows += try await captureSubscription(host: host)

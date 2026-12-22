@@ -267,6 +267,7 @@ final class AppRoot {
             return await StoreKitRelayStore.holdsCurrentEntitlement(productID: productID, now: Date())
         }
         let linkOps = HostedRelayLinkOps(relay: relay) { await entitlementRead() }
+        env.relayEntitlement = { await entitlementRead() }
         let root = AppRoot(
             env: env,
             registry: registry,

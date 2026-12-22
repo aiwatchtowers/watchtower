@@ -144,4 +144,169 @@ final class RelayCardModelTests: XCTestCase {
         let shown = HubListModel.items(rows: [row], sessions: [:], showsTransport: true, activeHubID: nil, now: Date())
         XCTAssertEqual(shown.first?.transportLine?.hasPrefix("iCloud · switched by this iPhone"), true)
     }
+
+    // MARK: - Delete Relay Account (#3349, spec §4.1, mockup D1–D8)
+
+    private static let everyPhase: [RelayAccountCenter.Phase] = [
+        .checking, .unknown, .free(ended: false), .free(ended: true), .paying(grace: false, macs: ["a"]),
+        .paying(grace: true, macs: []), .moved
+    ]
+
+    private func deletionCard(
+        _ phase: RelayAccountCenter.Phase,
+        _ deletion: RelayAccountDeletion.State,
+        identity: Bool = true,
+        subscriptionActive: Bool = false,
+        unconfirmed: Bool = false
+    ) throws -> RelayCardModel {
+        try XCTUnwrap(RelayCardModel(
+            availability: try available(), phase: phase, unconfirmedPurchase: unconfirmed, deletion: deletion,
+            hasIdentity: identity, subscriptionActive: subscriptionActive
+        ))
+    }
+
+    private func lineTone(_ model: RelayCardModel) -> PhoneTone? {
+        model.toneUses.first { $0.element == "relay card line" }?.tone
+    }
+
+    /// D1: the red last row, in every phase while the phone holds an identity; with none there is no account and no row.
+    func testTheDeleteRowShowsInEveryPhaseOnlyWithAnIdentity() throws {
+        for phase in Self.everyPhase {
+            for unconfirmed in [false, true] {
+                let model = try deletionCard(phase, .idle, unconfirmed: unconfirmed)
+                XCTAssertEqual(model.deleteRow, RelayCardModel.DeleteRow(title: "Delete Relay Account", busy: false), "\(phase)")
+                XCTAssertTrue(model.toneUses.contains { $0.element == "relay card delete row" && $0.tone == .red }, "\(phase)")
+                XCTAssertNil(try deletionCard(phase, .idle, identity: false, unconfirmed: unconfirmed).deleteRow, "\(phase)")
+                let plain = try card(phase, unconfirmed: unconfirmed)
+                XCTAssertEqual(rows(model), rows(plain), "the row adds to the card and changes nothing else")
+                XCTAssertEqual(model.line, plain.line)
+                XCTAssertEqual(model.action, plain.action)
+                XCTAssertEqual(model.actionTitle, plain.actionTitle)
+            }
+        }
+    }
+
+    /// D3: the row reads Deleting… with a spinner and cannot be pressed; the rows stay the phase's.
+    func testDeletingDisablesTheRow() throws {
+        let model = try deletionCard(.paying(grace: false, macs: ["a"]), .deleting)
+        XCTAssertEqual(rows(model), [["Subscription", "Active"], ["Towers on this subscription", "1 of 3"]])
+        XCTAssertNil(model.line)
+        XCTAssertEqual(model.deleteRow, RelayCardModel.DeleteRow(title: "Deleting…", busy: true))
+        XCTAssertTrue(model.toneUses.contains { $0.element == "relay card delete row" && $0.tone == .secondary })
+    }
+
+    /// D6: no answer; the row is hidden and **Try Again** is the same action.
+    func testWaitingHidesTheRowAndOffersTryAgain() throws {
+        for phase in Self.everyPhase {
+            let model = try deletionCard(phase, .waiting)
+            XCTAssertEqual(model.line, "Your account will be deleted when Relay is reachable.", "\(phase)")
+            XCTAssertEqual(lineTone(model), .secondary, "\(phase)")
+            XCTAssertEqual(model.action, .retryDeletion, "\(phase)")
+            XCTAssertEqual(model.actionTitle, "Try Again", "\(phase)")
+            XCTAssertNil(model.deleteRow, "\(phase)")
+        }
+        XCTAssertEqual(rows(try deletionCard(.paying(grace: false, macs: []), .waiting)), [
+            ["Subscription", "Active"], ["Towers on this subscription", "0 of 3"]
+        ])
+    }
+
+    /// D5: red, the told Macs named, **Try Again**, the row stays.
+    func testRefusedNamesTheUnlinkedMacsAndOffersTryAgain() throws {
+        let table: [([String], String)] = [
+            ([], "Relay didn't confirm the deletion."),
+            (["Home Mac"], "Relay didn't confirm the deletion. Home Mac was unlinked."),
+            (["Home Mac", "Lab Mac"], "Relay didn't confirm the deletion. Home Mac was unlinked. Lab Mac was unlinked.")
+        ]
+        for (unlinked, line) in table {
+            let model = try deletionCard(.paying(grace: false, macs: []), .refused(unlinked: unlinked))
+            XCTAssertEqual(model.line, line)
+            XCTAssertEqual(lineTone(model), .red)
+            XCTAssertEqual(model.action, .retryDeletion)
+            XCTAssertEqual(model.actionTitle, "Try Again")
+            XCTAssertEqual(model.deleteRow, RelayCardModel.DeleteRow(title: "Delete Relay Account", busy: false))
+        }
+    }
+
+    /// D8: the marker could not be saved; nothing was sent.
+    func testNotStartedSaysNothingWasDeletedInRed() throws {
+        let model = try deletionCard(.paying(grace: false, macs: ["a"]), .notStarted)
+        XCTAssertEqual(rows(model), [["Subscription", "Active"], ["Towers on this subscription", "1 of 3"]])
+        XCTAssertEqual(model.line, "Nothing was deleted. Try again.")
+        XCTAssertEqual(lineTone(model), .red)
+        XCTAssertEqual(model.action, .retryDeletion)
+        XCTAssertEqual(model.actionTitle, "Try Again")
+        XCTAssertEqual(model.deleteRow, RelayCardModel.DeleteRow(title: "Delete Relay Account", busy: false))
+    }
+
+    /// D4 and D7: the free phone's card, the result line, and **Manage Subscription** only while StoreKit reports a
+    /// current subscription; without one the card opens the subscription screen as a free phone's does.
+    func testDeletedIsTheFreeCardWithTheResultLine() throws {
+        for phase: RelayAccountCenter.Phase in [.free(ended: false), .checking, .unknown] {
+            let plain = try deletionCard(phase, .deleted(untold: []), identity: false)
+            XCTAssertEqual(rows(plain), [["Relay", "Not subscribed"]], "\(phase)")
+            XCTAssertEqual(plain.line, "Relay account deleted.")
+            XCTAssertEqual(lineTone(plain), .secondary)
+            XCTAssertEqual(plain.action, .openSubscription)
+            XCTAssertNil(plain.actionTitle)
+            XCTAssertEqual(plain.cardAction, .openSubscription)
+            XCTAssertNil(plain.deleteRow)
+
+            let billed = try deletionCard(phase, .deleted(untold: []), identity: false, subscriptionActive: true)
+            XCTAssertEqual(billed.line, "Relay account deleted. Your Apple subscription is still active.")
+            XCTAssertEqual(billed.action, .manageSubscription)
+            XCTAssertEqual(billed.actionTitle, "Manage Subscription")
+            XCTAssertNil(billed.cardAction)
+        }
+        let untold = try deletionCard(.free(ended: false), .deleted(untold: ["Home Mac"]), identity: false, subscriptionActive: true)
+        XCTAssertEqual(
+            untold.line,
+            "Relay account deleted. Home Mac wasn't told — remove this iPhone in Watchtower on that Mac. "
+                + "Your Apple subscription is still active."
+        )
+        let two = try deletionCard(.free(ended: false), .deleted(untold: ["Home Mac", "Lab Mac"]), identity: false)
+        XCTAssertEqual(
+            two.line,
+            "Relay account deleted. Home Mac wasn't told — remove this iPhone in Watchtower on that Mac. "
+                + "Lab Mac wasn't told — remove this iPhone in Watchtower on that Mac."
+        )
+    }
+
+    /// A later Buy or Restore made a new account: its own card, with its own delete row.
+    func testANewAccountAfterADeletionShowsItsOwnCard() throws {
+        let model = try deletionCard(.paying(grace: false, macs: []), .deleted(untold: ["Home Mac"]), identity: true)
+        XCTAssertEqual(rows(model), [["Subscription", "Active"], ["Towers on this subscription", "0 of 3"]])
+        XCTAssertNil(model.line)
+        XCTAssertEqual(model.deleteRow?.title, "Delete Relay Account")
+    }
+
+    /// Buy and Restore wait while a deletion runs or waits for its answer; a Refused gives them back.
+    func testBuyAndRestoreAreDisabledWhileADeletionRunsOrWaits() throws {
+        let blocked: [(RelayAccountDeletion.State, Bool)] = [
+            (.idle, false), (.deleting, true), (.waiting, true), (.notStarted, false), (.refused(unlinked: []), false),
+            (.deleted(untold: []), false)
+        ]
+        for (state, blocks) in blocked {
+            XCTAssertEqual(RelayCardModel.buysBlocked(state), blocks, "\(state)")
+        }
+        XCTAssertFalse(try deletionCard(.moved, .deleting).actionEnabled, "Restore Purchases")
+        XCTAssertFalse(try deletionCard(.free(ended: true), .deleting).actionEnabled, "Subscribe")
+        XCTAssertTrue(try deletionCard(.unknown, .deleting).actionEnabled, "Retry reads the account, it buys nothing")
+        XCTAssertTrue(try deletionCard(.moved, .idle).actionEnabled)
+        XCTAssertTrue(try deletionCard(.moved, .refused(unlinked: [])).actionEnabled)
+        XCTAssertTrue(try deletionCard(.moved, .waiting).actionEnabled, "Try Again")
+
+        func screen(_ blocks: Bool) -> RelaySubscriptionModel {
+            RelaySubscriptionModel(
+                purchase: .ready(RelayProduct(id: "p", displayPrice: "$1")), unconfirmed: nil, phase: .free(ended: false),
+                config: RelayConfig(origin: nil), buysBlocked: blocks
+            )
+        }
+        XCTAssertEqual(screen(false).primary?.action, .subscribe)
+        XCTAssertTrue(screen(false).showsRestore)
+        let waiting = screen(true)
+        XCTAssertEqual(waiting.primary?.title, screen(false).primary?.title, "the button stays, dimmed")
+        XCTAssertNil(waiting.primary?.action, "Subscribe cannot be pressed")
+        XCTAssertFalse(waiting.showsRestore, "Restore Purchases cannot be pressed")
+        XCTAssertEqual(waiting.restoreTone, .secondary)
+    }
 }

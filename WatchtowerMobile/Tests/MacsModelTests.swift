@@ -250,6 +250,43 @@ final class MacsModelTests: XCTestCase {
         }
     }
 
+    /// After this phone deleted its Relay account (#3349, D4) the wipe's lapse move says so, in every phase and over
+    /// "your subscription ended"; a move by a phone is told as before.
+    func testALapseMoveAfterADeletionSaysTheAccountWasDeleted() {
+        let (at, now) = morning
+        let lapse = link(.cloudKit, by: "entitlement_expired", at: at)
+        for ended in [true, false] {
+            XCTAssertEqual(
+                MacsModel.transportLine(
+                    lapse, ownDeviceID: "device-1", inFlight: false, subscriptionEnded: ended, accountDeleted: true, now: now
+                ),
+                "iCloud · your Relay account was deleted, Today 10:42"
+            )
+            XCTAssertEqual(
+                MacsModel.switchedByText(lapse, ownDeviceID: "device-1", subscriptionEnded: ended, accountDeleted: true),
+                "when your Relay account was deleted"
+            )
+        }
+        XCTAssertEqual(
+            MacsModel.transportLine(
+                link(.cloudKit, by: "entitlement_expired"), ownDeviceID: "device-1", inFlight: false, subscriptionEnded: false,
+                accountDeleted: true, now: now
+            ),
+            "iCloud · your Relay account was deleted"
+        )
+        XCTAssertEqual(
+            MacsModel.transportLine(
+                link(.cloudKit, by: "device-1", at: at), ownDeviceID: "device-1", inFlight: false, subscriptionEnded: false,
+                accountDeleted: true, now: now
+            ),
+            "iCloud · switched by this iPhone, Today 10:42"
+        )
+        XCTAssertEqual(
+            MacsModel.transportLine(lapse, ownDeviceID: "device-1", inFlight: false, subscriptionEnded: true, accountDeleted: false, now: now),
+            "iCloud · your subscription ended, Today 10:42"
+        )
+    }
+
     /// The hub writes the phone's device id lower-case (`b.id.String()`); the link keeps `UUID.uuidString`.
     func testThisIPhoneIsTheGrantDeviceIDWhateverItsCase() {
         let (at, now) = morning

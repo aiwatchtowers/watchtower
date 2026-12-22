@@ -105,6 +105,7 @@ enum HubListModel {
         unopened unopenedHubIDs: Set<String> = [],
         showsTransport: Bool = false,
         subscriptionEnded: Bool = false,
+        accountDeleted: Bool = false,
         termHold: RelayTermHold = .none,
         activeHubID: String?,
         now: Date
@@ -132,7 +133,7 @@ enum HubListModel {
                 problem: unopened ? unopenedProblem : session?.lastFetchError,
                 transportLine: showsTransport ? MacsModel.transportLine(
                     row.link, ownDeviceID: row.link.deviceID, inFlight: isSwitching(row.link),
-                    subscriptionEnded: subscriptionEnded, now: now
+                    subscriptionEnded: subscriptionEnded, accountDeleted: accountDeleted, now: now
                 ) : nil,
                 termLine: showsTransport && !removed
                     ? RelayBannerModel.termLine(for: row.link, surface: .macs, now: now, heldPurchase: termHold) : nil,

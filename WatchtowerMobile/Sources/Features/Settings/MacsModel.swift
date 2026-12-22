@@ -172,25 +172,34 @@ enum MacsModel {
 
     /// Who changed the Mac's transport last, inside the Connection footnote's sentence; nil when nobody did. A move
     /// for a lapse (`entitlement_expired`) is told only to a phone whose own subscription ended or moved
-    /// (`subscriptionEnded`): a paying phone, or one that never subscribed, is not told it ended (nil).
-    static func switchedByText(_ link: LinkRecord, ownDeviceID: String?, subscriptionEnded: Bool) -> String? {
+    /// (`subscriptionEnded`): a paying phone, or one that never subscribed, is not told it ended (nil). After this phone
+    /// deleted its Relay account (`accountDeleted`, #3349) the lapse move says so, over the subscription's end.
+    static func switchedByText(
+        _ link: LinkRecord, ownDeviceID: String?, subscriptionEnded: Bool, accountDeleted: Bool = false
+    ) -> String? {
         guard let by = link.switchedBy, !by.isEmpty else { return nil }
-        if by == TransportFollowerPolicy.lapseReason { return subscriptionEnded ? "when your subscription ended" : nil }
+        if by == TransportFollowerPolicy.lapseReason {
+            if accountDeleted { return "when \(RelayAccountDeletionCopy.routeDeleted)" }
+            return subscriptionEnded ? "when your subscription ended" : nil
+        }
         return sameDevice(by, ownDeviceID) ? "by this iPhone" : "by another iPhone"
     }
 
     /// "iCloud" or "Relay", then who switched it last and when ("switched by this iPhone, Today 10:42"); "your
     /// subscription ended" when the hub moved for a lapse and this phone's own subscription ended or moved
     /// (`subscriptionEnded`; a paying phone or one that never subscribed reads the plain name); "Switching…" while an
-    /// upgrade or a request runs. Another phone's device id never shows: only "this iPhone" or "another iPhone".
+    /// upgrade or a request runs; "your Relay account was deleted" for that move after this phone deleted its account
+    /// (`accountDeleted`, D4). Another phone's device id never shows: only "this iPhone" or "another iPhone".
     static func transportLine(
-        _ link: LinkRecord, ownDeviceID: String?, inFlight: Bool, subscriptionEnded: Bool, now: Date
+        _ link: LinkRecord, ownDeviceID: String?, inFlight: Bool, subscriptionEnded: Bool, accountDeleted: Bool = false, now: Date
     ) -> String {
         if inFlight { return "Switching…" }
         let name = link.transport == .relay ? "Relay" : "iCloud"
         guard let by = link.switchedBy, !by.isEmpty else { return name }
         let who: String
-        if by == TransportFollowerPolicy.lapseReason {
+        if by == TransportFollowerPolicy.lapseReason, accountDeleted {
+            who = RelayAccountDeletionCopy.routeDeleted
+        } else if by == TransportFollowerPolicy.lapseReason {
             guard subscriptionEnded else { return name }
             who = "your subscription ended"
         } else {

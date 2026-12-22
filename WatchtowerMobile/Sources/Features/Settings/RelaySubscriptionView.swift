@@ -22,7 +22,8 @@ struct RelaySubscriptionView: View {
         return RelaySubscriptionModel(
             purchase: center.purchase, unconfirmed: center.unconfirmed, phase: center.phase,
             config: .from(bundle: .main), product: center.product, updateRequired: center.updateRequired,
-            entitlementPending: center.pendingEntitlementSince != nil
+            entitlementPending: center.pendingEntitlementSince != nil,
+            buysBlocked: RelayCardModel.buysBlocked(env.relayDeletion?.state ?? .idle)
         )
     }
 
@@ -104,7 +105,9 @@ struct RelaySubscriptionView: View {
     private func press(_ action: RelaySubscriptionModel.Button.Action, model: RelaySubscriptionModel) {
         guard modelOverride == nil else { return }
         switch action {
-        case .subscribe: Task { await center?.buy() }
+        case .subscribe:
+            env.relayDeletion?.dismissDeleted()
+            Task { await center?.buy() }
         case .reloadProduct: Task { await center?.reloadProduct() }
         case .retryAccount: Task { await center?.retryAccount() }
         case .retryConfirm: Task { await center?.retryConfirm() }
@@ -126,6 +129,7 @@ struct RelaySubscriptionView: View {
     @ViewBuilder private func footerLinks(_ model: RelaySubscriptionModel) -> some View {
         Button(RelaySubscriptionModel.restoreTitle) {
             guard modelOverride == nil else { return }
+            env.relayDeletion?.dismissDeleted()
             Task { await center?.restore() }
         }
         .buttonStyle(.plain)

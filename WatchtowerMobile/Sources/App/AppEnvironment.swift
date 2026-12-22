@@ -45,6 +45,9 @@ final class AppEnvironment {
     var relayAccount: RelayAccountCenter?
     /// The relay account's deletion, built with the center (`AppRoot.wireRelayAccount`).
     var relayDeletion: RelayAccountDeletion?
+    /// Whether StoreKit holds a current Relay subscription on this device, read without a sync (`AppRoot.live`); nil on
+    /// the demo and in tests. The Deleted card offers **Manage Subscription** while it does (D4, D7).
+    @ObservationIgnored var relayEntitlement: (@Sendable () async -> Bool)?
     /// The selected tab and the Calendar stack.
     let navigation = AppNavigation()
     /// The ready recaps the owner has opened on this phone.
@@ -158,6 +161,7 @@ final class AppEnvironment {
         let items = HubListModel.items(
             rows: rows, unreadable: unreadable, sessions: sessions, unopened: unopenedHubIDs,
             showsTransport: relayAccount != nil, subscriptionEnded: relayAccount?.phase.subscriptionEnded ?? false,
+            accountDeleted: relayDeletion?.accountDeleted ?? false,
             termHold: relayAccount?.termHold ?? .none, activeHubID: activeHubID, now: now
         )
         return HubListModel.workspace(items, workspaceListing)
