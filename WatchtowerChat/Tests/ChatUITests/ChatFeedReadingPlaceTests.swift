@@ -449,7 +449,11 @@ final class ChatFeedReadingPlaceTests: HostedFeedTestCase {
             settle()
             hit.isInSight = true
             settle()
-            XCTAssertEqual(feed.fromEnd, left, accuracy: 1, "\(name): the return stays where the reader went")
+            if name == "gesture" {
+                XCTAssertEqual(feed.fromEnd, left, accuracy: 1, "gesture: the return stays where the reader took it")
+            } else {
+                XCTAssertEqual(feed.fromEnd, 0, accuracy: 1, "\(name): the return stays at the end")
+            }
         }
     }
 
