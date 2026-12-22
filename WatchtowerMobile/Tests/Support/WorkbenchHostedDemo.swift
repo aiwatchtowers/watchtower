@@ -27,14 +27,13 @@ enum WorkbenchHostedDemo {
         return root
     }
 
-    /// Activates the first element labelled `label` in any window of the scene (a menu draws in its own); whether
-    /// one was there.
+    /// Activates the first element labelled `label` in any window of the scene (a menu draws in its own) that takes
+    /// the activation; whether one did. On iOS 26 a toolbar button is there twice: the bar's own element, which does
+    /// not activate, and the SwiftUI button inside it.
     static func activate(_ label: String) -> Bool {
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
         for window in windows where !window.isHidden {
-            if let element = element(labelled: label, in: window) {
-                return element.accessibilityActivate()
-            }
+            if elements(labelled: label, in: window).contains(where: { $0.accessibilityActivate() }) { return true }
         }
         return false
     }
@@ -45,17 +44,15 @@ enum WorkbenchHostedDemo {
         return windows.filter { !$0.isHidden }.flatMap { HostedStack.accessibilityLabels(in: $0) }
     }
 
-    private static func element(labelled label: String, in root: NSObject) -> NSObject? {
+    /// Every element labelled `label` under `root`, depth first, an element before those inside it.
+    private static func elements(labelled label: String, in root: NSObject) -> [NSObject] {
         var seen = Set<ObjectIdentifier>()
         var visited: [NSObject] = []
-        var found: NSObject?
+        var found: [NSObject] = []
         func walk(_ element: NSObject) {
-            guard found == nil, seen.insert(ObjectIdentifier(element)).inserted else { return }
+            guard seen.insert(ObjectIdentifier(element)).inserted else { return }
             visited.append(element)
-            if element.accessibilityLabel == label {
-                found = element
-                return
-            }
+            if element.accessibilityLabel == label { found.append(element) }
             if let elements = element.accessibilityElements {
                 elements.compactMap { $0 as? NSObject }.forEach(walk)
             } else {
