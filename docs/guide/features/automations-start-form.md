@@ -13,7 +13,7 @@ text: Ask the chat that writes a recipe for a start form; **Run now** then asks 
 area: automations
 level: next
 kind: feature
-since: next
+since: 0.35.1
 -->
 
 A recipe gets a form from an `inputs:` block in its text. You don't write it yourself. Ask the chat that writes the recipe, for example "I need a start form with a project picker and a note", and the assistant adds the fields. A field is a one-line **text**, a multi-line **textarea**, a **select** (a pick from a list), a **toggle** or a **number** with an optional range. A form has up to 10 fields, and a text value is up to 4 KB.
@@ -28,6 +28,17 @@ Runs you don't start by hand (a schedule, a sync event) have no one to fill the 
 On the Mac only one form is open. Start another run while it is open and the open form comes forward with **Finish this form first**. Pressing the leader key does the same. Two runs started with values never merge into one, even if the first is still waiting.
 
 ### The leader key and key sequences
+<!-- learn
+id: automations-leader-key
+title: Start an automation by keys
+text: Set **Keys** on an automation's card, then press **⌥Space** and those keys to run it from any app.
+area: automations
+level: power
+kind: shortcut
+since: 0.35.1
+action: nav:automations
+-->
+
 The leader key, **⌥Space** by default, opens a list of your automations over any app. Press one to three keys that you set on an automation and it starts, as it does from the palette. Each key you press highlights the automations that begin with it. A sequence can be a group: if `d` and `dt` are both bound, `d` alone would be ambiguous, so Watchtower refuses it when you save.
 
 The keys match physical keys, so a Russian layout works the same: the key labeled В is `d`.
