@@ -2,7 +2,7 @@
 
 Mockup: [index.html](index.html) · viewable: https://claude.ai/artifact/CsH3a3MxN5gRF6enkwyizB
 
-![The five states](screen.png)
+![The six states](screen.png)
 
 ## What exists today
 
@@ -14,7 +14,8 @@ A deleted session whose worktree is held by a live process comes back in the fin
 2. **Confirmation.** A sheet lists each process: name, pid, its session (or "Not a Watchtower session") and folder. If nothing runs there any more, the sheet is skipped and the cleanup runs.
 3. **A session that is not finished** is never stopped. It is listed with the reason, and its worktree stays.
 4. **Afterwards.** The stop is SIGTERM with up to 5 seconds to exit, never SIGKILL. Then the usual cleanup runs. A process that did not exit is named on the row.
-5. **The other rows** (added with the spec, after ask #2923). Programs a process started, a worktree that will stay anyway, each other reason not to stop, and the scroll after six rows. The spec also sends a shell SIGHUP instead of SIGTERM.
+5. **The other rows** (added with the spec, after ask #2923). Programs a process started, a worktree that will stay anyway, each other reason not to stop, and the scroll after six rows. The title counts every process that gets a signal. The spec also sends a shell SIGHUP together with SIGTERM.
+6. **Nothing to stop** (added with the spec). The sheet explains why, and its button is off.
 
 ## Not in it
 

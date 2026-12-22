@@ -54,16 +54,22 @@ h1{font-size:22px;margin:0;grid-column:1/-1}h2{font-size:15px;margin:0 0 4px}
 <div class="row"><b>Split the importer</b><p>Not fully cleaned: 1 worktree — zsh (pid 5410) did not stop.</p><div class="acts"><span class="new">Stop and Clean Up…</span><span>Delete Anyway</span><span>Show in Clean Up</span></div></div>
 </div></section>
 <section><h2>5. The other rows of the sheet</h2>
-<p class="note">Added with the spec. Programs a process started are stopped with it. The list scrolls after six rows.</p>
-<div class="sheet"><h3>Stop 3 processes and clean up “Rework the search page”?</h3><p>They run in its worktrees. Uncommitted and unpushed work stays.</p>
+<p class="note">Added with the spec. The title counts each process, the programs too. A process that would be stopped for nothing is not stopped. The list scrolls after six rows.</p>
+<div class="sheet"><h3>Stop 5 processes and clean up “Rework the search page”?</h3><p>They run in its worktrees. Uncommitted and unpushed work stays.</p>
 <div style="max-height:372px;overflow-y:auto">
 <div class="p"><div><b>claude</b><small>Session “Rework the search page”</small><small>and 2 programs it started: node, watchtower</small><small>search-a</small></div><i>pid 6120</i></div>
 <div class="p"><div><b>zsh</b><small>Not a Watchtower session</small><small class="w">Its worktree will stay: unpushed commits</small><small>search-e/web</small></div><i>pid 6188</i></div>
 <div class="p"><div><b>claude</b><small>A deleted Watchtower session</small><small>search-b</small></div><i>pid 6201</i></div>
-<div class="p"><div><b>claude</b><small class="w">Will not stop: it belongs to another Watchtower workspace</small><small>search-b</small></div><i>pid 6240</i></div>
-<div class="p"><div><b>codex</b><small class="w">Will not stop: could not tell whose it is</small><small>search-c</small></div><i>pid 6302</i></div>
-<div class="p"><div><b>python3</b><small class="w">Will not stop: could not see its folder</small><small>unknown folder</small></div><i>pid 6355</i></div>
-<div class="p"><div><b>watchtower</b><small class="w">Will not stop: it is part of Watchtower</small><small>search-c</small></div><i>pid 6371</i></div>
-<div class="p"><div><b>make</b><small class="w">Will not stop: it runs as another user</small><small>search-d</small></div><i>pid 6409</i></div>
+<div class="p"><div><b>claude</b><small class="w">Will not stop: it belongs to another Watchtower workspace</small><small>search-c</small></div><i>pid 6240</i></div>
+<div class="p"><div><b>node</b><small class="w">Will not stop: claude (pid 6240) keeps this worktree</small><small>search-c/web</small></div><i>pid 6255</i></div>
+<div class="p"><div><b>zsh</b><small class="w">Will not stop: could not tell whose it is</small><small>search-d</small></div><i>pid 6302</i></div>
+<div class="p"><div><b>watchtower</b><small class="w">Will not stop: it is part of Watchtower</small><small>search-d</small></div><i>pid 6371</i></div>
+<div class="p"><div><b>make</b><small class="w">Will not stop: it runs as another user</small><small>search-f</small></div><i>pid 6409</i></div>
 </div><div class="btns"><span>Cancel</span><span class="d">Stop and Clean Up</span></div></div></section>
+<section><h2>6. Nothing to stop</h2>
+<p class="note">A process whose folder is hidden may work in any worktree, so all of them stay. The button is off.</p>
+<div class="sheet"><h3>Nothing to stop for “Tidy the changelog”</h3><p>Its worktrees stay while these processes run.</p>
+<div class="p"><div><b>python3</b><small class="w">Will not stop: could not see its folder</small><small>unknown folder</small></div><i>pid 6355</i></div>
+<div class="p"><div><b>node</b><small class="w">Will not stop: python3 (pid 6355) keeps this worktree</small><small>changelog</small></div><i>pid 6380</i></div>
+<div class="btns"><span>Cancel</span><span class="d" style="opacity:.4">Stop and Clean Up</span></div></div></section>
 </main></body></html>

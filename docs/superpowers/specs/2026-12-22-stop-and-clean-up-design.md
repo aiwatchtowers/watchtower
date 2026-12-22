@@ -20,21 +20,21 @@ Not in scope: the Clean Up screen, the iPhone, SIGKILL, unticking single process
 |---|---|
 | The button exists and works after a confirmation; this amends PROJ-18 | ask #2922 |
 | SIGTERM, at most 5 s of waiting, never SIGKILL; then the cleanup runs again by itself | ask #2922 |
-| **A shell gets SIGHUP instead of SIGTERM** (goes beyond ask #2922, needs this review's approval) | own choice, see "Which signal" |
+| **A shell gets SIGHUP together with SIGTERM** (goes beyond ask #2922, needs this review's approval) | own choice, see "Which signal" |
 | The process id and start time are checked again right before the signal | proposed in the text of ask #2922; the code already does it |
 | A process of an unfinished session is not stopped; the session is named | ask #2922 |
 | Uncommitted and unpushed work is never removed; automatic cleanup never stops these processes | ask #2922 |
 | Button place, sheet, wording, "Will not stop" rows, no sheet when nothing runs | ask #2923 |
 | A process is matched to its session through the session hosts, then its environment | own choice, see "Whose process it is" |
 | Programs a listed process started are shown on its row and stopped with it; they cannot be unticked | own choice, see "Rows" |
-| Nothing is stopped in a worktree where an unfinished session works | own choice: the worktree would stay anyway |
+| Nothing is stopped in a worktree that a process or session we may not stop keeps | own choice: the stop would gain nothing |
 | A process whose owner cannot be read or proved is not stopped; the owner ends it by hand | own choice: fail closed |
 | Agents cannot list or stop processes with this command | own choice, see "The command" |
 | A confirmation is used once and does not survive a restart of the app | own choice, see "Failures" |
 
 ## Approaches considered
 
-- **Go lists and stops, inside the cleanup command — picked.** The scan, the re-check, the SIGTERM and the lock are already there, and only one place decides what may be signalled.
+- **Go lists and stops, inside the cleanup command — picked.** The scan, the re-check, the signal and the lock are already there, and only one place decides what may be signalled.
 - Swift sends the signals: a second scanner and a second set of safety rules. Rejected.
 - Let the session host end its runs: it does not know a process that outlived its host, and its stop ends in SIGKILL. Rejected for the stop; the hosts are still asked whose a process is.
 
@@ -53,7 +53,7 @@ The catches after W5 (unpushed commits, a git operation, a nested repository, ig
 The number of a session is unique only inside one workspace, so a number alone proves nothing. Two sources are used, in this order:
 
 1. **The session hosts.** The current host and the earlier ones (`LegacySockets`) list their live runs with pid, row and `Scope` (the workspace). A process that is such a run, or descends from one, belongs to that row of that workspace.
-2. **The environment.** Otherwise `WATCHTOWER_TERMINAL_SESSION_ID` is read from the process (`sysctl kern.procargs2`). macOS returns no environment for its own binaries (`/bin/zsh`), so a process without the variable takes the one of its nearest ancestor that has it. The number is believed only when that row exists here and belongs to the session's workbench.
+2. **The environment.** Otherwise `WATCHTOWER_TERMINAL_SESSION_ID` is read from the process (`sysctl kern.procargs2`). macOS returns no environment for its own binaries (`/bin/zsh`), so such a process counts as **hidden**, not as one without the variable. The walk goes from the process up through its ancestors to the first one that is not hidden, and that one decides: it has the variable or it does not. If the walk reaches pid 1 with every process on it hidden, nothing is proved. This is the case of a `/bin/zsh` that lost its parent. The number is believed only when that row exists here and belongs to the session's workbench.
 
 A new optional `Deps.SessionOf` holds both reads (nil = the real ones).
 
@@ -64,33 +64,33 @@ A new optional `Deps.SessionOf` holds both reads (nil = the real ones).
 | A host run of this workspace whose row is gone | A deleted Watchtower session | yes |
 | A host run of another workspace | Will not stop: it belongs to another Watchtower workspace | no |
 | Only the environment names it, and no such row is in this workbench | Will not stop: could not tell whose it is | no |
-| No variable up to pid 1, or up to an ancestor of another user | Not a Watchtower session | yes |
-| The read failed for the process or an ancestor of the same user | Will not stop: could not tell whose it is | no |
+| The deciding process has no variable, or the walk meets an ancestor of another user (`login` in a terminal app) | Not a Watchtower session | yes |
+| Every process up to pid 1 is hidden, or a read failed on the way | Will not stop: could not tell whose it is | no |
 
 These are never stopped either, whatever the session:
 
 - a process of another user: "Will not stop: it runs as another user";
 - a process whose folder the scan cannot see: "Will not stop: could not see its folder";
 - Watchtower itself (an executable in a `Watchtower*.app`, a `watchtower` binary that no stoppable holder started) and every ancestor of the cleanup command: "Will not stop: it is part of Watchtower";
-- every holder of a worktree an unfinished session works in (W6's rule for `!Finished` and not delete-requested). Stopping it would gain nothing, because W6 keeps the worktree.
+- every other holder of a worktree that will be kept by something this command may not stop: a refused holder ("Will not stop: claude (pid 5377) keeps this worktree") or an unfinished session that works in it (W6's rule for `!Finished` and not delete-requested; "Will not stop: session “T” keeps this worktree"). Stopping it would gain nothing. A process whose folder cannot be seen holds every worktree of the plan, so then nothing is stoppable and the button is off.
 
-**Limits.** For a process no host knows, the environment is its own claim: a program that clears or forges the variable is shown wrongly. Two workspaces with a workbench on the same folder and the same session number cannot be told apart that way either. The owner still sees the name, pid and folder before confirming.
+**Limits.** For a process no host knows, the environment is the claim of the process or its ancestor: a program that clears or forges the variable is shown wrongly. Two workspaces with a workbench on the same folder and the same session number cannot be told apart that way either. The owner still sees the name, pid and folder before confirming.
 
 ### Rows
 
 One row per topmost holder. A holder started by another listed holder joins that row when both are stoppable and belong to the same session ("and 2 programs it started: node, watchtower"); otherwise it has a row of its own. This covers an agent's MCP servers. Confirming a row confirms its programs too, and each has its own key.
 
-A program the holder started that works outside the worktree is named on the row as well, because it may end with its parent. It gets no key and no signal. If any descendant belongs to an unfinished session, the row is refused as `session_unfinished`.
+A program the holder started that works outside the worktree is named on the row as well, because it may end with its parent. It gets no key and no signal, and the title does not count it. If any descendant belongs to an unfinished session, the row is refused as `session_unfinished`.
 
 ### Which signal
 
-Interactive zsh and bash ignore SIGTERM and exit on SIGHUP (checked on macOS with both). With SIGTERM alone, a shell left in a worktree would answer "did not stop" every time. So a holder whose executable is a shell (`sh`, `bash`, `zsh`, `fish`, `dash`, `ksh`, `tcsh`) gets SIGHUP, the signal of a closed terminal window and the session host's own first step. Every other holder gets SIGTERM. Neither forces an exit, and nothing gets a second, stronger signal.
+Interactive zsh and bash ignore SIGTERM and exit on SIGHUP; a shell script under `nohup` is the other way round. Sent one after the other, SIGTERM and SIGHUP end both kinds (all four cases checked on macOS). So a holder whose executable is a shell (`sh`, `bash`, `zsh`, `fish`, `dash`, `ksh`, `tcsh`) gets SIGTERM and SIGHUP at once, as systemd does with `SendSIGHUP`. Every other holder gets SIGTERM only. Nothing gets SIGKILL.
 
 ### The command
 
 Both forms belong to `watchtower workbench cleanup --session N`:
 
-- `--processes --json` — read-only, on the read-only database handle, signals nothing. Prints `{"processes":[{"key","pid","name","worktree","folder","worktree_stays","session_id","session_title","finished_at","stoppable","refusal","programs":[{"key","pid","name"}]}]}`. A program outside the worktree has an empty `key`; `worktree_stays` is a reason code of today or empty. `refusal` is a code: `session_unfinished`, `unknown_owner`, `other_workspace`, `other_user`, `unknown_folder`, `watchtower`.
+- `--processes --json` — read-only, on the read-only database handle, signals nothing. Prints `{"processes":[{"key","pid","name","worktree","folder","worktree_stays","session_id","session_title","finished_at","stoppable","refusal","programs":[{"key","pid","name"}]}]}`. A program outside the worktree has an empty `key`; `worktree_stays` is a reason code of today or empty. `refusal` is a code: `session_unfinished`, `unknown_owner`, `other_workspace`, `other_user`, `unknown_folder`, `watchtower`, `worktree_kept` (with `kept_by`, the text of the holder or session that keeps it).
 - `--apply --stop-process <key>` (repeatable) — `<key>` is today's `process:<pid>:<start>`.
 
 Both are refused with exit 2 inside a terminal session (`WATCHTOWER_TERMINAL_SESSION_ID` is set), and with `--sweep` or `--automatic`. `--stop-process` also needs `--apply` and refuses `--item`. The agents' allow rule covers `workbench cleanup`, so the refusal is what keeps an agent out. `Request.StopProcesses` is set by this flag only: `AutoRun`, the repository pass, the daemon and the phone's close never set it, and `NoTerminate` wins over it.
@@ -101,8 +101,8 @@ Under the locks `Apply` already takes:
 
 1. Evaluate, as today. A failed read of the scan, database or git ends the run before any signal.
 2. Compute the holders again from that evaluation. A confirmed key is signalled only if it is a stoppable holder now. A key that is gone counts as exited. A key that is no longer stoppable is `refused`.
-3. Signal each one through `Terminate`, which re-reads the start time and user right before the signal and now takes the signal to send. One failure does not stop the others.
-4. Re-scan until all have exited or 5 s have passed. The limit is shared, not per process.
+3. Signal each one through `Terminate`, which re-reads the start time and user right before the signal and now takes the signals to send. One failure does not stop the others, and an error here is not an outcome yet: a program often ends right after its parent, and `Terminate` then fails on a pid that is gone.
+4. Re-scan until all have exited or 5 s have passed. The limit is shared, not per process. The scan decides the outcome: a key that is gone is `exited`, whatever `Terminate` said; one still there is `failed` when its signal failed, else `survived`.
 5. A session stops counting as live for this run when it is finished or delete-requested in a fresh read, one of its processes was stopped, and no process in the scan is its own any more. This holds for the whole live list, whatever put the session there: the app's `--live-session` or an earlier session host the command asked itself (`addLegacyLive`). Without this, W6 would keep the worktree of the run just ended, also for an old agent in an earlier host.
 6. Evaluate again on fresh facts and go on exactly as an apply does today, with every catch.
 
@@ -114,7 +114,7 @@ A holder that appeared after the listing was not confirmed. It is not signalled,
 
 - `SessionAutoCleanupOutcome.notFullyCleaned` carries a `NotFullyCleanedMark {text, heldByProcess}` instead of a `String`; `notFullyCleaned` in the view model stores it. `heldByProcess` is true when a `couldNot` item has `process_running` or `process_unknown`.
 - The row shows **Stop and Clean Up…** in place of **Clean Up Again** when `heldByProcess`; the ⋯ and context menus follow the same rule.
-- A press checks `markedRowIsFree`, turns the row's actions off and runs `--processes` (60 s limit). An empty list runs the cleanup at once. Otherwise the sheet opens. The sheet scrolls past six rows, its title counts what will be stopped, and its button is off at zero.
+- A press checks `markedRowIsFree`, turns the row's actions off and runs `--processes` (60 s limit). An empty list runs the cleanup at once. Otherwise the sheet opens. The sheet scrolls past six rows, its title counts the processes that will be signalled (rows and the programs on them that have a key), and its button is off at zero, where the title reads "Nothing to stop for “T”".
 - Confirming checks `markedRowIsFree` again, then queues the row as Clean Up Again does, with the confirmed keys. `applyInBackground` passes them as `--stop-process` flags. The keys live only in the queue entry and are dropped once used.
 - After the run, a `survived` or `failed` process is named: "Not fully cleaned: 1 worktree — zsh (pid 5410) did not stop." For several: "zsh (pid 5410) and 2 more did not stop." In every other case the text is today's.
 
@@ -123,6 +123,7 @@ A holder that appeared after the listing was not confirmed. It is not signalled,
 | What happens | Result |
 |---|---|
 | The listing fails or times out | No sheet, nothing signalled. The row reads "Not fully cleaned: could not list the processes" and offers Clean Up Again |
+| A process ends by itself just before its signal | `Terminate` fails, the scan no longer has it: `exited` |
 | The pid was reused | Its start time differs: the old key counts as exited, the new process is not signalled |
 | A process ignores its signal | Its worktree stays and the row names it; the others are cleaned |
 | The system refuses the signal | Outcome `failed`, same row text; the other processes are still stopped |
@@ -157,7 +158,7 @@ None is weakened or renamed.
 
 ## Contract and docs
 
-PROJ-18 is amended (ask #2922): besides orphans, the cleanup signals a process inside the session's worktrees only when the owner confirmed that process in the app, only with SIGTERM (SIGHUP for a shell), and never one of an unfinished session. Automatic, sweep, phone and agent runs never do. `docs/inventory/workbench.md` (entry and changelog), `docs/features/workbench.md`, its summary in `docs/features/README.md` and the guide page change in the same PR.
+PROJ-18 is amended (ask #2922): besides orphans, the cleanup signals a process inside the session's worktrees only when the owner confirmed that process in the app, only with SIGTERM (for a shell also SIGHUP), and never one of an unfinished session. Automatic, sweep, phone and agent runs never do. `docs/inventory/workbench.md` (entry and changelog), `docs/features/workbench.md`, its summary in `docs/features/README.md` and the guide page change in the same PR.
 
 PR #1195 is open and touches `deps.go` and the same docs; whichever merges second resolves the conflict.
 
@@ -165,14 +166,16 @@ PR #1195 is open and touches `deps.go` and the same docs; whichever merges secon
 
 | Promise | Task | Test |
 |---|---|---|
-| Session from the hosts first, then own environment, then ancestors; a failed read refuses | 1 | `TestProj18_HolderSessionFromHostRun`, `TestProj18_HolderSessionFromAncestors`, `TestProj18_UnreadableHolderIsNotStoppable` |
+| Session from the hosts first, then own environment, then ancestors; a failed read refuses | 1 | `TestProj18_HolderSessionFromHostRun`, `TestProj18_HolderSessionFromAncestors`, `TestProj18_UnreadableHolderIsNotStoppable`, `TestProj18_HiddenShellWithoutParentIsNotStoppable` |
 | The same number in another workspace is never stopped | 1 | `TestProj18_OtherWorkspacesSessionIsNotStoppable` (host run; environment only) |
 | A silent host fails the listing and the apply before any signal; an absent one does not | 1, 3 | `TestProj18_SilentSessionHostSignalsNothing`, `TestHoldersWithoutASessionHost` |
 | A host gone between listing and stop | 2 | `TestProj18_HostGoneAfterListingRechecksOwner` |
 | The rows say when the worktree will stay anyway | 1 | `TestHolderRowsNameTheNextCatch` |
-| Refusals: unfinished session, W6 worktree, other user, unknown folder, Watchtower | 1 | `TestProj18_HoldersThatAreNeverStopped` (table) |
+| Nothing is stopped in a worktree a refused holder or an unfinished session keeps; an unknown folder keeps them all | 1 | `TestProj18_NothingStoppableInAKeptWorktree` |
+| Refusals: unfinished session, other user, unknown folder, Watchtower | 1 | `TestProj18_HoldersThatAreNeverStopped` (table) |
 | Rows and their programs, those outside the worktree included | 1 | `TestHolderRowsGroupPrograms` |
-| Shells get SIGHUP, the rest SIGTERM, nothing gets SIGKILL | 2 | `TestProj18_ShellGetsHangupOthersTerm`; one real interactive zsh in `procs_test.go`, reaped in cleanup |
+| Shells get SIGTERM and SIGHUP, the rest SIGTERM, nothing gets SIGKILL | 2 | `TestProj18_ShellGetsHangupOthersTerm`; a real interactive zsh and a real `nohup` script in `procs_test.go`, reaped in cleanup |
+| A process that ended before its signal is `exited` | 2 | `TestProj18_GoneBeforeItsSignalIsExited` |
 | A refused signal is `failed` and the others are still stopped | 2 | `TestProj18_FailedSignalDoesNotStopTheRest` |
 | Only confirmed keys are signalled; a new holder and a reused pid are not | 2 | `TestProj18_OnlyConfirmedHoldersAreSignalled`, `TestProj18_ReusedPidIsNotSignalled` |
 | A session reopened after the listing is refused | 2 | `TestProj18_ReopenedSessionsProcessIsRefused` |
@@ -187,7 +190,7 @@ PR #1195 is open and touches `deps.go` and the same docs; whichever merges secon
 | Quit with the sheet open and during the run; relaunch without keys | 5 | same class |
 | The command dies after the signals: the row reads the error, no key is reused | 5 | same class (stream ends without `done`) |
 | Resume, Delete Anyway and a hub decision during the sheet | 5 | same class |
-| Row buttons, sheet states | 6 | copy tests in `Tests/Core` (every refusal), design shots of the five mockup states |
+| Row buttons, sheet states | 6 | copy tests in `Tests/Core` (every refusal), design shots of the six mockup states; the title's count in `WorkbenchesViewModelStopAndCleanUpTests` |
 | Contract, feature note, guide | 7 | `go test ./docs/guide`, review |
 
 Tasks 1 → 2 → 3 are Go and sequential. Task 4 needs only the JSON shape above, so it can run beside them; 5 needs 4, 6 needs 5. Task 7 is last.
