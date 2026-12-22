@@ -333,9 +333,12 @@ type Deps struct {
 	Git   GitRunner
 	DB    Store
 	Procs ProcessScanner
-	Sizer Sizer
-	LS    LaunchServices
-	Clock func() time.Time
+	// SessionOf tells whose a process is (holders.go). nil is an error in
+	// the listing and the stop of holders; nothing else reads it.
+	SessionOf *SessionReads
+	Sizer     Sizer
+	LS        LaunchServices
+	Clock     func() time.Time
 	// Home is the owner's home directory: nothing under its .claude is
 	// ever removed (spec §5 "never, by construction").
 	Home func() (string, error)
@@ -455,6 +458,11 @@ func protectedExe(exe string) bool {
 	if strings.Contains(exe, "/claude/versions/") {
 		return true
 	}
+	return watchtowerApp(exe)
+}
+
+// watchtowerApp: exe is inside a Watchtower*.app bundle.
+func watchtowerApp(exe string) bool {
 	return strings.Contains(exe, "/Watchtower") && strings.Contains(exe, ".app/")
 }
 

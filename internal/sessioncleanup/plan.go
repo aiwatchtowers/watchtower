@@ -208,7 +208,12 @@ type builder struct {
 	// so a worktree is walked once there and once more right before
 	// `git worktree remove`.
 	walked map[string]string
-	walkMu sync.Mutex // guards walked and judged: worktrees are checked concurrently
+	walkMu sync.Mutex // guards walked, judged and gitErr: worktrees are checked concurrently
+	// evaluated are the items of evaluate (nil = it did not run), and gitErr
+	// the first failure of git that a worktree's or a branch's catch met:
+	// what the listing of holders reads (holdersOf).
+	evaluated []Item
+	gitErr    error
 	// judged is, per root, the lock W3 let pass (merged and idle): the only
 	// lock an apply may then unlock (unlock.go).
 	judged map[string]lockSeen
@@ -500,6 +505,7 @@ func (b *builder) evaluate(ctx context.Context) Plan {
 	items = append(items, b.branchItems(ctx, items)...)
 	items = append(items, b.leftoverItems(ctx)...)
 	items = append(items, b.extraItems(ctx, items)...)
+	b.evaluated = append([]Item{}, items...)
 	return Plan{Items: items, DefaultBranch: b.repo.defaultBranch, Notes: append([]string{}, b.notes...)}
 }
 
@@ -1100,6 +1106,7 @@ func (b *builder) evaluateWorktree(ctx context.Context, w worktree) Item {
 	for _, c := range b.worktreeCatches(w) {
 		reason, detail, err := c(ctx, b, w)
 		if err != nil {
+			b.noteGitFailure(err)
 			reason, detail = ReasonCheckFailed, err.Error()
 		}
 		if reason != "" {
@@ -1134,6 +1141,19 @@ func (b *builder) evaluateWorktree(ctx context.Context, w worktree) Item {
 		it.Merged = b.repo.isMerged(ctx, head)
 	}
 	return it
+}
+
+// noteGitFailure keeps the first catch error that is a failed run of git.
+func (b *builder) noteGitFailure(err error) {
+	var failed *gitReadError
+	if !errors.As(err, &failed) {
+		return
+	}
+	b.walkMu.Lock()
+	defer b.walkMu.Unlock()
+	if b.gitErr == nil {
+		b.gitErr = err
+	}
 }
 
 // ownerHint is the most recently active session that recorded root, or
@@ -1266,6 +1286,7 @@ func (b *builder) evaluateBranch(ctx context.Context, br branchRef) Item {
 	for _, c := range b.branchCatches() {
 		reason, detail, err := c(ctx, b, br)
 		if err != nil {
+			b.noteGitFailure(err)
 			reason, detail = ReasonCheckFailed, err.Error()
 		}
 		if reason != "" {

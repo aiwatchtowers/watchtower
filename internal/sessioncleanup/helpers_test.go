@@ -13,6 +13,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/gitbin"
+	"watchtower/internal/sessionhost"
 )
 
 // fixture is a repository on main pushed to a bare "remote" (origin, with
@@ -34,6 +35,32 @@ type fixture struct {
 	projects string
 	// clock is Deps.Clock; nil = the wall clock.
 	clock func() time.Time
+	// runs, runsErr and env (by pid) are Deps.SessionOf's answers; a pid
+	// without an entry is readable and has no session variable.
+	runs    []sessionhost.HostRun
+	runsErr error
+	env     map[int]envAnswer
+}
+
+// envAnswer is what the fixture answers for one process's environment.
+type envAnswer struct {
+	EnvSession
+	err error
+}
+
+// testScope is the fixture's workspace.
+const testScope = "acme"
+
+// sessionOf never reaches a session host or a real process.
+func (f *fixture) sessionOf() *SessionReads {
+	return &SessionReads{
+		Scope: testScope,
+		Runs:  func(context.Context) ([]sessionhost.HostRun, error) { return f.runs, f.runsErr },
+		Env: func(pid int) (EnvSession, error) {
+			a := f.env[pid]
+			return a.EnvSession, a.err
+		},
+	}
 }
 
 // stampBirth stands in for the filesystem birth time: a fixture's admin dir
@@ -141,7 +168,7 @@ func (f *fixture) deps() Deps {
 		birth = stampBirth
 	}
 	projects := f.projects
-	return Deps{Git: g, DB: f.store, Procs: f.procs, Home: f.home, WorktreeBirth: birth,
+	return Deps{Git: g, DB: f.store, Procs: f.procs, SessionOf: f.sessionOf(), Home: f.home, WorktreeBirth: birth,
 		ClaudeProjects: func() string { return projects }, Clock: f.clock}
 }
 

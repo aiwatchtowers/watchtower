@@ -73,8 +73,14 @@ func (b *builder) worktreeCatches(w worktree) []worktreeCatch {
 	if w.Prunable {
 		return []worktreeCatch{catchClaudeHome, catchFolders, own, catchUnlockPending, catchUnpushed}
 	}
-	return []worktreeCatch{catchClaudeHome, catchFolders, own, catchLocked, catchUncommitted, catchProcesses,
-		catchSessionInIt, catchUnpushed, catchOperation, catchNested, catchIgnoredWork}
+	return append([]worktreeCatch{catchClaudeHome, catchFolders, own, catchLocked, catchUncommitted, catchProcesses,
+		catchSessionInIt}, laterCatches()...)
+}
+
+// laterCatches are W7–W10, the ones after the in-use catches: what keeps a
+// worktree even when nothing holds it (Holder.WorktreeStays).
+func laterCatches() []worktreeCatch {
+	return []worktreeCatch{catchUnpushed, catchOperation, catchNested, catchIgnoredWork}
 }
 
 // catchClaudeHome keeps anything under the owner's ~/.claude, and every
