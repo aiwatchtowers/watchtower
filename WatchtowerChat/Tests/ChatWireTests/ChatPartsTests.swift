@@ -136,6 +136,28 @@ final class ChatPartsTests: XCTestCase {
     }
 
     /// The Kit's `chat_feed.json`, its `parts` removed when asked (a Mac one version behind).
+    /// The flat text part's payload is built by hand: it is the same value the wire's coders make of `{text, text_cut}`,
+    /// whatever the text holds.
+    func testFlatTextPartIsWhatTheWireCodersMake() throws {
+        struct Wire: Encodable {
+            let text: String
+            let textCut: Bool
+        }
+        let texts = ["Done", "a \"quote\", a back\\slash, a/slash and\ttab\nlines", "émoji 👩‍💻 e\u{301} \u{1FEF}``", "\u{0}x"]
+        for text in texts {
+            for cut in [false, true] {
+                let message = ChatFeed.Message(id: 1, role: "user", text: text, textCut: cut, createdAt: .distantPast)
+                let wire = try ChatWireCoder.makeDecoder().decode(
+                    ChatJSONValue.self, from: ChatWireCoder.makeEncoder().encode(Wire(text: text, textCut: cut))
+                )
+                let part = try XCTUnwrap(message.resolvedParts.first)
+                XCTAssertEqual(part.kind, ChatPartKind.text)
+                XCTAssertEqual(part.payload, wire, text)
+                XCTAssertEqual(part.fallback, ChatPartFallback(text: text))
+            }
+        }
+    }
+
     private func feedFixture(strippingParts: Bool) throws -> ChatFeed {
         var data = try Data(contentsOf: ChatWireFixtures.kitFixture("workbench/chat_feed.json"))
         if strippingParts {

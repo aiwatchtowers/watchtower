@@ -26,6 +26,30 @@ struct ChatTextPayload: Decodable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey { case text, textCut, stillWriting }
+
+    /// The part's payload as `decodePayload` reads it; nil when it carries none or does not decode. A payload of the
+    /// usual shape (an object of `text`, `text_cut` and `still_writing`, each of its type) is read off directly,
+    /// without the JSON round trip: a page of earlier messages reads sixty at once on the phone. Any other goes
+    /// through the wire's coders.
+    static func read(_ part: ChatPart) -> Self? {
+        if case .object(let object)? = part.payload, let payload = direct(object) { return payload }
+        return try? part.decodePayload(Self.self)
+    }
+
+    private static func direct(_ object: [String: ChatJSONValue]) -> Self? {
+        var text = ""
+        var textCut = false
+        var stillWriting = false
+        for (key, value) in object {
+            switch (key, value) {
+            case ("text", .string(let value)): text = value
+            case ("text_cut", .bool(let value)): textCut = value
+            case ("still_writing", .bool(let value)): stillWriting = value
+            default: return nil
+            }
+        }
+        return Self(text: text, textCut: textCut, stillWriting: stillWriting)
+    }
 }
 
 struct ChatStepsPayload: Decodable, Equatable {
