@@ -172,6 +172,7 @@ owner_actions	JournalOwner
 owner_asks	Never
 owner_instructions	Config
 owner_presence	Never
+owner_presses	HostScoped
 pending_transcripts	Never
 people_card_exclusions	Config
 people_card_summaries	Journal
