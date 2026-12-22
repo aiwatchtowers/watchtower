@@ -478,6 +478,23 @@ final class ShortChatLayoutTests: XCTestCase {
         }
     }
 
+    /// Fix round 1 F4: after a page failed with nobody told, the loading row of a long chat is the reader's button too:
+    /// scrolling up to it asks nothing until the reader presses it.
+    func testAfterAQuietFailureTheTopRowAsksNothingByItself() throws {
+        let long = Source()
+        long.messages = Self.messages(60)
+        long.hasEarlier = true
+        long.hasLayoutLoad = true
+        long.earlierPageFailed = true
+        let read = try open(.following, long)
+        let clip = read.scroll.contentView
+        let top = (read.scroll.documentView?.frame.height ?? 0) - clip.bounds.height
+        clip.scroll(to: NSPoint(x: 0, y: top))
+        read.scroll.reflectScrolledClipView(clip)
+        pumpUntilQuiet(read)
+        XCTAssertEqual(read.log.earlierLoads + read.log.layoutLoads, 0, "the button waits for the reader")
+    }
+
     private static func setScreenReader(_ on: Bool) {
         NSApplication.shared.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"),
                                      with: on as NSNumber, with: "AXEnhancedUserInterface")

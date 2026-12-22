@@ -306,8 +306,9 @@ struct ChatFollowingScroll: View {
 
     /// Loads earlier messages when it comes on screen while the reader reads older text (a following view keeps the
     /// newest content; the row can lay out at open).
-    /// After a page failed with nobody told (`earlierPageFailed`, #3458) it is the reader's button: a short feed's
-    /// row never comes on screen again, and asking by layout once more would only fail the same way.
+    /// After a page failed with nobody told (`earlierPageFailed`, #3458) it is the reader's button, in a short feed and a
+    /// long one: a short feed's row never comes on screen again, and asking by itself once more, by layout or by the row
+    /// coming on screen, would only fail the same way, now with the error shown.
     private var loadingEarlierRow: some View {
         Group {
             if context.earlierPageFailed {
@@ -324,6 +325,8 @@ struct ChatFollowingScroll: View {
         }
         .onAppear {
             earlierRowVisible = true
+            // After a quiet failure only the reader's press asks (fix round 1 F4).
+            guard !context.earlierPageFailed else { return }
             if !isFollowing {
                 context.rowActions.loadEarlier()
             } else if isShort(viewportHeight: box.tracker.lastMetrics?.viewportHeight ?? 0) {
@@ -538,7 +541,7 @@ struct ChatFollowingScroll: View {
         box.noteBubble()
         sync()
         if pull { followWhenReleased(proxy, ifStill: { box.tracker.following }, move: { jumpToEnd(proxy) }) }
-        guard follow.loadsEarlierAtTop, context.hasEarlier else { return }
+        guard follow.loadsEarlierAtTop, context.hasEarlier, !context.earlierPageFailed else { return }
         // The loading row appeared before this scroll registered, or the content is still short.
         if wasFollowing && !box.tracker.following && earlierRowVisible {
             context.rowActions.loadEarlier()
