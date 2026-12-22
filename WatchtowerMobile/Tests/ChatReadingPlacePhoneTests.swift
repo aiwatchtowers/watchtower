@@ -49,6 +49,17 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         /// Taken off the feed's height at its top, where the newest end does not move.
         var lost: CGFloat = 0
         @ObservationIgnored var frames: [Int64: CGRect] = [:]
+        /// What earlier pages bring, 60 messages each; none when empty.
+        @ObservationIgnored var earlier: [ChatFeed.Message] = []
+        var hasEarlier: Bool { !earlier.isEmpty && messages.first?.id != earlier.first?.id }
+
+        func loadEarlier() -> ChatEarlierOutcome {
+            guard let first = messages.first?.id, let index = earlier.firstIndex(where: { $0.id == first }), index > 0 else {
+                return .nothing
+            }
+            messages = Array(earlier[max(0, index - 60)..<index]) + messages
+            return .loaded
+        }
     }
 
     private struct Chat: View {
@@ -62,6 +73,10 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
             follow.anchorsBottom = true
             context.follow = follow
             context.readingPlace = place
+            if !source.earlier.isEmpty {
+                context.hasEarlier = source.hasEarlier
+                context.loadEarlierPage = { [source] in source.loadEarlier() }
+            }
             context.messageHeader = { [source] message in
                 AnyView(Color.blue.frame(height: 4)
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { source.frames[message.id] = $0 })
@@ -457,6 +472,21 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         land {}
         try assertTop(names, is: before.item, before.hidden, "the missed rows are below")
         XCTAssertGreaterThan(try XCTUnwrap(feed.offset), 100)
+    }
+
+    /// The phone looks for a row that pages brought far above the view near where its place among the rows puts it.
+    /// Rows of many heights make that guess miss, so the way from there is tested too.
+    func testAPlaceThatPagesBringIsLandedOn() throws {
+        let names = Self.names(1...200)
+        for (item, hidden) in [("m39", 120.0), ("m1", 30.0), ("m100", 60.0)] {
+            store.keep(ChatReadingPlaceRecord(item: item, hidden: hidden, newest: "m200", atEnd: false, savedAt: clock.date), for: "a")
+            let source = Source()
+            source.earlier = Self.messages
+            _ = try open(source, Array(Self.messages.suffix(60)))
+            land {}
+            XCTAssertEqual(source.messages.count, item == "m1" ? 200 : item == "m39" ? 180 : 120, item)
+            try assertTop(names, is: item, hidden, "at \(item)")
+        }
     }
 
     func testALiveMessageIsFollowedAtTheEnd() throws {

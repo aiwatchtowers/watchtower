@@ -233,8 +233,9 @@ final class BottomUpPlace {
     var onReaderScroll: (() -> Void)?
     /// Also at the newest end the text on screen is held: nobody sees what comes there.
     var holdsAtEnd = false
-    /// The row a jump to a place is going to, and how much of it is to be above the view.
-    private var wanted: (name: String, hidden: CGFloat)?
+    /// The row a jump to a place is going to, how much of it is to be above the view, and the rows it is among, oldest
+    /// first (none: not known).
+    private var wanted: (name: String, hidden: CGFloat, rows: [String])?
 
     /// How a jump to a row ended.
     enum Landing {
@@ -769,15 +770,17 @@ final class BottomUpPlace {
 
     /// Puts the top of the view `hidden` points below the row's top, or at its end when the row is shorter, before the
     /// next frame is drawn. A row that is not laid out is brought in by the caller's `scrollTo` in the same update, or
-    /// looked for from the newest end; false then. `onLanding` is told how it ended, unless another jump to a row takes
-    /// its place or the feed leaves (`stopLanding`). A view with no height yet lands as soon as it has one.
+    /// looked for from the newest end; false then. On the iPhone a feed already on screen looks for it itself, near
+    /// where `rows` (oldest first) put it, at the landing's first turn, and true says there is nothing to bring: iOS 26
+    /// lays out every row on the way of a `scrollTo`. `onLanding` is told how it ended, unless another jump to a row
+    /// takes its place or the feed leaves (`stopLanding`). A view with no height yet lands as soon as it has one.
     /// Under the reader's gesture on the Mac nothing moves: the landing yields at its first turn (`land`), also when the
     /// gesture ends before it, and true says there is nothing for the caller to bring.
     @discardableResult
-    func show(_ name: String, hidden: CGFloat, onLanding: ((Landing) -> Void)? = nil) -> Bool {
+    func show(_ name: String, hidden: CGFloat, among rows: [String] = [], onLanding: ((Landing) -> Void)? = nil) -> Bool {
         self.onLanding = nil
         willJump(toEnd: false)
-        wanted = (name, hidden)
+        wanted = (name, hidden, rows)
         self.onLanding = onLanding
         #if os(macOS)
         if readerHoldsFeed {
@@ -787,6 +790,9 @@ final class BottomUpPlace {
         }
         #endif
         goToWanted()
+        #if !os(macOS)
+        if wantedOffset == nil, canLand, rows.contains(name) { return true }
+        #endif
         return wantedOffset != nil
     }
 
@@ -923,6 +929,9 @@ final class BottomUpPlace {
     private func landOnWanted() {
         guard wanted != nil, canLand else { return }
         let jump = jumps
+        #if !os(macOS)
+        seekWanted()
+        #endif
         for step in 0..<Self.walk where wantedOffset == nil && jumps == jump {
             let next = CGFloat(step) * viewHeight
             guard next < contentHeight else { break }
@@ -940,6 +949,37 @@ final class BottomUpPlace {
             if abs(now - target) < 0.5, wantedOffset == offset { return }
         }
     }
+
+    #if !os(macOS)
+    /// Looks for the wanted row that is not laid out near where its place among the rows puts it, then a view height at
+    /// a time toward it, by the rows that come on screen; what it cannot find is looked for from the newest end.
+    private func seekWanted() {
+        guard wantedOffset == nil, let wanted, let index = wanted.rows.firstIndex(of: wanted.name) else { return }
+        let jump = jumps
+        let order = Dictionary(wanted.rows.enumerated().map { ($1, $0) }) { first, _ in first }
+        let span = max(0, contentHeight - viewHeight)
+        // The newest end is at 0: the rows after it are below it.
+        let below = CGFloat(wanted.rows.count - 1 - index) / CGFloat(wanted.rows.count)
+        var next = min(span, max(0, contentHeight * below - viewHeight / 2))
+        for _ in 0..<Self.walk where jumps == jump {
+            move(to: next)
+            layOut()
+            guard jumps == jump, wantedOffset == nil, let offset else { return }
+            let seen = placeNow(at: offset).onScreen.compactMap { $0.name.flatMap { order[$0] } }
+            // Only rows newer than it on screen, or none (cards under the rows): it is further from the newest end.
+            let step: CGFloat
+            if seen.allSatisfy({ $0 > index }) {
+                step = viewHeight
+            } else if seen.allSatisfy({ $0 < index }) {
+                step = -viewHeight
+            } else {
+                return
+            }
+            next = min(span, max(0, offset + step))
+            if next == offset { return }
+        }
+    }
+    #endif
 
     /// The jump to a place is over: from here on the row is held like any other, and what was put off meanwhile is done.
     private func endWanted() {
