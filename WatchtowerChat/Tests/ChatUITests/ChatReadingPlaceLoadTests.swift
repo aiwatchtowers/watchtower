@@ -796,6 +796,34 @@ final class ChatReadingPlaceLoadTests: HostedFeedTestCase {
         XCTAssertGreaterThan(feed.fromEnd, 0, "the feed went to the hit")
     }
 
+    /// Fix round 1 F7 (#3456): the screen's own `.task(id: readKey) { markRead() }`. The kept copy opens at its end, and
+    /// the fresh feed brings replies missed before the opening and moves to the place: none of them is marked read until
+    /// the reader reaches the end.
+    func testTheScreenMarksNothingReadAboveTheEnd() throws {
+        let store = try makeStore()
+        store.keep(ChatReadingPlaceRecord(item: "m300", hidden: 0, newest: "m300", atEnd: true, savedAt: now), for: "a")
+        model.store.apply(.keptCopy(chat(241...300, hasMore: true)))
+        let screen = ChatConversationView(conversation: model, composer: composer, partActions: ChatPartActions(),
+                                          attachButton: nil, onPasteData: nil, composerFiles: nil, focusMessageID: nil,
+                                          readingPlace: ChatReadingPlace(key: "a", store: store))
+            .environment(\.chatPlaceClock, clock)
+        let feed = try host(screen, frames: Frames())
+        land(feed)
+        assertAtEnd(feed, "the copy brought nothing new")
+        model.store.apply(.snapshot(chat(241...320, hasMore: true)))
+        land(feed)
+        XCTAssertGreaterThan(feed.fromEnd, 0, "at the place, above the missed replies")
+        let reads = { self.client.ops.compactMap { op -> Int64? in
+            if case let .read(_, id) = op { id } else { nil }
+        } }
+        XCTAssertFalse(reads().contains { $0 > 300 }, "nothing past the copy is read: \(reads())")
+        let clip = feed.scroll.contentView
+        clip.scroll(to: .zero)
+        feed.scroll.reflectScrolledClipView(clip)
+        land(feed)
+        XCTAssertEqual(reads().last, 319, "the end reached: the newest reply is read")
+    }
+
     func testAHitWithNothingLoadedIsNotJudged() throws {
         model.focusMessageID = 140
         model.store.apply(.snapshot(chat([], hasMore: true)))
