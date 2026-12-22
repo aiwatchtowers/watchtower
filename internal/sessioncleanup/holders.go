@@ -513,8 +513,8 @@ func (t heldTree) stays(ctx context.Context) (string, error) {
 }
 
 // set builds the rows. A holder joins the row of the nearest holder that
-// started it when both may be stopped and are of one session; else it has
-// its own. Anything else a holder started is named in its row, without a key.
+// started it when both may be stopped, are of one session and are in one
+// worktree (the row says what else keeps that one); else it has its own. Anything else a holder started is named in its row, without a key.
 func (s *holderScan) set(ctx context.Context) (*holderSet, error) {
 	set := &holderSet{list: HolderList{Processes: []Holder{}}, stoppable: map[string]Proc{}, owner: map[string]int64{}}
 	stays := map[int]string{}
@@ -526,7 +526,8 @@ func (s *holderScan) set(ctx context.Context) (*holderSet, error) {
 			return pid
 		}
 		head[h.PID] = h.PID // also ends a circle of pids
-		if up := s.startedBy(h.Proc); up != nil && h.refusal == "" && up.refusal == "" && h.owner.id == up.owner.id {
+		if up := s.startedBy(h.Proc); up != nil && h.refusal == "" && up.refusal == "" &&
+			h.owner.id == up.owner.id && s.treeOf(h) == s.treeOf(up) {
 			head[h.PID] = headOf(up)
 		}
 		return head[h.PID]

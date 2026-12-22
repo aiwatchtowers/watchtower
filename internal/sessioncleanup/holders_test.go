@@ -581,6 +581,49 @@ func TestHolderRowsGroupPrograms(t *testing.T) {
 	wantRefused(t, f.holder(1102), RefusalWorktreeKept, "claude (pid 1100)")
 }
 
+// gitFailingIn is failingGit for the runs in dir only.
+type gitFailingIn struct {
+	failingGit
+	dir string
+}
+
+func (g gitFailingIn) RunGit(ctx context.Context, dir, bin string, args ...string) ([]byte, int, error) {
+	if dir == g.dir {
+		return g.failingGit.RunGit(ctx, dir, bin, args...)
+	}
+	return g.SystemGit.RunGit(ctx, dir, bin, args...)
+}
+
+// A child in another worktree has its own row: what keeps that worktree is
+// not what keeps its starter's.
+func TestHolderRowsSplitByWorktree(t *testing.T) {
+	f, root := holderFixture(t)
+	other := f.ownWorktree(otherWT)
+	f.commit(other, "more.txt", "more\n")
+	f.env[1700], f.env[1701], f.env[1702] = env("7"), env("7"), env("7")
+	inOther := hproc(1702, 1701, "/opt/bin/node", other)
+	f.procs.list = []Proc{hproc(1700, 1, "/opt/bin/claude", root), hproc(1701, 1700, "/bin/zsh", other), inOther}
+	rows := f.holders()
+	if len(rows) != 2 || rows[0].PID != 1700 || rows[1].PID != 1701 {
+		t.Fatalf("rows = %+v, want 1700 and 1701", rows)
+	}
+	if rows[0].Worktree != root || rows[0].WorktreeStays != "" || len(rows[0].Programs) != 0 {
+		t.Errorf("row = %+v, want the clean worktree and no program", rows[0])
+	}
+	if rows[1].Worktree != other || rows[1].WorktreeStays != ReasonUnpushedCommits ||
+		!slices.Equal(rows[1].Programs, []HolderProgram{{Key: procKey(inOther), PID: 1702, Name: "node"}}) {
+		t.Errorf("row = %+v, want the other worktree, %s and its program", rows[1], ReasonUnpushedCommits)
+	}
+	wantStoppable(t, rows[1], testSession, "T", finishedAt)
+
+	// Its worktree is read too: a failure there is an error of the listing.
+	gitIn(t, other, "push", "-q", "origin", "HEAD")
+	f.git = gitFailingIn{failGitOn("status", "--porcelain", "-z"), other}
+	if list, err := Holders(context.Background(), f.deps(), Request{SessionID: testSession}); err == nil {
+		t.Errorf("Holders = %+v, want an error", list)
+	}
+}
+
 func TestHolderRowsNameTheNextCatch(t *testing.T) {
 	for _, c := range []struct {
 		name, want string
