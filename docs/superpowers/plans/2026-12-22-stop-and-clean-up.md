@@ -19,7 +19,7 @@
 - Outcomes: `exited`, `survived`, `refused`, `failed`.
 - Only the `--stop-process` flag sets `Request.StopProcesses`; `NoTerminate` wins over it. Automatic, sweep, phone, daemon and agent runs never stop a holder.
 - Every failure is closed: a failed read ends the listing or the apply before any signal.
-- No PROJ-18 guard test is weakened or renamed. Allowed edits to existing tests: the new parameter on `Terminate` fakes, and `.text` where the mark's type changed. Expected values stay. These pass unchanged: `TestProj18_LiveProcessKeepsTheWorktree`, `TestProj18_OnlyOrphansAreSignalled`, `TestProj18_AutoCleanupSignalsNoProcess`, `TestProj18_PlanWritesNothing`, `TestProj18_NoForceNoFetchAnywhere`, `TestProj18_CallerSession*`, the cleanup goldens, `reason_codes.json`, `outcome_groups.json`.
+- No PROJ-18 guard test is weakened or renamed. Allowed edits to existing tests: the new parameter on `Terminate` fakes, and the comparisons of a mark whose type changed: `.notFullyCleaned(mark: "…")` becomes a check of the outcome's `text`, and `notFullyCleaned[id]` becomes `notFullyCleaned[id]?.text`. Every expected string stays, and no assertion is dropped. These pass unchanged: `TestProj18_LiveProcessKeepsTheWorktree`, `TestProj18_OnlyOrphansAreSignalled`, `TestProj18_AutoCleanupSignalsNoProcess`, `TestProj18_PlanWritesNothing`, `TestProj18_NoForceNoFetchAnywhere`, `TestProj18_CallerSession*`, the cleanup goldens, `reason_codes.json`, `outcome_groups.json`.
 - Tests never wait on the wall clock and never reach the live session host or database. A test that starts a process kills its group and waits for it in `t.Cleanup`.
 - Inner loop only: `go test ./internal/<pkg>`, `make lint-diff`, `make test-swift FILTER=…`, `make lint-swift`. The controller runs the full gate once at the end.
 - Repository files are in English, with neutral samples (`acme`, session “T”). Self-review against `docs/review/review-rules.md` before hand-back.
@@ -189,13 +189,13 @@ func stopConfirmed(ctx context.Context, d Deps, r Request) ([]StoppedProcess, Re
 
 **Files:**
 - Create: `cmd/workbench_cleanup_processes.go`, `cmd/workbench_cleanup_processes_test.go`
-- Modify: `cmd/workbench_cleanup.go` (`cleanupFlags`, `cleanupDeps`, help text, checks)
+- Modify: `cmd/workbench_cleanup.go` (`cleanupFlags`, `cleanupDeps`, help text, checks), `cmd/testmain_test.go` (stub)
 
 **Interfaces:**
 - Consumes: `sessioncleanup.Holders`, `HolderList`, `SessionReads`, `ProcessEnvSession`, `Request.StopProcesses`, `sessionhost.LiveRuns`, `sessionhost.Scope`.
-- Produces: `--processes` (with `--json`), `--stop-process <key>` (repeatable, `StringArray`, so a key with a comma or a space stays whole).
+- Produces: `--processes` (with `--json`), `--stop-process <key>` (repeatable, `StringArray`, so a key with a comma or a space stays whole); `var cleanupSessionReads = func() *sessioncleanup.SessionReads`, a seam next to `cleanupLegacyLive`.
 
-- [ ] **Step 1: Failing tests.**
+- [ ] **Step 1: Failing tests.** First, `TestMain` replaces `cleanupSessionReads` beside its `cleanupLegacyLive` stub (no runs, every environment readable and without the variable), so no `cmd` test reaches a real host or reads a real process; tests that need an owner set their own and restore it.
   - `TestProj18_StopFlagsAreTheOwnersOnly` (table, exit 2 each): either flag with `WATCHTOWER_TERMINAL_SESSION_ID` set, the caller's own session included; with `--sweep`; with `--automatic`; `--stop-process` without `--apply`; with `--item`; `--processes` with `--apply`, with `--stream`, without `--json`, without `--session`; a key not of the form `process:<pid>:<start>`.
   - `TestProj18_ProcessListingSignalsNothing`: the listing runs with a holder and an orphan → no `Terminate` call, the read-only handle, no `cleanup_result`, the coach's scratch folders untouched.
   - `TestProj18_StoppedLegacyHostSessionIsNotLive`: `cleanupLegacyLive` returns the finished session, its process is confirmed and exits → its worktree is removed.
@@ -203,7 +203,7 @@ func stopConfirmed(ctx context.Context, d Deps, r Request) ([]StoppedProcess, Re
   - `TestStopProcessKeyRoundTrip`: a key and a name with spaces and `é` go from the listing's JSON through the flag to `Request.StopProcesses` unchanged.
   - `TestCleanupResultHasNoStoppedWithoutTheFlag`: an apply without the flag prints no `stopped` key; with it, all five fields.
 - [ ] **Step 2:** Run `go test ./cmd -run 'StopFlags|ProcessListing|StoppedLegacy|SessionHolders|StopProcessKey|NoStopped'`: FAIL.
-- [ ] **Step 3: Implement.** `cleanupDeps` sets `SessionOf` with the scope of the configured database, `LiveRuns` on `DefaultSocket()` and `ProcessEnvSession`; a config error comes back from `Runs`. The listing calls `addLegacyLive` first, as an apply does. Both flags go into the command's `Long` text.
+- [ ] **Step 3: Implement.** `cleanupDeps` sets `SessionOf` from `cleanupSessionReads()`, whose real version has the scope of the configured database, `LiveRuns` on `DefaultSocket()` and `ProcessEnvSession`; a config error comes back from `Runs`. The listing calls `addLegacyLive` first, as an apply does. Both flags go into the command's `Long` text.
 - [ ] **Step 4:** Run `go test ./cmd -run 'Cleanup|Proj18|Holders|StopProcess'` and `make lint-diff`: PASS, existing goldens unchanged. Commit `feat(cli): workbench cleanup lists and stops holding processes (#2999)`.
 
 ### Task 4: Swift reads the listing and the outcome
@@ -274,6 +274,7 @@ var stopConfirmation: StopConfirmation?
 func stopAndCleanUp(_ id: Int64) async
 func confirmStop(_ confirmation: StopConfirmation)
 func cancelStop()
+var cleaningAfterStop: Set<Int64> // rows whose running cleanup came from this button
 // SessionCleanupCenter
 func sessionHolders(sessionID: Int64, workbenchID: Int64) async throws -> SessionHolderList
 func applyInBackground(sessionID: Int64, workbenchID: Int64, stopping keys: [String] = []) async -> BackgroundApply
@@ -281,7 +282,7 @@ var holdersTimeLimit: Duration // 60 s
 var holdersSleep: @Sendable (Duration) async -> Void // seam
 ```
 
-- [ ] **Step 1: Failing center tests.** The listing's arguments are `workbench cleanup --session=1 --processes --json` plus the live sessions without this one, and no terminal session variable in the environment; the limit cancels the runner and throws; `stopping: ["process:1:a b"]` adds `--stop-process=process:1:a b` and no `--item`; no keys → today's arguments exactly.
+- [ ] **Step 1: Failing center tests.** `stopBackgroundApplies()` also cancels a running listing and waits for its command to end. The listing's arguments are `workbench cleanup --session=1 --processes --json` plus the live sessions without this one, and no terminal session variable in the environment; the limit cancels the runner and throws; `stopping: ["process:1:a b"]` adds `--stop-process=process:1:a b` and no `--item`; no keys → today's arguments exactly.
 - [ ] **Step 2: Failing view model tests** in `WorkbenchesViewModelStopAndCleanUpTests`:
   - `testPressListsAndOpensTheSheet`: the row is in `autoCleanupBusy` during the listing and free with the sheet open; nothing queued.
   - `testEmptyListCleansUpAtOnce`: no sheet, queued without keys.
@@ -289,11 +290,14 @@ var holdersSleep: @Sendable (Duration) async -> Void // seam
   - `testSecondPressWhileListingDoesNothing`: one runner call. `testCancelFreesTheRow`: Cancel, then a new press opens a sheet again.
   - `testConfirmQueuesWithKeysOnce`: the apply gets the keys, `cleaningAgain` has the row; Clean Up Again afterwards runs without keys.
   - `testConfirmWithNothingToStopDoesNothing`: every row refused → nothing queued.
-  - `testResumeWinsOverAnOpenSheet`, `testDeleteAnywayWinsOverAnOpenSheet`, `testHubDecisionWinsOverAnOpenSheet`: Confirm then does nothing, and the sheet closes when its row goes. Each also with the event during the listing: no sheet opens.
-  - `testQuitWithTheSheetOpenStopsNothing`; `testQuitDuringTheRunDropsTheKeys`; `testRelaunchQueuesWithoutKeys`: a new view model on the same database runs an ordinary cleanup.
+  - `testResumeWinsOverAnOpenSheet`, `testDeleteAnywayWinsOverAnOpenSheet`, `testHubDecisionWinsOverAnOpenSheet`: Confirm then does nothing, and the sheet closes when its row goes.
+  - `testListingRefusesResumeCleanUpAgainAndDeleteAnyway`: while the listing runs the row is busy, so all three are refused, as PROJ-17 has it; the sheet then opens. `testHubDecisionDuringTheListingOpensNoSheet`: the row was closed or resumed elsewhere → no sheet, no mark, nothing queued.
+  - `testTitleCountsSignalledProcesses`: `stopKeys.count` with a stoppable row of two keyed programs and one without a key, and a refused row → 3.
+  - `testRunningCleanupKeepsTheStopButton`: after Confirm, and after an empty list, the row is in `cleaningAfterStop` until its cleanup ends or it leaves the queue; Clean Up Again never puts it there.
+  - `testQuitDuringTheListingEndsIt`: the listing's runner is cancelled, no sheet and no mark, and a press after the quit began does nothing; `testQuitWithTheSheetOpenStopsNothing`; `testQuitDuringTheRunDropsTheKeys`; `testRelaunchQueuesWithoutKeys`: a new view model on the same database runs an ordinary cleanup.
   - `testCommandDyingAfterTheSignals`: the stream ends without `done` → the row reads the run's error, not held, and no key is left.
 - [ ] **Step 3:** Run `make test-swift FILTER='StopAndCleanUp|SessionCleanupCenterBackground'`: FAIL.
-- [ ] **Step 4: Implement.** `autoCleanupStopKeys` is taken out when the row's apply starts and cleared wherever `autoCleanupTitles` is. Race guards stay as they are; the hub's decision wins.
+- [ ] **Step 4: Implement.** `autoCleanupStopKeys` is taken out when the row's apply starts and cleared wherever `autoCleanupTitles` is; `cleaningAfterStop` is cleared wherever `cleaningAgain` is. After the listing the view model checks again that the mark is still held before it opens the sheet or queues. Race guards stay as they are; the hub's decision wins.
 - [ ] **Step 5:** Run `make test-swift FILTER='StopAndCleanUp|SessionCleanupCenter|WorkbenchesViewModelAutoCleanup|WorkbenchesViewModelShell|WorkbenchSessionDelete'` and `make lint-swift`: PASS, `testProj18_BackgroundApplyHasNoItemFilter` and `testProj18_FailedCleanupKeepsTheSessionRow` included. Commit `feat(desktop): stop the confirmed processes, then clean up (#2999)`.
 
 ### Task 6: The row's button and the sheet
@@ -315,7 +319,8 @@ var holdersSleep: @Sendable (Duration) async -> Void // seam
   - Refusals: "Will not stop: session “T” is not finished", "… could not tell whose it is", "… it belongs to another Watchtower workspace", "… it runs as another user", "… could not see its folder", "… it is part of Watchtower", "… claude (pid 5377) keeps this worktree"; `testUnknownRefusalCopy` → "Will not stop: could not tell whose it is".
   - Button "Stop and Clean Up…" on the row, "Stop and Clean Up" in the sheet; the row's help "Show what runs in its worktrees, stop it, then clean up".
 - [ ] **Step 2:** Run `make test-swift FILTER=SessionStopPresentationTests`: FAIL.
-- [ ] **Step 3: Implement the copy, the row and the sheet.** `RowAction` gains `stopAndCleanUp`; inline, ⋯ and context menus show it instead of `cleanUpAgain` when the mark is held. The sheet follows `SessionDeleteConfirmSheet` and the design kit: width 440, the leftover and stays lines in the warning colour, a folder relative to the workbench's worktrees ("unknown folder" when empty), scrolling past six rows, Escape cancels, the destructive button is off at zero keys and has no Return shortcut.
+- [ ] **Step 3: Implement the copy, the row and the sheet.** `RowAction` gains `stopAndCleanUp`; inline, ⋯ and context menus show it instead of `cleanUpAgain` when the mark is held, or when the row is in `cleaningAfterStop` (the mark is cleared while the cleanup runs, and mockup state 4 shows the same button turned off). The sheet follows `SessionDeleteConfirmSheet` and the design kit: width 440, the leftover and stays lines in the warning colour, a folder relative to the workbench's worktrees ("unknown folder" when empty), scrolling past six rows, Escape cancels, the destructive button is off at zero keys and has no Return shortcut.
+  State 4's shot is rendered from a row with no mark and `cleaningAfterStop` set.
 - [ ] **Step 4: Design shots** `auto-cleanup-10` … `auto-cleanup-15` for the six mockup states, with the mockup's data. Run `make desktop-shots DESKTOP_SHOTS=<scratch dir>` and compare each with `screen.png`, light and dark; the hand-back names every difference.
 - [ ] **Step 5:** Run `make test-swift FILTER='SessionStopPresentation|SessionsPanelHeaderCopy|testAutoCleanupShotsRender|StopAndCleanUp'` and `make lint-swift`: PASS. Commit `feat(desktop): Stop and Clean Up button and sheet (#2999)`.
 
@@ -324,9 +329,9 @@ var holdersSleep: @Sendable (Duration) async -> Void // seam
 **Weight:** mechanical · **Depends on:** Tasks 3 and 6
 
 **Files:**
-- Modify: `docs/inventory/workbench.md` (PROJ-18 entry, changelog), `docs/features/workbench.md`, `docs/features/README.md`, `docs/guide/features/workbench/worktrees-and-cleanup.md`
+- Modify: `docs/inventory/workbench.md` (PROJ-18 and PROJ-17 entries, changelog), `docs/features/workbench.md`, `docs/features/README.md`, `docs/guide/features/workbench/worktrees-and-cleanup.md`
 
-- [ ] **Step 1:** Amend PROJ-18 with the spec's "Contract and docs" wording and `ask #2922`, `ask #2928`, and list every new `TestProj18_*` name among its guards. Nothing else in the entry changes.
+- [ ] **Step 1:** Amend PROJ-18 with the spec's "Contract and docs" wording and `ask #2922`, `ask #2928`, and list every new `TestProj18_*` name among its guards. Nothing else in the entry changes. In PROJ-17's list of actions that exclude each other on a Not fully cleaned row, add **Stop and Clean Up** (busy from the press to the end of the listing, free while the sheet is open, queued after Confirm) and its two guards from Task 5: `testListingRefusesResumeCleanUpAgainAndDeleteAnyway`, `testResumeWinsOverAnOpenSheet`.
 - [ ] **Step 2:** The feature note gets the two flags, the owner table, the refusal codes, the live-session rule and the limits; its summary in `README.md` gets one sentence.
 - [ ] **Step 3:** The guide tells the owner what the button does, what it never stops and what a leftover is, following `docs/guide/WRITING.md`. The page is at the 8192-byte limit: cut as much as you add, without dropping a fact.
 - [ ] **Step 4:** Run `go test ./docs/guide` and `scripts/leak-check.sh origin/main..HEAD`: PASS. Commit `docs: Stop and Clean Up in the contract, note and guide (#2999)`.
