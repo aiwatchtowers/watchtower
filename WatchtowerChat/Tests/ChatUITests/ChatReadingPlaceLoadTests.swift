@@ -813,9 +813,11 @@ final class ChatReadingPlaceLoadTests: HostedFeedTestCase {
         model.store.apply(.snapshot(chat(241...320, hasMore: true)))
         land(feed)
         XCTAssertGreaterThan(feed.fromEnd, 0, "at the place, above the missed replies")
-        let reads = { self.client.ops.compactMap { op -> Int64? in
-            if case let .read(_, id) = op { id } else { nil }
-        } }
+        let reads = {
+            self.client.ops.compactMap { op -> Int64? in
+                if case let .read(_, id) = op { id } else { nil }
+            }
+        }
         XCTAssertFalse(reads().contains { $0 > 300 }, "nothing past the copy is read: \(reads())")
         let clip = feed.scroll.contentView
         clip.scroll(to: .zero)
