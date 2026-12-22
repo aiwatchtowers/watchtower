@@ -15,7 +15,7 @@ final class BrowserHostSweepTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        host.stop()
+        host?.stop()
         host = nil
         space = nil
     }
@@ -297,24 +297,18 @@ final class BrowserHostSweepTests: XCTestCase {
         }
     }
 
-    func testSigninDomainsOnlyOnAGrantedLiveRow() async throws {
-        let key = BrowserKey.session(space.session)
-        let granted = try space.grant(key, instance: "x", granted: ["allowed.example.com"])
-        let pending = try space.grant(key, instance: "x")
-        try await space.store.allowSignin("login.example.net", grantID: granted.id, key: key, at: space.now)
-        let column = "SELECT signin_domains FROM browser_grants WHERE id = "
-        XCTAssertEqual(try space.string(column + "\(granted.id)"), #"["login.example.net"]"#)
-        try await space.store.endGrant(id: granted.id, at: space.now)
-        for id in [granted.id, pending.id, 999] {
-            do {
-                try await space.store.allowSignin("other.example.net", grantID: id, key: key, at: space.now)
-                XCTFail("\(id) took a host")
-            } catch {
-                XCTAssertEqual(error as? BrowserGrantStore.StoreError, .notLive)
-            }
-        }
-        XCTAssertEqual(try space.string(column + "\(granted.id)"), #"["login.example.net"]"#)
-        XCTAssertEqual(try space.string(column + "\(pending.id)"), "")
+    /// The column of the hosts once allowed for a sign-in stays, and nothing writes it.
+    func testNothingWritesSigninDomains() async throws {
+        let page = try await BoundaryFixture()
+        defer { page.end() }
+        let column = "SELECT signin_domains FROM browser_grants WHERE ended_at IS NULL"
+        let before = try page.space.string(column)
+        try await page.signinSentToForeign()
+        page.instance.wheel.takeOver()
+        page.instance.endSignin(.done)
+        try await page.assertClosed()
+        XCTAssertEqual(try page.space.string(column), before)
+        XCTAssertEqual(try page.space.string("SELECT COUNT(*) FROM browser_audit WHERE tool = 'owner_allow'"), "0")
     }
 
     /// Go's `browserTimeLayout`: nine digits, UTC.

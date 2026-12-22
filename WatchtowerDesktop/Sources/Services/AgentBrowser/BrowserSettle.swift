@@ -11,16 +11,23 @@ final class BrowserRun {
     private let deadline: ContinuousClock.Instant
     private let replacements: Int
     private let crashes: Int
-    private let signinOpenings: Int
+    private let foreignLoads: Int
     private let duringSignin: DuringSignin
     private var script: Int?
+    /// What time it is (a seam for tests, which end a command's time without waiting for it).
+    let now: () -> ContinuousClock.Instant
+    /// Sleeps until a time of `now`'s (a seam for tests, with `now`).
+    let sleep: Sleep
 
-    /// What a command may do while sign-in hosts are in force: the agent never
-    /// works, looks or listens where the owner's own account is open.
+    typealias Sleep = @MainActor (ContinuousClock.Instant) async throws -> Void
+    static let realSleep: Sleep = { try await Task.sleep(until: $0, clock: .continuous) }
+
+    /// What a command may do while a sign-in is open or a foreign page is shown: the agent
+    /// never works, looks or listens where the owner's own account is open.
     enum DuringSignin {
         /// It is held back by the owner's wheel, or touches no page.
         case allowed
-        /// Reading a page of the grant: frames of sign-in hosts stay blocked to it.
+        /// Reading a page of the grant.
         case onGrantedPage
         case never
     }
@@ -29,20 +36,30 @@ final class BrowserRun {
         _ instance: BrowserInstance,
         _ boundary: BrowserBoundary,
         until deadline: ContinuousClock.Instant,
-        duringSignin: DuringSignin = .allowed
+        duringSignin: DuringSignin = .allowed,
+        now: @escaping () -> ContinuousClock.Instant = { .now },
+        sleep: @escaping Sleep = BrowserRun.realSleep
     ) {
         self.duringSignin = duringSignin
-        signinOpenings = boundary.signinOpenings
+        (self.now, self.sleep) = (now, sleep)
+        foreignLoads = boundary.foreignLoads
         self.instance = instance
         self.boundary = boundary
         self.deadline = deadline
         (replacements, crashes) = (boundary.replacements, instance.crashes)
     }
 
-    var left: Duration { ContinuousClock.now.duration(to: deadline) }
+    var left: Duration { now().duration(to: deadline) }
 
     /// A script of the agent's is about to run in the page. Over with the command.
     func beginScript() { script = boundary.scriptBegins() }
+
+    /// The script begun did not parse: nothing of it ran. The page keeps the mark
+    /// it had before, `ranBefore`.
+    func scriptDidNotRun(ranBefore: Bool) {
+        if let script { boundary.scriptDidNotRun(script, ranBefore: ranBefore) }
+        script = nil
+    }
 
     func endScript() {
         if let script { boundary.scriptEnds(script) }
@@ -65,23 +82,23 @@ final class BrowserRun {
         try checkSignin()
         if boundary.replacements != replacements {
             // What acts may have done its work: to repeat it blindly could do it twice.
-            throw BrowserWire.Failure(.failed, "a sign-in closed and the page was loaded again; read it before you go on")
+            throw BrowserWire.Failure(.failed, "the owner's page closed when the browser came back; read what is there before you go on")
         }
         if instance.crashes != crashes {
             throw BrowserWire.Failure(.crashed, "the page crashed and was loaded again; read it before you go on")
         }
-        if ContinuousClock.now >= deadline { throw Self.late }
+        if now() >= deadline { throw Self.late }
     }
 
-    /// For the commands that look at the page. A sign-in that opened since the
+    /// For the commands that look at the page. A foreign page let through since the
     /// command began counts: nobody can tell what the result has seen.
     func checkSignin() throws {
         guard duringSignin != .allowed else { return }
         if boundary.replacements != replacements {
-            throw BrowserWire.Failure(.failed, "a sign-in closed and the page was loaded again; repeat the command")
+            throw BrowserWire.Failure(.failed, "the owner's page closed when the browser came back; repeat the command")
         }
-        if boundary.signinOpenings != signinOpenings { throw Self.signingIn }
-        guard instance.signin?.state == .open || boundary.isSigninInForce else { return }
+        if boundary.foreignLoads != foreignLoads || boundary.isOnForeignPage { throw Self.signingIn }
+        guard instance.signin?.state == .open else { return }
         if duringSignin == .never || !isOnGrantedPage { throw Self.signingIn }
     }
 
@@ -98,14 +115,15 @@ final class BrowserRun {
     /// command's own end.
     func wait<T>(_ limit: Duration? = nil, _ start: (@escaping (Result<T, Error>) -> Void) -> Void) async throws -> T? {
         try check()
-        let end = min(deadline, limit.map { .now + $0 } ?? deadline)
+        let end = min(deadline, limit.map { now() + $0 } ?? deadline)
         var timer: Task<Void, Never>?
         defer { timer?.cancel() }
+        let sleep = sleep
         return try await withCheckedThrowingContinuation { continuation in
             let answer = OneAnswer<T?>(continuation)
             let late = end >= deadline
             timer = Task {
-                guard (try? await Task.sleep(until: end, clock: .continuous)) != nil else { return }
+                guard (try? await sleep(end)) != nil else { return }
                 answer.give(late ? .failure(Self.late) : .success(nil))
             }
             start { answer.give($0.map(Optional.some)) }
@@ -113,13 +131,19 @@ final class BrowserRun {
     }
 
     /// Runs a function body in the agent's world. Nil after `limit`, or when the
-    /// page went away under it.
+    /// page went away under it. `sending` is told right before the body goes out,
+    /// after the last check: a time up before then sends nothing.
     func script(
-        _ body: String, _ arguments: [String: Any] = [:], in frame: WKFrameInfo? = nil, limit: Duration? = nil
+        _ body: String,
+        _ arguments: [String: Any] = [:],
+        in frame: WKFrameInfo? = nil,
+        limit: Duration? = nil,
+        sending: () -> Void = {}
     ) async throws -> Any? {
         let view = instance.webView
         do {
             let value: Any? = try await wait(limit) { done in
+                sending()
                 view.callAsyncJavaScript(body, arguments: arguments, in: frame, in: BrowserScripts.world) { done($0) }
             }
             try check()
@@ -143,7 +167,8 @@ struct BrowserSettle {
     /// What a command keeps of its time for its answer: one that has acted says so.
     static let margin: Duration = .seconds(1)
     /// How long after a click a page may still change its address by itself, with
-    /// nothing that tells (GitHub does).
+    /// nothing that tells (GitHub does). By the page's own clock once it has heard
+    /// the click: on a busy Mac the page may run later than the app.
     static let lateAddress: Duration = .milliseconds(2200)
     private static let step: Duration = .milliseconds(50)
 
@@ -157,6 +182,10 @@ struct BrowserSettle {
         let document: String
         let count: Int
         let quiet: Duration
+        /// Whether the page heard a click or a key; not when a frame took it.
+        let isActHeard: Bool
+        /// Whether `lateAddress` is up since then, by the page's clock.
+        let isLateOver: Bool
     }
 
     /// Taken before the action; `watched` is what `activity` said then, nil when the
@@ -173,7 +202,8 @@ struct BrowserSettle {
         let value: Any?
         do {
             value = try await run.script(
-                "return globalThis.__wt?.ready === true ? __wt.quiet(start) : null", ["start": start], limit: min(limit, .seconds(2))
+                "return globalThis.__wt?.ready === true ? __wt.quiet(start, late) : null",
+                ["start": start, "late": lateAddress / .milliseconds(1)], limit: min(limit, .seconds(2))
             )
         } catch let failure as BrowserWire.Failure {
             throw failure
@@ -182,7 +212,9 @@ struct BrowserSettle {
         }
         guard let now = value as? [String: Any], let document = now["id"] as? String, let count = now["count"] as? Int,
               let quiet = now["quiet"] as? Double, let quiet = Int(exactly: quiet.rounded()) else { return nil }
-        return Activity(document: document, count: count, quiet: .milliseconds(quiet))
+        let isLateOver = now["isLateOver"] as? Bool
+        return Activity(document: document, count: count, quiet: .milliseconds(quiet),
+                        isActHeard: isLateOver != nil, isLateOver: isLateOver == true)
     }
 
     /// A window the page asked for since, to a host that may not open.
@@ -245,7 +277,8 @@ struct BrowserSettle {
             let hasMoved = hasMoved
             guard let seen = try await Self.activity(run, start: false, limit: ContinuousClock.now.duration(to: end)) else { continue }
             (last, isSeen) = (seen, true)
-            let mayStillMove = mayMove && !hasMoved && start.duration(to: .now) < Self.lateAddress
+            let isLateOver = seen.isActHeard ? seen.isLateOver : start.duration(to: .now) >= Self.lateAddress
+            let mayStillMove = mayMove && !hasMoved && !isLateOver
             if seen.quiet >= Self.quiet, !mayStillMove { break }
         }
         // A page that never ends loading may have changed all the same.

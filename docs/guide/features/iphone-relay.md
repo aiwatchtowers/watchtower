@@ -94,6 +94,7 @@ When a phone's subscription ends, a Mac moves back to iCloud only if no other su
 <!-- learn: none -->
 
 - [iPhone](iphone.md)
+- [iPhone: delete your Relay account](iphone-relay-delete.md)
 - [iPhone: work alerts](iphone-alerts.md)
 - [iPhone: changes that are not delivered](iphone-not-delivered.md)
 - [Headless host](headless-host.md)

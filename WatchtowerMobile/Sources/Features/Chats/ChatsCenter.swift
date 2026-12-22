@@ -226,10 +226,14 @@ final class ChatsCenter {
     ]
 
     private(set) var snapshot = ChatsSnapshot()
+    /// Off in the demo: its hub answers each open at once from memory, and a prefetch would only write feeds nobody asked for.
+    @ObservationIgnored var prefetches = true
     /// `createdAt` (the phone's clock, like `ChatsSnapshot.refusalAt`) of the newest chat action applied this run.
     private var appliedChatAt: Date?
     @ObservationIgnored let sender: ChatSender
     let drafts = ChatDraftStore()
+    /// Where the reader left this hub's chats; the app gives it (`AppEnvironment.add`).
+    var readingPlaces: ChatReadingPlaceStore?
     let sending: ChatSendCoordinator
     let copy: ChatOfflineCopy
     /// The hub's copy file did not open: the tab runs on an in-memory copy and says so (`copyNotice`).
@@ -369,12 +373,18 @@ final class ChatsCenter {
         return model
     }
 
+    func readingPlace(_ key: String) -> ChatReadingPlace? {
+        readingPlaces.map { ChatReadingPlace(key: key, store: $0) }
+    }
+
     /// The models of one conversation screen: a saved chat, or a new one (`ChatRoute.new`). The composer starts from
     /// the conversation's kept draft (what was typed before, or a send a relaunch gave back).
     func conversation(_ route: ChatRoute) -> (ChatConversationModel, ChatComposerModel) {
         let conversation = ChatConversationModel(
             client: client, conversationID: route.isNew ? nil : route.id, clock: SleepClock(sleep: sleep)
         )
+        // Before the hit: its wait is measured from the moment it is set.
+        conversation.focusPatience = TimeInterval(RelayChatClient.recordPatience.components.seconds)
         conversation.focusMessageID = route.messageID
         if route.isNew { client.follow(conversation) }
         let composer = ChatComposerModel(conversation: conversation)
@@ -689,6 +699,7 @@ final class ChatsCenter {
     /// One prefetch step when the hub answers now (a fetch ended, the app came back, a feed arrived, the patience
     /// of the one in flight ran out).
     func stepPrefetch() {
+        guard prefetches else { return }
         prefetch.step(list: snapshot.list, online: reachability?() ?? false)
     }
 

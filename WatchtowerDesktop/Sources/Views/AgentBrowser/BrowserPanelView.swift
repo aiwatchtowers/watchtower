@@ -33,6 +33,9 @@ struct BrowserPanelView<Expand: View>: View {
                     .padding(.bottom, Spacing.compact)
             }
             if let status = model.status { BrowserStatusRow(model: model, status: status) }
+            if let question = model.question {
+                BrowserQuestionView(model: model, question: question).id(question.id)
+            }
             if let problem = model.problem {
                 Text(problem)
                     .font(.caption)
@@ -42,15 +45,20 @@ struct BrowserPanelView<Expand: View>: View {
                     .padding(.horizontal, Spacing.cozy)
                     .padding(.vertical, Spacing.compact)
             }
-            if case let .signinPrompt(from, host) = model.state {
-                BrowserSigninPrompt(model: model, from: from, host: host)
-            }
             page
         }
         .detailBackground()
     }
 
-    @ViewBuilder private var page: some View {
+    /// The page, and over it a sign-in window whatever the page shows.
+    private var page: some View {
+        ZStack {
+            pageContent
+            if let popup = model.popup { BrowserPopupView(model: model, popup: popup).id(ObjectIdentifier(popup)) }
+        }
+    }
+
+    @ViewBuilder private var pageContent: some View {
         if model.hasPage, let browser = model.browser {
             BrowserPageView(webView: browser.webView, placement: browser.placement)
                 .overlay { BrowserActMarker(act: model.lastAct) }
@@ -175,10 +183,19 @@ private struct BrowserStatusRow: View {
     let status: BrowserPanelModel.Status
 
     var body: some View {
-        HStack(spacing: Spacing.regular) {
-            Text(text).font(.callout).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: Spacing.small)
-            buttons
+        let lines = model.statusLines
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            HStack(spacing: Spacing.regular) {
+                Text(lines.first ?? "").font(.callout).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: Spacing.small)
+                buttons
+            }
+            ForEach(lines.dropFirst(), id: \.self) { warning in
+                Text(warning)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Tone.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .controlSize(.small)
         .padding(.horizontal, Spacing.cozy)
@@ -188,26 +205,13 @@ private struct BrowserStatusRow: View {
 
     private var tint: Color { status == .agent ? .accentColor : Tone.warning }
 
-    private var text: String {
-        switch status {
-        case .agent: "● The agent is using the browser"
-        case .owner: "✋ You are using the browser · the agent waits"
-        case let .signin(host): "🔑 Sign in to \(host), then press Done"
-        }
-    }
-
     @ViewBuilder private var buttons: some View {
         switch status {
         case .agent:
             Button("Take over", action: model.takeOver).buttonStyle(.kitSecondary)
             stop
         case .owner:
-            // One prominent action: the offer's Allow comes first.
-            if case .signinPrompt = model.state {
-                Button("Give back to agent", action: model.giveBack).buttonStyle(.kitSecondary)
-            } else {
-                Button("Give back to agent", action: model.giveBack).buttonStyle(.kitPrimary)
-            }
+            Button("Give back to agent", action: model.giveBack).buttonStyle(.kitPrimary)
             stop
         case let .signin(host):
             Button("Open the sign-in page again", systemImage: "arrow.uturn.backward", action: model.loadSigninAgain)
@@ -215,11 +219,7 @@ private struct BrowserStatusRow: View {
                 .buttonStyle(.borderless)
                 .help("Open \(host) again")
             Button("Cancel") { model.signinCancel() }.buttonStyle(.kitSecondary)
-            if case .signinPrompt = model.state {
-                Button("Done") { model.signinDone() }.buttonStyle(.kitSecondary)
-            } else {
-                Button("Done") { model.signinDone() }.buttonStyle(.kitPrimary)
-            }
+            Button("Done") { model.signinDone() }.buttonStyle(.kitPrimary)
         }
     }
 
@@ -227,50 +227,6 @@ private struct BrowserStatusRow: View {
         Button("Stop") { model.stop() }
             .buttonStyle(.kitSecondary)
             .help("Close the page and end the agent's access")
-    }
-}
-
-/// The page sends the owner to a host he did not allow: allow it for the sign-in, or not.
-private struct BrowserSigninPrompt: View {
-    let model: BrowserPanelModel
-    /// Empty when the owner typed the address: no page sent him.
-    let from: String
-    let host: String
-
-    private var sentence: Text {
-        from.isEmpty
-            ? Text("\(Text(host).bold()) is not among the sites this browser may open.")
-            : Text("\(from) sends the sign-in to ") + Text(host).bold() + Text(", which this browser is not allowed to open.")
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.regular) {
-            sentence
-                .font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
-            if let failure = model.allowFailure {
-                Text(failure)
-                    .font(.caption)
-                    .foregroundStyle(Tone.error)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack(spacing: Spacing.regular) {
-                Button("Allow \(host) for sign-in") { model.allow() }
-                    .buttonStyle(.kitPrimary)
-                    .disabled(model.isAllowing)
-                Button("Not now", action: model.notNow)
-                    .buttonStyle(.kitSecondary)
-                    .disabled(model.isAllowing)
-                if model.isAllowing {
-                    ProgressView().controlSize(.small)
-                    Text("Waits for the agent's step to end").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-        }
-        .padding(Spacing.medium)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Fill.card, in: RoundedRectangle(cornerRadius: Radius.container, style: .continuous))
-        .padding(Spacing.cozy)
     }
 }
 

@@ -28,7 +28,7 @@ final class BrowserSocketServer: @unchecked Sendable {
         var closed: @Sendable (Connection) -> Void
     }
 
-    static let log = Logger(subsystem: Constants.bundleID, category: "agent-browser")
+    static let log = BrowserLog(category: "agent-browser")
     static let maxConnections = 64
 
     private let path: String
@@ -129,7 +129,7 @@ final class BrowserSocketServer: @unchecked Sendable {
                 atPath: lockFolder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
             )
         } catch {
-            Self.log.error("agent browser: no folder for the lock: \(error.localizedDescription, privacy: .public)")
+            Self.log.error("agent browser: no folder for the lock: \(error.localizedDescription)")
             throw ServerError.socket(EACCES)
         }
         let fd = open(lockFolder, O_RDONLY | O_DIRECTORY | O_CLOEXEC)

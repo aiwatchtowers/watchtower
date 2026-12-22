@@ -440,15 +440,21 @@ final class ScriptedRelayDialer: RelaySocketDialer, @unchecked Sendable {
     }
 }
 
-/// Yields until `condition` holds. No wall-clock cap: a condition that never holds hangs the
-/// run (the Kit has no per-test watchdog; the CI step's timeout ends it). Always returns true
-/// (callers kept their `guard`).
+/// The most turns `spin` yields before it fails: a count, not a clock, far above what a slow runner needs, so a
+/// condition that never holds fails the test instead of spinning a core until the CI step's timeout.
+let spinTurnCap = 10_000_000
+
+/// Yields until `condition` holds, at most `spinTurnCap` turns (no wall-clock cap); false, with a failure at the
+/// caller's line, when it never held.
 @discardableResult
 func spin(file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async -> Bool {
-    while !condition() {
+    for _ in 0..<spinTurnCap {
+        if condition() { return true }
         await Task.yield()
     }
-    return true
+    if condition() { return true }
+    XCTFail("the condition did not hold within \(spinTurnCap) turns", file: file, line: line)
+    return false
 }
 
 /// Reads a connection's events, each read waiting like `spin` (no wall-clock cap);

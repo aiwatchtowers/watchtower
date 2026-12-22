@@ -13,6 +13,7 @@ struct ChatThreadView: View {
     @Bindable var chatVM: ChatViewModel
     @Environment(AppState.self) private var appState
     let ownerName: String
+    @State private var windowInSight = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -23,14 +24,16 @@ struct ChatThreadView: View {
                 ChatEmptyState(ownerName: ownerName, onPrompt: usePrompt)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ChatUI.ChatFeedView(messages: chatVM.messages, context: feedContext)
+                ChatUI.ChatFeedView(messages: chatVM.messages, context: feedContext,
+                                    reader: chatVM.conversation.readerSignals(of: chatVM.composer))
+                    .feedInSight($windowInSight)
             }
             ChatErrorStrip(chatVM: chatVM)
                 .padding(.horizontal, Spacing.cozy)
         }
         .task(id: chatVM.conversationID) { await chatVM.loadArtifactContext() }
         .task(id: chatVM.conversation.readKey) { await chatVM.conversation.markRead() }
-        .task(id: chatVM.messages.first?.id) { await chatVM.conversation.followFocus() }
+        .task(id: chatVM.conversation.focusKey) { await chatVM.conversation.followFocus() }
         .onChange(of: chatVM.conversation.messages, initial: true) { _, _ in chatVM.feedChanged() }
         .onChange(of: chatVM.actionFeed.rows) { _, _ in chatVM.feedChanged() }
     }
@@ -42,6 +45,15 @@ struct ChatThreadView: View {
         context.messageAccessory = { message in messageAccessory(message) }
         context.footer = unattachedCards
         context.jumpToEnd = chatVM.feedEndJumps
+        if let id = chatVM.conversationID, let store = appState.readingPlaceStore {
+            context.readingPlace = ChatReadingPlace(key: ChatReadingPlaceKey.conversation(id), store: store)
+        }
+        // An open helper covers the thread (`ChatHelperCover`): nobody reads the chat under it.
+        context.isInSight = ChatFeedSight.isInSight(window: windowInSight, underHelper: chatVM.openedHelper != nil)
+        // Shown once: a later opening of the chat goes to its reading place. A hit chosen since then stays.
+        context.onFocusApplied = { [conversation = chatVM.conversation, focus = context.focusMessageID] in
+            if conversation.focusMessageID == focus { conversation.focusMessageID = nil }
+        }
         return context
     }
 

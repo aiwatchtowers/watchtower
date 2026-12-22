@@ -67,11 +67,13 @@ action: chat:How do I make an automation that runs every Monday?
 
 **Where answers come from.** The assistant searches what Watchtower synced and indexed (Slack, mail, Jira with comments, calendar, transcripts and recaps, digests, decisions, ideas). That search follows the Knowledge search feature switch. Each answer folds its steps into "Worked for 12s · 4 steps"; a line below it opens the **Sources** panel.
 
-**The web.** On Claude and Codex the assistant can search the public web and lists each page under **Web** in **Sources**. Your private data never goes into a search, and a link you give is never fetched; Codex's search index can miss a recent page. Ollama has no web search. Web addresses in answers are links.
+**The web.** On Claude and Codex the assistant can search the public web and lists each page under **Web** in **Sources**. Your private data never goes into a search, and a link you give is never fetched; Codex's search index can miss a recent page. Ollama has no web search.
 
 **Providers.** Choose **Preferred + reserve · Auto** or **Only** a provider. See [limits, pins and recovery](../concepts/ai-providers-and-cost.md#a-reserve-provider-for-quota-limits).
 
-**Warm sessions.** Up to three conversations, Mac and [iPhone](iphone-chat.md) together, keep a live assistant for ten idle minutes, so replies start fast; a fourth waits and no running reply is cut off. A reply survives a background service restart; quitting the app ends it.
+**Warm sessions.** Up to three conversations, Mac and [iPhone](iphone-chat.md) together, keep a live assistant for ten idle minutes, so replies start fast; a fourth waits. A reply survives a background service restart; quitting the app ends it.
+
+A chat opens where you left it: [Where a chat opens](where-a-chat-opens.md).
 
 **Long chats.** The assistant sees only a long chat's newest part; in the main chat, target chat and automation editor it rereads earlier messages and artifacts when you ask.
 
@@ -158,7 +160,7 @@ since: 0.26.0
 action: nav:chat
 -->
 
-Each chat has a dot and two lines: its title and the start of the last answer with its age (in **All chats**, a project chat starts with its project). The dot is a pulsing accent while the answer is written, a filled accent with a bold title for an unread answer, and a grey ring once read. A chat waiting for you is a card, no dot.
+Each chat has a dot and two lines: its title and the start of the last answer with its age. The dot is a pulsing accent while the answer is written, a filled accent with a bold title for an unread answer, and a grey ring once read. A chat waiting for you is a card, no dot.
 
 Chats group as **WAITING FOR YOU** (while one waits), **PINNED**, **RECENT** (7 days) and **▸ N older** (folded). See [helpers](ai-chat-helpers.md).
 
@@ -178,13 +180,13 @@ since: 0.24.0
 action: hotkey:help
 -->
 
-Press **⌘/** (**Help** → **Ask Watchtower…**) on any tab to open the chat as a panel over it. It continues the conversation selected in the **Chats** tab; messages show in both places. **New** starts a fresh conversation, and **Open in Chats** switches to the tab on this conversation.
+Press **⌘/** (**Help** → **Ask Watchtower…**) on any tab to open the chat as a panel over it. It continues the conversation selected in the **Chats** tab. **New** starts a fresh conversation, and **Open in Chats** switches to the tab on this conversation.
 
 **Esc** stops a running answer; a second closes the panel. In the **Chats** tab, **⌘/** puts the cursor in the message box; in a Workbench **Files** editor it still toggles a comment.
 
 ### Artifacts
 
-Documents, tables, drafts, events, code and HTML pages open in the artifact panel beside the chat, to edit, comment, export or present. On the Claude provider you can ask for a page, deck or doc on claude.ai instead. See [Artifacts in Chats](ai-chat-artifacts.md).
+Documents, tables, drafts, events, code and HTML pages open in the artifact panel beside the chat, to edit, comment, export or present. The **N artifacts** button in the toolbar lists them all. On the Claude provider you can ask for a page, deck or doc on claude.ai instead. See [Artifacts in Chats](ai-chat-artifacts.md).
 
 ### Ask about a passage
 <!-- learn
@@ -219,7 +221,7 @@ When your request can be read two ways, the assistant asks with a card of one to
 
 ## When it's empty or wrong
 
-- **Chat is not ready.** **Chat is starting…** shows while the background service starts on its own. After 10 seconds without it, **Chat is unavailable — Watchtower's background service is not running** shows; press **Retry**. If you stopped it yourself: **Chat needs Watchtower's background service, which is stopped**; press **Start** (nothing restarts it silently). Your draft stays; Send is off meanwhile.
+- **Chat is not ready.** **Chat is starting…** shows while the background service starts on its own. After 10 seconds without it, **Chat is unavailable — Watchtower's background service is not running** shows; press **Retry**. If you stopped it yourself: **Chat needs Watchtower's background service, which is stopped**; press **Start** (the chat does not restart it by itself). Your draft stays.
 - **A reply fails.** Your message stays. After a started-turn limit, **Review actions** opens saved actions; send a new message after checking. Other errors may offer **Retry**.
 - **Answers miss recent items.** The assistant sees only synced data. Check **Connections** or see [Search and knowledge](search-and-knowledge.md).
 - **An attachment is refused.** It is over the size cap, or the provider can't read that type (Codex: no PDFs; Ollama: no images or PDFs); the reason shows under the field.

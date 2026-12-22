@@ -207,6 +207,8 @@ struct TuneChatPane<Header: View>: View {
                 .navigationBarTitleDisplayMode(.inline)
             }
         }
+        .coversChat(while: session.artifact != nil)
+        .chatCoverScope()
     }
 
     @ViewBuilder
@@ -244,8 +246,15 @@ struct TuneChatPane<Header: View>: View {
         let tune = conversation.conversationID.flatMap(session.client.tuneFeed)
         var context = session.feedContext(openURL: { openURL($0) }, copy: { UIPasteboard.general.string = $0 })
         context.messageAccessory = messageAccessory
+        // The hub that made the chat keeps its place, whichever hub is on screen.
+        context.readingPlace = conversation.conversationID.flatMap { chats.readingPlace(ChatReadingPlaceKey.conversation($0)) }
         return VStack(spacing: 0) {
-            ChatFeedView(messages: conversation.messages, context: context)
+            ChatScreenSight { [context] isInSight in
+                var context = context
+                context.isInSight = isInSight
+                return ChatFeedView(messages: conversation.messages, context: context,
+                                    reader: conversation.readerSignals(of: session.composer))
+            }
             ForEach([session.notice, tune?.notice, fileLine].compactMap { $0 }.filter { !$0.isEmpty }, id: \.self) { line in
                 Text(line)
                     .font(TypeScale.meta)

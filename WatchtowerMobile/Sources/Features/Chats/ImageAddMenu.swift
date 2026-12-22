@@ -87,6 +87,7 @@ struct ImageAddMenu: View {
         .fileImporter(isPresented: $showsFiles, allowedContentTypes: Self.fileTypes, allowsMultipleSelection: true) { result in
             if case let .success(urls) = result { onPick(.files(urls)) }
         }
+        .coversChat(while: showsLibrary || showsFiles)
     }
 
     private var libraryButton: some View {

@@ -46,7 +46,7 @@ extension AppState {
         } catch BrowserSocketServer.ServerError.alreadyServed {
             BrowserSocketServer.log.notice("agent browser: another Watchtower serves this workspace, this one runs none")
         } catch {
-            BrowserSocketServer.log.error("agent browser: not started: \(String(describing: error), privacy: .public)")
+            BrowserSocketServer.log.error("agent browser: not started: \(String(describing: error))")
         }
     }
 

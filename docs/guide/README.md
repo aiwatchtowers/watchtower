@@ -106,8 +106,9 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 ## Automations & AI
 
 - [Chats](features/ai-chat.md) — ask the assistant about your work or about Watchtower, from its tab or with ⌘/ over any tab; attach files, organize chats into projects
+- [Where a chat opens](features/where-a-chat-opens.md) — a chat opens at the lines you were reading, on the Mac and the iPhone; what counts as seen, and the limits
 - [Lists, links and long pastes in the message box](features/ai-chat-composer.md) — list continuation, link and paste chips in every chat's message box
-- [Artifact edits by passages in Chats](features/ai-chat-artifact-edits.md) — the "Updated" card, approvals, the conflict line while you edit
+- [How an artifact changes in Chats](features/ai-chat-artifact-edits.md) — watching a version being written, Show changes, the "Updated" card, approvals, the conflict line while you edit
 - [Helpers and waiting chats in Chats](features/ai-chat-helpers.md) — the helpers of an answer, "Asked by" on approvals, the **WAITING FOR YOU** section of the left panel
 - [Chat projects](features/ai-chat-projects.md) — shared instructions, files and pinned sources for a set of chats
 - [Artifacts in Chats](features/ai-chat-artifacts.md) — documents, drafts, tables and HTML pages the assistant writes: edit, comment, export, present
@@ -121,6 +122,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [How an automation's card looks](features/automations-card-look.md) — the editor's Look step, laid-out Inbox cards drawn from a dry run, and cards that stay current
 - [Buttons on automation cards](features/automations-inbox-buttons.md) — Open, Chat, Agent, Task and Reply buttons on an automation's Inbox card, and what a press does
 - [Reactions and tracks in Automations](features/automations-rules.md) — the Reactions card and its dictionary, reaction-triggered recipes, and custom tracks as watches
+- [Automations: start form and key launcher](features/automations-start-form.md) — ask the chat for a form, fill it on the Mac or iPhone, rerun with the same values, and start automations with the leader key
 - [Automations: confirmation, budgets and writes](features/automations-safety.md) — what you confirm, the per-run budget, how writes wait for you and auto grants
 
 ## Meetings & calendar
@@ -142,6 +144,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [iPhone: changes that are not delivered](features/iphone-not-delivered.md) — what Waiting to send and Not delivered mean on the phone, Retry and Dismiss All
 - [iPhone: work alerts](features/iphone-alerts.md) — alerts when work stops while you are away from your Mac; tap one to open its ask or session
 - [iPhone: Relay](features/iphone-relay.md) — a paid link between your phone and your Macs that carries changes in under a second instead of waiting on iCloud
+- [iPhone: delete your Relay account](features/iphone-relay-delete.md) — erasing the account from the phone, and cancelling the subscription in Apple's subscriptions
 - [Headless host](features/headless-host.md) — run your workbenches on a Linux box or a Mac without the app, as a service; a host links a phone only over Relay
 - [Menu bar and updates](features/menu-bar-and-updates.md) — what the menu shows, what closing and quitting do, and how updates arrive
 - [Claude Code integration](features/claude-code-integration.md) — let your coding agent query Watchtower through a read-only MCP server and three skills, and propose changes to your targets for your Approve

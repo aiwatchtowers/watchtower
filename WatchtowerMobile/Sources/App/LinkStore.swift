@@ -66,6 +66,15 @@ struct LinkRecord: Codable, Equatable, Sendable {
     /// S59); nil while none. It starts no term and clears only on a marker toward the relay in a later epoch. One this
     /// build cannot read reads as absent.
     var macMoved: UInt32?
+    /// The relay account deletion moved this link to iCloud while no session ran (#3349, C4): its relay actions with
+    /// no echo are owed the slot loss's listing as Not delivered, which its next session does before anything flushes
+    /// and then clears. Saved only while set; one this build cannot read reads as false.
+    var relayActionsOwed = false
+    /// The listing's cutoff for `relayActionsOwed` (F4): the outbox's next action seq when the first session after the
+    /// move opened, before it could queue anything. Only actions below it are listed, so a listing retried at a later
+    /// open never lists what a session queued after the move. Saved by that session before it lists; cleared with the
+    /// mark. One this build cannot read reads as absent.
+    var relayActionsBelow: UInt64?
 
     /// A `.relay` transport needs `relayMacDeviceID` (it is the route).
     init(
@@ -90,7 +99,8 @@ struct LinkRecord: Codable, Equatable, Sendable {
         transportRequest: TransportRequestRecord? = nil,
         hubOnRelayAt: Date? = nil,
         relayRefused: RelayRefusedRecord? = nil,
-        macMoved: UInt32? = nil
+        macMoved: UInt32? = nil,
+        relayActionsOwed: Bool = false
     ) {
         precondition(transport != .relay || relayMacDeviceID != nil, Self.relayWithoutMac)
         self.hubID = hubID
@@ -115,6 +125,7 @@ struct LinkRecord: Codable, Equatable, Sendable {
         self.hubOnRelayAt = hubOnRelayAt
         self.relayRefused = relayRefused
         self.macMoved = macMoved
+        self.relayActionsOwed = relayActionsOwed
     }
 
     /// A `.relay` link without its Mac's relay id does not decode: the row is
@@ -144,6 +155,8 @@ struct LinkRecord: Codable, Equatable, Sendable {
         hubOnRelayAt = try? container.decodeIfPresent(Date.self, forKey: .hubOnRelayAt)
         relayRefused = try? container.decodeIfPresent(RelayRefusedRecord.self, forKey: .relayRefused)
         macMoved = try? container.decodeIfPresent(UInt32.self, forKey: .macMoved)
+        relayActionsOwed = (try? container.decodeIfPresent(Bool.self, forKey: .relayActionsOwed)) == true
+        relayActionsBelow = try? container.decodeIfPresent(UInt64.self, forKey: .relayActionsBelow)
         if lacksRelayMac {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: Self.relayWithoutMac))
         }
@@ -177,12 +190,14 @@ struct LinkRecord: Codable, Equatable, Sendable {
         try container.encodeIfPresent(hubOnRelayAt, forKey: .hubOnRelayAt)
         try container.encodeIfPresent(relayRefused, forKey: .relayRefused)
         try container.encodeIfPresent(macMoved, forKey: .macMoved)
+        if relayActionsOwed { try container.encode(true, forKey: .relayActionsOwed) }
+        try container.encodeIfPresent(relayActionsBelow, forKey: .relayActionsBelow)
     }
 
     private enum CodingKeys: String, CodingKey {
         case hubID, macName, scope, ownerName, userRecordName, nonce, dataShareURL, relayShareURL, deviceID, linkedAt
         case transport, relayMacDeviceID, relayAuthPub, hubTransports, switchedBy, switchedAt, leftTransport, relayUpgrade
-        case transportRequest, hubOnRelayAt, relayRefused, macMoved
+        case transportRequest, hubOnRelayAt, relayRefused, macMoved, relayActionsOwed, relayActionsBelow
     }
 
     private static let relayWithoutMac = "a relay link without its Mac's relay device id"

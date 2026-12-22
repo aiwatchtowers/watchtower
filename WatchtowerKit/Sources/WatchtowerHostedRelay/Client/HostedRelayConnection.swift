@@ -33,6 +33,8 @@ public enum RelayWakeVerdict: Sendable, Equatable {
 ///   this connection used is replaced by a login, then reconnect;
 /// - close 1001, with or without a `GoingAway` frame → `onGoingAway` once, reconnect after a uniform 1–3 s;
 /// - close 4000 → `.stopped(.unsupportedVersion)`, no more dials;
+/// - close 4403 (the account was deleted) → as close 4001: a login at once, whose `ACCOUNT_DELETED` (as any login's)
+///   is `.stopped(.server(code: .accountDeleted, …))`, no more dials;
 /// - 4008, 1006, 1011, a failed dial or a dead socket → `defaultBackoff(attempt)`, the attempt
 ///   reset by a connection that reached `HelloOk`;
 /// - a ping every 30 s while open; no pong within 10 s closes and reconnects;
@@ -58,6 +60,7 @@ public final class HostedRelayConnection: Sendable {
     static let closeGoingAway = 1001
     static let closeUnsupportedVersion = 4000
     static let closeUnauthenticated = 4001
+    static let closeAccountDeleted = 4403
     /// How long a request waits for its answer after the write: the HTTPS client's request timeout.
     static let requestTimeout = Duration.seconds(URLSessionRelayHTTP.requestTimeout)
 
@@ -447,6 +450,8 @@ public final class HostedRelayConnection: Sendable {
         switch error as? HostedRelayError {
         case .unsupportedVersion?:
             return .stop(.unsupportedVersion)
+        case .server(code: .accountDeleted, _)?:
+            return .stop(.server(code: .accountDeleted, retryAfter: nil))
         case .attestation(.retryLater(let after))?:
             return .retry(after: after, refused: nil)
         case .attestation(let outcome)?:
@@ -510,7 +515,7 @@ public final class HostedRelayConnection: Sendable {
     private static func helloAnswer(_ socket: any RelaySocket) async throws -> Opening {
         while true {
             switch try await socket.receive() {
-            case .closed(code: closeUnauthenticated):
+            case .closed(code: closeUnauthenticated), .closed(code: closeAccountDeleted):
                 return .unauthenticated
             case .closed(code: closeUnsupportedVersion):
                 return .unsupportedVersion
@@ -579,7 +584,7 @@ public final class HostedRelayConnection: Sendable {
                 if isClosed { return .closed }
                 Self.logger.info("relay socket: closed \(code, privacy: .public)")
                 switch code {
-                case Self.closeUnauthenticated:
+                case Self.closeUnauthenticated, Self.closeAccountDeleted:
                     return .sessionExpired
                 case Self.closeUnsupportedVersion:
                     return .unsupportedVersion

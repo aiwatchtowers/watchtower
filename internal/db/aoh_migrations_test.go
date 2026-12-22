@@ -210,6 +210,9 @@ const aohMainBaseline = 212
 // baseline. It also flags a main
 // migration that takes an AOH name (a handback_* table, an AOH column or
 // index), which would fail the AOH run's CREATE/ALTER on every file.
+// A Go migration shows only the tables it declares (goMigrationTouches), not
+// its statements, so any that touches an altered table must be named here
+// with the test that proves it carries the AOH columns.
 func TestAOHAlteredTablesNotRebuiltUpstream(t *testing.T) {
 	migs, err := loadMigrations()
 	require.NoError(t, err)
@@ -224,9 +227,16 @@ func TestAOHAlteredTablesNotRebuiltUpstream(t *testing.T) {
 	}
 	require.ElementsMatch(t, []string{"agent_actions", "automation_outputs", "automation_runs", "llm_calls", "pipeline_runs", "pipeline_steps", "targets"}, slices.Collect(maps.Keys(altered)))
 	aohNames := aohOwnedNamesRe()
+	carriesAOH := map[int64]bool{
+		250: true, // TestAOHTriggersSurviveAutomationRunsRebuild and the TestMigration00250 tests
+	}
 	for _, m := range migs {
 		if m.aoh || m.version <= aohMainBaseline {
 			continue
+		}
+		for _, name := range goMigrationTouches[m.version] {
+			require.False(t, altered[name] && !carriesAOH[m.version],
+				"Go migration %s touches %s, which the AOH run altered: prove it carries the AOH columns, then name it in carriesAOH", m.file, name)
 		}
 		require.False(t, aohNames.MatchString(m.up), "main migration %s uses a name the AOH run owns: %v", m.file, aohNames.FindString(m.up))
 		for name := range altered {

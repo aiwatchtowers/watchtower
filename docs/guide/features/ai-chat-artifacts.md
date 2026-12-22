@@ -14,6 +14,17 @@ Each change is a new version of the same artifact; the earlier ones stay. Drafts
 
 ### Artifacts
 <!-- learn
+id: artifacts-list
+title: Find every artifact of a chat
+text: Press **N artifacts** at the top of a chat to list its documents, tables, drafts and pages, newest first.
+area: assistant
+level: next
+kind: feature
+since: 0.35.1
+action: nav:chat
+-->
+
+<!-- learn
 id: artifacts-comment
 title: Comment on a draft to revise it
 text: Select a passage in an artifact, choose **Comment**, then **Send N comments** and the assistant writes a new version.
@@ -56,22 +67,18 @@ kind: tip
 since: 0.30.1
 action: nav:chat
 -->
-<!-- learn
-id: artifacts-writing-progress
-title: Watch an artifact being written
-text: Click an artifact's card while the assistant writes it to see its size grow, or **Show source** for the text.
-area: assistant
-level: next
-kind: feature
-since: 0.34.0
-action: nav:chat
--->
 
 A document, table, email or Slack draft, event, code or HTML page opens in the artifact panel instead of the chat. Each change is a new version; you can edit it, copy it, or export it to a file (the extension follows the kind, for example .md, .csv or a language's extension for code).
 
-While the assistant writes an artifact, its card in the chat shows a spinner and the size written so far; in the main chat on the Mac, click it to open the panel. A new version is written behind the one you see: a banner reads **Writing v4… · 34 KB**, and **Updated to v4** shows for a moment when it lands. If the answer stops before it ends, the panel says the new version holds what was written so far; if the answer fails, it says the version you see is unchanged. A first version shows a placeholder, with **Show source** for the text so far. **✕** closes the panel, and so does **Esc** while you are in it; it stays closed for the rest of that answer.
+The button at the top right of the Chats tab tells how many artifacts the chat has, such as **4 artifacts**. Press it for the list, newest first: each row names the artifact, its kind and version, and says when you edited it or the last answer changed it. Click a row to open it, and **‹ All 4** to go back. Press the button again while the list shows to close the panel.
 
-In the main chat the assistant also changes an artifact by passages, and a card under the answer says so. [Edits by passages, their approvals and the conflict line](ai-chat-artifact-edits.md) have their own page.
+The panel has the tabs **Artifacts**, **Sources** (what an answer used) and, once the chat has an [agent's browser](workbench/agent-browser.md), **Browser**. It stays open or closed as you left it, also after a restart; each chat comes back to the artifact you had open there. An edit you did not save waits when you leave it for the list, another tab or another chat. If the browser opens while you edit, it opens behind its tab and leaves the editor in front.
+
+The list and the panel show the answers you see. Switch to another answer with **‹ ›**, and the list changes with it. If that answer does not have the artifact you were editing, the edit is kept with the other answer: a line in the list says so, until you go back to it.
+
+While the assistant writes an artifact, its card shows the size so far and a new version appears behind the one you see; [how a new version is written](ai-chat-artifact-edits.md#while-the-assistant-writes-an-artifact) has its own page, and so does **Show changes** under an artifact, which compares it with the version before.
+
+In the main chat the assistant also changes an artifact by passages, and a card under the answer says so; [edits by passages and their approvals](ai-chat-artifact-edits.md) are on that page too.
 
 Select a passage and choose **Comment** to leave a note. Notes stay drafts until you click **Send N comments**, which sends them together; the assistant answers with a new version.
 
@@ -95,7 +102,9 @@ A document or HTML page has **Print…** in the panel's toolbar, and **⌘P** do
 
 A slide deck prints one slide per page. A deck made before this version may print only the slide on screen; ask the chat for the deck again to get one that prints whole.
 
-A document also has **Export as Word…**, which saves it as a `.docx` file with its headings and text. Tables come out as rows of plain paragraphs and lists as bullet lines; to keep a table as a table, export the table artifact as CSV. **Export…** still saves the Markdown.
+For a document, **Export** has two formats. **Word…** saves it as a `.docx` file with its headings and text. Tables come out as rows of plain paragraphs and lists as bullet lines; to keep a table as a table, export the table artifact as CSV. **Markdown…** saves the text as it is written.
+
+In a narrow panel the buttons under the artifact show icons; hover over one to read its name.
 
 ### Publishing to claude.ai
 <!-- learn
@@ -133,8 +142,8 @@ A document, table, code or HTML page has **Add to Knowledge** in its header. It 
 
 ## When it's empty or wrong
 
+- **No artifacts in this chat.** Ask for a document, a table or a page, or switch to the answer that has one with **‹ ›**.
 - **An HTML page shows nothing yet.** It renders once it is fully written.
-- **The size stops growing and shows a + while the assistant is still writing.** The live preview stops at a size limit; the full version appears when the answer ends.
 - **A page loads no images or styles.** It runs with every network load blocked; ask for one self-contained file.
 - **Print… is greyed out or missing.** Greyed out, the artifact is empty. Missing, its first version is still being written.
 - **No Add to Knowledge button.** Only documents, tables, code and HTML pages have it, and not in a code question chat.

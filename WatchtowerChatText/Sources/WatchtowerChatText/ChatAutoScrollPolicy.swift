@@ -41,8 +41,8 @@ public enum ChatAutoScrollPolicy {
     }
 
     /// Whether a new live turn just started — a send, regenerate, edit or
-    /// continue. Starting a turn always re-pins the view, whatever an earlier
-    /// scroll left behind.
+    /// continue, on any device. It moves only a reader who follows; their own
+    /// send takes them along by itself (`ChatFollowingScroll.followSend`).
     public static func turnStarted(previousLiveMessageID: Int64?, currentLiveMessageID: Int64?) -> Bool {
         guard let current = currentLiveMessageID else { return false }
         return current != previousLiveMessageID
@@ -80,7 +80,7 @@ public enum ChatAutoScrollPolicy {
         /// A plain conversation switch: land at the bottom, following.
         case switchedConversation
         /// A new live turn in the same conversation (send, regenerate, edit,
-        /// continue): re-pin to the bottom, whatever an earlier scroll left.
+        /// continue, on any device): a reader who follows stays at the end.
         case turnStarted
         /// A new last row in the same conversation.
         case newLastRow

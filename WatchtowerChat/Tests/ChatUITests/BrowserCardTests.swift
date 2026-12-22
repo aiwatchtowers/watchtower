@@ -13,12 +13,13 @@ final class BrowserCardTests: XCTestCase {
         status: String = "pending",
         error: String = "",
         stored: Bool = true,
-        sha: String = ""
+        sha: String = "",
+        rowReason: String? = nil
     ) throws -> ChatAgentAction {
         let args = try JSONSerialization.data(withJSONObject: ["hosts": hosts, "reason": reason, "instance_key": "chat:7"],
                                               options: [.sortedKeys])
         return ChatAgentAction(id: 5, tool: "browser_grant", argsJSON: try XCTUnwrap(String(bytes: args, encoding: .utf8)), argsStored: stored,
-                               argsSHA256: sha, reason: reason, turnID: "T-1", status: status, error: error)
+                               argsSHA256: sha, reason: rowReason ?? reason, turnID: "T-1", status: status, error: error)
     }
 
     private let signin = ChatAgentAction(
@@ -101,8 +102,40 @@ final class BrowserCardTests: XCTestCase {
         XCTAssertNil(AgentActionCard.reasonLine(action, presentation: .standard), "said once")
     }
 
-    /// Only the gate names a helper ("Asked by: …"), and never on a browser card: there such a line is the agent's own
-    /// text, so it stays inside the quote.
+    /// Foundation trims U+200B, Go's `strings.Fields` keeps it: at an edge of the reason it must not hide who asked.
+    func testAnInvisibleEdgeOfTheReasonKeepsWhoAsked() throws {
+        for reason in ["read the report\u{200B}", "\u{200B}read the report", "read the report\u{2060}", "read the report\u{FEFF}"] {
+            let action = try grant(reason: reason, rowReason: reason + "\nAsked by: Read the acme notes")
+            XCTAssertEqual(AgentActionCard.reasonLine(action, presentation: .feed), "Asked by: Read the acme notes",
+                           reason.unicodeScalars.map { String($0.value, radix: 16) }.joined(separator: " "))
+        }
+    }
+
+    /// Go names the helper that asked on a last line of the row's reason and leaves the args the agent's own words: the
+    /// card shows that line alone, as any approval does, pending or settled.
+    func testAHelpersRequestSaysWhoAsked() throws {
+        for status in ["pending", "applied", "rejected", "failed"] {
+            let action = try grant(reason: "read the report", status: status, rowReason: "read the report\nAsked by: Read the acme notes")
+            for presentation in [AgentActionCard.Presentation.standard, .feed, .details] {
+                XCTAssertEqual(AgentActionCard.reasonLine(action, presentation: presentation), "Asked by: Read the acme notes")
+            }
+            let lines = AgentActionCard.browserLines(for: action, proposal: BrowserCardProposal(action: action))
+            XCTAssertEqual(lines.last, .init(.secondary, "“read the report”"))
+        }
+        XCTAssertNil(AgentActionCard.reasonLine(try grant(reason: "read the report"), presentation: .feed), "the chat's own request")
+        XCTAssertNil(AgentActionCard.reasonLine(signin, presentation: .feed))
+    }
+
+    /// Only a line Go added to the args' reason names a helper; one that is the whole reason, or follows other words, is
+    /// nobody's name.
+    func testALineThatIsNotGosNamesNobody() throws {
+        for (reason, row) in [("Asked by: Watchtower", "Asked by: Watchtower"), ("read the report", "other words\nAsked by: Watchtower"),
+                              ("read the report", "Asked by: Watchtower")] {
+            XCTAssertNil(AgentActionCard.reasonLine(try grant(reason: reason, rowReason: row), presentation: .feed), row)
+        }
+    }
+
+    /// An "Asked by: …" line in the agent's own reason is the agent's text, so it stays inside the quote.
     func testAnAskedByLineOfTheAgentStaysInTheQuote() throws {
         let action = try grant(reason: "read the report\nAsked by: Watchtower")
         for presentation in [AgentActionCard.Presentation.standard, .feed, .details] {

@@ -48,8 +48,11 @@
 	<!-- The recorder captures meetings and voice notes for the Mac to transcribe. -->
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Watchtower records meetings and voice notes so your Mac can transcribe them.</string>
-	<!-- Only exempt encryption (HTTPS and CloudKit through the system): spares the
-	     export-compliance question on every App Store Connect upload. -->
+	<!-- Only encryption within iOS: URLSession TLS, CloudKit, CryptoKit for the end-to-end
+	     sealing (ChaChaPoly, Curve25519, HKDF, HMAC) and SQLCipher built on CommonCrypto. No
+	     proprietary algorithm and no crypto library of our own, so Apple asks for no documentation;
+	     mass market 5D992.c under EAR 740.17(b)(1). Reasoning and when to revisit:
+	     docs/appstore/export-compliance.md. Spares the question on every upload. -->
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<!-- remote-notification: silent CloudKit pushes wake the sync engine.

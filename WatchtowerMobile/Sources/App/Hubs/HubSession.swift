@@ -171,6 +171,9 @@ final class HubSession {
     let store: ReplicaStore
     let backend: SessionBackend
     let outbox: ActionOutbox
+    /// The cutoff of the relay actions this session owes a listing (`LinkRecord.relayActionsOwed`, F4), taken at init
+    /// before anything could queue: the saved one, else the outbox's next seq. nil when the link it opened on owed none.
+    let relayActionsCutoff: UInt64?
     /// `session_report_request` on opening a session detail, throttled per
     /// session for the app's lifetime.
     let reportRequests: SessionReportRequester
@@ -333,6 +336,11 @@ final class HubSession {
     @ObservationIgnored private(set) var fetchCycles = 0
 
     @ObservationIgnored private let transport: any CloudSyncTransport & Sendable
+    /// The demo hub's sealing transport over the in-memory one (nil off the demo): the launch seed and the demo chat
+    /// hub write through it, so one seq allocator orders both.
+    @ObservationIgnored private let demoSealing: SecureTransport?
+    /// The demo Mac's chat engine (#3353): answers the Chats tab with no Mac (nil off the demo).
+    @ObservationIgnored let demoChats: DemoChatHub?
     /// `transport` when it has a lifecycle and live events (nil for an in-memory stand-in).
     @ObservationIgnored private let liveTransport: (any LiveTransport)?
     /// A background boot on the relay left `liveTransport.start()` to the first activation.
@@ -454,6 +462,9 @@ final class HubSession {
     /// rebuilt on it, so a session leaving the relay offers no more meanwhile; its `leftTransport` holds a fetched
     /// merge's reseal back until the left mailbox is drained. nil: the session's own route, nothing left.
     @ObservationIgnored var linkOnRow: (@MainActor () -> LinkRecord?)?
+    /// The same row read so that a failed read is told from no link (set by `AppRoot.wire`): throws when the registry
+    /// cannot be read. nil: `linkOnRow` stands in (it cannot fail).
+    @ObservationIgnored var readLinkOnRow: (@MainActor () throws -> LinkRecord?)?
     /// Saves the hub's registry row's link in one write (set by `AppRoot.wire`, the follower's `persistRoute`): the
     /// term mark an answered account read sets or clears, and the term's first read. false when it was not written.
     @ObservationIgnored var writeLinkOnRow: (@MainActor (LinkRecord) -> Bool)?
@@ -580,28 +591,27 @@ final class HubSession {
         self.hydrator = hydrator
         // The route decides a queued control's outer bound (the hosted relay's mailbox TTL; none on CloudKit); the
         // session's clock times the 24 h withdrawal.
+        // A link that owes its relay actions a listing (#3349, C4/F4) starts its outbox held: nothing flushes before the
+        // listing (`listRelayActionsOwed`), even an action queued while it runs.
+        relayActionsCutoff = Self.owedCutoff(link, store)
         let outbox = ActionOutbox(
-            transport: secure, store: store, deviceID: device?.deviceID, route: route ?? .cloudKit(.private), now: now)
+            transport: secure, store: store, deviceID: device?.deviceID, route: route ?? .cloudKit(.private),
+            heldUntilListed: link?.relayActionsOwed == true, now: now)
         self.outbox = outbox
         reportRequests = SessionReportRequester.sending(through: outbox)
         chatRequests = SessionChatRequester.sending(through: outbox, store: store, timings: openTimings)
         (overlays, boardWriter, askAnswerer) = Self.makeWriters(outbox: outbox, store: store, drafts: askDrafts, hubID: hubID, route: route)
         sessionStarts = SessionStarter.sending(through: outbox, store: store)
         sessionInputs = SessionInputSender.sending(through: outbox, store: store)
-        (chats, chatUploads) = Self.makeChats(outbox, secure, hubID: hubID, copyPath: chatCopyPath, device: device?.deviceID, route, liveTransport)
+        let hydrateAfterEcho = Self.hydrateAfterEcho(hydrator)
+        (demoSealing, demoChats) = Self.makeDemoChats(
+            demoKeys ? transport : nil, defaults: defaults, hubID: hubID, hydrate: hydrateAfterEcho)
+        (chats, chatUploads) = Self.makeChats(
+            outbox, secure, demo: demoChats, hubID: hubID, copyPath: chatCopyPath, device: device?.deviceID,
+            route, liveTransport)
         workbenchUploads = Self.makeWorkbenchUploads(secure, hubID: hubID, route: route, live: liveTransport)
         inbox = InboxCenter(transport: HubTransport(store: store, outbox: outbox))
         watchman = HubWatchman(store: store, outbox: outbox, now: now, sleep: sleep)
-        // An `applied` echo clears the queued row; hydrating right behind it
-        // (from what the same fetch buffered) lands the Mac's authoritative
-        // change at the same moment.
-        let hydrateAfterEcho: @Sendable () async -> Void = { [hydrator] in
-            do {
-                _ = try await hydrator.hydrateFresh()
-            } catch {
-                Self.logger.warning("post-echo hydrate failed: \(error.localizedDescription, privacy: .public)")
-            }
-        }
         // D8: sealed recordings inherit the folder's class C; each capture sets its own class.
         let recordings = try recordingsDirectory ?? PhoneRecorderController.defaultDirectory()
         try FileProtection.protectDirectory(recordings)
@@ -629,6 +639,18 @@ final class HubSession {
         observeOutboxBacklog()
 
         startBoot(startWork, notifications: notifications)
+    }
+
+    /// An `applied` echo clears the queued row; hydrating right behind it (from what the same fetch buffered) lands
+    /// the Mac's authoritative change at the same moment.
+    private static func hydrateAfterEcho(_ hydrator: ReplicaHydrator) -> @Sendable () async -> Void {
+        { [hydrator] in
+            do {
+                _ = try await hydrator.hydrateFresh()
+            } catch {
+                logger.warning("post-echo hydrate failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
     }
 
     /// Takes this hub's settled alerts out of Notification Center after a successful fetch or engine apply, even
@@ -770,6 +792,14 @@ final class HubSession {
         )
     }
 
+    /// The cutoff of the relay actions a link owes a listing (F4): the saved one, else the outbox's next seq now,
+    /// before this session can queue anything; nil when it owes none (or the seq could not be read: the listing reads
+    /// it then).
+    nonisolated static func owedCutoff(_ link: LinkRecord?, _ store: ReplicaStore) -> UInt64? {
+        guard let link, link.relayActionsOwed else { return nil }
+        return link.relayActionsBelow ?? (try? store.nextActionSeq())
+    }
+
     /// Whether a link reseals its own bytes across epochs (ask #1066): on route `.relay`, or once it has moved routes
     /// (`switchedAt`, or a transport left to drain). nil route and link (the demo): no.
     nonisolated static func resealsAcrossEpochs(route: HubRoute?, link: LinkRecord?) -> Bool {
@@ -889,6 +919,8 @@ final class HubSession {
 
     /// Demo seed or engine start: everything before the first fetch.
     private func startTransport() async {
+        // Before anything flushes: relay actions a deletion's move left owed are listed as Not delivered (#3349).
+        await listRelayActionsOwed()
         // Before any fetch: the feed's `resend_from` needs both ids (with the device id the init set), or it
         // throws and the feed keeps its token, stalling every later action.
         await outbox.setHubID(hubID)
@@ -929,7 +961,7 @@ final class HubSession {
                 // for this hub (a relaunch's seed must be newer than the
                 // replica's rows).
                 let hub = DemoSeed.hub(id: hubID) ?? DemoSeed.primary
-                let sealing = DemoSeed.hubTransport(
+                let sealing = demoSealing ?? DemoSeed.hubTransport(
                     inner: transport, seq: DemoSeed.hubSeq(defaults: defaults, now: Date(), hubID: hub.hubID)
                 )
                 try await DemoSeed.load(into: sealing, hub: hub)

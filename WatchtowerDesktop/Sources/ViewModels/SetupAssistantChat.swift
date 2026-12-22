@@ -125,9 +125,9 @@ final class SetupAssistantChat<Snapshot, Patch> {
     }
 
     /// Feeds a failed connect error into the chat as a visible owner turn so
-    /// the assistant can explain it in plain words.
-    func sendConnectionError(_ error: String) {
-        guard engine.send("\(connectionErrorLead)\n\(error)\n\nWhat should I do?") else {
+    /// the assistant can explain it in plain words. `pressed`: the owner asked for it, not the app after a failure.
+    func sendConnectionError(_ error: String, pressed: Bool) {
+        guard engine.send("\(connectionErrorLead)\n\(error)\n\nWhat should I do?", pressed: pressed) else {
             NSLog("SetupAssistantChat: a connection error was not sent (a reply is under way)")
             return
         }

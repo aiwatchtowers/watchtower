@@ -231,7 +231,7 @@ struct WorkchatAgentsRealShot: View {
             let line = WorkchatOutgoing(id: UUID(), text: queued, sentAt: now, state: .sent, sentWhileBusy: true)
             context.footer = AnyView(WorkchatOutgoingBubble(line: line, working: working, onCancel: {}, onShowTerminal: {}))
         }
-        return ChatUI.ChatFeedView(messages: workchatFeed.messages, context: context)
+        return ChatUI.ChatFeedView(messages: workchatFeed.messages, context: context, reader: .none)
             .macChatStyle(hooks: .app, look: .workchat)
     }
 }

@@ -252,6 +252,13 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 		d.fail(ctx, m, d.expiryReason(m.ID), false)
 		return
 	}
+	// Once the host held the row over prompt text, the prompt is read, not
+	// tried: a try claims the row and requeues it, two commits a tick that
+	// make the hub re-read its database for the phone. The first try is always
+	// the host's to answer (it may be cannot_type), and so is every one after
+	// the text went — so a run that stops taking pastes under a held row fails
+	// it only then, or at its expiry. Read before the state below, so the gate sees a fresh row.
+	stillHeld := d.heldOverPrompt(m.ID) && d.promptHolds(ctx, to, live.Run)
 	now := d.now()
 	_, row, err := sessionline.Load(ctx, d.DB, target.ID, live.StartedAt, now)
 	if err != nil {
@@ -264,6 +271,16 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 	}
 	if hold != "" {
 		d.noteHold(m.ID, hold)
+		return
+	}
+	if stillHeld {
+		// The claim's goal check, without its write: a line taken back fails
+		// now, not once the prompt clears. An unread goal leaves it held.
+		if in, err := d.inGoal(ctx, m); err != nil {
+			d.logf("message %d: re-checking its goal: %v", m.ID, err)
+		} else if !in {
+			d.fail(ctx, m, sessionmsg.ReasonLeftGoal, false)
+		}
 		return
 	}
 	if d.beforeClaim != nil {
@@ -476,12 +493,17 @@ func (d *Deliverer) resolveOrphanWakes(ctx context.Context) {
 // expiryReason names why an expired row waited: text that stayed in the
 // receiver's prompt, else plain expiry.
 func (d *Deliverer) expiryReason(id int64) string {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.lastHold[id] == holdPromptText {
+	if d.heldOverPrompt(id) {
 		return sessionmsg.ReasonPromptNotCleared
 	}
 	return sessionmsg.ReasonExpired
+}
+
+// heldOverPrompt: the message's last hold was over text in the prompt.
+func (d *Deliverer) heldOverPrompt(id int64) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.lastHold[id] == holdPromptText
 }
 
 func (d *Deliverer) noteHold(id int64, reason string) {
@@ -561,8 +583,22 @@ func (d *Deliverer) promptCleared(ctx context.Context, m db.SessionMessage, runs
 	if !ok || live.Exited {
 		return true
 	}
-	pctx, cancel := context.WithTimeout(ctx, sessionhost.PromptStateTimeout)
+	holds, known := d.promptState(ctx, to, live.Run)
+	return known && !holds
+}
+
+// promptHolds: the host is known to read text in the run's prompt. An
+// unknown read (an older host, a timeout) is no hold: Deliver decides.
+func (d *Deliverer) promptHolds(ctx context.Context, sessionID int64, run uint64) bool {
+	holds, known := d.promptState(ctx, sessionID, run)
+	return known && holds
+}
+
+// promptState is the host's bounded read of the run's prompt; a failed one
+// is not known.
+func (d *Deliverer) promptState(ctx context.Context, sessionID int64, run uint64) (holds, known bool) {
+	ctx, cancel := context.WithTimeout(ctx, sessionhost.PromptStateTimeout)
 	defer cancel()
-	holds, known, err := d.Port.PromptState(pctx, to, live.Run)
-	return err == nil && known && !holds
+	holds, known, err := d.Port.PromptState(ctx, sessionID, run)
+	return holds, err == nil && known
 }

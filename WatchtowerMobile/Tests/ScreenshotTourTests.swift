@@ -494,7 +494,7 @@ final class ScreenshotTourTests: XCTestCase {
             env.navigation.tab = .chats
             env.navigation.chatsPath = [route]
             let chats = ChatsShot(center: center, heartbeat: heartbeat, route: relay, grant: grant, mac: mac)
-            try await host.captureThree("\(number)-\(slug)", RootTabView(chatsShot: chats))
+            try await host.captureThree("\(number)-\(slug)", RootTabView(chatsShot: chats), scrolledBack: slug == "chat-scrolled-back")
             rows.append(ScreenshotHost.IndexRow(
                 number: number, view: "ChatConversationView", source: "Features/Chats/ChatConversationView.swift",
                 reached: "full app, \(reached), light/dark/narrow"
@@ -516,6 +516,8 @@ final class ScreenshotTourTests: XCTestCase {
         try await shot("C2h", "chat-new", "a new chat", .new, center(nil))
         try await shot("C2j", "chat-builtin-call", "a built-in call waits (Allow, Allow always, Deny)", ChatRoute(id: Feeds.release),
                        center(Feeds.builtinCall(now: now)))
+        try await shot("C2k", "chat-scrolled-back", "scrolled above the newest end", ChatRoute(id: Feeds.roadmap),
+                       center(Self.longChat(now: now)))
         let quoting = center(Feeds.quoting(now: now))
         quoting.keepDraft(Feeds.roadmap, text: "", quotes: [Feeds.quote])
         try await shot("C2i", "chat-quote", "a quote waits, older history above", ChatRoute(id: Feeds.roadmap), quoting)
@@ -996,7 +998,7 @@ final class ScreenshotTourTests: XCTestCase {
     // MARK: - Relay client Phase 4 (mockup section 8, S01 upward)
 
     /// A link flow whose Macs are `links` (the fake host's), for Settings → Macs.
-    private func macsLinking(_ links: [LinkRecord], now: Date) throws -> LinkingViewModel {
+    func macsLinking(_ links: [LinkRecord], now: Date) throws -> LinkingViewModel {
         let clock = FakeLinkClock(now: now)
         let host = FakeLinkHost(log: LinkEventLog())
         for link in links {
@@ -1089,6 +1091,7 @@ final class ScreenshotTourTests: XCTestCase {
         )
         env.relayAccount = neverStarted // the frames after S07 run over the never-started center again
 
+        rows += try await captureDeletion(host: host, origin: origin, at: at, now: now)
         rows += try await captureDiagnostics(host: host)
         rows += try await captureConnection(host: host, origin: origin, now: now) { macLink($0, $1, relay: $2) }
         rows += try await captureSubscription(host: host)
@@ -2080,7 +2083,7 @@ private enum UnifiedChatParts {
         let message = ChatFeed.Message(id: 1, role: "assistant", text: text, createdAt: Date(timeIntervalSince1970: 1_800_000_000))
         let actions = ChatPartActions(approvals: ChatApprovalServices(state: { _ in state }, sessionHoldsCall: { _ in holds }))
         return page {
-            ChatFeedView(messages: [message], context: ChatFeedContext(actions: [action], partActions: actions))
+            ChatFeedView(messages: [message], context: ChatFeedContext(actions: [action], partActions: actions), reader: .none)
         }
     }
 

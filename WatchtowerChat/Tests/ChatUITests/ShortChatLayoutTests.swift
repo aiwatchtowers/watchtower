@@ -67,7 +67,7 @@ final class ShortChatLayoutTests: XCTestCase {
             context.hasEarlier = source.hasEarlier
             context.rowActions.loadEarlier = { log.earlierLoads += 1 }
             if source.zeroHeight { context.systemRow = { _ in AnyView(Color.clear.frame(height: 0)) } }
-            return ChatFeedView(messages: source.messages, context: context)
+            return ChatFeedView(messages: source.messages, context: context, reader: .none)
                 .environment(\.chatFeedBlankHooks, ChatFeedBlankHooks(delay: .zero) { _ in })
         }
 
