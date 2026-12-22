@@ -8,7 +8,7 @@
 
 **Tech Stack:** Swift 5.10 language mode, AppKit and SwiftUI (macOS 14+), WKWebView, XCTest, Go 1.26.
 
-**Spec:** `docs/superpowers/specs/2026-12-22-macos-dictation-design.md` (approved, ask #2968). "S1", "F1" and "P1" below are its parts. Read the ones a task names before you start it.
+**Spec:** `docs/superpowers/specs/2026-12-22-macos-dictation-design.md` (approved, ask #2968; its section "Changes after the approval" came from the review of this plan, ask #2969, and wins over the older text). "S1", "F1" and "P1" below are its parts. Read the ones a task names before you start it.
 
 **Board:** target #3483. Branch `wt/session-13-3`, one PR into main.
 
@@ -20,7 +20,7 @@
 - Preference: `Dictation Enabled`, domain `com.apple.assistant.support`, read at each use, never cached. 1 = on. 0 or missing = not known to be on.
 - Copy, exactly: accessibility label "Dictate"; tooltip "Dictate with macOS"; popover title "Turn on Dictation"; menu item "Open Dictation Settings…"; alert "Replace your notes?" with "Replace" and "Cancel".
 - Numbers: anchor narrower than 80 pt → mic outside; mic 26 pt, inset 6 pt; web editor strip 30 pt; Quick Capture title 80 characters.
-- The mic never takes the keyboard, never covers text, and never appears for a `SecureField`.
+- The mic never takes the keyboard, never covers text, and never appears for a `SecureField` or a `DictationExcluded` field.
 - `learn.dictationUsed` (`LearnInputs.dictationUsedKey`) is only ever set to true. No text is stored or logged, only lengths are compared.
 - No migration. Old `UserDefaults` keys and downloaded models stay where they are.
 - Tests wait for no real seconds: the next main-loop turn is an injected `schedule` closure.
@@ -67,7 +67,7 @@ Spec task → plan task: T1 → 1; T2 → 2, 3; T3 → 4; T4 → 5, 6, 7; T5 →
 
 **Files:**
 - Create: `Sources/Services/MacDictation/{MacDictation,DictationTarget,DictationMicController}.swift`
-- Modify: `Sources/App/AppState.swift` (a `let dictationMic`, started in `initialize()`)
+- Modify: `Sources/App/AppState.swift` (a `let dictationMic`, started in `initialize()`), `Sources/App/RecoveryPhraseField.swift` (`RecoveryPhraseTextField` conforms to `DictationExcluded`)
 - Test: `Tests/DictationTargetTests.swift`, `Tests/DictationMicControllerTests.swift`
 
 **Interfaces:**
@@ -83,6 +83,9 @@ Spec task → plan task: T1 → 1; T2 → 2, 3; T3 → 4; T4 → 5, 6, 7; T5 →
     static let live: MacDictation
     func start() -> Bool             // false without sending when not available
 }
+
+/// A field that holds a secret but is not an `NSSecureTextField`.
+@MainActor protocol DictationExcluded: NSView {}
 
 @MainActor struct DictationTarget {
     let view: NSView                 // the first responder
@@ -112,6 +115,7 @@ func testTextFieldResolvesToItsFieldNotTheFieldEditor()   // target.anchor is NS
 func testVerticalTextFieldResolves()                      // TextField(axis: .vertical): target not nil
 func testTextEditorResolvesToItsScrollView()              // target.anchor is NSScrollView
 func testSecureFieldNeverResolves()                       // SecureField focused: XCTAssertNil
+func testTheRecoveryPhraseFieldNeverResolves()             // RecoveryPhraseTextField focused, its own field editor: XCTAssertNil
 func testReadOnlyTextNeverResolves()                      // selectable, isEditable == false: XCTAssertNil
 func testSearchFieldResolves()                            // target.anchor is NSSearchField
 func testAButtonNeverResolves()                           // XCTAssertNil
@@ -134,8 +138,8 @@ func testGrowthCountsEvenWhenTheFieldIsClearedAfterwards()// start, insertText("
 func testGrowthInAnotherFieldDoesNotCount()               // start in A, focus B, type in B: false
 ```
 
-- [ ] **Step 3: Run** `make test-swift FILTER='DictationTargetTests|DictationMicControllerTests'`. Expected: does not compile, the types are missing.
-- [ ] **Step 4: Implement the three files.** Window notifications: `didBecomeKey`, `didResignKey`, `willClose`; KVO on `firstResponder` of the key window only. A generation counter drops an old resolve. Secure check: the text view or any superview is an `NSSecureTextField`, or the class of the text view is named `NSSecureTextView`. Learn: `startInTarget()` keeps the start length; each `NSText.didChangeNotification` of that view compares and sets the flag at the first growth.
+- [ ] **Step 3: Run** `make test-swift FILTER='DictationTargetTests|DictationMicControllerTests|RecoveryPhraseFieldTests'`. Expected: does not compile, the types are missing.
+- [ ] **Step 4: Implement the three files.** Window notifications: `didBecomeKey`, `didResignKey`, `willClose`; KVO on `firstResponder` of the key window only. A generation counter drops an old resolve. Secure check: the text view or any superview is an `NSSecureTextField`, or the class of the text view is named `NSSecureTextView`. The same walk refuses a view that is `DictationExcluded`. Learn: `startInTarget()` keeps the start length; each `NSText.didChangeNotification` of that view compares and sets the flag at the first growth.
 - [ ] **Step 5: Wire `AppState`:** `let dictationMic = DictationMicController(dictation: .live)`; `dictationMic.start()` in `initialize()` beside the other UI wiring.
 - [ ] **Step 6: Run** the same filter. Expected: PASS. Then `make lint-swift`.
 - [ ] **Step 7: Commit** `feat(desktop): find the text field that macOS dictation types into (#3483)`.
@@ -177,8 +181,8 @@ enum DictationMicPlacement {
 ```
 
 Rules `place` carries, in this order:
-1. `visible` empty, or the inside frame not fully in it → nil.
-2. Side = `min(26, max(16, anchor.height - 4))`; vertical inset = `min(6, (anchor.height - side) / 2)`. One-line fields are lower than the 26 pt mic of the mockup, so there it shrinks and centres.
+1. `field` = `anchor` ∩ `visible` ∩ `window`. Empty → nil. Every rule below uses `field`, so in a long editor whose lower edge is scrolled away the mic stands in the lower right corner of the part on screen. `field` lower than 16 pt → outside.
+2. Side = `min(26, max(16, field.height - 4))`; vertical inset = `max(0, min(6, (field.height - side) / 2))`. One-line fields are lower than the 26 pt mic of the mockup, so there it shrinks and centres.
 3. `room > 0` → inside that room, right of the scroll view; never outside.
 4. `anchor.width < 80` → outside.
 5. A search field: right edge = `clearButton.minX - 2`.
@@ -197,6 +201,7 @@ func testItReturnsOnlyWhenClearByOneMicWidth()  // wasOutside: text 10 pt left s
 func testNoRoomOnTheRightGoesAbove()
 func testNoRoomAnywhereHidesTheMic()        // field fills the window: nil
 func testReservedRoomIsUsedAndTextNeverMovesIt()
+func testAHalfScrolledFieldKeepsItInTheVisiblePart()  // anchor 300 pt high, lower 200 pt clipped: frame inside visible, at its lower right
 func testAScrolledOutFieldHidesIt()         // visible empty: nil
 ```
 
@@ -292,6 +297,7 @@ func testRightClickOffersDictationSettings()       // menu item title "Open Dict
     func editorIsTarget()                       // the controller's target is in this window
     func closed()                               // drops the pending start and the text
     func save(tower: (any TowerSending)?, endEditing: () -> Void, nextTurn: () async -> Void) async
+    var closesOnEscape: Bool { get }            // the text is empty or white space, and state is .editing
     static func title(of text: String) -> String?   // first non-empty line, trimmed, first 80 characters
 }
 ```
@@ -310,12 +316,13 @@ func testTheWholeTextIsTheBody()
 func testEmptyTextIsNotSaved()                   // "  \n": error "Nothing to save.", no call, state .editing
 func testAFailedSaveKeepsTheTextAndARetryMakesOneIdea()  // both calls carry the same request id
 func testASecondSaveWhileSavingIsIgnored()       // one call
+func testEscapeNeverDropsText()                  // "a": closesOnEscape false; "" and " \n": true
 func testAQueuedCreateShowsTheHubLine()          // savedIdeaID == 0
 ```
 
 - [ ] **Step 2: Run** `make test-swift FILTER='QuickCaptureViewModelTests|QuickCaptureTowerTests'`. Expected: does not compile.
 - [ ] **Step 3: Implement the model.** The request key stays `"quick-capture|\(title)|\(text)"`. `QuickCaptureState.derive`, `saveRaw`, pause, resume and the cleaned result go.
-- [ ] **Step 4: Implement the view:** a focused `TextEditor`, Save (⌘↩) and Cancel (Esc); scene id `quick-capture`, width 360, title "New Voice Idea", the close after 2 s and "Open Ideas" stay. The view calls `editorIsTarget()` when `dictationMic.target?.view.window` is its own window. `endEditing` is `window.makeFirstResponder(nil)`. ⌃⌥D and the tray item do not change.
+- [ ] **Step 4: Implement the view:** a focused `TextEditor`, Save (⌘↩) and Discard. Discard is the only button that drops text. Esc closes the window only while `closesOnEscape`; otherwise it does nothing, because people press Esc to end macOS dictation; scene id `quick-capture`, width 360, title "New Voice Idea", the close after 2 s and "Open Ideas" stay. The view calls `editorIsTarget()` when `dictationMic.target?.view.window` is its own window. `endEditing` is `window.makeFirstResponder(nil)`. ⌃⌥D and the tray item do not change.
 - [ ] **Step 5: Run** the filter. Expected: PASS. Then `make lint-swift`.
 - [ ] **Step 6: Commit** `feat(desktop): Quick Capture takes text from macOS dictation (#3483)`.
 
@@ -342,7 +349,8 @@ package var last: Task<Bool, Never>?      // true = written, or overtaken by a n
 package func enqueue(_ recordingID: Int64) -> (previous: Task<Bool, Never>?, ticket: Int)
 // RecordingDetailView: the order Replace needs, testable without the view
 @MainActor enum NotesGeneration {
-    static func run(lastSave: Task<Bool, Never>?, generate: () -> Void) async -> Bool   // false: the save failed, nothing started
+    /// Calls `preparing(true)` first and `preparing(false)` last, on every path.
+    static func run(lastSave: Task<Bool, Never>?, preparing: (Bool) -> Void, generate: () -> Void) async -> Bool   // false: the save failed, generate not called
 }
 ```
 
@@ -359,12 +367,15 @@ func testCancelStartsNothing()                       // onGenerate == 0, onSave 
 func testReplaceSavesThePendingEditThenGenerates()   // events == ["save:draft", "generate"]
 func testAFailedSaveStartsNoRun()                    // run(lastSave: false) == false, generate not called
 func testAFailedRunKeepsTheNotes()                   // generationError set: draft unchanged
-func testTheEditorLocksFromReplaceOn()               // disabled before the run reports isGenerating, unlocked when the save fails
+func testTheEditorLocksFromReplaceOn()               // disabled before the run reports isGenerating
+func testTheEditorUnlocksWhenTheSaveFails()          // preparing calls == [true, false]
+func testTheEditorUnlocksWhenTheRunIsRefused()       // generate returns without a run (no CLI, AI not allowed): preparing calls == [true, false], isGenerating false
+func testSwitchingRecordingsWhileSavingLocksOnlyTheFirst()  // preparing id 1, pane shows 2: the editor of 2 is enabled, the run is for 1
 func testTheEditorIsLockedWhileNotesAreGenerated()
 ```
 
 - [ ] **Step 2: Run** `make test-swift FILTER='RecordingNotesTabTests|RecordingDetailViewTests|NotesSaveChain'`. Expected: does not compile.
-- [ ] **Step 3: Implement.** The host holds `isPreparingGeneration`, true from Replace until the center reports the run or the save fails, and passes `isGenerating || isPreparingGeneration` to the tab. A run started from an empty draft flushes a pending edit the same way. A failed save shows today's save error. `DictationButton` and `.dictationHighlight` leave this tab; the hint text stays above the editor.
+- [ ] **Step 3: Implement.** The host holds `preparingNotesFor: Int64?`, the recording whose Replace waits for its save, and passes `isGenerating || preparingNotesFor == transcriptID` to the tab. `TranscriptNotesCenter.generate` marks the run before it returns, so `run` can clear the lock right after `generate()`: a started run already locks the editor, and a refused one leaves it open with today's error. A run started from an empty draft flushes a pending edit the same way. A failed save shows today's save error. `DictationButton` and `.dictationHighlight` leave this tab; the hint text stays above the editor.
 - [ ] **Step 4: Run** the filter plus `TranscriptNotesCenterTests`. Expected: PASS. Then `make lint-swift`.
 - [ ] **Step 5: Commit** `feat(desktop): meeting notes start as a text field, Generate asks before it replaces them (#3483)`.
 
@@ -394,7 +405,7 @@ func testTheEditorIsLockedWhileNotesAreGenerated()
 
 **Files:**
 - Delete: `Sources/Views/Components/{DictationButton,DictationHighlight}.swift`, `Sources/Services/{DictationCenter,DictationCleanService}.swift`, `Sources/Services/Transcription/{DictationEngineChoice,DictationSession,AppleDictationSession,MicRecorder}.swift`; `Tests/`: `AppleDictationAccumulatorTests`, `DictationButtonTests`, `DictationCenterAppleLaneTests`, `DictationCenterRealtimeTests`, `DictationCenterTests`, `DictationCleanServiceTests`, `DictationEngineChoiceTests`, `DictationHighlightTests`, `DictationModelDownloadTests`, `DictationSessionTests`, `MicRecorderTests`, `Helpers/DictationTestSupport`
-- Modify: `Sources/App/{AppState,AppState+CodeViewer,AppState+TranscriptionModel,WatchtowerApp}.swift`; `Sources/Services/{MeetingRecorderCenter,CodeQuestionCenter,TranscriptionModelProvisioner}.swift`; `Sources/Services/Transcription/TranscriptionEngine.swift`, `…/Providers/AppleProvider.swift`; `Sources/Views/Settings/{FeatureManagerSection,MeetingsSettings}.swift`; `Sources/Views/Ideas/IdeaCreateSheet.swift`; `Sources/Views/Workbench/CodeNav/{CodeQuestionPopover,OpenQuicklyView,QuestionsView}.swift`
+- Modify: `Sources/App/{AppState,AppState+CodeViewer,AppState+TranscriptionModel,WatchtowerApp}.swift`; `Sources/Services/{MeetingRecorderCenter,CodeQuestionCenter,TranscriptionModelProvisioner}.swift`; `Sources/Services/Transcription/TranscriptionEngine.swift`, `…/Providers/AppleProvider.swift`; `Sources/Views/Settings/{FeatureManagerSection,MeetingsSettings}.swift`; `Sources/Views/Ideas/IdeaCreateSheet.swift`; `Sources/Views/Workbench/CodeNav/{CodeQuestionPopover,OpenQuicklyView,QuestionsView}.swift`; `scripts/build-app.sh`
 - Test: `Tests/OldDictationScanTests.swift` (new); `MeetingRecorderCenterTests`, `MeetingRecorderLiveJobQueueTests`, `Helpers/MeetingRecorderTestSupport`, `TranscriptionModelProvisionerTests`, `TranscriptionSettingsTests`
 
 **Interfaces:**
@@ -405,6 +416,7 @@ func testTheEditorIsLockedWhileNotesAreGenerated()
 
 ```swift
 // OldDictationScanTests: walks Sources, precedent MacComposerStyleScanTests
+func testTheMicrophoneTextNamesOnlyMeetings()   // the usage string in scripts/build-app.sh has no "dictation"
 func testNoSourceNamesTheOldDictation()   // none of "DictationCenter", "DictationButton", "DictationCleanService", "dictationCenter", "dictate"+" clean"
                                           // the only allowed file for the last one is ModelCommands.swift, until Task 8
 // TranscriptionSettingsTests
@@ -412,7 +424,7 @@ func testMeetingPreloadKeepsItsStoredValue()   // preloadBeforeMeetingsKey store
 ```
 
 - [ ] **Step 2: Run** `make test-swift FILTER='OldDictationScanTests'`. Expected: FAIL, with a list of files.
-- [ ] **Step 3: Delete and unwire.** `IdeaCreateSheet` keeps its `TextEditor` without a button. The recorder's live pass parks only for its own batch job or a draining tail; `pendingLiveStart` stays for those. The two dictation handoff tests go with the seam, no other recorder test changes its assertions. `SpeechGate`, `MicLevelBars`, `AppleProvider`, `NSMicrophoneUsageDescription`, `LLMPurposeNames` and the `dictation-<UUID>.txt` sweep rule stay. The microphone permission text in `scripts/build-app.sh` stays as it is (S5).
+- [ ] **Step 3: Delete and unwire.** `IdeaCreateSheet` keeps its `TextEditor` without a button. The recorder's live pass parks only for its own batch job or a draining tail; `pendingLiveStart` stays for those. The two dictation handoff tests go with the seam, no other recorder test changes its assertions. `SpeechGate`, `MicLevelBars`, `AppleProvider`, `NSMicrophoneUsageDescription`, `LLMPurposeNames` and the `dictation-<UUID>.txt` sweep rule stay. The microphone permission text in `scripts/build-app.sh` becomes "Watchtower uses the microphone to record your side of meetings, transcribed locally.": macOS dictation records by itself and does not use this permission.
 - [ ] **Step 4: Run** `make test-swift FILTER='OldDictationScanTests|MeetingRecorder|TranscriptionModelProvisionerTests|TranscriptionSettingsTests|FeatureManager|StaleTempSweep|LLMPurposeNames'`. Expected: PASS. Then `make lint-swift`.
 - [ ] **Step 5: Commit** `refactor(desktop): remove the app's own dictation (#3483)`.
 
@@ -492,12 +504,12 @@ func testTheStripShowsOnlyForAnEditableEditor()   // recipe editable: 30 pt; Rec
 **Files:**
 - Modify in `docs/guide/`: `features/voice-dictation.md` (rewritten), `features/{menu-bar-and-updates,meeting-recording,ai-chat-composer}.md`, `concepts/ai-providers-and-cost.md`, `reference/settings.md`, `README.md:133`
 - Modify in `docs/features/`: `voice-dictation.md` (rewritten), `README.md:88`, `meeting-transcriber.md`, `unified-chat.md`, `chat-redesign.md`, `learn.md`, `files-outside-db.md`, `onboarding-v2.md`
-- Modify: `WatchtowerDesktop/Sources/WelcomeTourWeb/data/where.json:43`
+- Modify: `WatchtowerDesktop/Sources/WelcomeTourWeb/data/where.json:43`, `docs/security/surfaces.md:360-361` (model downloads are for transcription only)
 
-- [ ] **Step 1: Rewrite the guide page,** under 8 KB, by `docs/guide/WRITING.md`: where the mic appears and where it does not (passwords, HTML previews, terminal); click, speak, leave the field; a second click does not stop it; how to turn dictation on; Quick Capture; empty notes; "Replace your notes?"; words not typed yet are lost at Save. It says that macOS does the recognition, so its settings and privacy text apply, and never "runs on your Mac". It names the folder of a model that was downloaded for the old dictation and says when it may be deleted (take the path from `TranscriptionModelProvisioner`, written with `~`).
+- [ ] **Step 1: Rewrite the guide page,** under 8 KB, by `docs/guide/WRITING.md`: where the mic appears and where it does not (passwords, the recovery phrase, HTML previews, pages in the built-in browser, terminal); click, speak, leave the field; a second click does not stop it; how to turn dictation on; Quick Capture; empty notes; "Replace your notes?"; words not typed yet are lost at Save. It says that macOS does the recognition, so its settings and privacy text apply, and never "runs on your Mac". It names the folder of a model that was downloaded for the old dictation and says when it may be deleted (take the path from `TranscriptionModelProvisioner`, written with `~`).
 - [ ] **Step 2: Learn blocks:** `dictation-raw` and `dictation-engine` go. `dictation-mic` and `dictation-quick-capture-finder` keep their ids and get the new text and a `changed:` line.
 - [ ] **Step 3: Correct the other pages.** `where.json`: speech stays on the Mac "for meetings" only. Feature notes describe `DictationMicController`, the target rule, the preference and the web editor message.
-- [ ] **Step 4: Check that nothing old is left:** `grep -rniE 'dictate clean|Dictation model|DictationCenter|Keep ML engines' docs/guide docs/features WatchtowerDesktop/Sources` prints nothing.
+- [ ] **Step 4: Check that nothing old is left:** `grep -rniE 'dictate clean|Dictation model|DictationCenter|Keep ML engines' docs/guide docs/features docs/security WatchtowerDesktop/Sources` prints nothing, and `grep -rni dictat docs/security` shows only the link to `voice-dictation.md`.
 - [ ] **Step 5: Run** `go test ./docs/guide ./internal/learn` and `make test-swift FILTER='WelcomeTour|Learn'`. Expected: PASS.
 - [ ] **Step 6: Commit** `docs: macOS dictation in the guide and the feature notes (#3483)`.
 
@@ -515,6 +527,7 @@ func testTheStripShowsOnlyForAnEditableEditor()   // recipe editable: 30 pt; Rec
 | Chat field; a one-line field; a comment field | Text arrives; the mic never covers it |
 | A field in a transient popover and in a semitransient one | Text arrives; the popover stays open |
 | Quick Capture with dictation on | Listens at once; Save makes one idea with the right title |
+| Quick Capture, Esc while dictating | Dictation may end; the window and its text stay |
 | Code editor and recipe editor | Text arrives in the editor |
 | Dictation off, click on the mic | macOS offers to turn it on; if it shows nothing, a second click shows our popover, and its button opens the Keyboard pane |
 | Dictation off, Quick Capture | Opens for typing; nothing starts |
@@ -532,6 +545,7 @@ func testTheStripShowsOnlyForAnEditableEditor()   // recipe editable: 30 pt; Rec
 | F4 | 1 | Nothing is stored except the Learn flag: `testNoGrowthLeavesLearnUnset` |
 | F5 | 4 | `testAFailedSaveKeepsTheTextAndARetryMakesOneIdea` |
 | F6 | 4 | `testNoStartAfterClose` |
+| Esc with text | 4, 11 | `testEscapeNeverDropsText` |
 | F7 | 7 | The recorder's live-pass tests without the seam |
 | F8 | 9 | `testAReloadClearsTheReport`, `testADeadWebProcessClearsTheReport` |
 | F9, F10 | 5 | `testTheEditorIsLockedWhileNotesAreGenerated`, `testCancelStartsNothing`, `testAFailedRunKeepsTheNotes` |

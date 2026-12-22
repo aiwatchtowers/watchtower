@@ -1,6 +1,6 @@
 # macOS dictation in every text field — design
 
-**Target:** #3483 · **Date:** 2026-12-22 · **Status:** draft for review
+**Target:** #3483 · **Date:** 2026-12-22 · **Status:** approved (ask #2968), changed after it as listed below
 **Design:** [docs/design/mockups/mac-dictation/design.md](../../design/mockups/mac-dictation/design.md) (approved in
 ask #2944, the added screens in ask #2955)
 
@@ -55,6 +55,27 @@ Proposals of this spec, open for the owner in this review (P3, P4, P5, P8 and th
   matters more now that notes start by hand.
 - P8 — Quick Capture also opens for typing only when the app cannot read whether dictation is on. The owner decided the
   "off" case (ask #2965); this extends it to a missing preference. The cost is one click on the mic there. See S3.
+
+## Changes after the approval
+
+From the independent review of the plan (ask #2969). They win over the older text below, and the owner sees them with
+the plan. All are this spec's proposals:
+
+- C1 — The recovery phrase field never gets the mic (D4 in its intent: it is a secret in a plain field). The field is
+  marked as excluded; the target rule refuses it.
+- C2 — In a field that is partly scrolled away the mic stands in the corner of the visible part. It hides only when
+  the whole field is out of view.
+- C3 — When a full field has no room to the right or above, the mic stands below its right corner; with no room there
+  either, it hides until the text is clear of it. The alternative is a mic on top of the text, which S2 forbids.
+- C4 — In a one-line field lower than the mic, the mic shrinks (16 to 26 pt) and is centred.
+- C5 — Quick Capture's button is "Discard", as in the approved mockup. Esc closes only an empty window: people press Esc
+  to end macOS dictation, and it must not drop their text.
+- C6 — The microphone permission text no longer mentions dictation. It promised local transcription, which is not true
+  for macOS dictation, and the app no longer records for it.
+- C7 — A `dictation.clean` prompt row stays in an installed database, with the owner's edits, but the prompt list does
+  not show it: nothing uses it.
+- C8 — Pages in the built-in browser get no mic, for the reason of P6: their content is untrusted.
+- C9 — The notes editor is unlocked again when Generate is refused before a run starts.
 
 ## What was checked
 
@@ -155,7 +176,7 @@ it. So the app asks `responds(to:)` first (F1).
 
 ### S3 — Quick Capture
 
-- States shrink to editing, saving, saved. The window has a `TextEditor`, Save and Cancel. ⌃⌥D and the tray's
+- States shrink to editing, saving, saved. The window has a `TextEditor`, Save and Discard (C5). ⌃⌥D and the tray's
   "New Voice Idea" open it as today.
 - On open it takes focus. When its window is key and its editor is the first responder, `MacDictation.start()` runs
   once per opening, only if the preference `Dictation Enabled` reads 1 at that moment.
@@ -185,7 +206,7 @@ it. So the app asks `responds(to:)` first (F1).
 - Recorder seam: `captureWillStart`, `dictationEngineResident`, `dictationEngineDidRelease` and the live pass's parking
   for dictation. The live pass then depends only on the recorder's own engine jobs.
 - Kept, used by meetings: `SpeechGate`, `MicLevelBars`, `AppleProvider`, the model provisioner without its dictation
-  purpose. The microphone permission text stays.
+  purpose. The microphone permission itself stays; for its text see C6.
 - Kept for old data: "Dictation clean-up" in `LLMPurposeNames` (past ledger rows) and the `dictation-<UUID>.txt` rule
   in `StaleTempSweep`.
 - Go: `cmd/dictate.go`, prompt `dictation.clean` and its instructions, its line in `internal/digest/models.go`.
@@ -266,6 +287,6 @@ owner is told.
 ## Not covered
 
 - The workbench terminal: named in the approved design as needing its own check.
-- HTML artifacts and previews: untrusted pages, see P6.
+- HTML artifacts and previews: untrusted pages, see P6. Pages in the built-in browser: see C8.
 - The iPhone: its keyboard has its own dictation key.
 - AI cleanup of dictated text.
