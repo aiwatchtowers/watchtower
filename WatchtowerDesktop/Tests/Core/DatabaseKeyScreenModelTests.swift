@@ -40,12 +40,12 @@ final class DatabaseKeyScreenModelTests: XCTestCase {
         }
     }
 
-    /// §8.1: no file → Check Again; wrong key → Report a Problem… (Check
+    /// §8.1, #1342: no file → Choose recovery file…; wrong key → Report a Problem… (Check
     /// Again would loop); locked to the signed app → Quit; not available yet
     /// and couldn't read → Try Again.
     func testDefaultButtonPerVariant() {
         let expected: [(DatabaseKeyFailure, Action)] = [
-            (.keyMissing, .checkAgain), (.wrongKey, .reportProblem), (.damaged, .reportProblem), (.notThisBuild, .quit),
+            (.keyMissing, .chooseRecoveryFile), (.wrongKey, .reportProblem), (.damaged, .reportProblem), (.notThisBuild, .quit),
             (.locked, .tryAgain), (.keychain(status: -25293), .tryAgain), (.sidecarCorrupt, .tryAgain)
         ]
         for (failure, action) in expected {

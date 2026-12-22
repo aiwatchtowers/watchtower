@@ -134,6 +134,8 @@ final class AppStateKeyRecoveryTests: XCTestCase {
         let opens = KeyOpenScript([.failure(DatabaseKeyFailure.keyMissing), .success(manager)])
         let cli = FakeCLI([.success(RecoveryUnlockAnswer(ok: true, alreadyUnlocked: false))])
         let (appState, _) = await keyScreen(opens, files: [Self.ready], cli: cli)
+        var discards = 0
+        appState.databaseKeyRecovery.discardReplacedFiles = { discards += 1 }
         appState.openRecoveryUnlock()
         let model = try XCTUnwrap(appState.databaseKeyRecovery.unlock)
 
@@ -146,6 +148,7 @@ final class AppStateKeyRecoveryTests: XCTestCase {
         model.continueAfterUnlock()
         XCTAssertNil(appState.databaseKeyRecovery.unlock, "the sheet closes")
         await appState.databaseKeyRecovery.reopen?.value
+        XCTAssertEqual(discards, 1, "an unlock ends the replaced files")
         XCTAssertEqual(opens.count, 2)
         XCTAssertNil(appState.databaseKeyFailure)
         XCTAssertNotNil(appState.databaseManager)
@@ -211,7 +214,7 @@ final class AppStateKeyRecoveryTests: XCTestCase {
         let screen = try XCTUnwrap(appState.databaseKeyScreenModel)
         XCTAssertEqual(screen.body, DatabaseKeyCopy.recoveryFileOtherDatabaseBody)
         XCTAssertFalse(screen.actions.contains(.enterRecoveryPhrase), "no loop back into the sheet")
-        XCTAssertEqual(screen.defaultAction, .checkAgain)
+        XCTAssertEqual(screen.defaultAction, .chooseRecoveryFile)
         appState.openRecoveryUnlock()
         XCTAssertNil(appState.databaseKeyRecovery.unlock, "Enter recovery phrase is off")
     }

@@ -52,6 +52,11 @@ struct DatabaseKeyRecovery {
     var pickFile: @MainActor () -> URL? = { RecoveryFilePanels.choose() }
     var installFile: @MainActor (URL) throws -> Void = { try AppState.installRecoveryFile(from: $0) }
     var chooseFileError: String?
+    /// Deletes the files a pick replaced; never the live workspace's under
+    /// XCTest.
+    var discardReplacedFiles: @MainActor () -> Void = {
+        if !AppState.runsUnderXCTest { AppState.discardReplacedRecoveryFiles() }
+    }
     /// Prepare to move and Forget (Settings → System → Database).
     let settingsCenter = DatabaseRecoveryCenter(cli: InstalledRecoveryCLI(), pasteboard: GeneralConcealedPasteboard())
     /// Home's recovery phrase card (AppState+RecoveryPhraseCard.swift): the
@@ -132,6 +137,14 @@ extension AppState {
         try DatabaseRecoveryFile.install(from: source, into: directory, sidecarKeyID: keyID)
     }
 
+    static func discardReplacedRecoveryFiles() {
+        do {
+            DatabaseRecoveryFile.discardReplaced(in: try recoveryFileLocation().directory)
+        } catch {
+            NSLog("[Watchtower] replaced recovery files not removed: %@", error.localizedDescription)
+        }
+    }
+
     /// Choose recovery file…: checks the picked file, puts it in the
     /// workspace and asks for its phrase right away. A refused file changes
     /// nothing; its sentence shows under the buttons.
@@ -185,6 +198,7 @@ extension AppState {
             // variant (Start fresh, Report a Problem…), never the sheet again.
             databaseKeyFailure = .wrongKey
         case .reopen:
+            databaseKeyRecovery.discardReplacedFiles()
             databaseKeyRecovery.reopen = Task { [weak self] in await self?.retryDatabaseKeyOpen() }
         }
     }

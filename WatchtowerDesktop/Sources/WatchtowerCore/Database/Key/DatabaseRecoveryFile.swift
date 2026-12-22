@@ -109,10 +109,14 @@ package enum DatabaseRecoveryFile {
     }
 
     /// Puts the picked `source`, whatever its name, into `directory` as
-    /// `dbkey.recovery` (0600, replaced in one rename). Only a well-formed
-    /// file for this database's key gets there; otherwise nothing changes.
+    /// `dbkey.recovery` (0600, flushed, replaced in one rename). Only a
+    /// well-formed file for this database's key gets there; otherwise nothing
+    /// changes. A different usable file already there is set aside first: the
+    /// header cannot tell which of the two the owner's phrase opens.
     package static func install(from source: URL, into directory: URL, sidecarKeyID: String?) throws {
         let data = try readValid(source, sidecarKeyID: sidecarKeyID)
+        let target = directory.appendingPathComponent(fileName)
+        if (try? Data(contentsOf: target)) == data { return }
         let temporary = directory.appendingPathComponent("\(fileName).tmp-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: temporary) }
         guard FileManager.default.createFile(
@@ -120,8 +124,40 @@ package enum DatabaseRecoveryFile {
         ) else {
             throw TransferError.unwritable("the workspace folder can't be written")
         }
-        guard rename(temporary.path, directory.appendingPathComponent(fileName).path) == 0 else {
+        do {
+            let handle = try FileHandle(forWritingTo: temporary)
+            defer { try? handle.close() }
+            try handle.synchronize()
+            if case .ready = inspect(directory: directory, sidecarKeyID: sidecarKeyID) {
+                let aside = directory.appendingPathComponent(replacedPrefix + UUID().uuidString)
+                try FileManager.default.copyItem(at: target, to: aside)
+            }
+        } catch {
+            throw TransferError.unwritable(error.localizedDescription)
+        }
+        guard rename(temporary.path, target.path) == 0 else {
             throw TransferError.unwritable(String(cString: strerror(errno)))
+        }
+        let folder = open(directory.path, O_RDONLY)
+        if folder >= 0 {
+            fsync(folder)
+            close(folder)
+        }
+    }
+
+    /// A usable file `install` replaced, kept until an unlock succeeds.
+    private static let replacedPrefix = "\(fileName).replaced-"
+
+    /// Deletes the files `install` set aside, once the database is unlocked:
+    /// their phrases must not go on opening this folder.
+    package static func discardReplaced(in directory: URL) {
+        do {
+            for name in try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            where name.hasPrefix(replacedPrefix) {
+                try FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+            }
+        } catch {
+            NSLog("[Watchtower] replaced recovery files not removed: %@", error.localizedDescription)
         }
     }
 

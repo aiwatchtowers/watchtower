@@ -42,11 +42,11 @@ final class DatabaseRecoveryFileTests: XCTestCase {
         return dir
     }
 
-    private func recoveryJSON(keyID: String = keyID) -> Data {
+    private func recoveryJSON(keyID: String = keyID, createdAt: String = "2026-12-14T10:00:00Z") -> Data {
         let zeros = { (count: Int) in Data(count: count).base64EncodedString() }
         return Data("""
         {"format":1,"key_id":"\(keyID)","kdf":"pbkdf2-sha256","iterations":600000,"salt":"\(zeros(32))",\
-        "aead":"aes-256-gcm","nonce":"\(zeros(12))","ciphertext":"\(zeros(48))","created_at":"2026-12-14T10:00:00Z"}
+        "aead":"aes-256-gcm","nonce":"\(zeros(12))","ciphertext":"\(zeros(48))","created_at":"\(createdAt)"}
         """.utf8)
     }
 
@@ -74,6 +74,36 @@ final class DatabaseRecoveryFileTests: XCTestCase {
         try DatabaseRecoveryFile.save(from: workspace, sidecarKeyID: Self.keyID, to: saved)
         XCTAssertEqual(try Data(contentsOf: saved), recoveryJSON())
         XCTAssertEqual(try mode(saved), 0o600)
+    }
+
+    /// A usable file is never lost to a pick: it is set aside (also with no
+    /// sidecar to compare), until an unlock succeeds. The same bytes again
+    /// change nothing.
+    func testInstallSetsAUsableFileAside() throws {
+        let dir = try makeDir()
+        let source = dir.appendingPathComponent("picked")
+        let workspace = dir.appendingPathComponent("acme")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let installed = workspace.appendingPathComponent(DatabaseRecoveryFile.fileName)
+        let current = recoveryJSON()
+        let picks = [
+            (Self.keyID as String?, recoveryJSON(createdAt: "2026-12-01T10:00:00Z")),
+            (nil, recoveryJSON(keyID: String(repeating: "cd", count: 16)))
+        ]
+        for (sidecarKeyID, picked) in picks {
+            try current.write(to: installed)
+            try picked.write(to: source)
+            try DatabaseRecoveryFile.install(from: source, into: workspace, sidecarKeyID: sidecarKeyID)
+            try DatabaseRecoveryFile.install(from: source, into: workspace, sidecarKeyID: sidecarKeyID)
+            XCTAssertEqual(try Data(contentsOf: installed), picked)
+            let aside = try FileManager.default.contentsOfDirectory(atPath: workspace.path)
+                .filter { $0 != DatabaseRecoveryFile.fileName }
+            XCTAssertEqual(aside.count, 1)
+            XCTAssertEqual(try Data(contentsOf: workspace.appendingPathComponent(XCTUnwrap(aside.first))), current)
+
+            DatabaseRecoveryFile.discardReplaced(in: workspace)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: workspace.path), [DatabaseRecoveryFile.fileName])
+        }
     }
 
     /// A refused file changes nothing in the workspace.
