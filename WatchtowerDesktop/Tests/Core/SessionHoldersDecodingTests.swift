@@ -26,7 +26,7 @@ final class SessionHoldersDecodingTests: XCTestCase {
         XCTAssertNotNil(Self.finished)
         XCTAssertEqual(try rows(), [
             SessionHolder(
-                key: Self.claudeKey, pid: 5321, name: "claude", worktree: worktree(7), folder: "/tmp/acme",
+                key: Self.claudeKey, pid: 5321, name: "claude", worktree: worktree(7), folder: worktree(7),
                 sessionID: 7, sessionTitle: "T", finishedAt: Self.finished, stoppable: true,
                 programs: [
                     .init(key: Self.nodeKey, pid: 5322, name: "node"),
@@ -35,20 +35,20 @@ final class SessionHoldersDecodingTests: XCTestCase {
             ),
             SessionHolder(
                 key: "process:5340:Tue Dec 22 10:01:00 2026", pid: 5340, name: "zsh", worktree: worktree(7),
-                folder: "/tmp/acme", worktreeStays: .known(.unpushedCommits), stoppable: true, leftover: true
+                folder: worktree(7), worktreeStays: .known(.unpushedCommits), stoppable: true, leftover: true
             ),
             SessionHolder(
                 key: "process:5377:Tue Dec 22 10:02:00 2026", pid: 5377, name: "claude", worktree: worktree(9),
-                folder: "/tmp/acme", sessionID: 9, sessionTitle: "T2", refusal: .sessionUnfinished
+                folder: worktree(9), sessionID: 9, sessionTitle: "T2", refusal: .sessionUnfinished
             ),
             SessionHolder(
                 key: "process:5402:Tue Dec 22 10:03:00 2026", pid: 5402, name: "node", worktree: worktree(9),
-                folder: "/tmp/acme", sessionID: 7, sessionTitle: "T", finishedAt: Self.finished,
+                folder: worktree(9), sessionID: 7, sessionTitle: "T", finishedAt: Self.finished,
                 refusal: .worktreeKept, keptBy: "claude (pid 5377)"
             ),
             SessionHolder(
                 key: "process:5500:Tue Dec 22 10:04:00 2026", pid: 5500, name: "python3", worktree: worktree(12),
-                folder: "/tmp/acme", sessionID: 12, stoppable: true
+                folder: worktree(12) + "/web", sessionID: 12, stoppable: true
             )
         ])
     }
@@ -90,6 +90,13 @@ final class SessionHoldersDecodingTests: XCTestCase {
         XCTAssertEqual(holder.stopKeys, [])
         XCTAssertThrowsError(try decode("{}"))
         XCTAssertThrowsError(try JSONDecoder().decode(SessionHolderList.self, from: Data("{}".utf8)))
+    }
+
+    func testFinishedAtDecodesWithAndWithoutFractions() throws {
+        let whole = try XCTUnwrap(Self.finished)
+        XCTAssertEqual(try decode(#"{"key":"k","finished_at":"2026-12-22T09:30:00Z"}"#).finishedAt, whole)
+        let fraction = try XCTUnwrap(try decode(#"{"key":"k","finished_at":"2026-12-22T09:30:00.250Z"}"#).finishedAt)
+        XCTAssertEqual(fraction.timeIntervalSince(whole), 0.25, accuracy: 0.001)
     }
 
     func testEmptyListDecodes() throws {

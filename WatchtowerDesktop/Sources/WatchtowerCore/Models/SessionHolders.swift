@@ -13,7 +13,9 @@ package struct SessionHolderList: Decodable, Equatable, Sendable {
 
 /// One process that holds a worktree of the session (Go's
 /// `sessioncleanup.Holder`). `key` is required; any other absent field takes
-/// its zero value, so a row that does not say it is stoppable is not.
+/// its zero value, so a row that does not say it is stoppable is not. A
+/// `Program` needs all three of its fields: a list with a partial one does
+/// not decode.
 package struct SessionHolder: Decodable, Equatable, Sendable, Identifiable {
     /// A process the holder started, listed on its row.
     package struct Program: Decodable, Equatable, Sendable {
@@ -130,7 +132,7 @@ package struct SessionHolder: Decodable, Equatable, Sendable, Identifiable {
         sessionID = try c.decodeIfPresent(Int64.self, forKey: .sessionID) ?? 0
         sessionTitle = try c.decodeIfPresent(String.self, forKey: .sessionTitle) ?? ""
         let finished = try c.decodeIfPresent(String.self, forKey: .finishedAt) ?? ""
-        finishedAt = ISO8601DateFormatter().date(from: finished)
+        finishedAt = TimeFormatting.parseISO(finished)
         stoppable = try c.decodeIfPresent(Bool.self, forKey: .stoppable) ?? false
         leftover = try c.decodeIfPresent(Bool.self, forKey: .leftover) ?? false
         let code = try c.decodeIfPresent(String.self, forKey: .refusal) ?? ""
