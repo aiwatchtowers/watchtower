@@ -182,6 +182,99 @@ final class BrowserCommandFrameTests: XCTestCase {
         try await assertNothingHeard(browser)
     }
 
+    /// Past the first keys a text goes a few at a time, but not while the page holds a
+    /// frame the agent cannot enter: there each key is checked before it is sent (F1).
+    func testLongTextNearAForeignFrameIsCheckedKeyByKey() async throws {
+        let browser = try await fixture()
+        try await opened(browser, """
+            <input id=late onkeyup="if (this.value.length === 40) c.focus()">\(Self.frame())
+            """)
+        _ = try await browser.read()
+        let text = String(repeating: "abcdefghij", count: 6)
+        assertRefused(try await browser.act("o1", "type", text), notRun: false)
+        let late = try await browser.text("late.value")
+        XCTAssertEqual(late, String(text.prefix(40)))
+        try await assertNothingHeard(browser)
+    }
+
+    /// A frame whose address is of the grant may show another site since: a redirect,
+    /// or its own script went on. The agent neither clicks nor types into it (F2).
+    func testFrameThatLeftTheGrantIsForeignToActs() async throws {
+        for (path, reply) in [
+            ("hop", BrowserProxy.Reply.redirect("http://captcha.example.net/c")),
+            ("go", .html("<script>location.href = 'http://captcha.example.net/c'</script>"))
+        ] {
+            let browser = try await fixture()
+            browser.proxy.serve("allowed.example.com/\(path)", reply)
+            try await opened(browser, """
+                <button onclick="out.textContent += 'A'">Under</button><p id=out></p>
+                <div style="margin-top:300px"><input id=late onkeyup="if (this.value.length === 2) c.focus()"></div>
+                <iframe id=c style="\(Self.over)" src="http://allowed.example.com/\(path)"></iframe>
+                """)
+            let outline = try await browser.read()
+            XCTAssertTrue(outline.contains(#"button "Under" [o1]"#), outline)
+            assertRefused(try await browser.act("o1"), notRun: true)
+            let frame = try await frameRef(browser)
+            assertRefused(try await browser.act(frame), notRun: true)
+            assertRefused(try await browser.act(frame, "press", "a"), notRun: true)
+            _ = try await browser.read()
+            let typed = try await browser.act("o2", "type", "abcd")
+            XCTAssertEqual(typed.error?.code, .failed, "\(path): \(typed.line)")
+            let late = try await browser.text("late.value")
+            XCTAssertEqual(late, "ab", path)
+            try await assertNothingHeard(browser)
+            let out = try await browser.text("out.textContent")
+            XCTAssertEqual(out, "", path)
+        }
+    }
+
+    /// A click on a frame of the grant lands in what lies at that point inside it: one
+    /// of another site there refuses it (F3).
+    func testClickThroughAGrantedFrameIntoAForeignOneRefused() async throws {
+        let browser = try await fixture()
+        browser.proxy.serve("allowed.example.com/inner", .html("<p>Inner</p>" + Self.frame(Self.over)))
+        try await opened(browser, #"<iframe id=outer src="/inner"></iframe>"#)
+        assertRefused(try await browser.act(try await frameRef(browser)), notRun: true)
+        try await assertNothingHeard(browser)
+    }
+
+    /// The last key may move the keyboard: to a frame of another site too, once it was
+    /// taken. Only what would come after it is refused (F4).
+    func testLastKeyThatMovesIntoAForeignFrameIsASuccess() async throws {
+        let browser = try await fixture()
+        try await opened(browser, """
+            <input id=f onkeydown="if (event.key === 'Tab') { event.preventDefault(); c.focus() }">\(Self.frame())
+            """)
+        _ = try await browser.read()
+        let answer = try await browser.act("o1", "type", "ab\t")
+        XCTAssertNil(answer.error, answer.line)
+        let value = try await browser.text("f.value")
+        XCTAssertEqual(value, "ab")
+        try await assertNothingHeard(browser)
+    }
+
+    /// Where the world cannot see closed roots, a frame the page hides while the act
+    /// finds its element still closes it, right before the click (F5).
+    func testFrameHiddenWhileTheActLooksClosesIt() async throws {
+        BrowserScripts.world = WKContentWorld.world(name: "agent-plain")
+        let browser = try await fixture()
+        serveForeign(browser)
+        try await browser.open(html: #"<button onclick="out.textContent += 'A'">Under</button><p id=out></p>"#)
+        _ = try await browser.read()
+        defer { browser.host.commands.beforeAct = {} }
+        browser.host.commands.beforeAct = {
+            try? await browser.run("""
+                const holder = document.createElement('div'); document.body.append(holder);
+                holder.attachShadow({ mode: 'closed' }).innerHTML = '<iframe src="http://captcha.example.net/c"></iframe>'
+                """)
+        }
+        let answer = try await browser.act("o1")
+        XCTAssertEqual(answer.error?.message, "this page hides a frame of another site: ask the owner to do this step", answer.line)
+        XCTAssertEqual(answer.error?.notRun, true, answer.line)
+        let out = try await browser.text("out.textContent")
+        XCTAssertEqual(out, "")
+    }
+
     func testFrameInAClosedShadowRootIsForeignToo() async throws {
         for nested in [false, true] {
             let browser = try await fixture()

@@ -22,6 +22,8 @@ final class BrowserCommands: BrowserCommandHandler {
     var beforeInput: () -> Void = {}
     /// Right before the last check of the page that a command answers with (a seam for tests).
     var beforeAnswer: () async -> Void = {}
+    /// Right before an act's last look for a hidden frame, after the element was found (a seam for tests).
+    var beforeAct: () async -> Void = {}
     /// After a second in vain for the end of keys that had come (a seam for tests).
     var waitedInVain: () -> Void = {}
     /// Where a sign-in starts (a seam for tests, which have no https).
@@ -431,6 +433,9 @@ final class BrowserCommands: BrowserCommandHandler {
         try checkPage(run)
         if let find = args.find, !find.isEmpty { read = Self.matches(find, in: read, blocks: mode == .text) }
         if try await BrowserPageReader(run: run).hasHiddenFrame() { read += "\n\n[a frame of another site is hidden on this page]" }
+        // The look may have waited: the text is of the page still shown, or of none.
+        await beforeAnswer()
+        try checkPage(run)
         let all = Array(read.unicodeScalars)
         let from = min(args.offset ?? 0, all.count)
         let until = min(from + min(args.maxChars ?? 4000, all.count), all.count)
@@ -519,7 +524,7 @@ final class BrowserCommands: BrowserCommandHandler {
 
     private func perform(_ args: ActArguments, _ run: BrowserRun) async throws -> Answer {
         try await page(run)
-        if try await BrowserPageReader(run: run).hasHiddenFrame() { throw Self.hidden }
+        try await unhidden(run)
         guard run.instance.webView.window != nil else { throw BrowserInput.noWindow }
         let page = run.boundary.loads.committed
         let settle = BrowserSettle(run, watched: try await BrowserSettle.activity(run, start: true, limit: run.left / 3))
@@ -537,11 +542,15 @@ final class BrowserCommands: BrowserCommandHandler {
         var mayMove = false
         switch args.action {
         case .click:
+            await beforeAct()
+            try await unhidden(run)
             try ready(run, page, isFirst: true)
             try BrowserInput.click(point, in: run.instance)
             run.instance.acted = .unheard
             mayMove = !isPlain
         case .type:
+            await beforeAct()
+            try await unhidden(run)
             try ready(run, page, isFirst: true)
             try BrowserInput.click(point, in: run.instance)
             run.instance.acted = .unheard
@@ -551,6 +560,8 @@ final class BrowserCommands: BrowserCommandHandler {
             try await focus(args.ref, run, sent: false)
             guard let key = BrowserInput.key(named: text) else { break }
             try await keyTarget(run, sent: false)
+            await beforeAct()
+            try await unhidden(run)
             try ready(run, page)
             try BrowserInput.press(key, in: run.instance)
             run.instance.acted = .unheard
@@ -607,20 +618,26 @@ final class BrowserCommands: BrowserCommandHandler {
         .failed, "this page hides a frame of another site: ask the owner to do this step", notRun: true
     )
 
+    /// Asked first, and again right before the event: finding the element, scrolling
+    /// to it and focusing it all give the page time to mount such a frame.
+    private func unhidden(_ run: BrowserRun) async throws {
+        if try await BrowserPageReader(run: run).hasHiddenFrame() { throw Self.hidden }
+    }
+
     /// `sent`: a click or a key of this command went to the page already.
     private func focus(_ ref: String, _ run: BrowserRun, sent: Bool) async throws {
         let state = try await done("focus", [("ref", ref), ("force", true)], run, sent: sent)
         guard state["focused"] as? Bool == true else { throw Self.keyless }
     }
 
-    /// Asked before a lone key: the page may have handed the keyboard to a frame of
-    /// another site, which no key of the agent's reaches. A text asks it with each
-    /// `keys` call, before each part and while it waits for one to arrive.
+    /// Asked before a lone key: the page may have handed the keyboard to a frame this
+    /// world cannot enter, which no key of the agent's reaches. A text asks it with
+    /// each `keys` call, before each part and while it waits for one to arrive.
     private func keyTarget(_ run: BrowserRun, sent: Bool) async throws {
         let target = try await run.script("if (globalThis.__wt?.ready !== true) return 'missing'; return __wt.keyTarget()")
         switch target as? String {
         case "ok": return
-        case "foreign": throw Self.foreign(sent: sent)
+        case "foreign", "shut": throw Self.foreign(sent: sent)
         default: throw Self.noPage
         }
     }
@@ -663,9 +680,10 @@ final class BrowserCommands: BrowserCommandHandler {
 
     /// The next keys to send before the page is asked. Enter and Tab are the ones that
     /// move the keyboard or the page, so nothing follows them unseen, and the last key
-    /// goes alone: it may send a form that must be right by then.
-    private static func next(_ keys: [BrowserInput.Key], from start: Int) -> ArraySlice<BrowserInput.Key> {
-        guard start >= single, start < keys.count - 1 else { return keys[start...start] }
+    /// goes alone: it may send a form that must be right by then. `alone` while the page
+    /// holds a frame the agent's script cannot enter: each key is checked before it goes.
+    private static func next(_ keys: [BrowserInput.Key], from start: Int, alone: Bool) -> ArraySlice<BrowserInput.Key> {
+        guard !alone, start >= single, start < keys.count - 1 else { return keys[start...start] }
         let part = keys[start..<min(start + atOnce, keys.count - 1)]
         return part.firstIndex { ["\r", "\t"].contains($0.characters) }.map { part[...$0] } ?? part
     }
@@ -686,8 +704,10 @@ final class BrowserCommands: BrowserCommandHandler {
                     while run.boundary.mayLeave { try await run.pause(.milliseconds(2)) }
                     state = try await done("keys", [("ref", ref), ("isNext", true)], run, sent: true)
                 } while run.boundary.mayLeave
+                guard state["target"] as? String == "ok" else { throw Self.foreign(sent: true) }
                 guard state["focused"] as? Bool == true, typing.isThere(run) else { throw typing.sent == 0 ? Self.keyless : Self.gone }
-                let part = Self.next(keys, from: typing.sent)
+                // Checked at the start of each part: a frame that comes meanwhile makes the next ones single.
+                let part = Self.next(keys, from: typing.sent, alone: state["frames"] as? Bool != false)
                 for key in part {
                     try ready(run, page)
                     try BrowserInput.press(key, in: run.instance)
@@ -725,10 +745,12 @@ final class BrowserCommands: BrowserCommandHandler {
             }
             guard run.boundary.loads.committed == typing.page else { break }
             if let answer {
-                if answer["error"] as? String == "foreign" { throw Self.foreign(sent: true) }
                 guard let taken = answer["taken"] as? Int, let over = answer["over"] as? Int else { throw Self.gone }
                 typing.arrived = before + min(taken, count)
                 run.instance.acted = typing.acted
+                // A last key that was taken may move the keyboard there: only what would follow is refused.
+                // One that cannot be entered but is of the grant by its address counts as away, as before.
+                if answer["target"] as? String == "foreign", !(isLast && taken >= count) { throw Self.foreign(sent: true) }
                 typing.isOpen = taken < count
                 let isRight = taken >= count && (isLast || answer["focused"] as? Bool == true)
                 if isRight, over >= count || !typing.waitsForEnd { return }

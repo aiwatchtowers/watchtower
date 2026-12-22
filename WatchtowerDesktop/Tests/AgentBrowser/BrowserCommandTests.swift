@@ -538,6 +538,23 @@ final class BrowserCommandTests: XCTestCase {
         browser.assertNotContacted("off.example.net")
     }
 
+    /// The look for a hidden frame may wait; a page that left the grant meanwhile is
+    /// not read as the one before (BROWSER-02).
+    func testReadIsRefusedWhenThePageLeavesTheGrantMeanwhile() async throws {
+        let browser = try await fixture(window: true)
+        try await browser.open("links")
+        defer { browser.host.commands.beforeAnswer = {} }
+        browser.host.commands.beforeAnswer = {
+            browser.host.commands.beforeAnswer = {}
+            try? await browser.run("location.href = 'http://off.example.net/secret'")
+            await eventually("the page has left") { (try? browser.boundary.blockedURL) != nil }
+        }
+        let answer = try await browser.command("read", ["mode": "outline"])
+        XCTAssertEqual(answer.error?.code, .outsideGrant, answer.line)
+        XCTAssertNil(answer["text"], answer.line)
+        browser.assertNotContacted("off.example.net")
+    }
+
     func testSPAUrlChangeIsSettled() async throws {
         let browser = try await fixture(window: true)
         try await browser.open("spa")

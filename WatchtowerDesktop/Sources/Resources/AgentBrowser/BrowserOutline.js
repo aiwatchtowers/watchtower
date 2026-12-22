@@ -106,6 +106,20 @@ const isForeign = frame => {
   return !!host && !isGranted(host);
 };
 
+// A frame this world cannot enter. Where its page is now is not known here: one whose
+// address is of the grant may show another site since. Acts take it for foreign.
+const isShut = element => isFrame(element) && !enter(element);
+
+// Whether the page holds a frame this world cannot enter, through those it can.
+const holdsShut = () => {
+  for (const element of elements(document)) {
+    if (!isFrame(element)) continue;
+    const inner = enter(element);
+    if (!inner || inner.holdsShut()) return true;
+  }
+  return false;
+};
+
 // MARK: Refs
 
 // A ref is for one element for as long as its page is shown: reading again never
@@ -455,9 +469,23 @@ const within = (outer, node) => {
   return false;
 };
 
+// Whether a click at x, y of a document stays out of frames this world cannot enter,
+// through the frames it can, down to what lies at that point in the end.
+const landsInside = (hit, x, y) => {
+  for (let at = hit, depth = 0; at && isFrame(at); depth += 1) {
+    const inner = enter(at) && get(at, 'contentDocument');
+    if (!inner || depth >= 64) return false;
+    const box = call(at, 'getBoundingClientRect');
+    x -= box.left + get(at, 'clientLeft');
+    y -= box.top + get(at, 'clientTop');
+    at = hitIn(inner, x, y);
+  }
+  return true;
+};
+
 // The box of an element in the main document's coordinates, through the frames
-// around it; an error when something lies over its middle, or a frame of another
-// site is there.
+// around it; an error when something lies over its middle, or the click would land
+// in a frame this world cannot enter.
 const place = element => {
   let box = [...call(element, 'getClientRects')].find(rect => rect.width >= 1 && rect.height >= 1);
   if (!box) return { error: 'hidden' };
@@ -467,7 +495,7 @@ const place = element => {
   let y = middle(box.top, box.bottom, window.innerHeight);
   for (let target = element; target;) {
     const hit = hitIn(get(target, 'ownerDocument'), x, y);
-    if (hit && isForeign(hit)) return { error: 'foreign' };
+    if (hit && (target === element ? !landsInside(hit, x, y) : isShut(hit))) return { error: 'foreign' };
     // What is around it does not count: there the element is clipped, or lets
     // clicks through. The label of a field hands them on.
     const isThere = hit && (within(target, hit) || call(hit, 'closest', 'label')?.control === target);
@@ -522,14 +550,15 @@ const hasKeyboard = element => {
   return !frame || hasKeyboard(frame);
 };
 
-// Where a key would go now: "foreign" when the keyboard is in a frame of another
-// site, followed through shadow roots and the frames this world may enter.
+// Where a key would go now, followed through shadow roots and the frames this world
+// may enter: "foreign" when the keyboard is in a frame of another site by its address,
+// "shut" when it is in another frame this world cannot enter.
 const keyTarget = () => {
   const active = activeIn(document);
   if (!active || !isFrame(active)) return 'ok';
   const inner = enter(active);
   if (inner) return inner.keyTarget();
-  return isForeign(active) ? 'foreign' : 'ok';
+  return isForeign(active) ? 'foreign' : 'shut';
 };
 
 // Whether the element has the keyboard; `force` gives it to it.
@@ -540,7 +569,7 @@ const focus = (ref, force) => {
     windowOf(element).focus();
     call(element, 'focus', { preventScroll: true });
   }
-  if (keyTarget() === 'foreign') return { error: 'foreign' };
+  if (keyTarget() !== 'ok') return { error: 'foreign' };
   return { focused: hasKeyboard(element) };
 };
 
@@ -569,16 +598,18 @@ const listen = (element, fresh) => {
   }
 };
 
-// How it went with the last keys; `isNext` starts a new record for those to come.
+// How it went with the last keys, and where the next would go: a page may hand the
+// keyboard to a frame after any key. `isNext` starts a new record for those to come,
+// and tells whether the page holds a frame this world cannot enter.
 const keys = (ref, isNext) => {
   const element = resolve(ref);
   if (isNext) {
     if (!element) return { error: 'gone' };
     listen(element, { taken: 0, over: 0 });
   }
-  // A page may hand the keyboard to a frame of another site after any key.
-  if (keyTarget() === 'foreign') return { error: 'foreign' };
-  return { ...record, focused: !!element && hasKeyboard(element) };
+  const target = keyTarget();
+  const answer = { ...record, target, focused: target === 'ok' && !!element && hasKeyboard(element) };
+  return isNext ? { ...answer, frames: holdsShut() } : answer;
 };
 
 // What is typed goes behind what is there.
@@ -642,6 +673,7 @@ const release = running => { held.delete(running); };
 
 Object.defineProperty(globalThis, '__wt', {
   value: Object.freeze({
-    ready: true, host: ownHost, parts, read, locate, focus, keyTarget, listen, keys, caretToEnd, select, quiet, hold, release, frameCount
+    ready: true, host: ownHost, parts, read, locate, focus, keyTarget, holdsShut, listen, keys, caretToEnd, select, quiet, hold, release,
+    frameCount
   })
 });
