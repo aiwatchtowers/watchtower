@@ -19,12 +19,14 @@ struct RelayDeletionMac: Equatable, Sendable {
     /// route, some of them on the relay now). The relay knows the others by no id the deletion uses: they are never
     /// told, never unlinked, they lapse. A Mac is in one list only.
     func split() async -> (relayOnly: [RelayDeletionMac], onICloud: [String])
-    /// The Macs on a relay route to one of `relayIDs`, however their iCloud route reads now (the marker's told Macs).
+    /// The Macs with one of `relayIDs` as their relay id, on whichever route they are now and however their iCloud route
+    /// reads (the marker's confirmed and told Macs, H3).
     func macs(relayIDs: [String]) -> [RelayDeletionMac]
-    /// The Mac's farewell, kept until it is out; true only when the relay saved it.
+    /// The Mac's farewell over its relay route, kept until it is out; true only when the relay saved it. A Mac on
+    /// iCloud now gets none: false.
     func sendFarewell(_ mac: RelayDeletionMac) async -> Bool
-    /// The Mac's kept farewell goes unsent.
-    func dropFarewell(_ mac: RelayDeletionMac)
+    /// The kept farewell to the relay Mac `relayID` goes unsent, whatever its row's route reads now.
+    func dropFarewell(relayID: String)
     /// The Mac's local link goes, with no farewell; `freeSlot` also frees its slot the way an unlink does: the
     /// farewell's read pause (the removal kept first), then `remove_slot`, kept on failure.
     func unlink(_ mac: RelayDeletionMac, freeSlot: Bool) async
@@ -114,11 +116,27 @@ final class RelayAccountDeletion {
 
     // MARK: - Triggers
 
-    /// Delete Account, and Try Again. `confirmed`: the relay ids the owner's confirmation listed as unlinked
-    /// (`confirmationMacs`), the only Macs this deletion tells; nil (Try Again with no marker left) reads them at the
-    /// press. A marker already set keeps its own.
-    func start(confirmed: [String]? = nil) async {
+    /// Delete in the confirmation on screen. `confirmed`: the relay ids it listed as unlinked (`confirmationMacs`), the
+    /// only Macs this deletion tells. A marker already set keeps its own.
+    func start(confirmed: [String]) async {
         await run { await self.press(confirmed: confirmed) }
+    }
+
+    /// **Try Again** with a marker set: the deletion goes on with the marker's Macs. With none set it starts nothing:
+    /// a new run needs the owner's confirmation first (`tryAgainAsks`, H1).
+    func retry() async {
+        await run { await self.press(confirmed: nil) }
+    }
+
+    /// Try Again finds no marker (Refused, not started, a wipe owed whose marker is gone): it opens the confirmation
+    /// (D2) instead of a run, so no Mac is told on a read the owner did not see (H1). An unreadable marker counts as
+    /// set: the run reports what it finds.
+    var tryAgainAsks: Bool {
+        do {
+            return try link.deletionMarker() == nil
+        } catch {
+            return false
+        }
     }
 
     /// Launch and foreground: a set marker goes on; after a Refused the account is probed once.
@@ -187,24 +205,26 @@ final class RelayAccountDeletion {
     // MARK: - Steps (spec §4.2)
 
     /// Step 1: the marker before anything leaves, with the confirmed Macs in it; a set one is resumed instead. With no
-    /// identity there is no account to delete: no marker is written, nothing is sent.
+    /// identity there is no account to delete: no marker is written, nothing is sent. With no marker and nothing
+    /// confirmed (`retry`) nothing starts and the state stays.
     private func press(confirmed: [String]?) async {
-        state = .deleting
         let marker: RelayDeletionMarker
         do {
             if let set = try link.deletionMarker() {
+                state = .deleting
                 guard await keepsMarker(set) else { return }
                 marker = set
             } else {
+                guard let confirmed else {
+                    Self.logger.notice("relay deletion: Try Again with no marker, nothing confirmed: not started")
+                    return
+                }
+                state = .deleting
                 guard let origin = link.origin, try link.hasIdentity() else {
                     state = .notStarted
                     return
                 }
-                var confirmedIDs = confirmed
-                if confirmedIDs == nil { confirmedIDs = await towers.relayOnlyMacs().map(\.relayID) }
-                marker = RelayDeletionMarker(
-                    pressedAt: now(), origin: origin, toldMacs: [], confirmedUnlinked: confirmedIDs
-                )
+                marker = RelayDeletionMarker(pressedAt: now(), origin: origin, toldMacs: [], confirmedUnlinked: confirmed)
                 try link.setDeletionMarker(marker)
             }
         } catch KeyStoreError.corrupt {
@@ -443,13 +463,16 @@ final class RelayAccountDeletion {
         }
     }
 
-    /// Step 4's Refused: the untold Macs' kept farewells go first (nothing may send them once the marker is gone), then
-    /// the marker, then each told Mac is unlinked and its slot freed. The told ones are the marker's, by id, whatever
-    /// their iCloud route reads now (F2): a Mac that was told dropped this phone.
+    /// Step 4's Refused: every farewell this deletion may have kept goes first (nothing may send them once the marker
+    /// is gone): the confirmed Macs', the told ones' and the relay-only ones', by relay id whatever their route reads
+    /// now (H2). Then the marker, then each told Mac is unlinked and its slot freed. The told ones are the marker's, by
+    /// id, on whichever route they are now (F2, H3): a Mac that was told dropped this phone.
     private func refuse(_ marker: RelayDeletionMarker) async {
         let told = towers.macs(relayIDs: marker.toldMacs)
-        for mac in await towers.relayOnlyMacs() where !marker.toldMacs.contains(mac.relayID) {
-            towers.dropFarewell(mac)
+        var kept = Set(marker.toldMacs).union(marker.confirmedUnlinked ?? [])
+        for mac in await towers.relayOnlyMacs() { kept.insert(mac.relayID) }
+        for relayID in kept.sorted() {
+            towers.dropFarewell(relayID: relayID)
         }
         do {
             try link.setDeletionMarker(nil)

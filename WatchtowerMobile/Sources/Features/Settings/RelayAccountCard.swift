@@ -13,10 +13,9 @@ struct RelayAccountCard: View {
     /// The deletion's confirmation already open, over these Macs (the screenshot tour's D2).
     let initialDeletion: (unlinked: [String], onICloud: [String])?
     @Binding var showsSubscription: Bool
-    /// The deletion's confirmation (D2) is open, with this message.
-    @State private var confirmingDeletion: String?
-    /// The relay ids the open confirmation lists as unlinked: the only Macs its Delete tells (G1).
-    @State private var confirmedUnlinked: [String] = []
+    /// The deletion's confirmation (D2) is open: its message and the relay ids it lists as unlinked, the only Macs its
+    /// Delete tells (G1, H4). Cleared when it closes.
+    @State private var confirmingDeletion: RelayDeletionConfirmation?
     /// StoreKit's Relay subscription, read while the Deleted card shows (D4, D7); `.unknown` until StoreKit answers (or
     /// when its read timed out or was cut short): the card then offers Manage Subscription.
     @State private var subscription = StoreKitSubscription.unknown
@@ -48,23 +47,25 @@ struct RelayAccountCard: View {
                     RelayAccountDeletionCopy.title,
                     isPresented: Binding(get: { confirmingDeletion != nil }, set: { if !$0 { confirmingDeletion = nil } }),
                     titleVisibility: .visible, presenting: confirmingDeletion
-                ) { _ in
+                ) { shown in
                     Button(RelayAccountDeletionCopy.deleteButton, role: .destructive) {
-                        guard override == nil, let deletion = env.relayDeletion else { return }
-                        let confirmed = confirmedUnlinked
-                        Task { await deletion.start(confirmed: confirmed) }
+                        guard override == nil else { return }
+                        RelaySubscriptionPress.delete(shown, deletion: env.relayDeletion)
                     }
                     Button(RelayAccountDeletionCopy.manageSubscription) {
                         guard override == nil else { return }
                         manageSubscription()
                     }
-                } message: { message in
-                    Text(message)
+                } message: { shown in
+                    Text(shown.message)
                 }
                 .task {
                     guard let initialDeletion else { return }
-                    confirmingDeletion = RelayAccountDeletionCopy.message(
-                        unlinked: initialDeletion.unlinked, onICloud: initialDeletion.onICloud
+                    confirmingDeletion = RelayDeletionConfirmation(
+                        message: RelayAccountDeletionCopy.message(
+                            unlinked: initialDeletion.unlinked, onICloud: initialDeletion.onICloud
+                        ),
+                        unlinkedIDs: []
                     )
                 }
                 .task(id: showsDeleted) {
@@ -89,11 +90,7 @@ struct RelayAccountCard: View {
             action, center: env.relayAccount, deletion: env.relayDeletion, open: { showsSubscription = true },
             confirmDeletion: {
                 guard let deletion = env.relayDeletion else { return }
-                Task {
-                    let macs = await deletion.confirmationMacs()
-                    confirmedUnlinked = macs.unlinkedIDs
-                    confirmingDeletion = RelayAccountDeletionCopy.message(unlinked: macs.unlinked, onICloud: macs.onICloud)
-                }
+                Task { confirmingDeletion = await RelaySubscriptionPress.confirmation(deletion) }
             },
             manage: manageSubscription
         )

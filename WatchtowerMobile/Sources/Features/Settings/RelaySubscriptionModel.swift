@@ -270,9 +270,16 @@ struct RelaySubscriptionModel: Equatable {
     }
 }
 
+/// The deletion's confirmation as shown (D2): its message and the relay ids it lists as unlinked, one value, so Delete
+/// tells the Macs of the dialog on screen (H4).
+struct RelayDeletionConfirmation: Equatable {
+    let message: String
+    let unlinkedIDs: [String]
+}
+
 /// A press on the Relay card, apart from the view; Now's banner (Task 10) restores the same way. Returns the work it started,
-/// for a test to await. `confirmDeletion` asks before the deletion (D2); **Try Again** runs it again at once, as the
-/// confirmation was given. A Restore ends the Deleted card's message (`dismissDeleted`).
+/// for a test to await. `confirmDeletion` asks before the deletion (D2); **Try Again** goes on with a set marker's Macs at
+/// once, and with none set asks again (`RelayAccountDeletion.tryAgainAsks`, H1). A Restore ends the Deleted card's message (`dismissDeleted`).
 @MainActor
 enum RelaySubscriptionPress {
     @discardableResult
@@ -297,11 +304,31 @@ enum RelaySubscriptionPress {
             return nil
         case .retryDeletion:
             guard let deletion else { return nil }
-            return Task { await deletion.start() }
+            guard !deletion.tryAgainAsks else {
+                confirmDeletion()
+                return nil
+            }
+            return Task { await deletion.retry() }
         case .manageSubscription:
             manage()
             return nil
         }
+    }
+
+    /// The deletion's confirmation (D2) for the Macs as they read now.
+    static func confirmation(_ deletion: RelayAccountDeletion) async -> RelayDeletionConfirmation {
+        let macs = await deletion.confirmationMacs()
+        return RelayDeletionConfirmation(
+            message: RelayAccountDeletionCopy.message(unlinked: macs.unlinked, onICloud: macs.onICloud),
+            unlinkedIDs: macs.unlinkedIDs
+        )
+    }
+
+    /// Delete in the confirmation on screen: the deletion tells the Macs that one lists, never a later read (H4).
+    @discardableResult
+    static func delete(_ shown: RelayDeletionConfirmation, deletion: RelayAccountDeletion?) -> Task<Void, Never>? {
+        guard let deletion else { return nil }
+        return Task { await deletion.start(confirmed: shown.unlinkedIDs) }
     }
 
     /// Every Buy and Restore asks first (#3349): false while a deletion runs or waits (`RelayCardModel.buysBlocked`), as a

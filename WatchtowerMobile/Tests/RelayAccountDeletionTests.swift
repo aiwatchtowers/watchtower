@@ -61,9 +61,9 @@ final class FakeDeletionTowers: RelayDeletionTowers {
         return true
     }
 
-    func dropFarewell(_ mac: RelayDeletionMac) {
-        dropped.append(mac.relayID)
-        kept.remove(mac.relayID)
+    func dropFarewell(relayID: String) {
+        dropped.append(relayID)
+        kept.remove(relayID)
     }
 
     func unlink(_ mac: RelayDeletionMac, freeSlot: Bool) async {
@@ -404,7 +404,7 @@ final class RelayAccountDeletionTests: XCTestCase {
         XCTAssertTrue(towers.kept.isEmpty, "the wipe drops the kept farewell")
     }
 
-    /// Each refusing answer: the told Mac is unlinked and its slot freed; the untold one keeps its link, and its kept
+    /// Each refusing answer: the told Mac is unlinked and its slot freed; the untold one keeps its link, and every kept
     /// farewell is dropped, never sent once the marker is gone.
     func testRefusedKeepsMacThatWasNotTold() async throws {
         // FORBIDDEN, UNAUTHENTICATED from a phone the probe finds known (each call fails past the client's own login
@@ -420,7 +420,8 @@ final class RelayAccountDeletionTests: XCTestCase {
             XCTAssertEqual(towers.relayMacs, [studio], "\(answer)")
             XCTAssertEqual(towers.unlinked, [work.relayID], "\(answer)")
             XCTAssertEqual(towers.freed, [work.relayID], "\(answer)")
-            XCTAssertEqual(towers.dropped, [studio.relayID], "\(answer)")
+            // Every Mac the deletion may have kept a farewell for, told or not (H2); the told one has none left.
+            XCTAssertEqual(towers.dropped.sorted(), [studio.relayID, work.relayID], "\(answer)")
             XCTAssertTrue(towers.kept.isEmpty, "\(answer)")
         }
     }
@@ -457,7 +458,8 @@ final class RelayAccountDeletionTests: XCTestCase {
         XCTAssertEqual(next.state, .refused(unlinked: ["Work Mac"]))
         XCTAssertEqual(towers.unlinked, [work.relayID])
         XCTAssertEqual(towers.freed, [work.relayID])
-        XCTAssertEqual(towers.dropped, [studio.relayID], "the untold Mac's farewell still goes")
+        XCTAssertEqual(towers.dropped.sorted(), [studio.relayID, work.relayID], "no kept farewell outlives the marker (H2)")
+        XCTAssertTrue(towers.kept.isEmpty)
     }
 
     /// Refused, then the account turns out deleted after all (a probe at the next launch): the Mac the Refused kept
@@ -946,5 +948,62 @@ final class RelayAccountDeletionTests: XCTestCase {
         target.releaseAnswer()
         await pass?.value
         try assertWiped()
+    }
+
+    // MARK: - Fix round 4 (#3349)
+
+    /// Try Again with no marker left (here a Refused) asks again: nothing starts before the confirmation's Delete, so no
+    /// Mac is told on a read made at the press, where one the last dialog said stays may read relay-only now (H1).
+    func testTryAgainWithNoMarkerAsksAgainAndTellsNoMac() async throws {
+        bed.fake.failNext("deleteAccount", with: .forbidden)
+        let deletion = bed.makeDeletion(towers: towers)
+        await deletion.start(confirmed: [work.relayID])
+        XCTAssertEqual(deletion.state, .refused(unlinked: ["Work Mac"]))
+
+        var asked = false
+        await RelaySubscriptionPress.card(
+            .retryDeletion, center: nil, deletion: deletion, open: {}, confirmDeletion: { asked = true }
+        )?.value
+        XCTAssertTrue(asked, "Try Again opens the confirmation")
+        await deletion.retry()
+        XCTAssertEqual(deleteCalls, 1, "nothing sent before Delete")
+        XCTAssertEqual(towers.sent, [work.relayID], "Studio Mac, never confirmed as unlinked, gets no farewell")
+        XCTAssertEqual(deletion.state, .refused(unlinked: ["Work Mac"]))
+    }
+
+    /// On a Refused every farewell the deletion kept goes unsent, a confirmed Mac's too though it reads as on iCloud
+    /// now: once the marker is gone the launch resend (`retryFarewells`) would send it (H2).
+    func testRefusedDropsTheFarewellOfAConfirmedMacNowOnICloud() async throws {
+        towers.delivers = [work.relayID]
+        bed.fake.crash()
+        let deletion = bed.makeDeletion(towers: towers)
+        await deletion.start(confirmed: [work.relayID, studio.relayID])
+        XCTAssertEqual(deletion.state, .waiting)
+        XCTAssertEqual(towers.kept, [studio.relayID])
+
+        towers.relayMacs = [work]
+        towers.otherRelayMacs = [studio]
+        bed.fake.restart()
+        bed.fake.failNext("deleteAccount", with: .forbidden)
+        await deletion.retry()
+        XCTAssertEqual(deletion.state, .refused(unlinked: ["Work Mac"]))
+        XCTAssertTrue(towers.kept.isEmpty, "\(towers.kept)")
+    }
+
+    /// Delete tells the Macs of the confirmation on screen, its message and ids one value: a second read meanwhile
+    /// (another press of the row) changes neither (H4).
+    func testDeleteTellsTheMacsOfTheConfirmationOnScreen() async throws {
+        towers.relayMacs = [work]
+        let deletion = bed.makeDeletion(towers: towers)
+        let shown = await RelaySubscriptionPress.confirmation(deletion)
+        XCTAssertEqual(shown, RelayDeletionConfirmation(
+            message: RelayAccountDeletionCopy.message(unlinked: ["Work Mac"], onICloud: []), unlinkedIDs: [work.relayID]
+        ))
+
+        towers.relayMacs = [work, studio]
+        _ = await RelaySubscriptionPress.confirmation(deletion)
+        await RelaySubscriptionPress.delete(shown, deletion: deletion)?.value
+        XCTAssertEqual(towers.sent, [work.relayID])
+        XCTAssertEqual(deletion.state, .deleted(untold: ["Studio Mac"]))
     }
 }

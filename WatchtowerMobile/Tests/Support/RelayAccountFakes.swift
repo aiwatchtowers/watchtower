@@ -537,3 +537,11 @@ final class AccountBed {
 struct AccountBedTimeout: Error {
     let what: String
 }
+
+extension RelayAccountDeletion {
+    /// Delete Account as the owner sees it: the confirmation read now, then its Delete (a marker already set keeps its
+    /// own Macs, as **Try Again** does).
+    func start() async {
+        await start(confirmed: await confirmationMacs().unlinkedIDs)
+    }
+}

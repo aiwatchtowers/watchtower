@@ -195,7 +195,7 @@ final class RelayDeletionLinksTests: XCTestCase {
     func testDropFarewellAndDropPending() async {
         host.resendSucceeds = false
         _ = await towers.sendFarewell(workMac)
-        towers.dropFarewell(workMac)
+        towers.dropFarewell(relayID: workMac.relayID)
         XCTAssertTrue(host.keptFarewells.isEmpty)
 
         _ = await towers.sendFarewell(workMac)
@@ -263,5 +263,24 @@ final class RelayDeletionLinksTests: XCTestCase {
         let unread = await towers.split()
         XCTAssertEqual(unread.relayOnly, [workMac, lab], "an unreadable account leaves it behind: it is unlinked")
         XCTAssertEqual(unread.onICloud, ["Studio Mac"], "and never listed as staying too")
+    }
+
+    /// A told Mac whose saved route moved to iCloud while the deletion waited is found by its relay id and its link
+    /// goes: it dropped this phone (H3). No farewell goes over its iCloud route.
+    func testAToldMacOnItsICloudRouteNowIsFoundAndUnlinked() async {
+        let movedHub = "3C1F0000-0000-4000-8000-000000000007"
+        let homeID = RelayTestMac(seed: 14).deviceID
+        var moved = record(movedHub, name: "Home Mac")
+        moved.setRelay(mac: homeID)
+        moved.setCloudKit(left: nil)
+        host.seed(moved)
+        let home = RelayDeletionMac(relayID: homeID, name: "Home Mac")
+
+        XCTAssertEqual(towers.macs(relayIDs: [homeID]), [home])
+        let sent = await towers.sendFarewell(home)
+        XCTAssertFalse(sent)
+        XCTAssertFalse(log.events.contains("seal farewell \(movedHub)"))
+        await towers.unlink(home, freeSlot: false)
+        XCTAssertFalse(host.linkedHubs().contains { $0.hubID == movedHub }, "unlinked whatever its route")
     }
 }

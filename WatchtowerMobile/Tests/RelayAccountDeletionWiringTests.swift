@@ -309,4 +309,21 @@ final class RelayAccountDeletionWiringTests: XCTestCase {
         let line = bed.root.env.hubListItems([moved], now: Date()).first?.transportLine
         XCTAssertTrue(line?.hasPrefix("iCloud · your Relay account was deleted") == true, "\(String(describing: line))")
     }
+
+    /// A told Mac whose saved route moved to iCloud while the deletion waited is unlinked at the wipe, found by its
+    /// relay id: it dropped this phone (H3).
+    func testAToldMacMovedToICloudBeforeTheWipeIsUnlinked() async throws {
+        let (bed, deletion) = try await wired()
+        var link = try XCTUnwrap(bed.row()?.link)
+        link.setCloudKit(left: nil)
+        try bed.registry.upsert(link, now: Date())
+        XCTAssertEqual(try bed.row()?.link.transport, .cloudKit)
+        try bed.rootRelay.setDeletionMarker(RelayDeletionMarker(
+            pressedAt: Date(), origin: bed.fake.origin, toldMacs: [bed.mac.deviceID],
+            confirmedUnlinked: [bed.mac.deviceID]))
+
+        await deletion.accountWasDeleted()
+        XCTAssertEqual(deletion.state, .deleted(untold: []))
+        XCTAssertNil(try bed.row(), "unlinked, not left on iCloud")
+    }
 }

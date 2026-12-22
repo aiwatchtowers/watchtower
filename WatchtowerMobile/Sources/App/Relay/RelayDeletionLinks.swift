@@ -19,8 +19,14 @@ final class RelayDeletionLinks: RelayDeletionTowers {
 
     private var rows: [HubRow] { linking?.host?.linkedHubs() ?? [] }
 
-    private func row(_ mac: RelayDeletionMac) -> HubRow? {
+    /// The Mac's row on its relay route: the one a farewell goes over.
+    private func relayRow(_ mac: RelayDeletionMac) -> HubRow? {
         rows.first { $0.link.route == .hostedRelay(macDeviceID: mac.relayID) }
+    }
+
+    /// The Mac's row by its relay id, on whichever route it is now (H3): a link moved back to iCloud keeps the id.
+    private func row(_ mac: RelayDeletionMac) -> HubRow? {
+        rows.first { $0.link.relayMacDeviceID == mac.relayID }
     }
 
     func relayOnlyMacs() async -> [RelayDeletionMac] {
@@ -43,7 +49,7 @@ final class RelayDeletionLinks: RelayDeletionTowers {
 
     func macs(relayIDs: [String]) -> [RelayDeletionMac] {
         rows.compactMap { row in
-            guard case .hostedRelay(let mac) = row.link.route, relayIDs.contains(mac) else { return nil }
+            guard let mac = row.link.relayMacDeviceID, relayIDs.contains(mac) else { return nil }
             return RelayDeletionMac(relayID: mac, name: row.link.macName)
         }
     }
@@ -71,7 +77,7 @@ final class RelayDeletionLinks: RelayDeletionTowers {
     /// A farewell already kept for the Mac goes again; else one is sealed and kept first, so a kill mid-send leaves it
     /// for `dropFarewell` or the wipe's `dropPending`.
     func sendFarewell(_ mac: RelayDeletionMac) async -> Bool {
-        guard let linking, let host = linking.host, let row = row(mac) else { return false }
+        guard let linking, let host = linking.host, let row = relayRow(mac) else { return false }
         guard row.state == .linked else { return true }
         let route = row.link.route
         if let kept = host.pendingFarewells().first(where: { $0.hubID == row.hubID && $0.route == route }) {
@@ -91,9 +97,9 @@ final class RelayDeletionLinks: RelayDeletionTowers {
         return await host.resendFarewell(farewell)
     }
 
-    func dropFarewell(_ mac: RelayDeletionMac) {
+    func dropFarewell(relayID: String) {
         guard let host = linking?.host else { return }
-        for farewell in host.pendingFarewells() where farewell.route == .hostedRelay(macDeviceID: mac.relayID) {
+        for farewell in host.pendingFarewells() where farewell.route == .hostedRelay(macDeviceID: relayID) {
             host.dropFarewell(farewell.hubID)
         }
     }
