@@ -246,10 +246,78 @@ final class BrowserCommandFrameTests: XCTestCase {
             <input id=f onkeydown="if (event.key === 'Tab') { event.preventDefault(); c.focus() }">\(Self.frame())
             """)
         _ = try await browser.read()
+        // The end of that key goes to the frame, where no one hears it: nothing to wait for.
+        var waits = 0
+        browser.host.commands.waitedInVain = { waits += 1 }
         let answer = try await browser.act("o1", "type", "ab\t")
         XCTAssertNil(answer.error, answer.line)
+        XCTAssertEqual(waits, 0, "the typing waited for the end of a key that went into the frame")
         let value = try await browser.text("f.value")
         XCTAssertEqual(value, "ab")
+        try await assertNothingHeard(browser)
+    }
+
+    /// A frame of another site that comes under the point while the act looks is
+    /// found by the last check before the click (H1).
+    func testFrameThatComesUnderThePointMeanwhileRefusesTheClick() async throws {
+        let browser = try await fixture()
+        serveForeign(browser)
+        try await browser.open(html: #"<button onclick="out.textContent += 'A'">Under</button><p id=out></p>"#)
+        _ = try await browser.read()
+        defer { browser.host.commands.beforeAct = {} }
+        browser.host.commands.beforeAct = {
+            browser.host.commands.beforeAct = {}
+            try? await browser.run("document.body.insertAdjacentHTML('beforeend', '\(Self.frame(Self.over))')")
+            await eventually("the foreign frame has loaded") { browser.proxy.contacted(Self.captcha + "/loaded") }
+        }
+        assertRefused(try await browser.act("o1"), notRun: true)
+        try await assertNothingHeard(browser)
+        let out = try await browser.text("out.textContent")
+        XCTAssertEqual(out, "")
+    }
+
+    /// The keyboard the page hands to a frame of another site while the act looks
+    /// is found by the last check before the key (H1).
+    func testKeyboardMovedIntoAForeignFrameMeanwhileRefusesThePress() async throws {
+        let browser = try await fixture()
+        try await opened(browser, "<input id=f>" + Self.frame())
+        _ = try await browser.read()
+        defer { browser.host.commands.beforeAct = {} }
+        browser.host.commands.beforeAct = {
+            browser.host.commands.beforeAct = {}
+            try? await browser.run("c.focus()")
+        }
+        assertRefused(try await browser.act("o1", "press", "a"), notRun: true)
+        try await assertNothingHeard(browser)
+        let value = try await browser.text("f.value")
+        XCTAssertEqual(value, "")
+    }
+
+    /// A frame's page starts inside its border and its padding: a frame of another
+    /// site there is found where the click lands (H2).
+    func testClickThroughAPaddedFrameFindsTheForeignOneInside() async throws {
+        let browser = try await fixture()
+        browser.proxy.serve("allowed.example.com/inner", .html(
+            #"<body style="margin:0"><p>Inner</p>"# + Self.frame("position:absolute;left:0;top:0;width:300px;height:200px;border:0")
+        ))
+        try await opened(browser, #"""
+            <iframe id=outer style="border:0;padding:0 0 0 200px;width:500px;height:300px" src="/inner"></iframe>
+            """#)
+        assertRefused(try await browser.act(try await frameRef(browser)), notRun: true)
+        try await assertNothingHeard(browser)
+    }
+
+    /// A frame drawn scaled or turned has no point inside it that can be worked out
+    /// from outside: a click into it is refused while a frame of another site is in it (H2).
+    func testClickIntoATransformedFrameThatHoldsAForeignOneRefused() async throws {
+        let browser = try await fixture()
+        browser.proxy.serve("allowed.example.com/inner", .html(
+            #"<body style="margin:0"><p>Inner</p>"# + Self.frame("position:absolute;left:0;top:0;width:200px;height:100px;border:0")
+        ))
+        try await opened(browser, #"""
+            <iframe id=outer style="border:0;width:300px;height:150px;transform:scale(2);transform-origin:0 0" src="/inner"></iframe>
+            """#)
+        assertRefused(try await browser.act(try await frameRef(browser)), notRun: true)
         try await assertNothingHeard(browser)
     }
 

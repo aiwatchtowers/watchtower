@@ -535,15 +535,14 @@ final class BrowserCommands: BrowserCommandHandler {
             isSelect ? "select" : "locate", [("ref", args.ref), ("how", isSelect ? text : args.action.rawValue)], run
         )
         let view = run.instance.webView
-        let scale = view.pageZoom * view.magnification
-        let point = CGPoint(x: (place["x"] as? Double ?? 0) * scale, y: (place["y"] as? Double ?? 0) * scale)
-        guard point.x.isFinite, point.y.isFinite else { throw Self.noPage }
+        var point = try Self.point(place, in: view)
         let isPlain = place["isPlain"] as? Bool ?? false
         var mayMove = false
         switch args.action {
         case .click:
             await beforeAct()
             try await unhidden(run)
+            point = try await aim(args.ref, run)
             try ready(run, page, isFirst: true)
             try BrowserInput.click(point, in: run.instance)
             run.instance.acted = .unheard
@@ -551,6 +550,7 @@ final class BrowserCommands: BrowserCommandHandler {
         case .type:
             await beforeAct()
             try await unhidden(run)
+            point = try await aim(args.ref, run)
             try ready(run, page, isFirst: true)
             try BrowserInput.click(point, in: run.instance)
             run.instance.acted = .unheard
@@ -559,9 +559,10 @@ final class BrowserCommands: BrowserCommandHandler {
         case .press:
             try await focus(args.ref, run, sent: false)
             guard let key = BrowserInput.key(named: text) else { break }
-            try await keyTarget(run, sent: false)
             await beforeAct()
             try await unhidden(run)
+            // The last word before the key: where the keyboard is now.
+            try await focus(args.ref, run, sent: false, force: false)
             try ready(run, page)
             try BrowserInput.press(key, in: run.instance)
             run.instance.acted = .unheard
@@ -624,22 +625,27 @@ final class BrowserCommands: BrowserCommandHandler {
         if try await BrowserPageReader(run: run).hasHiddenFrame() { throw Self.hidden }
     }
 
-    /// `sent`: a click or a key of this command went to the page already.
-    private func focus(_ ref: String, _ run: BrowserRun, sent: Bool) async throws {
-        let state = try await done("focus", [("ref", ref), ("force", true)], run, sent: sent)
+    /// `sent`: a click or a key of this command went to the page already. `force`
+    /// gives the element the keyboard; without it, only asks whether it has it, and
+    /// not a frame the agent's script cannot enter. A text asks that with each `keys`
+    /// call, before each part and while it waits for one to arrive.
+    private func focus(_ ref: String, _ run: BrowserRun, sent: Bool, force: Bool = true) async throws {
+        let state = try await done("focus", [("ref", ref), ("force", force)], run, sent: sent)
         guard state["focused"] as? Bool == true else { throw Self.keyless }
     }
 
-    /// Asked before a lone key: the page may have handed the keyboard to a frame this
-    /// world cannot enter, which no key of the agent's reaches. A text asks it with
-    /// each `keys` call, before each part and while it waits for one to arrive.
-    private func keyTarget(_ run: BrowserRun, sent: Bool) async throws {
-        let target = try await run.script("if (globalThis.__wt?.ready !== true) return 'missing'; return __wt.keyTarget()")
-        switch target as? String {
-        case "ok": return
-        case "foreign", "shut": throw Self.foreign(sent: sent)
-        default: throw Self.noPage
-        }
+    /// The point to click at, asked once more after everything the act waited for:
+    /// meanwhile the page may have put a frame of another site there, or moved it.
+    private func aim(_ ref: String, _ run: BrowserRun) async throws -> CGPoint {
+        try Self.point(try await done("aimAt", [("ref", ref)], run), in: run.instance.webView)
+    }
+
+    /// A place the page gave, in the view's points.
+    private static func point(_ place: [String: Any], in view: WKWebView) throws -> CGPoint {
+        let scale = view.pageZoom * view.magnification
+        let point = CGPoint(x: (place["x"] as? Double ?? 0) * scale, y: (place["y"] as? Double ?? 0) * scale)
+        guard point.x.isFinite, point.y.isFinite else { throw noPage }
+        return point
     }
 
     private static func foreign(sent: Bool) -> Failure {
@@ -753,7 +759,10 @@ final class BrowserCommands: BrowserCommandHandler {
                 if answer["target"] as? String == "foreign", !(isLast && taken >= count) { throw Self.foreign(sent: true) }
                 typing.isOpen = taken < count
                 let isRight = taken >= count && (isLast || answer["focused"] as? Bool == true)
-                if isRight, over >= count || !typing.waitsForEnd { return }
+                // The end of a last key that moved the keyboard into a frame the script
+                // cannot enter goes there, where no one hears it.
+                let isEndUnheard = isLast && answer["target"] as? String != "ok"
+                if isRight, over >= count || !typing.waitsForEnd || isEndUnheard { return }
                 if last != [taken, over] {
                     (last, since) = ([taken, over], .now)
                 } else if since.duration(to: .now) >= .seconds(1) {

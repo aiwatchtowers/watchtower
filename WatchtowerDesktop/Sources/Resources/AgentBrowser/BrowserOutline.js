@@ -469,15 +469,58 @@ const within = (outer, node) => {
   return false;
 };
 
+// Where a frame's page starts, in the coordinates of the page around it: inside its
+// border and its padding.
+const originOf = frame => {
+  const box = call(frame, 'getBoundingClientRect');
+  const style = getComputedStyle(frame);
+  return {
+    x: box.left + get(frame, 'clientLeft') + (parseFloat(style.paddingLeft) || 0),
+    y: box.top + get(frame, 'clientTop') + (parseFloat(style.paddingTop) || 0),
+  };
+};
+
+// Whether a transform scales, turns or skews the element or anything around it, up
+// to the main page: then a point inside a frame there cannot be worked out from
+// outside. A move alone shows in the frame's box.
+const isTurned = element => {
+  for (let at = element, depth = 0; at; depth += 1) {
+    if (depth >= 4096) return true;
+    const style = getComputedStyle(at);
+    if (style.rotate !== 'none' || style.scale !== 'none') return true;
+    const matrix = style.transform;
+    if (matrix !== 'none') {
+      const values = matrix.startsWith('matrix(') ? matrix.slice(7, -1).split(',').map(Number) : [];
+      if (values.length !== 6 || values[0] !== 1 || values[1] !== 0 || values[2] !== 0 || values[3] !== 1) return true;
+    }
+    let next = get(at, 'parentElement');
+    if (!next) {
+      const parent = get(at, 'parentNode');
+      if (get(parent, 'nodeType') === 11) next = get(parent, 'host');
+      else try { next = windowOf(at).frameElement; } catch { return true; }
+    }
+    at = next;
+  }
+  return false;
+};
+
+// Whether a click that goes into the frame may land in one this world cannot enter,
+// wherever in it: when the point inside cannot be worked out.
+const mayLandShut = frame => {
+  const inner = enter(frame);
+  return !inner || inner.holdsShut();
+};
+
 // Whether a click at x, y of a document stays out of frames this world cannot enter,
 // through the frames it can, down to what lies at that point in the end.
 const landsInside = (hit, x, y) => {
   for (let at = hit, depth = 0; at && isFrame(at); depth += 1) {
     const inner = enter(at) && get(at, 'contentDocument');
     if (!inner || depth >= 64) return false;
-    const box = call(at, 'getBoundingClientRect');
-    x -= box.left + get(at, 'clientLeft');
-    y -= box.top + get(at, 'clientTop');
+    if (isTurned(at)) return !mayLandShut(at);
+    const start = originOf(at);
+    x -= start.x;
+    y -= start.y;
     at = hitIn(inner, x, y);
   }
   return true;
@@ -502,13 +545,21 @@ const place = element => {
     if (!isThere) return { error: 'covered' };
     const frame = windowOf(target).frameElement;
     if (!frame) break;
-    const outer = frame.getBoundingClientRect();
-    x += outer.left + frame.clientLeft;
-    y += outer.top + frame.clientTop;
+    if (isTurned(frame) && mayLandShut(frame)) return { error: 'foreign' };
+    const start = originOf(frame);
+    x += start.x;
+    y += start.y;
     target = frame;
   }
   const seen = visualViewport;
   return { x: (x - seen.offsetLeft) * seen.scale, y: (y - seen.offsetTop) * seen.scale };
+};
+
+// Where the element is now, with no scrolling: asked once more right before the
+// click, after everything the act waited for.
+const aimAt = ref => {
+  const element = resolve(ref);
+  return element ? place(element) : { error: 'gone' };
 };
 
 const takesText = element => {
@@ -673,7 +724,7 @@ const release = running => { held.delete(running); };
 
 Object.defineProperty(globalThis, '__wt', {
   value: Object.freeze({
-    ready: true, host: ownHost, parts, read, locate, focus, keyTarget, holdsShut, listen, keys, caretToEnd, select, quiet, hold, release,
+    ready: true, host: ownHost, parts, read, locate, aimAt, focus, keyTarget, holdsShut, listen, keys, caretToEnd, select, quiet, hold, release,
     frameCount
   })
 });
