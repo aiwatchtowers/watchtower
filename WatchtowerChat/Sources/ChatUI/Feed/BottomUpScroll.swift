@@ -437,13 +437,13 @@ final class BottomUpPlace {
         let rows = named.compactMap { name, id in names.contains(name) ? frames[id].map { (name: name, frame: $0) } : nil }
         let inView = rows.filter { $0.frame.minY < top && $0.frame.maxY > offset }
         if let row = inView.max(by: { $0.frame.minY < $1.frame.minY }) {
-            return (row.name, max(-ChatReadingPlaceRecord.widestGap, row.frame.maxY - top))
+            return (row.name, max(-CGFloat(ChatReadingPlaceRecord.widestGap), row.frame.maxY - top))
         }
         guard names.contains(newest) else { return nil }
         let isUnderNewest = rows.contains { $0.name == newest && $0.frame.minY >= top }
         // Far from the reader the newest row is in the lazy stack, with no frame: then the footer itself tells.
         // The gap next to one of its items is footer too. Only that near: macOS 26 also keeps frames of items that went.
-        let gap = ChatReadingPlaceRecord.widestGap
+        let gap = CGFloat(ChatReadingPlaceRecord.widestGap)
         let isInFooter = belowRows.contains { id in
             frames[id].map { $0.minY - gap < top && $0.maxY + gap >= top } ?? false
         }
