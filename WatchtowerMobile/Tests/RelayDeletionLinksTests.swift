@@ -151,6 +151,26 @@ final class RelayDeletionLinksTests: XCTestCase {
         XCTAssertTrue(host.slotRemovals.isEmpty, "nothing kept to retry")
     }
 
+    /// A removal's `ACCOUNT_DELETED` answered after a wipe is the deleted account's, not one bought or restored since:
+    /// it wipes nothing. A removal sent after the wipe still does.
+    func testASlotRemovalAnsweredAfterAWipeWipesNothing() async throws {
+        var wipes = 0
+        model.onRelayAccountDeleted = { wipes += 1 }
+        let deleted = HostedRelayError.server(code: .accountDeleted, retryAfter: nil)
+        relay.fail("removeSlot", with: deleted, deleted)
+        relay.park("removeSlot")
+        let late = Task { await model.removeRelaySlot(mac.deviceID, keepOnFailure: true) }
+        try await waitUntil { self.relay.isParked("removeSlot") }
+
+        await towers.dropLinksInProgress()
+        relay.release("removeSlot")
+        _ = await late.value
+        _ = await model.removeRelaySlot(mac.deviceID, keepOnFailure: true)
+
+        try await waitUntil { wipes >= 1 }
+        XCTAssertEqual(wipes, 1, "only the removal sent after the wipe")
+    }
+
     /// Polls the main actor until `done`, at most 5 s.
     private func waitUntil(_ done: @escaping @MainActor () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(5)

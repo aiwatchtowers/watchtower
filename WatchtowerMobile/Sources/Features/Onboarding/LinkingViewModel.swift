@@ -102,6 +102,8 @@ final class LinkingViewModel {
     }
     /// `ACCOUNT_DELETED` from a slot removal: the relay account deletion's wipe (`RelayAccountDeletion.accountWasDeleted`).
     @ObservationIgnored var onRelayAccountDeleted: (@MainActor () async -> Void)?
+    /// The account wipes seen (`dropRelayLinksInProgress`): a removal's late answer from before one wipes nothing.
+    @ObservationIgnored var relayWipes = 0
     @ObservationIgnored private let access: any LinkAccess
     @ObservationIgnored let store: LinkStore
     /// The device id is filled in when the link flow creates the device keys.
@@ -1860,8 +1862,10 @@ extension LinkingViewModel {
         return .linked
     }
 
-    /// At launch and on every foreground: one automatic attempt per confirmed link (`.needsOwner` waits).
+    /// At launch and on every foreground: one automatic attempt per confirmed link (`.needsOwner` waits). None while a
+    /// relay account deletion is pending: its wipe drops them.
     func resumePromotedLinks() async {
+        guard !relay.deletionPending() else { return }
         await resumer.resumeAll()
         refreshLinks()
     }
@@ -1918,9 +1922,10 @@ extension LinkingViewModel {
 
     /// At launch, after the kept farewells: each kept slot removal again, unless a local link names that Mac (a
     /// row, a promoted link or a pending one): then the removal is dropped, never sent (it would free that link's
-    /// slot). A slot freed leaves its Mac's relay farewell undeliverable: it is dropped.
+    /// slot). A slot freed leaves its Mac's relay farewell undeliverable: it is dropped. None while a relay account
+    /// deletion is pending: its wipe drops them (the account's slots go with it).
     func retrySlotRemovals() async {
-        guard let host else { return }
+        guard let host, !relay.deletionPending() else { return }
         let owesPause = relayFarewellResent
         relayFarewellResent = false
         if owesPause, !host.pendingSlotRemovals().isEmpty {

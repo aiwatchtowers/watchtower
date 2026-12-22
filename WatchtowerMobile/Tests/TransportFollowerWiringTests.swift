@@ -543,7 +543,13 @@ final class Bed {
             attest: FakeAppAttest(), keychain: InMemoryKeychainBackend(), keychainGroup: nil, http: http, sockets: sockets,
             clock: relayClock
         )
-        let shared = SharedRelaySession(config: RelayConfig.parse(fake.origin)) { parts }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "follower-\(UUID().uuidString)"))
+        // As the app builds it: no new relay key unasked once the account was deleted here (#3349).
+        let shared = SharedRelaySession(
+            config: RelayConfig.parse(fake.origin),
+            deletedHere: { defaults.bool(forKey: RelayAccountDeletion.accountDeletedKey) },
+            parts: { parts }
+        )
         let phone = try XCTUnwrap(try shared.session()).client
         _ = try await phone.register()
         try await phone.login()
@@ -568,7 +574,6 @@ final class Bed {
             recordingsBase: base.appendingPathComponent("recordings", isDirectory: true)
         )
         let keys = try TestE2E.phoneStore()
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "follower-\(UUID().uuidString)"))
         let registry = try HubRegistry.inMemory()
         // A link made over a Relay pairing slot (`relayLinkOwner` set) keeps the code's owner ("" when the code names
         // none) and no account of its own, as `connectRelay` does.
@@ -716,8 +721,10 @@ final class Bed {
             case .hostedRelay(let macDeviceID):
                 let opened = try TransportStore(path: paths.transportStorePath(hubID, route: route))
                 store = opened
-                transport = try HostedRelayTransport(
-                    session: try XCTUnwrap(try shared.session()), store: opened, macDeviceID: macDeviceID, mode: .hub)
+                // As `TransportFactory.live`: a relay the phone may not use (off, or the account deleted here) fails
+                // the build, so the hub is left unopened.
+                guard let session = try shared.session() else { throw UnsupportedRouteError(route: route) }
+                transport = try HostedRelayTransport(session: session, store: opened, macDeviceID: macDeviceID, mode: .hub)
             }
             let sleeper = TickSleeper()
             return try HubSession(

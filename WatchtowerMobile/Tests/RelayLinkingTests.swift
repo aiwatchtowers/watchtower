@@ -674,6 +674,42 @@ final class RelayLinkingTests: XCTestCase {
         XCTAssertEqual(host.linkedCalls.last?.record.linkedAt, start, "the grant's linked_at, not the code's issue time")
     }
 
+    /// The relay account's wipe (#3349) drops a pending link through a Relay slot whose keys arrived: the launch has
+    /// nothing to confirm, so it sends no vouch or promote and makes no relay identity for it.
+    func testTheAccountWipeDropsAPendingRelayLinkWithItsKeys() async throws {
+        let refusing = try XCTUnwrap(RefusingDefaults(suiteName: "relay-refusing-\(UUID().uuidString)"))
+        refusing.refusing = "link.promoted"
+        defaults = refusing
+        let model = makeModel()
+        await link(relayCode(), model: model)
+        XCTAssertNotNil(store.pending?.relaySlot)
+        refusing.refusing = nil
+
+        await model.dropRelayLinksInProgress()
+        XCTAssertNil(store.pending)
+        XCTAssertFalse(try keysHeld(), "its keys go")
+
+        await makeModel().resumePendingLink()
+        XCTAssertEqual(relay.count("vouch"), 0)
+        XCTAssertEqual(relay.count("promote"), 0)
+    }
+
+    /// While a relay account deletion is pending, a foreground resumes no confirmed link (no vouch, no promote): the
+    /// deletion's wipe drops it. Once none is pending it goes on (#3349).
+    func testNoConfirmedLinkResumesWhileADeletionIsPending() async throws {
+        try seedPromoted(relayCode(), state: .confirmed)
+        relay.deleting = true
+        let model = makeModel()
+
+        await model.resumePromotedLinks()
+        XCTAssertEqual(state(), .confirmed)
+        XCTAssertEqual(relay.count("vouch") + relay.count("promote"), 0)
+
+        relay.deleting = false
+        await model.resumePromotedLinks()
+        XCTAssertNil(state(), "it finished")
+    }
+
     /// Round 2, N3: a pending link an older build saved, without `linkedAt`, still decodes; its confirmation at
     /// launch falls back to the code's issue time.
     func testAPendingLinkWithoutLinkedAtStillDecodesAndFallsBackToIssuedAt() async throws {

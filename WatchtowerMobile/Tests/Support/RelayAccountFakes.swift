@@ -377,9 +377,14 @@ final class AccountBed {
         let parts = RelayParts(
             attest: attest, keychain: keychain, keychainGroup: nil, http: http, sockets: fake.sockets, clock: clock
         )
-        relay = SharedRelaySession(config: RelayConfig.parse(fake.origin)) { parts }
         let kept = reinstall ? nil : prior?.defaults
-        defaults = old?.defaults ?? kept ?? UserDefaults(suiteName: "relay-account-\(UUID().uuidString)") ?? .standard
+        let defaults = old?.defaults ?? kept ?? UserDefaults(suiteName: "relay-account-\(UUID().uuidString)") ?? .standard
+        self.defaults = defaults
+        relay = SharedRelaySession(
+            config: RelayConfig.parse(fake.origin),
+            deletedHere: { defaults.bool(forKey: RelayAccountDeletion.accountDeletedKey) },
+            parts: { parts }
+        )
     }
 
     /// The account's deletion over this phone (#3349), on the relay's origin and the bed's clock.
@@ -426,6 +431,7 @@ final class AccountBed {
         }
         let link = RelayAccountLink(
             origin: boundToOrigin ? live.origin : nil, hasIdentity: hasIdentity, account: live.account,
+            pressAccount: live.pressAccount,
             events: { [weak self] in
                 self?.eventStreams += 1
                 return stream
@@ -453,7 +459,8 @@ final class AccountBed {
     /// Gives this phone its identity and account id, as an earlier use of the relay did.
     @discardableResult
     func register() async throws -> UUID {
-        guard let account = try relay.account() else { throw HostedRelayPairing.Refusal.unreachable }
+        // The owner's own hand (Buy, Restore): a new key even after the account was deleted here.
+        guard let account = try relay.account(press: true) else { throw HostedRelayPairing.Refusal.unreachable }
         return try await account.accountID()
     }
 

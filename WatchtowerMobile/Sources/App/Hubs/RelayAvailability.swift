@@ -75,10 +75,19 @@ final class SharedRelaySession: @unchecked Sendable {
     private var identity: KeychainRelayIdentity?
     /// The last reset's ending of the old session: the next session dials only after it (one socket per device).
     private var ending: Task<Void, Never>?
+    /// Whether this phone's relay account was deleted and wiped here (`RelayAccountDeletion.accountDeletedKey`): no
+    /// new `relay_auth` key then but on the owner's Buy or Restore (`account(press: true)`), so no saved Relay route,
+    /// link op or reader makes a new account unasked (#3349).
+    private let deletedHere: @Sendable () -> Bool
 
     /// `parts` is called only for a configured origin, at most once. Parts that cannot be built (a build
     /// without its Keychain group) leave the relay off, logged: the app still boots on CloudKit.
-    init(config: RelayConfig, parts makeParts: () throws -> RelayParts) {
+    init(
+        config: RelayConfig,
+        deletedHere: @escaping @Sendable () -> Bool = { false },
+        parts makeParts: () throws -> RelayParts
+    ) {
+        self.deletedHere = deletedHere
         guard config.origin != nil else {
             availability = .off(.notConfigured)
             parts = nil
@@ -108,6 +117,7 @@ final class SharedRelaySession: @unchecked Sendable {
     private init() {
         availability = .off(.notConfigured)
         parts = nil
+        deletedHere = { false }
     }
 
     /// Whether the session was built.
@@ -118,19 +128,20 @@ final class SharedRelaySession: @unchecked Sendable {
     func session() throws -> HostedRelaySession? {
         guard case .available(let origin) = availability, let parts else { return nil }
         return try lock.withLock {
-            try buildIfNeeded(origin: origin, parts: parts).session
+            try buildIfNeeded(origin: origin, parts: parts, press: false).session
         }
     }
 
     /// The built session and its identity, built first; under `lock`.
     private func buildIfNeeded(
-        origin: RelayOrigin, parts: RelayParts
+        origin: RelayOrigin, parts: RelayParts, press: Bool
     ) throws -> (session: HostedRelaySession, identity: KeychainRelayIdentity) {
         let identity = currentIdentity(parts)
         if let built { return (built, identity) }
         // While a deletion is pending an existing key still serves (the deletion call and its retry log in with it),
-        // but none is created: a marker with no key is the sign to finish the wipe.
-        let blocked = Self.registrationBlocked { try identity.deletionMarker() }
+        // but none is created: a marker with no key is the sign to finish the wipe. After the wipe only the owner's
+        // Buy or Restore creates one (`deletedHere`).
+        let blocked = Self.registrationBlocked { try identity.deletionMarker() } || (!press && deletedHere())
         let signer: any RelaySigner
         if blocked {
             guard let existing = try identity.existingSigner() else { throw RelayRegistrationBlocked() }
@@ -181,9 +192,10 @@ final class SharedRelaySession: @unchecked Sendable {
     }
 
     /// The relay account on the session (built first, so the identity is created on first use); nil while `.off`.
-    func account() throws -> HostedRelayAccount? {
+    /// `press` is the owner's Buy or Restore: the one use that creates a key after the account was deleted here.
+    func account(press: Bool = false) throws -> HostedRelayAccount? {
         guard case .available(let origin) = availability, let parts else { return nil }
-        let (session, identity) = try lock.withLock { try buildIfNeeded(origin: origin, parts: parts) }
+        let (session, identity) = try lock.withLock { try buildIfNeeded(origin: origin, parts: parts, press: press) }
         return HostedRelayAccount(session: session, identity: identity)
     }
 

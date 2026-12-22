@@ -24,7 +24,8 @@ struct RelayDeletionMac: Equatable, Sendable {
     /// The Mac's local link goes, with no farewell; `freeSlot` also frees its slot the way an unlink does: the
     /// farewell's read pause (the removal kept first), then `remove_slot`, kept on failure.
     func unlink(_ mac: RelayDeletionMac, freeSlot: Bool) async
-    /// Every Mac on the relay over an iCloud route goes back to iCloud (`lapseRelay`).
+    /// Every Mac on the relay over an iCloud route goes back to iCloud: `lapseRelay` asks the Mac, and the saved
+    /// route moves to iCloud at once (`relaySlotLost`).
     func lapseICloudMacs() async
     /// The confirmed Relay links still finishing (`LinkStore.promoted`) stop and go, with no farewell and no slot
     /// freed: nothing resumes them into a new account.
@@ -56,10 +57,12 @@ final class RelayAccountDeletion {
 
     /// The Deleted card's "wasn't told" names, no ids; kept until the card was seen and left (`dismissDeleted`).
     static let untoldKey = "relay.deletedUntold"
-    /// The relay ids behind `untoldKey`'s names, so a repeated wipe names each Mac once; gone with the names.
-    static let untoldIDsKey = "relay.deletedUntoldIDs"
-    /// Set by the wipe; cleared by the first paying answer of a later account (`RelayAccountCenter`).
-    static let accountDeletedKey = "relay.accountDeleted"
+    /// Set by the wipe; cleared by the first paying answer of a later account (`RelayAccountCenter`). Read off the main
+    /// actor too: the relay session makes no new key unasked while it is set (`SharedRelaySession`).
+    nonisolated static let accountDeletedKey = "relay.accountDeleted"
+    /// Set when the relay confirmed the deletion but its marker could not be read (a locked Keychain): the next
+    /// `resume()` wipes, marker or not, with no new call. Cleared by the wipe.
+    static let wipeOwedKey = "relay.deletionWipeOwed"
     /// Set by a Refused; cleared by the probe's answer or a wipe.
     static let refusedKey = "relay.deletionRefused"
     /// The relay forgets a deleted phone after this long: `UNAUTHENTICATED` on an older marker means deleted.
@@ -120,7 +123,6 @@ final class RelayAccountDeletion {
     /// The card was seen and left, or Buy or Restore was pressed.
     func dismissDeleted() {
         defaults.removeObject(forKey: Self.untoldKey)
-        defaults.removeObject(forKey: Self.untoldIDsKey)
         if case .deleted = state { state = .idle }
     }
 
@@ -179,6 +181,11 @@ final class RelayAccountDeletion {
             Self.logger.notice("relay deletion marker unreadable: waiting")
             return
         }
+        // The relay already confirmed the deletion: the wipe, on the marker's told list if there is one, no call.
+        if defaults.bool(forKey: Self.wipeOwedKey) {
+            await wipe(marker: marker)
+            return
+        }
         guard let marker else {
             await probeAfterRefused()
             return
@@ -234,7 +241,9 @@ final class RelayAccountDeletion {
             await dropCorruptMarker()
             return
         } catch {
-            Self.logger.notice("relay account deleted, its marker unreadable: waiting")
+            // The relay's word is kept before anything else: the marker may be gone by the time the Keychain opens.
+            Self.logger.notice("relay account deleted, its marker unreadable: the wipe is owed")
+            defaults.set(true, forKey: Self.wipeOwedKey)
             state = .waiting
             return
         }
@@ -416,17 +425,22 @@ final class RelayAccountDeletion {
     /// removals go, and the session and the identity (the marker last). A Keychain error there keeps the marker: the
     /// next foreground finishes it.
     private func wipe(marker: RelayDeletionMarker?) async {
+        center?.accountWipeBegan()
         let macs = towers.relayOnlyMacs()
         let told = Set(marker?.toldMacs ?? [])
-        // Each untold Mac once, by relay id: two Macs of one name are two names. A repeated wipe adds only Macs it did
-        // not name before (the relay ids named are kept next to the names).
+        // Each untold Mac once: within this wipe by relay id, so two Macs of one name are two names. Only names are
+        // saved (spec §4.2 step 5, no ids), so a repeated wipe matches by name: each saved name stands for one Mac of
+        // that name. Its limit: a Mac first seen by a repeat, named like one still on the card, is not named again.
         var names = defaults.stringArray(forKey: Self.untoldKey) ?? []
-        var namedIDs = Set(defaults.stringArray(forKey: Self.untoldIDsKey) ?? [])
-        for mac in macs where !told.contains(mac.relayID) && !namedIDs.contains(mac.relayID) {
-            names.append(mac.name)
-            namedIDs.insert(mac.relayID)
+        var saved = names
+        var seen = Set<String>()
+        for mac in macs where !told.contains(mac.relayID) && seen.insert(mac.relayID).inserted {
+            if let named = saved.firstIndex(of: mac.name) {
+                saved.remove(at: named)
+            } else {
+                names.append(mac.name)
+            }
         }
-        defaults.set(namedIDs.sorted(), forKey: Self.untoldIDsKey)
         defaults.set(names, forKey: Self.untoldKey)
         defaults.set(true, forKey: Self.accountDeletedKey)
         for mac in macs {
@@ -442,9 +456,11 @@ final class RelayAccountDeletion {
             try link.wipe()
         } catch {
             Self.logger.error("relay deletion: the wipe stopped at a Keychain error, kept for the next foreground")
+            center?.accountWipeStopped()
             state = .waiting
             return
         }
+        defaults.removeObject(forKey: Self.wipeOwedKey)
         pushRegistrar?.forgetSent()
         center?.accountWasWiped()
         state = .deleted(untold: names)

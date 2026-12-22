@@ -69,6 +69,61 @@ final class RelayAccountDeletionWiringTests: XCTestCase {
         XCTAssertFalse(try bed.rootRelay.hasIdentity())
     }
 
+    // MARK: - Fix round 2
+
+    /// A Mac with an iCloud route that is on the relay when the account is wiped moves there at the wipe: a relaunch
+    /// before the Mac acts opens iCloud and makes no new relay key (no `relay.auth`, no register).
+    func testAWipeMovesAnICloudMacOffTheRelayBeforeARelaunch() async throws {
+        let (bed, deletion) = try await wired()
+        XCTAssertEqual(try bed.row()?.link.transport, .relay)
+
+        await deletion.accountWasDeleted()
+        XCTAssertTrue(wiped(deletion), "\(deletion.state)")
+        XCTAssertEqual(try bed.row()?.link.transport, .cloudKit, "the saved route moved at the wipe")
+
+        try await bed.relaunch(self)
+        bed.root.wireRelayAccount { FakeSubscriptionStore() }
+        await bed.root.becameActive().value
+        XCTAssertEqual(bed.root.env.sessions[bed.hubID]?.route, .cloudKit(.private))
+        XCTAssertFalse(try bed.rootRelay.hasIdentity(), "no new relay key")
+    }
+
+    /// A saved Relay route the wipe left (a kill before the route moved) opens no relay session at the relaunch: the
+    /// hub is left unopened and no new key is made until the owner's Buy or Restore.
+    func testARelayRouteLeftByAWipeMakesNoNewKeyAtARelaunch() async throws {
+        let (bed, deletion) = try await wired()
+        await deletion.accountWasDeleted()
+        XCTAssertTrue(wiped(deletion), "\(deletion.state)")
+        var link = try XCTUnwrap(bed.row()?.link)
+        link.setRelay(mac: bed.mac.deviceID)
+        try bed.registry.upsert(link, now: Date())
+
+        try await bed.relaunch(self)
+        bed.root.wireRelayAccount { FakeSubscriptionStore() }
+        await bed.root.becameActive().value
+        XCTAssertNil(bed.root.env.sessions[bed.hubID])
+        XCTAssertTrue(bed.root.env.unopenedHubIDs.contains(bed.hubID))
+        XCTAssertFalse(try bed.rootRelay.hasIdentity(), "no new relay key")
+        XCTAssertThrowsError(try bed.rootRelay.session()) { XCTAssertTrue($0 is RelayRegistrationBlocked) }
+        XCTAssertNotNil(try bed.rootRelay.account(press: true), "the owner's Buy or Restore still makes one")
+        XCTAssertTrue(try bed.rootRelay.hasIdentity())
+    }
+
+    /// While a deletion is pending (its call got no answer), becoming active sends no kept slot removal and resumes no
+    /// confirmed link: the deletion's wipe drops them.
+    func testBecomingActiveSendsNoSlotRemovalWhileADeletionIsPending() async throws {
+        let (bed, deletion) = try await wired()
+        try bed.rootRelay.setDeletionMarker(RelayDeletionMarker(pressedAt: Date(), origin: bed.fake.origin, toldMacs: []))
+        bed.relayOps.deleting = true
+        bed.root.keepSlotRemoval(RelayTestMac(seed: 9).deviceID)
+        bed.fake.crash()
+
+        await bed.root.becameActive().value
+        XCTAssertEqual(deletion.state, .waiting)
+        XCTAssertEqual(bed.relayOps.count("removeSlot"), 0)
+        XCTAssertEqual(bed.root.pendingSlotRemovals(), [RelayTestMac(seed: 9).deviceID], "kept for the deletion")
+    }
+
     /// The launch's farewell retry leaves a relay farewell to a pending deletion, read from the real marker in the
     /// Keychain (`HostedRelayLinkOps.deletionPending`); once the marker is gone it sends it again.
     func testRetryFarewellsLeavesARelayFarewellToAPendingDeletion() async throws {

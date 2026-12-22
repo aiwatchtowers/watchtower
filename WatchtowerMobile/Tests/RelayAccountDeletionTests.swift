@@ -66,8 +66,23 @@ final class FakeDeletionTowers: RelayDeletionTowers {
         if freeSlot { freed.append(mac.relayID) }
     }
 
+    /// `lapseICloudMacs` waits until `releaseLapse()`: the wipe stopped between its flag and its end.
+    var parksLapse = false
+    private(set) var lapseParked = false
+    private var lapseWaiter: CheckedContinuation<Void, Never>?
+
+    func releaseLapse() {
+        parksLapse = false
+        lapseWaiter?.resume()
+        lapseWaiter = nil
+    }
+
     func lapseICloudMacs() async {
         lapses += 1
+        if parksLapse {
+            lapseParked = true
+            await withCheckedContinuation { lapseWaiter = $0 }
+        }
     }
 
     func dropLinksInProgress() async {
@@ -604,6 +619,46 @@ final class RelayAccountDeletionTests: XCTestCase {
         try assertWiped()
     }
 
+    /// An unasked `ACCOUNT_DELETED` (no marker) while the Keychain is locked: the relay's word is kept, so once it
+    /// opens the next run's `resume()` wipes with no new call, though no marker says so.
+    func testAnAccountDeletedOnALockedKeychainIsWipedOnceItOpens() async throws {
+        try await deleteOnRelay()
+        bed.markerLocked = true
+        let deletion = bed.makeDeletion(towers: towers)
+        await deletion.accountWasDeleted()
+        XCTAssertEqual(deletion.state, .waiting)
+        XCTAssertTrue(towers.unlinked.isEmpty)
+        XCTAssertTrue(try bed.relay.hasIdentity())
+
+        let next = relaunch()
+        let opsBefore = next.ops.count
+        let resumed = next.makeDeletion(towers: towers)
+        await resumed.resume()
+        XCTAssertEqual(resumed.state, .deleted(untold: ["Work Mac", "Studio Mac"]))
+        XCTAssertEqual(next.ops.count, opsBefore, "no call")
+        try assertWiped()
+        XCTAssertFalse(next.defaults.bool(forKey: RelayAccountDeletion.wipeOwedKey), "the wipe clears it")
+    }
+
+    /// Only names are saved (spec §4.2 step 5): two untold Macs of one name, named by a wipe killed before the unlinks,
+    /// stay two names when the next run finishes it, and no relay id is kept.
+    func testARepeatedWipeKeepsTwoMacsOfOneNameAsTwoNames() async throws {
+        let twin = RelayDeletionMac(relayID: "mac-work-2", name: "Work Mac")
+        towers.relayMacs = [work, twin]
+        towers.delivers = []
+        bed.wipeFails = true
+        await bed.makeDeletion(towers: towers).start()
+        towers.relayMacs = [work, twin] // The kill came before the unlinks.
+
+        let next = relaunch()
+        next.wipeFails = false
+        let deletion = next.makeDeletion(towers: towers)
+        await deletion.resume()
+        XCTAssertEqual(deletion.state, .deleted(untold: ["Work Mac", "Work Mac"]))
+        let saved = next.defaults.dictionaryRepresentation().values.map { "\($0)" }
+        XCTAssertFalse(saved.contains { $0.contains(work.relayID) }, "names, no ids")
+    }
+
     /// A `relay_auth` key that does not parse never signs: the marker's local wipe on its told list, with no call.
     func testCorruptIdentityWipesLocally() async throws {
         try bed.relay.setDeletionMarker(RelayDeletionMarker(
@@ -695,6 +750,31 @@ final class RelayAccountDeletionTests: XCTestCase {
         bed.http.releaseReads()
         await pass?.value
         try assertWiped()
+    }
+
+    /// A paying answer to a read asked before an unsolicited `ACCOUNT_DELETED` lands while the wipe awaits its towers
+    /// (after it set the deleted-here flag): it is dropped, so the flag stays and a relaunch makes no new key.
+    func testAPayingAnswerLandingInsideTheWipeKeepsTheDeletedFlag() async throws {
+        let token = try await bed.register()
+        try await bed.fake.setEntitlement(accountID: token.uuidString.lowercased(), state: "active", for: .seconds(86_400 * 30))
+        let center = bed.makeCenter()
+        let deletion = bed.makeDeletion(towers: towers)
+        deletion.center = center
+        center.start()
+        bed.http.holdReadAnswers()
+        let pass = center.foreground()
+        try await bed.until("the read held") { bed.http.heldReads == 1 }
+        towers.parksLapse = true
+        let wiping = Task { await deletion.accountWasDeleted() }
+        try await bed.until("the wipe inside its towers") { towers.lapseParked }
+        XCTAssertTrue(bed.defaults.bool(forKey: RelayAccountDeletion.accountDeletedKey))
+
+        bed.http.releaseReads()
+        await pass?.value
+        towers.releaseLapse()
+        await wiping.value
+        XCTAssertTrue(bed.defaults.bool(forKey: RelayAccountDeletion.accountDeletedKey), "the old answer cleared nothing")
+        XCTAssertNil(bed.item("relay.auth"))
     }
 
     /// The same, with the answer already in `apply` (a hub's slow write) when the wipe comes.

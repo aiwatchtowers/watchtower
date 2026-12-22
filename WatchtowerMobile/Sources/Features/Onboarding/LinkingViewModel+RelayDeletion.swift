@@ -7,8 +7,10 @@ extension LinkingViewModel {
     /// `remove_slot` for the relay Mac `mac`. On failure the removal is kept for a retry at launch
     /// (`keepOnFailure`). True once the slot is free (`Ok` or `NOT_FOUND`). `ACCOUNT_DELETED` is no failure to retry:
     /// the account and its slots are gone, nothing is kept, and the deletion's wipe runs (`onRelayAccountDeleted`, not
-    /// awaited: a slot removal inside the deletion's own run would wait for itself).
+    /// awaited: a slot removal inside the deletion's own run would wait for itself). An answer that comes after a wipe
+    /// is of the deleted account, not of one bought or restored since: it wipes nothing (`relayWipes`).
     func removeRelaySlot(_ mac: String, keepOnFailure: Bool) async -> Bool {
+        let wipes = relayWipes
         do {
             try await relay.removeSlot(mac: mac)
             host?.forgetSlotRemoval(mac)
@@ -17,7 +19,7 @@ extension LinkingViewModel {
             if RelayAccountDeletion.meansDeleted(error) {
                 Self.logger.notice("relay slot removal: the account was deleted")
                 host?.forgetSlotRemoval(mac)
-                if let wipe = onRelayAccountDeleted { Task { await wipe() } }
+                if wipes == relayWipes, let wipe = onRelayAccountDeleted { Task { await wipe() } }
                 return false
             }
             Self.logger.warning("relay slot removal failed: kept for the next launch")
@@ -39,9 +41,19 @@ extension LinkingViewModel {
     }
 
     /// The account's wipe: each confirmed Relay link still finishing stops (an attempt on the wire lands first) and
-    /// goes with its keys and session, with no farewell and no slot freed (the account's slots went with it). Nothing
+    /// goes with its keys and session, with no farewell and no slot freed (the account's slots went with it). A pending
+    /// link through a Relay pairing slot goes too (its keys may have arrived: the launch would confirm it). Nothing
     /// resumes them afterwards, so no foreground makes a new identity for them.
     func dropRelayLinksInProgress() async {
+        relayWipes += 1
+        if let pending = store.pending, pending.relaySlot != nil, store.promoted[pending.link.hubID] == nil {
+            let hubID = pending.link.hubID
+            store.pending = nil
+            if host?.linkedHubs().contains(where: { $0.hubID == hubID }) == false {
+                _ = await host?.removeHub(hubID, keepRecordings: true, farewell: nil)
+                removeKeys(hubID)
+            }
+        }
         for hubID in store.promoted.keys.sorted() {
             await resumer.stop(hubID)
             store.removePromoted(hubID)

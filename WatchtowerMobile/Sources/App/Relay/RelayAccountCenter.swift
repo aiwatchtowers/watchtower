@@ -35,6 +35,9 @@ struct RelayAccountLink {
     var hasIdentity: @MainActor () throws -> Bool
     /// The relay account; builds the session and the identity on first use. nil while the relay is off.
     var account: @MainActor () throws -> HostedRelayAccount?
+    /// `account` for the owner's Buy or Restore, the one use that creates a key after the account was deleted here;
+    /// nil uses `account`.
+    var pressAccount: (@MainActor () throws -> HostedRelayAccount?)?
     /// The session's account-level signals, for one reader; nil while the relay is off.
     var events: @MainActor () throws -> AsyncStream<HostedRelayEvent>?
     /// The marker of a pending account deletion; throws when the Keychain cannot say.
@@ -51,6 +54,7 @@ struct RelayAccountLink {
             origin: relay.availability.origin?.string,
             hasIdentity: { try relay.hasIdentity() },
             account: { try relay.account() },
+            pressAccount: { try relay.account(press: true) },
             events: { try relay.session()?.events },
             deletionMarker: { try relay.deletionMarker() },
             setDeletionMarker: { try relay.setDeletionMarker($0) },
@@ -254,6 +258,10 @@ final class RelayAccountCenter {
     @ObservationIgnored private(set) var passJoins = 0
     /// Only the newest read writes: a slower older answer, or one a control overtook, is dropped.
     @ObservationIgnored private var readGeneration = 0
+    /// The deletion's wipe is running (`accountWipeBegan` to `accountWasWiped`/`accountWipeStopped`): no read starts and
+    /// none in flight writes, so an answer the old account gave before its deletion cannot clear the deleted-here flag
+    /// the wipe has just set (#3349).
+    @ObservationIgnored private var wiping = false
     /// When the last answered account read was applied: a slot check right after it reads nothing.
     @ObservationIgnored private var lastAnsweredAt: Date?
     /// The last answered account state (the term's check reads it after its pass).
@@ -586,7 +594,7 @@ final class RelayAccountCenter {
             return nil
         }
         do {
-            guard let account = try link.account() else {
+            guard let account = try (link.pressAccount ?? link.account)() else {
                 purchase = pressFailure
                 return nil
             }
@@ -698,7 +706,7 @@ final class RelayAccountCenter {
             // A read registers a phone with no account id: none while a deletion is pending, and none after this
             // phone's account was wiped (a wiped account stays gone until Buy or Restore, whose own account id comes
             // first).
-            guard !wipedHere else { return nil }
+            guard !wipedHere, !wiping else { return nil }
             guard !link.registrationBlocked(), let account = try link.account() else {
                 phase = .unknown
                 return nil
@@ -777,12 +785,26 @@ final class RelayAccountCenter {
         defaults.set(true, forKey: Self.wasPayingKey)
     }
 
+    /// The deletion's wipe starts: a read in flight is dropped before it writes, and no new one starts until the wipe
+    /// ends. The wipe sets the deleted-here flag first and then awaits the towers; a paying answer landing there would
+    /// clear it, and a relaunch would then make a new relay key unasked.
+    func accountWipeBegan() {
+        readGeneration += 1
+        wiping = true
+    }
+
+    /// The wipe stopped at a Keychain error: reads go on (the relay's `ACCOUNT_DELETED` brings the wipe back).
+    func accountWipeStopped() {
+        wiping = false
+    }
+
     /// The deletion wiped the account: a free phone with no claim, so a later renewal is not sent to a new account
     /// (`renewalAfterDeletionIsNotClaimed`). Nothing held back counts any more.
     /// The loop stops with the old session; the next identity begins a new one.
     func accountWasWiped() {
         // A read in flight lands on a wiped account: it is dropped before it writes (`read`, `synced`, `apply`).
         readGeneration += 1
+        wiping = false
         running = false
         lastPassAt = nil
         phase = .free(ended: false)
