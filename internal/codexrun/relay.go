@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -94,13 +95,14 @@ type RelayOptions struct {
 	// none.
 	Taken func(thread string)
 
-	remove       func(string) error      // removes Native; nil is os.Remove
-	screenEnds   func()                  // runs just before the relay ends the screen's first connection
-	peer         func(net.Conn) int      // the process that connected, 0 when unknown; nil is peerPid
-	laterEnds    func(id uint64)         // runs once a later screen connection ended
-	gateEnds     func()                  // runs once a host connection through the gate ended, after its log line
-	gateHostWrap func(net.Conn) net.Conn // wraps each host connection the gate accepts; nil is none
-	gateWrap     func(net.Conn) net.Conn // wraps the gate's connections to the app-server; nil is none
+	remove       func(string) error         // removes Native; nil is os.Remove
+	symlink      func(string, string) error // puts Native back; nil is os.Symlink
+	screenEnds   func()                     // runs just before the relay ends the screen's first connection
+	peer         func(net.Conn) int         // the process that connected, 0 when unknown; nil is peerPid
+	laterEnds    func(id uint64)            // runs once a later screen connection ended
+	gateEnds     func()                     // runs once a host connection through the gate ended, after its log line
+	gateHostWrap func(net.Conn) net.Conn    // wraps each host connection the gate accepts; nil is none
+	gateWrap     func(net.Conn) net.Conn    // wraps the gate's connections to the app-server; nil is none
 }
 
 // Relay sits between the Codex screen and its app-server: it forwards every
@@ -132,7 +134,7 @@ type Relay struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
-	done   chan struct{} // closed once the relay ended
+	done   chan struct{} // closed once the relay ended: the screen left, the link broke or Close was called
 	broken chan struct{} // closed once the link broke; err is set then
 	once   sync.Once
 	err    error
@@ -200,6 +202,9 @@ func NewRelay(ln net.Listener, server string, o RelayOptions) *Relay {
 	if o.remove == nil {
 		o.remove = os.Remove
 	}
+	if o.symlink == nil {
+		o.symlink = os.Symlink
+	}
 	if o.peer == nil {
 		o.peer = peerPid
 	}
@@ -247,10 +252,6 @@ func NewRelay(ln net.Listener, server string, o RelayOptions) *Relay {
 	}()
 	return r
 }
-
-// Done closes once the relay has ended: the screen left, the link broke or
-// Close was called.
-func (r *Relay) Done() <-chan struct{} { return r.done }
 
 // Broken closes once the link between the screen and the app-server broke,
 // before the relay ends the screen's connection: a screen that exits at
@@ -849,11 +850,36 @@ func (r *Relay) ack(v registration) {
 		r.taken = make(chan struct{})
 	}
 	if r.unknown && rev >= r.unknownRev {
-		r.unknown = false
 		if r.o.Native != "" && !r.closed {
-			_ = os.Symlink(r.link, r.o.Native)
+			if err := r.restoreNative(); err != nil {
+				// The route stays unknown, so lines go on being pasted, and
+				// the next registration taken tries again.
+				r.log("codex relay: native link not restored: %v", err)
+				return
+			}
+		}
+		r.unknown = false
+	}
+}
+
+// restoreNative puts Native back as a link to the relay's own target; r.mu
+// held. A Native already there that names that target is back too. The
+// error is the system's cause only: no path, no token.
+func (r *Relay) restoreNative() error {
+	err := r.o.symlink(r.link, r.o.Native)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, fs.ErrExist) {
+		if target, rerr := os.Readlink(r.o.Native); rerr == nil && target == r.link {
+			return nil
 		}
 	}
+	var le *os.LinkError
+	if errors.As(err, &le) {
+		return le.Err //nolint:wrapcheck // the cause alone, without the paths
+	}
+	return err
 }
 
 // setUnknown removes Native until the host takes the newest registration

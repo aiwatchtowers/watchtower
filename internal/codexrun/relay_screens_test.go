@@ -44,7 +44,7 @@ func (r *relayRig) laterEnded(ended chan uint64) {
 func (r *relayRig) runEnded() {
 	r.t.Helper()
 	select {
-	case <-r.relay.Done():
+	case <-r.relay.done:
 	case <-r.limit:
 		r.t.Fatal("the relay never ended")
 	}
@@ -102,7 +102,7 @@ func TestRelayLaterScreenConnections(t *testing.T) {
 		default:
 		}
 		select {
-		case <-r.relay.Done():
+		case <-r.relay.done:
 			t.Error("a refused connection ended the run")
 		default:
 		}
