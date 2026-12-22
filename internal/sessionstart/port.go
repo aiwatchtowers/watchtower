@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -17,16 +18,21 @@ import (
 // workspace's scope.
 var ErrNotRunning = errors.New("the session is not running")
 
-// Port is the hub's handlers.SessionPort over session-host. It holds a
-// connection only for Deliver, which keeps its client for the pause plus up
-// to sessionhost.CheckTimeout of re-check, and one for everything else
-// (lists, launches, InputTo, stops), so a delivery never holds a list or an
-// Interrupt up; Runs and PromptState have their own. A connection the client
+// Port is the hub's handlers.SessionPort over session-host. Each Deliver
+// dials its own connection, kept for the pause plus up to
+// sessionhost.CheckTimeout of re-check (a native line up to the host's
+// confirmation), so a slow session never holds a line for another one up
+// (#3436). One connection serves everything else (lists, launches, InputTo,
+// stops); Runs and PromptState have their own. A connection the client
 // closed after a failure is dropped and dialled again (the host started
 // first when none answers) on the next call.
 type Port struct {
-	d       Deps
+	d Deps
+	// deliver is Warm's connection and the dial every Deliver copies.
 	deliver slot
+	// open are the Deliver connections in flight, closed by Close.
+	openMu  sync.Mutex
+	open    map[*sessionhost.Client]struct{}
 	control slot
 	// list is Runs' connection: a plain dial, never a host start.
 	list slot
@@ -64,7 +70,7 @@ func newPort(d Deps, client *sessionhost.Client) *Port {
 		d.LaunchWatch = DefaultLaunchWatch
 	}
 	socket, err := d.socket()
-	p := &Port{d: d}
+	p := &Port{d: d, open: map[*sessionhost.Client]struct{}{}}
 	p.deliver = newSlot(socket, err, d.CLIPath, false)
 	p.deliver.c = client
 	p.control = newSlot(socket, err, d.CLIPath, false)
@@ -80,10 +86,18 @@ func (p *Port) Warm(ctx context.Context) error {
 	return err
 }
 
-// Close closes every connection (later calls fail; a Start refuses before
-// writing a row); the hosted sessions keep running.
+// Close closes every connection, the deliveries in flight included (their
+// calls end with an error; later calls fail; a Start refuses before writing
+// a row); the hosted sessions keep running.
 func (p *Port) Close() error {
 	p.closed.Store(true)
+	p.openMu.Lock()
+	open := p.open
+	p.open = nil
+	p.openMu.Unlock()
+	for c := range open {
+		_ = c.Close()
+	}
 	p.deliver.close()
 	p.control.close()
 	p.list.close()
@@ -228,20 +242,71 @@ func (p *Port) Deliver(ctx context.Context, r handlers.DeliverRequest) (handlers
 	pctx, cancel := context.WithTimeout(ctx, sessionhost.CheckTimeout)
 	pre := check(pctx)
 	cancel()
-	c, err := p.deliver.get(ctx)
+	c, err := p.dialDelivery(ctx)
 	if err != nil {
 		return handlers.DeliverResult{}, fmt.Errorf("%w: %w", askanswer.ErrDeliverNotSent, err)
 	}
-	out, err := c.Deliver(ctx, sessionhost.DeliverReq{
+	defer p.endDelivery(c)
+	req := sessionhost.DeliverReq{
 		Row: info.Row, Run: info.Run, Launch: info.Launch, Text: r.Text,
 		KeepLineBreaks: r.KeepLineBreaks, KeepFormat: r.KeepFormat, SettleMs: int(r.Settle / time.Millisecond),
 		SubmitIf: pre.Fresh && pre.CanSubmit, HoldIfPromptText: r.HoldIfPromptText,
-	}, check)
-	p.deliver.done(c, err)
+	}
+	if r.AllowNative {
+		// No conversation id (none recorded, or the row not read) leaves the
+		// line to the paste: the host routes natively only for a match.
+		req.AllowNative, req.Conversation = true, p.conversation(r.SessionID)
+	}
+	out, err := c.Deliver(ctx, req, check)
+	if errors.Is(err, sessionhost.ErrDeliverNotWritten) {
+		return handlers.DeliverResult{}, fmt.Errorf("%w: %w", askanswer.ErrDeliverNotSent, err)
+	}
 	if err != nil {
 		return handlers.DeliverResult{}, fmt.Errorf("delivering into session %d: %w", r.SessionID, err)
 	}
 	return handlers.DeliverResult{Outcome: out.Outcome, Reason: out.Reason}, nil
+}
+
+// dialDelivery dials a connection for one Deliver and registers it, so
+// Close ends it; after Close it refuses.
+func (p *Port) dialDelivery(ctx context.Context) (*sessionhost.Client, error) {
+	if p.closed.Load() {
+		return nil, errPortClosed
+	}
+	c, err := p.deliver.dialNew(ctx)
+	if err != nil {
+		return nil, err
+	}
+	p.openMu.Lock()
+	defer p.openMu.Unlock()
+	if p.open == nil {
+		_ = c.Close()
+		return nil, errPortClosed
+	}
+	p.open[c] = struct{}{}
+	return c, nil
+}
+
+func (p *Port) endDelivery(c *sessionhost.Client) {
+	p.openMu.Lock()
+	if p.open != nil {
+		delete(p.open, c)
+	}
+	p.openMu.Unlock()
+	_ = c.Close()
+}
+
+// conversation is the agent's conversation id the session's row holds ("" =
+// none, or no database).
+func (p *Port) conversation(sessionID int64) string {
+	if p.d.DB == nil {
+		return ""
+	}
+	s, err := p.d.DB.GetTerminalSession(sessionID)
+	if err != nil || s == nil || !s.ClaudeSessionID.Valid {
+		return ""
+	}
+	return s.ClaudeSessionID.String
 }
 
 // Interrupt writes one Esc to the session's run through InputTo: it never
@@ -474,24 +539,27 @@ func (s *slot) get(ctx context.Context) (*sessionhost.Client, error) {
 		_ = s.c.Close()
 		s.c = nil
 	}
-	if s.socketErr != nil {
-		return nil, s.socketErr
-	}
-	var c *sessionhost.Client
-	var err error
-	switch {
-	case s.dial != nil:
-		c, err = s.dial(ctx)
-	case s.dialOnly:
-		c, err = sessionhost.Dial(ctx, s.socket)
-	default:
-		c, err = dialHost(ctx, s.socket, s.exe)
-	}
+	c, err := s.dialNew(ctx)
 	if err != nil {
 		return nil, err
 	}
 	s.c = c
 	return c, nil
+}
+
+// dialNew dials a connection the slot does not keep.
+func (s *slot) dialNew(ctx context.Context) (*sessionhost.Client, error) {
+	if s.socketErr != nil {
+		return nil, s.socketErr
+	}
+	switch {
+	case s.dial != nil:
+		return s.dial(ctx)
+	case s.dialOnly:
+		return sessionhost.Dial(ctx, s.socket)
+	default:
+		return dialHost(ctx, s.socket, s.exe)
+	}
 }
 
 // done drops c once the client closed it (a failure that left its stream

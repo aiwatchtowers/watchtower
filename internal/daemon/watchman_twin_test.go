@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"database/sql"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -33,7 +34,7 @@ func (f *fakeTwin) RunOnce(ctx context.Context) int {
 	return 0
 }
 func (f *fakeTwin) Wait()                       { f.waited.Store(true) }
-func (f *fakeTwin) DeliverHeld(context.Context) { f.held.Add(1) }
+func (f *fakeTwin) RetryHeld(context.Context)   { f.held.Add(1) }
 func (f *fakeTwin) CheckStalls(context.Context) { f.stalls.Add(1) }
 func (f *fakeTwin) RelevancePass(context.Context) {
 	f.starts.Add(1)
@@ -309,4 +310,52 @@ func TestWatchmanTwinDeps_Wired(t *testing.T) {
 	} {
 		require.True(t, wired, name)
 	}
+}
+
+// blockedTwin's held native line never gets the host's answer: each retry
+// leaves a delivery running in the background until its context ends, and
+// Wait waits for them (askanswer's contract).
+type blockedTwin struct {
+	fakeTwin
+	bg      sync.WaitGroup
+	running atomic.Int32
+}
+
+func (b *blockedTwin) RetryHeld(ctx context.Context) {
+	b.held.Add(1)
+	b.running.Add(1)
+	b.bg.Go(func() {
+		defer b.running.Add(-1)
+		<-ctx.Done()
+	})
+}
+
+func (b *blockedTwin) Wait() {
+	b.bg.Wait()
+	b.waited.Store(true)
+}
+
+// P23: a held answer whose delivery blocks stops neither the stall watch
+// nor the next pass; stopping ends it and waits for it.
+func TestBlockedHeldAnswerDoesNotStopTheTwin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d, _, _ := newBackfillDaemon(t)
+		twin := &blockedTwin{}
+		d.watchmanTwin = twin
+		stop := d.startWatchmanTwin(context.Background())
+		synctest.Wait()
+		require.Equal(t, int32(1), twin.runs.Load())
+		require.Equal(t, int32(1), twin.running.Load(), "a delivery is blocked")
+
+		time.Sleep(watchmanStallTick)
+		synctest.Wait()
+		require.Equal(t, int32(1), twin.stalls.Load(), "the stall watch still runs")
+		d.nudgeWatchmanTwin()
+		synctest.Wait()
+		require.Equal(t, int32(2), twin.runs.Load(), "the next pass still runs")
+
+		stop()
+		require.True(t, twin.waited.Load())
+		require.Zero(t, twin.running.Load(), "stopping ended every blocked delivery")
+	})
 }

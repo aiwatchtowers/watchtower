@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go 1.26 (`internal/sessionhost`, `internal/sessionstart`, `internal/sessionmsg/delivery`, `internal/askanswer`, `cmd`), `github.com/coder/websocket` (already a direct dependency), SwiftUI (WatchtowerDesktop, WatchtowerMobile).
 
-**Spec:** `docs/superpowers/specs/2026-12-21-native-session-delivery-design.md` (approved, ask #2876). P1–P29 below are its promise numbers; the exact message texts are in its section 6 "Texts".
+**Spec:** `docs/superpowers/specs/2026-12-21-native-session-delivery-design.md` (approved, ask #2876; the Codex addendum approved, ask #2906). P1–P32 below are its promise numbers; the exact message texts are in its section 6 "Texts".
 
 ## Global Constraints
 
@@ -43,9 +43,9 @@ Codex does not put its socket at the path given to `--listen`. It makes that pat
 ## Execution
 
 - Umbrella: branch `wt/3436` in this worktree. Each task has a branch `wt/3436-t<N>` in its own locked worktree, merged locally after its review. One PR into main at the end.
-- Lanes: 1, 5 and 8 start together. 2 and 3 run in parallel after 1; 4 after 2 and 3; 6 after 4; 7 after 6, because it needs the ask's new field; 9 last. Task 5 starts with the hook-trust check, before any code. Its other live checks need 1's hook registration, so they come after 1 is merged.
+- Lanes: 1, 5 and 8 start together. 2 and 3 run in parallel after 1; 4 after 2 and 3; 6 after 4; 7 after 6, because it needs the ask's new field; 10 and 11 after 5's Steps 1–6; 5's Step 8 only after 11's live check. 9 last. Task 5 starts with the hook-trust check, before any code. Its other live checks need 1's hook registration, so they come after 1 is merged.
 - Branch `fix/held-message-writes` belongs to another session and also changes `internal/sessionmsg/delivery/deliver.go`. Nobody here edits it. Before Task 6 starts, and again before the PR, the umbrella takes in `origin/main`.
-- If the hook-trust check (Task 5, Step 1) fails, Task 5 stops there and `codex-run` is not written. If Codex fails P13, P15, P21 or P27 later: P27 alone only closes the connection at the limit (spec section 4). Any of the other three: the `CodexLaunchArgs` step of Task 5 is not merged, Codex stays on the paste, Claude ships, and the owner is asked.
+- Codex is fixed in this PR (ask #2893): Tasks 10 and 11 make the app-server die with `codex-run` and the address follow the screen. If the hook-trust check (Task 5, Step 1) fails, Task 5 stops there and `codex-run` is not written. If Codex fails P13, P15, P21 or P27 later: P27 alone only closes the connection at the limit (spec section 4). Any of the other three, or Task 11's live check: the `CodexLaunchArgs` step of Task 5 is not merged, and the owner is asked before the PR (ask #2899).
 
 ---
 
@@ -285,8 +285,76 @@ func Run(ctx context.Context, args []string, o Options) (exitCode int)
   - P14 and memory: one normal start and one resume; the app-server's resident memory.
 
   Write command, version and result into `docs/features/workbench.md`, without ids or paths. A failure follows "Execution".
-- [ ] **Step 8: Switch the launch, tests first.** Change the expected values, see them fail, then change `CodexLaunchArgs`. Run `go test ./internal/devpack ./internal/sessionagent ./internal/sessionstart` and `go test ./cmd -run 'Codex|LaunchArgs|WorkbenchSession'`. Expected: PASS, with `launch_cases.json` unchanged.
+- [ ] **Step 8: Switch the launch, tests first** — only after Task 11's live check passed. Change the expected values, see them fail, then change `CodexLaunchArgs`. Run `go test ./internal/devpack ./internal/sessionagent ./internal/sessionstart` and `go test ./cmd -run 'Codex|LaunchArgs|WorkbenchSession'`. Expected: PASS, with `launch_cases.json` unchanged.
 - [ ] **Step 9: Commit** `feat(devpack): Codex sessions start through codex-run (#3436)`.
+
+---
+
+### Task 10: The guard
+
+**Depends on:** 5 (Steps 1–6). **Promises:** P13 (the guard's part).
+
+**Files:**
+- Create: `internal/codexrun/guard_darwin.go`, `internal/codexrun/guard_other.go` (`//go:build !darwin`), `internal/codexrun/guard_test.go`
+- Modify: `internal/codexrun/run.go` (start the guard after the socket accepts; the stop sends two SIGTERMs), `cmd/workbench_codex_run.go` (the hidden guard entry), their tests
+
+**Interfaces — produces:**
+
+```go
+// internal/codexrun
+const GuardArg = "--codex-run-guard" // hidden: workbench codex-run --codex-run-guard <server pid>, pipe read end on fd 3
+func Guard(serverPid int, pipe *os.File, o GuardOptions) int // waits in kqueue; GuardOptions carries the clock and the signal func for tests
+func GuardSupported() bool // false on !darwin: Run starts plain Codex
+```
+
+- [ ] **Step 1: Guard tests, failing**, with stub children the test builds, each group killed and reaped in `t.Cleanup`:
+  - `TestGuardSecondSigtermEndsADrainingServer`: a stub that ignores the first SIGTERM and exits on the second; the pipe closes; the stub is gone before the SIGKILL step.
+  - `TestGuardKillsAServerThatIgnoresSigterm`: a stub ignoring SIGTERM gets SIGKILL after 200 ms + 2 s (fake clock).
+  - `TestGuardNeverSignalsAnExitedServer`: the server exits first; the guard exits and sends nothing, even when the pipe ends afterwards (the signal func records every call).
+  - `TestGuardIgnoresHangup`: SIGHUP, SIGINT, SIGTERM, SIGQUIT to the guard change nothing while the pipe is open.
+  - `TestCodexRunWithoutGuardRunsPlainCodex`: the guard fails to start; the app-server is stopped and the stub records today's arguments.
+  - `TestCodexRunStopSendsTwoSigterms`: on SIGTERM to `codex-run`, the app-server stub sees two SIGTERMs 200 ms apart, then everything is reaped within 2 s.
+- [ ] **Step 2: Implement.** The guard re-executes the running binary (`os.Executable`) with `GuardArg`, its own process group excluded: it stays in the caller's group like the other children. `codex-run` keeps the only write end; the read end is passed as `ExtraFiles[0]`, and both ends are close-on-exec everywhere else. On every kqueue wakeup the server's exit is checked first.
+- [ ] **Step 3: Run** `go test -race ./internal/codexrun` and `go test ./cmd -run CodexRun`. Expected: PASS.
+- [ ] **Step 4: Commit** `feat(codexrun): a guard ends the app-server when codex-run is killed (#3436)`.
+
+---
+
+### Task 11: The relay and the Codex row
+
+**Depends on:** 10. **Promises:** P1 (Codex part), P27, P30, P31, P32.
+
+**Files:**
+- Create: `internal/codexrun/relay.go`, `internal/codexrun/relay_test.go`, `internal/sessionstart/route.go` (the register client, moved from `cmd`), its test
+- Modify: `internal/codexrun/args.go` (the screen's `--remote` names the relay socket), `internal/codexrun/run.go`, `cmd/workbench_register_route.go` (uses the moved client; under `WATCHTOWER_CODEX_SOCKET` the Codex hook does not register), `cmd/workbench_brief_session.go` (`planCodexSessionStart`: the `startup` move), `internal/sessionhost/native.go` and its handler (frame `RouteThread`), `internal/sessionhost/protocol.go`, their tests
+- Test: `internal/sessionhost/codex_relay_e2e_test.go` (P30)
+
+**Interfaces — produces:**
+
+```go
+// internal/sessionhost
+const RouteThread FrameType = …        // request: RouteThreadMsg{RunToken}; reply RouteThreadReplyMsg{Thread string}
+func (c *Client) RouteThread(ctx context.Context, runToken string) (string, error) // "" when nothing is registered or the token is not the live run's
+// internal/sessionstart
+func RegisterRoute(ctx context.Context, m sessionhost.RegisterRouteMsg, hostSocket string, wait time.Duration) error
+// internal/codexrun
+func newRelay(listen net.Listener, server string, register func(thread string)) *relay // register("") on a request, register(id) on a non-ephemeral reply
+```
+
+- [ ] **Step 1: Relay tests, failing.** With a fake screen and a fake app-server speaking WebSocket JSON-RPC (`coder/websocket`):
+  - `TestRelayForwardsEveryMessageUnchanged`: requests, replies, notifications and server-to-client requests (an approval), both ways, byte for byte, including a frame over 32 KiB.
+  - `TestRelayRegistersTheScreensThread`: `thread/start`, `thread/resume`, `thread/fork` → `register("")` when the request is forwarded, `register(id)` on the reply; an ephemeral thread is not registered; an error reply or a closed connection leaves `""`; a slow `register` never delays a forward; only the newest of queued registrations is sent.
+  - `TestCodexRunRelayFailure` (P31): the relay socket cannot be opened → the app-server is stopped and plain Codex starts; a forward fails → the screen is stopped, one line on the terminal, exit code 1, everything reaped.
+- [ ] **Step 2: Host tests, failing.** `TestRouteThreadAnswersOnlyTheLiveRun`: the live run's token gets the registered thread; an old token, an unknown token and a run with no route get `""`; the reply never carries the token. Bump the host protocol's feature list so an old host is recognised (the hook then behaves as today).
+- [ ] **Step 3: Hook tests, failing** (`cmd`):
+  - `TestCodexHookUnderCodexRunDoesNotRegister` (P1): with `WATCHTOWER_CODEX_SOCKET` set, no `RegisterRoute` reaches a fake host; without it (plain Codex) it does, as today.
+  - `TestCodexStartupMovesTheRowToTheRouteThread` (P32): `startup` with a new id equal to `RouteThread` moves the row, stores the transcript path, marks the run and clears the watch issue; an id that differs (a nested `codex exec`) moves nothing; the host does not answer within the 1 s wait → today's plan; plain Codex is unchanged.
+- [ ] **Step 4: The end-to-end test, failing** (P30) — `TestCodexLineFollowsTheScreensThread` in `internal/sessionhost`: a fake screen and a fake app-server joined by the real relay; the real host with `codexRoute`; the fake server accepts `turn/start` on any thread and records it. The screen opens A, then B by `/new`, `/clear`, `/resume` and fork; after each step a line is delivered with the row moved to the new thread, and once while B's reply is held. Assert: no `turn/start` names a thread other than the screen's last one; while the reply is held the line is pasted. Then swap the relay's `register` for the hook's registration of the old thread and see the test fail; write the failure into the report.
+- [ ] **Step 5: Implement.** The relay listens on `cx-<hex>-r` beside the server's socket, accepts exactly one screen connection, dials the server (the resolved link), and pumps both directions; it parses only the screen's requests of the three methods and the matching replies by id. `register` runs on its own goroutine through `sessionstart.RegisterRoute` with the run token and host socket from the environment and `Kind = RouteCodexAppServer`, `Socket` = the server's link. The relay socket is removed with the others and swept by the same `cx-` rule.
+- [ ] **Step 6: Run** `go test -race ./internal/codexrun ./internal/sessionhost ./internal/sessionstart` and `go test ./cmd -run 'CodexRun|Codex.*Hook|Codex.*Startup|RegisterRoute|Route'`. Expected: PASS.
+- [ ] **Step 7: Commit** `feat(codexrun): the relay registers the screen's thread; the hook follows it (#3436)`.
+- [ ] **Step 8: Live check again**, as Task 5 Step 7, through the relay and the guard: P21, P13 (SIGKILL mid-turn), P15, P27, and a line after each of `/new`, `/clear`, `/resume` shows on the screen once, pasted before the first prompt of the new thread and native after it. Results into `docs/features/workbench.md`. **If any of these fails, the owner is asked before the PR** (ask #2899); the launch stays as today until the answer.
+- [ ] **Step 9: Task 5 Step 8 runs only now** (switch the launch), after Step 8 passed.
 
 ---
 

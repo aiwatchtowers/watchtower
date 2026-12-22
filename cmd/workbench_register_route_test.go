@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -255,19 +255,29 @@ func TestHookRegistersAtItsOwnHost(t *testing.T) {
 		require.NoError(t, sessionhost.WriteFrame(nc, ft, b))
 	}
 	send(sessionhost.Hello, sessionhost.HelloMsg{Version: sessionhost.ProtocolVersion})
-	env := filepath.Join(filepath.Dir(socket), "env")
+	// The child prints what its host gave it; it never lands in a file.
 	send(sessionhost.Launch, sessionhost.LaunchReq{Row: 1, Run: "r1", Agent: "claude", Executable: "/bin/sh",
-		Args: []string{"-c", `printf '%s\n%s' "$WATCHTOWER_RUN_TOKEN" "$WATCHTOWER_RUN_HOST_SOCKET" > "$1"; echo written; exec cat`, "sh", env},
+		Args: []string{"-c", `printf 'env<%s|%s>' "$WATCHTOWER_RUN_TOKEN" "$WATCHTOWER_RUN_HOST_SOCKET"; exec cat`},
 		Env:  []string{"PATH=/usr/bin:/bin"}, Cwd: filepath.Dir(socket), Rows: 24, Cols: 80})
-	var seen strings.Builder
-	for !strings.Contains(seen.String(), "written") {
-		_, p, err := sessionhost.ReadFrame(nc)
-		require.NoError(t, err)
-		seen.Write(p)
+	if deadline, ok := t.Deadline(); ok {
+		require.NoError(t, nc.SetReadDeadline(deadline))
 	}
-	b, err := os.ReadFile(env)
-	require.NoError(t, err)
-	token, host, _ := strings.Cut(string(b), "\n")
+	childEnv := regexp.MustCompile(`env<([0-9a-f]{64})\|([^>]*)>`)
+	var seen []byte
+	var m [][]byte
+	for m == nil {
+		ft, p, err := sessionhost.ReadFrame(nc)
+		require.NoError(t, err)
+		switch ft {
+		case sessionhost.Output:
+			seen = append(seen, p...)
+			m = childEnv.FindSubmatch(seen)
+		case sessionhost.Error, sessionhost.Exit:
+			t.Fatalf("frame %#x before the child's environment: %s", ft, p)
+		default: // Launched
+		}
+	}
+	token, host := string(m[1]), string(m[2])
 	require.Equal(t, socket, host)
 
 	setRouteEnv(t)

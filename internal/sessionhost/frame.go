@@ -96,8 +96,8 @@ type HelloMsg struct {
 	Version int `json:"version"`
 	Pid     int `json:"pid,omitempty"`
 	// Features names the optional requests the host answers
-	// (FeaturePromptState) and the guards it keeps (FeatureRowGuard);
-	// absent from an older host's HelloOK.
+	// (FeaturePromptState, FeatureNativeLine) and the guards it keeps
+	// (FeatureRowGuard); absent from an older host's HelloOK.
 	Features []string `json:"features,omitempty"`
 }
 
@@ -257,17 +257,25 @@ type StopReq struct {
 
 // WriteFrame writes one frame: type, big-endian uint32 length, payload.
 func WriteFrame(w io.Writer, t FrameType, payload []byte) error {
+	_, err := writeFrameN(w, t, payload)
+	return err
+}
+
+// writeFrameN is WriteFrame that also says how many of the frame's bytes
+// went out, for a caller that must know whether the peer may have read any.
+func writeFrameN(w io.Writer, t FrameType, payload []byte) (int, error) {
 	if len(payload) > MaxPayload {
-		return ErrFrameTooLarge
+		return 0, ErrFrameTooLarge
 	}
 	buf := make([]byte, 5+len(payload))
 	buf[0] = byte(t)
 	binary.BigEndian.PutUint32(buf[1:5], uint32(len(payload))) // bounded by MaxPayload above
 	copy(buf[5:], payload)
-	if _, err := w.Write(buf); err != nil {
-		return fmt.Errorf("write frame: %w", err)
+	n, err := w.Write(buf)
+	if err != nil {
+		return n, fmt.Errorf("write frame: %w", err)
 	}
-	return nil
+	return n, nil
 }
 
 // ReadFrame reads one frame. It returns io.EOF only when the stream ends on a

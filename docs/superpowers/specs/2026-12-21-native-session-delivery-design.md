@@ -37,6 +37,8 @@ The owner picked the option "Native input: Claude + Codex" in ask #2871 and adde
 | Draft parking (ask #2869) is not built | ask #2871, option text |
 | Open sessions move after a restart; OpenCode comes with its harness branch | ask #2871, option text |
 | No code before this spec is approved | conversation |
+| Codex is fixed in this PR: the app-server must not outlive a killed `codex-run`, and the address must follow the thread on the screen (`/new`, `/clear`, `/resume`) | ask #2893, the owner's pick |
+| If the repeated live check of Codex fails, the owner is asked what to do before the PR, not only told | ask #2899, the owner's comment |
 
 **What today's paste does beside a draft.** The option text said that the paste waits for an empty prompt. That is true for agent messages. An ask, review or spec-review line does not wait: it is pasted next to the draft and left without a Return (PROJ-12). This design does not change that, so on the paste route the two texts still end up in one prompt.
 
@@ -98,12 +100,14 @@ hub (ask answers) ─┘                            │
 ```go
 // lineRoute delivers one line to a running agent outside its terminal.
 type lineRoute interface {
-    // Send returns nativeSent, nativeNotSent (no byte of the line was written) or nativeUnknown.
-    Send(ctx context.Context, text string) nativeResult
+    // Send writes to the address `to`, the one the host checked under the session's
+    // lock, never to one it reads again. It returns nativeSent, nativeNotSent (no byte
+    // of the line was written) or nativeUnknown.
+    Send(ctx context.Context, to RegisterRouteMsg, text string) nativeResult
 }
 ```
 
-Two implementations: `claudeRoute` and `codexRoute`. A harness without one always takes the paste. `sessionagent.Caps` gets a field naming the route kind (`""`, `claude_socket`, `codex_appserver`), so a new harness declares it in its adapter.
+Two implementations: `claudeRoute` and `codexRoute`. The address a route writes to has these writers, and no other: the registration (section 2: the Claude hook, `codex-run` for Codex), the host's switch-off after `unknown` or a slow refusal, and the late confirmation. The section "Writers and races" says who wins. A harness without one always takes the paste. `sessionagent.Caps` gets a field naming the route kind (`""`, `claude_socket`, `codex_appserver`), so a new harness declares it in its adapter.
 
 ### 2. Registering a session's channel
 
@@ -114,7 +118,7 @@ The host adds one environment variable to every agent launch: `WATCHTOWER_RUN_TO
 | `run_token` | yes | yes |
 | `socket` | `CLAUDE_CODE_MESSAGING_SOCKET` | the app-server socket (section 4) |
 | `secret` | `CLAUDE_CODE_MESSAGING_TOKEN` | — |
-| `thread` | — | the hook's `session_id` |
+| `conversation` | the hook's `session_id` | the thread the screen opened, as `codex-run` saw it (section 4); empty while the screen switches |
 | `transcript` | the hook's `transcript_path` | — |
 
 Our existing SessionStart hook (`workbench brief`) sends it. Rules:
@@ -122,6 +126,14 @@ Our existing SessionStart hook (`workbench brief`) sends it. Rules:
 - **Whose hook.** Only the hook of the row's own conversation registers. The rule that keeps a nested `claude -p` from taking the row (`planSessionStart`) decides this too. A nested run inherits the run token, so the token alone is not enough.
 - **Which run.** The token finds the run. A late hook of an earlier run has an old token and is refused.
 - **Re-registering.** `/clear`, a compaction and a resume run the hook again. The last registration replaces the earlier one, in one step under the session's lock.
+- **Codex: `codex-run` writes the address, the hook keeps the row.** The Codex hook fires only at the next prompt, and `/new` gives it the source `startup`, which today never moves the row. So a hook's address can name a thread the screen no longer shows, and after `/new` the row would keep the old conversation for the rest of the run. Under `codex-run` (the hook sees `WATCHTOWER_CODEX_SOCKET` in its environment):
+  - `codex-run` is the only writer of the address (section 4). It writes nothing to the database.
+  - The hook no longer registers. It still makes every write it makes today, and only it: the row's conversation, the run's mark, the transcript path and the clearing of the watch issue (`applyCodexSessionStart`).
+  - One rule is added to the hook: a `startup` whose id differs from the row's moves the row, like `clear`, when that id is the thread `codex-run` registered for this run. The hook asks the host for it with its run token (a new frame `RouteThread`, answered from the host's memory, inside the hook's 1 s wait). A nested `codex exec` has another id, so it still moves nothing. If the host does not answer, the start is handled as today.
+  - Plain Codex keeps today's hook.
+
+  The host's rule then decides: a line goes native only when the registered thread equals the row's conversation, otherwise it is pasted. So after `/new`, `/clear` or `/resume`, lines are pasted until the next prompt moves the row, and go native after it. This window is a known limit, not a regression: today every line is pasted. A line that arrives while the owner types the first prompt of the new thread waits behind the draft, as today, and goes native as soon as that prompt is sent. Closing the window would mean sending into a thread that is not the row's conversation, which breaks R9 (the message's conversation must be the registered one), so it is not done.
+- **A Codex thread that is not the row's own.** `codex-run` reports only the screen's own threads: the requests it reads come from the screen's connection, and a nested `codex exec` has its own app-server and no `codex-run`. The run token still has to match.
 - **Where it is kept.** Only in the host's memory, for as long as the run lives. Never in the database, a file, a log or an error text.
 - **The socket.** The host connects only to a unix socket owned by the same user, checked with `lstat` before each connection. A symlink is refused, with one exception: Codex makes its `--listen` path a symlink to a socket in its own 0700 folder. For Codex the host resolves the link once per connection, makes the same check on the resolved path and connects to that path.
 - **Failure.** The hook waits at most 1 s for the host. Any failure is logged as a code, and the session brief is printed as today. The session then uses the paste.
@@ -148,8 +160,29 @@ A Codex terminal starts today as `codex <flags> [resume <id>] [-- <prompt>]`. `C
 
 1. Starts `codex app-server --listen unix://<socket> <the same -c flags>`. The socket is in a per-user folder with mode 0700, chosen by the rule the session host uses for its own socket, and its name is short and random. Codex makes that path a symlink to its own socket (section 2).
 2. Waits until the socket accepts a connection, at most 10 s.
-3. Starts the normal Codex screen on the same terminal with `--remote unix://<socket>`, the update check off, and the resume id or first prompt. The MCP and hook flags go only to the app-server, which runs both.
-4. When the screen exits, stops the app-server, removes the link and the socket behind it, and exits with the screen's code.
+3. Starts a **guard** (below), then opens its own **relay socket** in the same folder and starts the normal Codex screen on the same terminal with `--remote unix://<relay socket>`, the update check off, and the resume id or first prompt. The MCP and hook flags go only to the app-server, which runs both.
+4. When the screen exits, stops the app-server, removes the links and the sockets behind them, and exits with the screen's code.
+
+**The relay.** `codex-run` forwards every message between the screen and the app-server unchanged, in both directions. It reads only the screen's `thread/start`, `thread/resume` and `thread/fork` requests and their replies:
+
+- When it forwards such a request, it registers an empty thread. From then on the host pastes.
+- When the reply names a thread that is not ephemeral, it registers that thread (section 2). The screen's own title helpers open ephemeral threads, and those are skipped.
+- A reply with an error, or none before the screen's connection ends, leaves the address empty.
+- Registration runs off the relay's path, so a slow host never delays the screen. Registrations are sent in order, and only the newest is kept.
+
+Checked live with Codex 0.166.0. The screen opens a new thread about 1 s after `/new` or `/clear`, before any prompt. A line sent to the thread the relay reported showed on the screen after `/new`, `/clear` and `/resume`. A line sent to the old thread after `/new` was accepted and never shown: that is the bug this fixes. No message of the protocol names the thread a given connection has open, and `thread/started` is not sent on `/resume`, so a second connection that only listens could not do this.
+
+If the relay breaks (it cannot accept the screen, or a forward fails), the screen loses its server, as when the app-server dies: `codex-run` stops the screen, reports it on the terminal and exits with an error. If the relay socket cannot be opened, `codex-run` stops the app-server and starts plain Codex, so lines are pasted.
+
+**The guard.** On a hang-up, the app-server only starts a drain that waits for the running turn; only a second SIGTERM or SIGINT ends it at once. Codex has no option to exit with its parent, and macOS has no parent-death signal. So `codex-run` starts a guard: `codex-run` re-executes itself in a hidden guard mode and holds the only write end of a pipe whose read end the guard has.
+
+- The guard ignores SIGHUP, SIGINT, SIGTERM and SIGQUIT. It waits in one kqueue for the app-server's exit (`EVFILT_PROC`, `NOTE_EXIT`) and for the end of the pipe.
+- If the app-server exits first, the guard exits. That check comes first on every wakeup, so a reused pid is never signalled.
+- At the end of the pipe (`codex-run` is gone, even by SIGKILL), it sends SIGTERM, a second SIGTERM 200 ms later, and SIGKILL 2 s after that, then exits.
+- If the guard does not start, `codex-run` stops the app-server and starts plain Codex.
+- kqueue is macOS only; on another system `codex-run` runs plain Codex.
+
+Checked live: a SIGKILL of `codex-run` during a turn left the app-server alive and accepting for over 150 s without the guard. With the guard, it was gone in 0.4–1.1 s in three runs, one with the real screen, and its link was removed. With a single SIGTERM it needed the SIGKILL and left the socket.
 
 A `codex-run` killed with SIGKILL leaves the link and the socket. The next `codex-run` removes such leftovers: only its own `cx-` names, older than 1 minute, whose socket no longer accepts.
 
@@ -157,15 +190,15 @@ If the app-server dies during the session, `codex-run` stops the screen and prin
 
 If step 1 or 2 fails, it starts plain Codex exactly as today, and lines go by paste.
 
-The app-server gets `WATCHTOWER_CODEX_SOCKET` in its environment. Hooks run as its children, so the SessionStart hook can register it.
+The app-server gets `WATCHTOWER_CODEX_SOCKET` in its environment. Hooks run as its children; the variable tells the SessionStart hook that `codex-run` owns the address (section 2).
 
-To send, the host connects, calls `initialize`, then `turn/start` with the thread id from the hook and a unique `clientUserMessageId`. A returned turn id is the confirmation, and the host then closes the connection. The limit is 10 s. With no answer by then the result is `unknown`, and the host keeps that one connection open, to read a late answer, until the answer comes, the connection breaks or the run ends. The host never answers an approval request that reaches it on any connection. Task 5 checks live that an open second connection does not take an approval away from the Codex screen; if it does, the host closes the connection at the limit and a Codex run stays on the paste after an `unknown`.
+To send, the host connects, calls `initialize`, then `turn/start` with the thread id that `codex-run` registered and a unique `clientUserMessageId`. A returned turn id is the confirmation, and the host then closes the connection. The limit is 10 s. With no answer by then the result is `unknown`, and the host keeps that one connection open, to read a late answer, until the answer comes, the connection breaks or the run ends. The host never answers an approval request that reaches it on any connection. Task 5 checks live that an open second connection does not take an approval away from the Codex screen; if it does, the host closes the connection at the limit and a Codex run stays on the paste after an `unknown`.
 
 **No process is left behind.** The host sends SIGKILL to the group only while its direct child is still running (`session.stop`). So `codex-run` must not exit before its children:
 
-- On SIGHUP, SIGTERM or the screen's exit it passes the signal on, waits up to 2 s, sends SIGKILL to the app-server and the screen, reaps both, and only then exits. This fits in the host's 3 s grace.
+- On SIGHUP, SIGTERM or the screen's exit it passes the signal on to the screen, sends the app-server SIGTERM twice 200 ms apart, waits up to 2 s in all, sends SIGKILL to what is left, reaps the screen, the app-server and the guard, and only then exits. This fits in the host's 3 s grace.
 - If the 3 s run out first, `codex-run` is still alive, so the host's own SIGKILL reaches the whole group. The app-server stays in that group.
-- If `codex-run` itself is killed with SIGKILL, it cannot clean up. The system then hangs up the terminal's process group. An app-server that ignored that hang-up would survive; Task 5 checks the real one. If it survives, Codex stays on the paste.
+- If `codex-run` itself is killed with SIGKILL, it cannot clean up. The screen ends with the hang-up. The app-server would finish its running turn first; the guard ends it. If the guard is killed too (the host's group SIGKILL), the app-server is in the same group and dies with it. If only the guard was killed earlier, a later SIGKILL of `codex-run` during a turn leaves the app-server until that turn ends, as today; nothing is sent to it, because its run is gone.
 
 ### 5. `Deliver` in the host
 
@@ -283,14 +316,21 @@ Codex writes a native line as an ordinary user message, as it does for a paste, 
 | Claude changes its transcript format | The same: one `unknown` per run, then paste |
 | App-server does not start | Plain Codex; paste |
 | App-server dies later | The Codex screen loses its server. `codex-run` reports the lost server and exits with an error, so the session shows as stopped and can be resumed |
-| `codex-run` is killed | The system hangs up the terminal's process group; the screen and the app-server end (checked in Task 5) |
+| `codex-run` is killed | The screen ends with the hang-up; the guard sends the app-server SIGTERM twice, then SIGKILL; the next `codex-run` sweeps a socket that was left |
+| The guard is killed alone | Nothing visible; a later kill of `codex-run` mid-turn leaves the app-server until the turn ends |
+| The relay breaks | The screen loses its server: `codex-run` reports it and exits with an error; the session can be resumed |
+| The screen switches thread (`/new`, `/clear`, `/resume`, fork) | The address is emptied when the request passes and set to the new thread when the reply passes; meanwhile, and whenever the new thread is not the row's conversation, lines are pasted |
+| A registration from `codex-run` fails | That run has no route, or keeps the empty one; paste |
+| The hook cannot get `RouteThread` from the host | The start is handled as today: after `/new` the row stays on the old conversation, and lines are pasted until a later switch moves it |
 | The app-server ignores the hang-up on a normal stop | `codex-run` kills it before it exits |
 
 ## Writers and races
 
 | Data | Writers | Who wins |
 |---|---|---|
-| A run's route (host memory) | The SessionStart hook; the host's switch-off after `unknown` or a slow refusal; the late confirmation | The last registration replaces the address. It never turns a switched-off route on again; only a late confirmation of the `unknown` does |
+| A run's route (host memory) | The SessionStart hook (Claude); `codex-run` (Codex under `codex-run`, the only writer there: empty on a switch request, the thread on its reply); the host's switch-off after `unknown` or a slow refusal; the late confirmation | The last registration replaces the address. It never turns a switched-off route on again; only a late confirmation of the `unknown` does |
+| The row's conversation (`claude_session_id`) | The app: launch (`--session-id`, `--resume`), "Start fresh" (`resetAgentSession`, which empties it for Codex), its undo (`restoreConversation`), its retry (`reclaimFreshConversation`) and `replaceClaudeSessionID`; the SessionStart hook (Claude and Codex). `codex-run` never writes it | As today: the hook's writes are guarded updates, and the app's run when no agent run is live or before it starts. The new `startup` move takes only the thread the screen opened last, so an older hook cannot take the row back from a newer thread |
+| The row's transcript path, run mark and watch issue | The SessionStart hook, as today; "Start fresh" and its undo clear or restore the path | As today; they move with the conversation in the same hook run |
 | Lines into one run | Daemon, app, hub, the owner's keyboard | Native sends go one at a time. A paste keeps today's order with other pastes. A native line and a paste may arrive in either order; neither touches the other |
 | `session_messages.state` | Only the daemon's deliverer, now one goroutine per recipient | A row belongs to one recipient, so one goroutine; the claim stays a guarded update |
 | `watchman_items.delivery` | The twin after its first try; the retry of a held line; the daemon's start | The start runs alone, before the first pass. After it, the retry: it writes over an empty value or `held`, and a `held` that comes late never replaces its outcome |
@@ -335,7 +375,7 @@ No guard test is weakened, renamed or split.
 
 | # | Promise | Task | Test |
 |---|---|---|---|
-| P1 | Only the row's own conversation and the current run can register | 1 Registration | nested id refused; old token refused; `/clear` replaces the address |
+| P1 | Only the row's own conversation and the current run can register | 1 Registration, 11 | nested id refused; old token refused; `/clear` replaces the address; under `codex-run` the Codex hook never registers (its row moves are P32's), and plain Codex's hook still registers |
 | P2 | Secrets are never written anywhere | 1 | log, error and database scan with a marker secret |
 | P3 | A failed registration never delays the brief by more than 1 s | 1 | host absent; host that does not answer (fake clock) |
 | P4 | Claude: confirmed by each of the three transcript forms | 2 Claude route | one recorded, redacted fixture per form |
@@ -347,7 +387,7 @@ No guard test is weakened, renamed or split.
 | P10 | After `unknown` the run uses the paste until a late confirmation is found | 4 | second line goes to the PTY; a re-registration does not turn the route on; a late transcript record (Claude) or a late answer on the open connection (Codex) does; a broken Codex connection leaves it off; the first line is never sent again |
 | P11 | Old host or old client: today's behaviour | 4 | `HelloOK` without the feature; request without the field |
 | P12 | Codex starts even when the app-server does not | 5 `codex-run` | stub that exits; stub that never opens its socket |
-| P13 | No process stays after exit, stop or a kill of `codex-run` | 5 | exit and stop with an app-server stub that ignores SIGHUP; a kill of `codex-run` with the real app-server, live |
+| P13 | No process stays after exit, stop or a kill of `codex-run`, also during a turn | 5, 10 Guard | exit and stop with an app-server stub that ignores SIGHUP; guard: a stub that drains on SIGTERM is ended by the second; a stub that ignores both gets SIGKILL; the server exits first and is never signalled; the pipe ends while the server lives; live: SIGKILL of `codex-run` mid-turn with the real app-server |
 | P14 | Exit code, resume and first prompt work as before | 5 | stub records arguments; a live smoke run |
 | P15 | A sandboxed Codex command cannot reach the socket | 5 | live check, result written into the feature note |
 | P16 | `unknown` reaches the sender and is never sent again | 6 Go callers | deliverer and answerer cases, also after a daemon restart |
@@ -355,24 +395,29 @@ No guard test is weakened, renamed or split.
 | P18 | The app tells the owner when a line may not have arrived | 7 App and phone | `SessionLineDelivery` mapping and banner text |
 | P19 | Native lines show in the feed and are never the owner's words | 8 Feed | parser fixtures; an `owner_quote` that exists only in a peer record is refused |
 | P20 | The notes and contracts match the code | 9 Docs | inventory, `go-hub.md`, `agent-bus.md`, `adding-a-harness.md`, guide page; `go test ./docs/guide` |
-| P21 | A Codex start or resume shows no hook question that is not there today, and the hook registers on both | 5, first step | live check with the installed hook trust, result written into the feature note |
+| P21 | A Codex start or resume shows no hook question that is not there today, and the hook runs on both | 5, first step | live check with the installed hook trust, result written into the feature note |
 | P22 | The app does not give up before the host does | 4, 7 | the shared limit value checked in Go and in Swift; a confirmation at 14 s after the longest waits gives `submitted`; a refusal after more than 10 s gives `held` and the next try pastes; a refusal before that pastes within the limit (fake clock) |
 | P23 | A slow delivery to one session does not hold a delivery to another in the same tick | 6 | two recipients, the first blocked; the second is delivered. Run with the real `Port` and `Client` against an in-memory host, not only with a fake port; the same for two hub deliveries; a blocked held answer stops neither the hub's state loop nor Watchman's loop; `-race` on the package |
 | P24 | `submit_if: false` never goes native; a failed re-check writes nothing | 4 | both cases with a registered route |
 | P25 | `unknown` is never shown as "no session" or "typed" | 6, 7 | hub echo and kept delivery; phone text; app text; Watchman's journal |
 | P26 | A parent is told when a sub-session's line may be lost, once | 6 | `unknown`, failed call and daemon restart each give one notice; an `unknown` notice gives none; the sender's text does not say that the session stopped |
-| P27 | An open second connection does not take an approval from the Codex screen | 5 | live check, result written into the feature note |
+| P27 | An open second connection does not take an approval from the Codex screen | 5, 11 | live check through the relay, result written into the feature note |
 | P28 | A line that never left the daemon is not lost | 6 | the dial fails, then works: a message and a finish line are each `queued`, then delivered once, with no failure line or notice; an error after the request went out stays final |
+| P30 | A native line is never written into a Codex thread the screen does not show | 11 Relay | end to end: a fake screen and a fake app-server through the real relay, the real host and `codexRoute`. The fake server accepts `turn/start` on any thread, as the real one does, and records the thread. The screen opens thread A, then thread B (once each for `/new`, `/clear`, `/resume`, fork), and a line is delivered after each step and while the reply is held: no `turn/start` ever names a thread other than the one the screen opened last; while the reply is held the line is pasted. The test is checked to fail with the hook's registration in place of the relay's. Also: ephemeral thread skipped; a failed reply leaves the address empty; live: a line after each of `/new`, `/clear`, `/resume` shows on the screen |
+| P32 | After a Codex thread switch the row follows the screen at the next prompt, with its transcript path and watch | 11, and the Codex hook | `/new` (source `startup`, new id) equal to `RouteThread`: the row moves, the transcript path is stored, the watch issue is cleared, and the next line is native; a `startup` with an id that is not `RouteThread` (a nested `codex exec`) moves nothing; the host does not answer: today's behaviour; the frame never carries the token back; plain Codex's hook unchanged |
+| P31 | A relay failure stops the session visibly and leaves nothing running | 11 | the relay cannot open its socket: plain Codex; a forward fails: the screen stops, `codex-run` exits with an error and reaps everything |
 | P29 | The outcome of a held answer or round line reaches the owner, `unknown` too | 6, 7 | held, then `unknown`: the journal, the ask's record, the phone and the app each show it; also when the retry ends before the first note; after a restart no item stays `held` unless its line will be tried again; a parked review keeps its reason |
 
-Tasks 1, 5 and 8 can start in parallel. 2 and 3 follow 1; 4 follows 2 and 3; 6 and 7 follow 4; 9 is last. Codex and Claude are independent: if Codex fails P13, P15 or P21, Claude ships without it.
+Tasks 1, 5 and 8 can start in parallel. 2 and 3 follow 1; 4 follows 2 and 3; 6 and 7 follow 4; 10 and 11 follow 5, and the launch switches to `codex-run` only after both pass the live check again; 9 is last. If that check still fails, the Codex launch stays as today and the owner is asked what to do before the PR, with the failed rows of the check.
 
 ## Risks and limits
 
 - **The Codex app-server is experimental.** A Codex update can break it. Then the start falls back to plain Codex, or a send fails before acceptance and goes to the paste.
 - **The Claude `user` line on the socket is not in its public schema,** although the socket is documented. A change shows as one `unknown` per run and then the paste.
 - **Claude may take the line without acting on it.** This exists today, and this design does not solve it.
-- **A Codex session uses one more process.** Its memory use is measured in Task 5 and written into the feature note.
+- **A Codex session uses two more processes,** the app-server and the guard. Their memory use is measured in Task 5 and written into the feature note.
+- **`codex-run` sits in the screen's path.** A bug in the relay stops the Codex session; it can then be resumed. The relay forwards messages unchanged and reads only three request kinds.
+- **Not checked live:** the agent picker of the Codex screen, and an old Node `codex` shim, where the guarded pid would be the shim.
 
 ## Left to the builder
 

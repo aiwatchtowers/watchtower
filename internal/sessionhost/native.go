@@ -6,9 +6,12 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"net"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"watchtower/internal/sessionagent"
 )
@@ -74,28 +77,66 @@ func (m RegisterRouteMsg) complete(want string) bool {
 }
 
 // nativeResult is what became of a line given to a lineRoute.
-type nativeResult int //nolint:unused // Task 2 (#3436) returns it
+type nativeResult int
 
-//nolint:unused // Task 2 (#3436) returns them
 const (
 	nativeSent    nativeResult = iota // the agent has the line
 	nativeNotSent                     // it certainly has not
 	nativeUnknown                     // it may have: never sent again
 )
 
-// lineRoute gives one line to a run through its agent's own channel.
-type lineRoute interface { //nolint:unused // Task 2 (#3436) implements it
-	Send(ctx context.Context, text string) nativeResult
+// lineRoute gives one line to a run through its agent's own channel. Its
+// caller makes one call at a time, and no Send while a line is unconfirmed.
+type lineRoute interface {
+	// Send writes text to the address to, the one the caller checked: its
+	// socket, secret and conversation, never a later registration's.
+	Send(ctx context.Context, to RegisterRouteMsg, text string) nativeResult
+	// LateConfirmed reports, once, that the line of a Send that ended
+	// nativeUnknown has reached the agent after all.
+	LateConfirmed() bool
 }
 
-// nativeState is a run's own input channel. Guarded by session.mu.
+// Why a run's channel is no longer used (nativeState.off).
+const (
+	// offUnknown: a line may have arrived unconfirmed; its late
+	// confirmation turns the channel on again.
+	offUnknown = "unknown"
+	// offSlow: the channel refused after the paste's time had begun to run
+	// out; only a new run has it again.
+	offSlow = "slow"
+)
+
+// nativeState is a run's own input channel. token, addr and off are guarded
+// by session.mu; route, turn and runDone are set before the session is
+// published and never change.
 type nativeState struct {
 	token string            // "" for a shell and once the run is reaped
 	addr  *RegisterRouteMsg // the last registration, without its token
 	// off: why the channel is no longer used; "" = in use.
-	off string //nolint:unused // Task 4 (#3436) sets it
-	// turn lets one line at a time through.
-	turn chan struct{} //nolint:unused // Task 4 (#3436) takes it
+	off string
+	// route sends through the registered address; nil for an agent without one.
+	route lineRoute
+	// turn lets one line at a time through, LateConfirmed calls included.
+	turn chan struct{}
+	// runDone closes when the run is reaped: it ends a route's kept connection.
+	runDone chan struct{}
+}
+
+// routeFor is the default Options.newRoute: the route of an agent's kind,
+// which dials only a socket of this user.
+func routeFor(kind string, address func() (RegisterRouteMsg, bool), runDone <-chan struct{}) lineRoute {
+	switch kind {
+	case sessionagent.RouteClaudeSocket:
+		return &claudeRoute{address: address, dial: func(ctx context.Context, path string) (net.Conn, error) {
+			return dialOwnSocket(ctx, path, os.Getuid(), false)
+		}}
+	case sessionagent.RouteCodexAppServer:
+		return &codexRoute{runDone: runDone, dial: func(ctx context.Context, path string) (net.Conn, error) {
+			return dialOwnSocket(ctx, path, os.Getuid(), true)
+		}}
+	default:
+		return nil
+	}
 }
 
 // newRunToken is a fresh 256-bit token in hex.
@@ -180,4 +221,190 @@ func (s *Server) storeRoute(m RegisterRouteMsg) (code string) {
 
 func refuseRoute(c *conn, code string) {
 	c.send(Error, encode(ErrorMsg{Message: code, Code: code}))
+}
+
+// channelFor reports whether a line of conversation may take the run's own
+// channel (registered for that conversation, not switched off for good),
+// whether it waits for the late confirmation of an earlier line, and the
+// address it was registered at, read in the same look.
+func (s *session) channelFor(conversation string) (usable, unconfirmed bool, addr RegisterRouteMsg) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := &s.native
+	if n.route == nil || n.addr == nil || conversation == "" || n.addr.Conversation != conversation ||
+		s.exited || s.reaped {
+		return false, false, RegisterRouteMsg{}
+	}
+	switch n.off {
+	case "":
+		return true, false, *n.addr
+	case offUnknown:
+		return true, true, *n.addr
+	default:
+		return false, false, RegisterRouteMsg{}
+	}
+}
+
+// switchOff stops the channel's use for this run. A slow refusal is never
+// undone, so it is not replaced.
+func (s *session) switchOff(why string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.native.off != offSlow {
+		s.native.off = why
+	}
+}
+
+// lateConfirmed turns the channel on again when the line that switched it
+// off has arrived after all. The caller holds the turn.
+func (s *session) lateConfirmed() bool {
+	if !s.native.route.LateConfirmed() {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.native.off != offUnknown {
+		return false
+	}
+	s.native.off = ""
+	return true
+}
+
+// deliverNative gives a line to the run's own channel, in the order of the
+// spec's section 5 (2026-12-21-native-session-delivery-design.md). done
+// false: nothing was written, the line takes the paste.
+func (s *Server) deliverNative(c *conn, sess *session, req DeliverReq, text string,
+	replies <-chan DeliverCheckReplyMsg, start time.Time) (out DeliveredMsg, done bool) {
+	usable, unconfirmed, _ := sess.channelFor(req.Conversation)
+	if !usable {
+		return DeliveredMsg{}, false
+	}
+	turn := sess.native.turn
+	switch {
+	case unconfirmed:
+		// Off until its last line shows up: one look, and no wait for it.
+		select {
+		case turn <- struct{}{}:
+		default:
+			return DeliveredMsg{}, false
+		}
+	case sess.dialogUp():
+		return heldFor(HeldDialog), true
+	default:
+		select {
+		case turn <- struct{}{}:
+		default:
+			select {
+			case turn <- struct{}{}:
+			case <-s.opts.after(nativeTurnWait):
+				return heldFor(HeldNativeBusy), true
+			}
+		}
+	}
+	defer func() { <-turn }()
+	// The line before this one may have switched the channel off meanwhile.
+	// chosen is the address of the conversation checked here, read under
+	// the same lock: the line is written there or nowhere.
+	usable, unconfirmed, chosen := sess.channelFor(req.Conversation)
+	if !usable || unconfirmed && !sess.lateConfirmed() {
+		return DeliveredMsg{}, false
+	}
+	if sess.dialogUp() {
+		return heldFor(HeldDialog), true
+	}
+	reply := s.recheck(c, req.ID, replies)
+	switch {
+	case !reply.Fresh:
+		return heldFor(TypedCheckFailed), true
+	case !reply.CanSubmit:
+		return heldFor(TypedCannotSubmit), true
+	case reply.AnswersDialog:
+		return heldFor(HeldDialog), true
+	}
+	if !s.current(sess, req.Row, req.Run) {
+		return DeliveredMsg{Outcome: OutcomeNoSession}, true
+	}
+	// The last look before the route writes: a dialog or another
+	// conversation (a /clear re-registered the run) came up during the
+	// re-check. The screen is no longer the one checked, so nothing is
+	// written, not even the paste.
+	if out, ok := sess.stillFor(chosen, req.Conversation); !ok {
+		return out, true
+	}
+
+	switch s.sendNative(sess, chosen, text) {
+	case nativeSent:
+		return DeliveredMsg{Outcome: OutcomeSubmitted}, true
+	case nativeUnknown:
+		sess.switchOff(offUnknown)
+		s.opts.Logf("session-host: deliver: session %d: native_unknown", req.Row)
+		return DeliveredMsg{Outcome: DeliverUnknown}, true
+	case nativeNotSent: // nothing went out: the paste, while it has time
+	}
+	// A run that ended during the send is gone, not slow: a hold would be
+	// tried again.
+	if !s.current(sess, req.Row, req.Run) {
+		return DeliveredMsg{Outcome: OutcomeNoSession}, true
+	}
+	if s.opts.Now().Sub(start) > nativePasteBy {
+		sess.switchOff(offSlow)
+		s.opts.Logf("session-host: deliver: session %d: native_slow", req.Row)
+		return heldFor(HeldNativeSlow), true
+	}
+	s.opts.Logf("session-host: deliver: session %d: native_not_sent", req.Row)
+	return DeliveredMsg{}, false
+}
+
+// sendNative is the route's Send, ended early by the end of the run. No lock
+// is held: it waits on the agent.
+func (s *Server) sendNative(sess *session, to RegisterRouteMsg, text string) nativeResult {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-sess.native.runDone:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return sess.native.route.Send(ctx, to, text)
+}
+
+func heldFor(reason string) DeliveredMsg { return DeliveredMsg{Outcome: OutcomeHeld, Reason: reason} }
+
+// stillFor is ok while the run is up, no dialog is up and the run's address
+// is chosen, still for conversation; otherwise the answer to give. A
+// registration after this look does not matter: Send writes to chosen.
+func (s *session) stillFor(chosen RegisterRouteMsg, conversation string) (DeliveredMsg, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.exited || s.reaped:
+		return DeliveredMsg{Outcome: OutcomeNoSession}, false
+	case s.prompt.dialog:
+		return heldFor(HeldDialog), false
+	case chosen.Conversation != conversation || s.native.addr == nil ||
+		s.native.addr.Conversation != conversation ||
+		s.native.addr.Socket != chosen.Socket || s.native.addr.Secret != chosen.Secret:
+		return heldFor(TypedCheckFailed), false
+	default:
+		return DeliveredMsg{}, true
+	}
+}
+
+// dialogUp reports whether a permission dialog is up (PromptHint).
+func (s *session) dialogUp() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.prompt.dialog
+}
+
+// current reports whether sess is still the live run of row and run.
+func (s *Server) current(sess *session, row int64, run string) bool {
+	if s.lookup(row, run) != sess {
+		return false
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	return !sess.exited && !sess.reaped
 }

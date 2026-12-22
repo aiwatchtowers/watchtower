@@ -47,8 +47,11 @@ const (
 	// WakeFailedLine are FailureLines), TypedLine ("[Message to #N was
 	// typed into the session but not submitted…") and WaitingLine
 	// ("[Message to #N waits for its next run: …").
+	// It also covers sessionmsg.ParentNoticeLine, the parent's notice about
+	// a sub-session's line that may be lost ("[A line about sub-session #N
+	// may not have reached you: …").
 	// Watchtower's words; "[Message to #release] …" is the owner's.
-	deliveryNoticePattern = `\[Message to (?:#\d+|a deleted session) (?:not delivered: |was typed into the session but not submitted|waits for its next run: )`
+	deliveryNoticePattern = `(?:\[Message to (?:#\d+|a deleted session) (?:not delivered: |was typed into the session but not submitted|waits for its next run: )|\[A line about sub-session #\d+ may not have reached you: )`
 	briefPrefix           = "Watchtower workbench #"
 	interruptStart        = "[Request interrupted"
 	// askAnswerPattern is the ask answer line (asks.DeliveryLine).

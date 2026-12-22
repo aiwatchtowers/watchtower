@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -91,6 +92,11 @@ type Options struct {
 	// submitWrite replaces the write of a delivery's Return (tests only: a
 	// PTY that refuses it after the paste went in).
 	submitWrite func() error
+	// after is the timer of a delivery's waits: time.After, or a test's.
+	after func(time.Duration) <-chan time.Time
+	// newRoute makes a run's own channel for its agent's route kind: routeFor,
+	// or a test's.
+	newRoute func(kind string, address func() (RegisterRouteMsg, bool), runDone <-chan struct{}) lineRoute
 	// CodexWatch opens the store of a codex launch's database for its
 	// rollout watch (spec 2026-11-05 §3.5); nil = the host watches nothing.
 	// Its error is logged, so it must carry no path (FILES-01).
@@ -133,6 +139,12 @@ func NewServer(opts Options) *Server {
 	if opts.settle == nil {
 		opts.settle = time.Sleep
 	}
+	if opts.after == nil {
+		opts.after = time.After
+	}
+	if opts.newRoute == nil {
+		opts.newRoute = routeFor
+	}
 	if opts.codexWatchEvery <= 0 {
 		opts.codexWatchEvery = CodexWatchEvery
 	}
@@ -163,8 +175,13 @@ func Listen(socketPath string) (net.Listener, error) {
 // Serve accepts clients on l until ctx ends or the idle exit fires. It closes
 // l and every client connection on return; hosted sessions are left running.
 func (s *Server) Serve(ctx context.Context, l net.Listener) error {
+	socket := l.Addr().String()
+	// A run calls back from its own folder.
+	if abs, err := filepath.Abs(socket); err == nil {
+		socket = abs
+	}
 	s.mu.Lock()
-	s.socket = l.Addr().String()
+	s.socket = socket
 	s.mu.Unlock()
 	acceptErr := make(chan error, 1)
 	go func() {
@@ -388,7 +405,7 @@ func (s *Server) hello(c *conn) bool {
 		_ = WriteFrame(c.nc, Error, encode(ErrorMsg{Message: msg}))
 		return false
 	}
-	ok := HelloMsg{Version: ProtocolVersion, Pid: os.Getpid(), Features: []string{FeaturePromptState, FeatureRowGuard}}
+	ok := HelloMsg{Version: ProtocolVersion, Pid: os.Getpid(), Features: []string{FeaturePromptState, FeatureRowGuard, FeatureNativeLine}}
 	return WriteFrame(c.nc, HelloOK, encode(ok)) == nil
 }
 
@@ -436,6 +453,9 @@ func (s *Server) launch(c *conn, bound *session, p []byte) *session {
 		return nil
 	}
 	sess.watched = store != nil
+	if kind := sessionagent.CapsOf(req.Agent).NativeRoute; sess.native.token != "" && kind != "" {
+		sess.native.route = s.opts.newRoute(kind, sess.routeAddress, sess.native.runDone)
+	}
 	if s.opts.stopTimer != nil {
 		sess.afterFunc = s.opts.stopTimer
 	}

@@ -522,6 +522,16 @@ func (db *DB) MarkOwnerAskDelivered(workbenchID, id int64) (bool, error) {
 	return n == 1, nil
 }
 
+// MarkAskLineUnknown records that ask id's answer line went to its session
+// natively and the session never confirmed it (it may have arrived). Only an
+// ask still 'answered' is marked; nothing clears the mark (00252).
+func (db *DB) MarkAskLineUnknown(id int64) error {
+	if _, err := db.Exec(`UPDATE owner_asks SET line_unknown = 1 WHERE id = ? AND status = 'answered'`, id); err != nil {
+		return fmt.Errorf("marking ask %d line unknown: %w", id, err)
+	}
+	return nil
+}
+
 // AnsweredAsksForBrief returns workbench workbenchID's answered asks for the
 // brief of session sessionID (0 = no session): those of that session, of no
 // session or of a session row that is gone, oldest answer first; others counts

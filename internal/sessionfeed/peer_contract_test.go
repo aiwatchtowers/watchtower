@@ -3,6 +3,9 @@ package sessionfeed_test
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -75,5 +78,54 @@ func TestDeliveryLinesMatchTheDeliverer(t *testing.T) {
 	for i, e := range res.Entries {
 		assert.Equal(t, sessionfeed.KindWatchtower, e.Kind, lines[i])
 		assert.Equal(t, sessionfeed.ViaDelivery, e.Via, lines[i])
+	}
+}
+
+// The lines #3436 added, as internal/sessionmsg writes them, are Watchtower's
+// words (SDEC-01): the feed shows them as delivery notes, and record_decision
+// never takes one as an owner quote, alone or pasted after the owner's draft.
+func TestNativeDeliveryNoticesAreWatchtower(t *testing.T) {
+	lines := []string{
+		sessionmsg.ParentNoticeLine(9),
+		sessionmsg.UnconfirmedLine(5),
+	}
+	const draft = "keep the old schema everywhere "
+	var in strings.Builder
+	n := 0
+	rec := func(text string) {
+		content, err := json.Marshal(text)
+		require.NoError(t, err)
+		n++
+		in.WriteString(`{"type":"user","uuid":"u` + strconv.Itoa(n) + `","message":{"role":"user","content":` + string(content) + "}}\n")
+	}
+	for _, l := range lines {
+		rec(l)
+	}
+	res, err := sessionfeed.Parse(strings.NewReader(in.String()), 0, "c")
+	require.NoError(t, err)
+	require.Len(t, res.Entries, len(lines))
+	for i, e := range res.Entries {
+		assert.Equal(t, sessionfeed.KindWatchtower, e.Kind, lines[i])
+		assert.Equal(t, sessionfeed.ViaDelivery, e.Via, lines[i])
+	}
+
+	rec("start here please")
+	for _, l := range lines {
+		rec(draft + l)
+	}
+	path := filepath.Join(t.TempDir(), "c.jsonl")
+	require.NoError(t, os.WriteFile(path, []byte(in.String()), 0o600))
+	turns, missing, err := sessionfeed.OwnerTurns([]sessionfeed.Conversation{{AgentSessionID: "c", Path: path}})
+	require.NoError(t, err)
+	assert.Empty(t, missing)
+	var quotable []string
+	for _, turn := range turns {
+		if turn.Evidence != "" {
+			quotable = append(quotable, turn.Evidence)
+		}
+	}
+	assert.Equal(t, []string{"start here please"}, quotable)
+	for _, quote := range []string{"read its state with list_sessions", "keep the old schema everywhere", "the session did not confirm it"} {
+		assert.ErrorIs(t, sessionfeed.MatchOwnerQuote(quote, quotable), sessionfeed.ErrQuoteNotFound, quote)
 	}
 }

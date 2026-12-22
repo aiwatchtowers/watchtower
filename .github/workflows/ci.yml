@@ -253,9 +253,19 @@ jobs:
     needs: gate
     if: needs.gate.outputs.run == 'true' && needs.gate.outputs.go == 'true'
     runs-on: ${{ fromJSON(needs.gate.outputs.linux) }}
+    # A hang must fail the job, not run to GitHub's 6 h default.
+    timeout-minutes: 40
     env:
       # No -trimpath for golangci-lint: cgo files cached by another checkout keep //line paths into it (#2403).
       GOFLAGS: -trimpath=false
+      # Less garbage collection within a memory limit, as in scripts/lint-go.sh.
+      GOGC: 400
+      GOMEMLIMIT: 6GiB
+      # On the Mac the lint runs beside the three go-test shards and the
+      # owner's own work, so it gets a shard's 4 cores (see go-test), not
+      # all 16. This caps the go commands it starts; --concurrency below
+      # caps the linters. Empty in the cloud, where the runtime ignores it.
+      GOMAXPROCS: ${{ contains(needs.gate.outputs.linux, 'self-hosted') && '4' || '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -285,15 +295,15 @@ jobs:
         uses: golangci/golangci-lint-action@v7
         with:
           version: "v2.11.4"
-          # 10m on GitHub: a hosted full lint takes 4.5–6 min (5m timed out
-          # with 0 issues, #2584). 20m on the Mac: its cores are shared with
-          # the other jobs and the owner's own work, and it starts with a
-          # fresh GOCACHE, so 10m ended with "0 issues." and then "Timeout
-          # exceeded" (2026-12-20) — a slow lint is not a broken one. The
-          # job has no timeout-minutes of its own. The Mac's general runners share the ci user's
-          # lint lock, so a second lint there would fail at once ("parallel
-          # golangci-lint is running").
-          args: --timeout=${{ runner.environment == 'self-hosted' && '20m --allow-parallel-runners' || '10m' }}
+          # A slow lint is not a broken one. A hosted runner's full lint
+          # takes 4.5–6 min (5m timed out with 0 issues, #2584), so 10m.
+          # The Mac's cores are shared with the other jobs and the owner's
+          # own work: on 4 cores a cold lint took 7 min at a load of 20–60,
+          # and beside a full CI run 10m kept timing out with 0 issues even
+          # uncapped (#3433), so 25m there. The Mac's general runners share
+          # the ci user's lint lock, so a second lint there would fail at
+          # once ("parallel golangci-lint is running").
+          args: ${{ runner.environment == 'self-hosted' && '--timeout=25m --allow-parallel-runners --concurrency=4' || '--timeout=10m' }}
           # The Mac keeps golangci-lint's own cache in the ci user's home.
           skip-cache: ${{ runner.environment == 'self-hosted' }}
 
@@ -397,10 +407,10 @@ jobs:
     # pass runs in go-test-race.
     timeout-minutes: 60
     # On the Mac the three shards share its 16 cores, so 4 each instead of
-    # the unsharded job's 8. GOMAXPROCS is per process: shard 1 runs cmd's 4
-    # slices (serial tests, about a core each) and a db slice; shards 2 and 3
-    # run up to 4 test binaries at once (go test's -p follows GOMAXPROCS)
-    # and a db slice — about 5 busy cores a shard. All three at 8 beside
+    # the unsharded job's 8. GOMAXPROCS is per process: shard 1 runs cmd's 6
+    # slices (serial tests, about a core each) and a db slice, about 7 busy
+    # cores; shards 2 and 3 run up to 4 test binaries at once (go test's -p
+    # follows GOMAXPROCS) and a db slice, about 5. All three at 8 beside
     # other work pushed the load past 200 in a local trial (2026-11-19) and
     # git- and hook-timing tests failed. Empty in the cloud, where the
     # runtime ignores it.

@@ -32,7 +32,7 @@ func (st *stubSession) childToken() string {
 	return string(m[1])
 }
 
-func claudeRoute(token, suffix string) RegisterRouteMsg {
+func claudeAddress(token, suffix string) RegisterRouteMsg {
 	return RegisterRouteMsg{
 		RunToken: token, Kind: sessionagent.RouteClaudeSocket, Socket: "/tmp/acme/" + suffix + ".sock",
 		Secret: "secret-" + suffix, Conversation: "conversation-" + suffix, Transcript: "/tmp/acme/" + suffix + ".jsonl",
@@ -105,7 +105,7 @@ func TestLaunchGivesAShellNoOwnToken(t *testing.T) {
 func TestRegisterRouteFindsTheRunByToken(t *testing.T) {
 	st := newStub(t, Options{}, "claude", tokenStub)
 	other := launchStub(t, st.srv, st.path, 2, "claude", tokenStub)
-	want := claudeRoute(st.childToken(), "a")
+	want := claudeAddress(st.childToken(), "a")
 	if err := st.hub().RegisterRoute(ctxT(t), want); err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestRegisterRouteFindsACodexRun(t *testing.T) {
 
 func TestRegisterRouteRefusesAnOldToken(t *testing.T) {
 	st := newStub(t, Options{}, "claude", tokenStub)
-	old := claudeRoute(st.childToken(), "a")
+	old := claudeAddress(st.childToken(), "a")
 	cl := st.hub()
 	if err := cl.RegisterRoute(ctxT(t), old); err != nil {
 		t.Fatal(err)
@@ -152,7 +152,7 @@ func TestRegisterRouteReplacesTheAddress(t *testing.T) {
 	st := newStub(t, Options{}, "claude", tokenStub)
 	cl, token := st.hub(), st.childToken()
 	for _, suffix := range []string{"a", "b"} {
-		m := claudeRoute(token, suffix)
+		m := claudeAddress(token, suffix)
 		m.Socket = "/tmp/acme/run.sock" // the process, and so its socket, is the same
 		if err := cl.RegisterRoute(ctxT(t), m); err != nil {
 			t.Fatal(err)
@@ -166,11 +166,11 @@ func TestRegisterRouteReplacesTheAddress(t *testing.T) {
 func TestRegisterRouteRefusesASecondSocket(t *testing.T) {
 	st := newStub(t, Options{}, "claude", tokenStub)
 	cl, token := st.hub(), st.childToken()
-	first := claudeRoute(token, "a")
+	first := claudeAddress(token, "a")
 	if err := cl.RegisterRoute(ctxT(t), first); err != nil {
 		t.Fatal(err)
 	}
-	wantRefused(t, cl.RegisterRoute(ctxT(t), claudeRoute(token, "b")), ErrorBadRoute)
+	wantRefused(t, cl.RegisterRoute(ctxT(t), claudeAddress(token, "b")), ErrorBadRoute)
 	wantAddress(t, st.sess, first)
 }
 
@@ -179,7 +179,7 @@ func TestRegisterRouteRefusesASecondSocket(t *testing.T) {
 func TestRegisterRouteRefusesABadRoute(t *testing.T) {
 	st := newStub(t, Options{}, "claude", tokenStub)
 	cl := st.hub()
-	good := claudeRoute(st.childToken(), "a")
+	good := claudeAddress(st.childToken(), "a")
 	if err := cl.RegisterRoute(ctxT(t), good); err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestRegisterRouteRefusesABadRoute(t *testing.T) {
 // An empty token names no run, a shell's (which has none) least of all.
 func TestRegisterRouteRefusesAnEmptyToken(t *testing.T) {
 	st := newStub(t, Options{}, "", tokenStub)
-	wantRefused(t, st.hub().RegisterRoute(ctxT(t), claudeRoute("", "a")), ErrorUnknownRun)
+	wantRefused(t, st.hub().RegisterRoute(ctxT(t), claudeAddress("", "a")), ErrorUnknownRun)
 	wantNoAddress(t, st.sess)
 }
 
@@ -217,7 +217,7 @@ func TestRegisterRouteRefusesAnEmptyToken(t *testing.T) {
 // the middle of the exchange: the registration fails, nothing is stored.
 func TestRegisterRouteHostGone(t *testing.T) {
 	st := newStub(t, Options{}, "claude", tokenStub)
-	m := claudeRoute(st.childToken(), "a")
+	m := claudeAddress(st.childToken(), "a")
 	restarted, err := Dial(ctxT(t), startServer(t, Options{}))
 	if err != nil {
 		t.Fatal(err)
@@ -242,7 +242,7 @@ func TestRegisterRouteNeverLeaksSecrets(t *testing.T) {
 	token := st.childToken()
 	cl := st.hub()
 
-	good := claudeRoute(token, "a")
+	good := claudeAddress(token, "a")
 	good.Secret = markSecret
 	if err := cl.RegisterRoute(ctxT(t), good); err != nil {
 		t.Fatal(err)
@@ -304,7 +304,7 @@ func TestLaunchNamesTheRunsOwnHost(t *testing.T) {
 // P2: a peer at the host's path may answer with what it was sent; the error
 // is one of the fixed codes whatever it says.
 func TestRegisterRouteErrorHoldsNothingOfTheAnswer(t *testing.T) {
-	m := claudeRoute(markToken, "a")
+	m := claudeAddress(markToken, "a")
 	m.Secret = markSecret
 	for code, want := range map[string]string{
 		ErrorUnknownRun: ErrorUnknownRun, ErrorBadRoute: ErrorBadRoute,

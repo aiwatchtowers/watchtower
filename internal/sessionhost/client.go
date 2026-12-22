@@ -20,6 +20,18 @@ var ErrHostV1 = errors.New("sessionhost: a v1 host is running")
 // HelloOK's features (an adopted older host); nothing was sent.
 var ErrFeatureMissing = errors.New("sessionhost: the host does not serve this request")
 
+// ErrDeliverNotWritten is a Deliver that ended before a byte of its request
+// went out (its context done first, or the write failed with nothing
+// written): the host never saw the line and a retry may send it (#3436). A
+// partial write is not it, nor a request too large to send (ErrDeliverTooLarge).
+var ErrDeliverNotWritten = errors.New("sessionhost: the delivery was not written")
+
+// ErrDeliverTooLarge is a Deliver refused before any I/O because its request
+// does not fit one frame: nothing went out and no retry can send it. It
+// wraps ErrFrameTooLarge. An oversized reply read after the request went out
+// is ErrFrameTooLarge without it: the host may have taken the line (#3436).
+var ErrDeliverTooLarge = fmt.Errorf("sessionhost: the delivery is too large to send: %w", ErrFrameTooLarge)
+
 // HostError is an Error frame the host answered a request with.
 type HostError struct {
 	Message string
@@ -105,6 +117,9 @@ func (c *Client) Pid() int { return c.pid }
 // (FeaturePromptState); none from an older host.
 func (c *Client) Features() []string { return slices.Clone(c.features) }
 
+// Supports reports whether the host named feature in its HelloOK.
+func (c *Client) Supports(feature string) bool { return slices.Contains(c.features, feature) }
+
 // PromptState reads whether the prompt of a session's run holds text not
 // submitted; the host writes nothing to the PTY. A host whose HelloOK did
 // not name FeaturePromptState is never asked (it would skip the frame and
@@ -112,7 +127,7 @@ func (c *Client) Features() []string { return slices.Clone(c.features) }
 // carries the deadline (PromptStateTimeout); any failure leaves Known false,
 // which is never an empty prompt.
 func (c *Client) PromptState(ctx context.Context, m PromptStateMsg) (PromptStateReplyMsg, error) {
-	if !slices.Contains(c.features, FeaturePromptState) {
+	if !c.Supports(FeaturePromptState) {
 		return PromptStateReplyMsg{}, ErrFeatureMissing
 	}
 	_, p, err := c.roundTrip(ctx, PromptStateReq, encode(m), PromptStateReply)
