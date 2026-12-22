@@ -34,6 +34,12 @@ final class BrowserCommands: BrowserCommandHandler {
     var waitedInVain: () -> Void = {}
     /// Where a sign-in starts (a seam for tests, which have no https).
     var signinAddress: (String) -> URL? = { URL(string: "https://\($0)/") }
+    /// The owner is asked before a script of the agent's runs; the panel shows
+    /// `instance.question` (a seam for tests, whose fixture answers Run once).
+    var asked: (BrowserQuestion) -> Void = { _ in }
+    /// A test's hook: the last moment before the script of an `eval` is sent to the
+    /// page, once for each try.
+    var beforeScript: @MainActor () async -> Void = {}
     /// How long a command may take. The CLI waits 5 s longer.
     var budget: (String) -> Duration = { $0 == BrowserWire.Command.open ? .seconds(30) : .seconds(15) }
     /// Keeps the app out of App Nap until the answer is called (a seam for tests).
@@ -57,8 +63,9 @@ final class BrowserCommands: BrowserCommandHandler {
     typealias Fields = [String: BrowserWire.JSON]
 
     func handle(_ req: BrowserWire.Request, on instance: BrowserInstance) async -> BrowserWire.Response {
+        let script = ScriptStart()
         do {
-            guard let op = try operation(req) else { throw Failure(.badArgs, "unknown command \(req.cmd)") }
+            guard let work = try operation(req, script) else { throw Failure(.badArgs, "unknown command \(req.cmd)") }
             guard BrowserScripts.areThere else { throw BrowserScripts.missing }
             let grantID = try grant(of: instance).id
             try checkOpen(req, on: instance)
@@ -66,6 +73,11 @@ final class BrowserCommands: BrowserCommandHandler {
             if let boundary = instance.boundary as? BrowserBoundary {
                 // At once, not after those that wait.
                 try BrowserRun(instance, boundary, until: .now, duringSignin: duringSignin).checkSignin()
+            }
+            // An eval asks the owner first, outside the queue; then it takes its place there.
+            if req.cmd == Command.eval {
+                let question = try await ask(req, on: instance, grantID: grantID)
+                script.approved = { [self] run in try checkApproved(question, run) }
             }
             let turn: Turn = { [self] deadline, mayRun in
                 try await instance.enqueue(until: deadline) { [self] in
@@ -75,7 +87,7 @@ final class BrowserCommands: BrowserCommandHandler {
                     // Not before: one may wait a minute for the owner's wheel.
                     let rest = stayAwake()
                     defer { rest() }
-                    return try await run(req, op, on: instance, until: deadline, duringSignin: duringSignin)
+                    return try await run(req, work, on: instance, until: deadline, duringSignin: duringSignin)
                 }
             }
             if [Command.open, Command.act, Command.loginOpen].contains(req.cmd) {
@@ -85,8 +97,19 @@ final class BrowserCommands: BrowserCommandHandler {
             guard let response = try await turn(.now + budget(req.cmd), { true }) else { throw BrowserRun.late }
             return response
         } catch {
-            return .failure(req.id, Self.plain(error))
+            let failure = Self.plain(error)
+            // A script that never began surely did nothing.
+            guard req.cmd == Command.eval, !script.hasBegun else { return .failure(req.id, failure) }
+            return .failure(req.id, Failure(failure.code, failure.message, notRun: true))
         }
+    }
+
+    /// Whether the script of an `eval` was sent to the page, and what the owner's
+    /// Run once holds it to.
+    private final class ScriptStart {
+        var hasBegun = false
+        /// Throws when the page or the wheel is no longer the one the owner allowed.
+        var approved: (BrowserRun) throws -> Void = { _ in }
     }
 
     typealias Turn = @MainActor (ContinuousClock.Instant, @escaping @MainActor () async -> Bool) async throws -> BrowserWire.Response?
@@ -200,7 +223,7 @@ final class BrowserCommands: BrowserCommandHandler {
 
     typealias Operation = @MainActor (BrowserRun, LiveGrant) async throws -> Answer
 
-    private func operation(_ req: BrowserWire.Request) throws -> Operation? {
+    private func operation(_ req: BrowserWire.Request, _ script: ScriptStart) throws -> Operation? {
         switch req.cmd {
         case Command.open:
             let args: OpenArguments = try arguments(req, "open takes url")
@@ -217,7 +240,7 @@ final class BrowserCommands: BrowserCommandHandler {
             return { run, _ in try await self.act(args, run) }
         case Command.eval:
             let args: EvalArguments = try arguments(req, "eval takes js")
-            return { run, _ in try await self.eval(args.js, run) }
+            return { run, _ in try await self.eval(args.js, run, script) }
         case Command.screenshot:
             return { try await self.screenshot($0, $1) }
         case Command.loginOpen:
@@ -873,9 +896,47 @@ final class BrowserCommands: BrowserCommandHandler {
 
     /// The value of an expression, or of what a function body returns. It comes
     /// back as JSON made in the page, where a value that has none throws.
-    private func eval(_ js: String, _ run: BrowserRun) async throws -> Answer {
+    /// Asks the owner about the script of `req` (spec §6) and returns the question
+    /// once the answer is Run once. What needs no question is refused at once: a page
+    /// that is not the agent's, the owner's wheel, a script too long to read, another
+    /// question that is open.
+    private func ask(_ req: BrowserWire.Request, on instance: BrowserInstance, grantID: Int64) async throws -> BrowserQuestion {
+        let args: EvalArguments = try arguments(req, "eval takes js")
+        guard let boundary = instance.boundary as? BrowserBoundary else { throw Failure(.failed, "the browser has no boundary") }
+        try checkPage(BrowserRun(instance, boundary, until: .now + budget(req.cmd), duringSignin: .never))
+        guard instance.wheel.isFree else { throw Self.wheelRefusal(instance) }
+        guard args.js.unicodeScalars.count <= BrowserQuestion.scriptLimit else {
+            throw Failure(.badArgs, "the script is too long for the owner to read; the limit is 10,000 characters")
+        }
+        guard instance.question == nil else { throw Failure(.failed, "another script is waiting for the owner") }
+        let question = instance.ask(args.js, host: boundary.shown?.host(percentEncoded: true) ?? "", grantID: grantID)
+        asked(question)
+        switch await question.answer() {
+        case .runOnce: return question
+        case .doNotRun: throw Failure(.failed, "the owner did not allow this script")
+        case let .withdrawn(why): throw instance.closed ?? why
+        }
+    }
+
+    /// The script runs only on the host it was asked about, and only while the agent
+    /// has the wheel: checked right before each send, after the last wait. The grant
+    /// is checked with every command's.
+    private func checkApproved(_ question: BrowserQuestion, _ run: BrowserRun) throws {
+        guard run.boundary.shown?.host(percentEncoded: true)?.lowercased() == question.host.lowercased() else {
+            throw BrowserInstance.pageChanged
+        }
+        guard run.instance.wheel.holder == .agent else {
+            throw Failure(.ownerWheel, "the owner is using the browser, try again later", notRun: true)
+        }
+    }
+
+    private func eval(_ js: String, _ run: BrowserRun, _ script: ScriptStart) async throws -> Answer {
         try await page(run)
+        await beforeScript()
+        try script.approved(run)
         // What it leaves behind in the document may move the page later.
+        let ranBefore = run.boundary.scriptRan
+        script.hasBegun = true
         run.beginScript()
         let trimmed = js.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ";")))
         let value: Any?
@@ -884,6 +945,14 @@ final class BrowserCommands: BrowserCommandHandler {
         } catch let error as WKError where Self.message(error)?.hasPrefix("SyntaxError") ?? false {
             // Every error of the script itself is caught inside, so it did not parse,
             // and nothing of it ran. WebKit has other exceptions, after which it did.
+            // Its mark goes; the body is marked only once it is sent. The page may have
+            // changed since, so the owner's Run once is checked again.
+            run.scriptDidNotRun(ranBefore: ranBefore)
+            script.hasBegun = false
+            await beforeScript()
+            try script.approved(run)
+            script.hasBegun = true
+            run.beginScript()
             do {
                 value = try await run.script(Self.evalBody("{\n\(js)\n}"))
             } catch let error as WKError where error.code == .javaScriptExceptionOccurred {

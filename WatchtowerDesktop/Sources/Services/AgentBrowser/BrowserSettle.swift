@@ -44,6 +44,13 @@ final class BrowserRun {
     /// A script of the agent's is about to run in the page. Over with the command.
     func beginScript() { script = boundary.scriptBegins() }
 
+    /// The script begun did not parse: nothing of it ran. The page keeps the mark
+    /// it had before, `ranBefore`.
+    func scriptDidNotRun(ranBefore: Bool) {
+        if let script { boundary.scriptDidNotRun(script, ranBefore: ranBefore) }
+        script = nil
+    }
+
     func endScript() {
         if let script { boundary.scriptEnds(script) }
         script = nil

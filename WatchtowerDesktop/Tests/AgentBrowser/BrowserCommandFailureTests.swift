@@ -170,10 +170,13 @@ final class BrowserCommandFailureTests: XCTestCase {
         }
         // On a page of the grant the owner's wheel does not keep the agent from looking.
         browser.instance.wheel.takeOver()
-        for (cmd, args) in [("read", [:]), ("eval", ["js": "1"]), ("screenshot", [:])] as [(String, [String: Any])] {
+        for (cmd, args) in [("read", [:]), ("screenshot", [:])] as [(String, [String: Any])] {
             let answer = try await browser.command(cmd, args)
             XCTAssertNil(answer.error, cmd)
         }
+        // A script runs only with the agent's wheel: eval is refused at once, before any question.
+        let answer = try await browser.command("eval", ["js": "1"])
+        XCTAssertEqual(answer.error?.code, .ownerWheel, "eval")
     }
 
     func testBrowserStoppedDuringACommand() async throws {

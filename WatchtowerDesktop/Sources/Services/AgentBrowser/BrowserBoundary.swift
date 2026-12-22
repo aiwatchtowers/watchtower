@@ -143,6 +143,14 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         return scripts.pages
     }
 
+    /// A script given to `scriptBegins` did not run after all. On a page that was
+    /// ended meanwhile the mark is the new page's and stays.
+    func scriptDidNotRun(_ pages: Int, ranBefore: Bool) {
+        guard pages == scripts.pages else { return }
+        scripts.running -= 1
+        scriptRan = ranBefore || scripts.running > 0
+    }
+
     func scriptEnds(_ pages: Int) {
         // Those of a page that was ended are gone with it.
         guard pages == scripts.pages else { return }

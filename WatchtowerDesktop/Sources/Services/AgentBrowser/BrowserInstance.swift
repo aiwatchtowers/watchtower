@@ -96,6 +96,8 @@ final class BrowserInstance {
     }
     /// Who uses the browser.
     let wheel: BrowserWheel
+    /// The owner's question about a script of the agent's; nil while none is open.
+    private(set) var question: BrowserQuestion?
     /// What the panel shows of the page.
     let facts = BrowserPageFacts()
     /// Where the page is; nil leaves it without a window.
@@ -133,6 +135,8 @@ final class BrowserInstance {
     static let dialogTextLimit = 1000
 
     private let clock: () -> Date
+    /// Counts the owner's time at the wheel and to answer a question.
+    private let wheelClock: any Clock<Duration>
     private let makeDataStore: () -> WKWebsiteDataStore
     @ObservationIgnored private let navigation = BrowserInstanceNavigation()
     @ObservationIgnored private var lastCrash: Date?
@@ -151,6 +155,7 @@ final class BrowserInstance {
         self.key = key
         self.clock = clock
         self.makeDataStore = makeDataStore
+        self.wheelClock = wheelClock
         wheel = BrowserWheel(clock: wheelClock)
         let view = Self.view(makeDataStore(), navigation)
         webView = view
@@ -281,6 +286,42 @@ final class BrowserInstance {
     func ended(_ end: End) {
         popup?.close()
         if end == .ownersTurnOver { (boundary as? BrowserBoundary)?.wheelReturned() }
+        if let why = Self.questionEnd(end) { withdrawQuestion(why) }
+    }
+
+    // MARK: - The question about a script
+
+    /// Opens the owner's question about `script`, shown on `host` under grant
+    /// `grantID`. The caller made sure none is open.
+    func ask(_ script: String, host: String, grantID: Int64) -> BrowserQuestion {
+        let question = BrowserQuestion(script: script, host: host, grantID: grantID, clock: wheelClock) { [weak self] in
+            if self?.question === $0 { self?.question = nil }
+        }
+        self.question = question
+        return question
+    }
+
+    /// Takes the open question back unanswered.
+    func withdrawQuestion(_ why: BrowserWire.Failure) {
+        question?.give(.withdrawn(why))
+    }
+
+    static let pageChanged = BrowserWire.Failure(.failed, "the page changed while the owner was asked", notRun: true)
+
+    /// Why an end takes the question back: the browser, the grant and a sign-in do;
+    /// the first crash (the same page comes back) and the owner's turn do not.
+    private static func questionEnd(_ end: End) -> BrowserWire.Failure? {
+        switch end {
+        // The caller is told why the browser closed.
+        case .closed: BrowserWire.Failure(.closed, "the browser was closed", notRun: true)
+        case .newGrant:
+            BrowserWire.Failure(
+                .noGrant, "the owner's new grant set the browser up anew before this command ran, so it did nothing; run it again",
+                notRun: true
+            )
+        case .signinOpened: BrowserRun.signingIn
+        case .crash, .ownersTurnOver: nil
+        }
     }
 
     // MARK: - Dialogs
@@ -405,6 +446,10 @@ final class BrowserInstance {
         if let url, isAllowed(url) { lastAllowedURL = url }
         facts.didShow()
         wheel.pageChanged()
+        // Another host: the owner was asked about a script for the one before.
+        if let question, url?.host(percentEncoded: true)?.lowercased() != question.host.lowercased() {
+            withdrawQuestion(Self.pageChanged)
+        }
     }
 
     private func isAllowed(_ url: URL) -> Bool {

@@ -722,8 +722,10 @@ func (c *call) eval(ctx context.Context, g db.BrowserGrant) (Result, error) {
 		JS string `json:"js"`
 	}{c.args.JS}, &out)
 	var we *browserwire.Error
-	if errors.As(err, &we) && we.Code == browserwire.CodeFailed {
-		// What the script threw: the page's words.
+	if errors.As(err, &we) && we.Code == browserwire.CodeFailed && !we.NotRun {
+		// What the script threw: the page's words. A refusal before it ran
+		// (the owner said no, another question, another page) is the
+		// Desktop's own text and stays as it is.
 		return Result{}, we.WithMessage(wrapPage(newNonce(), head(we.Message)))
 	}
 	if err != nil {

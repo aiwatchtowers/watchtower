@@ -56,7 +56,11 @@ final class BrowserWorkspace {
         // No window of a test goes to the owner's screen.
         parts.placement = nil
         change(&parts)
-        return BrowserHost(dbPath: dbPath, store: store, clock: { [weak self] in self?.now ?? Date() }, parts: parts)
+        let host = BrowserHost(dbPath: dbPath, store: store, clock: { [weak self] in self?.now ?? Date() }, parts: parts)
+        // The owner says Run once to every script, as the tests before the question
+        // expect; `BrowserQuestionTests` answer themselves.
+        host.commands.asked = { $0.give(.runOnce) }
+        return host
     }
 
     func chat(type: String? = nil, context: String? = nil) throws -> Int64 {
