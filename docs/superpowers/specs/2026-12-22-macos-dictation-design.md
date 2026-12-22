@@ -69,7 +69,7 @@ the plan. All are this spec's proposals:
   either, it hides until the text is clear of it. The alternative is a mic on top of the text, which S2 forbids.
 - C4 — In a one-line field lower than the mic, the mic shrinks (16 to 26 pt) and is centred.
 - C5 — Quick Capture's button is "Discard", as in the approved mockup. Esc closes only an empty window: people press Esc
-  to end macOS dictation, and it must not drop their text.
+  to end macOS dictation, and it must not drop their text. The window's close button drops the text without a question, as today.
 - C6 — The microphone permission text no longer mentions dictation. It promised local transcription, which is not true
   for macOS dictation, and the app no longer records for it.
 - C7 — A `dictation.clean` prompt row stays in an installed database, with the owner's edits, but the prompt list does

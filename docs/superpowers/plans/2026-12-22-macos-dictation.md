@@ -322,7 +322,7 @@ func testAQueuedCreateShowsTheHubLine()          // savedIdeaID == 0
 
 - [ ] **Step 2: Run** `make test-swift FILTER='QuickCaptureViewModelTests|QuickCaptureTowerTests'`. Expected: does not compile.
 - [ ] **Step 3: Implement the model.** The request key stays `"quick-capture|\(title)|\(text)"`. `QuickCaptureState.derive`, `saveRaw`, pause, resume and the cleaned result go.
-- [ ] **Step 4: Implement the view:** a focused `TextEditor`, Save (⌘↩) and Discard. Discard is the only button that drops text. Esc closes the window only while `closesOnEscape`; otherwise it does nothing, because people press Esc to end macOS dictation; scene id `quick-capture`, width 360, title "New Voice Idea", the close after 2 s and "Open Ideas" stay. The view calls `editorIsTarget()` when `dictationMic.target?.view.window` is its own window. `endEditing` is `window.makeFirstResponder(nil)`. ⌃⌥D and the tray item do not change.
+- [ ] **Step 4: Implement the view:** a focused `TextEditor`, Save (⌘↩) and Discard. Discard and the window's own close button drop the text, without a question, as today. Esc closes the window only while `closesOnEscape`; otherwise it does nothing, because people press Esc to end macOS dictation; scene id `quick-capture`, width 360, title "New Voice Idea", the close after 2 s and "Open Ideas" stay. The view calls `editorIsTarget()` when `dictationMic.target?.view.window` is its own window. `endEditing` is `window.makeFirstResponder(nil)`. ⌃⌥D and the tray item do not change.
 - [ ] **Step 5: Run** the filter. Expected: PASS. Then `make lint-swift`.
 - [ ] **Step 6: Commit** `feat(desktop): Quick Capture takes text from macOS dictation (#3483)`.
 
