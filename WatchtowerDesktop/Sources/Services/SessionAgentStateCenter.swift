@@ -43,6 +43,9 @@ final class SessionAgentStateCenter {
     /// Card and banner state, including what the hosted Codex terminal displays.
     /// Input continues to hold on either a hook approval or a visible dialog.
     private(set) var displayStatuses: [Int64: SessionAgentStatus] = [:]
+    /// A read has been applied: a session with no status since is not an agent's turn (#3459). False until then, and
+    /// while every read failed.
+    private(set) var hasRead = false
     @ObservationIgnored private var codexScreens: [SessionHostSessionInfo] = []
     @ObservationIgnored private var screensRead = 0
 
@@ -206,6 +209,7 @@ final class SessionAgentStateCenter {
             guard token > readApplied else { return true }
             readApplied = token
             rows = next
+            if !hasRead { hasRead = true }
             applyScreens(screens, token: token)
         } catch {
             guard token > readApplied else { return false }

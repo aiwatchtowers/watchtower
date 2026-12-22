@@ -150,6 +150,12 @@ final class SessionChatViewTests: XCTestCase {
         XCTAssertFalse(feed.context().isTurnRunning, "no Thinking… for a turn nobody knows of")
     }
 
+    /// Unknown only before the first read of the states: after it a session with no status has no turn (#3459).
+    func testATurnIsKnownOnceTheStatesWereRead() {
+        XCTAssertFalse(SessionChatView.isTurnKnown(status: nil, statesRead: false))
+        XCTAssertTrue(SessionChatView.isTurnKnown(status: nil, statesRead: true))
+    }
+
     func testEventRowCollapsedByDefault() throws {
         let entry = event()
         let blocks = MarkdownDocument.parse(entry.text)

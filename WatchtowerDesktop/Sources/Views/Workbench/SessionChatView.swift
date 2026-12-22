@@ -506,7 +506,7 @@ struct SessionChatView: View {
             workchatFeed.onAnswer = { text in Task { await workchat.sendLine(text) } }
         }
         workchatFeed.isWorking = working
-        workchatFeed.isTurnKnown = vm.sessionStatuses[sessionID] != nil
+        workchatFeed.isTurnKnown = Self.isTurnKnown(status: vm.sessionStatuses[sessionID], statesRead: vm.sessionStatesRead)
         workchatFeed.answerPending = !(workchat?.outgoing.isEmpty ?? true)
         workchatFeed.onOpenArtifact = { artifact = $0 }
         workchatFeed.transcriptDirs = store.transcriptDirs
@@ -784,6 +784,10 @@ struct SessionChatView: View {
     /// stalled batch: then ChatUI draws its "Load earlier messages" button,
     /// whose click starts the next batch.
     static func loadsEarlierAtTop(pagingStalled: Bool) -> Bool { !pagingStalled }
+
+    /// Whether the session's turn is known (#3459): it has a status, or the states were read and it has none (a session
+    /// with no agent state is no turn being written).
+    static func isTurnKnown(status: SessionAgentStatus?, statesRead: Bool) -> Bool { status != nil || statesRead }
 
     /// "No messages yet" only when nothing at all can be shown: a tail of
     /// subagent markers alone still has earlier messages to page in.
