@@ -56,6 +56,10 @@ type Request struct {
 	// in it is kept (process_running), as in a sweep. The daemon's
 	// automatic apply sets it (#2131): no owner action asked for it.
 	NoTerminate bool
+	// StopProcesses are the keys (procKey) of the holders the owner
+	// confirmed: an apply stops them before it cleans up (stopConfirmed).
+	// Only the command's --stop-process sets it; NoTerminate wins over it.
+	StopProcesses []string
 	// Automatic marks a session plan or apply no owner asked for — the
 	// Desktop's cleanup when a placed session's agent exits (workbench
 	// cleanup --automatic): it obeys the workbench's cleanup mode as the
@@ -147,6 +151,9 @@ type Request struct {
 	// (liveClear); a quiet session's automatic apply, right before each
 	// destructive step, for the session itself (quietStillStands).
 	liveNow func(ctx context.Context) ([]int64, error)
+	// stoppedLive are the ids stopConfirmed took out of LiveSessions: live
+	// again as soon as the session is no longer over (reopened).
+	stoppedLive []int64
 	// repoKey, when set, is the git common dir whose cleanup lock the
 	// caller holds (the repository pass): an evaluation whose folder now
 	// resolves to another repository fails (errRepositoryMoved).
@@ -543,7 +550,15 @@ func newBuilder(ctx context.Context, d Deps, r Request) (*builder, error) {
 		return nil, fmt.Errorf("%w: %s, not one of %s", errRepositoryMoved, b.repo.commonDir,
 			strings.Join(sc.locked, ", "))
 	}
-	return b, b.loadFacts(ctx)
+	if err := b.loadFacts(ctx); err != nil {
+		return b, err
+	}
+	for _, id := range r.stoppedLive {
+		if !sessionOver(b.activity[id]) {
+			b.live[id] = true
+		}
+	}
+	return b, nil
 }
 
 func clockNow(d Deps) time.Time {

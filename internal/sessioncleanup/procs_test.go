@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/creack/pty"
 
 	"watchtower/internal/sessionstart"
 )
@@ -308,6 +311,129 @@ func TestProj18_OnlyOrphansAreSignalled(t *testing.T) {
 	if !slices.Equal(killed, []int{501, 502}) {
 		t.Fatalf("signalled %v, want only the orphans", killed)
 	}
+}
+
+// TestTerminate_SignalOrder: the signals go out in order, a second one to a
+// process the first ended is no failure, and a pid that kill(2) reads as a
+// group is refused.
+func TestTerminate_SignalOrder(t *testing.T) {
+	p := Proc{PID: 501, PPID: 1, UID: os.Getuid(), Start: "Mon Oct 12 10:00:00 2026", Exe: "/bin/zsh"}
+	for name, tc := range map[string]struct {
+		fail error // the answer to the second signal
+		want error
+	}{"both": {}, "gone after the first": {fail: syscall.ESRCH}, "second refused": {syscall.EPERM, syscall.EPERM}} {
+		var sent []syscall.Signal
+		s := SystemProcs{run: psFor(map[int]Proc{501: p}), kill: func(_ int, sig syscall.Signal) error {
+			if sent = append(sent, sig); len(sent) == 2 {
+				return tc.fail
+			}
+			return nil
+		}}
+		if err := s.Terminate(p, syscall.SIGTERM, syscall.SIGHUP); !errors.Is(err, tc.want) {
+			t.Errorf("%s: Terminate = %v, want %v", name, err, tc.want)
+		}
+		if !slices.Equal(sent, []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP}) {
+			t.Errorf("%s: sent %v", name, sent)
+		}
+	}
+	for _, pid := range []int{-501, 0, 1} {
+		s := SystemProcs{run: psFor(map[int]Proc{pid: {PID: pid, UID: p.UID, Start: p.Start}}), kill: func(int, syscall.Signal) error {
+			t.Errorf("pid %d was signalled", pid)
+			return nil
+		}}
+		if err := s.Terminate(Proc{PID: pid, UID: p.UID, Start: p.Start}); err == nil {
+			t.Errorf("Terminate(%d) = nil, want an error", pid)
+		}
+	}
+}
+
+// scanned is the scan's own word on one real process.
+func scanned(t *testing.T, pid int) Proc {
+	t.Helper()
+	procs, err := SystemProcs{pids: []int{pid}}.Scan(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(procs, func(p Proc) bool { return p.PID == pid })
+	if i < 0 {
+		t.Fatalf("pid %d not in the scan", pid)
+	}
+	return procs[i]
+}
+
+// TestTerminate_EndsShells: an interactive zsh ignores SIGTERM and a nohup
+// script ignores SIGHUP; the two signals together end both. Each is started
+// here, in a group the cleanup kills, and every wait is for its output or
+// its exit.
+func TestTerminate_EndsShells(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("ps/lsof flags and paths are macOS's")
+	}
+	started := func(t *testing.T, cmd *exec.Cmd, start func() (io.Reader, error)) {
+		out, err := start()
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() { _ = cmd.Wait(); close(done) }()
+		t.Cleanup(func() {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			<-done
+		})
+		r := bufio.NewReader(out)
+		for {
+			line, err := r.ReadString('\n')
+			if err != nil {
+				t.Fatalf("the shell never said it was ready: %v", err)
+			}
+			if strings.TrimSpace(line) == "ready-7" {
+				break
+			}
+		}
+		// Read on, as a terminal does: zsh blocks on a tty nobody drains.
+		go func() { _, _ = io.Copy(io.Discard, r) }()
+		p := scanned(t, cmd.Process.Pid)
+		if got := stopSignals(p); len(got) != 2 {
+			t.Fatalf("%+v gets %v, want two signals", p, got)
+		}
+		if err := (SystemProcs{}).Terminate(p, stopSignals(p)...); err != nil {
+			t.Fatal(err)
+		}
+		<-done
+	}
+	t.Run("interactive zsh", func(t *testing.T) {
+		cmd := exec.Command("/bin/zsh", "-f", "-i")
+		cmd.Dir, cmd.Env = t.TempDir(), []string{"TERM=dumb", "PATH=/usr/bin:/bin"}
+		started(t, cmd, func() (io.Reader, error) {
+			tty, err := pty.Start(cmd) // its own session, so its own group
+			if err != nil {
+				return nil, err
+			}
+			t.Cleanup(func() { _ = tty.Close() })
+			_, err = tty.WriteString("echo ready-$((3+4))\n") // the echo of the typed line is not the answer
+			return tty, err
+		})
+	})
+	t.Run("nohup script", func(t *testing.T) {
+		script := filepath.Join(t.TempDir(), "serve.sh")
+		if err := os.WriteFile(script, []byte("#!/bin/sh\necho ready-7\nread line\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("/usr/bin/nohup", "/bin/sh", script)
+		cmd.Dir, cmd.SysProcAttr = t.TempDir(), &syscall.SysProcAttr{Setpgid: true}
+		started(t, cmd, func() (io.Reader, error) {
+			in, err := cmd.StdinPipe() // held open: read blocks
+			if err != nil {
+				return nil, err
+			}
+			t.Cleanup(func() { _ = in.Close() })
+			out, err := cmd.StdoutPipe()
+			if err != nil {
+				return nil, err
+			}
+			return out, cmd.Start()
+		})
+	})
 }
 
 func TestTerminate_ReusedPidIsNotSignalled(t *testing.T) {

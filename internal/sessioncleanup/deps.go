@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -303,10 +304,13 @@ type Proc struct {
 	Start, Exe, Cwd, Name string
 }
 
-// ProcessScanner lists processes and signals orphans (Task 5 implements it).
+// ProcessScanner lists processes, and signals orphans and the holders the
+// owner confirmed (SystemProcs implements it).
 type ProcessScanner interface {
 	Scan(ctx context.Context) ([]Proc, error)
-	Terminate(p Proc) error // SIGTERM, re-verifies the start time
+	// Terminate re-verifies p's start time and user, then sends it sigs in
+	// order; none = SIGTERM.
+	Terminate(p Proc, sigs ...syscall.Signal) error
 }
 
 // Sizer measures a worktree's allocated bytes within budget; known is
@@ -357,9 +361,12 @@ type Deps struct {
 	// done; an apply holds it from before its evaluation to its end. nil =
 	// no lock.
 	Lock func(ctx context.Context, repo string) (unlock func(), err error)
-	// OrphanGrace is how long an apply waits for SIGTERMed orphans to exit
-	// before it keeps the worktree; 0 = 5 s (spec §7).
+	// OrphanGrace is how long an apply waits for the processes it signalled
+	// to exit before it keeps the worktree; 0 = 5 s (spec §7).
 	OrphanGrace time.Duration
+	// sleep, when set (tests), is the pause between two scans of the wait
+	// for confirmed processes, with Clock its time; nil = a timer.
+	sleep func(ctx context.Context, d time.Duration) error
 	// markerWritten, when set (tests), runs right after an unlock marker
 	// was written and synced, before the lock's last read.
 	markerWritten func(admin string)

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -436,7 +437,7 @@ type fakeProcs struct {
 
 func (p *fakeProcs) Scan(context.Context) ([]Proc, error) { return p.list, nil }
 
-func (p *fakeProcs) Terminate(pr Proc) error {
+func (p *fakeProcs) Terminate(pr Proc, _ ...syscall.Signal) error {
 	p.terminated = append(p.terminated, pr)
 	return nil
 }
