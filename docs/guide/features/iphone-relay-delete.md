@@ -27,7 +27,7 @@ Deleting doesn't cancel your subscription: Apple keeps charging you until you ca
 <!-- learn: none -->
 
 - **"Your account will be deleted when Relay is reachable."** Press **Try Again**, or open the app later; it goes on by itself.
-- **"Relay account deleted. Finishing on this iPhone…"** The account is gone; the iPhone is still clearing its own data. Press **Try Again**, or open the app later; it needs no connection.
+- **"Relay account deleted. Finishing on this iPhone…"** The account is gone; the iPhone is still clearing its own data. Press **Try Again**, or open the app later; Relay need not be reachable.
 - **"Relay didn't confirm the deletion."** Nothing was deleted, and only the towers named as unlinked were. **Try Again** asks you to confirm again.
 - **"Nothing was deleted. Try again."** The iPhone couldn't save the request, so nothing was sent. Press **Try Again**.
 - **A tower named as not told after "Relay account deleted."** It wasn't reachable. Open Watchtower on that Mac and remove this iPhone there.
