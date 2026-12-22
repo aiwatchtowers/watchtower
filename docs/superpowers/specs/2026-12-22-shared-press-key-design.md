@@ -19,7 +19,8 @@ Each host dedupes only by `request_id`, in its own `tower_requests` ledger, whic
 - **Compatibility.**
   - Old phone → new hub: no `press_id`, so no press record. The behaviour is today's: `request_id` dedup only.
   - New phone → old hub: Go's decoder drops the unknown field, so the old hub does no dedup. The phone resends a `not_holder` press only when **both** hubs of the pair announce `press_ids` (next item). Otherwise the refusal stays on the row with its Retry. This suspends main's reroute (#3275, codex #8) for a mixed-version pair only (ask #2941).
-  - Capability: the heartbeat gets `capabilities.press_ids: "on"` (`wire.HeartbeatCapabilities.PressIDs`). A hub sets it when its tower honours `press_id`. An absent key means an older hub. The Kit decodes it in `HeartbeatPayload`.
+  - Capability: the heartbeat gets `capabilities.press_ids: "on"` (`wire.HeartbeatCapabilities.PressIDs`). A hub sets it when its tower honours `press_id`, in the heartbeat's Inbox-on branch beside `builtin_always`. A hub whose Inbox is off (policy or no tower) does not announce it; that is harmless: such a hub answers no phone Inbox press with `not_holder` (it refuses or shows no Inbox first), and a resend to it could not apply either (`carries` needs its feed, and its tower refuses the act). An absent key in a heartbeat means an older hub. The Kit decodes it in `HeartbeatPayload`.
+  - **The gate reads three states** for the pair at each resend decision: *on* (both hubs' heartbeats carry `press_ids`), *skew* (a heartbeat is there and lacks it), *not known yet* (a hub's heartbeat is not in its snapshot yet: launch, reconnect). *On* resends; *skew* leaves the refusal with its Retry; *not known yet* waits in the reroute's existing lease re-read loop (re-read, `refreshWorkspace`) and decides when the heartbeat lands. The wait is bounded by the overlay's expiry after the tap (`AOHResendPolicy` settles then), so a heartbeat that never arrives leaves the refusal on its row with Retry. A pair of new hubs therefore keeps #3275's reroute after a launch.
 
 ## 3. Dedup on the hosts
 
@@ -61,7 +62,7 @@ The new steps apply only to a call with a `press_id` that is `Replicated` and co
    - else (no row, or only `void` rows): go on.
 3. `LocalFor`, then the lease check, as today.
 4. **Guarded verb:** `Ctx.Write` upserts this host's row as `done` with the result, in the handler's own transaction. That transaction already holds the lease re-check and writes the `tower_requests` done row. A conflict with a non-`void` own row means another delivery of this press committed first. The transaction rolls back, and the call answers that row, as `errAlreadyDone` does today. A guarded handler that never calls `Write` wrote nothing and records nothing.
-5. **Non-idempotent verb (approve, retry, approve_all, run_now, press):** `runOnce` upserts the own row as `begun` in the same short transaction as the begun `tower_requests` row. That transaction now also asks the lease fence (`holderCheck` inside it), so a lease lost before the begin writes nothing and answers `not_holder`. A conflict with a non-`void` row answers `unknown`. Then:
+5. **Non-idempotent verb (approve, retry, approve_all, run_now, press):** `runOnce` upserts the own row as `begun` in the same short transaction as the begun `tower_requests` row. That transaction now also asks the lease fence (`holderCheck` inside it), so a lease lost before the begin writes nothing and answers `not_holder`. This fence applies to every replicated call from the hub, keyed or not, a deliberate change for unkeyed calls (old phones): today a lease lost between the pre-check and the begin writes a begun `tower_requests` row, the handler's fenced write refuses, and the row is dropped; now the begin itself refuses. The outcome is the same (`not_holder`, nothing written, the same request id runs afresh later), with one transaction less. Failure modes: the lease lost before the begin → `not_holder`, no row; lost after the begin → as today (fenced write, drop). A conflict with a non-`void` row answers `unknown`. Then:
    - the act succeeds: the row becomes `done` with the result, in the transaction that finishes `tower_requests`;
    - a refusal, or `not_holder` with nothing written: the row becomes `void`, in the transaction that refuses or drops `tower_requests`. A later Retry of the same press id then runs afresh;
    - a fault after the begin: the row stays `begun`, and both hosts answer `unknown` from then on.
@@ -146,6 +147,7 @@ They all tried to keep two deliveries of one press from both running. The host n
 - **Phone restart mid-wait.** The live wait is lost. The queued row's `not_holder` settlement reroutes it with the same `press_id` (main's `reroute`).
 - **Host restart.** Records are in the database, so a restart changes nothing.
 - **Both hubs refused, then the Retry applied on one** (the target's second case). The other hub's session drops its refusal of that press id (`forgetPress`, §4.1). When the lease comes back to it in the same process, nothing is shown for that press. If the drop was missed, its Retry sends the same press id and gets the stored `ok`, so nothing runs twice.
+- **Heartbeat not in the snapshot yet** (launch, reconnect). The resend waits in the lease re-read loop; it goes once the heartbeat shows `press_ids` on both hubs, and settles as a refusal with Retry at the overlay's expiry if it never does.
 - **Pair on two versions.** The older hub drops shipped `owner_presses` rows, and nothing reships them (§3.6). Nothing is sent on during the skew, so no press id is on both hosts, and the dropped records are never needed.
 - **Gap-voided effect.** A write in a lease-loss gap whose effect is a `Journal`-class row is voided by the void pass, while its host-scoped record still ships. Today that is Run Now's `automation_runs` row. The peer would then answer `done` for a run that was dropped. This needs the lease to lapse between the write's lease check and its COMMIT, which is the limit `docs/features/always-on-hub.md` already names for a run's finish. Accepted (ask #2941).
 
@@ -200,6 +202,7 @@ Tests (`internal/tower`):
 - `TestPressID_RefusalVoidsAndRetryRuns`
 - `TestPressID_NotHolderBeforeBeginWritesNoRecord`
 - `TestPressID_LeaseLostAtBeginWritesNothing`
+- `TestUnkeyedLeaseLostAtBeginWritesNothing` (no `press_id`: the begin's fence answers `not_holder`, no `tower_requests` row, handler not run; the same request id runs once the lease is back)
 - `TestPressID_LeaseLostBeforeWriteVoids`
 - `TestPressID_PeerDoneRowAnswersOnNonHolder`
 - `TestPressID_PeerBegunRowAnswersUnknown`
@@ -212,7 +215,7 @@ Tests (`internal/tower`):
 
 **T5 — Hub capability.** Weight: mechanical. Depends on: T4.
 Add `HeartbeatCapabilities.PressIDs` and set it on a hub with a tower. In the Kit, decode it in `HeartbeatPayload` and update the contract fixture.
-Tests: `TestHeartbeatCapabilitiesPressIDs` (`internal/hub`), Kit `HeartbeatPayloadTests.testPressIDsCapability`, `HubContractFixtureTests`.
+Tests: `TestHeartbeatCapabilitiesPressIDs` (`internal/hub`: on with the Inbox on, absent with it off), Kit `HeartbeatPayloadTests.testPressIDsCapability`, `HubContractFixtureTests`.
 
 **T6 — Two-host end to end.** Weight: hard. Depends on: T4.
 `simtest`-based, in `internal/aoh/host` or `cmd`.
@@ -242,6 +245,8 @@ Tests (`WatchtowerMobile`):
 - `testAnUnsupportedRefusalMintsANewPressIDOnRetry`
 - `testAnEditedDraftIsANewPress` (changed params get a new press id)
 - `testAPressDuringSkewGoesToOneHostOnly` (one hub without `press_ids`: the `not_holder` refusal stays with its Retry, and nothing is sent to the other hub)
+- `testAResendWaitsForAMissingHeartbeatThenGoesOnce` (the holder's heartbeat is not in its snapshot yet; it lands with `press_ids` during the wait; the press goes once)
+- `testAHeartbeatThatNeverArrivesLeavesTheRefusal` (no heartbeat until the overlay expiry: the refusal stays with Retry, nothing sent)
 
 **T8 — Docs.** Weight: mechanical. Depends on: T4, T7.
 - `docs/features/always-on-hub.md`: rewrite the `not_holder` paragraph and add an "Owner presses" entry with writers and tests.

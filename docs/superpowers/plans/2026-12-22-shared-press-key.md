@@ -20,7 +20,8 @@
 - Lookup precedence across both hosts' rows: mismatch → `unsupported`; any `done` → its `result_json` as `ok`; any `begun` → `unknown`; only `void` or none → go on.
 - Prune age: `actions.LedgerRetention` (8 days), both hosts' rows, under the `handback_applying` marker, in the tower's existing hourly prune.
 - Heartbeat: `capabilities.press_ids: "on"` (`wire.HeartbeatCapabilities.PressIDs`, const `wire.PressIDsOn = "on"`); Kit `HeartbeatCapabilities.pressIDs` / `pressIDsOn`.
-- Phone resends a `not_holder` press only when both hubs of the pair announce `press_ids`, read at each resend decision.
+- Phone resends a `not_holder` press only when both hubs of the pair announce `press_ids`, read at each resend decision. A hub whose heartbeat is not in its snapshot yet is "not known yet": the resend waits in the lease re-read loop (bounded by the overlay expiry); only a present heartbeat without `press_ids` is skew.
+- The begin transaction's lease fence covers every replicated hub call, keyed or not (spec §3.2 step 5).
 - `journal.Format` stays 1. No backfill of rows dropped by an older peer.
 - Repo rules: no live-install data in tests or docs; tests that start processes reap them; no `sleep`/polling in task commands; `make gen-interface` after any `internal/tower/api` change, never hand-edit generated files.
 
@@ -195,6 +196,7 @@ Weight: hard (new contract, concurrency, cross-package). Depends on: Task 1, Tas
   - `TestPressID_RefusalVoidsAndRetryRuns`: `test.rep_once` with `Refuse` → refused `changed`, own row `void`; the same `p1` under `r2` without `Refuse` → ok, rows 1, row `done`.
   - `TestPressID_NotHolderBeforeBeginWritesNoRecord`: holder false → `not_holder`; `PressRecords("p1")` empty, no `tower_requests` row.
   - `TestPressID_LeaseLostAtBeginWritesNothing`: `beforeBegin` sets held false → `not_holder`; no press record, no `tower_requests` row, handler runs 0.
+  - `TestUnkeyedLeaseLostAtBeginWritesNothing`: no `press_id`, `beforeBegin` sets held false on `test.rep_once` → `not_holder`; no `tower_requests` row, handler runs 0; held true, the same request id → ok, rows 1 (spec §3.2 step 5: the fence covers unkeyed hub calls on purpose).
   - `TestPressID_LeaseLostBeforeWriteVoids`: `beforeWrite` sets held false on `test.rep_once` → `not_holder`; own row `void`; held true, the same `p1` under `r2` → ok, rows 1.
   - `TestPressID_PeerDoneRowAnswersOnNonHolder`: seed a peer `done` row (`host='host-b'`, result `{"row_id":5,"note":"a"}`); holder false; press `p1` → ok with that result, rows 0.
   - `TestPressID_PeerBegunRowAnswersUnknown`: seed a peer `begun` row; holder true → `unknown`, rows 0.
@@ -206,7 +208,7 @@ Weight: hard (new contract, concurrency, cross-package). Depends on: Task 1, Tas
   - `TestLedger_KillBetweenBegunAndWrite_PressID` (in `ledger_test.go`): seed own `begun` for `p1` and begun `tower_requests` for `o1`; deliveries under `o1` and under `o2` both answer `unknown`, handler runs 0.
   - `TestPrunePressRecordsByAge`: own and peer rows at `fixedNow - 9 days` and `fixedNow - 1 day`; `Prune(ctx, d, fixedNow)` removes the two old rows and keeps the two new ones.
   - In `act_press_key_test.go`: `TestActPressKey` (done on `a12` → `("a12","done")`; press with index → `("a12","press")`) and `TestActPressKey_ApprovalVerbIsPartOfTheVerb` (`approve` → `"approval:approve"`, `reject` → `"approval:reject"`); `TestRegisterActSetsPressKey` (the registered `inbox.act` spec has `PressKeyFor != nil` and `Replicated`).
-- [ ] **Step 2: Run** `go test ./internal/tower ./internal/inboxfeed -run 'TestPressID|TestPrunePressRecordsByAge|TestLedger_KillBetweenBegunAndWrite_PressID|TestActPressKey|TestRegisterActSetsPressKey'`. Expected: FAIL (undefined `PressKeyFor`, `ActPressKey`, `beforeBegin`). After Step 3's signatures compile with empty bodies, run again and quote the behavioural failures (second delivery applied twice, etc.) in the hand-back.
+- [ ] **Step 2: Run** `go test ./internal/tower ./internal/inboxfeed -run 'TestPressID|TestUnkeyedLeaseLost|TestPrunePressRecordsByAge|TestLedger_KillBetweenBegunAndWrite_PressID|TestActPressKey|TestRegisterActSetsPressKey'`. Expected: FAIL (undefined `PressKeyFor`, `ActPressKey`, `beforeBegin`). After Step 3's signatures compile with empty bodies, run again and quote the behavioural failures (second delivery applied twice, etc.) in the hand-back.
 - [ ] **Step 3: Implement** `Spec.PressKeyFor`, `Ctx.press`, `press.go`, the `ledger.go` changes and `prune.go`; `ActPressKey` and the `RegisterAct` field.
 - [ ] **Step 4: Run** `go test ./internal/tower ./internal/inboxfeed ./internal/hub/actions/...`, `make lint-diff`. Expected: PASS, including the unchanged `TestAOHTowerRefusesActAfterLeaseExpiry`, `TestAOHTowerLocalCallSkipsTheLease`, `TestLedger_KillBetween*`, `TestAgent05_*`, `TestStrip02_*`, `TestStrip03_*`. Then once, bounded: `go test -race ./internal/tower -run 'TestPressID_Concurrent'`.
 - [ ] **Step 5: Commit** `feat(tower): dedupe a hub press by its press id across hosts (#3277)`.
@@ -227,7 +229,7 @@ Weight: mechanical. Depends on: Task 4 for the Go half (the flag says the tower 
 - Produces: Go `wire.HeartbeatCapabilities.PressIDs`, `wire.PressIDsOn`; Swift `HeartbeatCapabilities.pressIDs`, `.pressIDsOn`.
 
 - [ ] **Step 1: Write the failing tests**:
-  - `TestHeartbeatCapabilitiesPressIDs` (`internal/hub/slices`): with `heartbeatFacts` Inbox on, `capabilitiesOf(t, onlyItem(t, src).Payload).PressIDs == "on"`; with Inbox off or policy-off, empty.
+  - `TestHeartbeatCapabilitiesPressIDs` (`internal/hub/slices`): with `heartbeatFacts` Inbox on, `capabilitiesOf(t, onlyItem(t, src).Payload).PressIDs == "on"`; with Inbox off or policy-off, empty. Inbox-off hubs not announcing it is harmless (spec §2): they never answer an Inbox press `not_holder`, and a resend to them could not apply.
   - `contract_test.go`: the fixture case's `c.Kit["press_ids"] == "on"` (beside `builtin_always`).
   - Kit `HeartbeatPayloadTests.testPressIDsCapability`: `{"press_ids":"on"}` decodes to `pressIDsOn == true`; absent key → `pressIDs == nil`, `pressIDsOn == false`.
   - `HubContractFixtureTests`: the shared fixture carries `press_ids`.
@@ -283,7 +285,7 @@ Weight: hard (state machine, UI state, cross-session). Depends on: Task 1, Task 
   - `var pressApplied: ((String) -> Void)?` called from `succeeded` (live `ok` and the applied echo in `receiveApplied`) with the request's `pressID` when present.
   - `func forgetPress(_ pressID: String)`: drops `answered` entries and the `rerouting` entry with that `pressID`.
   - `AppEnvironment.pressApplied(from hubID: String, _ pressID: String)`: calls `forgetPress` on the pair's other session; wired in `wireWorkspace`.
-  - `AppEnvironment.pairAnnouncesPressIDs() -> Bool`: both pair sessions' `workbenchReplica.snapshot.heartbeat?.capabilities?.pressIDsOn == true`; `resendNotHolder` checks it at the top of every loop turn and returns `false` (refusal stays with its Retry) when it is not.
+  - `enum PressIDsGate { case on, skew, notKnownYet }` and `AppEnvironment.pressIDsGate() -> PressIDsGate`: `.notKnownYet` when either pair session's `workbenchReplica.snapshot.heartbeat` is nil; `.skew` when a heartbeat is present and its `capabilities?.pressIDsOn != true`; else `.on`. `resendNotHolder` reads it each loop turn after `AOHResendPolicy.decide`: `.settle` → false as today; on `.resend`, gate `.on` → send, `.skew` → false (refusal stays with Retry), `.notKnownYet` → the same `aohRecheckPause` + `refreshWorkspace` path as `.recheckLease`, so the decision waits for the heartbeat and settles at the overlay expiry.
 
 - [ ] **Step 1: Write the failing tests** (each asserts the press ids on `hub.requests` or the ledger's `applies`):
   - `testTheResendCarriesTheOriginalPressID`: the live resend's request has the first send's `pressID` and request id `<original>:resend`.
@@ -293,6 +295,8 @@ Weight: hard (state machine, UI state, cross-session). Depends on: Task 1, Task 
   - `testARowWithoutPressIDUsesItsRequestID`: a replica row with no `press_id`; the reroute's `pressID == row's requestID`.
   - `testNoResendWhenAHubLacksPressIDs`: fixture with `hostCapabilities` without `pressIDs`; a `not_holder` refusal is not sent; the row shows `.refused` with Retry.
   - `testAPressDuringSkewGoesToOneHostOnly`: as above, then Retry: the press goes only to the refusing hub; the other hub's `requests` stays empty.
+  - `testAResendWaitsForAMissingHeartbeatThenGoesOnce`: the fixture publishes only the refusing hub's heartbeat; the press is refused `not_holder`; no request reaches the holder; the holder's heartbeat with `pressIDs: "on"` lands during the recheck pause; the press reaches the holder exactly once.
+  - `testAHeartbeatThatNeverArrivesLeavesTheRefusal`: the holder's heartbeat never lands; the clock passes the overlay expiry; the refusal stays with Retry; the holder's `requests` is empty.
   - `testTheRowIsBusyWhileTheRerouteWaits`: while the queued reroute's hook is suspended, `rowState(row)` is `.busy`; after it returns unsent, `.refused` with Retry.
   - `testAHolderRowBusyWithTheSamePressCountsAsSent`: the holder row busy with the same `pressID` → the resend returns `true`, the refusing row is dismissed, nothing more is sent to the holder; busy with another `pressID` → `false`, the refusal stays.
   - `testATimeoutWhileTheResendEnqueuesAppliesOnce` (#3277 case 1, codex P2 #1): the client gives up while the holder queues the resend; the owner's Retry on the refusing hub and the queued resend both reach `FakePressLedger`; `applies(p) == 1`, the second answer is the stored `ok`.
@@ -370,8 +374,10 @@ Cannot run locally on the dev Mac, named in the report:
 | Ship half done applies once (§5) | T6 | `TestAOHPressRecordAndEffectInAdjacentBatches` |
 | #3277 case 1 on the hosts | T6 | `TestAOHPressRefusedNotHolderThenAppliedOnHolderOnce` |
 | Prune by age, both hosts, ships nothing (§3.4) | T3, T4 | `TestPrunePressRecordsLogsNothing`, `TestPrunePressRecordsByAge` |
-| Heartbeat announces `press_ids` (§2) | T5 | `TestHeartbeatCapabilitiesPressIDs`, `testPressIDsCapability`, `HubContractFixtureTests` |
+| Heartbeat announces `press_ids` with the Inbox on, not with it off (§2) | T5 | `TestHeartbeatCapabilitiesPressIDs`, `testPressIDsCapability`, `HubContractFixtureTests` |
 | Skew: nothing sent on (§2, §3.6) | T7 | `testNoResendWhenAHubLacksPressIDs`, `testAPressDuringSkewGoesToOneHostOnly` |
+| A missing heartbeat waits, it is not skew (§2) | T7 | `testAResendWaitsForAMissingHeartbeatThenGoesOnce`, `testAHeartbeatThatNeverArrivesLeavesTheRefusal` |
+| The begin fence covers unkeyed hub calls (§3.2) | T4 | `TestUnkeyedLeaseLostAtBeginWritesNothing` |
 | Id dropped after ok, other refusals, unknown (§4.1) | T7 | `testAnUnknownAnswerDropsThePressID`, `testAnUnsupportedRefusalMintsANewPressIDOnRetry`, `testAnEditedDraftIsANewPress` |
 | Applied press clears the other hub's refusal (#3277 case 2, §4.1) | T7 | `testARefusalOnTheSecondHostGoesOnceTheSamePressAppliedOnTheFirst`, `testAStaleRefusalRetryOfAnAppliedPressSettlesFromTheStoredAnswer` |
 | Holder row busy: same press counts as sent (§4.1) | T7 | `testAHolderRowBusyWithTheSamePressCountsAsSent` |
