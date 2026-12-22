@@ -397,7 +397,8 @@ func childOf(pid, parent int) bool {
 	return err == nil && int(kp.Proc.P_pid) == pid && int(kp.Eproc.Ppid) == parent
 }
 
-// peerPid is the process that listens behind conn, 0 when unknown.
+// peerPid is the process at the other end of conn (the one that listens,
+// or the one that connected), as the kernel recorded it; 0 when unknown.
 func peerPid(conn net.Conn) int {
 	uc, ok := conn.(*net.UnixConn)
 	if !ok {

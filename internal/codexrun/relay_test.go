@@ -665,7 +665,7 @@ func TestRelayFailures(t *testing.T) {
 		r.relay.abort(errors.New("broken"))
 		<-r.relay.Done()
 		// A request still held at the cancel is an error, which pump drops.
-		if err := r.relay.hold(1); err == nil {
+		if err := r.relay.hold(r.relay.ctx, 1); err == nil {
 			t.Error("hold after the cancel = nil, want an error: the request would go on")
 		}
 		if _, msg, err := server.Read(t.Context()); err == nil {
@@ -722,13 +722,6 @@ func TestRelayFailures(t *testing.T) {
 		<-relay.Broken()
 		if relay.Err() == nil {
 			t.Error("Err = nil, want the app-server's silence")
-		}
-	})
-	t.Run("one screen only; the socket goes once it connected", func(t *testing.T) {
-		r := newRelayRig(t)
-		r.screen()
-		if _, err := net.Dial("unix", r.path); err == nil {
-			t.Error("a second connection reached the relay")
 		}
 	})
 	t.Run("closed before a screen connected", func(t *testing.T) {
