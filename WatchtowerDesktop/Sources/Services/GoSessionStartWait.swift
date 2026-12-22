@@ -28,4 +28,9 @@ enum GoLaunchOutcome: Equatable {
     /// The row is gone, or waits in the Undo batch (PROJ-17): it never
     /// shows; `run` is the run Go launched meanwhile, which is stopped.
     case deleted(run: SessionHostSessionInfo?)
+    /// Go's start is over — its Starting… (`starting_at`, #3471) cleared or
+    /// gone stale — with no run in the session host and no failure on the
+    /// row: nothing more will come, so an attach stops waiting and the row
+    /// opens as any other. Only a wait that follows the mark answers it.
+    case ended
 }

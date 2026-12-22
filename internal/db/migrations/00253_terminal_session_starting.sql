@@ -5,7 +5,7 @@
 -- launcher (the Desktop's open, Go's reopen and the agent bus's wake) reads
 -- it and never launches such a row itself: the start launches it in its
 -- place with its brief. Cleared when that start ends, launched or failed; a
--- value older than sessionstart.StartingStaleAfter is a start that died and
+-- value older than db.TerminalSessionStartingStale is a start that died and
 -- counts as none. NULL = not starting.
 ALTER TABLE terminal_sessions ADD COLUMN starting_at TEXT;
 

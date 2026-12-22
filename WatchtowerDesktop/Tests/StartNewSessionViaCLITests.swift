@@ -246,6 +246,148 @@ final class StartNewSessionViaCLITests: XCTestCase {
         XCTAssertEqual(launchGen, 0, "the row was not touched for a launch")
     }
 
+    /// The attach's wait with `onSleep(n)` played at each of its sleeps
+    /// (1 = first); `sleeps` counts them.
+    private func attachWait(_ onSleep: @escaping @MainActor (Int) async -> Void) -> (() -> Int) {
+        var n = 0
+        vm.goSessionStart = GoSessionStartWait(poll: .milliseconds(1), deadline: .seconds(5)) { _ in
+            n += 1
+            await onSleep(n)
+            await Task.yield()
+        }
+        return { n }
+    }
+
+    private var launchesSent: Int { transports.reduce(0) { $0 + $1.sent(.launch).count } }
+
+    private func launchGen(_ id: Int64) async throws -> Int? {
+        try await pool.read { try Int.fetchOne($0, sql: "SELECT launch_gen FROM terminal_sessions WHERE id = ?", arguments: [id]) }
+    }
+
+    /// #3471: a mark older than `startingStale` is a start that died without
+    /// clearing it: the row opens as any other — touched and launched here.
+    func testAStaleStartingMarkOpensAsAnyOther() async throws {
+        let row = try await goStartedRow(startingAt: "2025-10-09T08:47:00Z") // 6 min 20 s before vm.now
+        let sleeps = attachWait { _ in XCTFail("a stale mark is not waited on") }
+
+        await vm.open(row)
+
+        XCTAssertEqual(sleeps(), 0)
+        XCTAssertEqual(factoryCalls, 1, "launched as any other row")
+        XCTAssertEqual(center.states[row.id], .running)
+        let gen = try await launchGen(row.id)
+        XCTAssertEqual(gen, 1, "touched for the launch")
+    }
+
+    /// #3471: the other start's Starting… ends (cleared) with no run in the
+    /// host and no failure on the row — the attach stops waiting at once
+    /// (never the whole wait) and the row opens as any other.
+    func testAnAttachWhoseStartEndsWithoutARunOpensTheRow() async throws {
+        let row = try await goStartedRow(startingAt: "2025-10-09T08:53:00Z")
+        let pool = try XCTUnwrap(pool)
+        let sleeps = attachWait { n in
+            if n == 1 {
+                try? await pool.write { try $0.execute(sql: "UPDATE terminal_sessions SET starting_at = NULL WHERE id = ?", arguments: [row.id]) }
+            }
+        }
+
+        await vm.open(row)
+
+        XCTAssertEqual(sleeps(), 1, "the wait ends at the next poll after the mark clears")
+        XCTAssertEqual(factoryCalls, 1, "opened as any other row")
+        XCTAssertEqual(center.states[row.id], .running)
+        let gen = try await launchGen(row.id)
+        XCTAssertEqual(gen, 1)
+        XCTAssertFalse(vm.preparingSessions.contains(row.id))
+    }
+
+    /// The mark cleared in the same moment the run landed in the host: it is
+    /// attached to, never launched again.
+    func testAnAttachSeesTheRunListedWithTheMarkCleared() async throws {
+        let row = try await goStartedRow(startingAt: "2025-10-09T08:53:00Z")
+        let pool = try XCTUnwrap(pool)
+        _ = attachWait { [weak self] n in
+            guard n == 1 else { return }
+            try? await pool.write { try $0.execute(sql: "UPDATE terminal_sessions SET starting_at = NULL WHERE id = ?", arguments: [row.id]) }
+            self?.launchRun(row: row.id)
+        }
+
+        await vm.open(row)
+
+        XCTAssertEqual(launchesSent, 0, "no Launch from the Desktop")
+        XCTAssertEqual(factoryCalls, 0, "no Swift process")
+        let gen = try await launchGen(row.id)
+        XCTAssertEqual(gen, 0)
+        let hosted = try XCTUnwrap(center.process(for: row.id) as? HostedTerminalSession)
+        await hosted.connecting?.value
+        XCTAssertEqual(try transports.flatMap { $0.sent(.attach) }.map { try $0.decoded(SessionHostAttachRequest.self) },
+                       [SessionHostAttachRequest(row: row.id, run: "run-\(row.id)")])
+    }
+
+    /// PROJ-17 on the attach: the row deleted while it waits never runs —
+    /// the run its start may launch is stopped — and the open is told why.
+    func testARowDeletedWhileAttachedIsStopped() async throws {
+        let row = try await goStartedRow(startingAt: "2025-10-09T08:53:00Z")
+        let pool = try XCTUnwrap(pool)
+        _ = attachWait { n in
+            if n == 1 { try? await pool.write { try TerminalSessionQueries.delete($0, id: row.id) } }
+        }
+
+        do {
+            try await vm.resume(row)
+            XCTFail("a row deleted while attached does not open")
+        } catch let error as WorkbenchesViewModel.TargetStartError {
+            XCTAssertEqual(error, .closedElsewhere)
+        }
+
+        XCTAssertEqual(runner.invocations.filter { $0.starts(with: ["workbench", "session", "stop"]) },
+                       [["workbench", "session", "stop", "--session", String(row.id), "--json"]])
+        XCTAssertNil(center.process(for: row.id))
+        XCTAssertEqual(launchesSent, 0)
+        XCTAssertEqual(factoryCalls, 0)
+        XCTAssertFalse(vm.preparingSessions.contains(row.id))
+    }
+
+    /// The other start recorded its failure while the pane waited: the pane
+    /// shows Go's reason, nothing launches here.
+    func testAFailureRecordedWhileAttachedShowsInThePane() async throws {
+        let row = try await goStartedRow(startingAt: "2025-10-09T08:53:00Z")
+        _ = attachWait { [weak self] n in
+            if n == 1 { await self?.recordOnRow(row.id, failure: "launch refused: no shell") }
+        }
+
+        await vm.open(row)
+
+        XCTAssertEqual(center.states[row.id], .unavailable("[Watchtower] launch refused: no shell"))
+        XCTAssertEqual(launchesSent, 0)
+        XCTAssertEqual(factoryCalls, 0)
+        let gen = try await launchGen(row.id)
+        XCTAssertEqual(gen, 0)
+    }
+
+    /// With no wait configured the row only shows (the reattach adopts the
+    /// run later); a background open that must launch is told it is still
+    /// in progress.
+    func testAnAttachWithNoWaitOnlyShows() async throws {
+        let row = try await goStartedRow(startingAt: "2025-10-09T08:53:00Z")
+        vm.goSessionStart = nil
+
+        let shown = try await vm.resume(row)
+        XCTAssertEqual(shown.id, row.id)
+        XCTAssertTrue(vm.layout(projectID: projectID).showsSession(row.id))
+
+        do {
+            try await vm.resume(row, placement: .background)
+            XCTFail("a background open of a Starting… row with no wait did not launch")
+        } catch let error as WorkbenchesViewModel.TargetStartError {
+            XCTAssertEqual(error, .inProgress)
+        }
+        XCTAssertEqual(launchesSent, 0)
+        XCTAssertEqual(factoryCalls, 0)
+        let gen = try await launchGen(row.id)
+        XCTAssertEqual(gen, 0)
+    }
+
     /// PROJ-17: a row deleted while Starting… never shows and never runs — the
     /// run Go launched for it meanwhile is stopped through the host.
     func testADeleteDuringPlacementNeverLaunches() async throws {

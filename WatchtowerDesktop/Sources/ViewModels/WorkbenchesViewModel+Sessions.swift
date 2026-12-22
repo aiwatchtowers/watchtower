@@ -843,7 +843,7 @@ extension WorkbenchesViewModel {
         }
         guard let row = opened else { throw TargetStartError.closingElsewhere }
         if goStarting {
-            return try await attachToGoStart(row, placement: placement, ticket: ticket, checkLaunch: checkLaunch)
+            return try await reopenGoStarting(row, placement: placement, ticket: ticket, checkLaunch: checkLaunch)
         }
         resumeFailed.remove(row.id)
         let refusal = await activate(row, fresh: false, prompt: nil, placement: placement, ticket: ticket)
@@ -853,6 +853,19 @@ extension WorkbenchesViewModel {
             try launchCheck(row)
         }
         return row
+    }
+
+    /// `reopen` of a row another process's Go start is still placing: it
+    /// attaches to that start's run (`attachToGoStart`); a start that ended
+    /// with no run and no failure (#3471) leaves the row to open as any
+    /// other, its Starting… now read as over.
+    private func reopenGoStarting(
+        _ row: TerminalSession, placement: Placement, ticket: Int?, checkLaunch: Bool
+    ) async throws -> TerminalSession {
+        if let attached = try await attachToGoStart(row, placement: placement, ticket: ticket, checkLaunch: checkLaunch) {
+            return attached
+        }
+        return try await reopen(row, placement: placement, ticket: ticket, checkLaunch: checkLaunch)
     }
 
     /// "Start fresh" after a failed resume: a new agent session under the

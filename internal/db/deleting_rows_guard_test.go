@@ -78,6 +78,7 @@ var lookupByID = map[string]allowedRead{
 	"internal/db/terminal_sessions.go:DB.TerminalAgentCwd":                     {1, "one row by id (hooks)"},
 	"internal/db/terminal_sessions.go:DB.TakeChatQuestion":                     {1, "one row by id in the escalation's write"},
 	"internal/db/terminal_sessions.go:DB.TerminalDeleteRequestedAt":            {1, "one row by id: when its terminal had ended, for its own cleanup (auto cleanup §2a)"},
+	"internal/db/terminal_sessions.go:TerminalSessionStarting":                 {1, "one row by id: whether its start still places it (#3471); callers refuse a deleting row before"},
 	"internal/db/terminal_watch_issue.go:DB.ClearAgentWatchIssue":              {1, "one row by id"},
 	"internal/db/terminal_watch_issue.go:DB.GetCodexWatchRow":                  {1, "one row by id"},
 	"internal/db/watchman_stalls.go:handOverWorktreeTx":                        {2, "a restart's hand-over (the stall restart's and the chat's restart_session): the replaced session's worktree columns and folder by id, in the hand-over's transaction; a deleting replaced row still hands its worktree to the replacement working in it"},

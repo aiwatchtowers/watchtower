@@ -2929,7 +2929,7 @@ CREATE TABLE IF NOT EXISTS terminal_sessions (
     workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, -- the workbench folder the session was started for (its cwd is that folder or a worktree of it); NULL = a standalone terminal, or a row the Desktop wrote without the CLI (read as the home folder) (00209)
     parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL, -- the session that started this one as a sub-session; NULL = none (00209)
     launch_gen        INTEGER NOT NULL DEFAULT 0, -- bumped by every launch of the row, in the statement or transaction that reads the conversation id it launches (Desktop open, Start fresh, Go reopen); Start fresh's undo writes only while it still holds the value Start fresh got (00237)
-    starting_at       TEXT, -- Go's start (Begin) wrote the row and its place and first launch (Finish) have not ended; RFC 3339 UTC; no other launcher launches the row meanwhile; older than sessionstart.StartingStaleAfter = a dead start, read as none; NULL = not starting (00253)
+    starting_at       TEXT, -- Go's start (Begin) wrote the row and its place and first launch (Finish) have not ended; RFC 3339 UTC; no other launcher launches the row meanwhile; older than db.TerminalSessionStartingStale = a dead start, read as none; NULL = not starting (00253)
     CHECK (title != '' AND folder_path != ''),
     CHECK (kind <> 'claude' OR claude_session_id IS NOT NULL)
 );

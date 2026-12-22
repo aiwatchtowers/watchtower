@@ -10,10 +10,13 @@ extension WorkbenchesViewModel {
     /// shown Starting… and attached to the run that start launches, exactly
     /// as this Desktop's own start (`startInGo`) waits — nothing launches
     /// from here. With no wait configured it only shows; the reattach adopts
-    /// the run later. A row deleted meanwhile is stopped and thrown.
+    /// the run later. A row deleted meanwhile is stopped and thrown. nil when
+    /// that start ended with no run and no failure (its Starting… cleared or
+    /// gone stale, `GoLaunchOutcome.ended`): the caller opens the row as any
+    /// other.
     func attachToGoStart(
         _ row: TerminalSession, placement: Placement, ticket: Int?, checkLaunch: Bool
-    ) async throws -> TerminalSession {
+    ) async throws -> TerminalSession? {
         placeInLayout(row, fresh: false, placement: placement, ticket: ticket)
         guard let wait = goSessionStart, let agent = row.kind.agent else {
             if checkLaunch { throw TargetStartError.inProgress }
@@ -22,14 +25,25 @@ extension WorkbenchesViewModel {
         preparingSessions.insert(row.id)
         defer { preparingSessions.remove(row.id) }
         await hostReattach?.value
-        let outcome = await awaitGoLaunch(row.id, wait: wait)
-        if case let .deleted(run) = outcome {
+        let outcome = await awaitGoLaunch(row.id, wait: wait, followsMark: true)
+        switch outcome {
+        case let .deleted(run):
             await stopDeletedStart(row.id, run: run)
             throw TargetStartError.closedElsewhere
+        case .ended:
+            NSLog("WorkbenchesViewModel: session %lld's start ended without a run; it opens as any other", row.id)
+            return nil
+        case .launched, .failed:
+            break
         }
-        // Go moved it into its worktree meanwhile, when it did.
-        let fetched = try? await dbPool.read { try TerminalSessionQueries.fetch($0, id: row.id) }
-        let placed = fetched.flatMap { $0 } ?? row
+        // Go moved it into its worktree meanwhile, when it did; a failed read
+        // keeps the row as it was opened.
+        var placed = row
+        do {
+            if let fetched = try await dbPool.read({ try TerminalSessionQueries.fetch($0, id: row.id) }) { placed = fetched }
+        } catch {
+            NSLog("WorkbenchesViewModel: session %lld could not be read after its start: %@", row.id, error.localizedDescription)
+        }
         let isLatest = ticket.map { isLatestSwitch($0, projectID: placed.projectID) } ?? false
         try await showGoOutcome(outcome, row: placed, agent: agent, focus: isLatest)
         placeInLayout(placed, fresh: false, placement: placement, ticket: ticket)
@@ -56,7 +70,7 @@ extension WorkbenchesViewModel {
             if focus { terminalCenter?.focus(row.id) }
         case let .failed(reason):
             terminalCenter?.refuseLaunch(row, reason: Self.goStartPaneLine(reason, agent: agent))
-        case .deleted:
+        case .deleted, .ended:
             break
         }
     }
@@ -68,29 +82,47 @@ extension WorkbenchesViewModel {
     /// every `wait.poll` until `wait.deadline` of wall-clock time; past that
     /// it failed. With no session host yet it keeps asking the row and waits
     /// for one. A list or row read that fails is asked again on the next poll.
-    func awaitGoLaunch(_ id: Int64, wait: GoSessionStartWait) async -> GoLaunchOutcome {
+    /// `followsMark` (an attach to another process's start, #3471) also reads
+    /// the row's Starting… each poll: once it is over (cleared, or stale) with
+    /// no failure recorded, the host is asked once more — Go clears it only
+    /// after the host holds the run — and with no run there it is `.ended`.
+    func awaitGoLaunch(_ id: Int64, wait: GoSessionStartWait, followsMark: Bool = false) async -> GoLaunchOutcome {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: wait.deadline)
         repeat {
             let pendingDelete = pendingDeletes.ids.contains(id)
-            if let host = terminalCenter?.sessionHost, let listed = try? await host.list() {
-                let scope = terminalCenter?.sessionHostScope ?? ""
-                if let info = listed.filter({ $0.row == id && ($0.scope.isEmpty || $0.scope == scope) })
-                    .max(by: { $0.startedAtMs < $1.startedAtMs }) {
-                    return pendingDelete ? .deleted(run: info) : .launched(info)
-                }
+            if case let .some(.some(info)) = await hostRun(id) {
+                return pendingDelete ? .deleted(run: info) : .launched(info)
             }
             do {
-                guard let state = try await dbPool.read({ try TerminalSessionQueries.goStartRow($0, id: id) }) else {
-                    return .deleted(run: nil)
+                let now = self.now()
+                let read = try await dbPool.read { db -> (TerminalSessionQueries.GoStartRow, Bool)? in
+                    guard let state = try TerminalSessionQueries.goStartRow(db, id: id) else { return nil }
+                    return (state, followsMark ? try TerminalSessionQueries.isGoStarting(db, id: id, now: now) : true)
                 }
+                guard let read else { return .deleted(run: nil) }
+                let (state, starting) = read
                 if let failure = state.failure { return pendingDelete ? .deleted(run: nil) : .failed(failure) }
+                if !starting, case let .some(run) = await hostRun(id) {
+                    if let run { return pendingDelete ? .deleted(run: run) : .launched(run) }
+                    return pendingDelete ? .deleted(run: nil) : .ended
+                }
             } catch {
                 NSLog("WorkbenchesViewModel: session %lld's start could not be read: %@", id, error.localizedDescription)
             }
             await wait.sleep(wait.poll)
         } while clock.now < deadline
         return pendingDeletes.ids.contains(id) ? .deleted(run: nil) : .failed(GoSessionStartWait.timedOutReason)
+    }
+
+    /// Row `id`'s newest run in the session host (this workspace's scope):
+    /// `.some(nil)` when the host answered without one, nil when there is no
+    /// host or its list failed.
+    private func hostRun(_ id: Int64) async -> SessionHostSessionInfo?? {
+        guard let host = terminalCenter?.sessionHost, let listed = try? await host.list() else { return nil }
+        let scope = terminalCenter?.sessionHostScope ?? ""
+        return .some(listed.filter { $0.row == id && ($0.scope.isEmpty || $0.scope == scope) }
+            .max { $0.startedAtMs < $1.startedAtMs })
     }
 
     /// A row deleted while it was Starting…: the run Go launched for it is
