@@ -169,10 +169,9 @@ final class AppState {
     /// the calendar event that started it.
     let meetingRecorderCenter = MeetingRecorderCenter()
 
-    /// App-wide, single-slot registry for voice dictation. Shares one physical
-    /// engine slot with `meetingRecorderCenter` — wired to it below via
-    /// `meetingBusy`/`captureWillStart` (`initialize()`).
+    /// App-wide voice dictation. Shares one engine slot with `meetingRecorderCenter` (wired in `initialize()`).
     let dictationCenter = DictationCenter()
+    let dictationMic = DictationMicController(dictation: .live) // the field macOS dictation would type into
 
     /// Opens the Quick Capture window. Set once, from `rootContent.onAppear`,
     /// where `@Environment(\.openWindow)` is actually available — the tray
@@ -878,6 +877,7 @@ final class AppState {
         meetingRecorderCenter.captureWillStart = { [dictationCenter] in dictationCenter.meetingCaptureWillStart() }
         meetingRecorderCenter.dictationEngineResident = { [dictationCenter] in dictationCenter.hasResidentEngine }
         dictationCenter.engineReleased = { [meetingRecorderCenter] in meetingRecorderCenter.dictationEngineDidRelease() }
+        dictationMic.start()
         wireTranscriptionModelDownloads()
         installLifecycleHooks()
         launchTask = Task {
