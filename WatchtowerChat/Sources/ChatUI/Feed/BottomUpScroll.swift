@@ -164,6 +164,8 @@ final class BottomUpPlace {
     private var afterPass: (() -> Void)?
     #if os(macOS)
     private var afterRelease: (() -> Void)?
+    /// `show` moved nothing for a gesture, nor had the caller bring the row: its landing yields.
+    private var yieldsAtLanding = false
     #endif
     private var relayouts = BottomUpRelayoutLimit()
     private var selfMoves = BottomUpSelfMoves()
@@ -241,6 +243,14 @@ final class BottomUpPlace {
     private var liveSince: TimeInterval?
     /// A gesture silent for so long is taken for over, should its end never be told.
     static let liveLasts: TimeInterval = 5
+    /// When a gesture that began before this opening (`newOpening`) last moved the feed; nil with none. Its momentum may
+    /// go on, but it is no scrolling of this chat's reader: the feed stands where the opening put it.
+    private var leftoverSince: TimeInterval?
+    /// Where the feed was before a step nothing has claimed yet: one in the caller's own scroll to a row, or in a
+    /// leftover gesture. The live scroll notice that AppKit posts right after a step of the reader's claims it
+    /// (`liveScrolled`); a step of SwiftUI's has none.
+    private var unclaimedFrom: CGFloat?
+    private var unclaimedSteps = 0
     var offset: CGFloat? { scroll?.contentView.bounds.origin.y }
     private var viewHeight: CGFloat { scroll?.contentView.bounds.height ?? 0 }
     private var contentHeight: CGFloat { scroll?.documentView?.frame.height ?? 0 }
@@ -284,22 +294,48 @@ final class BottomUpPlace {
         liveObservers.forEach(center.removeObserver)
         liveObservers = []
         liveSince = nil
+        leftoverSince = nil
         guard let scroll else { return }
         func on(_ name: Notification.Name, _ work: @escaping @MainActor (BottomUpPlace) -> Void) {
             liveObservers.append(center.addObserver(forName: name, object: scroll, queue: nil) { [weak self] _ in
                 MainActor.assumeIsolated { self.map(work) }
             })
         }
-        on(NSScrollView.willStartLiveScrollNotification) { $0.liveSince = $0.clock() }
-        // Alone it starts nothing, nor brings back a gesture taken for over: no end might follow.
-        on(NSScrollView.didLiveScrollNotification) { if $0.isScrolledByReader { $0.liveSince = $0.clock() } }
-        on(NSScrollView.didEndLiveScrollNotification) { $0.liveSince = nil }
+        on(NSScrollView.willStartLiveScrollNotification) {
+            $0.liveSince = $0.clock()
+            $0.leftoverSince = nil
+        }
+        on(NSScrollView.didLiveScrollNotification) { $0.liveScrolled() }
+        on(NSScrollView.didEndLiveScrollNotification) {
+            $0.liveSince = nil
+            $0.leftoverSince = nil
+        }
     }
+
+    /// A step of a gesture or a wheel, posted right after it moved the feed.
+    private func liveScrolled() {
+        let from = unclaimedFrom
+        unclaimedFrom = nil
+        if isLeftover {
+            leftoverSince = clock()
+            if let from { move(to: from) }
+            return
+        }
+        // Alone it starts nothing, nor brings back a gesture taken for over: no end might follow.
+        if isScrolledByReader { liveSince = clock() }
+        // The reader's step in the caller's own scroll to a row: what `offsetChanged` left open is theirs.
+        guard from != nil else { return }
+        if isGoingToRow, readerHoldsFeed { yieldToReadersHold() }
+        if pass == nil, !isMoving, !isJumping { scrolled(isStep: true) }
+    }
+
+    private var isLeftover: Bool { leftoverSince.map { clock() - $0 < Self.liveLasts } ?? false }
 
     /// The feed left its window: a gesture there is over, whether or not its end is told, and what waited for it is
     /// dropped.
     func leftWindow() {
         liveSince = nil
+        leftoverSince = nil
         afterRelease = nil
     }
 
@@ -570,6 +606,17 @@ final class BottomUpPlace {
         #endif
     }
 
+    /// Another chat opens in the feed (a switch, a new chat's place or focus). On the Mac a gesture begun before it is
+    /// over, as when the feed leaves its window: the opening does not give way to it, and what is left of its momentum
+    /// does not move the new chat (`leftoverSince`). Only a gesture begun after it is this reader's.
+    func newOpening() {
+        #if os(macOS)
+        if isScrolledByReader { leftoverSince = liveSince }
+        liveSince = nil
+        #endif
+        dropRelease()
+    }
+
     private func note(_ move: BottomUpSelfMoves.Move) {
         #if os(macOS)
         // Rows that wrap anew while the window is dragged wider move the feed at every frame. A pane's divider does it
@@ -653,8 +700,8 @@ final class BottomUpPlace {
     /// next frame is drawn. A row that is not laid out is brought in by the caller's `scrollTo` in the same update, or
     /// looked for from the newest end; false then. `onLanding` is told how it ended, unless another jump to a row takes
     /// its place or the feed leaves (`stopLanding`). A view with no height yet lands as soon as it has one.
-    /// Under the reader's gesture on the Mac nothing moves: the landing yields at its first turn (`land`), and true
-    /// says there is nothing for the caller to bring.
+    /// Under the reader's gesture on the Mac nothing moves: the landing yields at its first turn (`land`), also when the
+    /// gesture ends before it, and true says there is nothing for the caller to bring.
     @discardableResult
     func show(_ name: String, hidden: CGFloat, onLanding: ((Landing) -> Void)? = nil) -> Bool {
         self.onLanding = nil
@@ -662,7 +709,11 @@ final class BottomUpPlace {
         wanted = (name, hidden)
         self.onLanding = onLanding
         #if os(macOS)
-        if readerHoldsFeed { return true }
+        if readerHoldsFeed {
+            // The caller brings nothing: the landing yields even if the gesture is over by then.
+            yieldsAtLanding = true
+            return true
+        }
         #endif
         goToWanted()
         return wantedOffset != nil
@@ -704,6 +755,9 @@ final class BottomUpPlace {
         guard isGoingToRow else { return }
         dropRowCheck()
         (wanted, afterPass, waitsForSize) = (nil, nil, false)
+        #if os(macOS)
+        yieldsAtLanding = false
+        #endif
         jumps += 1
         isJumping = false
     }
@@ -742,7 +796,7 @@ final class BottomUpPlace {
         #if os(macOS)
         // The reader's gesture has the feed: the landing would fight it, so it yields, here and at every later pass. On
         // the iPhone the finger's first move does (`offsetChanged`).
-        if readerHoldsFeed { return yieldToReadersHold() }
+        if readerHoldsFeed || yieldsAtLanding { return yieldToReadersHold() }
         #endif
         landOnWanted()
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.landsAgain(landing)) { [weak self] in
@@ -770,8 +824,8 @@ final class BottomUpPlace {
     private func goToWanted(movedBy id: UUID? = nil) {
         guard isJumping, let wanted, id == nil || named[wanted.name] == id, let target = wantedOffset else { return }
         #if os(macOS)
-        // A layout under the gesture: `land` yields at its next pass.
-        if readerHoldsFeed { return }
+        // A layout under the gesture, or after `show` gave way to one: `land` yields at its next pass.
+        if readerHoldsFeed || yieldsAtLanding { return }
         #endif
         move(to: target)
     }
@@ -826,6 +880,9 @@ final class BottomUpPlace {
         if wanted != nil { (wanted, afterPass) = (nil, nil) }
         waitsForSize = false
         dropRowCheck()
+        #if os(macOS)
+        yieldsAtLanding = false
+        #endif
         isJumping = true
         isScrolled = !toEnd
         isLanding = toEnd
@@ -865,11 +922,14 @@ final class BottomUpPlace {
         }
         noteTurn(from: previous)
         if isJumping, offset != jumpStart { jumpMoved = true }
-        // The reader's finger, or on the Mac a step of their gesture (not a move of the place's own under it, nor the
-        // caller's scroll to a row in its own turn), ends a jump to a place or to a row.
+        // The reader's finger, or on the Mac a step of their gesture (not a move of the place's own under it, nor a step
+        // nothing claimed yet), ends a jump to a place or to a row.
         #if os(macOS)
-        if isGoingToRow, !isMoving, !isCallersScroll, readerHoldsFeed { yieldToReadersHold() }
+        let isUnclaimed = isStep && !isMoving && (isCallersScroll || isLeftover)
+        if !isMoving { noteUnclaimed(isUnclaimed ? previous : nil) }
+        if isGoingToRow, !isMoving, !isUnclaimed, readerHoldsFeed { yieldToReadersHold() }
         #else
+        let isUnclaimed = false
         if isGoingToRow, readerHoldsFeed { yieldToReadersHold() }
         #endif
         landWhenSized()
@@ -877,7 +937,7 @@ final class BottomUpPlace {
         if !isMoving { goToWanted() }
         yieldToReader()
         landAtEnd()
-        if pass == nil, !isMoving, !isJumping { scrolled(isStep: isStep) }
+        if pass == nil, !isMoving, !isJumping { scrolled(isStep: isStep && !isUnclaimed) }
         guard !isMoving, let pass, let offset, abs(offset - pass.target) > 0.5 else { return }
         self.pass?.putRight = true
         move(to: pass.target)
@@ -899,14 +959,28 @@ final class BottomUpPlace {
     }
 
     #if os(macOS)
-    /// The turn in which the caller scrolls to a row by itself (`willJump(to:)`): the steps are SwiftUI's, not the
-    /// reader's, also under momentum. The row's check comes after it.
-    private var isCallersScroll: Bool { isJumping && wanted == nil && rowCheck != nil }
+    /// The caller scrolls to a row by itself (`willJump(to:)`), until the row's check is done, the layout it forces
+    /// included: SwiftUI's steps are not the reader's. A step of the reader's in that time is claimed by its live scroll
+    /// notice (`liveScrolled`).
+    private var isCallersScroll: Bool { rowCheck != nil }
+
+    /// A step's claim is only good in the turn of the step: a notice comes right after the step it is for.
+    private func noteUnclaimed(_ from: CGFloat?) {
+        unclaimedFrom = from
+        guard from != nil else { return }
+        unclaimedSteps += 1
+        DispatchQueue.main.async { [weak self, unclaimedSteps] in
+            if self?.unclaimedSteps == unclaimedSteps { self?.unclaimedFrom = nil }
+        }
+    }
     #endif
 
     /// The reader took the feed over from a jump to a place or to a row: it ends where they hold it.
     private func yieldToReadersHold() {
         dropRowCheck()
+        #if os(macOS)
+        yieldsAtLanding = false
+        #endif
         jumps += 1
         endJump()
         endLanding(.yielded)

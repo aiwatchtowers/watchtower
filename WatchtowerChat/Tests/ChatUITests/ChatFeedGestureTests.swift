@@ -53,6 +53,60 @@ final class ChatFeedGestureTests: HostedFeedTestCase {
         settle()
     }
 
+    /// A step of momentum: AppKit tells it right after it moved the feed.
+    private func momentum(_ feed: Hosted, up points: CGFloat) {
+        let clip = feed.scroll.contentView
+        clip.scroll(to: NSPoint(x: 0, y: max(0, clip.bounds.origin.y + points)))
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: feed.scroll)
+        feed.scroll.reflectScrolledClipView(clip)
+        settle()
+    }
+
+    /// The reader flicks in one chat and picks another within the momentum: that chat opens at its place, and what is
+    /// left of the flick moves it no more than it changes its place.
+    func testAFlickInTheLastChatDoesNotMoveTheNextOne() throws {
+        let chatA = Self.messages(1...60)
+        let chatB = Self.messages(101...160)
+        let source = try source(chatA)
+        let store = try XCTUnwrap(source.readingPlace?.store)
+        let feed = try open(source)
+        func show(_ messages: [ChatFeed.Message], conversation: Int64, key: String) {
+            source.conversation = conversation
+            source.messages = messages
+            source.readingPlace = ChatReadingPlace(key: key, store: store)
+            settle()
+        }
+        show(chatB, conversation: 2, key: "b")
+        scroll(feed, up: 600)
+        hand.advance(5)
+        settle()
+        let place = try XCTUnwrap(shown(feed, from: 0, to: 600).min { $0.value.minY < $1.value.minY })
+        let kept = try XCTUnwrap(store.record(for: "b"))
+        show(chatA, conversation: 1, key: "a")
+        hand.advance(5)
+        settle()
+        beginGesture(feed)
+        momentum(feed, up: 200)
+        show(chatB, conversation: 2, key: "b")
+        XCTAssertEqual(try XCTUnwrap(feed.top(place.key), "the place is laid out"), place.value.minY, accuracy: 2,
+                       "the chat opens at its place")
+        momentum(feed, up: 40)
+        momentum(feed, up: 40)
+        XCTAssertEqual(try XCTUnwrap(feed.top(place.key)), place.value.minY, accuracy: 2, "the flick does not move it")
+        hand.advance(5)
+        settle()
+        let now = try XCTUnwrap(store.record(for: "b"))
+        XCTAssertEqual(now.item, kept.item)
+        XCTAssertEqual(now.hidden, kept.hidden, accuracy: 1)
+        // The reader's own gesture in it moves it, and is their place.
+        beginGesture(feed)
+        momentum(feed, up: 300)
+        endGesture(feed)
+        hand.advance(5)
+        settle()
+        XCTAssertNotEqual(store.record(for: "b")?.item, kept.item)
+    }
+
     /// A row came under the gesture to a feed that follows; the pane is covered before the gesture ends. Nobody sees
     /// the feed then: the held move is not made. In sight it is.
     func testAMoveHeldForTheGestureDoesNotMoveAFeedOutOfSight() throws {

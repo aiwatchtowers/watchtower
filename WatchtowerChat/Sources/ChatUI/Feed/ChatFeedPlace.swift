@@ -162,6 +162,8 @@ final class ChatFeedPlace {
             defer { giveHold() }
             return answer(step, isFresh: rowWent || startsLoading)
         }
+        // A gesture of the last chat's is over for this one: its restore does not give way to it.
+        if isNewChat { scroll.newOpening() }
         keeper.show(place)
         keeper.isInSight = true
         // It also drops a capture that is waiting: the feed is leaving that place.
