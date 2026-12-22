@@ -203,7 +203,7 @@ final class BrowserCommandGuardTests: XCTestCase {
         try await assertNoSecret(answer, browser)
     }
 
-    func testDialogOfASigninFrameIsDropped() async throws {
+    func testDialogOfAForeignFrameIsDropped() async throws {
         let browser = try await fixture(window: false)
         serveSecret(browser)
         let answer = try await browser.open(html: """

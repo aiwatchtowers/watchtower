@@ -572,41 +572,20 @@ func TestBrowserOpen(t *testing.T) {
 	assert.NotContains(t, f.desk.Cmds()[opens:], browserwire.CmdOpen)
 }
 
-// A page whose styles and scripts come from outside the grant says so, as the
-// page's words: the names are from the page. One without says nothing, and so
-// does a Watchtower that does not look.
-func TestBrowserBlockedHosts(t *testing.T) {
+// A Watchtower from before the open page boundary still names the hosts a page
+// takes its styles and scripts from; the answer leaves them out: foreign
+// subresources load now, so the list says nothing.
+func TestOpenIgnoresBlockedHosts(t *testing.T) {
 	f := newCLI(t)
 	f.granted(t, optNone, "example.com")
-	seven := []string{"a.example.net", "b.example.net", "c.example.net", "d.example.net", "e.example.net", "f.example.net", "g.example.net"}
-	for name, tc := range map[string]struct {
-		blocked any
-		want    string
-	}{
-		"one":   {seven[:1], "\nBlocked: styles or scripts from a.example.net are outside the grant\n"},
-		"five":  {seven[:5], "\nBlocked: styles or scripts from a.example.net, b.example.net, c.example.net, d.example.net, e.example.net are outside the grant\n"},
-		"seven": {seven, "\nBlocked: styles or scripts from a.example.net, b.example.net, c.example.net, d.example.net, e.example.net and 2 more are outside the grant\n"},
-		"none":  {[]string{}, ""},
-		"older": {nil, ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			reply := map[string]any{"url": "https://example.com/", "title": "Acme", "changed": true}
-			if tc.blocked != nil {
-				reply["blocked"] = tc.blocked
-			}
-			f.desk.Answer(browserwire.CmdOpen, reply)
-			f.desk.Answer(browserwire.CmdAct, reply)
-			for verb, args := range map[string]VerbArgs{VerbOpen: {URL: "example.com"}, VerbAct: {Ref: "o1", Action: "click"}} {
-				res, err := f.run(t, verb, args)
-				require.NoError(t, err)
-				if tc.want == "" {
-					assert.NotContains(t, res.Text, "Blocked", verb)
-					continue
-				}
-				assert.Contains(t, res.Text, tc.want, verb)
-				assert.NotContains(t, outsidePage(t, res.Text), "Blocked", verb)
-			}
-		})
+	reply := map[string]any{"url": "https://example.com/", "title": "Acme", "changed": true, "blocked": []string{"cdn.example.net"}}
+	f.desk.Answer(browserwire.CmdOpen, reply)
+	f.desk.Answer(browserwire.CmdAct, reply)
+	for verb, args := range map[string]VerbArgs{VerbOpen: {URL: "example.com"}, VerbAct: {Ref: "o1", Action: "click"}} {
+		res, err := f.run(t, verb, args)
+		require.NoError(t, err)
+		assert.NotContains(t, res.Text, "Blocked:", verb)
+		assert.NotContains(t, res.Text, "cdn.example.net", verb)
 	}
 }
 

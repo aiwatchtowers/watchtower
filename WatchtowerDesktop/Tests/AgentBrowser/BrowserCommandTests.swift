@@ -250,7 +250,7 @@ final class BrowserCommandTests: XCTestCase {
         try await browser.open("frames")
         let text = try await browser.read("text")
         XCTAssertTrue(text.contains("Outer text"), text)
-        XCTAssertTrue(text.contains("[blocked frame: other.example.net]"), text)
+        XCTAssertTrue(text.contains("[frame of another site: other.example.net]"), text)
         XCTAssertTrue(text.contains("[frame: frames.allowed.example.com]\nInner text"), text)
         XCTAssertTrue(text.contains("[frame: allowed.example.com]\nSame text"), text)
         // A frame of another site loads (D1); the agent still does not see into it.
@@ -518,13 +518,16 @@ final class BrowserCommandTests: XCTestCase {
         XCTAssertTrue(answer.error?.message.hasPrefix("at least 5 of 40 characters were typed; ") ?? false, answer.line)
     }
 
-    /// The page the click led to leaves the grant while its blocked hosts are looked for.
+    /// The page the click led to leaves the grant right before the answer.
     func testActIsRefusedWhenThePageLeavesTheGrantMeanwhile() async throws {
-        try WindowServerTestGate.skipIfAbsent()
-        let browser = try await fixture()
-        try await browser.holdLook("if (location.pathname === '/two') location.href = 'http://off.example.net/secret'")
-        windows.append(browser.window())
+        let browser = try await fixture(window: true)
         browser.proxy.serve("allowed.example.com/two", .html("<title>Two</title>"))
+        defer { browser.host.commands.beforeAnswer = {} }
+        browser.host.commands.beforeAnswer = {
+            guard browser.view.url?.path() == "/two" else { return }
+            try? await browser.run("location.href = 'http://off.example.net/secret'")
+            await eventually("the page has left") { (try? browser.boundary.blockedURL) != nil }
+        }
         try await browser.open("links")
         _ = try await browser.read()
         let answer = try await browser.act("o2")
@@ -533,48 +536,6 @@ final class BrowserCommandTests: XCTestCase {
         assertActed(answer)
         XCTAssertTrue(browser.proxy.contacted("/two"))
         browser.assertNotContacted("off.example.net")
-    }
-
-    /// An `act` that leads to a page names the hosts it may not load from, as `open` does,
-    /// and no public one: that did load.
-    func testActThatOpensAPageNamesItsBlockedHosts() async throws {
-        let browser = try await fixture(window: true)
-        browser.proxy.serve("allowed.example.com/two", .html("""
-            <title>Two</title>
-            <script src='http://cdn.local/two.js'></script><script src='http://cdn.example.net/two.js'></script>
-            """))
-        let first = try await browser.open("links")
-        XCTAssertNil(first["blocked"], first.line)
-        _ = try await browser.read()
-        let answer = try await browser.act("o2")
-        XCTAssertEqual(answer["changed"], .bool(true), answer.line)
-        XCTAssertEqual(answer.blocked, ["cdn.local"], answer.line)
-        browser.assertNotContacted("cdn.local")
-        XCTAssertTrue(browser.proxy.contacted("cdn.example.net"))
-    }
-
-    /// Nothing changed, nothing new to say.
-    func testActThatChangesNothingNamesNoHosts() async throws {
-        let browser = try await fixture(window: true)
-        let first = try await browser.open(html: "<button>Nothing</button><script src='http://cdn.local/app.js'></script>")
-        XCTAssertEqual(first.blocked, ["cdn.local"], first.line)
-        _ = try await browser.read()
-        let answer = try await browser.act("o1")
-        XCTAssertEqual(answer["changed"], .bool(false), answer.line)
-        XCTAssertNil(answer["blocked"], answer.line)
-    }
-
-    /// The page is the one whose hosts were named before: naming them after each step would
-    /// only cost tokens.
-    func testActThatChangesThePageInPlaceNamesNoHosts() async throws {
-        let browser = try await fixture(window: true)
-        try await browser.open(html: """
-            <button onclick="document.body.append('More text')">More</button><script src='http://cdn.local/app.js'></script>
-            """)
-        _ = try await browser.read()
-        let answer = try await browser.act("o1")
-        XCTAssertEqual(answer["changed"], .bool(true), answer.line)
-        XCTAssertNil(answer["blocked"], answer.line)
     }
 
     func testSPAUrlChangeIsSettled() async throws {

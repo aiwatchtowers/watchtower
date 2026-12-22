@@ -1,0 +1,240 @@
+import AppKit
+import WebKit
+import XCTest
+@testable import WatchtowerDesktop
+
+/// A frame of another site loads on a granted page (D1), and the agent stays out of
+/// it (D2): it reads the frame's host only, and no click or key of its lands there.
+@MainActor
+final class BrowserCommandFrameTests: XCTestCase {
+    private var made: [BoundaryFixture] = []
+    private var windows: [NSWindow] = []
+    private let world = BrowserScripts.world
+    private let framesSelector = BrowserPageReader.framesSelector
+
+    override func tearDown() async throws {
+        made.forEach { $0.end() }
+        (made, windows) = ([], [])
+        BrowserScripts.world = world
+        BrowserPageReader.framesSelector = framesSelector
+        try await super.tearDown()
+    }
+
+    private func fixture(window: Bool = true) async throws -> BoundaryFixture {
+        if window { try WindowServerTestGate.skipIfAbsent() }
+        let fixture = try await BoundaryFixture()
+        made.append(fixture)
+        if window { windows.append(fixture.window()) }
+        return fixture
+    }
+
+    private static let captcha = "captcha.example.net"
+    private static let foreignLine = "[frame of another site: captcha.example.net]"
+    private static let refused = "that is a frame of another site"
+
+    /// A page of another site that tells its host of every click and key it gets, and
+    /// that it has loaded.
+    private func serveForeign(_ browser: BoundaryFixture) {
+        browser.proxy.serve(Self.captcha + "/c", .html("""
+            <p>CAPTCHA TEXT</p><input id=box>
+            <script>
+            for (const kind of ['mousedown', 'keydown']) addEventListener(kind, event => fetch('/heard-' + event.type), true);
+            fetch('/loaded');
+            </script>
+            """))
+    }
+
+    /// A frame of the foreign page, `style` placed.
+    private static func frame(_ style: String = "", id: String = "c") -> String {
+        #"<iframe id=\#(id) style="\#(style)" src="http://captcha.example.net/c"></iframe>"#
+    }
+
+    /// Over the top left corner, where a button lies under it.
+    private static let over = "position:absolute;left:0;top:0;width:300px;height:200px;border:0"
+
+    private func opened(_ browser: BoundaryFixture, _ html: String, line: UInt = #line) async throws {
+        serveForeign(browser)
+        try await browser.open(html: html, line: line)
+        await eventually("the foreign frame has loaded", line: line) { browser.proxy.contacted(Self.captcha + "/loaded") }
+    }
+
+    /// Nothing the agent did reached the foreign frame.
+    private func assertNothingHeard(_ browser: BoundaryFixture, line: UInt = #line) async throws {
+        try await browser.settle(line: line)
+        XCTAssertFalse(browser.proxy.contacted(Self.captcha + "/heard-"), "\(browser.proxy.log)", line: line)
+    }
+
+    private func assertRefused(_ answer: CommandAnswer, notRun: Bool, line: UInt = #line) {
+        XCTAssertEqual(answer.error?.code, .failed, answer.line, line: line)
+        XCTAssertEqual(answer.error?.message, Self.refused, answer.line, line: line)
+        XCTAssertEqual(answer.error?.notRun, notRun ? true : nil, answer.line, line: line)
+    }
+
+    /// The ref Playwright gives the frame element.
+    private func frameRef(_ browser: BoundaryFixture, line: UInt = #line) async throws -> String {
+        let aria = try await browser.read("aria", line: line)
+        let found = aria.firstMatch(of: #/iframe[^\n]*\[ref=((?:f\d+)?e\d+)\]/#)
+        return try XCTUnwrap(found.map { String($0.output.1) }, aria, line: line)
+    }
+
+    /// A shadow root the page closes, made by its script, with `html` in it or in one
+    /// more closed root inside. `focusFrame()` gives the keyboard to the frame there.
+    private static func closedRoot(_ html: String, nested: Bool = false) -> String {
+        let text = String(data: (try? JSONEncoder().encode(html)) ?? Data(), encoding: .utf8) ?? "''"
+        return """
+            <div id=host></div>
+            <script>
+            const root = host.attachShadow({ mode: 'closed' });
+            let inner = root;
+            if (\(nested)) {
+              const deeper = document.createElement('div');
+              root.append(deeper);
+              inner = deeper.attachShadow({ mode: 'closed' });
+            }
+            inner.innerHTML = \(text);
+            window.focusFrame = () => inner.getElementById('c').focus();
+            </script>
+            """
+    }
+
+    // MARK: - The world
+
+    /// The world of the agent's scripts sees what a page keeps in a closed shadow root.
+    /// Never skipped: a macOS without it turns this red, and does not fall back in silence.
+    func testAgentWorldSeesClosedShadowRoots() async throws {
+        XCTAssertTrue(BrowserScripts.seesClosedRoots, "this macOS has no world for closed shadow roots")
+        let browser = try await fixture(window: false)
+        try await opened(browser, Self.closedRoot(Self.frame()))
+        let found = try await browser.view.callAsyncJavaScript(
+            "return document.getElementById('host').shadowRoot?.querySelectorAll('iframe').length ?? -1",
+            contentWorld: BrowserScripts.world
+        )
+        XCTAssertEqual(found as? Int, 1, "this macOS has no world for closed shadow roots")
+        let page = try await browser.view.callAsyncJavaScript(
+            "return document.getElementById('host').shadowRoot === null", contentWorld: .page
+        )
+        XCTAssertEqual(page as? Bool, true, "the page's own world is not changed")
+    }
+
+    // MARK: - Reading
+
+    func testForeignFrameShownByHostOnly() async throws {
+        let browser = try await fixture(window: false)
+        // One that loads, and one that cannot: no grant has another port.
+        try await opened(browser, """
+            <p>Outer text</p>\(Self.frame())<iframe src="http://captcha.example.net:8443/fails"></iframe>
+            """)
+        for mode in ["outline", "text", "aria"] {
+            let text = try await browser.read(mode)
+            XCTAssertEqual(text.components(separatedBy: Self.foreignLine).count - 1, 2, "\(mode): \(text)")
+            XCTAssertFalse(text.contains("CAPTCHA TEXT"), "\(mode): \(text)")
+            XCTAssertFalse(text.contains("blocked frame"), "\(mode): \(text)")
+        }
+    }
+
+    /// A frame of the grant inside one of another site: the page around it is not the
+    /// grant's, so it may be there to be clicked in by mistake (Review Focus 4).
+    func testGrantedFrameInsideAForeignOneIsNotRead() async throws {
+        let browser = try await fixture(window: false)
+        browser.proxy.serve("frames.allowed.example.com/inner", .html("""
+            <p>INNER SECRET</p><button>Inner button</button><script>onload = () => fetch('/inner-loaded')</script>
+            """))
+        browser.proxy.serve(Self.captcha + "/outer", .html(#"<iframe src="http://frames.allowed.example.com/inner"></iframe>"#))
+        try await browser.open(html: #"<p>Outer text</p><iframe src="http://captcha.example.net/outer"></iframe>"#)
+        await eventually("the inner frame has loaded") { browser.proxy.contacted("frames.allowed.example.com/inner-loaded") }
+        for mode in ["outline", "text"] {
+            let text = try await browser.read(mode)
+            XCTAssertTrue(text.contains(Self.foreignLine), "\(mode): \(text)")
+            XCTAssertFalse(text.contains("INNER SECRET"), "\(mode): \(text)")
+            XCTAssertFalse(text.contains("Inner button"), "\(mode): \(text)")
+            XCTAssertFalse(text.contains("frames.allowed.example.com"), "\(mode): \(text)")
+            XCTAssertFalse(text.contains("[o"), "\(mode): \(text)")
+        }
+    }
+
+    // MARK: - Acts
+
+    func testClickIntoAForeignFrameRefused() async throws {
+        let browser = try await fixture()
+        try await opened(browser, #"<button onclick="out.textContent += 'A'">Under</button><p id=out></p>"# + Self.frame(Self.over))
+        let outline = try await browser.read()
+        XCTAssertTrue(outline.contains(#"button "Under" [o1]"#), outline)
+        assertRefused(try await browser.act("o1"), notRun: true)
+        assertRefused(try await browser.act(try await frameRef(browser)), notRun: true)
+        try await assertNothingHeard(browser)
+        let out = try await browser.text("out.textContent")
+        XCTAssertEqual(out, "")
+    }
+
+    func testKeyIntoAForeignFrameRefused() async throws {
+        let browser = try await fixture()
+        // The field hands the keyboard to the frame after two characters.
+        try await opened(browser, """
+            <input id=late onkeyup="if (this.value.length === 2) c.focus()">\(Self.frame())
+            """)
+        _ = try await browser.read()
+        assertRefused(try await browser.act(try await frameRef(browser), "press", "a"), notRun: true)
+        _ = try await browser.read()
+        let typed = try await browser.act("o1", "type", "abcd")
+        assertRefused(typed, notRun: false)
+        let late = try await browser.text("late.value")
+        XCTAssertEqual(late, "ab")
+        try await assertNothingHeard(browser)
+    }
+
+    func testFrameInAClosedShadowRootIsForeignToo() async throws {
+        for nested in [false, true] {
+            let browser = try await fixture()
+            try await opened(browser, """
+                <button onclick="out.textContent += 'A'">Under</button><p id=out></p><input onfocus="focusFrame()">
+                \(Self.closedRoot(Self.frame(Self.over), nested: nested))
+                """)
+            let outline = try await browser.read()
+            XCTAssertTrue(outline.contains(Self.foreignLine), "nested \(nested): \(outline)")
+            XCTAssertFalse(outline.contains("CAPTCHA TEXT"), outline)
+            assertRefused(try await browser.act("o1"), notRun: true)
+            assertRefused(try await browser.act(try await frameRef(browser)), notRun: true)
+            _ = try await browser.read()
+            assertRefused(try await browser.act("o2", "press", "a"), notRun: true)
+            try await assertNothingHeard(browser)
+            let out = try await browser.text("out.textContent")
+            XCTAssertEqual(out, "", "nested \(nested)")
+        }
+    }
+
+    /// Where the world cannot see closed roots, WebKit's count of frames tells that one
+    /// is hidden.
+    func testHiddenFrameClosesTheActs() async throws {
+        BrowserScripts.world = WKContentWorld.world(name: "agent-plain")
+        XCTAssertFalse(BrowserScripts.seesClosedRoots)
+        let browser = try await fixture()
+        try await opened(browser, #"<button onclick="out.textContent += 'A'">Under</button><p id=out></p>"#
+            + Self.closedRoot(Self.frame(Self.over)))
+        let outline = try await browser.read()
+        XCTAssertTrue(outline.contains("[a frame of another site is hidden on this page]"), outline)
+        XCTAssertTrue(outline.contains(#"button "Under" [o1]"#), outline)
+        let answer = try await browser.act("o1")
+        XCTAssertEqual(answer.error?.code, .failed, answer.line)
+        XCTAssertEqual(answer.error?.message, "this page hides a frame of another site: ask the owner to do this step", answer.line)
+        XCTAssertEqual(answer.error?.notRun, true, answer.line)
+        try await assertNothingHeard(browser)
+        let out = try await browser.text("out.textContent")
+        XCTAssertEqual(out, "")
+
+        // Only frames that can be seen: as usual.
+        try await opened(browser, #"<button onclick="out.textContent += 'A'">Seen</button><p id=out></p>"# + Self.frame())
+        let seen = try await browser.read()
+        XCTAssertFalse(seen.contains("is hidden"), seen)
+        let acted = try await browser.act("o2")
+        XCTAssertNil(acted.error, acted.line)
+        let after = try await browser.text("out.textContent")
+        XCTAssertEqual(after, "A")
+
+        // A WebKit without its list of frames tells nothing: the acts stay closed.
+        BrowserPageReader.framesSelector = NSSelectorFromString("_noSuchFrames:")
+        _ = try await browser.read()
+        let blind = try await browser.act("o2")
+        XCTAssertEqual(blind.error?.message, "this page hides a frame of another site: ask the owner to do this step", blind.line)
+        XCTAssertEqual(blind.error?.notRun, true, blind.line)
+    }
+}

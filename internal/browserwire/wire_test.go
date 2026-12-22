@@ -21,8 +21,6 @@ var goldenFixtures = map[string]any{
 	"request_open": Request{ID: 1, Cmd: CmdOpen, Args: json.RawMessage(`{"url":"https://example.com/docs"}`)},
 	"response_ok": Response{ID: 1, Result: json.RawMessage(
 		`{"title":"Example Domain","url":"https://example.com/docs"}`)},
-	"response_open_blocked": Response{ID: 4, Result: json.RawMessage(
-		`{"blocked":["cdn.example.net"],"title":"Example Domain","url":"https://example.com/docs"}`)},
 	"response_error": Response{ID: 2, Error: &Error{
 		Code: CodeOutsideGrant, Message: "example.net is outside the grant",
 	}},

@@ -745,11 +745,11 @@ extension BrowserBoundary: WKUIDelegate {
         decisionHandler: @escaping @MainActor (WKPermissionDecision) -> Void
     ) { decisionHandler(.deny) }
 
-    /// The agent hears of those of the grant's own pages only.
+    /// The agent hears of those of the grant's own pages only: one of a frame of another
+    /// site is dropped like the frame itself.
     private func note(_ kind: BrowserDialog.Kind, _ text: String, by frame: WKFrameInfo, in view: WKWebView) {
-        guard view === instance?.webView else { return }
-        let hosts = [shown?.host(percentEncoded: true), frame.securityOrigin.host]
-        guard let domains, hosts.allSatisfy({ BrowserDomain.allowed($0 ?? "", in: domains) }) else { return }
+        guard view === instance?.webView, let shown, isGranted(shown) else { return }
+        guard let source = frame.securityOrigin.address, isGranted(source) else { return }
         instance?.didDismiss(BrowserDialog(kind: kind, text: text))
     }
 }

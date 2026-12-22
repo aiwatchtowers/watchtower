@@ -383,7 +383,7 @@ final class BrowserCommandFailureTests: XCTestCase {
         }
         let text = try await browser.read("text")
         XCTAssertTrue(text.contains("Outer text"), text)
-        XCTAssertTrue(text.contains("[blocked frame: accounts.example.net]"), text)
+        XCTAssertTrue(text.contains("[frame of another site: accounts.example.net]"), text)
         XCTAssertFalse(text.contains("Password page"), text)
 
         try browser.go(BoundaryFixture.foreignPage)

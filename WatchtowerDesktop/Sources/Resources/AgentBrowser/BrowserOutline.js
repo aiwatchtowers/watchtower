@@ -39,6 +39,23 @@ const isGranted = host => grantedDomains.some(domain => host === domain || host.
 const ownHost = hostOf(self.origin);
 if (!isGranted(ownHost)) return;
 
+// This world may see closed shadow roots, and then WebKit's own ones of fields and
+// media too, where a password field keeps its text in the clear. Only an element a
+// page may give a root of its own shows one here, to these scripts and Playwright's.
+{
+  const hosts = ['article', 'aside', 'blockquote', 'body', 'div', 'footer', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+    'header', 'main', 'nav', 'p', 'section', 'span'];
+  const own = name => Object.getOwnPropertyDescriptor(Element.prototype, name).get;
+  const [shadowRoot, localName, namespace] = [own('shadowRoot'), own('localName'), own('namespaceURI')];
+  const mayHost = element => {
+    const name = localName.call(element);
+    return namespace.call(element) === 'http://www.w3.org/1999/xhtml' && (hosts.includes(name) || name.includes('-'));
+  };
+  Object.defineProperty(Element.prototype, 'shadowRoot', {
+    get() { return mayHost(this) ? shadowRoot.call(this) : null; }, configurable: false, enumerable: true
+  });
+}
+
 const clean = text => (text || '').replace(/\s+/g, ' ').trim();
 const cut = (text, length) => text.length > length ? text.slice(0, length - 1) + '…' : text;
 
@@ -48,7 +65,8 @@ const isVisible = element => {
   return box.width >= 1 && box.height >= 1 && style.visibility === 'visible' && style.display !== 'none';
 };
 
-// Every element in the order of the page, those of open shadow roots included.
+// Every element in the order of the page, those of shadow roots included. The world
+// of these scripts sees closed roots too, where WebKit offers that (BrowserScripts).
 function* elements(root) {
   for (const element of call(root, 'querySelectorAll', '*')) {
     yield element;
@@ -56,6 +74,37 @@ function* elements(root) {
     if (inner) yield* elements(inner);
   }
 }
+
+// MARK: Frames
+
+const frameTags = ['iframe', 'frame', 'object', 'embed'];
+const isFrame = element => frameTags.includes(get(element, 'localName'));
+
+// The script of this world in a frame it may enter: one of this origin and the grant.
+const enter = frame => {
+  try {
+    const inner = get(frame, 'contentWindow')?.__wt;
+    return inner?.ready === true ? inner : null;
+  } catch {
+    return null; // Of another origin.
+  }
+};
+
+// The host a frame was given; an empty or srcdoc frame has the origin of the page
+// that made it. Where a frame of another origin went since is not known here.
+const frameHost = frame => {
+  const tag = get(frame, 'localName');
+  if (tag !== 'object' && call(frame, 'hasAttribute', 'srcdoc')) return ownHost;
+  const address = get(frame, tag === 'object' ? 'data' : 'src');
+  return address ? hostOf(address) : ownHost;
+};
+
+// A frame of another site, which the agent neither reads nor touches.
+const isForeign = frame => {
+  if (!isFrame(frame) || enter(frame)) return false;
+  const host = frameHost(frame);
+  return !!host && !isGranted(host);
+};
 
 // MARK: Refs
 
@@ -340,23 +389,23 @@ const views = { outline, aria, text, tables, links };
 const id = crypto.getRandomValues(new Uint32Array(4)).join('-');
 
 // The view of this document, then one part for each frame on it: the text of a
-// frame this world may enter, `{host}` for one it may not and whose own script
-// is asked, a mark for one the boundary keeps empty. Only a place in the main
-// document and in frames it may enter has coordinates `act` can work out, so only
-// those get a `ref`, and Playwright's own numbers would repeat in each.
+// frame this world may enter, `{host}` for one of the grant that it may not and
+// whose own script is asked, the host alone for one of another site, loaded or
+// not. Only a place in the main document and in frames it may enter has
+// coordinates `act` can work out, so only those get a `ref`, and Playwright's own
+// numbers would repeat in each.
 const parts = (mode, ref, hide) => {
   [hides, fieldsOf] = [hide === true, new Map()];
   const all = [views[mode](ref)];
   for (const frame of elements(document)) {
-    if (!['iframe', 'frame'].includes(get(frame, 'localName')) || !isVisible(frame)) continue;
-    let inner = null;
-    try { inner = frame.contentWindow?.__wt; } catch { /* of another origin */ }
-    const host = frame.hasAttribute('srcdoc') || !frame.src ? ownHost : hostOf(frame.src);
-    if (inner?.ready === true) {
+    if (!isFrame(frame) || !isVisible(frame)) continue;
+    const inner = enter(frame);
+    const host = frameHost(frame);
+    if (inner) {
       const [first, ...rest] = inner.parts(mode, mode === 'aria' ? null : ref, hide);
       all.push(`[frame: ${inner.host}]\n${first}`, ...rest);
     } else if (host && !isGranted(host)) {
-      all.push(`[blocked frame: ${plain(host)}]`);
+      all.push(`[frame of another site: ${plain(host)}]`);
     } else if (host && host !== ownHost) {
       all.push({ host });
     }
@@ -364,11 +413,21 @@ const parts = (mode, ref, hide) => {
   return all;
 };
 
-// Null in a frame whose page reads it itself.
+// Whether every document around this one is of the grant. A page of another site
+// may hold one of the grant's in a frame, to have it clicked in unseen.
+const isInGrant = () => {
+  const origins = location.ancestorOrigins;
+  if (!origins) return false;
+  return [...origins].every(origin => {
+    try { return isGranted(new URL(origin).hostname); } catch { return false; }
+  });
+};
+
+// Null in a frame whose page reads it itself, and in one inside a frame of another site.
 const read = (mode, isMain, turn, hide) => {
   let holder = null;
   try { holder = frameElement; } catch { /* of another origin */ }
-  if (!isMain) return holder ? null : { id, host: ownHost, parts: parts(mode, null, hide) };
+  if (!isMain) return holder || !isInGrant() ? null : { id, host: ownHost, parts: parts(mode, null, hide) };
   turnTo(turn);
   const all = parts(mode, refOf, hide);
   return { id, host: ownHost, parts: all, refs: { outline: given.before + refs.length, aria: given.sequence + 1 } };
@@ -376,8 +435,29 @@ const read = (mode, isMain, turn, hide) => {
 
 // MARK: Places
 
+// The innermost element at a point of a document, through the shadow roots on the way.
+const hitIn = (owner, x, y) => {
+  let hit = call(owner, 'elementFromPoint', x, y);
+  for (let depth = 0; hit && depth < 64; depth += 1) {
+    const root = get(hit, 'shadowRoot');
+    const inner = root && call(root, 'elementFromPoint', x, y);
+    if (!inner || inner === hit || call(inner, 'getRootNode') !== root) break;
+    hit = inner;
+  }
+  return hit;
+};
+
+// Whether `node` is `outer` or in it, through the shadow roots between them.
+const within = (outer, node) => {
+  for (let at = node; at; at = get(at, 'parentNode') ?? (get(at, 'nodeType') === 11 ? get(at, 'host') : null)) {
+    if (at === outer) return true;
+  }
+  return false;
+};
+
 // The box of an element in the main document's coordinates, through the frames
-// around it; null when something lies over its middle.
+// around it; an error when something lies over its middle, or a frame of another
+// site is there.
 const place = element => {
   let box = [...call(element, 'getClientRects')].find(rect => rect.width >= 1 && rect.height >= 1);
   if (!box) return { error: 'hidden' };
@@ -386,10 +466,11 @@ const place = element => {
   let x = middle(box.left, box.right, window.innerWidth);
   let y = middle(box.top, box.bottom, window.innerHeight);
   for (let target = element; target;) {
-    const hit = call(call(target, 'getRootNode'), 'elementFromPoint', x, y);
+    const hit = hitIn(get(target, 'ownerDocument'), x, y);
+    if (hit && isForeign(hit)) return { error: 'foreign' };
     // What is around it does not count: there the element is clipped, or lets
     // clicks through. The label of a field hands them on.
-    const isThere = hit && (hit === target || call(target, 'contains', hit) || call(hit, 'closest', 'label')?.control === target);
+    const isThere = hit && (within(target, hit) || call(hit, 'closest', 'label')?.control === target);
     if (!isThere) return { error: 'covered' };
     const frame = windowOf(target).frameElement;
     if (!frame) break;
@@ -441,6 +522,16 @@ const hasKeyboard = element => {
   return !frame || hasKeyboard(frame);
 };
 
+// Where a key would go now: "foreign" when the keyboard is in a frame of another
+// site, followed through shadow roots and the frames this world may enter.
+const keyTarget = () => {
+  const active = activeIn(document);
+  if (!active || !isFrame(active)) return 'ok';
+  const inner = enter(active);
+  if (inner) return inner.keyTarget();
+  return isForeign(active) ? 'foreign' : 'ok';
+};
+
 // Whether the element has the keyboard; `force` gives it to it.
 const focus = (ref, force) => {
   const element = resolve(ref);
@@ -449,6 +540,7 @@ const focus = (ref, force) => {
     windowOf(element).focus();
     call(element, 'focus', { preventScroll: true });
   }
+  if (keyTarget() === 'foreign') return { error: 'foreign' };
   return { focused: hasKeyboard(element) };
 };
 
@@ -484,6 +576,8 @@ const keys = (ref, isNext) => {
     if (!element) return { error: 'gone' };
     listen(element, { taken: 0, over: 0 });
   }
+  // A page may hand the keyboard to a frame of another site after any key.
+  if (keyTarget() === 'foreign') return { error: 'foreign' };
   return { ...record, focused: !!element && hasKeyboard(element) };
 };
 
@@ -536,19 +630,9 @@ const quiet = start => {
   return { id, count: activity.count, quiet: performance.now() - activity.last };
 };
 
-// Where the page's own tags take styles and scripts from: origins, in the order of the
-// page. A page may have any number of tags, so it stops early.
-const sources = () => {
-  const origins = new Set();
-  let left = 5000;
-  for (const element of call(document, 'querySelectorAll', 'link[rel~="stylesheet" i][href], script[src]')) {
-    if (left-- === 0 || origins.size === 200) break;
-    const address = get(element, get(element, 'localName') === 'link' ? 'href' : 'src');
-    if (typeof address !== 'string' || !/^https?:/i.test(address)) continue;
-    try { origins.add(new URL(address).origin); } catch { /* not an address */ }
-  }
-  return { origins: [...origins] };
-};
+// The frames of this document that this world finds; WebKit counts more where one
+// is in a closed shadow root this world cannot see.
+const frameCount = () => [...elements(document)].filter(element => isFrame(element) && get(element, 'contentWindow')).length;
 
 // The scripts of the agent that run. WebKit ends a call whose promise nothing
 // refers to any more, whenever it next collects garbage.
@@ -558,6 +642,6 @@ const release = running => { held.delete(running); };
 
 Object.defineProperty(globalThis, '__wt', {
   value: Object.freeze({
-    ready: true, host: ownHost, parts, read, locate, focus, listen, keys, caretToEnd, select, quiet, hold, release, sources
+    ready: true, host: ownHost, parts, read, locate, focus, keyTarget, listen, keys, caretToEnd, select, quiet, hold, release, frameCount
   })
 });
