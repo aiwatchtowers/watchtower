@@ -277,7 +277,8 @@ final class BrowserCommandFrameTests: XCTestCase {
     }
 
     /// The keyboard the page hands to a frame of another site while the act looks
-    /// is found by the last check before the key (H1).
+    /// is found by the last check before the key (H1). The press gave the field the
+    /// keyboard first, which runs the page's focus handlers: no "not run" (L4).
     func testKeyboardMovedIntoAForeignFrameMeanwhileRefusesThePress() async throws {
         let browser = try await fixture()
         try await opened(browser, "<input id=f>" + Self.frame())
@@ -287,7 +288,7 @@ final class BrowserCommandFrameTests: XCTestCase {
             browser.host.commands.beforeAct = {}
             try? await browser.run("c.focus()")
         }
-        assertRefused(try await browser.act("o1", "press", "a"), notRun: true)
+        assertRefused(try await browser.act("o1", "press", "a"), notRun: false)
         try await assertNothingHeard(browser)
         let value = try await browser.text("f.value")
         XCTAssertEqual(value, "")
@@ -443,6 +444,86 @@ final class BrowserCommandFrameTests: XCTestCase {
         XCTAssertEqual(answer.error?.notRun, true, answer.line)
         let out = try await browser.text("out.textContent")
         XCTAssertEqual(out, "")
+    }
+
+    /// The frame list is compared before the last aim, which is the last look at the
+    /// page before the click: a layout change after the compare moves the click with
+    /// the element, and a seen frame that came then is no hidden one (L1).
+    func testLastAimComesAfterTheFrameCompare() async throws {
+        BrowserScripts.world = WKContentWorld.world(name: "agent-plain")
+        let browser = try await fixture()
+        try await browser.open(html: #"<button id=b onclick="out.textContent += 'A'">Under</button><p id=out></p>"#)
+        _ = try await browser.read()
+        defer { browser.host.commands.beforeLastAim = {} }
+        browser.host.commands.beforeLastAim = {
+            browser.host.commands.beforeLastAim = {}
+            try? await browser.run("""
+                b.style.marginLeft = '300px';
+                document.body.insertAdjacentHTML('beforeend', '<iframe srcdoc="<p>seen</p>" style="width:50px;height:50px"></iframe>')
+                """)
+        }
+        let answer = try await browser.act("o1")
+        XCTAssertNil(answer.error, answer.line)
+        let out = try await browser.text("out.textContent")
+        XCTAssertEqual(out, "A")
+    }
+
+    /// A frame moved in depth under a perspective is drawn scaled: a click into it is
+    /// refused while a frame of another site is in it. Flat, it is a move (L3).
+    func testClickIntoAFrameInPerspectiveThatHoldsAForeignOneRefused() async throws {
+        let browser = try await fixture()
+        // The frame of another site sits in a corner the click is not worked out to.
+        browser.proxy.serve("allowed.example.com/inner", .html(
+            #"<body style="margin:0"><p id=out></p>"# + Self.frame("position:absolute;left:0;top:0;width:100px;height:50px;border:0")
+        ))
+        try await opened(browser, #"""
+            <div style="perspective:500px">
+            <iframe id=outer style="border:0;width:300px;height:150px;transform:translateZ(50px)" src="/inner"></iframe>
+            </div>
+            """#)
+        assertRefused(try await browser.act(try await frameRef(browser)), notRun: true)
+        try await assertNothingHeard(browser)
+
+        try await browser.run("outer.style.transform = 'translate(10px, 0) translateZ(0)'")
+        let flat = try await browser.act(try await frameRef(browser))
+        XCTAssertNil(flat.error, flat.line)
+        try await assertNothingHeard(browser)
+    }
+
+    /// The press gives the field the keyboard, which runs the page's focus handlers:
+    /// a time that runs out after that is no "not run" (L4).
+    func testTimeUpAfterThePressGaveTheKeyboardIsNoNotRun() async throws {
+        let browser = try await fixture()
+        try await browser.open(html: #"<input id=f onfocus="out.textContent += 'F'"><p id=out></p>"#)
+        _ = try await browser.read()
+        browser.host.commands.budget = { _ in .seconds(3) }
+        defer { browser.host.commands.beforeAct = {} }
+        browser.host.commands.beforeAct = { try? await browser.run("setTimeout(() => { for (;;) {} }, 0)") }
+        let answer = try await browser.act("o1", "press", "a")
+        XCTAssertEqual(answer.error?.code, .timeout, answer.line)
+        XCTAssertNil(answer.error?.notRun, answer.line)
+    }
+
+    /// The press's last look at the keyboard asks what the click's last aim asks: a
+    /// field turned into a color field gets no key, which would open a window of the
+    /// Mac. The field had the keyboard already, so nothing ran (L5).
+    func testFieldTurnedIntoAColorFieldBeforeTheKeyGetsNone() async throws {
+        let browser = try await fixture()
+        try await browser.open(html: #"<input id=box onkeydown="out.textContent += 'K'"><p id=out></p>"#)
+        _ = try await browser.read()
+        try await browser.run("box.focus()")
+        defer {
+            browser.host.commands.beforeAim = {}
+            if NSColorPanel.sharedColorPanelExists { NSColorPanel.shared.orderOut(nil) }
+        }
+        browser.host.commands.beforeAim = { try? await browser.run("box.type = 'color'") }
+        let answer = try await browser.act("o1", "press", "Space")
+        XCTAssertEqual(answer.error?.message, "a color field opens a window of the Mac; use eval", answer.line)
+        XCTAssertEqual(answer.error?.code, .badArgs, answer.line)
+        try await browser.settle()
+        let out = try await browser.text("out.textContent")
+        XCTAssertEqual(out, "")
+        XCTAssertFalse(NSColorPanel.sharedColorPanelExists && NSColorPanel.shared.isVisible)
     }
 
     func testFrameInAClosedShadowRootIsForeignToo() async throws {

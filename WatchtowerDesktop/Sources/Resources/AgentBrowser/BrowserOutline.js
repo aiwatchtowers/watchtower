@@ -490,14 +490,40 @@ const isMove = matrix => {
   return kind === 'matrix3d' && values.length === 16 && unit.every((value, index) => values[index] === value) && values[15] === 1;
 };
 
+// Whether a transform or a translate moves the element in depth.
+const movesInDepth = style => {
+  const [, list] = style.transform.match(/^matrix3d\((.*)\)$/) || [];
+  const z = list ? Number(list.split(',')[14]) : 0;
+  const [, , by] = style.translate === 'none' ? [] : style.translate.split(' ');
+  return z !== 0 || (by !== undefined && parseFloat(by) !== 0);
+};
+
+// Whether something around the element, in its own document, has a perspective,
+// which draws a move in depth as a scale.
+const inPerspective = element => {
+  for (let at = element, depth = 0; depth < 4096; depth += 1) {
+    let next = get(at, 'parentElement');
+    if (!next) {
+      const parent = get(at, 'parentNode');
+      next = get(parent, 'nodeType') === 11 ? get(parent, 'host') : null;
+    }
+    if (!next) return false;
+    if (getComputedStyle(next).perspective !== 'none') return true;
+    at = next;
+  }
+  return true;
+};
+
 // Whether a transform or a zoom scales, turns or skews the element or anything
 // around it, up to the main page: then a point inside a frame there cannot be
-// worked out from outside. A move alone shows in the frame's box.
+// worked out from outside. A move alone shows in the frame's box; a move in depth
+// does too, unless a perspective around it scales it.
 const isTurned = element => {
   for (let at = element, depth = 0; at; depth += 1) {
     if (depth >= 4096) return true;
     const style = getComputedStyle(at);
     if (style.rotate !== 'none' || style.scale !== 'none' || !isMove(style.transform)) return true;
+    if (movesInDepth(style) && inPerspective(at)) return true;
     const zoom = parseFloat(style.zoom);
     if (Number.isFinite(zoom) && zoom !== 1) return true;
     let next = get(at, 'parentElement');
@@ -634,16 +660,21 @@ const keyTarget = () => {
   return isForeign(active) ? 'foreign' : 'shut';
 };
 
-// Whether the element has the keyboard; `force` gives it to it.
-const focus = (ref, force) => {
+// Whether the element has the keyboard; `force` gives it to it, which runs the page's
+// focus handlers: `moved` tells that it did. `action` asks first what `locate` and
+// `aimAt` ask.
+const focus = (ref, force, action) => {
   const element = resolve(ref);
   if (!element) return { error: 'gone' };
-  if (force) {
+  const why = action ? unfit(element, action) : null;
+  if (why) return { error: why };
+  const moved = !!force && !hasKeyboard(element);
+  if (moved) {
     windowOf(element).focus();
     call(element, 'focus', { preventScroll: true });
   }
-  if (keyTarget() !== 'ok') return { error: 'foreign' };
-  return { focused: hasKeyboard(element) };
+  if (keyTarget() !== 'ok') return { error: 'foreign', moved };
+  return { focused: hasKeyboard(element), moved };
 };
 
 // What came of the keys sent since the last `listen`: how many went to the element
