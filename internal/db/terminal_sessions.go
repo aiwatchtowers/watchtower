@@ -1124,7 +1124,7 @@ type NewTerminalSession struct {
 	WorkbenchFolderID int64
 	ParentSessionID   int64
 	// StartingAt marks the row Starting… across processes (starting_at,
-	// 00252, #3471): Go's start writes it with the row and clears it when
+	// 00253, #3471): Go's start writes it with the row and clears it when
 	// its finish ends. Zero = not starting.
 	StartingAt time.Time
 }
