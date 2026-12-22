@@ -73,6 +73,12 @@ package enum AutomationQueries {
         Set(try Int64.fetchAll(db, sql: "SELECT id FROM automations"))
     }
 
+    /// Whether row `id` exists and is not removed (`removed_at` unset).
+    package static func isLive(_ db: Database, id: Int64) throws -> Bool {
+        try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM automations WHERE id = ? AND removed_at IS NULL)",
+                          arguments: [id]) ?? false
+    }
+
     // MARK: - Card
 
     package static func fetchRuns(_ db: Database, automationID: Int64, limit: Int) throws -> [AutomationRun] {
@@ -443,12 +449,16 @@ package enum AutomationQueries {
         }, by: \.0).mapValues { $0.map(\.1) }
     }
 
-    private static func headerButton(_ a: Automation, activeRunID: Int64?) -> AutomationHeaderButton {
+    /// One button of `a`; the ⚡ menu also rebuilds one at a click from the
+    /// automation as it is then. A form this build cannot read counts as a
+    /// form: a `confirm` recipe is refused up front, not asked first.
+    package static func headerButton(_ a: Automation, activeRunID: Int64?) -> AutomationHeaderButton {
         let spec = try? JSONDecoder().decode(ButtonSpec.self, from: Data(a.triggerSpecJSON.utf8))
         let label = spec?.button?.label.flatMap { $0.isEmpty ? nil : $0 } ?? (a.name.isEmpty ? a.slug : a.name)
         return AutomationHeaderButton(
             automationID: a.id, slug: a.slug, label: label, confirm: spec?.button?.confirm ?? false,
-            state: AutomationHeaderButton.state(of: a), activeRunID: activeRunID
+            state: AutomationHeaderButton.state(of: a), activeRunID: activeRunID,
+            hasInputs: !a.inputs.isEmpty || a.inputsUnreadable
         )
     }
 }

@@ -459,6 +459,16 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(CompanySetupShotFixtures.shots.filter { hints.contains($0.name) })
     }
 
+    /// The automation key launcher's shots alone (#2683 T6).
+    func testKeyLauncherShotsRender() throws {
+        try renderShots(KeyLauncherShotFixtures.shots)
+    }
+
+    /// The automation start form panel's states (#2683 T5).
+    func testStartFormShotsRender() throws {
+        try renderShots(StartFormShotFixtures.shots)
+    }
+
     /// The session's Watchman view (#2732): chat, Progress, goal reached.
     func testWatchmanSessionShotsRender() throws {
         try renderShots(WatchmanSessionShotFixtures.shots)
