@@ -19,6 +19,9 @@ extension AskFormModel {
             // P25: the tower marks an answered ask whose line went unconfirmed; that replaces the echo's
             // caption ("Held until the session is free") and outlives a restart, which forgets the echo.
             if ask.lineUnknown == true { return .applied(AskDelivery.unknown.text) }
+            // The agent read the answer (`delivered`): an echo's "may not have reached" is over, and the ask's
+            // own status says so.
+            if ask.status == .delivered, applied?.delivery == .unknown { return .none }
             if let applied { return .applied(applied.text) }
             // The echo removed the row and its delivery has not reached the answerer yet: still on its way.
             return overlay == nil ? .none : sending()

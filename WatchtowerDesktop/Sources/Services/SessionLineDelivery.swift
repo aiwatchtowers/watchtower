@@ -13,7 +13,8 @@ import Foundation
 /// prompt. On a host with `native_line` the lines that go through the
 /// session's own channel (`LineKey.goesNative`) take a guard of their own:
 /// a paste does not wait for a native send's confirmation, and native lines
-/// still go one at a time (P9). Held lines live in memory only, and go on the next read of the
+/// still go one at a time, each after a paste going now (P9); a line with no
+/// conversation to go to is a paste. Held lines live in memory only, and go on the next read of the
 /// session states that succeeds (`deliverHeld`, wired to
 /// `SessionAgentStateCenter.onChange`/`onRead`) or once the owner erased the
 /// session's draft (`draftChanged`) — never on a timer.
@@ -381,20 +382,23 @@ final class SessionLineDelivery {
         cutOff.remove(key)
         guard let center = terminalCenter, center.liveIDs.contains(sessionID),
               let run = center.runs[sessionID] else { return .noSession }
-        let native = goesNative(key, sessionID: sessionID)
-        guard !isGoing(key, sessionID: sessionID) else { return .queued }
+        // Read before the guard: without a conversation the host pastes the
+        // line, so it goes as a paste, under the paste's guard.
+        let conversation = goesNative(key, sessionID: sessionID) ? await self.conversation(sessionID) ?? "" : ""
+        let native = !conversation.isEmpty
+        guard !isGoing(native: native, sessionID: sessionID) else { return .queued }
         if native { nativeDelivering.insert(sessionID) } else { delivering.insert(sessionID) }
         defer {
             if native { nativeDelivering.remove(sessionID) } else { delivering.remove(sessionID) }
-            // The lines queued behind this one go next. Lines held for a
-            // reason of their own wait for the next state read: retrying
-            // them here would only hold them again, and again after that.
-            if queues[sessionID]?.contains(where: \.behindAnother) == true {
+            // The lines queued behind this one go next — only those whose
+            // guard is free now: one still behind a native send waits for
+            // that send's end. Lines held for a reason of their own wait for
+            // the next state read: retrying them here would only hold them
+            // again, and again after that.
+            if queues[sessionID]?.contains(where: { $0.behindAnother && !isGoing($0.key, sessionID: sessionID) }) == true {
                 deliverHeldLater()
             }
         }
-        // Read before the checks: nothing is awaited between them and the paste.
-        let conversation = native ? await self.conversation(sessionID) ?? "" : ""
         // A failed read leaves the last good state, which may miss a
         // permission prompt shown since: hold, and try again on the next
         // read that succeeds (`SessionAgentStateCenter.onRead`).
@@ -484,10 +488,18 @@ final class SessionLineDelivery {
         key.goesNative && terminalCenter?.nativeLine(sessionID) == true
     }
 
-    /// A line of `key`'s kind is going to the session right now: a native
-    /// line waits only for a native one, any other line for any other (P9).
+    /// A line of `key`'s kind is going to the session right now.
     private func isGoing(_ key: LineKey, sessionID: Int64) -> Bool {
-        goesNative(key, sessionID: sessionID) ? nativeDelivering.contains(sessionID) : delivering.contains(sessionID)
+        isGoing(native: goesNative(key, sessionID: sessionID), sessionID: sessionID)
+    }
+
+    /// A paste waits only for a paste, never for a native send's
+    /// confirmation (P9). A native line waits for a native one, and for a
+    /// paste going now too: should the host paste it after all (no usable
+    /// channel), it would land in that paste's pause, and both would stay
+    /// in the prompt unsent.
+    private func isGoing(native: Bool, sessionID: Int64) -> Bool {
+        delivering.contains(sessionID) || native && nativeDelivering.contains(sessionID)
     }
 
     /// A delivery's own fresh read of the states.

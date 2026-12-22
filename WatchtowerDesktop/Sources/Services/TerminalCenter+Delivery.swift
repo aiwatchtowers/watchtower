@@ -95,10 +95,7 @@ extension TerminalCenter {
         // next line's Return, and its `pasted` event shows it.
         countDelivering(sessionID, native: native, by: 1)
         defer { countDelivering(sessionID, native: native, by: -1) }
-        // The next delivery replaces the bars of the last one.
-        clipboardHints.remove(sessionID)
-        dropPasteHint(sessionID)
-        answerHints[sessionID] = nil
+        replaceBars(sessionID, native: native)
         let endsInBackslash = Self.lineEndsInBackslash(line)
         if !canSubmit() {
             logWithheld(sessionID, "the session's state, before the paste")
@@ -146,6 +143,24 @@ extension TerminalCenter {
             return .unknown
         case .noSession:
             return .noSession
+        }
+    }
+
+    /// The next delivery replaces the bars of the last one. A native line
+    /// writes nothing into the prompt: a line left typed there, or one
+    /// waiting on the clipboard, keeps its "press Return" bar; only an
+    /// answer's waiting bar (held, queued) goes, as that answer may be the
+    /// one going now.
+    private func replaceBars(_ sessionID: Int64, native: Bool) {
+        guard native else {
+            clipboardHints.remove(sessionID)
+            dropPasteHint(sessionID)
+            answerHints[sessionID] = nil
+            return
+        }
+        switch answerHints[sessionID] {
+        case .held?, .stillHeld?, .queued?: answerHints[sessionID] = nil
+        case .typed?, .copied?, nil: break
         }
     }
 

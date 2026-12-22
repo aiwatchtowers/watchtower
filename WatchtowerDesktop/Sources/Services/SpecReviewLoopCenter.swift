@@ -123,7 +123,10 @@ extension WorkbenchCLI: SpecReviewRevealing {}
 /// - every finished reviewer round that hands the author open items is typed
 ///   into the ask's session once per app run, as one line
 ///   (`OwnerAskPrompt.specReviewLine`), keyed by the round's `finished_at`;
-///   a held or queued line is tried again on the next poll;
+///   a held or queued line is tried again on the next poll; a line whose
+///   delivery was not confirmed (`unknown`) is never sent again, after a
+///   relaunch neither (`unknownKey` in the defaults, while its round is
+///   pending), and its row says so (`unknownAsks`, P25);
 /// - when the session is not running, the loop ends (`spec-review reveal
 ///   --reason session_gone`, once per ask per run) and the owner gets the ask;
 /// - `hidden` lists the asks in a loop for the stack's **Show Now**, which
@@ -138,11 +141,19 @@ final class SpecReviewLoopCenter {
 
     /// Open asks hidden in their author loop.
     private(set) var hidden: [SpecReviewLoopQueries.HiddenLoop] = []
+    /// Asks whose pending round's line may not have reached the author
+    /// (`unknown`): their row shows `SessionLineDelivery.reviewUnknownNote`.
+    private(set) var unknownAsks: Set<Int64> = []
+
+    /// The defaults key of the rounds whose line went `unknown`, as
+    /// `ask id|finished_at`.
+    nonisolated static let unknownKey = "specReviewLoop.unknownRounds"
 
     @ObservationIgnored private let dbPool: DatabasePool
     @ObservationIgnored private let delivery: any SpecReviewLineDelivering
     @ObservationIgnored private let cli: any SpecReviewRevealing
     @ObservationIgnored private let pollInterval: Duration
+    @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     /// Rounds typed this run, as `ask id|finished_at`.
     @ObservationIgnored private var delivered: Set<String> = []
@@ -155,12 +166,40 @@ final class SpecReviewLoopCenter {
         dbPool: DatabasePool,
         delivery: any SpecReviewLineDelivering,
         cli: any SpecReviewRevealing,
-        pollInterval: Duration = SpecReviewLoopCenter.pollInterval
+        pollInterval: Duration = SpecReviewLoopCenter.pollInterval,
+        defaults: UserDefaults = .standard
     ) {
         self.dbPool = dbPool
         self.delivery = delivery
         self.cli = cli
         self.pollInterval = pollInterval
+        self.defaults = defaults
+    }
+
+    /// The rounds whose line went `unknown`, kept across launches.
+    private var unknownRounds: Set<String> {
+        get { Set(defaults.stringArray(forKey: Self.unknownKey) ?? []) }
+        set {
+            if newValue.isEmpty {
+                defaults.removeObject(forKey: Self.unknownKey)
+            } else {
+                defaults.set(newValue.sorted(), forKey: Self.unknownKey)
+            }
+        }
+    }
+
+    private static func key(_ round: SpecReviewLoopQueries.PendingRound) -> String {
+        "\(round.askID)|\(round.finishedAt)"
+    }
+
+    /// Keeps the `unknown` marks of the rounds still pending only: a round
+    /// that ended, or was followed by a new one, is never asked for again.
+    private func settleUnknown(_ pending: [SpecReviewLoopQueries.PendingRound]) {
+        let stored = unknownRounds
+        let kept = stored.intersection(pending.map(Self.key))
+        if kept != stored { unknownRounds = kept }
+        let asks = Set(pending.filter { kept.contains(Self.key($0)) }.map(\.askID))
+        if asks != unknownAsks { unknownAsks = asks }
     }
 
     func start() {
@@ -190,6 +229,7 @@ final class SpecReviewLoopCenter {
             failing = false
             if loops != hidden { hidden = loops }
             pending = rounds
+            settleUnknown(rounds)
         } catch {
             if !failing { NSLog("SpecReviewLoop: read failed: %@", "\(error)") }
             failing = true
@@ -221,17 +261,20 @@ final class SpecReviewLoopCenter {
     }
 
     private func deliver(_ round: SpecReviewLoopQueries.PendingRound) async {
-        let key = "\(round.askID)|\(round.finishedAt)"
-        guard !delivered.contains(key), !revealed.contains(round.askID) else { return }
+        let key = Self.key(round)
+        guard !delivered.contains(key), !unknownRounds.contains(key), !revealed.contains(round.askID) else { return }
         let line = OwnerAskPrompt.specReviewLine(askID: round.askID, round: round.round, items: round.items)
         switch await delivery.deliverSpecReviewLine(line, askID: round.askID, sessionID: round.sessionID) {
         case .submitted, .typed, .copied:
             delivered.insert(key)
         case .unknown:
-            // It may have reached the author: never sent again (P25); the
-            // round stays stored for the next brief.
+            // It may have reached the author: never sent again (P25), after
+            // a relaunch neither; the round stays stored for the next brief,
+            // and its row says so.
             NSLog("SpecReviewLoop: ask %lld: %@", round.askID, SessionLineDelivery.reviewUnknownNote)
             delivered.insert(key)
+            unknownRounds.insert(key)
+            unknownAsks.insert(round.askID)
         case .held, .queued:
             break
         case .noSession:

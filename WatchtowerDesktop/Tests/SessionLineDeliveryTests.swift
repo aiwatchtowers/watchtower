@@ -173,8 +173,13 @@ final class SessionLineDeliveryTests: XCTestCase {
             process.host.nativeLine = true
             process.host.nativeSend = { await channel.send($0) }
         }
-        return (s, makeVM(), channel)
+        let vm = makeVM()
+        vm.lineDelivery.conversation = { _ in Self.conversationID }
+        return (s, vm, channel)
     }
+
+    /// A redacted placeholder for the conversation the session's row holds.
+    private static let conversationID = "conv-1"
 
     private static let answerLine = "Ask #7 answered — read it with get_ask 7."
     private static let reviewLine = "Review round #3 sent (1 comment) — read it with get_review 3 using the watchtower-workbench skill."
@@ -330,6 +335,7 @@ final class SessionLineDeliveryTests: XCTestCase {
         processes[0].host.nativeLine = true
         processes[0].host.nativeSend = { _ in answers.removeFirst() }
         let vm = makeVM()
+        vm.lineDelivery.conversation = { _ in Self.conversationID }
         let ask = try await answerableAsk(vm, project: p, id: askID)
 
         let delivery = await vm.asks.answer(ask)
@@ -345,6 +351,133 @@ final class SessionLineDeliveryTests: XCTestCase {
         XCTAssertEqual(processes[0].host.lines.map(\.allowNative), [true, true])
         await vm.asks.deliverHeldAnswers()
         XCTAssertEqual(processes[0].host.lines.count, 2, "never sent again")
+        // Codex 5: the retried answer's warning stays in sight after the drawer is gone.
+        XCTAssertEqual(vm.asks.quickNotices(projectID: p).map(\.ask.id), [askID])
+    }
+
+    /// Codex 5 (#3436 fix round 1): an answer sent from the drawer whose line
+    /// the channel did not confirm closes the drawer, so its warning shows
+    /// where the Quick notices do (banner and stack) until dismissed.
+    func testAnUnconfirmedDrawerAnswerKeepsAVisibleWarning() async throws {
+        let (p, _, askID) = try await seed()
+        processes[0].host.nativeLine = true
+        processes[0].host.nativeSend = { _ in .unknown }
+        let vm = makeVM()
+        vm.lineDelivery.conversation = { _ in Self.conversationID }
+        let ask = try await answerableAsk(vm, project: p, id: askID)
+
+        let delivery = await vm.asks.answer(ask)
+
+        XCTAssertEqual(delivery, .unknown)
+        let notices = vm.asks.quickNotices(projectID: p)
+        XCTAssertEqual(notices.map(\.ask.id), [askID])
+        XCTAssertEqual(notices.first.map { vm.asks.noticeText($0.notice, ask: $0.ask) },
+                       OwnerAsksViewModel.answerUnknownNote)
+        vm.asks.dismissNotice(askID: askID)
+        XCTAssertTrue(vm.asks.quickNotices(projectID: p).isEmpty)
+    }
+
+    /// I1 / codex 8 (#3436 fix round 1): a native line writes nothing into
+    /// the prompt, so the "press Return" bar of a line pasted before it stays.
+    func testANativeLineKeepsAnotherLinesReturnBar() async throws {
+        let (s, vm, _) = try await nativeSession()
+        processes[0].host.nativeSend = { _ in .submitted }
+        vm.lineDelivery.refreshStates = { true }
+        vm.lineDelivery.hasHookState = { _ in false } // no hooks: the paste waits for the owner's Return
+        let chat = await vm.lineDelivery.deliverLine("first", key: .workchat(UUID()), sessionID: s.id) { _ in }
+        XCTAssertEqual(chat, .typed)
+        XCTAssertTrue(center.pasteHints.contains(s.id))
+
+        let answer = await vm.lineDelivery.deliverLine(Self.answerLine, key: .ask(7), sessionID: s.id) { _ in }
+
+        XCTAssertEqual(answer, .submitted)
+        XCTAssertTrue(center.pasteHints.contains(s.id), "the pasted line still asks for its Return")
+    }
+
+    /// Codex 1 (#3436 fix round 1): a native-kind line to a session whose
+    /// row holds no conversation is pasted by the host, so it goes as a
+    /// paste: without `allow_native`, and queued behind a paste in its pause
+    /// rather than pasted beside it.
+    func testANativeLineWithoutAConversationIsAPaste() async throws {
+        let (s, vm, channel) = try await nativeSession()
+        vm.lineDelivery.conversation = { _ in nil }
+        var queued: SessionLineDelivery.Delivery?
+        onPause = { [weak vm] in
+            guard let vm, queued == nil else { return }
+            queued = await vm.lineDelivery.deliverLine(Self.answerLine, key: .ask(7), sessionID: s.id) { _ in }
+        }
+
+        let chat = await vm.lineDelivery.deliverLine("first", key: .workchat(UUID()), sessionID: s.id) { _ in }
+
+        XCTAssertEqual(chat, .submitted)
+        XCTAssertEqual(queued, .queued)
+        await vm.lineDelivery.settled()
+        XCTAssertTrue(channel.started.isEmpty)
+        XCTAssertEqual(processes[0].host.lines.map(\.allowNative), [false, false])
+        XCTAssertTrue(typedText.last { $0 != "\r" }?.contains("get_ask 7") == true, "\(typedText)")
+    }
+
+    /// Codex 1: a native line with a conversation waits for a paste in its
+    /// pause too — the host may still paste it (no usable channel).
+    func testANativeLineWaitsForAPasteGoingNow() async throws {
+        let (s, vm, channel) = try await nativeSession()
+        var queued: SessionLineDelivery.Delivery?
+        onPause = { [weak vm] in
+            guard let vm, queued == nil else { return }
+            queued = await vm.lineDelivery.deliverLine(Self.answerLine, key: .ask(7), sessionID: s.id) { _ in }
+        }
+
+        let chat = await vm.lineDelivery.deliverLine("first", key: .workchat(UUID()), sessionID: s.id) { _ in }
+
+        XCTAssertEqual(chat, .submitted)
+        XCTAssertEqual(queued, .queued)
+        XCTAssertTrue(channel.started.isEmpty, "nothing sent during the paste's pause")
+        await waitUntil { channel.inFlight == 1 }
+        channel.confirm()
+        await vm.lineDelivery.settled()
+        XCTAssertEqual(channel.started, [Self.answerLine])
+    }
+
+    /// Codex 2 (#3436 fix round 1): a held paste waiting beside a native
+    /// line queued behind a native send in flight is not retried on every
+    /// sweep: one state read tries it once, and the end of the native send
+    /// is what lets the queued native line go.
+    func testAQueuedNativeLineDoesNotChurnTheSweeps() async throws {
+        let (s, vm, channel) = try await nativeSession()
+        var reads = 0
+        vm.lineDelivery.refreshStates = { reads += 1; return true }
+        let first = Task { await vm.lineDelivery.deliverLine(Self.answerLine, key: .ask(7), sessionID: s.id) { _ in } }
+        await waitUntil { channel.inFlight == 1 }
+        let review = await vm.lineDelivery.deliverLine(Self.reviewLine, key: .review(3), sessionID: s.id) { _ in }
+        XCTAssertEqual(review, .queued)
+        vm.lineDelivery.refreshStates = { reads += 1; return false }
+        let held = await vm.lineDelivery.deliverLine("second", key: .workchat(UUID()), sessionID: s.id) { _ in }
+        XCTAssertEqual(held, .held)
+
+        vm.lineDelivery.statesRead()
+        for _ in 0..<100 { await Task.yield() }
+        let afterOneSweep = reads
+        for _ in 0..<100 { await Task.yield() }
+        guard reads == afterOneSweep else {
+            XCTFail("the sweeps wake each other while the native send waits: \(afterOneSweep) → \(reads) reads")
+            vm.lineDelivery.refreshStates = { true } // ends the churn: the held paste goes
+            channel.confirm()
+            _ = await first.value
+            await waitUntil { channel.inFlight == 1 }
+            channel.confirm()
+            await vm.lineDelivery.settled()
+            return
+        }
+        await vm.lineDelivery.settled()
+        XCTAssertEqual(channel.inFlight, 1)
+
+        vm.lineDelivery.refreshStates = { true }
+        channel.confirm()
+        _ = await first.value
+        await waitUntil { channel.inFlight == 1 }
+        channel.confirm()
+        await vm.lineDelivery.settled()
+        XCTAssertEqual(channel.started, [Self.answerLine, Self.reviewLine])
     }
 
     /// Only the Workchat keeps line breaks (ask #421): an input line with a

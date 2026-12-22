@@ -179,23 +179,6 @@ final class ReviewScriptedRunner: CLIRunnerProtocol, CLIStreamingRunner, @unchec
     }
 }
 
-@MainActor
-final class ReviewRecordingSink: ReviewLineSink {
-    struct Line: Equatable {
-        let text: String
-        let key: SessionLineDelivery.LineKey
-        let sessionID: Int64
-    }
-
-    var lines: [Line] = []
-    var result: SessionLineDelivery.Delivery = .submitted
-
-    func deliverLine(_ line: String, key: SessionLineDelivery.LineKey, sessionID: Int64) async -> SessionLineDelivery.Delivery {
-        lines.append(Line(text: line, key: key, sessionID: sessionID))
-        return result
-    }
-}
-
 /// Whether the session's agent works, as the pane's state center reports it.
 @MainActor
 final class ReviewAgentFlag {

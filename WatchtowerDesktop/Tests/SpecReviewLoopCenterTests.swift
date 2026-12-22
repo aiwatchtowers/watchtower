@@ -35,6 +35,7 @@ final class SpecReviewLoopCenterTests: XCTestCase {
     private var delivery: FakeLineDelivery!
     private var cli: FakeReveal!
     private var center: SpecReviewLoopCenter!
+    private var defaults: UserDefaults!
     private var project: Int64 = 0
     private var session: Int64 = 0
 
@@ -42,7 +43,8 @@ final class SpecReviewLoopCenterTests: XCTestCase {
         (pool, path) = try TestDatabase.createPool()
         delivery = FakeLineDelivery()
         cli = FakeReveal()
-        center = SpecReviewLoopCenter(dbPool: pool, delivery: delivery, cli: cli)
+        defaults = try XCTUnwrap(UserDefaults(suiteName: "SpecReviewLoopCenterTests-\(UUID().uuidString)"))
+        center = SpecReviewLoopCenter(dbPool: pool, delivery: delivery, cli: cli, defaults: defaults)
         (project, session) = try await pool.write { d in
             let p = try TestDatabase.insertWorkbench(d)
             let s = try TerminalSessionQueries.create(d, .init(projectID: p, kind: .shell, title: "s", folderPath: "/tmp/acme"))
@@ -126,5 +128,30 @@ final class SpecReviewLoopCenterTests: XCTestCase {
         await center.poll()
         XCTAssertEqual(delivery.lines.count, 3, "held and queued are tried again; typed counts as delivered")
         XCTAssertEqual(cli.asks, [])
+    }
+
+    /// P25 / spec §6.6 (#3436 fix round 1): a round whose line went
+    /// `unknown` is never sent again, after a relaunch neither (a new center
+    /// on the same defaults), and its row says so until the round changes.
+    func testUnknownRoundIsNeverSentAgainAndShown() async throws {
+        let ask = try await insertRound()
+        delivery.answers = [.unknown]
+        await center.poll()
+        XCTAssertEqual(delivery.lines.count, 1)
+        XCTAssertEqual(center.unknownAsks, [ask])
+        await center.poll()
+        XCTAssertEqual(delivery.lines.count, 1, "never sent again")
+
+        center.stop()
+        center = SpecReviewLoopCenter(dbPool: pool, delivery: delivery, cli: cli, defaults: defaults)
+        await center.poll()
+        XCTAssertEqual(delivery.lines.count, 1, "nor after a relaunch")
+        XCTAssertEqual(center.unknownAsks, [ask], "the relaunched row still says so")
+
+        try await finishNextRound(askID: ask, round: 2, finishedAt: "2026-10-26T10:05:00Z")
+        await center.poll()
+        XCTAssertEqual(delivery.lines.count, 2, "the next round goes")
+        XCTAssertTrue(center.unknownAsks.isEmpty)
+        XCTAssertNil(defaults.stringArray(forKey: SpecReviewLoopCenter.unknownKey), "the old round's mark is gone")
     }
 }

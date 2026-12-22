@@ -947,6 +947,26 @@ final class AskFormTests: XCTestCase {
                        .applied("Held until the session is free"), "without the field the echo's caption stays")
     }
 
+    /// Codex finding 7 (#3436 fix round 1): the slice drops `line_unknown` once the agent reads the answer
+    /// (`delivered`), so a cached `unknown` echo must not keep saying the line may not have arrived.
+    func testADeliveredAskDropsACachedUnknownEcho() async throws {
+        let fixture = try await makeFixture()
+        let open = try makeAsk(141, ["kind": "check", "payload": ["checklist": [["id": "1", "text": "Open"]]]])
+        let model = AskViewModel(askID: 141, drafts: fixture.drafts, answerer: fixture.answerer)
+        model.setNote("All good")
+        await model.send(open)
+        try await echo(fixture, .applied, result: ["delivery": .string("unknown")])
+        try await poll { fixture.answerer.applied[141] != nil }
+        let answered = try makeAsk(141, ["kind": "check", "status": "answered", "line_unknown": true])
+        XCTAssertEqual(try formOf(model, try replica([answered], store: fixture.store)).status,
+                       .applied("May not have reached the session — the answer is saved on the tower"))
+
+        let delivered = try makeAsk(141, ["kind": "check", "status": "delivered"])
+        let form = try formOf(model, try replica([delivered], store: fixture.store))
+        XCTAssertEqual(form.status, AskFormModel.Status.none, "the delivered row wins over the cached echo")
+        XCTAssertEqual(form.closedStatus, "Answered and delivered")
+    }
+
     /// Live link R5: an answer adds an `ask_answer` overlay. Between the applied echo (which removes the row) and
     /// the asks slice, Now keeps "Sending answer…" instead of offering the ask again, and the form shows the
     /// delivery; the slice that closes the ask drops the overlay.

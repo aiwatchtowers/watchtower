@@ -151,8 +151,10 @@ final class OwnerAsksViewModel {
     /// The session each of those answers went to: a stall restart may have
     /// moved the ask after its card was read.
     private(set) var answeredSessions: [Int64: Int64] = [:]
-    /// The asks answered (or found withdrawn) from a Quick ask's row, as
-    /// they were, until their notice is dismissed (`quickNotices`).
+    /// The asks answered (or found withdrawn) from a Quick ask's row, and
+    /// any answer whose line may not have reached the session (`.unknown`:
+    /// the drawer closed, and no pane bar asks for a Return), as they were,
+    /// until their notice is dismissed (`quickNotices`).
     private(set) var quickAnswered: [Int64: OwnerAsk] = [:]
     /// Why the last read of a workbench's asks failed; the next read clears it.
     private(set) var loadErrors: [Int64: String] = [:]
@@ -1141,10 +1143,11 @@ final class OwnerAsksViewModel {
         // session it names (Go files it with none).
         if let sessionID = sessionAtWrite, ask.automationRunID == nil {
             delivery = await lineDelivery.deliverLine(line, key: .ask(askID), sessionID: sessionID) { [weak self] event in
-                self?.heldAnswerTried(event, askID: askID, sessionID: sessionID)
+                self?.heldAnswerTried(event, ask: ask, sessionID: sessionID)
             }
         }
         answerNotices[askID] = .delivered(delivery)
+        if delivery == .unknown { quickAnswered[askID] = ask }
         answeredSessions[askID] = sessionAtWrite
         if delivery != .noSession, let sessionID = sessionAtWrite {
             showHint(delivery, sessionID: sessionID)
@@ -1398,7 +1401,8 @@ final class OwnerAsksViewModel {
         return false
     }
 
-    /// What became of the workbench's Quick answers, oldest ask first, for
+    /// What became of the workbench's Quick answers (and of any answer that
+    /// may not have reached its session), oldest ask first, for
     /// the banner and the stack (the drawer shows its own): every notice
     /// but "sent" — a line held, queued, typed or copied, an answer left
     /// for the brief, an ask withdrawn under the tap. Until dismissed.
@@ -1423,7 +1427,8 @@ final class OwnerAsksViewModel {
 
     /// A held answer's line was tried again: its notice and the session's
     /// hint follow.
-    private func heldAnswerTried(_ event: SessionLineDelivery.HeldEvent, askID: Int64, sessionID: Int64) {
+    private func heldAnswerTried(_ event: SessionLineDelivery.HeldEvent, ask: OwnerAsk, sessionID: Int64) {
+        let askID = ask.id
         switch event {
         case .awaitingApproval:
             // Queued behind a line that went meanwhile, and now a
@@ -1436,8 +1441,10 @@ final class OwnerAsksViewModel {
             // Dismissing the held notice forgot where the answer went.
             answeredSessions[askID] = sessionID
             answerNotices[askID] = .delivered(delivery)
-            // Sent: its Quick notice, if any, has nothing left to say.
+            // Sent: its Quick notice, if any, has nothing left to say. Not
+            // confirmed: the notice says so wherever the answer was given.
             if delivery == .submitted { quickAnswered[askID] = nil }
+            if delivery == .unknown { quickAnswered[askID] = ask }
             showHint(delivery, sessionID: sessionID)
         }
     }
