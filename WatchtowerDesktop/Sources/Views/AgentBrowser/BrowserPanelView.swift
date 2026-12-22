@@ -33,6 +33,9 @@ struct BrowserPanelView<Expand: View>: View {
                     .padding(.bottom, Spacing.compact)
             }
             if let status = model.status { BrowserStatusRow(model: model, status: status) }
+            if let question = model.question {
+                BrowserQuestionView(model: model, question: question).id(question.id)
+            }
             if let problem = model.problem {
                 Text(problem)
                     .font(.caption)
@@ -51,6 +54,9 @@ struct BrowserPanelView<Expand: View>: View {
         if model.hasPage, let browser = model.browser {
             BrowserPageView(webView: browser.webView, placement: browser.placement)
                 .overlay { BrowserActMarker(act: model.lastAct) }
+                .overlay {
+                    if let popup = model.popup { BrowserPopupView(model: model, popup: popup).id(ObjectIdentifier(popup)) }
+                }
         } else {
             SandboxedHTMLView(content: .page(BrowserStartPage.html(session: title)))
         }
@@ -172,10 +178,19 @@ private struct BrowserStatusRow: View {
     let status: BrowserPanelModel.Status
 
     var body: some View {
-        HStack(spacing: Spacing.regular) {
-            Text(text).font(.callout).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: Spacing.small)
-            buttons
+        let lines = model.statusLines
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            HStack(spacing: Spacing.regular) {
+                Text(lines.first ?? "").font(.callout).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: Spacing.small)
+                buttons
+            }
+            ForEach(lines.dropFirst(), id: \.self) { warning in
+                Text(warning)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Tone.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .controlSize(.small)
         .padding(.horizontal, Spacing.cozy)
@@ -184,14 +199,6 @@ private struct BrowserStatusRow: View {
     }
 
     private var tint: Color { status == .agent ? .accentColor : Tone.warning }
-
-    private var text: String {
-        switch status {
-        case .agent: "● The agent is using the browser"
-        case .owner: "✋ You are using the browser · the agent waits"
-        case let .signin(host): "🔑 Sign in to \(host), then press Done"
-        }
-    }
 
     @ViewBuilder private var buttons: some View {
         switch status {

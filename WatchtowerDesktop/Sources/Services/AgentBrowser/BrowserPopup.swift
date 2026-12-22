@@ -32,6 +32,9 @@ final class BrowserPopup: NSObject {
         let view = BrowserWebView(frame: instance.webView.frame, configuration: configuration)
         view.allowsLinkPreview = false
         view.browser = instance
+        // Its page does not take the keyboard from the page under it; the owner's click
+        // in it does that in any case.
+        view.mayTakeKeyboard = false
         self.view = view
         self.instance = instance
         self.boundary = boundary

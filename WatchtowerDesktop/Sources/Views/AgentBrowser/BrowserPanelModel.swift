@@ -132,16 +132,33 @@ final class BrowserPanelModel {
         return browser.wheel.holder == .owner ? .owner : .agent
     }
 
-    /// What the owner allowed, under the address.
+    /// Where the agent works, under the address. The owner may go anywhere else.
     var grantLine: String? {
         guard let grant = browser?.grant, let status else { return nil }
-        let allowed = "Allowed: " + grant.domains.joined(separator: ", ")
+        let allowed = "The agent works on: " + grant.domains.joined(separator: ", ")
         switch status {
-        case .signin: return allowed
-        case .owner: return allowed + " · a link outside it stays blank"
+        case .signin, .owner: return allowed
         case .agent:
             guard let cookies, cookies.grant == grant.id, let name = Self.cookieNames[cookies.source] else { return allowed }
             return allowed + " · cookies: " + name
+        }
+    }
+
+    /// The row above the page: who uses the browser, then a warning if there is one.
+    var statusLines: [String] {
+        guard let browser, let status else { return [] }
+        switch status {
+        case .agent: return ["● The agent is using the browser"]
+        case let .signin(host): return ["🔑 Sign in to \(host), then press Done"]
+        case .owner:
+            // The boundary is not observed; what it has for a page changes with this.
+            _ = browser.facts.shows
+            let boundary = boundary
+            let line = boundary?.isOnForeignPage == true
+                ? "✋ You are using the browser · hidden from the agent"
+                : "✋ You are using the browser · the agent waits"
+            guard boundary?.scriptRan == true else { return [line] }
+            return [line, "An agent's script ran on this page · reload it before you type a password"]
         }
     }
 
@@ -250,6 +267,31 @@ final class BrowserPanelModel {
         }
     }
 
+    // MARK: - The question about a script
+
+    /// The agent's script that waits for the owner's answer.
+    var question: BrowserQuestion? { browser?.question }
+
+    /// Run once runs the script on the agent's page: only while the agent has the wheel.
+    var canRunOnce: Bool {
+        guard let browser, browser.question != nil else { return false }
+        return browser.wheel.holder == .agent && browser.signin?.state != .open
+    }
+
+    func runOnce() {
+        guard canRunOnce else { return }
+        question?.give(.runOnce)
+    }
+
+    func doNotRun() { question?.give(.doNotRun) }
+
+    // MARK: - The sign-in window
+
+    /// The window a page opened under the owner's press, over the page.
+    var popup: BrowserPopup? { browser?.popup }
+
+    func closePopup() { popup?.close() }
+
     // MARK: - Signing in
 
     /// The sign-in page once more, when it did not load or the owner went astray.
@@ -274,7 +316,7 @@ final class BrowserPanelModel {
         return Task {
             // Pressed twice, or the CLI ended it first.
             guard browser.signin == signin else { return }
-            let question = Self.question(of: signin)
+            let question = Self.signinQuestion(of: signin)
             browser.endSignin(end)
             guard let reason = await answer?(signin.ref, end), self.browser === browser else { return }
             signinFailure = "The sign-in is over, but \(question) is still open: \(Self.unended(reason)). Answer \(question) to tell the agent."
@@ -284,7 +326,7 @@ final class BrowserPanelModel {
     private static func unended(_ text: String) -> Substring { text.hasSuffix(".") ? text.dropLast() : text[...] }
 
     /// What the owner was asked the sign-in with, as he finds it.
-    private static func question(of signin: BrowserSignin) -> String {
+    private static func signinQuestion(of signin: BrowserSignin) -> String {
         signin.ref.hasPrefix("ask:") ? "ask #" + signin.ref.dropFirst("ask:".count) : "the card \u{201C}Sign in to \(signin.host)\u{201D}"
     }
 

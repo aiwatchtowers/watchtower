@@ -346,12 +346,67 @@ final class BrowserPanelModelTests: XCTestCase {
 
     func testGrantLine() async throws {
         let (browser, panel) = try await fixture()
-        await eventually("the cookies are read") { panel.grantLine == "Allowed: allowed.example.com · cookies: none" }
+        await eventually("the cookies are read") { panel.grantLine == "The agent works on: allowed.example.com · cookies: none" }
         panel.takeOver()
-        XCTAssertEqual(panel.grantLine, "Allowed: allowed.example.com · a link outside it stays blank")
+        XCTAssertEqual(panel.grantLine, "The agent works on: allowed.example.com")
         await panel.stop().value
         XCTAssertNil(panel.grantLine)
         withExtendedLifetime(browser) {}
+    }
+
+    private static let agentLine = "● The agent is using the browser"
+    private static let waitsLine = "✋ You are using the browser · the agent waits"
+    private static let hiddenLine = "✋ You are using the browser · hidden from the agent"
+    private static let scriptLine = "An agent's script ran on this page · reload it before you type a password"
+
+    /// On a page outside the grant the owner is told the agent sees none of it.
+    func testForeignPageStatusLine() async throws {
+        let (browser, panel) = try await fixture()
+        try await browser.open(html: "One")
+        XCTAssertEqual(panel.statusLines, [Self.agentLine])
+        panel.takeOver()
+        XCTAssertEqual(panel.statusLines, [Self.waitsLine])
+        try await browser.visitForeign()
+        await eventually("the line says so") { panel.statusLines == [Self.hiddenLine] }
+        panel.giveBack()
+        await eventually("the agent has it again") { panel.statusLines == [Self.agentLine] }
+    }
+
+    /// F18: a script of the agent's may have left something behind on the page.
+    func testPanelWarnsOfAScriptUntilANewDocument() async throws {
+        let (browser, panel) = try await fixture()
+        try await browser.open(html: "One")
+        let ran = try await browser.command("eval", ["js": "document.title = 'touched'; return 1"])
+        XCTAssertNil(ran.error, ran.line)
+        XCTAssertEqual(panel.statusLines, [Self.agentLine], "only with the owner's wheel")
+        panel.takeOver()
+        XCTAssertEqual(panel.statusLines, [Self.waitsLine, Self.scriptLine])
+        panel.reload()
+        await eventually("a new document has no warning") { panel.statusLines == [Self.waitsLine] }
+    }
+
+    /// A question waits: the chip gets a dot, and the panel does not open by itself.
+    func testChipDotWhileAsked() async throws {
+        let (browser, panel) = try await fixture()
+        browser.host.commands.asked = { _ in }
+        try await browser.open(html: "One")
+        await eventually("the panel opened") { panel.isOpen }
+        panel.close()
+        XCTAssertFalse(BrowserChip.hasQuestion(panel))
+        XCTAssertThrowsError(try BrowserChip(model: panel).inspect().find(ViewType.Shape.self) {
+            try $0.accessibilityLabel().string() == "A script waits for your answer"
+        })
+
+        let grant = try XCTUnwrap(browser.instance.grant)
+        let question = browser.instance.ask("document.title", host: BoundaryFixture.allowed, grantID: grant.id)
+        XCTAssertTrue(BrowserChip.hasQuestion(panel))
+        XCTAssertNoThrow(try BrowserChip(model: panel).inspect().find(ViewType.Shape.self) {
+            try $0.accessibilityLabel().string() == "A script waits for your answer"
+        })
+        XCTAssertFalse(panel.isOpen)
+
+        question.give(.doNotRun)
+        XCTAssertFalse(BrowserChip.hasQuestion(panel))
     }
 
     // MARK: - Signing in
@@ -396,7 +451,7 @@ final class BrowserPanelModelTests: XCTestCase {
             let answer = try await browser.command("login_open", ["host": "allowed.example.com", "ref": "ask:1"])
             XCTAssertNil(answer.error)
             XCTAssertEqual(panel.status, .signin("allowed.example.com"))
-            XCTAssertEqual(panel.grantLine, "Allowed: allowed.example.com")
+            XCTAssertEqual(panel.grantLine, "The agent works on: allowed.example.com")
             await browser.shown(Self.allowed + "/")
             XCTAssertEqual(BrowserChip.text(for: panel)?.hasPrefix("🌐 sign-in"), true)
             let before = requests(browser, "/")

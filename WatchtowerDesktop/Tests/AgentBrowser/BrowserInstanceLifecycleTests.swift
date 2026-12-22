@@ -1,5 +1,6 @@
 import GRDB
 import WatchtowerTestSupport
+import WebKit
 import XCTest
 @testable import WatchtowerDesktop
 
@@ -187,6 +188,121 @@ final class BrowserInstanceLifecycleTests: XCTestCase {
         try await eventually("the grant ended") { try space.endedAt(grant.id) != nil }
         let next = try await client.call("act", id: 6)
         XCTAssertEqual(next.error?.code, .noGrant)
+    }
+
+    // MARK: - The popup and the question
+
+    /// What a test holds of an open question and a popup over the page.
+    private struct Open {
+        let client: BrowserTestClient
+        let instance: BrowserInstance
+        let question: BrowserQuestion
+        let popup: BrowserPopup
+        /// The popup keeps it weakly.
+        let boundary: BrowserBoundary
+    }
+
+    /// A browser with a question open and, after the owner's take-over, a popup too.
+    private func asked() async throws -> Open {
+        let (client, instance) = try await browser()
+        let grant = try await install(client, instance)
+        let question = instance.ask("document.title", host: "allowed.example.com", grantID: grant.id)
+        instance.wheel.takeOver()
+        let boundary = BrowserBoundary(instance: instance)
+        let popup = instance.openPopup(WKWebViewConfiguration(), boundary: boundary)
+        XCTAssertTrue(instance.popup === popup)
+        XCTAssertTrue(instance.question === question)
+        return Open(client: client, instance: instance, question: question, popup: popup, boundary: boundary)
+    }
+
+    private func assertBothEnded(_ open: Open, _ why: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertNil(open.instance.popup, "\(why): the popup", file: file, line: line)
+        XCTAssertTrue(open.popup.isClosed, "\(why): the popup's view", file: file, line: line)
+        XCTAssertNil(open.instance.question, "\(why): the question", file: file, line: line)
+        guard case .withdrawn = open.question.given else {
+            return XCTFail("\(why): the question was \(String(describing: open.question.given))", file: file, line: line)
+        }
+    }
+
+    /// Stop, a new grant and the window closing end both; the first crash and Give
+    /// back end the popup and leave the question; a second crash withdraws it.
+    func testEveryEndReachesPopupAndQuestion() async throws {
+        let stopped = try await asked()
+        await host.stopBrowser(key)
+        assertBothEnded(stopped, "Stop")
+
+        let regranted = try await asked()
+        _ = try await install(regranted.client, regranted.instance)
+        assertBothEnded(regranted, "a new grant")
+
+        let closed = try await asked()
+        closed.instance.close(.init(.closed, "the window closed"))
+        assertBothEnded(closed, "the window closing")
+        // The host still holds the closed browser; the next one is a new one.
+        await host.stopBrowser(key)
+
+        let crashed = try await asked()
+        crashed.instance.reload = { _ in }
+        crashed.instance.webContentProcessDidTerminate()
+        XCTAssertNil(crashed.instance.popup, "the first crash ends the popup")
+        XCTAssertTrue(crashed.popup.isClosed)
+        XCTAssertTrue(crashed.instance.question === crashed.question, "the first crash leaves the question")
+        XCTAssertNil(crashed.question.given)
+
+        let again = crashed.instance.openPopup(WKWebViewConfiguration(), boundary: crashed.boundary)
+        crashed.instance.wheel.giveBack()
+        XCTAssertNil(crashed.instance.popup, "Give back ends the popup")
+        XCTAssertTrue(again.isClosed)
+        XCTAssertTrue(crashed.instance.question === crashed.question, "Give back leaves the question")
+        XCTAssertNil(crashed.question.given)
+
+        space.now += 60
+        crashed.instance.webContentProcessDidTerminate()
+        assertBothEnded(crashed, "the second crash")
+    }
+
+    /// A press or a key in the popup gives the owner the wheel, as in the page.
+    func testInputInThePopupTakesTheWheel() async throws {
+        try WindowServerTestGate.skipIfAbsent()
+        for input in ["press", "key"] {
+            let (client, instance) = try await browser()
+            _ = try await install(client, instance)
+            let boundary = BrowserBoundary(instance: instance)
+            let popup = instance.openPopup(WKWebViewConfiguration(), boundary: boundary)
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: false
+            )
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            popup.view.frame = window.contentView?.bounds ?? .zero
+            window.contentView?.addSubview(popup.view)
+            XCTAssertEqual(instance.wheel.holder, .agent)
+            let event: NSEvent? = input == "press"
+                ? NSEvent.mouseEvent(
+                    with: .leftMouseDown, location: NSPoint(x: 20, y: 20), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    eventNumber: 0, clickCount: 1, pressure: 1
+                )
+                : NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, characters: "a", charactersIgnoringModifiers: "a",
+                    isARepeat: false, keyCode: 0
+                )
+            let pressed = try XCTUnwrap(event)
+            if input == "press" { popup.view.mouseDown(with: pressed) } else { popup.view.keyDown(with: pressed) }
+            XCTAssertEqual(instance.wheel.holder, .owner, "a \(input) in the popup")
+            await host.stopBrowser(key)
+        }
+    }
+
+    /// The popup does not take the keyboard from the page unless the owner clicks in it.
+    func testPopupDoesNotTakeTheKeyboard() async throws {
+        let (client, instance) = try await browser()
+        _ = try await install(client, instance)
+        let boundary = BrowserBoundary(instance: instance)
+        let popup = instance.openPopup(WKWebViewConfiguration(), boundary: boundary)
+        let view = try XCTUnwrap(popup.view as? BrowserWebView)
+        XCTAssertFalse(view.mayTakeKeyboard)
     }
 
     // MARK: - The queue
