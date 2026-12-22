@@ -186,7 +186,7 @@ it. So the app asks `responds(to:)` first (F1).
 | `TranscriptionModelProvisionerTests` (dictation purpose), `TranscriptionSettingsTests` | Yes | Dictation cases go; meeting cases stay |
 | `QuickCaptureViewModelTests`, `QuickCaptureTowerTests` | Yes | Rewritten for S3; the one-idea-per-retry assertions stay |
 | `cmd/audit_cli_test.go`, `cmd/ai_background_test.go`, `internal/digest/models_test.go`, `internal/prompts/defaults_extra_test.go` | Yes: they list the command and the prompt | Their dictation entries go |
-| `ModelCommandsTests` (Swift) and the Go test of `model_commands.json` | Yes, if only one side changes | Both sides change in T5 |
+| `ModelCommandsTests` (Swift) and `cmd/ai_background_test.go`, which read `model_commands.json` | Yes, if only one side changes | Both sides change in T5 |
 | Learn vocabulary tests (Go and Swift) | No: the signal name stays | — |
 | `docs/guide` tests (cards, 8 KB per page) | Only if a removed card is still referenced | Run with the guide change |
 
@@ -201,7 +201,7 @@ it. So the app asks `responds(to:)` first (F1).
 | T2 | S2: the mic panel, P2, P4 | `DictationMicPanelTests`: never key, focus kept after a click, one start per click, inside and outside positions, text never under the mic, hides on scroll-out, field in a popover, dictation-off path, Learn flag only when the text grew |
 | T3 | S3: Quick Capture | `QuickCaptureViewModelTests`: one start per opening, no start after close, last words saved, title rule, empty text, failed Save then retry makes one idea |
 | T4 | S2b, S4, S5 Desktop removal, P3 | Notes: empty tab is an editor, stays one while typing, private recording, Generate switches to the rendered view; chip tests with `chipsKey`; recorder live-pass tests; a scan test that no source names `DictationCenter` |
-| T5 | S5 Go removal and both copies of the command list | The four Go tests above, `go test ./internal/aiconsent`, `ModelCommandsTests` |
+| T5 | S5 Go removal and both copies of the command list | The four Go tests above (`cmd/ai_background_test.go` reads `model_commands.json`), `ModelCommandsTests` |
 | T6 | S6 documents, P5 | `go test ./docs/guide`, Learn tests |
 | T7 | S2a: web editors | Page script tests: editable, read-only, blur, reload; controller shows and hides the mic |
 | T8 | Check of the built app with a voice before the release: a chat field, a one-line field, a popover, Quick Capture, a web editor | Manual, result in the PR |
