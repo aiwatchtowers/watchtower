@@ -516,7 +516,9 @@ struct SessionChatView: View {
         context.hasEarlier = Self.hasEarlier(windowHasEarlier: window.hasEarlier(total: total),
                                              hasEarlierPage: store.hasEarlierPage,
                                              pageFailed: store.tellsEarlierPageError && store.earlierPageError != nil)
-        context.earlierPageFailed = store.hasEarlierPage && store.earlierPageError != nil
+        context.earlierPageFailed = Self.earlierPageFailed(windowHasEarlier: window.hasEarlier(total: total),
+                                                           hasEarlierPage: store.hasEarlierPage,
+                                                           pageError: store.earlierPageError != nil)
         context.rowActions.loadEarlier = { loadEarlier() }
         context.rowActions.loadEarlierForLayout = { loadEarlier(quietly: true) }
         context.focusMessageID = earlierAnchor
@@ -804,6 +806,13 @@ struct SessionChatView: View {
     /// One nobody was told of keeps the row: it is how the reader asks.
     static func hasEarlier(windowHasEarlier: Bool, hasEarlierPage: Bool, pageFailed: Bool) -> Bool {
         windowHasEarlier || (hasEarlierPage && !pageFailed)
+    }
+
+    /// The loading row is the reader's "Load earlier" button, which asks nothing by itself (#3458): only once the window
+    /// shows every entry held. Before that the top of the feed widens the window over them, which reads nothing, so a
+    /// kept failure of the store's page does not stop it, nor a short feed's layout ask (fix round 2 G2).
+    static func earlierPageFailed(windowHasEarlier: Bool, hasEarlierPage: Bool, pageError: Bool) -> Bool {
+        !windowHasEarlier && hasEarlierPage && pageError
     }
 
     /// The first read is not back: a spinner, not "No messages yet". Keyed on the feed's

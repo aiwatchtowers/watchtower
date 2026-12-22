@@ -568,6 +568,17 @@ final class SessionChatViewTests: XCTestCase {
         XCTAssertFalse(SessionChatView.hasEarlier(windowHasEarlier: false, hasEarlierPage: false, pageFailed: false))
     }
 
+    /// Fix round 2 G2 (#3458): a kept failure of the store's page stops the layout from asking that page again, not from
+    /// widening the window over entries already held; the row turns into the button once those are shown.
+    func testAKeptPageFailureStillLetsTheTopWidenOverHeldEntries() {
+        XCTAssertFalse(SessionChatView.earlierPageFailed(windowHasEarlier: true, hasEarlierPage: true, pageError: true),
+                       "held entries are widened over by scrolling, with no read")
+        XCTAssertTrue(SessionChatView.earlierPageFailed(windowHasEarlier: false, hasEarlierPage: true, pageError: true),
+                      "past the held entries the row is the reader's button")
+        XCTAssertFalse(SessionChatView.earlierPageFailed(windowHasEarlier: false, hasEarlierPage: true, pageError: false))
+        XCTAssertFalse(SessionChatView.earlierPageFailed(windowHasEarlier: false, hasEarlierPage: false, pageError: true))
+    }
+
     /// Answers `session-feed` reads from `pages` in order (`{}` past the end).
     private final class PageRunner: CLIRunnerProtocol, @unchecked Sendable {
         private let lock = NSLock()
