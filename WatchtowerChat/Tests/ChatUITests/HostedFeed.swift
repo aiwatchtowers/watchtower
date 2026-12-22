@@ -6,6 +6,7 @@ import XCTest
 @testable import ChatUI
 
 /// A feed hosted in a window that is never shown, its messages' tops marked: what the tests of the reader's place share.
+/// Async tests host and settle with the yielding variants (`hostYielding`, `settleYielding`).
 @MainActor
 class HostedFeedTestCase: XCTestCase {
     @Observable final class Source {
@@ -174,14 +175,30 @@ class HostedFeedTestCase: XCTestCase {
 
     /// Hosts any view with a feed whose messages are marked in `frames`.
     func host(_ view: some View, source: Source = Source(), frames: Frames) throws -> Hosted {
+        let window = window(showing: view)
+        settle()
+        return try hosted(in: window, source: source, frames: frames)
+    }
+
+    /// `host` for an async test: it settles with `settleYielding`.
+    func hostYielding(_ view: some View, source: Source = Source(), frames: Frames) async throws -> Hosted {
+        let window = window(showing: view)
+        await settleYielding()
+        return try hosted(in: window, source: source, frames: frames)
+    }
+
+    private func window(showing view: some View) -> NSWindow {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled],
                               backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: view)
-        window.contentView = host
+        window.contentView = NSHostingView(rootView: view)
         windows.append(window)
-        settle()
-        return Hosted(source: source, frames: frames, window: window, scroll: try XCTUnwrap(Self.scrollView(in: host)))
+        return window
+    }
+
+    private func hosted(in window: NSWindow, source: Source, frames: Frames) throws -> Hosted {
+        let scroll = try XCTUnwrap(window.contentView.flatMap(Self.scrollView(in:)))
+        return Hosted(source: source, frames: frames, window: window, scroll: scroll)
     }
 
     static func scrollView(in view: NSView) -> NSScrollView? {
@@ -208,7 +225,7 @@ class HostedFeedTestCase: XCTestCase {
     }
 
     private struct Settling {
-        let start = Date()
+        let start = ContinuousClock.now
         var look: [[String: CGRect]]
         var still = 0
     }
@@ -223,10 +240,10 @@ class HostedFeedTestCase: XCTestCase {
         let now = stillLook()
         settling.still = now == settling.look ? settling.still + 1 : 0
         settling.look = now
-        let elapsed = Date().timeIntervalSince(settling.start)
+        let elapsed = ContinuousClock.now - settling.start
         let isDue = Self.feedHasWorkDue
-        if settling.still >= 3, !isDue, elapsed >= Self.settleFloor { return true }
-        guard elapsed >= Self.settleWall else { return false }
+        if settling.still >= 3, !isDue, elapsed >= .seconds(Self.settleFloor) { return true }
+        guard elapsed >= .seconds(Self.settleWall) else { return false }
         let why = isDue ? "a feed still has work due" : "the feed still moves"
         XCTFail("settle gave up after \(Self.settleWall) s: \(why)", file: file, line: line)
         return true

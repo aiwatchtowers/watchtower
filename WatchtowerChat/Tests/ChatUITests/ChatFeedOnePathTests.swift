@@ -217,7 +217,9 @@ final class ChatFeedOnePathTests: HostedFeedTestCase {
             XCTAssertEqual(composer.queued.count, 1)
 
             let frames = Frames()
-            let feed = try host(ConversationFeed(conversation: conversation, composer: composer, frames: frames), frames: frames)
+            let feed = try await hostYielding(
+                ConversationFeed(conversation: conversation, composer: composer, frames: frames), frames: frames
+            )
             if above { scroll(feed, up: 600) }
             let before = inView(feed)
             client.respond { _ in
