@@ -72,6 +72,15 @@ const (
 	RouteRegistered FrameType = 0x8E
 )
 
+// RouteThread asks for the conversation registered for the live run a token
+// names (native.go): a Codex hook under codex-run follows the thread the
+// relay registered. Only a host whose HelloOK lists FeatureRouteThread
+// answers it. Its reply is 0x90: 0x8F is Error.
+const (
+	RouteThread      FrameType = 0x0F
+	RouteThreadReply FrameType = 0x90
+)
+
 // FeaturePromptState is the HelloOK feature of a host that answers
 // PromptStateReq.
 const FeaturePromptState = "prompt_state"
@@ -96,7 +105,8 @@ type HelloMsg struct {
 	Version int `json:"version"`
 	Pid     int `json:"pid,omitempty"`
 	// Features names the optional requests the host answers
-	// (FeaturePromptState, FeatureNativeLine) and the guards it keeps
+	// (FeaturePromptState, FeatureNativeLine, FeatureRouteThread) and the
+	// guards it keeps
 	// (FeatureRowGuard); absent from an older host's HelloOK.
 	Features []string `json:"features,omitempty"`
 }

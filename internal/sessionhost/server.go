@@ -373,6 +373,8 @@ func (s *Server) handle(c *conn) {
 			s.promptState(c, p)
 		case RegisterRoute:
 			s.registerRoute(c, p)
+		case RouteThread:
+			s.routeThread(c, p)
 		case Deliver:
 			s.deliver(c, p)
 		case DeliverCheckReply:
@@ -405,7 +407,7 @@ func (s *Server) hello(c *conn) bool {
 		_ = WriteFrame(c.nc, Error, encode(ErrorMsg{Message: msg}))
 		return false
 	}
-	ok := HelloMsg{Version: ProtocolVersion, Pid: os.Getpid(), Features: []string{FeaturePromptState, FeatureRowGuard, FeatureNativeLine}}
+	ok := HelloMsg{Version: ProtocolVersion, Pid: os.Getpid(), Features: []string{FeaturePromptState, FeatureRowGuard, FeatureNativeLine, FeatureRouteThread}}
 	return WriteFrame(c.nc, HelloOK, encode(ok)) == nil
 }
 

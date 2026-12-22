@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -20,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"golang.org/x/term"
 )
 
@@ -297,6 +299,16 @@ func stubMain(ctl string) {
 			if os.Remove(strings.TrimPrefix(os.Args[3], "unix://")) != nil {
 				os.Exit(92)
 			}
+		case "serve-ws": // as the app-server: WebSocket on its socket
+			go serveWS()
+		case "drop": // the app-server ends its side of the screen's connection
+			_ = (<-stubWS).CloseNow()
+		case "connect": // as the screen: connect to --remote
+			if connectWS() != nil {
+				os.Exit(91)
+			}
+		case "disconnect": // the screen leaves its side
+			_ = stubScreenWS.CloseNow()
 		case "say":
 			_, _ = os.Stdout.Write(cmd.Arg)
 		case "raw":
@@ -309,6 +321,53 @@ func stubMain(ctl string) {
 		}
 		c.event("did " + cmd.Do)
 	}
+}
+
+// stubWS carries the app-server stub's WebSocket connections to "drop".
+var stubWS = make(chan *websocket.Conn, 4)
+
+// stubScreenWS is the screen stub's connection.
+var stubScreenWS *websocket.Conn
+
+func serveWS() {
+	hs := &http.Server{ReadHeaderTimeout: readyLimit, Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		c, err := websocket.Accept(w, req, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
+		if err != nil {
+			return
+		}
+		stubWS <- c
+		for {
+			if _, _, err := c.Read(context.Background()); err != nil {
+				return
+			}
+		}
+	})}
+	_ = hs.Serve(stubListener)
+}
+
+func connectWS() error {
+	i := slices.Index(os.Args, "--remote")
+	if i < 0 || i+1 >= len(os.Args) {
+		return errors.New("no --remote")
+	}
+	path := strings.TrimPrefix(os.Args[i+1], "unix://")
+	client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", path)
+	}}}
+	c, _, err := websocket.Dial(context.Background(), "ws://localhost/", &websocket.DialOptions{HTTPClient: client, CompressionMode: websocket.CompressionDisabled}) //nolint:bodyclose // Dial closes it
+	if err != nil {
+		return err
+	}
+	stubScreenWS = c
+	go func() {
+		for {
+			if _, _, err := c.Read(context.Background()); err != nil {
+				return
+			}
+		}
+	}()
+	return nil
 }
 
 // peer is the test's side of one helper process.

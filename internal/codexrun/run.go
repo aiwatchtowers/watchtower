@@ -73,6 +73,12 @@ type Options struct {
 	After func(time.Duration) <-chan time.Time
 	// GuardExe runs the guard; empty is this executable. A seam for tests.
 	GuardExe string
+	// Register gives the session host the thread the screen opened ("" while
+	// it switches) at the app-server's socket, for the run codex-run is; nil
+	// registers nothing. The relay calls it on a goroutine of its own, newest
+	// value only; ctx ends when codex-run does. Its failure is silent: the
+	// host pastes then, and nothing may print under the screen.
+	Register func(ctx context.Context, socket, thread string)
 	// probed runs once the app-server's socket answered, before codex-run
 	// looks for a stop, and gets codex-run's own stop channel, which nothing
 	// else reads meanwhile; a seam for tests.
@@ -154,13 +160,38 @@ func Run(ctx context.Context, args []string, o Options) (exitCode int) {
 		return r.plain(args, err.Error())
 	}
 
-	restore := saveTerminal()
-	screen, err := r.startScreen(plan.Codex, plan.screenArgs(socket))
+	relay, err := r.startRelay(server, socket, o.Register)
 	if err != nil {
+		r.stopServer(server, g, socket, syscall.SIGTERM)
+		return r.plain(args, err.Error())
+	}
+	restore := saveTerminal()
+	screen, err := r.startScreen(plan.Codex, plan.screenArgs(socket+relaySuffix))
+	if err != nil {
+		relay.Close()
 		r.stopServer(server, g, socket, syscall.SIGTERM)
 		return r.plain(args, "its screen did not start")
 	}
-	return r.finish(server, g, screen, socket, restore)
+	return r.finish(server, g, screen, relay, socket, restore)
+}
+
+// startRelay opens the relay's socket beside the app-server's link and
+// relays the screen that connects to it. Its registrations name the link,
+// the address the session host dials.
+func (r *runner) startRelay(server *proc, socket string, register func(ctx context.Context, socket, thread string)) (*Relay, error) {
+	ln, err := net.Listen("unix", socket+relaySuffix)
+	if err != nil {
+		return nil, errors.New("its relay socket did not open")
+	}
+	target := server.target
+	if target == "" {
+		target = socket
+	}
+	var reg func(ctx context.Context, thread string)
+	if register != nil {
+		reg = func(ctx context.Context, thread string) { register(ctx, socket, thread) }
+	}
+	return NewRelay(ln, target, reg), nil
 }
 
 // guard is the started guard and codex-run's end of its pipe: the guard
@@ -259,12 +290,31 @@ func (r *runner) startGuard(server *proc, exe string) (*guard, os.Signal, error)
 // hang-up reaches the whole group), so a fixed order says why the session
 // ends, not what was seen first: a stop signal, the screen's own end, and
 // only then a lost app-server.
-func (r *runner) finish(server *proc, g *guard, screen *proc, socket string, restore func()) int {
+//
+// A relay that broke (nil: none) stops the session like a lost app-server;
+// one whose screen left its side only waits for the screen's own end.
+func (r *runner) finish(server *proc, g *guard, screen *proc, relay *Relay, socket string, restore func()) int {
 	var sig os.Signal
-	select {
-	case <-screen.done:
-	case <-server.done:
-	case sig = <-r.sigs:
+	var relayDone <-chan struct{}
+	if relay != nil {
+		relayDone = relay.Done()
+		defer relay.Close()
+	}
+	broke, serverGone := false, false
+wait:
+	for {
+		select {
+		case <-screen.done:
+		case <-server.done:
+		case sig = <-r.sigs:
+		case <-relayDone:
+			if relay.Err() == nil {
+				relayDone = nil // the screen left: its end follows
+				continue
+			}
+			broke, serverGone = true, server.ended()
+		}
+		break wait
 	}
 	if sig == nil {
 		select {
@@ -285,7 +335,11 @@ func (r *runner) finish(server *proc, g *guard, screen *proc, socket string, res
 		restore()
 	}
 	if lost {
-		reportServer(server, ", so the session was stopped; resume it to go on")
+		if broke && !serverGone {
+			reportRelay(relay.Err())
+		} else {
+			reportServer(server, ", so the session was stopped; resume it to go on")
+		}
 		return 1
 	}
 	if failed {
@@ -308,6 +362,14 @@ func serverFailed(s *os.ProcessState) bool {
 func reportServer(server *proc, then string) {
 	fmt.Fprintf(os.Stderr, "[Watchtower] Codex's app-server ended (%s)%s. Its last output: %s\n",
 		describe(server.cmd.ProcessState), then, server.output)
+}
+
+// reportRelay prints why the link between the screen and its app-server
+// broke, on the terminal and nowhere else.
+func reportRelay(err error) {
+	t := &tail{}
+	_, _ = t.Write([]byte(err.Error()))
+	fmt.Fprintf(os.Stderr, "[Watchtower] The link between Codex's screen and its app-server broke (%s), so the session was stopped; resume it to go on.\n", t)
 }
 
 // plain runs args as they are, as before codex-run.

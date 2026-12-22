@@ -4,11 +4,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -18,6 +20,9 @@ const staleAge = time.Minute
 
 var socketNames = regexp.MustCompile(`^cx-[0-9a-f]{8}$`)
 
+// relayNames are the relays' sockets, each beside its app-server's link.
+var relayNames = regexp.MustCompile(`^cx-[0-9a-f]{8}` + relaySuffix + `$`)
+
 func newSocketName() string {
 	b := make([]byte, 4)
 	_, _ = rand.Read(b) // never fails
@@ -26,12 +31,32 @@ func newSocketName() string {
 
 // sweep removes the socket links in dir that a killed codex-run left:
 // links with its names, older than staleAge, that no app-server answers.
-// Best effort: what it cannot read or remove stays for the next start.
+// Then the relay sockets of those runs: older than staleAge, with no link
+// beside them. A relay socket is never dialled: a live relay would take the
+// dial for its screen. Best effort: what it cannot read or remove stays for
+// the next start.
 func sweep(dir string, now time.Time) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
+	sweepLinks(dir, entries, now)
+	for _, e := range entries {
+		if e.Type() != os.ModeSocket || !relayNames.MatchString(e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || now.Sub(info.ModTime()) <= staleAge {
+			continue
+		}
+		link := filepath.Join(dir, strings.TrimSuffix(e.Name(), relaySuffix))
+		if _, err := os.Lstat(link); errors.Is(err, fs.ErrNotExist) {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
+func sweepLinks(dir string, entries []os.DirEntry, now time.Time) {
 	for _, e := range entries {
 		if e.Type() != os.ModeSymlink || !socketNames.MatchString(e.Name()) {
 			continue

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -9,7 +10,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/codexrun"
+	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionhost"
+	"watchtower/internal/sessionstart"
 )
 
 // codexSocketDir is a seam: no test touches this Mac's real socket folder.
@@ -40,7 +43,8 @@ var workbenchCodexRunCmd = &cobra.Command{
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err) // codexrun runs plain Codex then
 		}
-		if code := codexrun.Run(cmd.Context(), args, codexrun.Options{SocketDir: dir}); code != 0 {
+		opts := codexrun.Options{SocketDir: dir, Register: codexRunRegister(os.Getenv)}
+		if code := codexrun.Run(cmd.Context(), args, opts); code != 0 {
 			return &exitCodeError{code: code, err: errQuietExit}
 		}
 		return nil
@@ -48,6 +52,23 @@ var workbenchCodexRunCmd = &cobra.Command{
 }
 
 var codexRunGuardFlag = strings.TrimPrefix(codexrun.GuardArg, "--")
+
+// codexRunRegister is codex-run's relay's registration: the thread the screen
+// shows ("" while it switches) at the app-server's socket, for the run the
+// session host launched. nil outside such a run. A failure is silent: the
+// host pastes then, and nothing may print under the screen.
+func codexRunRegister(getenv func(string) string) func(ctx context.Context, socket, thread string) {
+	token, host := getenv(sessionhost.RunTokenEnv), getenv(sessionhost.RunHostSocketEnv)
+	if token == "" || host == "" {
+		return nil
+	}
+	d := sessionstart.Dialer(dialSessionHost)
+	return func(ctx context.Context, socket, thread string) {
+		_ = d.RegisterRoute(ctx, sessionhost.RegisterRouteMsg{
+			RunToken: token, Kind: sessionagent.RouteCodexAppServer, Socket: socket, Conversation: thread,
+		}, host, registerRouteWait)
+	}
+}
 
 // runCodexGuard is the guard: it ends the app-server once the codex-run that
 // started it is gone. Its stdout is codex-run's, for "ready" alone.

@@ -13,6 +13,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionhost"
+	"watchtower/internal/sessionstart"
 )
 
 // The variables that name a run's own input channel. Claude Code sets its
@@ -96,14 +97,15 @@ func registerRoute(ctx context.Context, agent string, ev hookEvent, getenv func(
 	if m.RunToken == "" || m.Socket == "" || socket == "" {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, registerRouteWait)
-	defer cancel()
-	c, err := dialSessionHost(ctx, socket)
-	if err != nil {
-		return err //nolint:wrapcheck // names the session host already
-	}
-	defer func() { _ = c.Close() }()
-	return c.RegisterRoute(ctx, m) //nolint:wrapcheck // names the operation already
+	return sessionstart.Dialer(dialSessionHost).With(ctx, socket, registerRouteWait, func(ctx context.Context, c *sessionhost.Client) error {
+		if m.Kind == sessionagent.RouteCodexAppServer && c.Supports(sessionhost.FeatureRouteThread) {
+			// codex-run's relay is the run's only writer (P1): it names the
+			// thread the screen shows, which this hook cannot know. An
+			// older host takes the hook's registration, as before.
+			return nil
+		}
+		return c.RegisterRoute(ctx, m) //nolint:wrapcheck // names the operation already
+	})
 }
 
 // routeFailureCode is all a failed registration says.
@@ -117,6 +119,8 @@ func routeFailureCode(err error) string {
 		return sessionhost.ErrorRouteRefused
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded):
 		return "host_timeout"
+	case errors.Is(err, sessionhost.ErrFeatureMissing):
+		return "host_too_old"
 	}
 	return "host_unreachable"
 }

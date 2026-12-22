@@ -9,6 +9,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 
 	"watchtower/internal/sessionagent"
 )
@@ -202,8 +203,155 @@ func TestRegisterRouteRefusesABadRoute(t *testing.T) {
 
 	codex := launchStub(t, st.srv, st.path, 2, "codex", tokenStub)
 	wantRefused(t, cl.RegisterRoute(ctxT(t), RegisterRouteMsg{RunToken: codex.childToken(),
-		Kind: sessionagent.RouteCodexAppServer, Socket: "/tmp/acme/c.sock"}), ErrorBadRoute)
+		Kind: sessionagent.RouteCodexAppServer, Socket: "c.sock"}), ErrorBadRoute)
 	wantNoAddress(t, codex.sess)
+}
+
+// P30: codex-run's relay registers an empty thread while the screen opens
+// another one. The host keeps it, and no line matches it: lines paste.
+func TestRegisterRouteKeepsACodexRunsEmptyThread(t *testing.T) {
+	st := newStub(t, Options{}, "codex", tokenStub)
+	cl, token := st.hub(), st.childToken()
+	for _, thread := range []string{"thread-a", "", "thread-b"} {
+		m := RegisterRouteMsg{RunToken: token, Kind: sessionagent.RouteCodexAppServer,
+			Socket: "/tmp/acme/c.sock", Conversation: thread}
+		if err := cl.RegisterRoute(ctxT(t), m); err != nil {
+			t.Fatal(err)
+		}
+		wantAddress(t, st.sess, m)
+		if thread == "" {
+			for _, conv := range []string{"", "thread-a"} {
+				if usable, _, _ := st.sess.channelFor(conv); usable {
+					t.Fatalf("an empty registration takes a line of conversation %q", conv)
+				}
+			}
+		}
+	}
+}
+
+// P32: RouteThread answers the thread registered for the live run its token
+// names, and nothing to any other token. The reply never carries the token.
+func TestRouteThreadAnswersOnlyTheLiveRun(t *testing.T) {
+	st := newStub(t, Options{}, "codex", tokenStub)
+	other := launchStub(t, st.srv, st.path, 2, "codex", tokenStub)
+	cl, token, otherToken := st.hub(), st.childToken(), other.childToken()
+	if !cl.Supports(FeatureRouteThread) {
+		t.Fatalf("features = %v, want %q", cl.Features(), FeatureRouteThread)
+	}
+	ask := func(tok string) string {
+		t.Helper()
+		got, err := cl.RouteThread(ctxT(t), tok)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := ask(token); got != "" {
+		t.Fatalf("thread of a run with no route = %q, want \"\"", got)
+	}
+	register := func(tok, thread string) {
+		t.Helper()
+		if err := cl.RegisterRoute(ctxT(t), RegisterRouteMsg{RunToken: tok, Kind: sessionagent.RouteCodexAppServer,
+			Socket: "/tmp/acme/c.sock", Conversation: thread}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	register(token, "thread-a")
+	register(otherToken, "thread-other")
+	for name, c := range map[string]struct{ token, want string }{
+		"the live run":  {token, "thread-a"},
+		"another run":   {otherToken, "thread-other"},
+		"unknown token": {strings.Repeat("0", 64), ""},
+		"empty token":   {"", ""},
+	} {
+		if got := ask(c.token); got != c.want {
+			t.Errorf("%s: thread = %q, want %q", name, got, c.want)
+		}
+	}
+	register(token, "")
+	if got := ask(token); got != "" {
+		t.Fatalf("thread after the relay's empty registration = %q", got)
+	}
+	register(token, "thread-b")
+
+	// The raw reply holds the thread alone.
+	raw := dial(t, st.path)
+	raw.send(RouteThread, RouteThreadMsg{RunToken: token})
+	p := raw.expect(RouteThreadReply)
+	if strings.Contains(string(p), token) || string(p) != `{"thread":"thread-b"}` {
+		t.Fatalf("reply = %s", p)
+	}
+	raw.send(RouteThread, []byte(`not json`))
+	if p := raw.expect(RouteThreadReply); string(p) != `{"thread":""}` {
+		t.Fatalf("reply to a malformed request = %s", p)
+	}
+
+	// The run ends: its token names nothing any more, nor in the next run.
+	_ = syscall.Kill(-st.info.Pid, syscall.SIGKILL)
+	<-st.exited
+	if got := ask(token); got != "" {
+		t.Fatalf("an ended run's token got %q", got)
+	}
+	ctl := dial(t, st.path)
+	ctl.send(Forget, AttachReq{Row: st.info.Row, Run: st.info.Run})
+	ctl.expect(Forgot)
+	next := launchStub(t, st.srv, st.path, 1, "codex", tokenStub)
+	nextToken := next.childToken()
+	if got := ask(token); got != "" {
+		t.Fatalf("the old token got %q from the next run", got)
+	}
+	if got := ask(nextToken); got != "" {
+		t.Fatalf("the next run, unregistered, got %q", got)
+	}
+}
+
+// An old host (no route_thread in its HelloOK) is never asked: it would skip
+// the frame and never answer.
+func TestRouteThreadNeverAsksAnOldHost(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clientEnd, hostEnd := net.Pipe()
+		asked := make(chan FrameType, 1)
+		go func() {
+			defer func() { _ = hostEnd.Close() }()
+			if _, _, err := ReadFrame(hostEnd); err != nil {
+				return
+			}
+			hello := HelloMsg{Version: ProtocolVersion, Pid: 1, Features: []string{FeaturePromptState, FeatureRowGuard, FeatureNativeLine}}
+			if WriteFrame(hostEnd, HelloOK, encode(hello)) != nil {
+				return
+			}
+			ft, _, err := ReadFrame(hostEnd)
+			if err == nil {
+				asked <- ft
+			}
+		}()
+		cl, err := NewClient(t.Context(), clientEnd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cl.RouteThread(t.Context(), "token"); !errors.Is(err, ErrFeatureMissing) {
+			t.Fatalf("RouteThread on an old host = %v, want ErrFeatureMissing", err)
+		}
+		_ = cl.Close()
+		synctest.Wait()
+		select {
+		case ft := <-asked:
+			t.Fatalf("the old host was sent frame %#x", ft)
+		default:
+		}
+	})
+}
+
+// The host goes away between the hello and the answer: an error, never a
+// thread.
+func TestRouteThreadHostGone(t *testing.T) {
+	st := newStub(t, Options{}, "codex", tokenStub)
+	token := st.childToken()
+	cl := st.hub()
+	_ = cl.nc.Close()
+	if got, err := cl.RouteThread(ctxT(t), token); err == nil {
+		t.Fatalf("RouteThread over a closed connection = %q", got)
+	}
 }
 
 // An empty token names no run, a shell's (which has none) least of all.

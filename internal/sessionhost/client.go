@@ -161,6 +161,25 @@ func (c *Client) RegisterRoute(ctx context.Context, m RegisterRouteMsg) error {
 	return nil
 }
 
+// RouteThread reads the conversation registered for the live run runToken
+// names: "" when it has none or the token is not a live run's. A host whose
+// HelloOK did not name FeatureRouteThread is never asked: ErrFeatureMissing,
+// nothing written. The caller's ctx carries the deadline.
+func (c *Client) RouteThread(ctx context.Context, runToken string) (string, error) {
+	if !c.Supports(FeatureRouteThread) {
+		return "", ErrFeatureMissing
+	}
+	_, p, err := c.roundTrip(ctx, RouteThread, encode(RouteThreadMsg{RunToken: runToken}), RouteThreadReply)
+	if err != nil {
+		return "", fmt.Errorf("route_thread: %w", err)
+	}
+	var r RouteThreadReplyMsg
+	if err := json.Unmarshal(p, &r); err != nil {
+		return "", fmt.Errorf("route_thread: %w", err)
+	}
+	return r.Thread, nil
+}
+
 // Dead reports whether the connection is closed: Close was called, or a
 // call failed with anything but the host's own Error answer (the stream was
 // out of step, so it was closed). A dead client fails every later call.

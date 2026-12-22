@@ -118,7 +118,7 @@ func TestCodexRunPassesArgumentsAndExitCode(t *testing.T) {
 	if want := strings.TrimPrefix(url, "unix://"); server.Socket != want {
 		t.Errorf("app-server's %s = %q, want %q", SocketEnv, server.Socket, want)
 	}
-	want := []string{"--remote", url, "-c", "check_for_update_on_startup=false", "resume", "id-1", "--", "-first prompt"}
+	want := []string{"--remote", url + relaySuffix, "-c", "check_for_update_on_startup=false", "resume", "id-1", "--", "-first prompt"}
 	if !slices.Equal(screen.Args, want) {
 		t.Errorf("screen args = %q, want %q", screen.Args, want)
 	}
@@ -415,7 +415,7 @@ func TestFinishWhenMoreThanOneThingHappened(t *testing.T) {
 				}
 				return p
 			}
-			code := r.finish(sh(c.server), nil, sh(c.screen), filepath.Join(t.TempDir(), "none"), func() {})
+			code := r.finish(sh(c.server), nil, sh(c.screen), nil, filepath.Join(t.TempDir(), "none"), func() {})
 			if code != c.code {
 				t.Errorf("exit code = %d, want %d", code, c.code)
 			}
@@ -486,8 +486,24 @@ func TestCodexRunSweepsStaleSockets(t *testing.T) {
 		}
 		return path
 	}
+	// relay is a relay socket of codex-run's, never dialled by the sweep.
+	relay := func(name string, age time.Duration) string {
+		t.Helper()
+		path := socket(filepath.Join(r.socks, name), false)
+		if err := os.Chtimes(path, time.Time{}, time.Now().Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
 	const old = 2 * time.Minute
 	outside := shortDir(t)
+	relayFile := filepath.Join(r.socks, "cx-0000000c-r")
+	if err := os.WriteFile(relayFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(relayFile, time.Time{}, time.Now().Add(-old)); err != nil {
+		t.Fatal(err)
+	}
 	file := inDaemon("file")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -505,6 +521,8 @@ func TestCodexRunSweepsStaleSockets(t *testing.T) {
 		link("cx-00000002", inDaemon("missing"), old),
 		link("cx-00000003", file, old),
 		link("cx-00000004", socket(filepath.Join(outside, "foreign"), false), old),
+		relay("cx-00000001-r", old), // its link goes in the same sweep
+		relay("cx-00000009-r", old), // no link beside it
 	}
 	stay := []string{
 		file, filepath.Join(outside, "foreign"), plainFile,
@@ -512,6 +530,10 @@ func TestCodexRunSweepsStaleSockets(t *testing.T) {
 		link("cx-00000006", socket(inDaemon("young"), false), 30*time.Second), inDaemon("young"),
 		link("cx-other", socket(inDaemon("other"), false), old), inDaemon("other"),
 		link("watchtower-sh.sock", socket(inDaemon("host"), false), old), inDaemon("host"),
+		relay("cx-00000005-r", old),         // its run is alive
+		relay("cx-0000000b-r", time.Second), // a run that just started
+		relayFile,                           // not a socket
+		relay("cx-0000000d-x", old),         // not a relay's name
 	}
 
 	r.start(nil, launchArgs...)
@@ -533,4 +555,68 @@ func TestCodexRunSweepsStaleSockets(t *testing.T) {
 
 func TestSweepIgnoresAFolderItCannotRead(t *testing.T) {
 	sweep(filepath.Join(t.TempDir(), "missing-"+strconv.Itoa(os.Getpid())), time.Now())
+}
+
+// P31: the relay never leaves a half-working session.
+func TestCodexRunRelayFailure(t *testing.T) {
+	t.Run("its socket cannot open: plain codex", func(t *testing.T) {
+		r := newRig(t)
+		r.start(nil, launchArgs...)
+		server := r.spawned()
+		blocker := strings.TrimPrefix(server.Args[2], "unix://") + relaySuffix
+		if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		server.do("listen", filepath.Join(r.daemon, "sock"))
+		r.run.send("fire", readyPoll.String())
+		server.expect("signal terminated")
+		server.send("exit", "0")
+		if err := os.Remove(blocker); err != nil {
+			t.Fatal(err)
+		}
+		r.endsPlain(server, launchArgs)
+		if out := r.stderr(); !strings.Contains(out, "without its app-server (its relay socket did not open)") {
+			t.Errorf("stderr = %q, want the relay's socket as the reason", out)
+		}
+	})
+	t.Run("a forward fails: the session stops", func(t *testing.T) {
+		r := newRig(t)
+		server, screen, _ := r.up(nil, launchArgs...)
+		server.do("serve-ws", "")
+		screen.do("connect", "")
+		server.do("drop", "")
+		screen.expect("signal terminated")
+		server.expect("signal terminated")
+		screen.send("exit", "0")
+		server.send("exit", "0")
+		if code := r.wait(); code != 1 {
+			t.Errorf("exit code = %d, want 1", code)
+		}
+		out := r.stderr()
+		if !strings.Contains(out, "The link between Codex's screen and its app-server broke (the app-server's connection ended") ||
+			!strings.Contains(out, "so the session was stopped; resume it to go on") {
+			t.Errorf("stderr = %q, want the broken link", out)
+		}
+		if n := strings.Count(out, "[Watchtower]"); n != 1 {
+			t.Errorf("printed %d lines, want one: %q", n, out)
+		}
+		r.noTrace(server, screen)
+	})
+	t.Run("the screen leaves its side: its own end decides", func(t *testing.T) {
+		r := newRig(t)
+		server, screen, _ := r.up(nil, launchArgs...)
+		server.do("serve-ws", "")
+		screen.do("connect", "")
+		screen.do("disconnect", "")
+		screen.send("exit", "3")
+		server.expect("signal terminated")
+		server.send("exit", "0")
+		if code := r.wait(); code != 3 {
+			t.Errorf("exit code = %d, want the screen's 3", code)
+		}
+		if out := r.stderr(); out != "" {
+			t.Errorf("stderr = %q, want nothing", out)
+		}
+		r.noTrace(server, screen)
+	})
 }
