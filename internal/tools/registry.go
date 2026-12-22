@@ -117,7 +117,11 @@ type Binding struct {
 	TurnID         string
 	// TurnIDFunc is read once per registry call (live) into TurnID; "" (a
 	// turn file gone or unreadable) means no turn.
-	TurnIDFunc  func() string
+	TurnIDFunc func() string
+	// ToolUseID is the agent's own id of this call, the one the chat's stream
+	// gives the same call; "" when the client did not say. Set per call by the
+	// MCP server. It tells who in the chat called, never what is allowed.
+	ToolUseID   string
 	WorkbenchID int64
 	// WorkbenchIDFunc, when set, is read once at the start of every registry
 	// call (ListFor, Propose, CallRead, WorkbenchAlive) and wins over

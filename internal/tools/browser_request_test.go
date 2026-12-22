@@ -197,6 +197,34 @@ func TestBrowserRequestTool_ChatFilesTheCard(t *testing.T) {
 	assert.JSONEq(t, fmt.Sprintf(`{"hosts":["example.com"],"reason":"read the acme docs","instance_key":"chat:%d"}`, conv), card.ArgsJSON)
 }
 
+// The call's id reaches the request: the card names the helper whose call it
+// is, and that helper's step waits.
+func TestBrowserRequestTool_HelperIsNamed(t *testing.T) {
+	d := db.OpenTestDB(t)
+	conv := browserChat(t, d)
+	var message, helper int64
+	require.NoError(t, d.QueryRow(`INSERT INTO chat_messages (conversation_id, role, text, status, turn_id, created_at)
+		VALUES (?, 'assistant', '', 'partial', 'turn-7', 1) RETURNING id`, conv).Scan(&message))
+	require.NoError(t, d.QueryRow(`INSERT INTO chat_turn_helpers (message_id, seq, tool_id, description, started_at)
+		VALUES (?, 1, 'task-1', 'Read the acme notes', 1) RETURNING id`, message).Scan(&helper))
+	_, err := d.Exec(`INSERT INTO chat_turn_helper_events (helper_id, seq, event_key, kind, name, started_at)
+		VALUES (?, 1, 'toolu_1', 'tool', 'browser_request', 1)`, helper)
+	require.NoError(t, err)
+	reg := New(d)
+	require.NoError(t, reg.Register(NewBrowserGrantCard()))
+	require.NoError(t, reg.Register(NewBrowserRequest(BrowserDeps{Dial: wiretest.New(t, "inst-a").Dial, Chats: true,
+		WithAsker: func(reason, description string) string { return reason + "\nAsked by: " + description }})))
+	_, err = reg.CallRead(context.Background(), BrowserRequestTool, json.RawMessage(browserArgs),
+		Binding{Surface: "main", ConversationID: conv, ToolUseID: "toolu_1"})
+	require.NoError(t, err)
+	var reason string
+	require.NoError(t, d.QueryRow(`SELECT reason FROM agent_actions`).Scan(&reason))
+	assert.Equal(t, "read the acme docs\nAsked by: Read the acme notes", reason)
+	var waiting bool
+	require.NoError(t, d.QueryRow(`SELECT waiting FROM chat_turn_helper_events`).Scan(&waiting))
+	assert.True(t, waiting)
+}
+
 // Wrong arguments, a chat the registry does not offer the tool to, a chat
 // without a conversation, a chat with a context type (ask #2763: by its
 // binding or by its stored row) and a process in no session file nothing.
