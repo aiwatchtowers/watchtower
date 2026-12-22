@@ -36,7 +36,8 @@ struct ChatTextPayload: Decodable, Equatable {
         return try? part.decodePayload(Self.self)
     }
 
-    private static func direct(_ object: [String: ChatJSONValue]) -> Self? {
+    /// The usual shape read off directly; nil for any other.
+    static func direct(_ object: [String: ChatJSONValue]) -> Self? {
         var text = ""
         var textCut = false
         var stillWriting = false

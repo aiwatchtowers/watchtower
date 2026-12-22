@@ -153,9 +153,18 @@ final class ChatPartsTests: XCTestCase {
                 let part = try XCTUnwrap(message.resolvedParts.first)
                 XCTAssertEqual(part.kind, ChatPartKind.text)
                 XCTAssertEqual(part.payload, wire, text)
-                XCTAssertEqual(part.fallback, ChatPartFallback(text: text))
+                // String equality is canonical: "e" + U+0301 equals "é". The scalars show a text that was normalised.
+                XCTAssertEqual(scalars(part.payload), scalars(wire), text)
+                XCTAssertEqual(scalars(part.payload), Array(text.unicodeScalars), text)
+                XCTAssertEqual(Array(part.fallback.text.unicodeScalars), Array(text.unicodeScalars), text)
+                XCTAssertEqual(part.fallback.actions, [])
             }
         }
+    }
+
+    private func scalars(_ payload: ChatJSONValue?) -> [Unicode.Scalar]? {
+        guard case .object(let object)? = payload, case .string(let text)? = object["text"] else { return nil }
+        return Array(text.unicodeScalars)
     }
 
     private func feedFixture(strippingParts: Bool) throws -> ChatFeed {

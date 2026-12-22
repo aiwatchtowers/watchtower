@@ -357,7 +357,10 @@ struct ChatFollowingScroll: View {
         case let .focus(id): handle(.jumpToMessage(id), proxy: proxy)
         case let .place(item, hidden):
             standAtPlace(proxy) {
-                let isLaidOut = box.place.show(item, hidden: hidden, among: rowNames(shown)) { landingEnded($0, proxy: proxy) }
+                let isLaidOut = box.place.show(
+                    item, hidden: hidden, among: rowNames(shown), bring: { proxy.scrollTo($0, anchor: .bottom) },
+                    onLanding: { landingEnded($0, proxy: proxy) }
+                )
                 if !isLaidOut { proxy.scrollTo(item, anchor: .bottom) }
             }
         case .here: standAtPlace(proxy) {}

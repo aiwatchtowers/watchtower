@@ -30,6 +30,7 @@ final class ChatPartPayloadsTests: XCTestCase {
         let payloads: [ChatJSONValue?] = [
             nil,
             .object(["text": .string("Plan"), "text_cut": .bool(false)]),
+            .object(["text": .string("e\u{301} \u{1FEF}``"), "text_cut": .bool(false)]),
             .object(["text": .string("Plan"), "text_cut": .bool(true), "still_writing": .bool(true)]),
             .object(["text": .string("Plan")]),
             .object([:]),
@@ -43,7 +44,23 @@ final class ChatPartPayloadsTests: XCTestCase {
         ]
         for payload in payloads {
             let part = ChatPart(kind: ChatPartKind.text, payload: payload, fallback: ChatPartFallback(text: "Plan"))
-            XCTAssertEqual(ChatTextPayload.read(part), try? part.decodePayload(ChatTextPayload.self), "\(String(describing: payload))")
+            let decoded = try? part.decodePayload(ChatTextPayload.self)
+            XCTAssertEqual(ChatTextPayload.read(part), decoded, "\(String(describing: payload))")
+            // String equality is canonical; the scalars are not.
+            XCTAssertEqual(ChatTextPayload.read(part).map { Array($0.text.unicodeScalars) },
+                           decoded.map { Array($0.text.unicodeScalars) }, "\(String(describing: payload))")
+        }
+        // The usual shapes take the direct way, not the coders.
+        for object: [String: ChatJSONValue] in [
+            ["text": .string("Plan"), "text_cut": .bool(false)],
+            ["text": .string("Plan"), "text_cut": .bool(true), "still_writing": .bool(true)],
+            ["text": .string("e\u{301} \u{1FEF}``"), "text_cut": .bool(false)]
+        ] {
+            let direct = ChatTextPayload.direct(object)
+            XCTAssertNotNil(direct, "\(object)")
+            if case .string(let text)? = object["text"] {
+                XCTAssertEqual(direct.map { Array($0.text.unicodeScalars) }, Array(text.unicodeScalars))
+            }
         }
     }
 }
