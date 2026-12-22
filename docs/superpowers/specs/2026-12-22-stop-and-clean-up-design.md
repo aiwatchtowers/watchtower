@@ -27,7 +27,7 @@ Not in scope: the Clean Up screen, the iPhone, SIGKILL, unticking single process
 | Button place, sheet, wording, "Will not stop" rows, no sheet when nothing runs | ask #2923 |
 | A process is matched to its session through the session hosts, then its environment | own choice, see "Whose process it is" |
 | Programs a listed process started are shown on its row and stopped with it; they cannot be unticked | own choice, see "Rows" |
-| Nothing is stopped in a worktree that a process or session we may not stop keeps | own choice: the stop would gain nothing |
+| Nothing is stopped in a worktree that a process or session we may not stop keeps | own choice: the worktree stays, or the process may be that session's. An unfinished session counts however long it has been silent |
 | **A leftover whose owner macOS hides can be stopped; its row says the owner is unknown** (needs this review's approval) | own choice, see "Leftovers" |
 | A process whose owner could not be read because of an error is not stopped; the owner ends it by hand | own choice: fail closed |
 | Agents cannot list or stop processes with this command | own choice, see "The command" |
@@ -72,7 +72,7 @@ A new optional `Deps.SessionOf` holds both reads (nil = the real ones).
 **Leftovers.** A `/bin/zsh` or `/bin/sleep` that lost its parent is the case this button was asked for, and nothing can prove whose it was. Refusing it would keep its worktree for good. It is offered, and the row carries the warning in amber, because three things bound the risk:
 
 - It is not a live session: the hosts name every live run, and a leftover neither is one nor descends from one. At most it is a background program some session left behind.
-- If an unfinished session works in the same worktree, nothing there is stopped (below).
+- If the agent folder of any unfinished session is in the same worktree, silent for days or not, nothing there is stopped (below).
 - The owner confirms it by name, pid and folder.
 
 What remains: a background program that an unfinished session of another worktree left running here can be stopped. The owner's rule from ask #2922 (never stop an unfinished session's process) cannot be checked for it, so the row says so and this review decides.
@@ -82,7 +82,7 @@ These are never stopped, whatever the session:
 - a process of another user: "Will not stop: it runs as another user";
 - a process whose folder the scan cannot see: "Will not stop: could not see its folder";
 - Watchtower itself (an executable in a `Watchtower*.app`, a `watchtower` binary that no stoppable holder started) and every ancestor of the cleanup command: "Will not stop: it is part of Watchtower";
-- every other holder of a worktree that will be kept by something this command may not stop: a refused holder ("Will not stop: claude (pid 5377) keeps this worktree") or an unfinished session that works in it (W6's rule for `!Finished` and not delete-requested; "Will not stop: session “T” keeps this worktree"). Stopping it would gain nothing. A process whose folder cannot be seen holds every worktree of the plan, so then nothing is stoppable and the button is off.
+- every other holder of a worktree that will be kept by something this command may not stop: a refused holder ("Will not stop: claude (pid 5377) keeps this worktree") or an unfinished session whose agent folder is in it ("Will not stop: session “T” keeps this worktree"). Unfinished here means not finished and not delete-requested, **however long it has been silent**. This is wider than W6, which forgets a session that is not live and has not reported for 24 hours. The wider rule only limits the stop; W6 and what the cleanup removes do not change. To go on, the owner finishes or deletes the named session. A process whose folder cannot be seen holds every worktree of the plan, so then nothing is stoppable and the button is off.
 
 **Limits.** For a process no host knows, the environment is the claim of the process or its ancestor: a program that clears or forges the variable is shown wrongly. Two workspaces with a workbench on the same folder and the same session number cannot be told apart that way either. The owner still sees the name, pid and folder before confirming.
 
@@ -181,7 +181,7 @@ PR #1195 is open and touches `deps.go` and the same docs; whichever merges secon
 | A silent host fails the listing and the apply before any signal; an absent one does not | 1, 3 | `TestProj18_SilentSessionHostSignalsNothing`, `TestHoldersWithoutASessionHost` |
 | A host gone between listing and stop | 2 | `TestProj18_HostGoneAfterListingRechecksOwner` |
 | The rows say when the worktree will stay anyway | 1 | `TestHolderRowsNameTheNextCatch` |
-| Nothing is stopped in a worktree a refused holder or an unfinished session keeps; an unknown folder keeps them all | 1 | `TestProj18_NothingStoppableInAKeptWorktree` |
+| Nothing is stopped in a worktree a refused holder or an unfinished session keeps, silent for over 24 hours included; an unknown folder keeps them all | 1 | `TestProj18_NothingStoppableInAKeptWorktree`, `TestProj18_SilentUnfinishedSessionStillGuardsItsWorktree` |
 | Refusals: unfinished session, other user, unknown folder, Watchtower | 1 | `TestProj18_HoldersThatAreNeverStopped` (table) |
 | Rows and their programs, those outside the worktree included | 1 | `TestHolderRowsGroupPrograms` |
 | Shells get SIGTERM and SIGHUP, the rest SIGTERM, nothing gets SIGKILL | 2 | `TestProj18_ShellGetsHangupOthersTerm`; a real interactive zsh and a real `nohup` script in `procs_test.go`, reaped in cleanup |
