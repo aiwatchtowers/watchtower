@@ -4,10 +4,11 @@
 # under it, each a LaunchAgent that ci's login loads into its Aqua session —
 #
 #   ~ci/actions-runner-swift      label wt-swift    (Swift Test)
-#   ~ci/actions-runner-general-N  label wt-general  (every other job), N = 1..5
+#   ~ci/actions-runner-general-N  label wt-general  (the private repository's
+#                                 jobs), N = 1..5
 #
-# .github/workflows/ci.yml sends jobs here only while these runners are online
-# (scripts/ci-pick-runner.sh); otherwise CI runs on GitHub-hosted runners.
+# .github/workflows/ci.yml sends Swift Test here only while wt-swift is online
+# (scripts/ci-pick-runner.sh); every other job runs on GitHub-hosted runners.
 #
 # Run it as yourself (not root) with `gh` signed in as a repository admin (an
 # organization admin with the admin:org scope for organization runners); it
