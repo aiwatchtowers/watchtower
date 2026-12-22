@@ -53,6 +53,16 @@ If the answer stops before it ends, the panel says the new version holds what wa
 **✕** closes the panel, and so does **Esc** while you are in it; it stays closed for the rest of that answer. If you open another artifact meanwhile, that one stays on screen and the new one waits in the list; the next answer opens what it writes again.
 
 ### Compare versions with Show changes
+<!-- learn
+id: artifact-edits-show-changes
+title: See what changed in an artifact
+text: Press **Show changes** under an artifact to compare it with the version before, line by line.
+area: assistant
+level: next
+kind: feature
+since: 0.35.1
+action: nav:chat
+-->
 
 **Show changes** under an artifact compares the version you see with the one before it in the answers you see. Removed lines have a **−**, added lines a **+**, and the changed words in them stand out; a table is compared row by row, and a message with its address too (To, Cc and Subject, or the Slack channel and the link or thread it opens). Press it again to get the text back. A first version, an HTML page and an event have no such button, and it goes away while you edit.
 

@@ -674,6 +674,42 @@ final class RelayLinkingTests: XCTestCase {
         XCTAssertEqual(host.linkedCalls.last?.record.linkedAt, start, "the grant's linked_at, not the code's issue time")
     }
 
+    /// The relay account's wipe (#3349) drops a pending link through a Relay slot whose keys arrived: the launch has
+    /// nothing to confirm, so it sends no vouch or promote and makes no relay identity for it.
+    func testTheAccountWipeDropsAPendingRelayLinkWithItsKeys() async throws {
+        let refusing = try XCTUnwrap(RefusingDefaults(suiteName: "relay-refusing-\(UUID().uuidString)"))
+        refusing.refusing = "link.promoted"
+        defaults = refusing
+        let model = makeModel()
+        await link(relayCode(), model: model)
+        XCTAssertNotNil(store.pending?.relaySlot)
+        refusing.refusing = nil
+
+        await model.dropRelayLinksInProgress()
+        XCTAssertNil(store.pending)
+        XCTAssertFalse(try keysHeld(), "its keys go")
+
+        await makeModel().resumePendingLink()
+        XCTAssertEqual(relay.count("vouch"), 0)
+        XCTAssertEqual(relay.count("promote"), 0)
+    }
+
+    /// While a relay account deletion is pending, a foreground resumes no confirmed link (no vouch, no promote): the
+    /// deletion's wipe drops it. Once none is pending it goes on (#3349).
+    func testNoConfirmedLinkResumesWhileADeletionIsPending() async throws {
+        try seedPromoted(relayCode(), state: .confirmed)
+        relay.deleting = true
+        let model = makeModel()
+
+        await model.resumePromotedLinks()
+        XCTAssertEqual(state(), .confirmed)
+        XCTAssertEqual(relay.count("vouch") + relay.count("promote"), 0)
+
+        relay.deleting = false
+        await model.resumePromotedLinks()
+        XCTAssertNil(state(), "it finished")
+    }
+
     /// Round 2, N3: a pending link an older build saved, without `linkedAt`, still decodes; its confirmation at
     /// launch falls back to the code's issue time.
     func testAPendingLinkWithoutLinkedAtStillDecodesAndFallsBackToIssuedAt() async throws {
@@ -1130,6 +1166,20 @@ final class RelayLinkingTests: XCTestCase {
         XCTAssertEqual(relay.ops, ["vouch \(mac.deviceID)", "promote slot-0"])
         XCTAssertTrue(store.promoted.isEmpty)
         XCTAssertEqual(host.linkedCalls.count, 1)
+    }
+
+    /// The relay account's wipe drops a confirmed link still finishing (#3349): no later foreground resumes it, so no
+    /// relay op runs and no new identity is made for it.
+    func testTheAccountWipeDropsALinkStillFinishing() async throws {
+        try seedPromoted(relayCode(), state: .confirmed)
+
+        await makeModel().dropRelayLinksInProgress()
+        await makeModel().resumePromotedLinks()
+
+        XCTAssertEqual(relay.ops, [], "no vouch, no promote, no slot freed")
+        XCTAssertTrue(store.promoted.isEmpty)
+        XCTAssertFalse(try keysHeld())
+        XCTAssertFalse(log.events.contains { $0.hasPrefix("seal farewell") }, "no farewell")
     }
 
     /// Ask #1804's "already linked" answer comes after the confirmed Relay link: a hub with both a linked row and a

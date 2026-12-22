@@ -65,6 +65,7 @@ message Request {
     RemovePeerReader remove_peer_reader = 28;
     DeletePeerZone delete_peer_zone = 29;
     DeleteByTag delete_by_tag = 30;
+    DeleteAccount delete_account = 31;
   }
 }
 
@@ -252,6 +253,9 @@ enum ErrorCode {
   // A hub in no slot: it may only log in, subscribe, read its account state and use its pairing slot.
   // From add_slot / promote_pairing: the hub has no unexpired vouch from this phone.
   ERROR_CODE_HUB_NOT_VOUCHED = 22;
+  // To a phone: its account is deleted (by delete_account, whose answer it may never have received).
+  // Besides Ok to delete_account, the only answer that means so.
+  ERROR_CODE_ACCOUNT_DELETED = 23;
 }
 
 message Error {
@@ -483,6 +487,13 @@ message SlotHolder {
   // 0 when none is known.
   int64 push_failure_at = 4;
 }
+
+// ---- Account deletion ----
+
+// delete_account (phone only): deletes the session phone's account. Ok once the deletion is
+// committed; a repeat is Ok or ACCOUNT_DELETED, never a second deletion. FORBIDDEN (a Mac, a hub or
+// the probe account): nothing was deleted. See "Deleting an account" in proto/README.md.
+message DeleteAccount {}
 
 // ---- Peer zones ----
 //

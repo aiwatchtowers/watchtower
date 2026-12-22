@@ -20,6 +20,7 @@ extension FakeHostedRelay {
     static let closePolicyViolation = 1008
     static let closeUnsupportedVersion = 4000
     static let closeUnauthenticated = 4001
+    static let closeAccountDeleted = 4403
     /// Worker `fanout.ts` `MAX_INLINE_RECORD_BYTES`: the largest envelope an event's single `record` carries.
     static let maxInlineRecordBytes = 64 << 10
     /// Worker `fanout.ts` `MAX_INLINE_FRAME_BYTES`: the most framed bytes of the records one event carries.
@@ -35,6 +36,7 @@ extension FakeHostedRelay {
     /// 400 + `ERROR_CODE_UNSPECIFIED` for a body that is not a `Request`, else `respond`.
     func post(_ url: URL, body: Data, headers: [String: String]) throws -> (status: Int, body: Data) {
         try locked {
+            defer { closeDeletedSockets() }
             guard !state.faults.crashed else { throw URLError(.cannotConnectToHost) }
             guard url.path == "/v1/op" else { return (404, Data()) }
             var answer: (status: Int, response: Relay_V1_Response)
@@ -97,14 +99,16 @@ extension FakeHostedRelay {
 
     // MARK: - WebSocket
 
-    /// Worker `ws.ts` `accept`: 401 unless the bearer is a live session; then every earlier
+    /// Worker `ws.ts` `accept`: 401 unless the bearer is a live session of an account not deleted; then every earlier
     /// socket of the device is displaced (`GoingAway`, 1001) and this one waits for `Hello`.
     func dial(_ url: URL, headers: [String: String]) throws -> FakeRelaySocket {
         try locked {
             guard !state.faults.crashed else { throw RelayDialError.unreachable }
             if !state.faults.dialRefusals.isEmpty { throw RelayDialError.http(status: state.faults.dialRefusals.removeFirst()) }
             guard url.path == "/v1/ws" else { throw RelayDialError.http(status: 404) }
-            guard let token = Self.bearer(headers), let session = holding(token) else { throw RelayDialError.http(status: 401) }
+            guard let token = Self.bearer(headers), let session = holding(token), !accountDeleted(session.deviceID) else {
+                throw RelayDialError.http(status: 401)
+            }
             for earlier in state.sockets where earlier.deviceID == session.deviceID { goAway(earlier) }
             let socket = FakeRelaySocket(relay: self, deviceID: session.deviceID, token: token)
             state.sockets.append(socket)
@@ -151,6 +155,7 @@ extension FakeHostedRelay {
             var out = Relay_V1_Frame()
             out.response = response
             socket.deliver(out)
+            closeDeletedSockets()
         }
     }
 
@@ -327,6 +332,12 @@ extension FakeHostedRelay {
     func close(_ socket: FakeRelaySocket, code: Int) {
         socket.serverClose(code)
         state.sockets.removeAll { $0 === socket }
+    }
+
+    /// Worker `ws.ts` `accountDeleted`: after the answer of `delete_account`, the phone's socket ends with 4403.
+    /// The real relay may also close before the answer; `cutSocketAfterNext("deleteAccount")` covers that order.
+    func closeDeletedSockets() {
+        for socket in state.sockets where accountDeleted(socket.deviceID) { close(socket, code: Self.closeAccountDeleted) }
     }
 
     /// Displacement or drain: `GoingAway`, then 1001.

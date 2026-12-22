@@ -196,7 +196,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
 
     func prepare(_ grant: LiveGrant, for view: WKWebView) async throws -> @MainActor () -> Void {
         if let failure = BrowserLockdown.failure(in: view.configuration.preferences) {
-            BrowserSocketServer.log.error("agent browser: the view cannot be locked down: \(failure, privacy: .public)")
+            BrowserSocketServer.log.error("agent browser: the view cannot be locked down: \(failure)")
             throw BrowserWire.Failure(.failed, "this macOS does not let Watchtower close the browser's side doors")
         }
         guard let script = BrowserScripts.agent(for: grant.domains) else {
