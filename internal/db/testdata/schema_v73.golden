@@ -3138,7 +3138,7 @@ chat_asked_at TEXT NOT NULL DEFAULT '',
 withdrawn_at TEXT NOT NULL DEFAULT '',
 automation_run_id INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL,
 doc_type TEXT NOT NULL DEFAULT '',
-doc_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL,
+doc_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, line_unknown INTEGER NOT NULL DEFAULT 0 CHECK (line_unknown IN (0,1)),
 CHECK ((kind = 'review') = (doc_path != '')),
 CHECK ((status IN ('answered','delivered')) = (answer != ''))
 )
@@ -7355,6 +7355,7 @@ GROUP BY up.ancestor
 22	automation_run_id	INTEGER	notnull=0	dflt=NULL	pk=0
 23	doc_type	TEXT	notnull=1	dflt=''	pk=0
 24	doc_folder_id	INTEGER	notnull=0	dflt=NULL	pk=0
+25	line_unknown	INTEGER	notnull=1	dflt=0	pk=0
 
 ## owner_instructions
 0	scope	TEXT	notnull=0	dflt=NULL	pk=1

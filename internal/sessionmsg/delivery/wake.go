@@ -90,11 +90,18 @@ func (d *Deliverer) noRun(ctx context.Context, m db.SessionMessage, runs map[int
 		return // a notice never wakes
 	}
 	to := m.ToSessionID.Int64
-	if err, done := tried[to]; done {
+	// One wake at a time across the tick's recipients: each reads the
+	// sessions the ones before it woke.
+	d.wakeMu.Lock()
+	defer d.wakeMu.Unlock()
+	d.mu.Lock()
+	err, done := tried[to]
+	live := liveSet(runs, tried)
+	d.mu.Unlock()
+	if done {
 		d.afterWake(ctx, m, err)
 		return
 	}
-	live := liveSet(runs, tried)
 	dec, err := agentbus.Wakeable(ctx, d.DB, to, m.FromSessionID.Int64, live, d.now())
 	if err != nil {
 		d.logf("message %d: %v", m.ID, err)
@@ -114,7 +121,9 @@ func (d *Deliverer) noRun(ctx context.Context, m db.SessionMessage, runs map[int
 		// PROJ-17): a later tick decides; nothing is written or charged.
 	default:
 		err := d.wakeSession(ctx, to, m.ID, m.FromSessionID.Int64, live)
+		d.mu.Lock()
 		tried[to] = err
+		d.mu.Unlock()
 		d.afterWake(ctx, m, err)
 	}
 }

@@ -3,6 +3,7 @@ package askanswer
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -44,6 +45,9 @@ type fakePort struct {
 	onDeliver func(DeliverRequest)
 	// err, when set, fails Deliver after the line was recorded.
 	err error
+	// respond, when set, answers in place of result and err (called under
+	// mu, after the line was recorded).
+	respond func(DeliverRequest) (DeliverResult, error)
 }
 
 func newFakePort() *fakePort {
@@ -85,6 +89,9 @@ func (p *fakePort) Deliver(ctx context.Context, r DeliverRequest) (DeliverResult
 	defer p.mu.Unlock()
 	p.delivered = append(p.delivered, r)
 	p.checks = append(p.checks, check)
+	if p.respond != nil {
+		return p.respond(r)
+	}
 	if p.err != nil {
 		return DeliverResult{}, p.err
 	}
@@ -899,8 +906,10 @@ func TestAnUnpinnedHeldLineNeverGoesIntoALaterLaunch(t *testing.T) {
 	}
 }
 
-// N2: each held line leaves the store just before its own delivery, so a
-// crash mid-loop loses at most the line in flight.
+// N2: each held line is marked sending in the store just before its own
+// delivery and leaves it once the try ended, so a restart mid-delivery never
+// sends it again (#3436: the mark replaced the removal, so the ask can be
+// marked line_unknown at that restart).
 func TestEachHeldLineLeavesTheStoreJustBeforeItsDelivery(t *testing.T) {
 	e := newEnv(t)
 	first := e.seedAsk()
@@ -911,20 +920,36 @@ func TestEachHeldLineLeavesTheStoreJustBeforeItsDelivery(t *testing.T) {
 		wantDelivery(t, e.answer(e.a, s), DeliveryHeld)
 		e.hooksReport(s.session, "waiting")
 	}
-	var stored []string
-	e.port.onDeliver = func(DeliverRequest) { stored = append(stored, e.held.raw()) }
+	var mu sync.Mutex
+	stored := map[int64]string{}
+	e.port.onDeliver = func(r DeliverRequest) {
+		mu.Lock()
+		defer mu.Unlock()
+		stored[r.SessionID] = e.held.raw()
+	}
 
 	e.a.DeliverHeld(context.Background())
 
 	if len(stored) != 2 {
 		t.Fatalf("deliveries = %d", len(stored))
 	}
-	ask := func(id int64) string { return `"ask":` + strconv.FormatInt(id, 10) + "," }
-	if strings.Contains(stored[0], ask(first.ask)) || !strings.Contains(stored[0], ask(second.ask)) {
-		t.Fatalf("during the first delivery held = %s, want only the second ask", stored[0])
+	for _, s := range []seeded{first, second} {
+		var recs []heldRecord
+		if err := json.Unmarshal([]byte(stored[s.session]), &recs); err != nil {
+			t.Fatal(err)
+		}
+		marked := false
+		for _, r := range recs {
+			if r.Ask == s.ask {
+				marked = r.Sending
+			}
+		}
+		if !marked {
+			t.Fatalf("during the delivery of ask %d held = %s, want its record marked sending", s.ask, stored[s.session])
+		}
 	}
-	if strings.Contains(stored[1], ask(second.ask)) {
-		t.Fatalf("during the second delivery held = %s", stored[1])
+	if raw := e.held.raw(); raw != "[]" {
+		t.Fatalf("after the retry held = %s", raw)
 	}
 }
 

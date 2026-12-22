@@ -59,6 +59,10 @@ type fakePort struct {
 	// (Start fresh replaced the conversation the admission judged).
 	replaced int64
 	onPaste  func() // before Check: what happens while the text is pasted
+	// answer, when set and it answers ok, is the host's answer to a
+	// Deliver (it may block; it runs outside mu); onLive runs as Live starts.
+	answer func(handlers.DeliverRequest) (handlers.DeliverResult, error, bool)
+	onLive func(id int64)
 
 	checks []handlers.CheckAnswer
 	// hostRule answers as session-host's afterPause does: a Check that is
@@ -100,6 +104,9 @@ func (p *fakePort) Runs(context.Context) (map[int64]time.Time, error) {
 }
 
 func (p *fakePort) Live(_ context.Context, id int64) (handlers.LiveRun, bool, error) {
+	if p.onLive != nil {
+		p.onLive(id)
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.liveCalls = append(p.liveCalls, id)
@@ -204,6 +211,14 @@ func (p *fakePort) Deliver(ctx context.Context, r handlers.DeliverRequest) (hand
 	}
 	if p.onDel != nil {
 		p.onDel()
+	}
+	if p.answer != nil {
+		if res, err, ok := p.answer(r); ok {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			p.delivered = append(p.delivered, r)
+			return res, err
+		}
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
