@@ -165,6 +165,8 @@ final class BottomUpPlace {
         var putRight = false
         /// A jump to the newest end landed short of it.
         var lands = false
+        /// Opened as the feed came back into a window (`contentSizeChanged`): the reader's finger ends it.
+        var comesBack = false
     }
 
     /// How far layout changes below the reader have moved the offset in all; the reader's scrolling is not in it.
@@ -415,7 +417,10 @@ final class BottomUpPlace {
     /// right after, with no item moved: the reader's text went down by some 100 points. The pass opened here puts the
     /// offset back. Only then: a pass left open into the next turn would take back the next scroll step.
     private func contentSizeChanged() {
-        if isComingBack, pass == nil, !isJumpLanding, !isScrolledByReader { openPass() }
+        if isComingBack, pass == nil, !isJumpLanding, !isScrolledByReader {
+            openPass()
+            pass?.comesBack = true
+        }
         goToWanted()
     }
     #endif
@@ -557,6 +562,8 @@ final class BottomUpPlace {
     }
 
     private func closePass() {
+        // A jump dropped the pass: what waits for the feed to settle waits for the landing (`endWanted`).
+        if pass == nil, wanted != nil { return }
         // The item held last may have gone since.
         follow()
         let moved = pass.map { $0.lands || $0.target != $0.before.offset || ($0.putRight && $0.target > 1) } ?? false
@@ -988,6 +995,8 @@ final class BottomUpPlace {
         let isUnclaimed = false
         let isLeftoverStep = false
         if isGoingToRow, readerHoldsFeed { yieldToReadersHold() }
+        // A finger that came down after the pass opened: its step is the reader's, not iOS's move to put back.
+        if pass?.comesBack == true, isScrolledByReader { pass = nil }
         #endif
         landWhenSized()
         // SwiftUI lands the caller's `scrollTo` at the row's top, and once more after the place was reached.

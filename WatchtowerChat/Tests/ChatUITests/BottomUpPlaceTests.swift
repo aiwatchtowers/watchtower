@@ -488,6 +488,25 @@ final class BottomUpPlaceTests: XCTestCase {
         XCTAssertEqual(place.offset, 840)
     }
 
+    /// A pass the jump dropped ends with nothing of its own: what waits for the feed to settle waits for the landing.
+    func testWorkForASettledFeedWaitsForTheLandingOverAPassItDropped() throws {
+        let (place, _) = open()
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        let scroll = try XCTUnwrap(place.scroll)
+        scroll.setFrameSize(NSSize(width: 100, height: 0))
+        place.rowsWillChangePlaces()
+        var ends: [BottomUpPlace.Landing] = []
+        place.show("row", hidden: 10) { ends.append($0) }
+        var settledAt: [CGFloat?] = []
+        place.whenSettled { settledAt.append(place.offset) }
+        turn()
+        XCTAssertEqual(settledAt, [], "still landing")
+        scroll.setFrameSize(NSSize(width: 100, height: 100))
+        turn()
+        XCTAssertEqual(ends, [.landed])
+        XCTAssertEqual(settledAt, [840])
+    }
+
     func testARowThatIsNowhereFailsTheLanding() {
         let (place, _) = open()
         var ends: [BottomUpPlace.Landing] = []
