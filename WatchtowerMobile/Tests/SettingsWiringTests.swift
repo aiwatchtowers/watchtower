@@ -1,3 +1,4 @@
+import ChatUI
 import GRDB
 import SwiftUI
 import UIKit
@@ -1088,6 +1089,35 @@ final class SettingsWiringTests: XCTestCase {
         DeviceSettings.removeChoices(of: TestHub.acme, defaults: defaults)
         XCTAssertNil(defaults.object(forKey: acme))
         XCTAssertNotNil(defaults.object(forKey: home), "another hub keeps its own")
+    }
+
+    /// The places go with the hub, and a screen that still holds its store writes no new ones.
+    func testRemovingAHubRemovesItsPlaces() async throws {
+        let defaults = try makeDefaults()
+        let env = AppEnvironment(backend: .inMemoryDemo, defaults: defaults)
+        let hubID = DemoSeed.primary.hubID
+        env.add(try HubSession(
+            transport: InMemoryCloudTransport(), replicaPath: try makeReplicaPath(), backend: .inMemoryDemo, hubID: hubID,
+            defaults: defaults, recordingsDirectory: try makeRecordingsDirectory()))
+        let root = try AppRoot.demo(env, defaults: defaults)
+        let store = try XCTUnwrap(env.session(hubID)?.chats.readingPlaces)
+        let other = env.readingPlaces.store(scope: TestHub.home)
+        let record = ChatReadingPlaceRecord(item: "m1", hidden: 0, newest: "m2", atEnd: false, savedAt: Date())
+        for each in [store, other] { each.keep(record, for: "chat:7") }
+        env.setActive(false)
+        let (key, otherKey) = (ChatReadingPlaceStore.defaultsKey(scope: hubID), ChatReadingPlaceStore.defaultsKey(scope: TestHub.home))
+        XCTAssertNotNil(defaults.object(forKey: key))
+
+        _ = await root.removeHub(hubID, keepRecordings: true, farewell: nil)
+        XCTAssertNil(defaults.object(forKey: key))
+        store.keep(record, for: "chat:8")
+        store.flush()
+        XCTAssertNil(defaults.object(forKey: key), "the old store writes nothing more")
+        XCTAssertNotNil(defaults.object(forKey: otherKey), "another hub keeps its own")
+
+        // A hub whose store was never made in this launch.
+        DeviceSettings.removeChoices(of: TestHub.home, defaults: defaults)
+        XCTAssertNil(defaults.object(forKey: otherKey))
     }
 
     /// A choice made while unlinked goes to the first hub with no value of

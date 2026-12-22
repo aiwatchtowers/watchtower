@@ -1,6 +1,7 @@
-import ChatUI
+@testable import ChatUI
 import ChatWire
 import GRDB
+import ViewInspector
 import WatchtowerChatText
 import XCTest
 @testable import WatchtowerCore
@@ -17,6 +18,13 @@ final class RecordingChatClient: ChatClient, @unchecked Sendable {
     var beforeAnswer: @Sendable (ChatOperation) async -> Void = { _ in }
 
     var ops: [ChatOperation] { lock.withLock { recorded } }
+
+    /// How often a feed asked where a sent message is: once for each run of the body that draws its bubble.
+    @MainActor private(set) var stageReads = 0
+    @MainActor func sendStage(clientKey: String) -> ChatSendStage {
+        stageReads += 1
+        return .sending
+    }
 
     /// The connection is down: every send is a lost answer (`ChatConnectionError`).
     var disconnected = false
@@ -526,6 +534,127 @@ final class ChatViewModelShellTests: XCTestCase {
         vm.enterTab(rememberedConversationID: 3, lastViewedAt: old, now: Date())
         XCTAssertEqual(vm.conversationID, 3)
         XCTAssertFalse(vm.isOnLanding)
+    }
+
+    /// The feed answers with the hit it was built for: one chosen since then stays.
+    func testANewerHitOutlastsAnOlderOnesCallbacks() throws {
+        let bench = try ChatPlaceBench(pool: pool)
+        defer { bench.close() }
+        vm.select(conversationID: 3)
+        vm.conversation.stop()
+        vm.conversation.store.apply(.snapshot(Self.long(3, 1...5)))
+        func context() throws -> ChatFeedContext {
+            let view = ChatThreadView(chatVM: vm, ownerName: "Sam").environment(bench.appState)
+            return try view.inspect().find(ChatUI.ChatFeedView.self).actualView().context
+        }
+        vm.conversation.focusMessageID = 2
+        let older = try context()
+        vm.conversation.focusMessageID = 4
+        older.onFocusApplied?()
+        older.onFocusAbandoned?()
+        XCTAssertEqual(vm.conversation.focusMessageID, 4)
+        try context().onFocusApplied?()
+        XCTAssertNil(vm.conversation.focusMessageID, "its own callback clears it")
+    }
+
+    /// The thread view shows a wanted message once and forgets it: the chat's next opening goes to its reading place.
+    /// The message is a hit in a chat opened for it, "Review actions", then a hit of the open chat that lies before
+    /// its loaded messages.
+    func testASearchHitIsClearedOnceShown() async throws {
+        client.answer = { op in
+            guard case .page = op else { return nil }
+            return .applied(.page(ChatPage(messages: Self.paragraphs(1...40))))
+        }
+        let bench = try ChatPlaceBench(pool: pool)
+        defer { bench.close() }
+        let conv = try await storedChat(messages: 90)
+        vm.open(Self.hit(75, in: conv))
+        vm.conversation.stop()
+        vm.conversation.store.apply(.snapshot(Self.long(conv, 41...90, hasMore: true)))
+        let screen = await bench.open(ChatThreadView(chatVM: vm, ownerName: "Sam"))
+        XCTAssertNotNil(try screen.texts[75], "the hit is in view")
+        XCTAssertNil(vm.conversation.focusMessageID, "the hit is shown")
+
+        await vm.reviewActions(messageID: 61)
+        XCTAssertEqual(vm.conversation.focusMessageID, 61)
+        await bench.settle()
+        XCTAssertNotNil(try screen.texts[61], "the reviewed reply is in view")
+        XCTAssertNil(vm.conversation.focusMessageID, "the reply is shown")
+        XCTAssertFalse(pages().contains(conv), "both were loaded")
+
+        vm.open(Self.hit(21, in: conv))
+        await bench.settle()
+        XCTAssertTrue(pages().contains(conv), "the hit is further back")
+        XCTAssertNotNil(try screen.texts[21], "the earlier hit is in view")
+        XCTAssertNil(vm.conversation.focusMessageID, "the earlier hit is shown")
+    }
+
+    /// A message that is not in the chat any more: it is given up, and the chat opens as if nothing was asked for.
+    func testASearchHitGivenUpIsCleared() async throws {
+        for isReview in [false, true] {
+            let bench = try ChatPlaceBench(pool: pool)
+            defer { bench.close() }
+            let conv = try await storedChat(messages: 90)
+            if isReview {
+                vm.select(conversationID: conv)
+                await vm.reviewActions(messageID: 75)
+            } else {
+                vm.open(Self.hit(75, in: conv))
+            }
+            vm.conversation.stop()
+            XCTAssertEqual(vm.conversation.focusMessageID, 75)
+            let screen = await bench.open(ChatThreadView(chatVM: vm, ownerName: "Sam"))
+            XCTAssertEqual(vm.conversation.focusMessageID, 75, "nothing is loaded yet")
+            vm.conversation.store.apply(.snapshot(Self.long(conv, 41...90, without: 75)))
+            await bench.settle()
+            XCTAssertNil(vm.conversation.focusMessageID, "review \(isReview)")
+            XCTAssertEqual(try screen.offset, 0, accuracy: 1, "review \(isReview)")
+            XCTAssertNotNil(try screen.texts[90], "review \(isReview)")
+        }
+    }
+
+    /// A chat whose stored messages have the ids 1 to `count`, each of a turn.
+    private func storedChat(messages count: Int) async throws -> Int64 {
+        try await pool.write { d in
+            try d.execute(sql: "DELETE FROM chat_messages")
+            let conv = try TestDatabase.insertChatConversation(d, title: "Plan")
+            for n in 1...count {
+                let id = try TestDatabase.insertChatMessage(d, conversationID: conv, role: "assistant", text: "a", turnID: "turn-\(n)")
+                try d.execute(sql: "UPDATE chat_messages SET id = ? WHERE id = ?", arguments: [-n, id])
+            }
+            try d.execute(sql: "UPDATE chat_messages SET id = -id")
+            return conv
+        }
+    }
+
+    private func pages() -> [Int64] {
+        client.ops.compactMap { op in
+            guard case let .page(conversationID, _) = op else { return nil }
+            return conversationID
+        }
+    }
+
+    private static func hit(_ id: Int64, in conversationID: Int64) -> ChatSearch.Hit {
+        ChatSearch.Hit(conversationID: conversationID, title: "Plan", snippet: "x", messageID: id, date: Date())
+    }
+
+    private static func long(
+        _ conversationID: Int64,
+        _ ids: ClosedRange<Int>,
+        without gone: Int64? = nil,
+        hasMore: Bool = false
+    ) -> ChatFeed {
+        ChatFeed(conversation: ChatFeed.Conversation(id: conversationID, title: "Plan"),
+                 messages: paragraphs(ids).filter { $0.id != gone }, hasMore: hasMore)
+    }
+
+    /// Answers of a few lines each, so a page is taller than the view.
+    nonisolated private static func paragraphs(_ ids: ClosedRange<Int>) -> [ChatFeed.Message] {
+        ids.map { id in
+            ChatFeed.Message(id: Int64(id), role: "assistant",
+                             text: "Message \(id). " + String(repeating: "A sentence of the conversation. ", count: 8),
+                             createdAt: Date(timeIntervalSince1970: 1_800_000_000 + Double(id)))
+        }
     }
 }
 

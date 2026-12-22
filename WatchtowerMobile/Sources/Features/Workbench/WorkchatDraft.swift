@@ -1,3 +1,4 @@
+import ChatUI
 import Observation
 import SwiftUI
 
@@ -9,6 +10,18 @@ import SwiftUI
 @Observable
 final class WorkchatDraft {
     var text = ""
+    /// The text as the composer's field binds it: a change through here is the reader's typing.
+    var typedText: String {
+        get { text }
+        set {
+            if newValue != text { edits += 1 }
+            text = newValue
+        }
+    }
+    /// The reader's typing in the field. Its own observable property: only `ChatEditsWatcher` reads it.
+    private(set) var edits = 0
+    /// Lines the reader sent from here.
+    private(set) var ownSends = 0
     /// nil until the screen knows the session's workbench.
     private(set) var images: StagedImages?
     /// Photos picked from the library are still loading: not staged yet, so Send waits for them.
@@ -34,6 +47,11 @@ final class WorkchatDraft {
         if self.images == nil { self.images = images }
     }
 
+    /// What the reader does in this composer, for the session's feed.
+    var readerSignals: ChatReaderSignals {
+        ChatReaderSignals(ownSends: ownSends) { self.edits }
+    }
+
     var sentID: String? { sent?.id }
 
     var isWaiting: Bool { sent != nil }
@@ -44,6 +62,7 @@ final class WorkchatDraft {
         let staged = images?.images ?? []
         let uploadIDs = images?.uploadIDs ?? []
         guard let id = try await inputs.sendLine(sessionID: sessionID, text: text, uploadIDs: uploadIDs) else { return }
+        ownSends += 1
         if uploadIDs.isEmpty {
             if self.text == text { self.text = "" }
         } else {

@@ -492,6 +492,8 @@ final class AppState {
     /// `workbenchDefaults` backs the workbench page's own state (layouts,
     /// panel, inspector) — tests pass an isolated suite.
     @ObservationIgnored let workbenchDefaults: UserDefaults
+    /// Where each kept chat was left, one store per workspace (`readingPlaceStore`).
+    @ObservationIgnored let readingPlaces: ChatReadingPlaceStores
 
     /// `db migrate` (`DatabaseManager.runCLIMigrations`).
     @ObservationIgnored let migrateDatabase: @Sendable () -> Void
@@ -609,6 +611,7 @@ final class AppState {
         onboarding = OnboardingStateMachineV2(defaults: onboardingDefaults)
         learnOnboardingFinishedAtLaunch = onboarding.currentStep == .complete
         self.workbenchDefaults = workbenchDefaults
+        readingPlaces = ChatReadingPlaceStores(defaults: workbenchDefaults)
         codeUsagesCenter = CodeUsagesCenter(defaults: workbenchDefaults)
         self.onboardingGoals = onboardingGoals ?? .production(
             defaults: onboardingDefaults,
@@ -775,7 +778,7 @@ final class AppState {
 
     /// Once per process: initialize() re-runs on every retry
     /// (reinitializeAfterOnboarding), which must not stack observers.
-    private func installLifecycleHooks() {
+    func installLifecycleHooks() {
         targetAssistantCenter.embeddedChats = embeddedChatCenter
         targetAssistantCenter.chatWrites = chatWrites
         startUIVisibility()
@@ -790,6 +793,7 @@ final class AppState {
                     // phase (`finishAllAsPartialForQuit`, #670): their writes need awaiting.
                     // Edits in the code viewer not yet on disk are written now.
                     self?.workbenchesViewModel?.codeFiles.flushAll()
+                    self?.readingPlaces.flushAll()
                     self?.stopCodeNavigationChildren()
                     // Onboarding's people load: its child gets SIGTERM; every connect assistant run ends (#2133).
                     self?.peopleRoster.stop(); self?.connectAssistant.closeAll()

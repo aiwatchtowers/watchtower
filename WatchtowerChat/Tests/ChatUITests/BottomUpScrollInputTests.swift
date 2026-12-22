@@ -21,7 +21,7 @@ final class BottomUpScrollInputTests: XCTestCase {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 600), styleMask: [.titled],
                           backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: ChatFeedView(messages: messages, context: ChatFeedContext()))
+        window.contentView = NSHostingView(rootView: ChatFeedView(messages: messages, context: ChatFeedContext(), reader: .none))
         settle()
         scroll = try XCTUnwrap(views(NSScrollView.self).first)
         put(at: 1000)
@@ -64,7 +64,13 @@ final class BottomUpScrollInputTests: XCTestCase {
     }
 
     func testTheWheelTurnedUpShowsOlderMessages() throws {
-        guard CGSessionCopyCurrentDictionary() != nil else { throw XCTSkip("a wheel event needs a login session") }
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else {
+            throw XCTSkip("a wheel event needs a login session")
+        }
+        // The key is there only while the screen is locked.
+        guard session["CGSSessionScreenIsLocked"] as? Bool != true else {
+            throw XCTSkip("the screen is locked: a wheel event moves nothing then")
+        }
         let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 50,
                                           wheel2: 0, wheel3: 0))
         scroll.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: wheel)))

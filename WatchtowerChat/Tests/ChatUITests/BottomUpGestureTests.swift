@@ -11,6 +11,7 @@ final class BottomUpGestureTests: XCTestCase {
     @Observable
     final class Source {
         var ids = Array(Int64(1)...100)
+        var jumps = 0
     }
 
     private struct Feed: View {
@@ -21,9 +22,10 @@ final class BottomUpGestureTests: XCTestCase {
             var follow = ChatFeedFollow(conversationID: 1)
             follow.anchorsBottom = true
             context.follow = follow
+            context.jumpToEnd = source.jumps
             context.systemRow = { message in AnyView(Color.gray.frame(height: 30 + CGFloat(message.id % 7) * 25)) }
             return ChatFeedView(messages: source.ids.map { ChatUIFixtures.message($0, role: "system", text: "row") },
-                                context: context)
+                                context: context, reader: .none)
         }
     }
 
@@ -112,6 +114,18 @@ final class BottomUpGestureTests: XCTestCase {
         try gesture(0, .ended)
         turn(80)
         XCTAssertGreaterThan(offset, 300)
+    }
+
+    /// The reader's own act (here the host's jump to the end) is no move of the feed's own: it does not wait.
+    func testTheReadersJumpDoesNotWaitForTheGesture() throws {
+        try gesture(4, .began)
+        for _ in 0..<20 { try gesture(80, .changed); turn() }
+        XCTAssertGreaterThan(offset, 300)
+        source.jumps += 1
+        turn(3)
+        XCTAssertEqual(offset, 0, accuracy: 1, "the jump waited for the gesture")
+        try gesture(0, .ended)
+        turn(10)
     }
 }
 #endif

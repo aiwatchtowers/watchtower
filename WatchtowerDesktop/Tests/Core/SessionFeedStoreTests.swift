@@ -231,6 +231,128 @@ final class SessionFeedStoreTests: XCTestCase {
         XCTAssertNil(store.earlierPageError)
     }
 
+    // MARK: - Who asked for the page that failed
+
+    /// Each pane pages on its own, over the one store: the reader's page stays the reader's.
+    func testAQuietAskNeverSilencesTheReadersPageOnItsWay() async {
+        let (store, gate) = await failingPageStore()
+        store.askEarlierPage(quietly: false)
+        // Its read has not started.
+        store.askEarlierPage(quietly: true)
+        XCTAssertTrue(store.tellsEarlierPageError, "asked, not read yet")
+        let page = Task { await store.loadEarlierPage() }
+        await gate.reached()
+        XCTAssertTrue(store.loadingEarlierPage)
+        // The first quiet pane is gone, another one opens.
+        store.earlierPageAskEnded()
+        store.askEarlierPage(quietly: true)
+        XCTAssertTrue(store.tellsEarlierPageError, "being read")
+        gate.open()
+        _ = await page.value
+        XCTAssertNotNil(store.earlierPageError)
+        XCTAssertTrue(store.tellsEarlierPageError)
+    }
+
+    /// The reader's batch ends at once, as the page is being read for the other pane: the page is still the reader's.
+    func testTheReaderJoinsAPageAskedForQuietly() async {
+        let (store, gate) = await failingPageStore()
+        store.askEarlierPage(quietly: true)
+        XCTAssertFalse(store.tellsEarlierPageError)
+        let page = Task { await store.loadEarlierPage() }
+        await gate.reached()
+        store.askEarlierPage(quietly: false)
+        store.earlierPageAskEnded()
+        store.askEarlierPage(quietly: true)
+        gate.open()
+        _ = await page.value
+        XCTAssertNotNil(store.earlierPageError)
+        XCTAssertTrue(store.tellsEarlierPageError)
+    }
+
+    func testAPageAskedForOnlyQuietlyFailsUntold() async {
+        let (store, gate) = await failingPageStore()
+        gate.open()
+        // The reader's page before it ended well.
+        store.askEarlierPage(quietly: false)
+        store.earlierPageAskEnded()
+        store.askEarlierPage(quietly: true)
+        await store.loadEarlierPage()
+        store.earlierPageAskEnded()
+        XCTAssertNotNil(store.earlierPageError)
+        XCTAssertFalse(store.tellsEarlierPageError)
+    }
+
+    /// The old failure goes in the step that makes the page the reader's, so no bar comes up for it.
+    func testTheReadersAskClearsAnUntoldFailureAtOnce() async {
+        let (store, gate) = await failingPageStore()
+        gate.open()
+        store.askEarlierPage(quietly: true)
+        await store.loadEarlierPage()
+        store.earlierPageAskEnded()
+        XCTAssertNotNil(store.earlierPageError)
+        var barsSeen = 0
+        let changes = store.objectWillChange.sink { if store.tellsEarlierPageError, store.earlierPageError != nil { barsSeen += 1 } }
+        store.askEarlierPage(quietly: false)
+        XCTAssertNil(store.earlierPageError)
+        XCTAssertTrue(store.tellsEarlierPageError)
+        XCTAssertEqual(barsSeen, 0)
+        changes.cancel()
+    }
+
+    /// The feed asks on every measurement: a failure the reader was told of waits for Retry, whoever asks.
+    func testAToldFailureStaysUntilItsRetry() async {
+        let (store, gate) = await failingPageStore()
+        gate.open()
+        store.askEarlierPage(quietly: false)
+        await store.loadEarlierPage()
+        store.earlierPageAskEnded()
+        for quietly in [false, true] {
+            store.askEarlierPage(quietly: quietly)
+            store.earlierPageAskEnded()
+            XCTAssertNotNil(store.earlierPageError, "quietly: \(quietly)")
+            XCTAssertTrue(store.tellsEarlierPageError, "quietly: \(quietly)")
+        }
+    }
+
+    /// Its tail is read; every earlier page fails once the gate opens.
+    private func failingPageStore() async -> (SessionFeedStore, PageGate) {
+        let gate = PageGate(tail: payload(entries: entries(90..<150), before: "e90"))
+        let store = SessionFeedStore(sessionID: 7, runner: gate)
+        await store.refresh()
+        return (store, gate)
+    }
+
+    @MainActor
+    private final class PageGate: CLIRunnerProtocol {
+        private let tail: String
+        private var isOpen = false
+        private var isReached = false
+        private var held: [CheckedContinuation<Void, Never>] = []
+        private var watchers: [CheckedContinuation<Void, Never>] = []
+
+        init(tail: String) { self.tail = tail }
+
+        func run(args: [String]) async throws -> Data {
+            guard args.contains("--before") else { return Data(tail.utf8) }
+            isReached = true
+            watchers.forEach { $0.resume() }
+            watchers = []
+            if !isOpen { await withCheckedContinuation { held.append($0) } }
+            throw CLIRunnerError.nonZeroExit(code: 1, stderr: "boom")
+        }
+
+        /// Returns once the page is being read.
+        func reached() async {
+            if !isReached { await withCheckedContinuation { watchers.append($0) } }
+        }
+
+        func open() {
+            isOpen = true
+            held.forEach { $0.resume() }
+            held = []
+        }
+    }
+
     func testFailedPageIsNotRetriedOnEveryMeasure() async {
         let runner = FakeRunner([
             .success(payload(entries: entries(90..<150), before: "e90")),

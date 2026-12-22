@@ -391,6 +391,9 @@ final class InboxTuneSession: Identifiable {
             runningTurnID: conversation.runningTurnID
         )
         context.provisional = conversation.provisional(of: composer)
+        var follow = ChatFeedFollow(conversationID: conversation.conversationID)
+        follow.anchorsBottom = true
+        context.follow = follow
         // The record's window holds the newest messages; the older ones (and a fork above them) are read on the Mac.
         // `conversation.hasEarlier` reads the record's `more`, but this context keeps `hasEarlier` false: the phone
         // pages no Tune record, so a Load button here could only fail.
