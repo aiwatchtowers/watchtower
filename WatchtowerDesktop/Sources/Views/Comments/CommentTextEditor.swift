@@ -54,10 +54,10 @@ struct CommentTextEditor: View {
                         .foregroundStyle(.tertiary)
                         .padding(.leading, CommentNSTextEditor.inset.width + CommentNSTextEditor.linePadding)
                         .padding(.top, CommentNSTextEditor.inset.height)
+                        .padding(.trailing, DictationMicMetrics.room)
                         .allowsHitTesting(false)
                 }
             }
-            .padding(.trailing, DictationMicMetrics.room)
             .background(RoundedRectangle(cornerRadius: cornerRadius).fill(wellColor))
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius)
@@ -89,7 +89,7 @@ private struct CommentNSTextEditor: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
-    func makeNSView(context: Context) -> NSScrollView {
+    func makeNSView(context: Context) -> CommentFieldView {
         let textView = SubmittingTextView(frame: .zero)
         textView.minSize = .zero
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
@@ -126,12 +126,12 @@ private struct CommentNSTextEditor: NSViewRepresentable {
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
         DispatchQueue.main.async { context.coordinator.measure(textView) }
-        return scroll
+        return CommentFieldView(scroll: scroll)
     }
 
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
+    func updateNSView(_ field: CommentFieldView, context: Context) {
         context.coordinator.parent = self
-        guard let textView = scroll.documentView as? SubmittingTextView else { return }
+        guard let textView = field.scroll.documentView as? SubmittingTextView else { return }
         textView.leavesOnSubmit = leavesOnSubmit
         textView.onSubmit = onSubmit
         textView.onShiftSubmit = onShiftSubmit
@@ -157,7 +157,7 @@ private struct CommentNSTextEditor: NSViewRepresentable {
         }
     }
 
-    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+    static func dismantleNSView(_ field: CommentFieldView, coordinator: Coordinator) {
         NotificationCenter.default.removeObserver(coordinator)
     }
 
@@ -207,6 +207,36 @@ private struct CommentNSTextEditor: NSViewRepresentable {
             let height = ceil(layout.usedRect(for: container).height + textView.textContainerInset.height * 2)
             if abs(parent.contentHeight - height) > 0.5 { parent.contentHeight = height }
         }
+    }
+}
+
+/// The scrolled text, and on its right the strip kept for the dictation mic.
+/// The strip looks like part of the field, so a click there is a click in
+/// the text: the caret goes to the end of that line.
+private final class CommentFieldView: NSView {
+    let scroll: NSScrollView
+
+    init(scroll: NSScrollView) {
+        self.scroll = scroll
+        super.init(frame: .zero)
+        addSubview(scroll)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        scroll.frame = NSRect(x: 0, y: 0, width: max(0, newSize.width - DictationMicMetrics.room), height: newSize.height)
+    }
+
+    /// Only the strip's clicks come here; the text view takes its own.
+    override func mouseDown(with event: NSEvent) {
+        guard let text = scroll.documentView as? NSTextView, text.isEditable, let window,
+              window.makeFirstResponder(text) else { return }
+        text.mouseDown(with: event)
     }
 }
 

@@ -56,6 +56,42 @@ final class CommentTextEditorHostedTests: XCTestCase {
                                        isARepeat: false, keyCode: 0))
     }
 
+    /// The strip on the right, kept for the dictation mic, looks like part
+    /// of the field: a click there puts the caret at the end of its line.
+    func testAClickInTheMicsStripPutsTheCaretInTheText() throws {
+        func click(_ window: NSWindow, _ host: NSView) throws -> NSTextView {
+            let text = try XCTUnwrap(textView(in: host))
+            let scroll = try XCTUnwrap(text.enclosingScrollView)
+            let firstLine = NSPoint(x: scroll.bounds.maxX + 16, y: scroll.isFlipped ? 12 : scroll.bounds.maxY - 12)
+            let point = scroll.convert(firstLine, to: nil)
+            func event(_ type: NSEvent.EventType) throws -> NSEvent {
+                try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                 context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            }
+            let hit = try XCTUnwrap(host.hitTest(host.superview?.convert(point, from: nil) ?? point))
+            let up = try event(.leftMouseUp)
+            // The text view's tracking loop ends on this mouse-up.
+            NSApp.postEvent(up, atStart: false)
+            hit.mouseDown(with: try event(.leftMouseDown))
+            while NSApp.nextEvent(matching: .leftMouseUp, until: nil, inMode: .eventTracking, dequeue: true) != nil {}
+            return text
+        }
+        let box = Box()
+        box.text = "first\nsecond"
+        let (window, hosting) = host(box)
+        defer { window.close() }
+        let text = try click(window, hosting)
+        XCTAssertTrue(window.firstResponder === text)
+        XCTAssertEqual(text.selectedRange(), NSRange(location: 5, length: 0))
+
+        let (lockedWindow, lockedHost) = host(AnyView(Self.editor(box, onFocus: nil).disabled(true)))
+        defer { lockedWindow.close() }
+        let locked = try click(lockedWindow, lockedHost)
+        XCTAssertFalse(locked.isEditable)
+        XCTAssertFalse(lockedWindow.firstResponder === locked)
+    }
+
     /// ⌘⇧↩ goes to `onShiftSubmit` when it is set (an ask's Request
     /// changes), ⌘↩ to `onSubmit`; without it ⌘⇧↩ is ⌘↩.
     func testCommandShiftReturnRunsOnShiftSubmit() throws {

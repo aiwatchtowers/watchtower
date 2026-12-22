@@ -107,6 +107,42 @@ final class DictationMicPlacementTests: XCTestCase {
         XCTAssertEqual(mic.frame, CGRect(x: 368, y: 306, width: 26, height: 26))
     }
 
+    /// Under 16 pt of the editor in sight, the mic would stand over what is below it.
+    func testReservedRoomHidesTheMicWhenTooLittleOfTheFieldShows() {
+        var editor = field(CGRect(x: 100, y: 100, width: 300, height: 80))
+        editor.room = 32
+        editor.visible = CGRect(x: 100, y: 164, width: 300, height: 16)
+        XCTAssertEqual(place(editor), .init(frame: CGRect(x: 410, y: 164, width: 16, height: 16), isOutside: false))
+        editor.visible = CGRect(x: 100, y: 172, width: 300, height: 8)
+        XCTAssertNil(place(editor))
+    }
+
+    /// The window hangs over the display's right edge, at x 500.
+    func testAWindowPartlyOffTheDisplayKeepsTheMicOnIt() throws {
+        let display = CGRect(x: 0, y: 0, width: 500, height: 600)
+        var cut = field(CGRect(x: 300, y: 100, width: 300, height: 80))
+        cut.displays = [display]
+        XCTAssertEqual(place(cut), .init(frame: CGRect(x: 468, y: 106, width: 26, height: 26), isOutside: false))
+        cut.text = [CGRect(x: 305, y: 110, width: 290, height: 14)]
+        XCTAssertEqual(place(cut), .init(frame: CGRect(x: 474, y: 184, width: 26, height: 26), isOutside: true), "above")
+        cut.room = 32
+        XCTAssertNil(place(cut), "its room is off the display")
+        cut.anchor.origin.x = 510
+        cut.visible = cut.anchor
+        XCTAssertNil(place(cut), "the field is off the display")
+    }
+
+    func testAWindowAcrossTwoDisplaysPutsTheMicWhereMostOfTheFieldIs() {
+        var across = field(CGRect(x: 300, y: 100, width: 300, height: 80))
+        across.displays = [CGRect(x: 0, y: 0, width: 400, height: 600), CGRect(x: 400, y: 0, width: 400, height: 600)]
+        XCTAssertEqual(place(across), .init(frame: CGRect(x: 568, y: 106, width: 26, height: 26), isOutside: false))
+        across.displays = [CGRect(x: 0, y: 0, width: 590, height: 600), CGRect(x: 590, y: 0, width: 400, height: 600)]
+        XCTAssertEqual(
+            place(across), .init(frame: CGRect(x: 558, y: 106, width: 26, height: 26), isOutside: false),
+            "whole on one display, not across the edge"
+        )
+    }
+
     func testAScrolledOutFieldHidesIt() {
         var gone = field(CGRect(x: 100, y: 100, width: 300, height: 80))
         for visible in [CGRect.zero, .null, CGRect(x: 100, y: 300, width: 300, height: 100)] {
@@ -116,7 +152,7 @@ final class DictationMicPlacementTests: XCTestCase {
     }
 
     private func field(_ anchor: CGRect) -> DictationMicPlacement.Field {
-        .init(anchor: anchor, visible: anchor, window: window, room: 0, clearButton: nil, text: [])
+        .init(anchor: anchor, visible: anchor, window: window, displays: [window], room: 0, clearButton: nil, text: [])
     }
 
     private func place(_ field: DictationMicPlacement.Field) -> DictationMicPlacement.Result? {

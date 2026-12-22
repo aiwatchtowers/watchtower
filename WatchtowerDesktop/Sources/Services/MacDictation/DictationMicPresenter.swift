@@ -89,15 +89,19 @@ final class DictationMicPresenter {
     private func field(text: NSTextView, anchor: NSView, in window: NSWindow) -> DictationMicPlacement.Field {
         func onScreen(_ rect: CGRect, of view: NSView) -> CGRect { window.convertToScreen(view.convert(rect, to: nil)) }
         let search = (anchor as? NSSearchField)?.cancelButtonBounds
+        let room = (text as? any DictationMicRoom)?.dictationMicRoom ?? 0
         let content = Self.isPopover(window) ? window.contentView : nil
         return .init(
             anchor: onScreen(anchor.bounds, of: anchor),
             visible: anchor.isHiddenOrHasHiddenAncestor ? .null : onScreen(anchor.visibleRect, of: anchor),
             // A popover's own frame also holds its arrow.
             window: content.map { onScreen($0.bounds, of: $0) } ?? window.frame,
-            room: (text as? any DictationMicRoom)?.dictationMicRoom ?? 0,
+            // A full-screen window also covers what the menu bar and the Dock take.
+            displays: NSScreen.screens.map { window.styleMask.contains(.fullScreen) ? $0.frame : $0.visibleFrame },
+            room: room,
             clearButton: search.map { onScreen($0, of: anchor) },
-            text: DictationTextRects.rects(of: text)
+            // Text never reaches reserved room, so it is not measured on every key.
+            text: room > 0 ? [] : DictationTextRects.rects(of: text)
         )
     }
 

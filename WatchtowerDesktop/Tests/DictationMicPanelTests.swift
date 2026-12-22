@@ -118,6 +118,21 @@ final class DictationMicPanelTests: XCTestCase {
         assertFollowed("the window moved") { window.setFrameOrigin(NSPoint(x: 300, y: 300)) }
     }
 
+    func testAWindowPartlyOffTheScreenKeepsTheMicOnIt() throws {
+        let field = NSTextField(frame: NSRect(x: 20, y: 20, width: 200, height: 22))
+        let window = makeWindow([field])
+        focus(field, in: window)
+        let screen = try XCTUnwrap(NSScreen.screens.max { $0.frame.maxX < $1.frame.maxX }).visibleFrame
+        window.setFrameOrigin(NSPoint(x: screen.maxX - 150, y: screen.midY))
+        runTurns()
+        let mic = try panel().frame
+        XCTAssertTrue(screen.contains(mic))
+        XCTAssertEqual(mic.maxX, screen.maxX - DictationMicMetrics.inset)
+        window.setFrameOrigin(NSPoint(x: screen.maxX - 10, y: screen.midY))
+        runTurns()
+        XCTAssertNil(presenter?.host, "the field is off the screen")
+    }
+
     func testItHidesWhenTheFieldScrollsOut() throws {
         let field = NSTextField(frame: NSRect(x: 20, y: 20, width: 200, height: 22))
         let document = FlippedView(frame: NSRect(x: 0, y: 0, width: 300, height: 900))
@@ -208,6 +223,34 @@ final class DictationMicPanelTests: XCTestCase {
         XCTAssertNil(presenter?.host)
     }
 
+    /// SwiftUI's popovers hold a hosting view, which does its own hit
+    /// testing. In a comment field the mic also stands over the strip that
+    /// takes clicks for the text.
+    func testInAHostedPopoverAClickReachesTheMic() throws {
+        let popoverWindow = try XCTUnwrap(NSClassFromString("_NSPopoverWindow") as? NSWindow.Type)
+        let roots = [
+            AnyView(TextField("Name", text: .constant("")).textFieldStyle(.roundedBorder)),
+            AnyView(CommentTextEditor(text: .constant("note")))
+        ]
+        for (index, root) in roots.enumerated() {
+            let hosted = NSHostingView(rootView: root.padding().frame(width: 300, height: 120))
+            let window = makeWindow([], type: popoverWindow)
+            window.contentView = hosted
+            settle(hosted)
+            let field: NSView = try index == 0
+                ? XCTUnwrap(Self.first(NSTextField.self, in: hosted)) : XCTUnwrap(Self.first(NSTextView.self, in: hosted))
+            focus(field, in: window)
+            let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+            settle(hosted)
+            XCTAssertTrue(try mic().superview === hosted)
+            try click(mic())
+            XCTAssertEqual(sends, index + 1)
+            XCTAssertTrue(window.firstResponder === editor)
+            resignKey(window)
+            runTurns()
+        }
+    }
+
     // MARK: - Text
 
     func testLongTextInATextFieldIsNeverUnderTheMic() throws {
@@ -224,6 +267,23 @@ final class DictationMicPanelTests: XCTestCase {
         }
         XCTAssertTrue(wasOutside, "the text reached the corner")
         XCTAssertNotNil(editor.textLayoutManager, "still TextKit 2")
+
+        // Deleted letter by letter: inside again only once clear by one mic width.
+        let inside = corner(of: field)
+        var stayedOutside = false
+        while editor.string.utf16.count > 1, try !stayedOutside || panel().frame != inside {
+            editor.deleteBackward(nil)
+            runTurns()
+            let caret = editor.firstRect(forCharacterRange: editor.selectedRange(), actualRange: nil).minX + 1
+            if caret <= inside.minX - inside.width {
+                XCTAssertEqual(try panel().frame, inside, "clear by a mic width")
+            } else {
+                XCTAssertNotEqual(try panel().frame, inside, "\(inside.minX - caret) pt clear")
+                stayedOutside = stayedOutside || caret < inside.minX
+            }
+        }
+        XCTAssertTrue(stayedOutside, "the text was clear of the corner by less than a mic width")
+        XCTAssertGreaterThan(editor.string.utf16.count, 1, "back before the field was empty")
 
         editor.selectAll(nil)
         editor.insertText("", replacementRange: editor.selectedRange())
