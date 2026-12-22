@@ -434,3 +434,24 @@ func TestParentNotToldAboutADeletedChild(t *testing.T) {
 	assert.Equal(t, "failed", w.row(t, id).state)
 	assert.Empty(t, w.toSession(t, parent))
 }
+
+// A line too large for one host frame is refused before any byte went out,
+// and no retry can send it: the row fails once, its sender is told, and it
+// is never requeued (#3436).
+func TestTooLargeLineFailsOnce(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+	w.port.setRun(to, runStart, true)
+	w.port.answer = func(handlers.DeliverRequest) (handlers.DeliverResult, error, bool) {
+		return handlers.DeliverResult{}, fmt.Errorf("delivering into session %d: deliver: %w", to, sessionhost.ErrFrameTooLarge), true
+	}
+	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+
+	w.del.Tick(t.Context())
+	w.del.Tick(t.Context())
+	assert.Len(t, w.port.deliveries(), 1)
+	r := w.row(t, id)
+	assert.Equal(t, "failed", r.state)
+	assert.Equal(t, sessionmsg.ReasonTooLarge, r.reason)
+	requireTold(t, w, from, sessionmsg.FailureLine(to, sessionmsg.ReasonTooLarge))
+}

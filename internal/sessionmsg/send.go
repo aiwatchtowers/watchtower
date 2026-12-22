@@ -66,6 +66,9 @@ const (
 	ReasonParentDeleted       = "parent_deleted"
 	ReasonCannotType          = "cannot_type"
 	ReasonDeliveryUnknown     = "delivery_unknown"
+	// ReasonTooLarge: the line does not fit one session host frame; it was
+	// refused before any byte went out and no retry can send it.
+	ReasonTooLarge = "too_large"
 	// ReasonNotAPeer: the row's receiver is not an agent session of the
 	// row's workbench (a shell, another bench); dropped, nobody told.
 	ReasonNotAPeer = "not_a_peer"

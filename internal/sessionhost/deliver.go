@@ -507,12 +507,18 @@ func (c *Client) Deliver(ctx context.Context, r DeliverReq, check func(context.C
 	if !c.Supports(FeatureNativeLine) {
 		r.AllowNative = false
 	}
+	// Too large for one frame: no retry can send it, so it is refused here,
+	// before any I/O, and never reads as not written (that is requeued).
+	req := encode(r)
+	if len(req) > MaxPayload {
+		return DeliveredMsg{}, fmt.Errorf("deliver: %w", ErrFrameTooLarge)
+	}
 	// wrote: a byte of the request went out, so the host may have read it
 	// and the line is maybe-sent; none (a context done first, or a write
-	// refused outright) is not sent.
+	// failed with nothing written) is not sent.
 	wrote := false
 	_, p, err := c.do(ctx, func() (FrameType, []byte, error) {
-		n, err := writeFrameN(c.nc, Deliver, encode(r))
+		n, err := writeFrameN(c.nc, Deliver, req)
 		wrote = n > 0
 		if err != nil {
 			return 0, nil, err

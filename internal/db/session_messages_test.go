@@ -279,24 +279,31 @@ func TestFailSessionMessage_NoticeAboutAGoneChildIsDropped(t *testing.T) {
 		return n
 	}
 
-	parent, child := newTestSession(t, d, wb), newTestSession(t, d, wb)
-	id := newTestMessage(t, d, wb, child, parent)
-	_, err := d.ClaimSessionMessage(ctx, id)
-	require.NoError(t, err)
-	_, err = d.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, child)
-	require.NoError(t, err)
-	require.NoError(t, d.FailSessionMessage(ctx, id, "delivery_unknown", parentNotice(child, parent)))
-	state, _ := messageState(t, d, id)
-	assert.Equal(t, "failed", state)
-	assert.Zero(t, notices(parent))
-
-	// In the Undo window the row is still there: the parent is told.
-	deleting := newTestSession(t, d, wb)
-	id = newTestMessage(t, d, wb, deleting, parent)
-	_, err = d.ClaimSessionMessage(ctx, id)
-	require.NoError(t, err)
-	_, err = d.Exec(`UPDATE terminal_sessions SET delete_requested_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?`, deleting)
-	require.NoError(t, err)
-	require.NoError(t, d.FailSessionMessage(ctx, id, "delivery_unknown", parentNotice(deleting, parent)))
-	assert.Equal(t, 1, notices(parent))
+	marked := `UPDATE terminal_sessions SET delete_requested_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?`
+	for _, c := range []struct {
+		name   string
+		mutate string // run on the child while its line is out; "" leaves it
+		told   int
+	}{
+		{"deleted", `DELETE FROM terminal_sessions WHERE id = ?`, 0},
+		// list_sessions hides a row in its Undo window (PROJ-17), so a notice
+		// about it would send the parent to a session it cannot find.
+		{"marked for deletion", marked, 0},
+		{"unmarked", "", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			parent, child := newTestSession(t, d, wb), newTestSession(t, d, wb)
+			id := newTestMessage(t, d, wb, child, parent)
+			_, err := d.ClaimSessionMessage(ctx, id)
+			require.NoError(t, err)
+			if c.mutate != "" {
+				_, err = d.Exec(c.mutate, child)
+				require.NoError(t, err)
+			}
+			require.NoError(t, d.FailSessionMessage(ctx, id, "delivery_unknown", parentNotice(child, parent)))
+			state, _ := messageState(t, d, id)
+			assert.Equal(t, "failed", state)
+			assert.Equal(t, c.told, notices(parent))
+		})
+	}
 }

@@ -307,7 +307,8 @@ func (db *DB) FailSessionMessage(ctx context.Context, id int64, reason string, n
 // without that end, and a notice whose receiver is gone is dropped (nobody
 // is left to tell), as is an AboutFrom notice whose From is gone (nothing
 // left to look up); the row's failure is still written. A row in its
-// delete's Undo window still exists.
+// delete's Undo window still exists, except as an AboutFrom notice's From:
+// list_sessions hides it, so the notice would point at nothing.
 func insertNoticeTx(ctx context.Context, tx *sql.Tx, n *SessionMessage) error {
 	if n == nil {
 		return nil
@@ -317,8 +318,12 @@ func insertNoticeTx(ctx context.Context, tx *sql.Tx, n *SessionMessage) error {
 		if !end.Valid {
 			continue
 		}
+		q := `SELECT 1 FROM terminal_sessions WHERE id = ?`
+		if out.AboutFrom && end == &out.FromSessionID {
+			q = `SELECT 1 FROM terminal_sessions WHERE id = ? AND ` + NotDeletingSQL
+		}
 		var one int
-		err := tx.QueryRowContext(ctx, `SELECT 1 FROM terminal_sessions WHERE id = ?`, end.Int64).Scan(&one)
+		err := tx.QueryRowContext(ctx, q, end.Int64).Scan(&one)
 		if errors.Is(err, sql.ErrNoRows) {
 			*end = sql.NullInt64{}
 			continue

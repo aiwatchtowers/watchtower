@@ -21,8 +21,9 @@ var ErrHostV1 = errors.New("sessionhost: a v1 host is running")
 var ErrFeatureMissing = errors.New("sessionhost: the host does not serve this request")
 
 // ErrDeliverNotWritten is a Deliver that ended before a byte of its request
-// went out (its context done first, or the write refused with nothing
-// written): the host never saw the line (#3436). A partial write is not it.
+// went out (its context done first, or the write failed with nothing
+// written): the host never saw the line and a retry may send it (#3436). A
+// partial write is not it, nor a request too large to send (ErrFrameTooLarge).
 var ErrDeliverNotWritten = errors.New("sessionhost: the delivery was not written")
 
 // HostError is an Error frame the host answered a request with.

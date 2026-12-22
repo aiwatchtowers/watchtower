@@ -397,6 +397,11 @@ func (d *Deliverer) settle(ctx context.Context, m db.SessionMessage, res handler
 		d.notSentYet(ctx, m, err)
 		return
 	}
+	if errors.Is(err, sessionhost.ErrFrameTooLarge) { // nothing went out; a requeue would loop
+		d.logf("message %d: delivering into session %d: %v", m.ID, to, err)
+		d.fail(ctx, m, sessionmsg.ReasonTooLarge, true)
+		return
+	}
 	if err != nil {
 		d.logf("message %d: delivering into session %d: %v", m.ID, to, err)
 		line := sessionmsg.DeliveryUnknownLine(to)
