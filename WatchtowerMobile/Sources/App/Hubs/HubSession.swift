@@ -462,6 +462,9 @@ final class HubSession {
     /// rebuilt on it, so a session leaving the relay offers no more meanwhile; its `leftTransport` holds a fetched
     /// merge's reseal back until the left mailbox is drained. nil: the session's own route, nothing left.
     @ObservationIgnored var linkOnRow: (@MainActor () -> LinkRecord?)?
+    /// The same row read so that a failed read is told from no link (set by `AppRoot.wire`): throws when the registry
+    /// cannot be read. nil: `linkOnRow` stands in (it cannot fail).
+    @ObservationIgnored var readLinkOnRow: (@MainActor () throws -> LinkRecord?)?
     /// Saves the hub's registry row's link in one write (set by `AppRoot.wire`, the follower's `persistRoute`): the
     /// term mark an answered account read sets or clears, and the term's first read. false when it was not written.
     @ObservationIgnored var writeLinkOnRow: (@MainActor (LinkRecord) -> Bool)?
@@ -789,8 +792,6 @@ final class HubSession {
         )
     }
 
-    /// Whether a link reseals its own bytes across epochs (ask #1066): on route `.relay`, or once it has moved routes
-    /// (`switchedAt`, or a transport left to drain). nil route and link (the demo): no.
     /// The cutoff of the relay actions a link owes a listing (F4): the saved one, else the outbox's next seq now,
     /// before this session can queue anything; nil when it owes none (or the seq could not be read: the listing reads
     /// it then).
@@ -799,6 +800,8 @@ final class HubSession {
         return link.relayActionsBelow ?? (try? store.nextActionSeq())
     }
 
+    /// Whether a link reseals its own bytes across epochs (ask #1066): on route `.relay`, or once it has moved routes
+    /// (`switchedAt`, or a transport left to drain). nil route and link (the demo): no.
     nonisolated static func resealsAcrossEpochs(route: HubRoute?, link: LinkRecord?) -> Bool {
         if let route, transportKind(of: route) == .relay { return true }
         guard let link else { return false }

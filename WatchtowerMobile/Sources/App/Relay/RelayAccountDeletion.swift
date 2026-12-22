@@ -668,7 +668,7 @@ final class RelayAccountDeletion {
         } catch {
             Self.logger.error("relay deletion: the wipe stopped at a Keychain error, kept for the next foreground")
             center?.accountWipeStopped()
-            state = .waiting
+            state = .finishing(reset: reset)
             return
         }
         defaults.removeObject(forKey: Self.wipeOwedKey)

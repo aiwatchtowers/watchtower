@@ -169,6 +169,49 @@ final class ReaderStatusWiringTests: XCTestCase {
         XCTAssertEqual(try bed.row()?.link.relayActionsOwed, true)
     }
 
+    /// Round 3 M1: the session opens owing the listing and the link read fails (a registry read error): whether
+    /// anything is owed is unknown, so the hold stays; no flush writes, nothing is listed, the mark stays.
+    func testAnUnreadableRowKeepsTheHoldTheSessionOpenedWith() async throws {
+        struct Unreadable: Error {}
+        let bed = try await Bed.make(self, on: .relay)
+        let session = try await bed.orderedSession()
+        await session.outbox.holdFlushes()
+        _ = try await session.outbox.enqueue(kind: .targetDone, entityRecordName: "target-41")
+        try await lapseWithNoSession(bed)
+
+        try await bed.relaunch(self)
+        let next = try bed.session()
+        next.readLinkOnRow = { throw Unreadable() }
+        await next.waitForBoot()
+        _ = try? await next.outbox.flush()
+
+        XCTAssertEqual(try Bed.rows(next, .queued).count, 1, "not listed, not written")
+        XCTAssertEqual(try Self.everWritten(next), 0)
+        XCTAssertEqual(try bed.row()?.link.relayActionsOwed, true)
+    }
+
+    /// Round 3 M4: the row changes while the cutoff's hold is awaited (another writer saved its own cutoff): the
+    /// cutoff read before is not written over it, and the listing uses the one on the row.
+    func testACutoffSavedMeanwhileIsNotOverwritten() async throws {
+        let bed = try await Bed.make(self, on: .relay)
+        let session = try await bed.orderedSession() // Opened owing nothing: no cutoff of its own.
+        try await bed.sendTwoActions(session)
+        try await lapseWithNoSession(bed)
+
+        let real = try XCTUnwrap(session.linkOnRow)
+        var reads = 0
+        session.readLinkOnRow = {
+            reads += 1
+            var link = try XCTUnwrap(real())
+            if reads > 1 { link.relayActionsBelow = 1 } // Saved by another writer while the hold was awaited.
+            return link
+        }
+        await session.listRelayActionsOwed()
+
+        XCTAssertGreaterThan(reads, 1)
+        XCTAssertEqual(try Bed.rows(session, .undelivered).count, 0, "the cutoff on the row (1) lists nothing")
+    }
+
     /// The deletion's pass with the bed's session counted as not running: its row moves to iCloud, owing the listing.
     private func lapseWithNoSession(_ bed: Bed) async throws {
         let pass = RelayDeletionLinks(linking: bed.root.linking) { [] }

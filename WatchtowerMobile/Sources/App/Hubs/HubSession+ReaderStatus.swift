@@ -53,10 +53,20 @@ extension HubSession {
     /// that retries. A cutoff, a listing or a clear that fails keeps the mark and the hold for this session; the next
     /// transport start lists again (rows already listed stay so).
     func listRelayActionsOwed() async {
-        guard var link = linkOnRow?(), link.relayActionsOwed else {
-            // Nothing is owed (or the mark this session opened on has gone since): no hold of this kind stays.
-            await outbox.releaseListedHold()
+        var link: LinkRecord
+        switch rowRead() {
+        case .failed:
+            // The registry could not be read: whether anything is owed is unknown, so the hold this session opened on
+            // stays (the next transport start reads again).
+            readerStatusLogger.error("relay deletion: the row not readable, flushes stay held")
             return
+        case .row(let read):
+            guard let read, read.relayActionsOwed else {
+                // Nothing is owed (or the mark this session opened on has gone since): no hold of this kind stays.
+                await outbox.releaseListedHold()
+                return
+            }
+            link = read
         }
         let below: UInt64
         if let kept = link.relayActionsBelow ?? relayActionsCutoff {
@@ -69,7 +79,20 @@ extension HubSession {
                 readerStatusLogger.error("relay deletion: no cutoff read, flushes held")
                 return
             }
-            below = read
+            // The row may have changed while the hold was awaited: the cutoff is written on it as it is now, and a
+            // cutoff another writer saved first wins (M4).
+            switch rowRead() {
+            case .failed:
+                readerStatusLogger.error("relay deletion: the row not readable, flushes held")
+                return
+            case .row(let fresh):
+                guard let fresh, fresh.relayActionsOwed else {
+                    await outbox.releaseListedHold()
+                    return
+                }
+                link = fresh
+                below = fresh.relayActionsBelow ?? read
+            }
         }
         if link.relayActionsBelow == nil {
             link.relayActionsBelow = below
@@ -92,6 +115,19 @@ extension HubSession {
             return
         }
         await outbox.releaseListedHold()
+    }
+
+    private enum RowRead {
+        case row(LinkRecord?)
+        case failed
+    }
+
+    /// The hub's row now, a failed read told from a hub with no link.
+    private func rowRead() -> RowRead {
+        if let readLinkOnRow {
+            do { return .row(try readLinkOnRow()) } catch { return .failed }
+        }
+        return .row(linkOnRow?())
     }
 
     /// The Mac's relay device id while this session runs over the relay; nil on iCloud.

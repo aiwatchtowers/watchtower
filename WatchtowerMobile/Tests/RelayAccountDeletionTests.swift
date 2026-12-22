@@ -654,7 +654,7 @@ final class RelayAccountDeletionTests: XCTestCase {
         let deletion = bed.makeDeletion(towers: towers)
         await deletion.start()
 
-        XCTAssertEqual(deletion.state, .waiting)
+        XCTAssertEqual(deletion.state, .finishing(reset: false), "settled: only the wipe is left, nothing waits for the relay")
         XCTAssertNotNil(try marker)
         XCTAssertTrue(bed.relay.registrationBlocked(), "nothing registers")
         XCTAssertEqual(bed.defaults.stringArray(forKey: RelayAccountDeletion.untoldKey), [], "the names were saved first")
@@ -751,7 +751,7 @@ final class RelayAccountDeletionTests: XCTestCase {
         bed.wipeFails = true
         let deletion = bed.makeDeletion(towers: towers)
         await deletion.accountWasDeleted()
-        XCTAssertEqual(deletion.state, .waiting)
+        XCTAssertEqual(deletion.state, .finishing(reset: false))
         XCTAssertEqual(bed.defaults.string(forKey: RelayAccountDeletion.wipeOwedKey), bed.fake.origin)
         XCTAssertFalse(deletion.tryAgainAsks, "Try Again finishes the wipe")
 
@@ -935,7 +935,7 @@ final class RelayAccountDeletionTests: XCTestCase {
         next.wipeFails = true
         let first = next.makeDeletion(towers: towers)
         await first.resume()
-        XCTAssertEqual(first.state, .waiting)
+        XCTAssertEqual(first.state, .finishing(reset: true), "a reset's wipe stopped: not waiting for the relay")
         try next.removeItem("relay.auth") // The kill came after the key went, before the marker did.
         let opsBefore = next.ops.count
 

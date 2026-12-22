@@ -496,6 +496,7 @@ final class AppRoot {
     private func wire(_ session: HubSession) {
         let hubID = session.hubID
         session.linkOnRow = { [weak self] in self?.followerLink(hubID: hubID) }
+        session.readLinkOnRow = { [weak self] in try self?.followerLinkThrowing(hubID: hubID) }
         session.writeLinkOnRow = { [weak self] link in self?.persistRoute(link) ?? false }
         session.onLinkSignal = { [weak self] signal in self?.handle(signal, hubID: hubID) }
         session.onFetched = { [weak self, weak session] in
@@ -1372,10 +1373,15 @@ extension AppRoot: TransportRequestHost {
 // MARK: - Following the hub's transport (relay client Phase 3 Task 11)
 
 extension AppRoot: TransportFollowerHost {
+    /// The linked row's link, nil when the hub has none; throws when the registry cannot be read.
+    func followerLinkThrowing(hubID: String) throws -> LinkRecord? {
+        guard let row = try registry.row(hubID), row.state == .linked else { return nil }
+        return row.link
+    }
+
     func followerLink(hubID: String) -> LinkRecord? {
         do {
-            guard let row = try registry.row(hubID), row.state == .linked else { return nil }
-            return row.link
+            return try followerLinkThrowing(hubID: hubID)
         } catch {
             Self.logger.error("hub row unreadable for the transport follower: \(error.localizedDescription, privacy: .public)")
             return nil
