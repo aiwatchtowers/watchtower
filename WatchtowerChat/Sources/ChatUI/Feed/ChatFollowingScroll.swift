@@ -306,19 +306,37 @@ struct ChatFollowingScroll: View {
 
     /// Loads earlier messages when it comes on screen while the reader reads older text (a following view keeps the
     /// newest content; the row can lay out at open).
+    /// After a page failed with nobody told (`earlierPageFailed`, #3458) it is the reader's button: a short feed's
+    /// row never comes on screen again, and asking by layout once more would only fail the same way.
     private var loadingEarlierRow: some View {
-        HStack(spacing: Spacing.compact) {
-            ProgressView().controlSize(.mini)
-            Text(Self.loadingEarlierLabel)
+        Group {
+            if context.earlierPageFailed {
+                SystemRow(kind: .earlier(onLoad: context.rowActions.loadEarlier))
+            } else {
+                HStack(spacing: Spacing.compact) {
+                    ProgressView().controlSize(.mini)
+                    Text(Self.loadingEarlierLabel)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+            }
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity)
         .onAppear {
             earlierRowVisible = true
-            if !isFollowing || isShort(viewportHeight: box.tracker.lastMetrics?.viewportHeight ?? 0) { context.rowActions.loadEarlier() }
+            if !isFollowing {
+                context.rowActions.loadEarlier()
+            } else if isShort(viewportHeight: box.tracker.lastMetrics?.viewportHeight ?? 0) {
+                loadEarlierForLayout()
+            }
         }
         .onDisappear { earlierRowVisible = false }
+    }
+
+    /// A page nobody scrolled for (#3458): the host's quiet load, else its usual one.
+    private func loadEarlierForLayout() {
+        guard !context.earlierPageFailed else { return }
+        (context.rowActions.loadEarlierForLayout ?? context.rowActions.loadEarlier)()
     }
 
     /// Content shorter than the viewport keeps the loading row on screen, so it never appears again: load from here.
@@ -515,8 +533,10 @@ struct ChatFollowingScroll: View {
         if pull { followWhenReleased(proxy, ifStill: { box.tracker.following }, move: { jumpToEnd(proxy) }) }
         guard follow.loadsEarlierAtTop, context.hasEarlier else { return }
         // The loading row appeared before this scroll registered, or the content is still short.
-        if (wasFollowing && !box.tracker.following && earlierRowVisible) || isShort(viewportHeight: viewportHeight) {
+        if wasFollowing && !box.tracker.following && earlierRowVisible {
             context.rowActions.loadEarlier()
+        } else if isShort(viewportHeight: viewportHeight) {
+            loadEarlierForLayout()
         }
     }
 

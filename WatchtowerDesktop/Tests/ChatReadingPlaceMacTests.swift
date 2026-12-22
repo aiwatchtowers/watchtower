@@ -527,6 +527,25 @@ final class ChatReadingPlaceMacTests: XCTestCase {
         await bench.close(first)
     }
 
+    /// #3458: a session shorter than the view asks for its earlier page by itself; that page's failure is nobody's,
+    /// so no bar comes over the feed. The reader's own ask still tells (`testTheReadersOwnPageOfASessionTellsOfItsFailure`).
+    func testAShortSessionsOwnPageFailsQuietly() async throws {
+        let runner = SessionRunner(tail: 99...100, pages: [99: 79...98])
+        runner.page.release()
+        runner.pagesFail = true
+        let (vm, _) = try await sessionChat(runner)
+        vm.isTabOnScreen = { true }
+        let screen = await bench.open(SessionChatView(vm: vm, sessionID: 5, projectID: 1))
+        await bench.settle()
+        let store = try XCTUnwrap(vm.feedStores[5])
+        XCTAssertGreaterThanOrEqual(runner.page.asked, 1, "the short feed asked by itself")
+        XCTAssertNotNil(store.earlierPageError)
+        XCTAssertFalse(store.tellsEarlierPageError, "nobody asked: no bar")
+        await bench.rest()
+        XCTAssertEqual(runner.page.asked, 1, "and it does not ask again by itself")
+        await bench.close(screen)
+    }
+
     // MARK: - The Tune chat's cards
 
     /// A reader in the cards under a reply being written has read all of it; the cards are no part of it (P7b).

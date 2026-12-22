@@ -517,7 +517,8 @@ struct SessionChatView: View {
                                              hasEarlierPage: store.hasEarlierPage,
                                              pageFailed: store.tellsEarlierPageError && store.earlierPageError != nil)
         context.earlierPageFailed = store.hasEarlierPage && store.earlierPageError != nil
-        context.rowActions.loadEarlier = loadEarlier
+        context.rowActions.loadEarlier = { loadEarlier() }
+        context.rowActions.loadEarlierForLayout = { loadEarlier(quietly: true) }
         context.focusMessageID = earlierAnchor
         anchorProbe?(earlierAnchor)
         var follow = ChatFeedFollow(conversationID: sessionID)
@@ -695,13 +696,15 @@ struct SessionChatView: View {
 
     /// Grows the window over the entries held; once it shows them all, reads
     /// the store's earlier page and grows over that.
-    private func loadEarlier() {
+    /// `quietly`: a feed shorter than its view asks by itself, not the reader, so a failure shows no bar; its loading
+    /// row turns into the reader's button (#3458).
+    private func loadEarlier(quietly: Bool = false) {
         let entries = dialogEntries
         if window.hasEarlier(total: entries.count) {
             if let anchor = window.loadEarlier(entries: entries) { earlierAnchor = anchor }
             return
         }
-        pageEarlier(retry: false)
+        pageEarlier(retry: false, quietly: quietly)
     }
 
     /// The page a reading place further back asks for. The feed stands at its end until the place comes, so nothing is

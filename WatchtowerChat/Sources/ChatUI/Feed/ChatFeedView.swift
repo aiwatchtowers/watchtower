@@ -12,6 +12,9 @@ public struct ChatRowActions {
     public var selectBranch: (Int64) -> Void
     public var copy: (String) -> Void
     public var loadEarlier: () -> Void
+    /// The page the layout asks for, not the reader: a feed shorter than its view loads by itself (#3458), so its
+    /// failure shows no error the reader never asked for. Nil: `loadEarlier`.
+    public var loadEarlierForLayout: (() -> Void)?
     /// "Ask about this": a passage of an answer to quote in the next message (the Mac selects it in the feed, the
     /// phone picks it in a sheet); nil turns quoting off (embedded chats).
     public var quote: ((String) -> Void)?
