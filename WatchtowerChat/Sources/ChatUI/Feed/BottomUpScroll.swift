@@ -248,6 +248,8 @@ final class BottomUpPlace {
     private(set) var finds = Finds()
     /// Tests: the seek and the walk find nothing, as when both miss a row that is loaded.
     static var seekAndWalkMiss = false
+    /// Tests: the landing's first turn finds the feed not ready, as when it gets its size only by the second.
+    static var firstTurnNotReady = false
     #endif
 
     /// How a jump to a row ended.
@@ -915,19 +917,30 @@ final class BottomUpPlace {
         // the iPhone the finger's first move does (`offsetChanged`).
         if readerHoldsFeed || yieldsAtLanding { return yieldToReadersHold() }
         #endif
+        #if DEBUG
+        if !Self.firstTurnNotReady { landOnWanted() }
+        #else
         landOnWanted()
-        after(Self.landsAgain(landing)) { [weak self] in
-            guard let self, jumps == jump else { return }
-            #if os(macOS)
-            if readerHoldsFeed { return yieldToReadersHold() }
-            #endif
-            landOnWanted()
-            guard jumps == jump else { return }
-            guard canLand else { return waitsForSize = true }
-            let hasLanded = wantedOffset != nil
-            endJump()
-            if jumps == jump { endLanding(hasLanded ? .landed : .failed) }
+        #endif
+        after(Self.landsAgain(landing)) { [weak self] in self?.landAgain(jump, settlesBring: true) }
+    }
+
+    /// The landing's later turn: lands once more and tells how it ended. The caller's `scrollTo` issued only at this
+    /// turn (the feed was not ready at the first) gets one more turn of its own to settle before that.
+    private func landAgain(_ jump: Int, settlesBring: Bool) {
+        guard jumps == jump else { return }
+        #if os(macOS)
+        if readerHoldsFeed { return yieldToReadersHold() }
+        #endif
+        let brought = landOnWanted()
+        guard jumps == jump else { return }
+        if brought, settlesBring {
+            return after(Self.landsAgain(landing)) { [weak self] in self?.landAgain(jump, settlesBring: false) }
         }
+        guard canLand else { return waitsForSize = true }
+        let hasLanded = wantedOffset != nil
+        endJump()
+        if jumps == jump { endLanding(hasLanded ? .landed : .failed) }
     }
 
     /// The offset of the wanted place; nil while its row is not laid out.
@@ -948,9 +961,10 @@ final class BottomUpPlace {
     }
 
     /// Ends a jump to a place: in the layouts that brought the row its frame may have been a guess, and SwiftUI did not
-    /// see the moves made inside them.
-    private func landOnWanted() {
-        guard wanted != nil, canLand else { return }
+    /// see the moves made inside them. True: the caller's `scrollTo` was issued, and the row comes in a later layout.
+    @discardableResult
+    private func landOnWanted() -> Bool {
+        guard wanted != nil, canLand else { return false }
         let jump = jumps
         let wasMissing = wantedOffset == nil
         #if !os(macOS)
@@ -973,26 +987,28 @@ final class BottomUpPlace {
         if wasMissing, !seekFound, wantedOffset != nil { finds.walk += 1 }
         #endif
         #if !os(macOS)
-        // The row is loaded but neither found it: the caller's `scrollTo` brings it, and the landing's later turn puts
-        // it in place.
-        if wantedOffset == nil, jumps == jump, let wanted, let bring = wanted.bring {
+        // The row is loaded but neither found it: the caller's `scrollTo` brings it, once, and a later turn of the
+        // landing puts it in place.
+        if wantedOffset == nil, jumps == jump, let wanted, wanted.rows.contains(wanted.name), let bring = wanted.bring {
             self.wanted?.bring = nil
             #if DEBUG
             finds.brought += 1
             #endif
             bring(wanted.name)
+            return true
         }
         #endif
         // The rows around it get their true heights there, which may move it: a few rounds at most.
         for _ in 0..<5 {
-            guard jumps == jump, let target = wantedOffset else { return }
+            guard jumps == jump, let target = wantedOffset else { return false }
             move(to: target + 1)
             layOut()
-            guard jumps == jump, let now = wantedOffset else { return }
+            guard jumps == jump, let now = wantedOffset else { return false }
             move(to: now)
             layOut()
-            if abs(now - target) < 0.5, wantedOffset == offset { return }
+            if abs(now - target) < 0.5, wantedOffset == offset { return false }
         }
+        return false
     }
 
     #if !os(macOS)
@@ -1008,28 +1024,33 @@ final class BottomUpPlace {
         // The newest end is at 0: the rows after it are below it.
         let below = CGFloat(wanted.rows.count - 1 - index) / CGFloat(wanted.rows.count)
         var next = min(max(0, contentHeight - viewHeight), max(0, contentHeight * below - viewHeight / 2))
-        var lastStep: CGFloat = 0
+        var lastDirection: CGFloat = 0
+        var reversals = 0
         for _ in 0..<Self.walk where jumps == jump {
             move(to: next)
             layOut()
             guard jumps == jump, wantedOffset == nil, let offset else { return }
             let seen = placeNow(at: offset).onScreen.compactMap { $0.name.flatMap { order[$0] } }
-            let step: CGFloat
+            let direction: CGFloat
             if seen.isEmpty {
                 // Only rows without a name: the loading row at the oldest end, or cards under the rows at the newest.
-                step = offset + viewHeight / 2 > contentHeight / 2 ? -viewHeight : viewHeight
+                direction = offset + viewHeight / 2 > contentHeight / 2 ? -1 : 1
             } else if seen.allSatisfy({ $0 > index }) {
                 // Only rows newer than it: it is further from the newest end.
-                step = viewHeight
+                direction = 1
             } else if seen.allSatisfy({ $0 < index }) {
-                step = -viewHeight
+                direction = -1
             } else {
                 return
             }
-            // Turned back: the heights moved under the steps, and going on would go to and fro. The walk, or the
-            // caller's `scrollTo`, finds it.
-            if lastStep != 0, (step > 0) != (lastStep > 0) { return }
-            lastStep = step
+            // Turned back: the heights moved under the steps and it went past the row. Half the step corrects that, twice
+            // at most; after that it would go to and fro, and the walk, or the caller's `scrollTo`, finds it.
+            if lastDirection != 0, direction != lastDirection {
+                reversals += 1
+                if reversals > 2 { return }
+            }
+            lastDirection = direction
+            let step = direction * viewHeight / CGFloat(1 << reversals)
             // The laid out rows may have changed the content's height.
             next = min(max(0, contentHeight - viewHeight), max(0, offset + step))
             if abs(next - offset) < 0.5 { return }

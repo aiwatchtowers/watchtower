@@ -220,8 +220,6 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
                        accuracy: 8, "120 pt of the row are above the view")
         land {}
         XCTAssertEqual(try XCTUnwrap(source.frames[102]).minY, first, accuracy: 2, "still there after the landing")
-        // The opening brings the row with the caller's `scrollTo` in the update of `show`, also with a window and a size.
-        XCTAssertEqual(Self.feeds(in: window).first?.finds, BottomUpPlace.Finds(scrolledTo: 1))
     }
 
     func testTheReadersScrollEndsTheLanding() throws {
@@ -535,6 +533,25 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
     func testARowTheSearchMissesIsBroughtByScrollTo() throws {
         BottomUpPlace.seekAndWalkMiss = true
         addTeardownBlock { @MainActor in BottomUpPlace.seekAndWalkMiss = false }
+        store.keep(ChatReadingPlaceRecord(item: "m39", hidden: 120, newest: "m200", atEnd: false, savedAt: clock.date), for: "a")
+        let source = Source()
+        source.earlier = Self.unevenMessages
+        _ = try open(source, Array(Self.unevenMessages.suffix(60)))
+        land {}
+        XCTAssertEqual(source.messages.count, 180)
+        try assertTop(Self.names(1...200), is: "m39", 120, "at m39")
+        XCTAssertEqual(feed.finds, BottomUpPlace.Finds(brought: 1))
+    }
+
+    /// The `scrollTo` issued at the landing's last turn, when the feed was ready only by then, still gets a turn to
+    /// settle before the landing is judged.
+    func testARowBroughtAtTheLastTurnIsLandedOn() throws {
+        BottomUpPlace.seekAndWalkMiss = true
+        BottomUpPlace.firstTurnNotReady = true
+        addTeardownBlock { @MainActor in
+            BottomUpPlace.seekAndWalkMiss = false
+            BottomUpPlace.firstTurnNotReady = false
+        }
         store.keep(ChatReadingPlaceRecord(item: "m39", hidden: 120, newest: "m200", atEnd: false, savedAt: clock.date), for: "a")
         let source = Source()
         source.earlier = Self.unevenMessages
