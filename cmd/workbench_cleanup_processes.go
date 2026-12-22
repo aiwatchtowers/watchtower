@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 
 	"watchtower/internal/sessioncleanup"
 	"watchtower/internal/sessionhost"
@@ -18,25 +19,20 @@ var cleanupSessionReads = systemSessionReads
 
 // systemSessionReads are the sources that say whose a process is: the live
 // runs of the session hosts and a process's environment, scoped to the
-// configured database, so another workspace's session is never taken for
-// this one's.
-func systemSessionReads() *sessioncleanup.SessionReads {
-	cfg, err := loadWorkbenchCLIConfig()
-	reads := &sessioncleanup.SessionReads{Env: sessioncleanup.ProcessEnvSession}
-	if err == nil {
-		reads.Scope = sessionhost.Scope(cfg.DBPath())
+// database that was opened (dbPath), so another workspace's session is never
+// taken for this one's.
+func systemSessionReads(dbPath string) *sessioncleanup.SessionReads {
+	return &sessioncleanup.SessionReads{
+		Scope: sessionhost.Scope(dbPath),
+		Env:   sessioncleanup.ProcessEnvSession,
+		Runs: func(ctx context.Context) ([]sessionhost.HostRun, error) {
+			primary, err := sessionhost.DefaultSocket()
+			if err != nil {
+				return nil, fmt.Errorf("finding the session host: %w", err)
+			}
+			return sessionhost.LiveRuns(ctx, primary)
+		},
 	}
-	reads.Runs = func(ctx context.Context) ([]sessionhost.HostRun, error) {
-		if err != nil {
-			return nil, fmt.Errorf("loading config: %w", err)
-		}
-		primary, err := sessionhost.DefaultSocket()
-		if err != nil {
-			return nil, fmt.Errorf("finding the session host: %w", err)
-		}
-		return sessionhost.LiveRuns(ctx, primary)
-	}
-	return reads
 }
 
 // checkProcessFlags: the listing and the stop are of one session, never an
@@ -49,6 +45,8 @@ func checkProcessFlags(f cleanupFlags, sessionGiven bool) error {
 	switch {
 	case !f.processes && !stops:
 		return nil
+	case f.processes && stops:
+		return usageError("--processes only lists and --stop-process stops: they do not go together")
 	case f.sweep:
 		return usageError("--processes and --stop-process are of one session: drop --sweep")
 	case f.automatic:
@@ -74,7 +72,8 @@ func checkProcessFlags(f cleanupFlags, sessionGiven bool) error {
 func checkProcessKeys(keys []string) error {
 	for _, key := range keys {
 		if _, _, err := sessioncleanup.ParseProcessKey(key); err != nil {
-			return usageError("--stop-process: %v", err)
+			// The flag names the source, not the package.
+			return usageError("--stop-process: %s", strings.TrimPrefix(err.Error(), "session cleanup: "))
 		}
 	}
 	return nil

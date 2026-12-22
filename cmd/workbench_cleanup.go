@@ -88,8 +88,6 @@ var cleanupDeps = func(database *db.DB) sessioncleanup.Deps {
 		Sizer:   sessioncleanup.DiskSizer{},
 		LS:      sessioncleanup.SystemLaunchServices{},
 		Results: database,
-		// Read only by the listing and the stop of holding processes.
-		SessionOf: cleanupSessionReads(),
 		// The projects directory the session feed reads (sessionfeed.Dirs).
 		ClaudeProjects: func() string { return sessioncleanup.ClaudeProjectsDir(agentsClaudeDir()) },
 		Lock:           workbenchCleanupLock,
@@ -185,7 +183,7 @@ func runWorkbenchCleanup(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	database, err := openCleanupDB(f.apply)
+	database, dbPath, err := openCleanupDB(f.apply)
 	if err != nil {
 		return err
 	}
@@ -200,16 +198,22 @@ func runWorkbenchCleanup(cmd *cobra.Command, _ []string) error {
 	if err := addLegacyLive(ctx, &req); err != nil {
 		return err
 	}
+	deps := cleanupDeps(database)
+	// Read only by the listing and the stop of holding processes.
+	deps.SessionOf = cleanupSessionReads(dbPath)
 	if f.processes {
-		return writeCleanupHolders(ctx, cmd.OutOrStdout(), cleanupDeps(database), req)
+		return writeCleanupHolders(ctx, cmd.OutOrStdout(), deps, req)
 	}
 	var stream *streamObserver
 	if f.stream {
 		stream = newStreamObserver(cmd.OutOrStdout())
 		req.Observer = stream
 	}
-	res, err := runCleanup(ctx, cleanupDeps(database), req, f)
+	res, err := runCleanup(ctx, deps, req, f)
 	if err != nil {
+		if !f.json { // the app's JSON and stream outputs stay the failure only
+			printStoppedProcesses(cmd.ErrOrStderr(), res.Stopped)
+		}
 		return err
 	}
 	if stream != nil { // the Desktop's stream: its pinned shape, no coach scratch folders
@@ -234,11 +238,12 @@ const cleanupBusyTimeout = 5 * time.Second
 // without the 00111 cleanup columns, or without the worktree cleanup
 // settings of 00235 (projects.worktree_cleanup, workbench_cache_folders —
 // the cleanup reads them too, #2987), is refused, so an older database
-// fails clearly, unchanged, instead of on the first query.
-func openCleanupDB(apply bool) (*db.DB, error) {
+// fails clearly, unchanged, instead of on the first query. The path is the
+// opened database's.
+func openCleanupDB(apply bool) (*db.DB, string, error) {
 	cfg, err := loadWorkbenchCLIConfig()
 	if err != nil {
-		return nil, fmt.Errorf("loading config: %w", err)
+		return nil, "", fmt.Errorf("loading config: %w", err)
 	}
 	open := db.OpenExisting
 	if apply {
@@ -246,7 +251,7 @@ func openCleanupDB(apply bool) (*db.DB, error) {
 	}
 	database, err := open(cfg.DBPath(), cleanupBusyTimeout)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	ok, err := database.HasColumns("terminal_sessions", "cleanup_result", "cleanup_at")
 	if err == nil && ok {
@@ -266,9 +271,9 @@ func openCleanupDB(apply bool) (*db.DB, error) {
 	}
 	if err != nil {
 		database.Close()
-		return nil, err
+		return nil, "", err
 	}
-	return database, nil
+	return database, cfg.DBPath(), nil
 }
 
 // cleanupRequest checks the flags and builds the request. The calling

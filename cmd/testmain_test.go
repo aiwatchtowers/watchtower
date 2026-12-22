@@ -241,7 +241,7 @@ func TestMain(m *testing.M) {
 	cleanupLegacyLive = func(context.Context) ([]int64, error) { return nil, nil }
 	// No cmd test asks a session host whose a process is, or reads a real
 	// process's environment; the tests of holders set their own reads.
-	cleanupSessionReads = func() *sessioncleanup.SessionReads {
+	cleanupSessionReads = func(string) *sessioncleanup.SessionReads {
 		return &sessioncleanup.SessionReads{
 			Scope: "test-scope",
 			Runs:  func(context.Context) ([]sessionhost.HostRun, error) { return nil, nil },

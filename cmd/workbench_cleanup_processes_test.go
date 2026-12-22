@@ -38,6 +38,7 @@ type holdingProcs struct {
 	signalled []int
 	scanErr   error
 	onScan    func()
+	onSignal  func()
 }
 
 func (p *holdingProcs) Scan(context.Context) ([]sessioncleanup.Proc, error) {
@@ -49,6 +50,9 @@ func (p *holdingProcs) Scan(context.Context) ([]sessioncleanup.Proc, error) {
 
 func (p *holdingProcs) Terminate(proc sessioncleanup.Proc, _ ...syscall.Signal) error {
 	p.signalled = append(p.signalled, proc.PID)
+	if p.onSignal != nil {
+		p.onSignal()
+	}
 	if !p.survive[proc.PID] {
 		p.list = slices.DeleteFunc(p.list, func(q sessioncleanup.Proc) bool { return q.PID == proc.PID })
 	}
@@ -82,8 +86,8 @@ func useProcs(t *testing.T, procs *holdingProcs) {
 func useSessionReads(t *testing.T, change func(*sessioncleanup.SessionReads)) {
 	t.Helper()
 	prev := cleanupSessionReads
-	cleanupSessionReads = func() *sessioncleanup.SessionReads {
-		reads := prev()
+	cleanupSessionReads = func(dbPath string) *sessioncleanup.SessionReads {
+		reads := prev(dbPath)
 		change(reads)
 		return reads
 	}
@@ -162,10 +166,11 @@ func TestProj18_StopFlagsAreTheOwnersOnly(t *testing.T) {
 		{name: "stop with item", args: with(stop, "--item", "branch:feat/x"), want: "--item"},
 		{name: "listing with apply", args: with(list, "--apply"), want: "--apply"},
 		{name: "listing with stream", args: with(list, "--stream"), want: "--stream"},
-		{name: "listing with stop", args: with(list, "--stop-process", key), want: "needs --apply"},
+		{name: "listing with stop", args: with(list, "--stop-process", key), want: "do not go together"},
+		{name: "listing with stop and apply", args: with(list, "--stop-process", key, "--apply"), want: "do not go together"},
 		{name: "listing without json", args: []string{"--session", s, "--processes"}, want: "needs --json"},
 		{name: "listing without session", args: []string{"--processes", "--json"}, want: "needs --session"},
-		{name: "key without a start", args: with(stop, "--stop-process", "process:12"), want: "not a process key"},
+		{name: "key without a start", args: with(stop, "--stop-process", "process:12"), want: `--stop-process: "process:12" is not a process key`},
 		{name: "key of another kind", args: with(stop, "--stop-process", "branch:feat/x"), want: "not a process key"},
 		{name: "key with a padded pid", args: with(stop, "--stop-process", "process:012:"+procStart), want: "not a process key"},
 		{name: "empty key", args: with(stop, "--stop-process="), want: "not a process key"},
@@ -279,6 +284,9 @@ func TestCleanupProcesses_TheAppsArgumentsListAndStop(t *testing.T) {
 func TestProj18_StoppedLegacyHostSessionIsNotLive(t *testing.T) {
 	f := newCleanupFixture(t)
 	root, procs := f.heldWorktree(t)
+	// W6 keeps a worktree a live session's agent works in.
+	_, err := f.database.Exec(`UPDATE terminal_sessions SET agent_cwd = ? WHERE id = ?`, root, f.session)
+	require.NoError(t, err)
 	prev := cleanupLegacyLive
 	cleanupLegacyLive = func(context.Context) ([]int64, error) { return []int64{f.session}, nil }
 	t.Cleanup(func() { cleanupLegacyLive = prev })
@@ -288,7 +296,28 @@ func TestProj18_StoppedLegacyHostSessionIsNotLive(t *testing.T) {
 		}
 	})
 
-	out, err := runCleanupCmd(t, "--session", f.sessionArg(), "--apply", "--stop-process", keyOf(procs.list[0]), "--json")
+	// The control: the legacy row is live and nothing is stopped. Without the
+	// process, so that W5 does not answer before W6.
+	holders := procs.list
+	procs.list = nil
+	out, err := runCleanupCmd(t, "--session", f.sessionArg(), "--apply", "--json")
+	require.NoError(t, err, out)
+	kept := cleanupItem(t, decodeCleanup(t, out), "worktree:"+root)
+	assert.False(t, kept.Done, out)
+	assert.Equal(t, sessioncleanup.ReasonSessionInIt, kept.Reason, out)
+	require.DirExists(t, root)
+	procs.list = holders
+
+	out, err = runCleanupCmd(t, "--session", f.sessionArg(), "--processes", "--json")
+	require.NoError(t, err, out)
+	list := decodeHolders(t, out)
+	require.Len(t, list.Processes, 1, out)
+	assert.Equal(t, root, list.Processes[0].Worktree, out)
+	// The stop retires the legacy row, so nothing else will keep the worktree.
+	assert.Empty(t, list.Processes[0].WorktreeStays, out)
+	assert.True(t, list.Processes[0].Stoppable, out)
+
+	out, err = runCleanupCmd(t, "--session", f.sessionArg(), "--apply", "--stop-process", keyOf(procs.list[0]), "--json")
 	require.NoError(t, err, out)
 
 	res := decodeCleanup(t, out)
@@ -296,6 +325,45 @@ func TestProj18_StoppedLegacyHostSessionIsNotLive(t *testing.T) {
 	assert.Equal(t, sessioncleanup.StopExited, res.Stopped[0].Outcome)
 	assert.True(t, cleanupItem(t, res, "worktree:"+root).Done, out)
 	assert.NoDirExists(t, root)
+}
+
+// An apply that fails after the signals says what became of them in text
+// mode; the JSON and stream outputs the app reads carry only the failure.
+func TestCleanupProcesses_AFailureAfterTheSignalsKeepsTheOutcomes(t *testing.T) {
+	for name, output := range map[string][]string{"text": nil, "json": {"--json"}, "stream": {"--json", "--stream"}} {
+		t.Run(name, func(t *testing.T) {
+			f := newCleanupFixture(t)
+			_, procs := f.heldWorktree(t)
+			procs.onSignal = func() {
+				_, err := f.database.Exec(`ALTER TABLE terminal_session_worktrees RENAME TO gone`)
+				require.NoError(t, err)
+			}
+
+			args := append([]string{"cleanup", "--session", f.sessionArg(), "--apply",
+				"--stop-process", keyOf(procs.list[0])}, output...)
+			out, errOut, err := runWorkbench(t, args...)
+
+			require.ErrorContains(t, err, "terminal_session_worktrees")
+			requireNotUsage(t, err)
+			require.Equal(t, []int{holderPID}, procs.signalled)
+			assert.NotContains(t, out, `"done"`)
+			switch name {
+			case "text":
+				assert.Empty(t, out)
+				assert.Contains(t, errOut, "exited   process node (pid 900001)")
+			case "json":
+				assert.Empty(t, out)
+				assert.NotContains(t, errOut, "pid 900001")
+			case "stream":
+				for line := range strings.Lines(out) {
+					var event map[string]json.RawMessage
+					require.NoError(t, json.Unmarshal([]byte(line), &event), out)
+					assert.NotEqual(t, "done", lineEvent(t, event), out)
+				}
+				assert.NotContains(t, out+errOut, "pid 900001")
+			}
+		})
+	}
 }
 
 // A process that stays and one that may not be stopped are outcomes, not a
@@ -504,23 +572,32 @@ func TestCleanupProcesses_EmptyListing(t *testing.T) {
 	assert.Equal(t, `{"processes":[]}`, strings.Join(strings.Fields(out), ""))
 }
 
-// The real reads name this workspace as the session hosts do, so another
-// workspace's session is never taken for ours; without a config they are an
-// error. Neither is asked a session host here.
+// The real reads name a workspace as the session hosts do, so another
+// workspace's session is never taken for ours. No session host is asked.
 func TestSystemSessionReads(t *testing.T) {
-	writeActionsConfig(t)
+	reads := systemSessionReads("/home/acme/watchtower.db")
+	assert.Equal(t, sessionhost.Scope("/home/acme/watchtower.db"), reads.Scope)
+	assert.NotNil(t, reads.Runs)
+	assert.NotNil(t, reads.Env)
+}
+
+// The scope is of the database that was opened: a workspace switch after
+// the open cannot pair one workspace's rows with another's scope.
+func TestCleanupProcesses_TheScopeIsTheOpenedDatabases(t *testing.T) {
+	f := newCleanupFixture(t)
+	f.heldWorktree(t)
 	cfg, err := loadWorkbenchCLIConfig()
 	require.NoError(t, err)
-	reads := systemSessionReads()
-	assert.Equal(t, sessionhost.Scope(cfg.DBPath()), reads.Scope)
-	assert.NotNil(t, reads.Env)
+	var paths []string
+	prev := cleanupSessionReads
+	cleanupSessionReads = func(dbPath string) *sessioncleanup.SessionReads {
+		paths = append(paths, dbPath)
+		return prev(dbPath)
+	}
+	t.Cleanup(func() { cleanupSessionReads = prev })
 
-	broken := filepath.Join(t.TempDir(), "config.yaml")
-	require.NoError(t, os.WriteFile(broken, []byte("active_workspace: [\n"), 0o600))
-	original := flagConfig
-	flagConfig = broken
-	t.Cleanup(func() { flagConfig = original })
+	out, err := runCleanupCmd(t, "--session", f.sessionArg(), "--processes", "--json")
 
-	_, err = systemSessionReads().Runs(context.Background())
-	require.ErrorContains(t, err, "loading config")
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{cfg.DBPath()}, paths)
 }
