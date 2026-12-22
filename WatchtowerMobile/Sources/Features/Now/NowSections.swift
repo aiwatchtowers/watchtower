@@ -333,7 +333,7 @@ private struct NowRelayBanner: View {
         let session = env.activeSession
         let center = env.relayAccount
         let link = linking.links.first { $0.hubID == session.hubID }?.link
-        return RelayBannerModel.banner(
+        let banner = RelayBannerModel.banner(
             availability: env.relay.availability, phase: center?.phase ?? .checking,
             unconfirmedPurchase: center?.unconfirmed != nil, updateRequired: center?.updateRequired ?? false,
             wasPaying: center?.wasPaying ?? false, route: session.route, relayOnly: relayOnly(link, session),
@@ -342,6 +342,7 @@ private struct NowRelayBanner: View {
             macName: NowHubName.of(links: linking.links, hubID: session.hubID, hubName: session.hubName), now: now,
             link: link, termHold: center?.termHold ?? .none
         )
+        return banner?.blockingBuys(RelayCardModel.buysBlocked(env.relayDeletion?.state ?? .idle))
     }
 
     /// A relay-only hub is on a relay route, so an iCloud link never reads its keybox here.
@@ -354,7 +355,8 @@ private struct NowRelayBanner: View {
         guard override == nil, !isPressing else { return }
         let session = env.activeSession
         guard let work = RelayBannerPress.run(
-            action, session: session, center: env.relayAccount, open: openSubscription, forget: { forgetting = session.hubID }
+            action, session: session, center: env.relayAccount, deletion: env.relayDeletion, open: openSubscription,
+            forget: { forgetting = session.hubID }
         ) else { return }
         isPressing = true
         refused[session.hubID] = nil

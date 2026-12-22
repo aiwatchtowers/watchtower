@@ -14,7 +14,7 @@ text: A chat opens at the lines you were reading and new messages don't pull you
 area: assistant
 level: next
 kind: tip
-since: next
+since: 0.35.1
 -->
 
 - Each device keeps its own places. The Mac does not tell the iPhone where you were.
@@ -47,4 +47,4 @@ Scrolling, sending or typing while it loads stops the search, and so does **Jump
 - [Chats on the iPhone](iphone-chat.md)
 - [Workchat](workbench/workchat.md)
 
-For developers: docs/features/unified-chat.md
+For developers: [docs/features/unified-chat.md](../../features/unified-chat.md)

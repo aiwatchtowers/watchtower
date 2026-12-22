@@ -6,6 +6,8 @@ import SwiftUI
 struct MacsView: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(LinkingViewModel.self) private var linking
+    /// False once the owner left Towers (popped, not a push from it): a Deleted card seen here ends (E5).
+    @Environment(\.isPresented) private var isPresented
     /// The Mac the owner is asked about, and what is asked.
     @State private var asking: MacsModel.Ask?
     /// The finishing link whose Cancel is being confirmed.
@@ -20,23 +22,33 @@ struct MacsView: View {
     private let cardOverride: RelayCardModel?
     /// The subscription screen is pushed: the card's `.openSubscription` and `.restore` end here.
     @State private var showsSubscription = false
+    /// The deletion's confirmation already open, over these Macs (the screenshot tour's D2).
+    private let initialDeletion: (unlinked: [String], onICloud: [String])?
 
-    init(cancelling: MacsModel.FinishingRow? = nil, card: RelayCardModel? = nil) {
+    init(
+        cancelling: MacsModel.FinishingRow? = nil,
+        card: RelayCardModel? = nil,
+        confirmingDeletion: (unlinked: [String], onICloud: [String])? = nil
+    ) {
         initialCancel = cancelling
         cardOverride = card
+        initialDeletion = confirmingDeletion
     }
 
-    /// The Relay card: only while the relay is available and its account center was built (never on a dark build).
-    private var relayCard: RelayCardModel? {
-        if let cardOverride { return cardOverride }
-        guard let center = env.relayAccount else { return nil }
+    /// The card over the center and the deletion (#3349). `hasIdentity`: the phone holds a relay key (a locked Keychain
+    /// reads as none: no row until it opens).
+    static func relayCard(
+        availability: RelayAvailability,
+        center: RelayAccountCenter?,
+        deletion: RelayAccountDeletion?,
+        hasIdentity: Bool,
+        subscription: StoreKitSubscription
+    ) -> RelayCardModel? {
+        guard let center else { return nil }
         return RelayCardModel(
-            availability: env.relay.availability, phase: center.phase, unconfirmedPurchase: center.unconfirmed != nil
+            availability: availability, phase: center.phase, unconfirmedPurchase: center.unconfirmed != nil,
+            deletion: deletion?.state ?? .idle, hasIdentity: hasIdentity, subscription: subscription
         )
-    }
-
-    private func act(_ action: RelayCardModel.Action) {
-        RelaySubscriptionPress.card(action, center: env.relayAccount) { showsSubscription = true }
     }
 
     var body: some View {
@@ -79,6 +91,13 @@ struct MacsView: View {
         }
         .task {
             if let initialCancel { cancelling = initialCancel }
+        }
+        // The owner left Towers (not a push from it): a Deleted card seen here ends (`cardScreenLeft`).
+        .onChange(of: isPresented) { _, presented in
+            if !presented { env.relayDeletion?.cardScreenLeft() }
+        }
+        .onDisappear {
+            if !isPresented { env.relayDeletion?.cardScreenLeft() }
         }
         .sheet(item: $managing) { row in
             RelaySlotsView { managing = nil; linking.closeSlots() }
@@ -131,10 +150,13 @@ struct MacsView: View {
                     }
                 }
             }
-            if let card = relayCard {
-                Section {
-                    RelayCardView(card: card, act: act).macsListRow()
-                }
+            // The Relay card: only while the relay is available and its account center was built (never on a dark build).
+            Section {
+                RelayAccountCard(
+                    onboarding: false, override: cardOverride, initialDeletion: initialDeletion,
+                    showsSubscription: $showsSubscription
+                )
+                .macsListRow()
             }
         }
         .macsList()
@@ -237,13 +259,23 @@ struct FinishingLinkRow: View {
 /// Mac that opened went. Each is listed with its problem and **Forget**;
 /// **Try Again** builds their sessions again (`AppRoot.reopenHubs`), and
 /// **Add Mac** scans while a place is free. Forgetting the last one leaves
-/// Welcome.
+/// Welcome. Under them, Welcome's Relay card (#3349): Delete Relay Account
+/// stays reachable when no saved Mac opens.
 struct UnopenedMacsView: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(LinkingViewModel.self) private var linking
     let retry: @MainActor () async -> Void
+    /// A card to show in place of the environment's (a test's); its actions do nothing.
+    private let cardOverride: RelayCardModel?
     @State private var asking: MacsModel.Ask?
     @State private var retrying = false
+    /// The card's `.openSubscription` and `.restore` push the subscription screen.
+    @State private var showsSubscription = false
+
+    init(card: RelayCardModel? = nil, retry: @escaping @MainActor () async -> Void) {
+        cardOverride = card
+        self.retry = retry
+    }
 
     var body: some View {
         let items = env.hubListItems(linking.links, unreadable: linking.unreadableHubIDs, now: .now)
@@ -285,10 +317,22 @@ struct UnopenedMacsView: View {
                     .disabled(!canAdd || linking.isBusy)
                     .macsListRow()
                 }
+                // Welcome's rule: only while the phone holds a relay key or a deletion is not idle.
+                Section {
+                    RelayAccountCard(
+                        onboarding: true, override: cardOverride, initialDeletion: nil,
+                        showsSubscription: $showsSubscription
+                    )
+                    .macsListRow()
+                }
             }
             .macsList()
             .navigationTitle("Towers")
+            .navigationDestination(isPresented: $showsSubscription) { RelaySubscriptionView() }
         }
+        // The list itself left (a Mac opened, the last one was forgotten): the Deleted card seen here goes, as on the
+        // Towers screen (C8). The stack stays on screen while the subscription screen is pushed inside it.
+        .onDisappear { env.relayDeletion?.cardScreenLeft() }
         .confirmationDialog(
             asking?.title ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
             titleVisibility: .visible, presenting: asking
@@ -331,13 +375,38 @@ struct RelayCardView: View {
 
     var body: some View {
         SettingsCard(title: RelayCardModel.sectionTitle) {
-            if let action = card.cardAction {
-                // No link row: the rows (or the line) open the subscription.
-                Button { act(action) } label: { content.contentShape(Rectangle()) }
-                    .buttonStyle(.plain)
-            } else {
-                content
+            VStack(alignment: .leading, spacing: 0) {
+                if let action = card.cardAction {
+                    // No link row: the rows (or the line) open the subscription.
+                    Button { act(action) } label: { content.contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                } else {
+                    content
+                }
+                if let row = card.deleteRow {
+                    deleteRow(row)
+                }
             }
+        }
+    }
+
+    /// The last row (D1), apart from the card's own press: Deleting… with a spinner while it runs (D3).
+    private func deleteRow(_ row: RelayCardModel.DeleteRow) -> some View {
+        let tone = card.toneUses.first { $0.element == "relay card delete row" }?.tone ?? .red
+        return VStack(spacing: 0) {
+            Divider()
+            Button { act(.deleteAccount) } label: {
+                HStack(spacing: Spacing.tight) {
+                    if row.busy { ProgressView() }
+                    Text(row.title)
+                }
+                .font(TypeScale.rowTitle)
+                .foregroundStyle(tone.color)
+                .frame(maxWidth: .infinity, minHeight: PhoneMetrics.minTouch, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(row.busy)
         }
     }
 
@@ -362,8 +431,9 @@ struct RelayCardView: View {
                 Button(title) { act(action) }
                     .font(TypeScale.rowTitle)
                     .frame(maxWidth: .infinity, minHeight: PhoneMetrics.minTouch, alignment: .leading)
-                    .foregroundStyle(PhoneTone.accent.color)
+                    .foregroundStyle((card.actionEnabled ? PhoneTone.accent : PhoneTone.secondary).color)
                     .buttonStyle(.plain)
+                    .disabled(!card.actionEnabled)
             }
         }
     }

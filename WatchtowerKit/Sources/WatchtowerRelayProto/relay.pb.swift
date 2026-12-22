@@ -120,6 +120,10 @@ public nonisolated enum Relay_V1_ErrorCode: SwiftProtobuf.Enum, Swift.CaseIterab
   /// A hub in no slot: it may only log in, subscribe, read its account state and use its pairing slot.
   /// From add_slot / promote_pairing: the hub has no unexpired vouch from this phone.
   case hubNotVouched // = 22
+
+  /// To a phone: its account is deleted (by delete_account, whose answer it may never have received).
+  /// Besides Ok to delete_account, the only answer that means so.
+  case accountDeleted // = 23
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -151,6 +155,7 @@ public nonisolated enum Relay_V1_ErrorCode: SwiftProtobuf.Enum, Swift.CaseIterab
     case 20: self = .attestationRequired
     case 21: self = .attestationFailed
     case 22: self = .hubNotVouched
+    case 23: self = .accountDeleted
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -180,6 +185,7 @@ public nonisolated enum Relay_V1_ErrorCode: SwiftProtobuf.Enum, Swift.CaseIterab
     case .attestationRequired: return 20
     case .attestationFailed: return 21
     case .hubNotVouched: return 22
+    case .accountDeleted: return 23
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -209,6 +215,7 @@ public nonisolated enum Relay_V1_ErrorCode: SwiftProtobuf.Enum, Swift.CaseIterab
     .attestationRequired,
     .attestationFailed,
     .hubNotVouched,
+    .accountDeleted,
   ]
 
 }
@@ -743,6 +750,14 @@ public nonisolated struct Relay_V1_Request: Sendable {
     set {op = .deleteByTag(newValue)}
   }
 
+  public var deleteAccount: Relay_V1_DeleteAccount {
+    get {
+      if case .deleteAccount(let v)? = op {return v}
+      return Relay_V1_DeleteAccount()
+    }
+    set {op = .deleteAccount(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Op: Equatable, Sendable {
@@ -776,6 +791,7 @@ public nonisolated struct Relay_V1_Request: Sendable {
     case removePeerReader(Relay_V1_RemovePeerReader)
     case deletePeerZone(Relay_V1_DeletePeerZone)
     case deleteByTag(Relay_V1_DeleteByTag)
+    case deleteAccount(Relay_V1_DeleteAccount)
 
   }
 
@@ -1801,6 +1817,19 @@ public nonisolated struct Relay_V1_SlotHolder: Sendable {
   public init() {}
 }
 
+/// delete_account (phone only): deletes the session phone's account. Ok once the deletion is
+/// committed; a repeat is Ok or ACCOUNT_DELETED, never a second deletion. FORBIDDEN (a Mac, a hub or
+/// the probe account): nothing was deleted. See "Deleting an account" in proto/README.md.
+public nonisolated struct Relay_V1_DeleteAccount: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
 /// create_peer_zone (hub): creates the zone with the caller as its creator and first host member.
 /// Idempotent for the creator; FORBIDDEN when another hub created it or it was deleted.
 public nonisolated struct Relay_V1_CreatePeerZone: Sendable {
@@ -1978,7 +2007,7 @@ nonisolated extension Relay_V1_ControlKind: SwiftProtobuf._ProtoNameProviding {
 }
 
 nonisolated extension Relay_V1_ErrorCode: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0ERROR_CODE_UNSPECIFIED\0\u{1}ERROR_CODE_UNSUPPORTED_VERSION\0\u{1}ERROR_CODE_UNAUTHENTICATED\0\u{1}ERROR_CODE_FORBIDDEN\0\u{1}ERROR_CODE_NOT_FOUND\0\u{1}ERROR_CODE_CONFLICT\0\u{1}ERROR_CODE_TOKEN_EXPIRED\0\u{1}ERROR_CODE_RECORD_TOO_LARGE\0\u{1}ERROR_CODE_ATTACHMENT_TOO_LARGE\0\u{1}ERROR_CODE_HUB_QUOTA_EXCEEDED\0\u{1}ERROR_CODE_MAILBOX_QUOTA_EXCEEDED\0\u{1}ERROR_CODE_TRAFFIC_LIMIT_EXCEEDED\0\u{1}ERROR_CODE_RATE_LIMITED\0\u{1}ERROR_CODE_SLOT_LIMIT\0\u{1}ERROR_CODE_SLOT_REPLACEMENT_LIMIT\0\u{1}ERROR_CODE_TRANSFER_LIMIT\0\u{1}ERROR_CODE_PAIRING_EXPIRED\0\u{1}ERROR_CODE_ENTITLEMENT_INACTIVE\0\u{1}ERROR_CODE_INVALID_TRANSACTION\0\u{1}ERROR_CODE_UNAVAILABLE\0\u{1}ERROR_CODE_ATTESTATION_REQUIRED\0\u{1}ERROR_CODE_ATTESTATION_FAILED\0\u{1}ERROR_CODE_HUB_NOT_VOUCHED\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0ERROR_CODE_UNSPECIFIED\0\u{1}ERROR_CODE_UNSUPPORTED_VERSION\0\u{1}ERROR_CODE_UNAUTHENTICATED\0\u{1}ERROR_CODE_FORBIDDEN\0\u{1}ERROR_CODE_NOT_FOUND\0\u{1}ERROR_CODE_CONFLICT\0\u{1}ERROR_CODE_TOKEN_EXPIRED\0\u{1}ERROR_CODE_RECORD_TOO_LARGE\0\u{1}ERROR_CODE_ATTACHMENT_TOO_LARGE\0\u{1}ERROR_CODE_HUB_QUOTA_EXCEEDED\0\u{1}ERROR_CODE_MAILBOX_QUOTA_EXCEEDED\0\u{1}ERROR_CODE_TRAFFIC_LIMIT_EXCEEDED\0\u{1}ERROR_CODE_RATE_LIMITED\0\u{1}ERROR_CODE_SLOT_LIMIT\0\u{1}ERROR_CODE_SLOT_REPLACEMENT_LIMIT\0\u{1}ERROR_CODE_TRANSFER_LIMIT\0\u{1}ERROR_CODE_PAIRING_EXPIRED\0\u{1}ERROR_CODE_ENTITLEMENT_INACTIVE\0\u{1}ERROR_CODE_INVALID_TRANSACTION\0\u{1}ERROR_CODE_UNAVAILABLE\0\u{1}ERROR_CODE_ATTESTATION_REQUIRED\0\u{1}ERROR_CODE_ATTESTATION_FAILED\0\u{1}ERROR_CODE_HUB_NOT_VOUCHED\0\u{1}ERROR_CODE_ACCOUNT_DELETED\0")
 }
 
 nonisolated extension Relay_V1_DeviceKind: SwiftProtobuf._ProtoNameProviding {
@@ -2223,7 +2252,7 @@ nonisolated extension Relay_V1_GoingAway: SwiftProtobuf.Message, SwiftProtobuf._
 
 nonisolated extension Relay_V1_Request: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Request"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}register\0\u{1}challenge\0\u{1}login\0\u{1}save\0\u{1}delete\0\u{1}changes\0\u{1}subscribe\0\u{3}add_slot\0\u{3}remove_slot\0\u{3}open_pairing\0\u{3}close_pairing\0\u{3}promote_pairing\0\u{3}set_hub_readers\0\u{3}create_upload\0\u{3}get_download\0\u{3}register_push\0\u{3}send_alert\0\u{3}submit_transaction\0\u{3}get_account_state\0\u{3}vouch_hub\0\u{3}create_peer_zone\0\u{3}invite_peer_host\0\u{3}join_peer_zone\0\u{3}remove_peer_host\0\u{3}demote_peer_host\0\u{3}add_peer_reader\0\u{3}remove_peer_reader\0\u{3}delete_peer_zone\0\u{3}delete_by_tag\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}register\0\u{1}challenge\0\u{1}login\0\u{1}save\0\u{1}delete\0\u{1}changes\0\u{1}subscribe\0\u{3}add_slot\0\u{3}remove_slot\0\u{3}open_pairing\0\u{3}close_pairing\0\u{3}promote_pairing\0\u{3}set_hub_readers\0\u{3}create_upload\0\u{3}get_download\0\u{3}register_push\0\u{3}send_alert\0\u{3}submit_transaction\0\u{3}get_account_state\0\u{3}vouch_hub\0\u{3}create_peer_zone\0\u{3}invite_peer_host\0\u{3}join_peer_zone\0\u{3}remove_peer_host\0\u{3}demote_peer_host\0\u{3}add_peer_reader\0\u{3}remove_peer_reader\0\u{3}delete_peer_zone\0\u{3}delete_by_tag\0\u{3}delete_account\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2609,6 +2638,19 @@ nonisolated extension Relay_V1_Request: SwiftProtobuf.Message, SwiftProtobuf._Me
           self.op = .deleteByTag(v)
         }
       }()
+      case 31: try {
+        var v: Relay_V1_DeleteAccount?
+        var hadOneofValue = false
+        if let current = self.op {
+          hadOneofValue = true
+          if case .deleteAccount(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.op = .deleteAccount(v)
+        }
+      }()
       default: break
       }
     }
@@ -2738,6 +2780,10 @@ nonisolated extension Relay_V1_Request: SwiftProtobuf.Message, SwiftProtobuf._Me
     case .deleteByTag?: try {
       guard case .deleteByTag(let v)? = self.op else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 30)
+    }()
+    case .deleteAccount?: try {
+      guard case .deleteAccount(let v)? = self.op else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 31)
     }()
     case nil: break
     }
@@ -4794,6 +4840,25 @@ nonisolated extension Relay_V1_SlotHolder: SwiftProtobuf.Message, SwiftProtobuf.
     if lhs.paying != rhs.paying {return false}
     if lhs.pushFailure != rhs.pushFailure {return false}
     if lhs.pushFailureAt != rhs.pushFailureAt {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Relay_V1_DeleteAccount: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".DeleteAccount"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Relay_V1_DeleteAccount, rhs: Relay_V1_DeleteAccount) -> Bool {
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

@@ -45,8 +45,8 @@ public enum RelaySubmitRefusal: Error, Equatable, Sendable {
 }
 
 /// The phone's relay account over the process's `HostedRelaySession`: its id (the StoreKit
-/// `appAccountToken`), its state, `submit_transaction` and `register_push`. Relay `proto/README.md`
-/// "Subscriptions". Logs carry op names and codes only: never the JWS, the push token or the account id.
+/// `appAccountToken`), its state, `submit_transaction`, `register_push` and `delete_account`. Relay
+/// `proto/README.md` "Subscriptions" and "Deleting an account". Logs carry op names and codes only: never the JWS, the push token or the account id.
 public struct HostedRelayAccount: Sendable {
     private static let logger = Logger(subsystem: "WatchtowerKit", category: "RelayAccount")
 
@@ -118,7 +118,37 @@ public struct HostedRelayAccount: Sendable {
         try await refusing("registerPush") { try await client.registerPush(request) }
     }
 
+    /// `delete_account`; returns only on the relay's `Ok`. Any other end throws the client's own error, not a
+    /// `RelaySubmitRefusal`, because the caller decides by the code what it means: `ACCOUNT_DELETED` deleted earlier,
+    /// `FORBIDDEN` nothing deleted, the rest (offline, a lost answer) not confirmed. An expired session logs in again
+    /// and repeats once, as for any op, so `UNAUTHENTICATED` here does not say who refused: `probe()` asks the login
+    /// challenge alone. Never registers, so it makes no account just to delete it. Wipes nothing.
+    public func deleteAccount() async throws {
+        try await logged("deleteAccount") {
+            guard case .ok = try await session.send(.deleteAccount(Relay_V1_DeleteAccount())).result else {
+                throw HostedRelayError.undecodable(status: 200)
+            }
+        }
+    }
+
+    /// Whether the relay still has this phone's account: the login `get_challenge`, which needs no session and changes
+    /// nothing. Returns when the account is alive; throws `ACCOUNT_DELETED`, `UNAUTHENTICATED` for a phone the relay
+    /// does not know (never registered, or its deletion is older than 35 days), or what stopped the answer.
+    public func probe() async throws {
+        try await logged("probe") { _ = try await client.challenge(purpose: .login) }
+    }
+
     // MARK: - Mapping
+
+    /// Logs a failure by its code and lets it through as it is.
+    private func logged(_ op: String, _ body: () async throws -> Void) async throws {
+        do {
+            try await body()
+        } catch {
+            Self.logger.error("relay \(op, privacy: .public) failed: \(Self.code(error), privacy: .public)")
+            throw error
+        }
+    }
 
     static func entitlement(_ kind: Relay_V1_EntitlementKind) -> RelayAccountState.Entitlement {
         switch kind {

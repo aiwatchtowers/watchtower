@@ -20,7 +20,7 @@ text: Press **N artifacts** at the top of a chat to list its documents, tables, 
 area: assistant
 level: next
 kind: feature
-since: 0.34.0
+since: 0.35.1
 action: nav:chat
 -->
 

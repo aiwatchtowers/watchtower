@@ -3,10 +3,34 @@ import Foundation
 import os
 import WatchtowerSync
 
+/// What the phone remembers from the press of "Delete account" until its keys are wiped (`relay.deletePending`).
+public struct RelayDeletionMarker: Codable, Equatable, Sendable {
+    public var pressedAt: Date
+    /// The relay the deletion was pressed against, as in `relay.account` (`RelayOrigin.string`). The Kit only stores
+    /// it; the app drops a marker of another origin and never resends it there: that would delete another account.
+    public var origin: String
+    /// Relay device ids of the Macs already told about the deletion.
+    public var toldMacs: [String]
+    /// Relay device ids of the Macs the owner's confirmation listed as unlinked: the only ones told, on every run of
+    /// this deletion. Nil on a marker written before it was kept (decodes as absent): the run then reads them anew.
+    public var confirmedUnlinked: [String]?
+
+    public init(pressedAt: Date, origin: String, toldMacs: [String], confirmedUnlinked: [String]? = nil) {
+        self.pressedAt = pressedAt
+        self.origin = origin
+        self.toldMacs = toldMacs
+        self.confirmedUnlinked = confirmedUnlinked
+    }
+}
+
+/// A write to a retired `KeychainRelayIdentity`: refused, the item stays as it is.
+public struct RelayIdentityRetired: Error, Equatable {}
+
 /// The phone's relay identity in the Keychain: the `relay_auth` Ed25519 private
 /// key (`relay.auth`, raw 32 bytes), the App Attest key id (`relay.attestkey`,
-/// UTF-8) and the relay account id with the origin of the relay that gave it
-/// (`relay.account`, "<uuid> <origin>"; StoreKit's `appAccountToken` carries the UUID). All three items are `afterFirstUnlock` (`ThisDeviceOnly`), data-protection
+/// UTF-8), the relay account id with the origin of the relay that gave it
+/// (`relay.account`, "<uuid> <origin>"; StoreKit's `appAccountToken` carries the UUID)
+/// and the marker of a pending account deletion (`relay.deletePending`, JSON). All four items are `afterFirstUnlock` (`ThisDeviceOnly`), data-protection
 /// keychain, never synchronizable, in the app's private access group — never the
 /// alerts group the NotifyService extension reads. Nothing is ever logged but op
 /// names and error codes.
@@ -15,10 +39,13 @@ public final class KeychainRelayIdentity: AppAttestKeyStore, @unchecked Sendable
     static let authAccount = "relay.auth"
     static let attestKeyAccount = "relay.attestkey"
     static let accountAccount = "relay.account"
+    static let deletionAccount = "relay.deletePending"
 
     private let backend: any KeychainBackend
     private let group: String?
     private let lock = NSLock()
+    /// `retire()` ran: every write is refused.
+    private var retired = false
 
     /// `group`: the app's private Keychain group (never the alerts group).
     public init(backend: any KeychainBackend, group: String?) {
@@ -43,6 +70,7 @@ public final class KeychainRelayIdentity: AppAttestKeyStore, @unchecked Sendable
             if let raw = try backend.read(account: Self.authAccount, group: group) {
                 return try Self.parse(raw)
             }
+            guard !retired else { throw RelayIdentityRetired() }
             let fresh = Curve25519.Signing.PrivateKey()
             let added = try backend.add(
                 fresh.rawRepresentation, account: Self.authAccount, access: .afterFirstUnlock, group: group,
@@ -79,6 +107,7 @@ public final class KeychainRelayIdentity: AppAttestKeyStore, @unchecked Sendable
     public func setKeyID(_ id: String?) {
         do {
             try lock.withLock {
+                guard !retired else { throw RelayIdentityRetired() }
                 if let id {
                     try backend.write(
                         Data(id.utf8), account: Self.attestKeyAccount, access: .afterFirstUnlock, group: group,
@@ -108,6 +137,7 @@ public final class KeychainRelayIdentity: AppAttestKeyStore, @unchecked Sendable
     /// kept for `origin` stays and is returned; another relay's, or one without its relay, is replaced.
     public func keepAccountID(_ id: UUID, origin: RelayOrigin) throws -> UUID {
         try lock.withLock {
+            guard !retired else { throw RelayIdentityRetired() }
             let record = Data("\(id.uuidString.lowercased()) \(origin.string)".utf8)
             let added = try backend.add(
                 record, account: Self.accountAccount, access: .afterFirstUnlock, group: group, dataProtection: true)
@@ -120,6 +150,57 @@ public final class KeychainRelayIdentity: AppAttestKeyStore, @unchecked Sendable
             try backend.write(
                 record, account: Self.accountAccount, access: .afterFirstUnlock, group: group, dataProtection: true)
             return id
+        }
+    }
+
+    /// The marker of a pending account deletion; nil when none is stored. A locked device throws `KeyStoreError.locked`
+    /// and a stored value that does not parse throws `KeyStoreError.corrupt` and is kept: neither is "no deletion".
+    public func deletionMarker() throws -> RelayDeletionMarker? {
+        try lock.withLock {
+            guard let raw = try backend.read(account: Self.deletionAccount, group: group) else { return nil }
+            guard let marker = try? JSONDecoder().decode(RelayDeletionMarker.self, from: raw) else {
+                throw KeyStoreError.corrupt("relay deletion marker does not parse")
+            }
+            return marker
+        }
+    }
+
+    /// Replaces the marker; nil deletes it. Throws when it is not stored: the deletion must not start then.
+    public func setDeletionMarker(_ marker: RelayDeletionMarker?) throws {
+        try lock.withLock {
+            guard !retired else { throw RelayIdentityRetired() }
+            guard let marker else { return try backend.delete(account: Self.deletionAccount, group: group) }
+            try backend.write(
+                try JSONEncoder().encode(marker), account: Self.deletionAccount, access: .afterFirstUnlock, group: group,
+                dataProtection: true)
+        }
+    }
+
+    /// Refuses every later write of this instance (`signer()` creating a key, `setKeyID`, `keepAccountID`,
+    /// `setDeletionMarker`) with `RelayIdentityRetired`; reads and `wipe()` still work. A call in flight on it, whose
+    /// answer lands after the wipe, then stores nothing. Waits for a write in progress, so one that started before is
+    /// done when it returns. Another instance is not retired.
+    public func retire() {
+        lock.withLock { retired = true }
+    }
+
+    /// `retire()` ran on this instance.
+    public var isRetired: Bool {
+        lock.withLock { retired }
+    }
+
+    /// Removes the identity after the relay deleted the account: the App Attest key id, the account id (in either
+    /// format), the key, then the deletion marker. The first failure throws and leaves the marker, so the next start
+    /// repeats the wipe; missing items are fine. The key goes after the ids: while it is there a repeat still gets
+    /// `ACCOUNT_DELETED`, and a marker without a key means the deletion was confirmed, so the caller finishes the wipe
+    /// before anything makes a new key. Racing writers, of which the later one wins: `signer()` on any instance creates
+    /// a new `relay.auth`, the attestor's `setKeyID` and `keepAccountID` store their ids. The caller ends its session
+    /// and retires the instance its calls use first (`retire()`).
+    public func wipe() throws {
+        try lock.withLock {
+            for account in [Self.attestKeyAccount, Self.accountAccount, Self.authAccount, Self.deletionAccount] {
+                try backend.delete(account: account, group: group)
+            }
         }
     }
 
@@ -146,6 +227,7 @@ public final class KeychainRelayIdentity: AppAttestKeyStore, @unchecked Sendable
         case KeyStoreError.missingEntitlement: "missingEntitlement"
         case KeyStoreError.corrupt: "corrupt"
         case let KeyStoreError.unexpected(status): "unexpected(\(status))"
+        case is RelayIdentityRetired: "retired"
         default: "unexpected"
         }
     }

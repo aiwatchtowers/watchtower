@@ -171,6 +171,9 @@ final class HubSession {
     let store: ReplicaStore
     let backend: SessionBackend
     let outbox: ActionOutbox
+    /// The cutoff of the relay actions this session owes a listing (`LinkRecord.relayActionsOwed`, F4), taken at init
+    /// before anything could queue: the saved one, else the outbox's next seq. nil when the link it opened on owed none.
+    let relayActionsCutoff: UInt64?
     /// `session_report_request` on opening a session detail, throttled per
     /// session for the app's lifetime.
     let reportRequests: SessionReportRequester
@@ -459,6 +462,9 @@ final class HubSession {
     /// rebuilt on it, so a session leaving the relay offers no more meanwhile; its `leftTransport` holds a fetched
     /// merge's reseal back until the left mailbox is drained. nil: the session's own route, nothing left.
     @ObservationIgnored var linkOnRow: (@MainActor () -> LinkRecord?)?
+    /// The same row read so that a failed read is told from no link (set by `AppRoot.wire`): throws when the registry
+    /// cannot be read. nil: `linkOnRow` stands in (it cannot fail).
+    @ObservationIgnored var readLinkOnRow: (@MainActor () throws -> LinkRecord?)?
     /// Saves the hub's registry row's link in one write (set by `AppRoot.wire`, the follower's `persistRoute`): the
     /// term mark an answered account read sets or clears, and the term's first read. false when it was not written.
     @ObservationIgnored var writeLinkOnRow: (@MainActor (LinkRecord) -> Bool)?
@@ -585,8 +591,12 @@ final class HubSession {
         self.hydrator = hydrator
         // The route decides a queued control's outer bound (the hosted relay's mailbox TTL; none on CloudKit); the
         // session's clock times the 24 h withdrawal.
+        // A link that owes its relay actions a listing (#3349, C4/F4) starts its outbox held: nothing flushes before the
+        // listing (`listRelayActionsOwed`), even an action queued while it runs.
+        relayActionsCutoff = Self.owedCutoff(link, store)
         let outbox = ActionOutbox(
-            transport: secure, store: store, deviceID: device?.deviceID, route: route ?? .cloudKit(.private), now: now)
+            transport: secure, store: store, deviceID: device?.deviceID, route: route ?? .cloudKit(.private),
+            heldUntilListed: link?.relayActionsOwed == true, now: now)
         self.outbox = outbox
         reportRequests = SessionReportRequester.sending(through: outbox)
         chatRequests = SessionChatRequester.sending(through: outbox, store: store, timings: openTimings)
@@ -782,6 +792,14 @@ final class HubSession {
         )
     }
 
+    /// The cutoff of the relay actions a link owes a listing (F4): the saved one, else the outbox's next seq now,
+    /// before this session can queue anything; nil when it owes none (or the seq could not be read: the listing reads
+    /// it then).
+    nonisolated static func owedCutoff(_ link: LinkRecord?, _ store: ReplicaStore) -> UInt64? {
+        guard let link, link.relayActionsOwed else { return nil }
+        return link.relayActionsBelow ?? (try? store.nextActionSeq())
+    }
+
     /// Whether a link reseals its own bytes across epochs (ask #1066): on route `.relay`, or once it has moved routes
     /// (`switchedAt`, or a transport left to drain). nil route and link (the demo): no.
     nonisolated static func resealsAcrossEpochs(route: HubRoute?, link: LinkRecord?) -> Bool {
@@ -901,6 +919,8 @@ final class HubSession {
 
     /// Demo seed or engine start: everything before the first fetch.
     private func startTransport() async {
+        // Before anything flushes: relay actions a deletion's move left owed are listed as Not delivered (#3349).
+        await listRelayActionsOwed()
         // Before any fetch: the feed's `resend_from` needs both ids (with the device id the init set), or it
         // throws and the feed keeps its token, stalling every later action.
         await outbox.setHubID(hubID)
