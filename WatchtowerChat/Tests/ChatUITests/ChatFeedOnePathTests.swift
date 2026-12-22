@@ -227,14 +227,14 @@ final class ChatFeedOnePathTests: HostedFeedTestCase {
             conversation.store.apply(.snapshot(ChatUIFixtures.feed(messages: ended)))
             for _ in 0..<1_000 where !composer.queued.isEmpty { await Task.yield() }
             XCTAssertEqual(composer.queued.count, 0, "the message went")
-            settle()
+            await settleYielding()
             if above { assertStays(before, in: feed, "its bubble") }
             conversation.store.apply(.snapshot(ChatUIFixtures.feed(
                 messages: ended + [ChatUIFixtures.message(62, role: "user", text: "Queued"),
                                    ChatUIFixtures.message(63, text: "Writing", status: ChatMessageStatus.partial)],
                 lease: ChatFeed.Lease(owner: "desktop", turnID: "t63")
             )))
-            settle()
+            await settleYielding()
             XCTAssertEqual(conversation.ownSends, 0, "the reader pressed nothing")
             if above { assertStays(before, in: feed, "its row") } else { assertInView("m62", in: feed) }
             conversation.stop()

@@ -190,28 +190,46 @@ class HostedFeedTestCase: XCTestCase {
     }
 
     /// Lays the windows out without showing them, until nothing has moved for three turns, no feed has work due on time
-    /// alone (`FeedWorkDue`) and at least `settleFloor` has gone by. Forty turns at most, as it always took, unless a
-    /// feed's work is still due then (a relayout held back by its limit, up to a second): then until `settleWall`.
+    /// alone (`FeedWorkDue`) and at least `settleFloor` has gone by; a relayout held back by its limit keeps it up to a
+    /// second. At `settleWall` it gives up and fails the test: the step after it would start on a feed still moving.
     /// Forty fixed turns cost over a second on a CI runner, where a turn is slower, and settling is most of these
     /// tests' time.
-    func settle() {
+    func settle(file: StaticString = #filePath, line: UInt = #line) {
+        var settling = Settling(look: stillLook())
+        while !settleTurn(&settling, file: file, line: line) {}
+    }
+
+    /// `settle` for an async test. Such a test runs as a job of the main queue, so the work a feed queues there
+    /// (`asyncAfter`) waits for the test's next await, and a run loop turn inside the test does not run it; this awaits
+    /// once a turn so that work runs.
+    func settleYielding(file: StaticString = #filePath, line: UInt = #line) async {
+        var settling = Settling(look: stillLook())
+        while !settleTurn(&settling, file: file, line: line) { await Task.yield() }
+    }
+
+    private struct Settling {
         let start = Date()
-        var last = stillLook(), still = 0, turns = 0
-        while true {
-            for window in windows {
-                window.contentView?.layoutSubtreeIfNeeded()
-                window.displayIfNeeded()
-            }
-            RunLoop.main.run(until: Date().addingTimeInterval(0.005))
-            turns += 1
-            let now = stillLook()
-            still = now == last ? still + 1 : 0
-            last = now
-            let elapsed = Date().timeIntervalSince(start)
-            let isDue = Self.feedHasWorkDue
-            if still >= 3, !isDue, elapsed >= Self.settleFloor { return }
-            if turns >= 40, !isDue || elapsed >= Self.settleWall { return }
+        var look: [[String: CGRect]]
+        var still = 0
+    }
+
+    /// One turn of `settle`; true once it is done.
+    private func settleTurn(_ settling: inout Settling, file: StaticString, line: UInt) -> Bool {
+        for window in windows {
+            window.contentView?.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
         }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+        let now = stillLook()
+        settling.still = now == settling.look ? settling.still + 1 : 0
+        settling.look = now
+        let elapsed = Date().timeIntervalSince(settling.start)
+        let isDue = Self.feedHasWorkDue
+        if settling.still >= 3, !isDue, elapsed >= Self.settleFloor { return true }
+        guard elapsed >= Self.settleWall else { return false }
+        let why = isDue ? "a feed still has work due" : "the feed still moves"
+        XCTFail("settle gave up after \(Self.settleWall) s: \(why)", file: file, line: line)
+        return true
     }
 
     /// Only a debug build of ChatUI tells (`swift test` builds one).
@@ -225,7 +243,7 @@ class HostedFeedTestCase: XCTestCase {
 
     /// A margin kept from before the feeds told their due work: SwiftUI's own updates after a change.
     static let settleFloor: TimeInterval = 0.1
-    /// Past the longest wait of the feed's own: a settle never hangs on a feed that keeps scheduling work.
+    /// Past the longest wait of the feed's own: a settle never hangs on a feed that keeps scheduling work or moving.
     static let settleWall: TimeInterval = 2
 
     /// What `settle` watches: every marked row and every scroll view's offset and content.

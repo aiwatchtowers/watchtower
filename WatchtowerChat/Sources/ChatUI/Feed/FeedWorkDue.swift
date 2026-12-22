@@ -12,7 +12,9 @@ enum FeedWorkDue {
 
     private static var watched: [Watch] = []
 
+    /// Drops the feeds gone first: a debug app run registers every feed it makes and never reads `any`.
     static func watch<Owner: AnyObject>(_ owner: Owner, _ hasWorkDue: @escaping (Owner) -> Bool) {
+        watched.removeAll { $0.owner == nil }
         watched.append(Watch(owner: owner) { ($0 as? Owner).map(hasWorkDue) ?? false })
     }
 
