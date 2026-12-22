@@ -166,6 +166,9 @@ var displayOnlyReadersAt = map[string]string{
 	"db/chat_lease.go:CloseChatHelpersTx":        "closes the running helpers of one answer (status, reason, end); reads no text",
 	"db/workspace.go:ensureWorkspaceRowSQL":      "MAX(id) for a new workspace row's ideas chat floor, a number with no text (as IdeasChatFloorTop)",
 	"db/ask_explain.go:askExplainDraftKeyTx":     "reads an ask explain chat's or a session decision Discuss chat's context_id by id to route its queued draft's key; no text",
+	// Which helper asked for the browser (#3301).
+	"db/chat_helper_asker.go:ChatCaller":                "a helper's description and its step's id, for the owner's browser card; reads no text of the chat",
+	"db/chat_helper_asker.go:MarkChatHelperStepWaiting": "marks one open helper step as waiting by id; reads no text",
 	// A deleted workbench's session decision Discuss chats.
 	"db/session_decision_discuss.go:deleteWorkbenchSessionDecisionDiscussChats": "delete only",
 	// The Watchman chats' tree (#3014 D1b-D3b).
@@ -323,6 +326,8 @@ var displayOnlyReadersAt = map[string]string{
 	"chatengine/feed.go:chatFeedActionsTx":          "the chat feed: the actions of the turns shown",
 	"chatengine/feed.go:chatFeedEditedArtifactsTx":  "the chat feed: key, kind, title, version and passage count of the versions the shown answers edited (display only); no artifact text",
 	"chatengine/helpers.go:chatFeedHelperRowsTx":    "the chat feed: the helpers of the answers shown (display only): description, status, open step's label and the sources of steps past the limit",
+	"chatengine/helper_waits.go:helperWaitStepsTx":  "the ids of the shown helpers' open browser_request steps; no text",
+	"chatengine/helper_waits.go:checkHelperWaits":   "whether those steps are marked as waiting, by id; no text",
 	"chatengine/helpers.go:chatFeedHelperSourcesTx": "the chat feed: the sources the shown answers' helpers read (display only)",
 	"chatengine/helpers.go:helperRowTx":             "chat_helper: one helper's task, status and result for the Mac's helper panel (display only, never on the relay)",
 	"chatengine/helpers.go:helperEventsTx":          "chat_helper: one helper's texts and steps for the Mac's helper panel (display only, never on the relay)",

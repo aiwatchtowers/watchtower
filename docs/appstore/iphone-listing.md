@@ -7,9 +7,8 @@ This version is for the first App Store release **with Relay and its subscriptio
 **Before submission** (each blocks the release the texts describe):
 
 - A Release archive with the production relay origin (#3348): today Release forces `WATCHTOWER_RELAY_ORIGIN` empty, so `make mobile-archive` has no Relay, no paywall and no chat. Test the sandbox purchase on that archive, not on the staging TestFlight build.
-- The site's privacy policy with the Relay text is live (lending PR for #3352, `https://aiwatchtowers.com/privacy/#iphone`): the paywall links to it.
 - Account deletion in the app (#3349), for guideline 5.1.1(v): Relay gives the phone an account id, and the purchase screen gets one before StoreKit opens.
-- The reviewer reaches the paywall: "Try the Demo" builds no Relay account center today, so the demo shows no Relay card. #3353 (the reviewer demo) opens the paywall from the demo; the App Review notes then name that path.
+- The sandbox purchase from the demo is run once: Try the Demo → Apps → Towers → Relay → Subscribe (#3353), on a real iPhone with the Release archive above. The card needs the relay origin and App Attest, so a simulator or a build without the origin does not show it. Nobody has run this purchase yet.
 
 What the release contains, as the texts below describe it:
 
@@ -71,17 +70,17 @@ What the release contains, as the texts below describe it:
 **Privacy Policy URL:** `https://aiwatchtowers.com/privacy/`
 **License Agreement (EULA):** Apple's standard licence (App Store Connect → App Information → License Agreement: keep "Apple's Standard License Agreement"). The paywall's **Terms** link opens the same text (`WT_TERMS_URL` in `WatchtowerMobile/Base.xcconfig`, #3350).
 
-**Subscription metadata** (App Store Connect → Subscriptions → Relay): display name `Relay` [5]; description `Under-a-second sync, alerts and chat` [36 — limit 45]; review screenshot = the Relay screen (Apps → Towers → Relay) from the demo; review note = the Relay paragraph of the App Review notes below.
+**Subscription metadata** (App Store Connect → Subscriptions → Relay): display name `Relay` [5]; description `Under-a-second sync, alerts and chat` [36 — limit 45]; review screenshot = the Relay screen (Apps → Towers → Relay) from the demo, taken on a real iPhone with the Release archive (the simulator does not show it); review note = the Relay paragraph of the App Review notes below.
 
 ## App Review notes (#182)
 
 > AIWatchtowers Remote is the iPhone companion to Watchtower for Mac, a desktop app distributed outside the Mac App Store (Developer ID, aiwatchtowers.com). The phone shows what the user's own Mac publishes. There is no sign-up or login: the app asks for no email, password or name. Using Relay registers the phone under a pseudonymous account id the relay assigns (see the privacy policy).
 >
-> TO REVIEW WITHOUT A MAC: on the first screen tap "Try the Demo". It opens sample Macs with sample data and every screen of the app: Inbox, Workbench (boards, sessions, asks), Chats and Apps (Towers, Calendar and recording, Settings). Answers, comments, chats and recordings in the demo stay on the device. "Exit Demo" in the top bar returns to the first screen.
+> TO REVIEW WITHOUT A MAC: on the first screen tap "Try the Demo". It opens sample Macs with sample data: Inbox, Workbench (boards, sessions, asks), Chats and Apps (Towers, Calendar and recording, Settings). Answers, comments, chats and recordings in the demo stay on the device; a chat question gets a fixed sample answer. "Exit Demo" in the top bar returns to the first screen.
 >
 > LINKING A REAL MAC: the Mac shows a QR code under Settings → Mobile; the phone scans it and both devices exchange keys. A video of linking, live data, chat and the subscription: <link>.
 >
-> TRANSPORTS AND THE SUBSCRIPTION: by default the phone and the Mac exchange end-to-end encrypted records through the user's own iCloud (CloudKit private database) — free. "Relay" is an optional auto-renewable monthly subscription (Apps → Towers → Relay): the same sealed records go through our relay server instead, so changes arrive in under a second, alerts arrive as push notifications, and AI chat works. The relay cannot read content; it keeps a pseudonymous account id it assigns to the phone (also passed to StoreKit as the appAccountToken), the devices' public keys and App Attest key, the push token, the subscription's transaction id, status and dates, the continent the connection comes from, sizes, times and monthly traffic counts — the five App Privacy types. The subscription screen shows the price, Restore Purchases, and links to the Terms of Use (Apple's standard EULA) and the Privacy Policy. The purchase can be tested in the sandbox: <path from #3353, the reviewer demo> (video above).
+> TRANSPORTS AND THE SUBSCRIPTION: by default the phone and the Mac exchange end-to-end encrypted records through the user's own iCloud (CloudKit private database) — free. "Relay" is an optional auto-renewable monthly subscription (Apps → Towers → Relay): the same sealed records go through our relay server instead, so changes arrive in under a second, alerts arrive as push notifications, and AI chat works. The relay cannot read content; it keeps a pseudonymous account id it assigns to the phone (also passed to StoreKit as the appAccountToken), the devices' public keys and App Attest key, the push token, the subscription's transaction id, status and dates, the continent the connection comes from, sizes, times and monthly traffic counts — the five App Privacy types. The subscription screen shows the price, Restore Purchases, and links to the Terms of Use (Apple's standard EULA) and the Privacy Policy. To test the purchase in the sandbox, without a Mac: Try the Demo → Apps → Towers → Relay → "Subscribe". It is the app's real purchase. Afterwards the screen says Relay is on; the sample Macs stay on iCloud and do not open, because Relay is chosen for each linked Mac.
 >
 > AI CHAT: the assistant runs on the user's own Mac with the provider the user configured there (Claude, Codex or a local model). The phone sends the message, sealed, through Relay to the Mac and shows the answer; it never contacts an AI provider and no AI runs on the phone or on our server. Photos and files the user attaches go the same way.
 >
@@ -169,4 +168,15 @@ Apple's questionnaire (2025–2026 version: 4+/9+/13+/16+/18+) has no separate A
 
 ## Screenshots (#179)
 
-6.9" (1320 × 2868), taken from the demo on the simulator with `make mobile-shots` (`ScreenshotTourTests`): Inbox, Workbench board, an ask answer, a chat, Calendar with a recording, the Relay screen. Sample data only (`DemoSeed`).
+6.9" (1320 × 2868), in [screenshots-6.9/](screenshots-6.9/), in upload order. Taken from the demo with `make mobile-shots SIM="iPhone 17 Pro Max" MOBILE_DEST='platform=iOS Simulator,name=iPhone 17 Pro Max,OS=26.4'` (`ScreenshotTourTests`; one simulator of that name, on iOS 26.4). The tour writes `<frame>-light.png` and `-dark.png` to `build/mobile-shots/`; each file below is the light frame from the "Tour frame" column, renamed, with its alpha channel flattened onto white (App Store Connect refuses PNGs with an alpha channel). Sample data only (`DemoSeed`). The frames are rendered views, not device screenshots: no status bar, and the glass tab bar on `1-inbox.png` shows the row under it as blurred text.
+
+| # | File | Screen | Tour frame |
+|---|---|---|---|
+| 1 | `1-inbox.png` | Inbox: questions waiting, working sessions, the next meeting | `01-now` |
+| 2 | `2-session.png` | A workbench session with its asks inline | `09-session-11-waiting` |
+| 3 | `3-ask-answer.png` | An answered check ask, ready to send | `15b-ask-111-check-marked` |
+| 4 | `4-board.png` | The workbench board | `06-workbench-board` |
+| 5 | `5-chat.png` | A chat with two actions waiting for approval | `C2c-chat-approvals` |
+| 6 | `6-calendar.png` | Calendar with a recording being transcribed | `03-calendar` |
+
+No Relay screen: its card needs the relay origin and App Attest, which a simulator does not have, so the set does not show it.

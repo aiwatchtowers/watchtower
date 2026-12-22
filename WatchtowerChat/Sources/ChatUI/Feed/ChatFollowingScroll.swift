@@ -235,7 +235,7 @@ struct ChatFollowingScroll: View {
             sync()
             jumpToEnd(proxy)
         case .newLastRow:
-            if isFollowing { jumpToEnd(proxy) }
+            if isFollowing { followToEnd(proxy) }
         case .none:
             break
         }
@@ -244,6 +244,19 @@ struct ChatFollowingScroll: View {
     private func jumpToEnd(_ proxy: ScrollViewProxy, lasting seconds: TimeInterval = 0) {
         box.place.willJump(toEnd: true, lasting: seconds)
         proxy.scrollTo(Self.bottomID, anchor: .top)
+    }
+
+    /// The newest content came to a following feed. Under a gesture on the Mac the feed waits: pulled past its end it
+    /// would be thrown back at every new row. It goes to the end once let go, if it still follows and is not there.
+    private func followToEnd(_ proxy: ScrollViewProxy) {
+        #if os(macOS)
+        if box.place.isScrolledByReader {
+            return box.place.whenReleased {
+                if box.tracker.following, (box.place.offset ?? 0) > 1 { jumpToEnd(proxy) }
+            }
+        }
+        #endif
+        jumpToEnd(proxy)
     }
 
     /// Feeds one measurement to the tracker and pulls a following view down when the content grew under it.
@@ -256,7 +269,7 @@ struct ChatFollowingScroll: View {
         // With the newest row still to be laid out the offset near the end is a guess (`NewestRows`).
         let pull = box.tracker.observeMeasurement(current, endIsKnown: !box.place.endIsGuessed)
         sync()
-        if pull { jumpToEnd(proxy) }
+        if pull { followToEnd(proxy) }
         guard follow.loadsEarlierAtTop, context.hasEarlier else { return }
         // The loading row appeared before this scroll registered, or the content is still short.
         if (wasFollowing && !box.tracker.following && earlierRowVisible) || isShort(viewportHeight: viewportHeight) {

@@ -109,8 +109,13 @@ final class ChatArtifactEditKeepTests: XCTestCase {
         try await assertKept(by: { vm.openArtifact(key: "mail") }, "another artifact")
     }
 
-    func testClosingThePanelKeepsTheEdit() async throws {
-        try await assertKept(by: { vm.closeArtifactPanel() }, "close")
+    func testGoingBackToTheListKeepsTheEdit() async throws {
+        try await assertKept(by: { vm.showArtifactsList() }, "the list")
+        XCTAssertEqual(vm.inspectorMode, .artifacts)
+    }
+
+    func testTheHeaderButtonKeepsTheEdit() async throws {
+        try await assertKept(by: { vm.toggleArtifactsList() }, "the button closed the panel")
     }
 
     func testClosingTheInspectorKeepsTheEdit() async throws {
@@ -153,7 +158,7 @@ final class ChatArtifactEditKeepTests: XCTestCase {
         try store("plan", "two", reply: 1)
         vm.artifactPanel?.reload()
         vm.artifactPanel?.viewNewVersion()
-        vm.closeArtifactPanel()
+        vm.closeInspector()
         vm.openArtifact(key: "plan")
         XCTAssertEqual(vm.artifactPanel?.showsEditor, true)
         XCTAssertEqual(vm.artifactPanel?.editText, "mine")
@@ -165,7 +170,7 @@ final class ChatArtifactEditKeepTests: XCTestCase {
         try edit("mine")
         show([writing("plan")])
         XCTAssertNotNil(vm.artifactPanel?.liveDraft)
-        vm.closeArtifactPanel()
+        vm.closeInspector()
         show([message(1)])
         vm.openArtifact(key: "plan")
         XCTAssertEqual(vm.artifactPanel?.editText, "mine")
@@ -177,7 +182,7 @@ final class ChatArtifactEditKeepTests: XCTestCase {
     func testCancelDropsTheEdit() throws {
         try edit("mine")
         vm.artifactPanel?.cancelEdit()
-        vm.closeArtifactPanel()
+        vm.closeInspector()
         vm.openArtifact(key: "plan")
         XCTAssertEqual(vm.artifactPanel?.isEditing, false)
     }
@@ -188,21 +193,21 @@ final class ChatArtifactEditKeepTests: XCTestCase {
             client.answer = { _ in refused ? .refused(code: "closed", message: "") : .applied(.id(2)) }
             try edit("mine")
             let panel = try XCTUnwrap(vm.artifactPanel)
-            client.beforeAnswer = { [vm] _ in await MainActor.run { vm?.closeArtifactPanel() } }
+            client.beforeAnswer = { [vm] _ in await MainActor.run { vm?.closeInspector() } }
             await panel.saveEdit()
             client.beforeAnswer = { _ in }
             XCTAssertNil(vm.artifactPanel)
             vm.openArtifact(key: "plan")
             XCTAssertEqual(vm.artifactPanel?.isEditing, refused)
             XCTAssertEqual(vm.artifactPanel?.editText, refused ? "mine" : "")
-            vm.closeArtifactPanel()
+            vm.closeInspector()
         }
     }
 
     /// The owner left while the save ran and it failed: the chat says so, and the artifact opened again says why, also
     /// after the feed had the panel read its rows again.
     func testASaveThatFailsAfterTheExitIsTold() async throws {
-        try await saveRefused { $0.closeArtifactPanel() }
+        try await saveRefused { $0.closeInspector() }
         XCTAssertEqual(vm.errorMessage, Self.unsavedLine)
         vm.openArtifact(key: "plan")
         XCTAssertNil(vm.errorMessage, "the panel says it now")
@@ -216,7 +221,7 @@ final class ChatArtifactEditKeepTests: XCTestCase {
         await panel.saveEdit()
         XCTAssertNil(panel.errorMessage)
         XCTAssertFalse(panel.isEditing)
-        vm.closeArtifactPanel()
+        vm.closeInspector()
         XCTAssertNil(vm.errorMessage, "saved")
     }
 
@@ -231,15 +236,30 @@ final class ChatArtifactEditKeepTests: XCTestCase {
             try await saveRefused(whileLeavingBy: exit)
             XCTAssertNil(vm.errorMessage)
             vm.select(conversationID: chat)
+            // The panel comes back with its artifact and says why; behind another tab the chat says it.
+            XCTAssertNil(vm.errorMessage)
+            XCTAssertNotNil(vm.artifactPanel?.errorMessage)
+            vm.showInspector(.sources)
             XCTAssertEqual(vm.errorMessage, Self.unsavedLine)
             vm.openArtifact(key: "plan")
-            XCTAssertNotNil(vm.artifactPanel?.errorMessage)
             vm.artifactPanel?.cancelEdit()
             vm.artifactPanel?.reload()
             XCTAssertNil(vm.artifactPanel?.errorMessage, "gone with the edit")
-            vm.closeArtifactPanel()
+            vm.closeInspector()
             XCTAssertNil(vm.errorMessage, "cancelled")
         }
+    }
+
+    /// The panel was closed when the owner left: the chat says it once it is back.
+    func testAFailedSaveBehindAClosedPanelIsToldOnReturn() async throws {
+        try await saveRefused { [other] in
+            $0.closeInspector()
+            $0.select(conversationID: other)
+        }
+        XCTAssertNil(vm.errorMessage)
+        vm.select(conversationID: chat)
+        XCTAssertNil(vm.inspectorMode)
+        XCTAssertEqual(vm.errorMessage, Self.unsavedLine)
     }
 
     /// The inspector shows Sources over the panel: the panel lives on, and nobody sees its error.
@@ -258,7 +278,7 @@ final class ChatArtifactEditKeepTests: XCTestCase {
 
     /// The save was stored after all (its reply was lost): a read of the chat finds it, and the line goes.
     func testAFailedSaveFoundStoredIsNoLongerTold() async throws {
-        try await saveRefused { $0.closeArtifactPanel() }
+        try await saveRefused { $0.closeInspector() }
         XCTAssertNotNil(vm.errorMessage)
         try store("plan", "mine", reply: 1)
         show([message(1)])
@@ -270,16 +290,16 @@ final class ChatArtifactEditKeepTests: XCTestCase {
     /// Left again with its retry stopped by a warning: the text is still not saved. The shell's own error stands beside it,
     /// and several such edits make one line.
     func testTheLineStaysWhileAnyFailedSaveIsLeft() async throws {
-        try await saveRefused { $0.closeArtifactPanel() }
+        try await saveRefused { $0.closeInspector() }
         try store("plan", "two", reply: 1)
         vm.openArtifact(key: "plan")
         try store("plan", "two, changed", reply: 1)
         client.answer = { _ in .applied(.id(3)) }
         await vm.artifactPanel?.saveEdit()
         XCTAssertEqual(vm.artifactPanel?.isEditing, true, "stopped")
-        vm.closeArtifactPanel()
+        vm.closeInspector()
         XCTAssertEqual(vm.errorMessage, Self.unsavedLine)
-        try await saveRefused(of: "mail") { $0.closeArtifactPanel() }
+        try await saveRefused(of: "mail") { $0.closeInspector() }
         XCTAssertEqual(vm.errorMessage?.components(separatedBy: "\n").count, 1)
         vm.errorMessage = "Other"
         XCTAssertEqual(vm.errorMessage?.components(separatedBy: "\n").count, 2)
@@ -288,7 +308,7 @@ final class ChatArtifactEditKeepTests: XCTestCase {
             XCTAssertNotNil(vm.errorMessage)
             vm.openArtifact(key: key)
             vm.artifactPanel?.cancelEdit()
-            vm.closeArtifactPanel()
+            vm.closeInspector()
         }
         XCTAssertNil(vm.errorMessage)
     }
@@ -296,7 +316,7 @@ final class ChatArtifactEditKeepTests: XCTestCase {
     /// Opened again before the save failed: the panel on screen says it, not the chat.
     func testAFailedSaveOfAReopenedPanelIsToldThere() async throws {
         try await saveRefused {
-            $0.closeArtifactPanel()
+            $0.closeInspector()
             $0.openArtifact(key: "plan")
         }
         XCTAssertNil(vm.errorMessage)
@@ -346,6 +366,8 @@ final class ChatArtifactEditKeepTests: XCTestCase {
 
     /// An answer that starts another artifact opens the panel by itself, but never over an open edit.
     func testAutoOpenNeverReplacesAnOpenEdit() throws {
+        // The chat is read, no answer runs: what is opened now is no choice over the answer that comes.
+        show([message(0)])
         try edit("mine")
         show([writing("notes")])
         XCTAssertEqual(vm.artifactPanel?.key, "plan")
@@ -371,7 +393,7 @@ final class ChatArtifactEditKeepTests: XCTestCase {
         XCTAssertTrue(vm.artifactPanel === panel, "the open panel moves")
         XCTAssertEqual(vm.artifactPanel?.displayed?.content, "two")
         XCTAssertNil(vm.artifactPanel?.selectedVersion, "the latest is followed")
-        vm.closeArtifactPanel()
+        vm.closeInspector()
         vm.openArtifact(key: "plan")
         XCTAssertNil(vm.artifactPanel?.selectedVersion, "an ordinary card follows the latest")
     }

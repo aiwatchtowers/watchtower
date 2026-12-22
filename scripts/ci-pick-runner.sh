@@ -1,24 +1,18 @@
 #!/bin/bash
 # CI runner picker (.github/workflows/ci.yml, job `gate`, step `pick`; and
-# release.yml's `pick-runner`, which reads only `swifttest`): says where each
-# class of job runs and writes its `runs-on` value as JSON to $GITHUB_OUTPUT:
+# release.yml's `pick-runner`): says where Swift Test runs and writes its
+# `runs-on` value as JSON to $GITHUB_OUTPUT, as `swifttest`: macos-26 in the
+# cloud, or the owner's Mac, where its one wt-swift runner keeps
+# WatchtowerDesktop/.build warm between runs. Every other job always runs in
+# the cloud and has a literal runs-on (scripts/ci-runner/README.md).
 #
-#   linux — the jobs that run on ubuntu-24.04 in the cloud
-#   macos — Swift Lint + Kit Test (macos-26 in the cloud)
-#   swifttest — Swift Test (macos-26 in the cloud); on the Mac its one wt-swift
-#               runner keeps WatchtowerDesktop/.build warm between runs
-#
-# Mobile App is not a class: it always runs in the cloud (a simulator needs
-# a window server; scripts/ci-runner/README.md).
-#
-# A class goes to the owner's Mac (self-hosted runners set up by
+# Swift Test goes to the owner's Mac (self-hosted runners set up by
 # scripts/ci-runner/setup-mac-runner.sh) only when ALL hold:
 #   - the event is a push or workflow_dispatch, or a pull_request whose head
 #     branch lives in this repository (never a fork);
 #   - RUNNER_STATUS_TOKEN is set (GITHUB_TOKEN cannot list runners);
-#   - a runner with the class's label (wt-swift for swifttest, wt-general for
-#     linux and macos) is online in the repository's runner list, OR online
-#     in a runner group of the organization (the owner part of
+#   - a runner labelled wt-swift is online in the repository's runner list,
+#     OR online in a runner group of the organization (the owner part of
 #     GITHUB_REPOSITORY) that lets this repository use it. Both are read:
 #     GET /repos/{owner}/{repo}/actions/runners lists only the runners
 #     registered to the repository itself, not the organization runners it
@@ -42,8 +36,8 @@
 #     labels; a failed or malformed list (any page of it) contributes
 #     nothing. Lists are read 100 items a page, up to 10 pages.
 # Anything else — a fork, no token, both lists failing (API error, timeout,
-# output that is not a runner list), no matching runner online — keeps the
-# class in the cloud (fail-safe). All API calls share one deadline,
+# output that is not a runner list), no such runner online — keeps it
+# in the cloud (fail-safe). All API calls share one deadline,
 # PICK_TIMEOUT seconds from the start (whole seconds, so it ends up to a
 # second early); a call left without time is not made and counts as failed.
 # The script always exits 0, so the gate job never fails because of it.
@@ -51,8 +45,8 @@
 # Two `::warning` annotations may reach the run's summary page; neither
 # changes the decision:
 #   - a list call failed (repository runners, runner groups, an admitted
-#     group's runners or repositories) and a class ended up in the cloud: the
-#     first failure's cause, the classes and the remedy;
+#     group's runners or repositories) and Swift Test ended up in the cloud:
+#     the first failure's cause and the remedy;
 #   - the token expires within 14 days or has expired, by the response header
 #     github-authentication-token-expiration (`gh api -i` shows it, so no
 #     extra call; a token without an expiry sends none).
@@ -75,14 +69,10 @@
 # bash's SECONDS for the shared deadline; the tests' hook).
 set -uo pipefail
 
-CLOUD_LINUX='"ubuntu-24.04"'
 CLOUD_MACOS='"macos-26"'
-MAC_GENERAL='["self-hosted","wt-general"]'
 MAC_SWIFT='["self-hosted","wt-swift"]'
 MAX_PAGES=10
 
-linux=$CLOUD_LINUX
-macos=$CLOUD_MACOS
 swift=$CLOUD_MACOS
 # tick: sets elapsed to the seconds since the start.
 tick() {
@@ -102,12 +92,8 @@ cleanup() {
 trap cleanup EXIT
 
 write() {
-    {
-        echo "linux=$linux"
-        echo "macos=$macos"
-        echo "swifttest=$swift"
-    } >> "$GITHUB_OUTPUT"
-    echo "runs-on: linux=$linux macos=$macos swifttest=$swift"
+    echo "swifttest=$swift" >> "$GITHUB_OUTPUT"
+    echo "runs-on: swifttest=$swift"
 }
 
 eligible() {
@@ -325,19 +311,10 @@ warn() {
 
 RENEW="Renew the secret RUNNER_STATUS_TOKEN (scripts/ci-runner/README.md, section Renewing RUNNER_STATUS_TOKEN)."
 
-# warn_listing: a list call failed and a class has no Mac runner.
+# warn_listing: a list call failed and Swift Test has no Mac runner.
 warn_listing() {
-    local status cause remedy=$RENEW lost
-    [ -s "$STATE/failure" ] || return 0
-    if [ "$linux" = "$CLOUD_LINUX" ] && [ "$swift" = "$CLOUD_MACOS" ]; then
-        lost="wt-general or wt-swift is in the lists that were read, so their jobs run in the cloud."
-    elif [ "$linux" = "$CLOUD_LINUX" ]; then
-        lost="wt-general is in the lists that were read, so its jobs run in the cloud."
-    elif [ "$swift" = "$CLOUD_MACOS" ]; then
-        lost="wt-swift is in the lists that were read, so its jobs run in the cloud."
-    else
-        return 0
-    fi
+    local status cause remedy=$RENEW
+    [ -s "$STATE/failure" ] && [ "$swift" = "$CLOUD_MACOS" ] || return 0
     status=$(cat "$STATE/failure")
     case "$status" in
     401) cause="GitHub answered HTTP 401 to a runner listing: the token is expired or revoked." ;;
@@ -352,7 +329,7 @@ warn_listing() {
         esac
         ;;
     esac
-    warn "Runner picker could not list all runners" "$cause No online runner labelled $lost $remedy"
+    warn "Runner picker could not list all runners" "$cause No online runner labelled wt-swift is in the lists that were read, so Swift Test runs in the cloud. $remedy"
 }
 
 # warn_expiry: the token's expiry header says it ends within EXPIRY_WARN_DAYS.
@@ -371,7 +348,7 @@ warn_expiry() {
     fi
     days=$(((exp - now) / 86400))
     if [ "$days" -lt "$EXPIRY_WARN_DAYS" ]; then
-        warn "RUNNER_STATUS_TOKEN expires soon" "The token expires on $raw (in $days days); after that the CI jobs move to the cloud. $RENEW"
+        warn "RUNNER_STATUS_TOKEN expires soon" "The token expires on $raw (in $days days); after that Swift Test moves to the cloud. $RENEW"
     fi
 }
 
@@ -387,10 +364,6 @@ main() {
     fi
     local labels
     if labels=$(online_labels); then
-        if grep -qxF wt-general <<< "$labels"; then
-            linux=$MAC_GENERAL
-            macos=$MAC_GENERAL
-        fi
         if grep -qxF wt-swift <<< "$labels"; then
             swift=$MAC_SWIFT
         fi

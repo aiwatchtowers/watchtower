@@ -387,7 +387,7 @@ final class ChatViewModelShellTests: XCTestCase {
         vm.conversation.store.apply(.snapshot(feed(4, messages: [writing("<html><body>", cut: true)], running: true)))
         vm.feedChanged()
         XCTAssertEqual(vm.artifactPanel?.liveTextCut, true, "the message's textCut reaches the panel")
-        vm.closeArtifactPanel()
+        vm.closeInspector()
         vm.conversation.store.apply(.snapshot(feed(4, messages: [writing("<html><body><p>more", cut: true)], running: true)))
         vm.feedChanged()
         XCTAssertNil(vm.artifactPanel, "closed during the turn: the next update does not reopen it")

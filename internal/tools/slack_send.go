@@ -49,11 +49,11 @@ type SlackSender interface {
 type SlackSenderFactory func(account db.SlackAccount) (SlackSender, string, error)
 
 type sendSlackMessageArgs struct {
-	Channel   string `json:"channel,omitempty" jsonschema:"the channel: #name, a channel id, or a Slack link to a channel or a message (a message link replies in its thread)"`
+	Channel   string `json:"channel,omitempty" jsonschema:"#name, a channel id, or a Slack link to a channel or a message (a message link replies in its thread)"`
 	ThreadTS  string `json:"thread_ts,omitempty" jsonschema:"reply in this thread of the channel (the parent message ts)"`
 	User      string `json:"user,omitempty" jsonschema:"a person to DM instead of a channel: user id, @handle, display or real name, or email"`
 	AccountID int64  `json:"account_id,omitempty" jsonschema:"Slack account id, only to pick the workspace when the recipient exists in several"`
-	Text      string `json:"text" jsonschema:"the message, written in the owner's voice (get_writing_style); Slack mrkdwn, mention people as <@USER_ID>"`
+	Text      string `json:"text" jsonschema:"the message in Slack mrkdwn; mention people as <@USER_ID>"`
 	Reason    string `json:"reason" jsonschema:"one sentence: why you propose this, shown to the owner"`
 }
 
@@ -574,10 +574,10 @@ func findLandedSlackMessage(ctx context.Context, sender SlackSender, proposedAt,
 func NewSendSlackMessage(factory SlackSenderFactory) *Tool {
 	return &Tool{
 		Name: "send_slack_message",
-		Description: "Propose sending a Slack message as the owner — to a channel, a thread (pass a message link), or a " +
-			"person (DM). Call get_writing_style first and write the text in the owner's own voice: their language, " +
-			"their tone for this audience, short. Nothing is sent until the owner approves the card; they may edit the " +
-			"text first. When the recipient exists in several workspaces the owner picks one on the card.",
+		Description: "Propose sending a Slack message as the owner to a channel, a thread or a person (DM), in the " +
+			"owner's own voice (get_writing_style first): their language, their tone for this audience, short. " +
+			"Nothing is sent until the owner approves the card (they may edit the text, and pick the workspace " +
+			"when the recipient exists in several).",
 		InputSchema:             mustSchema[sendSlackMessageArgs]("send_slack_message"),
 		Access:                  AccessWrite,
 		External:                true,

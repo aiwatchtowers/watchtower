@@ -66,10 +66,10 @@ func (m SessionDeps) runs(ctx context.Context) (map[int64]bool, error) {
 
 type startSessionArgs struct {
 	Folder   string `json:"folder" jsonschema:"the bench folder to start in: its name, id or path (workbench_info lists them)"`
-	Brief    string `json:"brief" jsonschema:"the sub-session's task, at most 20000 characters; it starts after a fixed header naming you as its parent"`
-	Title    string `json:"title,omitempty" jsonschema:"the session's title (optional, at most 200 characters)"`
-	TargetID int64  `json:"target_id,omitempty" jsonschema:"the target the sub-session works on (optional)"`
-	Agent    string `json:"agent,omitempty" jsonschema:"claude or codex (default: the agent of this session)"`
+	Brief    string `json:"brief" jsonschema:"the sub-session's task, at most 20000 characters"`
+	Title    string `json:"title,omitempty" jsonschema:"optional title, at most 200 characters"`
+	TargetID int64  `json:"target_id,omitempty" jsonschema:"the target it works on (optional)"`
+	Agent    string `json:"agent,omitempty" jsonschema:"claude or codex (default: this session's agent)"`
 	Reason   string `json:"reason" jsonschema:"one sentence: why this work goes to a sub-session"`
 }
 
@@ -92,13 +92,12 @@ type startSessionResult struct {
 func NewStartSession(sessionEnv func() string, deps SessionDeps) *Tool {
 	return &Tool{
 		Name: "start_session",
-		Description: "Start a sub-session: another agent session of this workbench, in one of its folders, that works on " +
-			"the brief you give it. It returns at once with {session_id, folder, place, worktree}; the session " +
-			"launches in the background. The sub-session's brief starts with a header naming you as its parent; it " +
-			"can message you with send_to_session and its finish_session summary is sent to you. If its launch " +
-			"fails you get a line `[Message to #<id> not delivered: the sub-session did not start: …]`. Limits: " +
-			"sub-sessions nest at most 3 deep and at most 6 are live under one root session (`limit`). A folder " +
-			"without Watchtower's install is refused (`not_installed`). Applied immediately.",
+		Description: "Start a sub-session: another agent session of this workbench, in one of its folders, working on your brief. " +
+			"Returns at once with {session_id, folder, place, worktree} and launches in the background. Its brief's header " +
+			"names you as parent; it can send_to_session you and its finish_session summary comes to you. A failed launch " +
+			"arrives as `[Message to #<id> not delivered: the sub-session did not start: …]`. At most 3 levels deep and 6 " +
+			"live under one root session (`limit`); a folder without Watchtower's install is refused (`not_installed`). " +
+			"Applied immediately.",
 		InputSchema: mustSchema[startSessionArgs]("start_session"),
 		Access:      AccessWrite,
 		Surfaces:    sessionToolSurfaces,

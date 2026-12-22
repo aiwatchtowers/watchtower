@@ -16,7 +16,7 @@ final class BrowserBoundarySigninTests: XCTestCase {
 
     override func tearDown() async throws {
         gate?.open()
-        page.end()
+        page?.end()
         page = nil
     }
 
