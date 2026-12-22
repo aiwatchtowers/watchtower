@@ -81,13 +81,13 @@ A kept item shows its reason. Nothing is forced.
 
 ### What a delete cleans up
 
-Once a deleted session's **Undo** bar goes away, the merged or pushed worktrees and branches it and its agents created are removed without asking. The panel reads **Cleaning up 2 sessions…**, then a notice such as **Cleaned up “Fix login flow”: removed 3 worktrees and 12 branches (~2.1 GB).** shows for six seconds.
+Once a deleted session's **Undo** bar goes, the merged or pushed worktrees and branches it and its agents created are removed without asking. The panel reads **Cleaning up 2 sessions…**, then a notice such as **Cleaned up “Fix login flow”: removed 3 worktrees and 12 branches (~2.1 GB).** shows for six seconds.
 
 - Kept on purpose, and named in the notice: uncommitted changes, unsaved ignored files, unpushed commits, a locked worktree (unless merged and idle 3 days), a git operation in progress, and branches when the default branch is unknown ("default branch unknown"). The session still goes.
 - If Claude Code's subagent records are unreadable, the notice says **Could not read the subagent records of “T” — check the Clean Up screen.**
-- Never touched, not mentioned: what the session did not create (the main folder, the default branch, an older worktree), a worktree an agent made in a folder of its own, or a branch made in the main folder. Remove those in Clean Up.
+- Never touched, not mentioned: what the session did not create, such as the main folder or default branch. Yours to remove in Clean Up: an older worktree, a worktree an agent made in a folder of its own, or a branch made in the main folder.
 - If something could not be removed (a process runs in a worktree, git refused, the cleanup failed), the session comes back in **▸ N finished** with an orange line such as **Not fully cleaned: 1 worktree — a process is running in it.** Click it for its report and **Cleanup** section. Hover it, or use its **⋯** menu in a narrow panel:
-  - **Clean Up Again** reruns it; the row reads **Cleaning up…** and goes once nothing is left. For a running program, it is [**Stop and Clean Up…**](stop-and-clean-up.md) instead.
+  - **Clean Up Again** runs the cleanup again; the row reads **Cleaning up…** and goes once nothing is left. For a running program it is [**Stop and Clean Up…**](stop-and-clean-up.md) instead.
   - **Delete Anyway** deletes it now; the rest stays on disk and in Clean Up.
   - **Show in Clean Up** opens **Clean Up** for this session.
 
@@ -111,7 +111,7 @@ Every linked worktree under `.claude/worktrees/`, hand-made ones too, that no se
 
 A kept worktree loses only its build folders (`.build`, `DerivedData`, …): a locked one, or one the sweep above looks at, after 3 idle days, even if its session is open; one kept only for work at its session's end, unless a process runs in it. A language server (`gopls`, `clangd`) doesn't keep a worktree; other processes do.
 
-Each workbench sets the mode and cache folders: [Cleanup settings](worktree-cleanup-settings.md).
+Each workbench can change this: [Cleanup settings](worktree-cleanup-settings.md).
 
 ## Using it
 <!-- learn
