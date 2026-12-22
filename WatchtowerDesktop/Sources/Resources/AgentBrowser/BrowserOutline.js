@@ -499,15 +499,38 @@ const movesInDepth = style => {
   return z !== 0 || (by !== undefined && parseFloat(by) !== 0);
 };
 
+// The slot an element is shown in: also one of a closed shadow root, which this
+// world may see while `assignedSlot` does not tell.
+const slotOf = element => {
+  const slot = get(element, 'assignedSlot');
+  if (slot) return slot;
+  const around = get(element, 'parentElement');
+  const root = around && get(around, 'shadowRoot');
+  if (!root) return null;
+  for (const each of call(root, 'querySelectorAll', 'slot')) {
+    if (call(each, 'assignedNodes').includes(element)) return each;
+  }
+  return null;
+};
+
+// What an element is drawn inside: the slot it is shown in, else its parent, the
+// host of its shadow root, and with `acrossFrames` the frame of its document. An
+// error where that frame is of another origin.
+const drawnParent = (element, acrossFrames) => {
+  const slot = slotOf(element);
+  if (slot) return slot;
+  const next = get(element, 'parentElement');
+  if (next) return next;
+  const parent = get(element, 'parentNode');
+  if (get(parent, 'nodeType') === 11) return get(parent, 'host');
+  return acrossFrames ? windowOf(element).frameElement : null;
+};
+
 // Whether something around the element, in its own document, has a perspective,
 // which draws a move in depth as a scale.
 const inPerspective = element => {
   for (let at = element, depth = 0; depth < 4096; depth += 1) {
-    let next = get(at, 'parentElement');
-    if (!next) {
-      const parent = get(at, 'parentNode');
-      next = get(parent, 'nodeType') === 11 ? get(parent, 'host') : null;
-    }
+    const next = drawnParent(at, false);
     if (!next) return false;
     if (getComputedStyle(next).perspective !== 'none') return true;
     at = next;
@@ -516,10 +539,11 @@ const inPerspective = element => {
 };
 
 // Whether a transform or a zoom scales, turns or skews the element or anything
-// around it, up to the main page: then a point inside a frame there cannot be
-// worked out from outside. A move alone shows in the frame's box; a move in depth
+// it is drawn inside, up to the main page: then a point inside a frame there cannot
+// be worked out from outside. A move alone shows in the frame's box; a move in depth
 // does too, unless a perspective around it scales it. `isStrict` counts any
-// transform and any perspective as well, moves included.
+// transform and any perspective as well, moves included. The walk goes as the page
+// is drawn: a slotted element is inside its slot, which DOM parents skip.
 const isTurned = (element, isStrict = false) => {
   for (let at = element, depth = 0; at; depth += 1) {
     if (depth >= 4096) return true;
@@ -529,13 +553,7 @@ const isTurned = (element, isStrict = false) => {
     if (movesInDepth(style) && inPerspective(at)) return true;
     const zoom = parseFloat(style.zoom);
     if (Number.isFinite(zoom) && zoom !== 1) return true;
-    let next = get(at, 'parentElement');
-    if (!next) {
-      const parent = get(at, 'parentNode');
-      if (get(parent, 'nodeType') === 11) next = get(parent, 'host');
-      else try { next = windowOf(at).frameElement; } catch { return true; }
-    }
-    at = next;
+    try { at = drawnParent(at, true); } catch { return true; }
   }
   return false;
 };
@@ -787,11 +805,24 @@ const cutTo = ([x, y, width, height], [left, top, clipWidth, clipHeight]) => {
   return [from, to, Math.min(x + width, left + clipWidth) - from, Math.min(y + height, top + clipHeight) - to];
 };
 
+// Whether the element or anything it is drawn inside, up to the main page, paints
+// outside its box: a filter (a blur, a shadow) or a reflection.
+const paintsOutside = element => {
+  for (let at = element, depth = 0; at; depth += 1) {
+    if (depth >= 4096) return true;
+    const style = getComputedStyle(at);
+    if (style.filter !== 'none' || (style.webkitBoxReflect || 'none') !== 'none') return true;
+    try { at = drawnParent(at, true); } catch { return true; }
+  }
+  return false;
+};
+
 // The visible part of every frame this world cannot enter, in this document's
 // viewport, through the frames it can, to any depth: what a screenshot paints grey.
 // A frame it can enter that holds one is painted whole when it, something around
 // it or its own page is drawn transformed, scaled, turned, zoomed or in
-// perspective: no arithmetic on turned pages.
+// perspective: no arithmetic on turned pages. Null when a frame this world cannot
+// enter paints outside its box: then the whole view is grey.
 const shutFrames = depth => {
   const view = [0, 0, innerWidth, innerHeight];
   if (depth >= 64) return [view];
@@ -802,6 +833,7 @@ const shutFrames = depth => {
     const whole = [box.left, box.top, box.width, box.height];
     const inner = enter(element);
     if (!inner) {
+      if (paintsOutside(element)) return null;
       found.push(whole);
       continue;
     }
@@ -809,22 +841,81 @@ const shutFrames = depth => {
     const page = get(element, 'contentDocument');
     const top = page && (get(page, 'body') || get(page, 'documentElement'));
     if (!top || isTurned(top, true)) {
+      if (paintsOutside(element)) return null;
       found.push(whole);
       continue;
     }
     const start = originOf(element);
-    for (const [x, y, width, height] of inner.shutFrames(depth + 1)) {
+    const deeper = inner.shutFrames(depth + 1);
+    if (!deeper) return null;
+    for (const [x, y, width, height] of deeper) {
       found.push(cutTo([x + start.x, y + start.y, width, height], whole));
     }
   }
   return found.map(rect => cutTo(rect, view)).filter(([, , width, height]) => width > 0 && height > 0);
 };
 
-// The same for the main page, in the points of what is seen of it.
+// What changes the page since the first read, which two equal reads around a
+// picture may not show: a frame that moved and came back. Counts the changes to
+// elements, their attributes (style included) and children, in the document and
+// every shadow root this world finds, a scroll or a resize to another place or
+// size than at the last read, and the start and end of animations and transitions.
+// A CSS animation between its events, or a change in a closed shadow root this
+// world cannot see, does not count.
+const changed = { count: 0, roots: new WeakSet(), observer: null, at: '' };
+const placeNow = () => [scrollX, scrollY, innerWidth, innerHeight].join(',');
+const watchChanges = () => {
+  const note = () => { changed.count += 1; };
+  changed.observer = new MutationObserver(note);
+  changed.observer.observe(document, { subtree: true, childList: true, attributes: true });
+  const moved = event => {
+    const target = event.target;
+    if ((target === document || target === window) && placeNow() === changed.at) return;
+    note();
+  };
+  call(window, 'addEventListener', 'scroll', moved, true);
+  call(window, 'addEventListener', 'resize', moved, true);
+  for (const kind of ['animationstart', 'animationend', 'animationiteration', 'animationcancel',
+    'transitionrun', 'transitionstart', 'transitionend', 'transitioncancel']) {
+    call(window, 'addEventListener', kind, note, true);
+  }
+};
+
+// This document's mark of change, with those of every frame it can enter.
+const changes = depth => {
+  if (!changed.observer) watchChanges();
+  if (call(changed.observer, 'takeRecords').length) changed.count += 1;
+  changed.at = placeNow();
+  let roots = 0;
+  const inside = [];
+  for (const element of elements(document)) {
+    const root = get(element, 'shadowRoot');
+    if (root) {
+      roots += 1;
+      if (!changed.roots.has(root)) {
+        changed.roots.add(root);
+        changed.observer.observe(root, { subtree: true, childList: true, attributes: true });
+      }
+    }
+    if (!isFrame(element)) continue;
+    const inner = enter(element);
+    inside.push(inner && depth < 64 ? inner.changes(depth + 1) : '-');
+  }
+  return `${id}:${changed.count}:${roots}:${changed.at}[${inside.join(',')}]`;
+};
+
+// The same for the main page, in the points of what is seen of it, with the mark of
+// change. `whole`: the whole view is grey.
 const closedFrames = () => {
+  const mark = changes(0);
+  const frames = shutFrames(0);
   const seen = visualViewport;
-  return shutFrames(0).map(([x, y, width, height]) =>
-    [(x - seen.offsetLeft) * seen.scale, (y - seen.offsetTop) * seen.scale, width * seen.scale, height * seen.scale]);
+  return {
+    changes: mark,
+    whole: !frames,
+    frames: (frames || []).map(([x, y, width, height]) =>
+      [(x - seen.offsetLeft) * seen.scale, (y - seen.offsetTop) * seen.scale, width * seen.scale, height * seen.scale]),
+  };
 };
 
 // The scripts of the agent that run. WebKit ends a call whose promise nothing
@@ -836,6 +927,6 @@ const release = running => { held.delete(running); };
 Object.defineProperty(globalThis, '__wt', {
   value: Object.freeze({
     ready: true, host: ownHost, parts, read, locate, aimAt, focus, keyTarget, holdsShut, listen, keys, caretToEnd, select, quiet, hold, release,
-    frameCount, shutFrames, closedFrames
+    frameCount, shutFrames, closedFrames, changes
   })
 });

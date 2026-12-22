@@ -208,16 +208,200 @@ final class BrowserScreenshotMaskTests: XCTestCase {
         try await browser.open(html: #"<body style="margin:0">"# + Self.foreignFrame("c", left: 10, top: 20))
         await waitForLoaded(browser, [Self.captcha + "/c-loaded"])
         defer { browser.host.commands.beforeShot = {} }
-        browser.host.commands.beforeShot = { try? await browser.run("f.style.left = '300px'") }
-        let answer = try await browser.command("screenshot")
-        XCTAssertEqual(answer.error?.code, .failed, answer.line)
-        XCTAssertEqual(answer.error?.message, "the page changed while the picture was taken: take it again", answer.line)
-        XCTAssertEqual(browser.files(), [])
+        browser.host.commands.beforeShot = { await Self.runOrFail(browser, "f.style.left = '300px'") }
+        try await assertRefused(browser, Self.changedText)
 
         // Still, it is taken again.
         browser.host.commands.beforeShot = {}
         let picture = try await shot(browser)
         XCTAssertFalse(picture.hasRed(in: CGRect(x: 300, y: 20, width: 206, height: 106)))
+    }
+
+    private static let changedText = "the page changed while the picture was taken: take it again"
+
+    /// A script of the test in the page from a seam, which cannot throw: its error fails the test.
+    private static func runOrFail(_ browser: BoundaryFixture, _ script: String, line: UInt = #line) async {
+        do { try await browser.run(script) } catch { XCTFail("the test's script failed: \(error)", line: line) }
+    }
+
+    /// The screenshot fails with `message` and leaves no file.
+    private func assertRefused(
+        _ browser: BoundaryFixture, _ message: String, code: BrowserWire.Code = .failed, line: UInt = #line
+    ) async throws {
+        let answer = try await browser.command("screenshot")
+        XCTAssertEqual(answer.error?.code, code, answer.line, line: line)
+        XCTAssertEqual(answer.error?.message, message, answer.line, line: line)
+        XCTAssertEqual(browser.files(), [], line: line)
+    }
+
+    /// A red foreign frame at 10, 20 of a plain page, loaded.
+    private func openWithForeignFrame(_ browser: BoundaryFixture, _ name: String = "c", more: String = "") async throws {
+        serveRed(browser, Self.captcha, name)
+        try await browser.open(html: #"<body style="margin:0">"# + Self.foreignFrame(name, left: 10, top: 20) + more, at: "/\(name)")
+        await waitForLoaded(browser, [Self.captcha + "/\(name)-loaded"])
+    }
+
+    /// A frame that moves away and back while the picture is taken leaves both reads
+    /// equal; the page's count of changes still tells.
+    func testScreenshotRefusedWhenAFrameMovesAndReturns() async throws {
+        let browser = try await fixture()
+        try await openWithForeignFrame(browser)
+        defer { browser.host.commands.beforeShot = {} }
+        browser.host.commands.beforeShot = {
+            await Self.runOrFail(browser, "f.style.left = '300px'; f.getBoundingClientRect(); f.style.left = '10px'")
+        }
+        try await assertRefused(browser, Self.changedText)
+
+        browser.host.commands.beforeShot = {}
+        let picture = try await shot(browser)
+        XCTAssertFalse(picture.hasRed(in: CGRect(x: 10, y: 20, width: 206, height: 106)))
+    }
+
+    /// A frame hidden in a closed root while the picture is taken, where the world cannot
+    /// see closed roots: the look after the picture refuses it.
+    func testScreenshotRefusedWhenAFrameIsHiddenDuringThePicture() async throws {
+        BrowserScripts.world = WKContentWorld.world(name: "agent-plain")
+        let browser = try await fixture()
+        serveRed(browser, Self.captcha, "late")
+        try await browser.open(html: #"""
+            <body style="margin:0"><div id=host></div><script>window.root = host.attachShadow({ mode: 'closed' })</script>
+            """#)
+        defer { browser.host.commands.beforeShot = {} }
+        browser.host.commands.beforeShot = {
+            await Self.runOrFail(browser, "root.innerHTML = '<iframe src=\"http://\(Self.captcha)/late\"></iframe>'")
+        }
+        try await assertRefused(browser, Self.hiddenText)
+    }
+
+    func testScreenshotRefusedWhenTheViewIsResized() async throws {
+        let browser = try await fixture()
+        try await openWithForeignFrame(browser)
+        defer { browser.host.commands.beforeShot = {} }
+        browser.host.commands.beforeShot = { browser.view.setFrameSize(NSSize(width: 1000, height: 700)) }
+        try await assertRefused(browser, Self.changedText)
+    }
+
+    func testScreenshotFailsWhenThePaintFails() async throws {
+        let browser = try await fixture()
+        try await openWithForeignFrame(browser)
+        defer { browser.host.commands.paint = { BrowserScreenshotMask.paint($0, frames: $1, viewport: $2) } }
+        browser.host.commands.paint = { _, _, _ in nil }
+        try await assertRefused(browser, "the page gave no picture")
+    }
+
+    /// A second read of the frames that gives no list, or none of rectangles, is a page
+    /// that changed; the first such read is a page that cannot be read.
+    func testScreenshotRefusedWhenAReadOfTheFramesIsBad() async throws {
+        let browser = try await fixture()
+        try await openWithForeignFrame(browser)
+        defer { browser.host.commands.frameReply = { $0 } }
+        let bad: [(String, Any?)] = [
+            ("no script", nil),
+            ("no list", ["frames": "none", "whole": false, "changes": "1"]),
+            ("no rectangle", ["frames": [[1, 2, 3]], "whole": false, "changes": "1"]),
+            ("not finite", ["frames": [[1, 2, 3, Double.infinity]], "whole": false, "changes": "1"])
+        ]
+        for (what, reply) in bad {
+            for (read, message) in [(2, Self.changedText), (1, "no page is open that can be read; call open first")] {
+                var reads = 0
+                browser.host.commands.frameReply = { found in
+                    reads += 1
+                    return reads == read ? reply : found
+                }
+                let answer = try await browser.command("screenshot")
+                XCTAssertEqual(answer.error?.code, .failed, "\(what), read \(read): \(answer.line)")
+                XCTAssertEqual(answer.error?.message, message, "\(what), read \(read)")
+                XCTAssertEqual(browser.files(), [], "\(what), read \(read)")
+            }
+        }
+    }
+
+    /// The browser stopped between the first read and the picture: the call ends as
+    /// closed, and no file is left.
+    func testScreenshotEndsWhenTheBrowserStopsMeanwhile() async throws {
+        let browser = try await fixture()
+        try await openWithForeignFrame(browser)
+        let (host, key) = (browser.host, browser.key)
+        defer { host.commands.beforeShot = {} }
+        host.commands.beforeShot = { await host.stopBrowser(key) }
+        try await assertRefused(browser, "the owner stopped the browser", code: .closed)
+    }
+
+    // MARK: - What paints outside a frame's box
+
+    /// A filter around a foreign frame paints its pixels beyond the frame's box: the
+    /// whole view is grey, in the main page and in a frame of the page's own site.
+    func testScreenshotPaintsAllGreyUnderAFilter() async throws {
+        let browser = try await fixture()
+        let view = CGRect(x: 0, y: 0, width: 1280, height: 800)
+        for (index, filter) in ["blur(8px)", "drop-shadow(40px 40px 0 red)"].enumerated() {
+            let name = "filter\(index)"
+            serveRed(browser, Self.captcha, name)
+            try await browser.open(html: #"<body style="margin:0"><div style="filter:\#(filter)">"#
+                + Self.foreignFrame(name, left: 10, top: 20) + "</div>", at: "/\(name)")
+            await waitForLoaded(browser, [Self.captcha + "/\(name)-loaded"])
+            let picture = try await shot(browser)
+            XCTAssertFalse(picture.hasRedTint(in: view), "\(filter): a red pixel")
+            XCTAssertTrue(picture.isGreyWhole(view), "\(filter): the view is not grey whole")
+        }
+
+        // In a page of the own site, inside a frame.
+        serveRed(browser, Self.captcha, "deep")
+        browser.proxy.serve("\(BoundaryFixture.allowed)/blurred", .html(#"""
+            <body style="margin:0"><div style="filter:blur(8px)">\#(Self.foreignFrame("deep", left: 30, top: 30))</div>
+            <script>fetch('/blurred-ready')</script>
+            """#))
+        try await browser.open(html: #"""
+            <body style="margin:0"><iframe style="position:absolute;left:50px;top:50px;\#(Self.ownFrame)" src="/blurred"></iframe>
+            """#, at: "/outer-blurred")
+        await waitForLoaded(browser, [Self.captcha + "/deep-loaded", "/blurred-ready"])
+        let picture = try await shot(browser)
+        XCTAssertFalse(picture.hasRedTint(in: view), "inner filter: a red pixel")
+        XCTAssertTrue(picture.isGreyWhole(view), "inner filter: the view is not grey whole")
+    }
+
+    /// A CSS zoom around a foreign frame, or on the frame itself: no red is left.
+    func testScreenshotPaintsAZoomedForeignFrame() async throws {
+        let browser = try await fixture()
+        let view = CGRect(x: 0, y: 0, width: 1280, height: 800)
+        let pages = [
+            ("container", #"<div style="zoom:2">"# + Self.foreignFrame("zoom0", left: 10, top: 20) + "</div>"),
+            ("frame", Self.foreignFrame("zoom1", left: 10, top: 20).replacingOccurrences(of: "style=\"", with: "style=\"zoom:2;"))
+        ]
+        for (index, (what, html)) in pages.enumerated() {
+            let name = "zoom\(index)"
+            serveRed(browser, Self.captcha, name)
+            try await browser.open(html: #"<body style="margin:0">"# + html, at: "/\(name)")
+            await waitForLoaded(browser, [Self.captcha + "/\(name)-loaded"])
+            let picture = try await shot(browser)
+            XCTAssertFalse(picture.hasRedTint(in: view), "zoom on the \(what): a red pixel")
+            let frame = CGRect(x: 20, y: 40, width: 412, height: 212)
+            XCTAssertTrue(picture.isGrey(at: picture.middle(of: frame)), "zoom on the \(what): \(picture.describe(picture.middle(of: frame)))")
+        }
+    }
+
+    // MARK: - Frames slotted into a shadow root
+
+    /// An own frame slotted into a shadow root, where a wrapper inside the shadow tree
+    /// draws it at half its size: no arithmetic, the outer frame is grey whole.
+    func testScreenshotPaintsASlottedScaledFrameWhole() async throws {
+        let browser = try await fixture()
+        for mode in ["open", "closed"] {
+            let name = "slot-\(mode)"
+            serveInner(browser, name)
+            try await browser.open(html: #"""
+                <body style="margin:0"><div id=host><iframe slot=s style="display:block;\#(Self.ownFrame)" src="/\#(name)"></iframe></div>
+                <script>
+                host.attachShadow({ mode: '\#(mode)' }).innerHTML =
+                  '<div style="position:absolute;left:50px;top:50px;transform:scale(.5);transform-origin:0 0"><slot name=s></slot></div>';
+                </script>
+                """#, at: "/outer-\(name)")
+            await waitForLoaded(browser, [Self.captcha + "/\(name)-loaded", "/\(name)-ready"])
+            let picture = try await shot(browser)
+            let outer = CGRect(x: 50, y: 50, width: 230, height: 180)
+            XCTAssertFalse(picture.hasRed(in: outer), "\(mode): a red pixel")
+            XCTAssertTrue(picture.isGreyWhole(outer), "\(mode): the outer frame is not grey whole")
+        }
     }
 
     // MARK: - The paint itself
@@ -324,6 +508,14 @@ private struct Picture {
     }
 
     func hasRed(in rect: CGRect) -> Bool { pixels(touching: rect).contains { isRedPixel($0.0, $0.1) } }
+
+    /// Any pixel tinted red, also one a blur left faint.
+    func hasRedTint(in rect: CGRect) -> Bool {
+        pixels(touching: rect).contains { x, y in
+            let (r, g, b) = rgb(x, y)
+            return r - max(g, b) > 40
+        }
+    }
 
     /// Every pixel wholly inside the rect is grey.
     func isGreyWhole(_ rect: CGRect) -> Bool {
