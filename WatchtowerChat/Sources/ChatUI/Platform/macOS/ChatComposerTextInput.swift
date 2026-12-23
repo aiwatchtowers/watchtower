@@ -29,6 +29,8 @@ struct ChatComposerTextInput: View {
     /// The field's chips (#2833): nil keeps the text view without them.
     var chips: ComposerChipWiring?
     let onSubmit: () -> Void
+    /// Hands the scroll view to the mic's strip; a view's own state, so it lives as long as the field.
+    @State var micStripLink = DictationMicStripLink()
 
     /// The placeholder sits over the text view's first glyph (its line padding plus a point).
     private static let placeholderLeading: CGFloat = 5
@@ -62,13 +64,32 @@ struct ChatComposerTextInput: View {
                 onSubmit: onSubmit
             )
             .chips(chips)
+            .micStrip(micStripLink)
             .frame(height: height)
         }
         // The room the app's dictation mic stands in (`PastingTextView.dictationMicRoom`), inside the field's
         // background: the text never reaches it.
         .padding(.trailing, DictationMicMetrics.room)
+        .overlay(alignment: .trailing) {
+            ComposerMicStrip(link: micStripLink).frame(width: DictationMicMetrics.room)
+        }
         .accessibilityIdentifier("chat.composer.field")
     }
+}
+
+/// The composer's scroll view, for the strip beside it.
+final class DictationMicStripLink {
+    weak var scroll: NSScrollView?
+}
+
+private struct ComposerMicStrip: NSViewRepresentable {
+    let link: DictationMicStripLink
+
+    func makeNSView(context: Context) -> DictationMicStrip {
+        DictationMicStrip { [link] in link.scroll }
+    }
+
+    func updateNSView(_ strip: DictationMicStrip, context: Context) {}
 }
 
 /// What the field hands the Mac text view for its chips (#2833 §4.5); the phone's view takes `ComposerFieldWiring`.
@@ -120,6 +141,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
     var pasteRequest: UUID?
     var onSubmit: () -> Void
     var chips: ComposerChipWiring?
+    var micStripLink: DictationMicStripLink?
 
     private let minHeight: CGFloat = 20
 
@@ -168,6 +190,12 @@ public struct ExpandingTextInput: NSViewRepresentable {
         return copy
     }
 
+    func micStrip(_ link: DictationMicStripLink) -> Self {
+        var copy = self
+        copy.micStripLink = link
+        return copy
+    }
+
     public func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
         let textView = PastingTextView(frame: .zero)
@@ -199,6 +227,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
         wireChips(textView, context: context)
 
         scrollView.documentView = textView
+        micStripLink?.scroll = scrollView
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
