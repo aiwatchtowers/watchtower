@@ -1,6 +1,7 @@
 import AppKit
 import ChatUI
 import SwiftUI
+import ViewInspector
 @testable import WatchtowerDesktop
 import XCTest
 
@@ -12,6 +13,11 @@ import XCTest
 final class DictationMicPanelTests: XCTestCase {
     private var turns: [@MainActor () -> Void] = []
     private var sends = 0
+    private var accepts = true
+    private var preference: Int?
+    private var settingsOpen = true
+    private var settingsOpened = 0
+    private var popovers: [FakePopover] = []
     private var controller: DictationMicController?
     private var presenter: DictationMicPresenter?
     private var windows: [NSWindow] = []
@@ -35,16 +41,24 @@ final class DictationMicPanelTests: XCTestCase {
             isAvailable: { true },
             send: { [weak self] in
                 self?.sends += 1
-                return true
+                return self?.accepts ?? false
             },
-            preference: { nil },
-            openSettings: {}
+            preference: { [weak self] in self?.preference },
+            openSettings: { [weak self] in
+                self?.settingsOpened += 1
+                return self?.settingsOpen ?? false
+            }
         )
         let schedule: (@escaping @MainActor () -> Void) -> Void = { [weak self] in self?.turns.append($0) }
         let controller = DictationMicController(dictation: dictation, defaults: defaults, schedule: schedule)
         displays = .init(all: [Self.display(x: 0)], haveSeparateSpaces: true)
         let presenter = DictationMicPresenter(
             controller: controller, displays: { [weak self] in self?.displays ?? .init(all: [], haveSeparateSpaces: true) },
+            makePopover: { [weak self] in
+                let popover = FakePopover()
+                self?.popovers.append(popover)
+                return popover
+            },
             schedule: schedule
         )
         presenter.start()
@@ -57,6 +71,7 @@ final class DictationMicPanelTests: XCTestCase {
         controller = nil
         presenter = nil
         turns = []
+        popovers = []
         windows.forEach { $0.close() }
         windows = []
         defaults.removePersistentDomain(forName: suite)
@@ -463,7 +478,217 @@ final class DictationMicPanelTests: XCTestCase {
         XCTAssertTrue(mic.acceptsFirstMouse(for: nil))
     }
 
+    // MARK: - Dictation is off
+
+    func testEveryClickSendsTheStartEvenWhenThePopoverShows() throws {
+        _ = try focusedField()
+        try click(mic())
+        XCTAssertEqual(sends, 1)
+        XCTAssertTrue(popovers.isEmpty, "macOS offers it by itself at the first click")
+        try click(mic())
+        XCTAssertEqual(sends, 2)
+        XCTAssertEqual(popovers.count, 1)
+        let popover = try XCTUnwrap(popovers.last)
+        XCTAssertTrue(popover.isShown)
+        XCTAssertTrue(popover.anchor === (try mic()))
+        XCTAssertEqual(popover.behavior, .transient)
+    }
+
+    /// The app cannot tell why macOS refused, and the way out is the same.
+    func testARefusedStartAlsoLeadsToThePopover() throws {
+        accepts = false
+        _ = try focusedField()
+        try click(mic())
+        try click(mic())
+        XCTAssertEqual(popovers.count, 1)
+    }
+
+    func testNoPopoverWhenDictationIsOnOrTextCame() throws {
+        preference = 1
+        let (_, field) = try focusedField()
+        try click(mic())
+        try click(mic())
+        XCTAssertTrue(popovers.isEmpty, "on: the text is on its way")
+        preference = 0
+        field.currentEditor()?.insertText("a")
+        runTurns()
+        try click(mic())
+        XCTAssertTrue(popovers.isEmpty, "text came")
+        try click(mic())
+        XCTAssertEqual(popovers.count, 1)
+    }
+
+    /// macOS showed its own window about dictation: the count starts anew.
+    func testTheAppGoingInactiveResetsTheCount() throws {
+        _ = try focusedField()
+        try click(mic())
+        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+        try click(mic())
+        XCTAssertTrue(popovers.isEmpty)
+        try click(mic())
+        XCTAssertEqual(popovers.count, 1)
+    }
+
+    func testTheMicStaysWhileItsOwnPopoverIsKey() throws {
+        let (window, field) = try fieldWithPopover()
+        let popover = try XCTUnwrap(popovers.last)
+        XCTAssertTrue(controller?.target?.anchor === field)
+        XCTAssertTrue(try panel().parent === window)
+        XCTAssertTrue(popover.isShown)
+
+        popover.close() // Esc, or a click elsewhere
+        XCTAssertEqual(window.madeKey, 1, "the keyboard is back in the field's window")
+        runTurns()
+        XCTAssertTrue(controller?.target?.anchor === field)
+        XCTAssertNotNil(field.currentEditor())
+        XCTAssertTrue(window.firstResponder === field.currentEditor())
+        XCTAssertNotNil(presenter?.host)
+    }
+
+    /// The start goes to the key window, so the popover has to go first.
+    func testAClickWhileThePopoverIsKeyStartsInTheField() throws {
+        let (window, field) = try fieldWithPopover()
+        let first = try XCTUnwrap(popovers.last)
+        XCTAssertEqual(sends, 2)
+        try click(mic())
+        XCTAssertEqual(sends, 3, "sent once")
+        XCTAssertEqual(window.madeKey, 1)
+        XCTAssertFalse(first.isShown)
+        XCTAssertTrue(controller?.target?.anchor === field)
+        XCTAssertEqual(popovers.map(\.isShown), [false, true], "still no text: the new one shows")
+    }
+
+    func testOnlyItsOwnPopoverKeepsTheMic() throws {
+        let (window, _) = try fieldWithPopover()
+        let popover = try XCTUnwrap(popovers.last)
+        let popoverWindow = try XCTUnwrap(NSClassFromString("_NSPopoverWindow") as? NSWindow.Type)
+        let field = NSTextField(frame: NSRect(x: 20, y: 20, width: 200, height: 22))
+        let foreign = makeWindow([field], type: popoverWindow)
+        XCTAssertEqual(try [XCTUnwrap(popover.window), foreign, window, panel()].map { controller?.ownsWindow($0) }, [true, false, false, false])
+
+        try resignKey(XCTUnwrap(popover.window))
+        focus(field, in: foreign)
+        XCTAssertTrue(controller?.target?.anchor === field)
+        XCTAssertFalse(popover.isShown)
+        XCTAssertEqual(window.madeKey, 0, "the keyboard stays where the user put it")
+        try click(mic())
+        XCTAssertEqual(popovers.count, 1, "a first click there")
+    }
+
+    /// The popover may close after it lost the keyboard and before the next window has it.
+    func testAPopoverThatLostTheKeyboardDoesNotTakeItBack() throws {
+        let (window, _) = try fieldWithPopover()
+        let popover = try XCTUnwrap(popovers.last)
+        try resignKey(XCTUnwrap(popover.window))
+        popover.close()
+        XCTAssertEqual(window.madeKey, 0)
+    }
+
+    func testClosingTheFieldsWindowClosesThePopover() throws {
+        let (window, _) = try fieldWithPopover()
+        weak let left = popovers.last
+        XCTAssertEqual(left?.isShown, true)
+        window.close()
+        XCTAssertEqual(popovers.last?.isShown, false)
+        XCTAssertEqual(window.madeKey, 0, "a closing window does not get the keyboard")
+        runTurns()
+        XCTAssertNil(presenter?.host)
+        XCTAssertNil(controller?.target)
+        autoreleasepool { popovers = [] }
+        XCTAssertNil(left)
+    }
+
+    func testAFieldThatGoesAwayClosesThePopover() throws {
+        let (window, field) = try fieldWithPopover()
+        field.removeFromSuperview()
+        runTurns()
+        XCTAssertEqual(popovers.last?.isShown, false)
+        XCTAssertEqual(window.madeKey, 1, "its window is still there")
+        XCTAssertNil(presenter?.host)
+        XCTAssertNil(controller?.target)
+    }
+
+    /// The popover would point at a mic that is not there.
+    func testAFieldThatScrollsOutClosesThePopover() throws {
+        let (window, field) = try fieldWithPopover()
+        field.setFrameOrigin(NSPoint(x: 20, y: -100))
+        runTurns()
+        XCTAssertNil(presenter?.host)
+        XCTAssertEqual(popovers.last?.isShown, false)
+        XCTAssertEqual(window.madeKey, 1)
+    }
+
+    func testAnotherTargetClosesThePopoverAndResetsTheCount() throws {
+        let (window, field) = try fieldWithPopover()
+        let other = NSTextField(frame: NSRect(x: 20, y: 60, width: 200, height: 22))
+        window.contentView?.addSubview(other)
+        window.makeFirstResponder(other)
+        runTurns()
+        XCTAssertTrue(controller?.target?.anchor === other)
+        XCTAssertEqual(popovers.last?.isShown, false)
+        XCTAssertNotNil(presenter?.host)
+        try click(mic())
+        XCTAssertEqual(popovers.count, 1, "a first click in this field")
+        window.makeFirstResponder(field)
+        runTurns()
+        try click(mic())
+        XCTAssertEqual(popovers.count, 1, "and a first one again in the old field")
+        try click(mic())
+        XCTAssertEqual(popovers.count, 2)
+    }
+
+    func testADroppedPresenterTakesThePopoverAlong() throws {
+        _ = try fieldWithPopover()
+        autoreleasepool { presenter = nil }
+        XCTAssertEqual(popovers.last?.isShown, false)
+    }
+
+    func testThePopoverButtonOpensSettings() throws {
+        let (window, _) = try fieldWithPopover()
+        let popover = try XCTUnwrap(popovers.last)
+        let view = try XCTUnwrap(popover.contentViewController as? NSHostingController<TurnOnDictationView>).rootView
+        XCTAssertNoThrow(try view.inspect().find(text: "Turn on Dictation"))
+        XCTAssertNoThrow(try view.inspect().find(text: "macOS dictation is off. Turn it on in System Settings → Keyboard."))
+        settingsOpen = false
+        try view.inspect().find(button: "Open Settings").tap()
+        XCTAssertEqual(settingsOpened, 1)
+        XCTAssertTrue(popover.isShown, "nothing opened: the text still says where to go")
+        settingsOpen = true
+        try view.inspect().find(button: "Open Settings").tap()
+        XCTAssertEqual(settingsOpened, 2)
+        XCTAssertFalse(popover.isShown)
+        XCTAssertEqual(window.madeKey, 1)
+        XCTAssertEqual(sends, 2)
+    }
+
+    func testRightClickOffersDictationSettings() throws {
+        let (window, _) = try focusedField()
+        let editor = window.firstResponder
+        let event = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        ))
+        let menu = try XCTUnwrap(mic().menu(for: event))
+        XCTAssertEqual(menu.items.map(\.title), ["Open Dictation Settings…"])
+        menu.performActionForItem(at: 0)
+        XCTAssertEqual(settingsOpened, 1)
+        XCTAssertEqual(sends, 0)
+        XCTAssertTrue(popovers.isEmpty)
+        XCTAssertTrue(window.firstResponder === editor)
+    }
+
     // MARK: - Helpers
+
+    /// Two clicks brought no text: the popover shows and is the key window.
+    private func fieldWithPopover() throws -> (KeyWindow, NSTextField) {
+        let field = NSTextField(frame: NSRect(x: 20, y: 20, width: 200, height: 22))
+        let window = try XCTUnwrap(makeWindow([field], type: KeyWindow.self) as? KeyWindow)
+        focus(field, in: window)
+        try click(mic())
+        try click(mic())
+        XCTAssertEqual(popovers.map(\.isShown), [true])
+        return (window, field)
+    }
 
     private static func display(x: CGFloat) -> DictationMicDisplays.Display {
         .init(frame: CGRect(x: x, y: 0, width: 1440, height: 900), usable: CGRect(x: x, y: 0, width: 1440, height: 870))
@@ -592,6 +817,43 @@ private final class SpaceWindow: NSWindow {
     override var styleMask: NSWindow.StyleMask {
         get { isFullScreen ? super.styleMask.union(.fullScreen) : super.styleMask }
         set { super.styleMask = newValue }
+    }
+}
+
+/// A window that is not on screen never becomes key: this one says it did.
+private final class KeyWindow: NSWindow {
+    private(set) var madeKey = 0
+    override func makeKey() {
+        madeKey += 1
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: self)
+    }
+}
+
+/// AppKit shows no popover over a window that is not on screen. This one has
+/// a popover's window with the real content, never on screen, and takes and
+/// gives up the keyboard as AppKit's does.
+private final class FakePopover: NSPopover {
+    private(set) var window: NSWindow?
+    private(set) weak var anchor: NSView?
+    override var isShown: Bool { window != nil }
+
+    override func show(relativeTo positioningRect: NSRect, of positioningView: NSView, preferredEdge: NSRectEdge) {
+        guard let type = NSClassFromString("_NSPopoverWindow") as? NSWindow.Type else { return }
+        let window = type.init(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = contentViewController?.view
+        self.window = window
+        anchor = positioningView
+        let host = positioningView.window
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: host?.parent ?? host)
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+    }
+
+    override func close() {
+        guard let window else { return }
+        delegate?.popoverWillClose?(Notification(name: NSPopover.willCloseNotification, object: self))
+        self.window = nil
+        window.close()
     }
 }
 
