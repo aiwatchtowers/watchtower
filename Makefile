@@ -86,11 +86,13 @@ app-swap:
 app-install:
 	INSTALL_DIR="$(INSTALL_DIR)" ./scripts/app-install.sh
 
+# 20m, as in coverage-gate.sh: watchtower/cmd runs its tests one by one, ~9.5 min
+# alone, and Go stops a package at 10.
 test:
-	$(LOW_PRIO) go test ./...
+	$(LOW_PRIO) go test ./... -timeout 20m
 
 test-verbose:
-	$(LOW_PRIO) go test ./... -v
+	$(LOW_PRIO) go test ./... -v -timeout 20m
 
 # The code index over the full grammar set (-tags codegrammars, the release
 # build's). Plain `make test` and the inner loop stay untagged: they compile
