@@ -77,6 +77,9 @@ type Options struct {
 type Tower struct {
 	db   *db.DB
 	opts Options
+	// beforeBegin, a test seam, runs in runOnce between the lease
+	// pre-check and the begin transaction.
+	beforeBegin func()
 }
 
 // New returns a Tower over d.

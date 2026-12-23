@@ -18,14 +18,35 @@ func holderFixture(t *testing.T) (*fixture, *bool) {
 		o.Holder = func() bool { return held }
 		g := r.cmds["test.guarded"]
 		g.Spec.Replicated = true
+		g.Spec.PressKeyFor = testPressKey
 		g.Name = "test.replicated"
 		r.cmds["test.replicated"] = g
 		once := r.cmds["test.once"]
 		once.Spec.Replicated = true
+		once.Spec.PressKeyFor = testPressKey
 		once.Name = "test.rep_once"
 		r.cmds["test.rep_once"] = once
 	})
 	return f, &held
+}
+
+// testPressKey is the replicated test commands' Spec.PressKeyFor: the
+// target and verb of testParams.
+func testPressKey(params json.RawMessage) (target, verb string, err error) {
+	var p testParams
+	if err := json.Unmarshal(params, &p); err != nil {
+		return "", "", err
+	}
+	return p.Target, p.Verb, nil
+}
+
+// pressFrom calls command from transport as the phone's press pressID
+// delivered under requestID, on target "x" with verb "done".
+func (f *fixture) pressFrom(transport, command, requestID, pressID, note string) api.Response {
+	f.t.Helper()
+	p := write(requestID, note)
+	p.PressID, p.Target, p.Verb = pressID, "x", "done"
+	return f.callFrom(transport, command, p)
 }
 
 func (f *fixture) callFrom(transport, command string, params any) api.Response {
