@@ -95,7 +95,12 @@ final class DictationMicController {
     func startInTarget() -> Bool {
         guard let target, let keyWindow, target.view.window === keyWindow, isFocused(target) else { return false }
         let length = target.length()
-        guard dictation.start() else { return false }
+        // Before the action: macOS may take the focus while it runs.
+        if dictation.preference() != 1 { NotificationCenter.default.post(name: .dictationMayTakeFocus, object: nil) }
+        guard dictation.start() else {
+            NotificationCenter.default.post(name: .dictationLeavesFocus, object: nil)
+            return false
+        }
         watchGrowth(of: target, from: length)
         return true
     }
@@ -207,6 +212,7 @@ final class DictationMicController {
     private func startedFieldChanged() {
         guard let startedField, isFocused(startedField.target),
               startedField.target.length() > startedField.length else { return }
+        NotificationCenter.default.post(name: .dictationLeavesFocus, object: nil)
         defaults.set(true, forKey: LearnInputs.dictationUsedKey)
         endWatch()
     }

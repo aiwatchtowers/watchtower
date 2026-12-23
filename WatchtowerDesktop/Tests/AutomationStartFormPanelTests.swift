@@ -204,7 +204,7 @@ final class AutomationStartFormPanelTests: XCTestCase {
     func testOpeningDictationSettingsKeepsTheForm() async throws {
         let ordered = Ordered()
         var key: NSWindow?
-        let keyLoss = KeyLossRule(keyWindow: { key }, takeKey: { key = $0 }, schedule: { $0() })
+        let keyLoss = KeyLossRule(keyWindow: { key }, isAppActive: { true }, takeKey: { key = $0 }, schedule: { $0() })
         let presenter = AutomationStartFormPanel(orderIn: ordered.record, keyLoss: keyLoss)
         let form = model()
         let (panel, task) = await presentForm(presenter, form, ordered: ordered)
@@ -213,7 +213,7 @@ final class AutomationStartFormPanelTests: XCTestCase {
         let other = NSWindow()
         other.isReleasedWhenClosed = false
 
-        NotificationCenter.default.post(name: .dictationSettingsOpened, object: nil)
+        NotificationCenter.default.post(name: .dictationMayTakeFocus, object: nil)
         panel.delegate?.windowDidResignKey?(resigned)
         XCTAssertTrue(presenter.isOpen)
         key = other
@@ -234,9 +234,9 @@ final class AutomationStartFormPanelTests: XCTestCase {
     func testDictationSettingsCountOnlyForTheOpenForm() async throws {
         let ordered = Ordered()
         var taken = 0
-        let keyLoss = KeyLossRule(keyWindow: { nil }, takeKey: { _ in taken += 1 }, schedule: { $0() })
+        let keyLoss = KeyLossRule(keyWindow: { nil }, isAppActive: { true }, takeKey: { _ in taken += 1 }, schedule: { $0() })
         let presenter = AutomationStartFormPanel(orderIn: ordered.record, keyLoss: keyLoss)
-        NotificationCenter.default.post(name: .dictationSettingsOpened, object: nil)
+        NotificationCenter.default.post(name: .dictationMayTakeFocus, object: nil)
         let (panel, task) = await presentForm(presenter, model(), ordered: ordered)
         panel.delegate?.windowDidResignKey?(Notification(name: NSWindow.didResignKeyNotification, object: panel))
         XCTAssertFalse(presenter.isOpen)
@@ -244,7 +244,7 @@ final class AutomationStartFormPanelTests: XCTestCase {
         await task.value
 
         let (next, nextTask) = await presentForm(presenter, model(), ordered: ordered)
-        NotificationCenter.default.post(name: .dictationSettingsOpened, object: nil)
+        NotificationCenter.default.post(name: .dictationMayTakeFocus, object: nil)
         next.delegate?.windowDidResignKey?(Notification(name: NSWindow.didResignKeyNotification, object: next))
         XCTAssertTrue(presenter.isOpen)
         presenter.dismiss()

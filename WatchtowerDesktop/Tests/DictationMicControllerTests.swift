@@ -11,6 +11,9 @@ final class DictationMicControllerTests: XCTestCase {
     private var turns: [@MainActor () -> Void] = []
     private var sends = 0
     private var accepts = true
+    private var preference: Int?
+    /// What macOS does while it takes the start.
+    private var whileSending: @MainActor () -> Void = {}
     private var controllers: [DictationMicController] = []
     private var windows: [NSWindow] = []
     private var defaults = UserDefaults.standard
@@ -225,6 +228,72 @@ final class DictationMicControllerTests: XCTestCase {
         XCTAssertEqual(sends, 0)
     }
 
+    // MARK: - A panel that closes when it loses the keyboard
+
+    /// macOS answers with a window of its own, and the app goes inactive: at
+    /// once, or after the action.
+    func testAStartWhileDictationIsNotKnownToBeOnKeepsThePanel() {
+        for value in [0, nil] as [Int?] {
+            for isAtOnce in [true, false] {
+                preference = value
+                let panel = PanelInFocus()
+                let (controller, _, _, _) = focusedController()
+                whileSending = isAtOnce ? { panel.lose(to: nil) } : {}
+                XCTAssertTrue(controller.startInTarget())
+                if !isAtOnce { panel.lose(to: nil) }
+                XCTAssertEqual(panel.closed, 0, "\(String(describing: value)), at once: \(isAtOnce)")
+                panel.key = NSWindow()
+                NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+                XCTAssertTrue(panel.key === panel.window)
+                panel.lose(to: nil)
+                XCTAssertEqual(panel.closed, 1, "that loss was the person's")
+                whileSending = {}
+                controller.stop()
+            }
+        }
+    }
+
+    func testAnOrdinaryLossClosesThePanel() throws {
+        func closes(after start: (DictationMicController) throws -> Void) rethrows -> Bool {
+            let panel = PanelInFocus()
+            let (controller, _, _, _) = focusedController()
+            defer { controller.stop() }
+            try start(controller)
+            panel.lose(to: nil)
+            return panel.closed == 1
+        }
+        preference = 1
+        XCTAssertTrue(closes { $0.startInTarget() }, "dictation is on: macOS shows no window")
+        preference = 0
+        accepts = false
+        XCTAssertTrue(closes { $0.startInTarget() }, "a refused start")
+        accepts = true
+        XCTAssertTrue(try closes {
+            $0.startInTarget()
+            try type("hello", in: $0)
+        }, "text came, so dictation runs")
+    }
+
+    @MainActor
+    private final class PanelInFocus {
+        let window = NSPanel()
+        var key: NSWindow?
+        var closed = 0
+        private lazy var rule = KeyLossRule(
+            keyWindow: { [weak self] in self?.key }, isAppActive: { true }, takeKey: { [weak self] in self?.key = $0 }, schedule: { $0() }
+        )
+
+        init() {
+            window.isReleasedWhenClosed = false
+            _ = rule
+        }
+
+        func lose(to other: NSWindow?) {
+            key = other
+            rule.panelLostKey(window) { [weak self] _ in self?.closed += 1 }
+        }
+    }
+
     // MARK: - Learn
 
     func testGrowthAfterAnAcceptedStartSetsLearn() throws {
@@ -287,9 +356,10 @@ final class DictationMicControllerTests: XCTestCase {
             send: { [weak self] in
                 guard let self else { return false }
                 sends += 1
+                whileSending()
                 return accepts
             },
-            preference: { nil },
+            preference: { [weak self] in self?.preference },
             openSettings: { true }
         )
         let controller = DictationMicController(dictation: dictation, defaults: defaults) { [weak self] work in

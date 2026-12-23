@@ -137,6 +137,7 @@ final class AutomationStartFormPanel: StartFormPresenting {
                 standardWindowButton(button)?.isHidden = true
             }
             isMovableByWindowBackground = true
+            isFloatingPanel = true // `KeyLossRule` asks for this, not the level
             level = .floating
             collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             hidesOnDeactivate = false
