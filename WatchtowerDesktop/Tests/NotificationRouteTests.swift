@@ -407,7 +407,8 @@ final class NotificationRouteTests: XCTestCase {
             await NotificationDelegate.route(
                 actionID: UNNotificationDefaultActionIdentifier,
                 userInfo: NotificationService.sessionAgentUserInfo(
-                    .init(sessionID: 12, workbenchID: 3, title: "Release work is waiting for you", body: "acme")
+                    .init(sessionID: 12, workbenchID: 3, title: "Release work is waiting for you", body: "acme",
+                          kind: .agentSessionStopped)
                 ),
                 appState: appState,
                 forwarded: forwarded
@@ -421,7 +422,7 @@ final class NotificationRouteTests: XCTestCase {
         let json = try XCTUnwrap(NotificationForwarding.encode(
             actionID: UNNotificationDefaultActionIdentifier,
             userInfo: NotificationService.sessionAgentUserInfo(
-                .init(sessionID: 12, workbenchID: 3, title: "t", body: "b")
+                .init(sessionID: 12, workbenchID: 3, title: "t", body: "b", kind: .agentSessionStopped)
             )
         ))
         let info = try XCTUnwrap(NotificationForwarding.decode(json)).userInfo

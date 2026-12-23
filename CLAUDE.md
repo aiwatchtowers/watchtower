@@ -97,6 +97,7 @@ Per-feature notes — architecture, contracts, dual paths, v1 limits — live in
 - Owner identity — `owner-identity.md`
 - Tower interface — `tower-interface.md`
 - Inbox core — `inbox-core.md`
+- Notifications module — `notifications.md`
 - Chats with workbench parity (tools, built-ins behind a card, own folder under a file sandbox) — `chat-workbench-parity.md`
 - Session decisions journal — `session-decisions.md`
 - Agent bus — directory, channels, claims and wakes between a workbench's sessions — `agent-bus.md`

@@ -32,7 +32,7 @@ final class SessionAgentNoticePolicyTests: XCTestCase {
         XCTAssertEqual(policy.update(statusMap(agentStatus(1, .live(.working), at: "t1")), canPost: true), [])
         let first = policy.update(statusMap(agentStatus(1, .live(.stopped), at: "t2")), canPost: true)
         XCTAssertEqual(first, [.post(.init(sessionID: 1, workbenchID: 7, title: "Release work is idle",
-                                           body: "acme"))])
+                                           body: "acme", kind: .agentSessionStopped))])
         XCTAssertEqual(first.first.flatMap { postedNotices([$0]).first?.identifier }, "workbench-session-1")
         for _ in 0..<3 {
             XCTAssertEqual(policy.update(statusMap(agentStatus(1, .live(.stopped), at: "t2")), canPost: true), [],
@@ -208,7 +208,7 @@ final class SessionAgentNoticePolicyTests: XCTestCase {
         var policy = SessionAgentNoticePolicy()
         let failed = policy.update(statusMap(agentStatus(1, .live(.failed, error: "rate_limit"), at: "t1")), canPost: true)
         XCTAssertEqual(postedNotices(failed), [.init(sessionID: 1, workbenchID: 7, title: "Release work hit an error",
-                                                     body: "Error: rate limit")])
+                                                     body: "Error: rate limit", kind: .agentSessionFailed)])
         _ = policy.update(statusMap(agentStatus(1, .live(.working), at: "t2")), canPost: true)
         let finished = policy.update(statusMap(agentStatus(
             1, .live(.finished), at: "t3", summary: "  Shipped the parser.\nTests pass."

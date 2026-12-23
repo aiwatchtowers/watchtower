@@ -111,8 +111,6 @@ struct TranscriptionConfig: Equatable {
     /// clusters, queue the rest for labeling, self-train). Off = clusters
     /// keep "Speaker N" and nothing is queued or learned.
     var voiceRecognition: Bool = true
-    /// Notify when a saved recording queued voices to label.
-    var voiceNotifications: Bool = true
     /// Explicit engine model for factories that honor it — stamped by the
     /// dictation lane from its resolved `dictation.model` choice and consumed
     /// by `DictationCenter.dictationEngineFactory`. nil (the default, and
@@ -184,7 +182,6 @@ extension TranscriptionConfig {
             ("transcription.liveTranscription", \.liveTranscription),
             ("transcription.diarization", \.diarization),
             ("transcription.voiceRecognition", \.voiceRecognition),
-            ("transcription.voiceNotifications", \.voiceNotifications),
             ("transcription.speechGate", \.speechGate),
             (Self.privateByDefaultKey, \.privateByDefault)
         ]

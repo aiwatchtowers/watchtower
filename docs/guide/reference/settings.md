@@ -30,25 +30,13 @@ This tab only has **Open Connections**: your accounts live in the **Connections*
 - **Quick Connections** — outside tool servers the assistant may read from; write tools never reach the chat. See [Quick Connections](../features/quick-connections.md).
 
 ## Features
-<!-- learn
-id: settings-pause-notifications
-title: Pause every notification
-text: Turn on **Pause notifications** in **Settings → Features** to silence every notice until you turn it off.
-area: setup
-level: next
-kind: tip
-since: 0.24.0
--->
+<!-- learn: none -->
 
 - The list turns each feature on or off, asking first if others depend on the one turned off. **Keep ML engines in memory** keeps the speech models loaded. **Save** restarts the background sync once. See [Features on and off](../concepts/features-on-and-off.md).
 - **Briefing, Day Plan, Tracks, Ideas and Reaction commands** have no switch here: "These now live in Automations → Built in", and **Open Automations** leads there. See [Built-in automations](../features/automations-built-in.md).
 - Tuning sections appear only while their feature is on:
   - **Digest**: **Min Messages**.
-- Notifications:
-  - One **Notifications** section holds every switch: **Pause notifications**, **Decision notifications**, **Briefing notifications**, **Workbench notifications**, **Claude plan limits**, **Notify about unknown voices** and **Meeting reminders** with **Remind before meeting** (0–60 minutes; 0 is **Off**).
-  - **Pause notifications** (off by default) silences every notice, including the "still recording" alert, which no other switch affects. When you turn it off, new decisions and briefings, plan-limit warnings and reminders for meetings still ahead are sent; an update is announced on a later check; the rest are dropped.
-  - **Send Test Notification** works even while paused.
-  - Alerts on your iPhone are set on the phone, under **Apps → Settings → Notifications** → **When work stops**. See [Watchtower on iPhone](../features/iphone.md).
+- **Notifications** — one row, "Notifications moved to the sidebar", with **Open**: every notification setting is now in **Notifications** in the sidebar (TOOLS). See [Notifications](../features/notifications.md).
 
 ## Meetings
 

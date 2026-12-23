@@ -598,6 +598,12 @@ struct MainNavigationView: View {
             UsageView()
         case .mcpServer:
             MCPServerView()
+        case .notifications:
+            NotificationsView(
+                vm: appState.notificationsViewModel,
+                idleCaption: AgentSessionCaps.idleNoticeCaption(),
+                hooks: appState.notificationsScreenHooks
+            )
         }
     }
 }

@@ -22,9 +22,15 @@ func TestAOHTriggersSurviveAutomationRunsRebuild(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "wt.db")
 			d, err := db.Open(path)
 			require.NoError(t, err)
-			// Back to a file before 00250 and 00251.
+			// Back to a file before 00250 and 00251, so also before the
+			// notifications migrations above them (00252, 00253): goose
+			// refuses to apply versions below the file's current one.
 			_, err = d.Exec(`ALTER TABLE automations DROP COLUMN inputs_json`)
 			require.NoError(t, err)
+			for _, tbl := range []string{"notification_events", "notification_settings", "notification_routes"} {
+				_, err = d.Exec(`DROP TABLE ` + tbl)
+				require.NoError(t, err)
+			}
 			_, err = d.Exec(`DELETE FROM goose_db_version WHERE version_id >= 250`)
 			require.NoError(t, err)
 			_, err = InstallTriggers(ctx, d.DB, role)

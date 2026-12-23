@@ -8,7 +8,9 @@ import WatchtowerCore
 /// (which has no app-bundle context under `swift test` and crashes if invoked
 /// there). Same shape as `TargetExtractNotifying`.
 protocol MeetingTranscriptNotifying {
-    func sendTranscriptReadyNotification(title: String)
+    /// One notice per saved transcript (`transcriptID`), so two recordings
+    /// with one title are two notices.
+    func sendTranscriptReadyNotification(title: String, transcriptID: Int64)
     func sendTranscriptFailedNotification(reason: String)
     func sendVoicesToLabelNotification(title: String, count: Int, transcriptID: Int64)
     /// The live capture has had no call audio for `CallAudioWatch.minGapSec`
@@ -645,7 +647,8 @@ final class MeetingRecorderCenter {
 
     // MARK: - Warm engine policy
 
-    /// Preload toggle, absent = true (the `remindersEnabledKey` convention).
+    /// Preload toggle, absent = true (the convention the removed
+    /// `remindersEnabledKey` used; the reminders are a notification route now).
     private var preloadEnabled: Bool {
         defaults.object(forKey: Self.preloadBeforeMeetingsKey) == nil
             || defaults.bool(forKey: Self.preloadBeforeMeetingsKey)
@@ -1783,7 +1786,7 @@ final class MeetingRecorderCenter {
                                 isPrivate: self.job(jobID)?.isPrivate ?? job.isPrivate)
         await save(jobID: jobID, text: rendered.text, utterances: rendered.utterances,
                    speakers: rendered.speakers, durationSec: durationSec, langStats: output.langStats,
-                   registry: rendered.registry, voiceNotifications: config.voiceNotifications)
+                   registry: rendered.registry)
     }
 
     /// Save step: the only place the `watchtower` CLI is needed. Resolves the
@@ -1798,8 +1801,7 @@ final class MeetingRecorderCenter {
                       speakers: [SpeakerEmbedding]?,
                       durationSec: Int,
                       langStats: [String: Int],
-                      registry: VoiceIdentificationOutcome? = nil,
-                      voiceNotifications: Bool = true) async {
+                      registry: VoiceIdentificationOutcome? = nil) async {
         guard let job = self.job(jobID) else { return }
         updateJob(jobID) { $0.phase = .summarizing }
         guard let runner = runnerResolver() else {
@@ -1837,32 +1839,29 @@ final class MeetingRecorderCenter {
             let title = job.title ?? "Recording"
             // Recap/roles failures are non-fatal — the transcript row is saved;
             // flag them in the notification rather than reporting a failure.
+            let readyTitle: String
             if result.recapNotGeneratedPrivate {
                 // MEETPRIV-01: the CLI says nothing was generated, on purpose.
                 // A roles failure still shows: it is not about privacy.
                 let roles = rolesError != nil ? ", without speaker labels" : ""
-                notifier.sendTranscriptReadyNotification(title: "\(title) — saved as private, no recap\(roles)")
+                readyTitle = "\(title) — saved as private, no recap\(roles)"
             } else if !result.recapOK {
-                if result.recapSkipped {
-                    notifier.sendTranscriptReadyNotification(
-                        title: "\(title) — transcript saved (too short for recap)")
-                } else {
-                    notifier.sendTranscriptReadyNotification(
-                        title: "\(title) — transcript saved, recap needs retry")
-                }
+                readyTitle = result.recapSkipped
+                    ? "\(title) — transcript saved (too short for recap)"
+                    : "\(title) — transcript saved, recap needs retry"
             } else if result.chapters == .failed {
                 // Auto-chapters failed after save (envelope-only signal, like
                 // the recap sibling) — retry via the in-UI "Generate
                 // chapters" button.
-                notifier.sendTranscriptReadyNotification(title: "\(title) — transcript saved, chapters need retry")
+                readyTitle = "\(title) — transcript saved, chapters need retry"
             } else if rolesError != nil {
-                notifier.sendTranscriptReadyNotification(title: "\(title) — saved without speaker labels")
+                readyTitle = "\(title) — saved without speaker labels"
             } else {
-                notifier.sendTranscriptReadyNotification(title: title)
+                readyTitle = title
             }
+            notifier.sendTranscriptReadyNotification(title: readyTitle, transcriptID: result.transcriptID)
             jobFinished(job.audioURL, result.transcriptID)
-            await persistRegistry(registry, transcriptID: result.transcriptID, title: title,
-                                  notify: voiceNotifications)
+            await persistRegistry(registry, transcriptID: result.transcriptID, title: title)
         } catch {
             failJob(jobID, error.localizedDescription)
         }
@@ -1874,12 +1873,12 @@ final class MeetingRecorderCenter {
     private func persistRegistry(
         _ outcome: VoiceIdentificationOutcome?,
         transcriptID: Int64,
-        title: String,
-        notify: Bool
+        title: String
     ) async {
         guard let outcome, !outcome.isEmpty, let registryWriter else { return }
         let queued = await registryWriter(transcriptID, outcome)
-        if queued > 0 && notify {
+        // The routes decide on `meeting.voices_to_label` in the service.
+        if queued > 0 {
             notifier.sendVoicesToLabelNotification(title: title, count: queued, transcriptID: transcriptID)
         }
     }
