@@ -222,12 +222,27 @@ final class BrowserCommandGuardTests: XCTestCase {
         // Only a look sent once the page waits for the network: it runs after the timer that
         // waits, so the redirect is due by then. One the page ran before that timer may answer
         // before the redirect is known, and rightly: the redirect was not due when it ran.
-        // Such a look ends at its own time limit, and the next one counts.
-        var looks = 0
+        // Such a look, still out when the page waits, is ended by its time limit, which the
+        // test's clock passes at once; the next one counts.
+        let proxy = browser.proxy, time = BrowserTestTime(), looks = Looks()
+        browser.host.commands.use(time)
         browser.host.commands.quiet = .zero
-        browser.host.commands.probing = { if browser.proxy.contacted("/hold") { looks += 1 } }
-        let call = Task { try await browser.command("open", ["url": "http://allowed.example.com/away"]) }
-        await eventually("a look goes to the page that waits") { looks > 0 }
+        browser.host.commands.probing = { [proxy, looks] in if proxy.contacted("/hold") { looks.counted += 1 } }
+        let call = Task { [looks] in
+            defer { looks.isOver = true }
+            return try await browser.command("open", ["url": "http://allowed.example.com/away"])
+        }
+        await eventually("a look goes to the page that waits") {
+            if looks.counted == 0, !looks.isOver, !looks.isPassed, proxy.contacted("/hold") {
+                looks.isPassed = true
+                time.jump(by: .seconds(2))
+            }
+            return looks.counted > 0 || looks.isOver
+        }
+        guard looks.counted > 0 else {
+            proxy.release()
+            return XCTFail("open ended before a look went to the page that waits: \((try? await call.value)?.line ?? "")")
+        }
         browser.instance.wheel.takeOver()
         browser.proxy.release()
         let answer = try await call.value
@@ -1095,4 +1110,13 @@ private enum InputRecorder {
         for (method, implementation) in before { method_setImplementation(method, implementation) }
         (before, seen) = ([], [])
     }
+}
+
+/// The looks whether the page is at rest that count, and whether the command is over.
+@MainActor
+private final class Looks {
+    var counted = 0
+    var isOver = false
+    /// The clock went past the time limit of a look that does not count.
+    var isPassed = false
 }
