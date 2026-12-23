@@ -153,16 +153,30 @@ func (t *Tower) runGuarded(ctx context.Context, resp api.Response, c *Ctx,
 		// Nothing committed: a resend may succeed.
 		return t.fail(resp, c.command, err)
 	}
-	// The handler never called Write: record done after it.
+	// The handler never called Write (it wrote on its own handle, or
+	// nothing): record done after it, and the press done with it, so a
+	// later delivery of the press on either host answers this result.
 	b, err := json.Marshal(out)
 	if err != nil {
 		return t.fail(resp, c.command, fmt.Errorf("marshal the response: %w", err))
 	}
 	err = t.ledgerTx(ctx, func(tx *sql.Tx) error {
-		return db.FinishTowerRequestTx(tx, c.requestID, c.command, string(b), c.Now())
+		if err := db.FinishTowerRequestTx(tx, c.requestID, c.command, string(b), c.Now()); err != nil {
+			return err
+		}
+		if c.press == nil {
+			return nil
+		}
+		if err := c.pressCheckTx(tx); err != nil {
+			return err
+		}
+		return db.RecordDonePressTx(tx, *c.press, c.requestID, string(b), c.Now())
 	})
 	if errors.Is(err, db.ErrTowerRequestExists) {
 		return t.storedResult(ctx, resp, c)
+	}
+	if r, answered := t.pressSettled(resp, c, err); answered {
+		return r
 	}
 	if err != nil {
 		return t.fail(resp, c.command, err)
@@ -184,11 +198,19 @@ func (t *Tower) runOnce(ctx context.Context, resp api.Response, c *Ctx,
 		if err := db.BeginTowerRequestTx(tx, c.requestID, c.command, c.Now()); err != nil {
 			return err
 		}
-		if c.press != nil {
-			return db.BeginPressTx(tx, *c.press, c.requestID, c.Now())
+		if c.press == nil {
+			return nil
 		}
-		return nil
+		// The press again under the write lock: a row of it (the peer's,
+		// applied during a hand-back) may have landed since the lookup.
+		if err := c.pressCheckTx(tx); err != nil {
+			return err
+		}
+		return db.BeginPressTx(tx, *c.press, c.requestID, c.Now())
 	})
+	if r, answered := t.pressSettled(resp, c, err); answered {
+		return r
+	}
 	var r *RefusalError
 	if errors.As(err, &r) {
 		return refused(resp, r.Code, r.Sentence)
@@ -334,6 +356,12 @@ func (c *Ctx) Write(ctx context.Context, fn func(tx *sql.Tx) (any, error)) (any,
 	if rerr := c.holderCheck(); rerr != nil {
 		return nil, rerr
 	}
+	if c.guarded && c.press != nil {
+		// The press again under the write lock, before fn writes anything.
+		if err := c.pressCheckTx(tx); err != nil {
+			return nil, err
+		}
+	}
 	res, err := fn(tx)
 	if err != nil {
 		return nil, err
@@ -391,16 +419,8 @@ func (c *Ctx) pressConflict(ctx context.Context, tx *sql.Tx, err error) error {
 	if rerr != nil {
 		return rerr
 	}
-	switch found, result := findPress(recs, *c.press); found {
-	case pressDone:
-		c.stored = json.RawMessage(result)
-		return errAlreadyDone
-	case pressBegun:
-		c.pressBegun = true
-		return errPressBegun
-	case pressOther:
-		return Refuse(api.CodeUnsupported, otherActionSentence)
-	default:
-		return fmt.Errorf("tower: the row of press %q that %s conflicted with is gone", c.press.PressID, c.command)
+	if verr := c.pressVerdict(recs); verr != nil {
+		return verr
 	}
+	return fmt.Errorf("tower: the row of press %q that %s conflicted with is gone", c.press.PressID, c.command)
 }

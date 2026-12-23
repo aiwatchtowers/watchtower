@@ -14,7 +14,8 @@ import (
 func holderFixture(t *testing.T) (*fixture, *bool) {
 	t.Helper()
 	held := true
-	f := newFixtureWith(t, func(r *Registry, o *Options) {
+	var f *fixture
+	f = newFixtureWith(t, func(r *Registry, o *Options) {
 		o.Holder = func() bool { return held }
 		g := r.cmds["test.guarded"]
 		g.Spec.Replicated = true
@@ -26,6 +27,21 @@ func holderFixture(t *testing.T) (*fixture, *bool) {
 		once.Spec.PressKeyFor = testPressKey
 		once.Name = "test.rep_once"
 		r.cmds["test.rep_once"] = once
+		// A guarded replicated command whose handler writes on its own
+		// handle and never calls Write (inbox.act's reminder verbs, a
+		// reply proposal).
+		Register(r, "test.rep_nowrite", func(ctx context.Context, c *Ctx, p testParams) (testResult, error) {
+			f.ran("test.rep_nowrite")
+			if f.beforeWrite != nil {
+				f.beforeWrite()
+			}
+			out, err := c.DB.ExecContext(ctx, `INSERT INTO test_rows (note) VALUES (?)`, p.Note)
+			if err != nil {
+				return testResult{}, err
+			}
+			id, err := out.LastInsertId()
+			return testResult{RowID: id, Note: p.Note}, err
+		}, Spec{Idempotent: true, Replicated: true, PressKeyFor: testPressKey, ChangeTables: []string{"test_rows"}})
 	})
 	return f, &held
 }

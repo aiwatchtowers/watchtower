@@ -2,6 +2,7 @@ package tower
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 
@@ -65,6 +66,52 @@ func (t *Tower) pressAnswer(ctx context.Context, resp api.Response, c *Ctx) (api
 	case pressDone:
 		return ok(resp, json.RawMessage(result)), true
 	case pressBegun:
+		return unknown(resp), true
+	default:
+		return resp, false
+	}
+}
+
+// pressCheckTx reads c.press's rows of both hosts inside tx, under the
+// write lock, and returns pressVerdict's error for them: nil, the call goes
+// on. The early lookup (pressAnswer) runs before the lease check, so a row
+// the peer's hand-back applied since then is seen only here.
+func (c *Ctx) pressCheckTx(tx *sql.Tx) error {
+	recs, err := db.PressRecordsTx(tx, c.press.PressID)
+	if err != nil {
+		return err
+	}
+	return c.pressVerdict(recs)
+}
+
+// pressVerdict is what recs say to a call of c.press that is about to
+// write: a done row sets c.stored (errAlreadyDone), a begun one sets
+// c.pressBegun (errPressBegun), another action refuses unsupported. nil: no
+// row decides.
+func (c *Ctx) pressVerdict(recs []db.PressRecord) error {
+	switch found, result := findPress(recs, *c.press); found {
+	case pressDone:
+		c.stored = json.RawMessage(result)
+		return errAlreadyDone
+	case pressBegun:
+		c.pressBegun = true
+		return errPressBegun
+	case pressOther:
+		return Refuse(api.CodeUnsupported, otherActionSentence)
+	default:
+		return nil
+	}
+}
+
+// pressSettled answers a ledger transaction's err that pressCheckTx
+// decided, or a press row of this host that got there first
+// (db.ErrPressRecorded): the stored result, or unknown. false: err is not
+// one of them.
+func (t *Tower) pressSettled(resp api.Response, c *Ctx, err error) (api.Response, bool) {
+	switch {
+	case errors.Is(err, errAlreadyDone):
+		return ok(resp, c.stored), true
+	case errors.Is(err, errPressBegun), errors.Is(err, db.ErrPressRecorded):
 		return unknown(resp), true
 	default:
 		return resp, false

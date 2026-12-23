@@ -155,6 +155,9 @@ func TestPressID_ConcurrentDeliveriesApplyOnce(t *testing.T) {
 			if tc.once && (oks != 1 || unknowns != 1) {
 				t.Fatalf("answers %+v, want one ok and one unknown", resps)
 			}
+			if tc.once && (f.ledger("r1") == nil) == (f.ledger("r2") == nil) {
+				t.Fatalf("ledger r1=%+v r2=%+v, want the loser to have left no row", f.ledger("r1"), f.ledger("r2"))
+			}
 			if !tc.once && oks != 2 {
 				t.Fatalf("answers %+v, want two ok with one result", resps)
 			}
@@ -323,5 +326,81 @@ func TestPressID_AbsentKeyUnchanged(t *testing.T) {
 	}
 	if f.rows() != 2 || n != 0 {
 		t.Fatalf("rows=%d press records=%d, want 2 and 0", f.rows(), n)
+	}
+}
+
+// A peer's row of the press can land after the early lookup (the peer's
+// journal applied during a hand-back, before this host's gate opened): the
+// begin transaction reads the press again under the write lock, so the
+// call begins and runs nothing and answers what the peer's row says.
+func TestPressID_PeerRowAfterLookupSeenAtBegin(t *testing.T) {
+	for _, tc := range []struct {
+		state, result string
+		want          api.Status
+	}{{"done", `{"row_id":5,"note":"a"}`, api.StatusOK}, {"begun", "", api.StatusUnknown}} {
+		t.Run(tc.state, func(t *testing.T) {
+			f, _ := holderFixture(t)
+			f.tower.beforeBegin = func() { f.seedPeerPress(pressKey("test.rep_once", "p1"), tc.state, tc.result, fixedNow) }
+			r := f.pressFrom("hub", "test.rep_once", "r1", "p1", "a")
+			wantStatus(t, r, tc.want)
+			if tc.result != "" && string(r.Result) != tc.result {
+				t.Fatalf("result %s, want the peer's %s", r.Result, tc.result)
+			}
+			if f.rows() != 0 || f.runsOf("test.once") != 0 || f.ledger("r1") != nil || len(f.presses("p1")) != 1 {
+				t.Fatalf("rows=%d runs=%d ledger=%+v presses=%+v", f.rows(), f.runsOf("test.once"), f.ledger("r1"), f.presses("p1"))
+			}
+		})
+	}
+}
+
+// The same for a guarded call: its Write reads the press again under the
+// write lock, after the lease check, and writes nothing.
+func TestPressID_PeerRowAfterLookupSeenAtWrite(t *testing.T) {
+	for _, tc := range []struct {
+		state, result string
+		want          api.Status
+	}{{"done", `{"row_id":5,"note":"a"}`, api.StatusOK}, {"begun", "", api.StatusUnknown}} {
+		t.Run(tc.state, func(t *testing.T) {
+			f, _ := holderFixture(t)
+			f.beforeWrite = func() { f.seedPeerPress(pressKey("test.replicated", "p1"), tc.state, tc.result, fixedNow) }
+			r := f.pressFrom("hub", "test.replicated", "r1", "p1", "a")
+			wantStatus(t, r, tc.want)
+			if tc.result != "" && string(r.Result) != tc.result {
+				t.Fatalf("result %s, want the peer's %s", r.Result, tc.result)
+			}
+			if f.rows() != 0 || f.ledger("r1") != nil || len(f.presses("p1")) != 1 {
+				t.Fatalf("rows=%d ledger=%+v presses=%+v", f.rows(), f.ledger("r1"), f.presses("p1"))
+			}
+		})
+	}
+}
+
+// A guarded handler that writes on its own handle, never through Write,
+// still records its press done with its result: a second delivery under
+// another request id answers it and does not run the handler again.
+func TestPressID_GuardedWithoutWriteRecordsPress(t *testing.T) {
+	f, _ := holderFixture(t)
+	first := f.pressFrom("hub", "test.rep_nowrite", "r1", "p1", "a")
+	wantStatus(t, first, api.StatusOK)
+	if r := f.ownPress("p1"); r.State != "done" || r.ResultJSON != string(first.Result) || r.RequestID != "r1" {
+		t.Fatalf("own row = %+v", r)
+	}
+	second := f.pressFrom("hub", "test.rep_nowrite", "r2", "p1", "a")
+	wantStatus(t, second, api.StatusOK)
+	if string(second.Result) != string(first.Result) || f.rows() != 1 || f.runsOf("test.rep_nowrite") != 1 {
+		t.Fatalf("second %s (first %s), rows=%d runs=%d", second.Result, first.Result, f.rows(), f.runsOf("test.rep_nowrite"))
+	}
+}
+
+// A peer's done row that lands while such a handler runs: the handler's
+// own write is already in (it is idempotent), the record answers the
+// peer's result and adds no row of this host's.
+func TestPressID_GuardedWithoutWritePeerDoneMeanwhile(t *testing.T) {
+	f, _ := holderFixture(t)
+	f.beforeWrite = func() { f.seedPeerPress(pressKey("test.rep_nowrite", "p1"), "done", `{"row_id":5,"note":"a"}`, fixedNow) }
+	r := f.pressFrom("hub", "test.rep_nowrite", "r1", "p1", "a")
+	wantStatus(t, r, api.StatusOK)
+	if string(r.Result) != `{"row_id":5,"note":"a"}` || len(f.presses("p1")) != 1 {
+		t.Fatalf("result %s presses=%+v", r.Result, f.presses("p1"))
 	}
 }
