@@ -80,6 +80,9 @@ final class HubContractFixtureTests: XCTestCase {
             // #2595: Allow always on a chat's built-in call card; absent on an older hub.
             XCTAssertEqual(heartbeat.capabilities?.builtinAlways, kit["builtin_always"] as? String, name)
             XCTAssertEqual(heartbeat.capabilities?.builtinAlwaysOn ?? false, kit["builtin_always"] as? String == "on", name)
+            // #3277: the hub honours the phone's press_id; absent from an older hub.
+            XCTAssertEqual(heartbeat.capabilities?.pressIDs, kit["press_ids"] as? String, name)
+            XCTAssertEqual(heartbeat.capabilities?.pressIDsOn ?? false, kit["press_ids"] as? String == "on", name)
             // #1873: stuck_since reads as a date and re-encodes as the hub wrote it; absent unless a kind is stuck.
             XCTAssertEqual(heartbeat.stuckSince?.timeIntervalSince1970, kit["stuck_since"] as? Double, name)
             XCTAssertEqual(encoded["stuck_since"] as? Double, json["stuck_since"] as? Double, name)
@@ -92,7 +95,10 @@ final class HubContractFixtureTests: XCTestCase {
             XCTAssertEqual(link, kit["aoh_link"] as? [String], name)
             XCTAssertEqual(encoded["aoh_link"] as? NSDictionary, json["aoh_link"] as? NSDictionary, name)
             // Re-encoded, the capabilities this build knows are what the hub wrote (an unknown key is dropped).
-            let knownKeys = ["recordings", "chat", "chat_reason", "inbox", "inbox_reason", "chat_actions", "inbox_tune", "builtin_always"]
+            let knownKeys = [
+                "recordings", "chat", "chat_reason", "inbox", "inbox_reason", "chat_actions", "inbox_tune",
+                "builtin_always", "press_ids"
+            ]
             let known = (json["capabilities"] as? [String: Any])?.filter { knownKeys.contains($0.key) }
             XCTAssertEqual(encoded["capabilities"] as? NSDictionary, known as NSDictionary?, name)
         }
