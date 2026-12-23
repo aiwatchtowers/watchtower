@@ -37,7 +37,8 @@ public enum HostedRelayAttestError: Error, Equatable, Sendable {
 /// The only caller of `generateAssertion`. Login and `vouch_hub` assertions share the server's
 /// counter, and a later assertion reaching the server first makes the earlier one fail (proto
 /// README "Client rules (phone)"), so each runs inside `withAssertionTurn`: one at a time, the
-/// next generated only after the previous request was answered.
+/// next generated only after the previous request was answered. `register` takes the turn too: it may replace the
+/// stored key, so the three writers of the key id (register, login, vouch) never overlap.
 public actor RelayAttestor {
     private static let logger = Logger(subsystem: "WatchtowerKit", category: "HostedRelay")
 
@@ -119,7 +120,7 @@ public actor RelayAttestor {
         }
     }
 
-    /// Runs `body` (an assertion and the request that carries it) when no other body runs, in the
+    /// Runs `body` (an assertion or a register's attestation, and the request that carries it) when no other body runs, in the
     /// order the callers came. The body must not wait for another turn (a login inside a vouch's
     /// turn would wait forever).
     public func withAssertionTurn<T: Sendable>(_ body: @Sendable () async throws -> T) async throws -> T {

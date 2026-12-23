@@ -311,6 +311,32 @@ final class RelayAttestorTests: XCTestCase {
         XCTAssertEqual(Set(gate.counters).count, 2)
     }
 
+    /// #3529: a phone that registers again replaces its key. A login meanwhile waits: it neither signs with the key Apple
+    /// has not attested yet nor throws it away, so one new key serves both.
+    func testALoginDuringARegisterWaitsForItsNewKey() async throws {
+        let clock = ManualRelayClock()
+        let relay = FakeHostedRelay(attest: .enforce(exemptDeviceIDs: []), clock: clock)
+        let fake = FakeAppAttest()
+        let gate = TurnGate()
+        let keys = InMemoryAppAttestKeyStore()
+        let attestor = RelayAttestor(attest: HeldThirdAttest(base: fake, gate: gate), keys: keys, clock: clock)
+        let phone = try makeClient(.phone, seed: 2, attestor: attestor, http: relay.http, relay: relay)
+        _ = try await phone.register()
+
+        let register = Task { try await phone.register() }
+        while !gate.entered { await Task.yield() }
+        let before = fake.calls.count
+        let login = Task { try await phone.login() }
+        // Until the login queues for the turn, or (unserialized) uses the new key anyway.
+        while await attestor.turnWaiters == 0, fake.calls.count == before { await Task.yield() }
+        gate.open()
+        _ = try await register.value
+        try await login.value
+
+        XCTAssertEqual(
+            fake.calls, ["generateKey", "attestKey", "attestKey", "generateKey", "attestKey", "generateAssertion"])
+    }
+
     /// A caller cancelled while it waited for the turn does not run its body once the turn comes.
     func testACallerCancelledWhileWaitingDoesNotRun() async throws {
         let attestor = makeAttestor(FakeAppAttest())
@@ -365,6 +391,29 @@ private final class OverlapLog: Sendable {
 
     func reset() {
         state.withLock { $0 = [] }
+    }
+}
+
+/// Holds the third `attestKey` (a second register's, on its new key) until `gate` opens.
+private struct HeldThirdAttest: AppAttesting {
+    let base: FakeAppAttest
+    let gate: TurnGate
+
+    var isSupported: Bool {
+        base.isSupported
+    }
+
+    func generateKey() async throws -> String {
+        try await base.generateKey()
+    }
+
+    func attestKey(_ keyID: String, clientDataHash: Data) async throws -> Data {
+        if base.calls.filter({ $0 == "attestKey" }).count == 2 { await gate.wait() }
+        return try await base.attestKey(keyID, clientDataHash: clientDataHash)
+    }
+
+    func generateAssertion(_ keyID: String, clientDataHash: Data) async throws -> Data {
+        try await base.generateAssertion(keyID, clientDataHash: clientDataHash)
     }
 }
 

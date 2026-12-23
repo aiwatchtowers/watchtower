@@ -94,7 +94,7 @@ struct RelayAccountLink {
 final class RelayAccountCenter {
     enum Phase: Equatable {
         case checking
-        /// The relay gave no answer.
+        /// No answer to show; `readNoAnswer` says why.
         case unknown
         /// None, or expired/revoked.
         case free(ended: Bool)
@@ -169,7 +169,7 @@ final class RelayAccountCenter {
     /// Why the last account read left `phase` at `.unknown`. A press keeps its own reason: the read it ends with does not
     /// explain the press.
     private(set) var readNoAnswer: RelayNoAnswer = .unreachable
-    /// Why the last press ended `.accountFailed` or `.restoreFailed`.
+    /// Why the last press ended `.accountFailed`, `.restoreFailed` or `.boughtNotConfirmed`.
     private(set) var pressNoAnswer: RelayNoAnswer = .unreachable
     /// The last product a load found, for the frames with **Subscribe** that carry none of their own (S45, S57).
     private(set) var product: RelayProduct?

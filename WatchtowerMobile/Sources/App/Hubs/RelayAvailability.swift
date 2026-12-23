@@ -163,6 +163,9 @@ final class SharedRelaySession: @unchecked Sendable {
         let registrationBlocked: @Sendable () -> Bool = {
             identity.isRetired || Self.registrationBlocked { try identity.deletionMarker() } || owesWipe()
         }
+        let storedAccountID: @Sendable () throws -> String? = {
+            try identity.accountID(origin: origin)?.uuidString.lowercased()
+        }
         let client = HostedRelayClient(
             origin: origin,
             signer: signer,
@@ -171,7 +174,8 @@ final class SharedRelaySession: @unchecked Sendable {
             http: parts.http,
             sockets: parts.sockets,
             clock: parts.clock,
-            registrationBlocked: registrationBlocked
+            registrationBlocked: registrationBlocked,
+            storedAccountID: storedAccountID
         )
         let session = HostedRelaySession(client: client, after: ending)
         built = session

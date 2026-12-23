@@ -60,7 +60,7 @@ The old iPhone says the subscription moved and goes back to iCloud. A subscripti
 <!-- learn: none -->
 
 - **"The App Store didn't finish. Nothing changed; you can try again."** Press **Load the Price** if the price is gone, then subscribe again.
-- **"Couldn't reach Relay."** Check your connection, then **Try Again** repeats the purchase or restore.
+- **"Couldn't reach Relay."** ("You weren't charged." after a purchase) Check your connection, then press **Try Again**.
 - **"Couldn't verify this iPhone with Apple."** or **"Something went wrong with Relay."** Try again later.
 - **"You're subscribed. Relay turns on as soon as Watchtower reaches it."** Relay hasn't confirmed your purchase, or confirmed it or a restore but Watchtower couldn't check your subscription after. **Try Again** checks now; opening the app retries. No second **Subscribe** shows meanwhile; if Relay hasn't heard of a charge, **Towers** and **Connection** also say "Your purchase isn't confirmed yet."
 - **The App Store sheet closed as if you cancelled, but Apple charged you.** It goes on: the screen shows **Confirming with Relay…**, then the answer.

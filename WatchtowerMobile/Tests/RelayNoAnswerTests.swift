@@ -96,7 +96,10 @@ final class RelayNoAnswerTests: XCTestCase {
 
     /// The owner's phone: Apple would not attest, the relay was up, and both presses said "Couldn't reach Relay".
     func testAPressAppleDidNotVouchForIsNotUnreachable() async {
-        for press in [RelayAccountCenter.buy, RelayAccountCenter.restore] {
+        let presses: [((RelayAccountCenter) -> () async -> Void, RelayAccountCenter.PurchaseState)] = [
+            (RelayAccountCenter.buy, .accountFailed), (RelayAccountCenter.restore, .restoreFailed)
+        ]
+        for (press, ended) in presses {
             let bed = AccountBed()
             let center = await started(bed)
             bed.attest.script(.attestKey, failures: [.serverUnavailable])
@@ -104,6 +107,7 @@ final class RelayNoAnswerTests: XCTestCase {
             await press(center)()
 
             XCTAssertEqual(center.pressNoAnswer, .attestation)
+            XCTAssertEqual(center.purchase, ended)
             XCTAssertEqual(bed.store.accountTokens, [], "nothing was charged")
             XCTAssertFalse(bed.ops.contains("register"), "the relay was not asked")
         }

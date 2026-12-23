@@ -3,6 +3,7 @@ import Foundation
 import WatchtowerHostedRelay
 import WatchtowerHostedRelayTesting
 import WatchtowerRelayProto
+import WatchtowerSync
 import XCTest
 
 /// The relay's "Attestation scenarios for the Swift client" (`sim/README.md`),
@@ -183,6 +184,69 @@ final class HostedRelayAttestationTests: XCTestCase {
         XCTAssertEqual(Set(sent).count, 2, "each register carries its own key")
         let stored = await harness.keys.keyID()
         XCTAssertEqual(sent.last, Data(base64Encoded: try XCTUnwrap(stored)))
+    }
+
+    /// #3529: a relaunch with a stored account id registers nothing, so the working App Attest key stays.
+    func testAStoredAccountIDRegistersNothingAndKeepsTheKey() async throws {
+        let id = UUID().uuidString.lowercased()
+        let stored: @Sendable () throws -> String? = { id }
+        let harness = try RelayClientHarness(storedAccountID: stored)
+        let key = await harness.keys.keyID()
+
+        let first = try await harness.client.registerIfNeeded()
+
+        XCTAssertEqual(first.accountID, id)
+        XCTAssertFalse(first.contacted)
+        XCTAssertEqual(harness.http.ops, [])
+        XCTAssertEqual(harness.fake.calls, [])
+        let kept = await harness.keys.keyID()
+        XCTAssertEqual(kept, key)
+    }
+
+    /// A stored id that cannot be read (a locked Keychain) is not "none": no register goes out.
+    func testAnUnreadableStoredAccountIDRegistersNothing() async throws {
+        let locked: @Sendable () throws -> String? = { throw KeyStoreError.locked }
+        let harness = try RelayClientHarness(storedAccountID: locked)
+        do {
+            _ = try await harness.client.registerIfNeeded()
+            XCTFail("a locked Keychain must throw")
+        } catch {
+            XCTAssertEqual(error as? KeyStoreError, .locked)
+        }
+        XCTAssertEqual(harness.http.ops, [])
+        XCTAssertEqual(harness.fake.calls, [])
+    }
+
+    /// The relay lost a phone whose account id is stored: the login registers once and goes on. A second refusal is final.
+    func testAnUnknownPhoneWithAStoredIDRegistersOnce() async throws {
+        let id = UUID().uuidString.lowercased()
+        let stored: @Sendable () throws -> String? = { id }
+        let healed = try RelayClientHarness(storedAccountID: stored)
+        healed.http.script("challenge", [.error(.unauthenticated)])
+        try await healed.client.login()
+        XCTAssertEqual(healed.http.ops, ["challenge", "challenge", "register", "challenge", "login"])
+
+        let refused = try RelayClientHarness(storedAccountID: stored)
+        refused.http.script("login", [.error(.unauthenticated), .error(.unauthenticated)])
+        await assertRelayError(.server(code: .unauthenticated, retryAfter: nil)) { try await refused.client.login() }
+        XCTAssertEqual(refused.http.requests("register").count, 1)
+    }
+
+    /// While a deletion blocks registering, the stored id opens no transport and an unknown phone stays unknown: the
+    /// deletion reads that answer.
+    func testABlockedPhoneWithAStoredIDNeverRegisters() async throws {
+        let id = UUID().uuidString.lowercased()
+        let stored: @Sendable () throws -> String? = { id }
+        let harness = try RelayClientHarness(registrationBlocked: { true }, storedAccountID: stored)
+        do {
+            _ = try await harness.client.registerIfNeeded()
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertEqual(error as? RelayRegistrationBlocked, RelayRegistrationBlocked())
+        }
+        harness.http.script("challenge", [.error(.unauthenticated)])
+        await assertRelayError(.server(code: .unauthenticated, retryAfter: nil)) { try await harness.client.login() }
+        XCTAssertEqual(harness.http.ops, ["challenge"])
     }
 
     func testAttestationFailedOnRegisterShowsUpdate() async throws {

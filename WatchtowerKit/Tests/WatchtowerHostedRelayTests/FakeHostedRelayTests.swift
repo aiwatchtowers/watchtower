@@ -998,7 +998,7 @@ final class FakeHostedRelayTests: XCTestCase {
         try register(relay, phone, attestation: nil)
         relay.attestMode = .enforce(exemptDeviceIDs: [])
 
-        phone.keyID = try await phone.attest.generateKey()
+        phone.keyID = phone.attest.makeKeyID() // attested earlier, unknown to the relay
         let nonce = try loginNonce(relay, phone)
         let assertion = try await assertion(phone, nonce: nonce)
         XCTAssertEqual(try errorCode(relay, nil, .login(loginOp(phone, nonce: nonce, attestation: assertion))), .attestationFailed)

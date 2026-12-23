@@ -7,7 +7,8 @@ import WatchtowerHostedRelay
 /// - attestation object: `{"fake_app_attest":1,"key_id","client_data_hash","app_id":"acme.test"}`;
 /// - assertion: `{"key_id","client_data_hash","counter"}`, the counter rising per key from 1.
 /// Like Apple's service, a key is attested once: `attestKey` on a key that was already attested, or that already
-/// signed an assertion, throws `.invalidInput` (`DCError.invalidInput`).
+/// signed an assertion, throws `.invalidInput` (`DCError.invalidInput`). A key from `generateKey` signs only once it is
+/// attested (`.invalidKey` before); a `makeKeyID` key counts as attested earlier until the test attests it.
 /// `client_data_hash` is base64; `key_id` is the key id string `generateKey` returned
 /// (base64 of 32 bytes, like Apple's).
 public final class FakeAppAttest: AppAttesting, @unchecked Sendable {
@@ -24,6 +25,7 @@ public final class FakeAppAttest: AppAttesting, @unchecked Sendable {
         var keysMade = 0
         var counters: [String: Int] = [:]
         var attested: Set<String> = []
+        var generated: Set<String> = []
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -54,7 +56,9 @@ public final class FakeAppAttest: AppAttesting, @unchecked Sendable {
     public func generateKey() async throws -> String {
         try state.withLock { state in
             try Self.begin(.generateKey, &state)
-            return Self.nextKeyID(&state)
+            let keyID = Self.nextKeyID(&state)
+            state.generated.insert(keyID)
+            return keyID
         }
     }
 
@@ -74,6 +78,7 @@ public final class FakeAppAttest: AppAttesting, @unchecked Sendable {
     public func generateAssertion(_ keyID: String, clientDataHash: Data) async throws -> Data {
         let counter = try state.withLock { state in
             try Self.begin(.generateAssertion, &state)
+            guard !state.generated.contains(keyID) || state.attested.contains(keyID) else { throw AppAttestFailure.invalidKey }
             state.counters[keyID, default: 0] += 1
             return state.counters[keyID, default: 0]
         }
