@@ -527,7 +527,7 @@ struct RecordingNotesTab: View {
         }
         .padding(12)
         .onChange(of: draft.text) { draft.edited(save: onSave) }
-        .onChange(of: notesMD) { _, notes in draft.notesChanged(to: notes) }
+        .onChange(of: notesMD) { _, notes in draft.notesChanged(to: notes, unsaved: unsaved) }
         .onDisappear { draft.leave(isLocked: isGenerating, save: onSave) }
         .alert("Replace your notes?", isPresented: $draft.asksReplace) {
             Button("Replace", role: .destructive) { generate() }

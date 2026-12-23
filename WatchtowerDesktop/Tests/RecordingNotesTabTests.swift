@@ -266,7 +266,7 @@ final class RecordingNotesTabTests: XCTestCase {
         let draft = RecordingNotesDraft(notes: "old", unsaved: UnsavedNotes(text: "abc", typedOver: "old"))
         draft.text = "old"
         draft.edited { _ in }
-        draft.notesChanged(to: "abc")
+        draft.notesChanged(to: "abc", unsaved: nil)
         XCTAssertEqual(draft.text, "old", "the landed save replaced the undo")
         draft.leave(isLocked: false) { saves.append($0) }
         XCTAssertEqual(saves, ["old"])
@@ -295,7 +295,7 @@ final class RecordingNotesTabTests: XCTestCase {
         let draft = Self.editing("old")
         draft.text = "mine"
         draft.flush { saves.append($0) }
-        draft.notesChanged(to: "from elsewhere")
+        draft.notesChanged(to: "from elsewhere", unsaved: UnsavedNotes(text: "mine", typedOver: "old"))
         XCTAssertEqual(draft.text, "mine")
         draft.leave(isLocked: false) { saves.append($0) }
         XCTAssertEqual(saves, ["mine"])
@@ -319,7 +319,7 @@ final class RecordingNotesTabTests: XCTestCase {
         draft.flush { saves.append($0) }
         draft.text = "old"
         draft.edited { _ in }
-        draft.notesChanged(to: "old and new")
+        draft.notesChanged(to: "old and new", unsaved: nil)
         XCTAssertEqual(draft.text, "old")
         draft.leave(isLocked: false) { saves.append($0) }
         XCTAssertEqual(saves, ["old and new", "old"])

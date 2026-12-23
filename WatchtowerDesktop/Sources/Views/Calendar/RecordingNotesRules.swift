@@ -21,7 +21,8 @@ enum RecordingNotesRules {
 /// Notes text that is not in the row: its save is on the way, or failed.
 struct UnsavedNotes: Equatable {
     var text: String
-    /// The row's notes when the text was handed to the save.
+    /// The owner's last known notes in the row: read when the text was handed
+    /// to the save, or written since by an earlier save.
     var typedOver: String
 }
 
@@ -91,12 +92,13 @@ final class RecordingNotesDraft {
 
     /// The row's notes changed: the autosave landed, or a run (or another
     /// window) wrote them. They are taken over only while the draft holds
-    /// nothing of its own.
-    func notesChanged(to notes: String?) {
+    /// nothing of its own. `unsaved` is the center's: it tells an earlier
+    /// save of this draft from a change made elsewhere.
+    func notesChanged(to notes: String?, unsaved: UnsavedNotes?) {
         let previous = stored
         stored = notes ?? ""
-        if handedOver?.text == stored { handedOver = nil }
-        guard pending == nil, text == previous, text != stored else { return }
+        handedOver = unsaved
+        guard pending == nil, handedOver == nil, text == previous, text != stored else { return }
         text = stored
         isEditing = RecordingNotesRules.opensAsEditor(notes: notes)
     }

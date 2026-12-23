@@ -60,9 +60,13 @@ final class TranscriptNotesCenter {
             guard saves.isNewest(ticket, for: id) else { return true }
             do {
                 try await write(text)
+                notes[id] = text
                 if saves.isNewest(ticket, for: id) {
-                    notes[id] = text
                     unsaved[id] = nil
+                } else {
+                    // The newer text was typed over this one: the row holding
+                    // it is no change made elsewhere.
+                    unsaved[id]?.typedOver = text
                 }
                 return true
             } catch {

@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import XCTest
 @testable import WatchtowerDesktop
 import WatchtowerCore
@@ -64,6 +66,8 @@ final class TranscriptNotesCenterTests: XCTestCase {
     private final class Gate {
         private let stream: AsyncStream<Bool>
         private let continuation: AsyncStream<Bool>.Continuation
+        /// The writes that began: the chain can't skip them any more.
+        private(set) var begun: [String] = []
         private(set) var written: [String] = []
 
         init() { (stream, continuation) = AsyncStream<Bool>.makeStream() }
@@ -71,6 +75,7 @@ final class TranscriptNotesCenterTests: XCTestCase {
         func open(fails: Bool = false) { continuation.yield(!fails) }
 
         func write(_ text: String) async throws {
+            begun.append(text)
             for await succeeds in stream {
                 if !succeeds { throw Failed() }
                 break
@@ -271,5 +276,151 @@ final class TranscriptNotesCenterTests: XCTestCase {
         XCTAssertEqual(center.generating, [])
         XCTAssertEqual(gate.written, [])
         XCTAssertEqual(center.notes[1], "# n")
+    }
+
+    // MARK: - The owner's own earlier save is not a change made elsewhere
+
+    /// The tab as the pane shows it: its notes and unsaved text come from the
+    /// center. Its window is never ordered in.
+    private struct OpenTab: View {
+        let center: TranscriptNotesCenter
+        let draft: RecordingNotesDraft
+
+        var body: some View {
+            RecordingNotesTab(
+                notesMD: center.notes[1], unsaved: center.unsaved[1], isPrivate: false, onGenerate: {},
+                isGenerating: false, generationError: nil, onSave: { _ in }, draft: draft)
+        }
+    }
+
+    private func settle(_ view: NSView) {
+        view.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        view.layoutSubtreeIfNeeded()
+    }
+
+    private func load(_ row: String, in center: TranscriptNotesCenter) async {
+        let version = await center.beginLoad(1)
+        center.loaded(row, for: 1, since: version)
+    }
+
+    /// The row holds "old". A save of "a" is on its way when `newest` is
+    /// handed over; "a" lands, `newest` fails.
+    private func landThenFail(_ newest: String, in center: TranscriptNotesCenter) async {
+        let gate = Gate()
+        await load("old", in: center)
+        center.save("a", for: 1, write: gate.write)
+        await until("the earlier save began") { gate.begun == ["a"] }
+        center.save(newest, for: 1, write: gate.write)
+        gate.open()
+        gate.open(fails: true)
+        await until("the newest save failed") { center.saveError[1] != nil }
+        XCTAssertEqual(gate.written, ["a"])
+    }
+
+    private func savedByLeavingANewTab(_ center: TranscriptNotesCenter) -> [String] {
+        var saves: [String] = []
+        let draft = RecordingNotesDraft(notes: center.notes[1], unsaved: center.unsaved[1])
+        draft.leave(isLocked: false) { saves.append($0) }
+        return saves
+    }
+
+    func testAFailedTextIsSavedAgainOverTheOwnersEarlierSave() async {
+        let center = TranscriptNotesCenter()
+        await landThenFail("ab", in: center)
+        await load("a", in: center)
+        XCTAssertEqual(savedByLeavingANewTab(center), ["ab"])
+    }
+
+    /// The newest text is the row's first text again.
+    func testAFailedUndoIsSavedAgainOverTheOwnersEarlierSave() async {
+        let center = TranscriptNotesCenter()
+        await landThenFail("old", in: center)
+        await load("a", in: center)
+        XCTAssertEqual(savedByLeavingANewTab(center), ["old"])
+    }
+
+    func testAFailedTextIsNotSavedOverAChangeMadeAfterTheOwnersEarlierSave() async {
+        for newest in ["ab", "old"] {
+            let center = TranscriptNotesCenter()
+            await landThenFail(newest, in: center)
+            await load("from elsewhere", in: center)
+            XCTAssertEqual(savedByLeavingANewTab(center), [], newest)
+            XCTAssertEqual(center.unsaved[1]?.text, newest, "the text stays for the next tab")
+        }
+    }
+
+    /// The same with the tab open all the time: the earlier save lands under
+    /// the newer text, which stays on screen and is saved by leaving.
+    func testAnOpenTabKeepsAndSavesTheNewestTextOverTheOwnersEarlierSave() async {
+        for (newest, row, saved) in [
+            ("ab", "a", ["ab"]), ("old", "a", ["old"]),
+            ("ab", "from elsewhere", []), ("old", "from elsewhere", [])
+        ] {
+            let center = TranscriptNotesCenter()
+            let gate = Gate()
+            await load("old", in: center)
+            let draft = RecordingNotesDraft(notes: "old")
+            draft.isEditing = true
+            let (window, view) = host(OpenTab(center: center, draft: draft))
+            defer { window.close() }
+
+            for text in ["a", newest] {
+                draft.text = text
+                settle(view)
+                draft.flush { center.save($0, for: 1, write: gate.write) }
+                await until("the earlier save began") { gate.begun == ["a"] }
+            }
+            gate.open()
+            await until("the earlier save landed") { gate.written == ["a"] }
+            settle(view)
+            XCTAssertEqual(draft.text, newest, "the earlier save changed the text on screen")
+            gate.open(fails: true)
+            await until("the newest save failed") { center.saveError[1] != nil }
+            await load(row, in: center)
+            settle(view)
+            XCTAssertEqual(draft.text, newest, "a reload changed the text on screen")
+
+            var saves: [String] = []
+            draft.leave(isLocked: false) { saves.append($0) }
+            XCTAssertEqual(saves, saved, "\(newest) over \(row)")
+        }
+    }
+
+    /// Nothing is on its way any more: the open tab follows the row again,
+    /// also after an undo, whose save leaves the notes as they were.
+    func testAnOpenTabShowsNotesFromElsewhereOnceItsSavesLanded() async {
+        let center = TranscriptNotesCenter()
+        let gate = Gate()
+        await load("old", in: center)
+        let draft = RecordingNotesDraft(notes: "old")
+        draft.isEditing = true
+        let (window, view) = host(OpenTab(center: center, draft: draft))
+        defer { window.close() }
+        for text in ["a", "old"] {
+            draft.text = text
+            settle(view)
+            draft.flush { center.save($0, for: 1, write: gate.write) }
+            await until("the earlier save began") { gate.begun == ["a"] }
+        }
+        // Both land between two renders.
+        gate.open()
+        gate.open()
+        await until("the saves landed") { center.unsaved[1] == nil }
+        XCTAssertEqual(gate.written, ["a", "old"])
+        settle(view)
+        await load("from elsewhere", in: center)
+        settle(view)
+        XCTAssertEqual(draft.text, "from elsewhere")
+    }
+
+    private func host(_ tab: OpenTab) -> (NSWindow, NSView) {
+        let view = NSHostingView(rootView: tab)
+        view.frame = NSRect(x: 0, y: 0, width: 480, height: 320)
+        let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        settle(view)
+        return (window, view)
     }
 }
