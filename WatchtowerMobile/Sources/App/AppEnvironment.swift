@@ -452,7 +452,7 @@ final class AppEnvironment {
         sessions.values.contains { if case .cloudKit(.shared)? = $0.route { true } else { false } }
     }
 
-    /// The phone-wide "When work stops" switch: every hub's settings follow, and each hub's push subscription is
+    /// The phone-wide "Notifications on this iPhone" switch: every hub's settings follow, and each hub's push subscription is
     /// registered or removed. While the relay is available each hub also hears it in its `device` record, sent at once
     /// inside background work: a relay route's save only queues, and an owner who flips the switch and leaves would
     /// strand it until the next wake.
@@ -495,6 +495,9 @@ final class AppEnvironment {
     var watchmanSettings: WatchmanSettingsCenter { activeSession.watchmanSettings }
     var watchmanChat: WatchmanChatClient { activeSession.watchmanChat }
     var watchmanSessions: WatchmanSessionCenter { activeSession.watchmanSessions }
+    /// The active hub's Settings → Notifications (`NotificationSettingsCenter`); its inputs come from
+    /// `notificationSettingsInputs(now:)`.
+    var notificationSettings: NotificationSettingsCenter { activeSession.notificationSettings }
     var phoneRecordings: PhoneRecordingsModel { activeSession.phoneRecordings }
     /// The held recordings the active hub's Recordings list shows: its own
     /// not yet adopted, and those waiting for a Mac the phone no longer has

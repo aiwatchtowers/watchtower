@@ -331,7 +331,7 @@ final class SessionLineDeliveryTests: XCTestCase {
         }
         let agentStates = SessionAgentStateCenter(
             dbPool: pool, terminalCenter: center, interval: .seconds(3600), notifier: RecordingSessionNotifier(),
-            defaults: defaults, notificationCenter: NotificationCenter(), read: reader
+            notificationCenter: NotificationCenter(), read: reader
         )
         let vm = makeVM(agentStates: agentStates)
         var events: [SessionLineDelivery.HeldEvent] = []

@@ -115,7 +115,8 @@ package struct AgentSessionCaps: Equatable, Sendable {
     /// `agent`'s row, from its session adapter.
     package static func of(_ agent: AgentKind) -> Self { agent.session.caps }
 
-    /// Settings → Notifications' line under Workbench notifications (U7):
+    /// The Notifications sidebar screen's caption of the "Session stopped or
+    /// finished" row (U7):
     /// the agents whose sessions never give an idle notice, from the
     /// capability rows; nil when every agent reports an idle prompt.
     package static func idleNoticeCaption(caps: (AgentKind) -> Self = of) -> String? {

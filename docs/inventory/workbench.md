@@ -1556,7 +1556,8 @@ is not shown as Error. While the session host is down nothing watches (its
 sessions are gone with it). Codex sessions get no idle notice and no elicitation approval
 (`waiting` comes only from Stop and Interrupt; codex 0.159.2 has no `Notification` hook event and an MCP
 elicitation fires no hook, plan Task G7 spike (c): `sessionagent.Caps` `IdleSignal`/`Elicitation` are
-false and Settings → Notifications says "Idle notices are not available for Codex sessions.",
+false and the Notifications sidebar screen says "Idle notices are not available for Codex sessions."
+as the caption of its "Session stopped or finished" row,
 guard `TestProj11_CodexNoIdleSignalIsDisclosedNotSilent`), and background agents only
 through `SubagentStart`/`SubagentStop`. A stale background count is judged
 from the rollout (S6): `workbench session-probe` reads the subagent lifecycle

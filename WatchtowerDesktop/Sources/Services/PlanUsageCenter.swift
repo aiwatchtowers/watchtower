@@ -4,7 +4,7 @@ import Observation
 import WatchtowerCore
 
 /// Delivers a plan limit banner; `NotificationService` in the app, a fake in tests.
-protocol PlanUsageNotifying {
+protocol PlanUsageNotifying: NoticeEmitOnly {
     func sendPlanUsageNotice(_ notice: PlanUsageNotice)
 }
 
@@ -50,18 +50,21 @@ final class PlanUsageCenter {
     private let now: () -> Date
     private let notifier: PlanUsageNotifying?
     private let defaults: UserDefaults
+    private let routes: NotificationRouting
 
     init(
         dbPool: DatabasePool,
         runner: CLIRunnerProtocol?,
         notifier: PlanUsageNotifying? = nil,
         defaults: UserDefaults = .standard,
+        routes: NotificationRouting = NotificationRoutesStore.shared,
         now: @escaping () -> Date = Date.init
     ) {
         self.dbPool = dbPool
         self.runner = runner
         self.notifier = notifier
         self.defaults = defaults
+        self.routes = routes
         self.now = now
         presentationNow = now()
     }
@@ -171,14 +174,23 @@ final class PlanUsageCenter {
     /// Runs on every reload; the policy's `sent` set is the only dedupe. A
     /// window counts as sent once it is handed to the notifier, even if
     /// notifications are denied (the `sendSessionAgentNotice` precedent).
+    /// Refused on the Mac, a due notice is emitted for the phone only; a Mac
+    /// pause holds it (`sent` untouched, so it is posted once the pause
+    /// ends), any other refusal consumes it.
     private func notify(_ status: PlanUsageStatus) {
-        guard featureEnabled, let notifier, defaults.object(forKey: PlanUsageNoticePolicy.enabledKey) as? Bool ?? true else { return }
-        // A pause holds the notice back; `sent` is untouched, so one still due fires afterwards.
-        guard !NotificationPreferences.isPaused(defaults) else { return }
+        guard featureEnabled, let notifier else { return }
+        let at = now()
+        let gate = routes.decision(.accountPlanLimit, .mac, now: at)
         let sent = Set(defaults.stringArray(forKey: PlanUsageNoticePolicy.sentKey) ?? [])
-        let result = PlanUsageNoticePolicy.evaluate(status, sent: sent, now: now())
-        for notice in result.notices { notifier.sendPlanUsageNotice(notice) }
-        if result.sent != sent {
+        let result = PlanUsageNoticePolicy.evaluate(status, sent: sent, now: at)
+        for notice in result.notices {
+            if gate.deliver {
+                notifier.sendPlanUsageNotice(notice)
+            } else {
+                notifier.emitOnly(kind: .accountPlanLimit, request: NotificationService.planUsageRequest(notice))
+            }
+        }
+        if gate.reason != .paused, result.sent != sent {
             defaults.set(result.sent.sorted(), forKey: PlanUsageNoticePolicy.sentKey)
         }
     }

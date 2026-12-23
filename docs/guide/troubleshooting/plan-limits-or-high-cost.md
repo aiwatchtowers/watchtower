@@ -23,7 +23,7 @@ If you enable a [reserve AI provider](../concepts/ai-providers-and-cost.md#a-res
 5. Reduce parallel calls with **Workers** under **Settings → System → AI** (default 5).
 6. **Claude Code not signed in with a plan:** sign in to Claude Code with your Claude plan; the numbers return within 5 minutes, or press **Refresh** on the tab. If Claude Code is missing or too old, install or update it. With an API key or a cloud provider, plan limits don't apply.
 7. **Rate limit in the chat:** wait a moment and press **Retry**.
-8. Notifications about limits are the **Claude plan limits** switch in **Settings → Features → Notifications**.
+8. Notifications about limits are the **Plan limits** row in [Notifications](../features/notifications.md) in the sidebar.
 
 For Codex source errors, open the installed Codex tool, sign in with your ChatGPT subscription, update it if needed, then press **Retry** on its card. An API key alone has no subscription quota to read. If only the forecast is missing, follow [Plans and subscription limits](../features/plans.md): it may need fifteen minutes of history, a fresh snapshot or account confirmation.
 

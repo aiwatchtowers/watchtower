@@ -293,6 +293,17 @@ enum InboxTowerText {
     }
 }
 
+/// Settings → Notifications' lines that send the owner to the tower: the Mac app's own screen on a Mac hub; a server
+/// shows no notifications of its own, so it only says the rest is not set here.
+enum NotificationsTowerText {
+    /// A category drill-in's footer while its switches are editable.
+    static func categoryFooter(_ host: TowerHost) -> String {
+        host == .mac
+            ? "Where these show on the Mac is set in Watchtower on the Mac."
+            : "Only the iPhone's side is set here."
+    }
+}
+
 /// The Watchman limits on the phone are read-only.
 enum WatchmanLimitsText {
     static let footer = "Built-in: main, releases, messages to people. Remove on the Mac."

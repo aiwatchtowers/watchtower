@@ -504,6 +504,9 @@ CREATE INDEX idx_messages_ts_unix ON messages(ts_unix)
 index	idx_messages_user_id
 CREATE INDEX idx_messages_user_id ON messages(user_id)
 
+index	idx_notification_events_created
+CREATE INDEX idx_notification_events_created ON notification_events(created_at, key)
+
 index	idx_orchestrator_turns_created
 CREATE INDEX idx_orchestrator_turns_created ON orchestrator_turns(created_at)
 
@@ -3055,6 +3058,38 @@ CREATE TABLE 'messages_fts_docsize'(id INTEGER PRIMARY KEY, sz BLOB)
 
 table	messages_fts_idx
 CREATE TABLE 'messages_fts_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
+
+table	notification_events
+CREATE TABLE notification_events (
+key TEXT PRIMARY KEY,
+kind_id TEXT NOT NULL,
+title TEXT NOT NULL,
+body TEXT NOT NULL,
+deeplink TEXT NOT NULL DEFAULT '',
+created_at TEXT NOT NULL
+)
+
+table	notification_routes
+CREATE TABLE notification_routes (
+kind_id TEXT PRIMARY KEY,
+mac INTEGER NOT NULL CHECK (mac IN (0,1)),
+phone INTEGER NOT NULL CHECK (phone IN (0,1)),
+updated_at TEXT NOT NULL
+)
+
+table	notification_settings
+CREATE TABLE notification_settings (
+id INTEGER PRIMARY KEY CHECK (id = 1),
+paused_mac INTEGER NOT NULL DEFAULT 0 CHECK (paused_mac IN (0,1)),
+paused_phone INTEGER NOT NULL DEFAULT 0 CHECK (paused_phone IN (0,1)),
+quiet_enabled INTEGER NOT NULL DEFAULT 0 CHECK (quiet_enabled IN (0,1)),
+quiet_start_min INTEGER NOT NULL DEFAULT 1320 CHECK (quiet_start_min BETWEEN 0 AND 1439),
+quiet_end_min INTEGER NOT NULL DEFAULT 480 CHECK (quiet_end_min BETWEEN 0 AND 1439),
+phone_mode TEXT NOT NULL DEFAULT 'away' CHECK (phone_mode IN ('away','always')),
+reminder_minutes INTEGER NOT NULL DEFAULT 5 CHECK (reminder_minutes BETWEEN 0 AND 60),
+imported_at TEXT,
+updated_at TEXT NOT NULL
+, quiet_tz TEXT NOT NULL DEFAULT '')
 
 table	orchestrator_answers
 CREATE TABLE orchestrator_answers (
@@ -7289,6 +7324,33 @@ GROUP BY up.ancestor
 0	segid		notnull=1	dflt=NULL	pk=1
 1	term		notnull=1	dflt=NULL	pk=2
 2	pgno		notnull=0	dflt=NULL	pk=0
+
+## notification_events
+0	key	TEXT	notnull=0	dflt=NULL	pk=1
+1	kind_id	TEXT	notnull=1	dflt=NULL	pk=0
+2	title	TEXT	notnull=1	dflt=NULL	pk=0
+3	body	TEXT	notnull=1	dflt=NULL	pk=0
+4	deeplink	TEXT	notnull=1	dflt=''	pk=0
+5	created_at	TEXT	notnull=1	dflt=NULL	pk=0
+
+## notification_routes
+0	kind_id	TEXT	notnull=0	dflt=NULL	pk=1
+1	mac	INTEGER	notnull=1	dflt=NULL	pk=0
+2	phone	INTEGER	notnull=1	dflt=NULL	pk=0
+3	updated_at	TEXT	notnull=1	dflt=NULL	pk=0
+
+## notification_settings
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	paused_mac	INTEGER	notnull=1	dflt=0	pk=0
+2	paused_phone	INTEGER	notnull=1	dflt=0	pk=0
+3	quiet_enabled	INTEGER	notnull=1	dflt=0	pk=0
+4	quiet_start_min	INTEGER	notnull=1	dflt=1320	pk=0
+5	quiet_end_min	INTEGER	notnull=1	dflt=480	pk=0
+6	phone_mode	TEXT	notnull=1	dflt='away'	pk=0
+7	reminder_minutes	INTEGER	notnull=1	dflt=5	pk=0
+8	imported_at	TEXT	notnull=0	dflt=NULL	pk=0
+9	updated_at	TEXT	notnull=1	dflt=NULL	pk=0
+10	quiet_tz	TEXT	notnull=1	dflt=''	pk=0
 
 ## orchestrator_answers
 0	ask_id	INTEGER	notnull=0	dflt=NULL	pk=1

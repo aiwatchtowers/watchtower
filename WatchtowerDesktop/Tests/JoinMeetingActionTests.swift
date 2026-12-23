@@ -561,7 +561,7 @@ final class JoinMeetingActionTests: XCTestCase {
 }
 
 private final class JoinFakeNotifier: MeetingTranscriptNotifying, @unchecked Sendable {
-    func sendTranscriptReadyNotification(title: String) {}
+    func sendTranscriptReadyNotification(title: String, transcriptID: Int64) {}
     func sendTranscriptFailedNotification(reason: String) {}
     func sendVoicesToLabelNotification(title: String, count: Int, transcriptID: Int64) {}
     func sendCallAudioSilentNotification() {}
