@@ -18,8 +18,8 @@ final class OldDictationScanTests: XCTestCase {
     }
 
     func testNoSourceNamesTheOldDictation() throws {
-        // The command as prose, and as the argv the CLI took.
         let banned = ["DictationCenter", "DictationButton", "DictationCleanService", "dictationCenter",
+                      // The CLI command as prose, and as the argv it took.
                       "dictate" + " clean", #""dictate", "# + #""clean""#]
         let sources = desktop.appendingPathComponent("Sources")
         let enumerator = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)
