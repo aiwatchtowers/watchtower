@@ -11,7 +11,15 @@ final class KeyLossRuleTests: XCTestCase {
     private let panel = NSPanel()
     private let other = NSWindow()
     private let popover = NSWindow()
-    private lazy var rule = KeyLossRule(keyWindow: { [weak self] in self?.key }, schedule: { [weak self] in self?.turns.append($0) })
+    private var taken = 0
+    private lazy var rule = KeyLossRule(
+        keyWindow: { [weak self] in self?.key },
+        takeKey: { [weak self] in
+            self?.taken += 1
+            self?.key = $0
+        },
+        schedule: { [weak self] in self?.turns.append($0) }
+    )
 
     override func setUp() async throws {
         try await super.setUp()
@@ -59,38 +67,65 @@ final class KeyLossRuleTests: XCTestCase {
         XCTAssertEqual(closedFor, [other], "once")
     }
 
-    /// The person goes to System Settings and comes back to the panel.
-    func testThePanelStaysWhileSettingsAreOpenAndThenFollowsTheRuleAgain() {
-        post(.dictationSettingsOpened)
-        lose(to: nil)
+    /// macOS, not the person, picked the main window as they came back.
+    func testComingBackFromSettingsGivesThePanelTheKeyboard() {
+        openSettings()
         XCTAssertEqual(closedFor, [])
+        key = other
         post(NSApplication.didBecomeActiveNotification)
-        becomesKey(panel)
+        XCTAssertEqual(taken, 0, "AppKit may still be naming its key window")
+        runTurns()
+        XCTAssertEqual(taken, 1)
+        XCTAssertTrue(key === panel)
         XCTAssertEqual(closedFor, [])
-        lose(to: nil)
-        XCTAssertEqual(closedFor, [nil], "another app, this time not through the mic")
-    }
 
-    /// The panel is not key then, so it hears nothing of the window that is.
-    func testComingBackToAnotherWindowCloses() {
-        post(.dictationSettingsOpened)
-        lose(to: nil)
-        XCTAssertEqual(closedFor, [])
+        lose(to: other)
+        XCTAssertEqual(closedFor, [other], "now the person chose it")
         post(NSApplication.didBecomeActiveNotification)
-        becomesKey(other)
-        XCTAssertEqual(closedFor, [other])
-        becomesKey(panel)
-        XCTAssertEqual(closedFor, [other], "once")
+        runTurns()
+        XCTAssertEqual(taken, 1, "once")
     }
 
     /// A form a hotkey opened over another app: Watchtower never gets active.
     func testTheExceptionIsUsedOnceInAnAppThatIsNeverActive() {
-        post(.dictationSettingsOpened)
-        lose(to: nil)
-        becomesKey(panel)
+        openSettings()
         XCTAssertEqual(closedFor, [])
         lose(to: nil)
         XCTAssertEqual(closedFor, [nil])
+    }
+
+    func testAPanelThatClosedMeanwhileDoesNotComeBack() {
+        openSettings()
+        rule.reset()
+        post(NSApplication.didBecomeActiveNotification)
+        runTurns()
+        XCTAssertEqual(taken, 0)
+
+        openSettings()
+        post(NSApplication.didBecomeActiveNotification)
+        rule.reset()
+        runTurns()
+        XCTAssertEqual(taken, 0, "closed between the return and its turn")
+    }
+
+    func testSettingsOpenedBeforeThePanelDoNotCount() {
+        post(.dictationSettingsOpened)
+        rule.reset()
+        lose(to: nil)
+        XCTAssertEqual(closedFor, [nil])
+    }
+
+    func testTwoLossesInOneTurnCountOnce() {
+        post(.dictationSettingsOpened)
+        rule.panelLostKey(panel) { [weak self] in self?.closedFor.append($0) }
+        lose(to: nil)
+        XCTAssertEqual(closedFor, [])
+
+        rule.reset()
+        rule.panelLostKey(panel) { [weak self] in self?.closedFor.append($0) }
+        lose(to: popover)
+        popoverLoses(to: other)
+        XCTAssertEqual(closedFor, [other])
     }
 
     /// Settings opened from a field of an ordinary window.
@@ -111,10 +146,10 @@ final class KeyLossRuleTests: XCTestCase {
         NotificationCenter.default.post(name: name, object: nil)
     }
 
-    private func becomesKey(_ window: NSWindow) {
-        key = window
-        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
-        runTurns()
+    /// "Open Settings" in the panel, and System Settings has come forward.
+    private func openSettings() {
+        post(.dictationSettingsOpened)
+        lose(to: nil)
     }
 
     private func lose(to window: NSWindow?) {

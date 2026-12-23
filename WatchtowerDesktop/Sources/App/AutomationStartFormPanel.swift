@@ -63,6 +63,7 @@ final class AutomationStartFormPanel: StartFormPresenting {
             panel.setContentSize(host.view.fittingSize)
             open = Open(panel: panel, model: model, submit: submit, delegate: delegate, finished: finished)
             Self.centre(panel)
+            keyLoss.reset()
             orderIn(panel)
         }
     }
@@ -99,6 +100,7 @@ final class AutomationStartFormPanel: StartFormPresenting {
 
     private func finish(_ open: Open) {
         self.open = nil
+        keyLoss.reset()
         open.panel.delegate = nil
         open.panel.orderOut(nil)
         open.panel.close()

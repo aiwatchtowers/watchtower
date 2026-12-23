@@ -55,12 +55,14 @@ final class OpenQuicklyPanelController: NSObject, OpenQuicklyPresenting, NSWindo
         parent = window
         window?.addChildWindow(panel, ordered: .above)
         self.panel = panel
+        keyLoss.reset()
         orderIn(panel)
     }
 
     func dismissPanel(restoringFocus: Bool) {
         guard let panel else { return }
         self.panel = nil
+        keyLoss.reset()
         session = nil
         if Self.quickLookVisible { QLPreviewPanel.shared()?.orderOut(nil) }
         let key = NSApp.keyWindow

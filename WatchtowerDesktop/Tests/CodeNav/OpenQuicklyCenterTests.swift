@@ -136,7 +136,7 @@ final class OpenQuicklyCenterTests: XCTestCase {
         var key: NSWindow?
         var shown: NSPanel?
         let controller = OpenQuicklyPanelController(
-            orderIn: { shown = $0 }, keyLoss: KeyLossRule(keyWindow: { key }, schedule: { $0() })
+            orderIn: { shown = $0 }, keyLoss: KeyLossRule(keyWindow: { key }, takeKey: { key = $0 }, schedule: { $0() })
         )
         let (center, _) = makeCenter(presenter: controller)
         center.pageAppeared(project, root: root, window: nil)
@@ -153,6 +153,10 @@ final class OpenQuicklyCenterTests: XCTestCase {
         key = nil
         NotificationCenter.default.post(name: .dictationSettingsOpened, object: nil)
         controller.windowDidResignKey(resigned)
+        XCTAssertNotNil(center.session)
+        key = NSWindow()
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertTrue(key === panel, "back from Settings, whatever window macOS picked")
         XCTAssertNotNil(center.session)
         key = NSWindow()
         controller.windowDidResignKey(resigned)

@@ -199,27 +199,58 @@ final class AutomationStartFormPanelTests: XCTestCase {
     }
 
     /// "Open Settings" in that popover: the app goes inactive, and the form
-    /// waits with what was typed. Back in the app, another window cancels it.
+    /// waits with what was typed. Back in the app it takes the keyboard from
+    /// the window macOS picked; then another window cancels it.
     func testOpeningDictationSettingsKeepsTheForm() async throws {
         let ordered = Ordered()
         var key: NSWindow?
-        let presenter = AutomationStartFormPanel(orderIn: ordered.record, keyLoss: KeyLossRule(keyWindow: { key }, schedule: { $0() }))
+        let keyLoss = KeyLossRule(keyWindow: { key }, takeKey: { key = $0 }, schedule: { $0() })
+        let presenter = AutomationStartFormPanel(orderIn: ordered.record, keyLoss: keyLoss)
         let form = model()
         let (panel, task) = await presentForm(presenter, form, ordered: ordered)
         form.setText("OPS", for: "project")
+        let resigned = Notification(name: NSWindow.didResignKeyNotification, object: panel)
+        let other = NSWindow()
+        other.isReleasedWhenClosed = false
 
         NotificationCenter.default.post(name: .dictationSettingsOpened, object: nil)
-        panel.delegate?.windowDidResignKey?(Notification(name: NSWindow.didResignKeyNotification, object: panel))
+        panel.delegate?.windowDidResignKey?(resigned)
+        XCTAssertTrue(presenter.isOpen)
+        key = other
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertTrue(key === panel)
         XCTAssertTrue(presenter.isOpen)
         XCTAssertEqual(form.payload()["project"], .string("OPS"))
 
-        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
-        XCTAssertTrue(presenter.isOpen)
-        key = NSWindow()
-        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: key)
+        key = other
+        panel.delegate?.windowDidResignKey?(resigned)
         XCTAssertFalse(presenter.isOpen)
         presenter.cancel()
         await task.value
+    }
+
+    /// Settings opened from another window's mic, with no form up; and a form
+    /// that closed while they were open.
+    func testDictationSettingsCountOnlyForTheOpenForm() async throws {
+        let ordered = Ordered()
+        var taken = 0
+        let keyLoss = KeyLossRule(keyWindow: { nil }, takeKey: { _ in taken += 1 }, schedule: { $0() })
+        let presenter = AutomationStartFormPanel(orderIn: ordered.record, keyLoss: keyLoss)
+        NotificationCenter.default.post(name: .dictationSettingsOpened, object: nil)
+        let (panel, task) = await presentForm(presenter, model(), ordered: ordered)
+        panel.delegate?.windowDidResignKey?(Notification(name: NSWindow.didResignKeyNotification, object: panel))
+        XCTAssertFalse(presenter.isOpen)
+        presenter.cancel()
+        await task.value
+
+        let (next, nextTask) = await presentForm(presenter, model(), ordered: ordered)
+        NotificationCenter.default.post(name: .dictationSettingsOpened, object: nil)
+        next.delegate?.windowDidResignKey?(Notification(name: NSWindow.didResignKeyNotification, object: next))
+        XCTAssertTrue(presenter.isOpen)
+        presenter.dismiss()
+        await nextTask.value
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertEqual(taken, 0, "a closed form does not come back")
     }
 
     /// The turn that decides may come after the form closed and a Run that
