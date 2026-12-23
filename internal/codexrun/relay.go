@@ -101,6 +101,7 @@ type RelayOptions struct {
 	peer         func(net.Conn) int         // the process that connected, 0 when unknown; nil is peerPid
 	laterEnds    func(id uint64)            // runs once a later screen connection ended
 	gateEnds     func()                     // runs once a host connection through the gate ended, after its log line
+	gateAwaits   func()                     // runs once a turn/start's write returned, before the gate waits for its answer
 	gateHostWrap func(net.Conn) net.Conn    // wraps each host connection the gate accepts; nil is none
 	gateWrap     func(net.Conn) net.Conn    // wraps the gate's connections to the app-server; nil is none
 }

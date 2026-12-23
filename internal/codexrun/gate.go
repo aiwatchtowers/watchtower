@@ -360,6 +360,9 @@ func (r *Relay) startTurn(up *websocket.Conn, msg []byte, thread, id string, a *
 	if err := up.Write(ctx, websocket.MessageText, msg); err != nil {
 		return true, fmt.Errorf("a turn/start to the app-server failed: %s", describeErr(err))
 	}
+	if r.o.gateAwaits != nil {
+		r.o.gateAwaits()
+	}
 	select {
 	case <-got:
 		return true, nil
