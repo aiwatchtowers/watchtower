@@ -557,11 +557,12 @@ final class InboxCenter {
     func forgetPress(_ pressID: String) {
         answered = answered.filter { $0.value.request.pressID != pressID }
         keptRefusals.remove(pressID)
-        // A rerouted row without a press id of its own stands for it by its request id (`reroute`): its row goes too.
+        // A row without a press id of its own stands for it by its request id (`reroute`, `rowState`'s Retry), rerouted
+        // now or kept after its reroute: its row goes too.
         let rerouted = Set(rerouting.filter { $0.value.pressID == pressID }.keys)
         rerouting = rerouting.filter { !rerouted.contains($0.key) }
         for row in actions where row.state == .failed
-            && (rerouted.contains(row.id) || InboxPress.request(of: row)?.pressID == pressID) {
+            && (rerouted.contains(row.id) || InboxPress.request(of: row).map { $0.pressID ?? $0.requestID } == pressID) {
             forget(row.id)
         }
     }
