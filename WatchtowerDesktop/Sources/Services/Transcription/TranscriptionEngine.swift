@@ -111,8 +111,6 @@ struct TranscriptionConfig: Equatable {
     /// clusters, queue the rest for labeling, self-train). Off = clusters
     /// keep "Speaker N" and nothing is queued or learned.
     var voiceRecognition: Bool = true
-    /// Notify when a saved recording queued voices to label.
-    var voiceNotifications: Bool = true
     /// Skip windows with no detected speech and drop decoded segments that
     /// lie outside it (spec D1/D2, board #554) — the defence against text
     /// invented over silence. A hidden kill switch (`transcription.speechGate`,
@@ -178,7 +176,6 @@ extension TranscriptionConfig {
             ("transcription.liveTranscription", \.liveTranscription),
             ("transcription.diarization", \.diarization),
             ("transcription.voiceRecognition", \.voiceRecognition),
-            ("transcription.voiceNotifications", \.voiceNotifications),
             ("transcription.speechGate", \.speechGate),
             (Self.privateByDefaultKey, \.privateByDefault)
         ]

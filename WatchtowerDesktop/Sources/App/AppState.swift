@@ -552,6 +552,7 @@ final class AppState {
     @ObservationIgnored var daemonControlOverride: (any DaemonControl)?
     /// The Desktop's one tower client (`AppState+Tower`); tests set their own.
     @ObservationIgnored lazy var towerClient: TowerClient = makeTowerClient()
+    @ObservationIgnored lazy var notificationsViewModel = makeNotificationsViewModel() // AppState+Tower
     /// The owner's pause, from `tower.hello` or the last Pause/Resume (the tray).
     var syncPaused = false
     /// Why the last Pause/Resume did not go through; the tray shows it.
@@ -812,11 +813,9 @@ final class AppState {
                     // Sessions waiting in the Undo batch were deleted in the
                     // quit's async phase (PROJ-17, `QuitCoordinator`).
                     self?.stopHubCenterForQuit()
-                    self?.automationsViewModel?.stop()
-                    self?.automationSessionCenter?.stop()
-                    self?.homeCenter.endReading()
-                    self?.learnCenter.stop()
-                    self?.readinessCenter.stop()
+                    self?.automationsViewModel?.stop(); self?.automationSessionCenter?.stop()
+                    self?.homeCenter.endReading(); self?.learnCenter.stop()
+                    self?.readinessCenter.stop(); NotificationRoutesStore.shared.stop()
                 }
             }
         }
@@ -1562,6 +1561,7 @@ final class AppState {
     /// once the DB is open and splash has decided to hand off to the main UI.
     /// Pulled out of `initialize()` to keep that function under the lint limit.
     private func initFeatureViewModels(manager: DatabaseManager) {
+        startNotificationRoutes(dbPool: manager.dbPool) // before every center that posts
         initCalendar(dbPool: manager.dbPool)
         initDayPlan(dbPool: manager.dbPool)
         initCatchUp(dbPool: manager.dbPool)

@@ -120,6 +120,11 @@ final class DesignShotsTests: XCTestCase {
         })
     }
 
+    /// The Notifications rail item's states (notifications plan Task 11).
+    func testNotificationsShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("notifications-") })
+    }
+
     /// Home's shots alone (H2, Inbox redesign Task 15).
     func testHomeShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("home-") })

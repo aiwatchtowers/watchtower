@@ -19,8 +19,9 @@ func registryKinds(t *testing.T, mode string) []string {
 	set, err := All(Config{
 		DB: openDB(t), Store: openSidecar(t), Watches: handlers.NewChatWatchRegistry(), Sealer: newSealer(t),
 		Mode: mode, AssetDir: filepath.Join(t.TempDir(), "assets"),
-		InboxFeed:    func(context.Context, inboxfeed.Options) (api.Feed, error) { return api.Feed{}, nil },
-		Orchestrator: &OrchestratorOptions{},
+		InboxFeed:            func(context.Context, inboxfeed.Options) (api.Feed, error) { return api.Feed{}, nil },
+		Orchestrator:         &OrchestratorOptions{},
+		NotificationSettings: func(context.Context) (api.NotificationsState, error) { return api.NotificationsState{}, nil },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -33,8 +34,9 @@ func registryKinds(t *testing.T, mode string) []string {
 	return kinds
 }
 
-var workbenchOnlyKinds = []string{"ask_alert", "orchestrator_feed", "orchestrator_setup", "owner_ask", "permission_request", "session_chat",
-	"session_report", "session_timeline", "terminal_session", "watchman_session", "workbench", "workbench_comment", "workbench_target"}
+var workbenchOnlyKinds = []string{"ask_alert", "notification_settings", "orchestrator_feed", "orchestrator_setup", "owner_ask",
+	"permission_request", "session_chat", "session_report", "session_timeline", "terminal_session", "watchman_session", "workbench",
+	"workbench_comment", "workbench_target"}
 
 func TestWorkbenchOnlyPublishesNoCalendarOrTranscripts(t *testing.T) {
 	got := registryKinds(t, policy.MobileWorkbenchOnly)
@@ -73,6 +75,31 @@ func TestWorkbenchOnlyPublishesNoUsage(t *testing.T) {
 // The twin of testOffToWorkbenchOnlyStartsTheHubRestricted: a hub that was
 // off and is switched to workbench_only starts with the restricted set, and
 // off and unknown modes build nothing.
+// TestNotificationSettingsSource_PublishedUnderWorkbenchOnly: the phone's
+// notification settings are no company data, so both modes publish them
+// (deviation 8); without a tower to read them there is no source.
+func TestNotificationSettingsSource_PublishedUnderWorkbenchOnly(t *testing.T) {
+	for _, mode := range []string{policy.MobileWorkbenchOnly, policy.MobileAllowed} {
+		if got := registryKinds(t, mode); !slices.Contains(got, "notification_settings") {
+			t.Errorf("%s: notification_settings missing from %v", mode, got)
+		}
+	}
+	if !slices.Contains(WorkbenchOnlyKinds, "notification_settings") {
+		t.Error("the hub's workbench_only filter drops notification_settings")
+	}
+	set, err := All(Config{
+		DB: openDB(t), Store: openSidecar(t), Watches: handlers.NewChatWatchRegistry(), Sealer: newSealer(t), Mode: policy.MobileWorkbenchOnly,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range set.Sources {
+		if s.Kind() == "notification_settings" {
+			t.Fatal("a notification_settings source without a read")
+		}
+	}
+}
+
 func TestPolicyOffToWorkbenchOnlyStartsRestricted(t *testing.T) {
 	if got := registryKinds(t, policy.MobileOff); len(got) != 0 {
 		t.Errorf("off kinds = %v", got)

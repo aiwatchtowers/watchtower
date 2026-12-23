@@ -21,7 +21,7 @@ Your phone never talks to an AI provider. It sends your message to your tower, t
 
 One answer runs per chat at a time, and it streams live on both devices whichever one started it; **Stop** works from either. Pressing Send while an answer is running, on either device, queues your message above the field; it goes when the answer finishes. An answer keeps running when the Mac's background service restarts, and ends when you quit Watchtower on the Mac. Your message shows **Sending…** at once, then **Tower picked it up**; if stalled, **Waiting for your Mac…** (or tower).
 
-When an answer is ready, a chat you are not looking at sends a notification (**Answer ready**, **The answer stopped**, or **Waiting for your approval**), only while you are away from the Mac. It never shows the answer text. Tap it to open the chat.
+When an answer is ready, a chat you are not looking at sends a notification (**Answer ready**, **The answer stopped**, or **Waiting for your approval**), per your [iPhone rules](notifications.md). It never shows the answer. Tap it to open the chat.
 
 ## Using it
 

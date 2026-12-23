@@ -1,3 +1,4 @@
+import UserNotifications
 import XCTest
 import Observation
 import GRDB
@@ -287,6 +288,7 @@ final class PlansUsageCenterTests: XCTestCase {
     final class RecordingNotifier: PlanUsageNotifying {
         var notices: [PlanUsageNotice] = []
         func sendPlanUsageNotice(_ notice: PlanUsageNotice) { notices.append(notice) }
+        func emitOnly(kind: NotificationKind, request: UNNotificationRequest) {}
     }
 
     final class FeatureRunner: CLIRunnerProtocol {

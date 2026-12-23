@@ -365,14 +365,14 @@ final class SettingsWiringTests: XCTestCase {
 
     // MARK: - Notifications
 
-    func testTheAlertsSwitchReadsWhenWorkStopsWithItsFooter() {
-        XCTAssertEqual(WorkAlertsCopy.title, "When work stops")
+    func testTheAlertsSwitchFooterAddsTheSharedFootnote() {
+        XCTAssertEqual(WorkAlertsCopy.title, "Notifications on this iPhone")
         XCTAssertEqual(
             WorkAlertsCopy.footer(anyShared: false),
-            "Asks, approvals and finished or failed sessions, only while you're away from your tower.")
+            "Off: this iPhone gets nothing. Other phones and your tower are not affected.")
         XCTAssertEqual(
             WorkAlertsCopy.footer(anyShared: true),
-            "Asks, approvals and finished or failed sessions, only while you're away from your tower. "
+            "Off: this iPhone gets nothing. Other phones and your tower are not affected. "
                 + "Alerts may be late on this phone.")
     }
 

@@ -170,6 +170,34 @@ final class GoldenRoundTripTests: XCTestCase {
         try assertRoundTrip(MeetingsDeleteResponse.self, golden: "MeetingsDeleteResponse")
     }
 
+    func testNotificationsEmitRequestRoundTrip() throws {
+        try assertRoundTrip(NotificationsEmitRequest.self, golden: "NotificationsEmitRequest")
+    }
+
+    func testNotificationsResetRequestRoundTrip() throws {
+        try assertRoundTrip(NotificationsResetRequest.self, golden: "NotificationsResetRequest")
+    }
+
+    func testNotificationsSetCategoryRequestRoundTrip() throws {
+        try assertRoundTrip(NotificationsSetCategoryRequest.self, golden: "NotificationsSetCategoryRequest")
+    }
+
+    func testNotificationsSetRouteRequestRoundTrip() throws {
+        try assertRoundTrip(NotificationsSetRouteRequest.self, golden: "NotificationsSetRouteRequest")
+    }
+
+    func testNotificationsSetSettingsRequestRoundTrip() throws {
+        try assertRoundTrip(NotificationsSetSettingsRequest.self, golden: "NotificationsSetSettingsRequest")
+    }
+
+    func testNotificationsStateRoundTrip() throws {
+        try assertRoundTrip(NotificationsState.self, golden: "NotificationsState")
+    }
+
+    func testNotificationsWriteResultRoundTrip() throws {
+        try assertRoundTrip(NotificationsWriteResult.self, golden: "NotificationsWriteResult")
+    }
+
     func testOutputMarkRequestRoundTrip() throws {
         try assertRoundTrip(OutputMarkRequest.self, golden: "OutputMarkRequest")
     }
