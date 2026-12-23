@@ -1,4 +1,5 @@
 @testable import WatchtowerDesktop
+import WatchtowerCore
 import WatchtowerInterface
 import WatchtowerTestSupport
 import XCTest
@@ -7,7 +8,9 @@ import XCTest
 /// the idea, the Mac only sends what the window shows.
 @MainActor
 final class QuickCaptureTowerTests: XCTestCase {
-    func testTheWholeTextIsTheBody() async {
+    func testTheWholeTextIsTheBody() async throws {
+        let (dbManager, dbPath) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: dbPath) }
         let vm = makeModel(text: "\nShip a weekly digest\n\nfor every team \n")
         let tower = FakeScreenTower()
         tower.next(.ideasCreate, .ok(#"{"id":5}"#))
@@ -18,18 +21,23 @@ final class QuickCaptureTowerTests: XCTestCase {
         XCTAssertEqual(vm.state, .saved)
         XCTAssertEqual(vm.savedIdeaID, 5)
         XCTAssertNil(vm.error)
+        let ideas = try await dbManager.dbPool.read { try IdeaQueries.fetchList($0, kind: nil, limit: 10) }
+        XCTAssertTrue(ideas.isEmpty, "Go writes the idea; the Mac writes nothing")
     }
 
-    /// Resigning the editor commits text still being composed; what arrives
-    /// by the next main-loop turn is saved too.
-    func testSaveReadsTheTextAfterEditingEnds() async {
+    /// The press takes the text: what macOS types after it is not added, and
+    /// a failure shows what Save tried to send.
+    func testTextThatArrivesAfterThePressIsNotSaved() async throws {
         let vm = makeModel(text: "Buy milk")
         let tower = FakeScreenTower()
-        tower.next(.ideasCreate, .ok(#"{"id":5}"#))
+        tower.next(.ideasCreate, .failed(TowerText.daemonDown))
 
-        await vm.save(tower: tower, endEditing: { vm.text += " and" }, nextTurn: { vm.text += " last" })
+        let draft = try XCTUnwrap(vm.startSaving())
+        vm.text += "milk"
+        await vm.send(draft, through: tower)
 
-        XCTAssertEqual(sent(tower), [["idea", "Buy milk and last", "Buy milk and last"]])
+        XCTAssertEqual(sent(tower), [["idea", "Buy milk", "Buy milk"]])
+        XCTAssertEqual(vm.text, "Buy milk")
     }
 
     func testEmptyTextIsNotSaved() async {
@@ -82,7 +90,7 @@ final class QuickCaptureTowerTests: XCTestCase {
     func testNoTowerKeepsTheText() async {
         let vm = makeModel(text: "ship the weekly digest")
 
-        await vm.save(tower: nil, endEditing: {}, nextTurn: {})
+        await save(vm, nil)
 
         XCTAssertEqual(vm.error, "Failed to save idea: \(TowerText.daemonDown)")
         XCTAssertEqual(vm.text, "ship the weekly digest")
@@ -94,7 +102,11 @@ final class QuickCaptureTowerTests: XCTestCase {
         let tower = FakeScreenTower()
         tower.next(.ideasCreate, .ok(#"{"id":9}"#))
         let (gate, open) = AsyncStream<Void>.makeStream()
-        tower.onOK = { _, _ in for await _ in gate { return } }
+        // Only the first call waits: a second one, if it is ever sent, must fail the test and not hang it.
+        tower.onOK = { [weak tower] _, _ in
+            guard tower?.calls.count == 1 else { return }
+            for await _ in gate { return }
+        }
 
         let first = Task { await save(vm, tower) }
         await untilObserved { vm.state == .saving }
@@ -141,15 +153,17 @@ final class QuickCaptureTowerTests: XCTestCase {
         XCTAssertNil(vm.savedIdeaID)
     }
 
-    /// Save was pressed first, so closing in the turn before the text is
-    /// read loses nothing.
-    func testClosingRightAfterSaveStillSavesTheText() async {
+    /// Save was pressed first, so closing before the send loses nothing.
+    func testClosingRightAfterThePressStillSavesTheText() async throws {
         let vm = makeModel(text: "ship the weekly digest")
         let tower = FakeScreenTower()
 
-        await vm.save(tower: tower, endEditing: {}, nextTurn: { vm.closed() })
+        let draft = try XCTUnwrap(vm.startSaving())
+        vm.closed()
+        await vm.send(draft, through: tower)
 
         XCTAssertEqual(sent(tower), [["idea", "ship the weekly digest", "ship the weekly digest"]])
+        XCTAssertNil(vm.savedIdeaID, "the answer belongs to the closed window")
     }
 
     // MARK: - Helpers
@@ -161,8 +175,8 @@ final class QuickCaptureTowerTests: XCTestCase {
         return vm
     }
 
-    private func save(_ vm: QuickCaptureViewModel, _ tower: FakeScreenTower) async {
-        await vm.save(tower: tower, endEditing: {}, nextTurn: {})
+    private func save(_ vm: QuickCaptureViewModel, _ tower: FakeScreenTower?) async {
+        if let draft = vm.startSaving() { await vm.send(draft, through: tower) }
     }
 
     /// The `ideas.create` calls, as [kind, title, essence].

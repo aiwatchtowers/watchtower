@@ -12,11 +12,22 @@ import WatchtowerInterface
 final class QuickCaptureViewModel {
     enum State: Equatable { case editing, saving, saved }
 
+    /// What a press of Save took from the window.
+    struct Draft {
+        let title: String
+        let essence: String
+        fileprivate let opening: Int
+    }
+
+    /// What the editor shows, text still being composed included.
     var text = ""
     private(set) var state = State.editing
     private(set) var error: String?
     /// 0: queued for the always-on hub, which gives the idea its id.
     private(set) var savedIdeaID: Int?
+    /// A new value gives the editor the keyboard: at each opening, and after
+    /// a Save that did not end in an idea.
+    private(set) var focusRequest = 0
 
     @ObservationIgnored private let preference: () -> Int?
     @ObservationIgnored private let startDictation: () -> Bool
@@ -30,67 +41,77 @@ final class QuickCaptureViewModel {
         self.startDictation = startDictation
     }
 
-    /// The window scene is reused, so nothing of the last opening may stay.
     func opened() {
+        reset()
+        startPending = true
+        focusRequest += 1
+    }
+
+    func closed() {
+        reset()
+        startPending = false
+    }
+
+    /// The window scene is reused, so nothing of the last opening may stay.
+    private func reset() {
         opening += 1
         text = ""
         state = .editing
         error = nil
         savedIdeaID = nil
-        startPending = true
     }
 
     /// The editor has the keyboard: starts dictation, once per opening and
     /// only when it is known to be on. Otherwise macOS could open its own
-    /// window over a user who only wants to type.
+    /// window over a user who only wants to type. A refused start stays due.
     func editorIsTarget() {
         guard startPending else { return }
-        startPending = false
-        if preference() == 1 { _ = startDictation() }
-    }
-
-    func closed() {
-        opening += 1
-        startPending = false
-        text = ""
+        startPending = preference() == 1 && !startDictation()
     }
 
     /// People press Esc to end macOS dictation; it must not drop their text.
     var closesOnEscape: Bool { state == .editing && Self.title(of: text) == nil }
 
-    /// Go writes the idea (`ideas.create`); a second Save while one is
-    /// pending is ignored. The press's key is the idea's text: Save again
-    /// after a failure with no answer re-sends the same request_id, so a
-    /// first send that landed is not saved twice. `endEditing` ends dictation
-    /// and commits text still being composed, which is read a turn later.
-    func save(tower: (any TowerSending)?, endEditing: () -> Void, nextTurn: () async -> Void) async {
-        guard state == .editing else { return }
+    /// The press of Save. The text is taken here, so closing the window right
+    /// after loses nothing, and words macOS types later are not added. nil
+    /// when there is nothing to send: no text, or a save is still pending.
+    func startSaving() -> Draft? {
+        guard state == .editing else { return nil }
+        guard let title = Self.title(of: text) else {
+            fail("Nothing to save.")
+            return nil
+        }
         state = .saving
         error = nil
-        let opening = opening
-        endEditing()
-        let committed = text
-        await nextTurn()
-        // Closed in that one turn: the text is gone, but Save was pressed first.
-        let essence = opening == self.opening ? text : committed
-        guard let title = Self.title(of: essence) else { return finish(opening, error: "Nothing to save.") }
+        return Draft(title: title, essence: text, opening: opening)
+    }
+
+    /// Go writes the idea (`ideas.create`). The press's key is the idea's
+    /// text: Save again after a failure with no answer re-sends the same
+    /// request_id, so a first send that landed is not saved twice.
+    func send(_ draft: Draft, through tower: (any TowerSending)?) async {
         do {
             guard let tower else { throw TowerWriteError(TowerText.daemonDown) }
-            let created: CreatedResult = try await tower.perform(.ideasCreate, key: "quick-capture|\(title)|\(essence)") {
-                IdeaCreateRequest(requestID: $0, kind: "idea", title: title, essence: essence)
+            let created: CreatedResult = try await tower.perform(
+                .ideasCreate, key: "quick-capture|\(draft.title)|\(draft.essence)"
+            ) {
+                IdeaCreateRequest(requestID: $0, kind: "idea", title: draft.title, essence: draft.essence)
             }
-            guard opening == self.opening else { return }
+            guard draft.opening == opening else { return }
             savedIdeaID = (created.pendingAction ?? 0) > 0 ? 0 : Int(created.id)
             state = .saved
         } catch {
-            finish(opening, error: "Failed to save idea: \(error.localizedDescription)")
+            guard draft.opening == opening else { return }
+            // What Save tried to send, without a phrase macOS typed again since.
+            text = draft.essence
+            fail("Failed to save idea: \(error.localizedDescription)")
         }
     }
 
-    private func finish(_ opening: Int, error: String) {
-        guard opening == self.opening else { return }
+    private func fail(_ error: String) {
         self.error = error
         state = .editing
+        focusRequest += 1
     }
 
     /// The first non-empty line, trimmed and cut to 80 characters; nil for
@@ -141,11 +162,13 @@ struct QuickCaptureContent: View {
 
     @State private var viewModel: QuickCaptureViewModel
     @State private var anchor = WindowAnchor()
-    @FocusState private var editorFocused: Bool
 
     private static let editorHeight: CGFloat = 120
+    private static let placeholder = "Say what’s on your mind"
 
+    /// `viewModel` is a test's own, to follow what the window does.
     init(
+        viewModel: QuickCaptureViewModel? = nil,
         mic: DictationMicController,
         tower: @escaping () -> (any TowerSending)?,
         close: @escaping () -> Void,
@@ -155,7 +178,7 @@ struct QuickCaptureContent: View {
         self.tower = tower
         self.close = close
         self.openIdea = openIdea
-        _viewModel = State(initialValue: QuickCaptureViewModel(
+        _viewModel = State(initialValue: viewModel ?? QuickCaptureViewModel(
             preference: mic.dictation.preference, startDictation: mic.startInTarget
         ))
     }
@@ -178,20 +201,12 @@ struct QuickCaptureContent: View {
         .padding(Spacing.large)
         .frame(width: 360)
         .background(WindowAnchorView(anchor: anchor))
-        .onExitCommand {
-            if viewModel.closesOnEscape { close() }
-        }
-        .onAppear {
-            viewModel.opened()
-            editorFocused = true
-            startIfTarget()
-        }
+        .onExitCommand(perform: escape)
+        .onAppear { viewModel.opened() }
         .onDisappear { viewModel.closed() }
         .onChange(of: mic.target.map { ObjectIdentifier($0.view) }) { startIfTarget() }
-        .onChange(of: viewModel.state) { _, state in
-            // The editor was locked during the save, which takes its focus.
-            if state == .editing { editorFocused = true }
-        }
+        // An opening whose editor already is the target.
+        .onChange(of: viewModel.focusRequest) { startIfTarget() }
         // Confirmation is a courtesy, not a decision point: the window closes
         // itself a beat after a save. A window closed before that cancels it.
         .task(id: viewModel.savedIdeaID) {
@@ -202,21 +217,19 @@ struct QuickCaptureContent: View {
 
     private var editor: some View {
         VStack(alignment: .leading, spacing: Spacing.medium) {
-            TextEditor(text: $viewModel.text)
-                .font(.body)
-                .focused($editorFocused)
+            QuickCaptureEditor(
+                text: $viewModel.text, label: Self.placeholder, focusRequest: viewModel.focusRequest, onEscape: escape
+            )
                 .disabled(viewModel.state == .saving)
-                .scrollContentBackground(.hidden)
                 .overlay(alignment: .topLeading) {
                     if viewModel.text.isEmpty {
-                        Text("Say what’s on your mind")
+                        Text(Self.placeholder)
                             .foregroundStyle(.tertiary)
-                            .padding(.leading, TextEditorMetrics.linePadding)
+                            .padding(.leading, QuickCaptureEditor.linePadding)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
                 }
-                .accessibilityLabel("Say what’s on your mind")
                 .padding(Spacing.compact)
                 .frame(height: Self.editorHeight)
                 .background(Surface.text, in: RoundedRectangle(cornerRadius: Radius.control))
@@ -225,7 +238,6 @@ struct QuickCaptureContent: View {
                 Spacer()
                 Button("Discard", action: close)
                     .buttonStyle(.kitSecondary)
-                // Always on: text still being composed is not in `text` yet.
                 Button("Save", action: save)
                     .buttonStyle(.kitPrimary)
                     .keyboardShortcut(.return, modifiers: .command)
@@ -252,34 +264,20 @@ struct QuickCaptureContent: View {
         viewModel.editorIsTarget()
     }
 
-    /// The press ends dictation at once. Text still being composed is not in
-    /// `text`, and losing the focus does not put it there: it is read here,
-    /// and written back in the task, because SwiftUI overwrites `text` with
-    /// the older one when it is set inside a button's action.
-    private func save() {
-        let window = anchor.view?.window
-        let editor = window?.firstResponder as? NSTextView
-        window?.makeFirstResponder(nil)
-        let composing = editor?.hasMarkedText() == true
-        let shown = editor?.string
-        if composing { editor?.inputContext?.discardMarkedText() }
-        Task {
-            await viewModel.save(
-                tower: tower(),
-                endEditing: {
-                    guard composing, let shown else { return }
-                    viewModel.text = shown
-                    editor?.unmarkText()
-                },
-                nextTurn: { await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } } }
-            )
-        }
+    private func escape() {
+        if viewModel.closesOnEscape { close() }
     }
-}
 
-/// `NSTextView`'s own space before a line, where the placeholder starts.
-private enum TextEditorMetrics {
-    static let linePadding: CGFloat = 5
+    /// The press takes the text and ends dictation at once. Composed text
+    /// becomes ordinary text first: losing the keyboard does not do that.
+    private func save() {
+        guard let draft = viewModel.startSaving() else { return }
+        let window = anchor.view?.window
+        (window?.firstResponder as? QuickCaptureTextView)?.commitComposition()
+        window?.makeFirstResponder(nil)
+        let tower = tower()
+        Task { await viewModel.send(draft, through: tower) }
+    }
 }
 
 /// A view of the window, held weakly: the window owns the state that holds this.

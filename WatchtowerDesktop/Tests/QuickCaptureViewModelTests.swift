@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 @testable import WatchtowerDesktop
+import WatchtowerCore
 import WatchtowerInterface
 import WatchtowerTestSupport
 import XCTest
@@ -15,8 +16,16 @@ final class QuickCaptureViewModelTests: XCTestCase {
     private var turns: [@MainActor () -> Void] = []
     private var controllers: [DictationMicController] = []
     private var windows: [NSWindow] = []
+    private var models: [QuickCaptureViewModel] = []
+    /// Whether macOS accepts a start.
+    private var accepts = true
+    private let suite = "quick-capture-tests-\(UUID().uuidString)"
+    private lazy var defaults = UserDefaults(suiteName: suite) ?? .standard
+    private static let noRange = NSRange(location: NSNotFound, length: 0)
 
     override func tearDown() async throws {
+        models = []
+        defaults.removePersistentDomain(forName: suite)
         controllers.forEach { $0.stop() }
         controllers = []
         turns = []
@@ -63,7 +72,7 @@ final class QuickCaptureViewModelTests: XCTestCase {
             vm.text = "typed by hand"
             let tower = FakeScreenTower()
             tower.next(.ideasCreate, .ok(#"{"id":3}"#))
-            await vm.save(tower: tower, endEditing: {}, nextTurn: {})
+            await save(vm, tower)
             XCTAssertEqual(vm.savedIdeaID, 3)
         }
     }
@@ -78,6 +87,20 @@ final class QuickCaptureViewModelTests: XCTestCase {
         XCTAssertEqual(starts, 0)
     }
 
+    /// The controller refuses while another window has the keyboard.
+    func testARefusedStartStaysDue() {
+        preference = 1
+        accepts = false
+        let vm = makeModel()
+        vm.opened()
+        vm.editorIsTarget()
+        XCTAssertEqual(starts, 0)
+        accepts = true
+        vm.editorIsTarget()
+        vm.editorIsTarget()
+        XCTAssertEqual(starts, 1)
+    }
+
     func testNoStartAfterClose() {
         preference = 1
         let vm = makeModel()
@@ -89,18 +112,25 @@ final class QuickCaptureViewModelTests: XCTestCase {
 
     // MARK: - The text
 
-    func testAnOpeningStartsEmpty() async {
+    /// Also what the close timer watches: an idea id left behind would close the next opening.
+    func testAClosedWindowKeepsNothing() async {
         let vm = makeModel()
         vm.opened()
-        vm.text = "  "
-        await vm.save(tower: nil, endEditing: {}, nextTurn: {})
-        XCTAssertNotNil(vm.error)
+        vm.text = "Buy milk"
+        let tower = FakeScreenTower()
+        tower.next(.ideasCreate, .ok(#"{"id":3}"#))
+        await save(vm, tower)
+        XCTAssertEqual(vm.savedIdeaID, 3)
         vm.closed()
-        XCTAssertEqual(vm.text, "", "a closed window keeps no text")
-        vm.opened()
-        XCTAssertNil(vm.error)
         XCTAssertNil(vm.savedIdeaID)
         XCTAssertEqual(vm.state, .editing)
+        XCTAssertEqual(vm.text, "")
+
+        vm.opened()
+        XCTAssertNil(vm.startSaving())
+        XCTAssertNotNil(vm.error)
+        vm.closed()
+        XCTAssertNil(vm.error)
     }
 
     func testTitleIsTheFirstNonEmptyLineCutTo80() {
@@ -119,7 +149,7 @@ final class QuickCaptureViewModelTests: XCTestCase {
         XCTAssertFalse(vm.closesOnEscape)
         let tower = FakeScreenTower()
         tower.next(.ideasCreate, .ok(#"{"id":3}"#))
-        await vm.save(tower: tower, endEditing: {}, nextTurn: {})
+        await save(vm, tower)
         vm.text = ""
         XCTAssertFalse(vm.closesOnEscape, "only while editing")
     }
@@ -159,7 +189,7 @@ final class QuickCaptureViewModelTests: XCTestCase {
     func testEscapeClosesOnlyTheEmptyWindow() throws {
         let window = makeWindow()
         let editor = try editor(in: window)
-        editor.insertText("a", replacementRange: NSRange(location: NSNotFound, length: 0))
+        editor.insertText("a", replacementRange: Self.noRange)
         settle(window)
         try pressEscape(in: window)
         XCTAssertEqual(closes, 0)
@@ -170,32 +200,198 @@ final class QuickCaptureViewModelTests: XCTestCase {
         XCTAssertEqual(closes, 1)
     }
 
-    /// Text macOS is still composing is committed by Save; after a refusal
-    /// the text and the focus are back in the editor, and nothing starts again.
+    /// The first phrase is still being composed, so nothing is committed yet.
+    func testEscapeDuringTheFirstPhraseKeepsTheWindow() throws {
+        let window = makeWindow()
+        let editor = try editor(in: window)
+        compose("Buy milk", in: editor)
+        settle(window)
+        try pressEscape(in: window)
+        XCTAssertEqual(closes, 0)
+    }
+
+    /// The window is drawn again while a phrase is composed: the text changed
+    /// just before, and the mic leaves when the app loses the keyboard.
+    func testARedrawKeepsComposedText() throws {
+        preference = 1
+        let window = makeWindow()
+        let editor = try editor(in: window)
+        becomeKey(window)
+        settle(window)
+        compose("Buy milk", in: editor)
+        settle(window)
+        editor.insertText("Buy milk ", replacementRange: Self.noRange)
+        compose("and bread", in: editor)
+        resignKey(window)
+        settle(window)
+        XCTAssertNil(controllers[0].target)
+        XCTAssertEqual(editor.string, "Buy milk and bread")
+        XCTAssertTrue(editor.hasMarkedText())
+        XCTAssertEqual(models[0].text, "Buy milk and bread", "the placeholder and Esc go by this text")
+        XCTAssertNotNil(editor.textLayoutManager, "still TextKit 2")
+    }
+
+    /// Text macOS is still composing is saved too; after a refusal the text
+    /// and the focus are back in the editor, and nothing starts again.
     func testSaveCommitsComposedTextAndAFailureGivesTheEditorBack() async throws {
         preference = 1
         let tower = FakeScreenTower()
         tower.next(.ideasCreate, .failed(TowerText.daemonDown))
         let window = makeWindow(tower: tower)
+        await settleTurns(window)
         let editor = try editor(in: window)
         becomeKey(window)
-        settle(window)
-        editor.insertText("Buy ", replacementRange: NSRange(location: NSNotFound, length: 0))
-        settle(window)
-        editor.setMarkedText("milk", selectedRange: NSRange(location: 4, length: 0),
-                             replacementRange: NSRange(location: NSNotFound, length: 0))
-        let save = try key("\r", code: 36, modifiers: .command, in: window)
-        XCTAssertTrue(window.performKeyEquivalent(with: save))
-        for _ in 0..<200 where tower.calls.isEmpty || window.firstResponder !== editor {
-            await withCheckedContinuation { next in DispatchQueue.main.async { next.resume() } }
-        }
-        settle(window)
-        XCTAssertEqual(tower.calls(.ideasCreate).map { $0.params["essence"] as? String }, ["Buy milk"])
+        await settleTurns(window)
+        editor.insertText("Buy ", replacementRange: Self.noRange)
+        await settleTurns(window)
+        compose("milk", in: editor)
+        try pressSave(in: window)
+        await untilObserved { self.models[0].error != nil }
+        await settleTurns(window)
+        XCTAssertEqual(essences(tower), ["Buy milk"])
         XCTAssertEqual(editor.string, "Buy milk")
         XCTAssertFalse(editor.hasMarkedText())
         XCTAssertTrue(editor.isEditable)
         XCTAssertTrue(window.firstResponder === editor)
         XCTAssertEqual(starts, 1)
+    }
+
+    /// macOS may type the last phrase once more when dictation ends.
+    func testAPhraseTypedAgainAfterSaveIsNotDoubled() async throws {
+        let tower = FakeScreenTower()
+        tower.next(.ideasCreate, .failed(TowerText.daemonDown))
+        let window = makeWindow(tower: tower)
+        await settleTurns(window)
+        let editor = try editor(in: window)
+        editor.insertText("Buy ", replacementRange: Self.noRange)
+        await settleTurns(window)
+        compose("milk", in: editor)
+        try pressSave(in: window)
+        editor.insertText("milk", replacementRange: Self.noRange)
+        await untilObserved { self.models[0].error != nil }
+        await settleTurns(window)
+        XCTAssertEqual(essences(tower), ["Buy milk"])
+        XCTAssertEqual(editor.string, "Buy milk")
+    }
+
+    /// Save takes the text in the press: ⌘↩ and then ⌘W loses nothing.
+    func testClosingRightAfterThePressStillSaves() async throws {
+        let sent = expectation(description: "ideas.create")
+        let tower = FakeScreenTower()
+        tower.onOK = { _, _ in sent.fulfill() }
+        let window = makeWindow(tower: tower)
+        await settleTurns(window)
+        let editor = try editor(in: window)
+        editor.insertText("Buy ", replacementRange: Self.noRange)
+        compose("milk", in: editor)
+        try pressSave(in: window)
+        _ = closeWindow(window)
+        await fulfillment(of: [sent], timeout: 5)
+        XCTAssertEqual(essences(tower), ["Buy milk"])
+    }
+
+    func testAnEmptySaveKeepsTheEditorReady() async throws {
+        let window = makeWindow()
+        await settleTurns(window)
+        let editor = try editor(in: window)
+        try pressSave(in: window)
+        await untilObserved { self.models[0].error != nil }
+        await settleTurns(window)
+        XCTAssertEqual(models[0].error, "Nothing to save.")
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertTrue(editor.isEditable)
+    }
+
+    func testASaveWithoutADaemonGivesTheEditorBack() async throws {
+        let window = makeWindow(tower: nil)
+        await settleTurns(window)
+        let editor = try editor(in: window)
+        editor.insertText("Buy milk", replacementRange: Self.noRange)
+        await settleTurns(window)
+        try pressSave(in: window)
+        await untilObserved { self.models[0].error != nil }
+        await settleTurns(window)
+        XCTAssertEqual(editor.string, "Buy milk")
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertTrue(editor.isEditable)
+    }
+
+    /// The scene keeps its state between openings: after a save the next
+    /// opening is an empty editor with the focus and its own start.
+    func testAWindowReopenedAfterASaveStartsAnew() async throws {
+        preference = 1
+        let tower = FakeScreenTower()
+        tower.next(.ideasCreate, .ok(#"{"id":3}"#))
+        let window = makeWindow(tower: tower)
+        becomeKey(window)
+        await settleTurns(window)
+        XCTAssertEqual(starts, 1)
+        try editor(in: window).insertText("Buy milk", replacementRange: Self.noRange)
+        await settleTurns(window)
+        try pressSave(in: window)
+        await untilObserved { self.models[0].savedIdeaID != nil }
+        await settleTurns(window)
+        XCTAssertNil(findEditor(in: window), "the saved state is on screen")
+
+        let content = closeWindow(window)
+        await settleTurns(window)
+        XCTAssertNil(models[0].savedIdeaID, "a saved idea left behind closes the next opening")
+        window.contentView = content
+        becomeKey(window)
+        await settleTurns(window)
+        let reopened = try editor(in: window)
+        XCTAssertEqual(reopened.string, "")
+        XCTAssertTrue(window.firstResponder === reopened)
+        XCTAssertEqual(starts, 2)
+    }
+
+    /// The same without a save: the scene may even keep the same text view.
+    func testAReopenedWindowStartsAgain() async throws {
+        preference = 1
+        let window = makeWindow()
+        becomeKey(window)
+        await settleTurns(window)
+        try editor(in: window).insertText("Buy milk", replacementRange: Self.noRange)
+        await settleTurns(window)
+        window.contentView = closeWindow(window)
+        becomeKey(window)
+        await settleTurns(window)
+        let reopened = try editor(in: window)
+        XCTAssertEqual(reopened.string, "")
+        XCTAssertTrue(window.firstResponder === reopened)
+        XCTAssertEqual(starts, 2)
+    }
+
+    func testARefusedStartIsTriedAgainWhenTheWindowIsKeyAgain() throws {
+        preference = 1
+        accepts = false
+        let window = makeWindow()
+        becomeKey(window)
+        settle(window)
+        XCTAssertEqual(starts, 0)
+        accepts = true
+        resignKey(window)
+        settle(window)
+        XCTAssertEqual(starts, 0)
+        becomeKey(window)
+        settle(window)
+        XCTAssertEqual(starts, 1)
+    }
+
+    /// Learn's step: the only phrase is still composed when Save ends dictation.
+    func testDictationCommittedOnlyBySaveCountsAsUsed() async throws {
+        preference = 1
+        let window = makeWindow(tower: nil)
+        await settleTurns(window)
+        let editor = try editor(in: window)
+        becomeKey(window)
+        await settleTurns(window)
+        XCTAssertEqual(starts, 1)
+        XCTAssertFalse(defaults.bool(forKey: LearnInputs.dictationUsedKey))
+        compose("Buy milk", in: editor)
+        try pressSave(in: window)
+        await untilObserved { self.models[0].error != nil }
+        XCTAssertTrue(defaults.bool(forKey: LearnInputs.dictationUsedKey))
     }
 
     func testAClosedWindowIsReleased() {
@@ -218,46 +414,84 @@ final class QuickCaptureViewModelTests: XCTestCase {
     private func makeModel() -> QuickCaptureViewModel {
         QuickCaptureViewModel(
             preference: { [weak self] in self?.preference },
-            startDictation: { [weak self] in
-                self?.starts += 1
-                return true
-            }
+            startDictation: { [weak self] in self?.send() ?? false }
         )
+    }
+
+    /// The system's answer to a start; `starts` counts the accepted ones.
+    private func send() -> Bool {
+        if accepts { starts += 1 }
+        return accepts
+    }
+
+    private func save(_ vm: QuickCaptureViewModel, _ tower: FakeScreenTower) async {
+        if let draft = vm.startSaving() { await vm.send(draft, through: tower) }
     }
 
     /// The window's real content over a controller that reaches no system.
     private func makeWindow(tower: FakeScreenTower? = nil) -> NSWindow {
         let dictation = MacDictation(
             isAvailable: { true },
-            send: { [weak self] in
-                self?.starts += 1
-                return true
-            },
+            send: { [weak self] in self?.send() ?? false },
             preference: { [weak self] in self?.preference },
             openSettings: {}
         )
-        let controller = DictationMicController(dictation: dictation) { [weak self] work in self?.turns.append(work) }
+        let controller = DictationMicController(dictation: dictation, defaults: defaults) { [weak self] work in
+            self?.turns.append(work)
+        }
         controller.start()
         controllers.append(controller)
+        let model = QuickCaptureViewModel(preference: dictation.preference, startDictation: controller.startInTarget)
+        models.append(model)
         let window = KeyableWindow.make()
         windows.append(window)
         window.contentView = NSHostingView(rootView: QuickCaptureContent(
-            mic: controller, tower: { tower }, close: { [weak self] in self?.closes += 1 }, openIdea: { _ in }
+            viewModel: model, mic: controller, tower: { tower }, close: { [weak self] in self?.closes += 1 }, openIdea: { _ in }
         ))
         settle(window)
         return window
     }
 
     private func editor(in window: NSWindow) throws -> NSTextView {
+        try XCTUnwrap(findEditor(in: window))
+    }
+
+    private func findEditor(in window: NSWindow) -> NSTextView? {
         func find(_ view: NSView) -> NSTextView? {
             (view as? NSTextView) ?? view.subviews.lazy.compactMap(find).first
         }
-        return try XCTUnwrap(window.contentView.flatMap(find))
+        return window.contentView.flatMap(find)
     }
 
     private func becomeKey(_ window: NSWindow) {
         (window as? KeyableWindow)?.isKey = true
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+    }
+
+    private func resignKey(_ window: NSWindow) {
+        (window as? KeyableWindow)?.isKey = false
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+    }
+
+    /// Closes the window as the scene does: its content, with its state, is kept for the next opening.
+    private func closeWindow(_ window: NSWindow) -> NSView? {
+        let content = window.contentView
+        window.close()
+        window.contentView = nil
+        return content
+    }
+
+    /// Text macOS is still composing, as dictation or an input method marks it.
+    private func compose(_ text: String, in editor: NSTextView) {
+        editor.setMarkedText(text, selectedRange: NSRange(location: text.utf16.count, length: 0), replacementRange: Self.noRange)
+    }
+
+    private func pressSave(in window: NSWindow) throws {
+        XCTAssertTrue(window.performKeyEquivalent(with: try key("\r", code: 36, modifiers: .command, in: window)))
+    }
+
+    private func essences(_ tower: FakeScreenTower) -> [String?] {
+        tower.calls(.ideasCreate).map { $0.params["essence"] as? String }
     }
 
     private func pressEscape(in window: NSWindow) throws {
@@ -273,6 +507,14 @@ final class QuickCaptureViewModelTests: XCTestCase {
             with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: window.windowNumber,
             context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code
         ))
+    }
+
+    /// `settle` in an async test, where a nested run loop leaves the main queue waiting: the queue runs between.
+    private func settleTurns(_ window: NSWindow) async {
+        for _ in 0..<5 {
+            settle(window)
+            await withCheckedContinuation { next in DispatchQueue.main.async { next.resume() } }
+        }
     }
 
     /// Runs what is already due: SwiftUI's updates and the controller's turns.
