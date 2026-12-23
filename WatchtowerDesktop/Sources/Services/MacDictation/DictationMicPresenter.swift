@@ -148,13 +148,13 @@ final class DictationMicPresenter: NSObject {
     }
 
     private func update() {
-        guard let target = controller.target, let text = target.view as? NSTextView, let window = target.anchor.window else {
+        guard let target = controller.target, let window = target.anchor.window else {
             stopFollowing()
             return hide()
         }
-        follow(text, anchor: target.anchor, in: window)
+        follow(target.view, anchor: target.anchor, in: window)
         let place = DictationMicPlacement.place(
-            field(text: text, anchor: target.anchor, in: window), wasOutside: wasOutside
+            field(target.view, anchor: target.anchor, in: window), wasOutside: wasOutside
         )
         // No room at all is outside too: the mic returns only once the text is clear of it.
         wasOutside = place?.isOutside ?? true
@@ -162,13 +162,16 @@ final class DictationMicPresenter: NSObject {
         show(at: place.frame, in: window)
     }
 
-    private func field(text: NSTextView, anchor: NSView, in window: NSWindow) -> DictationMicPlacement.Field {
+    private func field(_ view: NSView, anchor: NSView, in window: NSWindow) -> DictationMicPlacement.Field {
         func onScreen(_ rect: CGRect, of view: NSView) -> CGRect { window.convertToScreen(view.convert(rect, to: nil)) }
         let search = (anchor as? NSSearchField)?.cancelButtonBounds
-        let room = (text as? any DictationMicRoom)?.dictationMicRoom ?? 0
+        // The end of a web editor's strip is room it keeps for the mic, which so never leaves the strip for the code.
+        let isStrip = view is DictationWebView
+        let room = isStrip ? DictationMicMetrics.room : (view as? any DictationMicRoom)?.dictationMicRoom ?? 0
+        let bounds = isStrip ? anchor.bounds.divided(atDistance: room, from: .maxXEdge).remainder : anchor.bounds
         let content = Self.isPopover(window) ? window.contentView : nil
         return .init(
-            anchor: onScreen(anchor.bounds, of: anchor),
+            anchor: onScreen(bounds, of: anchor),
             // Overlay scrollers lie on the clip view and hide again; the others stand beside it.
             content: (anchor as? NSScrollView).map { onScreen($0.contentView.frame, of: $0) } ?? onScreen(anchor.bounds, of: anchor),
             visible: anchor.isHiddenOrHasHiddenAncestor ? .null : onScreen(anchor.visibleRect, of: anchor),
@@ -178,15 +181,16 @@ final class DictationMicPresenter: NSObject {
             room: room,
             clearButton: search.map { onScreen($0, of: anchor) },
             // Text never reaches reserved room, so it is not measured on every key.
-            text: room > 0 ? [] : DictationTextRects.rects(of: text)
+            text: room > 0 ? [] : (view as? NSTextView).map(DictationTextRects.rects) ?? []
         )
     }
 
     /// Observes the text, the window and every view between them that can
     /// move the field or scroll it. SwiftUI may move a field under other
     /// ancestors, so each update compares them.
-    private func follow(_ text: NSTextView, anchor: NSView, in window: NSWindow) {
-        let first = anchor === text ? text : text.superview
+    private func follow(_ text: NSView, anchor: NSView, in window: NSWindow) {
+        // A strip is beside its web view, not around it.
+        let first = anchor === text || text is DictationWebView ? anchor : text.superview
         let views = Array(sequence(first: first ?? anchor, next: \.superview))
         guard !views.elementsEqual(followed, by: ===) else { return }
         stopFollowing()
