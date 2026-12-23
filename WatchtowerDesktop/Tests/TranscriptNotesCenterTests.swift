@@ -414,6 +414,115 @@ final class TranscriptNotesCenterTests: XCTestCase {
         XCTAssertEqual(draft.text, "from elsewhere")
     }
 
+    // MARK: - Two tabs on one recording
+
+    /// A tab with nothing of its own beside the one the owner types in: it
+    /// shows the row, whatever the other one has on its way, and leaving it
+    /// writes nothing.
+    func testASecondTabFollowsTheRowAndSavesNothing() async {
+        for (fails, row, shown) in [(false, nil, "ab"), (true, nil, "a"), (true, "X", "X")] as [(Bool, String?, String)] {
+            let center = TranscriptNotesCenter()
+            let gate = Gate()
+            await load("old", in: center)
+            let draft = RecordingNotesDraft(notes: "old")
+            let (window, view) = host(OpenTab(center: center, draft: draft))
+            defer { window.close() }
+
+            center.save("a", for: 1, write: gate.write)
+            await until("the earlier save began") { gate.begun == ["a"] }
+            center.save("ab", for: 1, write: gate.write)
+            settle(view)
+            XCTAssertEqual(draft.text, "old", "nothing landed yet")
+            gate.open()
+            await until("the earlier save landed") { gate.written == ["a"] }
+            settle(view)
+            gate.open(fails: fails)
+            await until("the newest save ended") { center.saveError[1] != nil || center.unsaved[1] == nil }
+            if let row { await load(row, in: center) }
+            settle(view)
+
+            XCTAssertEqual(draft.text, shown, "fails: \(fails), row: \(row ?? "-")")
+            var saves: [String] = []
+            draft.leave(isLocked: false) { saves.append($0) }
+            XCTAssertEqual(saves, [], "fails: \(fails), row: \(row ?? "-")")
+            XCTAssertEqual(center.unsaved[1]?.text, fails ? "ab" : nil)
+        }
+    }
+
+    /// Both tabs handed text over: the newer one stands. The older tab shows
+    /// the row again and does not write its text over the newer one.
+    func testTheNewestTextOfTwoTabsWins() async {
+        for (fails, shown) in [(true, "old"), (false, "newer")] {
+            let center = TranscriptNotesCenter()
+            let gate = Gate()
+            await load("old", in: center)
+            let older = RecordingNotesDraft(notes: "old")
+            older.isEditing = true
+            let (window, view) = host(OpenTab(center: center, draft: older))
+            defer { window.close() }
+            older.text = "older"
+            settle(view)
+            older.flush { center.save($0, for: 1, write: gate.write) }
+            gate.open(fails: true)
+            await until("the older save failed") { center.saveError[1] != nil }
+            settle(view)
+            XCTAssertEqual(older.text, "older")
+
+            center.save("newer", for: 1, write: gate.write)
+            gate.open(fails: fails)
+            await until("the newer save ended") { center.saveError[1] != nil || center.unsaved[1] == nil }
+            settle(view)
+
+            XCTAssertEqual(older.text, shown)
+            var saves: [String] = []
+            older.leave(isLocked: false) { saves.append($0) }
+            XCTAssertEqual(saves, [])
+            XCTAssertEqual(center.unsaved[1]?.text, fails ? "newer" : nil)
+        }
+    }
+
+    // MARK: - Text the row holds is not unsaved
+
+    /// Typed and undone, and both saves failed: the row holds the text, so
+    /// nothing is left to save, and notes from elsewhere show.
+    func testAFailedUndoToTheRowsTextIsNotUnsaved() async {
+        let center = TranscriptNotesCenter()
+        let gate = Gate(), runner = generated()
+        await load("A", in: center)
+        center.save("B", for: 1, write: gate.write)
+        await until("the earlier save began") { gate.begun == ["B"] }
+        center.save("A", for: 1, write: gate.write)
+        let ended = generate(1, in: center, with: runner)
+        XCTAssertEqual(center.unsaved[1]?.text, "A", "the earlier save can still land")
+        gate.open(fails: true)
+        gate.open(fails: true)
+        await fulfillment(of: [ended], timeout: 5)
+        XCTAssertEqual(gate.written, [])
+        XCTAssertEqual(runner.invocations.count, 1, "the text is in the row: the run may start")
+
+        let reopened = TranscriptNotesCenter()
+        await load("A", in: reopened)
+        reopened.save("A", for: 1) { _ in throw Failed() }
+        await until("the save ended") { reopened.unsaved[1] == nil }
+        XCTAssertNil(reopened.saveError[1])
+        await load("X", in: reopened)
+        XCTAssertEqual(RecordingNotesDraft(notes: reopened.notes[1], unsaved: reopened.unsaved[1]).text, "X")
+    }
+
+    /// Something else wrote the very text that failed.
+    func testAFailedTextThatALoadFindsInTheRowIsNotUnsaved() async {
+        let center = TranscriptNotesCenter()
+        await load("old", in: center)
+        center.save("mine", for: 1) { _ in throw Failed() }
+        await until("the save failed") { center.saveError[1] != nil }
+        await load("other", in: center)
+        XCTAssertEqual(center.unsaved[1]?.text, "mine")
+        XCTAssertNotNil(center.saveError[1])
+        await load("mine", in: center)
+        XCTAssertNil(center.unsaved[1])
+        XCTAssertNil(center.saveError[1])
+    }
+
     private func host(_ tab: OpenTab) -> (NSWindow, NSView) {
         let view = NSHostingView(rootView: tab)
         view.frame = NSRect(x: 0, y: 0, width: 480, height: 320)

@@ -40,6 +40,17 @@ final class TranscriptNotesCenter {
     func loaded(_ rowNotes: String?, for id: Int64, since version: Int) {
         guard versions[id, default: 0] == version else { return }
         notes[id] = rowNotes
+        _ = dropUnsavedInRow(id)
+    }
+
+    /// Text the row holds is not unsaved, though its own save failed. Only
+    /// for when no save is on its way: an earlier one could still land over
+    /// the row. True when there was such text.
+    private func dropUnsavedInRow(_ id: Int64) -> Bool {
+        guard let text = unsaved[id]?.text, text == notes[id] ?? "" else { return false }
+        unsaved[id] = nil
+        saveError[id] = nil
+        return true
     }
 
     // MARK: - Saving
@@ -71,7 +82,10 @@ final class TranscriptNotesCenter {
                 return true
             } catch {
                 NSLog("TranscriptNotesCenter: could not save notes: %@", error.localizedDescription)
-                if saves.isNewest(ticket, for: id) { saveError[id] = error.localizedDescription }
+                if saves.isNewest(ticket, for: id) {
+                    if dropUnsavedInRow(id) { return true }
+                    saveError[id] = error.localizedDescription
+                }
                 saves.dropFailed(ticket, for: id)
                 return false
             }

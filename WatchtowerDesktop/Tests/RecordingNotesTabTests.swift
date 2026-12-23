@@ -272,6 +272,20 @@ final class RecordingNotesTabTests: XCTestCase {
         XCTAssertEqual(saves, ["old"])
     }
 
+    /// An undo typed after this tab's text gave way to another tab's: it is
+    /// the newest edit, though the row holds the same text.
+    func testAnUndoTypedOverAnotherTabsTextIsSaved() {
+        var saves: [String] = []
+        let draft = Self.editing("old")
+        draft.text = "mine"
+        draft.flush { saves.append($0) }
+        draft.text = "old"
+        draft.edited { _ in }
+        draft.notesChanged(to: "old", unsaved: UnsavedNotes(text: "theirs", typedOver: "old"))
+        draft.leave(isLocked: false) { saves.append($0) }
+        XCTAssertEqual(saves, ["mine", "old"])
+    }
+
     /// A failed text and a row that something else wrote since: only the
     /// owner's own edit may write over it.
     func testAFailedTextIsNotSavedOverANewerRow() {

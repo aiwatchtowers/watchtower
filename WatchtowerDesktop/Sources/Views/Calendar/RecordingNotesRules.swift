@@ -27,6 +27,12 @@ struct UnsavedNotes: Equatable {
 }
 
 /// The Notes tab's text between the row's value and the autosave.
+///
+/// A draft with nothing of its own shows the row and saves nothing. Text of
+/// its own is an edit not handed over yet, or text it handed over that the
+/// center still keeps as unsaved. The center keeps one such text per
+/// recording, the newest of all open tabs: a draft whose text gave way to a
+/// newer one follows the row again.
 @MainActor
 @Observable
 final class RecordingNotesDraft {
@@ -37,8 +43,8 @@ final class RecordingNotesDraft {
 
     /// The row's notes as the pane last read or wrote them.
     @ObservationIgnored private var stored: String
-    /// Text given to the save that `stored` does not show yet: its write is
-    /// on the way, or failed.
+    /// The text this draft gave to a save, or started from: its write is on
+    /// the way, or failed. Never the text of another tab.
     @ObservationIgnored private var handedOver: UnsavedNotes?
     /// The debounced autosave.
     @ObservationIgnored private var pending: Task<Void, Never>?
@@ -90,15 +96,20 @@ final class RecordingNotesDraft {
         flush(save: save)
     }
 
-    /// The row's notes changed: the autosave landed, or a run (or another
-    /// window) wrote them. They are taken over only while the draft holds
-    /// nothing of its own. `unsaved` is the center's: it tells an earlier
-    /// save of this draft from a change made elsewhere.
+    /// The center's notes or unsaved text changed: a save of any tab was
+    /// handed over or ended, or the row was read again. The row's notes are
+    /// taken over only while the draft holds nothing of its own.
     func notesChanged(to notes: String?, unsaved: UnsavedNotes?) {
         let previous = stored
         stored = notes ?? ""
-        handedOver = unsaved
-        guard pending == nil, handedOver == nil, text == previous, text != stored else { return }
+        if let own = handedOver, own.text == unsaved?.text {
+            // Also an earlier save of the owner's, which moves `typedOver`.
+            handedOver = unsaved
+            return
+        }
+        guard pending == nil, text == handedOver?.text ?? previous else { return }
+        handedOver = nil
+        guard text != stored else { return }
         text = stored
         isEditing = RecordingNotesRules.opensAsEditor(notes: notes)
     }
