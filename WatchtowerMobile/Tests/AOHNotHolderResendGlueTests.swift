@@ -580,6 +580,68 @@ final class AOHNotHolderResendGlueTests: XCTestCase {
         XCTAssertNil(fixture.host.inbox.notice)
     }
 
+    /// The host holds a resend of the queued press (`press-queued`, sent before the app was killed): `resend` ends it.
+    private func holdResendOnHost(_ fixture: AOHWorkspaceFixture) async throws -> Task<Bool, Never> {
+        let pressed = ActRequest(requestID: "req-queued", pressID: "press-queued", target: request.target, verb: request.verb, params: request.params)
+        let host = fixture.host
+        let resend = Task { await host.inbox.press(InboxPress.resent(pressed, requestID: "req-queued"), isResend: true) }
+        addTeardownBlock { resend.cancel() }
+        try await pollBounded({ self.queuedInboxActs(host) == 1 }, "the earlier resend held by the host")
+        return resend
+    }
+
+    /// A relaunch inside the press's time, the host's feed not read yet (no cards, so `carries` is false), while the host holds a
+    /// resend of the press: no "not applied" line, the refusal kept with its same-id Retry, nothing sent.
+    func testARerouteTheHolderCannotCarryYetKeepsTheRefusalWhileItHoldsTheResend() async throws {
+        let fixture = try await workspace()
+        fixture.lease(holder: AOHWorkspaceFixture.piHost, lastWriter: AOHWorkspaceFixture.piHost)
+        await fixture.env.refreshWorkspace()
+        XCTAssertEqual(fixture.env.pressIDsGate(), .on)
+        XCTAssertEqual(fixture.env.inboxSession.hubID, AOHWorkspaceFixture.host, "the host's Inbox on screen")
+        XCTAssertEqual(fixture.host.inbox.feed?.cards.isEmpty ?? true, true, "the host's feed not read yet")
+        _ = try await holdResendOnHost(fixture)
+        try await assertQueuedRefusalKept(fixture, at: fixture.now, hostActs: 1)
+        XCTAssertEqual(queuedInboxActs(fixture.tower), 0)
+    }
+
+    /// The lease names the tower, then moves to the host while the recheck crosses the press's time (`.settle`), the
+    /// host's Inbox on screen by then.
+    private func settleAfterTheLeaseWait(_ fixture: AOHWorkspaceFixture) async {
+        fixture.lease(holder: AOHWorkspaceFixture.towerHost, lastWriter: AOHWorkspaceFixture.towerHost)
+        await fixture.env.refreshWorkspace()
+        showCards(on: fixture.host)
+        fixture.env.aohRecheckPause = { @MainActor in
+            fixture.now = fixture.now.addingTimeInterval(AOHOverlayMatcher.expiry + 1)
+            fixture.lease(holder: AOHWorkspaceFixture.piHost, lastWriter: AOHWorkspaceFixture.piHost)
+        }
+    }
+
+    /// The lease wait settles (its time crossed) while the host holds a resend of the press: kept with its Retry.
+    func testALeaseWaitThatSettlesKeepsTheRefusalWhileTheHolderHoldsTheResend() async throws {
+        let fixture = try await workspace()
+        _ = try await holdResendOnHost(fixture)
+        let created = fixture.now
+        await settleAfterTheLeaseWait(fixture)
+        try await assertQueuedRefusalKept(fixture, at: created, hostActs: 1)
+        XCTAssertEqual(fixture.env.inboxSession.hubID, AOHWorkspaceFixture.host, "the host's Inbox on screen")
+        XCTAssertEqual(queuedInboxActs(fixture.tower), 0)
+    }
+
+    /// The same settle with no resend anywhere: dropped visibly, as main does.
+    func testALeaseWaitThatSettlesWithNoResendIsDroppedVisibly() async throws {
+        let fixture = try await workspace()
+        let created = fixture.now
+        await settleAfterTheLeaseWait(fixture)
+        let pressed = ActRequest(requestID: "req-queued", pressID: "press-queued", target: request.target, verb: request.verb, params: request.params)
+        let tower = fixture.tower
+        tower.inbox.receive(InboxReplicaSnapshot(actions: [try FakeInboxHub.notHolderRow(pressed, id: "act-queued", at: created)]))
+        try await pollBounded({ fixture.host.inbox.notice != nil }, "the Inbox on screen says so")
+        XCTAssertEqual(fixture.host.inbox.notice, InboxPhoneText.queuedPressDropped(hub: tower.hubName ?? ""))
+        try await pollBounded({ tower.inbox.actions.isEmpty }, "the tower's row dismissed")
+        XCTAssertEqual(queuedInboxActs(fixture.host), 0)
+        XCTAssertEqual(queuedInboxActs(tower), 0)
+    }
+
     private func assertQueuedRefusalKept(_ fixture: AOHWorkspaceFixture, at created: Date, hostActs: Int = 0) async throws {
         let pressed = ActRequest(requestID: "req-queued", pressID: "press-queued", target: request.target, verb: request.verb, params: request.params)
         let tower = fixture.tower
