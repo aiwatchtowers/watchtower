@@ -837,7 +837,7 @@ func TestStart_UnguardedAgentRefusal(t *testing.T) {
 	t.Run("a closed card stays closed", func(t *testing.T) {
 		e := newStartEnv(t)
 		agent := kind
-		e.unguarded(&agent, kind)
+		_ = e.unguarded(&agent, kind)
 		_, carded, err := e.twin.canStartCarded(context.Background(), e.req(0))
 		require.NoError(t, err)
 		assert.True(t, carded)
@@ -857,7 +857,7 @@ func TestStart_UnguardedAgentRefusal(t *testing.T) {
 			panic("a refused agent was started")
 		}
 		agent := kind
-		e.unguarded(&agent, kind)
+		_ = e.unguarded(&agent, kind)
 		restart := e.req(0)
 		restart.Cause, restart.Agent = db.WatchmanStartRestart, kind
 		for range 2 {
@@ -876,7 +876,7 @@ func TestStart_UnguardedAgentRefusal(t *testing.T) {
 	t.Run("crash before the card", func(t *testing.T) {
 		e := newStartEnv(t)
 		agent := kind
-		e.unguarded(&agent, kind)
+		_ = e.unguarded(&agent, kind)
 		_, err := e.db.Exec(`CREATE TRIGGER crash BEFORE INSERT ON watchman_items BEGIN SELECT RAISE(ABORT, 'crash'); END`)
 		e.must(err)
 		e.failStart(e.req(0))
@@ -925,7 +925,7 @@ func TestStart_UnguardedAgentRefusal(t *testing.T) {
 		e := newStartEnv(t)
 		item := e.mergeItem(1)
 		agent := kind
-		e.unguarded(&agent, kind)
+		_ = e.unguarded(&agent, kind)
 		assert.False(t, e.mustStart(e.req(item)))
 		assert.Equal(t, "superseded", e.item(item).Outcome)
 		assert.Len(t, e.driveCards(db.WatchmanCardStartFailed), 1)
