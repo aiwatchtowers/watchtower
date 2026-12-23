@@ -269,7 +269,7 @@ extension AppEnvironment {
             if let pressID = request("").pressID { self?.sessions[hubID]?.inbox.keepRefusal(pressID) }
         }
         guard aohWorkspace != nil, aohPair?.contains(hubID) == true else { return false }
-        if expiredBeforeResend(createdAt, keep: keep) { return false }
+        if expiredBeforeResend(createdAt, from: hubID, pressID: request("").pressID, keep: keep) { return false }
         var waitingForHeartbeat = false
         while true {
             guard let workspace = aohWorkspace, aohPair?.contains(hubID) == true else { return false }
@@ -310,13 +310,26 @@ extension AppEnvironment {
     }
 
     /// Past the press's time before its resend even began (a relaunch replaying a row, or a press that sat in the
-    /// outbox and is refused only now): nothing is sent (true). While the pair's `press_ids` support is not confirmed
-    /// (a skew, no heartbeat yet) the refusal stays with its Retry (`keep`), as it did when the row was kept; on a
-    /// confirmed pair nothing keeps it, so it is dropped visibly as main does (`InboxCenter.reroute`).
-    private func expiredBeforeResend(_ createdAt: Date, keep: () -> Void) -> Bool {
+    /// outbox and is refused only now): nothing is sent (true). The refusal stays with its Retry (`keep`) while the
+    /// pair's `press_ids` support is not confirmed (a skew, no heartbeat yet), as it did when the row was kept, and
+    /// while a resend of the press may already have gone (`resendMayHaveGone`): the press may still apply on the
+    /// holder, so nothing invites a new press under a new id; the holder's `ok` clears it (`pressApplied`), and its
+    /// Retry is answered from the record. Otherwise it is dropped visibly as main does (`InboxCenter.reroute`).
+    private func expiredBeforeResend(_ createdAt: Date, from hubID: String, pressID: String?, keep: () -> Void) -> Bool {
         guard aohNow() >= createdAt.addingTimeInterval(AOHOverlayMatcher.expiry) else { return false }
-        if pressIDsGate() != .on { keep() }
+        if pressIDsGate() != .on || resendMayHaveGone(pressID, from: hubID) { keep() }
         return true
+    }
+
+    /// Whether a resend of `pressID` from `hubID` may have reached the pair's other hub: its replica (read from the
+    /// store, so a relaunch sees it before that hub's Inbox observes it) holds an `inbox_act` row of the press — a
+    /// resend is the only way the press gets there, and its row stays until the hub's applied echo (whose
+    /// `pressApplied` drops this refusal), or failed. Unreadable, or no session for it: it may have.
+    private func resendMayHaveGone(_ pressID: String?, from hubID: String) -> Bool {
+        guard let pressID else { return true }
+        guard let pair = aohPair, let other = sessions[hubID == pair.primaryHubID ? pair.aohHubID : pair.primaryHubID],
+              let rows = try? other.store.pendingActions() else { return true }
+        return rows.contains { $0.action.kind == .inboxAct && InboxPress.request(of: $0)?.pressID == pressID }
     }
 }
 

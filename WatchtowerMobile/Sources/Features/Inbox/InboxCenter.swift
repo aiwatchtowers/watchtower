@@ -698,8 +698,9 @@ final class InboxCenter {
     /// within the overlay's expiry after the row's creation); sent, the failed row here is dismissed. Not sent, it is
     /// dropped visibly: the Inbox on screen says a queued press was not applied (`queuedPressDropped`), and the row
     /// here is dismissed then, so a relaunch does not say it again. Except while the pair's `press_ids` support is not
-    /// confirmed (a skew, a heartbeat not heard): the workspace then keeps the refusal here with its Retry
-    /// (`keepRefusal`), on a replay too. A press still waiting resends itself (`press`).
+    /// confirmed (a skew, a heartbeat not heard), or past its time while the other hub holds a resend of it (a
+    /// replay after the app was killed): the workspace then keeps the refusal here with its Retry (`keepRefusal`), on
+    /// a replay too, never inviting a new press. A press still waiting resends itself (`press`).
     /// An approval is never sent on (`carries`): its refusal stays on this hub's row, with Retry.
     /// The resend's request_id is the original's (`InboxPress.resent`): an app killed after the holder applied it but
     /// before the row here was dismissed sends it again on relaunch, and the holder's tower ledger answers that send

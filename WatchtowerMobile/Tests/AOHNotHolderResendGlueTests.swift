@@ -554,13 +554,39 @@ final class AOHNotHolderResendGlueTests: XCTestCase {
         XCTAssertEqual(queuedInboxActs(tower), 0)
     }
 
-    private func assertQueuedRefusalKept(_ fixture: AOHWorkspaceFixture, at created: Date) async throws {
+    /// A relaunch replays a refused row past its time, on a pair where both hubs announce `press_ids`, while the host
+    /// still holds the resend of the same press (sent before the app was killed, its applied echo not in yet): the
+    /// press may apply there, so no "not applied" line invites a new press; the tower keeps the refusal with its Retry
+    /// under the same press id, and nothing more is sent to either hub.
+    func testAReplayedRefusalWhoseResendTheHolderHoldsIsNotDroppedAsNotApplied() async throws {
+        let fixture = try await workspace()
+        fixture.lease(holder: AOHWorkspaceFixture.piHost, lastWriter: AOHWorkspaceFixture.piHost)
+        await fixture.env.refreshWorkspace()
+        showCards(on: fixture.host)
+        XCTAssertEqual(fixture.env.pressIDsGate(), .on)
+        XCTAssertEqual(fixture.env.inboxSession.hubID, AOHWorkspaceFixture.host, "the host's Inbox on screen")
+        let pressed = ActRequest(requestID: "req-queued", pressID: "press-queued", target: request.target, verb: request.verb, params: request.params)
+        let host = fixture.host
+        let resend = Task { await host.inbox.press(InboxPress.resent(pressed, requestID: "req-queued"), isResend: true) }
+        addTeardownBlock { resend.cancel() }
+        try await pollBounded({ self.queuedInboxActs(host) == 1 }, "the earlier resend held by the host")
+        try await assertQueuedRefusalKept(fixture, at: fixture.now.addingTimeInterval(-AOHOverlayMatcher.expiry - 1), hostActs: 1)
+        XCTAssertEqual(queuedInboxActs(fixture.tower), 0, "nothing sent from the tower either")
+        // The host's answer comes in: the press applied there, so the tower's kept refusal goes (spec §5 case 2).
+        let held = try XCTUnwrap(try host.store.pendingActions().first { $0.action.kind == .inboxAct })
+        host.inbox.transport.settle(actionID: held.id, .applied(result: nil))
+        _ = await resend.value
+        try await pollBounded({ fixture.tower.inbox.rowState(InboxPress.row(of: self.request)) == nil }, "the refusal goes")
+        XCTAssertNil(fixture.host.inbox.notice)
+    }
+
+    private func assertQueuedRefusalKept(_ fixture: AOHWorkspaceFixture, at created: Date, hostActs: Int = 0) async throws {
         let pressed = ActRequest(requestID: "req-queued", pressID: "press-queued", target: request.target, verb: request.verb, params: request.params)
         let tower = fixture.tower
         tower.inbox.receive(InboxReplicaSnapshot(actions: [try FakeInboxHub.notHolderRow(pressed, id: "act-queued", at: created)]))
         XCTAssertFalse(tower.inbox.rerouting.isEmpty, "the reroute started")
         try await pollBounded({ tower.inbox.rerouting.isEmpty }, "the reroute ended")
-        XCTAssertEqual(queuedInboxActs(fixture.host), 0, "nothing sent to the host")
+        XCTAssertEqual(queuedInboxActs(fixture.host), hostActs, "nothing sent to the host")
         XCTAssertNil(fixture.host.inbox.notice, "no \"not applied\" line")
         XCTAssertEqual(tower.inbox.actions.map(\.id), ["act-queued"], "the refused row stays")
         guard case let .resend(kept, _)? = retry(tower, InboxPress.row(of: request)) else {
