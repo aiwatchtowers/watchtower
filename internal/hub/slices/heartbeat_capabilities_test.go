@@ -153,4 +153,7 @@ func TestHeartbeatCapabilitiesPressIDs(t *testing.T) {
 	if c := capabilitiesOf(t, onlyItem(t, src).Payload); c == nil || c.PressIDs != "" {
 		t.Fatalf("Inbox policy-off: %+v", c)
 	}
+	if c := capabilitiesOf(t, onlyItem(t, HeartbeatSource(heartbeatFacts(func() time.Time { return now }, nil))).Payload); c != nil {
+		t.Fatalf("no Inbox fact: %+v", c)
+	}
 }

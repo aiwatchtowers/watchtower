@@ -1645,6 +1645,7 @@
           "builtin_always": "on",
           "chat": "on",
           "chat_actions": "retry_dismiss",
+          "inbox": "on",
           "press_ids": "on",
           "recordings": "on"
         },
@@ -1664,6 +1665,7 @@
           "builtin_always": "on",
           "chat": "on",
           "chat_actions": "retry_dismiss",
+          "inbox": "on",
           "press_ids": "on",
           "recordings": "on"
         },
@@ -1683,6 +1685,7 @@
         "chat_reason": null,
         "chat_actions": "retry_dismiss",
         "builtin_always": "on",
+        "inbox": "on",
         "press_ids": "on"
       }
     },
