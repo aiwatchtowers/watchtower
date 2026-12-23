@@ -316,6 +316,10 @@ final class BottomUpPlace {
     /// (`liveScrolled`); a step of SwiftUI's has none.
     private var unclaimedFrom: CGFloat?
     private var unclaimedSteps = 0
+    /// A leftover step whose claim a later step of the same turn took over (#3466): nothing puts it back, so it stays and
+    /// is reported.
+    private var isLeftoverKept = false
+    private var unclaimedIsLeftover = false
     var offset: CGFloat? { scroll?.contentView.bounds.origin.y }
     private var viewHeight: CGFloat { scroll?.contentView.bounds.height ?? 0 }
     private var contentHeight: CGFloat { scroll?.documentView?.frame.height ?? 0 }
@@ -395,6 +399,9 @@ final class BottomUpPlace {
 
     private var isLeftover: Bool { leftoverSince.map { clock() - $0 < Self.liveLasts } ?? false }
 
+    /// A leftover step of the last gesture's momentum waits for its notice to put it back, or for the next turn.
+    private var isLeftoverPending: Bool { unclaimedFrom != nil && unclaimedIsLeftover }
+
     /// The feed left its window: a gesture there is over, whether or not its end is told, and what waited for it is
     /// dropped.
     func leftWindow() {
@@ -410,6 +417,8 @@ final class BottomUpPlace {
     }
     private var observers: [NSKeyValueObservation] = []
     var offset: CGFloat? { scroll?.contentOffset.y }
+    /// The iPhone has no leftover step: a finger tells its own start.
+    private var isLeftoverPending: Bool { false }
     private var viewHeight: CGFloat { scroll?.bounds.height ?? 0 }
     private var contentHeight: CGFloat { scroll?.contentSize.height ?? 0 }
 
@@ -1148,7 +1157,11 @@ final class BottomUpPlace {
         yieldToReader()
         landAtEnd()
         // A leftover step is put back by its notice, so it changed nothing: one that stays is reported in the next turn.
-        if pass == nil, !isMoving, !isJumping, !isLeftoverStep { scrolled(isStep: isStep && !isUnclaimed) }
+        // Until then a notice with no step reports nothing either: the offset is the leftover's, not the reader's, and a
+        // report at an end the reader never reached would read the newest reply (fix round 3 H2).
+        if pass == nil, !isMoving, !isJumping, !isLeftoverStep, !isLeftoverPending {
+            scrolled(isStep: isStep && !isUnclaimed)
+        }
         guard !isMoving, let pass, let offset, abs(offset - pass.target) > 0.5 else { return }
         self.pass?.putRight = true
         move(to: pass.target)
@@ -1179,14 +1192,21 @@ final class BottomUpPlace {
     /// step nothing put back (no notice came, as for a key's scroll) is reported then, as a change: its own report was
     /// held so that a step put back cancels no timer of the place's.
     private func noteUnclaimed(_ from: CGFloat?, isLeftover: Bool) {
-        unclaimedFrom = from
+        // Only a step overwrites a step: a notice with none (another size, a layout) leaves a pending step, the
+        // momentum's leftover included, untouched for its own live-scroll notice to claim or put back (#3466).
         guard from != nil else { return }
+        if unclaimedFrom != nil, unclaimedIsLeftover { isLeftoverKept = true }
+        unclaimedFrom = from
+        unclaimedIsLeftover = isLeftover
         unclaimedSteps += 1
         DispatchQueue.main.async { [weak self, unclaimedSteps] in
             guard let self, self.unclaimedSteps == unclaimedSteps else { return }
-            let isKept = unclaimedFrom != nil
+            let isKept = unclaimedFrom != nil && unclaimedIsLeftover || isLeftoverKept
             unclaimedFrom = nil
-            if isKept, isLeftover, pass == nil, !isMoving, !isJumping { scrolled(isStep: false) }
+            isLeftoverKept = false
+            // A step held while a pass or a jump runs needs no report: the pass puts it back at once, and the jump reports
+            // a change when it ends.
+            if isKept, pass == nil, !isMoving, !isJumping { scrolled(isStep: false) }
         }
     }
     #endif

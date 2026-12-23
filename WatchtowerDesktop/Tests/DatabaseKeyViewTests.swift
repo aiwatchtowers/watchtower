@@ -23,7 +23,7 @@ final class DatabaseKeyViewTests: XCTestCase {
         let inspected = try view(.keyMissing).inspect()
         XCTAssertNoThrow(try inspected.find(text: DatabaseKeyCopy.keyLostTitle))
         XCTAssertNoThrow(try inspected.find(text: DatabaseKeyCopy.noRecoveryFileBody))
-        for title in ["Start fresh", "Check Again", "Quit"] {
+        for title in ["Choose recovery file…", "Start fresh", "Check Again", "Quit"] {
             XCTAssertNoThrow(try inspected.find(button: title), title)
         }
         XCTAssertThrowsError(try inspected.find(button: "Try Again"))

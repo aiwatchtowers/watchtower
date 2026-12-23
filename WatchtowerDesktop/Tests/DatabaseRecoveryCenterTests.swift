@@ -311,4 +311,26 @@ final class DatabaseRecoveryCenterTests: XCTestCase {
         await center.creating?.value
         XCTAssertEqual(cli.creates, 1)
     }
+
+    // MARK: - Save Recovery File…
+
+    func testSaveFileCopiesToThePickedPlaceAndKeepsItsRefusal() {
+        let center = DatabaseRecoveryCenter(cli: FakeCLI(), pasteboard: FakePasteboard())
+        let target = URL(fileURLWithPath: "/tmp/dbkey.recovery")
+        var saved: [URL] = []
+        center.saveFile = { saved.append($0) }
+        center.pickDestination = { nil }
+        center.saveRecoveryFile()
+        XCTAssertTrue(saved.isEmpty, "Cancel saves nothing")
+
+        center.pickDestination = { target }
+        center.saveFile = { _ in throw DatabaseRecoveryFile.TransferError.unwritable("the disk is full") }
+        center.saveRecoveryFile()
+        XCTAssertEqual(center.saveFileError, "Watchtower couldn't save the recovery file: the disk is full")
+
+        center.saveFile = { saved.append($0) }
+        center.saveRecoveryFile()
+        XCTAssertEqual(saved, [target])
+        XCTAssertNil(center.saveFileError)
+    }
 }
