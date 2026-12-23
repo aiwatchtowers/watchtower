@@ -352,18 +352,7 @@ func (g *ClaudeGenerator) runClaude(ctx context.Context, profile providers.Invoc
 	// TCC isolation is handled via --setting-sources project,local on the args
 	// (skips ~/.claude/settings.json plugins/hooks). We leave CLAUDE_CONFIG_DIR
 	// alone — overriding it breaks keychain auth.
-	richPATH := "PATH=" + claude.RichPATH()
-	var env []string
-	for _, e := range os.Environ() {
-		if strings.HasPrefix(e, "CLAUDECODE=") {
-			continue
-		}
-		if strings.HasPrefix(e, "PATH=") {
-			continue
-		}
-		env = append(env, e)
-	}
-	cmd.Env = append(env, richPATH)
+	cmd.Env = claudeChildEnv()
 	if g.isolated {
 		IsolateChild(cmd, g.dropEnv)
 	}
@@ -428,3 +417,18 @@ func (g *ClaudeGenerator) runClaude(ctx context.Context, profile providers.Invoc
 
 // InvocationProfile identifies text generation as an isolated batch call.
 func (g *ClaudeGenerator) InvocationProfile() providers.InvocationProfile { return providers.BatchText }
+
+// claudeChildEnv is the claude child's environment: this process's without
+// CLAUDECODE and PATH, then the stored API key (`aoh llm set-key`; after the
+// inherited variables, so it wins), then the rich PATH.
+func claudeChildEnv() []string {
+	var env []string
+	for _, e := range os.Environ() {
+		if strings.HasPrefix(e, "CLAUDECODE=") || strings.HasPrefix(e, "PATH=") {
+			continue
+		}
+		env = append(env, e)
+	}
+	env = append(env, providers.ChildAPIKeyEnv("claude")...)
+	return append(env, "PATH="+claude.RichPATH())
+}

@@ -11,9 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"watchtower/internal/aiconsent"
 	"watchtower/internal/chatengine"
-	"watchtower/internal/chatstore"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/actions/handlers"
@@ -104,6 +102,9 @@ type wiring struct {
 	live *liveness
 	// away nudges the work alerts when the owner leaves the Mac.
 	away *awayWatch
+	// notify is the owner's notification rules for the phone: the work
+	// alerts, the chat_answer pushes and the pusher's away input read it.
+	notify *notifyRule
 	// chat is the daemon's chat engine (Options.ChatEngine; nil = chat off,
 	// runner_down). The hub uses it and never closes it: the daemon stops
 	// it after the hub.
@@ -265,6 +266,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		live = w.live.get
 	}
 	away := o.awayInput()
+	w.notify = newNotifyRule(o.DB)
 	w.away = &awayWatch{away: away, active: h.phoneLinked, nudge: func() { h.publishSoon(slices.KindAskAlert) }}
 	home, _ := os.UserHomeDir()
 	watches := handlers.NewChatWatchRegistry()
@@ -288,7 +290,6 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 			Turns:     w.tune,
 		}
 	}
-	orch := orchestratorOptions(dbPath)
 	set, err := sources.All(sources.Config{
 		DB: o.DB, Store: st, Watches: watches, Sealer: h.kr, Mode: mode, Live: live,
 		AssetDir: filepath.Join(o.Dir, assetDirName, transcriptAssetDir),
@@ -305,10 +306,13 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		ChatRouting:    o.ChatRouting,
 		InboxFeed:      towerInboxFeed(o.Tower),
 		Tune:           tune,
-		Orchestrator:   orch,
+		Orchestrator:   &sources.OrchestratorOptions{Logf: log.Printf},
 
 		PlanUsageEnabled: o.PlanUsageEnabled,
 		UsageSpend:       o.UsageSpend,
+		Notify:           w.notify,
+
+		NotificationSettings: sources.NotificationSettingsFromTower(o.Tower),
 	})
 	if err != nil {
 		w.close()
@@ -327,14 +331,13 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 			clock = time.Now
 		}
 		w.chatTimer = &chatTimer{
-			watches: set.ChatWatches, fresh: o.DB.FreshChatLeases, grant: st.AnyChatPhone,
+			watches: set.ChatWatches, fresh: o.DB.FreshChatLeases, grant: st.ChatGrantState,
 			available: h.chatAvailable, now: clock, publish: h.publishSoon, grantMoved: h.publishPastRetry,
 		}
 		if w.tune != nil {
 			w.chatTimer.tune, w.chatTimer.held = set.TuneWatches, w.tune.Held
 		}
-		w.chatTimer.orch = sources.NewOrchestratorTurnWatch(o.DB, *orch).Read
-		w.chatPush = newChatPushWatch(o.DB.DB, set.ChatWatches, h.onRelay, clock, h.chatPushEnqueue)
+		w.chatPush = newChatPushWatch(o.DB.DB, set.ChatWatches, w.notify, h.onRelay, clock, h.chatPushEnqueue)
 		h.chatPush.Store(w.chatPush)
 	}
 	deps.RecordingQueued = func(uploadID string) {
@@ -355,7 +358,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 	if o.laneBackstop > 0 {
 		w.lane.backstop = o.laneBackstop
 	}
-	w.lane.held = w.handlers.DeliverHeld
+	w.lane.held = w.handlers.RetryHeld
 	w.lane.nudge = h.publishSoon
 	w.seeded = make(chan struct{})
 	if set.Report != nil {
@@ -383,6 +386,14 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 	}
 	if set.Git != nil {
 		w.lane.changed = append(w.lane.changed, set.Git.SessionStateChanged)
+	}
+	if set.Chat != nil {
+		// A changed session state reads its watched chat at once.
+		w.lane.changedSessions = append(w.lane.changedSessions, func(ids []int64) {
+			for _, id := range ids {
+				set.Chat.Kick(id)
+			}
+		})
 	}
 	return w, nil
 }
@@ -412,6 +423,8 @@ func handlerDeps(o Options, st *state.Store, set *sources.Set, watches handlers.
 	// (runners on request).
 	if set.Chat != nil {
 		deps.ChatWatches = set.Chat.RequestWatches()
+		// An applied phone line reads the watched chat at once.
+		deps.OnSessionInputApplied = set.Chat.Kick
 	}
 	return deps
 }
@@ -478,20 +491,6 @@ func (w *wiring) openWatch(ctx context.Context, main *db.DB, touched, clock func
 	w.watchDB = r
 	w.watch = slices.NewChangeWatch(conn, sources.ChangeTables, touched, clock)
 	w.watchConnClose = conn.Close
-}
-
-// orchestratorOptions wires the orchestrator slices: the Now card reads
-// paused while the background AI is off, and a turn runs while its turn
-// lock is held (none without a database file).
-func orchestratorOptions(dbPath string) *sources.OrchestratorOptions {
-	o := &sources.OrchestratorOptions{
-		Paused: func() bool { return !aiconsent.Current().Allowed() },
-		Logf:   log.Printf,
-	}
-	if dbPath != "" {
-		o.LockPath = func(conv int64) (string, error) { return chatstore.TurnLockPathFor(dbPath, conv) }
-	}
-	return o
 }
 
 // mainFile is the file of the database's main schema; an in-memory database
@@ -686,6 +685,9 @@ func (w *wiring) close() {
 		// Before the processor goes: work still running is handed to the
 		// next hub of this process.
 		w.handlers.StopRunning()
+		// The lane stopped and its context is cancelled: a native answer
+		// line still being retried ends before the port closes.
+		w.handlers.WaitAnswerer()
 		w.handlers.ReleaseAnswerer()
 	}
 	if w.port != nil {

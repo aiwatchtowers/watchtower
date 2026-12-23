@@ -287,3 +287,68 @@ func TestFeed_PlaceholderBriefTodayAcrossAMidnightDSTJump(t *testing.T) {
 	}
 	t.Fatalf("no placeholder brief for 2026-09-06 in %v", waitGroups(feed))
 }
+
+// approvalGroupSeed: two `mcp --targets` connections (conn-a with three
+// open proposals, one of them failed, and a settled one; conn-b with one),
+// a proposal of another context, and two rows that only claim conn-a's
+// context (a main-surface one, one of another tool).
+var approvalGroupSeed = []string{
+	`INSERT INTO agent_actions (id, tool, args_json, reason, status, surface, context_type, context_id, created_at) VALUES
+		(1, 'update_personal_target', '{"target_id":12,"client":"Claude Code"}', 'r', 'pending', 'targets', 'mcp_targets', 'conn-a', '2026-11-16T08:00:00Z'),
+		(2, 'update_personal_target', '{"target_id":13,"client":"Claude Code"}', 'r', 'pending', 'targets', 'mcp_targets', 'conn-a', '2026-11-16T08:01:00Z'),
+		(3, 'delete_personal_target', '{"target_id":14,"client":"Claude Code"}', 'r', 'failed', 'targets', 'mcp_targets', 'conn-a', '2026-11-16T08:02:00Z'),
+		(4, 'update_personal_target', '{"target_id":15,"client":"Claude Code"}', 'r', 'approved', 'targets', 'mcp_targets', 'conn-a', '2026-11-16T08:03:00Z'),
+		(5, 'update_personal_target', '{"target_id":16,"client":"Codex"}', 'r', 'pending', 'targets', 'mcp_targets', 'conn-b', '2026-11-16T08:04:00Z'),
+		(6, 'update_personal_target', '{"target_id":17}', 'r', 'pending', 'targets', 'mcp_targets', 'conn-c', '2026-11-16T08:05:00Z'),
+		(7, 'create_target', '{"text":"Fix"}', 'r', 'pending', '', '', '', '2026-11-16T08:06:00Z'),
+		(8, 'update_personal_target', '{"target_id":18,"client":"Claude Code"}', 'r', 'pending', 'main', 'mcp_targets', 'conn-a', '2026-11-16T08:07:00Z'),
+		(9, 'create_target', '{"text":"Fix","client":"Claude Code"}', 'r', 'pending', 'targets', 'mcp_targets', 'conn-a', '2026-11-16T08:08:00Z')`,
+}
+
+// TestFeed_ApprovalGroupIsOneAgentsOpenProposals (personal target
+// hierarchy, Approve all): every open proposal of an `mcp --targets`
+// connection carries its group — the connection id as the key, the
+// client's name for the header — so two connections are two groups; a
+// settled row and a row of any other context carry none.
+func TestFeed_ApprovalGroupIsOneAgentsOpenProposals(t *testing.T) {
+	feed, err := Build(context.Background(), seeded(t, approvalGroupSeed), Options{Now: testNow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]*api.ApprovalGroup{}
+	for _, c := range feed.Cards {
+		got[c.ID] = c.ApprovalGroup
+	}
+	a := &api.ApprovalGroup{Key: "conn-a", Client: "Claude Code"}
+	for id, want := range map[string]*api.ApprovalGroup{
+		"a1": a, "a2": a, "a3": a,
+		"a4": nil,
+		"a5": {Key: "conn-b", Client: "Codex"},
+		"a6": {Key: "conn-c", Client: ""},
+		"a7": nil,
+		// AGENT-08: another surface or another tool under conn-a's
+		// context is no group's row.
+		"a8": nil, "a9": nil,
+	} {
+		g, ok := got[id]
+		if !ok {
+			t.Errorf("no card %s", id)
+			continue
+		}
+		switch {
+		case want == nil && g != nil:
+			t.Errorf("%s: group %+v, want none", id, *g)
+		case want != nil && (g == nil || *g != *want):
+			t.Errorf("%s: group %+v, want %+v", id, g, *want)
+		}
+	}
+	counts := map[string]int{}
+	for _, c := range feed.Cards {
+		if c.ApprovalGroup != nil {
+			counts[c.ApprovalGroup.Key]++
+		}
+	}
+	if !slices.Equal([]int{counts["conn-a"], counts["conn-b"]}, []int{3, 1}) {
+		t.Errorf("group sizes %v, want conn-a 3, conn-b 1", counts)
+	}
+}

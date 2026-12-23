@@ -143,3 +143,20 @@ func TestAskAlertSignalIsNeverCreatedTwice(t *testing.T) {
 		t.Fatal("the alert's hash was not recorded after the conflict")
 	}
 }
+
+// A notice (event notice, record ask_alert-ntc-<key>) is an alert like any
+// other: on CloudKit its first save gets its signal.
+func TestAlertSignal_NoticeGetsSignalOnCloudKit(t *testing.T) {
+	r := newRig(t, transport.KindCloudKit)
+	src := &fakeSource{kind: KindAskAlert}
+	src.set(Item{ID: "ntc-k1", Payload: []byte(`{"event":"notice","key":"ntc-k1","kind_id":"briefing.ready"}`)})
+	r.cycle(r.publisher(src), KindAskAlert)
+	wire := r.wireName("ask_alert-ntc-k1")
+	live := r.live()
+	if _, ok := live[wire]; !ok {
+		t.Fatal("the notice is not in the zone")
+	}
+	if env, ok := live[secure.SignalName(wire)]; !ok || len(env) != 0 {
+		t.Fatalf("signal missing or not empty (present %v, %d bytes)", ok, len(env))
+	}
+}

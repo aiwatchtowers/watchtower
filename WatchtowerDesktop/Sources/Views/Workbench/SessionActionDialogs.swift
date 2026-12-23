@@ -3,7 +3,7 @@ import WatchtowerCore
 
 extension View {
     /// The Rename sheet and the Delete confirmation behind
-    /// `SessionRowActions`.
+    /// `SessionRowActions`, and the Stop and Clean Up confirmation.
     func sessionActionDialogs(
         vm: WorkbenchesViewModel,
         renaming: Binding<TerminalSession?>,
@@ -29,6 +29,11 @@ private struct SessionActionDialogs: ViewModifier {
             // buttons follow the plan as it arrives (board #535).
             .sheet(item: $deleting) { session in
                 SessionDeleteConfirmSheet(vm: vm, session: session)
+            }
+            // Raised by the model once the processes are listed; a dismiss
+            // the system does (Escape) is a cancel.
+            .sheet(item: Binding(get: { vm.stopConfirmation }, set: { if $0 == nil { vm.cancelStop() } })) { confirmation in
+                StopAndCleanUpSheet(vm: vm, confirmation: confirmation)
             }
     }
 }

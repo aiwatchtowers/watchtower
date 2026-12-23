@@ -147,3 +147,28 @@ func CodexCost(model string, in, out, cacheRead, cacheWrite int64) (float64, boo
 	write := cmp.Or(p.cacheWrite, p.input)
 	return (float64(in)*p.input + float64(cacheRead)*p.cached + float64(cacheWrite)*write + float64(out)*p.output) / 1e6, true
 }
+
+// RateSet is a model's standard-speed rates in USD per token.
+type RateSet struct {
+	Input, Output, CacheRead, CacheWrite5m, CacheWrite1h float64
+}
+
+// Rates is model's RateSet from the Anthropic table (aliases resolved; the
+// long-input tier and the fast multiplier are not applied) or the OpenAI
+// table (one cache-write rate for both write fields, the input rate when none
+// is published). known=false for a model in neither table — never guessed.
+func Rates(model string) (RateSet, bool) {
+	if a, ok := aliases[model]; ok {
+		model = a
+	}
+	if p, ok := prices[model]; ok {
+		return RateSet{Input: p.input / 1e6, Output: p.output / 1e6, CacheRead: p.cacheRead / 1e6,
+			CacheWrite5m: p.input * 1.25 / 1e6, CacheWrite1h: p.input * 2 / 1e6}, true
+	}
+	if p, ok := codexPrices[model]; ok {
+		write := cmp.Or(p.cacheWrite, p.input) / 1e6
+		return RateSet{Input: p.input / 1e6, Output: p.output / 1e6, CacheRead: p.cached / 1e6,
+			CacheWrite5m: write, CacheWrite1h: write}, true
+	}
+	return RateSet{}, false
+}

@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"slices"
 	"strings"
 
 	"watchtower/internal/harness/claude"
@@ -57,7 +58,9 @@ func ClaudeAIAvailability(env []string, provider, surface string) (on bool, reas
 	if surface != "main" {
 		return false, "claude.ai tools are available in the main chat only."
 	}
-	if kind, ok := claude.LoginOverride(env); ok {
+	// The stored API key (`aoh llm set-key`) is appended at the spawn
+	// (claudeEnv), so it counts here too.
+	if kind, ok := claude.LoginOverride(slices.Concat(env, providers.ChildAPIKeyEnv(provider))); ok {
 		return false, "claude.ai tools need a claude.ai login; this chat uses " + claudeAIOffUses[kind] + "."
 	}
 	return true, ""

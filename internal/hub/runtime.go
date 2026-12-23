@@ -98,7 +98,11 @@ type zoneWatcher interface {
 // keyring, the transport, the link center, the processor and the publisher,
 // one worker goroutine and the publisher's.
 type hubRuntime struct {
-	stuck stuckRotationNote // the daily stuck-rotation log line
+	// afterStatusRead is a test seam: run by notificationsOffChanged between
+	// reading the status and notifying.
+	afterStatusRead func()
+	aohLink         aohLinkState      // the workspace link read at start (aoh_link.go)
+	stuck           stuckRotationNote // the daily stuck-rotation log line
 	// readersFailLog keeps a readers sync that fails on every link upkeep
 	// to one line per logreason.RepeatEvery and reason (#1873).
 	readersFailLog *logreason.Limiter
@@ -372,6 +376,8 @@ func newHubRuntime(ctx context.Context, s *supervisor, mode, name string) (*hubR
 	h.center.OnTypingRequest(h.typingRequested)
 	// An upgraded phone's device record named its relay id (Task 23, R22).
 	h.center.OnRelayIDNamed(func(string) { h.relayIDNamed() })
+	// A phone's notification permission flipped: the Desktop re-reads `hub phones`.
+	h.center.OnNotificationsOffChanged(h.notificationsOffChanged)
 	d := actions.NewDispatcher()
 	actions.RegisterProbe(d)
 	if o.Register != nil {
@@ -477,6 +483,10 @@ func newHubRuntime(ctx context.Context, s *supervisor, mode, name string) (*hubR
 		// says whether the hub may write (#2572).
 		h.wiring.handlers.StartRunning()
 	}
+
+	// Before the publisher's first cycle: the notification_settings record
+	// it publishes reads both through the tower.
+	h.setPhoneFacts(o)
 
 	hctx, cancel := context.WithCancel(context.Background())
 	h.ctx, h.cancel = hctx, cancel
@@ -596,7 +606,16 @@ func (h *hubRuntime) heartbeat(st *state.Store, name string) slices.HeartbeatFac
 		Chat:         h.chatAvailable,
 		Inbox:        h.inboxAvailable(),
 		InboxTune:    func() bool { return h.wiring != nil && h.wiring.tune != nil },
-		BackgroundAI: func() string { return backgroundAIValue(aiconsent.Current()) },
+		BackgroundAI: func() string { return BackgroundAIValue(aiconsent.Current()) },
+		AOHReason: func() string {
+			now := time.Now
+			if h.sup.o.Clock != nil {
+				now = h.sup.o.Clock
+			}
+			return aohHeartbeatReason(h.sup.o.Dir, now())
+		},
+		AOHLink: func() *wire.HeartbeatAOHLink { return aohHeartbeatLink(h.sup.o.Dir) },
+		AOHHost: func() bool { return isLinkedAOH(h.sup.o.Dir) },
 		Recordings: func() bool {
 			on, _, err := st.Recordings()
 			if err != nil {
@@ -617,10 +636,10 @@ func (h *hubRuntime) heartbeat(st *state.Store, name string) slices.HeartbeatFac
 	return f
 }
 
-// backgroundAIValue is the heartbeat's background_ai for a consent state:
+// BackgroundAIValue is the heartbeat's background_ai for a consent state:
 // allowed; paused by the organization; otherwise paused (the owner's answer
 // or none yet).
-func backgroundAIValue(s aiconsent.State) string {
+func BackgroundAIValue(s aiconsent.State) string {
 	switch {
 	case s.Allowed():
 		return wire.BackgroundAIAllowed
@@ -987,6 +1006,10 @@ func (h *hubRuntime) onControl(ctx context.Context, c transport.Control) {
 		h.onSlotAdded()
 	case transport.SessionExpired:
 		// The relay client signs in again by itself.
+	case transport.PushHealthChanged:
+		// The relay transport re-read the account state on it (and so does
+		// PayingWatch.Observe, on a headless hub); the status picks the new
+		// push_failure up at the supervisor's next refresh.
 	}
 }
 
@@ -1392,11 +1415,17 @@ func (h *hubRuntime) housekeeping(ctx context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
-	if h.mode == policy.MobileWorkbenchOnly && !h.isHeld() {
-		// What the switch to workbench_only failed to delete: no source
-		// publishes those kinds now, so whatever is left is retried here
-		// (not while paused or unvouched: then the hub deletes nothing).
-		if left, err := publishedRecords(h.st, workbenchOnly); err != nil {
+	if !h.isHeld() {
+		// What the switch to workbench_only failed to delete, and under any
+		// policy a retired kind's records an earlier build published (#3058):
+		// no source publishes those kinds now, so whatever is left is
+		// retried here (not while paused or unvouched: then the hub deletes
+		// nothing). Under full only the retired kinds are read.
+		keep := keepAll
+		if h.mode == policy.MobileWorkbenchOnly {
+			keep = workbenchOnly
+		}
+		if left, err := publishedRecords(h.st, keep); err != nil {
 			log.Printf("hub: reading what was published failed (%s)", errClass(err))
 		} else {
 			wipe(ctx, h.st, h.tr, h.data, left)
@@ -1465,6 +1494,7 @@ func (h *hubRuntime) movesToRelay(ev link.PairEvent) bool {
 func (h *hubRuntime) stop(keep func(slices.Kind) bool) {
 	h.cancel()
 	h.wg.Wait()
+	h.clearPhoneFacts()
 	h.stopPusher()
 	h.wiring.close()
 	if keep != nil && !h.vouched() {
@@ -1489,18 +1519,54 @@ func (h *hubRuntime) stop(keep func(slices.Kind) bool) {
 	h.id.Zero()
 }
 
+// setPhoneFacts tells the daemon's tower what this run serves: the phones
+// linked to it (counted at each read) and whether its MobileSync mode limits
+// the phone to agent alerts.
+func (h *hubRuntime) setPhoneFacts(o Options) {
+	if o.PhoneCounter != nil {
+		st := h.st
+		o.PhoneCounter.Set(func() (int, error) {
+			devices, err := st.Devices()
+			return len(devices), err
+		})
+	}
+	if o.PhoneScope != nil {
+		o.PhoneScope.Set(h.mode == policy.MobileWorkbenchOnly)
+	}
+}
+
+// clearPhoneFacts is the stopped hub's answer: no phone linked, no scope.
+func (h *hubRuntime) clearPhoneFacts() {
+	if h.sup == nil {
+		return
+	}
+	if c := h.sup.o.PhoneCounter; c != nil {
+		c.Set(nil)
+	}
+	if s := h.sup.o.PhoneScope; s != nil {
+		s.Set(false)
+	}
+}
+
 // published is one record the publisher pushed: its plain record name and
 // wire name.
 type published struct{ record, wire string }
 
+// keepAll is the filter that deletes only the retired kinds.
+func keepAll(slices.Kind) bool { return true }
+
 // publishedRecords lists the pushed records (slice_state) whose kind keep
-// refuses.
+// refuses, and every record of a retired kind (slices.RetiredKinds), which
+// nothing keeps.
 func publishedRecords(st *state.Store, keep func(slices.Kind) bool) ([]published, error) {
 	var out []published
+	kinds := make([]slices.Kind, 0, len(slices.AllKinds)+len(slices.RetiredKinds))
 	for _, k := range slices.AllKinds {
-		if keep(k) {
-			continue
+		if !keep(k) {
+			kinds = append(kinds, k)
 		}
+	}
+	for _, k := range append(kinds, slices.RetiredKinds...) {
 		recs, err := st.SliceHashes(string(k))
 		if err != nil {
 			return nil, err
@@ -1553,7 +1619,8 @@ func wipe(ctx context.Context, st *state.Store, tr transport.Transport, zone str
 // devicesChanged tells Desktop's watch that the linked phones changed (a
 // link, an unlink from either side, a grant): kinds is what a link-center
 // change touched, and only device_grant counts. Desktop reads `hub status`
-// again (its phones count, Learn's "iPhone paired").
+// again (its phones count, Learn's "iPhone paired"); the always-on hub's
+// runner ticks at once.
 func (h *hubRuntime) devicesChanged(kinds []string) {
 	if h.sup == nil {
 		return
@@ -1561,6 +1628,7 @@ func (h *hubRuntime) devicesChanged(kinds []string) {
 	for _, k := range kinds {
 		if k == link.KindDeviceGrant {
 			h.sup.notifyDesktop(ControlAnswer{Event: EventDevicesChanged, OK: true})
+			h.sup.o.AOHRelay.phonesChanged() // the key keeper's reader add or remove (AOH Task 34)
 			return
 		}
 	}
@@ -1603,4 +1671,22 @@ func (n *stuckRotationNote) check(kr *identity.Keyring, st *state.Store, now tim
 	}
 	n.last = now
 	log.Printf("hub: epoch rotation is stuck: epoch %d is %d days old on the relay", cur.Epoch, int(age/(24*time.Hour)))
+}
+
+// notificationsOffChanged tells the Desktop watch a phone's notification
+// permission flipped: the status event, with the status unchanged, makes the
+// model re-read `hub phones` (setStatus alone stays quiet on an equal status).
+func (h *hubRuntime) notificationsOffChanged(string) {
+	if h.sup == nil {
+		return
+	}
+	// statusMu is held through the notify, as setStatus does: a status change
+	// in between would queue its event first and this stale one after it.
+	h.sup.statusMu.Lock()
+	defer h.sup.statusMu.Unlock()
+	st := h.sup.status
+	if h.afterStatusRead != nil {
+		h.afterStatusRead()
+	}
+	h.sup.notifyDesktop(ControlAnswer{Event: EventStatus, OK: true, State: st.State, Reason: st.Reason})
 }

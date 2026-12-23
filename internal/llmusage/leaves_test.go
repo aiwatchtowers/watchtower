@@ -22,8 +22,8 @@ import (
 // codex for a model answer never belongs here: it records.
 var knownNonLLMExec = map[string]string{
 	"hub.(*tuneRunner).command":          "spawns the daemon's own `watchtower ai query --persist --compose inbox_tuning` child for a phone Tune turn; the child records its model call itself (ai query's usage), so the hub records nothing (no double count)",
+	"cmd.execCheckinSpawner":             "spawns the daemon's own `watchtower ai query --checkin` child for a Watchman check-in; the child records its model call itself (purpose watchman.checkin), so the spawner records nothing (no double count)",
 	"agentfiles.WorktreeRoots":           "git worktree list",
-	"agentbrowser.systemRequirements":    "node --version probe for the agent browser's requirements, no model call",
 	"agentbrowser.runCommand":            "runs macOS `security find-generic-password` to read a browser's Safe Storage key for the cookie import, no model call",
 	"auth.IsCertTrusted":                 "security verify-cert on the local TLS certificate",
 	"auth.OpenBrowser":                   "opens the OAuth URL in the browser (open / xdg-open)",
@@ -38,6 +38,7 @@ var knownNonLLMExec = map[string]string{
 	"claude.loginShellWhich":             "login shell `which claude`",
 	"claude.readLoginShellEnvUntil":      "login shell `env -0`",
 	"claude.loginShellPATHUntil":         "login shell `echo $PATH` for the usage reader, bounded by the poll",
+	"claude.AuthRoute":                   "claude auth status --json: the CLI's own sign-in state for the always-on host's llm_route, no model call",
 	"claude.usageProcess":                "claude -p get_usage control request: Claude Code's own usage read, no turn, no model call",
 	"sessionagent.SystemProcs.Start":     "ps -o lstart",
 	"cmd.runSubSessionStart":             "starts this binary's `workbench session start --parent` for a sub-session; the child agent's model calls record in its own process",
@@ -47,9 +48,9 @@ var knownNonLLMExec = map[string]string{
 	"cmd.execCommandRunner":              "claude mcp add/remove/get for the workbench install (MCP config, no model call)",
 	"cmd.execCommandOutput":              "gh api for Watchman's branch-protection check (no model call)",
 	"cmd.gitCurrentBranch":               "git rev-parse --abbrev-ref HEAD for the watchman-guard hook (no model call)",
-	"cmd.registerMCPWithClaudeCode":      "claude mcp add (MCP config, no model call)",
+	"cmd.registerOneMCPServer":           "runs the claude CLI's mcp add, not an LLM call",
 	"cmd.runCompanyChainChild":           "runs this binary's google/jira/outlook/linear sign-in for the company connect chain (OAuth, no model call)",
-	"cmd.runIntegrateRemove":             "claude mcp remove (MCP config, no model call)",
+	"cmd.unregisterMCPWithClaudeCode":    "runs the claude CLI's mcp remove, not an LLM call",
 	"cmd.runQuickSync":                   "runs this binary's `sync`, which records its own calls",
 	"cmd.runServiceCommand":              "systemctl/launchctl/loginctl for `service install|uninstall|status` (no model call)",
 	"cmd.detachedChild":                  "re-execs this binary as the detached daemon, which records its own calls",
@@ -61,7 +62,7 @@ var knownNonLLMExec = map[string]string{
 	"codex.loginShellWhich":              "login shell `which codex`",
 	"codex.appServerProcess":             "codex app-server for hook trust and quota reads, no model call",
 	"daemon.runPSLocaleIndependent":      "ps -p",
-	"externalmcp.stdioTransport":         "starts an owner Quick Connection's MCP server (a tool server, not an LLM) to list its tools, and the agent browser's @playwright/mcp child",
+	"externalmcp.stdioTransport":         "starts an owner Quick Connection's MCP server (a tool server, not an LLM) to list its tools",
 	"extract.(*Extractor).runPDFHelper":  "our own PDF helper executable",
 	"extract.(*helperOCR).run":           "the Vision OCR helper",
 	"extract.runCodesign":                "codesign --verify of the OCR helper",
@@ -79,6 +80,9 @@ var knownNonLLMExec = map[string]string{
 	"sessionhost.systemdRunCommand":      "runs systemd-run to start session-host as a user unit (no model call)",
 	"cmd.workbenchSessionFinishSpawn":    "starts the detached `workbench session finish` that places and launches a session (no model call)",
 	"watchmanact.runGit":                 "git for Watchman's chaining hooks in an armed worktree (no model call)",
+	"codexrun.(*runner).startGuard":      "re-execs this binary as `workbench codex-run --guard`, the process-group reaper of a Codex session (no model call)",
+	"codexrun.(*runner).startScreen":     "the owner's interactive Codex TUI (`codex --remote`) of a workbench session, measured by agentlog like sessionhost.startSession",
+	"codexrun.(*runner).startServer":     "the Codex app-server behind a workbench session's TUI; its turns are the owner's interactive session, measured by agentlog",
 	"sessionhost.startSession":           "the owner's interactive PTY, measured by agentlog",
 }
 

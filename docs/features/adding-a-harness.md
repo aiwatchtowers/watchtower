@@ -61,7 +61,7 @@ change beyond its capability row.
    hashes read the exact lines).
 5. **Start**: a launch command, a not-found reason and message, and a wire
    value for the phone.
-6. **Schema**: nothing. Since migration 00232 `terminal_sessions.kind`
+6. **Schema**: nothing. Since migration 00255 `terminal_sessions.kind`
    names no agent; the kind validator that `internal/harness/all` installs
    (`db.ValidateKind`) admits every registered module with a session and
    refuses the rest, so no migration is written for a new harness.
@@ -71,7 +71,8 @@ change beyond its capability row.
    with `Session`, including `installed`), then
    `go test ./internal/transporttest -update`. Every session scenario
    resolves to pass, unsupported (asserted, never skipped) or an open gap.
-9. **Swift**: the Desktop's `AgentKind` case (in the registry's order) and
+9. **Native route** (optional; none means every line is pasted): set `Caps.NativeRoute` in the adapter (and its `native_route` in `agent_capabilities.json`, with the Kit copy) (`""`, `claude_socket` or `codex_appserver`; today's kinds are in `internal/sessionagent/caps.go`). A new kind of route adds a constant there, a `lineRoute` in `internal/sessionhost` (`Send(ctx, to, text) nativeResult` returning sent, not-sent or unknown, and `LateConfirmed() bool`) and its case in `routeFor` (`native.go`), which dials only a socket of the same user. The agent's address reaches the host through `RegisterRoute` with the run's `WATCHTOWER_RUN_TOKEN` and `WATCHTOWER_RUN_HOST_SOCKET`: from its SessionStart hook (`registerRoute` in `cmd/workbench_register_route.go`), or from a wrapper like `workbench codex-run` when the hook cannot know the address. The route's conversation must be the row's conversation, or the line pastes. The route's tests follow `route_claude_test.go`/`route_codex_test.go`: confirmation, refusal before any byte, an unconfirmed line (`unknown`), and the late confirmation. Spec and live checks: `docs/features/workbench.md`, "Native session delivery".
+10. **Swift**: the Desktop's `AgentKind` case (in the registry's order) and
    its session adapter (`WatchtowerCore/SessionAgent/`, the one exhaustive
    switch in `AgentKind.session`), and the Kit's
    `TerminalSessionState.Agent.knownValues` (the `wire_agent`). Copy the

@@ -75,6 +75,9 @@ struct OwnerAskDrawerHost<Workspace: View>: View {
     let ask: OwnerAsk?
     /// The closed list to show here in place of an ask (#1713).
     var closedList: OwnerAsksViewModel.ClosedListKey?
+    /// The agent browser of the session here (#3215): while its panel is open the
+    /// drawer has the tabs Browser | Asks.
+    var browser: BrowserPanelModel?
     @ViewBuilder let workspace: () -> Workspace
     @State private var liveWidth: Double?
 
@@ -82,21 +85,26 @@ struct OwnerAskDrawerHost<Workspace: View>: View {
         vm: WorkbenchesViewModel,
         ask: OwnerAsk?,
         closedList: OwnerAsksViewModel.ClosedListKey? = nil,
+        browser: BrowserPanelModel? = nil,
         @ViewBuilder workspace: @escaping () -> Workspace
     ) {
         self.vm = vm
         self.ask = ask
         self.closedList = closedList
+        self.browser = browser
         self.workspace = workspace
     }
     @Environment(\.askDrawerCovers) private var outerCovers
+
+    private var hasAsk: Bool { ask != nil || closedList != nil }
+    private var openBrowser: BrowserPanelModel? { browser?.isOpen == true ? browser : nil }
 
     var body: some View {
         let asks = vm.asks
         GeometryReader { geometry in
             let frames = OwnerAskDrawerLayout.frames(
                 total: geometry.size.width, drawerWidth: CGFloat(liveWidth ?? asks.drawerWidth),
-                hasDrawer: ask != nil || closedList != nil, expanded: asks.drawerExpanded
+                hasDrawer: hasAsk || openBrowser != nil, expanded: OwnerAskDrawerExpansion(asks: asks, browser: browser, hasAsk: hasAsk).isExpanded
             )
             let expanded = frames.covers
             ZStack(alignment: .topLeading) {
@@ -110,13 +118,13 @@ struct OwnerAskDrawerHost<Workspace: View>: View {
                     .allowsHitTesting(!expanded)
                     .accessibilityHidden(expanded)
                     .environment(\.askDrawerCovers, OwnerAskDrawerLayout.contentCovered(outer: outerCovers, by: frames))
-                if ask != nil || closedList != nil {
+                if hasAsk || openBrowser != nil {
                     HStack(spacing: 0) {
                         if !expanded { Divider() }
-                        if let ask {
-                            OwnerAskDrawer(vm: vm, ask: ask)
-                        } else if let closedList {
-                            OwnerAskClosedListPane(vm: vm, key: closedList)
+                        if let openBrowser {
+                            BrowserDrawerTabs(vm: vm, browser: openBrowser, hasAsk: hasAsk) { asksPane }
+                        } else {
+                            asksPane
                         }
                     }
                     .frame(width: frames.drawer, height: geometry.size.height)
@@ -133,6 +141,18 @@ struct OwnerAskDrawerHost<Workspace: View>: View {
                     .offset(x: frames.drawerX)
                 }
             }
+        }
+        // What is in front stays there when an ask comes; the browser comes forward when
+        // the last one closes. An ask the owner opened himself is shown by `openAskDrawer`.
+        .onChange(of: ask?.id) { _, id in browser?.asksChanged(hasAsk: id != nil || closedList != nil) }
+        .onChange(of: closedList) { _, list in browser?.asksChanged(hasAsk: list != nil || ask != nil) }
+    }
+
+    @ViewBuilder private var asksPane: some View {
+        if let ask {
+            OwnerAskDrawer(vm: vm, ask: ask)
+        } else if let closedList {
+            OwnerAskClosedListPane(vm: vm, key: closedList)
         }
     }
 }
@@ -152,6 +172,7 @@ struct OwnerAskDrawer: View {
     /// Its embedded chats run a spec review's Discuss threads, so a reply
     /// outlives the drawer; nil (a host without the app state): no threads.
     @Environment(AppState.self) private var appState: AppState?
+    @Environment(\.askDrawerExpansion) private var sharedExpansion
     @State private var scrollTarget: DocumentScrollTarget?
     @State private var showingDiff = false
     @State private var topHeight: CGFloat = 0
@@ -222,7 +243,7 @@ struct OwnerAskDrawer: View {
                         return keys.press(press)
                     },
                     onMouseDown: { [asks, projectID = ask.projectID] inside in asks.setDrawerKeysActive(inside, projectID: projectID) },
-                    resizeEdge: asks.drawerExpanded ? 0 : PanelResizeHandle.thickness,
+                    resizeEdge: (sharedExpansion?.isExpanded ?? asks.drawerExpanded) ? 0 : PanelResizeHandle.thickness,
                     // Back to a closed list keeps the keyboard in the drawer (#1713).
                     canHandBack: { [asks, projectID = ask.projectID] in asks.drawerIsEmpty(projectID: projectID) },
                     loan: asks.keyboardLoan(projectID: ask.projectID),
@@ -372,7 +393,7 @@ struct OwnerAskDrawer: View {
     /// does, with no field focused.
     private var questionDraft: ChatQuestionDraft {
         Self.questionDraft(
-            picks: picksBinding, editable: editable,
+            askID: ask.id, picks: picksBinding, editable: editable,
             onKey: SpecReviewPresentation.fieldAnswersAsk(screenUp: showsSpecReview) ? pressAnswerKey : nil,
             fieldFocus: fieldFocus, stop: keys.shownStop, onLeaveField: leaveField,
             explain: explainItem.map { open in (ask, open) }
@@ -385,6 +406,7 @@ struct OwnerAskDrawer: View {
     /// (board #412). With `explain` each question of `ask` ends with its **Not clear?**, inside the block the cursor
     /// outlines (spec 2026-11-27 D2).
     static func questionDraft(
+        askID: Int64? = nil,
         picks: Binding<[String: ChatQuestionAnswer.Entry]>,
         editable: Bool,
         onKey: ((Bool) -> Void)?,
@@ -398,7 +420,7 @@ struct OwnerAskDrawer: View {
             editable: editable,
             otherField: { question, text in
                 AnyView(CommentTextEditor(
-                    text: text, placeholder: QuestionPartView.otherPlaceholder,
+                    text: text, draftKey: "\(askID ?? 0)/\(question.id)", placeholder: QuestionPartView.otherPlaceholder,
                     minHeight: CommentTextEditor.formMinHeight, maxHeight: CommentTextEditor.formMaxHeight,
                     onSubmit: onKey.map { onKey in { onKey(false) } },
                     onShiftSubmit: onKey.map { onKey in { onKey(true) } },
@@ -521,6 +543,7 @@ struct OwnerAskDrawer: View {
     /// #90): the answer button the key names, pressed as a click would —
     /// nothing while it is off.
     private func pressAnswerKey(_ shift: Bool) {
+        ComposedText.commit()
         if showsSpecReview {
             shownSpecReview?.pressKey(shift: shift)
             return
@@ -567,6 +590,7 @@ struct OwnerAskDrawer: View {
         case .review: EmptyView() // `reviewLayout`
         case .check:
             OwnerAskChecklistBody(
+                askID: ask.id,
                 items: ask.payload.checklist,
                 marks: marks,
                 notes: checkNotes,
@@ -597,6 +621,7 @@ struct OwnerAskDrawer: View {
         if editable {
             CommentTextEditor(
                 text: Binding(get: { asks.drafts.askDraft(for: ask.id).note }, set: { text in asks.editDraft(ask.id) { $0.note = text } }),
+                draftKey: ask.id,
                 placeholder: "Note for the agent (optional)",
                 minHeight: CommentTextEditor.formMinHeight,
                 maxHeight: CommentTextEditor.formMaxHeight,

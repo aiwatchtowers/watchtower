@@ -182,7 +182,7 @@ func buildSessionActual(ctx context.Context, cmd *cobra.Command, cfg *config.Con
 	actual.AI.Provider = p
 	claudeAI := resolveClaudeAI(&actual, aiSessionFlagSurface, conv.ID, os.Environ(), cmd.ErrOrStderr())
 	writeUnavailableConnectors(dbPath, claudeAI, cmd.ErrOrStderr())
-	opts := sessionPromptOptions(&actual, aiSessionFlagSurface, projectID, time.Now(), claudeAI.prompt)
+	opts := sessionPromptOptions(&actual, aiSessionFlagSurface, projectID, time.Now(), claudeAI.prompt, conv)
 	var codexSlack []string
 	if live, ok := slackLiveFor(p); ok && aiSessionFlagSurface == "main" {
 		if slackRows, err := database.ListSlackLiveStatus(); err != nil {

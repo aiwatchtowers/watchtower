@@ -53,6 +53,17 @@ final class ChatAgentActionInboxTests: XCTestCase {
         XCTAssertEqual(AgentActionCard.pendingApproval(for: ChatAgentAction(inboxCard: card(plain)), editsSlack: false), .plain)
     }
 
+    /// The feed's approval carries the row's surface (Go `Approval.surface`): the card's retry note names the chat
+    /// that proposed it, so a goal chat's failed `message_session` is Watchman's and the console's is not.
+    func testTheCardNamesTheChatByTheRowsSurface() {
+        var goalChat = approval(args: "{}", tool: "message_session")
+        goalChat.surface = "watchman"
+        XCTAssertEqual(ChatAgentAction(inboxCard: card(goalChat)).askAgainNote, ChatAgentAction.askWatchmanAgainNote)
+        var console = approval(args: "{}", tool: "message_session")
+        console.surface = "orchestrator"
+        XCTAssertEqual(ChatAgentAction(inboxCard: card(console)).askAgainNote, ChatAgentAction.askAgainNote)
+    }
+
     func testNoArgsDisplayFallsBackToTheSummary() {
         let older = card(approval(args: nil))
         let action = ChatAgentAction(inboxCard: older)

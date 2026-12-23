@@ -43,6 +43,9 @@ final class SessionAgentStateCenter {
     /// Card and banner state, including what the hosted Codex terminal displays.
     /// Input continues to hold on either a hook approval or a visible dialog.
     private(set) var displayStatuses: [Int64: SessionAgentStatus] = [:]
+    /// A read has been applied: a session with no status since is not an agent's turn (#3459). False until then, and
+    /// while every read failed.
+    private(set) var hasRead = false
     @ObservationIgnored private var codexScreens: [SessionHostSessionInfo] = []
     @ObservationIgnored private var screensRead = 0
 
@@ -53,7 +56,7 @@ final class SessionAgentStateCenter {
     @ObservationIgnored private let terminalCenter: TerminalCenter
     @ObservationIgnored private let read: Reader
     @ObservationIgnored private let notifier: SessionAgentNotifying
-    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let routes: NotificationRouting
     @ObservationIgnored private let notificationCenter: NotificationCenter
     /// The time a resolve judges the background count at; every poll
     /// re-resolves, so a count that ages out shows within a tick, with no
@@ -112,7 +115,7 @@ final class SessionAgentStateCenter {
         terminalCenter: TerminalCenter,
         interval: Duration = SessionAgentStateCenter.pollInterval,
         notifier: SessionAgentNotifying = NotificationService.shared,
-        defaults: UserDefaults = .standard,
+        routes: NotificationRouting = NotificationRoutesStore.shared,
         notificationCenter: NotificationCenter = .default,
         read: Reader? = nil,
         clock: @escaping @Sendable () -> Date = { Date() },
@@ -121,7 +124,7 @@ final class SessionAgentStateCenter {
         self.terminalCenter = terminalCenter
         self.interval = interval
         self.notifier = notifier
-        self.defaults = defaults
+        self.routes = routes
         self.notificationCenter = notificationCenter
         self.clock = clock
         self.read = read ?? { ids in
@@ -206,6 +209,7 @@ final class SessionAgentStateCenter {
             guard token > readApplied else { return true }
             readApplied = token
             rows = next
+            if !hasRead { hasRead = true }
             applyScreens(screens, token: token)
         } catch {
             guard token > readApplied else { return false }
@@ -261,10 +265,14 @@ final class SessionAgentStateCenter {
         displayStatuses = shown
         statuses = controls
         onChange?()
-        let canPost = !isAppActive() && WorkbenchNotificationCenter.sending(defaults)
+        // PROJ-11 on top of the routes: only while the app is inactive. A
+        // notice either refuses is consumed (its kinds are the hub's own, so
+        // there is nothing to emit).
+        let canPost = !isAppActive()
         for action in notices.update(shown, canPost: canPost) {
             switch action {
-            case let .post(notice): notifier.sendSessionAgentNotice(notice)
+            case let .post(notice):
+                if routes.decision(notice.kind, .mac, now: clock()).deliver { notifier.sendSessionAgentNotice(notice) }
             case let .withdraw(identifier): notifier.withdrawSessionAgentNotice(identifier: identifier)
             }
         }

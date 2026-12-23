@@ -1,0 +1,20 @@
+# read, table, network JSON, screenshot, GitHub public pages (no injected script)
+{"cmd":"navigate","url":"https://en.wikipedia.org/wiki/Web_browser"}
+{"cmd":"text"}
+{"cmd":"html"}
+{"cmd":"screenshot"}
+{"cmd":"navigate","url":"https://en.wikipedia.org/wiki/List_of_countries_and_dependencies_by_population"}
+{"cmd":"tables"}
+{"cmd":"navigate","url":"https://jsonplaceholder.typicode.com/"}
+{"cmd":"eval","js":"const r = await fetch('/todos/1'); return await r.json();"}
+{"cmd":"navigate","url":"https://github.com/microsoft/playwright"}
+{"cmd":"url"}
+{"cmd":"eval","js":"return {title: document.title, readme: !!document.querySelector('article.markdown-body'), files: document.querySelectorAll('[role=rowheader], .react-directory-row').length};"}
+{"cmd":"click","ref":"css=#issues-tab"}
+{"cmd":"url"}
+{"cmd":"eval","js":"return {rows: document.querySelectorAll('[data-testid=issue-pr-title-link], a[data-hovercard-type=issue]').length, title: document.title};"}
+{"cmd":"navigate","url":"https://github.com/microsoft/playwright/blob/main/README.md"}
+{"cmd":"eval","js":"return {title: document.title, code: document.querySelectorAll('.react-code-text, #read-only-cursor-text-area, article').length};"}
+{"cmd":"navigate","url":"https://github.com/search?q=webkit+agent&type=repositories"}
+{"cmd":"eval","js":"await new Promise(r => setTimeout(r, 1500)); return {title: document.title, results: document.querySelectorAll('[data-testid=results-list] > div').length};"}
+{"cmd":"events"}

@@ -212,7 +212,7 @@ final class WorkbenchSessionDeleteTests: XCTestCase {
         XCTAssertNotNil(kept, "the row is never deleted after a failed cleanup")
         let requested = try await deleteRequestedAt(row.id)
         XCTAssertNotNil(requested, "still deleting")
-        XCTAssertEqual(vm.notFullyCleaned[row.id], "Not fully cleaned: 1 worktree — a process is running in it.")
+        XCTAssertEqual(vm.notFullyCleaned[row.id]?.text, "Not fully cleaned: 1 worktree — a process is running in it.")
         XCTAssertEqual(vm.notFullyCleanedRows[p]?.map(\.id), [row.id], "in the finished group")
         XCTAssertFalse(vm.sessions.contains { $0.id == row.id }, "in no list")
         XCTAssertNil(vm.autoCleanupQueue[p])
@@ -229,7 +229,7 @@ final class WorkbenchSessionDeleteTests: XCTestCase {
 
         let kept = try await stored(row.id)
         XCTAssertNotNil(kept)
-        XCTAssertEqual(vm.notFullyCleaned[row.id], "Not fully cleaned: 1 branch — could not be removed.")
+        XCTAssertEqual(vm.notFullyCleaned[row.id]?.text, "Not fully cleaned: 1 branch — could not be removed.")
     }
 
     /// A run that failed as a whole (exit ≠ 0) is a could-not with the CLI's words.
@@ -245,7 +245,7 @@ final class WorkbenchSessionDeleteTests: XCTestCase {
 
         let kept = try await stored(row.id)
         XCTAssertNotNil(kept)
-        let mark = try XCTUnwrap(vm.notFullyCleaned[row.id])
+        let mark = try XCTUnwrap(vm.notFullyCleaned[row.id]?.text)
         XCTAssertTrue(mark.hasPrefix("Not fully cleaned: the cleanup could not run — ") && mark.contains("git missing"), mark)
     }
 

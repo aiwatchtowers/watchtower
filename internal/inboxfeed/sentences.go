@@ -36,6 +36,8 @@ var verbPhrases = map[string]string{
 	"approval:reject":  "reject it",
 	"approval:retry":   "try again",
 	"approval:dismiss": "dismiss it",
+	// approve_all: one agent's proposals at once.
+	"approval:approve_all": "approve them all",
 }
 
 // The reasons, one per refusal code (codeReason), and the narrower ones a
@@ -48,7 +50,17 @@ const (
 	reasonReplyWaiting = "a reply already waits in Needs approval."
 	reasonNotPermitted = "edit this proposal on the Mac."
 	reasonUnsupported  = "this card doesn't offer that here."
-	reasonNoService    = "this Watchtower can't do that here — update the app."
+	// reasonNotHolder: the always-on hub's other host writes now (the phone
+	// sends it there itself, AOH spec P1).
+	reasonNotHolder = "the other host is writing now — send it there."
+	reasonNoService = "this Watchtower can't do that here — update the app."
+	// reasonWaitsForLease refuses an approve or retry whose tool creates a
+	// track, a reminder or an idea on a host without the writer lease
+	// (owner ask #2739): nothing was written, the card stays.
+	reasonWaitsForLease = "it creates a track, reminder or idea, which waits until your Mac has taken work back from the always-on host — press it again then."
+	// SentenceWaitsForLease is the same refusal as a whole sentence, for
+	// the phone's chat answer (hub chat_action_answer).
+	SentenceWaitsForLease = "This creates a track, reminder or idea, which waits until your Mac has taken work back from the always-on host — press it again then. Nothing was written."
 	// reasonOwnerDesktop refuses an AGENT-07 gesture over the socket from
 	// any peer but the signed Watchtower Desktop.
 	reasonOwnerDesktop = "the owner decides in Watchtower Desktop."
@@ -72,6 +84,7 @@ var codeReason = map[api.RefusalCode]string{
 	api.CodeReplyWaiting: reasonReplyWaiting,
 	api.CodeNotPermitted: reasonNotPermitted,
 	api.CodeUnsupported:  reasonUnsupported,
+	api.CodeNotHolder:    reasonNotHolder,
 }
 
 // verbKey is a request's key into verbPhrases.

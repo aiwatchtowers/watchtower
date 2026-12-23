@@ -1,0 +1,13 @@
+# ref-driven login and GitHub issues click via outline refs
+{"cmd":"navigate","url":"https://the-internet.herokuapp.com/login"}
+{"cmd":"outline"}
+{"cmd":"type","ref":"o3","text":"tomsmith"}
+{"cmd":"type","ref":"o4","text":"SuperSecretPassword!"}
+{"cmd":"press","key":"Enter"}
+{"cmd":"url"}
+{"cmd":"navigate","url":"https://github.com/microsoft/playwright"}
+{"cmd":"outline"}
+{"cmd":"click","ref":"o15"}
+{"cmd":"url"}
+{"cmd":"outline"}
+{"cmd":"events"}

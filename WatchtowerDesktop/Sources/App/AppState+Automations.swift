@@ -83,13 +83,17 @@ extension AppState {
 
     /// "Run Automation…" (⌃⌘R): the same palette whatever tab is selected.
     /// With no main window visible (the Settings window is key, tray-only
-    /// mode) one is opened first. `windows` and `activate` are test seams.
+    /// mode) one is opened first. A start form already up comes forward with
+    /// "Finish this form first" instead (D15). `windows` and `activate` are test seams.
     func showRunAutomationPalette(
         windows: [NSWindow]? = nil,
         activate: () -> Void = ActivationPolicyDecision.becomeRegularAndActivate
     ) {
+        // Not behind the welcome tour.
+        guard mainCommandsEnabled else { return }
         guard RunAutomationCommand.target(hasCenter: quickRunCenter != nil,
-                                          selected: selectedDestination) == .runAutomationPalette else { return }
+                                          selected: selectedDestination) == .runAutomationPalette,
+              !bringStartFormForward() else { return }
         bringMainWindowForward(windows: windows, activate: activate)
         quickRunCenter?.lastError = nil
         quickRunCenter?.reload()
@@ -167,18 +171,37 @@ extension AppState {
         return TrayRunAutomationMenu.sections(center.rows, now: now)
     }
 
-    /// A click on a tray item. A runnable row runs (a `confirm: true` one
+    /// A click on a tray item, or a key sequence in the key launcher
+    /// (`origin: .keys`, also windowless). A runnable row runs (a `confirm: true` one
     /// only after **Run** in an app-modal alert — the tray has no window,
-    /// ruling R-P3-16); a row that opens something opens it in a main
+    /// ruling R-P3-16 — or, with a start form, after **Run** in its floating
+    /// panel, which is the confirmation); a row that opens something opens it in a main
     /// window brought forward; a refusal is shown in an alert.
-    func runAutomationFromTray(_ automationID: Int64, alerts: TrayAutomationAlerts? = nil) async {
-        guard let center = quickRunCenter, let row = center.rows.first(where: { $0.id == automationID }) else { return }
+    func runAutomationFromTray(
+        _ automationID: Int64,
+        origin: QuickRunCenter.Origin = .tray,
+        alerts: TrayAutomationAlerts? = nil
+    ) async {
+        guard let center = quickRunCenter else { return }
+        // A key sequence may complete long after the launcher read its rows (a
+        // run may have started meanwhile): it runs only on a fresh read.
+        if origin == .keys, let failure = center.reload() {
+            (alerts ?? .live).showRefusal(failure)
+            return
+        }
+        guard let row = center.rows.first(where: { $0.id == automationID }) else {
+            // Removed since the launcher read its rows: say so, not nothing.
+            if origin == .keys { (alerts ?? .live).showRefusal("This automation no longer exists") }
+            return
+        }
         let alerts = alerts ?? .live
-        switch await center.activate(row, origin: .tray) {
-        case .started, .coalesced:
+        switch await center.activate(row, origin: origin) {
+        case .started, .coalesced, .cancelled:
+            // A recipe with a start form ran (or not) through its panel: no alert.
             break
         case .askFirst:
-            guard alerts.confirmRun(row) else {
+            // The row as quick run re-read it at the click, not the menu's.
+            guard alerts.confirmRun(center.pendingConfirm ?? row) else {
                 center.cancelConfirm()
                 return
             }
@@ -196,6 +219,14 @@ extension AppState {
         case let .refused(message):
             alerts.showRefusal(message)
         }
+    }
+
+    /// The start-form gate for starts outside the run launcher — a watch
+    /// track's scan and the key launcher's leader
+    /// (`LeaderHotKeyController.startFormGate`): while a form is up it comes
+    /// forward ("Finish this form first") and true is returned (D15).
+    func bringStartFormForward() -> Bool {
+        automationsViewModel?.launcher.bringOpenFormForward() ?? false
     }
 
     /// "Open Automations…" at the end of the submenu.
@@ -248,5 +279,53 @@ extension AppState {
                 if case let .editor(.newDraft(current, _, _)) = vm.panel, current == contextID { vm.showCard(savedID) }
             }
         }
+    }
+}
+
+/// The automation editor panel's chat (moved from AppState.swift, which
+/// sits at its length limit).
+extension AppState {
+    /// The editor panel's chat for one automation: its engine comes from
+    /// `embeddedChatCenter`, so a turn outlives the panel. Nil while the
+    /// database is not open or the automation is gone.
+    func automationEditorChat(automationID: Int64) async throws -> AutomationEditorChat? {
+        guard let pool = databaseManager?.dbPool,
+              let automation = try await pool.read({ db in try AutomationQueries.fetchAutomation(db, id: automationID) })
+        else { return nil }
+        let provider = Constants.aiProviderID()
+        let conversationID = try await AutomationEditorChatSurface.conversationID(for: automation, dbPool: pool, writes: chatWrites)
+        let box = PanelDraftBox()
+        let prompts = await builtinDefaultPrompts(automation)
+        return makeAutomationEditorChat(
+            conversationID: conversationID, pool: pool, provider: provider, panelDraftBox: box,
+            onSaved: { [weak self] _ in self?.automationsViewModel?.refresh() },
+            makeSpec: { outcomes in
+                AutomationEditorChatSurface.spec(automation: automation, defaultPrompts: prompts, provider: provider,
+                                                 conversationID: conversationID, dbPool: pool, outcomes: outcomes,
+                                                 panelDraft: box.read)
+            }
+        )
+    }
+
+    /// Starts a new draft and returns its conversation key for `scope`.
+    func draftContextID(for scope: AutomationScopeChoice) -> String {
+        AutomationEditorChatSurface.draftContextID(draftID: UUID().uuidString, workbenchID: scope.workbenchID)
+    }
+
+    /// Shared by `automationEditorChat` and `newAutomationEditorChat`.
+    func makeAutomationEditorChat(
+        conversationID: Int64,
+        pool: DatabasePool,
+        provider: String,
+        panelDraftBox: PanelDraftBox,
+        onSaved: @escaping (Int64?) -> Void,
+        makeSpec: @escaping (@escaping @MainActor (Date?) -> String?) -> ChatSurfaceSpec
+    ) -> AutomationEditorChat {
+        AutomationEditorChat(
+            conversationID: conversationID, dbPool: pool,
+            toolsAvailable: AutomationEditorChatSurface.toolsAvailable(provider: provider),
+            decideTools: { AutomationEditorChatSurface.toolsAvailable(provider: provider) },
+            center: embeddedChatCenter, panelDraftBox: panelDraftBox, onSaved: onSaved, makeSpec: makeSpec
+        )
     }
 }

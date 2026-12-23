@@ -212,7 +212,31 @@ too (Inbox builder A, ask #961). The run's buffer keeps one operation per
 living key — the later of `output.inbox({key})` and `output.remove({key})`
 wins — so a commit never writes and removes one key, and the outputs cap
 counts each kept output once; a resumed run's replay rebuilds the same
-buffer.
+buffer. One exception, on the always-on host (AOH Task 21, ask #2590): a
+run that ends `connection_unavailable` (an `mcp()` call to a connection not
+signed in on the always-on host) writes exactly one system Inbox card in
+the same transaction as its end (`RunFinish.Card`) — title "<connection>
+is not signed in on the always-on host", body "<automation> ran on the
+always-on host and could not reach <connection>." then "Sign in on the
+always-on host from Watchtower on your tower: Settings → Mobile.", one
+primary link action "Sign In on the Always-on Host" to
+`watchtower-nav://settings/mobile#always-on-host`. The recipe's own buffered
+state and outputs still stay uncommitted; a card that cannot be written
+rolls the end back with it, and a finish whose card write still fails after
+its retries ends `failed`/`backend` without the card; a card on a succeeded
+end or with a commit is refused, and a card may carry a living key only in
+the reserved system namespace (`db.SystemOutputKeyPrefix`, a control
+character no recipe key can hold), which makes it one living card per
+(automation, connection) that each such end rewrites; that rewrite keeps
+the card's read state while it is open, and reopens it — done, dismissed
+and read cleared — when the owner closed it before the run started (a card
+closed during the run stays closed), so a later failure is never silent
+(only on this system-key path: a recipe's living card keeps the same-hash
+rule above). Residual window: the
+card (`automation_outputs`, `JournalOwner`) ships without the lease while an
+end written after the last lease renewal is voided; the new holder's sweep
+then ends a run row it already has, and a card whose run never shipped is
+skipped as an orphan (see `docs/features/always-on-hub.md`).
 
 **Why locked:** A run that dies halfway must be safe to rerun; a half-written
 cursor in `state` would silently skip or repeat work.
@@ -226,6 +250,7 @@ cursor in `state` would silently skip or repeat work.
 - `internal/automations/sdk_output_p2_test.go` — `TestOutput_BriefingBufferedAndCommittedOnSuccess` (P2: `output.briefing` is buffered like `report` and committed only with `succeeded`)
 - `internal/automations/run_limits_test.go` — `TestAuto04_JournalErrorAfterSuccessStillCommits` (board #562)
 - `internal/automations/inbox_folder_field_test.go` — `TestAuto04_FailedRunWritesNoFolder` (Inbox builder B: a failed run writes no `folder_id`, no artifact and no missing-folder journal line)
+- `internal/db/automation_runs_fence_test.go` — `TestAuto04_FinishCardWithTheEnd`; `internal/automations/hosts_exec_test.go` — `TestAOHMcpWithoutConnectionEndsUnavailable` (AOH Task 21, ask #2590: the one `connection_unavailable` card, written with the end, the recipe's own card not committed); `internal/db/automation_runs_fence_test.go` — `TestAOHFinishSystemCardUnderAReservedKeyIsLiving`; `internal/automations/hosts_exec_test.go` — `TestAOHUnavailableCardIsOneLivingCardPerConnection`, `TestAOHRecipeCannotWriteTheReservedUnavailableKey`, `TestAOHUnavailableCardWriteFailureStillEndsTheRun`; `internal/db/automation_runs_fence_test.go` — `TestAOHSystemCardClosedBeforeTheRunReopens` (fix round 4) (Task 21 fix round 3: the card is living under the reserved key; a card write failure still ends the run)
 
 **Locked since:** 2026-10-14
 
@@ -275,7 +300,10 @@ non-runnable when `approval_hash` changed. `approval_hash` covers the script,
 permissions, outputs, scope, the trigger (without a button's cosmetic label;
 its `confirm` counts), the `missed` policy, the budget (tokens and minutes)
 and `concurrency` (ask #294), and `artifacts` when it is `living` (absent
-for feed, so every feed recipe's hash is unchanged; ask #961), so a schedule,
+for feed, so every feed recipe's hash is unchanged; ask #961), and the
+start form `inputs` (the field list, in recipe order, only when the recipe
+has one, so every recipe without a form keeps its hash; never the values a
+run is started with; #2683, ask #2185), so a schedule,
 missed-policy, budget, concurrency or feed → living edit waits for the owner
 like a script edit; a name, `summary`, description
 or button-label edit does not (`summary` since 2026-10-24). A recipe new to the index, or
@@ -344,6 +372,15 @@ changed — look again") and nothing is queued. The press writes the card's
 its script when the card no longer carries that hash or was removed: the
 button it was pressed for is gone. A payload without the hash (a card or a
 press from before content hashes) runs as before.
+Across hosts (always-on hub Task 21) the executor finds the pressed card
+on its own host through `db.ReplyOutputLocalID`. A reply queued on this
+host names its card by the exact id it pressed: a card `output.remove`
+deleted and a later run re-created under the same key and content is
+another card, and the reply is cancelled. A reply the peer queued finds a
+keyed (living) card by `(automation_id, output_key)` first — the press
+records the card's `output_key` in its payload — else by id (the recorded
+`output_origin_id`, or the peer's `(host, origin_id)` copy), and applies the
+same hash check to it.
 A built-in automation (`origin = 'builtin'`) whose recipe bytes equal the
 version shipped in the running app is runnable without the owner's
 confirmation — the release is its confirmation: the built-in indexer
@@ -384,8 +421,10 @@ code or permissions the owner did not see.
 - C3 watch recipes (board #801, spec §6.3/§8): `internal/automations/recipe_test.go` — `TestParseRecipe_SyncTriggerBuiltinOnly`, `TestParseRecipe_PersonalWatchRecipeParses`, `TestParseRecipe_WatchShapeRefusals`, `TestApprovalHash_TrackScanIsHashed`; `internal/automations/manifest_test.go` — `TestCapabilityForPrimitive_TrackScanIsPersonal`; `internal/automations/sdk_builtin_test.go` — `TestExecutor_PollNeverClaimsWatchRecipeRuns`, `TestExecutor_InlineRunsWatchRecipeOnlyWhenEnabled`, `TestAuto06_InlineRefusesUnconfirmedWatchRecipe` (Task 3); `internal/automations/builtin/watchslot_test.go` — `TestWatchSlot_RunsConfirmedEnabledRecipes`, `TestWatchSlot_HandEditedRecipeStopsTheScan`, `TestWatchSlot_DeletedRecipeLeavesTrackUnbound`, `TestWatchSlot_InstructionMirroredToTrack`; `internal/automations/builtin/runner_test.go` — `TestRunSyncInline_OffOrUnconfirmedWritesNothing`; `internal/automations/builtin/capture_test.go` — `TestCapturePrompts_RefusesUnconfirmed` (Task 8); `cmd/tracks_test.go` — `TestTracksCreate_WritesConfirmedWatch`, `TestTracksCreate_UnderAgentLeavesUnconfirmed`, `TestTracksStart_RefusedUnderAgentMarkers`, `TestTracksInstruction_RewritesAndConfirms`, `TestTracksInstruction_RefusesEditedRecipe`, `TestTracksGenerate_RefusedForUnconfirmedCopy`, `TestTracksScan_BoundUnconfirmedRecipeNeverScanned` (Task 11); `cmd/builtin_upgrade_test.go` — `TestAuto06_UpgradeConfirmsOnlyRenderedWatchRecipes`, `TestCustomTracksUpgrade_DismissedStaysUnbound` (Task 12)
 
 - 2026-11-03 (Inbox builder A, owner preview, ask #445): `cmd/automations_preview_test.go` — `TestAutomationsCLI_PreviewRefusedUnderAgentMarkers`, `TestAutomationsCLI_PreviewNeedsTheDesktopsConfirmation`; `internal/automations/authoring/draft_test.go` — `TestEvaluateDraft_DryRunsAnUnconfirmedRecipe`
+- 2026-12-14 (always-on hub Task 21, a reply run finds its card on either host): `internal/automations/hosts_exec_test.go` — `TestAOHReplyRunFindsItsCardOnEitherHost` (keyed-card cases included), `TestAOHPressOnAPeerCardRecordsItsOrigin`; `internal/automations/executor_reply_card_test.go` — `TestAuto06_ReplyRunOnRecreatedCardCancelled` (fix round 4: a local reply keeps the exact pressed id)
 - 2026-11-03 (Inbox builder A, reply on a changed card): `cmd/automations_reply_test.go` — `TestAutomationsCLI_ReplyRefusedWhenCardChanged`; `internal/automations/executor_reply_card_test.go` — `TestExecutor_ReplyRunOnChangedCardCancelled`, `TestAuto08_ResumedReplyRunIsCheckedForChangedCard`; `internal/db/automation_outputs_press_blocks_test.go` — `TestPressInboxOutputAction_ContentHash`
 - 2026-11-03 (Inbox builder A, `artifacts`): `internal/automations/recipe_test.go` — `TestApprovalHash_ArtifactsIsHashed`; `internal/automations/indexer_test.go` — the `artifacts` case of `TestAuto06_ScheduleBudgetEditNeedsConfirmation`
+- 2026-12-08 (start form, #2683): `internal/automations/recipe_test.go` — `TestApprovalFields_OrderAndCanonicalValues` (`inputs` right after `artifacts`); `internal/automations/inputs_test.go` — `TestApprovalHash_InputsGoldenCanonicalBytes`; `internal/automations/indexer_test.go` — the `inputs` case of `TestAuto06_ScheduleBudgetEditNeedsConfirmation`
 - 2026-10-21 (Inbox Reply): `internal/automations/indexer_test.go` — `TestApprovalHash_InboxReplyIsHashed`; `internal/automations/sdk_output_card_test.go` — `TestOutput_ReplyActionNeedsInboxReply`; `cmd/automations_reply_test.go` — `TestAutomationsCLI_ReplyRefusedWhenNotRunnableOrNoCapability`; `internal/automations/executor_test.go` — `TestExecutor_ReplyRunWithoutCapabilityFails`
 
 **Locked since:** 2026-10-14
@@ -511,6 +550,31 @@ read or records no response while the stream shows a finished one (during the ru
 the cap ends the call with a `budget` failure ("stopped after 12 model
 turns"; codex kills the child's process group), never a success text. The
 token meaning is unchanged (ask #488).
+Across always-on hub hosts (AOH spec §6.1, Task 21) every run still ends,
+on whichever host holds the writer lease, and never twice. A journalled
+(non-workbench) run that is running when its host loses the lease, or when
+the lease moves to another epoch, stops with no further write; its row
+stays as it was for the holder's sweep. Its end is fenced too: the finish
+checks the lease before it opens its transaction and again inside it,
+under the write lock, against the daemon's in-memory lease snapshot
+(`ExecutorOptions.LeaseNow`); a finish refused there writes nothing (no
+end, no usage, no auto-disable) and the holder's sweep owns the row. The
+residual window is the lease lapsing between that in-transaction check and
+the COMMIT: the end then lands here, and the journal's Pack voids it
+(written after the cut), so the holder never sees it. A journalled run
+waiting when the epoch moves leaves its wait with no write (a wait with the
+lease lost parks until it returns; a parked wait whose row the holder has
+ended meanwhile writes nothing, its usage included). The new epoch's sweep leaves the executor's own runs in
+flight alone and ends the rest `failed`/`interrupted`, or keeps a resumable
+waiting run for exactly one resume from its replay; a sweep that fails is
+retried at the next poll. A run already in flight is never started a second
+time. A workbench run is local to its host and never stopped by the lease.
+On the always-on host a kept `slack:live` or workbench run is never resumed
+(it stays for the Mac). A CLI dry run whose end the fence refused still
+ends: the CLI fails with `errAOHLeaseMoved` (non-zero exit, the owner is
+told the lease moved), and the holder's `db.MarkStaleDryRuns` ends the row
+past its budget plus one minute; until then it holds its slot, since the
+holder cannot tell an exited CLI's dry run from a live one.
 
 **Why locked:** An automation runs unattended; a run that never ends holds a
 concurrency slot forever, and one that never stops spending burns the owner's
@@ -532,6 +596,8 @@ model quota.
 - `internal/automations/sdk_readlimit_test.go` — `TestAuto08_ReadLimitIsCatchable`, `TestAuto08_MCPCountsAgainstRunBudget`, `TestAuto08_ToolResultTooLargeName`, `TestAuto08_MCPLineOutcomes`, `TestAuto08_MCPOverTheByteCapIsDropped` (board #606: the read budget bounds a run)
 - `internal/automations/sdk_output_card_test.go` — `TestAuto08_ResumeRebuildsInboxCard` (2026-10-21: a resumed run's replayed `output.inbox` rebuilds its card with the link and actions)
 - Turn cap (2026-11-06, asks #507, #514, #522): `cmd/automations_agent_test.go` — `TestAuto08_CodexAgentStopsAtTheSameCap`, `TestCodexAgent_StopsAtCapFromRollout`, `TestCodexAgent_TempHomeRemovedAfterRun`; `internal/harness/codex/turncap_test.go` — `TestCodexClient_StopsWhenTurnNPlus1Starts`, `TestCodexClient_RolloutStopsWhenTurnNPlus1Starts`, `TestTurnCounter_RolloutTokenCountIsOneTurnPerResponse`, `TestTurnCounter_UnreadableRolloutFallsBackToStream`, `TestTurnCounter_RolloutWithoutRecordsFallsBackToStream`, `TestTurnCounter_ParallelCallsAreOneTurn`, `TestTurnCounter_IdLessToolsPairInOrder`, `TestCodexClient_OwnFailureIsNotRelabelledBudget`, `TestRolloutTurns_RecordsWinOverRepeatedTokenCounts`, `TestTurnCounter_TokenCountAfterSequentialToolsKeepsTheRollout`, `TestCodexClient_UsageAfterTheCapStillCounts`, `TestCodexClient_RetryNoticeDoesNotHideTheCap`; `internal/agentloop/loop_test.go` — `TestAgentloop_CapIsBudgetFailure`; the contract suite's `turn-cap-*` cells (`internal/transporttest`)
+- Across hosts (Task 21): `internal/automations/hosts_exec_test.go` — `TestAuto08_ResumesOnTheNewHolderOnce`; `internal/automations/hosts_fence_test.go` — `TestAOHRunningRunStopsWhenTheLeaseLeaves`, `TestAOHWorkbenchRunNeverStoppedByTheLease`, `TestAOHScheduledWorkbenchWaitStaysOnNewEpoch`, `TestAOHLiveWaitNeverResumedTwice`, `TestAOHResumePassLeavesMacOnlyRunsOnTheAlwaysOnHost`, `TestAOHFailedSweepIsRetried`; `internal/db/aoh_automation_runs_test.go` — `TestAOHSweepLeavesLiveRuns`
+- Across hosts, the fenced end (Task 21): `internal/automations/hosts_finish_fence_test.go` — `TestAOHFinishFencedWhenTheLeaseMovesAfterTheScript` (lease lost, epoch moved, lost inside the transaction), `TestAOHParkedWaitEndedByTheHolderWritesNothing`; `internal/db/automation_runs_fence_test.go` — `TestAOHFinishFenceRefusesUnderTheLock`, `TestAOHCancelFenceRefusesUnderTheLock`; `internal/automations/hosts_finish_fence_test.go` — `TestAOHFenceRefusedFinishSweptWhenTheLeaseReturnsAtTheSameEpoch`, `TestAOHEndedRunsActiveTimeNotRecordedWhenTheLeaseLapsesAfterTheFence`; `internal/automations/hosts_exec_test.go` — `TestAOHTriggerRunIDIsTheOriginsOnBothHosts` (a run resumed on the peer replays `trigger.run_id` alike), `TestAOHPrimitiveGetsThePeerRowsLocalRunID`; `cmd/aoh_verb_gate_test.go` — `TestAOHDryRunRunsUnderTheHeldLease`, `TestAOHCancelRechecksTheLeaseInItsTransaction`
 - `internal/automations/budget_cache_test.go` — `TestLLMBudgetDebitsUncachedInputOnEveryProvider`, `TestAuto08_DebitIsFreshPlusOutputOnEveryProvider` (2026-11-06, ask #514: claude, codex and runtime B shapes of the one `llmusage.Tokens` block, direct and routed); `cmd/automations_agent_test.go` — `TestAgent_BudgetDebitsUncachedInputOnEveryProvider` (2026-11-05, ask #488: `llm()` and `agent()` debit fresh input + output on claude and codex, direct and routed)
 
 **Locked since:** 2026-10-14
@@ -545,8 +611,10 @@ status change.
 **Observable:** The scheduler, the event bus, CLI `run` and the Desktop
 buttons only insert `queued` rows (`db.EnqueueAutomationRun`, the only way to
 create a run; a second trigger of the same kind while one is queued is
-coalesced onto it, except an Inbox Reply press (`trigger='reply'`), which is
-never coalesced: one press is one run); only the daemon's executor runs them. The one exception
+coalesced onto it, except an Inbox Reply press (`trigger='reply'`) and a run
+with start-form input (`input_json` not NULL), which are never coalesced: one
+press is one run; the hub's `automation_run` queues a new run for a recipe
+with a form instead of returning the active one; #2683, ask #2185); only the daemon's executor runs them. The one exception
 is `automations dry-run`, which executes its own `trigger='dry_run'` row in
 the CLI process and writes nothing outside its journal; the daemon never
 picks up a dry-run row. The automation wake is `SIGUSR2`; it never starts a
@@ -585,7 +653,8 @@ a script inline would escape all three.
 **Test guards:**
 - `internal/automations/scheduler_test.go` — `TestAuto09_SchedulerOnlyQueues`
 - `cmd/automations_test.go` — `TestAuto09_RunCommandOnlyQueues`
-- `internal/db/automation_runs_test.go` — `TestRun_CoalescesSecondTrigger`, `TestNextQueued_SkipsDryRun`, `TestRun_ReplyIsNeverCoalesced` (2026-10-21)
+- `internal/db/automation_runs_test.go` — `TestRun_CoalescesSecondTrigger`, `TestNextQueued_SkipsDryRun`, `TestRun_ReplyIsNeverCoalesced` (2026-10-21), `TestRun_InputIsNeverCoalesced` (2026-12-08)
+- `internal/hub/actions/handlers/automation_test.go` — `TestAutomationRunWithInputQueuesWhileOneIsActive` (2026-12-08)
 - `cmd/automations_reply_test.go` — `TestAuto09_ReplyCommandOnlyQueues` (2026-10-21)
 - `internal/db/automation_outputs_press_test.go` — `TestPressInboxOutputAction_OnePressOneRun` (2026-10-21)
 - `WatchtowerDesktop/Tests/Core/InboxReplyPressTests.swift` — `testAuto09_ReplyPressOnlyQueues` (2026-10-21)
@@ -618,7 +687,16 @@ same compare-and-set as `missed: skip`, so allowing again never produces a
 `catch_up` for it. (A due time no tick saw — daemon stopped or asleep across the
 whole pause — follows the ordinary missed policy once allowed.) A clock stepped back waits for the clock to
 pass `last_scheduled_for` (no duplicate); one more than a day behind it
-restarts from now.
+restarts from now. On an always-on hub link (approved lease-away amendment,
+AOH spec §3, Decision 50): on a linked primary that does not hold the
+writer lease (a non-holder primary) a workbench recipe, and on the
+always-on host while it holds the lease a workbench or `slack:live` recipe,
+lets each due time a tick sees pass with no run, advancing
+`last_scheduled_for` as `missed: skip` does, so no catch-up ever covers that
+window. A due time no tick saw (the daemon stopped or asleep across it)
+follows the ordinary missed policy at the next tick. A personal recipe on a
+host without the lease is left to the holder (its `last_scheduled_for`
+stays, and the holder's missed policy applies).
 
 **Why locked:** A Mac that slept over two morning reports must produce one
 report, not two and not zero; a restart must not produce a third.
@@ -629,6 +707,7 @@ report, not two and not zero; a restart must not produce a third.
 - `internal/db/automation_runs_test.go` — `TestEnqueue_AdvancesScheduleAtomically`, `TestEnqueue_ScheduleCompareAndSet`
 - `internal/db/automations_test.go` — `TestAutomationIndex_EnableSetsLastScheduledForNow`, `TestAutomationIndex_ConfirmSetsLastScheduledForNow`
 - `internal/automations/indexer_test.go` — `TestRescan_FirstIndexSetsLastScheduledForNow`, `TestRescan_RunnableAgainRestartsScheduleNow`
+- `internal/automations/hosts_sched_test.go` — `TestAuto10_LeaseAwayWindowNeverCatchesUp`, `TestAOHSlackLiveRecipeSkippedOnTheAlwaysOnHost`, `TestAOHHostNeverRescansPersonalRecipes`
 
 **Locked since:** 2026-10-14
 
@@ -758,6 +837,11 @@ turn a recipe into arbitrary code execution.
 
 ## Changelog
 
+- 2026-12-14 (always-on hub Phase 1, Task 21 fourth fix round; strengthening only, no guard relaxed, no contract weakened): AUTO-04 — the system `connection_unavailable` card the owner closed (Done or Dismiss) before a run started is reopened, unread, by that run's unavailable end (`db.reopenSystemCardTx`, system-key path only); a repeat while it is open keeps one card and its read state (`TestAOHSystemCardClosedBeforeTheRunReopens`; `TestAOHUnavailableCardIsOneLivingCardPerConnection` now asserts the reopen where it asserted "still done", per plan Task 21's sign-in item). AUTO-06 — a reply queued on this host resolves its card by the exact pressed id, so a card removed and re-created under the same key cancels it; key-first resolution stays for a peer's run only (`TestAuto06_ReplyRunOnRecreatedCardCancelled`). AUTO-08 — a CLI dry run whose end the fence refused fails with `errAOHLeaseMoved` (non-zero exit) and its row is freed by the holder's `MarkStaleDryRuns` past budget + 1 minute (documented limit); the CLI lease probe reads held and epoch in one read and is pinned to the command's hub dir and workspace (`TestAOHCLILeaseReadsHeldAndEpochTogether`, `TestAOHCLILeaseProbePinsItsWorkspace`).
+- 2026-12-14 (always-on hub Phase 1, Task 21 third fix round; strengthening only, no guard relaxed, no contract weakened): AUTO-04 — the `connection_unavailable` card is a living output under the reserved system key (`db.SystemOutputKeyPrefix` + `connection_unavailable:<connection>`, one card per automation and connection, a recipe key cannot hold it), and a finish whose card cannot be written ends `failed`/`backend` without it; the residual window (card shipped, end voided) is documented with its recovery. AUTO-06 — a reply run resolves a keyed card by `(automation_id, output_key)` before the hash check. AUTO-08 — every fence-refused finish marks the runs unswept, so a lease regained at the same epoch still sweeps the row; Go primitives get the local row id (`TriggerInfo.RunID`) while the script keeps the origin's `trigger.run_id`; the CLI cancel rechecks the lease inside its transaction and the CLI dry run runs under the real lease and epoch. Guards added: `TestAOHFinishSystemCardUnderAReservedKeyIsLiving`, `TestAOHUnavailableCardIsOneLivingCardPerConnection`, `TestAOHRecipeCannotWriteTheReservedUnavailableKey`, `TestAOHUnavailableCardWriteFailureStillEndsTheRun`, `TestAOHFenceRefusedFinishSweptWhenTheLeaseReturnsAtTheSameEpoch`, `TestAOHEndedRunsActiveTimeNotRecordedWhenTheLeaseLapsesAfterTheFence`, `TestAOHPrimitiveGetsThePeerRowsLocalRunID`, `TestAOHCancelFenceRefusesUnderTheLock`, `TestAOHCancelRechecksTheLeaseInItsTransaction`, `TestAOHDryRunRunsUnderTheHeldLease`.
+- 2026-12-14 (always-on hub Phase 1, Task 21 second fix round; **AUTO-04 amended, owner approved in ask #2590**): AUTO-04's Observable gains the one exception above — a run ending `connection_unavailable` on the always-on host writes exactly one system Inbox card ("<connection> is not signed in on the always-on host", the sign-in line, the primary "Sign In on the Always-on Host" link to `watchtower-nav://settings/mobile#always-on-host`) in the same transaction as its end, while the recipe's own outputs and state stay uncommitted; guards added `TestAuto04_FinishCardWithTheEnd` and `TestAOHMcpWithoutConnectionEndsUnavailable` (now asserting the card). The phone sign-in line is part of the card body: no phone-only card field exists. AUTO-08's cross-host text now states what the code does: the end is fenced before and inside its transaction against the in-memory lease snapshot, with the residual window (the lease lapsing between that check and COMMIT, voided by Pack) named; a parked wait the holder ended writes nothing (`TestAOHFinishFencedWhenTheLeaseMovesAfterTheScript`, `TestAOHParkedWaitEndedByTheHolderWritesNothing`, `TestAOHFinishFenceRefusesUnderTheLock`). No existing guard relaxed.
+- 2026-12-14 (always-on hub Phase 1, Task 21; spec `2026-11-03-always-on-hub-design.md` §3, §6.1): AUTO-10 takes its approved lease-away amendment (Observable text and guards above): a workbench recipe while the other host holds the lease, and a workbench or `slack:live` recipe on the always-on host, let due times pass with no run and no catch-up (`Scheduler.TickAs`, `HostLease`); the always-on host never rescans the personal folder (the primary's recipes reach it through the journal). AUTO-08 holds across hosts: a run waiting on one host while the lease moves to another epoch leaves its wait without a write, and the new epoch's sweep (`db.MarkInterruptedAutomationRunsExcept`, the executor's own live runs left out) ends it or keeps it for one resume from its replay (`internal/automations/hosts_exec_test.go::TestAuto08_ResumesOnTheNewHolderOnce`). On the always-on host a queued `slack:live` or workbench run ends cancelled/`not_runnable` (`AOHHostSkipMessage`, `TestAOHHostEndsSlackLiveAndWorkbenchRuns`), and an `mcp()` call to a connection not signed in there ends the run failed/`backend` with the `connection_unavailable: ` prefix, uncatchable (`TestAOHMcpWithoutConnectionEndsUnavailable`; on the primary it stays the catchable `NotAvailable`; the message keeps the caller's cause). Fix round: AUTO-08's cross-host text moved into its Observable — a running journalled run stops with no write when the lease is lost or its epoch moves (`Executor.fenceLive`), a waiting one leaves on a new epoch only (a workbench run is never stopped or made to leave), a run in flight is never started twice (`track`, the resume pass skips live ids), a failed sweep is retried, and on the always-on host the resume pass leaves kept `slack:live`/workbench runs for the Mac; the CLI `automations run`, `dry-run` and `reply` refuse such recipes on the always-on host (`cmd/aoh_verb_gate_test.go::TestAOHMacOnlyRecipesRefusedOnTheAlwaysOnHost`). AUTO-10's amendment text names the non-holder primary and the due time no tick saw (wording only). Guards added under AUTO-08 (see its list). No existing guard changed.
+- 2026-12-13 (always-on hub Phase 1, Task 12; spec `2026-11-03-always-on-hub-design.md` §6.1, P16, Decision 46 / ask #2445): note only, no contract text or guard changed; the AUTO-08/AUTO-10 guards run unlinked and are unchanged and green. On a host with a workspace link that does not hold the writer lease the scheduler queues no scheduled run and leaves `last_scheduled_for` as it is, so a `run_once`/`catch_up` policy catches up once the lease returns (AUTO-10's approved lease-away amendment, "due times pass with no run", arrives with Task 21), still indexes and retires the workbench recipe folders and leaves the personal folder to the holder; the executor touches only workbench recipes' `manual`, `button` and `reply` runs (local, never journalled; `localRun`): it claims, resumes and cancels those, ends only workbench dry runs past their deadline (`db.MarkStaleWorkbenchDryRuns`), and leaves every other run row as it is (a queued personal run runs once the lease is held again). Its concurrency cap then counts the workbench runs only, so personal runs left running hold no slot (`db.ListActiveWorkbenchAutomationRuns`, `ClaimWorkbenchAutomationRunWithin`, and for a waited workbench run's resume `ResumeWorkbenchAutomationRunIfSlot`); a non-workbench run that was waiting when the lease was lost is neither resumed nor expired (both journalled writes) until the lease returns, and its ready wait holds no slot of the workbench runs meanwhile; once the lease returns, a wait parked for it and past its `pause_timeout_hours` expires before it can resume (any other wait keeps main's order: resume first, deadline after). Its start sweep then covers the workbench runs only (`db.MarkInterruptedAutomationRunsScoped`); the rest is swept at its first poll holding the lease, before any of them is claimed — AUTO-08 holds (every run still ends, on whichever host holds the lease; a waiting run is kept for the holder's resume, the approved amendment). The daemon's built-in run sweep waits for the lease too (the first slot or executor poll holding it sweeps), and a built-in slot starts only once that sweep succeeded (a failed one skips the built-in slots and the reaction dispatch this cycle, on every host, unlinked included: the one deliberate difference from main), so the sweep never ends a live slot run. The CLI refuses `automations run`, `dry-run` (`--file` before the rescan touches the index) and `reply` of a non-workbench recipe there ("the always-on host is writing now"), the tower's `inbox.act` refuses a reply press of a non-workbench recipe's card and its reminder Done fires no Needs approval run, and the approval hook queues no Needs approval run (AUTO-09 unchanged: triggers only queue). Tests: `internal/automations/writer_test.go::TestExecutor_WithoutWriterLeaseOnlyWorkbenchOwnerRuns`, `::TestExecutor_StartSweepWithoutWriterLease`, `::TestExecutor_WithoutWriterLeaseLeftoverRunsHoldNoSlot`, `::TestExecutor_WithoutWriterLeaseWaitResumesPastLeftoverRuns`, `::TestExecutor_LeaseLostPersonalWaitNotResumed`, `::TestExecutor_ParkedPersonalWaitsHoldNoWorkbenchSlot`, `::TestExecutor_ReadyAtDeadlineResumes`, `::TestExecutor_DeferredExpiryNotResumed`, `::TestScheduler_NoTickWithoutWriterLease`, `::TestScheduler_WithoutWriterLeaseIndexesOnlyWorkbenches`, `internal/inboxfeed/act_writer_test.go`, `internal/daemon/aoh_gate_test.go::TestAOHBuiltinStartSweepWaitsForLease`, `::TestAOHBuiltinSweepOnFirstHeldProbe`, `::TestAOHUnsweptBuiltinsStartNoSlot`, `internal/db/aoh_automation_runs_test.go::TestAOHRunSweepsSplitByScope`, `cmd/aoh_verb_gate_test.go::TestAOHAutomationRunsByScope`, `::TestAOHApprovalRunsOnlyWithLease`, `internal/daemon/aoh_gate_test.go::TestAOHApprovalHookQueuesOnlyWithLease`.
 - 2026-11-18 (Background AI consent Task 6, #1886; spec `2026-11-17-background-ai-consent-design.md` §4.2, D11, §13; **owner approved in ask #1452**): **AUTO-10 amended** — "No catch-up ever covers a window in which the automation could not run" names the paused window: while background AI is paused, the scheduler advances `last_scheduled_for` of an AI recipe at its due time with no run (the `missed: skip` compare-and-set), so allowing again never catches up. Same rule, one more case; no guard relaxed, the existing AUTO-10 guards unchanged and green. Guards added: `TestScheduler_PausedAdvancesWithoutRun`, `TestScheduler_AllowAfterPauseDoesNotCatchUp`. Beside it (BGAI-01/02, not AUTO contracts): the event bus leaves AI recipes out of `Begin` while paused (AUTO-09 holds: it still only queues), and the executor ends a queued `schedule`/`catch_up`/`event`/`sync` run of an AI recipe unclaimed as `cancelled`/`cancelled` "Background AI is paused" (`db.CancelQueuedBackgroundPaused`; AUTO-08 holds: the run ends), unless an inline caller's ctx is owner-started; `manual`, `button`, `dry_run` and `reply` runs are claimed as before.
 - 2026-11-14 (Slack Live plan A Task 5, #1709; spec `2026-11-14-slack-full-and-live-design.md` §4, D14/D15, asks #1298/#1308): **Live Slack in automations, strengthening only, no guard relaxed.** AUTO-01: a new capability entry `slack:live` (unscoped; `slack:live@…` refused) is the only way a recipe's `agent()` sees the owner's Slack connector, read tools only (`slacklive.ReadTools`); it widens nothing else (`Covers` reports it as its own entry) and counts as a source for `FeedsSourcesToLLM`. AUTO-02: connector write tools are disallowed on the Claude child's argv and denied at its permission gate ("use send_slack_message"); every other tool outside the allowed set (other claude.ai connectors included) is denied there too; a denied connector write is listed in the `agent()` step's summary (`slack_live_denied`, ok=false, "Live Slack is read-only in automations") — inside that step, since a step of its own would break AUTO-11's one step per SDK call and its replay. Codex runs get the read-only Slack app allow-list (`codex.ReadOnlyAppOverrides` on the run's own home) only with a ChatGPT login and an ok Codex probe with a connector id; other agent runs keep today's argv byte for byte (`TestAgentRun_NoSlackLiveKeepsArgv`). D15: a `slack:live` schedule whose time-of-day firings (minute × hour fields, the day wrap included, whatever the day fields) fall closer than an hour, or that a clock change of a fixed reference year brings closer (the scheduler's own expansion and zone), does not parse, and `slack:live` is refused in a built-in automation; the executor ends a queued run of a `slack:live` recipe that comes too soon after its newest started run (every trigger, dry runs included: a schedule/catch-up run compares `scheduled_for` with a previous one that has it, any other pair start times with a 2-minute tolerance) as `cancelled`/`not_runnable` with "Live Slack: at most once an hour" (`db.LimitQueuedLiveSlackRun`, never started, so never counted) — AUTO-08 holds (the run ends), AUTO-09 holds (triggers still only queue). `CheckRecipePolicy` refuses a `slack:live` recipe with a `slack.*` event or reaction trigger when no Full Slack account exists. D14: a run whose agent called a connector read tool is marked `automation_runs.live_slack` (`db.MarkAutomationRunLiveSlack`), and `ListAutomationOutputsSince` (the briefing's FROM YOUR AUTOMATIONS block) skips its outputs; the Inbox keeps them. Tests: `TestManifest_SlackLiveParses`, `TestManifest_SlackLiveRefusedInBuiltin`, `TestAIClient_StreamJSONDrainIsBounded`, `TestSlackLiveSchedule_MinimumHourly`, `TestSlackLive_EventTriggerNeedsFull`, `TestSlackLive_EventRunsSkippedWithinHour`, `TestAgentRun_MarksRunLiveSlack`, `TestAgentRun_ConnectorWriteDeniedLogged`, `TestAgentRun_ClaudeLiveStreamJSON`, `TestAgentRun_CodexMarksUsedSlackLive`, `TestAgentRun_CodexLiveWithoutProbeHasNoApps`, `TestAgentRun_NoSlackLiveKeepsArgv`, `TestAgentSlackLive_Gate`, `TestAIClient_StreamJSONInputArgs`, `TestAIClient_StreamJSONRun`, `TestBriefingAutomationBlock_SkipsLiveRuns`.
 - 2026-11-08 (Inbox builder A Task 16, board #1400, sub-project A complete; asks #961, #445, #451, #486): docs only — the sub-project's summary. Blocks (`internal/automations/blocks`, the shared fixture), `output.inbox` `blocks`/`key`, the `folder` hook, `output.remove`, `artifacts: feed|living`, migration 00182 and the living upsert, the flattened press address with `--content-hash`, the `target` action kind and its Task button, the owner preview CLI and the editor's Look step changed AUTO-02, AUTO-04, AUTO-05, AUTO-06 and AUTO-12 as the per-task lines below record; AGENT-05 is in `agent-actions.md`. Feature note `docs/features/inbox-card-blocks.md`, guide `docs/guide/features/automations-card-look.md`. No contract text changed and no guard touched in this entry.

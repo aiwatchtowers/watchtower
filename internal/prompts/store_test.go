@@ -77,6 +77,26 @@ func TestSeedIdempotentWithExisting(t *testing.T) {
 	assert.Equal(t, DefaultVersions[DigestChannel]+1, version)
 }
 
+// An installed database keeps the row of a retired prompt, edited or not; the
+// list must not offer a prompt nothing uses.
+func TestGetAllSkipsRetiredPrompts(t *testing.T) {
+	database := openTestDB(t)
+	store := New(database, nil)
+	require.NoError(t, database.UpsertPrompt(db.Prompt{ID: "dictation.clean", Template: "old cleanup", Version: 1}))
+	require.NoError(t, database.UpsertPrompt(db.Prompt{ID: DigestChannel, Template: "shipped", Version: 1}))
+	require.NoError(t, store.Update(DigestChannel, "edited text", "manual"))
+
+	all, err := store.GetAll()
+	require.NoError(t, err)
+
+	byID := map[string]string{}
+	for _, p := range all {
+		byID[p.ID] = p.Template
+	}
+	assert.NotContains(t, byID, "dictation.clean")
+	assert.Equal(t, "edited text", byID[DigestChannel])
+}
+
 // TestSeedPreservesCustomizedAcrossDefaultVersionBump is the regression pin
 // for C3: a tuned/manually-edited prompt used to survive exactly one later
 // default-version bump before Seed's auto-upgrade silently overwrote it

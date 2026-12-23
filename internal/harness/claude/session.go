@@ -167,7 +167,8 @@ func (adapter) Caps() sessionagent.Caps {
 		FailureSignal: sessionagent.SignalHook, InterruptSignal: sessionagent.SignalHook,
 		IdleSignal: true, PermissionWait: true, MidturnInput: true, PhoneInput: true, Elicitation: true,
 		RegistryProbe: true, SubagentFeed: true, Analytics: true, BackgroundTasks: true,
-		AppSessionID: true, AnalyticsContext: true, ClaudeSessionFiles: true,
+		AppSessionID: true, AnalyticsContext: true, ClaudeSessionFiles: true, Wake: true,
+		NativeRoute: sessionagent.RouteMessagingSocket,
 	}
 }
 

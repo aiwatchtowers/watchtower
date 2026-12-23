@@ -43,6 +43,10 @@ extension WorkbenchesViewModel {
         return hidden.isEmpty ? statuses : statuses.filter { !hidden.contains($0.key) }
     }
 
+    /// The sessions' states were read at least once (`SessionAgentStateCenter.hasRead`); with no center, nothing
+    /// will be read.
+    var sessionStatesRead: Bool { agentStates?.hasRead ?? true }
+
     /// A session's dot: not started unless live, then what its workbench
     /// hooks report (board #312).
     func sessionState(_ session: TerminalSession) -> SessionSwitcherPresentation.State {
@@ -236,29 +240,6 @@ extension WorkbenchesViewModel {
         setLayout(updated, projectID: projectID)
     }
 
-    /// The project console's **Open #N** (#2731 §4.2): that session on
-    /// screen — its pane placed, never opened, so nothing starts (a stopped
-    /// one offers Resume), never another session in its place. The row is
-    /// read every time, a cached one too (another process may have deleted
-    /// it); a failed read is `.unread`, not `.gone`. The switch ticket is
-    /// taken at entry, so a later click that lands during the read wins; a
-    /// workbench the owner left meanwhile gets the pane but is not reselected.
-    func revealSessionOnly(projectID: Int64, sessionID: Int64) async -> SessionReveal {
-        let ticket = beginSwitch(projectID: projectID)
-        let selected = selectedWorkbenchID
-        if pendingDeletes.ids.contains(sessionID) { return .gone }
-        guard await loadSessions(projectID: projectID) else { return .unread }
-        guard !pendingDeletes.ids.contains(sessionID),
-              terminalSessions[projectID]?.contains(where: { $0.id == sessionID }) == true else { return .gone }
-        guard isLatestSwitch(ticket, projectID: projectID) else { return .superseded }
-        var updated = layout(projectID: projectID)
-        updated.show(updated.pane(forSession: sessionID))
-        setLayout(updated, projectID: projectID)
-        guard selectedWorkbenchID == selected else { return .superseded }
-        drill(into: projectID)
-        return .shown
-    }
-
     /// A level-2 click on a session — or a pick in the collapsed header's
     /// switcher, or ⌘N — in the workbench on screen: it is opened (one not
     /// running starts) and put on screen like any panel click.
@@ -298,8 +279,8 @@ extension WorkbenchesViewModel {
     // MARK: - Main area (single / split / expand)
 
     /// The page's Split toggle. A split's second pane is Board when the
-    /// first is a session, else the active live session, else the Watchman
-    /// tab beside the Board and the Board beside anything else. Nothing
+    /// first is a session, else the active live session, else Analytics
+    /// beside the Board and the Board beside anything else. Nothing
     /// starts.
     func toggleSplit(projectID: Int64) {
         beginSwitch(projectID: projectID)
@@ -312,7 +293,7 @@ extension WorkbenchesViewModel {
             updated.split(with: .session(id))
         } else {
             // Never an empty Files pane (#2731): Files is there while a file is open.
-            updated.split(with: updated.primary == .board ? .console : .board)
+            updated.split(with: updated.primary == .board ? .analytics : .board)
         }
         setLayout(updated, projectID: projectID)
     }
@@ -322,7 +303,6 @@ extension WorkbenchesViewModel {
         switch view {
         case .files: .files
         case .analytics: .analytics
-        case .console: .console
         default: .board
         }
     }
@@ -336,7 +316,7 @@ extension WorkbenchesViewModel {
         var updated = layout(projectID: project.id)
         guard !updated.isShowing(view) else { return }
         switch view {
-        case .board, .files, .analytics, .console:
+        case .board, .files, .analytics:
             updated.showWorkbenchView(Self.workbenchPane(view))
         case .chat where !updated.isSplit:
             // The twin switch's Workchat half: the session's Workchat in
@@ -1055,16 +1035,4 @@ extension WorkbenchesViewModel {
         guard let sessionID = WorkspaceLayout.sessionID(ofAny: pane) else { return pane }
         return orderedSessions(projectID: projectID).contains { $0.id == sessionID } ? pane : nil
     }
-}
-
-/// What the console's **Open #N** found (`revealSessionOnly`).
-enum SessionReveal: Equatable {
-    /// On screen.
-    case shown
-    /// Deleted, waiting in the Undo batch, or another workbench's.
-    case gone
-    /// The sessions could not be read; the read reports itself.
-    case unread
-    /// A later switch won while the row was read; nothing moved.
-    case superseded
 }

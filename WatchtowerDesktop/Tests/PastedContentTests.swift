@@ -101,7 +101,7 @@ final class PastedContentTests: XCTestCase {
         pasteboard.clearContents()
         pasteboard.writeObjects([onePixelImage()])
         pasteboard.setString("hello", forType: .string)
-        XCTAssertEqual(PastedContent.action(from: pasteboard), .insertText(offerAsFile: false))
+        XCTAssertEqual(PastedContent.action(from: pasteboard), .insertText)
     }
 
     func testFinderCopyYieldsFileURLs() {
@@ -119,7 +119,7 @@ final class PastedContentTests: XCTestCase {
         pasteboard.clearContents()
         pasteboard.writeObjects([URL(string: "https://example.com")! as NSURL])
         pasteboard.setString("https://example.com", forType: .string)
-        XCTAssertEqual(PastedContent.action(from: pasteboard), .insertText(offerAsFile: false))
+        XCTAssertEqual(PastedContent.action(from: pasteboard), .insertText)
     }
 
     func testPDFDataAttachesAsPDF() throws {

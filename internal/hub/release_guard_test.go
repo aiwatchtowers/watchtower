@@ -11,9 +11,10 @@ import (
 )
 
 // Relay client Phase 5, launch condition 4 (ask #1066): no build with a set
-// relay origin has left development, so "no old relay build" holds. The
-// change that sets the Release origin at launch deletes this test in the same
-// PR.
+// relay origin left development before launch, so "no old relay build" held.
+// The launch (ask #2814) keeps this test instead of deleting it: it now pins
+// that the origin reaches a phone build only through the two make targets
+// below, each from its own file outside the repo.
 //
 // The phone's setting is WATCHTOWER_RELAY_ORIGIN. .github/workflows/
 // linux-build.yml sets RELAY_ORIGIN, the Linux hub's own variable under
@@ -22,11 +23,13 @@ import (
 //
 // Amended by ask #1156 ("every TestFlight build talks to the staging relay"):
 // make mobile-testflight may set the origin, and only as the shell variable
-// it reads through scripts/testflight-relay-origin.sh from
-// RELAY_TESTFLIGHT_ORIGIN_FILE, a file under $(HOME) outside the repo. A
-// literal origin there is still refused, and mobile-archive (the App Store
-// review build), the project files, plists, the xcconfig and every other
-// script stay dark.
+// it reads through scripts/relay-origin.sh from RELAY_TESTFLIGHT_ORIGIN_FILE,
+// a file under $(HOME) outside the repo. Amended again by ask #2814 (the App
+// Store build talks to the production relay): make mobile-appstore may set it
+// the same way from RELAY_APPSTORE_ORIGIN_FILE, a different file under
+// $(HOME), and the script refuses the TestFlight file's origin there. A
+// literal origin is still refused, and mobile-archive, the project files,
+// plists, the xcconfig and every other script stay dark.
 
 var phoneOriginSetting = regexp.MustCompile(`WATCHTOWER_RELAY_ORIGIN(?:\[[^\]]*\])*\s*[:=]\s*(.*)`)
 
@@ -109,7 +112,7 @@ func TestNoReleasePhoneBuildSetsRelayOrigin(t *testing.T) {
 		"WatchtowerMobile/project.yml":   readRepoFile(t, "WatchtowerMobile/project.yml"),
 	}
 	makefile := readRepoFile(t, "Makefile")
-	for _, target := range []string{"mobile-archive", "mobile-testflight"} {
+	for _, target := range []string{"mobile-archive", "mobile-testflight", "mobile-appstore"} {
 		texts["Makefile:"+target] = makeTarget(t, makefile, target)
 	}
 	texts["WatchtowerMobile/WatchtowerMobile.xcodeproj/project.pbxproj"] = readRepoFile(t, "WatchtowerMobile/WatchtowerMobile.xcodeproj/project.pbxproj")
@@ -147,29 +150,53 @@ func TestNoReleasePhoneBuildSetsRelayOrigin(t *testing.T) {
 		t.Fatal("Base.xcconfig no longer names WATCHTOWER_RELAY_ORIGIN; update this guard to the phone's new setting")
 	}
 	if strings.Contains(texts["Makefile:mobile-archive"], "WATCHTOWER_RELAY_ORIGIN") {
-		t.Error("the mobile-archive target names WATCHTOWER_RELAY_ORIGIN: the App Store review build stays dark (ask #1156)")
+		t.Error("the mobile-archive target names WATCHTOWER_RELAY_ORIGIN: only mobile-testflight and mobile-appstore pass an origin (asks #1156, #2814)")
 	}
-	for _, p := range testflightOriginProblems(makefile, texts["Makefile:mobile-testflight"]) {
+	for _, a := range originAllowances {
+		for _, p := range originAllowanceProblems(makefile, texts["Makefile:"+a.target], a) {
+			t.Error(p)
+		}
+	}
+	for _, p := range archiveSettingsProblems(makefile) {
 		t.Error(p)
 	}
-	if hosts := nonPlaceholderHosts(texts["scripts/"+testflightOriginScript]); len(hosts) > 0 {
-		t.Errorf("scripts/%s names real hosts %q: the origin lives only in the file outside the repo", testflightOriginScript, hosts)
+	if hosts := nonPlaceholderHosts(texts["scripts/"+originScript]); len(hosts) > 0 {
+		t.Errorf("scripts/%s names real hosts %q: the origin lives only in the file outside the repo", originScript, hosts)
 	}
 	for name, text := range texts {
-		if name == "Makefile:mobile-testflight" {
-			continue // checked by testflightOriginProblems
+		if name == "Makefile:mobile-testflight" || name == "Makefile:mobile-appstore" {
+			continue // checked by originAllowanceProblems
 		}
 		if vals := nonEmptyOriginValues(text); len(vals) > 0 {
-			t.Errorf("%s sets WATCHTOWER_RELAY_ORIGIN to %q: a build with a relay origin must not leave development (launch condition 4, ask #1066)", name, vals)
+			t.Errorf("%s sets WATCHTOWER_RELAY_ORIGIN to %q: only mobile-testflight and mobile-appstore pass an origin, read from a file outside the repo (asks #1156, #2814)", name, vals)
 		}
 	}
 }
 
-const testflightOriginScript = "testflight-relay-origin.sh"
+const originScript = "relay-origin.sh"
 
-// testflightOriginRead is the one way mobile-testflight gets its origin: the
-// script's output for the file named by RELAY_TESTFLIGHT_ORIGIN_FILE.
-const testflightOriginRead = `origin=$$(bash scripts/` + testflightOriginScript + ` "$(RELAY_TESTFLIGHT_ORIGIN_FILE)"`
+// originAllowance is one Makefile target allowed to set the phone's origin:
+// only to $$origin, read through the script from the file its variable names.
+type originAllowance struct {
+	target  string // the Makefile target
+	fileVar string // the Makefile variable naming the origin file
+	ask     string // the owner's ruling
+	// thirdArg is the script's third argument: the TestFlight dark switch,
+	// or the TestFlight origin file the App Store origin is checked against.
+	thirdArg string
+}
+
+var originAllowances = []originAllowance{
+	{"mobile-testflight", "RELAY_TESTFLIGHT_ORIGIN_FILE", "ask #1156", `"$(RELAY_TESTFLIGHT_DARK)"`},
+	{"mobile-appstore", "RELAY_APPSTORE_ORIGIN_FILE", "ask #2814", `"$(RELAY_TESTFLIGHT_ORIGIN_FILE)"`},
+}
+
+// read is the one way the target gets its origin: the script's output for the
+// file its variable names.
+func (a originAllowance) read() string {
+	build := strings.TrimPrefix(a.target, "mobile-")
+	return `origin=$$(bash scripts/` + originScript + ` ` + build + ` "$(` + a.fileVar + `)" ` + a.thirdArg + `)`
+}
 
 var (
 	makeAssignment = func(name string) *regexp.Regexp {
@@ -178,29 +205,56 @@ var (
 	urlHost = regexp.MustCompile(`https?://([A-Za-z0-9.-]+)`)
 )
 
-// testflightOriginProblems lists what breaks ask #1156's allowance: the
-// mobile-testflight target sets the phone's origin only to the $$origin it
-// read from RELAY_TESTFLIGHT_ORIGIN_FILE, that file's default sits under
-// $(HOME) (outside the repo), and nothing in the Makefile gives mobile-archive
-// a default MOBILE_ARCHIVE_SETTINGS.
-func testflightOriginProblems(makefile, target string) []string {
+// originAllowanceProblems lists what breaks an allowance: the target sets the
+// phone's origin only to the $$origin it read through the script from its
+// file, and that file's default is defined once, under $(HOME) (outside the
+// repo).
+func originAllowanceProblems(makefile, target string, a originAllowance) []string {
 	var out []string
-	for _, v := range nonEmptyOriginValues(target) {
+	vals := nonEmptyOriginValues(target)
+	for _, v := range vals {
 		if v != "$$origin" {
-			out = append(out, fmt.Sprintf("mobile-testflight sets WATCHTOWER_RELAY_ORIGIN to %q: only $$origin read from RELAY_TESTFLIGHT_ORIGIN_FILE is allowed (ask #1156)", v))
+			out = append(out, fmt.Sprintf("%s sets WATCHTOWER_RELAY_ORIGIN to %q: only $$origin read from %s is allowed (%s)", a.target, v, a.fileVar, a.ask))
 		}
 	}
-	if len(nonEmptyOriginValues(target)) > 0 && !strings.Contains(target, testflightOriginRead) {
-		out = append(out, "mobile-testflight sets the origin without reading it through "+testflightOriginRead)
+	if len(vals) == 0 {
+		out = append(out, a.target+" passes no WATCHTOWER_RELAY_ORIGIN=$$origin to mobile-archive: its build would go out dark")
 	}
-	defs := makeAssignment("RELAY_TESTFLIGHT_ORIGIN_FILE").FindAllStringSubmatch(makefile, -1)
+	// The read, the archive call and its origin setting are one logical
+	// recipe line: make runs each line in its own shell, so an origin read on
+	// another line is empty, and a setting on its own line is a shell
+	// assignment, not an argument of mobile-archive.
+	logical := strings.ReplaceAll(target, "\\\n", " ")
+	oneShell := regexp.MustCompile(regexp.QuoteMeta(a.read()) + `\s*&&\s*\$\(MAKE\) mobile-archive [^\n]*MOBILE_ARCHIVE_SETTINGS="WATCHTOWER_RELAY_ORIGIN=\$\$origin"`)
+	if !oneShell.MatchString(logical) {
+		out = append(out, a.target+" does not read its origin through "+a.read()+" in the same shell as $(MAKE) mobile-archive")
+	}
+	defs := makeAssignment(a.fileVar).FindAllStringSubmatch(makefile, -1)
 	if len(defs) != 1 || !strings.HasPrefix(strings.TrimSpace(defs[0][1]), "$(HOME)/") {
-		out = append(out, "the Makefile must define RELAY_TESTFLIGHT_ORIGIN_FILE once, under $(HOME)/ (a file outside the repo)")
+		out = append(out, "the Makefile must define "+a.fileVar+" once, under $(HOME)/ (a file outside the repo)")
 	}
+	return out
+}
+
+// archiveSettingsProblems: nothing in the Makefile gives mobile-archive a
+// default MOBILE_ARCHIVE_SETTINGS, and the App Store and TestFlight origin
+// files are different files, so the staging origin cannot reach review by
+// default.
+func archiveSettingsProblems(makefile string) []string {
+	var out []string
 	for _, m := range makeAssignment("MOBILE_ARCHIVE_SETTINGS").FindAllStringSubmatch(makefile, -1) {
 		if strings.TrimSpace(m[1]) != "" {
-			out = append(out, "the Makefile gives MOBILE_ARCHIVE_SETTINGS a value: only mobile-testflight passes it (ask #1156)")
+			out = append(out, "the Makefile gives MOBILE_ARCHIVE_SETTINGS a value: only mobile-testflight and mobile-appstore pass it (asks #1156, #2814)")
 		}
+	}
+	var files []string
+	for _, a := range originAllowances {
+		if d := makeAssignment(a.fileVar).FindStringSubmatch(makefile); d != nil {
+			files = append(files, strings.TrimSpace(d[1]))
+		}
+	}
+	if len(files) == 2 && files[0] == files[1] {
+		out = append(out, "RELAY_APPSTORE_ORIGIN_FILE and RELAY_TESTFLIGHT_ORIGIN_FILE name the same file: the App Store build would carry the staging origin")
 	}
 	return out
 }
@@ -219,80 +273,143 @@ func nonPlaceholderHosts(text string) []string {
 	return out
 }
 
-func TestTestFlightOriginAllowanceRefusesALiteral(t *testing.T) {
-	const defs = "RELAY_TESTFLIGHT_ORIGIN_FILE ?= $(HOME)/.config/watchtower/relay-testflight-origin\n"
-	const good = "mobile-testflight:\n\t" + testflightOriginRead + ` "$(RELAY_TESTFLIGHT_DARK)") && \` + "\n" +
-		"\t$(MAKE) mobile-archive \\\n\t\tMOBILE_ARCHIVE_SETTINGS=\"WATCHTOWER_RELAY_ORIGIN=$$origin\"\n"
-	if p := testflightOriginProblems(defs, good); len(p) > 0 {
-		t.Errorf("the file-read origin is allowed, got %q", p)
+func TestOriginAllowanceRefusesALiteral(t *testing.T) {
+	for _, a := range originAllowances {
+		defs := a.fileVar + " ?= $(HOME)/.config/watchtower/" + a.target + "-origin\n"
+		good := a.target + ":\n\t" + a.read() + ` && \` + "\n" +
+			"\t$(MAKE) mobile-archive \\\n\t\tMOBILE_ARCHIVE_SETTINGS=\"WATCHTOWER_RELAY_ORIGIN=$$origin\"\n"
+		if p := originAllowanceProblems(defs, good, a); len(p) > 0 {
+			t.Errorf("%s: the file-read origin is allowed, got %q", a.target, p)
+		}
+		literal := strings.Replace(good, "$$origin", "https://relay.example.com", 1)
+		if len(originAllowanceProblems(defs, literal, a)) == 0 {
+			t.Errorf("%s: a literal origin must be refused", a.target)
+		}
+		unread := a.target + ":\n\t$(MAKE) mobile-archive MOBILE_ARCHIVE_SETTINGS=\"WATCHTOWER_RELAY_ORIGIN=$$origin\"\n"
+		if len(originAllowanceProblems(defs, unread, a)) == 0 {
+			t.Errorf("%s: an origin not read through the script must be refused", a.target)
+		}
+		for _, other := range originAllowances {
+			if other.target != a.target && len(originAllowanceProblems(defs, strings.Replace(good, a.read(), other.read(), 1), a)) == 0 {
+				t.Errorf("%s: an origin read from %s must be refused", a.target, other.fileVar)
+			}
+		}
+		if len(originAllowanceProblems(a.fileVar+" ?= WatchtowerMobile/origin\n", good, a)) == 0 {
+			t.Errorf("%s: an origin file inside the repo must be refused", a.target)
+		}
+		if len(originAllowanceProblems(defs, strings.Replace(good, a.thirdArg, `"/dev/null"`, 1), a)) == 0 {
+			t.Errorf("%s: a changed third script argument must be refused", a.target)
+		}
+		dark := a.target + ":\n\t" + a.read() + ` && \` + "\n\t$(MAKE) mobile-archive\n"
+		split := a.target + ":\n\t" + a.read() + "\n\t$(MAKE) mobile-archive \\\n\t\tMOBILE_ARCHIVE_SETTINGS=\"WATCHTOWER_RELAY_ORIGIN=$$origin\"\n"
+		if len(originAllowanceProblems(defs, split, a)) == 0 {
+			t.Errorf("%s: an origin read in another shell than the archive call must be refused", a.target)
+		}
+		detached := strings.Replace(good, "mobile-archive \\\n", "mobile-archive\n", 1)
+		if len(originAllowanceProblems(defs, detached, a)) == 0 {
+			t.Errorf("%s: a setting on its own recipe line is no argument of mobile-archive and must be refused", a.target)
+		}
+		if len(originAllowanceProblems(defs, dark, a)) == 0 {
+			t.Errorf("%s: a recipe that no longer passes the origin must be refused", a.target)
+		}
+		if p := originAllowanceProblems(defs+good, good, a); len(p) > 0 {
+			t.Errorf("%s: the recipe's own MOBILE_ARCHIVE_SETTINGS argument is not a definition, got %q", a.target, p)
+		}
 	}
-	literal := strings.Replace(good, "$$origin", "https://relay.example.com", 1)
-	if len(testflightOriginProblems(defs, literal)) == 0 {
-		t.Error("a literal origin on mobile-testflight must be refused")
+	const files = "RELAY_TESTFLIGHT_ORIGIN_FILE ?= $(HOME)/a\nRELAY_APPSTORE_ORIGIN_FILE ?= $(HOME)/b\n"
+	if p := archiveSettingsProblems(files); len(p) > 0 {
+		t.Errorf("two origin files and no default settings are fine, got %q", p)
 	}
-	unread := "mobile-testflight:\n\t$(MAKE) mobile-archive MOBILE_ARCHIVE_SETTINGS=\"WATCHTOWER_RELAY_ORIGIN=$$origin\"\n"
-	if len(testflightOriginProblems(defs, unread)) == 0 {
-		t.Error("an origin not read through the script must be refused")
-	}
-	if len(testflightOriginProblems("RELAY_TESTFLIGHT_ORIGIN_FILE ?= WatchtowerMobile/origin\n", good)) == 0 {
-		t.Error("an origin file inside the repo must be refused")
-	}
-	if p := testflightOriginProblems(defs+good, good); len(p) > 0 {
-		t.Errorf("the recipe's own MOBILE_ARCHIVE_SETTINGS argument is not a default, got %q", p)
-	}
-	if len(testflightOriginProblems(defs+"MOBILE_ARCHIVE_SETTINGS ?= WATCHTOWER_RELAY_ORIGIN=https://relay.example.com\n", good)) == 0 {
+	if len(archiveSettingsProblems(files+"MOBILE_ARCHIVE_SETTINGS ?= WATCHTOWER_RELAY_ORIGIN=https://relay.example.com\n")) == 0 {
 		t.Error("a default MOBILE_ARCHIVE_SETTINGS must be refused")
+	}
+	if len(archiveSettingsProblems("RELAY_TESTFLIGHT_ORIGIN_FILE ?= $(HOME)/a\nRELAY_APPSTORE_ORIGIN_FILE ?= $(HOME)/a\n")) == 0 {
+		t.Error("one file for both builds must be refused")
 	}
 	if len(nonPlaceholderHosts("echo 'https://relay.example.com'")) != 0 || len(nonPlaceholderHosts("https://relay.acme.dev")) != 1 {
 		t.Error("nonPlaceholderHosts must pass example.com and catch other hosts")
 	}
 }
 
-// TestTestFlightOriginScriptValidates runs scripts/testflight-relay-origin.sh
-// over temp files: one https origin passes, anything else fails, a missing
-// file fails unless the build is dark on purpose.
-func TestTestFlightOriginScriptValidates(t *testing.T) {
+// TestRelayOriginScriptValidates runs scripts/relay-origin.sh over temp files:
+// one https origin passes, anything else fails, a missing file fails unless a
+// TestFlight build is dark on purpose; the App Store build has no dark mode
+// and refuses the TestFlight file's origin.
+func TestRelayOriginScriptValidates(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("no bash")
 	}
-	script := filepath.Join("..", "..", "scripts", testflightOriginScript)
+	script := filepath.Join("..", "..", "scripts", originScript)
 	dir := t.TempDir()
-	run := func(content *string, dark string) (string, error) {
-		f := filepath.Join(dir, "origin")
+	write := func(name string, content *string) string {
+		f := filepath.Join(dir, name)
 		_ = os.Remove(f)
 		if content != nil {
 			if err := os.WriteFile(f, []byte(*content), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
-		out, err := exec.Command("bash", script, f, dark).Output()
+		return f
+	}
+	exec1 := func(args ...string) (string, error) {
+		out, err := exec.Command("bash", append([]string{script}, args...)...).Output()
 		return strings.TrimSpace(string(out)), err
 	}
 	str := func(s string) *string { return &s }
-	for _, c := range []struct {
-		in   string
-		want string
-	}{
-		{"https://relay.example.com\n", "https://relay.example.com"},
-		{"  https://relay.example.com  \n\n", "https://relay.example.com"},
-		{"https://relay.example.com:8443", "https://relay.example.com:8443"},
-	} {
-		got, err := run(str(c.in), "")
-		if err != nil || got != c.want {
-			t.Errorf("%q: got %q, %v; want %q", c.in, got, err, c.want)
+	staging := write("staging", str("https://staging.example.com\n"))
+	builds := map[string]func(content *string) (string, error){
+		"testflight": func(c *string) (string, error) { return exec1("testflight", write("origin", c), "") },
+		"appstore":   func(c *string) (string, error) { return exec1("appstore", write("origin", c), staging) },
+	}
+	for build, run := range builds {
+		for _, c := range []struct {
+			in   string
+			want string
+		}{
+			{"https://relay.example.com\n", "https://relay.example.com"},
+			{"  https://relay.example.com  \n\n", "https://relay.example.com"},
+			{"https://relay.example.com:8443", "https://relay.example.com:8443"},
+		} {
+			got, err := run(str(c.in))
+			if err != nil || got != c.want {
+				t.Errorf("%s %q: got %q, %v; want %q", build, c.in, got, err, c.want)
+			}
+		}
+		for _, bad := range []string{"", "http://relay.example.com", "https://relay.example.com/", "https://relay.example.com/v1",
+			"https://relay.example.com?x=1", "https://a.example.com\nhttps://b.example.com", "relay.example.com", "https://", "https://relay.example.com:0", "https://relay.example.com:65536"} {
+			if got, err := run(str(bad)); err == nil {
+				t.Errorf("%s %q: accepted as %q, want a failure", build, bad, got)
+			}
+		}
+		if _, err := run(nil); err == nil {
+			t.Errorf("%s: a missing file must fail", build)
 		}
 	}
-	for _, bad := range []string{"", "http://relay.example.com", "https://relay.example.com/", "https://relay.example.com/v1",
-		"https://relay.example.com?x=1", "https://a.example.com\nhttps://b.example.com", "relay.example.com", "https://"} {
-		if got, err := run(str(bad), ""); err == nil {
-			t.Errorf("%q: accepted as %q, want a failure", bad, got)
+	if got, err := exec1("testflight", write("origin", nil), "1"); err != nil || got != "" {
+		t.Errorf("testflight dark: got %q, %v; want no origin and success", got, err)
+	}
+	if _, err := exec1("appstore", write("origin", nil), staging, "1"); err == nil {
+		t.Error("appstore has no dark mode: a missing file must fail")
+	}
+	for _, same := range []string{"https://staging.example.com", " https://Staging.Example.com \n", "https://staging.example.com:443", "https://staging.example.com:0443"} {
+		if got, err := exec1("appstore", write("origin", str(same)), staging); err == nil {
+			t.Errorf("appstore %q: the TestFlight (staging) origin was accepted as %q", same, got)
 		}
 	}
-	if _, err := run(nil, ""); err == nil {
-		t.Error("a missing file must fail")
+	if got, err := exec1("appstore", write("origin", str("https://staging.example.com:8443")), staging); err != nil || got != "https://staging.example.com:8443" {
+		t.Errorf("appstore on another port of the staging host: got %q, %v", got, err)
 	}
-	if got, err := run(nil, "1"); err != nil || got != "" {
-		t.Errorf("dark: got %q, %v; want no origin and success", got, err)
+	if got, err := exec1("appstore", write("origin", str("https://relay.example.com")), filepath.Join(dir, "none")); err == nil {
+		t.Errorf("appstore without a TestFlight file: accepted as %q, want a failure (the staging check cannot run)", got)
+	}
+	if got, err := exec1("appstore", write("origin", str("https://relay.example.com")), write("badstaging", str("staging.example.com"))); err == nil {
+		t.Errorf("appstore with a malformed TestFlight file: accepted as %q, want a failure", got)
+	}
+	if _, err := exec1("appstore", write("origin", str("https://relay.example.com"))); err == nil {
+		t.Error("appstore without the TestFlight file argument must fail")
+	}
+	if _, err := exec1("review", write("origin", str("https://relay.example.com"))); err == nil {
+		t.Error("an unknown build must fail")
 	}
 }
 

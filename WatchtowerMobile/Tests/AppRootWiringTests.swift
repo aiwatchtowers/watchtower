@@ -1230,7 +1230,7 @@ final class AppRootWiringTests: XCTestCase {
         let file = row.fileURL(in: recordings)
         try hold.hold([HeldRecording(row, marks: [], hubID: TestHub.acme, macName: nil)], from: recordings)
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "the audio is in the hold")
-        root.env.activeSession.stop()
+        await endBeforeReopening(root.env.activeSession)
 
         // The relaunch: the same replica, the same hub, past the first
         // backoff step, with the Mac's heartbeat fresh.

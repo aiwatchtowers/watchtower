@@ -1,0 +1,1 @@
+{"ok":false,"error":"sidecar_corrupt","message":"Watchtower couldn't read its database key. Its key file (dbkey.json) is damaged."}

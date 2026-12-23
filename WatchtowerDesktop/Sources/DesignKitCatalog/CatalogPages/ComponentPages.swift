@@ -134,6 +134,8 @@ struct SelectionPage: View {
     @State private var notify = true
     @State private var digest = false
     @State private var splitOn = false
+    @State private var chipMac = true
+    @State private var chipPhone = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.hero) {
@@ -204,6 +206,15 @@ struct SelectionPage: View {
                         }
                     }
                     .frame(width: 440)
+                }
+                Sample("ToggleChip: on, off (click to toggle), mixed (dashed) and disabled",
+                       usage: "ToggleChip(title: \"Mac\", state: .on) { … }  ·  .off  ·  .mixed  ·  .disabled") {
+                    HStack(spacing: Spacing.small) {
+                        ToggleChip(title: "Mac", state: chipMac ? .on : .off) { chipMac.toggle() }
+                        ToggleChip(title: "iPhone", state: chipPhone ? .on : .off) { chipPhone.toggle() }
+                        ToggleChip(title: "Mac", state: .mixed) {}
+                        ToggleChip(title: "iPhone", state: .disabled) {}
+                    }
                 }
             }
         }

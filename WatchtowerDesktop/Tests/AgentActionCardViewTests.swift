@@ -358,12 +358,12 @@ final class AgentActionCardViewTests: XCTestCase {
         let editable = MacAgentActionCard(action: action, inFlight: false, onApprove: {}, onReject: {}, onRetry: {},
                                           onApproveEdited: { _ in })
         XCTAssertNoThrow(try editable.inspect().find(button: "Approve & send"))
-        XCTAssertNoThrow(try editable.inspect().find(ViewType.TextEditor.self))
+        XCTAssertNoThrow(try editable.inspect().find(ApprovalTextEditor.self))
         XCTAssertNoThrow(try editable.inspect().find(button: "Reject"))
 
         let plain = MacAgentActionCard(action: action, inFlight: false, onApprove: {}, onReject: {}, onRetry: {})
         XCTAssertNoThrow(try plain.inspect().find(button: "Approve"))
-        XCTAssertThrowsError(try plain.inspect().find(ViewType.TextEditor.self))
+        XCTAssertThrowsError(try plain.inspect().find(ApprovalTextEditor.self))
         XCTAssertNoThrow(try plain.inspect().find(text: "build is green"))
     }
 
@@ -495,7 +495,7 @@ final class AgentActionCardViewTests: XCTestCase {
                 .environment(\.chatUIStyle, DesignKitChatStyle())
         }
         // The row the edits were made on: the editor holds them and Approve & send carries them.
-        XCTAssertEqual(try card(shown).inspect().find(ViewType.TextEditor.self).input(), "an edit the owner made")
+        XCTAssertEqual(try card(shown).inspect().find(ApprovalTextEditor.self).actualView().text, "an edit the owner made")
         try card(shown).inspect().find(button: "Approve & send").tap()
         guard case .approve(let patch?) = answers.last else { return XCTFail("the edit travels as a patch") }
         XCTAssertTrue(patch.contains("an edit the owner made"))
@@ -503,7 +503,7 @@ final class AgentActionCardViewTests: XCTestCase {
         // The same row with its args re-pinned: the editor shows the new text, and Approve & send is plain.
         let repinned = AgentAction(id: 5, tool: "send_slack_message", external: true,
                                    argsJSON: Self.slackArgs.replacingOccurrences(of: "build is green", with: "build is red again"))
-        XCTAssertEqual(try card(repinned).inspect().find(ViewType.TextEditor.self).input(), "build is red again")
+        XCTAssertEqual(try card(repinned).inspect().find(ApprovalTextEditor.self).actualView().text, "build is red again")
         answers = []
         try card(repinned).inspect().find(button: "Approve & send").tap()
         XCTAssertEqual(answers, [.approve(patch: nil)])
@@ -511,7 +511,7 @@ final class AgentActionCardViewTests: XCTestCase {
         // Rejected elsewhere: no editor and no Approve & send.
         let rejected = AgentAction(id: 5, tool: "send_slack_message", external: true, argsJSON: Self.slackArgs,
                                    status: "rejected")
-        XCTAssertThrowsError(try card(rejected).inspect().find(ViewType.TextEditor.self))
+        XCTAssertThrowsError(try card(rejected).inspect().find(ApprovalTextEditor.self))
         XCTAssertThrowsError(try card(rejected).inspect().find(button: "Approve & send"))
     }
 }

@@ -1063,11 +1063,53 @@ func watchmanItemArmed(queryRow func(query string, args ...any) *sql.Row, sessio
 // NoteWatchmanItemDelivery records, on a done item, how its answer reached
 // the session (the answer's line is typed after the commit that finished the
 // item). It never touches error: the finish set it, and a start may have
-// moved it since.
+// moved it since. "held" never replaces a value already there: the held
+// line's retry runs in the background and may report its outcome
+// (NoteWatchmanHeldDelivery) before this first note is written.
 func (db *DB) NoteWatchmanItemDelivery(id int64, delivery string) error {
-	if _, err := db.Exec(`UPDATE watchman_items SET delivery = ? WHERE id = ? AND state = 'done'`,
+	if _, err := db.Exec(`UPDATE watchman_items SET delivery = ?1 WHERE id = ?2 AND state = 'done'
+		AND (?1 != 'held' OR delivery = '')`,
 		delivery, id); err != nil {
 		return fmt.Errorf("noting watchman item %d delivery: %w", id, err)
+	}
+	return nil
+}
+
+// wmLineItems selects the done items whose answer or round line the
+// answerer delivers: an answered ask, or a round Watchman sent or approved.
+// Parked, handed, owner_first, merge and relevance items never match.
+const wmLineItems = `state = 'done' AND outcome IN ('answered','approved','changes')
+	AND kind NOT IN ('merge','relevance','drive') AND delivery IN ('','held')`
+
+// NoteWatchmanHeldDelivery records the final outcome of a held answer line
+// (askID) or round line (roundID) on the done items it belongs to. Only a
+// delivery still ” or 'held' changes: an outcome already noted stays.
+func (db *DB) NoteWatchmanHeldDelivery(askID, roundID int64, delivery string) error {
+	if _, err := db.Exec(`UPDATE watchman_items SET delivery = ?1
+		WHERE `+wmLineItems+` AND ((?2 != 0 AND ref_kind = 'ask' AND ref_id = ?2) OR (?3 != 0 AND round_id = ?3))`,
+		delivery, askID, roundID); err != nil {
+		return fmt.Errorf("noting the held delivery of ask %d / round %d: %w", askID, roundID, err)
+	}
+	return nil
+}
+
+// SettleWatchmanDeliveries runs once, before the twin's first pass: a held
+// line that did not outlive the last daemon (a round line is never reloaded;
+// an answer line whose record is gone) gets its outcome. 'submitted' when the
+// agent read the ask or the round ('delivered'), else 'unknown'. The asks in
+// pending still have a held line in this process and keep their value.
+func (db *DB) SettleWatchmanDeliveries(pending []int64) error {
+	b, err := json.Marshal(append([]int64{}, pending...))
+	if err != nil {
+		return fmt.Errorf("settling watchman deliveries: %w", err)
+	}
+	if _, err := db.Exec(`UPDATE watchman_items SET delivery = CASE
+			WHEN ref_kind = 'ask' AND EXISTS (SELECT 1 FROM owner_asks a WHERE a.id = watchman_items.ref_id AND a.status = 'delivered') THEN 'submitted'
+			WHEN round_id IS NOT NULL AND EXISTS (SELECT 1 FROM review_rounds r WHERE r.id = watchman_items.round_id AND r.status = 'delivered') THEN 'submitted'
+			ELSE 'unknown' END
+		WHERE `+wmLineItems+` AND (ref_kind = 'ask' OR round_id IS NOT NULL)
+		AND NOT (ref_kind = 'ask' AND ref_id IN (SELECT value FROM json_each(?)))`, string(b)); err != nil {
+		return fmt.Errorf("settling watchman deliveries: %w", err)
 	}
 	return nil
 }

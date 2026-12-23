@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -203,7 +204,7 @@ struct SkillEditorSheet: View {
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }
-                Button("Save") { save() }
+                Button("Save") { ComposedText.commit { save() } }
                     .buttonStyle(.borderedProminent)
                     .disabled(loadFailed)
             }

@@ -114,6 +114,12 @@ final class ReplicaResetTests: XCTestCase {
         let second = try await store.reader.read { db in try store.recordSeqs(of: .workbench, from: db) }
         XCTAssertEqual(second["workbench-1"], first["workbench-1"])
         XCTAssertNotEqual(second["workbench-2"], first["workbench-2"])
+        // One record's seq, as the phone's chat opening reads it (fix round 1 F8).
+        let one = try await store.reader.read { db in
+            (try store.seq(forRecordName: "workbench-2", from: db), try store.seq(forRecordName: "workbench-9", from: db))
+        }
+        XCTAssertEqual(one.0, second["workbench-2"])
+        XCTAssertNil(one.1)
         let none = try await store.reader.read { db in try store.recordSeqs(of: .ownerAsk, from: db) }
         XCTAssertTrue(none.isEmpty)
     }

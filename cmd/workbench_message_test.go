@@ -84,9 +84,12 @@ func startFakeDaemon(t *testing.T) *int {
 
 func TestWorkbenchMessageSendQueuesAndWarns(t *testing.T) {
 	database := writeActionsConfig(t)
-	wb, err := database.CreateWorkbench("acme", t.TempDir())
+	bench := t.TempDir()
+	wb, err := database.CreateWorkbench("acme", bench)
 	require.NoError(t, err)
 	from, to, stopped := insertCodexSession(t, database, wb), insertCodexSession(t, database, wb), insertCodexSession(t, database, wb)
+	_, err = database.Exec(`UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, bench, stopped)
+	require.NoError(t, err)
 	socket := sessionHostForTest(t)
 	launchStub(t, socket, to)
 	t.Setenv(terminalSessionEnv, strconv.FormatInt(from, 10))
@@ -103,7 +106,7 @@ func TestWorkbenchMessageSendQueuesAndWarns(t *testing.T) {
 	require.NoError(t, err)
 	var got messageSendOutput
 	require.NoError(t, json.Unmarshal([]byte(out), &got))
-	assert.Equal(t, "queued", got.State)
+	assert.Equal(t, sessionmsg.StateDelivering, got.State, "the receiver runs")
 	assert.True(t, strings.HasPrefix(got.Warning, "daemon_not_running: "), "warning %q", got.Warning)
 	rows, err := database.QueuedSessionMessages(context.Background())
 	require.NoError(t, err)
@@ -117,15 +120,17 @@ func TestWorkbenchMessageSendQueuesAndWarns(t *testing.T) {
 	assert.NotContains(t, out, "warning")
 	assert.Equal(t, 1, *sent, "the daemon is woken")
 
+	// A stopped peer is queued too (spec 2026-12-13 §4.4); a Codex session
+	// is never woken, so it waits for its next run, the reason said.
 	out, err = runMessage(t, "hi", "send", "--to", strconv.FormatInt(stopped, 10), "--text-stdin", "--json")
-	require.Error(t, err)
-	var refusal sessionStartRefusal
-	require.NoError(t, json.Unmarshal([]byte(out), &refusal))
-	assert.Equal(t, sessionmsg.CodeNotRunning, refusal.ErrorCode)
-	assert.True(t, strings.HasPrefix(refusal.Error, "not_running: "))
+	require.NoError(t, err, out)
+	got = messageSendOutput{}
+	require.NoError(t, json.Unmarshal([]byte(out), &got))
+	assert.Equal(t, sessionmsg.StateWaitingForNextRun, got.State)
+	assert.Equal(t, "a codex session is not woken by a message", got.Reason)
 	rows, err = database.QueuedSessionMessages(context.Background())
 	require.NoError(t, err)
-	assert.Len(t, rows, 2, "a refused send queues nothing")
+	assert.Len(t, rows, 3)
 }
 
 func TestMessageDismissClearsOnlyANullFlag(t *testing.T) {

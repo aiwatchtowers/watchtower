@@ -18,6 +18,12 @@ enum InboxPhoneText {
         "Not delivered — \(TowerText.name(hub)) didn't get it."
     }
 
+    /// A press queued for a hub that lost the always-on workspace's lease before it arrived, and the hub holding it
+    /// now could not take (`InboxCenter.reroute`).
+    static func queuedPressDropped(hub: String) -> String {
+        "A press queued for \(TowerText.name(hub)) wasn't applied — it no longer runs this Inbox. Press it again."
+    }
+
     /// The phone could not read its copy of the Inbox or queue a press (a local failure): Retry tries again.
     static let localFailure = "This iPhone couldn't read or send that. Try again."
     /// A refusal echo without a message.

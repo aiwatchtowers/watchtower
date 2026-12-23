@@ -319,7 +319,7 @@ func TestListTerminalSessionActivity_EverySessionWithItsCwd(t *testing.T) {
 	}
 	want := TerminalSessionActivity{ID: inWB, WorkbenchID: wb, Title: "s", AgentCwd: "/tmp/example/wt",
 		AgentStateAt: ledgerAt, LastActiveAt: "2026-10-12T12:00:00Z", Finished: true,
-		Kind: "claude", Folder: "/tmp/acme"}
+		FinishedAt: ledgerAt, Kind: "claude", Folder: "/tmp/acme"}
 	if got[0] != want {
 		t.Fatalf("row = %+v, want %+v", got[0], want)
 	}
@@ -336,6 +336,33 @@ func TestListTerminalSessionActivity_EverySessionWithItsCwd(t *testing.T) {
 	got, err = d.ListTerminalSessionActivity(ctx)
 	if err != nil || len(got) != 2 || !got[0].DeleteRequested || got[1].DeleteRequested {
 		t.Fatalf("after the delete request = %+v, %v; want row %d flagged", got, err, inWB)
+	}
+}
+
+// Both activity reads carry the stored finish stamp, "" for a session that
+// is not finished (#2999).
+func TestTerminalSessionActivity_CarriesTheFinishStamp(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	finished := newAgentStateRow(t, d, wb, "claude", agentStateUUID)
+	open := newAgentStateRow(t, d, wb, "shell", nil)
+	if _, err := d.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, ledgerAt, finished); err != nil {
+		t.Fatal(err)
+	}
+	want := map[int64]string{finished: ledgerAt, open: ""}
+	list, err := d.ListTerminalSessionActivity(ctx)
+	if err != nil || len(list) != len(want) {
+		t.Fatalf("ListTerminalSessionActivity = %+v, %v; want %d rows", list, err, len(want))
+	}
+	for _, a := range list {
+		if a.FinishedAt != want[a.ID] {
+			t.Fatalf("listed finish stamp of %d = %q, want %q", a.ID, a.FinishedAt, want[a.ID])
+		}
+		one, ok, err := d.TerminalSessionActivityOf(ctx, a.ID)
+		if err != nil || !ok || one != a {
+			t.Fatalf("TerminalSessionActivityOf(%d) = %+v, %v, %v; want %+v", a.ID, one, ok, err, a)
+		}
 	}
 }
 

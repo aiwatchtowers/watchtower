@@ -261,10 +261,10 @@ func TestAsksJSONRefusesAPre00160Database(t *testing.T) {
 	assert.False(t, has, "the verb migrated the database")
 }
 
-// A database from before 00232 (the session id still claude_session_id) is
+// A database from before 00255 (the session id still claude_session_id) is
 // listed as usual: the verb never migrates and reads only the title of an
 // ask's session, which every accepted schema has.
-func TestAsksJSONReadsAPre00232Database(t *testing.T) {
+func TestAsksJSONReadsAPre00255Database(t *testing.T) {
 	f := newAsksFixture(t)
 	for _, q := range []string{
 		`ALTER TABLE terminal_sessions DROP COLUMN claude_session_id`,

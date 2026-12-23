@@ -84,7 +84,7 @@ enum WorkchatPolishRealShotFixtures {
 
     /// The live snapshot of mock 01–03: six steps of 41 (the running Bash at the bottom), one working agent, the
     /// turn 36:34 in.
-    static var snapshot: SessionFeedLive {
+    static var snapshot: LiveWorkSnapshot {
         var end = now
         var steps: [SessionLiveAction] = []
         for step in WorkchatPolishCopy.steps.reversed() {
@@ -100,9 +100,9 @@ enum WorkchatPolishRealShotFixtures {
             ref: SessionFeedSubagent(toolUseID: "toolu_codex", type: "general-purpose",
                                      description: "Codex verify round 3 #2188", status: "running"),
             startedAt: now - 41, canOpen: true)
-        return SessionFeedLive(observedAt: now - 1, conversation: "conversation-1", turnAt: now - seconds(WorkchatPolishCopy.turnClock),
-                               current: steps.last, agents: [agent], steps: steps,
-                               stepsMore: 41 - WorkchatPolishCopy.steps.count)
+        return LiveWorkSnapshot(observedAt: now - 1, conversation: "conversation-1", startedAt: now - seconds(WorkchatPolishCopy.turnClock),
+                                current: steps.last, agents: [agent], steps: steps,
+                                stepsMore: 41 - WorkchatPolishCopy.steps.count)
     }
 
     static var entries: [SessionFeedEntry] {
@@ -174,12 +174,12 @@ struct WorkchatPolishRealShot: View {
             case .loading: SessionChatLoadingView()
             case .error: SessionChatErrorBlock(detail: WorkchatPolishCopy.errorDetail) {}
             }
-            WorkchatLiveLine(snapshot: working ? WorkchatPolishRealShotFixtures.snapshot : nil, error: nil,
-                             loaded: true, working: working,
-                             stateAt: now - 72, done: [], paneKey: WorkchatPolishRealShotFixtures.paneKey,
-                             memory: memory, feedLoaded: state.pane != .loading,
-                             feedError: state.pane == .error ? WorkchatPolishCopy.errorDetail : nil,
-                             onRetry: {}, onOpenAgent: { _ in }, referenceDate: now)
+            LiveWorkLine(snapshot: working ? WorkchatPolishRealShotFixtures.snapshot : nil, error: nil,
+                         loaded: true, working: working,
+                         stateAt: now - 72, done: [], paneKey: WorkchatPolishRealShotFixtures.paneKey,
+                         memory: memory, feedLoaded: state.pane != .loading,
+                         feedError: state.pane == .error ? WorkchatPolishCopy.errorDetail : nil,
+                         onRetry: {}, onOpenAgent: { _ in }, referenceDate: now)
             Divider()
             WorkchatComposer(model: model, working: working)
         }
@@ -194,7 +194,7 @@ struct WorkchatPolishRealShot: View {
         var follow = ChatFeedFollow(conversationID: 1)
         follow.anchorsBottom = true
         context.follow = follow
-        return ChatUI.ChatFeedView(messages: workchatFeed.messages, context: context)
+        return ChatUI.ChatFeedView(messages: workchatFeed.messages, context: context, reader: .none)
             .macChatStyle(hooks: .app, look: .workchat)
     }
 }

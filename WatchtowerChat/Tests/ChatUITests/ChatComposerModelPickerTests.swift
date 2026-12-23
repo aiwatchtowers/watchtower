@@ -1,4 +1,5 @@
 import ChatWire
+import SwiftUI
 import WatchtowerChatText
 import XCTest
 @testable import ChatUI
@@ -88,6 +89,50 @@ final class ChatComposerModelPickerTests: XCTestCase {
         XCTAssertTrue(composer.picker.mentions.isEmpty, "applied: the picker's mentions are cleared")
         XCTAssertNil(composer.picker.skill)
     }
+
+    #if os(macOS)
+    /// A row picked with the mouse writes the text for the reader: it counts as their edit, as a picked row's key does.
+    func testAMousePickIsAnEdit() async throws {
+        final class Picks { var pick: ((Int) -> Void)? }
+        struct PickingStyle: ChatUIStyle {
+            let picks: Picks
+            private let plain = PlainChatUIStyle()
+            init(picks: Picks) { self.picks = picks }
+            func primaryButton(_ title: String, action: @escaping () -> Void) -> AnyView { plain.primaryButton(title, action: action) }
+            func secondaryButton(_ title: String, action: @escaping () -> Void) -> AnyView { plain.secondaryButton(title, action: action) }
+            func card<C: View>(@ViewBuilder _ content: () -> C) -> AnyView { plain.card(content) }
+            func chip(_ title: String) -> AnyView { plain.chip(title) }
+            func pickerList(_ rows: [ComposerPickerItem], selected: Int, onPick: @escaping (Int) -> Void) -> AnyView {
+                picks.pick = onPick
+                return AnyView(Color.clear.frame(height: 10))
+            }
+        }
+        let hits = hits
+        client.respond { _ in .applied(.entities(hits)) }
+        let picks = Picks()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 300), styleMask: [.titled],
+                              backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = NSHostingView(rootView: ChatComposerView(model: composer, field: ChatComposerFieldConfig(placeholder: "Ask"))
+            .environment(\.chatUIStyle, PickingStyle(picks: picks)))
+        window.contentView?.layoutSubtreeIfNeeded()
+        func textView(in view: NSView) -> NSTextView? {
+            (view as? NSTextView) ?? view.subviews.lazy.compactMap { textView(in: $0) }.first
+        }
+        // Typed into the field itself: a pick reads the caret the field last reported.
+        let field = try XCTUnwrap(window.contentView.flatMap { textView(in: $0) })
+        field.insertText("Ask @an", replacementRange: NSRange(location: 0, length: 0))
+        await composer.picker.searchSettled()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        window.contentView?.layoutSubtreeIfNeeded()
+        let typed = composer.edits
+        XCTAssertGreaterThan(typed, 0)
+        try XCTUnwrap(picks.pick)(0)
+        XCTAssertTrue(composer.draft.contains("@Anna"), composer.draft)
+        XCTAssertEqual(composer.edits, typed + 1)
+    }
+    #endif
 
     func testPickerKeysGoToPickerFirst() async {
         let hits = hits

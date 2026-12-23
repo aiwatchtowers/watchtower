@@ -21,6 +21,10 @@ type CreateIssueRequest struct {
 	Description string
 	Labels      []string
 	Priority    string
+	// EffectKey, when set, is stored on the new issue as its
+	// EffectPropertyKey entity property ({"key": EffectKey}), so a later
+	// lookup can tell this create's issue from one with the same summary.
+	EffectKey string
 }
 
 // CreatedIssue is Jira's POST /rest/api/3/issue response.
@@ -89,7 +93,8 @@ func ADFDocument(text string) map[string]any {
 // so callers outside the syncer can flatten an ADF description.
 func DescriptionText(desc any) string { return extractDescriptionText(desc) }
 
-// CreateIssue creates an issue via POST /rest/api/3/issue.
+// CreateIssue creates an issue via POST /rest/api/3/issue; a set
+// req.EffectKey rides along as the issue's EffectPropertyKey property.
 func (c *Client) CreateIssue(ctx context.Context, req CreateIssueRequest) (CreatedIssue, error) {
 	fields := map[string]any{
 		"project":   map[string]any{"key": req.ProjectKey},
@@ -105,7 +110,11 @@ func (c *Client) CreateIssue(ctx context.Context, req CreateIssueRequest) (Creat
 	if req.Priority != "" {
 		fields["priority"] = map[string]any{"name": req.Priority}
 	}
-	body, err := json.Marshal(map[string]any{"fields": fields})
+	payload := map[string]any{"fields": fields}
+	if req.EffectKey != "" {
+		payload["properties"] = effectProperties(req.EffectKey)
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return CreatedIssue{}, fmt.Errorf("encoding create issue request: %w", err)
 	}

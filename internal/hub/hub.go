@@ -62,6 +62,7 @@ import (
 	"watchtower/internal/hub/transport"
 	"watchtower/internal/hub/transport/cloudkit"
 	"watchtower/internal/hub/transport/relay"
+	"watchtower/internal/notify"
 	"watchtower/internal/policy"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionstart"
@@ -225,6 +226,18 @@ type Options struct {
 	// the AI spend, for the usage slice (#2819). nil = enabled / no spend.
 	PlanUsageEnabled func() (bool, error)
 	UsageSpend       func(ctx context.Context, now time.Time) (sources.UsageSpend, error)
+	// AOHRelay, when set, lends the running hub's relay transport to the
+	// always-on hub's host runner in this process (aoh_relay.go).
+	AOHRelay *AOHRelay
+	// PhoneCounter and PhoneScope are the daemon's late-bound phone facts
+	// its tower's notifications.get reports (nil = none to set). While a hub
+	// runs, PhoneCounter counts its linked phones and PhoneScope says
+	// whether its MobileSync mode is workbench_only; a stopped hub sets them
+	// back to 0 and false. A mode change restarts the hub, so the new run
+	// sets the scope before its first publish and the notification_settings
+	// record is republished with it.
+	PhoneCounter *notify.PhoneCounter
+	PhoneScope   *notify.PhoneScope
 
 	// Test seams (zero = production).
 	newTransport func(ctx context.Context, id identity.Identity, st *state.Store, zones []string) (transport.Transport, error)
@@ -407,6 +420,8 @@ func Run(ctx context.Context, o Options) error {
 	if s.running == nil {
 		s.running = handlers.NewRunning()
 	}
+	o.AOHRelay.attach(s)
+	defer o.AOHRelay.attach(nil)
 	for {
 		if o.Desktop != nil && !s.awaitDesktop(ctx) {
 			// Never two hubs: no lock was taken and no sidecar opened.
@@ -626,6 +641,7 @@ func (s *supervisor) reconcile(ctx context.Context) {
 	}
 	name := s.hostName()
 	want := on && mode != policy.MobileOff
+	hadHub := s.hub != nil
 	if h := s.hub; h != nil && (!want || h.mode != mode || h.name != name) {
 		switch {
 		case mode == policy.MobileOff:
@@ -654,6 +670,11 @@ func (s *supervisor) reconcile(ctx context.Context) {
 	s.laterMobileHub()
 	if want && s.hub == nil && !time.Now().Before(s.nextStart) {
 		if s.held = s.desktopHold(ctx); s.held == "" {
+			if hadHub {
+				// The stopped run's relay facts must not stay in the status
+				// while the new runtime's start waits on its first account read.
+				s.refreshStatus(mode, on)
+			}
 			s.startHub(ctx, mode, name)
 		}
 	}
@@ -679,6 +700,7 @@ func (s *supervisor) startHub(ctx context.Context, mode, name string) {
 		return
 	}
 	s.failure, s.backoff, s.nextStart = "", 0, time.Time{}
+	h.aohLink = loadAOHLink(s.o.Dir)
 	s.hubMu.Lock()
 	s.hub = h
 	s.hubMu.Unlock()
@@ -794,15 +816,17 @@ func (s *supervisor) refreshStatus(mode string, on bool) {
 		if h.isPaused() || h.iCloudPaused() {
 			st.State = StatePaused
 		}
-		st.RelayDeviceID = h.relayID
+		// The transport comes from the switch's snapshot when there is one, so
+		// it matches the attribution; the refusals and paying read the same
+		// kind, so the status never mixes two transports.
+		kind := h.tr.Kind()
 		if h.sw != nil && sw.kind != "" {
-			st.Transport = sw.kind
-		} else {
-			st.Transport = string(h.tr.Kind())
+			kind = transport.Kind(sw.kind)
 		}
+		st.RelayDeviceID, st.Transport = h.relayID, string(kind)
 		st.Bridge = h.bridgeState()
 		st.CloudKit = h.cloudKitStatus()
-		st.Relay, st.PayingPhones, st.MailboxFullPhones = h.relayFacts(devices, devErr == nil)
+		st.Relay, st.PayingPhones, st.MailboxFullPhones, st.ApnsFailures = h.relayFacts(kind, devices, devErr == nil)
 	}
 	s.setStatus(st)
 }

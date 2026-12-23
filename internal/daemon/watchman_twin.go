@@ -18,7 +18,9 @@ import (
 type WatchmanTwin interface {
 	RunOnce(ctx context.Context) int
 	Wait()
-	DeliverHeld(ctx context.Context)
+	// RetryHeld retries the held lines; a native one runs in the background
+	// (Wait waits for it), so a blocked delivery never stops the loop.
+	RetryHeld(ctx context.Context)
 	// CheckStalls is the stall watch's tick (spec 2026-11-21-watchman-tuning
 	// §4b): a stopped handed agent is pinged, at most 3 times, then parked.
 	CheckStalls(ctx context.Context)
@@ -132,11 +134,6 @@ func (d *Daemon) watchmanTwinGenerator(ctx context.Context) digest.Generator {
 	return digest.WithCallTimeout(watchmanGeneratorFactory(config.RoutingSnapshot(ctx, d.config)), digest.DaemonAICallTimeout)
 }
 
-// WatchmanTwinRunning reports whether the twin worker runs, so a line its
-// Answerer holds is tried again: false before Run starts it, once it stops,
-// and in a daemon without one.
-func (d *Daemon) WatchmanTwinRunning() bool { return d.watchmanTwinOn.Load() }
-
 // startWatchmanTwin runs the twin worker beside the sync loop: once at start,
 // then on every Watchman wake (a wait point's writer) and every cycle's
 // nudge, without waiting for the cycle; and every watchmanStallTick the
@@ -172,9 +169,7 @@ func (d *Daemon) startWatchmanTwin(ctx context.Context) (stop func()) {
 			}
 		}
 	}()
-	d.watchmanTwinOn.Store(true)
 	return func() {
-		d.watchmanTwinOn.Store(false)
 		cancel()
 		<-done
 		<-relDone
@@ -246,7 +241,7 @@ func (d *Daemon) awaitWatchmanTwinPass(ctx context.Context, tick <-chan time.Tim
 		case <-d.watchmanTwinCycle:
 			return true
 		case <-tick:
-			d.watchmanTwin.DeliverHeld(ctx)
+			d.watchmanTwin.RetryHeld(ctx)
 			d.watchmanTwin.CheckStalls(ctx)
 		}
 	}
@@ -278,7 +273,7 @@ func (d *Daemon) phaseWatchmanTwin(ctx context.Context) {
 	} else if n > 0 {
 		d.logger.Printf("watchman twin: queued %d missed wait points", n)
 	}
-	d.watchmanTwin.DeliverHeld(ctx)
+	d.watchmanTwin.RetryHeld(ctx)
 	// Deciding is background AI (BGAI-01): while it is paused the items stay
 	// queued, as in Off or Away, and the next allowed pass takes them. The
 	// reader is called directly (not consentNow, whose log state belongs to

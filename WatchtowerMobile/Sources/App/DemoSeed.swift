@@ -125,6 +125,7 @@ enum DemoSeed {
             + (try Chat.records(now: now))
             + (try Inbox.records(now: now))
             + (try usageRecords(now: now))
+            + (try notificationSettingsRecords(now: now))
     }
 }
 

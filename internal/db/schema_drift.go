@@ -160,7 +160,13 @@ func (db *DB) migratedPastBinary(migrations []migration) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("reading goose version: %w", err)
 	}
-	return len(migrations) > 0 && v > migrations[len(migrations)-1].version, nil
+	newest := int64(-1)
+	for _, m := range migrations {
+		if !m.aoh {
+			newest = max(newest, m.version)
+		}
+	}
+	return newest >= 0 && v > newest, nil
 }
 
 // replay runs stmts in one transaction.
@@ -195,6 +201,10 @@ type migration struct {
 	// blocks is set when Up holds a StatementBegin/End block (a trigger
 	// body); such a migration is never replayed.
 	blocks bool
+	// aoh marks a migration of the always-on hub's own run
+	// (aoh_migrations/): its version counts in aoh_goose_db_version, not in
+	// goose_db_version.
+	aoh bool
 }
 
 // loadMigrations reads every embedded migration, in version order.
@@ -232,7 +242,12 @@ func loadMigrations() ([]migration, error) {
 		return nil, err
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].version < out[j].version })
-	return out, nil
+	// The always-on hub's run goes after main's, as migrate applies it.
+	aoh, err := loadAOHMigrations()
+	if err != nil {
+		return nil, err
+	}
+	return append(out, aoh...), nil
 }
 
 // appendGoMigrations adds each registered Go migration (goose collects them

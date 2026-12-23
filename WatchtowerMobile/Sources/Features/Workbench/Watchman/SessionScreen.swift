@@ -47,6 +47,7 @@ struct SessionScreenContent: View {
             case .workchat:
                 WorkchatView(
                     replica: replica, sessionID: sessionID, store: store, requester: requester,
+                    readingPlaces: env.chats.readingPlaces,
                     handOver: model.canHandOver ? { model.openHandOver(targetText: targetText) } : nil)
             case .watchman:
                 watchmanChat
@@ -78,6 +79,8 @@ struct SessionScreenContent: View {
         .sheet(item: Binding(get: { model.form }, set: { if $0 == nil { model.closeForm() } })) { form in
             WatchmanGoalSheet(model: model, form: form, sessionID: sessionID)
         }
+        .coversChat(while: model.form != nil)
+        .chatCoverScope()
         .alert("Couldn't send", isPresented: Binding(get: { finishError != nil }, set: { if !$0 { finishError = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {

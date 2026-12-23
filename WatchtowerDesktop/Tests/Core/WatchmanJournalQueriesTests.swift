@@ -96,7 +96,7 @@ final class WatchmanJournalQueriesTests: XCTestCase {
             try item(db, workbench: wb, created: "2026-11-16T01:01:00Z", question: "child", session: child, target: task)
             try item(db, workbench: wb, created: "2026-11-16T01:02:00Z", kind: "merge", outcome: "merged",
                      question: "merged", session: mine, rationale: "checks passed")
-            for rationale in WatchmanJournalQueries.ownerMerges {
+            for rationale in WatchmanJournalQueries.ownerMergeRationales {
                 try item(db, workbench: wb, created: "2026-11-16T01:03:00Z", kind: "merge", outcome: "merged",
                          question: "owner's merge", session: mine, rationale: rationale)
             }
@@ -155,7 +155,7 @@ final class WatchmanJournalQueriesTests: XCTestCase {
     func testOwnerMergeRationalesMatchGo() throws {
         let cmdDir = WatchmanStartMarkersTests.goGolden.deletingLastPathComponent().deletingLastPathComponent()
         let go = try String(contentsOf: cmdDir.appendingPathComponent("watchman_autofinish.go"), encoding: .utf8)
-        for rationale in WatchmanJournalQueries.ownerMerges { XCTAssertTrue(go.contains("= \"\(rationale)\""), rationale) }
+        for rationale in WatchmanJournalQueries.ownerMergeRationales { XCTAssertTrue(go.contains("= \"\(rationale)\""), rationale) }
     }
 
     /// 11:59 local belongs to the night before; 12:00 local starts a new one.
