@@ -23,6 +23,7 @@ struct SettingsView: View {
                 }
                 .disabled(true)
                 unlinkSection
+                legalSection
             }
             .padding(.horizontal, Spacing.large)
             .padding(.bottom, Spacing.wide)
@@ -307,6 +308,27 @@ struct SettingsView: View {
                     .padding(.top, Spacing.compact)
             }
         }
+    }
+
+    // MARK: - Legal
+
+    /// Terms and Privacy outside the paywall, so a subscriber (who no longer sees it) and an
+    /// iCloud-only user still reach them (guideline 5.1.1(i)). Empty build settings hide a row.
+    @ViewBuilder private var legalSection: some View {
+        let config = RelayConfig.from(bundle: .main)
+        if config.termsURL != nil || config.privacyURL != nil {
+            SettingsCard(title: "Legal") {
+                if let url = config.termsURL { legalRow(RelaySubscriptionModel.termsTitle, url) }
+                if let url = config.privacyURL { legalRow(RelaySubscriptionModel.privacyTitle, url) }
+            }
+        }
+    }
+
+    private func legalRow(_ title: String, _ url: URL) -> some View {
+        Link(destination: url) {
+            SettingsRow(title: title) { Image(systemName: "arrow.up.right").font(TypeScale.badge) }
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Notifications

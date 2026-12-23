@@ -67,6 +67,11 @@ enum PairingText {
     static let serverFooter = "Then run watchtower hub pair in a terminal on it, and scan the code it prints."
 }
 
+/// The Deleted card's line for a Mac the deletion could not tell: the way out is a step in the Mac app.
+enum UntoldMacText {
+    static func line(_ name: String) -> String { "\(name) wasn't told — remove this iPhone in Watchtower on that Mac." }
+}
+
 /// What runs the hub, as far as its instructions go (#1783): the Watchtower
 /// app's menus exist only on a Mac; a server takes the same answers through
 /// `watchtower hub allow`. An older hub that sends no kind is a Mac; a kind
@@ -123,6 +128,22 @@ enum TowerHost: Equatable {
         switch self {
         case .mac: "Bring the window forward on the Mac"
         case .server: nil
+        }
+    }
+
+    /// The automation start form's footer (#2683).
+    var startFormFooter: String {
+        switch self {
+        case .mac: "Runs on your Mac. You'll get a notice when it ends."
+        case .server: "Runs on your tower. You'll get a notice when it ends."
+        }
+    }
+
+    /// A workbench automation whose start form did not fit the hub's record (`form_on_mac`).
+    var startFormOnTower: String {
+        switch self {
+        case .mac: "Run this automation from the Mac"
+        case .server: "Run this automation on your tower"
         }
     }
 

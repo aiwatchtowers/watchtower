@@ -63,6 +63,9 @@ public enum ChatEcho: Sendable, Equatable {
 /// the phone every relay record arrives as a snapshot.
 public enum ChatFeedUpdate: Sendable {
     case snapshot(ChatFeed)
+    /// A whole feed the client kept from before the opening (the phone's saved copy): it may be older than the
+    /// tower's, so it judges no search hit.
+    case keptCopy(ChatFeed)
     /// A whole message, by id.
     case messageUpsert(ChatFeed.Message)
     case conversation(ChatFeed.Conversation)

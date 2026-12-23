@@ -8,7 +8,6 @@ import XCTest
 @MainActor
 final class BrowserCommandGuardTests: XCTestCase {
     private var made: [BoundaryFixture] = []
-    private static let signin = BoundaryFixture.other
 
     override func tearDown() async throws {
         for fixture in made {
@@ -120,7 +119,7 @@ final class BrowserCommandGuardTests: XCTestCase {
         for count in 1...2 {
             let client = try await browser.space.client()
             _ = try await client.ensure()
-            calls.append(Task { try await client.call("act", args: act, within: 20) })
+            calls.append(Task { try await client.call("act", args: act) })
             await eventually("\(count) came") { asked == count }
         }
         // A command later it waits for the first: nothing else is left for it to do.
@@ -162,14 +161,14 @@ final class BrowserCommandGuardTests: XCTestCase {
 
     // MARK: - A sign-in page
 
-    private func signinOpen(_ browser: BoundaryFixture) async throws {
-        browser.proxy.serve("other.example.net/in?code=SECRET", .html("<title>SECRET title</title><script>alert('SECRET alert')</script>"))
-        try await browser.boundary.allowSignin(host: Self.signin)
-        try await browser.boundary.setSigninOpen(true)
+    private static let secretPage = "http://accounts.example.net/in?code=SECRET"
+
+    private func serveSecret(_ browser: BoundaryFixture) {
+        browser.proxy.serve("accounts.example.net/in?code=SECRET", .html("<title>SECRET title</title><script>alert('SECRET alert')</script>"))
     }
 
     private func assertNoSecret(_ answer: CommandAnswer, _ browser: BoundaryFixture, line: UInt = #line) async throws {
-        XCTAssertEqual(browser.view.url?.host(), Self.signin, line: line)
+        XCTAssertEqual(browser.view.url?.host(), BoundaryFixture.foreign, line: line)
         XCTAssertEqual(answer.error?.code, .outsideGrant, answer.line, line: line)
         XCTAssertFalse(answer.line.contains("SECRET"), answer.line, line: line)
         XCTAssertEqual(browser.instance.takeDialogs(), [], line: line)
@@ -178,10 +177,13 @@ final class BrowserCommandGuardTests: XCTestCase {
     func testActThatEndsOnASigninPageTellsNothingOfIt() async throws {
         let browser = try await fixture(html: Self.clicks)
         _ = try await browser.read()
-        try await signinOpen(browser)
-        let boundary = try browser.boundary
-        let url = try BoundaryFixture.url("http://other.example.net/in?code=SECRET")
-        browser.host.commands.beforeInput = { boundary.load(url, for: .owner) }
+        serveSecret(browser)
+        let boundary = try browser.boundary, wheel = browser.instance.wheel
+        let url = try BoundaryFixture.url(Self.secretPage)
+        browser.host.commands.beforeInput = {
+            wheel.takeOver()
+            boundary.load(url)
+        }
         let answer = try await browser.act("o1")
         try await assertNoSecret(answer, browser)
         XCTAssertTrue(answer.error?.message.hasPrefix("the action is done; the browser now shows a sign-in page") ?? false, answer.line)
@@ -189,43 +191,43 @@ final class BrowserCommandGuardTests: XCTestCase {
 
     func testOpenThatEndsOnASigninPageTellsNothingOfIt() async throws {
         let browser = try await fixture(window: false)
-        try await signinOpen(browser)
-        browser.proxy.serve("allowed.example.com/away", .html("""
-            <script>onload = () => setTimeout(() => { location.href = 'http://other.example.net/in?code=SECRET' }, 0)</script>
-            """))
-        let answer = try await browser.command("open", ["url": "http://allowed.example.com/away"])
+        serveSecret(browser)
+        browser.proxy.serve("allowed.example.com/away", .init(body: """
+            <script>onload = () => setTimeout(() => { location.href = '\(Self.secretPage)' }, 0)</script>
+            """, held: true))
+        let call = Task { try await browser.command("open", ["url": "http://allowed.example.com/away"]) }
+        await eventually("the page is on its way") { browser.proxy.contacted("/away") }
+        browser.instance.wheel.takeOver()
+        browser.proxy.release()
+        let answer = try await call.value
         try await assertNoSecret(answer, browser)
     }
 
-    func testDialogOfASigninFrameIsDropped() async throws {
+    func testDialogOfAForeignFrameIsDropped() async throws {
         let browser = try await fixture(window: false)
-        try await signinOpen(browser)
+        serveSecret(browser)
         let answer = try await browser.open(html: """
-            <script>alert('own')</script><iframe src="http://other.example.net/in?code=SECRET"></iframe>
+            <script>alert('own')</script><iframe src="\(Self.secretPage)"></iframe>
             """)
-        XCTAssertTrue(browser.proxy.contacted(Self.signin))
+        XCTAssertTrue(browser.proxy.contacted(BoundaryFixture.foreign))
         XCTAssertEqual(answer.dialogs, ["alert: own"])
         XCTAssertFalse(answer.line.contains("SECRET"), answer.line)
     }
 
-    /// WebKit may tell of a page's commit after a script already runs in it.
+    /// WebKit may tell of a page's commit after a script already runs in it. A page so
+    /// marked is loaded anew when a sign-in opens: nothing the script left runs on.
     func testCommitDuringAScriptLeavesThePageMarked() async throws {
         let browser = try await fixture(html: "<title>Own</title>", window: false)
-        try await browser.boundary.allowSignin(host: Self.signin)
         let script = await browser.waitingScript("""
-            setInterval(() => { fetch('http://other.example.net/planted', { mode: 'no-cors' }).catch(() => {}) }, 20);
+            setInterval(() => { fetch('/planted').catch(() => {}) }, 20);
             """)
         try browser.boundary.webView(browser.view, didCommit: nil)
-        XCTAssertTrue(try browser.boundary.isAgentTouched)
+        XCTAssertTrue(try browser.boundary.scriptRan)
         try await browser.endScript()
         _ = try await script.value
-        XCTAssertTrue(try browser.boundary.isAgentTouched)
-        try await browser.boundary.setSigninOpen(true)
-        await browser.shown("http://allowed.example.com/page")
-        try await browser.run("fetch('http://other.example.net/own', { mode: 'no-cors' }).catch(() => {})")
-        await eventually("the sign-in host is open") { browser.proxy.contacted("/own") }
-        try await browser.settle()
-        browser.assertNotContacted("/planted")
+        XCTAssertTrue(try browser.boundary.scriptRan)
+        await eventually("the timer runs") { browser.proxy.contacted("/planted") }
+        try await browser.assertSigninEnds("/planted")
     }
 
     func testLateCommandsLeaveThePageOfASigninAlone() async throws {
@@ -249,86 +251,24 @@ final class BrowserCommandGuardTests: XCTestCase {
 
     // MARK: - Where a sign-in starts
 
-    func testLoginMayBeSentToAnAllowedSigninHost() async throws {
+    /// A sign-in goes where the site sends it, with nothing asked of the owner.
+    func testLoginMayBeSentToAForeignHost() async throws {
         let browser = try await fixture(window: false)
-        browser.host.commands.signinAddress = { URL(string: "http://\($0)/") }
-        browser.proxy.serve("allowed.example.com/", .redirect("http://other.example.net/in"))
-        try await browser.boundary.allowSignin(host: Self.signin)
-        let answer = try await browser.command("login_open", ["host": "allowed.example.com", "ref": "ask:1"])
-        XCTAssertNil(answer.error)
-        await browser.shown("http://other.example.net/in")
+        try await browser.signinSentToForeign()
         XCTAssertNil(try browser.boundary.blockedURL)
     }
 
-    /// A browser whose sign-in page is sent on by `answer`, and what is offered there.
-    private func signin(
-        _ answer: BrowserProxy.Reply, redirect: ((WKNavigationAction) -> BrowserBoundary.Redirect)? = nil
-    ) async throws -> (BoundaryFixture, Offers) {
-        let browser = try await BoundaryFixture(placement: BrowserPlacement(), redirect: redirect)
-        made.append(browser)
-        let offers = Offers()
-        try browser.boundary.onOwnerOffGrant = { offers.all.append("\($0)>\($1)") }
-        browser.host.commands.signinAddress = { URL(string: "http://\($0)/") }
-        browser.proxy.serve("allowed.example.com/", answer)
-        try await browser.boundary.allowSignin(host: Self.signin)
-        let opened = try await browser.command("login_open", ["host": "allowed.example.com", "ref": "ask:1"])
-        XCTAssertNil(opened.error)
-        return (browser, offers)
-    }
-
-    private final class Offers { var all: [String] = [] }
-
-    /// The site sends its sign-in on to a host the owner has not allowed yet: he may.
-    /// Nothing of it loads before he does.
-    func testLoginSentToAnotherHostIsBlockedAndOffered() async throws {
-        let (browser, offers) = try await signin(.redirect("http://elsewhere.example.org/in"))
-        try await browser.assertBlocked("elsewhere.example.org")
-        XCTAssertEqual(offers.all, ["allowed.example.com>elsewhere.example.org"])
-        browser.assertNotContacted("elsewhere.example.org")
-        // Only that one load: the agent's own goes nowhere, and neither does a page's.
-        browser.proxy.serve("allowed.example.com/r", .redirect("http://third.example.org/"))
-        try browser.boundary.load(BoundaryFixture.url("http://allowed.example.com/r"), for: .agent)
-        try await browser.assertBlocked("third.example.org")
-        XCTAssertEqual(offers.all.count, 1)
-        browser.assertNotContacted("third.example.org")
-    }
-
-    /// WebKit does not tell whether it is a redirect: then it may be the page's doing.
-    func testLoginSentSomewhereByWhoKnowsWhatIsNotOffered() async throws {
-        let (browser, offers) = try await signin(.redirect("http://elsewhere.example.org/")) { _ in .unknown }
-        try await browser.assertBlocked("elsewhere.example.org")
-        XCTAssertEqual(offers.all, [])
-        browser.assertNotContacted("elsewhere.example.org")
-    }
-
-    /// What cannot be allowed is not offered, wherever it comes from.
-    func testLoginSentToAnAddressOrASuffixIsNotOffered() async throws {
-        for host in ["192.0.2.1", "co.uk", "elsewhere.example.org:8443"] {
-            let (browser, offers) = try await signin(.redirect("http://\(host)/"))
+    /// What is no public site stays closed, wherever it comes from.
+    func testLoginSentToAClosedAddressIsBlocked() async throws {
+        for host in ["192.0.2.1", "nas.local", "elsewhere.example.org:8443"] {
+            let browser = try await fixture(window: false)
+            browser.host.commands.signinAddress = { URL(string: "http://\($0)/") }
+            browser.proxy.serve("allowed.example.com/", .redirect("http://\(host)/"))
+            let opened = try await browser.command("login_open", ["host": "allowed.example.com", "ref": "ask:1"])
+            XCTAssertNil(opened.error, opened.line)
             try await browser.assertBlocked(host)
-            XCTAssertEqual(offers.all, [], host)
             browser.assertNotContacted(host)
         }
-    }
-
-    /// The page that opened is there, and sends the browser on by itself.
-    func testPageOfALoginOffersNothing() async throws {
-        for script in ["location.href = 'http://elsewhere.example.org/'", "location.href = '/r'"] {
-            let (browser, offers) = try await signin(.html("Sign in"))
-            browser.proxy.serve("allowed.example.com/r", .redirect("http://elsewhere.example.org/"))
-            await browser.shown("http://allowed.example.com/")
-            try await browser.run(script)
-            try await browser.assertBlocked("elsewhere.example.org")
-            XCTAssertEqual(offers.all, [], script)
-            browser.assertNotContacted("elsewhere.example.org")
-        }
-        let (browser, offers) = try await signin(.html("<iframe src='/r'></iframe><iframe src='http://elsewhere.example.org/'></iframe>"))
-        browser.proxy.serve("allowed.example.com/r", .redirect("http://elsewhere.example.org/"))
-        await browser.shown("http://allowed.example.com/")
-        try await browser.settle()
-        XCTAssertEqual(offers.all, [], "a frame's")
-        XCTAssertNil(try browser.boundary.blockedURL)
-        browser.assertNotContacted("elsewhere.example.org")
     }
 
     // MARK: - Time
@@ -366,13 +306,43 @@ final class BrowserCommandGuardTests: XCTestCase {
         XCTAssertEqual(answer.text("title"), "Endless")
     }
 
+    /// The agent's click sends a form and the page then hangs. The page that answers
+    /// nothing is ended, and the form on its way is not sent again, nor is another
+    /// request sent to its address in its place.
+    func testFormOnItsWayIsNotSentAgainAfterATimeout() async throws {
+        let browser = try await fixture(html: """
+            <form method=post action=/sent><button name=a value=1 onclick="setTimeout(() => { for (;;) {} }, 100)">Send</button></form>
+            """)
+        let form = "allowed.example.com/sent"
+        browser.proxy.serve(form, .init(body: "<!doctype html>sent", held: true))
+        _ = try await browser.read()
+        browser.host.commands.budget = { _ in .seconds(3) }
+        let sent = try await browser.act("o1")
+        XCTAssertTrue(browser.proxy.requests.contains("POST " + form), sent.line)
+        let late = try await browser.command("eval", ["js": "1"])
+        XCTAssertEqual(late.error?.code, .timeout, late.line)
+        XCTAssertEqual(late.error?.message, BrowserCommands.endedNotLoaded)
+        await eventually("the page has ended") { !browser.view.isLoading && browser.view.url?.path() != "/sent" }
+        browser.proxy.release()
+        try await browser.show("/start")
+        XCTAssertEqual(browser.proxy.requests.filter { $0.hasSuffix(form) }, ["POST " + form], "\(browser.proxy.log)")
+    }
+
     func testActWhoseTimeIsUpDoesNotAct() async throws {
         let browser = try await fixture(html: Self.clicks)
         _ = try await browser.read()
-        browser.host.commands.budget = { $0 == "act" ? .seconds(2) : .seconds(15) }
+        let time = BrowserTestTime()
+        browser.host.commands.use(time)
         // The time passes just before the event.
-        browser.host.commands.beforeInput = { Thread.sleep(forTimeInterval: 2.1) }
+        var passed = 0
+        browser.host.commands.beforeInput = {
+            passed += 1
+            time.jump(by: .seconds(20))
+        }
         let answer = try await browser.act("o1")
+        browser.host.commands.beforeInput = {}
+        time.reset()
+        XCTAssertEqual(passed, 1)
         XCTAssertEqual(answer.error?.code, .timeout)
         XCTAssertEqual(answer.error?.notRun, true)
         let text = try await browser.read("text")
@@ -609,10 +579,13 @@ final class BrowserCommandGuardTests: XCTestCase {
 
     /// Types, and runs a script in the page right before the key of that number is
     /// sent: the page gets the two in that order.
-    private func type(_ text: String, in browser: BoundaryFixture, atKey scripts: [Int: String]) async throws -> CommandAnswer {
+    private func type(
+        _ text: String, in browser: BoundaryFixture, atKey scripts: [Int: String], onKey: @escaping () -> Void = {}
+    ) async throws -> CommandAnswer {
         let view = browser.view
         var events = -1 // The click comes first.
         browser.host.commands.beforeInput = {
+            onKey()
             events += 1
             if let script = scripts[events] { view.evaluateJavaScript("{ \(script) }; 0") }
         }
@@ -652,6 +625,10 @@ final class BrowserCommandGuardTests: XCTestCase {
         XCTAssertEqual(value, "abc")
     }
 
+    /// For a test that counts waits: a loaded Mac may need longer than the budget
+    /// for a long text, which says nothing about the typing (#3441).
+    private static let noHurry: (String) -> Duration = { _ in .seconds(3600) }
+
     /// `document.open` takes every listener of the page away, also the agent's.
     private func opened(_ html: String) async throws -> BoundaryFixture {
         let browser = try await fixture(html: "<p>Before</p>")
@@ -663,24 +640,28 @@ final class BrowserCommandGuardTests: XCTestCase {
     func testTextIsTypedWhereThePageNoLongerCountsItsKeys() async throws {
         let browser = try await opened("<input aria-label=Item>")
         let text = String(repeating: "pear ", count: 60)
-        let start = ContinuousClock.now
-        var sent: [String] = []
-        browser.host.commands.beforeInput = { sent.append(start.duration(to: .now).formatted(.units(allowed: [.milliseconds]))) }
+        browser.host.commands.budget = Self.noHurry
+        var waits = 0
+        browser.host.commands.waitedInVain = { waits += 1 }
+        let time = BrowserKeyTime()
+        browser.host.commands.use(time)
         let answer = try await browser.act("o1", "type", text)
-        browser.host.commands.beforeInput = {}
-        let end = start.duration(to: .now)
         // Read at once: a success means that no key is still on its way.
         let value = try await browser.text("document.querySelector('input').value")
-        // When each was sent tells a page that stopped from one that is slow all along.
-        XCTAssertNil(answer.error, "\(answer.line); the click and the keys were sent at \(sent), the end came after \(end)")
+        XCTAssertNil(answer.error, answer.line)
         XCTAssertEqual(value, text)
+        XCTAssertGreaterThan(time.looks, 0, "the typing never looked at the key clock")
+        XCTAssertLessThanOrEqual(waits, 1, "the typing waited for keys that had come")
     }
 
     func testTypingStopsWhereThePageDroppedItsListenersAndMovesTheKeyboard() async throws {
         let text = String(repeating: "pear ", count: 12)
         for length in [30, 60] {
             let browser = try await opened("<input aria-label=One oninput=\"if (value.length === 20) two.focus()\"><input id=two aria-label=Two>")
+            let time = BrowserKeyTime()
+            browser.host.commands.use(time)
             let answer = try await browser.act("o1", "type", String(text.prefix(length)))
+            XCTAssertGreaterThan(time.looks, 0, "the typing never looked at the key clock")
             XCTAssertEqual(answer.error?.code, .failed, answer.line)
             XCTAssertTrue(answer.error?.message.contains("20 of \(length)") ?? false, answer.line)
             let two = try await browser.text("two.value")
@@ -847,11 +828,23 @@ final class BrowserCommandGuardTests: XCTestCase {
         _ = try await browser.read()
         let inner = try await browser.act("o2", "type", "some words")
         XCTAssertNil(inner.error, inner.line)
+        // Each key is a part of its own. One that waits in vain costs a quiet second, on
+        // the key clock here: one may, not each.
+        browser.host.commands.budget = Self.noHurry
+        let time = BrowserKeyTime()
+        browser.host.commands.use(time)
+        var (events, waits) = (0, 0)
+        browser.host.commands.waitedInVain = { waits += 1 }
         let text = String(repeating: "pear ", count: 60)
-        let start = ContinuousClock.now
-        let answer = try await type(text, in: browser, atKey: [20: "inner.remove()"])
+        let answer = try await type(text, in: browser, atKey: [2: "inner.remove()"]) {
+            events += 1
+        }
         XCTAssertNil(answer.error, answer.line)
-        XCTAssertLessThan(start.duration(to: .now), .seconds(8))
+        XCTAssertEqual(events, 1 + text.count, "the click and each key")
+        XCTAssertLessThanOrEqual(waits, 1, "the typing waited for keys that had come")
+        XCTAssertGreaterThan(time.looks, 0, "the typing never looked at the key clock")
+        let frames = try await browser.text("document.querySelectorAll('iframe').length")
+        XCTAssertEqual(frames, "0", "the frame went while the text was typed")
         let value = try await browser.text("document.querySelector('input').value")
         XCTAssertEqual(value, text)
     }

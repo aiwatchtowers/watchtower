@@ -12,9 +12,9 @@
 > break a guard test or remove a contract must be raised as a question before touching code.
 
 **Module:** `WatchtowerDesktop/Sources/Services/AgentBrowser/` (the browser: a WebKit view in the Desktop, its grants' end and its boundary) + `internal/agentbrowser/` (the verbs, the grant reader, the audit) + `internal/browserwire/` (the socket between them) + `internal/db/browser.go` + `internal/db/migrations/00230_agent_browser.sql` + `internal/db/migrations/00231_browser_sign_ins.sql` + `internal/db/migrations/00246_browser_grants_v2.sql` + `internal/db/migrations/00247_projects_agent_browser.sql` + `cmd/browser.go` + `cmd/browser_verbs.go` + `internal/tools/browser_request.go` + `internal/devpack/browser.go` + the grant refusals in `internal/orchestrator/` (`answer_ask`) and `internal/watchmanact/` (`handle`)
-**Last full audit:** 2026-12-13
+**Last full audit:** 2026-12-13 (BROWSER-02, 03, 04 and 07 revised 2026-12-22)
 
-Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Spec: `docs/superpowers/specs/2026-12-18-webkit-agent-browser-design.md` (the engine, the grants' end, the verbs), on top of `docs/superpowers/specs/2026-12-12-agent-browser-design.md`.
+Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Spec: `docs/superpowers/specs/2026-12-18-webkit-agent-browser-design.md` (the engine, the grants' end, the verbs), on top of `docs/superpowers/specs/2026-12-12-agent-browser-design.md`; open pages and the script question: `docs/superpowers/specs/2026-12-21-agent-browser-open-page-boundary-design.md`.
 
 ## BROWSER-01 — A grant lives only as long as the browser instance it was filed for
 
@@ -46,22 +46,24 @@ Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Sp
 
 **Locked since:** 2026-12-13
 
-## BROWSER-02 — The browser stays inside the granted domains
+## BROWSER-02 — The agent stays inside the granted domains, and no page reaches an address on this Mac or the local network by number
 
 **Status:** Enforced
 
-**Observable:** A grant covers a registrable domain and its subdomains; an IP address is refused, only default ports pass. `watchtower browser open` with a host outside the grant (an IP literal included) is refused before the Desktop is asked to load it. In the browser two layers hold the same line, whoever starts the request: the agent, the page or the owner.
+**Observable:** A grant covers a registrable domain and its subdomains; an IP address is refused, only default ports pass. `watchtower browser open` with a host outside the grant (an IP literal included) is refused before the Desktop is asked to load it, whoever has the wheel. The Desktop keeps two rules, and three layers hold them.
 
-- **Content rules** (a `WKContentRuleList` per grant) block every request and let back in only `http(s)` and `ws(s)` addresses of the granted domains and their subdomains on the default ports, plus `data:`, `blob:` and `about:`, which contact nobody. They stop subresources, fetch, WebSocket, workers, frames, forms and redirects before a connection is made, an IP literal included. Before macOS 27, where WebKit is not known to check a playlist's segments, media does not load at all.
-- **The navigation delegate** refuses every document outside the grant: an address, a server redirect, a script's `location`, a meta refresh, a click, the owner's included, a form, a frame, and every scheme but `http(s)` and `about:blank`. For an address outside the grant in the main frame, the built-in blocked page, which names the host as plain text, takes the page's place. A download, or an answer WebKit cannot show as a page, is refused on a granted host too; nothing is saved and the old page stays. An address the app itself opens is judged before WebKit gets it. A popup never opens a window: an allowed address opens in the same view, any other is refused and the page stays.
+- **What a page may load** (a `WKContentRuleList` per grant): every request is blocked, then `http(s)` and `ws(s)` addresses with no port and a dotted host whose last label starts with a letter are let back (no IP address, no single label, no other port), then `localhost`, `local`, `internal`, `lan`, `home` and `home.arpa` are blocked again, then each granted domain and its subdomains are let back (so a granted `wiki.example.internal` loads), plus `data:`, `blob:` and `about:`. Sub-resources of any public site load. The rules and `isPublic` read the host name, not where it resolves: a number, a single-label name and a port other than the default never load, and a reserved label (`localhost`, `local`, `internal`, `lan`, `home`, `home.arpa`) is blocked unless the grant covers it. `BrowserAddress.isPublic` is the Swift mirror, pinned to the rules by one table test. `BrowserLockdown` keeps its switches. Before macOS 27, where WebKit is not known to check a playlist's segments, media does not load at all (`testMediaPlaylistOutsideBlocked`). Service and shared workers, WebTransport, WebRTC and link preconnect, which could pass the rules, are off (`BrowserLockdown`, `testSideDoorsAreClosed`). Limit: a public name that resolves to a private address (DNS rebinding) is not stopped, so "no address on this Mac or network" holds for names and numbers, not for where a name points.
+- **Where a page may go** (`BrowserBoundary.mayLoad`, at action, response and commit): decided by the address, the wheel, an open sign-in and `canCloseSites`, never by who started the load. Every scheme but `http(s)` and `about:blank` is refused (`testNonHTTPSchemeRefused`). An address the app itself opens is judged before WebKit gets it. A download, or an answer WebKit cannot show as a page, is refused on a granted host too. With the agent's wheel, a main-frame document loads only inside the grant. With the owner's wheel, or while a sign-in is open, any public document loads, and a closed address gets the blocked page; where a foreign page cannot be closed (`canCloseSites` false) only granted sites open. The agent's own `open` is always checked against the grant. When the wheel returns (Give back, Done, Cancel, the 2-minute timer) the sign-in popup closes and a foreign page is ended with the text "This page is closed. The agent works only on <host>, so <foreign host> was closed when you gave the browser back."; a foreign load on its way is stopped and a late commit is refused. When the wheel returns, a request that is not repeatable, such as a form's POST on its way, is not sent again and no other request takes its place (`testFormOnItsWayIsNotSentAgain`, a POST). A plain request (a GET without a body: a typed or opened address, a link, a GET form) to a granted page on its way takes one of two branches (`BrowserBoundary.wheelReturned`): with no foreign page shown or on its way nothing is done and the load goes on; when a foreign page was closed and the granted page on its way is that plain request, it is loaded again, once (`testPageOnItsWayDoesNotKeepTheOldOne`, which counts the two GETs: asked, and loaded again).
+- **What the agent touches:** a frame of another site prints as `[frame of another site: host]` and never returns its content; a click or key into it is refused ("that is a frame of another site"); a dialog of a foreign frame is never shown (confirm no, prompt nothing); a screenshot paints frames the script cannot enter grey and refuses when the frames change while it is taken. The agent's script world sees closed shadow roots (WebKit from macOS 15.4); on macOS 14.0 to 15.3 a count of WebKit's frames against the frame elements finds a hidden frame and refuses acts and screenshots ("this page hides a frame of another site: ask the owner to do this step", `notRun`).
+- **The sign-in popup** is a child view in the panel, opened only by the owner's own gesture with the owner's wheel or an open sign-in, for `about:blank`, granted or foreign addresses, never for the agent; one at a time; closed by removing the view.
+
+The old second rule list for an allowed sign-in host, the Allow, and the `Blocked:` line are gone.
 
 A verb that ends on an address outside the grant returns an error (`outside_grant`) naming the host (on an open sign-in page: that the page is the owner's), with an audit row `ok=0`.
 
-The Desktop takes the domains from the grant's row in the database, never from the socket. Nothing loads before a grant is in force or after its end, and rules that cannot be made or compiled fail closed: no grant goes in force. The domains of a grant in force never widen; more hosts need a newer grant. Service and shared workers, WebTransport, WebRTC and link preconnect, which could pass the rules, are off. A reload after a crash opens only the last page inside the grant, under the same two layers.
+The Desktop takes the domains from the grant's row in the database, never from the socket. Nothing loads before a grant is in force or after its end, and rules that cannot be made or compiled fail closed: no grant goes in force. The domains of a grant in force never widen; more hosts need a newer grant. A reload after a crash opens only the last page inside the grant (`testCrashOnceReloads`, `testCrashReloadsInsideTheBoundary`). Downloads, camera, microphone, uploads and passkeys are refused.
 
-One exception, the owner's alone: a host the owner allowed for signing in (never an IP literal or a public suffix) loads while a sign-in is open, and never for the agent's own navigations. It is not part of the grant, and closing the sign-in ends its page and blocks it again.
-
-**Why locked:** The agent acts with the owner's logins; outside the grant a page could lead it, and what it has read, anywhere. The engine has no allowlist of its own, so these two layers are the boundary (D4). The delegate sees no subresource, and the rules alone show no blocked page, so both stay.
+**Why locked:** The agent acts with the owner's logins; outside the grant it could be led, and what it has read, anywhere, and a page that reaches this Mac or the network can attack it. The engine has no allowlist of its own, so these layers are the boundary. The owner may look at any public page; the agent never follows.
 
 **Test guards:**
 - `internal/agentbrowser/allowlist_test.go::TestBROWSER02_DomainAllowed`
@@ -90,13 +92,30 @@ One exception, the owner's alone: a host the owner allowed for signing in (never
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryGrantTests.swift::testReplacementTakesTheNewDomains`
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryGrantTests.swift::testCrashReloadsInsideTheBoundary`
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserInstanceLifecycleTests.swift::testCrashOnceReloads`
-- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundarySigninTests.swift::testAllowRefusesIPLiteral`
-- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundarySigninTests.swift::testAgentOpenOfSigninHostRefused`
-- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundarySigninTests.swift::testSigninHostClosedWhenWheelReturns`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundarySigninTests.swift::testOwnerCannotOpenAnIPLiteral`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundarySigninTests.swift::testAgentOpenOfAForeignHostRefusedDuringSignin`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundarySigninTests.swift::testForeignPageClosedWhenWheelReturns`
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserCommandTests.swift::testOpenRefusesARedirectToAnotherHost`
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserCommandTests.swift::testClickFollowsALink`
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserCommandGuardTests.swift::testActThatEndsOnASigninPageTellsNothingOfIt`
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserCommandGuardTests.swift::testOpenThatEndsOnASigninPageTellsNothingOfIt`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserAddressTests.swift::testRulesAndAddressAgree`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserAddressTests.swift::testNothingReachesThisMac`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundarySigninTests.swift::testOwnerRedirectToAClosedAddressBlocked`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundarySigninTests.swift::testForeignPageLoadsForTheOwnerDuringASignin`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundarySigninTests.swift::testNoForeignPageOpensWithoutTheWayToEndIt`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryCloseTests.swift::testFormOnItsWayIsNotSentAgain`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundaryRevivalTests.swift::testGoingBackToAForeignPageIsBlocked`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserCommandFrameTests.swift::testAgentWorldSeesClosedShadowRoots`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserCommandFrameTests.swift::testClickIntoAForeignFrameRefused`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserCommandFrameTests.swift::testKeyIntoAForeignFrameRefused`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserCommandFrameTests.swift::testHiddenFrameClosesTheActs`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserCommandFrameTests.swift::testFrameInAClosedShadowRootIsForeignToo`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserCommandFrameTests.swift::testForeignFrameShownByHostOnly`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserCommandGuardTests.swift::testDialogOfAForeignFrameIsDropped`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserScreenshotMaskTests.swift::testScreenshotPaintsForeignFramesGrey`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserScreenshotMaskTests.swift::testScreenshotRefusedWhenFramesMove`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserPopupTests.swift::testPopupRefusesDownloadsUploadsAndCapture`
 
 **Locked since:** 2026-12-13
 
@@ -114,7 +133,7 @@ One exception, the owner's alone: a host the owner allowed for signing in (never
 
 The row of a call that reaches a grant is written with `ok=NULL` before the browser is asked, and a call whose row cannot be written does not run; `ok` and `bytes_out` follow once, when the call ends. The row stays at `ok=NULL` when the call has no known outcome: its process was stopped or the call cancelled; no answer came in time (a command that waited too long behind others and never ran is a refusal, `ok=0`); the browser was closed under it (the owner's Stop, the end of the session or chat, Watchtower quitting or gone); or the outcome could not be written. The log prints such a row as "unfinished", never as done. A browser closed under the call because the agent browser was switched off, or because the page crashed twice, is a refusal with its own code: `ok=0`.
 
-A host the owner allows for signing in gets a row of its own (`tool` `owner_allow`, no `ask_id`, written by the Desktop in the transaction that keeps the host). No page text, no URL path or query string, no script, no typed text and no cookie lands in the row or in the logs. `watchtower browser log --session N` (or `--chat N`) prints time, tool, host, bytes and ok, failed or unfinished, nothing else.
+A timeout or a closed browser leaves the row open (`ok=NULL`) unless the answer carries `notRun`, which says the call never ran; then the row ends `ok=0` (`outcomeUnknown` in `audit.go`). The one exception that matters: a script the owner refused (**Do not run**, 90 seconds without an answer, a withdrawn question) carries `notRun`, so its one row ends `ok=0` although no input reached the page (decision #416); `TestRefusedEvalWritesOneFailedRow` and `TestEvalClosedRefusalEndsTheRow` hold it. No page text, no URL path or query string, no script, no typed text and no cookie lands in the row or in the logs. `watchtower browser log --session N` (or `--chat N`) prints time, tool, host, bytes and ok, failed or unfinished, nothing else.
 
 **Why locked:** The audit log is how the owner sees what an agent did inside the allowlist (the accepted risk of D4); the database and logs can travel in support bundles (FILES-01).
 
@@ -127,8 +146,8 @@ A host the owner allows for signing in gets a row of its own (`tool` `owner_allo
 - `internal/agentbrowser/audit_test.go::TestBrowserAudit_TimeoutHasNoOutcome`
 - `cmd/browser_test.go::TestBrowserLogPrintsUnfinished`
 - `internal/agentbrowser/client_test.go::TestBrowserVerbs_BadArgs` (one row per call of a known verb; the exception)
-- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundarySigninTests.swift::testAllowIsKeptAndAudited`
-- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundarySigninTests.swift::testFailedAuditKeepsNothing`
+- `internal/agentbrowser/client_test.go::TestRefusedEvalWritesOneFailedRow`
+- `internal/agentbrowser/client_test.go::TestEvalClosedRefusalEndsTheRow`
 
 **Locked since:** 2026-12-13
 
@@ -137,6 +156,8 @@ A host the owner allows for signing in gets a row of its own (`tool` `owner_allo
 **Status:** Enforced
 
 **Observable:** A grant ask (an ask with a `browser_grants` row) and a sign-in window's ask (`watchtower browser login`: a `browser_sign_ins` row in a session, a `browser_signin` card in the main chat) — both matched by `db.IsBrowserGrantAsk` — are never answered by Watchman. The goal's Watchman chat (`answer_ask`) refuses it with nothing written; the twin on an armed session parks it before any model call ("a browser grant is the owner's alone"). Both fail closed on a database error. The browser layer checks once more: an answer `orchestrator_answers` or the twin's journal attributes to Watchman is refused, the row ended, and the agent told to ask again. A chat's grant or sign-in card (`agent_actions` tools `browser_grant`, `browser_signin`) takes an answer only with the owner's mark, which the owner's entry points add (`actions approve`, the Inbox's approve and the linked phone's `chat_action_answer`, `Registry.OwnerPatch`; the phone's answer is rebuilt from known fields, and one that carries a mark is refused; a mark already there, in any case of its key, is never overwritten, and two marks are refused): a patch without the mark or with another's is refused and the card stays pending, and a stored answer without it is refused by the browser layer the same way. No surface lists these card tools and no chat can propose one.
+
+The same holds for the question "Let the agent run this script on <host>?" of an `eval`: only the Desktop panel answers it (`instance.question`); no socket command, card, Watchman or phone path can.
 
 **Why locked:** Access to the owner's sites and cookies is the owner's decision alone (D4, D5); the grant's only writer is the owner's answer.
 
@@ -159,13 +180,15 @@ A host the owner allows for signing in gets a row of its own (`tool` `owner_allo
 - `internal/watchmanact/twin_browser_test.go::TestBROWSER04_SigninCheckErrorFailsClosed`
 - `internal/db/browser_test.go::TestIsBrowserGrantAsk`
 
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserQuestionTests.swift::testNoSocketCommandAnswersTheScriptQuestion` (the eval question is answered only in the panel)
+
 **Locked since:** 2026-12-13
 
 ## BROWSER-05 — The browser opens by itself once, and never pushes an ask out
 
 **Status:** Enforced
 
-**Observable:** The browser panel opens by itself once per browser, on the first page the agent opens. In a session only where there is room beside the terminal (the rule of a new ask): a narrow pane, a session seen late or one that is off screen gets the chip alone. In a chat it opens in front of the conversation. After the owner closes it, it stays closed, and the next browser (after a Stop) opens it again. A new ask does not take the page away from the owner, and the browser does not cover an open ask. `login` does not open the panel.
+**Observable:** The browser panel opens by itself once per browser, on the first page the agent opens. In a session only where there is room beside the terminal (the rule of a new ask): a narrow pane, a session seen late or one that is off screen gets the chip alone. In a chat it opens in front of the conversation, but behind an artifact edit the owner has open there: the panel stays on the editor and gets the **Browser** tab. After the owner closes it, it stays closed, and the next browser (after a Stop) opens it again. A new ask does not take the page away from the owner, and the browser does not cover an open ask. `login` does not open the panel.
 
 **Why locked:** The owner decides what is on the screen. A panel that returned after a close, or covered a question the agent is waiting on, would take the owner's place or hide what blocks the agent.
 
@@ -178,6 +201,7 @@ A host the owner allows for signing in gets a row of its own (`tool` `owner_allo
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserSessionPanelTests.swift::testDoesNotOpenForASessionOffScreen`
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserSessionPanelTests.swift::testNewAskStaysBehindTheBrowser`
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserSessionPanelTests.swift::testFirstPageStaysBehindAnOpenAsk`
+- `WatchtowerDesktop/Tests/AgentBrowser/ChatInspectorBrowserTests.swift::testTheFirstPageOpensBehindAnOpenEdit`
 
 **Locked since:** 2026-12-19
 
@@ -198,30 +222,25 @@ A host the owner allows for signing in gets a row of its own (`tool` `owner_allo
 
 **Sign-in answers (part of this contract):** **Done** and **Cancel** of a sign-in give the wheel back and also answer the sign-in's ask or card; the first answer wins. Guards: `WatchtowerDesktop/Tests/AgentBrowser/BrowserSessionPanelTests.swift::testDoneAndCancelAnswerTheAsk`, `WatchtowerDesktop/Tests/AgentBrowser/ChatInspectorBrowserTests.swift::testDoneAndCancelAnswerTheCard`.
 
-## BROWSER-07 — Allow for sign-in never overrides the owner
+## BROWSER-07 — Nothing the owner did not choose happens on their page
 
 **Status:** Enforced
 
-**Observable:** **Allow <host> for sign-in** (offered for a sign-in the owner's own step sends to another host, for an address the owner typed, and for the server's redirect of the page an open sign-in starts with; never for a script, the page itself, a subframe or any other load of the agent) opens the host only after the running command ends, and never takes the owner back from a link they followed meanwhile, a link to another part of the same page included; it loads only while the owner has the wheel or a sign-in is open, and nothing once the agent has the wheel, after the sign-in ends by Done, by Cancel or by being withdrawn (also when the owner takes over again), after Stop or on an ended grant (which tells the owner why).
+**Observable:** The agent never takes the owner's page anywhere and never runs anything on it unasked. A foreign page opens only from the owner's own move (a typed address, a click, a redirect of their own step) with the owner's wheel or an open sign-in; a late foreign load or commit is refused once the agent has the wheel, and nothing foreign loads after Done, or after Take over following a sign-in. Giving the wheel back ends a foreign load on its way. A script runs only after **Run once**, once, for the host it was shown for (`checkApproved` compares the host, not the page), with the agent at the wheel; the question is withdrawn by every end (Stop, the switch, a new grant, a second crash, a sign-in, the page leaving its host, the agent leaving, quitting); the sign-in popup opens only from the owner's gesture.
 
-**Why locked:** A sign-in host is outside the grant. The owner's own move is the only thing that may open it, so a late Allow must not become a navigation the owner did not ask for.
+**Why locked:** A page outside the grant is the owner's. Only the owner's own move may open it, and what the agent runs on a page the owner uses must be the owner's explicit choice.
 
 **Test guards:**
-- `WatchtowerDesktop/Tests/AgentBrowser/BrowserPanelModelTests.swift::testAllowDoesNotTakeTheOwnerBackFromALink`
-- `WatchtowerDesktop/Tests/AgentBrowser/BrowserPanelModelTests.swift::testAllowDoesNotTakeTheOwnerBack`
-- `WatchtowerDesktop/Tests/AgentBrowser/BrowserPanelModelTests.swift::testAllowDoesNotTakeTheOwnerBackFromAPartOfThePage`
-- `WatchtowerDesktop/Tests/AgentBrowser/BrowserPanelModelTests.swift::testSigninSentToANewHostIsOffered`
-- `WatchtowerDesktop/Tests/AgentBrowser/BrowserCommandGuardTests.swift::testLoginSentToAnotherHostIsBlockedAndOffered`
-- `WatchtowerDesktop/Tests/AgentBrowser/BrowserCommandGuardTests.swift::testPageOfALoginOffersNothing`
-- `WatchtowerDesktop/Tests/AgentBrowser/BrowserPanelModelTests.swift::testAllowGoesOnAfterThePageStartsAnew`
-- `WatchtowerDesktop/Tests/AgentBrowser/BrowserPanelModelTests.swift::testAllowLoadsNothingOnceTheAgentHasTheWheel`
-- `WatchtowerDesktop/Tests/AgentBrowser/BrowserPanelModelTests.swift::testAllowLoadsNothingAfterDone`
-- `WatchtowerDesktop/Tests/AgentBrowser/BrowserPanelModelTests.swift::testAllowLoadsNothingAfterDoneAndTakeOver`
-- `WatchtowerDesktop/Tests/AgentBrowser/BrowserPanelModelTests.swift::testTakeOverAfterASigninOpensNothingOfItsOffer`
-- `WatchtowerDesktop/Tests/AgentBrowser/BrowserPanelModelTests.swift::testStopDuringAllowAllowsNothing`
-- `WatchtowerDesktop/Tests/AgentBrowser/BrowserPanelModelTests.swift::testAllowOnAnEndedGrantTellsWhy`
-- `WatchtowerDesktop/Tests/AgentBrowser/BrowserPanelModelTests.swift::testTypedAddressOutsideTheGrantIsOffered`
-- `WatchtowerDesktop/Tests/AgentBrowser/BrowserPanelModelTests.swift::testTypedAddressThatCannotBeAllowedIsBlocked`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundarySigninTests.swift::testLateForeignCommitIsRefused`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundarySigninTests.swift::testNothingForeignLoadsAfterDone`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundarySigninTests.swift::testTakeOverAfterASigninShowsNoForeignPage`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundarySigninTests.swift::testGiveBackStopsAForeignLoadOnItsWay`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserPanelModelTests.swift::testTypedForeignAddressOpensForTheOwner`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserPanelModelTests.swift::testTypedClosedAddressIsBlocked`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserQuestionTests.swift::testQuestionWithdrawnByEachEnd`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserQuestionTests.swift::testRunOnceOnAnotherPageRunsNothing`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserQuestionTests.swift::testEvalRunsNothingBeforeTheAnswer`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserPopupTests.swift::testPopupOnlyFromTheOwnersGesture`
 
 **Locked since:** 2026-12-19
 
@@ -255,3 +274,7 @@ A host the owner allows for signing in gets a row of its own (`tool` `owner_allo
 - 2026-12-19 (#3215 T13, spec `docs/superpowers/specs/2026-12-18-webkit-agent-browser-design.md` §16): no contract weakened, no guard removed or renamed. BROWSER-02 guards added for "a verb that ends outside the grant answers `outside_grant`": `testOpenRefusesARedirectToAnotherHost`, `testClickFollowsALink`, `testActThatEndsOnASigninPageTellsNothingOfIt`, `testOpenThatEndsOnASigninPageTellsNothingOfIt`. BROWSER-03's no-row list adds a failed read of the caller's session or chat. BROWSER-04's description no longer names the removed `browser_login` tool. New contracts, guards that existed already: BROWSER-05 (the panel opens by itself once, an ask is never pushed out), BROWSER-06 (Stop, the switch and Done/Cancel), BROWSER-07 (Allow for sign-in never overrides the owner).
 - 2026-12-19 (#3215 final fix wave): BROWSER-01: a browser's end also withdraws the open question of its sign-in. BROWSER-03: a call with no answer in time has an unknown outcome, so its row stays `ok=NULL` (was `ok=0`); one that never ran stays `ok=0`. BROWSER-07: the server's redirect of the page a sign-in starts with is offered to the owner (the owner's agent browser ruling for a first sign-in through another host); nothing loads before Allow. `testLoginSentToAnotherHostIsBlockedAndNotOffered`, which was no guard here, became `testLoginSentToAnotherHostIsBlockedAndOffered`. Guards added, none removed or relaxed.
 - 2026-12-20 (#3215 T14): BROWSER-07's text names all three ends of a sign-in its guard covers (Done, Cancel, withdrawn); no code change. BROWSER-07 widened: the offer of a sign-in ends with it, also when the owner takes over again after Done. Guards added `testAllowLoadsNothingAfterDoneAndTakeOver`, `testTakeOverAfterASigninOpensNothingOfItsOffer`.
+- 2026-12-20 (a chat's card says which helper asked, board #3301): extension only — **no guard relaxed or renamed, no assertion weakened**. The name is on the card's `reason` and decides nothing: who may ask, what a card's answer is and who may give it are unchanged, and the args keep the agent's own reason (`TestBrowserRequest_CardNamesTheHelper`).
+- 2026-12-20: BROWSER-05 Observable narrowed for the chat: behind an open artifact edit the browser opens behind, with its tab (board #3301; approved by the owner, ask #2808). Guard added `testTheFirstPageOpensBehindAnOpenEdit`; no guard changed.
+- 2026-12-22 (open pages, closed agent, board #3418, spec `docs/superpowers/specs/2026-12-21-agent-browser-open-page-boundary-design.md` §11, owner-approved through asks #2858 and #2867): BROWSER-02 and BROWSER-07 rewritten and BROWSER-03 and BROWSER-04 widened. The page loads from any public site; the agent stays inside the grant; the owner may go anywhere public; Allow for sign-in is gone. Renamed: `testAllowRefusesIPLiteral` → `testOwnerCannotOpenAnIPLiteral`, `testAgentOpenOfSigninHostRefused` → `testAgentOpenOfAForeignHostRefusedDuringSignin`, `testSigninHostClosedWhenWheelReturns` → `testForeignPageClosedWhenWheelReturns` (same promise, the host is now any foreign one). Removed with the Allow they tested: BROWSER-03 `testAllowIsKeptAndAudited`, `testFailedAuditKeepsNothing` (and the `owner_allow` rows); BROWSER-07 `testAllowDoesNotTakeTheOwnerBackFromALink`, `testAllowDoesNotTakeTheOwnerBack`, `testAllowDoesNotTakeTheOwnerBackFromAPartOfThePage`, `testSigninSentToANewHostIsOffered`, `testAllowGoesOnAfterThePageStartsAnew`, `testStopDuringAllowAllowsNothing`, `testAllowOnAnEndedGrantTellsWhy`, `testLoginSentToAnotherHostIsBlockedAndOffered`, `testPageOfALoginOffersNothing`. Replaced: `testAllowLoadsNothingOnceTheAgentHasTheWheel` → `testLateForeignCommitIsRefused`; `testAllowLoadsNothingAfterDone` and `testAllowLoadsNothingAfterDoneAndTakeOver` → `testNothingForeignLoadsAfterDone`; `testTakeOverAfterASigninOpensNothingOfItsOffer` → `testTakeOverAfterASigninShowsNoForeignPage`; `testTypedAddressOutsideTheGrantIsOffered` → `testTypedForeignAddressOpensForTheOwner`; `testTypedAddressThatCannotBeAllowedIsBlocked` → `testTypedClosedAddressIsBlocked`. Added: the address, frame, screenshot, popup and question guards listed in BROWSER-02 and BROWSER-07, and `testNoSocketCommandAnswersTheScriptQuestion` (BROWSER-04).
+- 2026-12-22 (same change): BROWSER-03 exception: an eval the owner refused ends its row `ok=0` though no input reached the page (decision #416); guards added `TestRefusedEvalWritesOneFailedRow`, `TestEvalClosedRefusalEndsTheRow`. BROWSER-04 widened to the eval question (`instance.question`).

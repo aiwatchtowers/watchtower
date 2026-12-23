@@ -1,6 +1,6 @@
 # Sign an account in on the always-on host
 
-Relay isn't in the current version of Watchtower for iPhone, and an always-on host works only over Relay.
+An always-on host works only over [Relay](../features/iphone-relay.md).
 
 Your always-on host keeps its own sign-ins: the Mac's tokens never travel to it. You sign a Google account, a Quick Connection or a calendar feed in for the host from your Mac, in the Mac's browser. Link the host first: [Set up an always-on host on a Raspberry Pi](always-on-host.md).
 

@@ -254,6 +254,10 @@ final class GoldenRoundTripTests: XCTestCase {
         try assertRoundTrip(TargetColumnRequest.self, golden: "TargetColumnRequest")
     }
 
+    func testTargetMoveRequestRoundTrip() throws {
+        try assertRoundTrip(TargetMoveRequest.self, golden: "TargetMoveRequest")
+    }
+
     func testTargetSnoozeRequestRoundTrip() throws {
         try assertRoundTrip(TargetSnoozeRequest.self, golden: "TargetSnoozeRequest")
     }

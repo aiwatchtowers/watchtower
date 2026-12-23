@@ -174,7 +174,13 @@ final class HomeInboxCenterTests: XCTestCase {
     func testDismissTwiceSendsOnce() async throws {
         let calls = Calls()
         let fresh = try Self.feed([(id: 1, days: 31), (id: 2, days: 40)])
-        let center = center(shown: fresh, fresh: fresh, calls: calls) { _ in await Task.yield() }
+        // Set only for the second run: a double send in the first must fail, not hang.
+        let secondRun = HeldGate()
+        var holds = false
+        let center = center(shown: fresh, fresh: fresh, calls: calls) { _ in
+            await Task.yield()
+            if holds { await secondRun.pass() }
+        }
         await center.planDismiss()
         let planned = plan(center)
         let first = Task { await center.confirmDismiss(planned) }
@@ -187,13 +193,16 @@ final class HomeInboxCenterTests: XCTestCase {
         // A press on the button while a run goes reads and sends nothing.
         await center.planDismiss()
         let again = plan(center)
+        holds = true
         let run = Task { await center.confirmDismiss(again) }
-        let started = await settles { calls.rejects.count >= 3 }
+        // Held at its first reject, or the run could end before the checks below.
+        let started = await settles { secondRun.isHolding }
         XCTAssertTrue(started, "the second run sent its first reject")
         XCTAssertNotNil(center.dismiss.progressDone)
         await center.planDismiss()
         XCTAssertEqual(calls.freshReads, 2, "no read while a run goes")
         XCTAssertNil(center.dismiss.confirm)
+        secondRun.release()
         await run.value
         XCTAssertEqual(calls.rejects, [2, 1, 2, 1])
     }

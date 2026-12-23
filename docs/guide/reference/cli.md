@@ -27,7 +27,7 @@ text: Run `watchtower db shell` to query the encrypted database read-only; `sqli
 area: development
 level: power
 kind: tip
-since: next
+since: 0.35.0
 -->
 
 The database is encrypted with a key bound to this Mac ([Privacy](../concepts/privacy.md#your-database-is-locked-to-this-mac)), so `sqlite3` cannot read it. These commands work on it.
@@ -96,6 +96,7 @@ Account groups differ: Slack, Google, Jira and Linear list with `accounts`, the 
 | `watchtower automations run morning-brief` | A [built-in automation](../features/automations-built-in.md) runs at the next sync, which starts at once; on a watch, `--since <date>` sets where the scan starts; `enable`, `disable`, `delete` and `auto` refuse a built-in and say what to use instead |
 | `watchtower automations reset <id>` | Put a built-in back on its shipped version, deleting your edited copy (asks you to confirm) |
 | `watchtower automations upgrade-builtins` | Retry moving your old settings and prompt edits into the built-ins and watches (the Inbox's **Retry**); refused in a coding agent's shell. Restart the daemon after "moved" |
+| `watchtower automations run <id> --input <json>` | Runs with [start form](../features/automations-start-form.md) values, a JSON object such as `{"project":"OPS"}`; omitted fields take their defaults. `dry-run` takes it too |
 | `watchtower automations reply --output <id> --action <n>` | An Inbox card's Reply press: records it and queues one run; [Buttons on automation cards](../features/automations-inbox-buttons.md) |
 | `watchtower actions` | Proposed assistant actions: list, approve, reject, tool trust; `propose --approve` is the Inbox's own Apply press on a track's change; a row's **Reply…** proposes without it, into Needs approval |
 | `watchtower reaction-commands` | Slack emoji reactions that drive the assistant |
@@ -120,11 +121,16 @@ This keeps an agent that was talked into running such a command from going ahead
 | `watchtower workbench folder automations --workbench <id> --folder <name> [--set git\|local] [--untrack]` | Whether a folder's recipes go to git or stay [only on this Mac](../features/workbench/folders.md#keep-automations-out-of-git); `--untrack` stages their removal from git and commits nothing. A coding agent's shell can only read it |
 | `watchtower integrate claude-code\|codex\|status\|remove` | Wire Watchtower into [Claude Code or Codex](../features/claude-code-integration.md) |
 | `watchtower mcp` | Run the MCP server over stdio |
+| `watchtower mcp --targets` | The MCP server for an agent that [manages your targets](../features/claude-code-integration.md#let-your-agent-organise-your-targets): read tools plus target changes that wait for your **Approve**; runs alone (no other mode flag) |
 | `watchtower mcp --connect <service>` | The [connect assistant](../features/connect-with-an-agent.md)'s tools for one service; runs only inside a connect run the app started, and alone (no other `mcp` flag) |
 | `watchtower tools` | Call the read-only data tools from the console |
 | `watchtower agents enable\|disable\|scan\|stats\|history\|report` | [Agent analytics](../features/agent-analytics.md) |
 | `watchtower coach status\|proposals\|accept\|decline\|rollback\|run` | [Agent coach](../features/agent-coach.md) |
 | `watchtower code index\|search` | Symbol index and text search for a workbench folder |
+| `watchtower browser enable\|disable --workbench <id>` or `--chats` | The [agent browser](../features/workbench/agent-browser.md) switch of one workbench, or of the main chat. Yours alone: a coding agent's shell is refused |
+| `watchtower browser status [--workbench <id>] [--json]` | The switches, whether Watchtower runs, and the live grants |
+| `watchtower browser log --session <id>` or `--chat <id>` | The browser calls of one terminal session or chat: time, site, bytes, result. Never page text |
+| `watchtower browser open <url>`, `read`, `act <ref> click\|type\|press\|select [text]`, `eval <js>`, `screenshot`, `login <host>` | The agent's own steps, run inside a workbench session or the main chat on the sites you allowed; each takes `--json`. `read` takes `--mode outline\|aria\|text\|tables\|links`, `--find`, `--offset` and `--max-chars`. Exit codes: 1 error, 2 the agent can fix it (for example ask for the site), 3 Watchtower is not running |
 
 ## Headless host
 

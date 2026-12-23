@@ -196,14 +196,16 @@ func buildToolRegistry(cfg *config.Config, database *db.DB) *tools.Registry {
 // browserRequestDeps is browser_request's wiring. A chat's card waits as long
 // as any other card of the chat's gate. The command it names is this binary's:
 // the registered server and the chat's one are the binary the install wrote
-// the allow rule for. A path that cannot be read names no command.
+// the allow rule for. A path that cannot be read names no command. A helper
+// that asked is worded as on the gate's cards.
 func browserRequestDeps(bigChat bool) tools.BrowserDeps {
 	bin, err := workbenchExecutable()
 	if err != nil {
 		log.Printf("browser_request: this binary's path could not be read: %v", err)
 		bin = ""
 	}
-	return tools.BrowserDeps{Dial: browserDial, ChatWait: chat.GateApprovalTimeout, Chats: bigChat, Bin: bin}
+	return tools.BrowserDeps{Dial: browserDial, ChatWait: chat.GateApprovalTimeout, Chats: bigChat, Bin: bin,
+		WithAsker: func(reason, description string) string { return reasonWithAsker(reason, chat.AskedBy(description)) }}
 }
 
 // buildToolRegistryFor is buildToolRegistry; bigChat offers browser_request
@@ -274,6 +276,10 @@ func buildToolRegistryFor(cfg *config.Config, database *db.DB, bigChat bool) *to
 	// inbox surface only, which no MCP server or chat mounts; `actions
 	// propose --approve` is its one way in.
 	regTools = append(regTools, tools.NewApplyTrackAction())
+	// The personal target tools (spec 2026-12-20-personal-target-hierarchy):
+	// the targets surface only, which `watchtower mcp --targets` mounts;
+	// AlwaysAsk, so every proposal waits for the owner's Approve.
+	regTools = append(regTools, tools.NewCreatePersonalTargets(), tools.NewUpdatePersonalTarget(), tools.NewDeletePersonalTarget())
 	// The workbench tools (spec 2026-10-02 A1): mounted by `mcp --workbench
 	// N`, which applies them directly under Binding.DirectApply (DEV-06), and
 	// — all but the ones acting for the calling terminal session — by every

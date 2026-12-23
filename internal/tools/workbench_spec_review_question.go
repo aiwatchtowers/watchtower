@@ -31,9 +31,8 @@ func errQuestionNotFound(id int64) error {
 func NewAnswerReviewQuestion(sessionEnv func() string) *Tool {
 	return &Tool{
 		Name: "answer_review_question",
-		Description: "Answer the question the owner's spec review thread asked you (the line \"Owner's thread on spec " +
-			"review ask #N asks you: … — answer with answer_review_question <id>\"). Answer only that question, then " +
-			"carry on. Applied immediately.",
+		Description: "Answer the one question the owner's spec review thread asked you (named in the line \"Owner's thread on spec " +
+			"review ask #N asks you: …\"), then carry on. Applied immediately.",
 		InputSchema: mustSchema[answerReviewQuestionArgs]("answer_review_question"),
 		Access:      AccessWrite,
 		Surfaces:    sessionToolSurfaces,

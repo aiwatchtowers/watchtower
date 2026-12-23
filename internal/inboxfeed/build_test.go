@@ -3,6 +3,8 @@ package inboxfeed
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,50 @@ import (
 	"watchtower/internal/tools"
 	"watchtower/internal/tower/api"
 )
+
+// #2683, D7: an artifact card's automation carries its start form so Run Now
+// can open it. The key is left out for a recipe without a form, for one whose
+// Run Now takes no values (a built-in, a watch recipe: sync trigger) and for
+// a stored value that is not a JSON array.
+func TestCardAutomationCarriesInputs(t *testing.T) {
+	const form = `[{"key":"project","label":"Project","type":"select","options":["OPS","WT"],"required":true}]`
+	seed := []string{
+		`INSERT INTO automations (id, slug, scope, path, name, enabled, origin, inputs_json) VALUES (1, 'deploy', 'personal', '/r/d.md', 'Deploy', 1, 'owner', '` + form + `')`,
+		`INSERT INTO automations (id, slug, scope, path, name, enabled, origin) VALUES (2, 'digest', 'personal', '/r/g.md', 'Digest', 1, 'owner')`,
+		`INSERT INTO automations (id, slug, scope, path, name, enabled, origin, builtin_id, inputs_json) VALUES (3, 'built', 'personal', '/r/b.md', 'Built', 1, 'builtin', 'acme-builtin', '` + form + `')`,
+		`INSERT INTO automations (id, slug, scope, path, name, enabled, origin, trigger_kind, inputs_json) VALUES (4, 'watch', 'personal', '/r/w.md', 'Watch', 1, 'owner', 'sync', '` + form + `')`,
+		`INSERT INTO automations (id, slug, scope, path, name, enabled, origin, inputs_json) VALUES (5, 'odd', 'personal', '/r/o.md', 'Odd', 1, 'owner', '{"key":"project"}')`,
+		`INSERT INTO automations (id, slug, scope, path, name, enabled, origin, inputs_json) VALUES (6, 'bad', 'personal', '/r/x.md', 'Bad', 1, 'owner', 'not json')`,
+	}
+	for id := 1; id <= 6; id++ {
+		seed = append(seed,
+			fmt.Sprintf(`INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (%d, %d, 'manual', 'succeeded')`, id, id),
+			fmt.Sprintf(`INSERT INTO automation_outputs (id, automation_id, run_id, kind, title, body, content_hash) VALUES (%d, %d, %d, 'inbox', 'C%d', 'b', 'h%d')`, id, id, id, id, id))
+	}
+	feed := buildFeed(t, seed, Options{})
+	byAutomation := map[int64]*api.CardAutomation{}
+	for _, c := range feed.Cards {
+		if c.Automation != nil {
+			byAutomation[c.Automation.ID] = c.Automation
+		}
+	}
+	if a := byAutomation[1]; a == nil || string(a.Inputs) != form {
+		t.Errorf("form recipe: automation = %+v, want inputs %s", a, form)
+	}
+	for id := int64(2); id <= 6; id++ {
+		b := byAutomation[id]
+		if b == nil {
+			t.Fatalf("no card of automation %d", id)
+		}
+		raw, err := json.Marshal(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), `"inputs"`) {
+			t.Errorf("automation %d: %s carries inputs", id, raw)
+		}
+	}
+}
 
 // TestInboxFeedCases runs every case of the shared fixture: Build equals its
 // expect (built_at blank). InboxFeedParityTests runs the Swift builders
@@ -40,7 +86,7 @@ func TestInboxFeedCases(t *testing.T) {
 		})
 	}
 	for _, want := range []string{
-		"empty_install", "owner_folders_order_and_counts", "unread_artifact_counts_one",
+		"empty_install", "owner_folders_order_and_counts", "unread_artifact_counts_one", "artifact_automation_start_form",
 		"artifact_rows_waiting_count_per_ref", "markdown_card_has_empty_blocks", "living_card_stamp_updated",
 		"save_automation_proposal_summary", "builtin_upgrade_notice_card",
 		"limit_keeps_approvals_and_waiting_first", "folder_option_narrows",

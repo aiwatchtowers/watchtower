@@ -122,7 +122,8 @@ type Engine struct {
 
 	subMu sync.Mutex
 	subs  map[*Subscription]struct{}
-	// editRowsTicking: the reader of open artifact_edit rows runs (edit_rows.go).
+	// editRowsTicking: the reader of rows other processes write runs
+	// (edit_rows.go, helper_waits.go).
 	editRowsTicking bool
 
 	opsMu sync.RWMutex

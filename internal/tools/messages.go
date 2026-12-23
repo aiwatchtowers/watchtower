@@ -12,9 +12,9 @@ import (
 )
 
 type listMessagesArgs struct {
-	Person  string `json:"person,omitempty" jsonschema:"filter to one person's messages: Slack user id, raw (U…) or namespaced (1:U…; a raw id matches that user in every connected workspace), or a name (username, display or real name, partial match)"`
-	Channel string `json:"channel,omitempty" jsonschema:"filter to one channel: Slack channel id, raw (C…/G…/D…) or namespaced (1:C…; a raw id matches that channel in every connected workspace), or a channel name"`
-	Query   string `json:"query,omitempty" jsonschema:"optional keywords for full-text search of the message body"`
+	Person  string `json:"person,omitempty" jsonschema:"one person: Slack user id, raw (U…, matches every connected workspace) or namespaced (1:U…), or a name (username, display or real name, partial)"`
+	Channel string `json:"channel,omitempty" jsonschema:"one channel: Slack channel id, raw (C…/G…/D…, matches every connected workspace) or namespaced (1:C…), or a name"`
+	Query   string `json:"query,omitempty" jsonschema:"keywords, full-text search of the body"`
 	Limit   int    `json:"limit,omitempty" jsonschema:"max results, 0 = default (30), capped at 200"`
 }
 
@@ -95,9 +95,8 @@ func channelInScope(d *db.DB, ids []string) (*bool, error) {
 func NewListMessages() *Tool {
 	return &Tool{
 		Name: "list_messages",
-		Description: "Search/list raw Slack messages from the local database, filtered by person, " +
-			"channel, and/or keyword. Use this to find what a specific person said (e.g. the open " +
-			"questions they handed over). At least one of person/channel/query is required. Newest first.",
+		Description: "Search raw Slack messages in the local database by person, channel and/or keyword (at least " +
+			"one), newest first — e.g. what a specific person said.",
 		InputSchema: mustSchema[listMessagesArgs]("list_messages"),
 		Access:      AccessRead,
 		CompanyData: true,

@@ -93,11 +93,21 @@ public struct AgentActionCard: View {
     /// The italic reason line under the body: outside the feed and in a row's details always (the row's one-line
     /// headline may cut it); on the feed's card only when the headline could not carry the whole reason (it has more
     /// than one line). Which helper asked is never in the headline, so there its line stands alone. A browser card quotes
-    /// the agent's reason itself (`browserLines`).
+    /// the agent's reason itself (`browserLines`), so it has that line alone too (`browserAskedByLine`).
     static func reasonLine(_ action: ChatAgentAction, presentation: Presentation) -> String? {
-        if action.isBrowserCard { return nil }
+        if action.isBrowserCard { return browserAskedByLine(action) }
         if presentation == .feed, ActionHeadline.reasonIsHeadline(action) { return AskerReason(action.reason).askedByLine }
         return action.reason.isEmpty ? nil : action.reason
+    }
+
+    /// Which helper asked for the browser. Go adds the line to the row's reason and leaves the args the agent's own
+    /// words, on one line (`agentbrowser.CardChat`), so a line already in the args is the agent's text and names nobody.
+    /// The row is compared as Go writes it, untrimmed: `AskerReason.reason` is trimmed by Foundation, which also takes
+    /// characters Go keeps (U+200B).
+    private static func browserAskedByLine(_ action: ChatAgentAction) -> String? {
+        guard let line = AskerReason(action.reason).askedByLine, let reason = BrowserCardProposal(action: action)?.reason,
+              !reason.isEmpty, action.reason == reason + "\n" + line else { return nil }
+        return line
     }
 
     /// The owner's unsent edits on one row: the Slack text and workspace pick, the connector input, a browser
@@ -189,9 +199,9 @@ public struct AgentActionCard: View {
     }
 
     /// How far one body line runs. A payload's raw args can run to 4000 characters: bounded, as the phone's card always
-    /// was, but for a tool approved word for word (`wholeTextTools`).
+    /// was, but for a tool approved as its card shows it (`approvedAsShownTools`).
     static func bodyLineLimit(for action: ChatAgentAction) -> Int? {
-        action.argsStored || ChatAgentAction.wholeTextTools.contains(action.tool) ? nil : payloadLineLimit
+        action.argsStored || ChatAgentAction.approvedAsShownTools.contains(action.tool) ? nil : payloadLineLimit
     }
 
     static let payloadLineLimit = 12

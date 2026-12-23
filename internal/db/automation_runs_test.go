@@ -197,6 +197,45 @@ func TestRun_ReplyIsNeverCoalesced(t *testing.T) {
 	}
 }
 
+func inputJSON(s string) *string { return &s }
+
+// A run with start-form input is never coalesced (D5): each one queues its
+// own row, and a run without input coalesces only onto another run without
+// input.
+func TestRun_InputIsNeverCoalesced(t *testing.T) {
+	d := openTestDB(t)
+	a := seedRunAutomation(t, d, "form", 1)
+	first, c1 := mustEnqueueAutomationRun(t, d, EnqueueRequest{AutomationID: a, Trigger: TriggerManual, InputJSON: inputJSON(`{"a":1}`)})
+	second, c2 := mustEnqueueAutomationRun(t, d, EnqueueRequest{AutomationID: a, Trigger: TriggerManual, InputJSON: inputJSON(`{"a":2}`)})
+	if c1 || c2 || first == second {
+		t.Fatalf("input runs = (%d, %v), (%d, %v); want two new rows", first, c1, second, c2)
+	}
+	third, c3 := mustEnqueueAutomationRun(t, d, EnqueueRequest{AutomationID: a, Trigger: TriggerManual})
+	if c3 || third == first || third == second {
+		t.Fatalf("run without input = (%d, %v); want a new row, not one of the input runs", third, c3)
+	}
+	fourth, c4 := mustEnqueueAutomationRun(t, d, EnqueueRequest{AutomationID: a, Trigger: TriggerManual})
+	wantCoalesced(t, "second run without input", fourth, c4, third)
+	for _, id := range []int64{first, second, third} {
+		wantAutomationRun(t, d, id, RunQueued, "")
+	}
+	wantRowCount(t, d, "automation_runs", 3)
+}
+
+func TestRun_InputJSONRoundTrip(t *testing.T) {
+	d := openTestDB(t)
+	a := seedRunAutomation(t, d, "form", 1)
+	const raw = `{"customer":"acme","notes":"line one\nline two"}`
+	withInput, _ := mustEnqueueAutomationRun(t, d, EnqueueRequest{AutomationID: a, Trigger: TriggerManual, InputJSON: inputJSON(raw)})
+	if got := mustGetAutomationRun(t, d, withInput).InputJSON; got == nil || *got != raw {
+		t.Errorf("InputJSON = %v; want %q", got, raw)
+	}
+	without, _ := mustEnqueueAutomationRun(t, d, EnqueueRequest{AutomationID: a, Trigger: TriggerButton})
+	if got := mustGetAutomationRun(t, d, without).InputJSON; got != nil {
+		t.Errorf("InputJSON of a run without input = %q; want nil", *got)
+	}
+}
+
 func TestRun_CommitStoresLinkAndActions(t *testing.T) {
 	d := openTestDB(t)
 	a, run := seedRunningAutomationRun(t, d)

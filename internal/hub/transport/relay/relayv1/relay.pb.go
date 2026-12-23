@@ -118,6 +118,9 @@ const (
 	// A hub in no slot: it may only log in, subscribe, read its account state and use its pairing slot.
 	// From add_slot / promote_pairing: the hub has no unexpired vouch from this phone.
 	ErrorCode_ERROR_CODE_HUB_NOT_VOUCHED ErrorCode = 22
+	// To a phone: its account is deleted (by delete_account, whose answer it may never have received).
+	// Besides Ok to delete_account, the only answer that means so.
+	ErrorCode_ERROR_CODE_ACCOUNT_DELETED ErrorCode = 23
 )
 
 // Enum value maps for ErrorCode.
@@ -146,6 +149,7 @@ var (
 		20: "ERROR_CODE_ATTESTATION_REQUIRED",
 		21: "ERROR_CODE_ATTESTATION_FAILED",
 		22: "ERROR_CODE_HUB_NOT_VOUCHED",
+		23: "ERROR_CODE_ACCOUNT_DELETED",
 	}
 	ErrorCode_value = map[string]int32{
 		"ERROR_CODE_UNSPECIFIED":            0,
@@ -171,6 +175,7 @@ var (
 		"ERROR_CODE_ATTESTATION_REQUIRED":   20,
 		"ERROR_CODE_ATTESTATION_FAILED":     21,
 		"ERROR_CODE_HUB_NOT_VOUCHED":        22,
+		"ERROR_CODE_ACCOUNT_DELETED":        23,
 	}
 )
 
@@ -738,6 +743,7 @@ type Request struct {
 	//	*Request_RemovePeerReader
 	//	*Request_DeletePeerZone
 	//	*Request_DeleteByTag
+	//	*Request_DeleteAccount
 	Op            isRequest_Op `protobuf_oneof:"op"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1048,6 +1054,15 @@ func (x *Request) GetDeleteByTag() *DeleteByTag {
 	return nil
 }
 
+func (x *Request) GetDeleteAccount() *DeleteAccount {
+	if x != nil {
+		if x, ok := x.Op.(*Request_DeleteAccount); ok {
+			return x.DeleteAccount
+		}
+	}
+	return nil
+}
+
 type isRequest_Op interface {
 	isRequest_Op()
 }
@@ -1169,6 +1184,10 @@ type Request_DeleteByTag struct {
 	DeleteByTag *DeleteByTag `protobuf:"bytes,30,opt,name=delete_by_tag,json=deleteByTag,proto3,oneof"`
 }
 
+type Request_DeleteAccount struct {
+	DeleteAccount *DeleteAccount `protobuf:"bytes,31,opt,name=delete_account,json=deleteAccount,proto3,oneof"`
+}
+
 func (*Request_Register) isRequest_Op() {}
 
 func (*Request_Challenge) isRequest_Op() {}
@@ -1226,6 +1245,8 @@ func (*Request_RemovePeerReader) isRequest_Op() {}
 func (*Request_DeletePeerZone) isRequest_Op() {}
 
 func (*Request_DeleteByTag) isRequest_Op() {}
+
+func (*Request_DeleteAccount) isRequest_Op() {}
 
 type Response struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -4121,6 +4142,45 @@ func (x *SlotHolder) GetPushFailureAt() int64 {
 	return 0
 }
 
+// delete_account (phone only): deletes the session phone's account. Ok once the deletion is
+// committed; a repeat is Ok or ACCOUNT_DELETED, never a second deletion. FORBIDDEN (a Mac, a hub or
+// the probe account): nothing was deleted. See "Deleting an account" in proto/README.md.
+type DeleteAccount struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteAccount) Reset() {
+	*x = DeleteAccount{}
+	mi := &file_relay_v1_relay_proto_msgTypes[51]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteAccount) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteAccount) ProtoMessage() {}
+
+func (x *DeleteAccount) ProtoReflect() protoreflect.Message {
+	mi := &file_relay_v1_relay_proto_msgTypes[51]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteAccount.ProtoReflect.Descriptor instead.
+func (*DeleteAccount) Descriptor() ([]byte, []int) {
+	return file_relay_v1_relay_proto_rawDescGZIP(), []int{51}
+}
+
 // create_peer_zone (hub): creates the zone with the caller as its creator and first host member.
 // Idempotent for the creator; FORBIDDEN when another hub created it or it was deleted.
 type CreatePeerZone struct {
@@ -4132,7 +4192,7 @@ type CreatePeerZone struct {
 
 func (x *CreatePeerZone) Reset() {
 	*x = CreatePeerZone{}
-	mi := &file_relay_v1_relay_proto_msgTypes[51]
+	mi := &file_relay_v1_relay_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4144,7 +4204,7 @@ func (x *CreatePeerZone) String() string {
 func (*CreatePeerZone) ProtoMessage() {}
 
 func (x *CreatePeerZone) ProtoReflect() protoreflect.Message {
-	mi := &file_relay_v1_relay_proto_msgTypes[51]
+	mi := &file_relay_v1_relay_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4157,7 +4217,7 @@ func (x *CreatePeerZone) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreatePeerZone.ProtoReflect.Descriptor instead.
 func (*CreatePeerZone) Descriptor() ([]byte, []int) {
-	return file_relay_v1_relay_proto_rawDescGZIP(), []int{51}
+	return file_relay_v1_relay_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *CreatePeerZone) GetZone() string {
@@ -4177,7 +4237,7 @@ type InvitePeerHost struct {
 
 func (x *InvitePeerHost) Reset() {
 	*x = InvitePeerHost{}
-	mi := &file_relay_v1_relay_proto_msgTypes[52]
+	mi := &file_relay_v1_relay_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4189,7 +4249,7 @@ func (x *InvitePeerHost) String() string {
 func (*InvitePeerHost) ProtoMessage() {}
 
 func (x *InvitePeerHost) ProtoReflect() protoreflect.Message {
-	mi := &file_relay_v1_relay_proto_msgTypes[52]
+	mi := &file_relay_v1_relay_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4202,7 +4262,7 @@ func (x *InvitePeerHost) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InvitePeerHost.ProtoReflect.Descriptor instead.
 func (*InvitePeerHost) Descriptor() ([]byte, []int) {
-	return file_relay_v1_relay_proto_rawDescGZIP(), []int{52}
+	return file_relay_v1_relay_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *InvitePeerHost) GetZone() string {
@@ -4222,7 +4282,7 @@ type PeerInvite struct {
 
 func (x *PeerInvite) Reset() {
 	*x = PeerInvite{}
-	mi := &file_relay_v1_relay_proto_msgTypes[53]
+	mi := &file_relay_v1_relay_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4234,7 +4294,7 @@ func (x *PeerInvite) String() string {
 func (*PeerInvite) ProtoMessage() {}
 
 func (x *PeerInvite) ProtoReflect() protoreflect.Message {
-	mi := &file_relay_v1_relay_proto_msgTypes[53]
+	mi := &file_relay_v1_relay_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4247,7 +4307,7 @@ func (x *PeerInvite) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PeerInvite.ProtoReflect.Descriptor instead.
 func (*PeerInvite) Descriptor() ([]byte, []int) {
-	return file_relay_v1_relay_proto_rawDescGZIP(), []int{53}
+	return file_relay_v1_relay_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *PeerInvite) GetToken() string {
@@ -4276,7 +4336,7 @@ type JoinPeerZone struct {
 
 func (x *JoinPeerZone) Reset() {
 	*x = JoinPeerZone{}
-	mi := &file_relay_v1_relay_proto_msgTypes[54]
+	mi := &file_relay_v1_relay_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4288,7 +4348,7 @@ func (x *JoinPeerZone) String() string {
 func (*JoinPeerZone) ProtoMessage() {}
 
 func (x *JoinPeerZone) ProtoReflect() protoreflect.Message {
-	mi := &file_relay_v1_relay_proto_msgTypes[54]
+	mi := &file_relay_v1_relay_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4301,7 +4361,7 @@ func (x *JoinPeerZone) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JoinPeerZone.ProtoReflect.Descriptor instead.
 func (*JoinPeerZone) Descriptor() ([]byte, []int) {
-	return file_relay_v1_relay_proto_rawDescGZIP(), []int{54}
+	return file_relay_v1_relay_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *JoinPeerZone) GetZone() string {
@@ -4330,7 +4390,7 @@ type RemovePeerHost struct {
 
 func (x *RemovePeerHost) Reset() {
 	*x = RemovePeerHost{}
-	mi := &file_relay_v1_relay_proto_msgTypes[55]
+	mi := &file_relay_v1_relay_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4342,7 +4402,7 @@ func (x *RemovePeerHost) String() string {
 func (*RemovePeerHost) ProtoMessage() {}
 
 func (x *RemovePeerHost) ProtoReflect() protoreflect.Message {
-	mi := &file_relay_v1_relay_proto_msgTypes[55]
+	mi := &file_relay_v1_relay_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4355,7 +4415,7 @@ func (x *RemovePeerHost) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemovePeerHost.ProtoReflect.Descriptor instead.
 func (*RemovePeerHost) Descriptor() ([]byte, []int) {
-	return file_relay_v1_relay_proto_rawDescGZIP(), []int{55}
+	return file_relay_v1_relay_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *RemovePeerHost) GetZone() string {
@@ -4384,7 +4444,7 @@ type DemotePeerHost struct {
 
 func (x *DemotePeerHost) Reset() {
 	*x = DemotePeerHost{}
-	mi := &file_relay_v1_relay_proto_msgTypes[56]
+	mi := &file_relay_v1_relay_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4396,7 +4456,7 @@ func (x *DemotePeerHost) String() string {
 func (*DemotePeerHost) ProtoMessage() {}
 
 func (x *DemotePeerHost) ProtoReflect() protoreflect.Message {
-	mi := &file_relay_v1_relay_proto_msgTypes[56]
+	mi := &file_relay_v1_relay_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4409,7 +4469,7 @@ func (x *DemotePeerHost) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DemotePeerHost.ProtoReflect.Descriptor instead.
 func (*DemotePeerHost) Descriptor() ([]byte, []int) {
-	return file_relay_v1_relay_proto_rawDescGZIP(), []int{56}
+	return file_relay_v1_relay_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *DemotePeerHost) GetZone() string {
@@ -4437,7 +4497,7 @@ type AddPeerReader struct {
 
 func (x *AddPeerReader) Reset() {
 	*x = AddPeerReader{}
-	mi := &file_relay_v1_relay_proto_msgTypes[57]
+	mi := &file_relay_v1_relay_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4449,7 +4509,7 @@ func (x *AddPeerReader) String() string {
 func (*AddPeerReader) ProtoMessage() {}
 
 func (x *AddPeerReader) ProtoReflect() protoreflect.Message {
-	mi := &file_relay_v1_relay_proto_msgTypes[57]
+	mi := &file_relay_v1_relay_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4462,7 +4522,7 @@ func (x *AddPeerReader) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddPeerReader.ProtoReflect.Descriptor instead.
 func (*AddPeerReader) Descriptor() ([]byte, []int) {
-	return file_relay_v1_relay_proto_rawDescGZIP(), []int{57}
+	return file_relay_v1_relay_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *AddPeerReader) GetZone() string {
@@ -4491,7 +4551,7 @@ type RemovePeerReader struct {
 
 func (x *RemovePeerReader) Reset() {
 	*x = RemovePeerReader{}
-	mi := &file_relay_v1_relay_proto_msgTypes[58]
+	mi := &file_relay_v1_relay_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4503,7 +4563,7 @@ func (x *RemovePeerReader) String() string {
 func (*RemovePeerReader) ProtoMessage() {}
 
 func (x *RemovePeerReader) ProtoReflect() protoreflect.Message {
-	mi := &file_relay_v1_relay_proto_msgTypes[58]
+	mi := &file_relay_v1_relay_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4516,7 +4576,7 @@ func (x *RemovePeerReader) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemovePeerReader.ProtoReflect.Descriptor instead.
 func (*RemovePeerReader) Descriptor() ([]byte, []int) {
-	return file_relay_v1_relay_proto_rawDescGZIP(), []int{58}
+	return file_relay_v1_relay_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *RemovePeerReader) GetZone() string {
@@ -4544,7 +4604,7 @@ type DeletePeerZone struct {
 
 func (x *DeletePeerZone) Reset() {
 	*x = DeletePeerZone{}
-	mi := &file_relay_v1_relay_proto_msgTypes[59]
+	mi := &file_relay_v1_relay_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4556,7 +4616,7 @@ func (x *DeletePeerZone) String() string {
 func (*DeletePeerZone) ProtoMessage() {}
 
 func (x *DeletePeerZone) ProtoReflect() protoreflect.Message {
-	mi := &file_relay_v1_relay_proto_msgTypes[59]
+	mi := &file_relay_v1_relay_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4569,7 +4629,7 @@ func (x *DeletePeerZone) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeletePeerZone.ProtoReflect.Descriptor instead.
 func (*DeletePeerZone) Descriptor() ([]byte, []int) {
-	return file_relay_v1_relay_proto_rawDescGZIP(), []int{59}
+	return file_relay_v1_relay_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *DeletePeerZone) GetZone() string {
@@ -4596,7 +4656,7 @@ type DeleteByTag struct {
 
 func (x *DeleteByTag) Reset() {
 	*x = DeleteByTag{}
-	mi := &file_relay_v1_relay_proto_msgTypes[60]
+	mi := &file_relay_v1_relay_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4608,7 +4668,7 @@ func (x *DeleteByTag) String() string {
 func (*DeleteByTag) ProtoMessage() {}
 
 func (x *DeleteByTag) ProtoReflect() protoreflect.Message {
-	mi := &file_relay_v1_relay_proto_msgTypes[60]
+	mi := &file_relay_v1_relay_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4621,7 +4681,7 @@ func (x *DeleteByTag) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteByTag.ProtoReflect.Descriptor instead.
 func (*DeleteByTag) Descriptor() ([]byte, []int) {
-	return file_relay_v1_relay_proto_rawDescGZIP(), []int{60}
+	return file_relay_v1_relay_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *DeleteByTag) GetZone() string {
@@ -4648,7 +4708,7 @@ type DeleteByTagResult struct {
 
 func (x *DeleteByTagResult) Reset() {
 	*x = DeleteByTagResult{}
-	mi := &file_relay_v1_relay_proto_msgTypes[61]
+	mi := &file_relay_v1_relay_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4660,7 +4720,7 @@ func (x *DeleteByTagResult) String() string {
 func (*DeleteByTagResult) ProtoMessage() {}
 
 func (x *DeleteByTagResult) ProtoReflect() protoreflect.Message {
-	mi := &file_relay_v1_relay_proto_msgTypes[61]
+	mi := &file_relay_v1_relay_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4673,7 +4733,7 @@ func (x *DeleteByTagResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteByTagResult.ProtoReflect.Descriptor instead.
 func (*DeleteByTagResult) Descriptor() ([]byte, []int) {
-	return file_relay_v1_relay_proto_rawDescGZIP(), []int{61}
+	return file_relay_v1_relay_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *DeleteByTagResult) GetRemoved() uint32 {
@@ -4703,7 +4763,7 @@ const file_relay_v1_relay_proto_rawDesc = "" +
 	"\aHelloOk\x12#\n" +
 	"\rconnection_id\x18\x01 \x01(\tR\fconnectionId\x12\"\n" +
 	"\fcapabilities\x18\x02 \x03(\tR\fcapabilities\"\v\n" +
-	"\tGoingAway\"\x91\x0e\n" +
+	"\tGoingAway\"\xd3\x0e\n" +
 	"\aRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x126\n" +
 	"\bregister\x18\x02 \x01(\v2\x18.relay.v1.RegisterDeviceH\x00R\bregister\x126\n" +
@@ -4737,7 +4797,8 @@ const file_relay_v1_relay_proto_rawDesc = "" +
 	"\x0fadd_peer_reader\x18\x1b \x01(\v2\x17.relay.v1.AddPeerReaderH\x00R\raddPeerReader\x12J\n" +
 	"\x12remove_peer_reader\x18\x1c \x01(\v2\x1a.relay.v1.RemovePeerReaderH\x00R\x10removePeerReader\x12D\n" +
 	"\x10delete_peer_zone\x18\x1d \x01(\v2\x18.relay.v1.DeletePeerZoneH\x00R\x0edeletePeerZone\x12;\n" +
-	"\rdelete_by_tag\x18\x1e \x01(\v2\x15.relay.v1.DeleteByTagH\x00R\vdeleteByTagB\x04\n" +
+	"\rdelete_by_tag\x18\x1e \x01(\v2\x15.relay.v1.DeleteByTagH\x00R\vdeleteByTag\x12@\n" +
+	"\x0edelete_account\x18\x1f \x01(\v2\x17.relay.v1.DeleteAccountH\x00R\rdeleteAccountB\x04\n" +
 	"\x02op\"\xd9\x06\n" +
 	"\bResponse\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x1e\n" +
@@ -4931,7 +4992,8 @@ const file_relay_v1_relay_proto_rawDesc = "" +
 	"\x0fphone_device_id\x18\x01 \x01(\tR\rphoneDeviceId\x12\x16\n" +
 	"\x06paying\x18\x02 \x01(\bR\x06paying\x12!\n" +
 	"\fpush_failure\x18\x03 \x01(\tR\vpushFailure\x12&\n" +
-	"\x0fpush_failure_at\x18\x04 \x01(\x03R\rpushFailureAt\"$\n" +
+	"\x0fpush_failure_at\x18\x04 \x01(\x03R\rpushFailureAt\"\x0f\n" +
+	"\rDeleteAccount\"$\n" +
 	"\x0eCreatePeerZone\x12\x12\n" +
 	"\x04zone\x18\x01 \x01(\tR\x04zone\"$\n" +
 	"\x0eInvitePeerHost\x12\x12\n" +
@@ -4970,7 +5032,7 @@ const file_relay_v1_relay_proto_rawDesc = "" +
 	"\x1bCONTROL_KIND_PAIRING_OPENED\x10\x04\x12 \n" +
 	"\x1cCONTROL_KIND_SESSION_EXPIRED\x10\x05\x12\x1b\n" +
 	"\x17CONTROL_KIND_SLOT_ADDED\x10\x06\x12$\n" +
-	" CONTROL_KIND_PUSH_HEALTH_CHANGED\x10\a*\xf8\x05\n" +
+	" CONTROL_KIND_PUSH_HEALTH_CHANGED\x10\a*\x98\x06\n" +
 	"\tErrorCode\x12\x1a\n" +
 	"\x16ERROR_CODE_UNSPECIFIED\x10\x00\x12\"\n" +
 	"\x1eERROR_CODE_UNSUPPORTED_VERSION\x10\x01\x12\x1e\n" +
@@ -4995,7 +5057,8 @@ const file_relay_v1_relay_proto_rawDesc = "" +
 	"\x16ERROR_CODE_UNAVAILABLE\x10\x13\x12#\n" +
 	"\x1fERROR_CODE_ATTESTATION_REQUIRED\x10\x14\x12!\n" +
 	"\x1dERROR_CODE_ATTESTATION_FAILED\x10\x15\x12\x1e\n" +
-	"\x1aERROR_CODE_HUB_NOT_VOUCHED\x10\x16*j\n" +
+	"\x1aERROR_CODE_HUB_NOT_VOUCHED\x10\x16\x12\x1e\n" +
+	"\x1aERROR_CODE_ACCOUNT_DELETED\x10\x17*j\n" +
 	"\n" +
 	"DeviceKind\x12\x1b\n" +
 	"\x17DEVICE_KIND_UNSPECIFIED\x10\x00\x12\x15\n" +
@@ -5031,7 +5094,7 @@ func file_relay_v1_relay_proto_rawDescGZIP() []byte {
 }
 
 var file_relay_v1_relay_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
-var file_relay_v1_relay_proto_msgTypes = make([]protoimpl.MessageInfo, 63)
+var file_relay_v1_relay_proto_msgTypes = make([]protoimpl.MessageInfo, 64)
 var file_relay_v1_relay_proto_goTypes = []any{
 	(ControlKind)(0),           // 0: relay.v1.ControlKind
 	(ErrorCode)(0),             // 1: relay.v1.ErrorCode
@@ -5090,18 +5153,19 @@ var file_relay_v1_relay_proto_goTypes = []any{
 	(*GetAccountState)(nil),    // 54: relay.v1.GetAccountState
 	(*AccountState)(nil),       // 55: relay.v1.AccountState
 	(*SlotHolder)(nil),         // 56: relay.v1.SlotHolder
-	(*CreatePeerZone)(nil),     // 57: relay.v1.CreatePeerZone
-	(*InvitePeerHost)(nil),     // 58: relay.v1.InvitePeerHost
-	(*PeerInvite)(nil),         // 59: relay.v1.PeerInvite
-	(*JoinPeerZone)(nil),       // 60: relay.v1.JoinPeerZone
-	(*RemovePeerHost)(nil),     // 61: relay.v1.RemovePeerHost
-	(*DemotePeerHost)(nil),     // 62: relay.v1.DemotePeerHost
-	(*AddPeerReader)(nil),      // 63: relay.v1.AddPeerReader
-	(*RemovePeerReader)(nil),   // 64: relay.v1.RemovePeerReader
-	(*DeletePeerZone)(nil),     // 65: relay.v1.DeletePeerZone
-	(*DeleteByTag)(nil),        // 66: relay.v1.DeleteByTag
-	(*DeleteByTagResult)(nil),  // 67: relay.v1.DeleteByTagResult
-	nil,                        // 68: relay.v1.Upload.HeadersEntry
+	(*DeleteAccount)(nil),      // 57: relay.v1.DeleteAccount
+	(*CreatePeerZone)(nil),     // 58: relay.v1.CreatePeerZone
+	(*InvitePeerHost)(nil),     // 59: relay.v1.InvitePeerHost
+	(*PeerInvite)(nil),         // 60: relay.v1.PeerInvite
+	(*JoinPeerZone)(nil),       // 61: relay.v1.JoinPeerZone
+	(*RemovePeerHost)(nil),     // 62: relay.v1.RemovePeerHost
+	(*DemotePeerHost)(nil),     // 63: relay.v1.DemotePeerHost
+	(*AddPeerReader)(nil),      // 64: relay.v1.AddPeerReader
+	(*RemovePeerReader)(nil),   // 65: relay.v1.RemovePeerReader
+	(*DeletePeerZone)(nil),     // 66: relay.v1.DeletePeerZone
+	(*DeleteByTag)(nil),        // 67: relay.v1.DeleteByTag
+	(*DeleteByTagResult)(nil),  // 68: relay.v1.DeleteByTagResult
+	nil,                        // 69: relay.v1.Upload.HeadersEntry
 }
 var file_relay_v1_relay_proto_depIdxs = []int32{
 	7,  // 0: relay.v1.Frame.hello:type_name -> relay.v1.Hello
@@ -5130,62 +5194,63 @@ var file_relay_v1_relay_proto_depIdxs = []int32{
 	52, // 23: relay.v1.Request.submit_transaction:type_name -> relay.v1.SubmitTransaction
 	54, // 24: relay.v1.Request.get_account_state:type_name -> relay.v1.GetAccountState
 	33, // 25: relay.v1.Request.vouch_hub:type_name -> relay.v1.VouchHub
-	57, // 26: relay.v1.Request.create_peer_zone:type_name -> relay.v1.CreatePeerZone
-	58, // 27: relay.v1.Request.invite_peer_host:type_name -> relay.v1.InvitePeerHost
-	60, // 28: relay.v1.Request.join_peer_zone:type_name -> relay.v1.JoinPeerZone
-	61, // 29: relay.v1.Request.remove_peer_host:type_name -> relay.v1.RemovePeerHost
-	62, // 30: relay.v1.Request.demote_peer_host:type_name -> relay.v1.DemotePeerHost
-	63, // 31: relay.v1.Request.add_peer_reader:type_name -> relay.v1.AddPeerReader
-	64, // 32: relay.v1.Request.remove_peer_reader:type_name -> relay.v1.RemovePeerReader
-	65, // 33: relay.v1.Request.delete_peer_zone:type_name -> relay.v1.DeletePeerZone
-	66, // 34: relay.v1.Request.delete_by_tag:type_name -> relay.v1.DeleteByTag
-	12, // 35: relay.v1.Response.ok:type_name -> relay.v1.Ok
-	32, // 36: relay.v1.Response.registered:type_name -> relay.v1.DeviceRegistered
-	35, // 37: relay.v1.Response.challenge:type_name -> relay.v1.Challenge
-	37, // 38: relay.v1.Response.session:type_name -> relay.v1.Session
-	16, // 39: relay.v1.Response.save:type_name -> relay.v1.SaveResult
-	23, // 40: relay.v1.Response.changes:type_name -> relay.v1.ChangesResult
-	42, // 41: relay.v1.Response.pairing_slot:type_name -> relay.v1.PairingSlot
-	47, // 42: relay.v1.Response.upload:type_name -> relay.v1.Upload
-	49, // 43: relay.v1.Response.download:type_name -> relay.v1.Download
-	53, // 44: relay.v1.Response.entitlement:type_name -> relay.v1.EntitlementState
-	27, // 45: relay.v1.Response.error:type_name -> relay.v1.Error
-	20, // 46: relay.v1.Response.delete:type_name -> relay.v1.DeleteResult
-	55, // 47: relay.v1.Response.account_state:type_name -> relay.v1.AccountState
-	59, // 48: relay.v1.Response.peer_invite:type_name -> relay.v1.PeerInvite
-	67, // 49: relay.v1.Response.delete_by_tag:type_name -> relay.v1.DeleteByTagResult
-	15, // 50: relay.v1.Save.items:type_name -> relay.v1.SaveItem
-	13, // 51: relay.v1.SaveItem.record:type_name -> relay.v1.Record
-	13, // 52: relay.v1.SaveResult.saved:type_name -> relay.v1.Record
-	17, // 53: relay.v1.SaveResult.conflicts:type_name -> relay.v1.SaveConflict
-	13, // 54: relay.v1.SaveConflict.current:type_name -> relay.v1.Record
-	19, // 55: relay.v1.Delete.items:type_name -> relay.v1.DeleteItem
-	21, // 56: relay.v1.DeleteResult.conflicts:type_name -> relay.v1.DeleteConflict
-	13, // 57: relay.v1.DeleteConflict.current:type_name -> relay.v1.Record
-	13, // 58: relay.v1.ChangesResult.changed:type_name -> relay.v1.Record
-	25, // 59: relay.v1.Event.zone_changed:type_name -> relay.v1.ZoneChanged
-	26, // 60: relay.v1.Event.control:type_name -> relay.v1.Control
-	13, // 61: relay.v1.ZoneChanged.record:type_name -> relay.v1.Record
-	13, // 62: relay.v1.ZoneChanged.records:type_name -> relay.v1.Record
-	0,  // 63: relay.v1.Control.kind:type_name -> relay.v1.ControlKind
-	1,  // 64: relay.v1.Error.code:type_name -> relay.v1.ErrorCode
-	29, // 65: relay.v1.Attestation.app_attest:type_name -> relay.v1.AppAttest
-	30, // 66: relay.v1.Attestation.app_attest_assertion:type_name -> relay.v1.AppAttestAssertion
-	2,  // 67: relay.v1.RegisterDevice.device_kind:type_name -> relay.v1.DeviceKind
-	28, // 68: relay.v1.RegisterDevice.attestation:type_name -> relay.v1.Attestation
-	28, // 69: relay.v1.VouchHub.attestation:type_name -> relay.v1.Attestation
-	3,  // 70: relay.v1.GetChallenge.purpose:type_name -> relay.v1.ChallengePurpose
-	28, // 71: relay.v1.Login.attestation:type_name -> relay.v1.Attestation
-	68, // 72: relay.v1.Upload.headers:type_name -> relay.v1.Upload.HeadersEntry
-	4,  // 73: relay.v1.RegisterPushToken.env:type_name -> relay.v1.PushEnv
-	5,  // 74: relay.v1.EntitlementState.state:type_name -> relay.v1.EntitlementKind
-	53, // 75: relay.v1.AccountState.entitlement:type_name -> relay.v1.EntitlementState
-	56, // 76: relay.v1.AccountState.phones:type_name -> relay.v1.SlotHolder
-	77, // [77:77] is the sub-list for method output_type
-	77, // [77:77] is the sub-list for method input_type
-	77, // [77:77] is the sub-list for extension type_name
-	77, // [77:77] is the sub-list for extension extendee
-	0,  // [0:77] is the sub-list for field type_name
+	58, // 26: relay.v1.Request.create_peer_zone:type_name -> relay.v1.CreatePeerZone
+	59, // 27: relay.v1.Request.invite_peer_host:type_name -> relay.v1.InvitePeerHost
+	61, // 28: relay.v1.Request.join_peer_zone:type_name -> relay.v1.JoinPeerZone
+	62, // 29: relay.v1.Request.remove_peer_host:type_name -> relay.v1.RemovePeerHost
+	63, // 30: relay.v1.Request.demote_peer_host:type_name -> relay.v1.DemotePeerHost
+	64, // 31: relay.v1.Request.add_peer_reader:type_name -> relay.v1.AddPeerReader
+	65, // 32: relay.v1.Request.remove_peer_reader:type_name -> relay.v1.RemovePeerReader
+	66, // 33: relay.v1.Request.delete_peer_zone:type_name -> relay.v1.DeletePeerZone
+	67, // 34: relay.v1.Request.delete_by_tag:type_name -> relay.v1.DeleteByTag
+	57, // 35: relay.v1.Request.delete_account:type_name -> relay.v1.DeleteAccount
+	12, // 36: relay.v1.Response.ok:type_name -> relay.v1.Ok
+	32, // 37: relay.v1.Response.registered:type_name -> relay.v1.DeviceRegistered
+	35, // 38: relay.v1.Response.challenge:type_name -> relay.v1.Challenge
+	37, // 39: relay.v1.Response.session:type_name -> relay.v1.Session
+	16, // 40: relay.v1.Response.save:type_name -> relay.v1.SaveResult
+	23, // 41: relay.v1.Response.changes:type_name -> relay.v1.ChangesResult
+	42, // 42: relay.v1.Response.pairing_slot:type_name -> relay.v1.PairingSlot
+	47, // 43: relay.v1.Response.upload:type_name -> relay.v1.Upload
+	49, // 44: relay.v1.Response.download:type_name -> relay.v1.Download
+	53, // 45: relay.v1.Response.entitlement:type_name -> relay.v1.EntitlementState
+	27, // 46: relay.v1.Response.error:type_name -> relay.v1.Error
+	20, // 47: relay.v1.Response.delete:type_name -> relay.v1.DeleteResult
+	55, // 48: relay.v1.Response.account_state:type_name -> relay.v1.AccountState
+	60, // 49: relay.v1.Response.peer_invite:type_name -> relay.v1.PeerInvite
+	68, // 50: relay.v1.Response.delete_by_tag:type_name -> relay.v1.DeleteByTagResult
+	15, // 51: relay.v1.Save.items:type_name -> relay.v1.SaveItem
+	13, // 52: relay.v1.SaveItem.record:type_name -> relay.v1.Record
+	13, // 53: relay.v1.SaveResult.saved:type_name -> relay.v1.Record
+	17, // 54: relay.v1.SaveResult.conflicts:type_name -> relay.v1.SaveConflict
+	13, // 55: relay.v1.SaveConflict.current:type_name -> relay.v1.Record
+	19, // 56: relay.v1.Delete.items:type_name -> relay.v1.DeleteItem
+	21, // 57: relay.v1.DeleteResult.conflicts:type_name -> relay.v1.DeleteConflict
+	13, // 58: relay.v1.DeleteConflict.current:type_name -> relay.v1.Record
+	13, // 59: relay.v1.ChangesResult.changed:type_name -> relay.v1.Record
+	25, // 60: relay.v1.Event.zone_changed:type_name -> relay.v1.ZoneChanged
+	26, // 61: relay.v1.Event.control:type_name -> relay.v1.Control
+	13, // 62: relay.v1.ZoneChanged.record:type_name -> relay.v1.Record
+	13, // 63: relay.v1.ZoneChanged.records:type_name -> relay.v1.Record
+	0,  // 64: relay.v1.Control.kind:type_name -> relay.v1.ControlKind
+	1,  // 65: relay.v1.Error.code:type_name -> relay.v1.ErrorCode
+	29, // 66: relay.v1.Attestation.app_attest:type_name -> relay.v1.AppAttest
+	30, // 67: relay.v1.Attestation.app_attest_assertion:type_name -> relay.v1.AppAttestAssertion
+	2,  // 68: relay.v1.RegisterDevice.device_kind:type_name -> relay.v1.DeviceKind
+	28, // 69: relay.v1.RegisterDevice.attestation:type_name -> relay.v1.Attestation
+	28, // 70: relay.v1.VouchHub.attestation:type_name -> relay.v1.Attestation
+	3,  // 71: relay.v1.GetChallenge.purpose:type_name -> relay.v1.ChallengePurpose
+	28, // 72: relay.v1.Login.attestation:type_name -> relay.v1.Attestation
+	69, // 73: relay.v1.Upload.headers:type_name -> relay.v1.Upload.HeadersEntry
+	4,  // 74: relay.v1.RegisterPushToken.env:type_name -> relay.v1.PushEnv
+	5,  // 75: relay.v1.EntitlementState.state:type_name -> relay.v1.EntitlementKind
+	53, // 76: relay.v1.AccountState.entitlement:type_name -> relay.v1.EntitlementState
+	56, // 77: relay.v1.AccountState.phones:type_name -> relay.v1.SlotHolder
+	78, // [78:78] is the sub-list for method output_type
+	78, // [78:78] is the sub-list for method input_type
+	78, // [78:78] is the sub-list for extension type_name
+	78, // [78:78] is the sub-list for extension extendee
+	0,  // [0:78] is the sub-list for field type_name
 }
 
 func init() { file_relay_v1_relay_proto_init() }
@@ -5231,6 +5296,7 @@ func file_relay_v1_relay_proto_init() {
 		(*Request_RemovePeerReader)(nil),
 		(*Request_DeletePeerZone)(nil),
 		(*Request_DeleteByTag)(nil),
+		(*Request_DeleteAccount)(nil),
 	}
 	file_relay_v1_relay_proto_msgTypes[5].OneofWrappers = []any{
 		(*Response_Ok)(nil),
@@ -5272,7 +5338,7 @@ func file_relay_v1_relay_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_relay_v1_relay_proto_rawDesc), len(file_relay_v1_relay_proto_rawDesc)),
 			NumEnums:      6,
-			NumMessages:   63,
+			NumMessages:   64,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -8,6 +8,7 @@ import WatchtowerRelayProto
 /// time from a `ManualRelayClock`, so TTLs run when the test advances it.
 /// "Vouched hubs" follows relay@bcca870 (`vouch_hub`, the pending vouch, `HUB_NOT_VOUCHED`
 /// and the hub gate; `FakeHostedRelay+Accounts.swift`).
+/// "Deleting an account" follows the README of `delete_account` (`FakeHostedRelay+Accounts.swift`).
 /// Zone events follow relay@771a99e (`ZoneChanged.records`, the frame budget, `HelloOk.capabilities`;
 /// `FakeHostedRelay+Network.swift`).
 ///
@@ -18,7 +19,8 @@ import WatchtowerRelayProto
 /// README's rules over `fakeJWS` payloads; with `billingConfigured = false` it answers "not
 /// implemented", as a stand without App Store keys does), push (`send_alert` checks its rules and answers `Ok`; a stand
 /// without an APNs key answers "not implemented" instead), the Hello timeout,
-/// session-expiry timers (an expired session ends a socket at its next frame or
+/// the end of a deleted account's 7-day read window (its Macs keep their slots and get no
+/// `SLOT_REMOVED`), session-expiry timers (an expired session ends a socket at its next frame or
 /// event, or through `expireSessions`), the attachment settle and orphan timers, the
 /// 1009 close of an oversized socket frame (the fake answers it with a `RECORD_TOO_LARGE`
 /// `Response`), signed blob URLs (a blob GET checks only that the attachment is committed
@@ -75,7 +77,10 @@ public final class FakeHostedRelay: @unchecked Sendable {
     /// README "HTTP status": 401 for `UNAUTHENTICATED`, 413 for a body over the record
     /// limit plus 64 KiB, 200 for everything else (protocol errors included).
     public func handle(_ request: Relay_V1_Request, bearer: String?) -> (status: Int, response: Relay_V1_Response) {
-        locked { respond(request, bearer: bearer) }
+        locked {
+            defer { closeDeletedSockets() }
+            return respond(request, bearer: bearer)
+        }
     }
 
     /// `handle` with the lock held: a `failNext` fault first, then the op; a write's
@@ -184,6 +189,7 @@ public final class FakeHostedRelay: @unchecked Sendable {
     }
 
     private func runSessionOp(_ op: Relay_V1_Request.OneOf_Op, _ session: Session) throws -> Relay_V1_Response {
+        try refuseDeleted(op, session)
         try refuseUnvouched(op, session)
         switch op {
         case .save(let save):
@@ -270,6 +276,7 @@ struct RelayFailure: Error {
     static let forbidden = Self(.forbidden, "forbidden")
     static let notFound = Self(.notFound, "not found")
     static let invalid = Self(.unspecified, "invalid request")
+    static let accountDeleted = Self(.accountDeleted, "account deleted")
     static let unauthenticated = Self(.unauthenticated, "unauthenticated")
     static let entitlementInactive = Self(.entitlementInactive, "entitlement inactive")
 }
@@ -286,6 +293,8 @@ enum RelayTTL {
     static let mailbox: TimeInterval = 14 * 86_400
     static let tombstone: TimeInterval = 30 * 86_400
     static let postExpiryRead: TimeInterval = 7 * 86_400
+    /// How long a deleted phone answers `ACCOUNT_DELETED` (Worker `TOMBSTONE_MS`).
+    static let deletedPhone: TimeInterval = 35 * 86_400
     static let revocationMemory: TimeInterval = 86_400
     static let replacementWindow: TimeInterval = 30 * 86_400
 }

@@ -278,8 +278,9 @@ Workbench
 
 Automations & AI
 - Chats (features/ai-chat.md)
+- Where a chat opens (features/where-a-chat-opens.md)
 - Lists, links and long pastes in the message box (features/ai-chat-composer.md)
-- Artifact edits by passages in Chats (features/ai-chat-artifact-edits.md)
+- How an artifact changes in Chats (features/ai-chat-artifact-edits.md)
 - Helpers and waiting chats in Chats (features/ai-chat-helpers.md)
 - Chat projects (features/ai-chat-projects.md)
 - Artifacts in Chats (features/ai-chat-artifacts.md)
@@ -293,6 +294,7 @@ Automations & AI
 - How an automation's card looks (features/automations-card-look.md)
 - Buttons on automation cards (features/automations-inbox-buttons.md)
 - Reactions and tracks in Automations (features/automations-rules.md)
+- Automations: start form and key launcher (features/automations-start-form.md)
 - Automations: confirmation, budgets and writes (features/automations-safety.md)
 
 Meetings & calendar
@@ -312,6 +314,7 @@ Apps & integration
 - iPhone: changes that are not delivered (features/iphone-not-delivered.md)
 - iPhone: work alerts (features/iphone-alerts.md)
 - iPhone: Relay (features/iphone-relay.md)
+- iPhone: delete your Relay account (features/iphone-relay-delete.md)
 - Headless host (features/headless-host.md)
 - Menu bar and updates (features/menu-bar-and-updates.md)
 - Notifications (features/notifications.md)

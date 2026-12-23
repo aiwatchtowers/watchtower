@@ -87,6 +87,17 @@ public final class ChatComposerModel {
         didSet { if let sent = unanswered?.content.draft, draft != sent { unanswered = nil } }
     }
     public var quotes: [ChatQuoteDraft] = []
+    /// The draft as the text field binds it: a change through here is the reader's typing.
+    public var typedDraft: String {
+        get { draft }
+        set {
+            if newValue != draft { edits += 1 }
+            draft = newValue
+        }
+    }
+    /// How many times the reader changed the text by hand (`ChatReaderSignals.edits`). A restored draft, a chat switch
+    /// and the queue coming back set `draft` itself and do not count.
+    public private(set) var edits = 0
     /// The draft's files: the shared tray holds them (attach, remove, refusal lines).
     public let tray: ChatAttachmentTray
     public private(set) var attachments: [ChatComposerAttachment] {
@@ -326,6 +337,7 @@ public final class ChatComposerModel {
                                        projectID: createsOnTurn ? projectID : nil)
         unanswered = (clientKey, content)
         inFlightKey = clientKey
+        conversation.countOwnSend()
         // An edit's message is in the feed already.
         if editing == nil { startProvisional(clientKey: clientKey, text: text, content: content) }
         // A turn that creates the chat is the creation in flight: a prewarm or an attach meanwhile gets its chat.
@@ -781,6 +793,7 @@ public final class ChatComposerModel {
             checkQueue()
         }
         let request = ChatTurnRequest(conversationID: conversationID, mode: .send, text: text, clientKey: UUID().uuidString)
+        conversation.countOwnSend()
         switch await conversation.sendTurn(request) {
         case .applied?:
             notice = nil
@@ -806,6 +819,7 @@ public final class ChatComposerModel {
         }
         let request = ChatTurnRequest(conversationID: conversationID, mode: .send, text: "", artifactCommentIDs: ids,
                                       clientKey: UUID().uuidString)
+        conversation.countOwnSend()
         switch await conversation.sendTurn(request) {
         case .applied?:
             notice = nil

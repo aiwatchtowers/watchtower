@@ -919,7 +919,7 @@ var Tables = map[string]TableSpec{
 		Class:      Journal,
 		NaturalKey: []string{"host", "origin_id"},
 		Where:      "automation_id IN (SELECT id FROM automations WHERE scope = 'personal')",
-		Columns:    []string{"id", "automation_id", "trigger", "scheduled_for", "event_cycle", "event_json", "rerun_of", "status", "waiting_reason", "recipe_hash", "recipe_snapshot", "budget_tokens", "budget_minutes", "input_tokens", "output_tokens", "tokens_estimated", "reported_cost_usd", "active_ms", "error", "error_kind", "summary", "queued_at", "started_at", "finished_at", "resume_pending", "not_resumable", "random_seed", "live_slack", "host", "origin_id"},
+		Columns:    []string{"id", "automation_id", "trigger", "scheduled_for", "event_cycle", "event_json", "rerun_of", "status", "waiting_reason", "recipe_hash", "recipe_snapshot", "budget_tokens", "budget_minutes", "input_tokens", "output_tokens", "tokens_estimated", "reported_cost_usd", "active_ms", "error", "error_kind", "summary", "queued_at", "started_at", "finished_at", "resume_pending", "not_resumable", "random_seed", "live_slack", "input_json", "host", "origin_id"},
 		Remap: map[string]string{
 			"automation_id": "automations",
 			"rerun_of":      "automation_runs",
@@ -964,7 +964,7 @@ var Tables = map[string]TableSpec{
 		Class:      JournalOwner,
 		NaturalKey: []string{"@automation_key"},
 		Where:      "scope = 'personal'",
-		Columns:    []string{"id", "slug", "scope", "name", "trigger_kind", "trigger_spec", "missed_policy", "concurrency", "budget_tokens", "budget_minutes", "pause_timeout_hours", "permissions_json", "outputs_json", "recipe_text", "content_hash", "approval_hash", "confirmed_hash", "parse_error", "enabled", "last_scheduled_for", "next_run_at", "removed_at", "created_at", "updated_at", "disabled_reason", "disabled_at", "origin", "builtin_id", "overridden", "builtin_base_hash"},
+		Columns:    []string{"id", "slug", "scope", "name", "trigger_kind", "trigger_spec", "missed_policy", "concurrency", "budget_tokens", "budget_minutes", "pause_timeout_hours", "permissions_json", "outputs_json", "recipe_text", "content_hash", "approval_hash", "confirmed_hash", "parse_error", "enabled", "last_scheduled_for", "next_run_at", "removed_at", "created_at", "updated_at", "disabled_reason", "disabled_at", "origin", "builtin_id", "overridden", "builtin_base_hash", "inputs_json"},
 		Denied: []string{
 			"path",       // an absolute local path; apply writes the local recipe path (P16)
 			"project_id", // projects is Never; always NULL for a personal recipe

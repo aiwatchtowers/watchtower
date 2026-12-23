@@ -302,6 +302,8 @@ final class ReplicaWiringTests: XCTestCase {
             recordingsDirectory: try makeRecordingsDirectory()
         ))
         XCTAssertNil(env.linkedDevice)
+        XCTAssertNil(env.demoChats)
+        XCTAssertTrue(env.chats.prefetches, "a live session keeps its chats' offline copies; only the demo turns that off")
 
         try await poll { env.lastSyncAt != nil }
         let rows = try await env.store.reader.read { db in

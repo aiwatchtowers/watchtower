@@ -105,17 +105,20 @@ final class BrowserHostTests: XCTestCase {
 
     func testSilentClientIsClosed() async throws {
         _ = try await started { $0.helloTimeout = 0.05 }
-        let began = Date()
+        // Nil only when the server closes the connection: a silent client is not kept.
         let line = try await BrowserTestClient(space.socket).line()
         XCTAssertNil(line)
-        XCTAssertLessThan(Date().timeIntervalSince(began), 5)
     }
 
     func testBadHellos() async throws {
         _ = try await started()
         let session = "session:\(space.session)"
-        let newer = try await BrowserTestClient(space.socket).hello(wire: session, cwd: space.folder, version: 2)
+        let newer = try await BrowserTestClient(space.socket).hello(wire: session, cwd: space.folder, version: BrowserWire.version + 1)
         XCTAssertEqual(try code(newer), .badHello)
+        // Version 1 knows no question before an eval: a CLI of it is refused, not served.
+        let older = try await BrowserTestClient(space.socket).hello(wire: session, cwd: space.folder, version: 1)
+        XCTAssertEqual(try code(older), .badHello)
+        XCTAssertEqual(BrowserWire.version, 2)
         let key = try await BrowserTestClient(space.socket).hello(wire: "tab:1", cwd: space.folder)
         XCTAssertEqual(try code(key), .badHello)
         let client = try BrowserTestClient(space.socket)
@@ -376,6 +379,7 @@ final class BrowserHostTests: XCTestCase {
     // MARK: - Calls
 
     /// F8: calls of one browser run one at a time in arrival order, also over two connections.
+    /// The answers are matched by id: two that end close together may arrive either way round.
     func testCallsOfOneInstanceRunInOrder() async throws {
         let gate = BrowserGate()
         var events: [String] = []
@@ -404,9 +408,8 @@ final class BrowserHostTests: XCTestCase {
         XCTAssertEqual(events, ["1+"])
         gate.open()
         _ = try await one
-        let two = await first.line()
-        let three = await first.line()
-        XCTAssertEqual([two, three], [#"{"id":2,"result":{}}"#, #"{"id":3,"result":{}}"#])
+        let answers = [await first.line(), await first.line()].map { $0 ?? "none" }.sorted()
+        XCTAssertEqual(answers, [#"{"id":2,"result":{}}"#, #"{"id":3,"result":{}}"#])
         XCTAssertEqual(events, ["1+", "1-", "2+", "2-", "3+", "3-"])
     }
 
@@ -443,6 +446,33 @@ final class BrowserHostTests: XCTestCase {
         XCTAssertEqual(host.instance(for: .session(space.session))?.id.uuidString, id)
         let next = try await space.client().call("act", id: 3)
         XCTAssertEqual(next, .success(3))
+    }
+
+    /// The test's client: one that the test closes while a call of its own waits gets
+    /// that call back at once, as a CLI that left. It must not wait out its budget and
+    /// then fail whichever test runs by then.
+    func testClosedClientEndsItsOwnWaitingCall() async throws {
+        let gate = BrowserGate()
+        let handler = FakeHandler { request, _ in
+            await gate.pass()
+            return .success(request.id)
+        }
+        _ = try await started { $0.handler = handler }
+        let client = try await space.client()
+        _ = try await client.ensure()
+        var outcome: String?
+        Task {
+            do {
+                outcome = "answered: \(try await client.call("act"))"
+            } catch {
+                outcome = error is BrowserTestClient.Left ? "left" : "failed: \(error)"
+            }
+        }
+        await eventually("the call waits") { gate.arrived == 1 }
+        client.close()
+        await eventually("the call came back") { outcome != nil }
+        XCTAssertEqual(outcome, "left")
+        gate.open()
     }
 
     func testCommandsWithoutABrowserOrAHandler() async throws {

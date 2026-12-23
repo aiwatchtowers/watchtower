@@ -32,17 +32,14 @@ struct CommandAnswer {
         return ((try? self["dialogs"]?.decoded(as: [Dialog].self)) ?? []).map { "\($0.kind): \($0.text)" }
     }
 
-    /// The hosts outside the grant the page takes its styles and scripts from.
-    var blocked: [String] { (try? self["blocked"]?.decoded(as: [String].self)) ?? [] }
-
     /// The whole answer: what an agent could read of it.
     var line: String { (try? BrowserWire.line(response)).flatMap { String(data: $0, encoding: .utf8) } ?? "" }
 }
 
 extension BoundaryFixture {
-    /// Sends a command as the CLI does and waits a little longer than its budget.
+    /// Sends a command as the CLI does and waits for its answer.
     func command(_ cmd: String, _ args: [String: Any] = [:], id: Int64 = 1) async throws -> CommandAnswer {
-        CommandAnswer(response: try await client.call(cmd, args: Self.json(args), id: id, within: 40))
+        CommandAnswer(response: try await client.call(cmd, args: Self.json(args), id: id))
     }
 
     static func json(_ args: [String: Any]) throws -> String {
@@ -87,19 +84,6 @@ extension BoundaryFixture {
         return try await command("act", args)
     }
 
-    /// A new browser whose look for blocked hosts does `first` and then never ends.
-    func holdLook(_ first: String) async throws {
-        let (begin, resource) = ("const sources = () => {", BrowserScripts.resource)
-        defer { BrowserScripts.resource = resource }
-        XCTAssertTrue(try XCTUnwrap(resource("BrowserOutline")).contains(begin))
-        BrowserScripts.resource = {
-            resource($0)?.replacingOccurrences(
-                of: begin, with: "const sources = async () => { \(first); await new Promise(done => { globalThis.heldLook = done; });"
-            )
-        }
-        try await install([Self.allowed])
-    }
-
     /// An eval that runs `first`, then waits in the page until `endScript`.
     func waitingScript(_ first: String = "", line: UInt = #line) async -> Task<CommandAnswer, Error> {
         if view.title == "started" {
@@ -127,7 +111,7 @@ extension BoundaryFixture {
         _ = try await client.ensure()
         let json = try Self.json(args)
         let before = instance.waitingCalls
-        let call = Task { CommandAnswer(response: try await client.call(cmd, args: json, within: 40)) }
+        let call = Task { CommandAnswer(response: try await client.call(cmd, args: json)) }
         await eventually("the \(cmd) waits") { instance.waitingCalls == before + 1 }
         return call
     }

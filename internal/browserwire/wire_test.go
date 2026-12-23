@@ -21,8 +21,6 @@ var goldenFixtures = map[string]any{
 	"request_open": Request{ID: 1, Cmd: CmdOpen, Args: json.RawMessage(`{"url":"https://example.com/docs"}`)},
 	"response_ok": Response{ID: 1, Result: json.RawMessage(
 		`{"title":"Example Domain","url":"https://example.com/docs"}`)},
-	"response_open_blocked": Response{ID: 4, Result: json.RawMessage(
-		`{"blocked":["cdn.example.net"],"title":"Example Domain","url":"https://example.com/docs"}`)},
 	"response_error": Response{ID: 2, Error: &Error{
 		Code: CodeOutsideGrant, Message: "example.net is outside the grant",
 	}},
@@ -71,11 +69,26 @@ func TestBrowserWire_DeadlineIsBudgetPlus5s(t *testing.T) {
 		// These wait for the wheel first (spec §8).
 		CmdOpen: 95 * time.Second, CmdAct: 80 * time.Second, CmdLoginOpen: 80 * time.Second,
 		CmdEnsure: 20 * time.Second, CmdInstallGrant: 20 * time.Second, CmdRead: 20 * time.Second,
-		CmdEval: 20 * time.Second, CmdScreenshot: 20 * time.Second, CmdLoginState: 20 * time.Second,
+		// The owner is asked first, up to EvalWait (the eval question).
+		CmdEval:       110 * time.Second,
+		CmdScreenshot: 20 * time.Second, CmdLoginState: 20 * time.Second,
 		CmdCookies: 20 * time.Second, CmdStatus: 20 * time.Second,
 	} {
 		assert.Equal(t, want, callTimeout(cmd), cmd)
 	}
+}
+
+// The owner's time to answer an eval question, as testdata/waits.json pins
+// it for both sides (the Swift BrowserWireGoldenTests read the same file).
+func TestBrowserWire_EvalWaitIsTheFixtures(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "waits.json"))
+	require.NoError(t, err)
+	var waits struct {
+		EvalWaitSeconds int `json:"eval_wait_seconds"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &waits))
+	assert.Equal(t, 90, waits.EvalWaitSeconds)
+	assert.Equal(t, time.Duration(waits.EvalWaitSeconds)*time.Second, EvalWait)
 }
 
 func TestBrowserWire_Paths(t *testing.T) {
@@ -87,4 +100,18 @@ func TestBrowserWire_Paths(t *testing.T) {
 func TestBrowserWire_ErrorMessage(t *testing.T) {
 	assert.Equal(t, "closed: "+MsgClosed, (&Error{Code: CodeClosed, Message: MsgClosed}).Error())
 	assert.Equal(t, "failed", (&Error{Code: CodeFailed}).Error())
+}
+
+// An eval waits for the owner's answer on the Desktop (EvalWait). A Desktop of
+// version 1 runs it with no question, and a command of version 1 gives up after
+// its old budget while the question is still open: both ends refuse the other's
+// hello instead (the Desktop compares V for equality), so the version that brought
+// the question is 2.
+func TestBrowserWire_VersionOfTheEvalQuestion(t *testing.T) {
+	assert.Equal(t, 2, Version)
+	golden, err := os.ReadFile(filepath.Join("testdata", "hello.jsonl"))
+	require.NoError(t, err)
+	var hello Hello
+	require.NoError(t, json.Unmarshal(golden, &hello))
+	assert.Equal(t, Version, hello.V)
 }

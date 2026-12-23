@@ -81,7 +81,8 @@ struct ChatHelperFeedView: View {
 
     @ViewBuilder private var content: some View {
         if let page = feed.page {
-            ChatUI.ChatFeedView(messages: ChatHelperTranscript.messages(page, startedAt: helper.startedAt), context: context(page))
+            ChatUI.ChatFeedView(messages: ChatHelperTranscript.messages(page, startedAt: helper.startedAt), context: context(page),
+                                reader: .none)
                 .embeddedArtifactSheet($artifact)
         } else if feed.loadFailed {
             retryLine

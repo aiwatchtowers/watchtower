@@ -12,7 +12,8 @@ struct DatabaseKeyView: View {
     let model: DatabaseKeyScreenModel
     /// A re-open or Start fresh runs: the buttons are off.
     let isWorking: Bool
-    /// Why the last Start fresh did not go through.
+    /// Why the last Start fresh, or the last picked recovery file, did not
+    /// go through.
     let startFreshError: String?
     /// Restore Unencrypted Copy…'s center (R13): its confirm, its working
     /// state ("Restoring…", the buttons off) and its refusal under the

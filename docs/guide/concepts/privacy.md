@@ -14,7 +14,7 @@ Removing an account deletes its sign-in file. **Delete an account's data when it
 
 In **Settings → System**, **Reset & Regenerate…** deletes the AI-generated data (raw Slack data, config and profile stay) and **Reset All Data…** removes the config, the database folder, preferences and caches, then quits.
 
-Reset All Data leaves your meeting recordings in `~/Library/Application Support/Watchtower/recordings`, an older version's iPhone-sync folder next to them (`MobileHub`, with any `set-aside-<time>` folder in it) and anything already in iCloud. The Mac's iPhone-sync keys go with the database folder. If an older version's keys were not handed over yet, they stay in your Keychain under `com.watchtower` until the hand-over finishes; Reset All Data does not remove them. Delete the recordings by hand. To clear iPhone data, turn off **Mobile sync** and remove the phone before you reset.
+Reset All Data leaves your meeting recordings in `~/Library/Application Support/Watchtower/recordings`, an older version's iPhone-sync folder next to them (`MobileHub`, with any `set-aside-<time>` folder in it) and anything already in iCloud. The Mac's iPhone-sync keys go with the database folder. If an older version's keys were not handed over yet, they stay in your Keychain under `com.watchtower` until the hand-over finishes; Reset All Data does not remove them. The key of the deleted database stays in your Keychain too; it opens nothing but copies of that database. Delete the recordings by hand. To clear iPhone data, turn off **Mobile sync** and remove the phone before you reset.
 
 ## Your database is locked to this Mac
 <!-- learn
@@ -24,7 +24,7 @@ text: Watchtower's database is encrypted with a key that stays in this Mac's Key
 area: setup
 level: next
 kind: feature
-since: next
+since: 0.35.0
 -->
 
 Your database is encrypted, `watchtower.db` and `agentlog.db` alike: a new one from the start, one from an earlier version once, at the first launch after the update ([below](#your-existing-database-is-encrypted-once)). The key lives in this Mac's Keychain, wrapped by the Mac's Secure Enclave: it never leaves the Mac, is not in iCloud, and Watchtower keeps no copy. **Settings → System → Database** says **Encrypted · the key stays on this Mac**.
@@ -41,7 +41,7 @@ text: After the update Watchtower encrypts your database once at launch; then de
 area: setup
 level: next
 kind: feature
-since: next
+since: 0.35.0
 -->
 
 The first time the app opens after this update, it encrypts a database an earlier version made. The splash says **Encrypting your database — <size>, <m:ss>** and **This happens once, after this update.** Watchtower writes an encrypted copy, checks it, and swaps it in; the unencrypted file is made unreadable and deleted only after the copy opens with its key.
@@ -68,13 +68,13 @@ text: Make a recovery phrase on the old Mac, move with Migration Assistant, then
 area: setup
 level: next
 kind: tip
-since: next
+since: 0.35.0
 -->
 
 Migration Assistant carries your Watchtower data and sign-ins; the recovery phrase carries the key.
 
 1. On the old Mac, open **Settings → System → Database**, choose **Prepare to move to a new Mac…**, then **Create Recovery Phrase**. Write the phrase down or save it in your password manager: Watchtower shows it once. **Copy** marks it private on the clipboard and clears it after two minutes if it is still there.
-2. Move with Migration Assistant, Mac to Mac. Not from a Time Machine backup: it holds no Watchtower data.
+2. Move with Migration Assistant, Mac to Mac. It carries the recovery file too. If you copy the Watchtower folder another way and the new Mac says it has no recovery file, choose **Save Recovery File…** on the old Mac and **Choose recovery file…** on the new one. Keep the file apart from the phrase. Not from a Time Machine backup: it holds no Watchtower data.
 3. Open Watchtower on the new Mac. It says **Watchtower can't unlock its database on this Mac.** Choose **Enter recovery phrase…**, type the phrase, press **Unlock**, then **Continue**. Your accounts keep working; nothing syncs again.
 4. Pair your iPhone again in **Settings → Mobile**.
 5. Back in **Settings → System → Database**, make a new phrase (**Prepare to move to a new Mac…** → **Replace Recovery Phrase**) or choose **Forget Recovery Phrase…**. The old phrase still opens copies of the folder made before.
@@ -153,7 +153,7 @@ When it is on, your Mac publishes a trimmed view of its data to your own iCloud 
 
 It is end-to-end encrypted.
 
-Records are sealed with keys held only by your Mac and your paired phones, so iCloud holds ciphertext. A few payload-free alert signals are the exception. Relay is the paid alternative to iCloud: it carries the same sealed records in under a second. Relay isn't in the current version of Watchtower for iPhone. Over Relay, a work alert reaches the phone as a push that carries only an encrypted envelope: the relay and Apple's push service see the word **Watchtower**, never the alert's title or text. The Mac keeps its keys in a file readable only by your user, `~/.local/share/watchtower/.hub/identity.key`. An older version kept them in the Keychain; the update moves them into that file and then deletes the Keychain items.
+Records are sealed with keys held only by your Mac and your paired phones, so iCloud holds ciphertext. A few payload-free alert signals are the exception. Relay is the paid alternative to iCloud: it carries the same sealed records in under a second. Over Relay, a work alert reaches the phone as a push that carries only an encrypted envelope: the relay and Apple's push service see the word **Watchtower**, never the alert's title or text. The Mac keeps its keys in a file readable only by your user, `~/.local/share/watchtower/.hub/identity.key`. An older version kept them in the Keychain; the update moves them into that file and then deletes the Keychain items.
 
 **Diagnostics** in **Settings → Mobile** shows how long the Mac took to apply phone actions. Those timings hold no content, are kept for 7 days on the Mac and never leave it.
 

@@ -82,9 +82,31 @@ public struct ChatFeedContext {
     public var header: AnyView?
     /// A message to scroll to once it is loaded (a search hit); nil follows the newest message.
     public var focusMessageID: Int64?
-    /// Each new value scrolls to the end, wherever the reader is. Only the feed without `follow` reads it; the host
-    /// clears `focusMessageID` first, or the focused message keeps the feed from following.
+    /// Each new value scrolls to the end and turns following on, wherever the reader is, also at a focused message. The
+    /// value a feed opens with and a switch of chat are no jump. The host clears `focusMessageID` with it, or a feed
+    /// built anew opens at that message.
     public var jumpToEnd = 0
+    /// The feed went to `focusMessageID`: the host lets the focus go.
+    public var onFocusApplied: (() -> Void)?
+    /// The reader scrolled, sent, typed or jumped while the feed waited for `focusMessageID`: the host lets it go. Only
+    /// a feed with a `readingPlace` calls it.
+    public var onFocusAbandoned: (() -> Void)?
+    /// Where this chat's reading place is kept; nil keeps none, and the feed opens at its end.
+    public var readingPlace: ChatReadingPlace?
+    /// Loads the page before the first loaded message, for a reading place further back (the host's
+    /// `ChatConversationModel.loadEarlier`); nil: the feed cannot page, and a place not loaded keeps its record. Nobody
+    /// asked for it, so the host shows nothing of its failure.
+    public var loadEarlierPage: (@MainActor () async -> ChatEarlierOutcome)?
+    /// There is an earlier page whose last read failed. The host offers no row for it once the reader is told
+    /// (`hasEarlier` is false), and still offers one after a failure nobody was told of. For a reading place it is there
+    /// either way: the opening asks for it again, and a place not found keeps its record.
+    public var earlierPageFailed = false
+    /// Whether the reader can see the feed. Out of sight a feed with a `readingPlace` moves and keeps nothing; back in
+    /// sight it goes to its place as if it had just opened.
+    public var isInSight = true
+    /// The row name (`m<message id>`) the answer drawn as the footer's first view will have once it is a message: the
+    /// reading place outlives the change. Nil while the footer holds no answer.
+    public var liveReplyName: String?
     /// The line under a message, after its actions (the Mac's embedded chats: "model · time"; Workchat: the time and
     /// "via Watchtower"); nil draws none.
     public var caption: ((ChatFeed.Message) -> String?)?
@@ -104,8 +126,8 @@ public struct ChatFeedContext {
     public var compact = false
     /// The widest the message column grows (centred); nil fills the width.
     public var columnMaxWidth: CGFloat?
-    /// Follows the newest content only while the reader is at the bottom, stops when they scroll up and offers "Jump
-    /// to latest" (`ChatFollowTracker`); nil keeps the plain behaviour (every new message scrolls into view).
+    /// What the feed follows: the newest content while the reader is at the bottom; it stops when they scroll up and
+    /// offers "Jump to latest" (`ChatFollowTracker`). Nil follows `conversationID`, a short feed at the bottom.
     public var follow: ChatFeedFollow?
     /// Colours the agent's refs, hashes, commands, dates and, with a resolver, file paths as an IDE colours code
     /// (Workchat, spec 2026-11-24-workchat-polish §2, spec 2026-11-26-chat-text-highlights); nil keeps the agent's
@@ -161,7 +183,7 @@ public struct ChatFeedProvisional: Equatable {
 }
 
 /// What the feed follows (`ChatFeedContext.follow`): the conversation (a switch lands at the bottom) and the message a
-/// running turn streams into (its start pins the feed to the bottom again).
+/// running turn streams into (a reader at the bottom stays there as it starts).
 public struct ChatFeedFollow {
     public var conversationID: Int64?
     public var liveMessageID: Int64?
@@ -171,12 +193,34 @@ public struct ChatFeedFollow {
     public var loadsEarlierAtTop = false
     /// The reader came back to the newest content (or left it): Workchat lets its window go when it follows again.
     public var onFollowingChange: ((Bool) -> Void)?
-    /// The feed scrolled to `ChatFeedContext.focusMessageID`: the screen may let the focus go.
-    public var onFocusApplied: (() -> Void)?
+    /// `ChatFeedContext.focusMessageID` is the pager's, which holds the text while a page loads, and no search hit: an
+    /// opening feed goes to its reading place all the same.
+    public var focusIsPager = false
+    /// Message ids grow with time. Off (a session's entries are named by a hash), a loaded id says nothing of how far
+    /// back the feed reaches.
+    public var hasOrderedIDs = true
 
     public init(conversationID: Int64?, liveMessageID: Int64? = nil) {
         self.conversationID = conversationID
         self.liveMessageID = liveMessageID
+    }
+}
+
+/// What the reader does on this screen, as counters the host's models raise. The feed notes the values it opened with
+/// and acts on a change.
+public struct ChatReaderSignals: Sendable {
+    /// Presses that send: a send, a retry, a regeneration, an edit. A change takes the feed to the end.
+    public var ownSends: Int
+    /// Changes the reader made to the composer's text by hand. A view that reads it runs again on every letter, so only
+    /// a small view of its own reads it: never the host's body or the feed's.
+    public let edits: @MainActor @Sendable () -> Int
+
+    /// A feed with no composer.
+    public static let none = Self(ownSends: 0) { 0 }
+
+    public init(ownSends: Int, edits: @escaping @MainActor @Sendable () -> Int) {
+        self.ownSends = ownSends
+        self.edits = edits
     }
 }
 
@@ -185,78 +229,37 @@ public struct ChatFeedFollow {
 public struct ChatFeedView: View {
     let messages: [ChatFeed.Message]
     let context: ChatFeedContext
+    let reader: ChatReaderSignals
     /// The messages' parts from the last pass: a streaming update re-derives only the message it changed.
     @State private var partsCache = ChatMessagePartsCache()
 
-    @State private var plainPlace = BottomUpPlace()
-    @State private var plainNewest = NewestRows()
-
-    public init(messages: [ChatFeed.Message], context: ChatFeedContext) {
+    /// `reader` has no default: a chat whose composer is not wired would stop going to the reader's own send.
+    public init(messages: [ChatFeed.Message], context: ChatFeedContext, reader: ChatReaderSignals) {
         self.messages = messages
         self.context = context
+        self.reader = reader
     }
 
     public var body: some View {
         let rows = ChatFeedLayout.rows(messages: messages, actions: context.actions, cache: partsCache)
-        Group {
-            if let follow = context.follow {
-                ChatFollowingScroll(rows: rows, messages: messages, context: context, follow: follow)
-            } else {
-                plainScroll(rows)
-            }
-        }
-        .modifier(ChatFeedBlankProbe(
-            conversation: context.shownConversationID ?? messages.first?.id,
-            itemsConversation: context.shownConversationID,
-            messageCount: messages.count,
-            follows: context.follow != nil, anchorsBottom: context.follow?.anchorsBottom ?? true,
-            compact: context.compact
-        ))
-        .modifier(ChatFeedQuoteSupport(onQuote: context.rowActions.quote))
-        .accessibilityIdentifier("chat.feed")
+        let follow = follow
+        ChatFollowingScroll(rows: rows, messages: messages, context: context, follow: follow, reader: reader)
+            .modifier(ChatFeedBlankProbe(
+                conversation: context.shownConversationID ?? messages.first?.id,
+                itemsConversation: context.shownConversationID,
+                messageCount: messages.count,
+                follows: true, anchorsBottom: follow.anchorsBottom,
+                compact: context.compact
+            ))
+            .modifier(ChatFeedQuoteSupport(onQuote: context.rowActions.quote))
+            .accessibilityIdentifier("chat.feed")
     }
 
-    private static let bottomID = "chat-feed-plain-bottom"
-
-    private func plainScroll(_ rows: [ChatFeedLayout.Row]) -> some View {
-        let newest = plainNewest.count(of: rows.map(\.id), at: plainPlace)
-        return ScrollViewReader { proxy in
-            BottomUpScroll(endID: Self.bottomID, shortAtBottom: true, scrollSpace: "chat-feed-plain-scroll", place: plainPlace) {
-                ChatFeedColumn(context: context, hasOlder: rows.count > newest) {
-                    ChatFeedRows(rows: rows, messages: messages, context: context, part: .newest(newest))
-                } older: {
-                    ChatFeedRows(rows: rows, messages: messages, context: context, part: .older(than: newest))
-                }
-            }
-            .onChange(of: rows.last?.id) { _, last in
-                guard last != nil, focusRow(in: rows) == nil else { return }
-                plainPlace.willJump(toEnd: true)
-                proxy.scrollTo(Self.bottomID, anchor: .top)
-            }
-            // A new send's bubble is drawn after the last row, which stays the same: follow it to the bottom. A footer
-            // under it may be taller than the view: then the bubble, not the end, is what the owner looks for.
-            .onChange(of: context.provisional?.turn.clientKey) { _, key in
-                guard key != nil, focusRow(in: rows) == nil else { return }
-                plainPlace.willJump(toEnd: context.footer == nil)
-                proxy.scrollTo(context.footer == nil ? Self.bottomID : ChatProvisionalBubble.rowID, anchor: .top)
-            }
-            .onChange(of: context.jumpToEnd) {
-                plainPlace.willJump(toEnd: true)
-                proxy.scrollTo(Self.bottomID, anchor: .top)
-            }
-            .onChange(of: focusRow(in: rows), initial: true) { _, focus in
-                guard let focus else { return }
-                plainPlace.willJump(toEnd: false)
-                proxy.scrollTo(focus, anchor: .center)
-            }
-        }
-    }
-
-    /// The focused message's row id, once that message is loaded.
-    private func focusRow(in rows: [ChatFeedLayout.Row]) -> String? {
-        guard let focusMessageID = context.focusMessageID else { return nil }
-        let id = ChatFeedLayout.rowID(focusMessageID)
-        return rows.contains { $0.id == id } ? id : nil
+    private var follow: ChatFeedFollow {
+        if let follow = context.follow { return follow }
+        var follow = ChatFeedFollow(conversationID: context.conversationID)
+        follow.anchorsBottom = true
+        return follow
     }
 }
 
@@ -311,6 +314,7 @@ public struct ChatFeedRows: View {
 
     private let part: Part
     private var newestFirst: Bool { if case .all = part { false } else { true } }
+    private var isNewestPart: Bool { if case .newest = part { true } else { false } }
     @State private var partsCache = ChatMessagePartsCache()
 
     public init(messages: [ChatFeed.Message], context: ChatFeedContext) {
@@ -418,7 +422,7 @@ public struct ChatFeedRows: View {
     }
 
     @ViewBuilder private var footerItem: some View {
-        if let footer = context.footer { items(footer) }
+        if let footer = context.footer { items(footer, firstName: context.liveReplyName) }
     }
 
     @ViewBuilder private var staleItem: some View {
@@ -429,15 +433,15 @@ public struct ChatFeedRows: View {
         if let notice = context.notice { item(SystemRow(kind: .notice(notice))) }
     }
 
-    private func item(_ view: some View) -> some View {
-        view.bottomUpItem(newestFirst).chatFeedItemFrame(of: context.shownConversationID)
+    private func item(_ view: some View, name: String? = nil) -> some View {
+        view.bottomUpItem(newestFirst, name: name, isBelowRows: isNewestPart).chatFeedItemFrame(of: context.shownConversationID)
     }
 
     /// A caller's header or footer may be several views: each is an item, and newest first they go in reverse.
     @ViewBuilder
-    private func items(_ view: AnyView) -> some View {
+    private func items(_ view: AnyView, firstName: String? = nil) -> some View {
         if newestFirst {
-            BottomUpItems(content: view) { item($0) }
+            BottomUpItems(content: view) { view, isFirst in item(view, name: isFirst ? firstName : nil) }
         } else {
             item(view)
         }

@@ -232,7 +232,7 @@ final class TargetBriefCenter {
         // back once the send has consumed the brief.
         let draft = chatVM.inputText
         chatVM.inputText = text
-        chatVM.send()
+        chatVM.send(pressed: false)
         chatVM.inputText = draft
         guard chatVM.isStreaming else { return false }
         await chatVM.engine.started()

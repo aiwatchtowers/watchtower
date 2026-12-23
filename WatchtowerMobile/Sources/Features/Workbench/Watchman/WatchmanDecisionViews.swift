@@ -64,6 +64,7 @@ struct WatchmanCorrectSheet: View {
     let send: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
+    @State private var detent = PresentationDetent.medium
 
     var body: some View {
         NavigationStack {
@@ -89,7 +90,8 @@ struct WatchmanCorrectSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large], selection: $detent)
+        .coversChat(while: detent == .large)
     }
 
     private var isTooLong: Bool {

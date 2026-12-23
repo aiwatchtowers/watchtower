@@ -238,6 +238,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(AgentBrowserShotFixtures.shots)
     }
 
+    /// The right panel of the Chats tab: the list, the empty list, one artifact (chat finish §9).
+    func testChatArtifactsShotsRender() throws {
+        try renderShots(ChatArtifactsShotFixtures.shots)
+    }
+
     func testDatabaseKeyShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("launch-database-key-") })
     }
@@ -459,9 +464,29 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(CompanySetupShotFixtures.shots.filter { hints.contains($0.name) })
     }
 
+    /// The automation key launcher's shots alone (#2683 T6).
+    func testKeyLauncherShotsRender() throws {
+        try renderShots(KeyLauncherShotFixtures.shots)
+    }
+
+    /// The automation start form panel's states (#2683 T5).
+    func testStartFormShotsRender() throws {
+        try renderShots(StartFormShotFixtures.shots)
+    }
+
     /// The session's Watchman view (#2732): chat, Progress, goal reached.
     func testWatchmanSessionShotsRender() throws {
         try renderShots(WatchmanSessionShotFixtures.shots)
+    }
+
+    /// The Targets tab's Move to… sheet (spec 2026-12-20).
+    func testTargetMoveSheetShotsRender() throws {
+        try renderShots(TargetMoveSheetShotFixtures.shots)
+    }
+
+    /// Needs approval's Approve all header (spec 2026-12-20).
+    func testApprovalGroupHeaderShotsRender() throws {
+        try renderShots(ApprovalGroupHeaderShotFixtures.shots)
     }
 
     /// `DESKTOP_SHOTS_DIR`, made; the test is skipped without it.

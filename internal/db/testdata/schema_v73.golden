@@ -57,7 +57,7 @@ CREATE UNIQUE INDEX idx_automation_runs_host_origin ON automation_runs(host, ori
 
 index	idx_automation_runs_queued_trigger
 CREATE UNIQUE INDEX idx_automation_runs_queued_trigger ON automation_runs(automation_id, trigger)
-WHERE status = 'queued' AND trigger <> 'reply'
+WHERE status = 'queued' AND trigger <> 'reply' AND input_json IS NULL
 
 index	idx_automation_runs_rerun_of
 CREATE INDEX idx_automation_runs_rerun_of ON automation_runs(rerun_of)
@@ -982,9 +982,7 @@ scheduled_for TEXT,
 event_cycle TEXT,
 event_json TEXT NOT NULL DEFAULT '',
 rerun_of INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL,
-status TEXT NOT NULL DEFAULT 'queued'
-CHECK (status IN ('queued','running','waiting','succeeded','failed','budget_exceeded',
-'timed_out','cancelled','expired')),
+status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','waiting','succeeded','failed','budget_exceeded','timed_out','cancelled','expired')),
 waiting_reason TEXT NOT NULL DEFAULT '' CHECK (waiting_reason IN ('','approval','ask','session','app')),
 recipe_hash TEXT NOT NULL DEFAULT '',
 recipe_snapshot TEXT NOT NULL DEFAULT '',
@@ -996,17 +994,17 @@ tokens_estimated INTEGER NOT NULL DEFAULT 0,
 reported_cost_usd REAL,
 active_ms INTEGER NOT NULL DEFAULT 0,
 error TEXT NOT NULL DEFAULT '',
-error_kind TEXT NOT NULL DEFAULT ''
-CHECK (error_kind IN ('','script','permission','budget','daily_cap','timeout','interrupted',
-'not_runnable','expired','cancelled','backend')),
+error_kind TEXT NOT NULL DEFAULT '' CHECK (error_kind IN ('','script','permission','budget','daily_cap','timeout','interrupted','not_runnable','expired','cancelled','backend','input')),
 summary TEXT NOT NULL DEFAULT '',
 queued_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
 started_at TEXT,
 finished_at TEXT,
 resume_pending INTEGER NOT NULL DEFAULT 0 CHECK (resume_pending IN (0, 1)),
 not_resumable INTEGER NOT NULL DEFAULT 0 CHECK (not_resumable IN (0, 1)),
-random_seed INTEGER NOT NULL DEFAULT 0
-, live_slack INTEGER NOT NULL DEFAULT 0, host TEXT NOT NULL DEFAULT '', origin_id INTEGER)
+random_seed INTEGER NOT NULL DEFAULT 0,
+live_slack INTEGER NOT NULL DEFAULT 0,
+input_json TEXT
+, host TEXT NOT NULL DEFAULT '', origin_id INTEGER)
 
 table	automation_state
 CREATE TABLE automation_state (
@@ -1058,7 +1056,7 @@ disabled_at TEXT,
 origin TEXT NOT NULL DEFAULT 'owner' CHECK (origin IN ('owner','builtin')),
 builtin_id TEXT,
 overridden INTEGER NOT NULL DEFAULT 0 CHECK (overridden IN (0,1)),
-builtin_base_hash TEXT NOT NULL DEFAULT '',
+builtin_base_hash TEXT NOT NULL DEFAULT '', inputs_json TEXT NOT NULL DEFAULT '[]',
 CHECK ((scope = 'workbench') = (project_id IS NOT NULL)),
 CHECK ((origin = 'builtin') = (builtin_id IS NOT NULL)),
 CHECK (origin = 'owner' OR scope = 'personal')
@@ -5539,8 +5537,9 @@ GROUP BY up.ancestor
 25	not_resumable	INTEGER	notnull=1	dflt=0	pk=0
 26	random_seed	INTEGER	notnull=1	dflt=0	pk=0
 27	live_slack	INTEGER	notnull=1	dflt=0	pk=0
-28	host	TEXT	notnull=1	dflt=''	pk=0
-29	origin_id	INTEGER	notnull=0	dflt=NULL	pk=0
+28	input_json	TEXT	notnull=0	dflt=NULL	pk=0
+29	host	TEXT	notnull=1	dflt=''	pk=0
+30	origin_id	INTEGER	notnull=0	dflt=NULL	pk=0
 
 ## automation_state
 0	automation_id	INTEGER	notnull=0	dflt=NULL	pk=1
@@ -5587,6 +5586,7 @@ GROUP BY up.ancestor
 29	builtin_id	TEXT	notnull=0	dflt=NULL	pk=0
 30	overridden	INTEGER	notnull=1	dflt=0	pk=0
 31	builtin_base_hash	TEXT	notnull=1	dflt=''	pk=0
+32	inputs_json	TEXT	notnull=1	dflt='[]'	pk=0
 
 ## briefings
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1

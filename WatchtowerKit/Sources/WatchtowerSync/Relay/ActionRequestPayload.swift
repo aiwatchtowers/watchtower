@@ -89,8 +89,8 @@ public enum ActionKind: String, Codable, CaseIterable {
     case chatSkillsList = "chat_skills_list"
     /// The phone Inbox (mobile Inbox spec §6). No entity; params are the generated `inbox.act` request
     /// (`request_id`, `target`, `verb`, `params`). Idempotent or not by verb (`inbox_act_idempotency` in the hub
-    /// contract fixture); approve, retry and dismiss of an approval, `make_task` and a target press need the
-    /// permissions grant, a Reply press and `reply_propose` need typing.
+    /// contract fixture); approve, approve_all, retry and dismiss of an approval, `make_task` and a target press
+    /// need the permissions grant, a Reply press and `reply_propose` need typing.
     case inboxAct = "inbox_act"
     /// No entity; params `command` (a Watchman tower command the hub lists) and `params` (its generated request).
     /// `watchman.settings_set` and `watchman.merged` need the permissions grant; the applied echo has no result.

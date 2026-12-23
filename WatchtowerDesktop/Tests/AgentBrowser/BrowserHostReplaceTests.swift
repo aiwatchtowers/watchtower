@@ -38,8 +38,8 @@ final class BrowserHostReplaceTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        boundary.gate?.open()
-        host.stop()
+        boundary?.gate?.open()
+        host?.stop()
         (client, instance, host, boundary, space) = (nil, nil, nil, nil, nil)
     }
 
@@ -290,7 +290,9 @@ final class BrowserHostReplaceTests: XCTestCase {
     }
 
     func testRefusedCookiesAreCountedInTheLogWithoutNames() async throws {
-        let start = Date()
+        let logged = OSAllocatedUnfairLock<[String]>(initialState: [])
+        BrowserLog.startTapping { line in logged.withLock { $0.append(line) } }
+        defer { BrowserLog.stopTapping() }
         // A line break in the value makes it invalid; it has a name all the same.
         let refused = cookie
             .replacingOccurrences(of: #""name":"a""#, with: #""name":"login-id""#)
@@ -299,15 +301,7 @@ final class BrowserHostReplaceTests: XCTestCase {
         let left = await cookies()
         XCTAssertEqual(left, ["a=v"])
         XCTAssertEqual(invalidCookies, [2])
-        let log = try OSLogStore(scope: .currentProcessIdentifier)
-        let ours = NSPredicate(format: "category == 'agent-browser'")
-        // The position is not exact: lines of the tests before come as well.
-        let lines = try log.getEntries(at: log.position(date: start), matching: ours)
-            .filter { $0.date >= start }
-            .map(\.composedMessage)
-        // The system drops every line of a process that logs as much as a long run of
-        // WebKit tests does.
-        try XCTSkipIf(lines.isEmpty, "the count is right; the system kept no log line to look at")
+        let lines = logged.withLock { $0 }
         XCTAssertTrue(lines.contains("agent browser: cookies not installed, not valid: 2"), "\(lines)")
         for secret in ["login-id", "sekret"] {
             XCTAssertFalse(lines.contains { $0.contains(secret) }, "\(secret) is in the log")
@@ -367,7 +361,7 @@ final class BrowserHostReplaceTests: XCTestCase {
 
     /// `browser status` sends no key: the refusal is the sign that the app runs.
     func testHelloWithoutAKeyIsAnswered() async throws {
-        for hello in [#"{"cwd":"/","pid":1,"v":1}"#, #"{"cwd":"","key":"","pid":1,"v":1}"#] {
+        for hello in [#"{"cwd":"/","pid":1,"v":\#(BrowserWire.version)}"#, #"{"cwd":"","key":"","pid":1,"v":\#(BrowserWire.version)}"#] {
             let client = try BrowserTestClient(space.socket)
             try client.send(hello)
             let line = await client.line()

@@ -1,3 +1,4 @@
+import ChatUI
 import GRDB
 import os
 import WatchtowerKit
@@ -117,6 +118,44 @@ final class SessionChatTimingTests: XCTestCase {
         sleeps.releaseAll()
     }
 
+    /// Its newest bubble never comes on screen, not even in the layout before the jump: a line on its way, taller than
+    /// what the lazy stack draws at once, stands below it.
+    func testAChatOpenedAtAPlaceEndsItsMeasurementThere() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        let entries: [[String: Any]] = (1...100).map { id in
+            ["id": "e\(id)", "kind": "agent", "at": 1_000, "text": "Entry \(id). " + String(repeating: "A sentence. ", count: 20)]
+        }
+        let json: [String: Any] = ["session_id": 10, "live": true, "entries_more": 0, "entries": entries]
+        try await demo.hub.save([DemoSeed.record(kind: .sessionChat, id: 10, json: json, modifiedAt: now)])
+        try await demo.sync()
+        let root = try await WorkbenchHostedDemo.root(self)
+        let env = root.env
+        let line = String(repeating: "Check the export of settings again. ", count: 110)
+        let isSent = try await env.sessionInputs.send(sessionID: 10, text: line)
+        XCTAssertTrue(isSent)
+        // Queued is not drawn yet: without the line, the newest bubble itself would end the measurement.
+        let session = SessionStarter.sessionRecordName(10)
+        try await pollBounded({
+            env.workbenchReplica.snapshot.pending.contains { $0.action.kind == .sessionInput && $0.entityRecordName == session }
+        }, "the line never came to what the feed draws")
+        let places = ChatReadingPlaceStore(defaults: try makeDefaults(), scope: "hub")
+        places.keep(ChatReadingPlaceRecord(item: "e30", hidden: 0, newest: "e99", atEnd: false, savedAt: now), for: "session:10")
+        let timings = SessionChatOpenTimings()
+        let ticks: () -> AsyncStream<Void> = { AsyncStream { _ in } }
+        let requester = SessionChatRequester(ticks: ticks, timings: timings, send: { _ in }) // swiftlint:disable:this trailing_closure
+        let host = HostedStack(
+            WorkchatView(replica: env.workbenchReplica, sessionID: 10, store: demo.store, requester: requester, readingPlaces: places)
+                .environment(\.scenePhase, .active),
+            env: env, linking: root.linking)
+        defer { host.close() }
+        let end = Date().addingTimeInterval(10)
+        while timings.last == nil, Date() < end {
+            _ = host.pump { timings.last != nil }
+            await Task.yield()
+        }
+        XCTAssertNotNil(try XCTUnwrap(timings.last, "the measurement never ended").firstFrameMs)
+    }
+
     func testClosingBeforeTheRecordIsAbandoned() async throws {
         let timings = SessionChatOpenTimings()
         let sleeps = HeldSleeps()
@@ -139,6 +178,53 @@ final class SessionChatTimingTests: XCTestCase {
         XCTAssertEqual(timing.tapToRecordMs, 20)
         XCTAssertNil(timing.firstFrameMs)
         XCTAssertEqual(timing.abandonedMs, 1000)
+        sleeps.releaseAll()
+    }
+
+    /// The feed shows its end while its place is on the way: the open ends once, at the place or, without it, when the
+    /// end was drawn.
+    func testAnOpenOnItsWayToAPlaceEndsOnce() async throws {
+        enum End: CaseIterable { case reached, stopped, left }
+        for end in End.allCases {
+            let timings = SessionChatOpenTimings()
+            let sleeps = HeldSleeps()
+            // Reads: appeared, record arrived, end drawn, then whatever comes.
+            let model = model(try await demoStore(), script: [100, 100.02, 100.1, 100.5], sleeps: sleeps, timings: timings)
+            model.appeared()
+            model.restoring(true)
+            try await pollBounded({ model.chat != nil }, "the demo chat never arrived")
+            model.newestBubbleAppeared()
+            model.newestBubbleAppeared()
+            XCTAssertNil(timings.last, "\(end)")
+            switch end {
+            case .reached: model.placeReached()
+            case .stopped: model.restoring(false)
+            case .left: model.disappeared()
+            }
+            let timing = try XCTUnwrap(timings.last, "\(end)")
+            XCTAssertEqual(timing.firstFrameMs, end == .reached ? 500 : 100, "\(end)")
+            XCTAssertNil(timing.abandonedMs, "\(end)")
+            XCTAssertNotNil(timings.take())
+            model.restoring(false)
+            model.placeReached()
+            model.disappeared()
+            XCTAssertNil(timings.last, "\(end): once")
+            sleeps.releaseAll()
+        }
+    }
+
+    /// The end was not drawn yet when the place was given up: its bubble ends the open as usual.
+    func testAnOpenWhosePlaceIsGivenUpEarlyEndsAtItsNewestBubble() async throws {
+        let timings = SessionChatOpenTimings()
+        let sleeps = HeldSleeps()
+        let model = model(try await demoStore(), script: [100, 100.02, 100.3], sleeps: sleeps, timings: timings)
+        model.appeared()
+        model.restoring(true)
+        try await pollBounded({ model.chat != nil }, "the demo chat never arrived")
+        model.restoring(false)
+        XCTAssertNil(timings.last)
+        model.newestBubbleAppeared()
+        XCTAssertEqual(timings.last?.firstFrameMs, 300)
         sleeps.releaseAll()
     }
 

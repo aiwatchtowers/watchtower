@@ -46,7 +46,7 @@ LINEAR_ID   ?= $(WATCHTOWER_LINEAR_CLIENT_ID)
 JIRA_SECRET ?= $(WATCHTOWER_JIRA_CLIENT_SECRET)
 LDFLAGS     := -ldflags "-X watchtower/cmd.Version=$(VERSION) -X watchtower/cmd.Commit=$(COMMIT) -X watchtower/cmd.BuildDate=$(BUILD_DATE) -X watchtower/cmd.BuildFlavor=$(BUILD_FLAVOR) -X watchtower/internal/auth.DefaultClientID=$(OAUTH_ID) -X watchtower/internal/auth.DefaultClientSecret=$(OAUTH_SECRET) -X watchtower/internal/auth.RetiredSharedClientID=$(RETIRED_SLACK_CLIENT_ID) -X watchtower/internal/calendar.DefaultGoogleClientID=$(GOOGLE_ID) -X watchtower/internal/calendar.DefaultGoogleClientSecret=$(GOOGLE_SECRET) -X watchtower/internal/jira.DefaultJiraClientID=$(JIRA_ID) -X watchtower/internal/jira.DefaultJiraClientSecret=$(JIRA_SECRET) -X watchtower/internal/linear.DefaultLinearClientID=$(LINEAR_ID) -X watchtower/internal/hub/identity.KeychainBuildFlag=false"
 
-.PHONY: golangci-version-check build bridge-build test test-verbose test-cover cover-packages test-race race-packages test-codeindex-full lint lint-diff lint-swift lint-all install clean app app-dev dmg app-swap app-install test-swift test-swift-strict-pool kit-test chattext-test chat-test interface-test gen-interface gen-interface-check e2e-vectors test-scripts hooks leak-check periphery periphery-check periphery-baseline release-check editor-bridge-check mobile-gen mobile-dd-check mobile-build mobile-test mobile-run mobile-shots desktop-shots design-gallery mobile-archive mobile-testflight mobile-testflight-upload testflight cloudkit-check cloudkit-subscriptions-deployed relay-go relay-proto relay-interop relay-interop-kit relay-interop-kit-hub hub-smoke hub-staging
+.PHONY: golangci-version-check build bridge-build test test-verbose test-cover cover-packages test-race race-packages test-codeindex-full lint lint-diff lint-swift lint-all install clean app app-dev dmg app-swap app-install test-swift test-swift-strict-pool kit-test chattext-test chat-test interface-test gen-interface gen-interface-check e2e-vectors test-scripts hooks leak-check periphery periphery-check periphery-baseline release-check editor-bridge-check mobile-gen mobile-dd-check mobile-build mobile-test mobile-run mobile-shots desktop-shots design-gallery mobile-archive mobile-appstore asc-key-check mobile-testflight mobile-testflight-upload testflight cloudkit-check cloudkit-subscriptions-deployed relay-go relay-proto relay-interop relay-interop-kit relay-interop-kit-hub hub-smoke hub-staging
 
 build:
 	go build $(LDFLAGS) -o $(BINARY_NAME) .
@@ -281,6 +281,7 @@ SHOTS_DIR ?= build/mobile-shots
 # SHOTS_ONLY=spec-review only the Sessions tab with a session in Spec review (board #1945).
 # SHOTS_ONLY=inbox-approval only the Inbox approval card's mockups (inbox-approval-*, mobile Inbox spec §12).
 # SHOTS_ONLY=workchat-agents only the session chat's agents sheet mockups (#2065, P1–P4).
+# SHOTS_ONLY=start-form only the automation start form sheet (start-form-*, #2683).
 # SHOTS_ONLY=watchman only the Watchman frames (watchman-*: the setup card and section, watchman-settings mockup 4; Project setup and the merge cards on Sessions, One Watchman #3058).
 # SHOTS_ONLY=watchman-mode only the Watchman mode's session screens (watchman-mode-*, watchman-mode mockup 7).
 # SHOTS_ONLY=review-questions only a review with questions answered without a verdict (#1260, P1–P2).
@@ -295,7 +296,7 @@ mobile-shots: mobile-dd-check
 	mkdir -p "$(SHOTS_DIR)"
 	TEST_RUNNER_WATCHTOWER_SHOTS_ONLY="$(SHOTS_ONLY)" TEST_RUNNER_WATCHTOWER_SHOTS_DIR="$(abspath $(SHOTS_DIR))" xcodebuild test -project $(MOBILE_PROJ) \
 		-scheme WatchtowerMobile -destination '$(MOBILE_DEST)' CODE_SIGNING_ALLOWED=NO $(MOBILE_XCB) \
-		-only-testing:WatchtowerMobileTests/ScreenshotTourTests$(if $(filter relay-phase5,$(SHOTS_ONLY)),/testTheRelayPhase5Shots,$(if $(filter chat,$(SHOTS_ONLY)),/testTheChatShots,$(if $(filter inbox,$(SHOTS_ONLY)),/testTheInboxShots,$(if $(filter inbox-approval,$(SHOTS_ONLY)),/testTheInboxApprovalMockShots,$(if $(filter spec-review,$(SHOTS_ONLY)),/testTheSpecReviewShots,$(if $(filter workchat-agents,$(SHOTS_ONLY)),/testTheWorkchatAgentsShots,$(if $(filter watchman,$(SHOTS_ONLY)),/testTheWatchmanShots,$(if $(filter watchman-mode,$(SHOTS_ONLY)),/testTheWatchmanModeShots,$(if $(filter review-questions,$(SHOTS_ONLY)),/testTheReviewQuestionsShots,$(if $(filter usage,$(SHOTS_ONLY)),/testTheUsageShots,$(if $(filter session-close,$(SHOTS_ONLY)),/testTheSessionCloseShots,$(if $(filter aoh-phase1,$(SHOTS_ONLY)),/testTheAOHPhase1MockShots,$(if $(filter notifications,$(SHOTS_ONLY)),/testTheNotificationsShots,$(if $(SHOTS_ONLY),/testTheRelayPhase4Shots))))))))))))))
+		-only-testing:WatchtowerMobileTests/ScreenshotTourTests$(if $(filter relay-phase5,$(SHOTS_ONLY)),/testTheRelayPhase5Shots,$(if $(filter chat,$(SHOTS_ONLY)),/testTheChatShots,$(if $(filter inbox,$(SHOTS_ONLY)),/testTheInboxShots,$(if $(filter inbox-approval,$(SHOTS_ONLY)),/testTheInboxApprovalMockShots,$(if $(filter spec-review,$(SHOTS_ONLY)),/testTheSpecReviewShots,$(if $(filter workchat-agents,$(SHOTS_ONLY)),/testTheWorkchatAgentsShots,$(if $(filter watchman,$(SHOTS_ONLY)),/testTheWatchmanShots,$(if $(filter watchman-mode,$(SHOTS_ONLY)),/testTheWatchmanModeShots,$(if $(filter review-questions,$(SHOTS_ONLY)),/testTheReviewQuestionsShots,$(if $(filter usage,$(SHOTS_ONLY)),/testTheUsageShots,$(if $(filter session-close,$(SHOTS_ONLY)),/testTheSessionCloseShots,$(if $(filter aoh-phase1,$(SHOTS_ONLY)),/testTheAOHPhase1MockShots,$(if $(filter notifications,$(SHOTS_ONLY)),/testTheNotificationsShots,$(if $(filter start-form,$(SHOTS_ONLY)),/testTheStartFormShots,$(if $(SHOTS_ONLY),/testTheRelayPhase4Shots)))))))))))))))
 
 # The Desktop style guide's shots (WatchtowerDesktop/Tests/DesignShots, #719):
 # every DesignShotCatalog entry in light and dark mode as PNGs, written to
@@ -323,9 +324,9 @@ design-gallery:
 # three numbers: git describe's v0.15.0-12-g<sha>-dirty gives 0.15.0, and a
 # release's make testflight VERSION=0.16.0 gives 0.16.0, the same number its
 # make app VERSION=0.16.0 stamps on the Mac. Override with MOBILE_VERSION=x.y.z.
-# make mobile-archive on its own is dark (no relay origin): it is the build for
-# App Store review. MOBILE_ARCHIVE_SETTINGS is empty here; only
-# mobile-testflight fills it, with the staging origin (ask #1156).
+# make mobile-archive on its own is dark (no relay origin). MOBILE_ARCHIVE_SETTINGS
+# is empty here; only mobile-testflight (the staging origin, ask #1156) and
+# mobile-appstore (the production origin, ask #2814) fill it.
 # MOBILE_OUT is where the archive and its exports go (default build/). /release
 # points it outside build/ (e.g. build-mobile/), because make app, running at
 # the same time, swaps build.next/ into build/ at its end and would move a
@@ -395,55 +396,82 @@ ASC_ISSUER_ID ?=
 ASC_KEY_PATH ?= $(HOME)/.appstoreconnect/private_keys/AuthKey_$(ASC_KEY_ID).p8
 ASC_AUTH = -allowProvisioningUpdates -authenticationKeyPath "$(ASC_KEY_PATH)" \
 	-authenticationKeyID "$(ASC_KEY_ID)" -authenticationKeyIssuerID "$(ASC_ISSUER_ID)"
+# The App Store Connect API key the upload targets authenticate with.
+asc-key-check:
+	@if [ -z "$(ASC_KEY_ID)" ] || [ -z "$(ASC_ISSUER_ID)" ]; then \
+		echo "error: ASC_KEY_ID and ASC_ISSUER_ID are not set."; \
+		echo "  Put them in ~/.appstoreconnect/watchtower.mk:"; \
+		echo "    ASC_KEY_ID := <key id>"; \
+		echo "    ASC_ISSUER_ID := <issuer id>"; \
+		echo "  (App Store Connect > Users and Access > Integrations > App Store Connect API)"; \
+		exit 1; \
+	fi
+	@if [ ! -f "$(ASC_KEY_PATH)" ]; then \
+		echo "error: API key not found at $(ASC_KEY_PATH)"; \
+		exit 1; \
+	fi
+
 # Every TestFlight build talks to the staging relay (ask #1156): the origin
 # comes from RELAY_TESTFLIGHT_ORIGIN_FILE, a file outside the repo holding one
-# https://host[:port] line, read and checked by scripts/testflight-relay-origin.sh.
+# https://host[:port] line, read and checked by scripts/relay-origin.sh.
 # A missing or malformed file fails the upload; RELAY_TESTFLIGHT_DARK=1 uploads
 # a dark build on purpose. The command-line setting beats project.yml's
 # Release "" for the archive action. Never send a TestFlight build to App Store
-# review: it carries the staging origin; review gets a separate, dark
-# make mobile-archive.
+# review: it carries the staging origin; review gets make mobile-appstore.
 RELAY_TESTFLIGHT_ORIGIN_FILE ?= $(HOME)/.config/watchtower/relay-testflight-origin
 RELAY_TESTFLIGHT_DARK ?=
 testflight: mobile-testflight
 mobile-testflight:
-	@bash scripts/testflight-relay-origin.sh "$(RELAY_TESTFLIGHT_ORIGIN_FILE)" "$(RELAY_TESTFLIGHT_DARK)" > /dev/null
-	@if [ -z "$(ASC_KEY_ID)" ] || [ -z "$(ASC_ISSUER_ID)" ]; then \
-		echo "error: ASC_KEY_ID and ASC_ISSUER_ID are not set."; \
-		echo "  Put them in ~/.appstoreconnect/watchtower.mk:"; \
-		echo "    ASC_KEY_ID := <key id>"; \
-		echo "    ASC_ISSUER_ID := <issuer id>"; \
-		echo "  (App Store Connect > Users and Access > Integrations > App Store Connect API)"; \
-		exit 1; \
-	fi
-	@if [ ! -f "$(ASC_KEY_PATH)" ]; then \
-		echo "error: API key not found at $(ASC_KEY_PATH)"; \
-		exit 1; \
-	fi
+	@bash scripts/relay-origin.sh testflight "$(RELAY_TESTFLIGHT_ORIGIN_FILE)" "$(RELAY_TESTFLIGHT_DARK)" > /dev/null
+	@$(MAKE) --no-print-directory asc-key-check
 	@if [ -z "$(SKIP_CLOUDKIT_CHECK)" ]; then bash scripts/cloudkit-schema-check.sh; fi
-	origin=$$(bash scripts/testflight-relay-origin.sh "$(RELAY_TESTFLIGHT_ORIGIN_FILE)" "$(RELAY_TESTFLIGHT_DARK)") && \
+	origin=$$(bash scripts/relay-origin.sh testflight "$(RELAY_TESTFLIGHT_ORIGIN_FILE)" "$(RELAY_TESTFLIGHT_DARK)") && \
 	$(MAKE) mobile-archive MOBILE_BUILD_NUMBER=$(MOBILE_BUILD_NUMBER) MOBILE_VERSION=$(MOBILE_VERSION) MOBILE_ARCHIVE_AUTH='$(ASC_AUTH)' MOBILE_NO_EXPORT=1 \
 		MOBILE_ARCHIVE_SETTINGS="WATCHTOWER_RELAY_ORIGIN=$$origin"
 	$(if $(TESTFLIGHT_ARCHIVE_ONLY),@echo "Archived for TestFlight (not uploaded); make mobile-testflight-upload MOBILE_OUT=$(MOBILE_OUT) MOBILE_VERSION=$(MOBILE_VERSION) uploads it.",$(MAKE) mobile-testflight-upload SKIP_CLOUDKIT_CHECK=1)
 
-# Uploads the archive mobile-testflight made. TESTFLIGHT_ARCHIVE_ONLY=1 stops
-# mobile-testflight before this step, so /release archives while the Mac builds
-# and uploads only once the user has approved the release. Pass the same
-# MOBILE_OUT as the archive.
-mobile-testflight-upload:
-	@if [ -z "$(ASC_KEY_ID)" ] || [ -z "$(ASC_ISSUER_ID)" ]; then \
-		echo "error: ASC_KEY_ID and ASC_ISSUER_ID are not set."; \
-		echo "  Put them in ~/.appstoreconnect/watchtower.mk:"; \
-		echo "    ASC_KEY_ID := <key id>"; \
-		echo "    ASC_ISSUER_ID := <issuer id>"; \
-		echo "  (App Store Connect > Users and Access > Integrations > App Store Connect API)"; \
-		exit 1; \
+# The App Store build (ask #2814): the one build sent to App Store review. It
+# talks to the production relay; the origin comes from RELAY_APPSTORE_ORIGIN_FILE,
+# a file outside the repo holding one https://host[:port] line, read and checked
+# by scripts/relay-origin.sh, which also refuses the TestFlight file's (staging)
+# origin. A missing or malformed file fails; there is no dark mode (a dark App
+# Store build is a plain make mobile-archive). It archives into APPSTORE_OUT, not
+# MOBILE_OUT, so a TestFlight archive is never uploaded in its place, and uploads
+# through mobile-testflight-upload (the same App Store Connect upload);
+# APPSTORE_ARCHIVE_ONLY=1 stops before the upload. Submit for review only the
+# build number this target prints.
+RELAY_APPSTORE_ORIGIN_FILE ?= $(HOME)/.config/watchtower/relay-appstore-origin
+APPSTORE_OUT ?= build-appstore
+mobile-appstore:
+	@bash scripts/relay-origin.sh appstore "$(RELAY_APPSTORE_ORIGIN_FILE)" "$(RELAY_TESTFLIGHT_ORIGIN_FILE)" > /dev/null
+	@$(MAKE) --no-print-directory asc-key-check
+	@if [ -z "$(SKIP_CLOUDKIT_CHECK)" ]; then bash scripts/cloudkit-schema-check.sh; fi
+	origin=$$(bash scripts/relay-origin.sh appstore "$(RELAY_APPSTORE_ORIGIN_FILE)" "$(RELAY_TESTFLIGHT_ORIGIN_FILE)") && \
+	$(MAKE) mobile-archive MOBILE_OUT=$(APPSTORE_OUT) MOBILE_BUILD_NUMBER=$(MOBILE_BUILD_NUMBER) MOBILE_VERSION=$(MOBILE_VERSION) MOBILE_ARCHIVE_AUTH='$(ASC_AUTH)' MOBILE_NO_EXPORT=1 \
+		MOBILE_ARCHIVE_SETTINGS="WATCHTOWER_RELAY_ORIGIN=$$origin"
+	$(if $(APPSTORE_ARCHIVE_ONLY),@echo "Archived for the App Store (not uploaded); make mobile-testflight-upload MOBILE_OUT=$(APPSTORE_OUT) APPSTORE_OUT=$(APPSTORE_OUT) RELAY_APPSTORE_ORIGIN_FILE=$(RELAY_APPSTORE_ORIGIN_FILE) RELAY_TESTFLIGHT_ORIGIN_FILE=$(RELAY_TESTFLIGHT_ORIGIN_FILE) MOBILE_VERSION=$(MOBILE_VERSION) uploads it.",$(MAKE) mobile-testflight-upload MOBILE_OUT=$(APPSTORE_OUT) APPSTORE_OUT=$(APPSTORE_OUT) SKIP_CLOUDKIT_CHECK=1)
+	@echo "App Store build: $(MOBILE_VERSION) ($(MOBILE_BUILD_NUMBER)). Submit this build number for review, never a TestFlight one."
+
+# Uploads the archive mobile-testflight (MOBILE_OUT) or mobile-appstore
+# (APPSTORE_OUT) made. TESTFLIGHT_ARCHIVE_ONLY=1 / APPSTORE_ARCHIVE_ONLY=1 stop
+# before this step, so /release archives while the Mac builds and uploads only
+# once the user has approved the release. Pass the same MOBILE_OUT as the
+# archive. An archive in APPSTORE_OUT is uploaded only when the app inside it
+# carries the App Store origin, so a staging archive put there is refused.
+# Xcode keeps the archive's build number (manageAppVersionAndBuildNumber off),
+# so the number printed is the one App Store Connect gets.
+mobile-testflight-upload: asc-key-check
+	@if [ ! -d "$(MOBILE_ARCHIVE)" ]; then \
+		if [ "$(MOBILE_OUT)" = "$(APPSTORE_OUT)" ]; then maker="make mobile-appstore APPSTORE_ARCHIVE_ONLY=1"; else maker="make mobile-testflight TESTFLIGHT_ARCHIVE_ONLY=1 MOBILE_OUT=$(MOBILE_OUT)"; fi; \
+		echo "error: no archive at $(MOBILE_ARCHIVE); $$maker makes one"; exit 1; \
 	fi
-	@if [ ! -f "$(ASC_KEY_PATH)" ]; then \
-		echo "error: API key not found at $(ASC_KEY_PATH)"; \
-		exit 1; \
+	@if [ -d "$(APPSTORE_OUT)" ] && [ "$$(cd "$(MOBILE_OUT)" && pwd -P)" = "$$(cd "$(APPSTORE_OUT)" && pwd -P)" ]; then \
+		want=$$(bash scripts/relay-origin.sh appstore "$(RELAY_APPSTORE_ORIGIN_FILE)" "$(RELAY_TESTFLIGHT_ORIGIN_FILE)") || exit 1; \
+		have=$$(/usr/libexec/PlistBuddy -c 'Print :WTRelayOrigin' "$(MOBILE_ARCHIVE)"/Products/Applications/*.app/Info.plist) || exit 1; \
+		if [ "$$have" != "$$want" ]; then \
+			echo "error: the app in $(MOBILE_ARCHIVE) carries relay origin '$$have', not the App Store one ($$want); make mobile-appstore archives it again"; exit 1; \
+		fi; \
 	fi
-	@if [ ! -d "$(MOBILE_ARCHIVE)" ]; then echo "error: no archive at $(MOBILE_ARCHIVE); make mobile-testflight TESTFLIGHT_ARCHIVE_ONLY=1 MOBILE_OUT=$(MOBILE_OUT) makes one"; exit 1; fi
 	@if [ -z "$(SKIP_CLOUDKIT_CHECK)" ]; then bash scripts/cloudkit-schema-check.sh; fi
 	@have=$$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleShortVersionString' $(MOBILE_ARCHIVE)/Info.plist); \
 	if [ "$$have" != "$(MOBILE_VERSION)" ]; then \
@@ -451,6 +479,7 @@ mobile-testflight-upload:
 	fi
 	cp WatchtowerMobile/ExportOptions.plist $(MOBILE_OUT)/ExportOptions-upload.plist
 	plutil -replace destination -string upload $(MOBILE_OUT)/ExportOptions-upload.plist
+	plutil -replace manageAppVersionAndBuildNumber -bool NO $(MOBILE_OUT)/ExportOptions-upload.plist
 	xcodebuild -exportArchive -archivePath $(MOBILE_ARCHIVE) \
 		-exportOptionsPlist $(MOBILE_OUT)/ExportOptions-upload.plist \
 		-exportPath $(MOBILE_EXPORT)-upload $(ASC_AUTH)
