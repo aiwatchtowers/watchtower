@@ -161,7 +161,7 @@ func runWorkbenchWorktreeCleanup(cmd *cobra.Command, args []string) error {
 	}
 	// A read opens the existing database read-only; only a write opens it
 	// read-write. Neither creates nor migrates it.
-	database, err := openCleanupDB(w.flag != "")
+	database, _, err := openCleanupDB(w.flag != "")
 	if err != nil {
 		return err
 	}

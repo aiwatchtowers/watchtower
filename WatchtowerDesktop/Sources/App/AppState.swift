@@ -169,10 +169,7 @@ final class AppState {
     /// the calendar event that started it.
     let meetingRecorderCenter = MeetingRecorderCenter()
 
-    /// App-wide, single-slot registry for voice dictation. Shares one physical
-    /// engine slot with `meetingRecorderCenter` — wired to it below via
-    /// `meetingBusy`/`captureWillStart` (`initialize()`).
-    let dictationCenter = DictationCenter()
+    let dictationMic = DictationMicPresenter(controller: DictationMicController(dictation: .live)) // macOS dictation's mic at the focused field
 
     /// Opens the Quick Capture window. Set once, from `rootContent.onAppear`,
     /// where `@Environment(\.openWindow)` is actually available — the tray
@@ -371,6 +368,7 @@ final class AppState {
     private(set) var automationSessionCenter: AutomationSessionCenter?
     /// The "Run Automation…" palette (⌃⌘R) is up.
     var isRunAutomationPaletteShown = false
+    private(set) var automationKeys: LeaderHotKeyController? // the leader + key sequences (spec §3.2); nil without hotkeys
     var reportProblemModel: ReportProblemModel? // Help → Report a Problem…'s sheet (#1527); nil when closed
     /// The main window's link gate (`AllowedURLSchemes` + screen links); one instance across re-renders.
     @ObservationIgnored private(set) lazy var mainWindowOpenURL = AllowedURLSchemes.openURLAction { [weak self] url in
@@ -491,6 +489,8 @@ final class AppState {
     /// `workbenchDefaults` backs the workbench page's own state (layouts,
     /// panel, inspector) — tests pass an isolated suite.
     @ObservationIgnored let workbenchDefaults: UserDefaults
+    /// Where each kept chat was left, one store per workspace (`readingPlaceStore`).
+    @ObservationIgnored let readingPlaces: ChatReadingPlaceStores
 
     /// `db migrate` (`DatabaseManager.runCLIMigrations`).
     @ObservationIgnored let migrateDatabase: @Sendable () -> Void
@@ -552,6 +552,7 @@ final class AppState {
     @ObservationIgnored var daemonControlOverride: (any DaemonControl)?
     /// The Desktop's one tower client (`AppState+Tower`); tests set their own.
     @ObservationIgnored lazy var towerClient: TowerClient = makeTowerClient()
+    @ObservationIgnored lazy var notificationsViewModel = makeNotificationsViewModel() // AppState+Tower
     /// The owner's pause, from `tower.hello` or the last Pause/Resume (the tray).
     var syncPaused = false
     /// Why the last Pause/Resume did not go through; the tray shows it.
@@ -608,6 +609,7 @@ final class AppState {
         onboarding = OnboardingStateMachineV2(defaults: onboardingDefaults)
         learnOnboardingFinishedAtLaunch = onboarding.currentStep == .complete
         self.workbenchDefaults = workbenchDefaults
+        readingPlaces = ChatReadingPlaceStores(defaults: workbenchDefaults)
         codeUsagesCenter = CodeUsagesCenter(defaults: workbenchDefaults)
         self.onboardingGoals = onboardingGoals ?? .production(
             defaults: onboardingDefaults,
@@ -774,7 +776,7 @@ final class AppState {
 
     /// Once per process: initialize() re-runs on every retry
     /// (reinitializeAfterOnboarding), which must not stack observers.
-    private func installLifecycleHooks() {
+    func installLifecycleHooks() {
         targetAssistantCenter.embeddedChats = embeddedChatCenter
         targetAssistantCenter.chatWrites = chatWrites
         startUIVisibility()
@@ -789,6 +791,7 @@ final class AppState {
                     // phase (`finishAllAsPartialForQuit`, #670): their writes need awaiting.
                     // Edits in the code viewer not yet on disk are written now.
                     self?.workbenchesViewModel?.codeFiles.flushAll()
+                    self?.readingPlaces.flushAll()
                     self?.stopCodeNavigationChildren()
                     // Onboarding's people load: its child gets SIGTERM; every connect assistant run ends (#2133).
                     self?.peopleRoster.stop(); self?.connectAssistant.closeAll()
@@ -810,11 +813,9 @@ final class AppState {
                     // Sessions waiting in the Undo batch were deleted in the
                     // quit's async phase (PROJ-17, `QuitCoordinator`).
                     self?.stopHubCenterForQuit()
-                    self?.automationsViewModel?.stop()
-                    self?.automationSessionCenter?.stop()
-                    self?.homeCenter.endReading()
-                    self?.learnCenter.stop()
-                    self?.readinessCenter.stop()
+                    self?.automationsViewModel?.stop(); self?.automationSessionCenter?.stop()
+                    self?.homeCenter.endReading(); self?.learnCenter.stop()
+                    self?.readinessCenter.stop(); NotificationRoutesStore.shared.stop()
                 }
             }
         }
@@ -867,12 +868,7 @@ final class AppState {
         // A recording captured before a crash/relaunch is surfaced once the
         // pool opens (`wireMeetingRecorderLoaders`): its pending row lives in
         // the database.
-        // Neither direction of this handshake needs the DB, so it is wired
-        // unconditionally rather than inside the DB-dependent Task below.
-        dictationCenter.meetingBusy = { [meetingRecorderCenter] in meetingRecorderCenter.isBusy }
-        meetingRecorderCenter.captureWillStart = { [dictationCenter] in dictationCenter.meetingCaptureWillStart() }
-        meetingRecorderCenter.dictationEngineResident = { [dictationCenter] in dictationCenter.hasResidentEngine }
-        dictationCenter.engineReleased = { [meetingRecorderCenter] in meetingRecorderCenter.dictationEngineDidRelease() }
+        dictationMic.start()
         wireTranscriptionModelDownloads()
         installLifecycleHooks()
         launchTask = Task {
@@ -1362,13 +1358,12 @@ final class AppState {
         let looking = { NSApp.isActive && NSApp.keyWindow?.isVisible == true }
         let vm = AutomationsViewModel(dbPool: dbPool, cli: cli, failureWatch: watch, isOwnerLooking: looking)
         // Daemon-written inbox outputs never fire the counts VM's observation; resolved at call time.
-        vm.onInboxOutputCountChanged = { [weak self] in
-            Task { await self?.sidebarCountsViewModel?.refresh() }
-        }
+        vm.onInboxOutputCountChanged = { [weak self] in Task { await self?.sidebarCountsViewModel?.refresh() } }
+        vm.launcher = AutomationRunLauncher(cli: cli, presenter: AutomationStartFormPanel())
+        automationKeys = makeAutomationKeys(vm, dbPool: dbPool) // before start: its first read prunes
         vm.start()
         automationsViewModel = vm
-        let quickRun = QuickRunCenter(dbPool: dbPool, viewModel: vm, cli: cli,
-                                      notifier: notifier)
+        let quickRun = QuickRunCenter(dbPool: dbPool, viewModel: vm, notifier: notifier)
         quickRun.showAutomationsTab = { [weak self] in self?.navigateToAutomations() }
         quickRunCenter = quickRun
         let editorCenter = AutomationEditorCenter(
@@ -1377,7 +1372,7 @@ final class AppState {
             refresh: { [weak vm] id in
                 vm?.refresh()
                 await vm?.loadDetail(id)
-            }
+            }, launcher: vm.launcher // the one start-form gate, shared with quick run and the tab
         )
         // A new draft the editor holds is a list row, cached draft rows or not.
         vm.openNewDrafts = { [weak editorCenter] in editorCenter?.openNewDraftNames ?? [:] }
@@ -1566,6 +1561,7 @@ final class AppState {
     /// once the DB is open and splash has decided to hand off to the main UI.
     /// Pulled out of `initialize()` to keep that function under the lint limit.
     private func initFeatureViewModels(manager: DatabaseManager) {
+        startNotificationRoutes(dbPool: manager.dbPool) // before every center that posts
         initCalendar(dbPool: manager.dbPool)
         initDayPlan(dbPool: manager.dbPool)
         initCatchUp(dbPool: manager.dbPool)
@@ -1784,7 +1780,7 @@ final class AppState {
     ) {
         let runner = InstalledCLIRunner()
         let controls = RecipeCustomTrackControls(
-            cli: AutomationsCLI(runner: runner),
+            cli: AutomationsCLI(runner: runner), formIsUp: { [weak self] in self?.bringStartFormForward() ?? false },
             direct: DirectCustomTrackControls(tower: screenTower, scanService: TrackScanService(runner: runner)))
         customTrackControls = controls
         let vm = ActionStripViewModel(dbPool: dbPool, cliRunner: cliRunner, defaults: defaults) {

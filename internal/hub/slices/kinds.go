@@ -44,6 +44,11 @@ const (
 	// KindUsage is the tower's plan limits and AI spend (#2819): one
 	// record, usage-tower, published only under "allowed".
 	KindUsage Kind = "usage"
+
+	// KindNotificationSettings is the owner's notification settings as
+	// notifications.get reads them: one record, notification_settings-tower,
+	// published under both MobileSync modes.
+	KindNotificationSettings Kind = "notification_settings"
 )
 
 // AllKinds is the Kit's SliceKind.allCases, in its order. A new Kit kind is
@@ -57,7 +62,7 @@ var AllKinds = []Kind{
 	KindChatPage, KindChatSearch, KindInboxFolder, KindInboxCard, KindInboxBriefDay, KindTuneFeed,
 	KindWatchmanSession,
 	KindOrchestratorFeed, KindOrchestratorSetup,
-	KindUsage,
+	KindUsage, KindNotificationSettings,
 }
 
 // RetiredKinds are kinds no source publishes any more whose records an

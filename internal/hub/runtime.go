@@ -484,6 +484,10 @@ func newHubRuntime(ctx context.Context, s *supervisor, mode, name string) (*hubR
 		h.wiring.handlers.StartRunning()
 	}
 
+	// Before the publisher's first cycle: the notification_settings record
+	// it publishes reads both through the tower.
+	h.setPhoneFacts(o)
+
 	hctx, cancel := context.WithCancel(context.Background())
 	h.ctx, h.cancel = hctx, cancel
 	if h.wiring != nil {
@@ -1490,6 +1494,7 @@ func (h *hubRuntime) movesToRelay(ev link.PairEvent) bool {
 func (h *hubRuntime) stop(keep func(slices.Kind) bool) {
 	h.cancel()
 	h.wg.Wait()
+	h.clearPhoneFacts()
 	h.stopPusher()
 	h.wiring.close()
 	if keep != nil && !h.vouched() {
@@ -1512,6 +1517,35 @@ func (h *hubRuntime) stop(keep func(slices.Kind) bool) {
 	h.closeTransports()
 	h.kr.Wipe()
 	h.id.Zero()
+}
+
+// setPhoneFacts tells the daemon's tower what this run serves: the phones
+// linked to it (counted at each read) and whether its MobileSync mode limits
+// the phone to agent alerts.
+func (h *hubRuntime) setPhoneFacts(o Options) {
+	if o.PhoneCounter != nil {
+		st := h.st
+		o.PhoneCounter.Set(func() (int, error) {
+			devices, err := st.Devices()
+			return len(devices), err
+		})
+	}
+	if o.PhoneScope != nil {
+		o.PhoneScope.Set(h.mode == policy.MobileWorkbenchOnly)
+	}
+}
+
+// clearPhoneFacts is the stopped hub's answer: no phone linked, no scope.
+func (h *hubRuntime) clearPhoneFacts() {
+	if h.sup == nil {
+		return
+	}
+	if c := h.sup.o.PhoneCounter; c != nil {
+		c.Set(nil)
+	}
+	if s := h.sup.o.PhoneScope; s != nil {
+		s.Set(false)
+	}
 }
 
 // published is one record the publisher pushed: its plain record name and

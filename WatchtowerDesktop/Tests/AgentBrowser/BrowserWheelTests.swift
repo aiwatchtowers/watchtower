@@ -1,4 +1,5 @@
 import AppKit
+import WebKit
 import WatchtowerTestSupport
 import XCTest
 @testable import WatchtowerDesktop
@@ -10,7 +11,6 @@ final class BrowserWheelTests: XCTestCase {
     private var made: [BoundaryFixture] = []
     private var windows: [NSWindow] = []
 
-    private static let signin = "login.example.net"
     private static let button = """
         <button onclick="document.body.dataset.hits = Number(document.body.dataset.hits || 0) + 1">Order</button>
         """
@@ -31,14 +31,9 @@ final class BrowserWheelTests: XCTestCase {
         return fixture
     }
 
-    /// The page is on a sign-in host, where the owner went.
-    private func onSigninHost(_ browser: BoundaryFixture) async throws {
-        try await browser.boundary.allowSignin(host: Self.signin)
-        browser.instance.wheel.takeOver()
-        await eventually("the sign-in hosts are open") { (try? browser.boundary.signinOpen) == true }
-        browser.proxy.serve("\(Self.signin)/in", .html("Sign in"))
-        try browser.boundary.load(BoundaryFixture.url("http://\(Self.signin)/in"), for: .owner)
-        await browser.shown("http://\(Self.signin)/in")
+    /// The owner went to a page of another site.
+    private func onForeignPage(_ browser: BoundaryFixture) async throws {
+        try await browser.visitForeign()
         await eventually("no time runs there") { clock.sleeperCount == 0 }
     }
 
@@ -117,6 +112,38 @@ final class BrowserWheelTests: XCTestCase {
         XCTAssertEqual(value, "Ann")
         XCTAssertTrue(windows[0].firstResponder === field, "\(String(describing: windows[0].firstResponder))")
         XCTAssertEqual(browser.instance.wheel.holder, .agent)
+    }
+
+    /// A sign-in window covers the page: the page's own script cannot give it the
+    /// keyboard, inner views included, and what the owner types never reaches it. Once
+    /// the window closes the page may have the keyboard again.
+    func testCoveredPageCannotTakeTheKeyboardByScript() async throws {
+        let browser = try await fixture(html: "<input id=i aria-label=Name>")
+        let window = windows[0]
+        let content = try XCTUnwrap(window.contentView)
+        window.contentView = NSView(frame: content.frame)
+        window.contentView?.addSubview(browser.view)
+        let page = try XCTUnwrap(browser.view as? BrowserWebView)
+        browser.instance.wheel.takeOver()
+
+        let popup = browser.instance.openPopup(WKWebViewConfiguration(), boundary: try browser.boundary)
+        popup.view.frame = browser.view.frame
+        window.contentView?.addSubview(popup.view)
+        try await browser.run("document.getElementById('i').focus()")
+        try await browser.settle()
+        XCTAssertFalse(page.hasKeyboard, "\(String(describing: window.firstResponder))")
+        window.sendEvent(try key("x", in: window))
+        try await browser.settle()
+        let covered = try await browser.text("document.getElementById('i').value")
+        XCTAssertEqual(covered, "", "a key reached the covered page")
+
+        popup.close()
+        try await browser.run("document.getElementById('i').blur(); document.getElementById('i').focus()")
+        await eventually("the page took the keyboard") { page.hasKeyboard }
+        window.sendEvent(try key("y", in: window))
+        try await browser.settle()
+        let uncovered = try await browser.text("document.getElementById('i').value")
+        XCTAssertEqual(uncovered, "y", "the same key reaches the page once it is uncovered")
     }
 
     // MARK: - The agent waits
@@ -209,27 +236,41 @@ final class BrowserWheelTests: XCTestCase {
         XCTAssertNil(after.error, after.line)
     }
 
-    /// Sign-in hosts may take the page away, so they wait for the action that runs.
-    func testHostsOpenAfterTheRunningAction() async throws {
-        let browser = try await fixture()
-        try await browser.boundary.allowSignin(host: Self.signin)
+    /// The owner goes to a page of another site while a command runs: the action is done,
+    /// and nothing of his page comes with the answer.
+    func testOwnerNavigationDuringARunningActEndsItAsNow() async throws {
+        let browser = try await fixture(html: "<button>Order</button>")
+        _ = try await browser.read()
+        browser.proxy.serve(BoundaryFixture.foreign + "/in", .html("<title>SECRET</title>"))
+        let boundary = try browser.boundary, foreign = try BoundaryFixture.url(BoundaryFixture.foreignPage)
+        let wheel = browser.instance.wheel
+        browser.host.commands.beforeInput = {
+            wheel.takeOver()
+            boundary.load(foreign)
+        }
+        let acted = try await browser.act("o1")
+        browser.host.commands.beforeInput = {}
+        XCTAssertEqual(acted.error?.code, .outsideGrant, acted.line)
+        XCTAssertTrue(acted.error?.message.hasPrefix("the action is done") ?? false, acted.line)
+        XCTAssertFalse(acted.line.contains("SECRET"), acted.line)
+        XCTAssertEqual(browser.view.url?.absoluteString, BoundaryFixture.foreignPage)
+
+        browser.instance.wheel.giveBack()
+        try await browser.open(html: "<title>Page</title>")
         let script = await browser.waitingScript()
-        browser.instance.wheel.takeOver()
-        try await browser.settle()
-        XCTAssertFalse(try browser.boundary.signinOpen)
-        try await browser.endScript()
+        try await browser.visitForeign("<title>SECRET</title>")
         let ended = try await script.value
-        // It ran to its end, but the agent gets nothing from a page of the owner's turn.
         XCTAssertEqual(ended.error?.code, .ownerWheel, ended.line)
         XCTAssertEqual(ended.text("json"), "", ended.line)
-        await eventually("the hosts are open") { (try? browser.boundary.signinOpen) == true }
+        XCTAssertFalse(ended.line.contains("SECRET"), ended.line)
+        XCTAssertEqual(browser.instance.crashes, 0)
     }
 
     /// What the owner opened is not stopped by an `open` of the agent's that gives up.
     func testLateOpenDoesNotStopTheOwnersLoad() async throws {
         let browser = try await fixture()
         let boundary = try browser.boundary
-        let id = try boundary.load(BoundaryFixture.url("http://allowed.example.com/page"), for: .agent)
+        let id = try boundary.load(BoundaryFixture.url("http://allowed.example.com/page"))
         await eventually("it is shown") { if case .shown = boundary.loads.asked.fate { true } else { false } }
         browser.instance.wheel.takeOver()
         browser.proxy.serve(BoundaryFixture.allowed + "/own", .html("own"))
@@ -255,11 +296,12 @@ final class BrowserWheelTests: XCTestCase {
         XCTAssertNil(try browser.boundary.ownerGestureAt)
     }
 
-    func testNoAutoReturnOnSigninHost() async throws {
+    func testNoAutoReturnOnAForeignPage() async throws {
         let browser = try await fixture()
-        try await onSigninHost(browser)
-        clock.advance(by: .seconds(600))
+        try await onForeignPage(browser)
+        clock.advance(by: .seconds(121))
         XCTAssertEqual(browser.instance.wheel.holder, .owner)
+        XCTAssertEqual(browser.view.url?.absoluteString, BoundaryFixture.foreignPage)
     }
 
     func testNoAutoReturnWhileSigninOpen() async throws {
@@ -281,7 +323,7 @@ final class BrowserWheelTests: XCTestCase {
         let second = try await browser.command("login_open", ["host": BoundaryFixture.allowed, "ref": "ask:2"])
         XCTAssertEqual(second.text("ref"), "ask:1", second.line)
 
-        try await browser.instance.endSignin(.done)
+        browser.instance.endSignin(.done)
         XCTAssertEqual(browser.instance.wheel.holder, .agent)
         XCTAssertTrue(browser.instance.wheel.isFree)
         try browser.click(in: windows[0])
@@ -290,9 +332,9 @@ final class BrowserWheelTests: XCTestCase {
 
     func testTimerRestartsBackOnGrantedHost() async throws {
         let browser = try await fixture()
-        try await onSigninHost(browser)
+        try await onForeignPage(browser)
         clock.advance(by: .seconds(600))
-        try browser.boundary.load(BoundaryFixture.url("http://allowed.example.com/page"), for: .owner)
+        try browser.go("http://allowed.example.com/page")
         await browser.shown("http://allowed.example.com/page")
         await eventually("the time runs") { clock.hasSleeper(at: .seconds(720)) }
         clock.advance(by: .seconds(120))
@@ -301,37 +343,24 @@ final class BrowserWheelTests: XCTestCase {
 
     // MARK: - Giving back
 
-    func testGiveBackClosesSigninHost() async throws {
+    func testGiveBackClosesTheForeignPage() async throws {
         let browser = try await fixture()
-        try await onSigninHost(browser)
+        try await onForeignPage(browser)
         let looked = try await browser.command("screenshot")
         XCTAssertEqual(looked.error?.code, .ownerWheel)
         browser.instance.wheel.giveBack()
-        XCTAssertFalse(try browser.boundary.signinOpen)
-        try await browser.assertBlocked(Self.signin)
-    }
-
-    /// Given back before the hosts were open: they stay closed.
-    func testGiveBackWhileSigninHostsOpen() async throws {
-        let browser = try await fixture()
-        try await browser.boundary.allowSignin(host: Self.signin)
-        browser.instance.wheel.takeOver()
-        XCTAssertEqual(browser.instance.wheel.holder, .owner)
-        browser.instance.wheel.giveBack()
-        _ = try await browser.read()
-        try await browser.settle()
-        XCTAssertFalse(try browser.boundary.signinOpen)
-        XCTAssertNil(browser.instance.signinFailure)
+        XCTAssertFalse(try browser.boundary.isOnForeignPage)
+        try await browser.assertClosed()
     }
 
     /// The CLI's clear of a result does not close what the owner is using.
-    func testForgottenSigninLeavesTheOwnersHosts() async throws {
+    func testForgottenSigninLeavesTheOwnersPage() async throws {
         let browser = try await fixture()
-        try await onSigninHost(browser)
+        try await onForeignPage(browser)
         browser.instance.signin = BrowserSignin(host: BoundaryFixture.allowed, ref: "ask:1")
-        try await browser.instance.forgetSignin()
-        XCTAssertTrue(try browser.boundary.signinOpen)
-        XCTAssertEqual(browser.view.url?.host(), Self.signin)
+        browser.instance.forgetSignin()
+        XCTAssertNil(try browser.boundary.closedURL)
+        XCTAssertEqual(browser.view.url?.absoluteString, BoundaryFixture.foreignPage)
     }
 
     func testNewGrantGivesWheelToAgent() async throws {
@@ -343,32 +372,35 @@ final class BrowserWheelTests: XCTestCase {
         XCTAssertNil(try browser.boundary.ownerGestureAt)
     }
 
-    /// The page's own timer is ended before a sign-in host may load; when macOS
-    /// cannot do that, the hosts stay closed and the owner keeps the wheel.
-    func testTakeEndsThePageOfAScriptFirst() async throws {
-        let browser = try await fixture()
-        try await browser.boundary.allowSignin(host: Self.signin)
+    // MARK: - A page a script of the agent ran in
+
+    /// What the owner typed there, and the page itself, survive the take.
+    func testTakeAfterAScriptKeepsThePage() async throws {
+        let browser = try await fixture(html: "<input id=i><script>var old = 1</script>")
         let ran = try await browser.command("eval", ["js": "document.title = 'touched'; return 1"])
         XCTAssertNil(ran.error, ran.line)
-        browser.instance.wheel.takeOver()
-        await eventually("the hosts are open") { (try? browser.boundary.signinOpen) == true }
-        await eventually("the page is new") { !browser.view.isLoading && browser.view.title != "touched" }
-        XCTAssertNil(browser.instance.signinFailure)
+        try await browser.run("i.value = 'typed'")
+        let loads = try browser.boundary.loads.begun
+        try browser.click(in: windows[0])
+        XCTAssertEqual(browser.instance.wheel.holder, .owner)
+        try await browser.settle()
+        let left = try await browser.text("typeof old + i.value + document.title")
+        XCTAssertEqual(left, "numbertypedtouched")
+        XCTAssertEqual(try browser.boundary.loads.begun, loads)
+        XCTAssertTrue(try browser.boundary.scriptRan)
     }
 
-    func testHostsThatCannotOpenLeaveTheOwnerTheWheel() async throws {
-        let compile: @MainActor (String, [String]) async throws -> Void = { id, _ in
-            if id.contains("-signin") { throw BrowserWire.Failure(.failed, "no rules") }
-        }
-        let fixture = try await BoundaryFixture(wheelClock: clock, compile: compile)
-        made.append(fixture)
-        try await fixture.boundary.allowSignin(host: Self.signin)
-        fixture.instance.wheel.takeOver()
-        await eventually("the failure is told") { fixture.instance.signinFailure != nil }
-        XCTAssertEqual(fixture.instance.wheel.holder, .owner)
-        XCTAssertFalse(try fixture.boundary.signinOpen)
-        fixture.instance.wheel.giveBack()
-        XCTAssertNil(fixture.instance.signinFailure)
+    /// A sign-in is another matter: the page's timer, say, would run while the owner types
+    /// his password.
+    func testLoginOpenEndsThePageOfAScriptFirst() async throws {
+        let browser = try await fixture()
+        let ran = try await browser.command("eval", ["js": "document.title = 'touched'; return 1"])
+        XCTAssertNil(ran.error, ran.line)
+        let opened = try await browser.command("login_open", ["host": BoundaryFixture.allowed, "ref": "ask:1"])
+        XCTAssertNil(opened.error, opened.line)
+        XCTAssertFalse(try browser.boundary.scriptRan)
+        await eventually("the page is new") { !browser.view.isLoading && browser.view.title != "touched" }
+        XCTAssertEqual(browser.instance.crashes, 0)
     }
 }
 
@@ -377,6 +409,6 @@ private extension BoundaryFixture {
     func behindFree(_ cmd: String, _ args: [String: Any]) async throws -> CommandAnswer {
         let client = try await space.client()
         _ = try await client.ensure()
-        return CommandAnswer(response: try await client.call(cmd, args: Self.json(args), within: 10))
+        return CommandAnswer(response: try await client.call(cmd, args: Self.json(args)))
     }
 }

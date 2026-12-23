@@ -34,6 +34,7 @@ final class ReplicaWiringTests: XCTestCase {
         .inboxFolder: 6,
         .inboxCard: 12,
         .usage: 1,
+        .notificationSettings: 1,
         // The past brief days the demo hub keeps for the phone (`DemoSeed.Inbox.briefDays`), from the seed itself.
         .inboxBriefDay: DemoSeed.Inbox.briefDays(now: Date()).count
     ]
@@ -301,6 +302,8 @@ final class ReplicaWiringTests: XCTestCase {
             recordingsDirectory: try makeRecordingsDirectory()
         ))
         XCTAssertNil(env.linkedDevice)
+        XCTAssertNil(env.demoChats)
+        XCTAssertTrue(env.chats.prefetches, "a live session keeps its chats' offline copies; only the demo turns that off")
 
         try await poll { env.lastSyncAt != nil }
         let rows = try await env.store.reader.read { db in

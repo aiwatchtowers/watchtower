@@ -31,6 +31,8 @@ type BrowserDeps struct {
 	Chats bool
 	// Bin is the watchtower binary the `allowed` answer names; "" names none.
 	Bin string
+	// WithAsker is agentbrowser.CardChat's.
+	WithAsker func(reason, description string) string
 
 	clock func(ctx context.Context, d time.Duration) error // tests
 }
@@ -96,8 +98,9 @@ func requestBrowser(ctx context.Context, d *db.DB, deps BrowserDeps, b Binding, 
 		Deps:     agentbrowser.Deps{DB: d, Dial: deps.Dial, Cwd: cwd, PID: os.Getpid()},
 		Clock:    deps.clock,
 		ChatWait: deps.ChatWait,
-		Chat:     agentbrowser.CardChat{Surface: b.Surface, TurnID: b.TurnID},
-		Bin:      deps.Bin,
+		Chat: agentbrowser.CardChat{Surface: b.Surface, TurnID: b.TurnID,
+			ToolUseID: b.ToolUseID, WithAsker: deps.WithAsker},
+		Bin: deps.Bin,
 	}, key, a.Hosts, a.Reason)
 }
 

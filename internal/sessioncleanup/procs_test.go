@@ -1,9 +1,12 @@
 package sessioncleanup
 
 import (
+	"bufio"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +15,10 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/creack/pty"
+
+	"watchtower/internal/sessionstart"
 )
 
 const psFixture = `  501     1   501 S    Mon Oct 12 10:00:00 2026     /bin/sleep
@@ -306,6 +313,134 @@ func TestProj18_OnlyOrphansAreSignalled(t *testing.T) {
 	}
 }
 
+// TestTerminate_SignalOrder: the signals go out in order, a second one to a
+// process the first ended is no failure, and a pid that kill(2) reads as a
+// group is refused.
+func TestTerminate_SignalOrder(t *testing.T) {
+	p := Proc{PID: 501, PPID: 1, UID: os.Getuid(), Start: "Mon Oct 12 10:00:00 2026", Exe: "/bin/zsh"}
+	for name, tc := range map[string]struct {
+		fail error // the answer to the second signal
+		want error
+	}{"both": {}, "gone after the first": {fail: syscall.ESRCH}, "second refused": {syscall.EPERM, syscall.EPERM}} {
+		var sent []syscall.Signal
+		s := SystemProcs{run: psFor(map[int]Proc{501: p}), kill: func(_ int, sig syscall.Signal) error {
+			if sent = append(sent, sig); len(sent) == 2 {
+				return tc.fail
+			}
+			return nil
+		}}
+		if err := s.Terminate(p, syscall.SIGTERM, syscall.SIGHUP); !errors.Is(err, tc.want) {
+			t.Errorf("%s: Terminate = %v, want %v", name, err, tc.want)
+		}
+		if !slices.Equal(sent, []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP}) {
+			t.Errorf("%s: sent %v", name, sent)
+		}
+	}
+	for _, pid := range []int{-501, 0, 1} {
+		s := SystemProcs{run: psFor(map[int]Proc{pid: {PID: pid, UID: p.UID, Start: p.Start}}), kill: func(int, syscall.Signal) error {
+			t.Errorf("pid %d was signalled", pid)
+			return nil
+		}}
+		if err := s.Terminate(Proc{PID: pid, UID: p.UID, Start: p.Start}); err == nil {
+			t.Errorf("Terminate(%d) = nil, want an error", pid)
+		}
+	}
+}
+
+// scanned is the scan's own word on one real process.
+func scanned(t *testing.T, pid int) Proc {
+	t.Helper()
+	procs, err := SystemProcs{pids: []int{pid}}.Scan(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(procs, func(p Proc) bool { return p.PID == pid })
+	if i < 0 {
+		t.Fatalf("pid %d not in the scan", pid)
+	}
+	return procs[i]
+}
+
+// TestTerminate_EndsShells: an interactive zsh ignores SIGTERM and a nohup
+// script ignores SIGHUP; the two signals together end both. Each is started
+// here, in a group the cleanup kills, and every wait is for its output or
+// its exit.
+func TestTerminate_EndsShells(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("ps/lsof flags and paths are macOS's")
+	}
+	// start returns the shell's output and input; typed goes in once the
+	// cleanup that ends the shell is registered.
+	started := func(t *testing.T, cmd *exec.Cmd, typed string, start func() (io.Reader, io.Writer, error)) {
+		out, in, err := start()
+		if err != nil {
+			t.Fatal(err) // nothing was started
+		}
+		done := make(chan struct{})
+		go func() { _ = cmd.Wait(); close(done) }()
+		t.Cleanup(func() {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			<-done
+		})
+		if _, err := io.WriteString(in, typed); err != nil {
+			t.Fatal(err)
+		}
+		r := bufio.NewReader(out)
+		for {
+			line, err := r.ReadString('\n')
+			if err != nil {
+				t.Fatalf("the shell never said it was ready: %v", err)
+			}
+			if strings.TrimSpace(line) == "ready-7" {
+				break
+			}
+		}
+		// Read on, as a terminal does: zsh blocks on a tty nobody drains.
+		go func() { _, _ = io.Copy(io.Discard, r) }()
+		p := scanned(t, cmd.Process.Pid)
+		if got := stopSignals(p); len(got) != 2 {
+			t.Fatalf("%+v gets %v, want two signals", p, got)
+		}
+		if err := (SystemProcs{}).Terminate(p, stopSignals(p)...); err != nil {
+			t.Fatal(err)
+		}
+		<-done
+	}
+	t.Run("interactive zsh", func(t *testing.T) {
+		cmd := exec.Command("/bin/zsh", "-f", "-i")
+		cmd.Dir, cmd.Env = t.TempDir(), []string{"TERM=dumb", "PATH=/usr/bin:/bin"}
+		// The echo of the typed line is not the answer.
+		started(t, cmd, "echo ready-$((3+4))\n", func() (io.Reader, io.Writer, error) {
+			tty, err := pty.Start(cmd) // its own session, so its own group
+			if err != nil {
+				return nil, nil, err
+			}
+			t.Cleanup(func() { _ = tty.Close() })
+			return tty, tty, nil
+		})
+	})
+	t.Run("nohup script", func(t *testing.T) {
+		script := filepath.Join(t.TempDir(), "serve.sh")
+		if err := os.WriteFile(script, []byte("#!/bin/sh\necho ready-7\nread line\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("/usr/bin/nohup", "/bin/sh", script)
+		cmd.Dir, cmd.SysProcAttr = t.TempDir(), &syscall.SysProcAttr{Setpgid: true}
+		started(t, cmd, "", func() (io.Reader, io.Writer, error) {
+			in, err := cmd.StdinPipe() // held open: read blocks
+			if err != nil {
+				return nil, nil, err
+			}
+			t.Cleanup(func() { _ = in.Close() })
+			out, err := cmd.StdoutPipe()
+			if err != nil {
+				return nil, nil, err
+			}
+			return out, in, cmd.Start()
+		})
+	})
+}
+
 func TestTerminate_ReusedPidIsNotSignalled(t *testing.T) {
 	p := Proc{PID: 501, PPID: 1, UID: os.Getuid(), Start: "Mon Oct 12 10:00:00 2026", Exe: "/bin/sleep"}
 	for name, now := range map[string]Proc{
@@ -401,5 +536,124 @@ func TestSystemProcs_SmokeOnARealChild(t *testing.T) {
 	waited <- err // for the cleanup
 	if !strings.Contains(fmt.Sprint(err), "terminated") {
 		t.Fatalf("child ended with %v, want SIGTERM", err)
+	}
+}
+
+// envChildMode makes the test binary a child that waits (TestMain).
+const envChildMode = "SESSIONCLEANUP_TEST_ENV_CHILD"
+
+// startEnvChild starts cmd in its own process group and returns its pid once
+// it has printed a line, so its arguments and environment are its own and not
+// those of the fork before the exec. The cleanup kills the group and waits.
+func startEnvChild(t *testing.T, cmd *exec.Cmd, say string) int {
+	t.Helper()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = cmd.Wait()
+	})
+	if say != "" {
+		if _, err := in.Write([]byte(say)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := bufio.NewReader(out).ReadString('\n'); err != nil {
+		t.Fatalf("the child said nothing: %v", err)
+	}
+	return cmd.Process.Pid
+}
+
+func TestProcessEnvSession_RealProcesses(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("kern.procargs2 is macOS's")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := func(extra ...string) int {
+		cmd := exec.Command(self, "an argument")
+		cmd.Env = append([]string{envChildMode + "=1"}, extra...)
+		return startEnvChild(t, cmd, "")
+	}
+	if got, err := ProcessEnvSession(child(sessionstart.SessionRowEnv + "=7")); err != nil || got != (EnvSession{Value: "7"}) {
+		t.Errorf("a child with the variable = %+v, %v; want 7", got, err)
+	}
+	if got, err := ProcessEnvSession(child()); err != nil || got != (EnvSession{}) {
+		t.Errorf("a child without the variable = %+v, %v; want none and not hidden", got, err)
+	}
+
+	// macOS hides the environment of its own programs: the variable is set
+	// and must not read as "not set". cat stands for /bin/sleep: it answers,
+	// so the read cannot meet the fork before its exec.
+	cmd := exec.Command("/bin/cat")
+	cmd.Env = []string{sessionstart.SessionRowEnv + "=7"}
+	pid := startEnvChild(t, cmd, "up\n")
+	if got, err := ProcessEnvSession(pid); err != nil || got != (EnvSession{Hidden: true}) {
+		t.Errorf("a system program = %+v, %v; want hidden", got, err)
+	}
+
+	gone := exec.Command("/usr/bin/true")
+	if err := gone.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ProcessEnvSession(gone.Process.Pid); err == nil {
+		t.Errorf("a pid that is gone = %+v, nil error", got)
+	}
+}
+
+func TestParseProcArgs(t *testing.T) {
+	buf := func(argc uint32, rest string) []byte {
+		return append(binary.NativeEndian.AppendUint32(nil, argc), rest...)
+	}
+	// path is the executable path as the kernel writes it: padded to 8 bytes.
+	path := func(p string) string {
+		p += "\x00"
+		return p + strings.Repeat("\x00", (8-len(p)%8)%8)
+	}
+	opt, sleep := path("/opt/x"), path("/bin/sleep")
+	const name = sessionstart.SessionRowEnv
+	for _, c := range []struct {
+		label string
+		buf   []byte
+		want  EnvSession
+		fails bool
+	}{
+		{"the variable", buf(2, opt+"x\x00arg\x00A=1\x00"+name+"=7\x00\x00ptr=\x00"), EnvSession{Value: "7"}, false},
+		{"another variable", buf(1, opt+"x\x00A=1\x00"+name+"_OLD=7\x00"), EnvSession{}, false},
+		{"the variable as an argument", buf(2, opt+"x\x00"+name+"=7\x00A=1\x00"), EnvSession{}, true},
+		{"an empty first argument", buf(1, opt+"\x00"+name+"=7\x00"), EnvSession{}, true},
+		{"an empty first argument, then another variable", buf(1, opt+"\x00A=1\x00"+name+"=7\x00"), EnvSession{}, true},
+		{"an empty first argument after a path that needs no padding", buf(1, path("/opt/xy")+"\x00A=1\x00"+name+"=7\x00"), EnvSession{}, true},
+		{"a path that needs no padding", buf(1, path("/opt/xy")+"x\x00"+name+"=7\x00"), EnvSession{Value: "7"}, false},
+		{"less padding than the kernel writes", buf(1, "/bin/sleep\x00x\x00"+name+"=7\x00"), EnvSession{}, true},
+		{"an empty argument", buf(3, opt+"x\x00\x00y\x00"+name+"=7\x00"), EnvSession{Value: "7"}, false},
+		{"set twice: the first counts, as getenv reads it", buf(1, opt+"x\x00"+name+"=7\x00"+name+"=8\x00"), EnvSession{Value: "7"}, false},
+		{"set and empty", buf(1, opt+"x\x00"+name+"=\x00"), EnvSession{}, false},
+		{"no environment", buf(2, sleep+"/bin/sleep\x0020\x00"), EnvSession{Hidden: true}, false},
+		{"no environment, padded", buf(1, sleep+"/bin/sleep\x00\x00\x00"), EnvSession{Hidden: true}, false},
+		{"empty", nil, EnvSession{}, true},
+		{"shorter than argc", []byte{1, 0}, EnvSession{}, true},
+		{"no argument", buf(0, opt), EnvSession{}, true},
+		{"cut in the path", buf(1, "/opt/x"), EnvSession{}, true},
+		{"cut before an argument", buf(3, opt+"x\x00arg\x00"), EnvSession{}, true},
+		{"cut in an argument", buf(2, opt+"x\x00ar"), EnvSession{}, true},
+		{"cut in the environment", buf(1, opt+"x\x00A=1\x00"+name+"=1"), EnvSession{}, true},
+	} {
+		got, err := parseProcArgs(c.buf)
+		if got != c.want || (err != nil) != c.fails {
+			t.Errorf("%s: parseProcArgs = %+v, %v; want %+v, error %v", c.label, got, err, c.want, c.fails)
+		}
 	}
 }

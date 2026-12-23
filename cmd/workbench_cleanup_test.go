@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -45,8 +46,8 @@ type cleanupFixture struct {
 
 type noCleanupProcs struct{}
 
-func (noCleanupProcs) Scan(context.Context) ([]sessioncleanup.Proc, error) { return nil, nil }
-func (noCleanupProcs) Terminate(sessioncleanup.Proc) error                 { return nil }
+func (noCleanupProcs) Scan(context.Context) ([]sessioncleanup.Proc, error)    { return nil, nil }
+func (noCleanupProcs) Terminate(sessioncleanup.Proc, ...syscall.Signal) error { return nil }
 
 type failingCleanupResults struct{}
 

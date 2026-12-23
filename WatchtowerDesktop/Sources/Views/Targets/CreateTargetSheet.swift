@@ -228,6 +228,7 @@ struct CreateTargetSheet: View {
     /// dismissal; `brief: false` (⌘Enter) stops at the row.
     private func submit(brief: Bool) async {
         guard !isCreating else { return }
+        ComposedText.commit()
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         guard let db = appState.databaseManager else {
@@ -311,6 +312,7 @@ struct CreateTargetSheet: View {
     }
 
     private func runExtract() async {
+        ComposedText.commit()
         guard let runner = ProcessCLIRunner.makeDefault() else {
             errorMessage = "watchtower CLI not found in PATH"
             return
@@ -325,7 +327,7 @@ struct CreateTargetSheet: View {
 // Enter = brief the assistant, ⌘Enter = just create, Shift+Enter = newline
 // (the ChatComposerField/ExpandingTextInput key-handling shape, fixed-height variant).
 
-private struct ComposerTextInput: NSViewRepresentable {
+struct ComposerTextInput: NSViewRepresentable {
     @Binding var text: String
     var onSubmit: () -> Void
     var onSilentSubmit: () -> Void
@@ -356,7 +358,7 @@ private struct ComposerTextInput: NSViewRepresentable {
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? NSTextView else { return }
-        if textView.string != text {
+        if context.coordinator.sync.replaces(textView, with: text) {
             textView.string = text
         }
     }
@@ -367,6 +369,7 @@ private struct ComposerTextInput: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: ComposerTextInput
+        var sync = BoundTextSync()
 
         init(_ parent: ComposerTextInput) {
             self.parent = parent
@@ -374,6 +377,7 @@ private struct ComposerTextInput: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
+            sync.wrote(textView.string)
             parent.text = textView.string
         }
 

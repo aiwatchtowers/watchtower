@@ -54,11 +54,12 @@ struct NavigationRoot: View {
                 DatabaseKeyView(
                     model: model,
                     isWorking: appState.isDatabaseKeyActionRunning,
-                    startFreshError: appState.startFreshError,
+                    startFreshError: appState.startFreshError ?? appState.databaseKeyRecovery.chooseFileError,
                     restore: appState.databaseRestore
                 ) { action in
                     switch action {
                     case .enterRecoveryPhrase: appState.openRecoveryUnlock()
+                    case .chooseRecoveryFile: appState.chooseRecoveryFile()
                     case .startFresh: Task { await appState.startFreshFromKeyScreen() }
                     case .checkAgain, .tryAgain: Task { await appState.retryDatabaseKeyOpen() }
                     case .restoreUnencryptedCopy: appState.databaseRestore.askToRestore()
@@ -597,6 +598,12 @@ struct MainNavigationView: View {
             UsageView()
         case .mcpServer:
             MCPServerView()
+        case .notifications:
+            NotificationsView(
+                vm: appState.notificationsViewModel,
+                idleCaption: AgentSessionCaps.idleNoticeCaption(),
+                hooks: appState.notificationsScreenHooks
+            )
         }
     }
 }

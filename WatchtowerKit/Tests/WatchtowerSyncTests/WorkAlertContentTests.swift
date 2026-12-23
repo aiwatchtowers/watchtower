@@ -48,6 +48,22 @@ final class WorkAlertContentTests: XCTestCase {
         XCTAssertEqual(content.threadID, "workbench-7")
         XCTAssertNil(content.userInfo["wt_session"])
     }
+
+    /// A notice groups by its kind's category and hands the app its deeplink.
+    func testNoticeThreadAndDeeplink() {
+        let notice = WorkAlertPayload(
+            event: .notice, key: "ntc-meeting-1", workbenchID: 0, workbenchName: "", sessionID: nil, askID: nil,
+            requestID: nil, title: "Acme sync", body: "Starts in 5 minutes", quick: false, kindID: "meeting.reminder",
+            category: "meetings", deeplink: "tab:calendar")
+        let content = WorkAlertContent(payload: notice, hubID: hubID)
+        XCTAssertEqual(content.threadID, "notice-meetings")
+        XCTAssertEqual(content.userInfo["wt_deeplink"], "tab:calendar")
+        XCTAssertEqual(content.userInfo["wt_event"], "notice")
+        XCTAssertEqual(content.title, "Acme sync")
+        XCTAssertEqual(content.body, "Starts in 5 minutes")
+        // Every other event carries no deeplink.
+        XCTAssertNil(WorkAlertContent(payload: payload(.ask, key: "ask-5", ask: 5), hubID: hubID).userInfo["wt_deeplink"])
+    }
 }
 
 /// The `chat_answer` event (iPhone chat spec §4.7).

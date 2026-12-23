@@ -91,7 +91,7 @@ public struct ChatComposerView: View {
             if picker.isOpen {
                 ComposerPickerList(items: picker.items, selectedIndex: picker.selectedIndex) { index in
                     if let edit = picker.accept(index: index, text: model.draft, cursor: lastCursor) {
-                        model.draft = edit.text
+                        model.typedDraft = edit.text
                         lastCursor = edit.cursor
                     }
                 }
@@ -154,7 +154,7 @@ public struct ChatComposerView: View {
         let config = Self.fieldConfig(field, model: model)
         let canStop = conversation.canStop
         return ChatComposerField(
-            text: $model.draft,
+            text: $model.typedDraft,
             isStreaming: conversation.isTurnRunning || model.isSending,
             config: config,
             onSend: send,

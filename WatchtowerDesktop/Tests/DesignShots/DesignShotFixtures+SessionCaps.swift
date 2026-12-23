@@ -1,9 +1,10 @@
 import SwiftUI
 @testable import WatchtowerDesktop
 import WatchtowerCore
+import WatchtowerTestSupport
 
 /// Plan 2026-11-05 Task G7: the honest Workchat composer (U2) and the
-/// Notifications caption (U7), on fixture data.
+/// Notifications screen's idle caption (U7), on fixture data.
 @MainActor
 enum SessionCapsShotFixtures {
     /// U2: a Codex session works; a line waits, dashed, above the composer's
@@ -25,19 +26,17 @@ enum SessionCapsShotFixtures {
         .padding(.vertical, 12))
     }
 
-    /// U7: Settings → Notifications' Workbench row with the idle caption
-    /// from the capability rows, between two of its neighbours. (The whole
-    /// screen asks the notification center on appear, which a test process
-    /// cannot.)
-    static func notificationSettings() -> AnyView {
-        AnyView(Form {
-            Section("Notifications") {
-                Toggle("Briefing notifications", isOn: .constant(true))
-                NotificationSettings.workbenchRow(isOn: .constant(true))
-                Toggle("Claude plan limits", isOn: .constant(false))
-            }
-        }
-        .formStyle(.grouped))
+    /// U7: the Notifications screen's Agents & Workbench card, with the
+    /// idle caption from the capability rows under "Session stopped or
+    /// finished".
+    static func notificationSettings() async -> AnyView {
+        let state = NotificationsShotFixtures.state()
+        let vm = NotificationsViewModel(tower: NotificationsShotFixtures.tower(state), defaults: .standard, now: Date.init)
+        await vm.load()
+        return AnyView(NotificationsKindCard(
+            model: vm, categoryID: "agents", title: "Agents & Workbench", idleCaption: AgentSessionCaps.idleNoticeCaption()
+        )
+        .padding(Spacing.medium))
     }
 
     /// A Workchat control that reads nothing and sends nothing.

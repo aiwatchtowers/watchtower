@@ -185,7 +185,7 @@ final class SessionPlaceViewModelTests: XCTestCase {
         }
         let agentStates = SessionAgentStateCenter(
             dbPool: pool, terminalCenter: TerminalCenter(), interval: .seconds(3600),
-            notifier: RecordingSessionNotifier(), defaults: defaults, notificationCenter: NotificationCenter(),
+            notifier: RecordingSessionNotifier(), notificationCenter: NotificationCenter(),
             read: reader
         )
         let (vm, _, _) = makeVM(runner, agentStates: agentStates)
@@ -211,7 +211,7 @@ final class SessionPlaceViewModelTests: XCTestCase {
         let reader: SessionAgentStateCenter.Reader = { _ in rows.value }
         let agentStates = SessionAgentStateCenter(
             dbPool: pool, terminalCenter: TerminalCenter(), interval: .seconds(3600),
-            notifier: RecordingSessionNotifier(), defaults: defaults, notificationCenter: NotificationCenter(),
+            notifier: RecordingSessionNotifier(), notificationCenter: NotificationCenter(),
             read: reader
         )
         let (vm, _, _) = makeVM(runner, agentStates: agentStates)

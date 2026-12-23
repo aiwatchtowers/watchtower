@@ -477,11 +477,11 @@ Lanes that may run together: {1 → 3 → 4 → 7 → 8}, {2 after 1}, {5 after 
 
 **Depends on:** Task 6 and #3215 in `main`. **Weight:** hard.
 
-Merge `origin/main` first and compare what merged with spec §9. If the Browser mode of `ChatInspectorMode`, its "this chat used it" rule or the published state differ, change §9 and this task before any code.
+Compared with what #3215 merged (`4ee52c7054`); spec §9 holds the result. The task also takes board #3301: another chat is never shown expanded, a failed save's line shows above an expanded panel, the browser opens behind an open edit.
 
 **Files:**
-- Create: `Views/Chat/ArtifactListView.swift`, `WatchtowerCore/Services/Chat/ArtifactListPresentation.swift` and test
-- Modify: `ChatArtifactQueries.swift`, `ChatInspectorPolicy.swift`, `ArtifactPanelModel.swift`, `ViewModels/ChatViewModel.swift`, `Views/Chat/{ChatView,ArtifactPanelView}.swift`, `ArtifactChat05ScanTests.swift` (the scan gains the new views)
+- Create: `Views/Chat/ArtifactListView.swift`, `WatchtowerCore/Services/Chat/{ArtifactListPresentation,ChatArtifactListModel}.swift` and tests
+- Modify: `ChatArtifactQueries.swift`, `ChatInspectorPolicy.swift`, `ArtifactPanelModel.swift`, `ViewModels/ChatViewModel.swift`, `Views/Chat/{ChatView,ChatInspectorContent,ArtifactPanelView,ChatSourcesPanelView}.swift`, `Views/AgentBrowser/BrowserPanelModel.swift`, `ArtifactChat05ScanTests.swift` (the scan gains the new views)
 
 **Interfaces:**
 - Produces:
@@ -489,6 +489,7 @@ Merge `origin/main` first and compare what merged with spec §9. If the Browser 
   - `ArtifactListPresentation.fact(_ row: ChatArtifactRow) -> String?`
   - `enum ChatArtifactsPlace: Equatable { case list, artifact(key: String) }`, kept per chat in `ChatViewModel`
   - `ArtifactPanelModel.readyVersion: Int?`, `showReadyVersion()`
+  - `ChatArtifactListModel` (`rows`, `failure`, `load(conversationID:)`): the rows of the chat on screen, read off the main actor
 
 - [ ] **Step 1: Failing tests.**
   - `ChatArtifactQueriesTests.testCurrentListCases`: the shared fixture; the order is the newest `created_at` first.
@@ -528,7 +529,7 @@ Merge `origin/main` first and compare what merged with spec §9. If the Browser 
 - Modify: `WatchtowerCore/Services/Chat/ChatLiveWork.swift`, `Views/Chat/ChatThreadView.swift`, `WatchtowerDesktop/Tests/Core/ChatLiveLineTests.swift`
 
 **Interfaces:**
-- Consumes: the state #3215 publishes for a chat's browser (its type is written here when Task 15 starts).
+- Consumes: `ChatViewModel.browserPanel` (`BrowserPanelModel`: `browser`, `status`, `address`, `lastAct`).
 - Produces: `ChatLiveWork.snapshot(messages:running:browser:now:)`, where `browser: ChatBrowserActivity?` is `struct ChatBrowserActivity { site: String; action: String }`, made from that state by one adapter.
 
 - [ ] **Step 1: Failing tests** in `ChatLiveLineTests`: site `flights.example.com` and action `Reading the results` give "flights.example.com · Reading the results" while this chat's browser works, the action text unchanged; another chat's browser is not shown; a closed browser or a failed app part → the line without the site; only the host is shown, never the path or the query; no second Stop.

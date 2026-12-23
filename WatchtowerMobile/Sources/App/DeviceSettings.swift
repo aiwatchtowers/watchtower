@@ -1,3 +1,4 @@
+import ChatUI
 import Foundation
 import Observation
 import os
@@ -22,7 +23,7 @@ struct LinkedDevice: Equatable, Sendable {
 /// - "Start sessions from this phone" (`start_sessions`, default on),
 /// - "Answer permission prompts from this phone" (`permissions_requested`,
 ///   default off, #517): its own request, never implied by typing,
-/// - "When work stops" alerts (`workAlerts`, default on; phone-wide, kept in the
+/// - "Notifications on this iPhone" (formerly "When work stops") (`workAlerts`, default on; phone-wide, kept in the
 ///   app group's defaults). The switch works by saving or deleting each hub's
 ///   push subscription; the notification extension never reads it.
 ///
@@ -206,6 +207,7 @@ final class DeviceSettings {
         // A link made again starts with a silent first fetch.
         defaults.removeObject(forKey: SharedAlertPoster.postedDefaultsKey(hubID: hubID))
         defaults.removeObject(forKey: BoardFoldStore.key(hubID: hubID))
+        defaults.removeObject(forKey: ChatReadingPlaceStore.defaultsKey(scope: hubID))
     }
 
     func setTypingRequested(_ value: Bool) async {

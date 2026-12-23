@@ -11,6 +11,7 @@ import WatchtowerChatText
 struct SessionChatView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.workchatHighlightProbe) private var highlightProbe
+    @Environment(\.workchatAnchorProbe) private var anchorProbe
     let vm: WorkbenchesViewModel
     let sessionID: Int64
     let projectID: Int64
@@ -39,6 +40,7 @@ struct SessionChatView: View {
     @State private var pagingTask: Task<Void, Never>?
     /// The last batch hit its cap with earlier pages left (`EarlierBatch.stalled`).
     @State private var pagingStalled = false
+    @State private var isInSight = true
     /// An artifact card opened from the feed.
     @State private var artifact: ChatArtifactContent?
     /// The agent's highlighted spans: their paths' lookups and what a click does.
@@ -56,9 +58,13 @@ struct SessionChatView: View {
         projectID: Int64,
         hostPane: WorkspacePane? = nil,
         composerFocus: UUID? = nil,
-        composerAutoFocus: Bool = false
+        composerAutoFocus: Bool = false,
+        windowStep: Int = SessionFeedWindow.step
     ) {
         self.vm = vm
+        // `windowStep`: how many entries the window shows and grows by; a test sets a small one to hold entries back in
+        // a short pane.
+        _window = State(initialValue: SessionFeedWindow(step: windowStep))
         self.sessionID = sessionID
         self.projectID = projectID
         self.hostPane = hostPane ?? .sessionChat(sessionID)
@@ -233,7 +239,7 @@ struct SessionChatView: View {
             }
             // A failed earlier page has its own bar: its Retry reads the page,
             // never a poll (which would leave the page unread).
-            if path.isRoot, let error = store.earlierPageError {
+            if path.isRoot, store.tellsEarlierPageError, let error = store.earlierPageError {
                 errorBar(error) { pageEarlier(retry: true) }
             }
             if let subagent = path.stack.last {
@@ -517,6 +523,7 @@ struct SessionChatView: View {
             workchatFeed.onAnswer = { text in Task { await workchat.sendLine(text) } }
         }
         workchatFeed.isWorking = working
+        workchatFeed.isTurnKnown = Self.isTurnKnown(status: vm.sessionStatuses[sessionID], statesRead: vm.sessionStatesRead)
         workchatFeed.answerPending = !(workchat?.outgoing.isEmpty ?? true)
         workchatFeed.onOpenArtifact = { artifact = $0 }
         workchatFeed.transcriptDirs = store.transcriptDirs
@@ -525,20 +532,34 @@ struct SessionChatView: View {
         highlightProbe?(context.agentTextHighlighting, highlights)
         context.hasEarlier = Self.hasEarlier(windowHasEarlier: window.hasEarlier(total: total),
                                              hasEarlierPage: store.hasEarlierPage,
-                                             pageFailed: store.earlierPageError != nil)
-        context.rowActions.loadEarlier = loadEarlier
+                                             pageFailed: store.tellsEarlierPageError && store.earlierPageError != nil)
+        context.earlierPageFailed = Self.earlierPageFailed(windowHasEarlier: window.hasEarlier(total: total),
+                                                           hasEarlierPage: store.hasEarlierPage,
+                                                           pageError: store.earlierPageError != nil)
+        context.rowActions.loadEarlier = { loadEarlier() }
+        context.rowActions.loadEarlierForLayout = { loadEarlier(quietly: true) }
         context.focusMessageID = earlierAnchor
+        anchorProbe?(earlierAnchor)
         var follow = ChatFeedFollow(conversationID: sessionID)
         follow.anchorsBottom = true
         follow.loadsEarlierAtTop = Self.loadsEarlierAtTop(pagingStalled: pagingStalled)
         follow.onFollowingChange = followingChanged
-        follow.onFocusApplied = { earlierAnchor = nil }
+        follow.focusIsPager = true
+        // An entry's message id is a hash of its name.
+        follow.hasOrderedIDs = false
         context.follow = follow
+        context.isInSight = isInSight
+        context.readingPlace = appState.readingPlaceStore.map {
+            ChatReadingPlace(key: ChatReadingPlaceKey.session(sessionID), store: $0)
+        }
+        context.loadEarlierPage = loadEarlierPage
+        context.onFocusApplied = { earlierAnchor = nil }
         context.footer = AnyView(pending)
         let messages = workchatFeed.messages
         // Only a feed with messages is the open's adapter step: a permission card or an ask can render it empty first.
         if !messages.isEmpty { store.openTrace?.mark(.adapter) }
-        return ChatUI.ChatFeedView(messages: messages, context: context)
+        return ChatUI.ChatFeedView(messages: messages, context: context, reader: workchat?.readerSignals ?? .none)
+            .feedInSight($isInSight)
             .macChatStyle(hooks: .app, look: .workchat)
             // The first non-empty paint: on appear, or when the first message arrives after it.
             .onAppear { if !messages.isEmpty { store.openTrace?.mark(.paint) } }
@@ -694,25 +715,45 @@ struct SessionChatView: View {
 
     /// Grows the window over the entries held; once it shows them all, reads
     /// the store's earlier page and grows over that.
-    private func loadEarlier() {
+    /// `quietly`: a feed shorter than its view asks by itself, not the reader, so a failure shows no bar; its loading
+    /// row turns into the reader's button (#3458).
+    private func loadEarlier(quietly: Bool = false) {
         let entries = dialogEntries
         if window.hasEarlier(total: entries.count) {
             if let anchor = window.loadEarlier(entries: entries) { earlierAnchor = anchor }
             return
         }
-        pageEarlier(retry: false)
+        pageEarlier(retry: false, quietly: quietly)
+    }
+
+    /// The page a reading place further back asks for. The feed stands at its end until the place comes, so nothing is
+    /// anchored; a reader who scrolls up meanwhile gets the anchor of any other page.
+    private func loadEarlierPage() async -> ChatEarlierOutcome {
+        let entries = dialogEntries
+        if window.hasEarlier(total: entries.count) {
+            loadEarlier()
+            return .loaded
+        }
+        guard store.hasEarlierPage else { return .nothing }
+        // The store keeps a failed page's error after its pane is gone: each opening tries that page once more.
+        pageEarlier(retry: store.earlierPageError != nil, quietly: true)
+        await pagingTask?.value
+        return dialogEntries.first?.id == entries.first?.id ? .failed : .loaded
     }
 
     /// Reads the store's earlier pages (again, for the owner's Retry) in one
     /// batch, cancelled when the pane goes; the window moves only when a page
     /// added dialog entries. A batch that hit its cap swaps the loading row
     /// for ChatUI's "Load earlier messages" button, so the owner can start
-    /// the next one.
-    private func pageEarlier(retry: Bool) {
-        guard pagingTask == nil else { return }
+    /// the next one. `quietly`: the reading place asks, so a failure shows
+    /// nothing, unless the reader joins the read or was told of one before.
+    private func pageEarlier(retry: Bool, quietly: Bool = false) {
+        store.askEarlierPage(quietly: quietly)
+        guard pagingTask == nil else { return store.earlierPageAskEnded() }
         let top = dialogEntries.first?.id
         pagingTask = Task {
             let result = await Self.pageEarlier(store: store, retry: retry) { vm.isTabOnScreen() }
+            store.earlierPageAskEnded()
             pagingTask = nil
             guard !Task.isCancelled else { return }
             pagingStalled = result == .stalled
@@ -766,6 +807,10 @@ struct SessionChatView: View {
     /// whose click starts the next batch.
     static func loadsEarlierAtTop(pagingStalled: Bool) -> Bool { !pagingStalled }
 
+    /// Whether the session's turn is known (#3459): it has a status, or the states were read and it has none (a session
+    /// with no agent state is no turn being written).
+    static func isTurnKnown(status: SessionAgentStatus?, statesRead: Bool) -> Bool { status != nil || statesRead }
+
     /// "No messages yet" only when nothing at all can be shown: a tail of
     /// subagent markers alone still has earlier messages to page in.
     static func showsEmptyState(dialogEmpty: Bool, nothingPending: Bool, hasEarlierPage: Bool) -> Bool {
@@ -773,10 +818,18 @@ struct SessionChatView: View {
     }
 
     /// The feed's loading row: entries the window hides, or an earlier page
-    /// to read. A failed page drops the row (its bar's Retry reads it), so a
-    /// layout pass never asks for it again.
+    /// to read. A failure the reader is told of (`pageFailed`) drops the row
+    /// (its bar's Retry reads it), so a layout pass never asks for it again.
+    /// One nobody was told of keeps the row: it is how the reader asks.
     static func hasEarlier(windowHasEarlier: Bool, hasEarlierPage: Bool, pageFailed: Bool) -> Bool {
         windowHasEarlier || (hasEarlierPage && !pageFailed)
+    }
+
+    /// The loading row is the reader's "Load earlier" button, which asks nothing by itself (#3458): only once the window
+    /// shows every entry held. Before that the top of the feed widens the window over them, which reads nothing, so a
+    /// kept failure of the store's page does not stop it, nor a short feed's layout ask (fix round 2 G2).
+    static func earlierPageFailed(windowHasEarlier: Bool, hasEarlierPage: Bool, pageError: Bool) -> Bool {
+        !windowHasEarlier && hasEarlierPage && pageError
     }
 
     /// The first read is not back: a spinner, not "No messages yet". Keyed on the feed's

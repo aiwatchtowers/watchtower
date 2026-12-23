@@ -43,6 +43,10 @@ extension WorkbenchesViewModel {
         return hidden.isEmpty ? statuses : statuses.filter { !hidden.contains($0.key) }
     }
 
+    /// The sessions' states were read at least once (`SessionAgentStateCenter.hasRead`); with no center, nothing
+    /// will be read.
+    var sessionStatesRead: Bool { agentStates?.hasRead ?? true }
+
     /// A session's dot: not started unless live, then what its workbench
     /// hooks report (board #312).
     func sessionState(_ session: TerminalSession) -> SessionSwitcherPresentation.State {

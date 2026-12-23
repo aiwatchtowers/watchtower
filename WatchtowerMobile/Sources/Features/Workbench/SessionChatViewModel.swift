@@ -510,6 +510,12 @@ final class SessionChatViewModel {
         var decodeMs: Int?
         /// When the kept copy's newest bubble was drawn, before the record arrived.
         var keptFrameMs: Int?
+        /// The feed is on its way to a reading place: the end on screen is not yet what the chat opens at.
+        var awaitsPlace = false
+        /// When that end was drawn, for a place that is not reached.
+        var endFrameMs: Int?
+        /// That end was the kept copy's (#3463): the record may have replaced it by the time the place is given up.
+        var endFrameKept = false
         let decoded = OSAllocatedUnfairLock<Int?>(initialState: nil)
     }
 
@@ -609,6 +615,7 @@ final class SessionChatViewModel {
     /// The screen went away: stop asking.
     func disappeared() {
         shown = false
+        restoring(false)
         if open.start != nil, !open.finished {
             // A kept copy drawn before the record still counts as the first frame.
             finishOpen(firstFrameMs: open.keptFrameMs, abandonedMs: elapsedMs())
@@ -680,14 +687,41 @@ final class SessionChatViewModel {
     /// the open finishes when the record arrives.
     func newestBubbleAppeared() {
         guard open.start != nil, !open.finished else { return }
-        // The source is what is on screen: a record that arrived and went away
+        guard !open.awaitsPlace else {
+            if open.endFrameMs == nil {
+                open.endFrameMs = elapsedMs()
+                open.endFrameKept = keptAt != nil
+            }
+            return
+        }
+        frameDrawn(at: nil, kept: keptAt != nil)
+    }
+
+    /// The feed is on its way to a reading place, or stopped short of it: then the chat opened at its end, when that
+    /// was drawn.
+    func restoring(_ isRestoring: Bool) {
+        guard open.start != nil, !open.finished, isRestoring != open.awaitsPlace else { return }
+        open.awaitsPlace = isRestoring
+        if !isRestoring, let endFrameMs = open.endFrameMs { frameDrawn(at: endFrameMs, kept: open.endFrameKept) }
+    }
+
+    /// The chat opened at its place, whose newest bubble may never come on screen.
+    func placeReached() {
+        open.awaitsPlace = false
+        newestBubbleAppeared()
+    }
+
+    /// `ms`: when the frame was drawn, nil for now. `kept`: whether that frame was the kept copy's, as it stood when
+    /// the frame was drawn.
+    private func frameDrawn(at ms: Int?, kept: Bool) {
+        // The source is what was on screen at the frame: a record that arrived and went away
         // before its bubble was drawn leaves the kept copy's frame.
-        if keptAt != nil, open.keptFrameMs == nil {
-            open.keptFrameMs = elapsedMs()
+        if kept, open.keptFrameMs == nil {
+            open.keptFrameMs = ms ?? elapsedMs()
             timingSource = .kept
         }
         if open.tapToRecordMs != nil {
-            finishOpen(firstFrameMs: open.keptFrameMs ?? elapsedMs(), abandonedMs: nil)
+            finishOpen(firstFrameMs: open.keptFrameMs ?? ms ?? elapsedMs(), abandonedMs: nil)
         }
     }
 

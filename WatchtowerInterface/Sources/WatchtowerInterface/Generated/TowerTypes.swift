@@ -16,6 +16,7 @@ public struct ActParams: Codable, Hashable, Sendable {
     public var argsSHA256: String?
     public var patch: RawJSON?
     public var always: Bool?
+    public var input: RawJSON?
     public var items: [ApproveAllItem]?
 
     public init(
@@ -32,6 +33,7 @@ public struct ActParams: Codable, Hashable, Sendable {
         argsSHA256: String? = nil,
         patch: RawJSON? = nil,
         always: Bool? = nil,
+        input: RawJSON? = nil,
         items: [ApproveAllItem]? = nil
     ) {
         self.contentHash = contentHash
@@ -47,6 +49,7 @@ public struct ActParams: Codable, Hashable, Sendable {
         self.argsSHA256 = argsSHA256
         self.patch = patch
         self.always = always
+        self.input = input
         self.items = items
     }
 
@@ -64,6 +67,7 @@ public struct ActParams: Codable, Hashable, Sendable {
         case argsSHA256 = "args_sha256"
         case patch
         case always
+        case input
         case items
     }
 }
@@ -766,17 +770,20 @@ public struct CardAutomation: Codable, Hashable, Sendable {
     public var name: String
     public var builtinID: String
     public var runID: Int64
+    public var inputs: RawJSON?
 
     public init(
         id: Int64,
         name: String,
         builtinID: String,
-        runID: Int64
+        runID: Int64,
+        inputs: RawJSON? = nil
     ) {
         self.id = id
         self.name = name
         self.builtinID = builtinID
         self.runID = runID
+        self.inputs = inputs
     }
 
     enum CodingKeys: String, CodingKey {
@@ -784,6 +791,7 @@ public struct CardAutomation: Codable, Hashable, Sendable {
         case name
         case builtinID = "builtin_id"
         case runID = "run_id"
+        case inputs
     }
 }
 
@@ -2193,6 +2201,331 @@ public struct MeetingsDeleteResponse: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case deleted
+    }
+}
+
+public struct NotificationCategory: Codable, Hashable, Sendable {
+    public var id: String
+    public var title: String
+
+    public init(
+        id: String,
+        title: String
+    ) {
+        self.id = id
+        self.title = title
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case title
+    }
+}
+
+public struct NotificationKindState: Codable, Hashable, Sendable {
+    public var id: String
+    public var category: String
+    public var title: String
+    public var caption: String
+    public var macCapable: Bool
+    public var phoneCapable: Bool
+    public var lockedMac: Bool
+    public var hubNative: Bool
+    public var defaultMac: Bool
+    public var defaultPhone: Bool
+    public var mac: Bool
+    public var phone: Bool
+
+    public init(
+        id: String,
+        category: String,
+        title: String,
+        caption: String,
+        macCapable: Bool,
+        phoneCapable: Bool,
+        lockedMac: Bool,
+        hubNative: Bool,
+        defaultMac: Bool,
+        defaultPhone: Bool,
+        mac: Bool,
+        phone: Bool
+    ) {
+        self.id = id
+        self.category = category
+        self.title = title
+        self.caption = caption
+        self.macCapable = macCapable
+        self.phoneCapable = phoneCapable
+        self.lockedMac = lockedMac
+        self.hubNative = hubNative
+        self.defaultMac = defaultMac
+        self.defaultPhone = defaultPhone
+        self.mac = mac
+        self.phone = phone
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case category
+        case title
+        case caption
+        case macCapable = "mac_capable"
+        case phoneCapable = "phone_capable"
+        case lockedMac = "locked_mac"
+        case hubNative = "hub_native"
+        case defaultMac = "default_mac"
+        case defaultPhone = "default_phone"
+        case mac
+        case phone
+    }
+}
+
+public struct NotificationSettings: Codable, Hashable, Sendable {
+    public var pausedMac: Bool
+    public var pausedPhone: Bool
+    public var quietEnabled: Bool
+    public var quietStartMin: Int
+    public var quietEndMin: Int
+    public var phoneMode: String
+    public var reminderMinutes: Int
+    public var importedAt: String?
+    public var quietTZ: String?
+
+    public init(
+        pausedMac: Bool,
+        pausedPhone: Bool,
+        quietEnabled: Bool,
+        quietStartMin: Int,
+        quietEndMin: Int,
+        phoneMode: String,
+        reminderMinutes: Int,
+        importedAt: String? = nil,
+        quietTZ: String? = nil
+    ) {
+        self.pausedMac = pausedMac
+        self.pausedPhone = pausedPhone
+        self.quietEnabled = quietEnabled
+        self.quietStartMin = quietStartMin
+        self.quietEndMin = quietEndMin
+        self.phoneMode = phoneMode
+        self.reminderMinutes = reminderMinutes
+        self.importedAt = importedAt
+        self.quietTZ = quietTZ
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case pausedMac = "paused_mac"
+        case pausedPhone = "paused_phone"
+        case quietEnabled = "quiet_enabled"
+        case quietStartMin = "quiet_start_min"
+        case quietEndMin = "quiet_end_min"
+        case phoneMode = "phone_mode"
+        case reminderMinutes = "reminder_minutes"
+        case importedAt = "imported_at"
+        case quietTZ = "quiet_tz"
+    }
+}
+
+public struct NotificationsEmitRequest: Codable, Hashable, Sendable {
+    public var requestID: String
+    public var key: String
+    public var kindID: String
+    public var title: String
+    public var body: String
+    public var deeplink: String
+
+    public init(
+        requestID: String,
+        key: String,
+        kindID: String,
+        title: String,
+        body: String,
+        deeplink: String
+    ) {
+        self.requestID = requestID
+        self.key = key
+        self.kindID = kindID
+        self.title = title
+        self.body = body
+        self.deeplink = deeplink
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
+        case key
+        case kindID = "kind_id"
+        case title
+        case body
+        case deeplink
+    }
+}
+
+public struct NotificationsGetRequest: Codable, Hashable, Sendable {
+    public init() {}
+}
+
+public struct NotificationsResetRequest: Codable, Hashable, Sendable {
+    public var requestID: String
+
+    public init(requestID: String) {
+        self.requestID = requestID
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
+    }
+}
+
+public struct NotificationsSetCategoryRequest: Codable, Hashable, Sendable {
+    public var requestID: String
+    public var category: String
+    public var device: String
+    public var on: Bool
+
+    public init(
+        requestID: String,
+        category: String,
+        device: String,
+        on: Bool
+    ) {
+        self.requestID = requestID
+        self.category = category
+        self.device = device
+        self.on = on
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
+        case category
+        case device
+        case on
+    }
+}
+
+public struct NotificationsSetRouteRequest: Codable, Hashable, Sendable {
+    public var requestID: String
+    public var kindID: String
+    public var device: String
+    public var on: Bool
+
+    public init(
+        requestID: String,
+        kindID: String,
+        device: String,
+        on: Bool
+    ) {
+        self.requestID = requestID
+        self.kindID = kindID
+        self.device = device
+        self.on = on
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
+        case kindID = "kind_id"
+        case device
+        case on
+    }
+}
+
+public struct NotificationsSetSettingsRequest: Codable, Hashable, Sendable {
+    public var requestID: String
+    public var pausedMac: Bool?
+    public var pausedPhone: Bool?
+    public var quietEnabled: Bool?
+    public var quietStartMin: Int?
+    public var quietEndMin: Int?
+    public var phoneMode: String?
+    public var reminderMinutes: Int?
+    public var quietTZ: String?
+    public var markImported: Bool?
+
+    public init(
+        requestID: String,
+        pausedMac: Bool? = nil,
+        pausedPhone: Bool? = nil,
+        quietEnabled: Bool? = nil,
+        quietStartMin: Int? = nil,
+        quietEndMin: Int? = nil,
+        phoneMode: String? = nil,
+        reminderMinutes: Int? = nil,
+        quietTZ: String? = nil,
+        markImported: Bool? = nil
+    ) {
+        self.requestID = requestID
+        self.pausedMac = pausedMac
+        self.pausedPhone = pausedPhone
+        self.quietEnabled = quietEnabled
+        self.quietStartMin = quietStartMin
+        self.quietEndMin = quietEndMin
+        self.phoneMode = phoneMode
+        self.reminderMinutes = reminderMinutes
+        self.quietTZ = quietTZ
+        self.markImported = markImported
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case requestID = "request_id"
+        case pausedMac = "paused_mac"
+        case pausedPhone = "paused_phone"
+        case quietEnabled = "quiet_enabled"
+        case quietStartMin = "quiet_start_min"
+        case quietEndMin = "quiet_end_min"
+        case phoneMode = "phone_mode"
+        case reminderMinutes = "reminder_minutes"
+        case quietTZ = "quiet_tz"
+        case markImported = "mark_imported"
+    }
+}
+
+public struct NotificationsState: Codable, Hashable, Sendable {
+    public var categories: [NotificationCategory]
+    public var kinds: [NotificationKindState]
+    public var settings: NotificationSettings
+    public var linkedPhones: Int?
+    public var phoneLimitedToAgents: Bool
+
+    public init(
+        categories: [NotificationCategory],
+        kinds: [NotificationKindState],
+        settings: NotificationSettings,
+        linkedPhones: Int? = nil,
+        phoneLimitedToAgents: Bool
+    ) {
+        self.categories = categories
+        self.kinds = kinds
+        self.settings = settings
+        self.linkedPhones = linkedPhones
+        self.phoneLimitedToAgents = phoneLimitedToAgents
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case categories
+        case kinds
+        case settings
+        case linkedPhones = "linked_phones"
+        case phoneLimitedToAgents = "phone_limited_to_agents"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.categories = try container.decodeIfPresent([NotificationCategory].self, forKey: .categories) ?? []
+        self.kinds = try container.decodeIfPresent([NotificationKindState].self, forKey: .kinds) ?? []
+        self.settings = try container.decode(NotificationSettings.self, forKey: .settings)
+        self.linkedPhones = try container.decodeIfPresent(Int.self, forKey: .linkedPhones)
+        self.phoneLimitedToAgents = try container.decode(Bool.self, forKey: .phoneLimitedToAgents)
+    }
+}
+
+public struct NotificationsWriteResult: Codable, Hashable, Sendable {
+    public var state: NotificationsState
+
+    public init(state: NotificationsState) {
+        self.state = state
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case state
     }
 }
 

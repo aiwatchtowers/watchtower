@@ -4,7 +4,9 @@
 <dict>
 	<!-- The notification service extension's privacy manifest: a copy of the app's
 	     (Sources/PrivacyInfo.xcprivacy), since it links WatchtowerKit statically and App Store
-	     Connect checks each binary. Keep the two in step. -->
+	     Connect checks each binary. Keep the two in step, except NSPrivacyCollectedDataTypes: the
+	     extension links no relay code (WatchtowerHostedRelay) and only opens a sealed alert on the
+	     phone, so it sends nothing anywhere and its list stays empty. -->
 	<key>NSPrivacyTracking</key>
 	<false/>
 	<key>NSPrivacyTrackingDomains</key>

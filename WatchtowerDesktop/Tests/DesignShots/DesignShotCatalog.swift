@@ -133,9 +133,9 @@ enum DesignShotCatalog {
             DesignShot(name: "workchat-hold-caption", size: NSSize(width: 560, height: 0)) {
                 AnyView(SessionCapsShotFixtures.workchatHoldCaption().shotFrame().detailBackground())
             },
-            DesignShot(name: "settings-notifications-idle-caption", size: NSSize(width: 620, height: 240)) {
-                AnyView(SessionCapsShotFixtures.notificationSettings().shotFrame().panelBackground())
-            },
+            DesignShot(name: "settings-notifications-idle-caption", prepare: {
+                AnyView(await SessionCapsShotFixtures.notificationSettings().shotFrame().detailBackground())
+            }, size: NSSize(width: 620, height: 300)),
             DesignShot(name: "workchat-activity-busy", size: NSSize(width: 720, height: 400)) {
                 AnyView(WorkchatLiveProposalShot(model: .busy, narrow: false, agentsOpen: false))
             },
@@ -445,7 +445,7 @@ enum DesignShotCatalog {
             DesignShot(name: "inbox-builtin-notice", prepare: {
                 await OneInboxShotFixtures.builtinNotice()
             }, size: NSSize(width: 1180, height: 720))
-        ] + InboxFeedStateShotFixtures.shots + [
+        ] + InboxFeedStateShotFixtures.shots + ChatArtifactsShotFixtures.shots + [
             // Built-in automations (C2): the Built in section and Morning brief's card.
             DesignShot(name: "automation-builtin-list", size: NSSize(width: 1280, height: 760)) {
                 BuiltinShotFixtures.list()
@@ -780,6 +780,7 @@ enum DesignShotCatalog {
             }
         ] + ProviderFallbackShotFixtures.shots
         + SoftwareUpdateShotFixtures.shots // The Software Update window, required update included (#2096).
+        + QuickCaptureShotFixtures.shots // A plain text window over macOS dictation (#3483).
         + OnboardingAgentShotFixtures.shots
         + OnboardingStepLiveShotFixtures.shots
         + MobileSettingsShotFixtures.Frame.allCases.map { frame in
@@ -831,6 +832,7 @@ enum DesignShotCatalog {
             + CompanySetupShotFixtures.shots // Company setup screens spec (#1887), design only.
             + MultiFolderShotFixtures.shots // The multi-folder workbench spec's mockups (#2003), design only.
             + WorkbenchShellShotFixtures.shots // The workbench terminal session's states (spec 2026-11-27).
+            + DictationShotFixtures.shots // "Turn on Dictation" at the mic (#3483).
             + WorkbenchStripChipShotFixtures.shots // The compact session strip's popovers (spec 2026-12-09).
             + BackgroundAIConsentShotFixtures.shots // Background AI consent spec (#1886), design only.
             + WatchmanShotFixtures.shots // Watchman spec (#1824), design only.
@@ -855,7 +857,10 @@ enum DesignShotCatalog {
             + SignInWaitShotFixtures.shots // Cancel for a waiting browser sign-in (#2132), design only.
             + SignInWaitBuiltShots.shots // the same, as built (#2132 T8).
             + CompanyInviteShots.shots // Invite colleagues on a stored company (#2184).
+            + KeyLauncherShotFixtures.shots // The automation key launcher, Keys row and leader row (#2683 T6).
+            + StartFormShotFixtures.shots // The automation start form panel (#2683 T5), against its mockup.
             + WelcomeTourShotFixtures.shots // The welcome tour screen: toolbar, Explore, fallback (spec 2026-12-10).
+            + NotificationsShotFixtures.shots // The Notifications rail item (notifications plan Task 11).
             + TargetMoveSheetShotFixtures.shots // The Targets tab's Move to… sheet (spec 2026-12-20).
     }
 }
@@ -909,6 +914,7 @@ enum DesignShotFixtures {
         ReportProblemShotFixtures.cleanUp()
         ClosedAsksShotFixtures.cleanUp()
         EditedArtifactShotFixtures.cleanUp()
+        ChatArtifactsShotFixtures.cleanUp()
         ChatHelperShotFixtures.cleanUp()
         ReviewQuestionsShotFixtures.cleanUp()
         WatchmanArmingShotFixture.cleanUp()
@@ -925,6 +931,7 @@ enum DesignShotFixtures {
         AskExplainBuiltShotFixtures.cleanUp()
         SessionDecisionsBuiltShotFixtures.cleanUp()
         RoutingPillShotFixtures.cleanUp()
+        NotificationsShotFixtures.cleanUp()
         if let newTaskPoolPath { TestDatabase.cleanup(path: newTaskPoolPath) }
         newTaskPoolPath = nil
         UserDefaults().removePersistentDomain(forName: defaultsSuite)

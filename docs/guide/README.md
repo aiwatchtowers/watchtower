@@ -86,6 +86,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Code viewer](features/workbench/code-viewer.md) — read and edit the folder's files, jump to definitions with Open Quickly, and ask about code
 - [Switching branches](features/workbench/branches.md) — switch, create, fetch and check out branches from a workbench page without losing work
 - [Worktrees and cleanup](features/workbench/worktrees-and-cleanup.md) — an own git worktree per parallel session, and safe removal of what a session leaves behind
+- [Stop what holds a worktree](features/workbench/stop-and-clean-up.md) — stop the programs that keep a deleted session's worktree, after you check the list
 - [Choose how a workbench cleans up](features/workbench/worktree-cleanup-settings.md) — per workbench: what cleanup removes, which folders are caches, and the disk line
 - [Reviewing a spec or plan](features/workbench/spec-review.md) — an independent reviewer checks the document against your idea, the agent fixes what it finds, and you decide the disputes
 - [Discussing a spec review](features/workbench/spec-review-discuss.md) — read a spec's short version first and ask about any finding in place, with the agent that wrote it a question away
@@ -106,8 +107,9 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 ## Automations & AI
 
 - [Chats](features/ai-chat.md) — ask the assistant about your work or about Watchtower, from its tab or with ⌘/ over any tab; attach files, organize chats into projects
+- [Where a chat opens](features/where-a-chat-opens.md) — a chat opens at the lines you were reading, on the Mac and the iPhone; what counts as seen, and the limits
 - [Lists, links and long pastes in the message box](features/ai-chat-composer.md) — list continuation, link and paste chips in every chat's message box
-- [Artifact edits by passages in Chats](features/ai-chat-artifact-edits.md) — the "Updated" card, approvals, the conflict line while you edit
+- [How an artifact changes in Chats](features/ai-chat-artifact-edits.md) — watching a version being written, Show changes, the "Updated" card, approvals, the conflict line while you edit
 - [Helpers and waiting chats in Chats](features/ai-chat-helpers.md) — the helpers of an answer, "Asked by" on approvals, the **WAITING FOR YOU** section of the left panel
 - [Chat projects](features/ai-chat-projects.md) — shared instructions, files and pinned sources for a set of chats
 - [Artifacts in Chats](features/ai-chat-artifacts.md) — documents, drafts, tables and HTML pages the assistant writes: edit, comment, export, present
@@ -121,6 +123,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [How an automation's card looks](features/automations-card-look.md) — the editor's Look step, laid-out Inbox cards drawn from a dry run, and cards that stay current
 - [Buttons on automation cards](features/automations-inbox-buttons.md) — Open, Chat, Agent, Task and Reply buttons on an automation's Inbox card, and what a press does
 - [Reactions and tracks in Automations](features/automations-rules.md) — the Reactions card and its dictionary, reaction-triggered recipes, and custom tracks as watches
+- [Automations: start form and key launcher](features/automations-start-form.md) — ask the chat for a form, fill it on the Mac or iPhone, rerun with the same values, and start automations with the leader key
 - [Automations: confirmation, budgets and writes](features/automations-safety.md) — what you confirm, the per-run budget, how writes wait for you and auto grants
 
 ## Meetings & calendar
@@ -128,22 +131,24 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Calendar and meeting prep](features/calendar-and-meeting-prep.md) — one timeline of meetings and recordings, plus an AI brief on the people before you join
 - [Meeting recording](features/meeting-recording.md) — record a call locally and get a transcript, recap, action items and named speakers
 - [Private recordings and transcript export](features/meeting-recording-private-and-export.md) — keep a recording away from AI, and copy or save any transcript as a file
-- [Voice dictation](features/voice-dictation.md) — speak instead of typing in chats, ideas and notes, or capture an idea from anywhere
+- [Voice dictation](features/voice-dictation.md) — start macOS dictation from a mic in any text field, or capture an idea from anywhere
 
 ## Apps & integration
 
 - [Slack Full through your workspace's app](features/slack-full.md) — set up Watchtower's Slack app for your company once, connect from its About page, and move off the retiring shared app
 - [iPhone](features/iphone.md) — answer asks, edit the Workbench board, start sessions and record meetings from your phone, through your own iCloud
 - [iPhone: permission prompts and interrupts](features/iphone-agent-prompts.md) — allow or deny a Claude Code permission prompt and interrupt a working agent from your phone
-- [iPhone: AI chat](features/iphone-chat.md) — ask and read your AI chats from the phone; a turn started there is answered by your Mac. Needs Relay, which isn't in the current version of Watchtower for iPhone
+- [iPhone: AI chat](features/iphone-chat.md) — ask and read your AI chats from the phone; a turn started there is answered by your Mac. Needs Relay
 - [iPhone: the workchat](features/iphone-workbench.md) — follow a session's chat, answer what waits on you and write to the agent from your phone, even while it works
 - [iPhone: images](features/iphone-images.md) — paste or attach pictures to a session line, a new session or a new target from your phone
 - [iPhone: close a session](features/iphone-close-session.md) — stop a session and remove its worktree and branch from your phone, when nothing unsaved is left
 - [iPhone: changes that are not delivered](features/iphone-not-delivered.md) — what Waiting to send and Not delivered mean on the phone, Retry and Dismiss All
-- [iPhone: work alerts](features/iphone-alerts.md) — alerts when work stops while you are away from your Mac; tap one to open its ask or session
-- [iPhone: Relay](features/iphone-relay.md) — Relay isn't in the current version of Watchtower for iPhone.
-- [Headless host](features/headless-host.md) — run your workbenches on a Linux box or a Mac without the app, as a service. Relay isn't in the current version of Watchtower for iPhone, and a host links a phone only over Relay
+- [iPhone: work alerts](features/iphone-alerts.md) — alerts on your iPhone when work stops or a notice you chose comes; tap one to open its ask, session or screen
+- [iPhone: Relay](features/iphone-relay.md) — a paid link between your phone and your Macs that carries changes in under a second instead of waiting on iCloud
+- [iPhone: delete your Relay account](features/iphone-relay-delete.md) — erasing the account from the phone, and cancelling the subscription in Apple's subscriptions
+- [Headless host](features/headless-host.md) — run your workbenches on a Linux box or a Mac without the app, as a service; a host links a phone only over Relay
 - [Menu bar and updates](features/menu-bar-and-updates.md) — what the menu shows, what closing and quitting do, and how updates arrive
+- [Notifications](features/notifications.md) — choose where each kind of notification goes, Mac, iPhone or both, with pause, quiet hours and when the iPhone gets them
 - [Claude Code integration](features/claude-code-integration.md) — let your coding agent query Watchtower through a read-only MCP server and three skills, and propose changes to your targets for your Approve
 
 ## Connect with an agent

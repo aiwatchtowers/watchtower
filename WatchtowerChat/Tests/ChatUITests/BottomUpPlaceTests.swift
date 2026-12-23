@@ -22,10 +22,13 @@ final class BottomUpPlaceTests: XCTestCase {
     private let id = UUID()
     private let id2 = UUID()
     private var window: NSWindow?
+    /// The place holds its scroll view weakly.
+    private var scrollView: NSScrollView?
 
     override func tearDown() {
         window?.close()
         window = nil
+        scrollView = nil
         super.tearDown()
     }
 
@@ -253,6 +256,32 @@ final class BottomUpPlaceTests: XCTestCase {
         XCTAssertEqual(place.offset, 600)
     }
 
+    /// Without a display nothing runs the animation of a jump: the feed is where it was when its time is over.
+    func testAnAnimatedJumpThatNeverMovedIsAskedForAgain() {
+        for (moved, toEnd, expected) in [(false, true, 1), (true, true, 0), (false, false, 0)] {
+            let (place, _) = open()
+            var asked = 0
+            place.willJump(toEnd: toEnd, lasting: 0.05) { asked += 1 }
+            XCTAssertEqual(asked, 0, "its time is not over")
+            if moved { place.scroll?.contentView.scroll(to: NSPoint(x: 0, y: 300)) }
+            turn(0.15)
+            XCTAssertEqual(asked, expected, "moved \(moved), to the end \(toEnd)")
+            XCTAssertEqual(place.offset, moved ? 300 : 480)
+            window?.close()
+        }
+    }
+
+    /// The reader who took the feed back where the jump began is not led to the end: the jump did move.
+    func testAnAnimatedJumpTakenBackIsNotAskedForAgain() {
+        let (place, _) = open()
+        var asked = 0
+        place.willJump(toEnd: true, lasting: 0.05) { asked += 1 }
+        for y in [300.0, 480] { place.scroll?.contentView.scroll(to: NSPoint(x: 0, y: y)) }
+        turn(0.15)
+        XCTAssertEqual(asked, 0)
+        XCTAssertEqual(place.offset, 480)
+    }
+
     /// A second jump is not cut short by the first one's end.
     func testALaterJumpOutlastsTheFirst() {
         let (place, _) = open()
@@ -323,6 +352,660 @@ final class BottomUpPlaceTests: XCTestCase {
         XCTAssertEqual(laidOutAt, 481)
         XCTAssertEqual(place.offset, 480)
         XCTAssertEqual(place.shifted, 0)
+    }
+
+    /// Rows of 100 pt, "row0" the newest, above a footer, and a view of 300 pt that starts `offset` from the end.
+    private func openRows(_ count: Int, footer: CGFloat = 0, offset: CGFloat) -> BottomUpPlace {
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 100, height: 300))
+        scroll.documentView = Document(frame: NSRect(x: 0, y: 0, width: 100, height: 3_000))
+        scrollView = scroll
+        let place = BottomUpPlace()
+        place.scroll = scroll
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: offset))
+        if footer > 0 { place.itemAppeared(UUID(), frame: CGRect(x: 0, y: 0, width: 100, height: footer)) }
+        for index in 0..<count {
+            let frame = CGRect(x: 0, y: footer + CGFloat(index) * 100, width: 100, height: 100)
+            place.itemAppeared(UUID(), frame: frame, name: "row\(index)")
+        }
+        return place
+    }
+
+    func testTheTopmostRowAndItsHiddenPart() throws {
+        // The view's top is 360 pt from the end, inside the row from 300 to 400.
+        let place = openRows(6, offset: 60)
+        let topmost = try XCTUnwrap(place.topmost(among: ["row0", "row1", "row2", "row3", "row4", "row5"], newest: "row0"))
+        XCTAssertEqual(topmost.name, "row3")
+        XCTAssertEqual(topmost.hidden, 40)
+    }
+
+    /// Negative: the row's top is that far below the view's top.
+    func testATopInTheGapAboveARowIsToldAndShownAgain() throws {
+        let place = openRows(3, offset: 8)
+        let topmost = try XCTUnwrap(place.topmost(among: ["row0", "row1", "row2"], newest: "row0"))
+        XCTAssertEqual(topmost.name, "row2")
+        XCTAssertEqual(topmost.hidden, -8)
+        for offset in [CGFloat(0), 40] {
+            let again = openRows(3, offset: offset)
+            XCTAssertTrue(again.show("row2", hidden: topmost.hidden))
+            XCTAssertEqual(again.offset, 8)
+        }
+    }
+
+    func testTheGapHasALimit() throws {
+        let place = openRows(3, offset: 250)
+        XCTAssertEqual(try XCTUnwrap(place.topmost(among: ["row0", "row1", "row2"], newest: "row0")).hidden, -100)
+    }
+
+    /// macOS 26 keeps hidden rows of the previous conversation that still report frames.
+    func testARowOfThePreviousChatIsNotTheTopmost() throws {
+        let place = openRows(3, offset: 0)
+        place.itemAppeared(UUID(), frame: CGRect(x: 0, y: 250, width: 100, height: 100), name: "previous")
+        let topmost = try XCTUnwrap(place.topmost(among: ["row0", "row1", "row2"], newest: "row0"))
+        XCTAssertEqual(topmost.name, "row2")
+        XCTAssertEqual(topmost.hidden, 0)
+        XCTAssertNil(place.topmost(among: [], newest: "row0"))
+    }
+
+    func testAFooterItemThatFillsTheViewGivesTheEndOfTheNewestRow() throws {
+        // The view's top is 430 pt from the end, 70 pt below the newest row.
+        let place = openRows(3, footer: 500, offset: 130)
+        let topmost = try XCTUnwrap(place.topmost(among: ["row0", "row1", "row2"], newest: "row0"))
+        XCTAssertEqual(topmost.name, "row0")
+        XCTAssertEqual(topmost.hidden, BottomUpPlace.wholeRow, "all of it, whatever height it gets")
+    }
+
+    /// Far from the reader the newest row is in the lazy stack, which does not lay it out.
+    func testAFooterThatFillsTheViewNeedsNoRowLaidOut() throws {
+        let place = openRows(0, offset: 900)
+        place.itemAppeared(UUID(), frame: CGRect(x: 0, y: 0, width: 100, height: 950), isBelowRows: true)
+        let card = UUID()
+        place.itemAppeared(card, frame: CGRect(x: 0, y: 950, width: 100, height: 1_000), isBelowRows: true)
+        let topmost = try XCTUnwrap(place.topmost(among: ["row0"], newest: "row0"))
+        XCTAssertEqual(topmost.name, "row0")
+        XCTAssertEqual(topmost.hidden, BottomUpPlace.wholeRow)
+        XCTAssertNil(place.topmost(among: [], newest: "row0"), "not a row of this chat")
+        // The view's top is above the footer now, where the stack has no row yet.
+        place.itemDisappeared(card)
+        XCTAssertNil(place.topmost(among: ["row0"], newest: "row0"))
+    }
+
+    /// The view's top is 1 200 pt from the end, between two cards; the newest row is not laid out.
+    func testATopBetweenTwoFooterItemsIsInTheFooter() throws {
+        let below = CGRect(x: 0, y: 0, width: 100, height: 1_190), above = CGRect(x: 0, y: 1_210, width: 100, height: 500)
+        for frames in [[below, above], [below], [above]] {
+            let place = openRows(0, offset: 900)
+            for frame in frames { place.itemAppeared(UUID(), frame: frame, isBelowRows: true) }
+            let topmost = try XCTUnwrap(place.topmost(among: ["row0"], newest: "row0"), "\(frames)")
+            XCTAssertEqual(topmost.name, "row0")
+            XCTAssertEqual(topmost.hidden, BottomUpPlace.wholeRow)
+        }
+    }
+
+    /// macOS 26 keeps frames of items that went.
+    func testAFooterItemFarFromTheViewsTopSaysNothing() {
+        for y in [CGFloat(0), 1_400] {
+            let place = openRows(0, offset: 900)
+            place.itemAppeared(UUID(), frame: CGRect(x: 0, y: y, width: 100, height: 1_000), isBelowRows: true)
+            XCTAssertNil(place.topmost(among: ["row0"], newest: "row0"), "\(y)")
+        }
+    }
+
+    func testTheEndIsKnownWithTheAnswerInTheFooterOnScreen() {
+        let place = openRows(0, offset: 0)
+        place.awaitReturn(to: "row0")
+        XCTAssertTrue(place.endIsGuessed, "nothing is laid out")
+        place.itemAppeared(UUID(), frame: CGRect(x: 0, y: 0, width: 100, height: 1_000), name: "live", isBelowRows: true)
+        XCTAssertFalse(place.endIsGuessed)
+        place.itemAppeared(UUID(), frame: CGRect(x: 0, y: 200, width: 100, height: 100), name: "row9")
+        XCTAssertTrue(place.endIsGuessed, "a row of the lazy stack")
+    }
+
+    // MARK: - How a landing ends
+
+    func testALandingIsReportedOnceItHasSettled() {
+        let (place, _) = open()
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        var ends: [BottomUpPlace.Landing] = []
+        place.show("row", hidden: 10) { ends.append($0) }
+        XCTAssertEqual(ends, [], "it is only asked for")
+        turn()
+        XCTAssertEqual(ends, [.landed])
+        XCTAssertEqual(place.offset, 840)
+    }
+
+    func testAViewWithNoHeightLandsOnceItHasOne() throws {
+        let (place, _) = open()
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        let scroll = try XCTUnwrap(place.scroll)
+        scroll.setFrameSize(NSSize(width: 100, height: 0))
+        var ends: [BottomUpPlace.Landing] = []
+        place.show("row", hidden: 10) { ends.append($0) }
+        turn()
+        XCTAssertEqual(ends, [], "it waits")
+        scroll.setFrameSize(NSSize(width: 100, height: 100))
+        turn()
+        XCTAssertEqual(ends, [.landed])
+        XCTAssertEqual(place.offset, 840)
+    }
+
+    /// A pass the jump dropped ends with nothing of its own: what waits for the feed to settle waits for the landing.
+    func testWorkForASettledFeedWaitsForTheLandingOverAPassItDropped() throws {
+        let (place, _) = open()
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        let scroll = try XCTUnwrap(place.scroll)
+        scroll.setFrameSize(NSSize(width: 100, height: 0))
+        place.rowsWillChangePlaces()
+        var ends: [BottomUpPlace.Landing] = []
+        place.show("row", hidden: 10) { ends.append($0) }
+        var settledAt: [CGFloat?] = []
+        place.whenSettled { settledAt.append(place.offset) }
+        turn()
+        XCTAssertEqual(settledAt, [], "still landing")
+        scroll.setFrameSize(NSSize(width: 100, height: 100))
+        turn()
+        XCTAssertEqual(ends, [.landed])
+        XCTAssertEqual(settledAt, [840])
+    }
+
+    func testARowThatIsNowhereFailsTheLanding() {
+        let (place, _) = open()
+        var ends: [BottomUpPlace.Landing] = []
+        place.show("gone", hidden: 10) { ends.append($0) }
+        turn()
+        XCTAssertEqual(ends, [.failed])
+    }
+
+    func testAnotherJumpInterruptsTheLanding() {
+        let (place, _) = open()
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        var ends: [BottomUpPlace.Landing] = []
+        place.show("row", hidden: 10) { ends.append($0) }
+        place.willJump(toEnd: true)
+        XCTAssertEqual(ends, [.interrupted])
+        turn()
+        XCTAssertEqual(ends, [.interrupted], "once")
+    }
+
+    /// A trackpad gesture on the Mac is the reader's, as the iPhone's finger: a step of it ends a jump to a place.
+    func testAGestureStepEndsAJumpToAPlace() throws {
+        let (place, _) = open()
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        let scroll = try XCTUnwrap(place.scroll)
+        scroll.setFrameSize(NSSize(width: 100, height: 0))
+        var ends: [BottomUpPlace.Landing] = []
+        place.show("row", hidden: 10) { ends.append($0) }
+        turn()
+        XCTAssertEqual(ends, [], "it waits for a height")
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        XCTAssertTrue(place.isScrolledByReader)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 300))
+        XCTAssertEqual(ends, [.yielded])
+        scroll.setFrameSize(NSSize(width: 100, height: 100))
+        turn()
+        XCTAssertEqual(ends, [.yielded], "once")
+        XCTAssertEqual(place.offset, 300, "where the reader took it")
+    }
+
+    /// A gesture still under way when the place would land: the landing would fight it, so it ends there.
+    func testAGestureUnderWayEndsTheLandingOfAPlace() throws {
+        let (place, _) = open()
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        let scroll = try XCTUnwrap(place.scroll)
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        var ends: [BottomUpPlace.Landing] = []
+        place.show("row", hidden: 10) { ends.append($0) }
+        XCTAssertEqual(place.offset, 480, "nothing moved it before it gave way")
+        turn()
+        XCTAssertEqual(ends, [.yielded])
+        XCTAssertEqual(place.offset, 480, "nor while it gave way")
+        // Over, the gesture leaves the next one alone.
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+        place.show("row", hidden: 10) { ends.append($0) }
+        turn()
+        XCTAssertEqual(ends, [.yielded, .landed])
+        XCTAssertEqual(place.offset, 840)
+    }
+
+    /// The caller's scroll to a row under a gesture: the check of it finds the reader's gesture, not the row.
+    func testAGestureUnderWayEndsAJumpToARow() throws {
+        let (place, _) = open()
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        let scroll = try XCTUnwrap(place.scroll)
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        var ends: [BottomUpPlace.Landing] = []
+        place.willJump(to: "row") { ends.append($0) }
+        turn()
+        XCTAssertEqual(ends, [.yielded])
+        XCTAssertEqual(place.offset, 480, "nothing moved it")
+    }
+
+    /// Momentum under way when the caller scrolls to a row (a search hit): that scroll is not the reader's, and the
+    /// row it brought lands.
+    func testTheCallersScrollToARowUnderAGestureIsNotTheReaders() throws {
+        let (place, _) = open()
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        let scroll = try XCTUnwrap(place.scroll)
+        var readerSteps = 0
+        place.onReaderScroll = { readerSteps += 1 }
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        var ends: [BottomUpPlace.Landing] = []
+        place.willJump(to: "row") { ends.append($0) }
+        // SwiftUI's `scrollTo` in the same update.
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 860))
+        XCTAssertEqual(ends, [])
+        turn()
+        XCTAssertEqual(ends, [.landed])
+        XCTAssertEqual(place.offset, 860)
+        XCTAssertEqual(readerSteps, 0, "the caller's step is no step of the reader's")
+        // A step of the gesture after it is.
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 800))
+        XCTAssertEqual(readerSteps, 1)
+    }
+
+    /// The reader's step comes in the caller's scroll to a row, before the row's check: AppKit's live scroll notice
+    /// right after it says it is theirs. It ends the jump and is their scrolling.
+    func testAReadersStepInTheCallersScrollToARowIsTheReaders() throws {
+        let (place, _) = open()
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        let scroll = try XCTUnwrap(place.scroll)
+        var readerSteps = 0
+        place.onReaderScroll = { readerSteps += 1 }
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        var ends: [BottomUpPlace.Landing] = []
+        place.willJump(to: "row") { ends.append($0) }
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 860))
+        XCTAssertEqual(readerSteps, 0, "the caller's")
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 820))
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        XCTAssertEqual(ends, [.yielded])
+        XCTAssertEqual(readerSteps, 1, "the reader's")
+        turn()
+        XCTAssertEqual(ends, [.yielded], "once")
+        XCTAssertEqual(place.offset, 820, "where the reader took it")
+    }
+
+    /// SwiftUI may land the caller's scroll to a row in the layout the row's check forces, after the jump's own turn:
+    /// that move is no step of the reader's either, under a gesture too. The run loop may lay the window out before the
+    /// check, which is the caller's scroll as well, so it is tried a few times.
+    func testTheCallersScrollInTheLayoutOfTheRowCheckIsNotTheReaders() throws {
+        for _ in 0..<10 {
+            let (place, content) = open()
+            place.itemAppeared(id2, frame: frame(900), name: "row")
+            let scroll = try XCTUnwrap(place.scroll)
+            var readerSteps = 0
+            place.onReaderScroll = { readerSteps += 1 }
+            NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+            var ends: [BottomUpPlace.Landing] = []
+            place.willJump(to: "row") { ends.append($0) }
+            content.onLayout = { scroll.contentView.scroll(to: NSPoint(x: 0, y: 860)) }
+            content.needsLayout = true
+            turn()
+            XCTAssertEqual(ends, [.landed])
+            XCTAssertEqual(place.offset, 860)
+            XCTAssertEqual(readerSteps, 0)
+        }
+    }
+
+    /// The gesture ends between `show` and its landing: `show` brought nothing and had the caller bring nothing, so the
+    /// landing yields all the same, where the gesture left the feed.
+    func testAGestureThatEndsBeforeTheLandingStillEndsIt() throws {
+        let (place, _) = open()
+        let scroll = try XCTUnwrap(place.scroll)
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        var ends: [BottomUpPlace.Landing] = []
+        // Not laid out: without the gesture the caller would be asked to bring it.
+        XCTAssertTrue(place.show("row", hidden: 10) { ends.append($0) }, "nothing for the caller to bring")
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        turn()
+        XCTAssertEqual(ends, [.yielded])
+        XCTAssertEqual(place.offset, 480)
+    }
+
+    /// The gesture starts after `show`, while the row comes: its frame moves nothing.
+    func testARowLaidOutUnderAGestureMovesNothing() throws {
+        let (place, _) = open()
+        let scroll = try XCTUnwrap(place.scroll)
+        var ends: [BottomUpPlace.Landing] = []
+        XCTAssertFalse(place.show("row", hidden: 10) { ends.append($0) }, "the caller brings it")
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        XCTAssertEqual(place.offset, 480, "it came under the gesture")
+        turn()
+        XCTAssertEqual(ends, [.yielded])
+        XCTAssertEqual(place.offset, 480)
+    }
+
+    /// The gesture starts between the landing's two passes: the second yields.
+    func testAGestureBetweenTheTwoPassesOfALandingEndsIt() throws {
+        let (place, _) = open()
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        let scroll = try XCTUnwrap(place.scroll)
+        var ends: [BottomUpPlace.Landing] = []
+        place.show("row", hidden: 10) { ends.append($0) }
+        var wasUnderWay = false
+        // After the first pass, which was put on the queue first.
+        DispatchQueue.main.asyncAfter(deadline: .now()) {
+            wasUnderWay = ends.isEmpty
+            NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        }
+        turn()
+        XCTAssertTrue(wasUnderWay, "the gesture came before the second pass")
+        XCTAssertEqual(ends, [.yielded])
+        XCTAssertEqual(place.offset, 840, "where the first pass put it")
+    }
+
+    /// A gesture begun before another chat opened is over for it: the opening does not give way to it, and its momentum
+    /// does not move the feed. A gesture begun after it is the reader's.
+    func testANewOpeningEndsAGestureBegunBeforeIt() throws {
+        let (place, _) = open()
+        let scroll = try XCTUnwrap(place.scroll)
+        var readerSteps = 0
+        place.onReaderScroll = { readerSteps += 1 }
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        place.newOpening()
+        XCTAssertFalse(place.isScrolledByReader)
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        var ends: [BottomUpPlace.Landing] = []
+        place.show("row", hidden: 10) { ends.append($0) }
+        turn()
+        XCTAssertEqual(ends, [.landed])
+        XCTAssertEqual(place.offset, 840)
+        // Momentum left from before.
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 870))
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        XCTAssertEqual(place.offset, 840, "it stands where the opening put it")
+        XCTAssertFalse(place.isScrolledByReader, "a step of it brings the gesture back for none")
+        XCTAssertEqual(readerSteps, 0)
+        // The reader's own gesture.
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 800))
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        XCTAssertEqual(place.offset, 800)
+        XCTAssertEqual(readerSteps, 1)
+    }
+
+    /// What is left of a gesture from before the opening is held off for `liveLasts` from the opening, however steadily
+    /// it goes on: an input that tells no start of its own (a new touch in the old momentum) is the reader's after that.
+    func testALeftoverGestureIsHeldOffFiveSecondsFromTheOpeningAtMost() throws {
+        let (place, _) = open()
+        let scroll = try XCTUnwrap(place.scroll)
+        var now: TimeInterval = 100
+        place.clock = { now }
+        var readerSteps = 0
+        place.onReaderScroll = { readerSteps += 1 }
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        place.newOpening()
+        for second in 1...4 {
+            now = 100 + TimeInterval(second)
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: 470))
+            NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+            XCTAssertEqual(place.offset, 480, "second \(second): put back")
+            turn()
+        }
+        now = 105.5
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 470))
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        XCTAssertEqual(place.offset, 470, "past 5 s from the opening the steps move the feed")
+        XCTAssertEqual(readerSteps, 1, "and are the reader's")
+    }
+
+    /// A leftover step that is put back changed nothing, and reports nothing. One that no notice came for, and so stays,
+    /// is reported in the next turn, as a change.
+    func testAPutBackStepReportsNoChange() throws {
+        let (place, _) = open()
+        let scroll = try XCTUnwrap(place.scroll)
+        var changes = 0
+        place.onChange = { changes += 1 }
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        place.newOpening()
+        turn()
+        changes = 0
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 470))
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        turn()
+        XCTAssertEqual(place.offset, 480)
+        XCTAssertEqual(changes, 0, "a step put back is no change")
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 460))
+        XCTAssertEqual(changes, 0, "held until its notice could come")
+        turn()
+        XCTAssertEqual(place.offset, 460)
+        XCTAssertEqual(changes, 1, "a step no notice came for stays, and is reported")
+    }
+
+    /// A key's step in the leftover momentum, then a step of the momentum in the same turn (#3466): the momentum's step
+    /// is put back to where the key's left the feed, and the key's step stays and is reported.
+    func testAKeysStepIsReportedThoughAMomentumStepFollowsInItsTurn() throws {
+        let (place, _) = open()
+        let scroll = try XCTUnwrap(place.scroll)
+        var changes = 0
+        place.onChange = { changes += 1 }
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        place.newOpening()
+        turn()
+        changes = 0
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 460))
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 450))
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        XCTAssertEqual(place.offset, 460, "the momentum's step is put back")
+        XCTAssertEqual(changes, 0, "held until its notice could come")
+        turn()
+        XCTAssertEqual(place.offset, 460)
+        XCTAssertEqual(changes, 1, "the key's step stays, and is reported")
+    }
+
+    /// Fix round 1 F5: a notice of the clip with no step, between a momentum step and its live notice, is no key's step:
+    /// nothing more is reported for the momentum's step once its turn is over.
+    func testANoticeWithNoStepKeepsNoLeftoverStep() throws {
+        let (place, _) = open()
+        let scroll = try XCTUnwrap(place.scroll)
+        var changes = 0
+        place.onChange = { changes += 1 }
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        place.newOpening()
+        turn()
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 460))
+        NotificationCenter.default.post(name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        XCTAssertEqual(place.offset, 480, "the momentum's step is put back by its notice (fix round 2 G1)")
+        let before = changes
+        turn()
+        XCTAssertEqual(changes, before, "the momentum's step is not reported as a key's")
+    }
+
+    /// Fix round 3 H2 (#3466): the last chat's momentum takes the new one to its end, and a notice with no step (a layout)
+    /// comes before the momentum's own notice puts it back. Nothing is reported at the end the reader never reached:
+    /// a report there reads the newest reply as read.
+    func testALeftoverStepAtTheEndIsNotReportedBeforeItIsPutBack() throws {
+        let (place, _) = open()
+        let scroll = try XCTUnwrap(place.scroll)
+        var seen: [CGFloat?] = []
+        place.onChange = { seen.append(place.offset) }
+        place.onReaderScroll = { seen.append(place.offset) }
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        place.newOpening()
+        turn()
+        seen = []
+        scroll.contentView.scroll(to: .zero)
+        NotificationCenter.default.post(name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        XCTAssertFalse(seen.contains { ($0 ?? 0) <= 1 }, "nothing told at the end before the put-back: \(seen)")
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        XCTAssertEqual(place.offset, 480, "put back")
+        turn()
+        XCTAssertFalse(seen.contains { ($0 ?? 0) <= 1 }, "nor after it: \(seen)")
+    }
+
+    /// What is left of a gesture is held off for `liveLasts` from the opening, not from the gesture's start (#3466).
+    func testALeftoverGestureCountsItsFiveSecondsFromTheOpening() throws {
+        let (place, _) = open()
+        let scroll = try XCTUnwrap(place.scroll)
+        var now: TimeInterval = 100
+        place.clock = { now }
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        now = 103
+        place.newOpening()
+        now = 106
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 470))
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        XCTAssertEqual(place.offset, 480, "6 s after the gesture's start, 3 s after the opening: put back")
+        turn()
+        now = 108.5
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 470))
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+        XCTAssertEqual(place.offset, 470, "past 5 s from the opening the steps move the feed")
+    }
+
+    /// The feed leaves the screen while its view has no height: the layouts after that are handled as ever.
+    func testAStoppedLandingLeavesThePlaceWorking() throws {
+        let (place, _) = open()
+        place.itemAppeared(id2, frame: frame(500), name: "row")
+        let scroll = try XCTUnwrap(place.scroll)
+        scroll.setFrameSize(NSSize(width: 100, height: 0))
+        place.show("row", hidden: 10) { _ in XCTFail("nobody waits for it") }
+        turn()
+        place.stopLanding()
+        scroll.setFrameSize(NSSize(width: 100, height: 100))
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 480))
+        turn()
+        XCTAssertEqual(place.offset, 480)
+        place.itemMoved(id2, to: frame(520))
+        turn()
+        XCTAssertEqual(place.offset, 500, "the text is held")
+    }
+
+    func testAJumpToARowByTheCallersScrollIsReported() {
+        let (place, _) = open()
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        var ends: [BottomUpPlace.Landing] = []
+        place.willJump(to: "row") { ends.append($0) }
+        place.scroll?.contentView.scroll(to: NSPoint(x: 0, y: 870))
+        turn()
+        XCTAssertEqual(ends, [.landed])
+        XCTAssertEqual(place.offset, 870, "the caller's scroll stands")
+        // This time the scroll does not bring it.
+        place.willJump(to: "row") { ends.append($0) }
+        place.scroll?.contentView.scroll(to: .zero)
+        turn()
+        XCTAssertEqual(ends, [.landed, .landed])
+        XCTAssertEqual(place.offset, 850, "the row's top is at the view's top")
+    }
+
+    /// The feed leaves before the caller's scroll has been checked: nothing brings it to the row after that.
+    func testAStoppedJumpToARowMovesNothing() {
+        let (place, _) = open()
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        place.willJump(to: "row") { _ in XCTFail("nobody waits for it") }
+        place.stopLanding()
+        turn()
+        XCTAssertEqual(place.offset, 480, "where it was")
+    }
+
+    /// The layout that the check of the row forces covers the feed. The run loop may lay the window out before the
+    /// check, which proves nothing, so it is tried a few times.
+    func testAJumpToARowStoppedInItsOwnLayoutMovesNothing() {
+        for _ in 0..<10 {
+            let (place, content) = open()
+            place.itemAppeared(id2, frame: frame(900), name: "row")
+            place.willJump(to: "row") { _ in XCTFail("nobody waits for it") }
+            content.onLayout = { place.stopLanding() }
+            content.needsLayout = true
+            turn()
+            XCTAssertEqual(place.offset, 480, "where it was")
+        }
+    }
+
+    /// A row whose edge only touches the view's is not on screen.
+    func testARowAtTheViewsEdgeIsNotLanded() {
+        let (place, _) = open()
+        place.itemAppeared(id2, frame: frame(900), name: "row")
+        var ends: [BottomUpPlace.Landing] = []
+        place.willJump(to: "row") { ends.append($0) }
+        place.scroll?.contentView.scroll(to: NSPoint(x: 0, y: 800))
+        turn()
+        XCTAssertEqual(ends, [.landed])
+        XCTAssertEqual(place.offset, 850, "the row's top is at the view's top")
+    }
+
+    /// The lazy stack has not laid out the rows for this offset yet: the nearest one above was never on screen.
+    func testABlankViewHasNoTopmostRow() {
+        let place = openRows(3, footer: 500, offset: 130)
+        XCTAssertNil(place.topmost(among: ["newer", "row0", "row1", "row2"], newest: "newer"))
+    }
+
+    func testAViewThatChangesItsHeightIsReported() throws {
+        let (place, _) = open()
+        let scroll = try XCTUnwrap(place.scroll)
+        var changes = 0
+        place.onChange = { changes += 1 }
+        scroll.setFrameSize(NSSize(width: 100, height: 60))
+        XCTAssertEqual(scroll.contentView.bounds.height, 60)
+        XCTAssertGreaterThan(changes, 0)
+        place.scroll = nil
+        changes = 0
+        scroll.setFrameSize(NSSize(width: 100, height: 80))
+        XCTAssertEqual(changes, 0, "a scroll view let go is not watched")
+    }
+
+    func testTheFirstChangeWithNoStepIsNotTheReadersScroll() throws {
+        let place = openRows(3, offset: 0)
+        let clip = try XCTUnwrap(place.scroll?.contentView)
+        var (steps, changes) = (0, 0)
+        place.onReaderScroll = { steps += 1 }
+        place.onChange = { changes += 1 }
+        NotificationCenter.default.post(name: NSView.boundsDidChangeNotification, object: clip)
+        XCTAssertEqual(steps, 0)
+        XCTAssertEqual(changes, 1)
+        clip.scroll(to: NSPoint(x: 0, y: 20))
+        XCTAssertEqual(steps, 1)
+    }
+
+    func testRowsThatComeAndGoAreReported() {
+        let (place, _) = open()
+        var changes = 0
+        place.onChange = { changes += 1 }
+        place.itemAppeared(id2, frame: frame(560), name: "row")
+        XCTAssertEqual(changes, 1)
+        place.itemAppeared(id2, frame: frame(560), name: "row")
+        XCTAssertEqual(changes, 1, "it was there already")
+        place.itemDisappeared(id2, name: "row")
+        XCTAssertEqual(changes, 2)
+        place.itemDisappeared(id2, name: "row")
+        XCTAssertEqual(changes, 2, "it was gone already")
+    }
+
+    /// A frame may be known before the name it is asked for by: an answer in the footer gets its name later.
+    func testANameForAKnownRowIsReported() {
+        let (place, _) = open()
+        var changes = 0
+        place.onChange = { changes += 1 }
+        place.itemAppeared(id, frame: frame(500), name: "row")
+        XCTAssertEqual(changes, 1)
+        place.itemAppeared(id, frame: frame(500), name: "row")
+        XCTAssertEqual(changes, 1, "it has the name already")
+    }
+
+    func testAScrollAndALayoutChangeAreReported() {
+        let (place, _) = open()
+        var changes = 0
+        place.onChange = { changes += 1 }
+        place.scroll?.contentView.scroll(to: NSPoint(x: 0, y: 490))
+        XCTAssertEqual(changes, 1, "a scroll")
+        place.itemMoved(id, to: frame(520))
+        XCTAssertEqual(changes, 2, "a row moved")
+        turn()
+        XCTAssertGreaterThan(changes, 2, "the end of the pass")
+    }
+
+    /// A jump's own steps are not the reader's scrolling, so its end has to say that the feed is somewhere else.
+    func testTheEndOfAJumpIsReported() {
+        let (place, _) = open()
+        var changes = 0
+        place.onChange = { changes += 1 }
+        place.willJump(toEnd: true)
+        place.scroll?.contentView.scroll(to: .zero)
+        XCTAssertEqual(changes, 0)
+        turn()
+        XCTAssertGreaterThan(changes, 0)
     }
 }
 #endif

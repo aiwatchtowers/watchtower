@@ -54,10 +54,11 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate {
 
     private var closeObserver: NSObjectProtocol?
     private var loginLaunchObserver: NSObjectProtocol?
-    /// ⌃⌥D — registered only for the survivor instance, same as everything
-    /// else in `applicationDidFinishLaunching`. Retained here for the life of
-    /// the app; `GlobalHotKey.deinit` tears it down if it's ever released.
-    private var globalHotKey: GlobalHotKey?
+    /// The app's global hotkeys (⌃⌥D and the automation leader) — used only
+    /// by the survivor instance, same as everything else in
+    /// `applicationDidFinishLaunching`; kept for the life of the app.
+    private var hotKeys: GlobalHotKeyCenter?
+    private var quickCaptureHotKey: HotKeyRegistration?
 
     /// True for the main `WindowGroup` window. Keyed on the window identifier
     /// SwiftUI derives from the scene id, because that is set when the window
@@ -93,6 +94,10 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate {
         // about; the `onAppear` call remains, idempotent via `isInitializing`.
         let appState = AppState.shared
         NotificationDelegate.sharedAppState = appState
+        // Before `initialize()`: the automations' start registers the leader through it.
+        let hotKeys = GlobalHotKeyCenter()
+        self.hotKeys = hotKeys
+        AppState.hotKeyRegistrar = hotKeys
         appState.initialize()
 
         if Self.isLoginLaunch() {
@@ -105,12 +110,10 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate {
         // policy on window CLOSE, not open — from `.accessory` (no Dock
         // icon), opening the window without also activating left it behind
         // the frontmost app. Mirrors the tray's own "Open Watchtower" path.
-        let hotKey = GlobalHotKey {
+        quickCaptureHotKey = QuickCaptureHotKey.register(on: hotKeys) {
             ActivationPolicyDecision.becomeRegularAndActivate()
             AppState.shared.openQuickCapture?()
         }
-        hotKey.register()
-        globalHotKey = hotKey
 
         // Close-to-tray: when the last user-facing window goes away, leave the
         // Dock but keep the tray (the app itself) alive. Deferred one runloop

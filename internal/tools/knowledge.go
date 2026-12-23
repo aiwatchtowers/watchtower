@@ -14,8 +14,8 @@ import (
 )
 
 type searchKnowledgeArgs struct {
-	Queries []string `json:"queries" jsonschema:"1-5 search queries: the key terms, synonyms, both Russian and English variants, and word stems ending in * for Russian word forms (e.g. договор*)"`
-	Sources []string `json:"sources,omitempty" jsonschema:"optional filter: slack, gmail, imap, jira, linear, confluence, calendar, transcript, recap, digest, stream_digest, idea, chat_artifact (chat documents, tables, code and pages the owner added to knowledge), guide (the Watchtower user guide — use it for questions about the app itself), project_doc (the .md/.markdown/.txt files of a workbench's folders: a caller tied to a workbench — its sessions, a chat bound to a workbench, its automations — searches that workbench's, never another's)"`
+	Queries []string `json:"queries" jsonschema:"1-5 queries: key terms, synonyms, Russian and English variants, stems ending in * for Russian word forms (e.g. договор*)"`
+	Sources []string `json:"sources,omitempty" jsonschema:"optional filter: slack, gmail, imap, jira, linear, confluence, calendar, transcript, recap, digest, stream_digest, idea, chat_artifact (added to knowledge from chats), guide (the Watchtower user guide), project_doc (workbench folder .md/.markdown/.txt files; only for a caller tied to a workbench — its sessions, a chat bound to a workbench, its automations)"`
 	From    string   `json:"from,omitempty" jsonschema:"only documents active on/after this date (YYYY-MM-DD)"`
 	To      string   `json:"to,omitempty" jsonschema:"only documents active on/before this date (YYYY-MM-DD)"`
 	Limit   int      `json:"limit,omitempty" jsonschema:"max documents, 0 = default (10), capped at 25"`
@@ -23,12 +23,12 @@ type searchKnowledgeArgs struct {
 	// --workbench N), a chat bound to a workbench (ask #2118) or a chat
 	// project's chat (--chat-project N); elsewhere a value is refused rather
 	// than ignored.
-	WorkbenchScope string `json:"workbench_scope,omitempty" jsonschema:"for a caller tied to a workbench (its sessions, a chat bound to a workbench, its automations) or a chat project's chat: boost (default) ranks hits from the workbench's or chat project's Slack channels, Jira projects and Confluence spaces first (marked in_scope) and drops nothing; only returns just those; off ignores them"`
+	WorkbenchScope string `json:"workbench_scope,omitempty" jsonschema:"for a caller tied to a workbench (its sessions, a chat bound to a workbench, its automations) or a chat project's chat: boost (default) ranks hits from its own Slack, Jira and Confluence sources first (in_scope) and drops nothing; only returns just those; off ignores them"`
 }
 
 type getKnowledgeDocumentArgs struct {
 	Ref       string `json:"ref" jsonschema:"document ref from search_knowledge"`
-	FromChunk int    `json:"from_chunk,omitempty" jsonschema:"start the text at this chunk — pass a hit's chunk to open the document at the matched part; 0 = the start"`
+	FromChunk int    `json:"from_chunk,omitempty" jsonschema:"a hit's chunk (the integer, not chunk_anchor) to start the text at; 0 = the start"`
 	MaxChars  int    `json:"max_chars,omitempty" jsonschema:"max characters of text, 0 = default (12000), capped at 50000"`
 }
 
@@ -36,16 +36,13 @@ type getKnowledgeDocumentArgs struct {
 func NewSearchKnowledge() *Tool {
 	return &Tool{
 		Name: "search_knowledge",
-		Description: "Search everything Watchtower has seen — Slack threads and DMs, mail, Jira and Linear issues with " +
-			"comments, Confluence pages with comments and attachments, calendar events, meeting transcripts and recaps, digests, decisions and ideas — ranked by " +
-			"relevance. Pass several queries (synonyms, Russian and English variants, stems with *). Returns " +
-			"documents with snippets, a ref for get_knowledge_document, the best-matching chunk (open the " +
-			"document there with from_chunk) with its chunk_anchor (e.g. the Slack message ts), and a source " +
-			"anchor and permalink for links. For a caller tied to a workbench (its sessions, a chat bound to a " +
-			"workbench — a target's, an automation's or an ask's chat — or its automations) or a chat project's chat, " +
-			"hits from its own Slack/Jira/Confluence sources rank first and carry in_scope (workbench_scope: only or off " +
-			"to change that); a caller tied to a workbench also searches that workbench's folder text files (source " +
-			"project_doc) — never another workbench's, and none for any other caller. " + kb.MediaReaderLine,
+		Description: "Search everything Watchtower has seen (Slack, mail, Jira and Linear issues, Confluence pages " +
+			"with comments and attachments, calendar, meeting transcripts and recaps, digests, decisions, ideas) by " +
+			"relevance: documents with snippets, a ref for get_knowledge_document, the best chunk (chunk, " +
+			"which from_chunk takes to open it there, and its chunk_anchor), a source anchor and permalink. A caller tied to a workbench (its sessions, " +
+			"a chat bound to a workbench, its automations) or a chat project's chat gets its own sources' hits " +
+			"first (in_scope); one tied to a workbench also searches that workbench's folder text files " +
+			"(project_doc), never another's. " + kb.MediaReaderLine,
 		InputSchema:       mustSchema[searchKnowledgeArgs]("search_knowledge"),
 		Access:            AccessRead,
 		seesChatWorkbench: true,

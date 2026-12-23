@@ -68,9 +68,11 @@ cd "$ROOT"
 # profiles are merged into the one percentage the gate checks. internal/db
 # runs the same way (DB_SHARDS) when one process runs it all; it is CPU-bound
 # on a 4-vCPU runner (316 s alone, 233 s as three slices on one, 2026-11-10),
-# hence SPREAD_PKG across the shards.
+# hence SPREAD_PKG across the shards. Six cmd slices, not four: on the Mac
+# runners beside other work a fourth took 800-1 200 s (2026-12-21), up to the
+# 20 min -timeout below, against ~260 s on a quiet one.
 CMD_PKG=watchtower/cmd
-CMD_SHARDS="${CMD_SHARDS:-4}"
+CMD_SHARDS="${CMD_SHARDS:-6}"
 SPREAD_PKG=watchtower/internal/db
 DB_SHARDS="${DB_SHARDS:-3}"
 
@@ -113,7 +115,7 @@ else
 # CI seconds per package (go-test log, 2026-11-18, the unsharded run on the
 # owner's Mac runner, GOMAXPROCS=8: "ok <pkg> <s>s"; packages under 15 s take
 # the default, their median rounded up). CMD_WEIGHT is cmd's share in the same
-# units: the seconds of its CMD_SHARDS (4) slices added up (4 x ~260 s, the
+# units: the seconds of its slices added up (4 x ~260 s when it ran as four, the
 # way the other packages' seconds add up as they share -p). Only the balance
 # hangs on it. It is the heaviest, so shard 1, alone there (2026-11-19 on the
 # Mac: ~250 s of test step in each of the three shards).
@@ -154,9 +156,14 @@ MY_PKGS="$(echo "$ALL_PKGS" | awk -v shard="$SHARD" -v cmd="$CMD_PKG" -v cmdw="$
         }
     }')"
 
+# A list is searched with `grep -q … <<<"$LIST"`, never `echo "$LIST" | grep -q`:
+# grep leaves at the first match (awk at its exit), echo may then die of SIGPIPE
+# on a loaded machine, and under pipefail the package that is there reads as
+# missing.
+
 # This shard's slice of SPREAD_PKG ("K N"), when the run is sharded.
 SPREAD_SLICE=""
-if [[ -n "$SHARD" && "${SHARD##*/}" != 1 ]] && echo "$ALL_PKGS" | grep -qxF "$SPREAD_PKG"; then
+if [[ -n "$SHARD" && "${SHARD##*/}" != 1 ]] && grep -qxF -- "$SPREAD_PKG" <<<"$ALL_PKGS"; then
     SPREAD_SLICE="${SHARD%%/*} ${SHARD##*/}"
 fi
 
@@ -175,7 +182,7 @@ MY_SPLITS=""
 REST_PKGS="$MY_PKGS"
 for spec in "$CMD_PKG:$CMD_SHARDS" "$SPREAD_PKG:$DB_SHARDS"; do
     pkg="${spec%%:*}"
-    if echo "$MY_PKGS" | grep -qxF "$pkg"; then
+    if grep -qxF -- "$pkg" <<<"$MY_PKGS"; then
         MY_SPLITS="$MY_SPLITS $spec:all"
         REST_PKGS="$(echo "$REST_PKGS" | grep -vxF "$pkg" || true)"
     fi
@@ -279,8 +286,8 @@ fi
 # 1 and in the unsharded run — when the tree has no such package, so that
 # "missing from go test output" failure below fires exactly once.
 owns_threshold() {
-    if echo "$MY_PKGS" | grep -qxF "$1"; then return 0; fi
-    if [[ -z "$MERGE_DIR" ]] && [[ -z "$SHARD" || "${SHARD%%/*}" == 1 ]] && ! echo "$ALL_PKGS" | grep -qxF "$1"; then return 0; fi
+    if grep -qxF -- "$1" <<<"$MY_PKGS"; then return 0; fi
+    if [[ -z "$MERGE_DIR" ]] && [[ -z "$SHARD" || "${SHARD%%/*}" == 1 ]] && ! grep -qxF -- "$1" <<<"$ALL_PKGS"; then return 0; fi
     return 1
 }
 
@@ -303,7 +310,7 @@ ACTUAL=$(echo "$OUTPUT" | awk '
 
 lookup_actual() {
     local pkg="$1"
-    echo "$ACTUAL" | awk -v p="$pkg" '$1 == p { print $2; exit }'
+    awk -v p="$pkg" '$1 == p { print $2; exit }' <<<"$ACTUAL"
 }
 
 failed=0

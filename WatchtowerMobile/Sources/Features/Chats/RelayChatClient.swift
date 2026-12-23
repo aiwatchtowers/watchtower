@@ -101,6 +101,11 @@ final class RelayChatClient: ChatClient {
         let conversation: Int64
         let continuation: AsyncStream<ChatFeedUpdate>.Continuation
         var shown: ChatFeed?
+        /// `shown` came from this phone's own copy: the Mac's record answers the opening also when it is the same.
+        var isHeldCopy = false
+        /// The replica's seq of the record `shown` came from (#3461): the same record put again after the opening has a
+        /// newer one and answers it. Nil when unknown (the phone's own copy, or a replica read that failed).
+        var shownSeq: Int64?
         var gone = false
     }
 
@@ -229,9 +234,13 @@ final class RelayChatClient: ChatClient {
     private func startFeed(_ id: UUID, _ conversation: Int64, _ continuation: AsyncStream<ChatFeedUpdate>.Continuation) {
         guard ended.remove(id) == nil else { return }
         var watch = FeedWatch(conversation: conversation, continuation: continuation)
-        if let first = snapshot.feeds[conversation]?.feed ?? replicaFeed(conversation) ?? heldFeed(conversation) {
-            continuation.yield(.snapshot(first))
+        let known = snapshot.feeds[conversation].map { (feed: $0.feed, seq: Optional($0.seq)) } ?? replicaFeed(conversation)
+        if let first = known?.feed ?? heldFeed(conversation) {
+            // Each source here was kept before this opening: it judges no search hit (`ChatFeedStore.isKeptCopy`).
+            continuation.yield(.keptCopy(first))
             watch.shown = first
+            watch.isHeldCopy = known == nil
+            watch.shownSeq = known?.seq
         }
         feedWatches[id] = watch
         do {
@@ -288,12 +297,15 @@ final class RelayChatClient: ChatClient {
         requestFeed(conversation)
     }
 
-    /// The replica's `chat_feed` record, read when the center has not delivered it yet.
-    private func replicaFeed(_ conversation: Int64) -> ChatFeed? {
+    /// The replica's `chat_feed` record with its seq, read when the center has not delivered it yet.
+    private func replicaFeed(_ conversation: Int64) -> (feed: ChatFeed, seq: Int64?)? {
         guard let replica else { return nil }
         let name = ChatFeed.recordName(conversationID: conversation)
-        let payload = try? replica.reader.read { db in try replica.payload(forRecordName: name, from: db) }
-        return payload.flatMap { try? ChatFeed.decode(payload: $0) }
+        let read = try? replica.reader.read { db in
+            (try replica.payload(forRecordName: name, from: db), try replica.seq(forRecordName: name, from: db))
+        }
+        guard let payload = read?.0, let feed = try? ChatFeed.decode(payload: payload) else { return nil }
+        return (feed, read?.1)
     }
 
     private func heldFeed(_ conversation: Int64) -> ChatFeed? {
@@ -322,10 +334,13 @@ final class RelayChatClient: ChatClient {
                 watch.gone = true
                 watch.shown = nil
                 watch.continuation.yield(.gone)
-            } else if let feed = snapshot.feeds[watch.conversation]?.feed, feed != watch.shown {
+            } else if let entry = snapshot.feeds[watch.conversation],
+                      entry.feed != watch.shown || watch.isHeldCopy || watch.shownSeq.map({ $0 != entry.seq }) == true {
                 watch.gone = false
-                watch.shown = feed
-                watch.continuation.yield(.snapshot(feed))
+                watch.isHeldCopy = false
+                watch.shown = entry.feed
+                watch.shownSeq = entry.seq
+                watch.continuation.yield(.snapshot(entry.feed))
             }
             feedWatches[id] = watch
         }
@@ -471,7 +486,7 @@ final class RelayChatClient: ChatClient {
     }
 
     /// Asks for a record (a page, a search) and waits for it to reach the replica, for the action's refusal, or for
-    /// the patience.
+    /// the patience: then `no_answer`, since `unreachable` says the phone is offline.
     private func awaitRecord<P: ActionParams>(_ params: P, read: @escaping @MainActor () -> ChatEchoResult?) async -> ChatEcho {
         let actionID: String
         do {
@@ -485,7 +500,7 @@ final class RelayChatClient: ChatClient {
         let timer = Task { [weak self, sleep] in
             do { try await sleep(Self.recordPatience) } catch { return }
             guard let self else { return }
-            self.resolve(id, .refused(code: "unreachable", message: ChatText.noAnswerRetry(self.host)))
+            self.resolve(id, .refused(code: "no_answer", message: ChatText.noAnswerRetry(self.host)))
         }
         let echo = await withCheckedContinuation { continuation in
             recordWaiters[id] = RecordWaiter(actionID: actionID, read: read, continuation: continuation)

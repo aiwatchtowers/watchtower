@@ -418,7 +418,7 @@ if [ -f "$ZIP" ]; then
     check "the zip holds the helper's executable" "$ENTRIES" "Watchtower CLI.app/Contents/MacOS/watchtower"
     check "the zip holds the helper's Info.plist" "$ENTRIES" "Watchtower CLI.app/Contents/Info.plist"
     check_absent "the zip holds nothing of the outer app" "$ENTRIES" "Watchtower.app"
-    if printf '%s\n' "$ENTRIES" | grep -qv '^Watchtower CLI\.app/'; then
+    if grep -qv '^Watchtower CLI\.app/' <<<"$ENTRIES"; then
         note_fail "every zip entry sits under Watchtower CLI.app/"
     else
         echo "ok: every zip entry sits under Watchtower CLI.app/"

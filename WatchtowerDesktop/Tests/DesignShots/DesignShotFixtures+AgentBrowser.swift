@@ -40,12 +40,19 @@ enum AgentBrowserShotFixtures {
                        size: NSSize(width: 640, height: 0)),
             DesignShot(name: "agent-browser-5-start", prepare: { try await start() }, size: drawer),
             DesignShot(name: "agent-browser-6-strip", prepare: { try await strips() }, size: NSSize(width: 760, height: 0)),
-            DesignShot(name: "agent-browser-7-signin-prompt", prepare: { try await prompt() }, size: drawer),
-            DesignShot(name: "agent-browser-7-typed-address", prepare: { try await typed() }, size: drawer),
             DesignShot(name: "agent-browser-8-blocked", prepare: { try await blocked() }, size: drawer),
             DesignShot(name: "agent-browser-9-chat-inspector", prepare: { try await inspector() }, size: drawer),
             DesignShot(name: "agent-browser-11-chats-switch", prepare: { try await switches(chats: true) },
-                       size: NSSize(width: 640, height: 0))
+                       size: NSSize(width: 640, height: 0)),
+            // docs/design/mockups/agent-browser-open-page/panel.html, states 2, 3, 4, 6, 8 and 9.
+            DesignShot(name: "agent-browser-open-2-foreign", prepare: { try await foreign() }, size: drawer),
+            DesignShot(name: "agent-browser-open-3-closed", prepare: { try await closedForeign() }, size: drawer),
+            DesignShot(name: "agent-browser-open-4-question", prepare: { try await question(ownerHasWheel: false) },
+                       size: drawer),
+            DesignShot(name: "agent-browser-open-6-popup", prepare: { try await popup() }, size: drawer),
+            DesignShot(name: "agent-browser-open-8-question-waits", prepare: { try await question(ownerHasWheel: true) },
+                       size: drawer),
+            DesignShot(name: "agent-browser-open-9-script-ran", prepare: { try await scriptRan() }, size: drawer)
         ]
     }
 
@@ -124,38 +131,14 @@ enum AgentBrowserShotFixtures {
         return panel(bench)
     }
 
-    private static func prompt() async throws -> AnyView {
-        let bench = try await bench()
-        try await bench.browser.open(html: invoices, at: "/invoices")
-        bench.browser.proxy.serve(BoundaryFixture.allowed + "/sign-in", .redirect("http://login.example.net/sso"))
-        XCTAssertTrue(bench.panel.go(to: "http://\(BoundaryFixture.allowed)/sign-in"))
-        await settle { if case .signinPrompt = bench.panel.state { !bench.panel.isLoading } else { false } }
-        _ = try await drawn(panel(bench), bench.browser.view)
-        return panel(bench)
-    }
-
-    /// An address the owner typed, which he did not allow yet.
-    private static func typed() async throws -> AnyView {
-        let bench = try await typedAddress()
-        _ = try await drawn(panel(bench), bench.browser.view)
-        return panel(bench)
-    }
-
-    /// The same after "Not now".
+    /// An address on the Mac, which no browser of Watchtower opens.
     private static func blocked() async throws -> AnyView {
-        let bench = try await typedAddress()
-        bench.panel.notNow()
-        await settle { bench.panel.state == .blocked("other.example.net") }
-        _ = try await drawn(panel(bench), bench.browser.view)
-        return panel(bench)
-    }
-
-    private static func typedAddress() async throws -> Bench {
         let bench = try await bench()
         try await bench.browser.open(html: invoices, at: "/invoices")
-        XCTAssertTrue(bench.panel.go(to: "http://other.example.net/report"))
-        await settle { bench.panel.state == .signinPrompt(from: "", host: "other.example.net") && !bench.panel.isLoading }
-        return bench
+        XCTAssertTrue(bench.panel.go(to: "http://127.0.0.1/report"))
+        await settle { bench.panel.state == .blocked("127.0.0.1") && !bench.panel.isLoading }
+        _ = try await drawn(panel(bench), bench.browser.view)
+        return panel(bench)
     }
 
     /// The start page is a web view of the panel's own: its picture lies over it.
@@ -200,6 +183,75 @@ enum AgentBrowserShotFixtures {
             .detailBackground()
             .environment(AppState(workbenchDefaults: AppState.isolatedDefaults))
         )
+    }
+
+    // MARK: - Pages outside the grant, scripts, sign-in windows
+
+    /// The owner on a page of another site, which the agent does not see.
+    private static func foreign() async throws -> AnyView {
+        let bench = try await bench()
+        try await bench.browser.open(html: invoices, at: "/invoices")
+        try await bench.browser.visitForeign(signinForm)
+        await settle { bench.panel.statusLines.first?.hasSuffix("hidden from the agent") == true && !bench.panel.isLoading }
+        _ = try await drawn(panel(bench), bench.browser.view)
+        return panel(bench)
+    }
+
+    /// The wheel came back on another site: its page was closed.
+    private static func closedForeign() async throws -> AnyView {
+        let bench = try await bench()
+        try await bench.browser.open(html: invoices, at: "/invoices")
+        try await bench.browser.visitForeign(signinForm)
+        bench.panel.giveBack()
+        await settle { bench.panel.state == .closed(host: BoundaryFixture.foreign) && !bench.panel.isLoading }
+        _ = try await drawn(panel(bench), bench.browser.view)
+        return panel(bench)
+    }
+
+    private static let script = """
+        [...document.querySelectorAll("tr")]
+          .map(r => r.innerText).join("\\n")
+        """
+
+    /// A script of the agent's waits for the owner's answer; with his wheel it cannot run.
+    private static func question(ownerHasWheel: Bool) async throws -> AnyView {
+        let bench = try await bench()
+        bench.browser.host.commands.asked = { _ in }
+        try await bench.browser.open(html: invoices, at: "/invoices")
+        await settle { bench.panel.hasPage }
+        let grant = try XCTUnwrap(bench.browser.instance.grant)
+        kept.append(bench.browser.instance.ask(script, host: BoundaryFixture.allowed, grantID: grant.id))
+        if ownerHasWheel { bench.panel.takeOver() }
+        _ = try await drawn(panel(bench), bench.browser.view)
+        return panel(bench)
+    }
+
+    /// The owner takes over a page that a script of the agent's ran on.
+    private static func scriptRan() async throws -> AnyView {
+        let bench = try await bench()
+        try await bench.browser.open(html: invoices, at: "/invoices")
+        let ran = try await bench.browser.command("eval", ["js": "return document.title"])
+        XCTAssertNil(ran.error)
+        bench.panel.takeOver()
+        await settle { bench.panel.statusLines.count == 2 }
+        _ = try await drawn(panel(bench), bench.browser.view)
+        return panel(bench)
+    }
+
+    /// A sign-in window over the page, on another site.
+    private static func popup() async throws -> AnyView {
+        let bench = try await bench()
+        bench.browser.proxy.serve(BoundaryFixture.allowed + "/signin", .html(signinForm))
+        try await bench.browser.open(html: signinForm, at: "/signin")
+        bench.browser.proxy.serve(BoundaryFixture.foreign + "/in", .html(signinForm))
+        bench.panel.takeOver()
+        let boundary = try bench.browser.boundary
+        let popup = bench.browser.instance.openPopup(bench.browser.view.configuration, boundary: boundary)
+        popup.view.load(URLRequest(url: try BoundaryFixture.url(BoundaryFixture.foreignPage)))
+        await settle { popup.host == BoundaryFixture.foreign && !popup.view.isLoading }
+        _ = try await drawn(panel(bench), bench.browser.view)
+        _ = try await drawn(panel(bench), popup.view)
+        return panel(bench)
     }
 
     // MARK: - In the chat
@@ -281,7 +333,7 @@ enum AgentBrowserShotFixtures {
 
     /// Lays the page's picture into its web view, at the size the panel gives it.
     private static func drawn(_ view: AnyView, _ page: WKWebView) async throws -> CGSize {
-        let size = try await webFrame(in: view).size
+        let size = try await webFrame(in: view, of: page).size
         page.frame = NSRect(origin: .zero, size: size)
         let host = NSHostingView(rootView: PictureView(picture: try await PagePicture(of: page)))
         host.frame = page.bounds
@@ -291,7 +343,7 @@ enum AgentBrowserShotFixtures {
     }
 
     /// Where the web view lies in `view` at the drawer's size, from the top left.
-    private static func webFrame(in view: AnyView) async throws -> CGRect {
+    private static func webFrame(in view: AnyView, of target: WKWebView? = nil) async throws -> CGRect {
         let host = NSHostingView(rootView: view.frame(width: drawer.width, height: drawer.height))
         host.frame = NSRect(origin: .zero, size: drawer)
         let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
@@ -303,7 +355,10 @@ enum AgentBrowserShotFixtures {
         }
         host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(100))
-        func web(in view: NSView) -> NSView? { view is WKWebView ? view : view.subviews.lazy.compactMap(web).first }
+        func web(in view: NSView) -> NSView? {
+            if let page = view as? WKWebView, target == nil || page === target { return page }
+            return view.subviews.lazy.compactMap(web).first
+        }
         let page = try XCTUnwrap(web(in: host), "no page in the panel")
         return page.convert(page.bounds, to: host)
     }

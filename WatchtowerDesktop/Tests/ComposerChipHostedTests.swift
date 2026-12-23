@@ -114,7 +114,7 @@ final class ComposerChipHostedTests: XCTestCase {
                                   gate: EmbeddedStreamGate(limit: 1))
     }
 
-    /// Fix round 1 item 7: the real `EmbeddedChatComposer` with no chips key and no dictation target (Inbox Tune,
+    /// Fix round 1 item 7: the real `EmbeddedChatComposer` with no chips key (Inbox Tune,
     /// the project console) keeps its chips under the engine's own key across a rebuild; another engine starts clean.
     func testEmbeddedComposerKeepsChipsAcrossRebuild() throws {
         let engine = embeddedEngine()

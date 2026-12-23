@@ -2,8 +2,8 @@ import Foundation
 import GRDB
 
 /// The app's side of `browser_grants`. The CLI files a grant and writes the
-/// owner's answer once; the app is the only writer of `ended_at` and of
-/// `signin_domains`. An end always wins: the CLI writes an answer only where
+/// owner's answer once; the app is the only writer of `ended_at`;
+/// nobody writes `signin_domains` any more. An end always wins: the CLI writes an answer only where
 /// `ended_at IS NULL`, and nothing here reopens a row.
 ///
 /// The reads block on the database: call them off the main thread. A write waits
@@ -13,8 +13,6 @@ struct BrowserGrantStore: Sendable {
     let pool: DatabasePool
 
     enum StoreError: Error, Equatable {
-        /// The row is not granted, has ended or is gone.
-        case notLive
         /// A domain column that is not a JSON array of strings.
         case badDomains
     }
@@ -70,38 +68,6 @@ struct BrowserGrantStore: Sendable {
     func openGrantIDs() throws -> Set<Int64> {
         try pool.read { db in
             try Int64.fetchSet(db, sql: "SELECT id FROM browser_grants WHERE ended_at IS NULL")
-        }
-    }
-
-    /// Adds a host the owner allowed for signing in, with its audit line (the
-    /// host, never an address or text of the page), and returns all of them. Only a
-    /// granted, live row takes one: a row that ended meanwhile throws `notLive`, and
-    /// nothing is written.
-    @discardableResult
-    func allowSignin(_ host: String, grantID: Int64, key: BrowserKey, at date: Date) async throws -> [String] {
-        try await pool.write { db in
-            let raw = try String.fetchOne(db, sql: """
-                SELECT signin_domains FROM browser_grants WHERE id = ? AND granted_at <> '' AND ended_at IS NULL
-                """, arguments: [grantID])
-            guard let raw else { throw StoreError.notLive }
-            var hosts = try Self.domains(raw)
-            if !hosts.contains(host) { hosts.append(host) }
-            try db.execute(
-                sql: "UPDATE browser_grants SET signin_domains = ? WHERE id = ?",
-                arguments: [String(data: try JSONEncoder().encode(hosts), encoding: .utf8), grantID]
-            )
-            // As Go's InsertBrowserAudit; a chat has no session.
-            var session: Int64 = 0
-            var chat: Int64?
-            switch key {
-            case let .session(id): session = id
-            case let .chat(id): chat = id
-            }
-            try db.execute(sql: """
-                INSERT INTO browser_audit (session_id, conversation_id, tool, host, bytes_out, ok, created_at)
-                VALUES (?, ?, 'owner_allow', ?, 0, 1, ?)
-                """, arguments: [session, chat, host, Self.stamp(date)])
-            return hosts
         }
     }
 

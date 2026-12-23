@@ -20,6 +20,7 @@ final class DatabaseSettingsModelTests: XCTestCase {
         XCTAssertNil(m.restoredLine)
         XCTAssertTrue(m.showsPrepare)
         XCTAssertFalse(m.showsForget, "no file, nothing to forget")
+        XCTAssertFalse(m.showsSaveFile)
         XCTAssertFalse(m.hasRecoveryFile)
     }
 
@@ -139,5 +140,15 @@ final class DatabaseSettingsModelTests: XCTestCase {
         XCTAssertNil(model(mac, .absent).keyProblemLine)
         XCTAssertNil(model(DatabaseKeyStatus(kind: .dev, failure: .locked), .absent).keyProblemLine)
         XCTAssertNil(model(DatabaseKeyStatus(kind: .plaintext, failure: .locked), .absent).keyProblemLine)
+    }
+
+    /// Save Recovery File… only for a file that matches this key.
+    func testSaveFileNeedsAReadyFile() {
+        for (recovery, shows) in [
+            (RecoveryFileState.ready(createdAt: "2026-12-12T10:00:00Z"), true),
+            (.absent, false), (.corrupt, false), (.unreadable, false), (.otherKey, false)
+        ] {
+            XCTAssertEqual(DatabaseSettingsModel(status: mac, recovery: recovery).showsSaveFile, shows, "\(recovery)")
+        }
     }
 }

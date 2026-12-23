@@ -194,6 +194,22 @@ final class SessionChatViewTests: XCTestCase {
         XCTAssertTrue(feed.outputSource(older) == ("c2", "/p/-repo-wt"), "a row's own conversation wins")
     }
 
+    /// #3459: the entries come before the session's state; until it is read the feed is told the turn is unknown,
+    /// so its reading place keeps no end over a reply that may be half written.
+    func testTheFeedKnowsNoTurnBeforeTheStateIsRead() {
+        var feed = WorkchatFeed(entries: [], markdown: SessionFeedMarkdownCache(), expandedEvents: []) { _ in }
+        XCTAssertTrue(feed.context().isTurnKnown)
+        feed.isTurnKnown = false
+        XCTAssertFalse(feed.context().isTurnKnown)
+        XCTAssertFalse(feed.context().isTurnRunning, "no Thinking… for a turn nobody knows of")
+    }
+
+    /// Unknown only before the first read of the states: after it a session with no status has no turn (#3459).
+    func testATurnIsKnownOnceTheStatesWereRead() {
+        XCTAssertFalse(SessionChatView.isTurnKnown(status: nil, statesRead: false))
+        XCTAssertTrue(SessionChatView.isTurnKnown(status: nil, statesRead: true))
+    }
+
     func testEventRowCollapsedByDefault() throws {
         let entry = event()
         let blocks = MarkdownDocument.parse(entry.text)
@@ -604,6 +620,17 @@ final class SessionChatViewTests: XCTestCase {
         XCTAssertFalse(SessionChatView.hasEarlier(windowHasEarlier: false, hasEarlierPage: true, pageFailed: true),
                        "a failed page waits for Retry, never a layout pass")
         XCTAssertFalse(SessionChatView.hasEarlier(windowHasEarlier: false, hasEarlierPage: false, pageFailed: false))
+    }
+
+    /// Fix round 2 G2 (#3458): a kept failure of the store's page stops the layout from asking that page again, not from
+    /// widening the window over entries already held; the row turns into the button once those are shown.
+    func testAKeptPageFailureStillLetsTheTopWidenOverHeldEntries() {
+        XCTAssertFalse(SessionChatView.earlierPageFailed(windowHasEarlier: true, hasEarlierPage: true, pageError: true),
+                       "held entries are widened over by scrolling, with no read")
+        XCTAssertTrue(SessionChatView.earlierPageFailed(windowHasEarlier: false, hasEarlierPage: true, pageError: true),
+                      "past the held entries the row is the reader's button")
+        XCTAssertFalse(SessionChatView.earlierPageFailed(windowHasEarlier: false, hasEarlierPage: true, pageError: false))
+        XCTAssertFalse(SessionChatView.earlierPageFailed(windowHasEarlier: false, hasEarlierPage: false, pageError: true))
     }
 
     /// Answers `session-feed` reads from `pages` in order (`{}` past the end).

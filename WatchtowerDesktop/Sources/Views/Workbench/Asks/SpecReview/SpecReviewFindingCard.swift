@@ -334,6 +334,7 @@ struct SpecReviewMarkComment: View {
     }
 
     private func save() {
+        ComposedText.commit()
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
         editing = false
@@ -499,6 +500,7 @@ struct SpecReviewMarkControls: View {
     }
 
     private func save() {
+        ComposedText.commit()
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
         editing = false
@@ -545,6 +547,7 @@ struct SpecReviewFixDraftEditor: View {
     }
 
     private func save() {
+        ComposedText.commit()
         Task { await model.saveFixDraft(key) }
     }
 

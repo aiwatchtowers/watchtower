@@ -322,6 +322,9 @@ struct WatchtowerApp: App {
     /// never mounts one), and a singleton is what makes "the SwiftUI-managed
     /// state" and "the state the delegate initialized" provably identical.
     @State private var appState = AppState.shared
+    /// Here and not in the window: the text of a save that fails after the
+    /// window closed waits in it for the next opening.
+    @State private var quickCapture = QuickCaptureViewModel(mic: AppState.shared.dictationMic.controller)
     /// Read here — not inside `TrayMenuView`, which has its own copy for the
     /// tray button — so the global hotkey's plain C callback (no SwiftUI
     /// environment of its own) has something to call through `AppState`.
@@ -404,7 +407,6 @@ struct WatchtowerApp: App {
             .environment(\.markdownNavScreens, appState.visibleHelpScreenIDs)
             // Inbox cards' link buttons: the same screens plus Settings.
             .environment(\.inboxCardNavScreens, appState.inboxCardScreenIDs)
-            .environment(\.dictationCenter, appState.dictationCenter)
             .onAppear {
                 // Both lines are duplicates of the delegate's launch bootstrap
                 // (same singleton, `initialize()` latched by `isInitializing`).
@@ -492,6 +494,7 @@ struct WatchtowerApp: App {
 
         Window("Keyboard Shortcuts", id: KeyboardShortcutsView.sceneID) {
             KeyboardShortcutsView()
+                .environment(appState)
         }
         .defaultSize(width: 620, height: 720)
 
@@ -499,17 +502,15 @@ struct WatchtowerApp: App {
             LogsSettings()
                 .environment(appState)
                 .environment(\.openURL, AllowedURLSchemes.openURLAction)
-                .environment(\.dictationCenter, appState.dictationCenter)
         }
         .defaultSize(width: 900, height: 600)
 
-        // Self-injects both environments — the per-scene trap: a scene's
-        // content tree gets none of `rootContent`'s environment for free, so
-        // every auxiliary scene in this file repeats the same two lines.
+        // Self-injects `appState` — the per-scene trap: a scene's content
+        // tree gets none of `rootContent`'s environment for free, so every
+        // auxiliary scene in this file repeats the same line.
         Window("Quick Capture", id: QuickCaptureView.sceneID) {
-            QuickCaptureView()
+            QuickCaptureView(viewModel: quickCapture)
                 .environment(appState)
-                .environment(\.dictationCenter, appState.dictationCenter)
         }
         .windowResizability(.contentSize)
         .defaultPosition(.topTrailing)
@@ -531,13 +532,11 @@ struct WatchtowerApp: App {
                 .environment(appState)
                 .background(SettingsWindowAccessor())
                 .environment(\.openURL, AllowedURLSchemes.openURLAction)
-                .environment(\.dictationCenter, appState.dictationCenter)
         }
 
         MenuBarExtra(isInserted: .constant(!isDuplicate)) {
             TrayMenuView()
                 .environment(appState)
-                .environment(\.dictationCenter, appState.dictationCenter)
         } label: {
             // Its own view: what it reads must not be read in this body
             // (see `TrayStatusLabel`).

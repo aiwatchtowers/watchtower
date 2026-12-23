@@ -1,7 +1,9 @@
+import ChatUI
 import GRDB
 import SwiftUI
 import UIKit
 import WatchtowerE2ETesting
+import WatchtowerHostedRelay
 import WatchtowerKit
 import WatchtowerSync
 import XCTest
@@ -363,14 +365,14 @@ final class SettingsWiringTests: XCTestCase {
 
     // MARK: - Notifications
 
-    func testTheAlertsSwitchReadsWhenWorkStopsWithItsFooter() {
-        XCTAssertEqual(WorkAlertsCopy.title, "When work stops")
+    func testTheAlertsSwitchFooterAddsTheSharedFootnote() {
+        XCTAssertEqual(WorkAlertsCopy.title, "Notifications on this iPhone")
         XCTAssertEqual(
             WorkAlertsCopy.footer(anyShared: false),
-            "Asks, approvals and finished or failed sessions, only while you're away from your tower.")
+            "Off: this iPhone gets nothing. Other phones and your tower are not affected.")
         XCTAssertEqual(
             WorkAlertsCopy.footer(anyShared: true),
-            "Asks, approvals and finished or failed sessions, only while you're away from your tower. "
+            "Off: this iPhone gets nothing. Other phones and your tower are not affected. "
                 + "Alerts may be late on this phone.")
     }
 
@@ -1089,6 +1091,35 @@ final class SettingsWiringTests: XCTestCase {
         XCTAssertNotNil(defaults.object(forKey: home), "another hub keeps its own")
     }
 
+    /// The places go with the hub, and a screen that still holds its store writes no new ones.
+    func testRemovingAHubRemovesItsPlaces() async throws {
+        let defaults = try makeDefaults()
+        let env = AppEnvironment(backend: .inMemoryDemo, defaults: defaults)
+        let hubID = DemoSeed.primary.hubID
+        env.add(try HubSession(
+            transport: InMemoryCloudTransport(), replicaPath: try makeReplicaPath(), backend: .inMemoryDemo, hubID: hubID,
+            defaults: defaults, recordingsDirectory: try makeRecordingsDirectory()))
+        let root = try AppRoot.demo(env, defaults: defaults)
+        let store = try XCTUnwrap(env.session(hubID)?.chats.readingPlaces)
+        let other = env.readingPlaces.store(scope: TestHub.home)
+        let record = ChatReadingPlaceRecord(item: "m1", hidden: 0, newest: "m2", atEnd: false, savedAt: Date())
+        for each in [store, other] { each.keep(record, for: "chat:7") }
+        env.setActive(false)
+        let (key, otherKey) = (ChatReadingPlaceStore.defaultsKey(scope: hubID), ChatReadingPlaceStore.defaultsKey(scope: TestHub.home))
+        XCTAssertNotNil(defaults.object(forKey: key))
+
+        _ = await root.removeHub(hubID, keepRecordings: true, farewell: nil)
+        XCTAssertNil(defaults.object(forKey: key))
+        store.keep(record, for: "chat:8")
+        store.flush()
+        XCTAssertNil(defaults.object(forKey: key), "the old store writes nothing more")
+        XCTAssertNotNil(defaults.object(forKey: otherKey), "another hub keeps its own")
+
+        // A hub whose store was never made in this launch.
+        DeviceSettings.removeChoices(of: TestHub.home, defaults: defaults)
+        XCTAssertNil(defaults.object(forKey: otherKey))
+    }
+
     /// A choice made while unlinked goes to the first hub with no value of
     /// its own once its link completes; a hub's own value wins, and either
     /// way the unlinked choice is used up. Ruling 5: a hub's settings read
@@ -1521,6 +1552,283 @@ final class SettingsWiringTests: XCTestCase {
         XCTAssertFalse(root.env.deviceSettings.typingRequested, "the new Mac has its own choice")
         XCTAssertEqual(macsDefaults.object(forKey: "hub.\(TestHub.acme).device.typingRequested") as? Bool, true)
         XCTAssertNil(macsDefaults.object(forKey: "hub.\(TestHub.home).device.typingRequested"))
+    }
+
+    // MARK: - Delete Relay Account (#3349, spec §4.1)
+
+    /// Onboarding Welcome's card (E2): the Towers card while the phone holds a relay key (its Delete row), the Deleted
+    /// card with the untold names and **Manage Subscription** after a deletion that unlinked the last Mac (StoreKit's
+    /// answer still unknown), and no card for a phone with no key and no deletion.
+    func testWelcomeShowsTheRelayCardOnlyWithAnAccountOrADeletion() async throws {
+        let bed = AccountBed()
+        bed.boundToOrigin = true
+        try await bed.register()
+        let center = bed.makeCenter()
+        let deletion = bed.makeDeletion(towers: FakeDeletionTowers([]))
+        func card(subscription: StoreKitSubscription = .unknown) throws -> RelayCardModel? {
+            let hasIdentity = try bed.relay.hasIdentity()
+            return WelcomeView.relayCard(
+                MacsView.relayCard(
+                    availability: bed.relay.availability, center: center, deletion: deletion, hasIdentity: hasIdentity,
+                    subscription: subscription
+                ),
+                deletion: deletion.state, hasIdentity: hasIdentity
+            )
+        }
+        XCTAssertEqual(try card()?.deleteRow?.title, "Delete Relay Account")
+
+        let last = RelayDeletionMac(relayID: RelayTestMac(seed: 9).deviceID, name: "Work Mac")
+        let towers = FakeDeletionTowers([last])
+        towers.delivers = []
+        let lastMac = bed.makeDeletion(towers: towers)
+        await lastMac.start()
+        XCTAssertEqual(lastMac.state, .deleted(untold: ["Work Mac"]))
+        let deleted = try XCTUnwrap(WelcomeView.relayCard(
+            MacsView.relayCard(
+                availability: bed.relay.availability, center: center, deletion: lastMac, hasIdentity: false,
+                subscription: .unknown
+            ),
+            deletion: lastMac.state, hasIdentity: false
+        ))
+        XCTAssertEqual(deleted.line, "Relay account deleted. Work Mac wasn't told — remove this iPhone in Watchtower on that Mac.")
+        XCTAssertEqual(deleted.actionTitle, "Manage Subscription")
+        XCTAssertNil(deleted.deleteRow)
+
+        lastMac.dismissDeleted()
+        XCTAssertFalse(try bed.relay.hasIdentity())
+        XCTAssertNil(
+            WelcomeView.relayCard(
+                MacsView.relayCard(
+                    availability: bed.relay.availability, center: center, deletion: lastMac, hasIdentity: false,
+                    subscription: .unknown
+                ),
+                deletion: lastMac.state, hasIdentity: false
+            ),
+            "no key, no deletion: no card"
+        )
+    }
+
+    /// No saved Mac opens: the unopened list carries Welcome's Relay card, so Delete Relay Account and the Deleted card
+    /// stay reachable.
+    func testTheUnopenedListCarriesTheRelayCard() async throws {
+        HostedStack.setAccessibilityAutomation(true)
+        defer { HostedStack.setAccessibilityAutomation(false) }
+        let defaults = try makeDefaults()
+        let root = try AppRoot.demo(AppEnvironment(backend: .inMemoryDemo, defaults: defaults), defaults: defaults)
+        let card = try XCTUnwrap(RelayCardModel(
+            availability: .available(try RelayOrigin("https://relay.example.com")), phase: .free(ended: false),
+            unconfirmedPurchase: false, deletion: .deleted(untold: []), hasIdentity: false, subscription: .inactive
+        ))
+        let host = HostedStack(UnopenedMacsView(card: card) {}, env: root.env, linking: root.linking)
+        defer { host.close() }
+        var labels: [String] = []
+        XCTAssertTrue(host.pump {
+            labels = HostedStack.accessibilityLabels(in: host.window)
+            return labels.contains { $0.contains(RelayAccountDeletionCopy.deleted) }
+        }, "the Deleted card under the unopened Macs: \(labels)")
+    }
+
+    /// The unopened list over a real deletion (C8): the Deleted card seen there ends once the list itself leaves the
+    /// screen, as on Towers. No override: the card is the environment's.
+    func testLeavingTheUnopenedListEndsTheDeletedCardSeenThere() async throws {
+        HostedStack.setAccessibilityAutomation(true)
+        defer { HostedStack.setAccessibilityAutomation(false) }
+        let bed = AccountBed()
+        bed.boundToOrigin = true
+        try await bed.register()
+        let deletion = bed.makeDeletion(towers: FakeDeletionTowers([]))
+        await deletion.start()
+        XCTAssertEqual(deletion.state, .deleted(untold: []))
+        let defaults = try makeDefaults()
+        let env = AppEnvironment(backend: .inMemoryDemo, defaults: defaults, relay: bed.relay)
+        env.relayAccount = bed.makeCenter()
+        env.relayDeletion = deletion
+        let root = try AppRoot.demo(env, defaults: defaults)
+        // The root swaps the unopened list for another screen (a Mac opened), as `AppRoot`'s content does.
+        let shown = UnopenedListShown()
+        let host = HostedStack(UnopenedListSwap(shown: shown), env: root.env, linking: root.linking)
+        defer { host.close() }
+        var labels: [String] = []
+        XCTAssertTrue(host.pump {
+            labels = HostedStack.accessibilityLabels(in: host.window)
+            return labels.contains { $0.contains(RelayAccountDeletionCopy.deleted) } && deletion.deletedSeen
+        }, "the Deleted card seen: \(labels)")
+        XCTAssertEqual(deletion.state, .deleted(untold: []), "still on screen: the message stays")
+
+        shown.on = false
+        XCTAssertTrue(host.pump { deletion.state == .idle }, "the list left: the message ends")
+    }
+
+    /// The unopened list with no relay key and no deletion running shows no Relay card (Welcome's rule, M4): no
+    /// override, the card is the environment's. Once a key exists the card is there, and adds more than its row.
+    func testTheUnopenedListShowsNoCardWithNoKeyAndNoDeletion() async throws {
+        HostedStack.setAccessibilityAutomation(true)
+        defer { HostedStack.setAccessibilityAutomation(false) }
+        let bed = AccountBed()
+        bed.boundToOrigin = true
+        let deletion = bed.makeDeletion(towers: FakeDeletionTowers([]))
+        let defaults = try makeDefaults()
+        let env = AppEnvironment(backend: .inMemoryDemo, defaults: defaults, relay: bed.relay)
+        env.relayAccount = bed.makeCenter()
+        env.relayDeletion = deletion
+        let root = try AppRoot.demo(env, defaults: defaults)
+        XCTAssertFalse(try bed.relay.hasIdentity())
+        XCTAssertEqual(deletion.state, .idle)
+
+        func labels() -> [String] {
+            let host = HostedStack(UnopenedMacsView {}, env: root.env, linking: root.linking)
+            defer { host.close() }
+            var labels: [String] = []
+            _ = host.pump {
+                labels = HostedStack.accessibilityLabels(in: host.window)
+                return labels.contains("Try Again") && (labels.contains { $0.contains(RelayAccountDeletionCopy.deleteRow) }
+                    || (try? bed.relay.hasIdentity()) != true)
+            }
+            return labels
+        }
+        let without = labels()
+        XCTAssertTrue(without.contains("Try Again"), "the list is on screen: \(without)")
+        XCTAssertFalse(without.contains { $0.contains(RelayAccountDeletionCopy.deleteRow) })
+
+        try await bed.register()
+        let with = labels()
+        let card = Set(with).subtracting(without)
+        XCTAssertTrue(card.contains { $0.contains(RelayAccountDeletionCopy.deleteRow) }, "the card with a key: \(with)")
+        XCTAssertTrue(
+            card.contains { !$0.contains(RelayAccountDeletionCopy.deleteRow) },
+            "with no key the whole card was missing, not only its row: \(card)"
+        )
+    }
+
+    /// The Towers card over the real deletion: the row while the phone holds a key and only a confirmation behind it,
+    /// Waiting with **Try Again** on no answer, the press running the deletion again, then the free card with no row and
+    /// **Manage Subscription** while StoreKit still reports a subscription.
+    func testTheTowersCardFollowsTheDeletionAndTryAgainRunsItAgain() async throws {
+        let bed = AccountBed()
+        bed.boundToOrigin = true
+        try await bed.register()
+        let center = bed.makeCenter()
+        let deletion = bed.makeDeletion(towers: FakeDeletionTowers([]))
+        func card(active: Bool = false) throws -> RelayCardModel {
+            try XCTUnwrap(MacsView.relayCard(
+                availability: bed.relay.availability, center: center, deletion: deletion,
+                hasIdentity: try bed.relay.hasIdentity(), subscription: active ? .active : .inactive
+            ))
+        }
+        XCTAssertEqual(try card().deleteRow?.title, "Delete Relay Account")
+        var asked = false
+        RelaySubscriptionPress.card(.deleteAccount, center: center, deletion: deletion, open: {}, confirmDeletion: { asked = true })
+        XCTAssertTrue(asked, "the row asks first")
+        XCTAssertEqual(deletion.state, .idle, "nothing runs before the confirmation")
+
+        bed.fake.crash()
+        await deletion.start()
+        XCTAssertEqual(try card().action, .retryDeletion)
+        XCTAssertNil(try card().deleteRow, "Waiting hides the row")
+
+        bed.fake.restart()
+        await RelaySubscriptionPress.card(.retryDeletion, center: center, deletion: deletion) {}?.value
+        XCTAssertEqual(deletion.state, .deleted(untold: []))
+        XCTAssertEqual(try card().line, "Relay account deleted.")
+        XCTAssertEqual(try card().cardAction, .openSubscription)
+        let billed = try card(active: true)
+        XCTAssertEqual(billed.line, "Relay account deleted. Your Apple subscription is still active.")
+        XCTAssertNil(billed.deleteRow, "no identity, no account, no row")
+        var managed = false
+        let manage = { managed = true }
+        RelaySubscriptionPress.card(.manageSubscription, center: center, deletion: deletion, open: {}, manage: manage)
+        XCTAssertTrue(managed)
+
+        // Buy or Restore ends the Deleted card's message (`dismissDeleted`).
+        RelaySubscriptionPress.card(.restore, center: center, deletion: deletion) {}
+        XCTAssertEqual(deletion.state, .idle)
+        XCTAssertNil(bed.defaults.stringArray(forKey: RelayAccountDeletion.untoldKey))
+    }
+
+    /// The shared guard every Buy and Restore goes through (#3349): blocked while the deletion runs or waits, and a press
+    /// that may buy ends the Deleted message.
+    func testMayBuyBlocksWhileTheDeletionWaitsAndEndsTheDeletedMessage() async throws {
+        let bed = AccountBed()
+        bed.boundToOrigin = true
+        try await bed.register()
+        let center = bed.makeCenter()
+        let deletion = bed.makeDeletion(towers: FakeDeletionTowers([]))
+        XCTAssertTrue(RelaySubscriptionPress.mayBuy(nil))
+        XCTAssertTrue(RelaySubscriptionPress.mayBuy(deletion))
+        bed.fake.crash()
+        await deletion.start()
+        XCTAssertFalse(RelaySubscriptionPress.mayBuy(deletion))
+        var opened = 0
+        XCTAssertNil(RelaySubscriptionPress.card(.restore, center: center, deletion: deletion) { opened += 1 })
+        XCTAssertEqual(opened, 0)
+        XCTAssertEqual(deletion.state, .waiting)
+        bed.fake.restart()
+        await deletion.start()
+        XCTAssertTrue(RelaySubscriptionPress.mayBuy(deletion))
+        XCTAssertEqual(deletion.state, .idle)
+    }
+
+    /// D4 across a relaunch: the wipe's flag names the deletion on the row it moved (its stamp) in a new process; the
+    /// first paying answer of a later account clears it, and that account's own lapse move reads "your subscription
+    /// ended" again.
+    func testTheRouteLineSaysTheAccountWasDeletedAcrossARelaunchUntilALaterAccountPaysAndLapses() async throws {
+        let first = AccountBed()
+        first.boundToOrigin = true
+        try await first.register()
+        await first.makeDeletion(towers: FakeDeletionTowers([])).start()
+        XCTAssertTrue(first.defaults.bool(forKey: RelayAccountDeletion.accountDeletedKey))
+        XCTAssertNotNil(first.defaults.object(forKey: RelayAccountDeletion.accountDeletedAtKey))
+
+        let bed = AccountBed(relaunching: first)
+        bed.boundToOrigin = true
+        let env = AppEnvironment(backend: .inMemoryDemo, defaults: try XCTUnwrap(UserDefaults(suiteName: "w6-\(UUID())")))
+        let center = bed.makeCenter()
+        env.relayAccount = center
+        env.relayDeletion = bed.makeDeletion(towers: FakeDeletionTowers([]))
+        var link = macLink(TestHub.acme, "Acme Mac")
+        link.switchedBy = RelayAccountDeletion.deletedReason
+        func line() -> String? {
+            let row = HubRow(
+                link: link, flavor: nil, sortOrder: 0, state: .linked, grantMissingSince: nil, lastHeartbeatAt: Date(),
+                linkedOn: Date()
+            )
+            return env.hubListItems([row], now: Date()).first?.transportLine
+        }
+        XCTAssertEqual(line(), "iCloud · your Relay account was deleted")
+
+        let token = try await bed.register()
+        let account = token.uuidString.lowercased()
+        try await bed.fake.setEntitlement(accountID: account, state: "active", for: .seconds(30 * 86_400))
+        await center.recheck()
+        guard case .paying = center.phase else { return XCTFail("\(center.phase)") }
+        XCTAssertFalse(bed.defaults.bool(forKey: RelayAccountDeletion.accountDeletedKey))
+        XCTAssertNil(bed.defaults.object(forKey: RelayAccountDeletion.accountDeletedAtKey))
+        XCTAssertEqual(line(), "iCloud", "a paying phone is told nothing")
+
+        try await bed.fake.setEntitlement(accountID: account, state: "revoked", for: .seconds(86_400))
+        await center.recheck()
+        XCTAssertEqual(center.phase, .free(ended: true))
+        link.switchedBy = TransportFollowerPolicy.lapseReason
+        XCTAssertEqual(line(), "iCloud · your subscription ended")
+    }
+}
+
+/// Whether `UnopenedListSwap` shows the unopened list.
+@MainActor @Observable
+private final class UnopenedListShown {
+    var on = true
+}
+
+/// The unopened list, or another screen in its place once `shown` turns off.
+private struct UnopenedListSwap: View {
+    let shown: UnopenedListShown
+
+    var body: some View {
+        if shown.on {
+            UnopenedMacsView {}
+        } else {
+            Text("Another screen")
+        }
     }
 }
 

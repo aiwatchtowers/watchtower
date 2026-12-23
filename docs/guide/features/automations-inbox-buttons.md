@@ -71,6 +71,8 @@ A Reply press runs the recipe once with `trigger.kind === "reply"` and `trigger.
 
 A recipe needs the permission `inbox:reply` to write a Reply button. The confirming screen lists it as **Reacts to its own Inbox buttons**, and it is part of what you confirm.
 
+A Reply press never opens the start form: the run gets the form's defaults, not the values you started the first run with. So a recipe with Reply buttons needs a default for every required field, or it does not parse (**a Reply button run has no one to fill <key>; give it a default**).
+
 ### Making a task from a card
 <!-- learn
 id: buttons-make-task

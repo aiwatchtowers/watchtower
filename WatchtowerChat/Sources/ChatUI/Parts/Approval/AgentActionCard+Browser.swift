@@ -146,6 +146,9 @@ extension AgentActionCard {
     func pressBrowser(_ button: BrowserButton, proposal: BrowserCardProposal?) {
         switch button {
         case .allow(let option):
+            #if os(macOS)
+            ComposedText.commit()
+            #endif
             if let answer = proposal?.answer(option, sites: drafts.sites) { services.decide(action, .answer(answer)) }
         case .openPanel: services.openBrowserPanel?(action)
         case .done: services.decide(action, .answer(.signinDone))

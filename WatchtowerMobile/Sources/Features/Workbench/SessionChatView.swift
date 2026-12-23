@@ -88,7 +88,8 @@ struct SessionChatView: View {
     }
 
     private func feed(_ chat: SessionChat) -> some View {
-        BubbleFeed {
+        // Read-only, so no reader's signals; a report always opens at its newest entry, so no place either.
+        BubbleFeed(readingPlace: nil, isInSight: true, reader: .none, rows: [], onPlaceReached: {}, items: {
             if let keptAt = viewModel.keptAt {
                 KeptChatCaption(keptAt: keptAt, waitingTooLong: viewModel.waitingTooLong).bottomUpItem()
             }
@@ -102,17 +103,32 @@ struct SessionChatView: View {
             if let earlier = viewModel.earlierText {
                 ChatBubble(role: .watchtower, text: earlier).bottomUpItem()
             }
-        }
+        })
     }
 }
 
-/// A session's bubbles, opened at the newest one and kept there (`BottomUpScroll`). The items are listed newest first,
-/// each with `.bottomUpItem()`.
+/// One entry of a `BubbleFeed` that a reading place can name.
+typealias BubbleFeedRow = BottomUpRow
+
+/// A session's bubbles, opened where the reader left them, or at the newest one and kept there (`BottomUpRowsScroll`).
+/// The items are listed newest first, each with `.bottomUpItem()`; `rows` are the chat's entries among them, oldest
+/// first.
 struct BubbleFeed<Items: View>: View {
+    let readingPlace: ChatReadingPlace?
+    let isInSight: Bool
+    let reader: ChatReaderSignals
+    let rows: [BubbleFeedRow]
+    var isPartial = false
+    var isTurnRunning = false
+    let onPlaceReached: () -> Void
+    var onRestoring: (Bool) -> Void = { _ in }
     @ViewBuilder let items: () -> Items
 
     var body: some View {
-        BottomUpScroll {
+        BottomUpRowsScroll(
+            readingPlace: readingPlace, isInSight: isInSight, reader: reader, rows: rows, isPartial: isPartial,
+            isTurnRunning: isTurnRunning, onPlaceReached: onPlaceReached, onRestoring: onRestoring
+        ) {
             LazyVStack(alignment: .leading, spacing: Spacing.medium) { items() }
                 .padding(.horizontal, Spacing.large)
                 .padding(.vertical, Spacing.regular)

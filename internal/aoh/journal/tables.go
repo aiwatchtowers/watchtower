@@ -919,7 +919,7 @@ var Tables = map[string]TableSpec{
 		Class:      Journal,
 		NaturalKey: []string{"host", "origin_id"},
 		Where:      "automation_id IN (SELECT id FROM automations WHERE scope = 'personal')",
-		Columns:    []string{"id", "automation_id", "trigger", "scheduled_for", "event_cycle", "event_json", "rerun_of", "status", "waiting_reason", "recipe_hash", "recipe_snapshot", "budget_tokens", "budget_minutes", "input_tokens", "output_tokens", "tokens_estimated", "reported_cost_usd", "active_ms", "error", "error_kind", "summary", "queued_at", "started_at", "finished_at", "resume_pending", "not_resumable", "random_seed", "live_slack", "host", "origin_id"},
+		Columns:    []string{"id", "automation_id", "trigger", "scheduled_for", "event_cycle", "event_json", "rerun_of", "status", "waiting_reason", "recipe_hash", "recipe_snapshot", "budget_tokens", "budget_minutes", "input_tokens", "output_tokens", "tokens_estimated", "reported_cost_usd", "active_ms", "error", "error_kind", "summary", "queued_at", "started_at", "finished_at", "resume_pending", "not_resumable", "random_seed", "live_slack", "input_json", "host", "origin_id"},
 		Remap: map[string]string{
 			"automation_id": "automations",
 			"rerun_of":      "automation_runs",
@@ -964,7 +964,7 @@ var Tables = map[string]TableSpec{
 		Class:      JournalOwner,
 		NaturalKey: []string{"@automation_key"},
 		Where:      "scope = 'personal'",
-		Columns:    []string{"id", "slug", "scope", "name", "trigger_kind", "trigger_spec", "missed_policy", "concurrency", "budget_tokens", "budget_minutes", "pause_timeout_hours", "permissions_json", "outputs_json", "recipe_text", "content_hash", "approval_hash", "confirmed_hash", "parse_error", "enabled", "last_scheduled_for", "next_run_at", "removed_at", "created_at", "updated_at", "disabled_reason", "disabled_at", "origin", "builtin_id", "overridden", "builtin_base_hash"},
+		Columns:    []string{"id", "slug", "scope", "name", "trigger_kind", "trigger_spec", "missed_policy", "concurrency", "budget_tokens", "budget_minutes", "pause_timeout_hours", "permissions_json", "outputs_json", "recipe_text", "content_hash", "approval_hash", "confirmed_hash", "parse_error", "enabled", "last_scheduled_for", "next_run_at", "removed_at", "created_at", "updated_at", "disabled_reason", "disabled_at", "origin", "builtin_id", "overridden", "builtin_base_hash", "inputs_json"},
 		Denied: []string{
 			"path",       // an absolute local path; apply writes the local recipe path (P16)
 			"project_id", // projects is Never; always NULL for a personal recipe
@@ -1087,6 +1087,19 @@ var Tables = map[string]TableSpec{
 		Account:    &AccountRef{NamespacedColumns: []string{"user_id"}},
 		Columns:    []string{"user_id", "created_at"},
 	},
+	// the owner's notification choices: per-kind overrides of the catalog
+	// defaults, and the single row of global rules (pause, quiet hours,
+	// phone mode, reminder lead)
+	"notification_routes": {
+		Class:      Config,
+		NaturalKey: []string{"kind_id"},
+		Columns:    []string{"kind_id", "mac", "phone", "updated_at"},
+	},
+	"notification_settings": {
+		Class:      Config,
+		NaturalKey: []string{"id"},
+		Columns:    []string{"id", "paused_mac", "paused_phone", "quiet_enabled", "quiet_start_min", "quiet_end_min", "phone_mode", "reminder_minutes", "imported_at", "updated_at", "quiet_tz"},
+	},
 	// Per-host state: each host keeps its own.
 	"calendar_accounts":        {Class: HostLocal}, // per-host grants (§5.1); no watermark to project
 	"email_accounts":           {Class: HostLocal}, // per-host grants (§5.1); watermarks in Projections
@@ -1113,6 +1126,9 @@ var Tables = map[string]TableSpec{
 	"external_connection_tools": {Class: HostLocal}, // each host lists its own Quick Connection tools
 	"media_state":               {Class: HostLocal}, // the media phase runs per host
 	"meeting_prep_cache":        {Class: HostLocal}, // cache
+	// the outbox of notices this host detected, read by this host's own
+	// hub and pruned after 7 days; a peer's rows would push them twice
+	"notification_events":       {Class: HostLocal},
 	"messages_fts":              {Class: HostLocal}, // filled by local triggers on apply
 	"prompt_history":            {Class: HostLocal}, // the prompts writer adds its rows as a side effect; the AOH's prompt apply writes its own
 	"workspace":                 {Class: HostLocal}, // per-host singleton watermarks; memory_* are primary-only

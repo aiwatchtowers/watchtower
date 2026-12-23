@@ -1,5 +1,6 @@
 import XCTest
 import GRDB
+import UserNotifications
 import WatchtowerCore
 import WatchtowerTestSupport
 @testable import WatchtowerDesktop
@@ -23,7 +24,9 @@ final class PlanUsageCenterTests: XCTestCase {
 
     final class FakeNotifier: PlanUsageNotifying {
         var sent: [PlanUsageNotice] = []
+        var emitted: [String] = []
         func sendPlanUsageNotice(_ notice: PlanUsageNotice) { sent.append(notice) }
+        func emitOnly(kind: NotificationKind, request: UNNotificationRequest) { emitted.append(request.identifier) }
     }
 
     override func setUpWithError() throws {
@@ -155,7 +158,8 @@ final class PlanUsageCenterTests: XCTestCase {
         try await insertStatus(state: "ok", fetchedAt: "2026-10-15T09:59:00Z", percent: 92)
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-10-15T10:00:00Z"))
         let notifier = FakeNotifier()
-        let center = PlanUsageCenter(dbPool: pool, runner: nil, notifier: notifier, defaults: defaults) { now }
+        let center = PlanUsageCenter(
+            dbPool: pool, runner: nil, notifier: notifier, defaults: defaults, routes: TestNotificationRoutes().store) { now }
         await center.reload()
         XCTAssertEqual(notifier.sent.count, 1)
         await center.reload()
@@ -163,27 +167,37 @@ final class PlanUsageCenterTests: XCTestCase {
         XCTAssertEqual(defaults.stringArray(forKey: PlanUsageNoticePolicy.sentKey)?.count, 1)
     }
 
-    func testDisabledToggleSendsNothing() async throws {
+    func testRouteOffConsumesTheNoticeAndEmitsIt() async throws {
         try await insertStatus(state: "ok", fetchedAt: "2026-10-15T09:59:00Z", percent: 92)
-        defaults.set(false, forKey: PlanUsageNoticePolicy.enabledKey)
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-10-15T10:00:00Z"))
         let notifier = FakeNotifier()
-        let center = PlanUsageCenter(dbPool: pool, runner: nil, notifier: notifier, defaults: defaults) { now }
+        let routes = TestNotificationRoutes(routes: [.accountPlanLimit: NotificationRoute(mac: false, phone: true)])
+        let center = PlanUsageCenter(
+            dbPool: pool, runner: nil, notifier: notifier, defaults: defaults, routes: routes.store) { now }
         await center.reload()
         XCTAssertTrue(notifier.sent.isEmpty)
+        XCTAssertEqual(notifier.emitted.count, 1, "the phone still gets it")
+        routes.route(.accountPlanLimit, mac: true, phone: true)
+        await center.reload()
+        XCTAssertTrue(notifier.sent.isEmpty, "consumed, never replayed")
     }
 
-    func testQuietHoursHoldNoticeUntilTheyEnd() async throws {
+    func testPauseHoldsNoticeUntilItEnds() async throws {
         try await insertStatus(state: "ok", fetchedAt: "2026-10-15T09:59:00Z", percent: 92)
-        defaults.set(true, forKey: "quietHoursEnabled")
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-10-15T10:00:00Z"))
         let notifier = FakeNotifier()
-        let center = PlanUsageCenter(dbPool: pool, runner: nil, notifier: notifier, defaults: defaults) { now }
+        var paused = NotificationSettingsSnapshot.defaults
+        paused.pausedMac = true
+        let routes = TestNotificationRoutes(settings: paused)
+        let center = PlanUsageCenter(
+            dbPool: pool, runner: nil, notifier: notifier, defaults: defaults, routes: routes.store) { now }
         await center.reload()
         XCTAssertTrue(notifier.sent.isEmpty)
         XCTAssertNil(defaults.stringArray(forKey: PlanUsageNoticePolicy.sentKey))
-        defaults.set(false, forKey: "quietHoursEnabled")
+        XCTAssertEqual(notifier.emitted.count, 1)
+        routes.pauseMac(false)
         await center.reload()
         XCTAssertEqual(notifier.sent.count, 1)
+        XCTAssertEqual(notifier.sent.first?.identifier, notifier.emitted.first, "the post repeats the emitted key")
     }
 }

@@ -66,7 +66,7 @@ text: The `watchtower-targets` server lets Claude Code propose new, moved or clo
 area: development
 level: power
 kind: feature
-since: next
+since: 0.35.1
 -->
 
 `watchtower mcp --targets` is a second server for an agent that manages your personal targets: create them (with sub-targets), rename, move under another target, change status, delete. It has the read tools above plus `create_personal_targets`, `update_personal_target`, `delete_personal_target` and `get_action`.

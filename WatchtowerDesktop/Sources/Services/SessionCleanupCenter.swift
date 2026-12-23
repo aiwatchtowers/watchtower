@@ -260,13 +260,20 @@ final class SessionCleanupCenter {
     @ObservationIgnored var onSlotWait: ((Int64) -> Void)?
     /// The background applies running, per session: the quit stops them.
     @ObservationIgnored private var backgroundChildren: [Int64: SessionCleanupStream] = [:]
-    /// Set by the quit: no background apply starts after it.
+    /// The `--processes` listings running (`sessionHolders`), apart from the
+    /// applies: a listing is no cleanup (`isApplyingInBackground`), but the
+    /// quit stops it too.
+    @ObservationIgnored private var holderChildren: [UUID: SessionCleanupStream] = [:]
+    /// A listing's time limit (spec 2026-12-22-stop-and-clean-up). A seam for tests.
+    @ObservationIgnored var holdersTimeLimit: Duration = .seconds(60)
+    /// Set by the quit: no background apply and no listing starts after it.
     @ObservationIgnored private(set) var backgroundStopped = false
     /// A background apply's time limit (spec 2026-11-10 §1). A seam for tests.
     @ObservationIgnored var backgroundTimeLimit: Duration = .seconds(600)
     /// The SIGTERM → SIGKILL grace of a stopped background apply.
     @ObservationIgnored var backgroundStopGrace: Duration = .seconds(5)
-    /// The background time limit's wait. A seam for tests (a fake clock).
+    /// The wait of the background and listing limits and of a stop's bound.
+    /// A seam for tests (a fake clock).
     @ObservationIgnored var backgroundSleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
 
     init(runner: (any SessionCleanupRunning)?, streamer: (any SessionCleanupStreaming)? = nil) {
@@ -724,19 +731,31 @@ final class SessionCleanupCenter {
     /// the slot is freed once it was reaped, and the outcome is
     /// `SessionAutoCleanupOutcome.timeoutRunError`. Leaves no phase: nothing
     /// shows it but the deleted row's outcome.
-    func applyInBackground(sessionID: Int64, workbenchID: Int64) async -> BackgroundApply {
+    ///
+    /// `stopping`: asked last, with the slot held (the wait for it can take
+    /// minutes): the processes the owner confirmed in the Stop and Clean Up
+    /// sheet, which this run stops first, or nil when the row is no longer
+    /// the caller's to clean; then nothing is spawned.
+    func applyInBackground(
+        sessionID: Int64,
+        workbenchID: Int64,
+        stopping: @MainActor () async -> [String]? = { [] }
+    ) async -> BackgroundApply {
         await acquireSlot(workbenchID: workbenchID)
         defer { releaseSlot(workbenchID: workbenchID) }
         guard !backgroundStopped else { return BackgroundApply(runError: Self.quitRunError) }
         guard let streamer else { return BackgroundApply(runError: CLIRunnerError.binaryNotFound.localizedDescription) }
         let environment = Self.cleanupEnvironment(await baseEnvironment())
-        // The quit may have stopped the background applies during that
-        // wait: nothing is spawned after it. From here to the child's
+        guard let keys = await stopping() else { return BackgroundApply(runError: Self.refusedRunError) }
+        // The quit may have stopped the background applies during those
+        // waits: nothing is spawned after it. From here to the child's
         // registration nothing suspends, so the quit always sees it.
         guard !backgroundStopped else { return BackgroundApply(runError: Self.quitRunError) }
         var live = liveSessionIDs()
         live.remove(sessionID)
-        let args = Self.cleanupArguments(sessionID: sessionID, workbenchID: workbenchID, live: live, applying: [], stream: true)
+        let args = Self.cleanupArguments(
+            sessionID: sessionID, workbenchID: workbenchID, live: live, applying: [], stopping: keys, stream: true
+        )
         let child: SessionCleanupStream
         do {
             child = try streamer.streamCleanup(args: args, environment: environment)
@@ -780,20 +799,99 @@ final class SessionCleanupCenter {
         return BackgroundApply(result: done)
     }
 
-    /// The quit (board #1716): every background apply running gets SIGTERM
-    /// to its process group and SIGKILL `backgroundStopGrace` later; returns
+    /// Why a listing gave no list.
+    enum HoldersError: LocalizedError, Equatable {
+        case timedOut
+        case quit
+        case failed(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .timedOut: "listing the processes took too long and was stopped"
+            case .quit: "the app quit while the processes were listed"
+            case let .failed(message): message
+            }
+        }
+    }
+
+    /// The processes that hold session `sessionID`'s worktrees, for the Stop
+    /// and Clean Up sheet (spec 2026-12-22-stop-and-clean-up): `workbench
+    /// cleanup --session N --workbench W --live-session … --processes
+    /// --json`, which stops nothing and takes no workbench slot. A listing
+    /// still going after `holdersTimeLimit` gets SIGTERM to its process
+    /// group and SIGKILL `backgroundStopGrace` later, and throws within
+    /// another second even when its exit is never seen. Any failure throws:
+    /// it is never read as an empty list.
+    func sessionHolders(sessionID: Int64, workbenchID: Int64) async throws -> SessionHolderList {
+        guard !backgroundStopped else { throw HoldersError.quit }
+        guard let streamer else { throw CLIRunnerError.binaryNotFound }
+        let environment = Self.cleanupEnvironment(await baseEnvironment())
+        // As in `applyInBackground`: nothing is spawned after the quit, and
+        // nothing suspends between this check and the child's registration.
+        guard !backgroundStopped else { throw HoldersError.quit }
+        var live = liveSessionIDs()
+        live.remove(sessionID)
+        let child = try streamer.streamCleanup(
+            args: Self.holdersArguments(sessionID: sessionID, workbenchID: workbenchID, live: live),
+            environment: environment
+        )
+        let run = UUID()
+        holderChildren[run] = child
+        defer { holderChildren[run] = nil }
+        let ended = await Self.output(
+            of: child, within: holdersTimeLimit, grace: backgroundStopGrace, sleep: backgroundSleep
+        )
+        guard !backgroundStopped else { throw HoldersError.quit }
+        guard let ended else { throw HoldersError.timedOut }
+        guard ended.exit.status == 0 else { throw HoldersError.failed(ended.exit.message) }
+        return try JSONDecoder().decode(SessionHolderList.self, from: Data(ended.lines.joined(separator: "\n").utf8))
+    }
+
+    /// Everything `child` printed and its exit; nil once `limit` stopped it,
+    /// at most `grace` and a second after the stop.
+    nonisolated private static func output(
+        of child: SessionCleanupStream,
+        within limit: Duration,
+        grace: Duration,
+        sleep: @escaping @Sendable (Duration) async -> Void
+    ) async -> (lines: [String], exit: SessionCleanupStream.Exit)? {
+        let timedOut = TimedOutFlag()
+        let ended: (lines: [String], exit: SessionCleanupStream.Exit)? = await withCheckedContinuation { waiter in
+            let once = ResumeOnce(waiter)
+            let watchdog = Task {
+                await sleep(limit)
+                guard !Task.isCancelled else { return }
+                timedOut.set()
+                stop(child, within: grace)
+                await awaitExitOnly(of: child, within: grace + .seconds(1), sleep: sleep)
+                _ = once.resume(returning: nil)
+            }
+            Task {
+                var lines: [String] = []
+                for await line in child.lines { lines.append(line) }
+                let exit = await child.exit()
+                if once.resume(returning: (lines, exit)) { watchdog.cancel() }
+            }
+        }
+        return timedOut.isSet ? nil : ended
+    }
+
+    /// The quit (board #1716): every background apply and every listing
+    /// running gets SIGTERM to its process group and SIGKILL
+    /// `backgroundStopGrace` later; returns
     /// once each was reaped (bounded by the grace and a second), so no old
     /// cleanup outlives the app to race the next launch's. No background
-    /// apply starts after it. The deleted rows keep `delete_requested_at`:
+    /// apply and no listing starts after it. The deleted rows keep `delete_requested_at`:
     /// the next launch queues them again.
     func stopBackgroundApplies() async {
         backgroundStopped = true
-        let children = Array(backgroundChildren.values)
+        let children = Array(backgroundChildren.values) + Array(holderChildren.values)
         let grace = backgroundStopGrace
+        let sleep = backgroundSleep
         await withTaskGroup(of: Void.self) { group in
             for child in children {
                 Self.stop(child, within: grace)
-                group.addTask { await Self.awaitExitOnly(of: child, within: grace + .seconds(1)) }
+                group.addTask { await Self.awaitExitOnly(of: child, within: grace + .seconds(1), sleep: sleep) }
             }
         }
     }
@@ -804,17 +902,20 @@ final class SessionCleanupCenter {
     }
 
     nonisolated static let quitRunError = "the app quit during the cleanup"
+    nonisolated static let refusedRunError = "the cleanup was not started"
 
     nonisolated private static func stop(_ child: SessionCleanupStream, within grace: Duration) {
         if let stopWithin = child.stopWithin { stopWithin(grace) } else { child.stop() }
     }
 
     /// Waits for `child` to exit, at most `limit`; it is never stopped here.
-    nonisolated private static func awaitExitOnly(of child: SessionCleanupStream, within limit: Duration) async {
+    nonisolated private static func awaitExitOnly(
+        of child: SessionCleanupStream, within limit: Duration, sleep: @escaping @Sendable (Duration) async -> Void
+    ) async {
         await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
             let once = ResumeOnce(waiter)
             let timer = Task {
-                try? await Task.sleep(for: limit)
+                await sleep(limit)
                 _ = once.resume()
             }
             Task {
@@ -864,21 +965,32 @@ final class SessionCleanupCenter {
     }
 
     /// `workbench cleanup --session S --workbench W [--live-session L]…
-    /// [--apply --item K…] [--automatic] --json [--stream]`. Values travel
-    /// as `--flag=value`, so a key is never read as a flag.
+    /// [--apply --item K… --stop-process P…] [--automatic] --json
+    /// [--stream]`. Values travel as `--flag=value`, so a key is never read
+    /// as a flag. `keys` (`--stop-process`) go with an apply only.
     nonisolated static func cleanupArguments(
         sessionID: Int64,
         workbenchID: Int64,
         live: Set<Int64>,
         applying items: [String]? = nil,
+        stopping keys: [String] = [],
         automatic: Bool = false,
         stream: Bool = false
     ) -> [String] {
         var args = ["workbench", "cleanup", "--session=\(sessionID)", "--workbench=\(workbenchID)"]
         args += live.sorted().map { "--live-session=\($0)" }
-        if let items { args += ["--apply"] + items.map { "--item=\($0)" } }
+        if let items {
+            args += ["--apply"] + items.map { "--item=\($0)" } + keys.map { "--stop-process=\($0)" }
+        }
         if automatic { args.append(automaticFlag) }
         return args + ["--json"] + (stream ? ["--stream"] : [])
+    }
+
+    /// `workbench cleanup --session S --workbench W [--live-session L]…
+    /// --processes --json`: read-only, it signals nothing.
+    nonisolated static func holdersArguments(sessionID: Int64, workbenchID: Int64, live: Set<Int64>) -> [String] {
+        ["workbench", "cleanup", "--session=\(sessionID)", "--workbench=\(workbenchID)"]
+            + live.sorted().map { "--live-session=\($0)" } + ["--processes", "--json"]
     }
 
     /// `workbench cleanup --workbench W --sweep [--live-session L]…
@@ -915,23 +1027,27 @@ private final class TimedOutFlag: @unchecked Sendable {
 }
 
 /// Resumes a continuation once, whichever caller comes first.
-private final class ResumeOnce: @unchecked Sendable {
+private final class ResumeOnce<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
-    private var waiter: CheckedContinuation<Void, Never>?
+    private var waiter: CheckedContinuation<Value, Never>?
 
-    init(_ waiter: CheckedContinuation<Void, Never>) {
+    init(_ waiter: CheckedContinuation<Value, Never>) {
         self.waiter = waiter
     }
 
     /// True for the caller that resumed it.
-    func resume() -> Bool {
-        let taken: CheckedContinuation<Void, Never>? = lock.withLock {
+    func resume(returning value: Value) -> Bool {
+        let taken: CheckedContinuation<Value, Never>? = lock.withLock {
             defer { waiter = nil }
             return waiter
         }
-        taken?.resume()
+        taken?.resume(returning: value)
         return taken != nil
     }
+}
+
+private extension ResumeOnce where Value == Void {
+    func resume() -> Bool { resume(returning: ()) }
 }
 
 /// Coalesces a streamed run's events (spec §7): the first event goes at

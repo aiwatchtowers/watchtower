@@ -26,17 +26,17 @@ package enum DatabaseKeyCopy {
     /// No recovery file.
     package static let noRecoveryFileBody = "The key that opens it stays on the Mac that created it, and this folder has "
         + "no recovery file. If your old Mac still works, open Watchtower there, choose Settings → System → "
-        + "Database → Prepare to move to a new Mac…, then move again or copy its dbkey.recovery into this "
-        + "workspace folder and choose Check Again. Otherwise, start fresh."
+        + "Database → Prepare to move to a new Mac… and save the recovery file. Bring it to this Mac and "
+        + "choose it here. Otherwise, start fresh."
     /// A recovery file that matches the sidecar's key id (spec §8).
     package static let recoveryFileReadyBody = "The key that opens it stays on the Mac that created it. "
         + "Enter the recovery phrase you made on your old Mac."
     /// A damaged recovery file.
     package static let recoveryFileDamagedBody = "This folder's recovery file is damaged and can't be used. "
-        + "If your old Mac still works, make a new recovery phrase there and move again. Otherwise, start fresh."
+        + "If your old Mac still works, save its recovery file there and choose it here. Otherwise, start fresh."
     /// A recovery file from another database.
     package static let recoveryFileOtherDatabaseBody = "This folder's recovery file belongs to a different "
-        + "Watchtower database. If your old Mac still works, make a new recovery phrase there and move again. "
+        + "Watchtower database. If your old Mac still works, save its recovery file there and choose it here. "
         + "Otherwise, start fresh."
     /// `.wrongKey`: a key loads but does not open the file, so a phrase or a
     /// copied recovery file cannot help (Go's `ErrWrongKey` sentence).
@@ -50,11 +50,24 @@ package enum DatabaseKeyCopy {
     // MARK: - Key screen buttons
 
     package static let enterRecoveryPhraseButton = "Enter recovery phrase…"
+    package static let chooseRecoveryFileButton = "Choose recovery file…"
     package static let startFreshButton = "Start fresh"
     package static let checkAgainButton = "Check Again"
     package static let tryAgainButton = "Try Again"
     package static let reportProblemButton = "Report a Problem…"
     package static let quitButton = "Quit"
+
+    // MARK: - Save and choose the recovery file
+
+    package static let saveRecoveryFileButton = "Save Recovery File…"
+    package static let chosenFileNotRecovery = "This isn't a Watchtower recovery file, or it's damaged."
+    package static let chosenFileOtherDatabase = "This recovery file belongs to a different Watchtower database."
+    package static func recoveryFileNotRead(reason: String) -> String {
+        "Watchtower couldn't read the recovery file: \(reason)"
+    }
+    package static func recoveryFileNotSaved(reason: String) -> String {
+        "Watchtower couldn't save the recovery file: \(reason)"
+    }
 
     // MARK: - Start fresh confirm
 
@@ -127,6 +140,9 @@ package enum DatabaseKeyCopy {
     package static let replacePhraseButton = "Replace Recovery Phrase"
     package static let phraseNote = "Write it down or save it in your password manager. "
         + "Watchtower can't show it again."
+    /// Under the phrase: the phrase alone opens nothing.
+    package static let phraseFileNote = "The new Mac needs this phrase and the recovery file. Migration "
+        + "Assistant carries the file. Moving another way? Save it, and keep it apart from the phrase."
     package static let copyButton = "Copy"
     /// Copy's label for two seconds after a copy.
     package static let copiedButton = "Copied"

@@ -93,11 +93,21 @@ public struct AgentActionCard: View {
     /// The italic reason line under the body: outside the feed and in a row's details always (the row's one-line
     /// headline may cut it); on the feed's card only when the headline could not carry the whole reason (it has more
     /// than one line). Which helper asked is never in the headline, so there its line stands alone. A browser card quotes
-    /// the agent's reason itself (`browserLines`).
+    /// the agent's reason itself (`browserLines`), so it has that line alone too (`browserAskedByLine`).
     static func reasonLine(_ action: ChatAgentAction, presentation: Presentation) -> String? {
-        if action.isBrowserCard { return nil }
+        if action.isBrowserCard { return browserAskedByLine(action) }
         if presentation == .feed, ActionHeadline.reasonIsHeadline(action) { return AskerReason(action.reason).askedByLine }
         return action.reason.isEmpty ? nil : action.reason
+    }
+
+    /// Which helper asked for the browser. Go adds the line to the row's reason and leaves the args the agent's own
+    /// words, on one line (`agentbrowser.CardChat`), so a line already in the args is the agent's text and names nobody.
+    /// The row is compared as Go writes it, untrimmed: `AskerReason.reason` is trimmed by Foundation, which also takes
+    /// characters Go keeps (U+200B).
+    private static func browserAskedByLine(_ action: ChatAgentAction) -> String? {
+        guard let line = AskerReason(action.reason).askedByLine, let reason = BrowserCardProposal(action: action)?.reason,
+              !reason.isEmpty, action.reason == reason + "\n" + line else { return nil }
+        return line
     }
 
     /// The owner's unsent edits on one row: the Slack text and workspace pick, the connector input, a browser
@@ -284,7 +294,8 @@ public struct AgentActionCard: View {
                 ConfluenceEditChangesView(edit: edit)
             }
             if action.isPending, editsSlack, let slack = SlackSendProposal(action: action) {
-                SlackSendEditor(proposal: slack, text: slackTextBinding(slack), pick: slackPickBinding)
+                SlackSendEditor(proposal: slack, text: slackTextBinding(slack), draftKey: Self.draftKey(action),
+                                pick: slackPickBinding)
                     .disabled(inFlight)
             }
             // A built-in card words its reason itself (`builtinLines`).
@@ -348,7 +359,8 @@ public struct AgentActionCard: View {
         } else if action.isBrowserCard {
             browserContent(BrowserCardProposal(action: action))
         } else if let connector {
-            ConnectorCallDetails(proposal: connector, draft: connectorDraftBinding, approval: connectorApproval(connector))
+            ConnectorCallDetails(proposal: connector, draft: connectorDraftBinding, draftKey: Self.draftKey(action),
+                                 approval: connectorApproval(connector))
                 .disabled(inFlight)
         } else if let choose = Self.slackChooseLine(action, editsSlack: editsSlack, hostText: hostText) {
             // Nothing to pick with here: say where to choose, and offer no Approve (`pendingApproval`).

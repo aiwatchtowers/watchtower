@@ -20,6 +20,10 @@ final class ShortChatLayoutTests: XCTestCase {
         /// Every message drawn as a zero-height row.
         var zeroHeight = false
         var hasEarlier = false
+        /// The host tells a page the layout asks for apart from the reader's (`loadEarlierForLayout`).
+        var hasLayoutLoad = false
+        /// The last page failed and nobody was told.
+        var earlierPageFailed = false
         var viewHeight: CGFloat = 420
         /// A composer laid over the feed's bottom as a safe area inset.
         var composerHeight: CGFloat = 0
@@ -31,6 +35,7 @@ final class ShortChatLayoutTests: XCTestCase {
         var items: [CGRect] = []
         var viewport: CGRect = .zero
         var earlierLoads = 0
+        var layoutLoads = 0
         var bottomGap: CGFloat { viewport.maxY - (items.map(\.maxY).max() ?? 0) }
     }
 
@@ -65,9 +70,11 @@ final class ShortChatLayoutTests: XCTestCase {
                 context.conversationID = source.conversationID
             }
             context.hasEarlier = source.hasEarlier
+            context.earlierPageFailed = source.earlierPageFailed
             context.rowActions.loadEarlier = { log.earlierLoads += 1 }
+            if source.hasLayoutLoad { context.rowActions.loadEarlierForLayout = { log.layoutLoads += 1 } }
             if source.zeroHeight { context.systemRow = { _ in AnyView(Color.clear.frame(height: 0)) } }
-            return ChatFeedView(messages: source.messages, context: context)
+            return ChatFeedView(messages: source.messages, context: context, reader: .none)
                 .environment(\.chatFeedBlankHooks, ChatFeedBlankHooks(delay: .zero) { _ in })
         }
 
@@ -418,6 +425,90 @@ final class ShortChatLayoutTests: XCTestCase {
             let feed = try open(.following, source)
             XCTAssertEqual(feed.log.earlierLoads > 0, loads, "\(count) messages")
         }
+    }
+
+    /// #3458: a short chat's own page is the layout's, not the reader's, so a host that tells them apart hears it as
+    /// such (its failure shows no error); a reader who scrolls up to the top asks for the page themselves.
+    func testAShortChatsOwnPageIsTheLayoutsAndAScrollToTheTopIsTheReaders() throws {
+        let short = Source()
+        short.messages = Self.messages(2)
+        short.hasEarlier = true
+        short.hasLayoutLoad = true
+        let feed = try open(.following, short)
+        XCTAssertGreaterThan(feed.log.layoutLoads, 0)
+        XCTAssertEqual(feed.log.earlierLoads, 0, "nobody asked")
+
+        let long = Source()
+        long.messages = Self.messages(60)
+        long.hasEarlier = true
+        long.hasLayoutLoad = true
+        let read = try open(.following, long)
+        XCTAssertEqual(read.log.earlierLoads + read.log.layoutLoads, 0)
+        let clip = read.scroll.contentView
+        let top = (read.scroll.documentView?.frame.height ?? 0) - clip.bounds.height
+        clip.scroll(to: NSPoint(x: 0, y: top))
+        read.scroll.reflectScrolledClipView(clip)
+        pumpUntilQuiet(read)
+        XCTAssertGreaterThan(read.log.earlierLoads, 0, "the reader's page")
+        XCTAssertEqual(read.log.layoutLoads, 0)
+    }
+
+    /// #3458: after the layout's page failed with nobody told, a short chat's top row is the reader's button; the
+    /// layout asks no more.
+    func testAShortChatWhosePageFailedQuietlyOffersTheReaderTheButton() throws {
+        // SwiftUI builds its accessibility tree only for a screen reader.
+        Self.setScreenReader(true)
+        defer { Self.setScreenReader(false) }
+        for failed in [false, true] {
+            let source = Source()
+            source.messages = Self.messages(2)
+            source.hasEarlier = true
+            source.hasLayoutLoad = true
+            source.earlierPageFailed = failed
+            let feed = try open(.following, source)
+            XCTAssertEqual(feed.log.layoutLoads > 0, !failed, "failed: \(failed)")
+            let button = Self.earlierButton(in: feed.view)
+            guard failed else {
+                XCTAssertNil(button, "a page on its way")
+                continue
+            }
+            _ = try XCTUnwrap(button).accessibilityPerformPress?()
+            XCTAssertEqual(feed.log.earlierLoads, 1, "the reader's page")
+            XCTAssertEqual(feed.log.layoutLoads, 0)
+        }
+    }
+
+    /// After a page failed with nobody told, the reader who scrolls a long chat up to its top row asks for the page
+    /// (the reader's load, told if it fails), never the layout's quiet one (#3458; fix round 2 took F4 back).
+    func testAfterAQuietFailureTheReadersScrollToTheTopAsks() throws {
+        let long = Source()
+        long.messages = Self.messages(60)
+        long.hasEarlier = true
+        long.hasLayoutLoad = true
+        long.earlierPageFailed = true
+        let read = try open(.following, long)
+        let clip = read.scroll.contentView
+        let top = (read.scroll.documentView?.frame.height ?? 0) - clip.bounds.height
+        clip.scroll(to: NSPoint(x: 0, y: top))
+        read.scroll.reflectScrolledClipView(clip)
+        pumpUntilQuiet(read)
+        XCTAssertEqual(read.log.earlierLoads, 1, "the reader's scroll asks")
+        XCTAssertEqual(read.log.layoutLoads, 0, "the layout asks nothing")
+    }
+
+    private static func setScreenReader(_ on: Bool) {
+        NSApplication.shared.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"),
+                                     with: on as NSNumber, with: "AXEnhancedUserInterface")
+    }
+
+    private static func earlierButton(in view: NSView) -> AnyObject? {
+        func find(_ element: AnyObject) -> AnyObject? {
+            if element.accessibilityRole?() == .button, element.accessibilityLabel?() == SystemRow.earlierLabel {
+                return element
+            }
+            return (element.accessibilityChildren?() ?? []).lazy.compactMap { find($0 as AnyObject) }.first
+        }
+        return find(view)
     }
 }
 #endif

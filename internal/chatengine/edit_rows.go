@@ -3,6 +3,7 @@ package chatengine
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -12,7 +13,7 @@ import (
 )
 
 // editRowsEvery is how often the open artifact_edit rows of the subscribed
-// conversations are read.
+// conversations are read, and the helper steps of helper_waits.go.
 const editRowsEvery = time.Second
 
 // An approved artifact_edit is applied by another process (the Mac app's
@@ -84,16 +85,16 @@ func scanEditRows(rows *sql.Rows, err error) (map[int64]editRow, error) {
 	return out, nil
 }
 
-// watchEditRows replaces the rows s watches with those of its latest read and
+// watchRows replaces the rows s watches with those of its latest read and
 // starts the ticker for the first one.
-func (e *Engine) watchEditRows(s *Subscription, rows map[int64]editRow) {
+func (e *Engine) watchRows(s *Subscription, edits map[int64]editRow, waits map[int64]struct{}) {
 	e.subMu.Lock()
 	if _, ok := e.subs[s]; !ok { // closed while it read
 		e.subMu.Unlock()
 		return
 	}
-	s.editRows = rows
-	start := len(rows) > 0 && !e.editRowsTicking
+	s.editRows, s.helperWaits = edits, waits
+	start := len(edits)+len(waits) > 0 && !e.editRowsTicking
 	if start {
 		e.editRowsTicking = true
 	}
@@ -110,8 +111,8 @@ func (e *Engine) watchEditRows(s *Subscription, rows map[int64]editRow) {
 	go e.tickEditRows()
 }
 
-// tickEditRows calls checkEditRows once a second until no subscription
-// watches a row or the engine stops.
+// tickEditRows calls checkEditRows and checkHelperWaits once a second until
+// no subscription watches a row or the engine stops.
 func (e *Engine) tickEditRows() {
 	defer e.wg.Done()
 	t := time.NewTicker(editRowsEvery)
@@ -126,13 +127,13 @@ func (e *Engine) tickEditRows() {
 			return
 		case <-t.C:
 		}
-		err := e.checkEditRows(e.c.Clock())
+		err := errors.Join(e.checkEditRows(e.c.Clock()), e.checkHelperWaits())
 		if err != nil && !failing && e.stopCtx.Err() == nil {
-			log.Printf("chatengine: reading the open artifact edits failed (%s)", errClass(err))
+			log.Printf("chatengine: reading the rows other processes write failed (%s)", errClass(err))
 		}
 		failing = err != nil
 		e.subMu.Lock()
-		if len(e.watchedEditRowsLocked()) == 0 {
+		if len(e.watchedEditRowsLocked()) == 0 && len(e.watchedHelperWaitsLocked()) == 0 {
 			e.editRowsTicking = false
 			e.subMu.Unlock()
 			return

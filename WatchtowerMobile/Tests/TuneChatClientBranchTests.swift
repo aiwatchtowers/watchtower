@@ -88,6 +88,33 @@ class WatchmanBranchHarness: XCTestCase {
         return made
     }
 
+    /// The Tune chat on screen on chat 9, its record published.
+    func openedTune(_ center: ChatsCenter, _ tune: TuneFeed) async throws -> InboxTuneSession {
+        let session = center.tuneSession(folderID: 7, deviceID: Self.phone)
+        session.setVisible(true)
+        session.follow(Self.tuneInputs)
+        addTeardownBlock { @MainActor in session.setVisible(false) }
+        let started = { self.recorder.sent.firstIndex { $0.kind == .tuneStart } }
+        try await pollBounded({ started() != nil }, "tune_start sent")
+        let index = try XCTUnwrap(started()) + 1
+        center.receiveApplied(applied(index, .tuneStart, ["conversation_id": .integer(Self.chat)]))
+        try await pollBounded { session.conversation.conversationID == Self.chat && session.conversation.reachability == .connected }
+        publish(center, tune)
+        try await pollBounded({ session.conversation.messages.count == tune.feed.messages.count }, "the record shows")
+        return session
+    }
+
+    static var tuneInputs: ChatsGateInputs {
+        ChatFixture.inputs(heartbeat: tuneHeartbeat, grant: ChatFixture.grant(chat: true, device: phone))
+    }
+
+    private static let tuneHeartbeat = HeartbeatPayload(
+        updatedAt: ChatFixture.now, appVersion: "1.0", hubID: "hub", macName: "Acme Mac", flavor: .default,
+        lastPublishAt: nil, lastRelayAt: nil, relayBacklog: 0, accounts: [],
+        enabledAt: ChatFixture.now, ownerUser: "", sharing: .none, hubKind: nil,
+        capabilities: HeartbeatCapabilities(chat: "on", inboxTune: "on")
+    )
+
     func sentIndex(_ kind: ActionKind) throws -> Int {
         try XCTUnwrap(recorder.sent.lastIndex { $0.kind == kind }) + 1
     }

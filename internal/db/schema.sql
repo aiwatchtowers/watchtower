@@ -3267,6 +3267,7 @@ CREATE TABLE IF NOT EXISTS automations (
     builtin_id          TEXT,                                -- the built-in's id; NULL for an owner row
     overridden          INTEGER NOT NULL DEFAULT 0 CHECK (overridden IN (0,1)), -- 1 = the owner's copy of a built-in
     builtin_base_hash   TEXT NOT NULL DEFAULT '',            -- content hash of the shipped text an owner copy was made from
+    inputs_json         TEXT NOT NULL DEFAULT '[]',          -- the recipe's parsed start form, a JSON array of fields (00251)
     CHECK ((scope = 'workbench') = (project_id IS NOT NULL)),
     CHECK ((origin = 'builtin') = (builtin_id IS NOT NULL)),
     CHECK (origin = 'owner' OR scope = 'personal')
@@ -3311,7 +3312,7 @@ CREATE TABLE IF NOT EXISTS automation_runs (
     error             TEXT NOT NULL DEFAULT '',
     error_kind        TEXT NOT NULL DEFAULT ''
                       CHECK (error_kind IN ('','script','permission','budget','daily_cap','timeout','interrupted',
-                                            'not_runnable','expired','cancelled','backend')),
+                                            'not_runnable','expired','cancelled','backend','input')),
     summary           TEXT NOT NULL DEFAULT '',              -- clipped 1 KiB
     queued_at         TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     started_at        TEXT,
@@ -3320,6 +3321,7 @@ CREATE TABLE IF NOT EXISTS automation_runs (
     not_resumable     INTEGER NOT NULL DEFAULT 0 CHECK (not_resumable IN (0, 1)),  -- 1 = its replay log is incomplete; a restart ends it (00146)
     random_seed       INTEGER NOT NULL DEFAULT 0,                                    -- the run's Math.random seed, set at claim (00146)
     live_slack        INTEGER NOT NULL DEFAULT 0,                                    -- 1 = the run used Live Slack (00188)
+    input_json        TEXT,                                                          -- the start-form values, a JSON object <= 16 KiB; NULL = none given (00250)
     host              TEXT NOT NULL DEFAULT '',  -- AOH: writer host id, '' = this host's own row (aoh 00001)
     origin_id         INTEGER                    -- AOH: the row's id on its writer host; NULL = local (aoh 00001)
 );
@@ -3328,9 +3330,10 @@ CREATE INDEX IF NOT EXISTS idx_automation_runs_automation_status ON automation_r
 CREATE INDEX IF NOT EXISTS idx_automation_runs_status_queued ON automation_runs(status, queued_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_runs_event_cycle ON automation_runs(automation_id, event_cycle)
     WHERE event_cycle IS NOT NULL;
--- At most one queued run per (automation, trigger); reply runs are never coalesced (00149).
+-- At most one queued run without input per (automation, trigger); reply runs
+-- (00149) and runs with start-form input (00250) are never coalesced.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_runs_queued_trigger ON automation_runs(automation_id, trigger)
-    WHERE status = 'queued' AND trigger <> 'reply';
+    WHERE status = 'queued' AND trigger <> 'reply' AND input_json IS NULL;
 CREATE INDEX IF NOT EXISTS idx_automation_runs_rerun_of ON automation_runs(rerun_of);
 CREATE INDEX IF NOT EXISTS idx_automation_runs_started_at ON automation_runs(started_at); -- per-automation token stats window
 
@@ -4546,8 +4549,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_conversations_orchestrator
 -- it (the Watchman chat and twin refuse such an ask). domains is the JSON
 -- array asked for; granted_domains (JSON, '' = not decided), cookie_source
 -- and granted_at are written once by the first reader of the answer, while
--- granted_at = '' and ended_at IS NULL; signin_domains (JSON or '') are hosts
--- the owner allowed from the panel. ended_at is set when the grant ends
+-- granted_at = '' and ended_at IS NULL; signin_domains is written by
+-- nobody any more. ended_at is set when the grant ends
 -- (an open grant has ended_at IS NULL). Stamps are fixed-width UTC
 -- ("2006-01-02T15:04:05.000000000Z"), so they compare as text.
 CREATE TABLE IF NOT EXISTS browser_grants (
@@ -4912,3 +4915,37 @@ CREATE TABLE IF NOT EXISTS handback_watermarks (
     voided_at      TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (tbl, nkey)
 );
+
+-- notification_routes: per-kind delivery overrides of the notifications module (kind_id = a catalog id of internal/notify, e.g. 'briefing.ready'; mac/phone 0/1). A kind without a row uses its catalog defaults; a row for an unknown kind is kept and ignored. Writer: internal/notify (tower notifications.* commands).
+CREATE TABLE IF NOT EXISTS notification_routes (
+  kind_id    TEXT PRIMARY KEY,
+  mac        INTEGER NOT NULL CHECK (mac IN (0,1)),
+  phone      INTEGER NOT NULL CHECK (phone IN (0,1)),
+  updated_at TEXT NOT NULL
+);
+
+-- notification_settings: the single row (id = 1) of global notification rules; an absent row reads as the defaults. Pause is per device; quiet hours are minutes of the Mac's local day, window [start, end), wrapping past midnight when start > end; quiet_tz = the Mac's IANA time zone the hub reads them in ('' = not stamped: the hub's local time). imported_at = when the Mac imported its pre-module preferences (NULL: not yet).
+CREATE TABLE IF NOT EXISTS notification_settings (
+  id               INTEGER PRIMARY KEY CHECK (id = 1),
+  paused_mac       INTEGER NOT NULL DEFAULT 0 CHECK (paused_mac IN (0,1)),
+  paused_phone     INTEGER NOT NULL DEFAULT 0 CHECK (paused_phone IN (0,1)),
+  quiet_enabled    INTEGER NOT NULL DEFAULT 0 CHECK (quiet_enabled IN (0,1)),
+  quiet_start_min  INTEGER NOT NULL DEFAULT 1320 CHECK (quiet_start_min BETWEEN 0 AND 1439),
+  quiet_end_min    INTEGER NOT NULL DEFAULT 480  CHECK (quiet_end_min BETWEEN 0 AND 1439),
+  phone_mode       TEXT    NOT NULL DEFAULT 'away' CHECK (phone_mode IN ('away','always')),
+  reminder_minutes INTEGER NOT NULL DEFAULT 5 CHECK (reminder_minutes BETWEEN 0 AND 60),
+  imported_at      TEXT,
+  updated_at       TEXT NOT NULL,
+  quiet_tz         TEXT NOT NULL DEFAULT ''
+);
+
+-- notification_events: outbox of Mac-detected notices for the phone (key = the producer's idempotency key, INSERT OR IGNORE; created_at = UTC '2006-01-02T15:04:05.000Z'). Every emit prunes rows older than 7 days in the same transaction. The hub reads the rows newer than its watermark.
+CREATE TABLE IF NOT EXISTS notification_events (
+  key        TEXT PRIMARY KEY,
+  kind_id    TEXT NOT NULL,
+  title      TEXT NOT NULL,
+  body       TEXT NOT NULL,
+  deeplink   TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_notification_events_created ON notification_events(created_at, key);

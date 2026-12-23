@@ -294,7 +294,7 @@ final class WorkbenchesViewModelAutoCleanupTests: XCTestCase {
         await vm.autoCleanupIdle()
 
         XCTAssertEqual(streamer.runs.first?.groupStopGraces, [.seconds(5)], "SIGTERM to the group, SIGKILL after 5 s")
-        XCTAssertEqual(vm.notFullyCleaned[row.id], "Not fully cleaned: the cleanup took longer than 10 minutes.")
+        XCTAssertEqual(vm.notFullyCleaned[row.id]?.text, "Not fully cleaned: the cleanup took longer than 10 minutes.")
         let kept = try await stored(row.id)
         XCTAssertNotNil(kept)
     }
@@ -1141,7 +1141,7 @@ final class WorkbenchesViewModelAutoCleanupTests: XCTestCase {
         XCTAssertFalse(vm.cleaningAgain.contains(row.id))
         let kept = try await stored(row.id)
         XCTAssertNotNil(kept)
-        XCTAssertEqual(vm.notFullyCleaned[row.id], "Not fully cleaned: 1 branch — could not be removed.")
+        XCTAssertEqual(vm.notFullyCleaned[row.id]?.text, "Not fully cleaned: 1 branch — could not be removed.")
         XCTAssertEqual(vm.notFullyCleanedRows[p]?.map(\.id), [row.id])
     }
 
@@ -1550,7 +1550,7 @@ final class WorkbenchesViewModelAutoCleanupTests: XCTestCase {
 
         await deleteAndClean(vm, row)
 
-        XCTAssertEqual(vm.notFullyCleaned[row.id], "Not fully cleaned: the session could not be deleted — database is locked.")
+        XCTAssertEqual(vm.notFullyCleaned[row.id]?.text, "Not fully cleaned: the session could not be deleted — database is locked.")
         XCTAssertEqual(vm.notFullyCleanedRows[p]?.map(\.id), [row.id])
     }
 

@@ -20,12 +20,43 @@ final class BrowserCommands: BrowserCommandHandler {
     static let wheelWait: Duration = .seconds(60)
     /// Right before an event of the agent's (a seam for tests).
     var beforeInput: () -> Void = {}
+    /// Right before the last check of the page that a command answers with (a seam for tests).
+    var beforeAnswer: () async -> Void = {}
+    /// Right before an act's last look for a hidden frame, after the element was found (a seam for tests).
+    var beforeAct: () async -> Void = {}
+    /// After that look, right before the frame list is compared with it (a seam for tests).
+    var beforeAim: () async -> Void = {}
+    /// After the frame list was compared, right before the last aim or focus (a seam for tests).
+    var beforeLastAim: () async -> Void = {}
+    /// Right before a press gives the element the keyboard (a seam for tests).
+    var beforeFocus: () async -> Void = {}
+    /// After a screenshot's first read of the frames, before the picture (a seam for tests).
+    var beforeShot: () async -> Void = {}
+    /// What paints a screenshot's closed frames grey (a seam for tests).
+    var paint: (NSImage, [CGRect], CGSize) -> NSImage? = { BrowserScreenshotMask.paint($0, frames: $1, viewport: $2) }
+    /// Each reply of a screenshot's read of the frames, as the page gave it (a seam for tests).
+    var frameReply: (Any?) -> Any? = { $0 }
+    /// What time it is for a command's run (a seam for tests, which end a command's time without waiting for it).
+    var clock: () -> ContinuousClock.Instant = { .now }
+    /// How a command's run sleeps until a time of `clock`'s (a seam for tests, with `clock`).
+    var sleep: BrowserRun.Sleep = BrowserRun.realSleep
+    /// What time it is for the second in which keys that had come may still end (a
+    /// seam for tests, which let that second pass without waiting for it).
+    var keyClock: () -> ContinuousClock.Instant = { .now }
     /// After a second in vain for the end of keys that had come (a seam for tests).
     var waitedInVain: () -> Void = {}
     /// Where a sign-in starts (a seam for tests, which have no https).
     var signinAddress: (String) -> URL? = { URL(string: "https://\($0)/") }
+    /// The owner is asked before a script of the agent's runs; the panel shows
+    /// `instance.question` (a seam for tests, whose fixture answers Run once).
+    var asked: (BrowserQuestion) -> Void = { _ in }
+    /// A test's hook: the last moment before the script of an `eval` is sent to the
+    /// page, once for each try.
+    var beforeScript: @MainActor () async -> Void = {}
     /// How long a command may take. The CLI waits 5 s longer.
     var budget: (String) -> Duration = { $0 == BrowserWire.Command.open ? .seconds(30) : .seconds(15) }
+    /// The longest answer that goes into a line (a seam for tests).
+    var maxLine = BrowserWire.maxLine
     /// Keeps the app out of App Nap until the answer is called (a seam for tests).
     var stayAwake: () -> (() -> Void) = {
         let activity = ProcessInfo.processInfo.beginActivity(options: awake, reason: "a command of the agent's browser")
@@ -34,27 +65,35 @@ final class BrowserCommands: BrowserCommandHandler {
     var writeFile: @Sendable (Data, _ folder: String, _ name: String, _ ext: String) throws -> String = BrowserResultFile.write
 
     /// macOS lets an app in the background nap: a pause of 2 ms can then take up to
-    /// about 0.1 s, so a long text, which waits for the page after each few keys, may run
+    /// about 0.1 s, so a long text, which waits for the page after every key, may run
     /// out of its time.
     /// `latencyCritical` because without it the pauses stay several times too long.
     static let awake: ProcessInfo.ActivityOptions = [.userInitiatedAllowingIdleSystemSleep, .latencyCritical]
 
-    /// The most text `type` takes.
-    static let typeLimit = 10_000
+    /// The most text `type` takes. Each key waits for its own focus check (about 5.5 ms),
+    /// so the command's 15 s holds about 2,700 characters: a longer text would end half typed.
+    static let typeLimit = 2_000
 
     typealias Command = BrowserWire.Command
     typealias Failure = BrowserWire.Failure
     typealias Fields = [String: BrowserWire.JSON]
 
     func handle(_ req: BrowserWire.Request, on instance: BrowserInstance) async -> BrowserWire.Response {
+        let script = ScriptStart()
         do {
-            guard let op = try operation(req) else { throw Failure(.badArgs, "unknown command \(req.cmd)") }
+            guard let work = try operation(req, script) else { throw Failure(.badArgs, "unknown command \(req.cmd)") }
             guard BrowserScripts.areThere else { throw BrowserScripts.missing }
             let grantID = try grant(of: instance).id
+            try checkOpen(req, on: instance)
             let duringSignin = Self.duringSignin(req.cmd)
             if let boundary = instance.boundary as? BrowserBoundary {
                 // At once, not after those that wait.
                 try BrowserRun(instance, boundary, until: .now, duringSignin: duringSignin).checkSignin()
+            }
+            // An eval asks the owner first, outside the queue; then it takes its place there.
+            if req.cmd == Command.eval {
+                let question = try await ask(req, on: instance, grantID: grantID)
+                script.approved = { [self] run in try checkApproved(question, run) }
             }
             let turn: Turn = { [self] deadline, mayRun in
                 try await instance.enqueue(until: deadline) { [self] in
@@ -64,7 +103,7 @@ final class BrowserCommands: BrowserCommandHandler {
                     // Not before: one may wait a minute for the owner's wheel.
                     let rest = stayAwake()
                     defer { rest() }
-                    return try await run(req, op, on: instance, until: deadline, duringSignin: duringSignin)
+                    return try await run(req, work, on: instance, until: deadline, duringSignin: duringSignin)
                 }
             }
             if [Command.open, Command.act, Command.loginOpen].contains(req.cmd) {
@@ -74,8 +113,19 @@ final class BrowserCommands: BrowserCommandHandler {
             guard let response = try await turn(.now + budget(req.cmd), { true }) else { throw BrowserRun.late }
             return response
         } catch {
-            return .failure(req.id, Self.plain(error))
+            let failure = Self.plain(error)
+            // A script that never began surely did nothing.
+            guard req.cmd == Command.eval, !script.hasBegun else { return .failure(req.id, failure) }
+            return .failure(req.id, Failure(failure.code, failure.message, notRun: true))
         }
+    }
+
+    /// Whether the script of an `eval` was sent to the page, and what the owner's
+    /// Run once holds it to.
+    private final class ScriptStart {
+        var hasBegun = false
+        /// Throws when the page or the wheel is no longer the one the owner allowed.
+        var approved: (BrowserRun) throws -> Void = { _ in }
     }
 
     typealias Turn = @MainActor (ContinuousClock.Instant, @escaping @MainActor () async -> Bool) async throws -> BrowserWire.Response?
@@ -137,7 +187,7 @@ final class BrowserCommands: BrowserCommandHandler {
         _ = instance.takeDialogs()
         guard let boundary = instance.boundary as? BrowserBoundary else { throw Failure(.failed, "the browser has no boundary") }
         let grant = try grant(of: instance)
-        let run = BrowserRun(instance, boundary, until: deadline, duringSignin: duringSignin)
+        let run = BrowserRun(instance, boundary, until: deadline, duringSignin: duringSignin, now: clock, sleep: sleep)
         defer { run.endScript() }
         do {
             let answer = try await op(run, grant)
@@ -189,7 +239,7 @@ final class BrowserCommands: BrowserCommandHandler {
 
     typealias Operation = @MainActor (BrowserRun, LiveGrant) async throws -> Answer
 
-    private func operation(_ req: BrowserWire.Request) throws -> Operation? {
+    private func operation(_ req: BrowserWire.Request, _ script: ScriptStart) throws -> Operation? {
         switch req.cmd {
         case Command.open:
             let args: OpenArguments = try arguments(req, "open takes url")
@@ -206,7 +256,7 @@ final class BrowserCommands: BrowserCommandHandler {
             return { run, _ in try await self.act(args, run) }
         case Command.eval:
             let args: EvalArguments = try arguments(req, "eval takes js")
-            return { run, _ in try await self.eval(args.js, run) }
+            return { run, _ in try await self.eval(args.js, run, script) }
         case Command.screenshot:
             return { try await self.screenshot($0, $1) }
         case Command.loginOpen:
@@ -250,7 +300,7 @@ final class BrowserCommands: BrowserCommandHandler {
     }
 
     func fits(_ response: BrowserWire.Response) throws -> Bool {
-        try BrowserWire.line(response).count - 1 <= BrowserWire.maxLine
+        try BrowserWire.line(response).count - 1 <= maxLine
     }
 
     private static func dialogs(_ instance: BrowserInstance) -> BrowserWire.JSON? {
@@ -275,10 +325,15 @@ final class BrowserCommands: BrowserCommandHandler {
         do {
             return try result.get()
         } catch {
-            BrowserSocketServer.log.error("agent browser: writing a result failed: \(error.localizedDescription, privacy: .public)")
+            BrowserSocketServer.log.error("agent browser: writing a result failed: \(error.localizedDescription)")
             throw Failure(.failed, "the result is too large for one answer and could not be saved: \(error.localizedDescription)")
         }
     }
+
+    /// A page that answered nothing was ended but not loaded again. The spec has no
+    /// wording for this case.
+    static let endedNotLoaded =
+        "the page did not answer in time and was ended; it was not loaded again, so that a form is not sent twice"
 
     /// A page that answers nothing would hold every later call up as well: it is
     /// loaded again. Not while a sign-in is open or the owner has the wheel, who may
@@ -286,15 +341,21 @@ final class BrowserCommands: BrowserCommandHandler {
     private func afterTimeout(_ run: BrowserRun, _ failure: Failure) async -> Failure {
         let instance = run.instance
         guard instance.closed == nil else { return instance.closed ?? failure }
-        var isOwners: Bool { instance.signin?.state == .open || run.boundary.signinOpen || instance.wheel.holder == .owner }
+        var isOwners: Bool { run.boundary.ownerMayRoam }
         guard !isOwners else { return failure }
-        let ping = BrowserRun(instance, run.boundary, until: .now + .seconds(1))
+        let ping = BrowserRun(instance, run.boundary, until: run.now() + .seconds(1), now: run.now, sleep: run.sleep)
         do {
             _ = try await ping.script("return 1")
             return failure
         } catch let late as Failure where late.code == .timeout {
-            guard !isOwners, run.boundary.restartPage() else { return failure }
-            return Failure(.timeout, "the page did not answer in time and was loaded again", notRun: failure.notRun)
+            guard !isOwners else { return failure }
+            switch run.boundary.restartPage() {
+            case .cannot: return failure
+            case .loadedAgain:
+                return Failure(.timeout, "the page did not answer in time and was loaded again", notRun: failure.notRun)
+            case .ended:
+                return Failure(.timeout, Self.endedNotLoaded, notRun: failure.notRun)
+            }
         } catch {
             return failure
         }
@@ -306,8 +367,8 @@ final class BrowserCommands: BrowserCommandHandler {
     /// agent's to use.
     private func page(_ run: BrowserRun) async throws {
         // One that never ends loading is used as it is.
-        let end = ContinuousClock.now + min(.seconds(5), run.left / 3)
-        while run.instance.webView.isLoading, .now < end { try await run.pause(.milliseconds(50)) }
+        let end = run.now() + min(.seconds(5), run.left / 3)
+        while run.instance.webView.isLoading, run.now() < end { try await run.pause(.milliseconds(50)) }
         try checkPage(run)
     }
 
@@ -349,9 +410,10 @@ final class BrowserCommands: BrowserCommandHandler {
         guard let url = URL(string: args.url), ["http", "https"].contains(url.scheme?.lowercased()), let host = url.host(percentEncoded: true),
               !host.isEmpty else { throw Failure(.badArgs, "open takes a web address that starts with https:// or http://") }
         try run.check()
+        try checkOpen(url, in: run.boundary)
         // No script of the page before has a say in this: it may never answer.
         let settle = BrowserSettle(run, watched: nil)
-        let load = run.boundary.load(url, for: .agent)
+        let load = run.boundary.load(url)
         do {
             try await settle.loaded(load)
         } catch let failure as Failure where failure.code == .timeout {
@@ -360,35 +422,22 @@ final class BrowserCommands: BrowserCommandHandler {
         }
         try checkPage(run)
         run.instance.facts.didOpen()
-        let fields = await withBlocked(address(run), run)
-        // It may have left the grant during the look.
+        await beforeAnswer()
         try checkPage(run)
-        return .fields(fields)
+        return .fields(address(run))
     }
 
-    /// `fields` with the hosts outside the grant that the page takes styles and scripts
-    /// from, when there are any.
-    private func withBlocked(_ fields: Fields, _ run: BrowserRun) async -> Fields {
-        let hosts = await blockedHosts(run)
-        guard !hosts.isEmpty else { return fields }
-        return fields.merging(["blocked": .array(hosts.map { .string($0) })]) { $1 }
+    /// The agent opens pages of the grant only, also while the owner may go anywhere, and
+    /// hears of it at once. With the agent's wheel the boundary refuses the page itself.
+    private func checkOpen(_ url: URL, in boundary: BrowserBoundary) throws {
+        if boundary.ownerMayRoam, !boundary.isGranted(url) { throw outside(url) }
     }
 
-    /// The look fails nothing: a page that is busy, leaves or closes meanwhile has no
-    /// hosts to name. The caller then checks what is shown.
-    private func blockedHosts(_ run: BrowserRun) async -> [String] {
-        let limit = min(.seconds(1), run.left - BrowserSettle.margin)
-        let page = run.boundary.loads.committed
-        guard limit > .zero, let found = try? await call("sources", [], run, limit: limit),
-              run.boundary.loads.committed == page, run.isOnGrantedPage else { return [] }
-        var hosts: [String] = []
-        for case let origin as String in found["origins"] as? [Any] ?? [] {
-            // No grant can have another port, nor a host that is not normalized.
-            guard let url = URL(string: origin), url.port == nil, !run.boundary.isGranted(url),
-                  let host = url.host(percentEncoded: true).flatMap(BrowserDomain.normalized), host.utf8.count <= 253 else { continue }
-            if !hosts.contains(host) { hosts.append(host) }
-        }
-        return hosts
+    /// The same before the call waits for the wheel.
+    private func checkOpen(_ req: BrowserWire.Request, on instance: BrowserInstance) throws {
+        guard req.cmd == Command.open, let boundary = instance.boundary as? BrowserBoundary else { return }
+        let args: OpenArguments = try arguments(req, "open takes url")
+        if let url = URL(string: args.url), BrowserBoundary.isWeb(url) { try checkOpen(url, in: boundary) }
     }
 
     /// Of the page shown, after `checkPage`. The view may already have the address
@@ -420,7 +469,7 @@ final class BrowserCommands: BrowserCommandHandler {
         let mode = args.mode ?? .outline
         // What the owner types is his. One that ends meanwhile changes nothing here, and
         // none opens: `login_open` waits for this command.
-        let hides = run.instance.signin?.state == .open || run.boundary.signinOpen
+        let hides = run.instance.signin?.state == .open
         var text = try await BrowserPageReader(run: run) { [self] in
             try await readDocument(mode.rawValue, hides: hides, run, $0, $1)
         }.text()
@@ -428,6 +477,10 @@ final class BrowserCommands: BrowserCommandHandler {
         text = nil
         try checkPage(run)
         if let find = args.find, !find.isEmpty { read = Self.matches(find, in: read, blocks: mode == .text) }
+        if try await BrowserPageReader(run: run).hasHiddenFrame() { read += "\n\n[a frame of another site is hidden on this page]" }
+        // The look may have waited: the text is of the page still shown, or of none.
+        await beforeAnswer()
+        try checkPage(run)
         let all = Array(read.unicodeScalars)
         let from = min(args.offset ?? 0, all.count)
         let until = min(from + min(args.maxChars ?? 4000, all.count), all.count)
@@ -510,17 +563,23 @@ final class BrowserCommands: BrowserCommandHandler {
         do {
             return try await perform(args, run)
         } catch let failure as Failure {
-            throw run.instance.withActed(failure)
+            throw run.instance.withActed(Self.unsent(failure, run))
         }
+    }
+
+    /// The time that ran out before any click, key or choice went to the page: the
+    /// command did not run, though the page's answer was not waited for.
+    private static func unsent(_ failure: Failure, _ run: BrowserRun) -> Failure {
+        guard failure.code == .timeout, failure.notRun == nil, run.instance.acted == nil else { return failure }
+        return Failure(.timeout, failure.message, notRun: true)
     }
 
     private func perform(_ args: ActArguments, _ run: BrowserRun) async throws -> Answer {
         try await page(run)
+        try await unhidden(run)
         guard run.instance.webView.window != nil else { throw BrowserInput.noWindow }
         let page = run.boundary.loads.committed
         let settle = BrowserSettle(run, watched: try await BrowserSettle.activity(run, start: true, limit: run.left / 3))
-        run.boundary.agentActs = true
-        defer { run.boundary.agentActs = false }
         let (text, isSelect) = (args.text ?? "", args.action == .select)
         // This call is the choice itself.
         if isSelect { run.instance.acted = .unheard }
@@ -528,29 +587,26 @@ final class BrowserCommands: BrowserCommandHandler {
             isSelect ? "select" : "locate", [("ref", args.ref), ("how", isSelect ? text : args.action.rawValue)], run
         )
         let view = run.instance.webView
-        let scale = view.pageZoom * view.magnification
-        let point = CGPoint(x: (place["x"] as? Double ?? 0) * scale, y: (place["y"] as? Double ?? 0) * scale)
-        guard point.x.isFinite, point.y.isFinite else { throw Self.noPage }
+        var point = try Self.point(place, in: view)
         let isPlain = place["isPlain"] as? Bool ?? false
         var mayMove = false
         switch args.action {
         case .click:
+            point = try await lastAim(args.ref, args.action, run)
             try ready(run, page, isFirst: true)
             try BrowserInput.click(point, in: run.instance)
             run.instance.acted = .unheard
             mayMove = !isPlain
         case .type:
+            point = try await lastAim(args.ref, args.action, run)
             try ready(run, page, isFirst: true)
             try BrowserInput.click(point, in: run.instance)
             run.instance.acted = .unheard
             try await type(text, args.ref, run, page)
             mayMove = text.contains { BrowserInput.key(for: $0).characters == "\r" }
         case .press:
-            try await focus(args.ref, run)
             guard let key = BrowserInput.key(named: text) else { break }
-            try ready(run, page)
-            try BrowserInput.press(key, in: run.instance)
-            run.instance.acted = .unheard
+            try await press(key, args.ref, run, page)
             mayMove = key.characters == "\r" || (key.characters == " " && !isPlain)
         case .select:
             run.instance.acted = .done
@@ -560,7 +616,7 @@ final class BrowserCommands: BrowserCommandHandler {
             run.instance.facts.didAct("\(args.action.rawValue) \(args.ref)", at: point, in: view.bounds.size)
         }
         do {
-            return try await rest(settle, mayMove: mayMove, from: page, at: point, run)
+            return try await rest(settle, mayMove: mayMove, at: point, run)
         } catch let failure as Failure where failure.code == .outsideGrant {
             // The page that is left or blocked looks as if nothing was done.
             throw Failure(.outsideGrant, "\(BrowserActed.done.words); \(failure.message)")
@@ -568,17 +624,14 @@ final class BrowserCommands: BrowserCommandHandler {
     }
 
     /// After the click or the key: what came of it.
-    private func rest(_ settle: BrowserSettle, mayMove: Bool, from page: Int, at point: CGPoint, _ run: BrowserRun) async throws -> Answer {
+    private func rest(_ settle: BrowserSettle, mayMove: Bool, at point: CGPoint, _ run: BrowserRun) async throws -> Answer {
         let changed = try await settle.rest(mayMove: mayMove)
+        await beforeAnswer()
         try checkActed(run)
         if let refused = settle.refusedWindow { throw outside(refused) }
         var fields = address(run)
         fields["changed"] = .bool(changed)
         fields["point"] = .object(["x": .double(point.x.rounded()), "y": .double(point.y.rounded())])
-        // The hosts of the page it was before were named when it was opened.
-        guard run.boundary.loads.committed != page else { return .fields(fields) }
-        fields = await withBlocked(fields, run)
-        try checkActed(run)
         return .fields(fields)
     }
 
@@ -601,9 +654,103 @@ final class BrowserCommands: BrowserCommandHandler {
 
     private static let gone = Failure(.badArgs, "ref gone, read again")
 
-    private func focus(_ ref: String, _ run: BrowserRun) async throws {
-        let state = try await done("focus", [("ref", ref), ("force", true)], run)
+    /// A page of the grant may keep a frame of another site where the agent's script
+    /// cannot see it; then it does nothing there.
+    private static let hidden = Failure(
+        .failed, "this page hides a frame of another site: ask the owner to do this step", notRun: true
+    )
+
+    /// Asked first, and again right before the event: finding the element, scrolling
+    /// to it and focusing it all give the page time to mount such a frame.
+    /// Returns WebKit's frames as they were looked at, where the world cannot see
+    /// closed roots; nil where it can.
+    @discardableResult
+    private func unhidden(_ run: BrowserRun) async throws -> [String]? {
+        guard let look = try await BrowserPageReader(run: run).lookForHiddenFrame() else { return nil }
+        if look.isHidden { throw Self.hidden }
+        return look.frames
+    }
+
+    /// Asked right before the last look at the point or the keyboard: any frame that
+    /// came, went or loaded since the look for a hidden one, where the agent's script
+    /// cannot see it, closes the act. The last look itself stays the last call into
+    /// the page before the event.
+    private func unchanged(_ frames: [String]?, _ run: BrowserRun) async throws {
+        guard let frames else { return }
+        guard try await BrowserPageReader(run: run).frames() == frames else { throw Self.hidden }
+    }
+
+    /// `sent`: a click or a key of this command went to the page already. `force`
+    /// gives the element the keyboard; without it, only asks whether it has it, and
+    /// not a frame the agent's script cannot enter. A text asks that with each `keys`
+    /// call, before each part and while it waits for one to arrive. `action` asks
+    /// first what `locate` and `aimAt` ask of the element. Returns whether the
+    /// keyboard was moved, which runs the page's focus handlers.
+    @discardableResult
+    private func focus(
+        _ ref: String, _ run: BrowserRun, sent: Bool, force: Bool = true, action: ActArguments.Action? = nil
+    ) async throws -> Bool {
+        var args: [(String, Any)] = [("ref", ref), ("force", force)]
+        if let action { args.append(("action", action.rawValue)) }
+        let state = try await done("focus", args, run, sent: sent)
         guard state["focused"] as? Bool == true else { throw Self.keyless }
+        return state["moved"] as? Bool == true
+    }
+
+    /// A lone key. Giving the element the keyboard runs the page's focus handlers: from
+    /// the moment that script goes out the command may have done something, so nothing
+    /// after it says "not run". One that found the keyboard there already moved nothing.
+    private func press(_ key: BrowserInput.Key, _ ref: String, _ run: BrowserRun, _ page: Int) async throws {
+        await beforeFocus()
+        // The time may be up already, and then the script does not go out.
+        try run.check()
+        run.instance.acted = .unheard
+        let moved = try await focus(ref, run, sent: false, action: .press)
+        if !moved { run.instance.acted = nil }
+        do {
+            await beforeAct()
+            let frames = try await unhidden(run)
+            await beforeAim()
+            try await unchanged(frames, run)
+            await beforeLastAim()
+            // The last word before the key: where the keyboard is now.
+            try await focus(ref, run, sent: moved, force: false, action: .press)
+        } catch let failure as Failure where moved && failure.notRun == true {
+            throw Failure(failure.code, failure.message)
+        }
+        try ready(run, page)
+        try BrowserInput.press(key, in: run.instance)
+        run.instance.acted = .unheard
+    }
+
+    /// The last looks before the first click: for a frame hidden meanwhile, then at the
+    /// point. The aim is the last call into the page; only `ready` comes between it and
+    /// the event.
+    private func lastAim(_ ref: String, _ action: ActArguments.Action, _ run: BrowserRun) async throws -> CGPoint {
+        await beforeAct()
+        let frames = try await unhidden(run)
+        await beforeAim()
+        try await unchanged(frames, run)
+        await beforeLastAim()
+        return try await aim(ref, action, run)
+    }
+
+    /// The point to click at, asked once more after everything the act waited for:
+    /// meanwhile the page may have put a frame of another site there, or moved it.
+    private func aim(_ ref: String, _ action: ActArguments.Action, _ run: BrowserRun) async throws -> CGPoint {
+        try Self.point(try await done("aimAt", [("ref", ref), ("how", action.rawValue)], run), in: run.instance.webView)
+    }
+
+    /// A place the page gave, in the view's points.
+    private static func point(_ place: [String: Any], in view: WKWebView) throws -> CGPoint {
+        let scale = view.pageZoom * view.magnification
+        let point = CGPoint(x: (place["x"] as? Double ?? 0) * scale, y: (place["y"] as? Double ?? 0) * scale)
+        guard point.x.isFinite, point.y.isFinite else { throw noPage }
+        return point
+    }
+
+    private static func foreign(sent: Bool) -> Failure {
+        Failure(.failed, "that is a frame of another site", notRun: sent ? nil : true)
     }
 
     private static let keyless = Failure(.failed, "the element does not take the keyboard")
@@ -634,25 +781,12 @@ final class BrowserCommands: BrowserCommandHandler {
         }
     }
 
-    /// The first characters go one by one: a field that hands the keyboard on does it
-    /// there. Then a few at a time, or a long text would not end in time.
-    private static let (single, atOnce) = (32, 16)
-
-    /// The next keys to send before the page is asked. Enter and Tab are the ones that
-    /// move the keyboard or the page, so nothing follows them unseen, and the last key
-    /// goes alone: it may send a form that must be right by then.
-    private static func next(_ keys: [BrowserInput.Key], from start: Int) -> ArraySlice<BrowserInput.Key> {
-        guard start >= single, start < keys.count - 1 else { return keys[start...start] }
-        let part = keys[start..<min(start + atOnce, keys.count - 1)]
-        return part.firstIndex { ["\r", "\t"].contains($0.characters) }.map { part[...$0] } ?? part
-    }
-
     /// A key counts as typed only when the page saw it reach the element; the next
     /// ones are sent after that, while the element has the keyboard and its page stays.
     /// What the element makes of them is the page's matter. The last key may move the
     /// keyboard or the page: that is what a code field or an Enter is for.
     private func type(_ text: String, _ ref: String, _ run: BrowserRun, _ page: Int) async throws {
-        try await focus(ref, run)
+        try await focus(ref, run, sent: true)
         let keys = text.map { BrowserInput.key(for: $0) }
         var typing = Typing(page: page, leaving: run.boundary.loads.leaving, count: keys.count)
         _ = try await done("caretToEnd", [("ref", ref)], run)
@@ -661,17 +795,17 @@ final class BrowserCommands: BrowserCommandHandler {
                 var state: [String: Any]
                 repeat {
                     while run.boundary.mayLeave { try await run.pause(.milliseconds(2)) }
-                    state = try await done("keys", [("ref", ref), ("isNext", true)], run)
+                    state = try await done("keys", [("ref", ref), ("isNext", true)], run, sent: true)
                 } while run.boundary.mayLeave
+                guard state["target"] as? String == "ok" else { throw Self.foreign(sent: true) }
                 guard state["focused"] as? Bool == true, typing.isThere(run) else { throw typing.sent == 0 ? Self.keyless : Self.gone }
-                let part = Self.next(keys, from: typing.sent)
-                for key in part {
-                    try ready(run, page)
-                    try BrowserInput.press(key, in: run.instance)
-                    (typing.sent, typing.isOpen) = (typing.sent + 1, true)
-                    run.instance.acted = typing.acted
-                }
-                try await arrive(part.count, isLast: typing.sent == keys.count, ref, &typing, run)
+                // Focus is checked before every key: the text may be a secret, and a page
+                // may give the keyboard to a frame of another site after any key.
+                try ready(run, page)
+                try BrowserInput.press(keys[typing.sent], in: run.instance)
+                (typing.sent, typing.isOpen) = (typing.sent + 1, true)
+                run.instance.acted = typing.acted
+                try await arrive(1, isLast: typing.sent == keys.count, ref, &typing, run)
             }
         } catch {
             // Anything but a refusal of the command's own is a page that left.
@@ -690,7 +824,7 @@ final class BrowserCommands: BrowserCommandHandler {
     /// element, else throws. A script may overtake a key, so one the page has not seen
     /// is lost only after a second in which it answers and nothing more comes.
     private func arrive(_ count: Int, isLast: Bool, _ ref: String, _ typing: inout Typing, _ run: BrowserRun) async throws {
-        var (last, since) = ([0, 0], ContinuousClock.now)
+        var (last, since) = ([0, 0], keyClock())
         let before = typing.sent - count
         while run.boundary.loads.committed == typing.page {
             guard isLast || typing.isThere(run) else { throw Self.gone }
@@ -705,12 +839,19 @@ final class BrowserCommands: BrowserCommandHandler {
                 guard let taken = answer["taken"] as? Int, let over = answer["over"] as? Int else { throw Self.gone }
                 typing.arrived = before + min(taken, count)
                 run.instance.acted = typing.acted
+                // A last key that was taken may move the keyboard there: only what would follow is refused.
+                // One that cannot be entered but is of the grant by its address counts as away, as before.
+                if answer["target"] as? String == "foreign", !(isLast && taken >= count) { throw Self.foreign(sent: true) }
                 typing.isOpen = taken < count
                 let isRight = taken >= count && (isLast || answer["focused"] as? Bool == true)
-                if isRight, over >= count || !typing.waitsForEnd { return }
+                // The end of a last key that moved the keyboard into a frame the script
+                // cannot enter goes there: the agent's script does not hear it, the
+                // frame's page may (one keyup, no default action).
+                let isEndUnheard = isLast && answer["target"] as? String != "ok"
+                if isRight, over >= count || !typing.waitsForEnd || isEndUnheard { return }
                 if last != [taken, over] {
-                    (last, since) = ([taken, over], .now)
-                } else if since.duration(to: .now) >= .seconds(1) {
+                    (last, since) = ([taken, over], keyClock())
+                } else if since.duration(to: keyClock()) >= .seconds(1) {
                     typing.isOpen = false
                     guard isRight else { throw Self.gone }
                     // It went to a frame of another origin, or the page dropped its listeners.
@@ -720,7 +861,7 @@ final class BrowserCommands: BrowserCommandHandler {
                 }
             } else {
                 // It is busy: the keys wait there too.
-                since = .now
+                since = keyClock()
             }
             try await run.pause(.milliseconds(2))
         }
@@ -729,7 +870,7 @@ final class BrowserCommands: BrowserCommandHandler {
     }
 
     /// A call that may say in one word why it did nothing.
-    private func done(_ name: String, _ args: [(String, Any)], _ run: BrowserRun) async throws -> [String: Any] {
+    private func done(_ name: String, _ args: [(String, Any)], _ run: BrowserRun, sent: Bool = false) async throws -> [String: Any] {
         // Refs are for the page they were read on.
         guard run.instance.refs.page == run.boundary.loads.committed else { throw Self.gone }
         guard let state = try await call(name, args, run) else { throw Self.noPage }
@@ -739,6 +880,8 @@ final class BrowserCommands: BrowserCommandHandler {
         case "disabled": throw Failure(.failed, "the element is disabled")
         case "hidden": throw Failure(.failed, "the element is not visible; read again")
         case "covered": throw Failure(.failed, "something on the page lies over the element; read again")
+        // A refusal after the keyboard was moved: the page's focus handlers ran.
+        case "foreign": throw Self.foreign(sent: sent || state["moved"] as? Bool == true)
         case "textless": throw Failure(.badArgs, "the element takes no text")
         case "select": throw Failure(.badArgs, "use the action select with the option's text")
         case "picker": throw Failure(.badArgs, "a color field opens a window of the Mac; use eval")
@@ -754,19 +897,66 @@ final class BrowserCommands: BrowserCommandHandler {
 
     /// The value of an expression, or of what a function body returns. It comes
     /// back as JSON made in the page, where a value that has none throws.
-    private func eval(_ js: String, _ run: BrowserRun) async throws -> Answer {
+    /// Asks the owner about the script of `req` (spec §6) and returns the question
+    /// once the answer is Run once. What needs no question is refused at once: a page
+    /// that is not the agent's, the owner's wheel, a script too long to read, another
+    /// question that is open.
+    private func ask(_ req: BrowserWire.Request, on instance: BrowserInstance, grantID: Int64) async throws -> BrowserQuestion {
+        let args: EvalArguments = try arguments(req, "eval takes js")
+        guard let boundary = instance.boundary as? BrowserBoundary else { throw Failure(.failed, "the browser has no boundary") }
+        try checkPage(BrowserRun(instance, boundary, until: .now + budget(req.cmd), duringSignin: .never))
+        guard instance.wheel.isFree else { throw Self.wheelRefusal(instance) }
+        guard args.js.unicodeScalars.count <= BrowserQuestion.scriptLimit else {
+            throw Failure(.badArgs, "the script is too long for the owner to read; the limit is 10,000 characters")
+        }
+        guard instance.question == nil else { throw Failure(.failed, "another script is waiting for the owner") }
+        let question = instance.ask(args.js, host: boundary.shown?.host(percentEncoded: true) ?? "", grantID: grantID)
+        asked(question)
+        switch await question.answer() {
+        case .runOnce: return question
+        case .doNotRun: throw Failure(.failed, "the owner did not allow this script")
+        case let .withdrawn(why): throw instance.closed ?? why
+        }
+    }
+
+    /// The script runs only on the host it was asked about, and only while the agent
+    /// has the wheel: checked right before each send, after the last wait. The grant
+    /// is checked with every command's.
+    private func checkApproved(_ question: BrowserQuestion, _ run: BrowserRun) throws {
+        guard run.boundary.shown?.host(percentEncoded: true)?.lowercased() == question.host.lowercased() else {
+            throw BrowserInstance.pageChanged
+        }
+        guard run.instance.wheel.holder == .agent else {
+            throw Failure(.ownerWheel, "the owner is using the browser, try again later", notRun: true)
+        }
+    }
+
+    private func eval(_ js: String, _ run: BrowserRun, _ script: ScriptStart) async throws -> Answer {
         try await page(run)
+        await beforeScript()
+        try script.approved(run)
         // What it leaves behind in the document may move the page later.
-        run.beginScript()
+        let ranBefore = run.boundary.scriptRan
+        // Marked as it goes out, after the run's last check: a time up before then sent nothing.
+        let begin = {
+            script.hasBegun = true
+            run.beginScript()
+        }
         let trimmed = js.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ";")))
         let value: Any?
         do {
-            value = try await run.script(Self.evalBody("(\n\(trimmed)\n)"))
+            value = try await run.script(Self.evalBody("(\n\(trimmed)\n)"), sending: begin)
         } catch let error as WKError where Self.message(error)?.hasPrefix("SyntaxError") ?? false {
             // Every error of the script itself is caught inside, so it did not parse,
             // and nothing of it ran. WebKit has other exceptions, after which it did.
+            // Its mark goes; the body is marked only once it is sent. The page may have
+            // changed since, so the owner's Run once is checked again.
+            run.scriptDidNotRun(ranBefore: ranBefore)
+            script.hasBegun = false
+            await beforeScript()
+            try script.approved(run)
             do {
-                value = try await run.script(Self.evalBody("{\n\(js)\n}"))
+                value = try await run.script(Self.evalBody("{\n\(js)\n}"), sending: begin)
             } catch let error as WKError where error.code == .javaScriptExceptionOccurred {
                 throw Failure(.failed, String((Self.message(error) ?? "the script does not parse").prefix(2000)))
             }
@@ -808,30 +998,108 @@ final class BrowserCommands: BrowserCommandHandler {
 
     // MARK: - screenshot
 
+    static let changedWhileTaken = Failure(.failed, "the page changed while the picture was taken: take it again")
+
+    /// Every frame the main document's script cannot enter is hidden while the picture
+    /// is taken, and grey in it, granted frames of another origin included. Their
+    /// rectangles are read before and after the picture; when they differ, a frame
+    /// showed meanwhile, or one is hidden where the world of the scripts cannot see,
+    /// no picture goes out. The frames get their own style back on every way out, a
+    /// stopped browser's page aside, which is gone. Nothing is written before all of
+    /// that has passed, so a call that fails leaves no file.
     private func screenshot(_ run: BrowserRun, _ grant: LiveGrant) async throws -> Answer {
         try await page(run)
         let page = run.boundary.loads.committed
         let view = run.instance.webView
-        let image: NSImage
-        do {
-            guard let taken: NSImage = try await run.wait(nil, { done in
-                view.takeSnapshot(with: nil) { image, error in
-                    done(image.map { .success($0) } ?? .failure(error ?? Failure(.failed, "the page gave no picture")))
-                }
-            }) else { throw Failure(.failed, "the page gave no picture") }
-            image = taken
-        } catch {
-            if !(error is Failure) { try await run.pause(.milliseconds(200)) }
-            throw error
-        }
+        let reader = BrowserPageReader(run: run)
+        if try await reader.hasHiddenFrame() { throw Self.hidden }
+        let viewport = view.bounds.size
+        let (before, image, after) = try await pictureWithFramesHidden(run)
+        if try await reader.hasHiddenFrame() { throw Self.hidden }
         try checkPage(run)
         guard run.boundary.loads.committed == page else { throw Failure(.failed, "the page changed meanwhile; take the screenshot again") }
-        guard let picture = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+        guard before == after, view.bounds.size == viewport else { throw Self.changedWhileTaken }
+        guard let painted = paint(image, after, viewport),
+              let picture = painted.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             throw Failure(.failed, "the page gave no picture")
         }
         guard let png = await Task.detached(operation: {
             NSBitmapImageRep(cgImage: picture).representation(using: .png, properties: [:])
         }).value else { throw Failure(.failed, "the picture could not be written as PNG") }
         return .fields(["path": .string(try await write(png, "shot", "png", grant, run))])
+    }
+
+    /// The first read of the frames, the picture with them hidden, the second read.
+    /// The frames are shown again before it returns or throws.
+    private func pictureWithFramesHidden(_ run: BrowserRun) async throws -> ([CGRect], NSImage, [CGRect]) {
+        var isShown = true
+        do {
+            let before = try await closedFrames(run, else: Self.noPage)
+            isShown = false
+            let isHidden = try await run.script("if (globalThis.__wt?.ready !== true) return null; return __wt.hideShut(0)") as? Bool == true
+            await beforeShot()
+            let image = try await snapshot(run)
+            let after = try await closedFrames(run, else: Self.changedWhileTaken)
+            let isHeld = try await showFrames(run)
+            isShown = true
+            guard isHidden, isHeld else { throw Self.changedWhileTaken }
+            return (before, image, after)
+        } catch {
+            if !isShown { await showFramesAfterAFailure(run) }
+            throw error
+        }
+    }
+
+    /// The frames' style back after a failure, with time of its own: the command's may
+    /// be over. A stopped browser's page is gone, and the frames with it.
+    private func showFramesAfterAFailure(_ run: BrowserRun) async {
+        guard run.instance.closed == nil else { return }
+        let own = BrowserRun(run.instance, run.boundary, until: run.now() + Self.showBudget, now: run.now, sleep: run.sleep)
+        do {
+            _ = try await showFrames(own)
+        } catch {
+            BrowserSocketServer.log.error(
+                "agent browser: the frames of a failed screenshot were not shown again: \(error.localizedDescription)"
+            )
+        }
+    }
+
+    static let showBudget: Duration = .seconds(2)
+
+    /// Gives the hidden frames their own style back; false when one showed meanwhile.
+    private func showFrames(_ run: BrowserRun) async throws -> Bool {
+        try await run.script("if (globalThis.__wt?.ready !== true) return null; return __wt.showShut()") as? Bool == true
+    }
+
+    private func snapshot(_ run: BrowserRun) async throws -> NSImage {
+        let view = run.instance.webView
+        do {
+            guard let taken: NSImage = try await run.wait(nil, { done in
+                view.takeSnapshot(with: nil) { image, error in
+                    done(image.map { .success($0) } ?? .failure(error ?? Failure(.failed, "the page gave no picture")))
+                }
+            }) else { throw Failure(.failed, "the page gave no picture") }
+            return taken
+        } catch {
+            if !(error is Failure) { try await run.pause(.milliseconds(200)) }
+            throw error
+        }
+    }
+
+    /// The frames of `__wt.closedFrames()`, in the view's points. A page that gives no
+    /// answer, or one that is no list of rectangles, gets no picture: `failure` says why.
+    private func closedFrames(_ run: BrowserRun, else failure: Failure) async throws -> [CGRect] {
+        let found = frameReply(try await run.script("if (globalThis.__wt?.ready !== true) return null; return __wt.closedFrames()"))
+        guard let list = found as? [Any] else { throw failure }
+        let view = run.instance.webView
+        let scale = view.pageZoom * view.magnification
+        return try list.map { item in
+            guard let rect = item as? [Any], rect.count == 4 else { throw failure }
+            let values = try rect.map { value in
+                guard let number = value as? NSNumber, number.doubleValue.isFinite else { throw failure }
+                return CGFloat(number.doubleValue) * scale
+            }
+            return CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
+        }
     }
 }

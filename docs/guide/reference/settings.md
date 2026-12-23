@@ -14,6 +14,7 @@ since: 0.24.0
 -->
 
 - **Assistant language** — the language of Catch Up, briefings, tracks and digests. A new install starts from your Mac's first preferred language, else English. In chat the assistant answers in the language you write; the connect assistant starts in this one. See [AI providers and cost](../concepts/ai-providers-and-cost.md).
+- **Automation leader key** (in **Automations**) — opens the automation launcher from any app, **⌥Space** by default; **Record** sets another, **Turn off** disables it. See [Automations: start form and key launcher](../features/automations-start-form.md#the-leader-key-and-key-sequences).
 
 ## Connections
 
@@ -29,33 +30,21 @@ This tab only has **Open Connections**: your accounts live in the **Connections*
 - **Quick Connections** — outside tool servers the assistant may read from; write tools never reach the chat. See [Quick Connections](../features/quick-connections.md).
 
 ## Features
-<!-- learn
-id: settings-pause-notifications
-title: Pause every notification
-text: Turn on **Pause notifications** in **Settings → Features** to silence every notice until you turn it off.
-area: setup
-level: next
-kind: tip
-since: 0.24.0
--->
+<!-- learn: none -->
 
-- The list turns each feature on or off, asking first if others depend on the one turned off. **Keep ML engines in memory** keeps the speech models loaded. **Save** restarts the background sync once. See [Features on and off](../concepts/features-on-and-off.md).
+- The list turns each feature on or off, asking first if others depend on the one turned off. **Save** restarts the background sync once. See [Features on and off](../concepts/features-on-and-off.md).
 - **Briefing, Day Plan, Tracks, Ideas and Reaction commands** have no switch here: "These now live in Automations → Built in", and **Open Automations** leads there. See [Built-in automations](../features/automations-built-in.md).
 - Tuning sections appear only while their feature is on:
   - **Digest**: **Min Messages**.
-- Notifications:
-  - One **Notifications** section holds every switch: **Pause notifications**, **Decision notifications**, **Briefing notifications**, **Workbench notifications**, **Claude plan limits**, **Notify about unknown voices** and **Meeting reminders** with **Remind before meeting** (0–60 minutes; 0 is **Off**).
-  - **Pause notifications** (off by default) silences every notice, including the "still recording" alert, which no other switch affects. When you turn it off, new decisions and briefings, plan-limit warnings and reminders for meetings still ahead are sent; an update is announced on a later check; the rest are dropped.
-  - **Send Test Notification** works even while paused.
-  - Alerts on your iPhone are set on the phone, under **Apps → Settings → Notifications** → **When work stops**. See [Watchtower on iPhone](../features/iphone.md).
+- **Notifications** — one row, "Notifications moved to the sidebar", with **Open**: every notification setting is now in **Notifications** in the sidebar (TOOLS). See [Notifications](../features/notifications.md).
 
 ## Meetings
 
-- Four groups: **Engine** (engine, model, **Dictation model**, language set), **Recording** (**Auto-record on join**, **Live transcription**, **Preload model before meetings**, **Mic auto-gain (experimental)**), **Speakers** (**Speaker roles**, **Voice recognition**) and **Advanced**. See [Meeting recording](../features/meeting-recording.md) and [Voice dictation](../features/voice-dictation.md).
+- Four groups: **Engine** (engine, model, language set), **Recording** (**Auto-record on join**, **Live transcription**, **Preload model before meetings**, **Mic auto-gain (experimental)**), **Speakers** (**Speaker roles**, **Voice recognition**) and **Advanced**. See [Meeting recording](../features/meeting-recording.md).
 
 ## System
 
-- **Database** — how the database is stored: **Encrypted · the key stays on this Mac**, **Encrypted with a development key (not bound to this Mac). Migration Assistant carries it as it is.** or **Not encrypted yet. Migration Assistant carries it as it is.** With a key bound to this Mac a second line gives the recovery phrase's state: **Recovery phrase: not set up**, **Recovery phrase: set up on <date>**, **Recovery phrase: damaged — make a new one**, **Recovery phrase: belongs to another database — make a new one** or **Recovery phrase: couldn't read the recovery file**; after an unlock a third reads **Restored on this Mac on <date>**. When the key does not load, one more line says why, in the words of the screen Watchtower shows at launch (for example **Watchtower couldn't read its database key.**). **Prepare to move to a new Mac…** makes a recovery phrase, or replaces the current one, and shows it once; **Forget Recovery Phrase…** (only while a recovery file exists) deletes the file, and copies of the folder made earlier still open with the old phrase. Both buttons show only for a key bound to this Mac; if Watchtower can't run the command behind them, the sheet or the error says **Watchtower couldn't run its watchtower command: <reason>.** See [Move Watchtower to a new Mac](../concepts/privacy.md#move-watchtower-to-a-new-mac).
+- **Database** — how the database is stored: **Encrypted · the key stays on this Mac**, **Encrypted with a development key (not bound to this Mac). Migration Assistant carries it as it is.** or **Not encrypted yet. Migration Assistant carries it as it is.** With a key bound to this Mac a second line gives the recovery phrase's state: **Recovery phrase: not set up**, **Recovery phrase: set up on <date>**, **Recovery phrase: damaged — make a new one**, **Recovery phrase: belongs to another database — make a new one** or **Recovery phrase: couldn't read the recovery file**; after an unlock a third reads **Restored on this Mac on <date>**. When the key does not load, one more line says why, in the words of the screen Watchtower shows at launch (for example **Watchtower couldn't read its database key.**). **Prepare to move to a new Mac…** makes a recovery phrase, or replaces the current one, and shows it once; **Save Recovery File…** (only while the recovery file matches this database) saves the file the new Mac needs together with the phrase; **Forget Recovery Phrase…** (only while a recovery file exists) deletes the file, and copies of the folder made earlier still open with the old phrase. These buttons show only for a key bound to this Mac; if Watchtower can't run the command behind them, the sheet or the error says **Watchtower couldn't run its watchtower command: <reason>.** See [Move Watchtower to a new Mac](../concepts/privacy.md#move-watchtower-to-a-new-mac).
 - **AI** — **Preferred provider** (Claude, Codex, Ollama / Local), independent **Light model**, **Strong model** and CLI paths for preferred and reserve (empty = provider defaults or auto-detection), **Use reserve when limits are reached** (off initially), **Workers** (parallel AI calls, default 5), **Check connection**, explicit paid **Test connection**, and **Saved provider limits**. See [AI providers and cost](../concepts/ai-providers-and-cost.md).
 - **Background AI** (in **AI**, under the provider) — **Run AI in the background**: whether digests, briefings, tracks, people cards, memory and your AI automations may run on their own, on a timer, after a sync or on an event. Turning it on opens the consent screen, which shows what runs and on whose plan; turning it off pauses at once, and a model call already running finishes. Paused, sources keep syncing and everything you start yourself still runs. Your organization can turn it on for you (**Allowed by your organization.**) or off with the switch locked (**Your organization turned background AI off.**). If Watchtower updated from a version without this switch, it asks once in a sheet that only **Allow background AI** or **Not now** closes; until you answer, background AI is paused. See [Turning features on and off](../concepts/features-on-and-off.md#paused-is-not-off-background-ai).
 - **Workbench** — **Default Agent** (Claude Code or Codex) for new sessions and the **Work on It** button (the menu offers **Work on It with …** the other agent). Your standing directions moved to **Profile → Instructions**; this tab keeps a pointer. See [Your instructions](../features/workbench/instructions.md).

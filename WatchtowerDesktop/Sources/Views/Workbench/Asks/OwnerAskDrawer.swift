@@ -393,7 +393,7 @@ struct OwnerAskDrawer: View {
     /// does, with no field focused.
     private var questionDraft: ChatQuestionDraft {
         Self.questionDraft(
-            picks: picksBinding, editable: editable,
+            askID: ask.id, picks: picksBinding, editable: editable,
             onKey: SpecReviewPresentation.fieldAnswersAsk(screenUp: showsSpecReview) ? pressAnswerKey : nil,
             fieldFocus: fieldFocus, stop: keys.shownStop, onLeaveField: leaveField,
             explain: explainItem.map { open in (ask, open) }
@@ -406,6 +406,7 @@ struct OwnerAskDrawer: View {
     /// (board #412). With `explain` each question of `ask` ends with its **Not clear?**, inside the block the cursor
     /// outlines (spec 2026-11-27 D2).
     static func questionDraft(
+        askID: Int64? = nil,
         picks: Binding<[String: ChatQuestionAnswer.Entry]>,
         editable: Bool,
         onKey: ((Bool) -> Void)?,
@@ -419,7 +420,7 @@ struct OwnerAskDrawer: View {
             editable: editable,
             otherField: { question, text in
                 AnyView(CommentTextEditor(
-                    text: text, placeholder: QuestionPartView.otherPlaceholder,
+                    text: text, draftKey: "\(askID ?? 0)/\(question.id)", placeholder: QuestionPartView.otherPlaceholder,
                     minHeight: CommentTextEditor.formMinHeight, maxHeight: CommentTextEditor.formMaxHeight,
                     onSubmit: onKey.map { onKey in { onKey(false) } },
                     onShiftSubmit: onKey.map { onKey in { onKey(true) } },
@@ -542,6 +543,7 @@ struct OwnerAskDrawer: View {
     /// #90): the answer button the key names, pressed as a click would —
     /// nothing while it is off.
     private func pressAnswerKey(_ shift: Bool) {
+        ComposedText.commit()
         if showsSpecReview {
             shownSpecReview?.pressKey(shift: shift)
             return
@@ -588,6 +590,7 @@ struct OwnerAskDrawer: View {
         case .review: EmptyView() // `reviewLayout`
         case .check:
             OwnerAskChecklistBody(
+                askID: ask.id,
                 items: ask.payload.checklist,
                 marks: marks,
                 notes: checkNotes,
@@ -618,6 +621,7 @@ struct OwnerAskDrawer: View {
         if editable {
             CommentTextEditor(
                 text: Binding(get: { asks.drafts.askDraft(for: ask.id).note }, set: { text in asks.editDraft(ask.id) { $0.note = text } }),
+                draftKey: ask.id,
                 placeholder: "Note for the agent (optional)",
                 minHeight: CommentTextEditor.formMinHeight,
                 maxHeight: CommentTextEditor.formMaxHeight,

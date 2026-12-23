@@ -10,6 +10,9 @@ struct ArtifactPanelView: View {
     /// No answer is streaming (the chat refuses a second turn anyway).
     let canSendComments: Bool
     var expand: ChatInspectorExpandButton?
+    /// "All 4": back to the list of the chat's artifacts.
+    var back = ArtifactListPresentation.backTitle(nil)
+    var onBack: (() -> Void)?
     /// "Send N comments" — the chat sends them as the owner's message.
     let onSendComments: () -> Void
     var onClose: () -> Void
@@ -81,50 +84,7 @@ struct ArtifactPanelView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
-            Image(systemName: ArtifactViewer.icon(for: model.displayed?.kind ?? "document"))
-            Text(model.displayed?.title ?? model.key)
-                .font(.headline)
-                .lineLimit(1)
-            if let label = model.versionLabel {
-                Text(label)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .accessibilityIdentifier("chat.artifactPanel.version")
-            }
-            if model.selectedArtifact?.edited == true && model.liveDraft == nil {
-                Text("edited").font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-            if model.canComment && !isHTML {
-                Toggle(isOn: $showComments) {
-                    Label(commentsLabel, systemImage: "sidebar.right")
-                }
-                .toggleStyle(.button)
-                .buttonStyle(.borderless)
-                .disabled(model.comments.comments.isEmpty)
-                .help(commentsHelp)
-                .accessibilityLabel("Comments")
-            }
-            if model.versions.count > 1 {
-                Picker("Version", selection: $model.selectedVersion) {
-                    Text("Latest").tag(Int?.none)
-                    ForEach(model.versions) { version in
-                        Text("v\(version.version)").tag(Optional(version.version))
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 100)
-            }
-            if let expand { expand }
-            Button(action: onClose) { Image(systemName: "xmark") }
-                .buttonStyle(.borderless)
-                .help("Close (Esc)")
-                .accessibilityLabel("Close")
-        }
-        .padding(10)
+        ArtifactPanelHeader(model: model, expand: expand, back: back, onBack: onBack, showComments: $showComments, onClose: onClose)
     }
 
     /// Over a stored version: the next one is being written (spinner, size, why it stopped growing), then how the
@@ -135,6 +95,16 @@ struct ArtifactPanelView: View {
             Label(saved, systemImage: "info.circle")
                 .modifier(PanelBannerStyle())
                 .accessibilityIdentifier("chat.artifactPanel.savedElsewhere")
+        }
+        if let ready = model.readyVersion {
+            HStack(spacing: Spacing.compact) {
+                Text("v\(ready) is ready").monospacedDigit()
+                Button("Show") { model.showReadyVersion() }
+                    .buttonStyle(.kitQuiet)
+                    .controlSize(.small)
+            }
+            .modifier(PanelBannerStyle())
+            .accessibilityIdentifier("chat.artifactPanel.ready")
         }
         if let writing = model.writing, writing.previousVersion != nil {
             VStack(alignment: .leading, spacing: Spacing.tight) {
@@ -195,29 +165,14 @@ struct ArtifactPanelView: View {
     /// The panel has only a first version being written: no stored version to act on yet.
     private var isPlaceholder: Bool { model.writing.map { $0.previousVersion == nil } ?? false }
 
-    /// An html artifact renders as a page: no passage comments on it.
-    private var isHTML: Bool { model.displayed?.kind == "html" }
-
-    /// The threads the list shows outside its Outdated/Resolved groups.
-    private var commentCount: Int {
-        model.comments.unsent.count + model.comments.sent.count
-    }
-
-    private var commentsLabel: String {
-        commentCount == 0 ? "Comments" : "Comments (\(commentCount))"
-    }
-
-    private var commentsHelp: String {
-        if model.comments.comments.isEmpty { return "Select a passage to comment on it" }
-        return showComments ? "Hide the comments" : "Show the comments"
-    }
-
     @ViewBuilder
     private var content: some View {
         if model.showsEditor {
             TextEditor(text: $model.editText)
                 .font(.system(.body, design: .monospaced))
                 .padding(6)
+        } else if model.isShowingChanges {
+            ArtifactDiffView(changes: model.changes)
         } else if let writing = model.writing, writing.previousVersion == nil, let draft = model.displayed {
             writingPlaceholder(writing, draft: draft)
         } else if let draft = model.displayed, draft.kind == "html", draft.isComplete {
@@ -245,103 +200,17 @@ struct ArtifactPanelView: View {
         }
     }
 
-    private var toolbar: some View {
-        HStack(spacing: 8) {
-            if model.isEditing {
+    @ViewBuilder private var toolbar: some View {
+        if model.isEditing {
+            HStack(spacing: Spacing.regular) {
                 ArtifactEditActions(model: model)
-            } else if !isPlaceholder, let draft = model.displayed {
-                Button("Edit") { model.beginEdit() }.disabled(model.liveDraft != nil)
-                Button("Copy") { run(.copy(draft.content)) }
-                Button("Export…") {
-                    ArtifactExporter.export(draft, onError: noticeForShown())
-                }
-                if ArtifactPrint.offersWord(draft) {
-                    Button("Export as Word…") { ArtifactExporter.exportWord(draft, onError: noticeForShown()) }
-                        .disabled(!ArtifactPrint.canExportWord(draft))
-                }
-                if ArtifactPrint.offersPrint(draft) {
-                    // ⌘P while the panel shows a printable artifact; the
-                    // print panel's PDF menu saves it as a PDF.
-                    Button("Print…") {
-                        ArtifactPrinter.print(draft, window: NSApp.keyWindow ?? NSApp.mainWindow, onError: noticeForShown())
-                    }
-                    .keyboardShortcut("p", modifiers: .command)
-                    .disabled(!ArtifactPrint.canPrint(draft))
-                    .help("Print, or save as a PDF from the print panel")
-                }
-                ForEach(ArtifactActions.kindActions(for: draft, gmailConnected: gmailConnected, slackLinks: slackLinks), id: \.title) { item in
-                    Button { run(item.action) } label: { Label(item.title, systemImage: item.systemImage) }
-                }
-                .disabled(!draft.isComplete)
-                if let state = model.knowledgeState {
-                    let blocked = model.knowledgeKeepBlocked
-                    knowledgeControl(state, blocked: blocked != nil)
-                        .disabled(!draft.isComplete || (state == .add && blocked != nil))
-                        .help(blocked ?? knowledgeHelp(state))
-                }
-                if draft.kind == "html" {
-                    htmlActions(draft)
-                }
-            } else if let state = model.knowledgeState {
-                // Nothing of this answer to show; a pin made on another one can still go.
-                knowledgeControl(state, blocked: false).help(knowledgeHelp(state))
+                Spacer()
             }
-            Spacer()
+            .padding(Spacing.cozy)
+        } else if !isPlaceholder {
+            ArtifactPanelFooter(model: model, gmailConnected: gmailConnected, slackLinks: slackLinks, run: run,
+                                laterNotice: noticeForShown) { htmlReload += 1 }
         }
-        .padding(10)
-    }
-
-    /// The knowledge control. `blocked` (LIVE-01): Add is disabled by the
-    /// caller; Update offers only Remove, so an earlier pin can still go.
-    @ViewBuilder
-    private func knowledgeControl(_ state: ArtifactKnowledgeState, blocked: Bool) -> some View {
-        if state == .update, blocked {
-            let remove = ArtifactKnowledgeState.remove
-            Button { Task { await model.removeKnowledge() } } label: {
-                Label(remove.title, systemImage: remove.systemImage)
-            }
-        } else if state == .update {
-            Menu {
-                Button(ArtifactKnowledgeState.remove.title, systemImage: ArtifactKnowledgeState.remove.systemImage) {
-                    Task { await model.removeKnowledge() }
-                }
-            } label: {
-                Label(state.title, systemImage: state.systemImage)
-            } primaryAction: {
-                Task { await model.toggleKnowledge() }
-            }
-        } else {
-            Button { Task { await model.toggleKnowledge() } } label: {
-                Label(state.title, systemImage: state.systemImage)
-            }
-        }
-    }
-
-    private func knowledgeHelp(_ state: ArtifactKnowledgeState) -> String {
-        switch state {
-        case .add: return "Make this version searchable in Knowledge"
-        case .update:
-            guard let kept = model.keptElsewhere else { return "Replace the kept version with the one shown" }
-            return "Replace v\(kept), kept from another answer, with the version shown"
-        case .remove: return "Stop keeping this artifact in Knowledge"
-        }
-    }
-
-    /// View-only: Reload and a big window (Present = full screen at once).
-    /// The page never goes to a browser or any networked app (CHAT-05).
-    private func htmlActions(_ draft: ArtifactDraft) -> some View {
-        Group {
-            Button { htmlReload += 1 } label: { Label("Reload", systemImage: "arrow.clockwise") }
-                .help("Load the page again")
-            Button {
-                HTMLPreviewWindow.show(.page(draft.content), title: draft.title, fullScreen: false)
-            } label: { Label("Open in Window", systemImage: "macwindow") }
-            Button {
-                HTMLPreviewWindow.show(.page(draft.content), title: draft.title, fullScreen: true)
-            } label: { Label("Present", systemImage: "play.rectangle") }
-                .help("Full screen; the arrow keys page through a deck, Esc leaves")
-        }
-        .disabled(!draft.isComplete)
     }
 
     private func run(_ action: ChatArtifactAction) {
@@ -356,8 +225,8 @@ struct ArtifactPanelView: View {
     }
 }
 
-/// The slim line under the panel's header.
-private struct PanelBannerStyle: ViewModifier {
+/// The slim line under the panel's header, and over the list of artifacts.
+struct PanelBannerStyle: ViewModifier {
     func body(content: Content) -> some View {
         VStack(spacing: 0) {
             content

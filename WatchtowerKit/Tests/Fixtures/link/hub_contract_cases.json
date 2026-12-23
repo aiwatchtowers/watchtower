@@ -758,6 +758,56 @@
         "record_name": "a-BBBBBBBB-0000-4000-8000-000000000002-10",
         "status": "pending"
       }
+    },
+    {
+      "name": "automation_run_with_input",
+      "json": {
+        "id": "A13",
+        "kind": "automation_run",
+        "entity_id": "3",
+        "params": {
+          "workbench_id": 7,
+          "confirmed": true,
+          "input": {
+            "project": "OPS",
+            "days_back": 7,
+            "ratio": 7.5,
+            "dry": true,
+            "note": "line one\nline two"
+          }
+        },
+        "created_at": 1730000000,
+        "status": "pending",
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "action_seq": 13
+      },
+      "expect": {
+        "id": "A13",
+        "kind": "automation_run",
+        "entity_id": "3",
+        "params": {
+          "workbench_id": 7,
+          "confirmed": true,
+          "input": {
+            "project": "OPS",
+            "days_back": 7,
+            "ratio": 7.5,
+            "dry": true,
+            "note": "line one\nline two"
+          }
+        },
+        "created_at": 1730000000,
+        "status": "pending",
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "action_seq": 13
+      },
+      "kit": {
+        "action_seq": 13,
+        "record_name": "a-BBBBBBBB-0000-4000-8000-000000000002-13",
+        "status": "pending"
+      }
     }
   ],
   "control": [
@@ -2499,6 +2549,12 @@
         "inbox_folder",
         "orchestrator_feed",
         "orchestrator_setup"
+      ]
+    },
+    {
+      "action_kind": "notifications_act",
+      "slice_kinds": [
+        "notification_settings"
       ]
     },
     {

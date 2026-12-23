@@ -1146,6 +1146,12 @@ public final class ReplicaStore: Sendable {
         return seqs
     }
 
+    /// The seq of the envelope stored under one PLAIN record name, from an ALREADY-OPEN database; nil when the record is
+    /// absent. One row, where `recordSeqs(of:from:)` reads a whole kind.
+    public func seq(forRecordName recordName: String, from db: Database) throws -> Int64? {
+        try Int64.fetchOne(db, sql: "SELECT seq FROM slice_records WHERE plain_name = ?", arguments: [recordName])
+    }
+
     /// Undecodable-heartbeat warnings emitted so far (for tests).
     func undecodableHeartbeatLogCount() -> Int {
         undecodableHeartbeatLogs.withLock { $0 }

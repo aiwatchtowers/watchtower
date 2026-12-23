@@ -1,7 +1,7 @@
 import XCTest
 
-/// Every Mac surface that draws ChatUI's composer gives it the Mac's look and dictation (`.macComposerStyle()`):
-/// without it the field silently draws the phone's look and has no mic (#1822 T13 review m8).
+/// Every Mac surface that draws ChatUI's composer gives it the Mac's look (`.macComposerStyle()`):
+/// without it the field silently draws the phone's look (#1822 T13 review m8).
 final class MacComposerStyleScanTests: XCTestCase {
     func testEveryMacComposerCarriesTheMacStyle() throws {
         let sources = URL(fileURLWithPath: #filePath)

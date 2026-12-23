@@ -56,6 +56,7 @@ import (
 	"watchtower/internal/llmusage"
 	"watchtower/internal/logredact"
 	"watchtower/internal/media"
+	"watchtower/internal/notify"
 	"watchtower/internal/oauthclient"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/platform"
@@ -1392,15 +1393,21 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	bg := &towerBackground{}
 	defer bg.wait()
 	act := towerActDeps(cfg, database, d.WakeAutomations, bg.run, d.AutomationsWriter())
+	// The phone side of the notification settings: the hub sets both while
+	// it runs (the linked phones, the MobileSync scope); until then they
+	// read 0 and false.
+	phones := notifyPhones{Counter: &notify.PhoneCounter{}, Scope: &notify.PhoneScope{}}
 	tw := newDaemonTower(ws, database, reads, noSync, commands.Deps{
-		DisabledFeatures: towerDisabledFeatures(cfg, logger),
-		Act:              act,
+		DisabledFeatures:     towerDisabledFeatures(cfg, logger),
+		Act:                  act,
+		LinkedPhones:         phones.Counter.Count,
+		PhoneLimitedToAgents: phones.Scope.LimitedToAgents,
 	}, d.LeaseHolder(), logger)
 	// The chat engine before the Go hub, stopped after it (unified chat §7):
 	// chat.sock is served whatever the hub does. The hub gets the tower too
 	// (the phone Inbox). Stop order: the tower socket, the prune loop, the
 	// hub, the engine, then the background runs and the reads above.
-	return aohRestartExit(ctx, withChatAndHub(ctx, cfg, database, tw, d.LeaseHolder(), logger, func() error {
+	return aohRestartExit(ctx, withChatAndHub(ctx, cfg, database, tw, phones, d.LeaseHolder(), logger, func() error {
 		// The tower request ledger: pruned at start and hourly, hub or no
 		// hub; the loop has returned before the database closes.
 		defer tower.StartPrune(ctx, database, time.Now)()
@@ -1411,21 +1418,29 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	}))
 }
 
+// notifyPhones are the late-bound phone facts the tower's notifications.get
+// reports and the hub sets while it runs: one of each per daemon, shared by
+// pointer.
+type notifyPhones struct {
+	Counter *notify.PhoneCounter
+	Scope   *notify.PhoneScope
+}
+
 // The daemon's chat engine and Go hub starters (test seams).
 var (
 	startChatEngineFn = startChatEngine
 	startGoHubFn      = startGoHub
 )
 
-// withChatAndHub starts the chat engine, then the Go hub with it and the
-// tower tw, runs run, then stops the hub and after it the engine (unified
+// withChatAndHub starts the chat engine, then the Go hub with it, the
+// tower tw and the phone facts it sets (phones), runs run, then stops the hub and after it the engine (unified
 // chat spec §7). writer is the always-on hub's side-effect-free lease
 // probe (Daemon.LeaseHolder; nil: no workspace link), asked inside the
 // chat's knowledge-prefix write.
-func withChatAndHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *tower.Tower, writer func() bool, logger *log.Logger, run func() error) error {
+func withChatAndHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *tower.Tower, phones notifyPhones, writer func() bool, logger *log.Logger, run func() error) error {
 	eng, stopChat := startChatEngineFn(ctx, cfg, writer, logger)
 	defer stopChat()
-	defer startGoHubFn(ctx, cfg, database, tw, eng, logger)()
+	defer startGoHubFn(ctx, cfg, database, tw, phones, eng, logger)()
 	return run()
 }
 
@@ -1686,7 +1701,7 @@ func serveTower(ctx context.Context, ws string, t *tower.Tower, logger *log.Logg
 func towerActDeps(cfg *config.Config, database *db.DB, wake func(), background func(fn func()), writer func() bool) inboxfeed.ActDeps {
 	return inboxfeed.ActDeps{
 		Registry: buildToolRegistry(cfg, database),
-		RunNow: func(_ context.Context, automationID int64) (int64, error) {
+		RunNow: func(_ context.Context, automationID int64, input json.RawMessage) (int64, error) {
 			a, err := database.GetAutomation(automationID)
 			if errors.Is(err, db.ErrAutomationNotFound) {
 				return 0, &inboxfeed.CannotRunError{Reason: "this automation no longer exists"}
@@ -1694,7 +1709,9 @@ func towerActDeps(cfg *config.Config, database *db.DB, wake func(), background f
 			if err != nil {
 				return 0, err
 			}
-			q, err := queueRun(cfg, database, a, "", 0)
+			// A refusal is a *inboxfeed.CannotRunError; inbox.act words a
+			// phone's missing start form values itself (D12).
+			q, err := queueRun(cfg, database, a, "", 0, input)
 			if err != nil {
 				return 0, err
 			}
@@ -1778,8 +1795,10 @@ func phoneWatchmanDeps(cfg *config.Config, database *db.DB, logger *log.Logger) 
 // startGoHub starts the Go hub beside the daemon when hub.Resolve says so
 // and logs whether it did; the returned func stops it and waits. Its cycle
 // tick is the daemon's poll interval; tw is the daemon's tower (the phone
-// Inbox), eng the daemon's chat engine (nil = chat off on the phone).
-func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *tower.Tower, eng *chatengine.Engine, logger *log.Logger) (stop func()) {
+// Inbox), phones the late-bound phone facts tw's notifications.get reports
+// (the hub sets them while it runs), eng the daemon's chat engine (nil =
+// chat off on the phone).
+func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *tower.Tower, phones notifyPhones, eng *chatengine.Engine, logger *log.Logger) (stop func()) {
 	o, err := hub.Resolve(cfg, database, hostProbe())
 	if err != nil {
 		logger.Printf("hub: off (%s)", hub.Refusal(err))
@@ -1788,6 +1807,9 @@ func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *to
 	// The phone Inbox reads and writes through the daemon's tower (the
 	// socket's), as the hub.
 	o.Tower = tw
+	// The linked phones and the MobileSync scope notifications.get reports,
+	// set while this hub runs.
+	o.PhoneCounter, o.PhoneScope = phones.Counter, phones.Scope
 	// The always-on hub's host runner borrows its relay (aoh_runner.go).
 	o.AOHRelay = aohRelay
 	// The session port's seams; the socket stays Resolve's (test mode: the

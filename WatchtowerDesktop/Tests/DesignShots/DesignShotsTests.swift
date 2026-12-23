@@ -57,6 +57,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(DesignShotCatalog.all)
     }
 
+    /// The Quick Capture window alone (#3483).
+    func testQuickCaptureShotsRender() throws {
+        try renderShots(QuickCaptureShotFixtures.shots)
+    }
+
     /// Inbox builder A's shots alone (mockups a-01 … a-11).
     func testInboxBuilderAShotsRender() throws {
         try renderShots(InboxBuilderAShotFixtures.shots)
@@ -113,6 +118,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(DesignShotCatalog.all.filter {
             ["workchat-hold-caption", "settings-notifications-idle-caption"].contains($0.name)
         })
+    }
+
+    /// The Notifications rail item's states (notifications plan Task 11).
+    func testNotificationsShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("notifications-") })
     }
 
     /// Home's shots alone (H2, Inbox redesign Task 15).
@@ -219,6 +229,10 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("chat-markdown-") })
     }
 
+    func testDictationShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("dictation-") })
+    }
+
     func testClosedAsksShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("closed-asks-") })
     }
@@ -231,6 +245,11 @@ final class DesignShotsTests: XCTestCase {
     /// The agent browser's panel, strip and switches (#3215, mockups webkit-agent-browser).
     func testAgentBrowserShotsRender() throws {
         try renderShots(AgentBrowserShotFixtures.shots)
+    }
+
+    /// The right panel of the Chats tab: the list, the empty list, one artifact (chat finish §9).
+    func testChatArtifactsShotsRender() throws {
+        try renderShots(ChatArtifactsShotFixtures.shots)
     }
 
     func testDatabaseKeyShotsRender() throws {
@@ -452,6 +471,16 @@ final class DesignShotsTests: XCTestCase {
         let hints: Set<String> = ["company-overview-empty", "company-overview-empty-narrow", "company-overview-codeOpen",
                                   "company-overview-codeOpen-narrow", "company-overview-codePaste"]
         try renderShots(CompanySetupShotFixtures.shots.filter { hints.contains($0.name) })
+    }
+
+    /// The automation key launcher's shots alone (#2683 T6).
+    func testKeyLauncherShotsRender() throws {
+        try renderShots(KeyLauncherShotFixtures.shots)
+    }
+
+    /// The automation start form panel's states (#2683 T5).
+    func testStartFormShotsRender() throws {
+        try renderShots(StartFormShotFixtures.shots)
     }
 
     /// The session's Watchman view (#2732): chat, Progress, goal reached.
