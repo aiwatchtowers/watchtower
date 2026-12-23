@@ -36,7 +36,8 @@ struct EmbeddedChatView<Accessory: View, Footer: View>: View {
     let engine: EmbeddedChatEngine
     var density: ChatDensity = .regular
     let placeholder: String
-    var dictationTargetID: String?
+    /// The draft's name, under which the composer keeps its chips; nil: this engine.
+    var chipsKey: String?
     /// Hides the composer while the surface offers other input instead
     /// (onboarding's quick replies).
     var showsComposer = true
@@ -60,7 +61,7 @@ struct EmbeddedChatView<Accessory: View, Footer: View>: View {
             footer()
             if showsComposer {
                 EmbeddedChatComposer(engine: engine, placeholder: placeholder,
-                                     dictationTargetID: dictationTargetID, density: density, onEscape: onEscape,
+                                     chipsKey: chipsKey, density: density, onEscape: onEscape,
                                      autoFocus: autoFocus)
             }
         }
@@ -82,10 +83,10 @@ extension EmbeddedChatView where Accessory == EmptyView, Footer == EmptyView {
         engine: EmbeddedChatEngine,
         density: ChatDensity = .regular,
         placeholder: String,
-        dictationTargetID: String? = nil,
+        chipsKey: String? = nil,
         onEscape: (() -> Void)? = nil
     ) {
-        self.init(engine: engine, density: density, placeholder: placeholder, dictationTargetID: dictationTargetID,
+        self.init(engine: engine, density: density, placeholder: placeholder, chipsKey: chipsKey,
                   onEscape: onEscape, accessory: { _ in EmptyView() }, footer: { EmptyView() })
     }
 }
@@ -360,9 +361,7 @@ private struct EmbeddedLiveRow: View {
 struct EmbeddedChatComposer: View {
     @Bindable var engine: EmbeddedChatEngine
     let placeholder: String
-    var dictationTargetID: String?
-    /// Where the field keeps its pasted-text chips across a rebuild (#2833 D8); nil: the dictation target, else
-    /// this engine.
+    /// Where the field keeps its pasted-text chips across a rebuild (#2833 D8); nil: this engine.
     var chipsKey: String?
     var density: ChatDensity = .regular
     var onEscape: (() -> Void)?
@@ -423,7 +422,6 @@ struct EmbeddedChatComposer: View {
                 config: ChatComposerFieldConfig(
                     placeholder: engine.visibleQuotes.isEmpty ? placeholder : ChatComposerModel.quotePlaceholder,
                     maxHeight: density.composerMaxHeight,
-                    dictationTargetID: dictationTargetID,
                     attachUnavailableReason: caps?.attachUnavailableReason,
                     pdfUnavailableReason: caps?.pdfUnavailableReason,
                     // The Watchman chats send a message of files only (#3014 B1); every other surface needs words.
@@ -435,7 +433,7 @@ struct EmbeddedChatComposer: View {
                     // A file attaching or being removed holds Send, as does a surface holding its turns (the
                     // engine refuses both meanwhile).
                     sendBlocked: (tray?.isBusy ?? false) || engine.spec.holdsTurns(),
-                    chipsKey: chipsKey ?? dictationTargetID ?? "embedded.\(ObjectIdentifier(engine))"
+                    chipsKey: chipsKey ?? "embedded.\(ObjectIdentifier(engine))"
                 ),
                 onSend: { engine.sendDraft() },
                 // Nothing stops a turn whose rows or end are being written.

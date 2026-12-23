@@ -969,7 +969,7 @@ struct TargetDetailView: View {
                 isStreaming: false,
                 config: ChatComposerFieldConfig(
                     placeholder: "Ask the assistant about this target…",
-                    dictationTargetID: "chat.target-assistant.\(target.id)"
+                    chipsKey: "chat.target-assistant.\(target.id)"
                 )
             ) { submitAssistantInput() })
             .macComposerStyle()

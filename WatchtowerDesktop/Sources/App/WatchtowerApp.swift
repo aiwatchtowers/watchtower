@@ -322,6 +322,9 @@ struct WatchtowerApp: App {
     /// never mounts one), and a singleton is what makes "the SwiftUI-managed
     /// state" and "the state the delegate initialized" provably identical.
     @State private var appState = AppState.shared
+    /// Here and not in the window: the text of a save that fails after the
+    /// window closed waits in it for the next opening.
+    @State private var quickCapture = QuickCaptureViewModel(mic: AppState.shared.dictationMic.controller)
     /// Read here — not inside `TrayMenuView`, which has its own copy for the
     /// tray button — so the global hotkey's plain C callback (no SwiftUI
     /// environment of its own) has something to call through `AppState`.
@@ -508,7 +511,7 @@ struct WatchtowerApp: App {
         // content tree gets none of `rootContent`'s environment for free, so
         // every auxiliary scene in this file repeats the same two lines.
         Window("Quick Capture", id: QuickCaptureView.sceneID) {
-            QuickCaptureView()
+            QuickCaptureView(viewModel: quickCapture)
                 .environment(appState)
                 .environment(\.dictationCenter, appState.dictationCenter)
         }

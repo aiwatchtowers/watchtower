@@ -417,44 +417,9 @@ extension DesignKitChatStyle {
     }
 }
 
-extension ChatComposerServices {
-    /// The Mac's dictation around a composer field: the highlight of the field being dictated into and the mic
-    /// button, both on the environment's `DictationCenter` (none in tests and previews: the field alone).
-    static let mac = mac(center: nil)
-
-    /// The same with an explicit center (tests: ViewInspector cannot resolve the environment's center there).
-    static func mac(center: DictationCenter?) -> ChatComposerServices {
-        ChatComposerServices { field, text, targetID in
-            AnyView(MacDictatedField(field: field, text: text, targetID: targetID, explicitCenter: center))
-        }
-    }
-}
-
-/// The field with the dictation highlight, then the mic button.
-private struct MacDictatedField: View {
-    let field: AnyView
-    @Binding var text: String
-    let targetID: String
-    let explicitCenter: DictationCenter?
-    @Environment(\.dictationCenter) private var environmentCenter
-
-    private var center: DictationCenter? { explicitCenter ?? environmentCenter }
-
-    var body: some View {
-        HStack(alignment: .bottom, spacing: Spacing.compact) {
-            field.dictationHighlight(targetID: targetID, center: center, cornerRadius: Radius.pill)
-            if let center {
-                DictationButton(text: $text, mode: .chat, targetID: targetID, center: center)
-            }
-        }
-    }
-}
-
 extension View {
-    /// A composer with the Mac's look and dictation, on any surface (the shared field reads both from the
-    /// environment).
+    /// A composer with the Mac's look, on any surface (the shared field reads it from the environment).
     func macComposerStyle() -> some View {
         environment(\.chatUIStyle, DesignKitChatStyle())
-            .environment(\.chatComposerServices, .mac)
     }
 }

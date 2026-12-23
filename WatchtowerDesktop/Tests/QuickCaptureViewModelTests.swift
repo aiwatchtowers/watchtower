@@ -1,444 +1,701 @@
-import XCTest
-import GRDB
+import AppKit
+import SwiftUI
+@testable import WatchtowerDesktop
 import WatchtowerCore
 import WatchtowerInterface
 import WatchtowerTestSupport
-@testable import WatchtowerDesktop
+import XCTest
 
-/// Canned `watchtower dictate clean --mode idea` stdout envelope — the REAL
-/// idea shape (`title`+`body`, `cmd/dictate.go`), for the idea mode quick
-/// capture actually dictates in.
-private let ideaCleanedEnvelope = Data(#"{"mode":"idea","title":"Idea title","body":"cleaned"}"#.utf8)
-
-// MARK: - QuickCaptureViewModel Tests
-//
-// Subclasses `MeetingRecorderTestCase` (not a meeting-recorder test itself)
-// purely for `isolatedDefaults()`/`waitUntil()` — the same reuse
-// `DictationCenterTests` makes, needed here for the M1 regression test below,
-// which drives a real `DictationCenter` against the shared fakes.
+/// Quick Capture's own rules: when macOS dictation starts by itself, what
+/// Esc may do, and how a title is made. The write is `QuickCaptureTowerTests`.
 @MainActor
-final class QuickCaptureViewModelTests: MeetingRecorderTestCase {
-    private var dbManager: DatabaseManager!
-    private var dbPath: String!
+final class QuickCaptureViewModelTests: XCTestCase {
+    private var preference: Int?
+    private var starts = 0
+    private var closes = 0
+    private var turns: [@MainActor () -> Void] = []
+    private var controllers: [DictationMicController] = []
+    private var windows: [NSWindow] = []
+    private var models: [QuickCaptureViewModel] = []
+    /// Whether macOS accepts a start.
+    private var accepts = true
+    private let suite = "quick-capture-tests-\(UUID().uuidString)"
+    private lazy var defaults = UserDefaults(suiteName: suite) ?? .standard
+    private static let noRange = NSRange(location: NSNotFound, length: 0)
 
-    override func setUp() {
-        super.setUp()
-        do {
-            (dbManager, dbPath) = try TestDatabase.createDatabaseManager()
-        } catch {
-            XCTFail("setUp failed: \(error)")
+    override func tearDown() async throws {
+        models = []
+        defaults.removePersistentDomain(forName: suite)
+        controllers.forEach { $0.stop() }
+        controllers = []
+        turns = []
+        for window in windows {
+            window.contentView = nil
+            window.close()
+        }
+        windows = []
+        try await super.tearDown()
+    }
+
+    // MARK: - The start
+
+    func testOneStartPerOpening() {
+        preference = 1
+        let vm = makeModel()
+        vm.opened()
+        XCTAssertEqual(starts, 0, "the editor has no focus yet")
+        vm.editorIsTarget()
+        vm.editorIsTarget()
+        XCTAssertEqual(starts, 1)
+    }
+
+    func testAnotherOpeningStartsAgainAndReadsThePreferenceAgain() {
+        preference = 0
+        let vm = makeModel()
+        vm.opened()
+        vm.editorIsTarget()
+        XCTAssertEqual(starts, 0)
+        vm.closed(vm.opening)
+        preference = 1
+        vm.opened()
+        vm.editorIsTarget()
+        XCTAssertEqual(starts, 1)
+    }
+
+    func testNoStartWhenThePreferenceReadsZeroOrIsMissing() async {
+        for value in [0, nil] {
+            preference = value
+            let vm = makeModel()
+            vm.opened()
+            vm.editorIsTarget()
+            XCTAssertEqual(starts, 0)
+            vm.text = "typed by hand"
+            let tower = FakeScreenTower()
+            tower.next(.ideasCreate, .ok(#"{"id":3}"#))
+            await save(vm, tower)
+            XCTAssertEqual(vm.savedIdeaID, 3)
         }
     }
 
-    override func tearDown() {
-        TestDatabase.cleanup(path: dbPath)
-        super.tearDown()
+    func testAPreferenceThatTurnsOnLaterDoesNotStartInTheSameOpening() {
+        preference = 0
+        let vm = makeModel()
+        vm.opened()
+        vm.editorIsTarget()
+        preference = 1
+        vm.editorIsTarget()
+        XCTAssertEqual(starts, 0)
     }
 
-    // MARK: - save()
-
-    /// The `ideas.create` calls `tower` got, as (kind, title, essence).
-    private func creates(_ tower: FakeScreenTower) -> [[String]] {
-        tower.calls(.ideasCreate).map { call in
-            ["kind", "title", "essence"].map { call.params[$0] as? String ?? "" }
-        }
+    /// The controller refuses while another window has the keyboard.
+    func testARefusedStartStaysDue() {
+        preference = 1
+        accepts = false
+        let vm = makeModel()
+        vm.opened()
+        vm.editorIsTarget()
+        XCTAssertEqual(starts, 0)
+        accepts = true
+        vm.editorIsTarget()
+        vm.editorIsTarget()
+        XCTAssertEqual(starts, 1)
     }
 
-    func testSaveHappyPathSendsIdeasCreate() async throws {
-        let vm = QuickCaptureViewModel()
-        vm.result = DictationCleanResult(title: "Ship a weekly digest", text: "we should ship a weekly digest email")
-        let tower = FakeScreenTower()
-        tower.next(.ideasCreate, .ok(#"{"id":5}"#))
-
-        await vm.save(tower: tower)
-
-        XCTAssertEqual(vm.savedIdeaID, 5)
-        XCTAssertNil(vm.error)
-        XCTAssertEqual(creates(tower), [["idea", "Ship a weekly digest", "we should ship a weekly digest email"]])
-        let ideas = try await dbManager.dbPool.read { try IdeaQueries.fetchList($0, kind: nil, limit: 10) }
-        XCTAssertTrue(ideas.isEmpty, "Go writes the idea; the Mac writes nothing")
+    func testNoStartAfterClose() {
+        preference = 1
+        let vm = makeModel()
+        vm.opened()
+        vm.closed(vm.opening)
+        vm.editorIsTarget()
+        XCTAssertEqual(starts, 0)
     }
 
-    /// Queued for the always-on hub (`pending_action`): saved, with no id
-    /// to open (0), not the idea 0.
-    func testSaveQueuedForTheHubHasNoIdeaToOpen() async throws {
-        let vm = QuickCaptureViewModel()
-        vm.result = DictationCleanResult(title: "Ship a weekly digest", text: "we should ship a weekly digest email")
-        let tower = FakeScreenTower()
-        // An id with pending_action is never answered; it proves the VM
-        // goes by pending_action, not by the id.
-        tower.next(.ideasCreate, .ok(#"{"id":7,"pending_action":2}"#))
+    // MARK: - The text
 
-        await vm.save(tower: tower)
-
-        XCTAssertEqual(vm.savedIdeaID, 0)
-        XCTAssertNil(vm.error)
-    }
-
-    func testSaveWithEmptyResultSendsNothingAndSetsError() async throws {
-        let vm = QuickCaptureViewModel()
-        vm.result = DictationCleanResult(title: nil, text: "")
-        let tower = FakeScreenTower()
-
-        await vm.save(tower: tower)
-
-        XCTAssertNil(vm.savedIdeaID)
-        XCTAssertNotNil(vm.error)
-        XCTAssertTrue(tower.calls.isEmpty)
-    }
-
-    func testSaveWithNoResultYetSetsErrorWithoutSending() async throws {
-        let vm = QuickCaptureViewModel()
-        let tower = FakeScreenTower()
-
-        await vm.save(tower: tower)
-
-        XCTAssertNil(vm.savedIdeaID)
-        XCTAssertNotNil(vm.error)
-        XCTAssertTrue(tower.calls.isEmpty)
-    }
-
-    func testSaveFallsBackToTextPrefixWhenCleanupReturnedNoTitle() async throws {
-        let vm = QuickCaptureViewModel()
-        let longText = String(repeating: "a", count: 120)
-        vm.result = DictationCleanResult(title: nil, text: longText)
-        let tower = FakeScreenTower()
-        tower.next(.ideasCreate, .ok(#"{"id":1}"#))
-
-        await vm.save(tower: tower)
-
-        XCTAssertEqual(creates(tower), [["idea", String(longText.prefix(80)), longText]])
-    }
-
-    /// While the tower has not answered, the main actor keeps running, and a
-    /// second Save pressed meanwhile sends no second idea.
-    func testASecondSaveWhileOneIsPendingSendsNothing() async throws {
-        let vm = QuickCaptureViewModel()
-        vm.result = DictationCleanResult(title: "Pending", text: "saved while the daemon writes")
-        let tower = FakeScreenTower()
-        tower.next(.ideasCreate, .ok(#"{"id":9}"#))
-        let (gate, open) = AsyncStream<Void>.makeStream()
-        tower.onOK = { _, _ in for await _ in gate { return } }
-        let first = Task { await vm.save(tower: tower) }
-
-        let saving = await settles { vm.isSaving }
-        XCTAssertTrue(saving)
-        await vm.save(tower: tower)
-        XCTAssertNil(vm.savedIdeaID, "nothing landed before the answer")
-        open.yield()
-        await first.value
-
-        XCTAssertNil(vm.error)
-        XCTAssertEqual(vm.savedIdeaID, 9)
-        XCTAssertFalse(vm.isSaving)
-        XCTAssertEqual(tower.calls(.ideasCreate).count, 1, "the second Save during the pending one sent nothing")
-    }
-
-    // MARK: - saveRaw() (M2 fix round: the failed-state "never lose the speech" fallback)
-
-    func testSaveRawInsertsLastRawWithPrefixTitle() async throws {
-        let defaults = try isolatedDefaults()
-        defaults.set("en", forKey: "transcription.forceLang")
-        let recorder = FakeMicRecorder()
-        let runner = FakeCLIRunner(stdout: Data(), error: StubCleanupError())
-        let center = DictationCenter(
-            recorderFactory: { recorder },
-            engineFactory: { _ in TestTranscriber(ScriptedEngine(texts: ["said something before it failed"]), supportsLive: true) },
-            runnerResolver: { runner },
-            defaults: defaults,
-            engineIdleTTL: .seconds(900)
-        )
-
-        let vm = QuickCaptureViewModel()
-        vm.start(center: center)
-        await waitUntil("recording") { center.phase == .recording }
-        recorder.emit([Float](repeating: 0.1, count: 1_600))
-        vm.stop()
-        await waitUntil("failed") {
-            if case .failed = center.phase { return true }
-            return false
-        }
-
+    /// Also what the close timer watches: an idea id left behind would close the next opening.
+    func testAClosedWindowKeepsNothing() async {
+        let vm = makeModel()
+        vm.opened()
+        vm.text = "Buy milk"
         let tower = FakeScreenTower()
         tower.next(.ideasCreate, .ok(#"{"id":3}"#))
-        await vm.saveRaw(tower: tower)
-
+        await save(vm, tower)
         XCTAssertEqual(vm.savedIdeaID, 3)
-        XCTAssertEqual(creates(tower), [["idea", String("said something before it failed".prefix(80)),
-                                         "said something before it failed"]])
-    }
-
-    func testSaveRawWithNothingCapturedSetsErrorWithoutInserting() async throws {
-        let vm = QuickCaptureViewModel()
-
-        let tower = FakeScreenTower()
-        await vm.saveRaw(tower: tower)
-
+        vm.closed(vm.opening)
         XCTAssertNil(vm.savedIdeaID)
+        XCTAssertEqual(vm.state, .editing)
+        XCTAssertEqual(vm.text, "")
+
+        vm.opened()
+        XCTAssertNil(vm.startSaving())
         XCTAssertNotNil(vm.error)
-        XCTAssertTrue(tower.calls.isEmpty)
-    }
-
-    // MARK: - M1 fix-round regression: ownership gate on stop()/cancel()
-
-    /// Closing the quick-capture window while ANOTHER surface (a different
-    /// `DictationButton`, in practice) is dictating must never kill that
-    /// dictation. `QuickCaptureViewModel.start` loses the race to
-    /// `DictationCenter`'s single-slot exclusivity — `ownsCapture` must
-    /// reflect that, and `stop()`/`cancel()` must both no-op rather than
-    /// reaching into a capture this VM does not own.
-    func testCancelDoesNotTouchAnotherActiveDictation() async throws {
-        let defaults = try isolatedDefaults()
-        defaults.set("en", forKey: "transcription.forceLang")
-        let recorder = FakeMicRecorder()
-        let runner = FakeCLIRunner(stdout: ideaCleanedEnvelope)
-        let center = DictationCenter(
-            recorderFactory: { recorder },
-            engineFactory: { _ in TestTranscriber(ScriptedEngine(texts: ["other field's speech"]), supportsLive: true) },
-            runnerResolver: { runner },
-            defaults: defaults,
-            engineIdleTTL: .seconds(900)
-        )
-
-        var otherResult: DictationCleanResult?
-        center.start(targetID: "other-field", mode: .idea, onLiveText: { _ in }, onResult: { otherResult = $0 })
-        await waitUntil("other dictation recording") { center.phase == .recording }
-
-        let vm = QuickCaptureViewModel()
-        vm.start(center: center)
-
-        XCTAssertFalse(vm.ownsCapture, "quick capture must not have won an already-held shared slot")
-        XCTAssertEqual(center.activeTargetID, "other-field")
-        XCTAssertEqual(vm.state, .unavailable)
-
-        vm.cancel() // the window-close path — must be a no-op here
-        vm.stop()   // belt-and-braces: neither control may reach the other capture
-
-        XCTAssertEqual(center.activeTargetID, "other-field", "the other dictation's ownership must be untouched")
-        XCTAssertEqual(center.phase, .recording, "cancel()/stop() from a non-owning quick capture must not touch it")
-
-        recorder.emit([Float](repeating: 0.1, count: 1_600))
-        center.stop()
-        await waitUntil("other result delivered") { otherResult != nil }
-
-        XCTAssertEqual(otherResult, DictationCleanResult(title: "Idea title", text: "cleaned"),
-                       "the other dictation must still complete normally")
-    }
-
-    /// The owning case, as a control: quick capture's own cancel() DOES stop
-    /// its own capture, so the gate above isn't just permanently disabling
-    /// the controls.
-    func testCancelStopsOwnCapture() async throws {
-        let defaults = try isolatedDefaults()
-        let recorder = FakeMicRecorder()
-        let center = DictationCenter(
-            recorderFactory: { recorder },
-            engineFactory: { _ in TestTranscriber(ScriptedEngine(texts: []), supportsLive: true) },
-            runnerResolver: { FakeCLIRunner() },
-            defaults: defaults,
-            engineIdleTTL: .seconds(900)
-        )
-
-        let vm = QuickCaptureViewModel()
-        vm.start(center: center)
-        await waitUntil("recording") { center.phase == .recording }
-        XCTAssertTrue(vm.ownsCapture)
-
-        vm.cancel()
-
-        XCTAssertEqual(center.phase, .idle)
-        XCTAssertNil(center.activeTargetID)
-    }
-
-    /// The ownership gate extends to the Task-7 pause controls: `pause()`/
-    /// `resume()` from a quick capture that never won the shared slot must
-    /// never touch the capture that DID win it (the same M1 rule `stop()`/
-    /// `cancel()` follow above).
-    func testPauseAndResumeAreNoOpsWithoutOwnership() async throws {
-        let defaults = try isolatedDefaults()
-        defaults.set("en", forKey: "transcription.forceLang")
-        let recorder = FakeMicRecorder()
-        let center = DictationCenter(
-            recorderFactory: { recorder },
-            engineFactory: { _ in TestTranscriber(ScriptedEngine(texts: ["other field's speech"]), supportsLive: true) },
-            runnerResolver: { FakeCLIRunner(stdout: ideaCleanedEnvelope) },
-            defaults: defaults,
-            engineIdleTTL: .seconds(900)
-        )
-
-        center.start(targetID: "other-field", mode: .idea, onLiveText: { _ in }, onResult: { _ in })
-        await waitUntil("other dictation recording") { center.phase == .recording }
-
-        let vm = QuickCaptureViewModel()
-        vm.start(center: center)
-        XCTAssertFalse(vm.ownsCapture, "quick capture must not have won an already-held shared slot")
-
-        vm.pause()
-        XCTAssertEqual(center.phase, .recording,
-                       "pause() from a non-owning quick capture must not pause the other capture")
-
-        center.pause()
-        vm.resume()
-        XCTAssertEqual(center.phase, .paused,
-                       "resume() from a non-owning quick capture must not resume the other capture")
-
-        center.cancel()
-    }
-
-    /// The owning case, as a control: quick capture's own pause()/resume() DO
-    /// drive its own capture through `.paused` and back.
-    func testPauseAndResumeControlOwnCapture() async throws {
-        let defaults = try isolatedDefaults()
-        let recorder = FakeMicRecorder()
-        let center = DictationCenter(
-            recorderFactory: { recorder },
-            engineFactory: { _ in TestTranscriber(ScriptedEngine(texts: []), supportsLive: true) },
-            runnerResolver: { FakeCLIRunner() },
-            defaults: defaults,
-            engineIdleTTL: .seconds(900)
-        )
-
-        let vm = QuickCaptureViewModel()
-        vm.start(center: center)
-        await waitUntil("recording") { center.phase == .recording }
-        XCTAssertTrue(vm.ownsCapture)
-
-        vm.pause()
-        XCTAssertEqual(center.phase, .paused)
-        XCTAssertEqual(vm.state, .paused)
-
-        vm.resume()
-        XCTAssertEqual(center.phase, .recording)
-        XCTAssertEqual(vm.state, .recording)
-
-        vm.cancel()
-    }
-
-    // MARK: - m5 (final review): scene reuse must not show a stale outcome
-
-    /// A reopened Quick Capture window reuses the scene (and can reuse the
-    /// VM): `start()` must clear the previous run's outcome, or a stale
-    /// "Saved ✓" renders over a hot mic.
-    func testStartResetsStaleOutcomeFromAPreviousRun() async throws {
-        let defaults = try isolatedDefaults()
-        let center = DictationCenter(
-            recorderFactory: { FakeMicRecorder() },
-            engineFactory: { _ in TestTranscriber(ScriptedEngine(texts: []), supportsLive: true) },
-            runnerResolver: { FakeCLIRunner() },
-            defaults: defaults,
-            engineIdleTTL: .seconds(900)
-        )
-
-        let vm = QuickCaptureViewModel()
-        vm.result = DictationCleanResult(title: nil, text: "stale")
-        vm.savedIdeaID = 7
-        vm.error = "stale error"
-        vm.liveText = "stale live"
-
-        vm.start(center: center)
-
-        XCTAssertNil(vm.result)
-        XCTAssertNil(vm.savedIdeaID)
+        vm.closed(vm.opening)
         XCTAssertNil(vm.error)
-        XCTAssertEqual(vm.liveText, "")
-        // Listening starts synchronously now (the mic is hot while the engine
-        // loads), so a fresh start renders the capture immediately.
-        XCTAssertEqual(vm.state, .recording, "a fresh start must render the capture, not the previous outcome")
-
-        vm.cancel()
     }
 
-    // MARK: - QuickCaptureState.derive() (M2 fix round: pure state derivation)
+    func testTitleIsTheFirstNonEmptyLineCutTo80() {
+        XCTAssertEqual(QuickCaptureViewModel.title(of: "\n  Buy milk \nmore"), "Buy milk")
+        XCTAssertEqual(QuickCaptureViewModel.title(of: String(repeating: "a", count: 100)), String(repeating: "a", count: 80))
+        XCTAssertNil(QuickCaptureViewModel.title(of: " \n\t\n"))
+    }
 
-    func testDeriveStateSavedWinsOverEverythingElse() {
-        let state = QuickCaptureState.derive(
-            ownsCapture: false, phase: .idle, lastRaw: nil,
-            result: DictationCleanResult(title: nil, text: "ignored"), savedIdeaID: 42
+    func testEscapeNeverDropsText() async {
+        let vm = makeModel()
+        vm.opened()
+        XCTAssertTrue(vm.closesOnEscape)
+        vm.text = " \n"
+        XCTAssertTrue(vm.closesOnEscape)
+        vm.text = "a"
+        XCTAssertFalse(vm.closesOnEscape)
+        let tower = FakeScreenTower()
+        tower.next(.ideasCreate, .ok(#"{"id":3}"#))
+        await save(vm, tower)
+        vm.text = ""
+        XCTAssertFalse(vm.closesOnEscape, "only while editing")
+    }
+
+    // MARK: - The window
+
+    func testTheWindowStartsDictationOnceItsEditorHasTheFocus() throws {
+        preference = 1
+        let window = makeWindow()
+        let editor = try editor(in: window)
+        XCTAssertTrue(window.firstResponder === editor, "the editor takes the focus by itself")
+        XCTAssertEqual(starts, 0, "the window is not key yet")
+        becomeKey(window)
+        settle(window)
+        XCTAssertEqual(starts, 1)
+        window.makeFirstResponder(nil)
+        settle(window)
+        window.makeFirstResponder(editor)
+        settle(window)
+        XCTAssertEqual(starts, 1)
+    }
+
+    func testAFocusedFieldInAnotherWindowStartsNothing() throws {
+        preference = 1
+        _ = makeWindow()
+        let other = KeyableWindow.make()
+        windows.append(other)
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        other.contentView?.addSubview(field)
+        becomeKey(other)
+        other.makeFirstResponder(field)
+        settle(windows[0])
+        XCTAssertNotNil(controllers[0].target)
+        XCTAssertEqual(starts, 0)
+    }
+
+    func testEscapeClosesOnlyTheEmptyWindow() throws {
+        let window = makeWindow()
+        let editor = try editor(in: window)
+        editor.insertText("a", replacementRange: Self.noRange)
+        settle(window)
+        try pressEscape(in: window)
+        XCTAssertEqual(closes, 0)
+        XCTAssertEqual(editor.string, "a")
+        editor.insertText("", replacementRange: NSRange(location: 0, length: 1))
+        settle(window)
+        try pressEscape(in: window)
+        XCTAssertEqual(closes, 1)
+    }
+
+    /// The first phrase is still being composed, so nothing is committed yet.
+    func testEscapeDuringTheFirstPhraseKeepsTheWindow() throws {
+        let window = makeWindow()
+        let editor = try editor(in: window)
+        compose("Buy milk", in: editor)
+        settle(window)
+        try pressEscape(in: window)
+        XCTAssertEqual(closes, 0)
+    }
+
+    /// The window is drawn again while a phrase is composed: the text changed
+    /// just before, and the mic leaves when the app loses the keyboard.
+    func testARedrawKeepsComposedText() throws {
+        preference = 1
+        let window = makeWindow()
+        let editor = try editor(in: window)
+        becomeKey(window)
+        settle(window)
+        compose("Buy milk", in: editor)
+        settle(window)
+        editor.insertText("Buy milk ", replacementRange: Self.noRange)
+        compose("and bread", in: editor)
+        resignKey(window)
+        settle(window)
+        XCTAssertNil(controllers[0].target)
+        XCTAssertEqual(editor.string, "Buy milk and bread")
+        XCTAssertTrue(editor.hasMarkedText())
+        XCTAssertEqual(models[0].text, "Buy milk and bread", "the placeholder and Esc go by this text")
+        XCTAssertNotNil(editor.textLayoutManager, "still TextKit 2")
+    }
+
+    /// Text macOS is still composing is saved too; after a refusal the text
+    /// and the focus are back in the editor, and nothing starts again.
+    func testSaveCommitsComposedTextAndAFailureGivesTheEditorBack() async throws {
+        preference = 1
+        let tower = FakeScreenTower()
+        tower.next(.ideasCreate, .failed(TowerText.daemonDown))
+        let window = makeWindow(tower: tower)
+        await settleTurns(window)
+        let editor = try editor(in: window)
+        becomeKey(window)
+        await settleTurns(window)
+        editor.insertText("Buy ", replacementRange: Self.noRange)
+        await settleTurns(window)
+        compose("milk", in: editor)
+        try pressSave(in: window)
+        await untilObserved { self.models[0].error != nil }
+        await settleTurns(window)
+        XCTAssertEqual(essences(tower), ["Buy milk"])
+        XCTAssertEqual(editor.string, "Buy milk")
+        XCTAssertFalse(editor.hasMarkedText())
+        XCTAssertTrue(editor.isEditable)
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertEqual(starts, 1)
+    }
+
+    /// macOS may type the last phrase once more when dictation ends.
+    func testAPhraseTypedAgainAfterSaveIsNotDoubled() async throws {
+        let tower = FakeScreenTower()
+        tower.next(.ideasCreate, .failed(TowerText.daemonDown))
+        let window = makeWindow(tower: tower)
+        await settleTurns(window)
+        let editor = try editor(in: window)
+        editor.insertText("Buy ", replacementRange: Self.noRange)
+        await settleTurns(window)
+        compose("milk", in: editor)
+        try pressSave(in: window)
+        editor.insertText("milk", replacementRange: Self.noRange)
+        await untilObserved { self.models[0].error != nil }
+        await settleTurns(window)
+        XCTAssertEqual(essences(tower), ["Buy milk"])
+        XCTAssertEqual(editor.string, "Buy milk")
+    }
+
+    /// Save takes the text in the press: ⌘↩ and then ⌘W loses nothing.
+    func testClosingRightAfterThePressStillSaves() async throws {
+        let sent = expectation(description: "ideas.create")
+        let tower = FakeScreenTower()
+        tower.onOK = { _, _ in sent.fulfill() }
+        let window = makeWindow(tower: tower)
+        await settleTurns(window)
+        let editor = try editor(in: window)
+        editor.insertText("Buy ", replacementRange: Self.noRange)
+        compose("milk", in: editor)
+        try pressSave(in: window)
+        _ = closeWindow(window)
+        await fulfillment(of: [sent], timeout: 5)
+        XCTAssertEqual(essences(tower), ["Buy milk"])
+    }
+
+    func testAnEmptySaveKeepsTheEditorReady() async throws {
+        let window = makeWindow()
+        await settleTurns(window)
+        let editor = try editor(in: window)
+        try pressSave(in: window)
+        await untilObserved { self.models[0].error != nil }
+        await settleTurns(window)
+        XCTAssertEqual(models[0].error, "Nothing to save.")
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertTrue(editor.isEditable)
+    }
+
+    func testASaveWithoutADaemonGivesTheEditorBack() async throws {
+        let window = makeWindow(tower: nil)
+        await settleTurns(window)
+        let editor = try editor(in: window)
+        editor.insertText("Buy milk", replacementRange: Self.noRange)
+        await settleTurns(window)
+        try pressSave(in: window)
+        await untilObserved { self.models[0].error != nil }
+        await settleTurns(window)
+        XCTAssertEqual(editor.string, "Buy milk")
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertTrue(editor.isEditable)
+    }
+
+    /// The scene may keep its content between openings: after a save the next
+    /// opening is an empty editor with the focus and its own start.
+    func testAWindowReopenedAfterASaveStartsAnew() async throws {
+        preference = 1
+        let tower = FakeScreenTower()
+        tower.next(.ideasCreate, .ok(#"{"id":3}"#))
+        let window = makeWindow(tower: tower)
+        becomeKey(window)
+        await settleTurns(window)
+        XCTAssertEqual(starts, 1)
+        try editor(in: window).insertText("Buy milk", replacementRange: Self.noRange)
+        await settleTurns(window)
+        try pressSave(in: window)
+        await untilObserved { self.models[0].savedIdeaID != nil }
+        await settleTurns(window)
+        XCTAssertNil(findEditor(in: window), "the saved state is on screen")
+
+        let content = closeWindow(window)
+        await settleTurns(window)
+        XCTAssertNil(models[0].savedIdeaID, "a saved idea left behind closes the next opening")
+        window.contentView = content
+        becomeKey(window)
+        await settleTurns(window)
+        let reopened = try editor(in: window)
+        XCTAssertEqual(reopened.string, "")
+        XCTAssertTrue(window.firstResponder === reopened)
+        XCTAssertEqual(starts, 2)
+    }
+
+    /// The same without a save: the scene may even keep the same text view.
+    func testAReopenedWindowStartsAgain() async throws {
+        preference = 1
+        let window = makeWindow()
+        becomeKey(window)
+        await settleTurns(window)
+        try editor(in: window).insertText("Buy milk", replacementRange: Self.noRange)
+        await settleTurns(window)
+        window.contentView = closeWindow(window)
+        becomeKey(window)
+        await settleTurns(window)
+        let reopened = try editor(in: window)
+        XCTAssertEqual(reopened.string, "")
+        XCTAssertTrue(window.firstResponder === reopened)
+        XCTAssertEqual(starts, 2)
+    }
+
+    func testARefusedStartIsTriedAgainWhenTheWindowIsKeyAgain() throws {
+        preference = 1
+        accepts = false
+        let window = makeWindow()
+        becomeKey(window)
+        settle(window)
+        XCTAssertEqual(starts, 0)
+        accepts = true
+        resignKey(window)
+        settle(window)
+        XCTAssertEqual(starts, 0)
+        becomeKey(window)
+        settle(window)
+        XCTAssertEqual(starts, 1)
+    }
+
+    /// Learn's step: the only phrase is still composed when Save ends dictation.
+    func testDictationCommittedOnlyBySaveCountsAsUsed() async throws {
+        preference = 1
+        let window = makeWindow(tower: nil)
+        await settleTurns(window)
+        let editor = try editor(in: window)
+        becomeKey(window)
+        await settleTurns(window)
+        XCTAssertEqual(starts, 1)
+        XCTAssertFalse(defaults.bool(forKey: LearnInputs.dictationUsedKey))
+        compose("Buy milk", in: editor)
+        try pressSave(in: window)
+        await untilObserved { self.models[0].error != nil }
+        XCTAssertTrue(defaults.bool(forKey: LearnInputs.dictationUsedKey))
+    }
+
+    /// Save ends dictation even with nothing to save; a phrase that lands then stays.
+    func testAnEmptySaveEndsDictationAndKeepsALatePhrase() async throws {
+        preference = 1
+        let window = makeWindow()
+        await settleTurns(window)
+        let editor = try editor(in: window)
+        becomeKey(window)
+        await settleTurns(window)
+        XCTAssertEqual(starts, 1)
+        try pressSave(in: window)
+        XCTAssertFalse(window.firstResponder === editor, "the lost focus ends dictation")
+        editor.insertText("Buy milk", replacementRange: Self.noRange)
+        await settleTurns(window)
+        XCTAssertEqual(editor.string, "Buy milk")
+        XCTAssertEqual(models[0].text, "Buy milk")
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertEqual(starts, 1)
+    }
+
+    /// The start was refused, so it was still due when Save was pressed.
+    func testAnEmptySaveStartsNoDictation() async throws {
+        preference = 1
+        accepts = false
+        let window = makeWindow()
+        becomeKey(window)
+        await settleTurns(window)
+        accepts = true
+        try pressSave(in: window)
+        await settleTurns(window)
+        XCTAssertTrue(window.firstResponder === (try editor(in: window)))
+        XCTAssertEqual(starts, 0)
+    }
+
+    /// Both texts are empty, so only the opening tells them apart.
+    func testUndoDoesNotReachThePreviousOpening() async throws {
+        let window = makeWindow()
+        await settleTurns(window)
+        let first = try editor(in: window)
+        first.insertText("Buy milk", replacementRange: Self.noRange)
+        await settleTurns(window)
+        first.insertText("", replacementRange: NSRange(location: 0, length: 8))
+        await settleTurns(window)
+        XCTAssertEqual(first.undoManager?.canUndo, true)
+        window.contentView = closeWindow(window)
+        await settleTurns(window)
+        let reopened = try editor(in: window)
+        XCTAssertEqual(reopened.string, "")
+        XCTAssertEqual(reopened.undoManager?.canUndo, false)
+    }
+
+    func testAFailedSaveOfAClosedWindowIsInTheReopenedEditor() async throws {
+        let window = makeWindow(tower: nil)
+        await settleTurns(window)
+        try editor(in: window).insertText("Buy milk", replacementRange: Self.noRange)
+        try pressSave(in: window)
+        let content = closeWindow(window)
+        await settleTurns(window)
+        window.contentView = content
+        await settleTurns(window)
+        let reopened = try editor(in: window)
+        XCTAssertEqual(reopened.string, "Buy milk")
+        XCTAssertNotNil(models[0].error)
+        XCTAssertTrue(window.firstResponder === reopened)
+        XCTAssertTrue(reopened.isEditable)
+    }
+
+    /// Nothing says that the scene keeps its content: the text outlives it.
+    func testAFailedSaveOfAClosedWindowIsInNewContent() async throws {
+        preference = 1
+        let closed = makeWindow()
+        await settleTurns(closed)
+        try editor(in: closed).insertText("Buy milk", replacementRange: Self.noRange)
+        try pressSave(in: closed)
+        _ = closeWindow(closed)
+        await settleTurns(closed)
+        let window = host(models[0], controllers[0])
+        becomeKey(window)
+        await settleTurns(window)
+        XCTAssertEqual(try editor(in: window).string, "Buy milk")
+        XCTAssertEqual(models[0].error, "Failed to save idea: \(TowerText.daemonDown)")
+        XCTAssertNotNil(controllers[0].target)
+        XCTAssertEqual(starts, 0)
+    }
+
+    /// SwiftUI does not promise that old content disappears before new content appears.
+    func testOldContentThatDisappearsLateLeavesTheNewOpeningAlone() async throws {
+        preference = 1
+        let old = makeWindow()
+        await settleTurns(old)
+        let window = host(models[0], controllers[0])
+        await settleTurns(window)
+        let editor = try editor(in: window)
+        editor.insertText("Buy milk", replacementRange: Self.noRange)
+        await settleTurns(window)
+        _ = closeWindow(old)
+        await settleTurns(old)
+        becomeKey(window)
+        await settleTurns(window)
+        XCTAssertEqual(editor.string, "Buy milk")
+        XCTAssertEqual(models[0].text, "Buy milk")
+        XCTAssertEqual(starts, 1, "its start is still due")
+    }
+
+    /// Old content that is still there may get macOS's last words late: they belong to no opening any more.
+    func testALateChangeInAnOldOpeningsEditorLeavesTheNewTextAlone() async throws {
+        let old = makeWindow()
+        await settleTurns(old)
+        let late = try editor(in: old)
+        let window = host(models[0], controllers[0])
+        await settleTurns(window)
+        try editor(in: window).insertText("Buy milk", replacementRange: Self.noRange)
+        await settleTurns(window)
+        late.insertText("Old words", replacementRange: Self.noRange)
+        await settleTurns(window)
+        XCTAssertEqual(models[0].text, "Buy milk")
+        XCTAssertEqual(try editor(in: window).string, "Buy milk")
+    }
+
+    /// A save of the last opening fails while a phrase is composed in this one: its text comes back above the phrase.
+    func testAFailedSavesTextSurvivesAPhraseBeingComposed() async throws {
+        let window = makeWindow()
+        await settleTurns(window)
+        let model = models[0]
+        model.text = "Buy bread"
+        let draft = try XCTUnwrap(model.startSaving())
+        model.closed(model.opening)
+        window.contentView = nil
+        let next = host(model, controllers[0])
+        await settleTurns(next)
+        let editor = try editor(in: next)
+        compose("milk", in: editor)
+        await settleTurns(next)
+        XCTAssertTrue(editor.hasMarkedText())
+        await model.send(draft, through: nil)
+        await settleTurns(next)
+        XCTAssertEqual(model.text, "Buy bread\n\nmilk")
+        XCTAssertEqual(editor.string, "Buy bread\n\nmilk")
+        XCTAssertFalse(editor.hasMarkedText())
+    }
+
+    /// Learn's step: the window loses the keyboard while the only phrase is still composed.
+    func testAPhraseStillComposedWhenTheWindowLosesTheKeyboardCountsAsUsed() async throws {
+        preference = 1
+        let window = makeWindow()
+        becomeKey(window)
+        await settleTurns(window)
+        XCTAssertEqual(starts, 1)
+        XCTAssertFalse(defaults.bool(forKey: LearnInputs.dictationUsedKey))
+        compose("Buy milk", in: try editor(in: window))
+        resignKey(window)
+        await settleTurns(window)
+        XCTAssertTrue(defaults.bool(forKey: LearnInputs.dictationUsedKey))
+    }
+
+    func testAClosedWindowIsReleased() {
+        weak var closed: NSWindow?
+        autoreleasepool {
+            let window = makeWindow()
+            closed = window
+            becomeKey(window)
+            settle(window)
+            window.close()
+            window.contentView = nil
+            windows = []
+        }
+        RunLoop.main.run(mode: .default, before: Date())
+        XCTAssertNil(closed)
+    }
+
+    // MARK: - Helpers
+
+    private func makeModel() -> QuickCaptureViewModel {
+        QuickCaptureViewModel(
+            preference: { [weak self] in self?.preference },
+            startDictation: { [weak self] in self?.send() ?? false }
         )
-        XCTAssertEqual(state, .saved(42))
     }
 
-    func testDeriveStateResultReadyWinsEvenAfterOwnershipIsGone() {
-        // Once onResult fires, DictationCenter has already reset
-        // activeTargetID/phase to idle — the result must still render.
-        let result = DictationCleanResult(title: "T", text: "hi")
-        let state = QuickCaptureState.derive(ownsCapture: false, phase: .idle, lastRaw: nil, result: result, savedIdeaID: nil)
-        XCTAssertEqual(state, .resultReady(result))
+    /// The system's answer to a start; `starts` counts the accepted ones.
+    private func send() -> Bool {
+        if accepts { starts += 1 }
+        return accepts
     }
 
-    func testDeriveStateUnavailableWhenNotOwning() {
-        let state = QuickCaptureState.derive(ownsCapture: false, phase: .recording, lastRaw: nil, result: nil, savedIdeaID: nil)
-        XCTAssertEqual(state, .unavailable)
+    private func save(_ vm: QuickCaptureViewModel, _ tower: FakeScreenTower) async {
+        if let draft = vm.startSaving() { await vm.send(draft, through: tower) }
     }
 
-    func testDeriveStateRecordingWhileOwningAndPhaseRecording() {
-        let state = QuickCaptureState.derive(ownsCapture: true, phase: .recording, lastRaw: nil, result: nil, savedIdeaID: nil)
-        XCTAssertEqual(state, .recording)
-    }
-
-    func testDeriveStateLoadingWhileOwningWithPhaseStillIdle() {
-        let state = QuickCaptureState.derive(ownsCapture: true, phase: .idle, lastRaw: nil, result: nil, savedIdeaID: nil)
-        XCTAssertEqual(state, .loading)
-    }
-
-    /// `.stopping` (stop pressed, transcription finishing) has its own
-    /// dedicated state — the window shows "Transcribing…", not "Cleaning up…".
-    func testDeriveStateStoppingWhilePhaseStopping() {
-        let state = QuickCaptureState.derive(ownsCapture: true, phase: .stopping, lastRaw: nil, result: nil, savedIdeaID: nil)
-        XCTAssertEqual(state, .stopping)
-    }
-
-    func testDeriveStatePausedWhileOwningAndPhasePaused() {
-        let state = QuickCaptureState.derive(ownsCapture: true, phase: .paused, lastRaw: nil, result: nil, savedIdeaID: nil)
-        XCTAssertEqual(state, .paused)
-    }
-
-    func testDeriveStateUnavailableWhenNotOwningEvenWhilePaused() {
-        let state = QuickCaptureState.derive(ownsCapture: false, phase: .paused, lastRaw: nil, result: nil, savedIdeaID: nil)
-        XCTAssertEqual(state, .unavailable)
-    }
-
-    func testDeriveStateResultReadyWinsOverPausedPhase() {
-        let result = DictationCleanResult(title: "T", text: "hi")
-        let state = QuickCaptureState.derive(ownsCapture: true, phase: .paused, lastRaw: nil, result: result, savedIdeaID: nil)
-        XCTAssertEqual(state, .resultReady(result))
-    }
-
-    func testDeriveStateSavedWinsOverPausedPhase() {
-        let state = QuickCaptureState.derive(
-            ownsCapture: true, phase: .paused, lastRaw: nil,
-            result: DictationCleanResult(title: nil, text: "ignored"), savedIdeaID: 42
+    /// The window's real content over a controller that reaches no system.
+    private func makeWindow(tower: FakeScreenTower? = nil) -> NSWindow {
+        let dictation = MacDictation(
+            isAvailable: { true },
+            send: { [weak self] in self?.send() ?? false },
+            preference: { [weak self] in self?.preference },
+            openSettings: {}
         )
-        XCTAssertEqual(state, .saved(42))
+        let controller = DictationMicController(dictation: dictation, defaults: defaults) { [weak self] work in
+            self?.turns.append(work)
+        }
+        controller.start()
+        controllers.append(controller)
+        let model = QuickCaptureViewModel(mic: controller)
+        models.append(model)
+        return host(model, controller, tower: tower)
     }
 
-    func testDeriveStateCleaningWhilePhaseCleaning() {
-        let state = QuickCaptureState.derive(ownsCapture: true, phase: .cleaning, lastRaw: nil, result: nil, savedIdeaID: nil)
-        XCTAssertEqual(state, .cleaning)
+    /// New content in a new window, as the scene may build it at any opening.
+    private func host(_ model: QuickCaptureViewModel, _ controller: DictationMicController, tower: FakeScreenTower? = nil) -> NSWindow {
+        let window = KeyableWindow.make()
+        windows.append(window)
+        window.contentView = NSHostingView(rootView: QuickCaptureContent(
+            viewModel: model, mic: controller, tower: { tower }, close: { [weak self] in self?.closes += 1 }, openIdea: { _ in }
+        ))
+        settle(window)
+        return window
     }
 
-    /// The M2 bug this fixes: a failed dictation used to render as an
-    /// eternal "Listening…" because the view never read `center.phase` at
-    /// all. `.failed` must carry both the message AND whatever `lastRaw`
-    /// there is, so the failed state can offer to save it.
-    func testDeriveStateFailedCarriesMessageAndRaw() {
-        let state = QuickCaptureState.derive(
-            ownsCapture: true, phase: .failed("cleanup failed — raw text kept"),
-            lastRaw: "said something", result: nil, savedIdeaID: nil
-        )
-        XCTAssertEqual(state, .failed(message: "cleanup failed — raw text kept", raw: "said something"))
+    private func editor(in window: NSWindow) throws -> NSTextView {
+        try XCTUnwrap(findEditor(in: window))
     }
 
-    func testDeriveStateFailedWithNoRawWhenNothingWasTranscribed() {
-        let state = QuickCaptureState.derive(
-            ownsCapture: true, phase: .failed("microphone failed to start"),
-            lastRaw: nil, result: nil, savedIdeaID: nil
-        )
-        XCTAssertEqual(state, .failed(message: "microphone failed to start", raw: nil))
+    private func findEditor(in window: NSWindow) -> NSTextView? {
+        func find(_ view: NSView) -> NSTextView? {
+            (view as? NSTextView) ?? view.subviews.lazy.compactMap(find).first
+        }
+        return window.contentView.flatMap(find)
+    }
+
+    private func becomeKey(_ window: NSWindow) {
+        (window as? KeyableWindow)?.isKey = true
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+    }
+
+    private func resignKey(_ window: NSWindow) {
+        (window as? KeyableWindow)?.isKey = false
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+    }
+
+    /// Closes the window. Its content may be put back, as a scene that keeps it would do.
+    private func closeWindow(_ window: NSWindow) -> NSView? {
+        let content = window.contentView
+        window.close()
+        window.contentView = nil
+        return content
+    }
+
+    /// Text macOS is still composing, as dictation or an input method marks it.
+    private func compose(_ text: String, in editor: NSTextView) {
+        editor.setMarkedText(text, selectedRange: NSRange(location: text.utf16.count, length: 0), replacementRange: Self.noRange)
+    }
+
+    private func pressSave(in window: NSWindow) throws {
+        XCTAssertTrue(window.performKeyEquivalent(with: try key("\r", code: 36, modifiers: .command, in: window)))
+    }
+
+    private func essences(_ tower: FakeScreenTower) -> [String?] {
+        tower.calls(.ideasCreate).map { $0.params["essence"] as? String }
+    }
+
+    private func pressEscape(in window: NSWindow) throws {
+        let event = try key("\u{1B}", code: 53, in: window)
+        window.firstResponder?.keyDown(with: event)
+        settle(window)
+    }
+
+    private func key(
+        _ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags = [], in window: NSWindow
+    ) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code
+        ))
+    }
+
+    /// `settle` in an async test, where a nested run loop leaves the main queue waiting: the queue runs between.
+    private func settleTurns(_ window: NSWindow) async {
+        for _ in 0..<5 {
+            settle(window)
+            await withCheckedContinuation { next in DispatchQueue.main.async { next.resume() } }
+        }
+    }
+
+    /// Runs what is already due: SwiftUI's updates and the controller's turns.
+    private func settle(_ window: NSWindow) {
+        for _ in 0..<5 {
+            window.contentView?.layoutSubtreeIfNeeded()
+            RunLoop.main.run(mode: .default, before: Date())
+            while !turns.isEmpty { turns.removeFirst()() }
+        }
     }
 }
 
-/// `stop()`/cancel-path cleanup failing to reach the CLI — distinct from a
-/// generic error so a test failure message can't be confused with a real
-/// `CLIRunnerError` (the `DictationCenterTests` precedent).
-private struct StubCleanupError: Error {}
+/// Says it is key when the test does: a test window is never ordered in.
+private final class KeyableWindow: NSWindow {
+    var isKey = false
+    override var isKeyWindow: Bool { isKey }
+
+    static func make() -> KeyableWindow {
+        let window = KeyableWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 360, height: 260), styleMask: [.titled], backing: .buffered, defer: true
+        )
+        window.isReleasedWhenClosed = false
+        return window
+    }
+}

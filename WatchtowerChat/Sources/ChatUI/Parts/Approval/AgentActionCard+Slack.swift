@@ -48,8 +48,7 @@ struct SlackSendEditor: View {
                 .slackWorkspacePickerStyle()
                 .accessibilityIdentifier("agentAction.slackWorkspace")
             }
-            TextEditor(text: $text)
-                .font(.callout)
+            editor
                 .frame(minHeight: 60, maxHeight: 180)
                 .scrollContentBackground(.hidden)
                 .padding(Spacing.small)
@@ -64,6 +63,14 @@ struct SlackSendEditor: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+
+    private var editor: some View {
+        #if os(macOS)
+        ApprovalTextEditor(text: $text, font: .preferredFont(forTextStyle: .callout), isProse: true)
+        #else
+        TextEditor(text: $text).font(.callout)
+        #endif
     }
 }
 

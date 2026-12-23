@@ -129,6 +129,9 @@ public struct QuestionPartView: View {
     }
 
     private func send() {
+        #if os(macOS)
+        ComposedText.commit()
+        #endif
         onAnswer?(ChatQuestionAnswer.format(card, answers: picks))
     }
 
@@ -163,8 +166,8 @@ public struct QuestionPartView: View {
     @ViewBuilder private var footer: some View {
         if answerText != nil {
             Label(Self.answeredLabel, systemImage: "checkmark.circle").font(.caption).foregroundStyle(.secondary)
-        } else if let onAnswer {
-            style.primaryButton(Self.sendLabel) { onAnswer(ChatQuestionAnswer.format(card, answers: picks)) }
+        } else if onAnswer != nil {
+            style.primaryButton(Self.sendLabel, action: send)
                 .disabled(!Self.isComplete(card, picks: picks))
                 .accessibilityIdentifier("chat.question.send")
         }

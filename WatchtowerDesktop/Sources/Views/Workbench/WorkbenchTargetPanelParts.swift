@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -95,7 +96,7 @@ struct WorkbenchPanelDescription: View {
 
     private var editor: some View {
         VStack(alignment: .leading, spacing: 4) {
-            CommentTextEditor(text: draft, placeholder: "Describe the target…", focusOnAppear: true,
+            CommentTextEditor(text: draft, draftKey: targetID, placeholder: "Describe the target…", focusOnAppear: true,
                               minHeight: 80, maxHeight: 360, onSubmit: save, onCancel: cancel, onEndEditing: endEditing)
             Text(vm.isSavingDescription(targetID) ? "Saving…" : "⌘↩ saves, Esc cancels")
                 .font(.caption)
@@ -111,6 +112,7 @@ struct WorkbenchPanelDescription: View {
     /// close arrives late, for a target no longer open, and saves nothing
     /// (`saveDescriptionOnFocusLoss`): the move already saved it.
     private func save() {
+        ComposedText.commit()
         Task { await vm.saveDescription(for: targetID) }
     }
 
