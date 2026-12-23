@@ -63,18 +63,20 @@ private struct PlainJSONEditor: NSViewRepresentable {
         context.coordinator.parent = self
         guard let textView = scrollView.documentView as? NSTextView else { return }
         textView.isEditable = context.environment.isEnabled
-        if textView.string != text { textView.string = text }
+        if context.coordinator.sync.replaces(textView, with: text) { textView.string = text }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: PlainJSONEditor
+        var sync = BoundTextSync()
 
         init(_ parent: PlainJSONEditor) { self.parent = parent }
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
+            sync.wrote(textView.string)
             parent.text = textView.string
         }
     }

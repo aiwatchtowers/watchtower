@@ -237,6 +237,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
         textView.onOptionArrowDown = onOptionArrowDown
         textView.takesKeyboard = context.environment.isEnabled
         wireChips(textView, context: context)
+        let replaces = context.coordinator.sync.replaces(textView, with: text)
         let outside = chips?.outsideEdit
         if let outside, outside.reset, outside.id != context.coordinator.outsideEdit {
             // Another draft took the field: its text as it is, nothing to undo back into the last one, and no popover
@@ -253,7 +254,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
                 context.coordinator.applyingOutside = true
                 textView.applyOutside(text, wake: outside.wake)
                 context.coordinator.applyingOutside = false
-            } else {
+            } else if replaces {
                 textView.string = text
             }
             DispatchQueue.main.async {
@@ -303,6 +304,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
 
     public final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: ExpandingTextInput
+        var sync = BoundTextSync()
         /// The last `focusRequest` seen: only one made after the field
         /// appeared moves the keyboard.
         var focusRequest: UUID?
@@ -328,7 +330,10 @@ public struct ExpandingTextInput: NSViewRepresentable {
 
         public func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
-            if !applyingOutside { parent.text = textView.string }
+            if !applyingOutside {
+                sync.wrote(textView.string)
+                parent.text = textView.string
+            }
             recalculateHeight(textView)
         }
 
@@ -354,6 +359,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
 
         private func apply(_ edit: ComposerEdit, to textView: NSTextView) {
             textView.string = edit.text
+            sync.wrote(edit.text)
             textView.setSelectedRange(NSRange(location: edit.cursor, length: 0))
             parent.text = edit.text
             recalculateHeight(textView)

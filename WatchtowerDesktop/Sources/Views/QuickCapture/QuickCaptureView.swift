@@ -209,7 +209,7 @@ struct QuickCaptureContent: View {
     private let close: () -> Void
     private let openIdea: (Int) -> Void
 
-    @Bindable private var viewModel: QuickCaptureViewModel
+    private let viewModel: QuickCaptureViewModel
     /// The opening this content began.
     @State private var opening: Int?
     @State private var anchor = WindowAnchor()
@@ -265,10 +265,18 @@ struct QuickCaptureContent: View {
         }
     }
 
+    /// Old content may still be there when the next opening begins: what its
+    /// editor writes late must not replace the new opening's text.
+    private var text: Binding<String> {
+        Binding(get: { viewModel.text }, set: { [opening] text in
+            if opening == viewModel.opening { viewModel.text = text }
+        })
+    }
+
     private var editor: some View {
         VStack(alignment: .leading, spacing: Spacing.medium) {
             QuickCaptureEditor(
-                text: $viewModel.text, label: Self.placeholder, opening: viewModel.opening,
+                text: text, label: Self.placeholder, opening: viewModel.opening,
                 focusRequest: viewModel.focusRequest, onEscape: escape
             )
                 .disabled(viewModel.state == .saving)

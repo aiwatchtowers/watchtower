@@ -143,7 +143,7 @@ private struct CommentNSTextEditor: NSViewRepresentable {
             // Not inside the SwiftUI update: the responder change runs callbacks that write state.
             if focusRequest != nil { DispatchQueue.main.async { textView.window?.makeFirstResponder(textView) } }
         }
-        if textView.string != text {
+        if context.coordinator.sync.replaces(textView, with: text) {
             // Text from outside (another ask's draft under the same field,
             // a sent comment cleared) is not an edit: it is not undoable,
             // and the typing undo steps of the text it replaces go with it,
@@ -163,6 +163,7 @@ private struct CommentNSTextEditor: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: CommentNSTextEditor
+        var sync = BoundTextSync()
         /// The field's own undo history (not the window's), so text set
         /// from outside can clear it without touching another field's.
         let undoManager = UndoManager()
@@ -180,6 +181,7 @@ private struct CommentNSTextEditor: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
+            sync.wrote(textView.string)
             parent.text = textView.string
             measure(textView)
         }

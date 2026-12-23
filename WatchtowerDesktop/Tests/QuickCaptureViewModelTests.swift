@@ -497,6 +497,43 @@ final class QuickCaptureViewModelTests: XCTestCase {
         XCTAssertEqual(starts, 1, "its start is still due")
     }
 
+    /// Old content that is still there may get macOS's last words late: they belong to no opening any more.
+    func testALateChangeInAnOldOpeningsEditorLeavesTheNewTextAlone() async throws {
+        let old = makeWindow()
+        await settleTurns(old)
+        let late = try editor(in: old)
+        let window = host(models[0], controllers[0])
+        await settleTurns(window)
+        try editor(in: window).insertText("Buy milk", replacementRange: Self.noRange)
+        await settleTurns(window)
+        late.insertText("Old words", replacementRange: Self.noRange)
+        await settleTurns(window)
+        XCTAssertEqual(models[0].text, "Buy milk")
+        XCTAssertEqual(try editor(in: window).string, "Buy milk")
+    }
+
+    /// A save of the last opening fails while a phrase is composed in this one: its text comes back above the phrase.
+    func testAFailedSavesTextSurvivesAPhraseBeingComposed() async throws {
+        let window = makeWindow()
+        await settleTurns(window)
+        let model = models[0]
+        model.text = "Buy bread"
+        let draft = try XCTUnwrap(model.startSaving())
+        model.closed(model.opening)
+        window.contentView = nil
+        let next = host(model, controllers[0])
+        await settleTurns(next)
+        let editor = try editor(in: next)
+        compose("milk", in: editor)
+        await settleTurns(next)
+        XCTAssertTrue(editor.hasMarkedText())
+        await model.send(draft, through: nil)
+        await settleTurns(next)
+        XCTAssertEqual(model.text, "Buy bread\n\nmilk")
+        XCTAssertEqual(editor.string, "Buy bread\n\nmilk")
+        XCTAssertFalse(editor.hasMarkedText())
+    }
+
     /// Learn's step: the window loses the keyboard while the only phrase is still composed.
     func testAPhraseStillComposedWhenTheWindowLosesTheKeyboardCountsAsUsed() async throws {
         preference = 1

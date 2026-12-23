@@ -54,7 +54,8 @@ struct QuickCaptureEditor: NSViewRepresentable {
             // opening or a failed save set it, and that wins; ⌘Z must not bring
             // the replaced text back.
             coordinator.opening = opening
-            view.endComposition()
+            // Setting `string` also ends a composition. `endComposition` here would
+            // write the old phrase over `text` first.
             view.string = text
             view.breakUndoCoalescing()
             coordinator.undoManager.removeAllActions()
