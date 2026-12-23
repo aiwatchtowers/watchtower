@@ -21,7 +21,8 @@ check "local" "$(env -u CI -u GOMAXPROCS bash -c "$src" _ "$ROOT")" "4 $low"
 check "caller's GOMAXPROCS" "$(env -u CI GOMAXPROCS=2 bash -c "$src" _ "$ROOT")" "2 $low"
 check "CI" "$(env -u GOMAXPROCS CI=true bash -c "$src" _ "$ROOT")" "unset $own"
 # A caller already below 10: renice cannot raise it, and that is no error.
-check "already lower" "$(env -u CI -u GOMAXPROCS nice -n 15 bash -c "$src" _ "$ROOT")" "4 $((own + 15 > 20 ? 20 : own + 15))"
+niced=$(nice -n 15 bash -c 'ps -o ni= -p $$ | tr -d " "')
+check "already lower" "$(env -u CI -u GOMAXPROCS nice -n 15 bash -c "$src" _ "$ROOT")" "4 $niced"
 
 for s in coverage-gate.sh swift-test-sharded.sh lint-go.sh; do
     grep -q '^\. .*local-limits\.sh' "$ROOT/scripts/$s" || check "scripts/$s" "no local-limits.sh" "sourced"
@@ -36,14 +37,10 @@ check "make, local" "$(mk -u CI -u GOMAXPROCS)" "4 [nice -n 10]"
 check "make, caller's GOMAXPROCS" "$(mk -u CI GOMAXPROCS=2)" "2 [nice -n 10]"
 check "make, CI" "$(mk -u GOMAXPROCS CI=true)" "unset []"
 
-# Every recipe that runs tests takes the low priority.
-for t in test test-verbose test-codeindex-full test-race test-swift kit-test chattext-test \
-    interface-test chat-test test-swift-strict-pool mobile-build mobile-test mobile-shots; do
-    recipe=$(awk -v t="$t:" 'index($0, t) == 1 {on=1; next} /^[^\t]/ {on=0} on' "$ROOT/Makefile")
-    bare=$(grep -E 'go test|swift test|xcodebuild (build|test) ' <<< "$recipe" | grep -vF '$(LOW_PRIO)' || true)
-    check "$t without LOW_PRIO" "$bare" ""
-    grep -qF '$(LOW_PRIO)' <<< "$recipe" || check "$t" "no LOW_PRIO" "LOW_PRIO"
-done
+# Every recipe line that runs a suite takes the low priority.
+tests=$(grep -E $'^\t.*(go test|swift test|xcodebuild (build|test)) ' "$ROOT/Makefile")
+[ "$(wc -l <<< "$tests")" -ge 14 ] || check "test recipes found" "$(wc -l <<< "$tests")" "14 or more"
+check "test recipes without LOW_PRIO" "$(grep -vF '$(LOW_PRIO)' <<< "$tests" || true)" ""
 
 # One Desktop build without the hashing flag makes the next one recompile all.
 bare=$(grep -E 'cd WatchtowerDesktop && .*swift (build|test|run)' "$ROOT/Makefile" | grep -vF '$(DESKTOP_SWIFT_FLAGS)' || true)

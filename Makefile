@@ -554,7 +554,7 @@ relay-interop:
 # stream, starts a stub claude session and types one line into it. Live mode
 # on Linux, the test workspace mode on darwin. CI runs it on amd64 and arm64.
 hub-smoke:
-	go test -tags smoke ./cmd -run TestHeadlessSmoke -timeout 5m
+	$(LOW_PRIO) go test -tags smoke ./cmd -run TestHeadlessSmoke -timeout 5m
 
 # The relay client Phase 5 staging run's headless hub (ask #1077): the binary
 # with a 10-minute relay epoch (or WATCHTOWER_RELAYSTAGING_EPOCH) and 30-minute
