@@ -309,10 +309,22 @@ func TestRelayGateFailures(t *testing.T) {
 		r.gateEnded(logs, "") // the app-server's read error ends it first
 		free(r)
 	})
+	// The deadline passes once the write returned: the app-server can read
+	// the turn/start before the gate's write returns, and a deadline that
+	// passes during the write closes the connection (coder/websocket's write
+	// timeout), which the app-server's side may report first (#3441).
 	t.Run("no answer within gateLimit", func(t *testing.T) {
 		logs := make(chan string, 16)
-		r, _, _, host, hostServer, _ := gateRig(t, gateLogs(logs))
+		awaits := make(chan struct{}, 1)
+		r, _, _, host, hostServer, _ := gateRig(t, gateLogs(logs), func(o *RelayOptions) {
+			o.gateAwaits = func() { awaits <- struct{}{} }
+		})
 		pass(t, host, hostServer, turn)
+		select {
+		case <-awaits:
+		case <-r.limit:
+			t.Fatal("the gate's write of the turn/start never returned")
+		}
 		r.asked(gateLimit, gateRigWaits+1)
 		for range gateRigWaits + 1 { // the stale waits of the writes before, then the turn/start's
 			r.fire(gateLimit)
