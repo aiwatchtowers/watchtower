@@ -32,8 +32,20 @@ type PressRecord struct {
 // PressRecords returns every row of pressID, this host's and the peer's,
 // this host's own row first.
 func (db *DB) PressRecords(ctx context.Context, pressID string) ([]PressRecord, error) {
-	rows, err := db.QueryContext(ctx, `SELECT host, press_id, command, target, verb, state, result_json, request_id, at
-FROM owner_presses WHERE press_id = ? ORDER BY host <> '', host`, pressID)
+	return pressRecords(db.QueryContext(ctx, pressRecordsQuery, pressID))
+}
+
+// PressRecordsTx is PressRecords inside the caller's transaction: under its
+// write lock, so no row of the press, this host's or the peer's (a journal
+// apply), lands between the read and the caller's write.
+func PressRecordsTx(tx *sql.Tx, pressID string) ([]PressRecord, error) {
+	return pressRecords(tx.Query(pressRecordsQuery, pressID))
+}
+
+const pressRecordsQuery = `SELECT host, press_id, command, target, verb, state, result_json, request_id, at
+FROM owner_presses WHERE press_id = ? ORDER BY host <> '', host`
+
+func pressRecords(rows *sql.Rows, err error) ([]PressRecord, error) {
 	if err != nil {
 		return nil, fmt.Errorf("press records: %w", err)
 	}

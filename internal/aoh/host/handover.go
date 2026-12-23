@@ -143,7 +143,7 @@ func (h *Host) handback(ctx context.Context, r *tickResult) {
 		h.latchHandback(r.rec.Epoch)
 	}
 	h.mu.Lock()
-	going, running, voidOwed := h.handingBack, h.running, h.voidPending
+	going, running, voidOwed := h.handingBack, h.running || h.calls > 0, h.voidPending
 	h.mu.Unlock()
 	if !going || voidOwed {
 		// A void pass still owed: a ship now packs under the old cut and
@@ -152,7 +152,7 @@ func (h *Host) handback(ctx context.Context, r *tickResult) {
 	}
 	h.writeHeldNow([]string{ReasonHandingBack})
 	if running {
-		return // PhaseEnd kicks the next tick
+		return // PhaseEnd or the last CallEnd kicks the next tick
 	}
 	h.writer.Epoch = r.rec.Epoch
 	_, drained, err := h.shipAll(ctx)

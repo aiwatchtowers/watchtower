@@ -24,6 +24,22 @@ func leaseUntil(n int64) func() bool {
 	return func() bool { return asks.Add(1) <= n }
 }
 
+// towerAsks is how many times the tower asks the lease of a hub call of
+// params before its handler runs: the pre-check, and for a non-idempotent
+// verb again in the begin transaction (spec 2026-12-22 shared press key
+// §3.2), so leaseUntil(towerAsks) loses the lease inside the handler.
+func towerAsks(t *testing.T, params []byte) int64 {
+	t.Helper()
+	guarded, err := ActIdempotent(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if guarded {
+		return 1
+	}
+	return 2
+}
+
 // fenceTower is actTower with a writer lease (Options.Holder).
 func fenceTower(d *db.DB, deps ActDeps, holds func() bool) *tower.Tower {
 	var r tower.Registry
@@ -85,9 +101,10 @@ func TestInboxAct_LeaseLostBeforeTheWriteWritesNothing(t *testing.T) {
 				"a3": row(t, d, "agent_actions", 3), "r1": row(t, d, "reminders", 1),
 			}
 			background := 0
+			params := actParams(t, tc.target, tc.verb, tc.params)
 			tw := fenceTower(d, ActDeps{Registry: reg, Wake: func() {},
-				Background: func(fn func()) { background++; fn() }}, leaseUntil(1))
-			resp := callAct(t, tw, actParams(t, tc.target, tc.verb, tc.params), hubOrigin)
+				Background: func(fn func()) { background++; fn() }}, leaseUntil(towerAsks(t, params)))
+			resp := callAct(t, tw, params, hubOrigin)
 			switch {
 			case tc.applying:
 				if res := actResult(t, resp); res.Status != statusApplying || background != 1 {
@@ -127,8 +144,10 @@ func TestInboxAct_LeaseLostBeforeTheWriteWritesNothing(t *testing.T) {
 func TestInboxAct_LeaseLostBeforeTheClaimRunsNoTool(t *testing.T) {
 	d, reg, ran := fenceRig(t)
 	var later []func()
-	tw := fenceTower(d, ActDeps{Registry: reg, Background: func(fn func()) { later = append(later, fn) }}, leaseUntil(2))
-	res := actResult(t, callAct(t, tw, approveParams(t, tools.ArgsSHA256(pendingArgs)), hubOrigin))
+	params := approveParams(t, tools.ArgsSHA256(pendingArgs))
+	// The tower's asks and the decision's.
+	tw := fenceTower(d, ActDeps{Registry: reg, Background: func(fn func()) { later = append(later, fn) }}, leaseUntil(towerAsks(t, params)+1))
+	res := actResult(t, callAct(t, tw, params, hubOrigin))
 	if res.Status != statusApplying || len(later) != 1 {
 		t.Fatalf("result %+v with %d background runs, want applying and one run", res, len(later))
 	}

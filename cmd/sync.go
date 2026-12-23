@@ -1395,7 +1395,7 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	tw := newDaemonTower(ws, database, reads, noSync, commands.Deps{
 		DisabledFeatures: towerDisabledFeatures(cfg, logger),
 		Act:              act,
-	}, d.LeaseHolder(), logger)
+	}, d.LeaseHolder(), d.TowerCall(), logger)
 	// The chat engine before the Go hub, stopped after it (unified chat §7):
 	// chat.sock is served whatever the hub does. The hub gets the tower too
 	// (the phone Inbox). Stop order: the tower socket, the prune loop, the
@@ -1641,12 +1641,15 @@ func openTowerReads(ctx context.Context, database *db.DB, logger *log.Logger) (*
 // it is non-nil, so they never queue behind that pool.
 // holder is the writer-lease probe the phone's replicated writes ask
 // (AOH spec P1, daemon.LeaseHolder); nil without a hub dir.
-func newDaemonTower(ws string, database, reads *db.DB, noSync bool, deps commands.Deps, holder func() bool, logger *log.Logger) *tower.Tower {
+// call is the hand-back's settle window (daemon.TowerCall; nil without one).
+func newDaemonTower(ws string, database, reads *db.DB, noSync bool, deps commands.Deps, holder func() bool,
+	call func() func(), logger *log.Logger) *tower.Tower {
 	var reg tower.Registry
 	commands.RegisterAll(&reg, deps)
 	return tower.New(database, tower.Options{
 		ReadDB:    reads,
 		Holder:    holder,
+		Call:      call,
 		Registry:  &reg,
 		Build:     Version,
 		Workspace: ws,
