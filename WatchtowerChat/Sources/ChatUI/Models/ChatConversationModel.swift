@@ -181,11 +181,17 @@ public final class ChatConversationModel {
     public struct ReadKey: Hashable, Sendable {
         public let messageID: Int64?
         public let connected: Bool
+        /// The feed holds the read (`holdsRead`): it runs again once the reader reaches the end.
+        public let held: Bool
     }
 
     public var readKey: ReadKey {
-        ReadKey(messageID: newestCompleteReply, connected: reachability == .connected)
+        ReadKey(messageID: newestCompleteReply, connected: reachability == .connected, held: holdsRead)
     }
+
+    /// The feed opened above its end, over replies the reader has not seen, and they have not reached the end since
+    /// (decision 455, `ChatFeedContext.onReadHold`): `markRead` waits. An opening at the end never sets it.
+    public internal(set) var holdsRead = false
 
     private var newestCompleteReply: Int64? {
         messages.last { $0.role == "assistant" && $0.status == ChatMessageStatus.complete }?.id
@@ -369,9 +375,10 @@ public final class ChatConversationModel {
         report(try? await client.send(.branchSelect(messageID: id)))
     }
 
-    /// Marks the newest complete reply read (the list's unread dot).
+    /// Marks the newest complete reply read (the list's unread dot), unless the feed holds the read (`holdsRead`).
     public func markRead() async {
-        guard let conversationID, reachability == .connected, let newest = newestCompleteReply, newest > lastRead else { return }
+        guard let conversationID, reachability == .connected, !holdsRead, let newest = newestCompleteReply,
+              newest > lastRead else { return }
         // Marked only once the engine applied it, so a lost read is sent again on the next look.
         if case .applied? = try? await client.send(.read(conversationID: conversationID, messageID: newest)) {
             lastRead = max(lastRead, newest)

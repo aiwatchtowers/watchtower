@@ -9,8 +9,8 @@ import WatchtowerCore
 /// sheet again, and only Done drops it. Quitting drops it too; the file then
 /// holds a phrase nobody saw, and the sheet offers Replace.
 ///
-/// Every write goes through the CLI (`RecoveryCLI`); Swift never writes the
-/// file or the Keychain. The phrase lives in `state` and, after Copy, on the
+/// Every write to the workspace goes through the CLI (`RecoveryCLI`); Save
+/// Recovery File… only copies the sealed file to the place the owner picks. The phrase lives in `state` and, after Copy, on the
 /// pasteboard marked concealed until the two-minute clear.
 @MainActor
 @Observable
@@ -30,6 +30,8 @@ final class DatabaseRecoveryCenter {
     /// Forget's refusal, the CLI's sentence; the confirm shows it again,
     /// even after Settings was closed meanwhile.
     private(set) var forgetError: String?
+    /// Why the last Save Recovery File… did not go through.
+    private(set) var saveFileError: String?
 
     /// The running create, kept so tests can await it.
     @ObservationIgnored private(set) var creating: Task<Void, Never>?
@@ -44,6 +46,9 @@ final class DatabaseRecoveryCenter {
     @ObservationIgnored private let cli: any RecoveryCLI
     @ObservationIgnored private let pasteboard: any ConcealedPasteboard
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
+    /// Seams: the save panel and the copy.
+    @ObservationIgnored var pickDestination: @MainActor () -> URL? = { RecoveryFilePanels.save() }
+    @ObservationIgnored var saveFile: @MainActor (URL) throws -> Void = { try AppState.saveRecoveryFile(to: $0) }
 
     init(
         cli: any RecoveryCLI,
@@ -58,6 +63,7 @@ final class DatabaseRecoveryCenter {
     /// Prepare to move to a new Mac…: the intro, or the phrase still waiting
     /// for Done.
     func open(replacing: Bool) {
+        saveFileError = nil
         state.open(replacing: replacing)
     }
 
@@ -106,6 +112,18 @@ final class DatabaseRecoveryCenter {
     /// cleared by its own timer.
     func acknowledge() {
         state.acknowledge()
+        saveFileError = nil
+    }
+
+    /// Save Recovery File…, in Settings and under a new phrase.
+    func saveRecoveryFile() {
+        guard let destination = pickDestination() else { return }
+        do {
+            try saveFile(destination)
+            saveFileError = nil
+        } catch {
+            saveFileError = DatabaseRecoveryFile.message(for: error)
+        }
     }
 
     /// The Forget confirm's Forget: runs `forget()` in a task the center

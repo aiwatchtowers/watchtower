@@ -16,6 +16,8 @@ struct PrepareMoveSheet: View {
             state: center.state,
             showsCopied: showsCopied,
             createDisabled: center.isForgetting,
+            saveFileError: center.saveFileError,
+            onSaveFile: { center.saveRecoveryFile() },
             onCancel: { center.close() },
             onCreate: { center.create() },
             onCopy: {
@@ -48,6 +50,9 @@ struct PrepareMoveSheetContent: View {
     var showsCopied = false
     /// A forget runs: Create waits (the center refuses it anyway).
     var createDisabled = false
+    /// Why Save Recovery File… did not go through.
+    var saveFileError: String?
+    var onSaveFile: () -> Void = {}
     let onCancel: () -> Void
     let onCreate: () -> Void
     let onCopy: () -> Void
@@ -113,7 +118,17 @@ struct PrepareMoveSheetContent: View {
         Text(DatabaseKeyCopy.phraseNote)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
+        Text(DatabaseKeyCopy.phraseFileNote)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        if let saveFileError {
+            Text(saveFileError)
+                .foregroundStyle(Tone.status("red"))
+                .fixedSize(horizontal: false, vertical: true)
+        }
         HStack(spacing: Spacing.regular) {
+            Button(DatabaseKeyCopy.saveRecoveryFileButton, action: onSaveFile)
+                .buttonStyle(.kitSecondary)
             Spacer()
             Button(showsCopied ? DatabaseKeyCopy.copiedButton : DatabaseKeyCopy.copyButton, action: onCopy)
                 .buttonStyle(.kitSecondary)

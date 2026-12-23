@@ -1,6 +1,6 @@
 # Give the always-on host an AI key
 
-Relay isn't in the current version of Watchtower for iPhone, and an always-on host works only over Relay.
+An always-on host works only over [Relay](../features/iphone-relay.md).
 
 Your always-on host runs its own AI: the Mac's Claude or Codex sign-in stays on the Mac. This page gives the host an API key, or signs its Claude Code or Codex in, from a terminal on the host. Set the host up first: [Set up an always-on host on a Raspberry Pi](always-on-host.md).
 

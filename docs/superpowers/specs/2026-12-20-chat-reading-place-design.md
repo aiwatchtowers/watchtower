@@ -157,6 +157,7 @@ All writers are in one process per device, on the main actor.
 | The message was deleted or is on another branch | Opens at the end. The next capture replaces the record. |
 | Loading an earlier page fails, the phone is offline, the hub is closed | Stays at the end. The record is kept as §5.3, condition 4, says, so the next open tries again, also if a new message came meanwhile. After 15 s at the end in sight the end is the place. |
 | Earlier pages take longer than 3 s | Stays at the end, with no late jump. The record is kept as above. |
+| The tower's fresh feed reaches the iPhone more than 3 s after the opening, without the place among its rows | Stays at the end and asks for no pages, not even for the next opening (decision 456): the rule for late first rows. The record is kept as above. |
 | The tower answers the iPhone late | The missed messages go below the place, whenever they come (§5.4). |
 | A search hit's message is deleted or on another branch | The focus is given up (§5.4, rule 1); the chat stays at its end. |
 | A search hit is newer than the iPhone's saved copy | The focus waits for the Mac's feed and the chat goes to the hit when it comes. No such feed within `recordPatience`: the focus is given up. |

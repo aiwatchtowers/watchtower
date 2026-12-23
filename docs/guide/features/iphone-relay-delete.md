@@ -1,7 +1,5 @@
 # iPhone: delete your Relay account
 
-Relay isn't in the current version of Watchtower for iPhone.
-
 Deleting your Relay account erases it and this iPhone's Relay keys, from the phone. It is for anyone who subscribed to Relay ([iPhone: Relay](iphone-relay.md)) and wants it gone.
 
 ## Why use it

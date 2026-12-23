@@ -12,6 +12,9 @@ public struct ChatRowActions {
     public var selectBranch: (Int64) -> Void
     public var copy: (String) -> Void
     public var loadEarlier: () -> Void
+    /// The page the layout asks for, not the reader: a feed shorter than its view loads by itself (#3458), so its
+    /// failure shows no error the reader never asked for. Nil: `loadEarlier`.
+    public var loadEarlierForLayout: (() -> Void)?
     /// "Ask about this": a passage of an answer to quote in the next message (the Mac selects it in the feed, the
     /// phone picks it in a sheet); nil turns quoting off (embedded chats).
     public var quote: ((String) -> Void)?
@@ -56,6 +59,9 @@ public struct ChatFeedContext {
     public var holdsTurns = false
     /// Whether the rows' own controls are off: a turn runs or the surface holds its turns.
     public var locksControls: Bool { isTurnRunning || holdsTurns }
+    /// False while the screen has not learned whether a turn runs (Workchat before the session's state is read): the
+    /// newest row may still be written, so the reading place keeps no end over it (#3459). Nothing else reads it.
+    public var isTurnKnown = true
     /// The running hub turn waits for a free session: no reply shows "Thinking…" meanwhile (v1 draws no slot label).
     public var isWaitingForSlot = false
     /// The turn running now: an approval card it waits on is outlined.
@@ -91,6 +97,10 @@ public struct ChatFeedContext {
     /// The reader scrolled, sent, typed or jumped while the feed waited for `focusMessageID`: the host lets it go. Only
     /// a feed with a `readingPlace` calls it.
     public var onFocusAbandoned: (() -> Void)?
+    /// The feed opened above its end at its reading place or a search hit, and the reader has not reached the end since
+    /// (true), or it stands there now (false): the host keeps the newest reply unread meanwhile (decision 455). Only a
+    /// feed with a `readingPlace` calls it, and only on a change; a new chat's opening tells its own.
+    public var onReadHold: ((Bool) -> Void)?
     /// Where this chat's reading place is kept; nil keeps none, and the feed opens at its end.
     public var readingPlace: ChatReadingPlace?
     /// Loads the page before the first loaded message, for a reading place further back (the host's

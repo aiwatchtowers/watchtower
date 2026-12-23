@@ -18,7 +18,7 @@ The phone shows "<tower> · asleep" or "<tower> · offline", never finds the Mac
 
 ## Why
 
-The Mac is the hub. It publishes your data into your iCloud and applies the phone's changes only while Watchtower runs on an awake Mac with **Mobile sync** on. The phone calls the Mac online while its heartbeat, written every 15 minutes, is under 35 minutes old. Quitting Watchtower or sleeping the Mac stops the hub; closing the window does not. Relay isn't in the current version of Watchtower for iPhone. Over Relay, only a subscribed phone gets updates, and storage is limited.
+The Mac is the hub. It publishes your data into your iCloud and applies the phone's changes only while Watchtower runs on an awake Mac with **Mobile sync** on. The phone calls the Mac online while its heartbeat, written every 15 minutes, is under 35 minutes old. Quitting Watchtower or sleeping the Mac stops the hub; closing the window does not. Over Relay, only a subscribed phone gets updates, and storage is limited.
 
 ## Fix
 

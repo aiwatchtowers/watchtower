@@ -45,9 +45,9 @@ final class RelayChatClientTests: XCTestCase {
         return try JSONSerialization.data(withJSONObject: json)
     }
 
-    private static func entry(_ conversation: Int64, texts: [String]) throws -> ChatFeedEntry {
+    private static func entry(_ conversation: Int64, texts: [String], seq: Int64 = 0) throws -> ChatFeedEntry {
         let payload = try feedPayload(conversation, texts: texts)
-        return ChatFeedEntry(feed: try ChatFeed.decode(payload: payload), payload: payload)
+        return ChatFeedEntry(feed: try ChatFeed.decode(payload: payload), payload: payload, seq: seq)
     }
 
     /// Feeds a client's stream into a `ChatFeedStore`, as `ChatConversationModel` does.
@@ -410,6 +410,30 @@ final class RelayChatClientTests: XCTestCase {
         snapshot.feeds[3] = try Self.entry(3, texts: ["Kept"])
         center.apply(snapshot)
         try await pollBounded({ !store.isKeptCopy }, "the Mac's equal record")
+    }
+
+    /// #3461: the opening showed the record prefetched before it. The hub puts it again, the same (its hold ran out and
+    /// the open request published it anew): that record came after the opening, so it answers. A snapshot that changes
+    /// something else does not.
+    func testARecordPutAgainAfterAPrefetchedOpeningAnswers() async throws {
+        let center = center()
+        let client = center.client
+        client.setGate(Self.ready)
+        var snapshot = center.snapshot
+        snapshot.feeds[3] = try Self.entry(3, texts: ["Kept"], seq: 1)
+        center.apply(snapshot)
+        let (store, task) = watch(client, 3)
+        defer { task.cancel() }
+        try await pollBounded({ store.feed != nil }, "the prefetched record")
+        XCTAssertTrue(store.isKeptCopy)
+        snapshot = center.snapshot
+        snapshot.refusal = "other news"
+        center.apply(snapshot)
+        for _ in 0..<100 { await Task.yield() }
+        XCTAssertTrue(store.isKeptCopy, "the same record as at the opening")
+        snapshot.feeds[3] = try Self.entry(3, texts: ["Kept"], seq: 2)
+        center.apply(snapshot)
+        try await pollBounded({ !store.isKeptCopy }, "the record put again")
     }
 
     /// Offline, a page is refused `unreachable` like any op on the relay (`testRelayOpsContract`); the model, which
