@@ -185,30 +185,12 @@ func (s *workAlertSource) Items(ctx context.Context) ([]slices.Item, error) {
 	if err != nil {
 		return nil, err
 	}
-	var (
-		hidden map[int64]bool
-		over   map[int64]ShownOver
-	)
-	if c.View != nil {
-		hidden, over = c.View()
-	}
-	chatText := false
-	if c.ChatText != nil {
-		if chatText, err = c.ChatText(); err != nil {
-			return nil, err
-		}
-	}
-	var rd alertReads
-	if err := readTx(ctx, c.DB, func(tx *sql.Tx) error {
-		var err error
-		rd, err = s.read(ctx, tx, liveOf(c.Live), hidden, over, stamp)
-		return err
-	}); err != nil {
+	rd, err := s.readPass(ctx, stamp)
+	if err != nil {
 		return nil, err
 	}
-	rd.chatText = chatText
-	names, asks, requests, sessions := rd.names, rd.asks, rd.requests, rd.sessions
-	all := append(alertCandidates(asks, requests, sessions, stamp), goalCandidates(rd.goals)...)
+	names, asks, sessions := rd.names, rd.asks, rd.sessions
+	all := append(alertCandidates(asks, rd.requests, sessions, stamp), goalCandidates(rd.goals)...)
 	all = append(all, checkinCandidates(rd.checkins, rd.chatText)...)
 
 	// A stop an ask or a request stood for stays theirs once they resolve
@@ -240,76 +222,26 @@ func (s *workAlertSource) Items(ctx context.Context) ([]slices.Item, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The ask_alert records in the zone: read once, when a pass needs it.
-	var (
-		zone     map[string]state.SliceRecord
-		zoneRead bool
-	)
-	readZone := func() (map[string]state.SliceRecord, error) {
-		if !zoneRead {
-			z, err := c.Store.SliceHashes(string(slices.KindAskAlert))
-			if err != nil {
-				return nil, err
-			}
-			zone, zoneRead = z, true
-		}
-		return zone, nil
-	}
-	keys := make([]string, 0, len(candidates))
-	pushing := map[string]bool{}
-	muted := map[string]bool{}
-	for _, cand := range candidates {
-		keys = append(keys, cand.key)
-		// Suppressed means dropped: an alert the rules refuse when it
-		// would push is remembered as muted and never pushed later.
-		if _, ok := known[mutedKey(cand.key)]; ok {
-			muted[cand.key] = true
-			continue
-		}
-		pushed := known[cand.key].Pushed()
-		if !away || (!pushed && !pushesNow(cand, since, always)) {
-			continue
-		}
-		decide := c.Notify != nil && !pushed
-		if c.Notify != nil && pushed {
-			// A push whose publish failed is retried only if the rules
-			// still let it through (NOTIFY-01): a Pause, a route turned
-			// off or quiet hours begun since stop it. An alert already in
-			// the zone is never muted, so it is never deleted.
-			zone, err := readZone()
-			if err != nil {
-				return nil, err
-			}
-			_, published := zone[string(slices.KindAskAlert)+"-"+cand.key]
-			decide = !published
-		}
-		if decide && !c.Notify.Phone(ctx, KindOfEvent(cand.event), stamp).Deliver {
-			if KindOfEvent(cand.event) == "" && unmappedEventLogged.CompareAndSwap(false, true) {
-				// An event with no kind is not_capable, so muted for good:
-				// a new event that KindOfEvent misses is said once.
-				log.Printf("hub: work alert of event %s muted: it has no notification kind (unmapped_event)", cand.event)
-			}
-			keys = append(keys, mutedKey(cand.key))
-			muted[cand.key] = true
-			continue
-		}
-		if !pushed {
-			pushing[cand.key] = true
-		}
+	zone := &askAlertZone{store: c.Store}
+	dec, err := decideAlertPushes(ctx, c, candidates, known, zone, alertPushWindow{
+		away: away, always: always, since: since, stamp: stamp,
+	})
+	if err != nil {
+		return nil, err
 	}
 	// At the Mac only what already reached the zone stays: a push whose
 	// publish failed waits for the next departure, so its first save (and
 	// signal) never lands while the owner sits at the Mac.
 	var inZone map[string]state.SliceRecord
 	if !away {
-		if inZone, err = readZone(); err != nil {
+		if inZone, err = zone.read(); err != nil {
 			return nil, err
 		}
 		if inZone == nil {
 			inZone = map[string]state.SliceRecord{}
 		}
 	}
-	gen, marks, err := c.Store.NoteWorkAlerts(ctx, keys, pushing, stamp)
+	gen, marks, err := c.Store.NoteWorkAlerts(ctx, dec.keys, dec.pushing, stamp)
 	if err != nil {
 		return nil, err
 	}
@@ -324,6 +256,177 @@ func (s *workAlertSource) Items(ctx context.Context) ([]slices.Item, error) {
 			return nil, err
 		}
 	}
+	if err := c.Store.PruneWorkAlerts(ctx, stamp.Add(-WorkAlertLifetime), alertKeeping(notices, all, covers)); err != nil {
+		return nil, err
+	}
+	quick := map[int64]bool{}
+	for _, a := range asks {
+		quick[a.id] = a.quick
+	}
+	var out []slices.Item
+	for _, cand := range candidates {
+		m, ok := marks[cand.key]
+		if !ok || !m.Pushed() || m.Generation != gen || stamp.Sub(m.PushedAt) > WorkAlertLifetime || dec.muted[cand.key] {
+			continue
+		}
+		if !zoneHolds(inZone, cand.key) {
+			continue
+		}
+		b, err := wire.Marshal(alertPayload(cand, names[cand.workbenchID], cand.askID != nil && quick[*cand.askID]))
+		if err != nil {
+			return nil, fmt.Errorf("encoding a work alert: %w", err)
+		}
+		out = append(out, slices.Item{ID: cand.key, Payload: b})
+	}
+	for _, n := range notices {
+		if !n.Keep && !zoneHolds(inZone, n.ID) {
+			continue
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}
+
+// readPass reads the Desktop's view, the chat-text setting and the pass's
+// database half (read) in one read transaction.
+func (s *workAlertSource) readPass(ctx context.Context, stamp time.Time) (alertReads, error) {
+	c := s.c
+	var (
+		hidden map[int64]bool
+		over   map[int64]ShownOver
+	)
+	if c.View != nil {
+		hidden, over = c.View()
+	}
+	chatText := false
+	if c.ChatText != nil {
+		var err error
+		if chatText, err = c.ChatText(); err != nil {
+			return alertReads{}, err
+		}
+	}
+	var rd alertReads
+	if err := readTx(ctx, c.DB, func(tx *sql.Tx) error {
+		var err error
+		rd, err = s.read(ctx, tx, liveOf(c.Live), hidden, over, stamp)
+		return err
+	}); err != nil {
+		return alertReads{}, err
+	}
+	rd.chatText = chatText
+	return rd, nil
+}
+
+// askAlertZone is the ask_alert records in the zone: read once, when a
+// pass needs it.
+type askAlertZone struct {
+	store *state.Store
+	zone  map[string]state.SliceRecord
+	done  bool
+}
+
+func (z *askAlertZone) read() (map[string]state.SliceRecord, error) {
+	if !z.done {
+		got, err := z.store.SliceHashes(string(slices.KindAskAlert))
+		if err != nil {
+			return nil, err
+		}
+		z.zone, z.done = got, true
+	}
+	return z.zone, nil
+}
+
+// zoneHolds reports whether the ask_alert record of id is in inZone; a nil
+// inZone (the owner is away) holds everything.
+func zoneHolds(inZone map[string]state.SliceRecord, id string) bool {
+	if inZone == nil {
+		return true
+	}
+	_, ok := inZone[string(slices.KindAskAlert)+"-"+id]
+	return ok
+}
+
+// alertPushWindow is the pass's departure state: away (the owner left the
+// Mac or the phone mode is always), since (the departure) and the stamp.
+type alertPushWindow struct {
+	away, always bool
+	since, stamp time.Time
+}
+
+// alertDecision is what a pass notes: every candidate's key (plus the
+// muted- key of each one the rules refuse), the ones pushed now, and the
+// muted ones.
+type alertDecision struct {
+	keys    []string
+	pushing map[string]bool
+	muted   map[string]bool
+}
+
+// decideAlertPushes decides each candidate's push. Suppressed means
+// dropped: an alert the rules refuse when it would push is remembered as
+// muted and never pushed later.
+func decideAlertPushes(ctx context.Context, c WorkAlertConfig, candidates []alertCandidate,
+	known map[string]state.WorkAlertMark, zone *askAlertZone, w alertPushWindow,
+) (alertDecision, error) {
+	dec := alertDecision{
+		keys:    make([]string, 0, len(candidates)),
+		pushing: map[string]bool{},
+		muted:   map[string]bool{},
+	}
+	for _, cand := range candidates {
+		dec.keys = append(dec.keys, cand.key)
+		if _, ok := known[mutedKey(cand.key)]; ok {
+			dec.muted[cand.key] = true
+			continue
+		}
+		pushed := known[cand.key].Pushed()
+		if !w.away || (!pushed && !pushesNow(cand, w.since, w.always)) {
+			continue
+		}
+		decide, err := mustDecide(c, cand, pushed, zone)
+		if err != nil {
+			return alertDecision{}, err
+		}
+		if decide && !c.Notify.Phone(ctx, KindOfEvent(cand.event), w.stamp).Deliver {
+			if KindOfEvent(cand.event) == "" && unmappedEventLogged.CompareAndSwap(false, true) {
+				// An event with no kind is not_capable, so muted for good:
+				// a new event that KindOfEvent misses is said once.
+				log.Printf("hub: work alert of event %s muted: it has no notification kind (unmapped_event)", cand.event)
+			}
+			dec.keys = append(dec.keys, mutedKey(cand.key))
+			dec.muted[cand.key] = true
+			continue
+		}
+		if !pushed {
+			dec.pushing[cand.key] = true
+		}
+	}
+	return dec, nil
+}
+
+// mustDecide reports whether the rules decide cand's push: a first push
+// always, and a push whose publish failed (pushed, not in the zone) is
+// retried only if the rules still let it through (NOTIFY-01): a Pause, a
+// route turned off or quiet hours begun since stop it. An alert already in
+// the zone is never muted, so it is never deleted. No rules decide nothing.
+func mustDecide(c WorkAlertConfig, cand alertCandidate, pushed bool, zone *askAlertZone) (bool, error) {
+	if c.Notify == nil {
+		return false, nil
+	}
+	if !pushed {
+		return true, nil
+	}
+	got, err := zone.read()
+	if err != nil {
+		return false, err
+	}
+	_, published := got[string(slices.KindAskAlert)+"-"+cand.key]
+	return !published, nil
+}
+
+// alertKeeping is the work alert rows a prune keeps: the notices, every
+// candidate's key with its cover- and muted- rows, and the covers.
+func alertKeeping(notices []slices.Item, all []alertCandidate, covers []string) map[string]bool {
 	keeping := map[string]bool{}
 	for _, n := range notices {
 		keeping[n.ID] = true
@@ -336,39 +439,7 @@ func (s *workAlertSource) Items(ctx context.Context) ([]slices.Item, error) {
 	for _, k := range covers {
 		keeping[k] = true
 	}
-	if err := c.Store.PruneWorkAlerts(ctx, stamp.Add(-WorkAlertLifetime), keeping); err != nil {
-		return nil, err
-	}
-	quick := map[int64]bool{}
-	for _, a := range asks {
-		quick[a.id] = a.quick
-	}
-	var out []slices.Item
-	for _, cand := range candidates {
-		m, ok := marks[cand.key]
-		if !ok || !m.Pushed() || m.Generation != gen || stamp.Sub(m.PushedAt) > WorkAlertLifetime || muted[cand.key] {
-			continue
-		}
-		if inZone != nil {
-			if _, ok := inZone[string(slices.KindAskAlert)+"-"+cand.key]; !ok {
-				continue
-			}
-		}
-		b, err := wire.Marshal(alertPayload(cand, names[cand.workbenchID], cand.askID != nil && quick[*cand.askID]))
-		if err != nil {
-			return nil, fmt.Errorf("encoding a work alert: %w", err)
-		}
-		out = append(out, slices.Item{ID: cand.key, Payload: b})
-	}
-	for _, n := range notices {
-		if inZone != nil && !n.Keep {
-			if _, ok := inZone[string(slices.KindAskAlert)+"-"+n.ID]; !ok {
-				continue
-			}
-		}
-		out = append(out, n)
-	}
-	return out, nil
+	return keeping
 }
 
 // read is the pass's database half: the published workbenches, their open
