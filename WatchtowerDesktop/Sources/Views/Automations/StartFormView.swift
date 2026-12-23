@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -187,7 +188,7 @@ struct StartFormView: View {
                 .buttonStyle(.kitSecondary)
                 .keyboardShortcut(.cancelAction)
                 .disabled(model.isSubmitting)
-            Button(action: run) {
+            Button { ComposedText.commit(then: run) } label: {
                 Text("Run ↩")
             }
             .buttonStyle(.kitPrimary)
@@ -197,7 +198,7 @@ struct StartFormView: View {
         }
         // ⌘↩ runs from inside a textarea, where ↩ is a new line.
         .background {
-            Button("Run", action: run)
+            Button("Run") { ComposedText.commit(then: run) }
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(!model.canRun)
                 .opacity(0)

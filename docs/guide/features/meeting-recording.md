@@ -66,7 +66,7 @@ Pick the **Engine** in **Settings → Meetings**. Only engines available on your
 - **WhisperKit (Whisper)**, the default, with the **Large v3 Turbo (recommended)** model, and **Qwen3-ASR** transcribe while you record, as long as **Live transcription** (on by default) is on.
 - **Parakeet v3 (NVIDIA)** and **Apple Speech (macOS 26+)** transcribe after **Stop** and show no live text meanwhile.
 
-The model downloads once. With the **Meetings** goal chosen at setup, it downloads in the background after the first sync, or after 10 minutes, whichever comes first. Otherwise it downloads at your first recording or dictation, and a pill shows progress with **Retry** if the connection drops. Once it is on your Mac, it loads from there, so transcription keeps working when the model's download site is blocked (a VPN, a firewall) or down.
+The model downloads once. With the **Meetings** goal chosen at setup, it downloads in the background after the first sync, or after 10 minutes, whichever comes first. Otherwise it downloads at your first recording, and a pill shows progress with **Retry** if the connection drops. Once it is on your Mac, it loads from there, so transcription keeps working when the model's download site is blocked (a VPN, a firewall) or down.
 
 **Preload model before meetings** (on by default) loads the model about 5 minutes before a calendar meeting starts, so **Record** starts at once.
 
@@ -117,7 +117,7 @@ After the transcript is saved, the recap and chapters are generated on their own
 Each recording has four tabs:
 
 - **Recap**: a summary, then chapters with decisions, action items and open questions. **Target** turns an action item into a target. **Follow-up draft** writes a message in your voice; it is shown to copy and is never sent.
-- **Notes**: **Generate** writes publishable meeting notes. Edit them in place (they autosave), then **Copy**.
+- **Notes**: **Generate** writes publishable meeting notes. Edit them in place (they autosave), then **Copy**. With no notes yet the tab is a text field, and **Generate** on text you have asks **Replace your notes?** first.
 - **Transcript**: utterances with speaker and time. Click a speaker label to hear samples and name them.
 - **Chat**: talk to the assistant about this meeting.
 
@@ -188,6 +188,6 @@ Recording or transcript failing? See [Recording or transcript problems](../troub
 
 - [Calendar and meeting prep](calendar-and-meeting-prep.md)
 - [Private recordings and transcript export](meeting-recording-private-and-export.md)
-- [Voice dictation](voice-dictation.md) shares the same transcription engine slot.
+- [Voice dictation](voice-dictation.md): type meeting notes by voice.
 
 For developers: [docs/features/meeting-transcriber.md](../../features/meeting-transcriber.md)

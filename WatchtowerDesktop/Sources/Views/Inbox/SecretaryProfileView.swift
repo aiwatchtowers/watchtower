@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 
 // MARK: - SecretaryProfileView
@@ -45,7 +46,7 @@ struct SecretaryProfileView: View {
             editor(text: $vm.briefText, minHeight: 160)
             HStack {
                 Spacer()
-                Button("Save") { Task { await vm.saveBrief() } }
+                Button("Save") { ComposedText.commit { Task { await vm.saveBrief() } } }
                     .buttonStyle(.borderedProminent)
                     .disabled(vm.isSavingBrief || vm.isLoading)
             }
@@ -65,7 +66,7 @@ struct SecretaryProfileView: View {
             editor(text: $vm.styleText, minHeight: 200)
             HStack {
                 Button {
-                    Task { await vm.generateStyle() }
+                    ComposedText.commit { Task { await vm.generateStyle() } }
                 } label: {
                     if vm.isGenerating {
                         HStack(spacing: 6) {
@@ -81,7 +82,7 @@ struct SecretaryProfileView: View {
                       ? "Save or revert your edits first — generating would overwrite them"
                       : "Analyze your recent Slack messages and write a style profile")
                 Spacer()
-                Button("Save") { Task { await vm.saveStyle() } }
+                Button("Save") { ComposedText.commit { Task { await vm.saveStyle() } } }
                     .buttonStyle(.borderedProminent)
                     .disabled(vm.isSavingStyle || vm.isLoading || !vm.hasUnsavedStyleChanges)
             }

@@ -32,7 +32,7 @@ This tab only has **Open Connections**: your accounts live in the **Connections*
 ## Features
 <!-- learn: none -->
 
-- The list turns each feature on or off, asking first if others depend on the one turned off. **Keep ML engines in memory** keeps the speech models loaded. **Save** restarts the background sync once. See [Features on and off](../concepts/features-on-and-off.md).
+- The list turns each feature on or off, asking first if others depend on the one turned off. **Save** restarts the background sync once. See [Features on and off](../concepts/features-on-and-off.md).
 - **Briefing, Day Plan, Tracks, Ideas and Reaction commands** have no switch here: "These now live in Automations → Built in", and **Open Automations** leads there. See [Built-in automations](../features/automations-built-in.md).
 - Tuning sections appear only while their feature is on:
   - **Digest**: **Min Messages**.
@@ -40,7 +40,7 @@ This tab only has **Open Connections**: your accounts live in the **Connections*
 
 ## Meetings
 
-- Four groups: **Engine** (engine, model, **Dictation model**, language set), **Recording** (**Auto-record on join**, **Live transcription**, **Preload model before meetings**, **Mic auto-gain (experimental)**), **Speakers** (**Speaker roles**, **Voice recognition**) and **Advanced**. See [Meeting recording](../features/meeting-recording.md) and [Voice dictation](../features/voice-dictation.md).
+- Four groups: **Engine** (engine, model, language set), **Recording** (**Auto-record on join**, **Live transcription**, **Preload model before meetings**, **Mic auto-gain (experimental)**), **Speakers** (**Speaker roles**, **Voice recognition**) and **Advanced**. See [Meeting recording](../features/meeting-recording.md).
 
 ## System
 

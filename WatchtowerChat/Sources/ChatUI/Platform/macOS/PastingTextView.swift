@@ -11,7 +11,9 @@ import WatchtowerChatText
 /// With `fieldState` (#2833) a long pasted or dropped text and a long link go in
 /// as a chip label: drawn as a pill, removed whole by Backspace, copied
 /// expanded, and opened into a popover by a click (a link also by hover).
-public final class PastingTextView: NSTextView {
+public final class PastingTextView: NSTextView, DictationMicRoom {
+    /// `ChatComposerTextInput` keeps this much free on the right of the scroll view.
+    public var dictationMicRoom: CGFloat { DictationMicMetrics.room }
     var onPasteData: ((Data, String) async -> Bool)?
     var onAttachFiles: (([URL]) -> Void)?
     /// False while the field is disabled (the chat under an open helper): it takes no keyboard and lets go of it.

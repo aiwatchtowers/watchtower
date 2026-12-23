@@ -82,8 +82,9 @@ struct RecoveryPhraseField: NSViewRepresentable {
 /// The field itself, configured at init and again on its field editor each
 /// time editing starts. It edits with its own field editor
 /// (`RecoveryPhraseFieldEditor`, handed out by its cell), never the window's
-/// shared one, so Copy and Cut cannot put the phrase on the pasteboard.
-final class RecoveryPhraseTextField: NSTextField {
+/// shared one, so Copy and Cut cannot put the phrase on the pasteboard. Its
+/// text is a secret shown in clear, so macOS dictation is never offered in it.
+final class RecoveryPhraseTextField: NSTextField, DictationExcluded {
     /// Tells the kit well to draw its focus edge.
     var onBecomeFirstResponder: (() -> Void)?
 

@@ -1,4 +1,5 @@
 import AppKit
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -17,9 +18,13 @@ import WatchtowerCore
 /// hears the field losing focus. Each new `focusRequest` puts the keyboard
 /// in the field (an ask drawer's Return on a stop, board #412); the one it
 /// was created with does not. Text set through the binding from outside
-/// is not undoable (`updateNSView`).
+/// is not undoable (`updateNSView`). `draftKey` names the draft the text
+/// belongs to where one field serves several (the next ask, another
+/// target): a phrase macOS is still composing ends with its own draft. The well keeps room on its right for
+/// the macOS dictation mic, so no text is ever under it.
 struct CommentTextEditor: View {
     @Binding var text: String
+    var draftKey: AnyHashable?
     var placeholder = ""
     var focusOnAppear = false
     var minHeight: CGFloat = 30
@@ -42,7 +47,7 @@ struct CommentTextEditor: View {
     static let formMaxHeight: CGFloat = 180
 
     var body: some View {
-        CommentNSTextEditor(text: $text, contentHeight: $contentHeight, focusOnAppear: focusOnAppear,
+        CommentNSTextEditor(text: $text, draftKey: draftKey, contentHeight: $contentHeight, focusOnAppear: focusOnAppear,
                             leavesOnSubmit: leavesOnSubmit, onSubmit: onSubmit, onShiftSubmit: onShiftSubmit,
                             onFocus: onFocus, onCancel: onCancel, onEndEditing: onEndEditing, focusRequest: focusRequest)
             .frame(height: min(max(contentHeight, minHeight), maxHeight))
@@ -52,6 +57,7 @@ struct CommentTextEditor: View {
                         .foregroundStyle(.tertiary)
                         .padding(.leading, CommentNSTextEditor.inset.width + CommentNSTextEditor.linePadding)
                         .padding(.top, CommentNSTextEditor.inset.height)
+                        .padding(.trailing, DictationMicMetrics.room)
                         .allowsHitTesting(false)
                 }
             }
@@ -74,6 +80,7 @@ private struct CommentNSTextEditor: NSViewRepresentable {
     static let linePadding: CGFloat = 5
 
     @Binding var text: String
+    let draftKey: AnyHashable?
     @Binding var contentHeight: CGFloat
     let focusOnAppear: Bool
     let leavesOnSubmit: Bool
@@ -86,7 +93,7 @@ private struct CommentNSTextEditor: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
-    func makeNSView(context: Context) -> NSScrollView {
+    func makeNSView(context: Context) -> CommentFieldView {
         let textView = SubmittingTextView(frame: .zero)
         textView.minSize = .zero
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
@@ -123,12 +130,12 @@ private struct CommentNSTextEditor: NSViewRepresentable {
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
         DispatchQueue.main.async { context.coordinator.measure(textView) }
-        return scroll
+        return CommentFieldView(scroll: scroll)
     }
 
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
+    func updateNSView(_ field: CommentFieldView, context: Context) {
         context.coordinator.parent = self
-        guard let textView = scroll.documentView as? SubmittingTextView else { return }
+        guard let textView = field.scroll.documentView as? SubmittingTextView else { return }
         textView.leavesOnSubmit = leavesOnSubmit
         textView.onSubmit = onSubmit
         textView.onShiftSubmit = onShiftSubmit
@@ -140,7 +147,7 @@ private struct CommentNSTextEditor: NSViewRepresentable {
             // Not inside the SwiftUI update: the responder change runs callbacks that write state.
             if focusRequest != nil { DispatchQueue.main.async { textView.window?.makeFirstResponder(textView) } }
         }
-        if textView.string != text {
+        if context.coordinator.sync.replaces(textView, with: text, draft: draftKey) {
             // Text from outside (another ask's draft under the same field,
             // a sent comment cleared) is not an edit: it is not undoable,
             // and the typing undo steps of the text it replaces go with it,
@@ -154,12 +161,13 @@ private struct CommentNSTextEditor: NSViewRepresentable {
         }
     }
 
-    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+    static func dismantleNSView(_ field: CommentFieldView, coordinator: Coordinator) {
         NotificationCenter.default.removeObserver(coordinator)
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: CommentNSTextEditor
+        var sync = BoundTextSync()
         /// The field's own undo history (not the window's), so text set
         /// from outside can clear it without touching another field's.
         let undoManager = UndoManager()
@@ -177,6 +185,7 @@ private struct CommentNSTextEditor: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
+            sync.wrote(textView.string)
             parent.text = textView.string
             measure(textView)
         }
@@ -207,12 +216,39 @@ private struct CommentNSTextEditor: NSViewRepresentable {
     }
 }
 
+/// The scrolled text, and on its right the strip kept for the dictation mic.
+private final class CommentFieldView: NSView {
+    let scroll: NSScrollView
+    private let strip: DictationMicStrip
+
+    init(scroll: NSScrollView) {
+        self.scroll = scroll
+        strip = DictationMicStrip { [weak scroll] in scroll }
+        super.init(frame: .zero)
+        addSubview(scroll)
+        addSubview(strip)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        let room = DictationMicMetrics.room
+        scroll.frame = NSRect(x: 0, y: 0, width: max(0, newSize.width - room), height: newSize.height)
+        strip.frame = NSRect(x: scroll.frame.maxX, y: 0, width: room, height: newSize.height)
+    }
+}
+
 /// Sends on ⌘↩/⌃↩ while it is the first responder (or, with
 /// `leavesOnSubmit`, resigns it in its own window); everything else —
 /// Return included — is ordinary editing. Decided on the key event, not in
 /// `doCommandBy` like the chat composer: ⌘↩ arrives as a key equivalent
 /// and never as `insertNewline:`, and ⌃↩ arrives as `insertLineBreak:`.
-private final class SubmittingTextView: NSTextView {
+private final class SubmittingTextView: NSTextView, DictationMicRoom {
+    var dictationMicRoom: CGFloat { DictationMicMetrics.room }
     var onSubmit: (() -> Void)?
     var onShiftSubmit: (() -> Void)?
     var onFocus: (() -> Void)?

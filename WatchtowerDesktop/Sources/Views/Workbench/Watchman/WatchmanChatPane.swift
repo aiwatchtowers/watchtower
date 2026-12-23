@@ -30,7 +30,7 @@ struct WatchmanChatPane: View {
                 liveLine(live)
             }
             EmbeddedChatComposer(engine: chat.engine, placeholder: WatchmanChatSurface.placeholder,
-                                 dictationTargetID: "watchman-\(chat.targetID)")
+                                 chipsKey: "watchman-\(chat.targetID)")
             WatchmanModelPillRow(pill: chat.modelPick)
         }
         .embeddedArtifactSheet($artifact)

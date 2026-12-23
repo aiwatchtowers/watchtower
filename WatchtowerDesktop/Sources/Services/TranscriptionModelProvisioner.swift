@@ -3,8 +3,7 @@ import WatchtowerCore
 
 /// App-wide registry of transcription-model downloads, so a download is
 /// visible (model, size, percent, time left) and retryable from anywhere —
-/// the recording indicator, the tray, the dictation capsule — independent of
-/// whether a recording is in progress.
+/// the recording indicator, the tray — independent of whether a recording is in progress.
 ///
 /// Two ways in (#744): `ensureDownloaded` starts a download in the
 /// background (Settings' model pickers, the Meetings goal's download ahead
@@ -39,15 +38,6 @@ final class TranscriptionModelProvisioner {
         }
     }
 
-    /// Which surface a download serves. A new background request supersedes
-    /// a running download of the same purpose only (a Settings switch drops
-    /// the model it replaced); the meeting and dictation models download side
-    /// by side.
-    enum Purpose: Sendable {
-        case meetings
-        case dictation
-    }
-
     enum DownloadState: Equatable {
         case downloading(progress: Double)
         case failed(String)
@@ -57,7 +47,6 @@ final class TranscriptionModelProvisioner {
     /// list).
     struct Download: Identifiable, Equatable {
         let key: ModelKey
-        let purpose: Purpose
         let label: String
         let sizeBytes: Int64?
         var state: DownloadState
@@ -110,7 +99,7 @@ final class TranscriptionModelProvisioner {
     private let describe: (ModelKey) -> (label: String, sizeBytes: Int64?)
     private let downloadsModel: (ModelKey) -> Bool
     private let filesMissing: (ModelKey) -> Bool
-    /// Extra best-effort warmups run after a meeting model downloaded (e.g.
+    /// Extra best-effort warmups run after a model downloaded (e.g.
     /// diarizer models). No progress, failures swallowed by the closure itself.
     private let prefetchExtras: @Sendable () async -> Void
     private let defaults: UserDefaults
@@ -142,9 +131,8 @@ final class TranscriptionModelProvisioner {
         downloaded = Set(defaults.stringArray(forKey: Self.downloadedModelsKey) ?? [])
     }
 
-    /// The registry's label and size for a model; dictation's Whisper
-    /// variants are not in the meeting picker, so they fall back to
-    /// "Whisper <model>".
+    /// The registry's label and size for a model; one the picker does
+    /// not list falls back to "Whisper <model>".
     static func describe(_ key: ModelKey) -> (label: String, sizeBytes: Int64?) {
         let provider = TranscriptionProviderRegistry.resolve(providerID: key.providerID)
         let label = provider.models.first { $0.id == key.model }?.label ?? "Whisper \(key.model)"
@@ -175,17 +163,17 @@ final class TranscriptionModelProvisioner {
     /// Starts the download of `key` in the background. No-op when it is
     /// already running or already on disk. A failed attempt starts over (the
     /// libraries resume partly downloaded files). Supersedes a running
-    /// download of another model with the same purpose unless a first use is
-    /// waiting on it.
-    func ensureDownloaded(_ key: ModelKey, purpose: Purpose = .meetings) {
+    /// download of another model (a Settings switch drops the model it
+    /// replaced) unless a first use is waiting on it.
+    func ensureDownloaded(_ key: ModelKey) {
         guard inFlight[key] == nil, !isConfirmedOnDisk(key) else { return }
-        for other in downloads where other.key != key && other.purpose == purpose {
+        for other in downloads where other.key != key {
             guard inFlight[other.key]?.waiters.isEmpty ?? true else { continue }
             inFlight.removeValue(forKey: other.key)?.work.cancel()
             downloads.removeAll { $0.key == other.key }
         }
         let info = describe(key)
-        let download = Download(key: key, purpose: purpose, label: info.label, sizeBytes: info.sizeBytes,
+        let download = Download(key: key, label: info.label, sizeBytes: info.sizeBytes,
                                 state: .downloading(progress: 0), startedAt: now())
         if let index = downloads.firstIndex(where: { $0.key == key }) {
             downloads[index] = download
@@ -193,12 +181,12 @@ final class TranscriptionModelProvisioner {
             downloads.append(download)
         }
         let generation = UUID()
-        inFlight[key] = Running(generation: generation, work: startTask(key, generation: generation, purpose: purpose))
+        inFlight[key] = Running(generation: generation, work: startTask(key, generation: generation))
     }
 
     /// Convenience for the Settings pickers.
-    func ensureDownloaded(providerID: String, model: String, purpose: Purpose = .meetings) {
-        ensureDownloaded(ModelKey(providerID: providerID, model: model), purpose: purpose)
+    func ensureDownloaded(providerID: String, model: String) {
+        ensureDownloaded(ModelKey(providerID: providerID, model: model))
     }
 
     /// Awaited before a first-use engine load: returns at once when the
@@ -206,9 +194,9 @@ final class TranscriptionModelProvisioner {
     /// when it lands. Throws `DownloadFailed` when it fails, and
     /// `CancellationError` when the caller is cancelled — the download itself
     /// keeps going.
-    func prepare(_ key: ModelKey, purpose: Purpose) async throws {
+    func prepare(_ key: ModelKey) async throws {
         if isDownloaded(key) { return }
-        ensureDownloaded(key, purpose: purpose)
+        ensureDownloaded(key)
         guard inFlight[key] != nil else { return }
         let waiterID = UUID()
         try await withTaskCancellationHandler {
@@ -229,7 +217,7 @@ final class TranscriptionModelProvisioner {
     /// Re-attempts a failed download.
     func retry(_ key: ModelKey) {
         guard let download = download(for: key), case .failed = download.state else { return }
-        ensureDownloaded(key, purpose: download.purpose)
+        ensureDownloaded(key)
     }
 
     /// Clears a failed download without retrying — the next trigger (a
@@ -246,7 +234,7 @@ final class TranscriptionModelProvisioner {
 
     // MARK: - Private
 
-    private func startTask(_ key: ModelKey, generation: UUID, purpose: Purpose) -> Task<Void, Never> {
+    private func startTask(_ key: ModelKey, generation: UUID) -> Task<Void, Never> {
         Task { [weak self, downloadFn] in
             let (stream, continuation) = AsyncStream<Double>.makeStream()
             let work = Task.detached {
@@ -264,7 +252,7 @@ final class TranscriptionModelProvisioner {
                     self?.applyProgress(progress, to: key, generation: generation)
                 }
                 let result = await work.value
-                self?.finish(key, generation: generation, purpose: purpose, result: result)
+                self?.finish(key, generation: generation, result: result)
             } onCancel: {
                 work.cancel()
             }
@@ -283,7 +271,7 @@ final class TranscriptionModelProvisioner {
         }
     }
 
-    private func finish(_ key: ModelKey, generation: UUID, purpose: Purpose, result: Result<Void, Error>) {
+    private func finish(_ key: ModelKey, generation: UUID, result: Result<Void, Error>) {
         guard isCurrent(key, generation), let done = inFlight.removeValue(forKey: key) else { return }
         switch result {
         case .success:
@@ -294,9 +282,7 @@ final class TranscriptionModelProvisioner {
             // Fire-and-forget: extras (diarizer models) must never wedge or
             // fail THIS state machine — a hung/failed warmup just means the
             // post-pass pays for the download at Stop instead.
-            if purpose == .meetings {
-                Task.detached { [prefetchExtras] in await prefetchExtras() }
-            }
+            Task.detached { [prefetchExtras] in await prefetchExtras() }
         case .failure(let error):
             // The pill shows a plain sentence; the full error goes to the log.
             print("[ModelDownload] \(key.id) failed: \(String(reflecting: error))")

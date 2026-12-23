@@ -101,8 +101,8 @@ final class TargetChatViewModel {
     /// which re-checks the row instead of trusting `target`'s snapshot.
     private(set) var targetGone = false
 
-    /// Stable identity for a dictation targetID — the target is always
-    /// persisted by the time this VM exists.
+    /// Stable identity: the target is always persisted by the time this VM
+    /// exists.
     var targetID: Int { target.id }
 
     /// The tab's chat: rows, live reply, composer draft, queue.

@@ -89,7 +89,7 @@ struct IdeaDetailPane: View {
                                            center: appState.embeddedChatCenter) {
                 Divider()
                 EmbeddedChatComposer(engine: engine, placeholder: "Ask about this idea…",
-                                     dictationTargetID: "chat.idea.\(idea.id)", density: .compact)
+                                     chipsKey: "chat.idea.\(idea.id)", density: .compact)
             }
 
             Divider()

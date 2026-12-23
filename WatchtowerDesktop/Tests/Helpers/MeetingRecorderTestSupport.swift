@@ -208,8 +208,7 @@ final class FakeDiarizer: SpeakerDiarizing, @unchecked Sendable {
     }
 }
 
-/// Decodes `transcript save --stdin`'s JSON object (or a `dictate clean
-/// --transcript-file -` text), capturing the exact saved text, segments JSON
+/// Decodes `transcript save --stdin`'s JSON object, capturing the exact saved text, segments JSON
 /// and speakers JSON (nil when not sent).
 /// `shouldThrow` (cleared by the test for a retry) fails the save AFTER
 /// capturing, mirroring FakeCLIRunner's failure knob.
@@ -231,10 +230,7 @@ final class TranscriptCapturingRunner: CLIRunnerProtocol, @unchecked Sendable {
 
     func run(args: [String], stdin: Data) async throws -> Data {
         invocations.append(args)
-        if !args.contains("--stdin") {
-            // `dictate clean --transcript-file -`: the raw transcript.
-            savedTranscripts.append(String(bytes: stdin, encoding: .utf8) ?? "")
-        } else if let payload = TranscriptStdinPayload.decode(stdin) {
+        if let payload = TranscriptStdinPayload.decode(stdin) {
             savedTranscripts.append(payload.transcript)
             savedSegments.append(payload.segments)
             savedSpeakers.append(payload.speakers)
@@ -336,13 +332,6 @@ class MeetingRecorderTestCase: XCTestCase {
         // path. `MeetingRecorderWarmEngineTests` owns the warm-slot behavior
         // and re-enables the toggle via its `warmDefaults()`.
         defaults.set(false, forKey: MeetingRecorderCenter.preloadBeforeMeetingsKey)
-        // Dictation resolves `dictation.model` (absent → Apple on macOS 26):
-        // pin the whisper lane so every suite driving a `DictationCenter` on
-        // these defaults stays on the injectable engineFactory path — the
-        // default apple lane would build a real `AppleDictationSession`
-        // (Speech.framework) inside a unit test. Apple-lane tests override
-        // this key (and inject their own session) explicitly.
-        defaults.set("small", forKey: DictationEngineChoice.defaultsKey)
         return defaults
     }
 
