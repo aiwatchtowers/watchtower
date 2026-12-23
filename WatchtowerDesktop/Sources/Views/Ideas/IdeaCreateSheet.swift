@@ -15,7 +15,6 @@ struct IdeaCreateSheet: View {
     let allowedKinds: [Idea.Kind]
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.dictationCenter) private var dictationCenter
     @State private var kind: Idea.Kind
     @State private var title: String = ""
     @State private var essence: String = ""
@@ -80,15 +79,9 @@ struct IdeaCreateSheet: View {
                     .textFieldStyle(.roundedBorder)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text("Essence")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        DictationButton(text: $essence, mode: .idea, targetID: "idea-create.essence") {
-                            if title.isEmpty { title = $0 }
-                        }
-                    }
+                    Text("Essence")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     TextEditor(text: $essence)
                         .font(.body)
                         .scrollContentBackground(.hidden)
@@ -96,7 +89,6 @@ struct IdeaCreateSheet: View {
                         .frame(minHeight: 140)
                         .background(Color(nsColor: .textBackgroundColor))
                         .clipShape(RoundedRectangle(cornerRadius: 8))
-                        .dictationHighlight(targetID: "idea-create.essence", center: dictationCenter)
                 }
             }
             .padding()

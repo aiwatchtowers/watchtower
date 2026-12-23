@@ -17,11 +17,10 @@ extension AppState {
         }
     }
 
-    /// Both load paths wait for their model's download through the one
+    /// The recorder's engine load waits for its model's download through the
     /// provisioner (#744).
     func wireTranscriptionModelDownloads() {
         meetingRecorderCenter.modelProvisioner = transcriptionModelProvisioner
-        dictationCenter.modelProvisioner = transcriptionModelProvisioner
     }
 
     /// The model a meeting recording loads: Settings' engine and model.
