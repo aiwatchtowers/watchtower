@@ -50,7 +50,7 @@ If nothing shows up, click the mic again. Watchtower then shows **Turn on Dictat
 
 A second click on the mic does not stop dictation. Stop it by leaving the field, or the way you stop dictation anywhere on your Mac.
 
-During a [meeting recording](meeting-recording.md) your microphone is being recorded, so words you dictate are in the recording and its transcript too.
+During a [meeting recording](meeting-recording.md) your microphone is being recorded, so words you dictate are in the recording and its transcript too. To keep them out, mute the microphone in the recording controls first; dictation still works.
 
 ### Quick Capture
 <!-- learn

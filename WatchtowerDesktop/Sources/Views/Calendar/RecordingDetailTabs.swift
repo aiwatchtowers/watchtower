@@ -467,7 +467,7 @@ struct RecordingNotesTab: View {
 
                 if hasText {
                     Button {
-                        draft.isEditing.toggle()
+                        ComposedText.commit { draft.isEditing.toggle() }
                     } label: {
                         Label(draft.isEditing ? "Done" : "Edit", systemImage: draft.isEditing ? "checkmark" : "pencil")
                             .font(.caption)
@@ -477,16 +477,7 @@ struct RecordingNotesTab: View {
                     .disabled(isGenerating)
 
                     Button {
-                        // HTML + raw markdown together: rich-text targets
-                        // (Slack, Mail, Notes) take the HTML, plain-text
-                        // editors get the markdown.
-                        let item = NSPasteboardItem()
-                        item.setString(MarkdownToHTML.convert(draft.text), forType: .html)
-                        item.setString(draft.text, forType: .string)
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.writeObjects([item])
-                        copied = true
-                        Task { try? await Task.sleep(for: .seconds(2)); copied = false }
+                        ComposedText.commit { copyNotes() }
                     } label: {
                         Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
                             .font(.caption)
@@ -557,6 +548,18 @@ struct RecordingNotesTab: View {
 
     private var hasText: Bool {
         !RecordingNotesRules.opensAsEditor(notes: draft.text)
+    }
+
+    /// HTML + raw markdown together: rich-text targets (Slack, Mail, Notes)
+    /// take the HTML, plain-text editors get the markdown.
+    private func copyNotes() {
+        let item = NSPasteboardItem()
+        item.setString(MarkdownToHTML.convert(draft.text), forType: .html)
+        item.setString(draft.text, forType: .string)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.writeObjects([item])
+        copied = true
+        Task { try? await Task.sleep(for: .seconds(2)); copied = false }
     }
 
     /// The phrase still being composed first: it is text to ask about and to save.

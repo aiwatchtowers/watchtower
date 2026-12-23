@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 
 // MARK: - Meeting Prep Detail Panel (right side)
@@ -47,7 +48,7 @@ struct MeetingPrepDetailView: View {
             }
             Spacer()
             Button {
-                viewModel.regenerate(eventID: eventID, userNotes: userNotes)
+                ComposedText.commit { viewModel.regenerate(eventID: eventID, userNotes: userNotes) }
             } label: {
                 Label("Refresh", systemImage: "arrow.clockwise")
                     .font(.caption)
@@ -160,7 +161,7 @@ struct MeetingPrepDetailView: View {
                 HStack {
                     Spacer()
                     Button {
-                        viewModel.regenerate(eventID: eventID, userNotes: userNotes)
+                        ComposedText.commit { viewModel.regenerate(eventID: eventID, userNotes: userNotes) }
                     } label: {
                         Label("Regenerate with notes", systemImage: "arrow.clockwise")
                             .font(.caption)

@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 import WatchtowerInterface
@@ -112,7 +113,8 @@ struct RecordingDetailView: View {
         VStack(alignment: .leading, spacing: 0) {
             if let transcript {
                 header(transcript)
-                Picker("", selection: $tab) {
+                // A phrase still composing in the Notes tab goes into the notes before the tab closes.
+                Picker("", selection: Binding(get: { tab }, set: { new in ComposedText.commit { tab = new } })) {
                     ForEach(RecordingDetailTab.allCases, id: \.self) { t in
                         Text(t.title).tag(t)
                     }

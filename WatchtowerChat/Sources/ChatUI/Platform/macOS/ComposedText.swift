@@ -13,15 +13,21 @@ public enum ComposedText {
 
     /// The same for a SwiftUI `TextEditor`: inside a button's action it writes nothing to its binding and drops the
     /// phrase, so the phrase becomes text on the next main-loop turn, and `work` reads the binding then. With nothing
-    /// composed, `work` runs at once.
+    /// composed, `work` runs at once. A second press before that turn is dropped: the first has not yet marked its
+    /// view as busy.
     @MainActor
     public static func commit(then work: @escaping @MainActor () -> Void) {
         guard focusedTextViews.contains(where: { $0.hasMarkedText() }) else { return work() }
+        guard !isWaiting else { return }
+        isWaiting = true
         DispatchQueue.main.async {
+            isWaiting = false
             commit()
             work()
         }
     }
+
+    @MainActor private static var isWaiting = false
 
     @MainActor private static var focusedTextViews: [NSTextView] {
         NSApplication.shared.windows.compactMap { $0.firstResponder as? NSTextView }

@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -107,7 +108,7 @@ struct IdeaCreateSheet: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Button("Create", action: create)
+            Button("Create") { ComposedText.commit { create() } }
                 .buttonStyle(.borderedProminent)
                 .disabled(!canCreate || isCreating)
                 .keyboardShortcut(.return, modifiers: [.command])

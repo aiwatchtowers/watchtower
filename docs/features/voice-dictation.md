@@ -36,7 +36,8 @@ The automation start form and Open Quickly close when another window or app take
 Dictation and input methods leave the last phrase as marked text, which is in the field and not yet in its binding.
 
 - `ComposedText.commit()` before a submit turns it into text, and our `NSTextView` wrappers write their binding at once.
-- It does not reach a SwiftUI `TextEditor` from inside a button's or shortcut's action: SwiftUI writes nothing to the binding and puts the old text back, and a `didChangeText()` or a posted `NSText.didChangeNotification` does not help. `ComposedText.commit(then:)` runs the commit on the next main-loop turn, which works; the **Notes** tab's **Generate** uses it. The other plain `TextEditor`s are not converted, so a button pressed mid-phrase there still loses the phrase.
+- It does not reach a SwiftUI `TextEditor` from inside a button's or shortcut's action: SwiftUI writes nothing to the binding and puts the old text back, and a `didChangeText()` or a posted `NSText.didChangeNotification` does not help. `ComposedText.commit(then:)` runs the commit on the next main-loop turn, which works. Every submit that reads a plain `TextEditor` goes through it, button and shortcut alike, and so do **Done** and the tab picker over the **Notes** tab; a new one must too, with its checks and its read of the text inside the closure. A second press before that turn is dropped.
+- Still lost there: a phrase composing when the view closes some other way (another recording or project is selected, the window closes). The autosave on leaving runs too late for it.
 - An editor that serves more than one draft passes the draft's key (`BoundTextSync.replaces(_:with:draft:)`), so a phrase never moves to another draft with the same text.
 
 ## Web editors
