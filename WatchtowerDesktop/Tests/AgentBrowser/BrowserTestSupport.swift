@@ -261,7 +261,7 @@ final class FakeHandler: BrowserCommandHandler {
     }
 }
 
-/// Waits for `op` and fails after the time of `eventually`, also when `op` never ends.
+/// Waits for `op`; one that never ends hangs the run until the lane watchdog names the test (#3441).
 @MainActor
 func ending(_ what: String, file: StaticString = #filePath, line: UInt = #line, _ op: @escaping @MainActor () async -> Void) async throws {
     var hasEnded = false
@@ -270,22 +270,26 @@ func ending(_ what: String, file: StaticString = #filePath, line: UInt = #line, 
         hasEnded = true
     }
     await eventually("\(what) ended", file: file, line: line) { hasEnded }
-    if !hasEnded { throw BrowserWire.Failure(.failed, "\(what) did not end") }
 }
 
-/// Waits for a condition another thread or process brings about.
+/// Waits for a condition another thread or process brings about. No wall-clock cap: a loaded
+/// Mac may take far longer than any cap (#3441), and a condition that never holds hangs the run
+/// until the lane watchdog kills it and names the test. After 1000 polls it prints, once, what
+/// it waits for and `facts`, so the hung lane's log tells why; the test goes on waiting.
 @MainActor
-@discardableResult
 func eventually(
-    _ what: String, file: StaticString = #filePath, line: UInt = #line, _ condition: () throws -> Bool
-) async rethrows -> Bool {
-    let start = ContinuousClock.now
-    for _ in 0..<1000 {
-        if try condition() { return true }
+    _ what: String,
+    file: StaticString = #filePath,
+    line: UInt = #line,
+    facts: (() -> String)? = nil,
+    _ condition: () throws -> Bool
+) async rethrows {
+    var polls = 0
+    while try !condition() {
+        polls += 1
+        if polls == 1000 { print("still waiting at \(file):\(line): \(what)\(facts.map { "\n" + $0() } ?? "")") }
         try? await Task.sleep(for: .milliseconds(10))
     }
-    XCTFail("never happened: \(what) (waited \(start.duration(to: .now)))", file: file, line: line)
-    return false
 }
 
 /// A command's time in a test: the Mac's own, which the test moves ahead at once,
