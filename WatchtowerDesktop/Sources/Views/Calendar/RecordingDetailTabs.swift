@@ -403,8 +403,8 @@ struct FollowupDraftSheet: View {
 /// pasting into Slack/Mail keeps the formatting.
 struct RecordingNotesTab: View {
     let notesMD: String?
-    /// Text of an earlier tab that is not in the row (`RecordingNotesDraft`).
-    let unsaved: String?
+    /// Text of an earlier tab that is not in the row.
+    let unsaved: UnsavedNotes?
     /// MEETPRIV-01: Generate gives way to `PrivateRecordingNotice`; the
     /// owner's own notes stay editable.
     let isPrivate: Bool
@@ -420,7 +420,7 @@ struct RecordingNotesTab: View {
     /// `draft` is given by tests only.
     init(
         notesMD: String?,
-        unsaved: String? = nil,
+        unsaved: UnsavedNotes? = nil,
         isPrivate: Bool,
         onGenerate: @escaping () -> Void,
         isGenerating: Bool,

@@ -28,6 +28,9 @@ final class RecordingDetailViewTests: XCTestCase {
     private final class Pane {
         let appState = AppState.isolated()
         let manager: DatabaseManager
+        /// The pane's CLI; never the real one.
+        var runner = FakeCLIRunner()
+        var onChanged: () -> Void = {}
         private let path: String
         private let window: NSWindow
         private let view: NSHostingView<AnyView>
@@ -47,7 +50,10 @@ final class RecordingDetailViewTests: XCTestCase {
         }
 
         func show(_ id: Int64) {
-            view.rootView = AnyView(RecordingDetailView(transcriptID: id, onDeleted: {}, onChanged: {}).environment(appState))
+            let service = TranscriptSaveService(runner: runner)
+            var pane = RecordingDetailView(transcriptID: id, onDeleted: {}, onChanged: onChanged)
+            pane.makeNotesService = { service }
+            view.rootView = AnyView(pane.environment(appState))
         }
 
         func close() {
@@ -65,6 +71,27 @@ final class RecordingDetailViewTests: XCTestCase {
             let tabs = try XCTUnwrap(tabs)
             tabs.selectedSegment = try XCTUnwrap(RecordingDetailTab.allCases.firstIndex(of: tab))
             tabs.sendAction(tabs.action, to: tabs.target)
+        }
+
+        /// Presses a button by its label, through accessibility: SwiftUI
+        /// draws it, so no view stands for it. SwiftUI builds the tree only
+        /// for an assistive client, which the app-wide switch stands in for.
+        func press(_ label: String) async throws {
+            setAssistiveClient(true)
+            defer { setAssistiveClient(false) }
+            // SwiftUI's elements answer without declaring the protocol.
+            func button() -> AnyObject? {
+                view.accessibilityChildren()?.map { $0 as AnyObject }.first {
+                    $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == label
+                }
+            }
+            await until("the button \(label) is shown") { button() != nil }
+            XCTAssertEqual(try XCTUnwrap(button()).accessibilityPerformPress?(), true)
+        }
+
+        private func setAssistiveClient(_ isOn: Bool) {
+            (NSApplication.shared as AnyObject).accessibilitySetValue?(
+                isOn, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
         }
 
         func type(_ text: String) throws {
@@ -211,6 +238,49 @@ final class RecordingDetailViewTests: XCTestCase {
         XCTAssertNil(center.saveError[1])
     }
 
+    /// The failed text and newer notes written by something else since:
+    /// a look at the tab leaves the row alone and keeps the text.
+    func testAFailedTextIsNotWrittenOverNewerNotesByLeavingTheTab() async throws {
+        let pane = try await Pane()
+        defer { pane.close() }
+        let center = pane.appState.transcriptNotesCenter
+        center.save("Agree on dates", for: 1) { _ in throw DiskFull() }
+        await pane.until("the save failed") { center.saveError[1] != nil }
+        try await pane.manager.dbPool.write { try MeetingTranscriptQueries.saveNotes($0, id: 1, markdown: "# Newer") }
+        pane.show(1)
+        try await pane.open(.notes)
+        await pane.settle()
+        try await pane.open(.transcript)
+        await pane.settle()
+        // A save would have cleared the error at once.
+        XCTAssertNotNil(center.saveError[1])
+        XCTAssertEqual(center.unsaved[1]?.text, "Agree on dates")
+        XCTAssertEqual(center.notes[1], "# Newer")
+    }
+
+    /// The Generate button through the pane's own wiring: the run is for the
+    /// recording on screen, and after a failed run the pane reads the row.
+    func testGenerateRunsForTheRecordingOnScreenAndReadsTheRowAfterAFailure() async throws {
+        let pane = try await Pane()
+        defer { pane.close() }
+        let runner = FakeCLIRunner(error: CLIRunnerError.nonZeroExit(code: 1, stderr: "boom"))
+        try await pane.manager.dbPool.write { try MeetingTranscriptQueries.saveNotes($0, id: 2, markdown: "") }
+        pane.runner = runner
+        let ended = expectation(description: "the run ended")
+        pane.onChanged = { ended.fulfill() }
+        let center = pane.appState.transcriptNotesCenter
+        pane.show(2)
+        try await pane.open(.notes)
+        await pane.until("the editor is shown") { pane.editor != nil }
+        // Written after the pane read the row, as a run that then fails does.
+        try await pane.manager.dbPool.write { try MeetingTranscriptQueries.saveNotes($0, id: 2, markdown: "# Written") }
+        try await pane.press("Generate")
+        await fulfillment(of: [ended], timeout: 5)
+        XCTAssertEqual(center.notes[2], "# Written")
+        XCTAssertEqual(runner.invocations, [["meeting-prep", "transcript", "notes", "2"]])
+        XCTAssertNotNil(center.lastError[2])
+    }
+
     /// The lock survives the pane: a pane opened during a run has no editor,
     /// and it starts over from the run's notes.
     func testARunThatEndsUnderAnotherPaneBringsItsNotes() async throws {
@@ -223,7 +293,10 @@ final class RecordingDetailViewTests: XCTestCase {
         await pane.until("the editor is shown") { pane.editor != nil }
         let runner = generated()
         runner.onRun = { _ in for await _ in gate { break } }
-        center.generate(transcriptID: 1, service: service(runner)) {}
+        let ended = expectation(description: "the run ended")
+        center.generate(
+            transcriptID: 1, service: service(runner), isAllowed: { true }, readNotes: { nil },
+            onFinished: { ended.fulfill() })
         await pane.until("the editor is locked") { pane.editor == nil }
         pane.leaveMeeting()
 
@@ -232,7 +305,7 @@ final class RecordingDetailViewTests: XCTestCase {
         await pane.settle()
         XCTAssertNil(pane.editor, "the new pane is not locked")
         open.yield()
-        await pane.until("the run ended") { center.generating.isEmpty }
+        await fulfillment(of: [ended], timeout: 5)
         await pane.settle()
         XCTAssertNil(pane.editor, "the empty editor is back, over the new notes")
         XCTAssertEqual(center.notes[1], "# Generated")
@@ -249,8 +322,11 @@ final class RecordingDetailViewTests: XCTestCase {
         await pane.until("the editor is shown") { pane.editor != nil }
         try pane.type("late")
         await pane.until("the text is typed") { pane.editor?.string == "late" }
-        center.generate(transcriptID: 1, service: service(generated())) {}
-        await pane.until("the run ended") { center.generating.isEmpty }
+        let ended = expectation(description: "the run ended")
+        center.generate(
+            transcriptID: 1, service: service(generated()), isAllowed: { true }, readNotes: { nil },
+            onFinished: { ended.fulfill() })
+        await fulfillment(of: [ended], timeout: 5)
         await pane.until("the tab started over") { pane.editor == nil }
         await pane.settle()
         XCTAssertNil(center.unsaved[1])

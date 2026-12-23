@@ -34,6 +34,12 @@ struct RecordingDetailView: View {
     /// embedded under an event header that already carries the close button.
     var onClose: (() -> Void)?
 
+    /// The CLI behind the AI actions; nil when it is not installed. A test
+    /// gives its own.
+    var makeNotesService: () -> TranscriptSaveService? = {
+        ProcessCLIRunner.makeDefault().map { TranscriptSaveService(runner: $0) }
+    }
+
     @Environment(AppState.self) private var appState
     @State private var transcript: MeetingTranscript?
     @State private var utterances: [TranscriptUtterance]?
@@ -100,10 +106,7 @@ struct RecordingDetailView: View {
         return lines.enumerated().filter { lines.firstIndex(of: $0.element) == $0.offset }.map(\.element)
     }
 
-    private var notesService: TranscriptSaveService? {
-        guard let runner = ProcessCLIRunner.makeDefault() else { return nil }
-        return TranscriptSaveService(runner: runner)
-    }
+    private var notesService: TranscriptSaveService? { makeNotesService() }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {

@@ -13,7 +13,8 @@ final class TranscriptNotesCenterTests: XCTestCase {
         let service = TranscriptSaveService(runner: fake)
 
         let done = expectation(description: "finished")
-        center.generate(transcriptID: 5, service: service) { done.fulfill() }
+        center.generate(
+            transcriptID: 5, service: service, isAllowed: { true }, readNotes: { nil }, onFinished: { done.fulfill() })
         XCTAssertTrue(center.generating.contains(5),
                       "in-flight flag must be set synchronously — it survives navigation on AppState")
 
@@ -28,7 +29,8 @@ final class TranscriptNotesCenterTests: XCTestCase {
         let service = TranscriptSaveService(runner: fake)
 
         let done = expectation(description: "finished")
-        center.generate(transcriptID: 5, service: service) { done.fulfill() }
+        center.generate(
+            transcriptID: 5, service: service, isAllowed: { true }, readNotes: { nil }, onFinished: { done.fulfill() })
         await fulfillment(of: [done], timeout: 5)
 
         XCTAssertFalse(center.generating.contains(5))
@@ -45,10 +47,11 @@ final class TranscriptNotesCenterTests: XCTestCase {
         let service = TranscriptSaveService(runner: fake)
 
         let done = expectation(description: "first finished")
-        center.generate(transcriptID: 5, service: service) { done.fulfill() }
-        center.generate(transcriptID: 5, service: service) {
+        center.generate(
+            transcriptID: 5, service: service, isAllowed: { true }, readNotes: { nil }, onFinished: { done.fulfill() })
+        center.generate(transcriptID: 5, service: service, isAllowed: { true }, readNotes: { nil }, onFinished: {
             XCTFail("second start for the same transcript must be a no-op")
-        }
+        })
         await fulfillment(of: [done], timeout: 5)
     }
 
@@ -80,6 +83,24 @@ final class TranscriptNotesCenterTests: XCTestCase {
         FakeCLIRunner(stdout: Data("{\"transcript_id\": 1, \"notes_md\": \"# n\"}".utf8))
     }
 
+    /// Presses Generate; the expectation is the end of the run. The fake CLI
+    /// answers from the pool, so a run is waited for, not counted in turns.
+    private func generate(
+        _ id: Int64,
+        in center: TranscriptNotesCenter,
+        with runner: FakeCLIRunner,
+        isAllowed: @escaping @MainActor () -> Bool = { true },
+        readNotes: @escaping @MainActor () async throws -> String? = { nil }
+    ) -> XCTestExpectation {
+        let ended = expectation(description: "the run of \(id) ended")
+        center.generate(
+            transcriptID: id, service: TranscriptSaveService(runner: runner),
+            isAllowed: isAllowed, readNotes: readNotes
+        ) { ended.fulfill() }
+        return ended
+    }
+
+    /// For what the main actor alone brings about.
     private func until(_ name: String, _ condition: () -> Bool) async {
         for _ in 0..<100_000 {
             if condition() { return }
@@ -92,7 +113,7 @@ final class TranscriptNotesCenterTests: XCTestCase {
         let center = TranscriptNotesCenter()
         let gate = Gate()
         center.save("mine", for: 1, write: gate.write)
-        XCTAssertEqual(center.unsaved[1], "mine")
+        XCTAssertEqual(center.unsaved[1]?.text, "mine")
         XCTAssertNil(center.notes[1])
         gate.open()
         await until("the save landed") { center.unsaved[1] == nil }
@@ -105,19 +126,21 @@ final class TranscriptNotesCenterTests: XCTestCase {
         let center = TranscriptNotesCenter()
         let gate = Gate(), runner = generated()
         center.save("mine", for: 1, write: gate.write)
-        center.generate(transcriptID: 1, service: TranscriptSaveService(runner: runner)) {}
+        let ended = generate(1, in: center, with: runner)
         XCTAssertTrue(center.generating.contains(1))
         gate.open(fails: true)
-        await until("the lock opened") { center.generating.isEmpty }
+        await fulfillment(of: [ended], timeout: 5)
+        XCTAssertEqual(center.generating, [])
         XCTAssertEqual(runner.invocations, [])
-        XCTAssertEqual(center.unsaved[1], "mine")
+        XCTAssertEqual(center.unsaved[1]?.text, "mine")
         XCTAssertNotNil(center.saveError[1])
 
         // The next tab hands it over again; the old failure stops nothing.
         gate.open()
         center.save("mine", for: 1, write: gate.write)
-        center.generate(transcriptID: 1, service: TranscriptSaveService(runner: runner)) {}
-        await until("the run ended") { center.generating.isEmpty }
+        let endedAgain = generate(1, in: center, with: runner)
+        await fulfillment(of: [endedAgain], timeout: 5)
+        XCTAssertEqual(center.generating, [])
         XCTAssertEqual(runner.invocations.count, 1)
         XCTAssertNil(center.saveError[1])
         XCTAssertEqual(center.notes[1], "# n")
@@ -129,7 +152,7 @@ final class TranscriptNotesCenterTests: XCTestCase {
         let center = TranscriptNotesCenter()
         let gate = Gate(), runner = generated()
         center.save("mine", for: 1, write: gate.write)
-        center.generate(transcriptID: 1, service: TranscriptSaveService(runner: runner)) {}
+        let ended = generate(1, in: center, with: runner)
         for _ in 0..<50 { await Task.yield() }
         XCTAssertTrue(center.generating.contains(1))
         XCTAssertEqual(runner.invocations, [], "the save has not landed")
@@ -139,7 +162,8 @@ final class TranscriptNotesCenterTests: XCTestCase {
             MainActor.assumeIsolated { notesAtUnlock = center.notes[1] }
         }
         gate.open()
-        await until("the run ended") { center.generating.isEmpty }
+        await fulfillment(of: [ended], timeout: 5)
+        XCTAssertEqual(center.generating, [])
         XCTAssertEqual(gate.written, ["mine"])
         XCTAssertEqual(notesAtUnlock, "# n")
         XCTAssertEqual(center.revision[1], 1)
@@ -149,10 +173,11 @@ final class TranscriptNotesCenterTests: XCTestCase {
     func testARefusedRunOpensTheLock() async {
         let center = TranscriptNotesCenter()
         let runner = generated()
-        center.generate(
-            transcriptID: 1, service: TranscriptSaveService(runner: runner), isAllowed: { false }, onFinished: {})
+        // swiftlint:disable:next trailing_closure
+        let ended = generate(1, in: center, with: runner, isAllowed: { false })
         XCTAssertTrue(center.generating.contains(1))
-        await until("the lock opened") { center.generating.isEmpty }
+        await fulfillment(of: [ended], timeout: 5)
+        XCTAssertEqual(center.generating, [])
         XCTAssertEqual(runner.invocations, [])
         XCTAssertNil(center.revision[1])
     }
@@ -161,11 +186,23 @@ final class TranscriptNotesCenterTests: XCTestCase {
     func testAFailedRunThatWroteBringsItsNotes() async {
         let center = TranscriptNotesCenter()
         let runner = FakeCLIRunner(error: CLIRunnerError.nonZeroExit(code: 1, stderr: "boom"))
-        center.generate(
-            transcriptID: 1, service: TranscriptSaveService(runner: runner), readNotes: { "# written" }, onFinished: {})
-        await until("the run ended") { center.generating.isEmpty }
+        // swiftlint:disable:next trailing_closure
+        let ended = generate(1, in: center, with: runner, readNotes: { "# written" })
+        await fulfillment(of: [ended], timeout: 5)
+        XCTAssertEqual(center.generating, [])
         XCTAssertEqual(center.notes[1], "# written")
         XCTAssertNotNil(center.lastError[1])
+    }
+
+    /// A failed save, then a run brings new notes: its error goes with it.
+    func testARunsNotesClearTheSaveError() async {
+        let center = TranscriptNotesCenter()
+        center.save("mine", for: 1) { _ in throw Failed() }
+        await until("the save failed") { center.saveError[1] != nil }
+        let ended = generate(1, in: center, with: generated())
+        await fulfillment(of: [ended], timeout: 5)
+        XCTAssertNil(center.unsaved[1])
+        XCTAssertNil(center.saveError[1])
     }
 
     /// Neither the run nor the read after it worked: the owner's notes stay,
@@ -174,9 +211,10 @@ final class TranscriptNotesCenterTests: XCTestCase {
         let center = TranscriptNotesCenter()
         center.save("mine", for: 1) { _ in }
         let runner = FakeCLIRunner(error: CLIRunnerError.nonZeroExit(code: 1, stderr: "boom"))
-        center.generate(
-            transcriptID: 1, service: TranscriptSaveService(runner: runner), readNotes: { throw Failed() }, onFinished: {})
-        await until("the run ended") { center.generating.isEmpty }
+        // swiftlint:disable:next trailing_closure
+        let ended = generate(1, in: center, with: runner, readNotes: { throw Failed() })
+        await fulfillment(of: [ended], timeout: 5)
+        XCTAssertEqual(center.generating, [])
         XCTAssertEqual(center.notes[1], "mine")
         XCTAssertNotNil(center.lastError[1])
         XCTAssertNil(center.revision[1])
@@ -189,13 +227,18 @@ final class TranscriptNotesCenterTests: XCTestCase {
         let gate = Gate()
         center.save("one", for: 1, write: gate.write)
         var version: Int?
-        let load = Task { version = await center.beginLoad(1) }
-        for _ in 0..<50 { await Task.yield() }
+        var isLoading = false
+        Task {
+            isLoading = true
+            // Runs on to its wait for the save without giving the turn away.
+            version = await center.beginLoad(1)
+        }
+        await until("the load waits") { isLoading }
         XCTAssertNil(version, "the read must wait for the save on its way")
         center.save("two", for: 1, write: gate.write)
         gate.open()
         gate.open()
-        await load.value
+        await until("the load goes on") { version != nil }
         await until("the saves landed") { center.unsaved[1] == nil }
         center.loaded("one", for: 1, since: version ?? -1)
         XCTAssertEqual(center.notes[1], "two")
@@ -204,16 +247,16 @@ final class TranscriptNotesCenterTests: XCTestCase {
     func testTwoRecordingsLockAndRunApart() async {
         let center = TranscriptNotesCenter()
         let gate = Gate(), runner = generated()
-        let service = TranscriptSaveService(runner: runner)
         center.save("mine", for: 1, write: gate.write)
-        center.generate(transcriptID: 1, service: service) {}
+        let first = generate(1, in: center, with: runner)
         XCTAssertEqual(center.generating, [1])
-        center.generate(transcriptID: 2, service: service) {}
-        await until("the second run ended") { !center.generating.contains(2) }
+        let second = generate(2, in: center, with: runner)
+        await fulfillment(of: [second], timeout: 5)
         XCTAssertEqual(center.generating, [1], "the first still waits for its save")
         XCTAssertEqual(runner.invocations.map(\.last), ["2"])
         gate.open()
-        await until("the first run ended") { center.generating.isEmpty }
+        await fulfillment(of: [first], timeout: 5)
+        XCTAssertEqual(center.generating, [])
         XCTAssertEqual(runner.invocations.map(\.last), ["2", "1"])
     }
 
@@ -221,10 +264,11 @@ final class TranscriptNotesCenterTests: XCTestCase {
     func testNothingIsSavedWhileLocked() async {
         let center = TranscriptNotesCenter()
         let gate = Gate(), runner = generated()
-        center.generate(transcriptID: 1, service: TranscriptSaveService(runner: runner)) {}
+        let ended = generate(1, in: center, with: runner)
         gate.open()
         center.save("late", for: 1, write: gate.write)
-        await until("the run ended") { center.generating.isEmpty }
+        await fulfillment(of: [ended], timeout: 5)
+        XCTAssertEqual(center.generating, [])
         XCTAssertEqual(gate.written, [])
         XCTAssertEqual(center.notes[1], "# n")
     }

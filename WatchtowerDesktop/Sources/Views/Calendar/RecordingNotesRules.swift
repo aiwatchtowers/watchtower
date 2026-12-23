@@ -18,6 +18,13 @@ enum RecordingNotesRules {
     }
 }
 
+/// Notes text that is not in the row: its save is on the way, or failed.
+struct UnsavedNotes: Equatable {
+    var text: String
+    /// The row's notes when the text was handed to the save.
+    var typedOver: String
+}
+
 /// The Notes tab's text between the row's value and the autosave.
 @MainActor
 @Observable
@@ -31,20 +38,27 @@ final class RecordingNotesDraft {
     @ObservationIgnored private var stored: String
     /// Text given to the save that `stored` does not show yet: its write is
     /// on the way, or failed.
-    @ObservationIgnored private var handedOver: String?
+    @ObservationIgnored private var handedOver: UnsavedNotes?
     /// The debounced autosave.
     @ObservationIgnored private var pending: Task<Void, Never>?
 
-    /// `unsaved` is text of an earlier tab that is not in the row: its save
-    /// is on the way, or failed. It is handed over again like a new edit.
-    init(notes: String?, unsaved: String? = nil) {
-        text = unsaved ?? notes ?? ""
+    /// `unsaved` is text of an earlier tab. It counts as handed over, so an
+    /// edit back to the row's text is an edit, and is saved.
+    init(notes: String?, unsaved: UnsavedNotes? = nil) {
+        text = unsaved?.text ?? notes ?? ""
         stored = notes ?? ""
-        isEditing = RecordingNotesRules.opensAsEditor(notes: unsaved ?? notes)
+        handedOver = unsaved
+        isEditing = RecordingNotesRules.opensAsEditor(notes: unsaved?.text ?? notes)
     }
 
     private var isUnsaved: Bool {
-        text != stored || (handedOver.map { $0 != text } ?? false)
+        text != stored || (handedOver.map { $0.text != text } ?? false)
+    }
+
+    /// The failed text stands unedited over notes that something else wrote
+    /// since. Only the owner's own edit may write over those.
+    private var isOvertaken: Bool {
+        handedOver.map { $0.text == text && $0.typedOver != stored } ?? false
     }
 
     /// The text changed: saves it once typing pauses.
@@ -64,14 +78,14 @@ final class RecordingNotesDraft {
         pending?.cancel()
         pending = nil
         guard isUnsaved else { return }
-        handedOver = text
+        handedOver = UnsavedNotes(text: text, typedOver: stored)
         save(text)
     }
 
     /// The tab goes away. While the editor is locked the text already went
     /// out ahead of the run; a second save could land over the run's notes.
     func leave(isLocked: Bool, save: (String) -> Void) {
-        if isLocked && pending == nil { return }
+        if pending == nil && (isLocked || isOvertaken) { return }
         flush(save: save)
     }
 
@@ -81,7 +95,7 @@ final class RecordingNotesDraft {
     func notesChanged(to notes: String?) {
         let previous = stored
         stored = notes ?? ""
-        if handedOver == stored { handedOver = nil }
+        if handedOver?.text == stored { handedOver = nil }
         guard pending == nil, text == previous, text != stored else { return }
         text = stored
         isEditing = RecordingNotesRules.opensAsEditor(notes: notes)

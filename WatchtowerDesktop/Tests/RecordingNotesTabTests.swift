@@ -235,7 +235,7 @@ final class RecordingNotesTabTests: XCTestCase {
     func testATabStartsFromTextThatIsNotInTheRow() throws {
         for row in [nil, "old"] as [String?] {
             var saves: [String] = []
-            let draft = RecordingNotesDraft(notes: row, unsaved: "mine")
+            let draft = RecordingNotesDraft(notes: row, unsaved: UnsavedNotes(text: "mine", typedOver: row ?? ""))
             XCTAssertEqual(draft.text, "mine")
             XCTAssertTrue(RecordingNotesRules.asksBeforeGenerate(draft: draft.text))
             draft.leave(isLocked: false) { saves.append($0) }
@@ -249,8 +249,47 @@ final class RecordingNotesTabTests: XCTestCase {
         return draft
     }
 
-    /// A save that failed leaves the draft ahead of the row: a reload keeps
-    /// it, and leaving the tab hands it over again.
+    /// The failed text of an earlier tab, undone by hand: the undo is saved,
+    /// or the text would be back in the next tab.
+    func testUndoingAFailedTextIsSaved() {
+        var saves: [String] = []
+        let draft = RecordingNotesDraft(notes: nil, unsaved: UnsavedNotes(text: "abc", typedOver: ""))
+        draft.text = ""
+        draft.leave(isLocked: false) { saves.append($0) }
+        XCTAssertEqual(saves, [""])
+    }
+
+    /// The same while the earlier tab's save is on its way: it lands after
+    /// the undo and must not bring the text back.
+    func testUndoingATextWhoseSaveIsOnItsWayIsSaved() {
+        var saves: [String] = []
+        let draft = RecordingNotesDraft(notes: "old", unsaved: UnsavedNotes(text: "abc", typedOver: "old"))
+        draft.text = "old"
+        draft.edited { _ in }
+        draft.notesChanged(to: "abc")
+        XCTAssertEqual(draft.text, "old", "the landed save replaced the undo")
+        draft.leave(isLocked: false) { saves.append($0) }
+        XCTAssertEqual(saves, ["old"])
+    }
+
+    /// A failed text and a row that something else wrote since: only the
+    /// owner's own edit may write over it.
+    func testAFailedTextIsNotSavedOverANewerRow() {
+        var saves: [String] = []
+        let unsaved = UnsavedNotes(text: "mine", typedOver: "old")
+        let untouched = RecordingNotesDraft(notes: "newer", unsaved: unsaved)
+        untouched.leave(isLocked: false) { saves.append($0) }
+        XCTAssertEqual(untouched.text, "mine")
+        XCTAssertEqual(saves, [])
+
+        let edited = RecordingNotesDraft(notes: "newer", unsaved: unsaved)
+        edited.text = "mine, again"
+        edited.leave(isLocked: false) { saves.append($0) }
+        XCTAssertEqual(saves, ["mine, again"])
+    }
+
+    /// The same in the tab the text was typed in: a reload keeps the text,
+    /// leaving does not write it over the newer row.
     func testAReloadNeverReplacesUnsavedText() {
         var saves: [String] = []
         let draft = Self.editing("old")
@@ -258,6 +297,15 @@ final class RecordingNotesTabTests: XCTestCase {
         draft.flush { saves.append($0) }
         draft.notesChanged(to: "from elsewhere")
         XCTAssertEqual(draft.text, "mine")
+        draft.leave(isLocked: false) { saves.append($0) }
+        XCTAssertEqual(saves, ["mine"])
+    }
+
+    func testAFailedTextIsSavedAgainOverTheSameRow() {
+        var saves: [String] = []
+        let draft = Self.editing("old")
+        draft.text = "mine"
+        draft.flush { saves.append($0) }
         draft.leave(isLocked: false) { saves.append($0) }
         XCTAssertEqual(saves, ["mine", "mine"])
     }

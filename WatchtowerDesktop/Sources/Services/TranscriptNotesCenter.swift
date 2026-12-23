@@ -18,7 +18,7 @@ final class TranscriptNotesCenter {
     /// The row's notes, as last read or written.
     private(set) var notes: [Int64: String] = [:]
     /// Text handed to a save that has not landed: it is on its way, or failed.
-    private(set) var unsaved: [Int64: String] = [:]
+    private(set) var unsaved: [Int64: UnsavedNotes] = [:]
     /// Counts the runs that wrote new notes: the tab starts over from them.
     private(set) var revision: [Int64: Int] = [:]
 
@@ -52,7 +52,7 @@ final class TranscriptNotesCenter {
         // Generate took the text along; a save now would land over the run's.
         guard !generating.contains(id) else { return }
         versions[id, default: 0] += 1
-        unsaved[id] = text
+        unsaved[id] = UnsavedNotes(text: text, typedOver: notes[id] ?? "")
         saveError[id] = nil
         let (previous, ticket) = saves.enqueue(id)
         saves.last = Task {
@@ -83,8 +83,8 @@ final class TranscriptNotesCenter {
     func generate(
         transcriptID: Int64,
         service: TranscriptSaveService,
-        isAllowed: @escaping @MainActor () -> Bool = { true },
-        readNotes: @escaping @MainActor () async throws -> String? = { nil },
+        isAllowed: @escaping @MainActor () -> Bool,
+        readNotes: @escaping @MainActor () async throws -> String?,
         onFinished: @escaping @MainActor () -> Void
     ) {
         guard !generating.contains(transcriptID) else { return }
@@ -125,6 +125,7 @@ final class TranscriptNotesCenter {
         versions[id, default: 0] += 1
         notes[id] = text
         unsaved[id] = nil
+        saveError[id] = nil
         revision[id, default: 0] += 1
     }
 
