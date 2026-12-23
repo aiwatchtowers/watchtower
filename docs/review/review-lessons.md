@@ -4000,3 +4000,13 @@ Entry format:
 - rule-gap (candidate, dim 8, Swift): *an `await` inserted before a synchronous in-flight reservation (`guard !delivering.contains … insert`) turns a FIFO into a race; reserve first, then await.*
 - rule-gap (candidate, process): *SDD minors parked "for the final fix wave" are listed in the final-review inputs as must-check items. A hang-capable test is never parkable past the task that added it.*
 - outcome: TBD
+
+## 2026-12-23 — wt/3353-demo-banner (350a03421b: iPhone demo tour banner moved from `safeAreaInset` over the `TabView` to a `VStack` above it, `DemoTourFrame`; UIKit-hosted layout test `DemoTourFrameTests`; 3 files +95/−6; panel: prosecutor (4) + codex (1 + 1 dropped by wrapper); pr-review-toolkit unavailable; judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: prosecutor F1 (a fixed 20 × 50 ms wait with animations on, plus up to 60 wall-clock 50 ms turns). Held as major, not blocker. The test passes and has a bound, but it breaks the owner's "tests never wait on wall-clock" rule, and `HostedStack` (animations off, `.distantPast` turns) exists for this after flake #2543. F2 ("reuse HostedStack") merged into it as the fix. [7]
+- false-positive: F4 (pbxproj target reorder). xcodegen 2.45.4 regenerates it identically and the generated project is committed by rule. That is generator output, not churn. [2]
+- miss: neither lane grepped for sibling uses of the pattern being fixed. `RootTabView.swift:98` lays `RecordingMiniBar` over the tabs with the same `.safeAreaInset(edge: .top)`, which the fix's own comment says a pushed screen's navigation bar ignores. [6]
+- weak-dimension: 7. The guard hosts `DemoTourFrame` directly, so reverting the one `ReadyRootView` call site keeps it green, and its `> safeTop + 20` bound only loosely stands in for "below the banner".
+- rule-gap (candidate, dim 6): *a fix whose comment names a framework mechanism ("X ignores Y") greps for the other uses of Y in the same tree and either fixes them or files them.*
+- rule-gap (candidate, dim 7, phone): *a hosted UIKit layout test uses `HostedStack` (or the same animations-off, `.distantPast` pump), never `RunLoop.run(before: now + Δ)` loops.*
+- outcome: TBD

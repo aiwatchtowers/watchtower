@@ -35,40 +35,46 @@ final class DemoTourFrameTests: XCTestCase {
         return own + view.subviews.flatMap(navigationBars(in:))
     }
 
-    /// The visible navigation bar's top in window coordinates, once the stack holds the root (and the pushed screen).
-    private func navigationBarTop(pushed: Bool) -> (bar: CGFloat, safeTop: CGFloat)? {
+    /// The visible navigation bar's top and the banner's bottom in window coordinates, once the stack holds the root
+    /// (and the pushed screen). UIKit's animations are off meanwhile, as in `HostedStack`: a push then ends within the
+    /// run-loop turns, none of which waits on the clock.
+    private func measure(pushed: Bool) -> (bar: CGFloat, bannerBottom: CGFloat)? {
         // A window on the host app's scene: one without a scene gets no safe area and lays out no navigation bar.
         guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return nil }
+        let animationsWereEnabled = UIView.areAnimationsEnabled
+        UIView.setAnimationsEnabled(false)
         let window = UIWindow(windowScene: scene)
+        window.frame = scene.screen.bounds
         window.rootViewController = UIHostingController(rootView: Host(pushed: pushed))
         window.makeKeyAndVisible()
-        defer { window.isHidden = true; window.rootViewController = nil }
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            UIView.setAnimationsEnabled(animationsWereEnabled)
+        }
         var found: UINavigationBar?
-        for _ in 0..<60 {
-            CATransaction.flush()
-            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05))
+        for _ in 0..<HostedStack.maxTurns {
             found = navigationBars(in: window).first { bar in
                 bar.window != nil && !bar.isHidden && bar.alpha > 0 && bar.bounds.height > 0
                     && bar.items?.count == (pushed ? 2 : 1)
             }
             if found != nil { break }
+            CATransaction.flush()
+            RunLoop.main.run(mode: .default, before: .distantPast)
         }
         guard let bar = found else { return nil }
-        // Let the push transition finish before measuring.
-        for _ in 0..<20 {
-            CATransaction.flush()
-            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05))
-        }
-        return (bar.convert(bar.bounds, to: window).minY, window.safeAreaInsets.top)
+        let banner = UIHostingController(rootView: DemoTourBanner { })
+            .sizeThatFits(in: CGSize(width: window.bounds.width, height: .greatestFiniteMagnitude))
+        return (bar.convert(bar.bounds, to: window).minY, window.safeAreaInsets.top + banner.height)
     }
 
     func testTheBannerStaysAboveTheRootScreensNavigationBar() throws {
-        let measured = try XCTUnwrap(navigationBarTop(pushed: false))
-        XCTAssertGreaterThan(measured.bar, measured.safeTop + 20, "the banner's height lies between the status bar and the bar")
+        let measured = try XCTUnwrap(measure(pushed: false))
+        XCTAssertGreaterThanOrEqual(measured.bar, measured.bannerBottom - 0.5, "the bar starts below the banner")
     }
 
     func testTheBannerStaysAboveAPushedScreensNavigationBar() throws {
-        let measured = try XCTUnwrap(navigationBarTop(pushed: true))
-        XCTAssertGreaterThan(measured.bar, measured.safeTop + 20, "a pushed chat's back button sits below the banner")
+        let measured = try XCTUnwrap(measure(pushed: true))
+        XCTAssertGreaterThanOrEqual(measured.bar, measured.bannerBottom - 0.5, "a pushed chat's back button sits below the banner")
     }
 }
