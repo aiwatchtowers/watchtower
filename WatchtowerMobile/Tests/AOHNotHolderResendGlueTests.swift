@@ -533,6 +533,27 @@ final class AOHNotHolderResendGlueTests: XCTestCase {
         XCTAssertEqual(queuedInboxActs(fixture.tower), 0, "nothing sent from the tower either")
     }
 
+    /// A press that sat in the outbox past its time and only now gets its first `not_holder`, on a pair where both
+    /// hubs announce `press_ids`: nothing keeps it, so it is dropped visibly as main does — the "not applied" line on
+    /// the host's Inbox on screen, the tower's row dismissed, nothing sent to either hub.
+    func testAQueuedPressPastItsTimeOnAConfirmedPairIsDroppedVisibly() async throws {
+        let fixture = try await workspace()
+        fixture.lease(holder: AOHWorkspaceFixture.piHost, lastWriter: AOHWorkspaceFixture.piHost)
+        await fixture.env.refreshWorkspace()
+        showCards(on: fixture.host)
+        XCTAssertEqual(fixture.env.pressIDsGate(), .on)
+        XCTAssertEqual(fixture.env.inboxSession.hubID, AOHWorkspaceFixture.host, "the host's Inbox on screen")
+        let pressed = ActRequest(requestID: "req-late", pressID: "press-late", target: request.target, verb: request.verb, params: request.params)
+        let tower = fixture.tower
+        let created = fixture.now.addingTimeInterval(-AOHOverlayMatcher.expiry - 1)
+        tower.inbox.receive(InboxReplicaSnapshot(actions: [try FakeInboxHub.notHolderRow(pressed, id: "act-late", at: created)]))
+        try await pollBounded({ fixture.host.inbox.notice != nil }, "the Inbox on screen says so")
+        XCTAssertEqual(fixture.host.inbox.notice, InboxPhoneText.queuedPressDropped(hub: tower.hubName ?? ""))
+        try await pollBounded({ tower.inbox.actions.isEmpty }, "the tower's row dismissed")
+        XCTAssertEqual(queuedInboxActs(fixture.host), 0)
+        XCTAssertEqual(queuedInboxActs(tower), 0)
+    }
+
     private func assertQueuedRefusalKept(_ fixture: AOHWorkspaceFixture, at created: Date) async throws {
         let pressed = ActRequest(requestID: "req-queued", pressID: "press-queued", target: request.target, verb: request.verb, params: request.params)
         let tower = fixture.tower

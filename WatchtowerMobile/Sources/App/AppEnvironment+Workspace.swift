@@ -269,13 +269,7 @@ extension AppEnvironment {
             if let pressID = request("").pressID { self?.sessions[hubID]?.inbox.keepRefusal(pressID) }
         }
         guard aohWorkspace != nil, aohPair?.contains(hubID) == true else { return false }
-        // Past the press's time before this resend even began: a run before a relaunch already decided it and kept the
-        // row (skew, a heartbeat that never came), or was killed before its end. Nothing is sent and nothing applied,
-        // so the refusal stays with its Retry; only a wait that runs out here, in this run, drops the row visibly.
-        if aohNow() >= createdAt.addingTimeInterval(AOHOverlayMatcher.expiry) {
-            keep()
-            return false
-        }
+        if expiredBeforeResend(createdAt, keep: keep) { return false }
         var waitingForHeartbeat = false
         while true {
             guard let workspace = aohWorkspace, aohPair?.contains(hubID) == true else { return false }
@@ -313,6 +307,16 @@ extension AppEnvironment {
                 await refreshWorkspace()
             }
         }
+    }
+
+    /// Past the press's time before its resend even began (a relaunch replaying a row, or a press that sat in the
+    /// outbox and is refused only now): nothing is sent (true). While the pair's `press_ids` support is not confirmed
+    /// (a skew, no heartbeat yet) the refusal stays with its Retry (`keep`), as it did when the row was kept; on a
+    /// confirmed pair nothing keeps it, so it is dropped visibly as main does (`InboxCenter.reroute`).
+    private func expiredBeforeResend(_ createdAt: Date, keep: () -> Void) -> Bool {
+        guard aohNow() >= createdAt.addingTimeInterval(AOHOverlayMatcher.expiry) else { return false }
+        if pressIDsGate() != .on { keep() }
+        return true
     }
 }
 
