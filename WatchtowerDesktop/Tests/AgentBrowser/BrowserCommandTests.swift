@@ -667,9 +667,9 @@ final class BrowserCommandTests: XCTestCase {
 
     func testScreenshotWritesFileNotLine() async throws {
         let browser = try await fixture(window: true)
-        // A screenshot goes to a file whatever its size, so the picture need not be
-        // large. A 4K one (130 MB at 2x) cost a swapping Mac over 30 s (#3467).
-        browser.view.setFrameSize(NSSize(width: 1280, height: 800))
+        // The view keeps its own 1280x800: a screenshot goes to a file whatever its
+        // size. With a 4K view, the shot after the first one sometimes did not end in
+        // 30 s on a loaded Mac; why is not known (#3467).
         try await browser.open(html: "<body style='background: linear-gradient(red, blue)'>")
         let answer = try await browser.command("screenshot")
         XCTAssertNil(answer.error, answer.line)
