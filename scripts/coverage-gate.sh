@@ -37,6 +37,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+. "$ROOT/scripts/local-limits.sh"
 LIST_ONLY=0
 MERGE_DIR=""
 if [[ "${1:-}" == "--packages" ]]; then

@@ -31,6 +31,19 @@ export ENV_FILE
 # `override` so a command-line value cannot replace this line and drop the flag.
 override GOFLAGS := $(strip $(filter-out -trimpath,$(GOFLAGS)) -trimpath)
 export GOFLAGS
+# A local run leaves the Mac usable (#3432): four threads per Go process and a
+# priority below the apps in front, as scripts/local-limits.sh does for the
+# scripts. CI sets its own limits.
+ifndef CI
+GOMAXPROCS ?= 4
+export GOMAXPROCS
+LOW_PRIO := nice -n 10
+endif
+# Every debug build of WatchtowerDesktop passes the same flags: a build without
+# them recompiles everything the last one built. This one makes the driver
+# compare a source's content, not its mtime, so a checkout, merge or rebase
+# that only touched files recompiles nothing (as in ci.yml's Build step).
+DESKTOP_SWIFT_FLAGS := -Xswiftc -enable-incremental-file-hashing
 export WATCHTOWER_OAUTH_CLIENT_ID WATCHTOWER_OAUTH_CLIENT_SECRET RETIRED_SLACK_CLIENT_ID WATCHTOWER_GOOGLE_CLIENT_ID WATCHTOWER_GOOGLE_CLIENT_SECRET WATCHTOWER_JIRA_CLIENT_ID WATCHTOWER_JIRA_CLIENT_SECRET BUILD_FLAVOR
 
 BINARY_NAME := watchtower
@@ -60,7 +73,7 @@ app-dev:
 # The CloudKit bridge helper alone (debug, unsigned: no iCloud), for a quick
 # compile check; `make app` builds, embeds and signs the release one.
 bridge-build:
-	cd WatchtowerDesktop && swift build --product WatchtowerCloudBridge
+	cd WatchtowerDesktop && swift build $(DESKTOP_SWIFT_FLAGS) --product WatchtowerCloudBridge
 
 # `make app` builds into build.next/ and swaps it into build/ at the end; while
 # the app runs from build/ the swap is deferred until you quit it and run
@@ -74,16 +87,16 @@ app-install:
 	INSTALL_DIR="$(INSTALL_DIR)" ./scripts/app-install.sh
 
 test:
-	go test ./...
+	$(LOW_PRIO) go test ./...
 
 test-verbose:
-	go test ./... -v
+	$(LOW_PRIO) go test ./... -v
 
 # The code index over the full grammar set (-tags codegrammars, the release
 # build's). Plain `make test` and the inner loop stay untagged: they compile
 # only the Go, Swift and Python grammars the index's own tests need.
 test-codeindex-full:
-	go test -tags codegrammars ./internal/codeindex/...
+	$(LOW_PRIO) go test -tags codegrammars ./internal/codeindex/...
 
 # Coverage gate — fails when any package in coverage.thresholds
 # regresses below its declared floor. Run after touching production
@@ -144,8 +157,8 @@ test-race:
 	[ -n "$$pkgs" ] || { echo "test-race: no packages to test (did go list fail?)" >&2; exit 1; }; \
 	db=0; rest=""; for p in $$pkgs; do if [ "$$p" = watchtower/internal/db ]; then db=1; else rest="$$rest $$p"; fi; done; \
 	db_log="$$(mktemp)"; \
-	if [ $$db -eq 1 ]; then go test ./internal/db -race -count=1 -timeout 25m -skip '$(RACE_SKIP)' > "$$db_log" 2>&1 & db_pid=$$!; fi; \
-	rc=0; if [ -n "$$rest" ]; then go test $$rest -race -count=1 -timeout 25m || rc=$$?; fi; \
+	if [ $$db -eq 1 ]; then $(LOW_PRIO) go test ./internal/db -race -count=1 -timeout 25m -skip '$(RACE_SKIP)' > "$$db_log" 2>&1 & db_pid=$$!; fi; \
+	rc=0; if [ -n "$$rest" ]; then $(LOW_PRIO) go test $$rest -race -count=1 -timeout 25m || rc=$$?; fi; \
 	db_rc=0; if [ $$db -eq 1 ]; then wait $$db_pid || db_rc=$$?; fi; \
 	cat "$$db_log"; rm -f "$$db_log"; \
 	[ $$rc -eq 0 ] && [ $$db_rc -eq 0 ]
@@ -157,7 +170,7 @@ test-race:
 # text package (chattext-test), the interface package (interface-test) and the
 # chat package (chat-test), so the gate covers every package.
 test-swift:
-	cd WatchtowerDesktop && caffeinate -i swift test $(if $(FILTER),--filter '$(FILTER)',)
+	cd WatchtowerDesktop && $(LOW_PRIO) caffeinate -i swift test $(DESKTOP_SWIFT_FLAGS) $(if $(FILTER),--filter '$(FILTER)',)
 	$(if $(FILTER),,caffeinate -i $(MAKE) kit-test)
 	$(if $(FILTER),,caffeinate -i $(MAKE) chattext-test)
 	$(if $(FILTER),,caffeinate -i $(MAKE) interface-test)
@@ -168,18 +181,18 @@ test-swift:
 # works too). Without FILTER the whole Kit suite runs — it is small and links
 # no ML stack.
 kit-test:
-	cd WatchtowerKit && swift test $(if $(FILTER),--filter '$(FILTER)',)
+	cd WatchtowerKit && $(LOW_PRIO) swift test $(if $(FILTER),--filter '$(FILTER)',)
 
 # Inner-loop tests for WatchtowerChatText (the chat text helpers shared by the
 # Mac and the phone, no GRDB, no ML stack): make chattext-test FILTER=SomeTestClass.
 chattext-test:
-	cd WatchtowerChatText && swift test $(if $(FILTER),--filter '$(FILTER)',)
+	cd WatchtowerChatText && $(LOW_PRIO) swift test $(if $(FILTER),--filter '$(FILTER)',)
 
 # Inner-loop tests for WatchtowerInterface (the tower interface's Swift side,
 # Foundation only): make interface-test FILTER=SomeTestClass. Its generated
 # GoldenRoundTripTests read internal/tower/api/testdata.
 interface-test:
-	cd WatchtowerInterface && swift test $(if $(FILTER),--filter '$(FILTER)',)
+	cd WatchtowerInterface && $(LOW_PRIO) swift test $(if $(FILTER),--filter '$(FILTER)',)
 
 # Writes the tower interface's generated files (WatchtowerInterface/.../Generated,
 # internal/tower/interface_version.go) from the commands internal/tower/commands
@@ -194,7 +207,7 @@ gen-interface-check:
 # and stores; ChatUI: the chat views and models; both shared by the Mac and the
 # phone, no ML stack): make chat-test FILTER=SomeTestClass.
 chat-test:
-	cd WatchtowerChat && swift test $(if $(FILTER),--filter '$(FILTER)',)
+	cd WatchtowerChat && $(LOW_PRIO) swift test $(if $(FILTER),--filter '$(FILTER)',)
 
 # The Kit E2E vectors the Go hub's golden tests read: padding, envelope, kdf,
 # hpke-envelope and asset .json in WatchtowerKit/Tests/Fixtures/e2e
@@ -306,12 +319,12 @@ mobile-shots: mobile-dd-check
 DESKTOP_SHOTS ?= build/desktop-shots
 desktop-shots:
 	mkdir -p "$(DESKTOP_SHOTS)"
-	cd WatchtowerDesktop && DESKTOP_SHOTS_DIR="$(abspath $(DESKTOP_SHOTS))" caffeinate -i swift test --filter DesignShotsTests
+	cd WatchtowerDesktop && DESKTOP_SHOTS_DIR="$(abspath $(DESKTOP_SHOTS))" $(LOW_PRIO) caffeinate -i swift test $(DESKTOP_SWIFT_FLAGS) --filter DesignShotsTests
 
 # The design gallery (#760): a separate window over the Desktop design kit,
 # one page per token, component and pattern. Never part of the app bundle.
 design-gallery:
-	cd WatchtowerDesktop && swift run DesignGallery
+	cd WatchtowerDesktop && swift run $(DESKTOP_SWIFT_FLAGS) DesignGallery
 
 # TestFlight archive: a Release archive for generic iOS plus an .ipa export
 # through the committed ExportOptions.plist. Needs the gitignored
@@ -493,7 +506,7 @@ mobile-testflight-upload: asc-key-check
 # A new suite that spawns a child process belongs in this list.
 STRICT_POOL_SUITES = ProcessPipes|CLIRunner|JiraBoardsCLITests|DaemonManager|UpdateService|FoundationChatSessionProcessTests|CodeCLIProcessTests|CodeIndexCenterTests|CodeNavRealCLITests|OpenQuicklyCenterTests|CodeUsagesCenterTests|CodeNavQuitTests
 test-swift-strict-pool:
-	cd WatchtowerDesktop && LIBDISPATCH_COOPERATIVE_POOL_STRICT=1 swift test --skip-build --filter '$(STRICT_POOL_SUITES)'
+	cd WatchtowerDesktop && LIBDISPATCH_COOPERATIVE_POOL_STRICT=1 $(LOW_PRIO) swift test $(DESKTOP_SWIFT_FLAGS) --skip-build --filter '$(STRICT_POOL_SUITES)'
 
 # Shell-level tests for build-app.sh and the app-swap/app-install scripts. They
 # extract marked blocks or run the scripts in a temp tree against stubbed
@@ -623,10 +636,10 @@ clean:
 # `make periphery-baseline`.
 PERIPHERY ?= $(shell command -v periphery 2>/dev/null || echo /usr/local/bin/periphery)
 periphery:
-	cd WatchtowerDesktop && swift build && $(PERIPHERY) scan --skip-build
+	cd WatchtowerDesktop && swift build $(DESKTOP_SWIFT_FLAGS) && $(PERIPHERY) scan --skip-build
 
 periphery-check:
-	@cd WatchtowerDesktop && swift build >/dev/null 2>&1 && \
+	@cd WatchtowerDesktop && swift build $(DESKTOP_SWIFT_FLAGS) >/dev/null 2>&1 && \
 	current=$$($(PERIPHERY) scan --skip-build 2>/dev/null | grep -cE "warning:" || echo 0); \
 	baseline=$$(cat .periphery-baseline-count.txt 2>/dev/null || echo 0); \
 	if [ "$$current" -gt "$$baseline" ]; then \
@@ -637,7 +650,7 @@ periphery-check:
 	fi
 
 periphery-baseline:
-	@cd WatchtowerDesktop && swift build >/dev/null 2>&1 && \
+	@cd WatchtowerDesktop && swift build $(DESKTOP_SWIFT_FLAGS) >/dev/null 2>&1 && \
 	count=$$($(PERIPHERY) scan --skip-build 2>/dev/null | grep -cE "warning:" || echo 0); \
 	echo "$$count" > .periphery-baseline-count.txt; \
 	echo "Periphery baseline saved: $$count warnings"

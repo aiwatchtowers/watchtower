@@ -2,7 +2,7 @@ version: "2"
 
 run:
   # Local runs (CI passes its own: 10m hosted, 25m on the Mac). A full lint takes 4.5–6 min, but
-  # scripts/lint-go.sh compiles from an empty cache, and on a Mac busy with other
+  # the first one in a checkout compiles from an empty cache, and on a Mac busy with other
   # sessions it ran past 10m with 0 issues (#3181).
   timeout: 20m
   # Lint the code index's full grammar set too (grammar_<id>.go and the
