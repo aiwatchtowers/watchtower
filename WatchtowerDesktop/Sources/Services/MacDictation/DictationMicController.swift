@@ -63,7 +63,8 @@ final class DictationMicController {
         windowObservers = [
             observe(NSWindow.didBecomeKeyNotification) { $0.windowBecameKey($1) },
             observe(NSWindow.didResignKeyNotification) { $0.windowResignedKey($1) },
-            observe(NSWindow.willCloseNotification) { $0.windowWillClose($1) }
+            observe(NSWindow.willCloseNotification) { $0.windowWillClose($1) },
+            observe(DictationWebView.focusChanged) { (controller, _: DictationWebView) in controller.refresh() }
         ]
         if let window = NSApplication.shared.keyWindow { windowBecameKey(window) }
     }
@@ -108,14 +109,14 @@ final class DictationMicController {
 
     // MARK: - Focus
 
-    private func observe(
-        _ name: Notification.Name, _ handle: @escaping @MainActor (DictationMicController, NSWindow) -> Void
+    private func observe<Object: AnyObject>(
+        _ name: Notification.Name, _ handle: @escaping @MainActor (DictationMicController, Object) -> Void
     ) -> any NSObjectProtocol {
         NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] notification in
-            // AppKit posts window notifications on the main thread.
+            // AppKit posts window notifications on the main thread, and so does the web view.
             MainActor.assumeIsolated {
-                guard let self, let window = notification.object as? NSWindow else { return }
-                handle(self, window)
+                guard let self, let object = notification.object as? Object else { return }
+                handle(self, object)
             }
         }
     }

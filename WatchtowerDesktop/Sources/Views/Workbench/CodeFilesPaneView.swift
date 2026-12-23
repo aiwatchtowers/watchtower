@@ -59,14 +59,16 @@ struct CodeFilesPaneView: View {
                         Divider()
                     }
                 }
-                MonacoEditorView(files: files, project: project, root: root, tabs: tabs)
-                    .overlay { activeOverlay(tabs) }
-                    .overlay { htmlPreviewOverlay(tabs) }
-                    .overlay {
-                        if let questions = files.questions {
-                            AskAIButtonOverlay(questions: questions, project: project)
+                DictationWebEditor(showsStrip: isEditable(tabs)) { webView in
+                    MonacoEditorView(files: files, project: project, root: root, tabs: tabs, webView: webView)
+                        .overlay { activeOverlay(tabs) }
+                        .overlay { htmlPreviewOverlay(tabs) }
+                        .overlay {
+                            if let questions = files.questions {
+                                AskAIButtonOverlay(questions: questions, project: project)
+                            }
                         }
-                    }
+                }
             }
         }
         .inspector(isPresented: inspectorShown) {
@@ -103,6 +105,15 @@ struct CodeFilesPaneView: View {
                 if on { htmlPreviews.insert(buffer.url.path) } else { htmlPreviews.remove(buffer.url.path) }
             }
         )
+    }
+
+    /// Whether the active file is one the editor lets the user type in. Also
+    /// while it loads: the dictation strip must not come and go on a tab switch.
+    private func isEditable(_ tabs: CodeTabs) -> Bool {
+        guard let active = tabs.active else { return false }
+        let buffer = files.buffer(for: root, relPath: active)
+        if case .failed = buffer.state { return false }
+        return !(HTMLPreviewPolicy.isHTMLFile(active) && htmlPreviews.contains(buffer.url.path))
     }
 
     /// The rendered page over the editor (kept mounted, so the tab keeps
@@ -423,20 +434,15 @@ struct MonacoEditorView: NSViewRepresentable {
     let project: Workbench
     let root: CodeRoot
     let tabs: CodeTabs
+    let webView: DictationWebView
 
     func makeCoordinator() -> Coordinator {
         Coordinator(files: files, project: project, root: root)
     }
 
-    func makeNSView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.setURLSchemeHandler(CodeEditorSchemeHandler.shared, forURLScheme: CodeEditorSchemeHandler.scheme)
-        config.userContentController.add(WeakMessageHandler(context.coordinator), name: "wt")
-        let webView = WKWebView(frame: .zero, configuration: config)
-        // No white flash before Monaco paints its (dark) background.
-        webView.setValue(false, forKey: "drawsBackground")
-        webView.navigationDelegate = context.coordinator
-        context.coordinator.webView = webView
+    func makeNSView(context: Context) -> DictationWebView {
+        webView.configuration.userContentController.add(WeakMessageHandler(context.coordinator), name: "wt")
+        context.coordinator.attach(webView)
         files.register(context.coordinator, for: root)
         files.navigation?.registerPage(context.coordinator, for: project.id)
         files.usages?.registerPage(context.coordinator, for: project.id)
@@ -445,7 +451,7 @@ struct MonacoEditorView: NSViewRepresentable {
         return webView
     }
 
-    func updateNSView(_ webView: WKWebView, context: Context) {
+    func updateNSView(_ webView: DictationWebView, context: Context) {
         // The session on screen moved the page to another root (#565): the
         // page's other registrations follow; its unsent edits are the
         // center's `switchRoot(to:from:)` business.
@@ -465,7 +471,7 @@ struct MonacoEditorView: NSViewRepresentable {
 
     /// The pane goes away: what the page has not sent yet is pulled and
     /// saved before the page is released.
-    static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
+    static func dismantleNSView(_ webView: DictationWebView, coordinator: Coordinator) {
         coordinator.dismantle(webView)
     }
 
@@ -481,9 +487,12 @@ struct MonacoEditorView: NSViewRepresentable {
         let project: Workbench
         /// The root the pane shows; follows the session on screen.
         private(set) var root: CodeRoot
-        weak var webView: WKWebView?
+        private(set) weak var webView: DictationWebView?
         private var ready = false
-        private var shown: String?
+        /// The buffer on screen.
+        private var shown: String? {
+            didSet { webView?.bufferID = shown }
+        }
         /// What the page was last told, per buffer id.
         private var told: [String: BufferState] = [:]
         private var wanted: [String: BufferState] = [:]
@@ -502,6 +511,15 @@ struct MonacoEditorView: NSViewRepresentable {
             self.files = files
             self.project = project
             self.root = root
+        }
+
+        func attach(_ webView: DictationWebView) {
+            webView.navigationDelegate = self
+            webView.textLength = { [weak self] in
+                guard let self else { return 0 }
+                return self.shown.flatMap { self.files.buffer(id: $0) }?.text.utf16.count ?? 0
+            }
+            self.webView = webView
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -523,6 +541,9 @@ struct MonacoEditorView: NSViewRepresentable {
                     buffer, text: text, base: base,
                     now: body["now"] as? Bool ?? false, explicit: body["explicit"] as? Bool ?? false
                 )
+                if id == shown { webView?.textChanged() }
+            case "editable":
+                webView?.hasEditableFocus = body["on"] as? Bool ?? false
             case "definition":
                 definitionRequested(body)
             case "usages":
@@ -810,7 +831,8 @@ struct MonacoEditorView: NSViewRepresentable {
             }
         }
 
-        func dismantle(_ webView: WKWebView) {
+        func dismantle(_ webView: DictationWebView) {
+            webView.hasEditableFocus = false
             questionPopover?.delegate = nil
             questionPopover?.close()
             questionPopover = nil
@@ -850,6 +872,11 @@ struct MonacoEditorView: NSViewRepresentable {
             decisionHandler(allowed ? .allow : .cancel)
         }
 
+        /// A new page: what the old one said about its focus is over.
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            self.webView?.hasEditableFocus = false
+        }
+
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
             files.editorErrors[root] = "The editor could not load: \(error.localizedDescription)"
         }
@@ -864,6 +891,7 @@ struct MonacoEditorView: NSViewRepresentable {
             ready = false
             shown = nil
             told = [:]
+            self.webView?.hasEditableFocus = false
             webView.load(URLRequest(url: CodeEditorSchemeHandler.pageURL))
         }
 

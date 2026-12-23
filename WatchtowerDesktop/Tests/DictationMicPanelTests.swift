@@ -125,6 +125,28 @@ final class DictationMicPanelTests: XCTestCase {
         XCTAssertEqual(window.childWindows ?? [], [])
     }
 
+    /// Under a web editor the mic has its strip and nothing else: beside it is code.
+    func testTheMicStandsOnlyInAWebEditorsStrip() throws {
+        let webView = DictationWebView(frame: NSRect(x: 20, y: 60, width: 200, height: 100))
+        let strip = NSView(frame: NSRect(x: 20, y: 30, width: 200, height: 30))
+        let window = makeWindow([webView, strip])
+        webView.strip = strip
+        webView.hasEditableFocus = true
+        focus(webView, in: window)
+        let panel = try panel()
+        let onScreen = window.convertToScreen(strip.convert(strip.bounds, to: nil))
+        XCTAssertEqual(panel.frame, CGRect(x: onScreen.maxX - 32, y: onScreen.minY + 2, width: 26, height: 26))
+        strip.setFrameOrigin(NSPoint(x: 20, y: 34))
+        runTurns()
+        XCTAssertEqual(panel.frame.minY, onScreen.minY + 6, "the strip moved, not the web view")
+        strip.setFrameSize(NSSize(width: 60, height: 30))
+        runTurns()
+        XCTAssertEqual(panel.frame.maxX, onScreen.minX + 54, "a narrow strip too")
+        strip.setFrameSize(NSSize(width: 60, height: 10))
+        runTurns()
+        XCTAssertNil(panel.parent, "no room in the strip hides it")
+    }
+
     func testItFollowsTheFieldAndTheWindow() throws {
         let field = NSTextField(frame: NSRect(x: 20, y: 20, width: 200, height: 22))
         let box = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 60))
