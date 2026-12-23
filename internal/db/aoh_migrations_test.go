@@ -20,8 +20,8 @@ import (
 )
 
 // aohTables are the tables the AOH run's first migration creates.
-// aohShipVersion is the newest AOH version (00009_aoh_action_origin.go; 8 is the watermarks, #3122).
-const aohShipVersion = 9
+// aohShipVersion is the newest AOH version (00010_aoh_owner_presses.sql, #3277; 9 is the agent action origin).
+const aohShipVersion = 10
 
 var aohTables = []string{"handback_log", "handback_applying", "handback_applied", "handback_account_map", "handback_row_order"}
 
@@ -375,22 +375,28 @@ func TestAOHMigrationToleratesDrift(t *testing.T) {
 }
 
 // TestAOHJournalTablesRepairable: a workspace whose AOH run is recorded but
-// which lost a journal table (handback_applying, handback_account_map) gets
-// it back from the schema-drift repair — no later AOH migration may touch a
-// table version 1 makes, or replayableMigrations stops replaying version 1.
+// which lost a journal table (handback_applying, handback_account_map, v10's
+// owner_presses) gets it back from the schema-drift repair — no later AOH
+// migration may touch a table version 1 or 10 makes, or replayableMigrations
+// stops replaying that version.
 func TestAOHJournalTablesRepairable(t *testing.T) {
 	migs, err := loadMigrations()
 	require.NoError(t, err)
-	require.Contains(t, replayableMigrations(migs), "aoh_migrations/00001_aoh_journal.sql")
+	replayable := replayableMigrations(migs)
+	require.Contains(t, replayable, "aoh_migrations/00001_aoh_journal.sql")
+	require.Contains(t, replayable, "aoh_migrations/00010_aoh_owner_presses.sql")
 
 	path := filepath.Join(t.TempDir(), "w.db")
 	d, err := Open(path)
 	require.NoError(t, err)
-	_, err = d.Exec(`DROP TABLE handback_applying; DROP TABLE handback_account_map`)
+	_, err = d.Exec(`DROP TABLE handback_applying; DROP TABLE handback_account_map; DROP TABLE owner_presses`)
 	require.NoError(t, err)
 	require.NoError(t, d.CheckSchemaDrift())
 	defer d.Close()
-	for _, name := range []string{"handback_applying", "handback_account_map"} {
+	for _, name := range []string{"idx_owner_presses_press", "idx_owner_presses_origin", "idx_owner_presses_at"} {
+		require.Equal(t, 1, countWhere(t, d, `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ?`, name), name)
+	}
+	for _, name := range []string{"handback_applying", "handback_account_map", "owner_presses"} {
 		require.Equal(t, 1, countWhere(t, d, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, name), name)
 	}
 }

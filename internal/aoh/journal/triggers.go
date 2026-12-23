@@ -122,11 +122,12 @@ const (
 // triggerPrefix starts the name of every journal trigger.
 const triggerPrefix = "handback_"
 
-// hostColumnTables have the host column (AOH migrations v2 and v4): an empty
-// host is this host's own row.
+// hostColumnTables have the host column (AOH migrations v2, v4 and v10): an
+// empty host is this host's own row.
 var hostColumnTables = map[string]bool{
 	"pipeline_runs": true, "automation_runs": true, "llm_calls": true,
 	"pipeline_steps": true, "targets": true, "automation_outputs": true,
+	"owner_presses": true,
 }
 
 // Triggered reports whether role logs table's changes.

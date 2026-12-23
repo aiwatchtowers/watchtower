@@ -721,6 +721,14 @@ var Tables = map[string]TableSpec{
 		NaturalKey: []string{"sender", "n"},
 		Columns:    []string{"sender", "n", "kind", "result_id", "refusal", "applied_by", "applied_at"},
 	},
+	// each host's record of the phone Inbox presses its tower took (AOH
+	// migration v10, #3277): both hosts ship their own rows, with or without
+	// the lease, so either host answers a rerouted press from the record
+	"owner_presses": {
+		Class:      HostScoped,
+		NaturalKey: []string{"host", "origin_id"},
+		Columns:    []string{"id", "host", "origin_id", "press_id", "command", "target", "verb", "state", "result_json", "request_id", "at"},
+	},
 	// the owner marks reminders done
 	"reminders": {
 		Class:      JournalOwner,
