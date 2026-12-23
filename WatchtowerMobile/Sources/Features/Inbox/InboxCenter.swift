@@ -556,6 +556,7 @@ final class InboxCenter {
     /// no longer reads busy, and its end (sent or not) says nothing (`reroute`).
     func forgetPress(_ pressID: String) {
         answered = answered.filter { $0.value.request.pressID != pressID }
+        keptRefusals.remove(pressID)
         // A rerouted row without a press id of its own stands for it by its request id (`reroute`): its row goes too.
         let rerouted = Set(rerouting.filter { $0.value.pressID == pressID }.keys)
         rerouting = rerouting.filter { !rerouted.contains($0.key) }

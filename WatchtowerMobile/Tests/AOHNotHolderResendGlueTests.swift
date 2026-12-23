@@ -519,6 +519,20 @@ final class AOHNotHolderResendGlueTests: XCTestCase {
         try await assertQueuedRefusalKept(fixture, at: created)
     }
 
+    /// The row kept by skew (or a heartbeat that never came) is replayed by a relaunched app after the press's time
+    /// ran out, the host's Inbox on screen: the policy settles at once, nothing goes to either hub, and the tower's row
+    /// keeps the refusal with its Retry; no "not applied" line (spec §2, §5).
+    func testAKeptQueuedRefusalReplayedAfterTheExpiryStaysWithRetry() async throws {
+        let fixture = try AOHWorkspaceFixture(self, defaults: try makeDefaults())
+        try await fixture.publishHeartbeats(hostCapabilities: HeartbeatCapabilities(inbox: "on"))
+        fixture.lease(holder: AOHWorkspaceFixture.piHost, lastWriter: AOHWorkspaceFixture.piHost)
+        await fixture.env.refreshWorkspace()
+        showCards(on: fixture.host)
+        XCTAssertEqual(fixture.env.inboxSession.hubID, AOHWorkspaceFixture.host, "the host's Inbox on screen")
+        try await assertQueuedRefusalKept(fixture, at: fixture.now.addingTimeInterval(-AOHOverlayMatcher.expiry - 1))
+        XCTAssertEqual(queuedInboxActs(fixture.tower), 0, "nothing sent from the tower either")
+    }
+
     private func assertQueuedRefusalKept(_ fixture: AOHWorkspaceFixture, at created: Date) async throws {
         let pressed = ActRequest(requestID: "req-queued", pressID: "press-queued", target: request.target, verb: request.verb, params: request.params)
         let tower = fixture.tower
