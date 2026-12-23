@@ -88,4 +88,14 @@ func TestCurrentDefaultAgent(t *testing.T) {
 	assert.Equal(t, agentkind.Claude, agent())
 	write("workbench: [")
 	assert.Equal(t, agentkind.Claude, agent())
+
+	started.Workbench.DefaultAgent = "codex" // not the built-in default
+	write("workbench: [")
+	assert.Equal(t, agentkind.Codex, agent())
+	write("")
+	assert.Equal(t, agentkind.Codex, agent(), "empty")
+	write("\n \n")
+	assert.Equal(t, agentkind.Codex, agent(), "blank")
+	require.NoError(t, os.Remove(flagConfig))
+	assert.Equal(t, agentkind.Codex, agent(), "missing")
 }

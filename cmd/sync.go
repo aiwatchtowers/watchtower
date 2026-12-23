@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -1422,13 +1423,16 @@ func chatRoutingCatalog(cfg *config.Config) func(context.Context) *chatengine.Ro
 }
 
 // currentDefaultAgent reads workbench.default_agent afresh on every call (the
-// daemon's cfg when the file cannot be read): a refused agent's card tells
-// the owner to set another one, which must not wait for a daemon restart.
+// daemon's cfg when the file is missing or empty, which config.Load would
+// answer with the built-in default, or cannot be read): a refused agent's card
+// tells the owner to set another one, which must not wait for a daemon restart.
 func currentDefaultAgent(cfg *config.Config) func() agentkind.Kind {
 	return func() agentkind.Kind {
 		cur := cfg
-		if c, err := config.Load(flagConfig); err == nil {
-			cur = c
+		if text, err := os.ReadFile(flagConfig); err == nil && len(bytes.TrimSpace(text)) > 0 {
+			if c, err := config.Load(flagConfig); err == nil {
+				cur = c
+			}
 		}
 		return agentkind.Kind(cur.Workbench.DefaultAgent)
 	}
