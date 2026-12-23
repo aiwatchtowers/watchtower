@@ -237,6 +237,7 @@ extension AppEnvironment {
             await self?.resendNotHolder(from: hubID, request, createdAt: pressedAt) ?? false
         }
         session.inbox.queuedPressDropped = { [weak self] in self?.queuedPressDropped(from: hubID) ?? false }
+        session.inbox.pressApplied = { [weak self] pressID in self?.pressApplied(from: hubID, pressID) }
     }
 
     /// A press queued for `hubID` it refused `not_holder` and the holder did not take (`InboxCenter.reroute`): the
@@ -256,9 +257,32 @@ extension AppEnvironment {
     /// The holder gets it only when its feed shows the same card as drawn (`InboxCenter.carries`) and its row is
     /// free (`press` sends); otherwise the refusal settles here, so a press is never dropped or sent to another card.
     /// An approval never goes (`carries`): the holder's `a<id>` is always another action, so its refusal stays here.
+    /// The resend carries the tap's `press_id` and goes only while both hubs announce `press_ids` (`pressIDsGate`):
+    /// a hub that does not dedupe by it could apply the press twice, so the refusal settles here (skew); a heartbeat
+    /// not read yet (a cold launch) is waited for as a lease is, within the same bound.
+    /// Every way out unsent goes through one check: while a resend of the press may already have gone
+    /// (`resendMayHaveGone`), the refusal stays with its same-id Retry, so nothing invites a new press under a new id.
     func resendNotHolder(
         from hubID: String, _ request: @escaping @Sendable (String) -> ActRequest, createdAt: Date
     ) async -> Bool {
+        // The refusal stays on `hubID` with its Retry (`InboxCenter.keepRefusal`) when the gate stopped the resend: a
+        // hub without `press_ids`, a heartbeat waited for until the press's time ran out, or a resend that may have
+        // gone already.
+        let keep = { [weak self] in
+            if let pressID = request("").pressID { self?.sessions[hubID]?.inbox.keepRefusal(pressID) }
+        }
+        let sent = await sendOn(from: hubID, request, createdAt: createdAt, keep: keep)
+        if !sent, resendMayHaveGone(request("").pressID, from: hubID) { keep() }
+        return sent
+    }
+
+    /// `resendNotHolder`'s decision and send; false when nothing was sent.
+    private func sendOn(
+        from hubID: String, _ request: @escaping @Sendable (String) -> ActRequest, createdAt: Date, keep: () -> Void
+    ) async -> Bool {
+        guard aohWorkspace != nil, aohPair?.contains(hubID) == true else { return false }
+        if expiredBeforeResend(createdAt, keep: keep) { return false }
+        var waitingForHeartbeat = false
         while true {
             guard let workspace = aohWorkspace, aohPair?.contains(hubID) == true else { return false }
             switch AOHResendPolicy.decide(
@@ -266,11 +290,27 @@ extension AppEnvironment {
                 createdAt: createdAt, now: aohNow()
             ) {
             case .settle:
+                if waitingForHeartbeat { keep() }
                 return false
             case let .resend(toHubID: holder):
-                guard let session = sessions[holder], session.inbox.carries(request("")) else { return false }
-                return await session.inbox.press(request, isResend: true)
+                switch pressIDsGate() {
+                case .on:
+                    guard let session = sessions[holder], session.inbox.carries(request("")) else { return false }
+                    return await session.inbox.press(request, isResend: true)
+                case .skew:
+                    keep()
+                    return false
+                case .notKnownYet:
+                    waitingForHeartbeat = true
+                    do {
+                        try await aohRecheckPause()
+                    } catch {
+                        return false
+                    }
+                    await refreshWorkspace()
+                }
             case .recheckLease:
+                waitingForHeartbeat = false
                 do {
                     try await aohRecheckPause()
                 } catch {
@@ -279,6 +319,61 @@ extension AppEnvironment {
                 await refreshWorkspace()
             }
         }
+    }
+
+    /// Past the press's time before its resend even began (a relaunch replaying a row, or a press that sat in the
+    /// outbox and is refused only now): nothing is sent (true). While the pair's `press_ids` support is not confirmed
+    /// (a skew, no heartbeat yet) the refusal stays with its Retry (`keep`), as it did when the row was kept; on a
+    /// confirmed pair it is dropped visibly as main does (`InboxCenter.reroute`), unless a resend of it may have gone
+    /// (`resendNotHolder`'s check).
+    private func expiredBeforeResend(_ createdAt: Date, keep: () -> Void) -> Bool {
+        guard aohNow() >= createdAt.addingTimeInterval(AOHOverlayMatcher.expiry) else { return false }
+        if pressIDsGate() != .on { keep() }
+        return true
+    }
+
+    /// Whether a resend of `pressID` from `hubID` may have reached another hub: another session's replica (read from
+    /// its store, so a relaunch sees it before that hub's Inbox observes it) holds an `inbox_act` row of the press — a
+    /// resend is the only way the press gets there, and its row stays until that hub's applied echo (whose
+    /// `pressApplied` drops this refusal), or failed. A store that cannot be read, or the pair's other hub with no
+    /// session: it may have.
+    private func resendMayHaveGone(_ pressID: String?, from hubID: String) -> Bool {
+        guard let pressID else { return true }
+        if let pair = aohPair, pair.contains(hubID),
+           sessions[hubID == pair.primaryHubID ? pair.aohHubID : pair.primaryHubID] == nil { return true }
+        return sessions.contains { id, session in
+            guard id != hubID else { return false }
+            guard let rows = try? session.store.pendingActions() else { return true }
+            return rows.contains { $0.action.kind == .inboxAct && InboxPress.request(of: $0)?.pressID == pressID }
+        }
+    }
+}
+
+/// Whether both hubs of the workspace dedupe Inbox presses by `press_id` (shared press key spec §4.3), read from the
+/// heartbeats the phone has (`WorkbenchReplicaModel`).
+enum PressIDsGate: Equatable {
+    /// Both announce `press_ids`: a `not_holder` press may go to the other hub.
+    case on
+    /// A hub's heartbeat lacks it (an older build): no resend, the refusal stays with its Retry.
+    case skew
+    /// A heartbeat not read yet: wait, as for a lease recheck.
+    case notKnownYet
+}
+
+extension AppEnvironment {
+    /// A heartbeat read without `press_ids` wins over one not read yet: the skew is known, waiting cannot clear it.
+    func pressIDsGate() -> PressIDsGate {
+        guard let pair = aohPair else { return .notKnownYet }
+        let beats = [pair.primaryHubID, pair.aohHubID].map { sessions[$0]?.workbenchReplica.snapshot.heartbeat }
+        if beats.contains(where: { $0 != nil && $0?.capabilities?.pressIDsOn != true }) { return .skew }
+        return beats.contains { $0 == nil } ? .notKnownYet : .on
+    }
+
+    /// A press applied on `hubID`: the other hub of its workspace drops its kept refusal of it (spec §5 case 2).
+    func pressApplied(from hubID: String, _ pressID: String) {
+        guard let pair = aohPair, pair.contains(hubID) else { return }
+        let other = hubID == pair.primaryHubID ? pair.aohHubID : pair.primaryHubID
+        sessions[other]?.inbox.forgetPress(pressID)
     }
 }
 

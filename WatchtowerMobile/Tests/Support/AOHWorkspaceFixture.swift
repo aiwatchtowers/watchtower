@@ -105,21 +105,53 @@ final class AOHWorkspaceFixture {
     var tower: HubSession { env.sessions[Self.tower]! } // swiftlint:disable:this force_unwrapping
     var host: HubSession { env.sessions[Self.host]! } // swiftlint:disable:this force_unwrapping
 
+    /// What a current hub announces (shared press key spec §2): it dedupes Inbox presses by `press_id`.
+    static let pressIDs = HeartbeatCapabilities(pressIDs: "on")
+
+    /// The pair both heartbeats name.
+    static let pair = AOHWorkspacePair(
+        workspaceLinkID: link, primaryHubID: tower, aohHubID: host, primaryHostID: towerHost, aohHostID: piHost
+    )
+
+    /// An earlier launch paired the workspace (`AOHWorkspaceMemory`): call before `init` on the same defaults, so the
+    /// pair is known before either heartbeat is read.
+    static func remember(in defaults: UserDefaults) {
+        AOHWorkspaceMemory(defaults: defaults).remember(pair)
+    }
+
     /// Both hubs publish a heartbeat; `linked: false` drops the tower's link (a removal on the tower's side);
-    /// `towerCapabilities` / `hostCapabilities` are what each says it serves.
+    /// `towerCapabilities` / `hostCapabilities` are what each says it serves (by default `press_ids` on). Returns once
+    /// both sessions' replicas show them (`WorkbenchReplicaModel`, which the resend's `press_ids` gate reads).
     func publishHeartbeats(
         towerLinked: Bool = true,
         hostLinked: Bool = true,
-        towerCapabilities: HeartbeatCapabilities? = nil,
-        hostCapabilities: HeartbeatCapabilities? = nil
+        towerCapabilities: HeartbeatCapabilities? = AOHWorkspaceFixture.pressIDs,
+        hostCapabilities: HeartbeatCapabilities? = AOHWorkspaceFixture.pressIDs
     ) async throws {
-        let towerLink = HeartbeatAOHLink(workspaceLinkID: Self.link, role: .primary, hostID: Self.towerHost, peerHostID: Self.piHost)
-        let hostLink = HeartbeatAOHLink(workspaceLinkID: Self.link, role: .aoh, hostID: Self.piHost, peerHostID: Self.towerHost)
-        try await publish(Self.tower, macName: "Acme Mac", link: towerLinked ? towerLink : nil, capabilities: towerCapabilities)
-        try await publish(Self.host, macName: "Pi at home", link: hostLinked ? hostLink : nil, capabilities: hostCapabilities)
-        await env.waitForBoot()
-        for session in [tower, host] { _ = await session.refresh(.pull) }
+        try await publishHeartbeat(Self.tower, linked: towerLinked, capabilities: towerCapabilities)
+        try await publishHeartbeat(Self.host, linked: hostLinked, capabilities: hostCapabilities)
     }
+
+    /// One hub publishes its heartbeat (the other's may not have reached the phone yet).
+    func publishHeartbeat(
+        _ hubID: String, linked: Bool = true, capabilities: HeartbeatCapabilities? = AOHWorkspaceFixture.pressIDs
+    ) async throws {
+        let isTower = hubID == Self.tower
+        let link = isTower
+            ? HeartbeatAOHLink(workspaceLinkID: Self.link, role: .primary, hostID: Self.towerHost, peerHostID: Self.piHost)
+            : HeartbeatAOHLink(workspaceLinkID: Self.link, role: .aoh, hostID: Self.piHost, peerHostID: Self.towerHost)
+        try await publish(hubID, macName: isTower ? "Acme Mac" : "Pi at home", link: linked ? link : nil, capabilities: capabilities)
+        await env.waitForBoot()
+        let session = isTower ? tower : host
+        _ = await session.refresh(.pull)
+        let seen = await awaitBounded {
+            let beat = session.workbenchReplica.snapshot.heartbeat
+            return beat?.capabilities == capabilities && beat?.aohLink == (linked ? link : nil)
+        }
+        if !seen { throw HeartbeatNotSeen() }
+    }
+
+    struct HeartbeatNotSeen: Error {}
 
     private func publish(
         _ hubID: String, macName: String, link: HeartbeatAOHLink?, capabilities: HeartbeatCapabilities?
