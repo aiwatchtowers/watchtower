@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -287,6 +288,14 @@ func TestRotatingFile_SharedBusyLockDropsTheLine(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = w.Close() }()
 	w.shared = true
+	// A write that would wait for the lock fails here instead of hanging
+	// the test on the hold below.
+	w.flock = func(fd, how int) error {
+		if how&syscall.LOCK_NB == 0 {
+			return errors.New("the shared write would wait for the lock")
+		}
+		return syscall.Flock(fd, how)
+	}
 	held, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	require.NoError(t, err)
 	defer func() { _ = held.Close() }()

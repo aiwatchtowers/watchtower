@@ -686,6 +686,25 @@ func TestPromptFlagClearedByUserPromptSubmit(t *testing.T) {
 	assert.True(t, w.row(t, id).cleared)
 }
 
+// A native line fires UserPromptSubmit (`working`) without touching the
+// prompt, so on a host that reads the prompt its read decides: a typed line
+// still sitting there keeps its flag after a later `working` (#3436).
+func TestPromptFlagKeptWhileTheHostReadsTextAfterAWorking(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+	w.port.setRun(to, runStart, true)
+	id := w.typed(t, from, to)
+
+	w.setState(t, to, "working", sentAt.Add(time.Minute), false) // a native submit
+	w.port.prompt = func(context.Context) (bool, bool, error) { return true, true, nil }
+	w.del.Tick(t.Context())
+	assert.False(t, w.row(t, id).cleared, "the typed text is still in the prompt")
+
+	w.port.prompt = func(context.Context) (bool, bool, error) { return false, true, nil }
+	w.del.Tick(t.Context())
+	assert.True(t, w.row(t, id).cleared)
+}
+
 func TestPromptFlagClearedByRunEnd(t *testing.T) {
 	w := newWorld(t)
 	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)

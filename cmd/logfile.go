@@ -48,6 +48,9 @@ type rotatingFile struct {
 	// not tried again, so a failing one is noted once per cap, not per line.
 	retryAfter int64
 	inLock     func() // a test's: runs in a shared write, under the lock
+	// flock takes the shared write's lock; nil is syscall.Flock. A test's
+	// seam, so a write that would wait fails the test instead of hanging it.
+	flock func(fd, how int) error
 }
 
 // newRotatingFile opens path for appending and returns a writer that keeps it
@@ -160,7 +163,11 @@ func (r *rotatingFile) lockShared() (unlock func(), err error) {
 	if err != nil {
 		return nil, fmt.Errorf("opening log lock: %w", err)
 	}
-	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	flock := r.flock
+	if flock == nil {
+		flock = syscall.Flock
+	}
+	if err := flock(int(lf.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = lf.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
 			return nil, errLogLockBusy

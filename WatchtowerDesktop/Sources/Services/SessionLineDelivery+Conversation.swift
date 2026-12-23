@@ -3,6 +3,12 @@ import GRDB
 import WatchtowerCore
 
 extension SessionLineDelivery {
+    /// The app's delivery: native lines read their conversation from `dbPool`.
+    convenience init(terminalCenter: TerminalCenter?, conversationsFrom dbPool: DatabasePool) {
+        self.init(terminalCenter: terminalCenter)
+        conversation = Self.conversationReader(dbPool)
+    }
+
     /// `conversation` read from the session's row: a native line goes only
     /// into the conversation the row holds now (Go `sessionstart.Port` reads
     /// `claude_session_id` the same way); a failed read pastes.

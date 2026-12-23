@@ -967,6 +967,29 @@ final class AskFormTests: XCTestCase {
         XCTAssertEqual(form.closedStatus, "Answered and delivered")
     }
 
+    /// #3436 final review: a `held` or `queued` echo (now often `native_busy`/`native_slow`) is outdated once the
+    /// agent read the answer (`delivered`): the form drops "Held until the session is free" too.
+    func testADeliveredAskDropsACachedHeldOrQueuedEcho() async throws {
+        for (id, delivery) in [(142, "held"), (143, "queued")] {
+            let fixture = try await makeFixture()
+            let askID = Int64(id)
+            let open = try makeAsk(askID, ["kind": "check", "payload": ["checklist": [["id": "1", "text": "Open"]]]])
+            let model = AskViewModel(askID: askID, drafts: fixture.drafts, answerer: fixture.answerer)
+            model.setNote("All good")
+            await model.send(open)
+            try await echo(fixture, .applied, result: ["delivery": .string(delivery)])
+            try await poll { fixture.answerer.applied[askID] != nil }
+            let answered = try makeAsk(askID, ["kind": "check", "status": "answered"])
+            XCTAssertNotEqual(try formOf(model, try replica([answered], store: fixture.store)).status, .none,
+                              "\(delivery): the echo's caption shows while the ask is answered")
+
+            let delivered = try makeAsk(askID, ["kind": "check", "status": "delivered"])
+            let form = try formOf(model, try replica([delivered], store: fixture.store))
+            XCTAssertEqual(form.status, AskFormModel.Status.none, "\(delivery): the delivered row wins over the cached echo")
+            XCTAssertEqual(form.closedStatus, "Answered and delivered")
+        }
+    }
+
     /// Live link R5: an answer adds an `ask_answer` overlay. Between the applied echo (which removes the row) and
     /// the asks slice, Now keeps "Sending answer…" instead of offering the ask again, and the form shows the
     /// delivery; the slice that closes the ask drops the overlay.

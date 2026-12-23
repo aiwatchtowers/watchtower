@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -297,13 +298,18 @@ func (p *Port) endDelivery(c *sessionhost.Client) {
 }
 
 // conversation is the agent's conversation id the session's row holds ("" =
-// none, or no database).
+// none, or no database). A failed read is logged and gives "": the line is
+// pasted, as on the Mac (SessionLineDelivery.conversationReader).
 func (p *Port) conversation(sessionID int64) string {
 	if p.d.DB == nil {
 		return ""
 	}
 	s, err := p.d.DB.GetTerminalSession(sessionID)
-	if err != nil || s == nil || !s.ClaudeSessionID.Valid {
+	if err != nil {
+		log.Printf("sessionstart: session %d: conversation read failed (%v); the line is pasted", sessionID, err)
+		return ""
+	}
+	if s == nil || !s.ClaudeSessionID.Valid {
 		return ""
 	}
 	return s.ClaudeSessionID.String

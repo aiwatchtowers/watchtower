@@ -89,6 +89,9 @@ type Options struct {
 	// inPause runs inside a delivery's pause, after its settle sleep and
 	// before the re-check (tests only: the owner typing during the pause).
 	inPause func()
+	// chose runs once a native line's address is chosen, before the dialog
+	// look and the re-check (tests only: a registration in that gap).
+	chose func()
 	// submitWrite replaces the write of a delivery's Return (tests only: a
 	// PTY that refuses it after the paste went in).
 	submitWrite func() error

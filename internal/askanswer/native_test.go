@@ -424,6 +424,48 @@ func TestRestartInTheMiddleOfARetry(t *testing.T) {
 	}
 }
 
+// A sending record whose line_unknown write fails at the restart is kept
+// in Held, still sending (never sent again), and marked by a later retry
+// pass, which drops it then (#3436).
+func TestRestartKeepsASendingRecordWhoseMarkFailed(t *testing.T) {
+	e := newEnv(t)
+	s := e.seedAsk()
+	e.heldThenReady(e.a, s)
+	before := len(e.port.lines())
+	recs := fmt.Sprintf(`[{"ask":%d,"session":%d,"run":1,"pinned":true,"sending":true}]`, s.ask, s.session)
+	if err := e.held.SetMeta(HeldMetaKey, recs); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`CREATE TRIGGER test_no_mark BEFORE UPDATE OF line_unknown ON owner_asks BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+
+	restarted := e.restart()
+	if raw := e.held.raw(); raw != recs {
+		t.Fatalf("held = %s, want the sending record kept", raw)
+	}
+	restarted.DeliverHeld(context.Background())
+	if n := len(e.port.lines()); n != before {
+		t.Fatalf("lines = %d, want %d: a sending record is never sent again", n, before)
+	}
+	if got := e.lineUnknown(s.ask); got != "0" {
+		t.Fatalf("line_unknown = %s while the write fails", got)
+	}
+	if raw := e.held.raw(); raw != recs {
+		t.Fatalf("held = %s after a failed retry, want the record kept", raw)
+	}
+
+	e.exec(`DROP TRIGGER test_no_mark`)
+	restarted.DeliverHeld(context.Background())
+	if n := len(e.port.lines()); n != before {
+		t.Fatalf("lines = %d, want %d", n, before)
+	}
+	if got := e.lineUnknown(s.ask); got != "1" {
+		t.Fatalf("line_unknown = %s, want it marked by the later pass", got)
+	}
+	if raw := e.held.raw(); raw != "[]" {
+		t.Fatalf("held = %s, want the record dropped once marked", raw)
+	}
+}
+
 // P23: RetryHeld sends the paste lines in the caller and the native ones in
 // the background; a call during the background retry starts no second one
 // but gives one more pass after it; Wait returns after both.

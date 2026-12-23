@@ -117,12 +117,26 @@ const (
 	nativeUnknown                     // it may have: never sent again
 )
 
+// Why a line given to a lineRoute was certainly not sent: a code for the
+// log, never text or a secret.
+const (
+	whyNoAddress     = "no_address"     // the address names no socket or no transcript
+	whyDialRefused   = "dial_refused"   // the agent's socket did not answer
+	whyAuthRefused   = "auth_refused"   // the agent did not take the messaging token in time
+	whyNoTranscript  = "no_transcript"  // the transcript could not be read, so no line could be confirmed
+	whyNotWritten    = "not_written"    // not one byte of the line went out
+	whyChannelOver   = "channel_over"   // the connection was over before the line went out
+	whyTurnRefused   = "turn_refused"   // the agent answered the line with a refusal
+	whyUnknownReason = "unknown_reason" // a route that gave no reason
+)
+
 // lineRoute gives one line to a run through its agent's own channel. Its
 // caller makes one call at a time, and no Send while a line is unconfirmed.
 type lineRoute interface {
 	// Send writes text to the address to, the one the caller checked: its
-	// socket, secret and conversation, never a later registration's.
-	Send(ctx context.Context, to RegisterRouteMsg, text string) nativeResult
+	// socket, secret and conversation, never a later registration's. why is
+	// the reason code (whyDialRefused …) of a nativeNotSent, "" otherwise.
+	Send(ctx context.Context, to RegisterRouteMsg, text string) (res nativeResult, why string)
 	// LateConfirmed reports, once, that the line of a Send that ended
 	// nativeUnknown has reached the agent after all.
 	LateConfirmed() bool
@@ -342,12 +356,14 @@ func (s *session) lateConfirmed() bool {
 
 // deliverNative gives a line to the run's own channel, in the order of the
 // spec's section 5 (2026-12-21-native-session-delivery-design.md). done
-// false: nothing was written, the line takes the paste.
+// false: nothing was written, the line takes the paste. tried: the route
+// was given the line and refused it before any byte went out; the paste
+// then holds at a permission dialog whatever the request says (spec C4).
 func (s *Server) deliverNative(c *conn, sess *session, req DeliverReq, text string,
-	replies <-chan DeliverCheckReplyMsg, start time.Time) (out DeliveredMsg, done bool) {
+	replies <-chan DeliverCheckReplyMsg, start time.Time) (out DeliveredMsg, done, tried bool) {
 	usable, unconfirmed, _ := sess.channelFor(req.Conversation)
 	if !usable {
-		return DeliveredMsg{}, false
+		return DeliveredMsg{}, false, false
 	}
 	turn := sess.native.turn
 	switch {
@@ -356,10 +372,10 @@ func (s *Server) deliverNative(c *conn, sess *session, req DeliverReq, text stri
 		select {
 		case turn <- struct{}{}:
 		default:
-			return DeliveredMsg{}, false
+			return DeliveredMsg{}, false, false
 		}
 	case sess.dialogUp():
-		return heldFor(HeldDialog), true
+		return heldFor(HeldDialog), true, false
 	default:
 		select {
 		case turn <- struct{}{}:
@@ -367,7 +383,7 @@ func (s *Server) deliverNative(c *conn, sess *session, req DeliverReq, text stri
 			select {
 			case turn <- struct{}{}:
 			case <-s.opts.after(nativeTurnWait):
-				return heldFor(HeldNativeBusy), true
+				return heldFor(HeldNativeBusy), true, false
 			}
 		}
 	}
@@ -376,58 +392,65 @@ func (s *Server) deliverNative(c *conn, sess *session, req DeliverReq, text stri
 	// chosen is the address of the conversation checked here, read under
 	// the same lock: the line is written there or nowhere.
 	usable, unconfirmed, chosen := sess.channelFor(req.Conversation)
+	if s.opts.chose != nil {
+		s.opts.chose()
+	}
 	if !usable || unconfirmed && !sess.lateConfirmed() {
-		return DeliveredMsg{}, false
+		return DeliveredMsg{}, false, false
 	}
 	if sess.dialogUp() {
-		return heldFor(HeldDialog), true
+		return heldFor(HeldDialog), true, false
 	}
 	reply := s.recheck(c, req.ID, replies)
 	switch {
 	case !reply.Fresh:
-		return heldFor(TypedCheckFailed), true
+		return heldFor(TypedCheckFailed), true, false
 	case !reply.CanSubmit:
-		return heldFor(TypedCannotSubmit), true
+		return heldFor(TypedCannotSubmit), true, false
 	case reply.AnswersDialog:
-		return heldFor(HeldDialog), true
+		return heldFor(HeldDialog), true, false
 	}
 	if !s.current(sess, req.Row, req.Run) {
-		return DeliveredMsg{Outcome: OutcomeNoSession}, true
+		return DeliveredMsg{Outcome: OutcomeNoSession}, true, false
 	}
 	// The last look before the route writes: a dialog or another
 	// conversation (a /clear re-registered the run) came up during the
 	// re-check. The screen is no longer the one checked, so nothing is
 	// written, not even the paste.
 	if out, ok := sess.stillFor(chosen, req.Conversation); !ok {
-		return out, true
+		return out, true, false
 	}
 
-	switch s.sendNative(sess, chosen, text) {
+	res, why := s.sendNative(sess, chosen, text)
+	switch res {
 	case nativeSent:
-		return DeliveredMsg{Outcome: OutcomeSubmitted}, true
+		return DeliveredMsg{Outcome: OutcomeSubmitted}, true, false
 	case nativeUnknown:
 		sess.switchOff(offUnknown)
 		s.opts.Logf("session-host: deliver: session %d: native_unknown", req.Row)
-		return DeliveredMsg{Outcome: DeliverUnknown}, true
+		return DeliveredMsg{Outcome: DeliverUnknown}, true, false
 	case nativeNotSent: // nothing went out: the paste, while it has time
+	}
+	if why == "" {
+		why = whyUnknownReason
 	}
 	// A run that ended during the send is gone, not slow: a hold would be
 	// tried again.
 	if !s.current(sess, req.Row, req.Run) {
-		return DeliveredMsg{Outcome: OutcomeNoSession}, true
+		return DeliveredMsg{Outcome: OutcomeNoSession}, true, false
 	}
 	if s.opts.Now().Sub(start) > nativePasteBy {
 		sess.switchOff(offSlow)
-		s.opts.Logf("session-host: deliver: session %d: native_slow", req.Row)
-		return heldFor(HeldNativeSlow), true
+		s.opts.Logf("session-host: deliver: session %d: native_slow (%s)", req.Row, why)
+		return heldFor(HeldNativeSlow), true, false
 	}
-	s.opts.Logf("session-host: deliver: session %d: native_not_sent", req.Row)
-	return DeliveredMsg{}, false
+	s.opts.Logf("session-host: deliver: session %d: native_not_sent (%s)", req.Row, why)
+	return DeliveredMsg{}, false, true
 }
 
 // sendNative is the route's Send, ended early by the end of the run. No lock
 // is held: it waits on the agent.
-func (s *Server) sendNative(sess *session, to RegisterRouteMsg, text string) nativeResult {
+func (s *Server) sendNative(sess *session, to RegisterRouteMsg, text string) (nativeResult, string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {

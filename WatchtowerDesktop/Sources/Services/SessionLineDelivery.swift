@@ -382,21 +382,21 @@ final class SessionLineDelivery {
         cutOff.remove(key)
         guard let center = terminalCenter, center.liveIDs.contains(sessionID),
               let run = center.runs[sessionID] else { return .noSession }
-        // Read before the guard: without a conversation the host pastes the
-        // line, so it goes as a paste, under the paste's guard.
         let nativeKind = goesNative(key, sessionID: sessionID)
-        let conversation = nativeKind ? await self.conversation(sessionID) ?? "" : ""
-        // The session may have started a new run during the read: the line
-        // was meant for the one before (PROJ-12), and must not queue under
-        // the new run's stamp.
-        guard center.liveIDs.contains(sessionID), center.runs[sessionID] == run else { return .noSession }
-        let native = !conversation.isEmpty
         // A native-kind paste waits for a native send too: the host may be
         // pasting that one (no usable channel), and the app cannot tell.
         guard !isGoing(native: nativeKind, sessionID: sessionID) else { return .queued }
-        if native { nativeDelivering.insert(sessionID) } else { delivering.insert(sessionID) }
+        // Reserved before the conversation read, with nothing awaited since
+        // the guard, so a line that comes during the read queues behind this
+        // one (#3436). A native-kind line holds both slots over the read: with
+        // no conversation the host pastes it, under the paste's guard.
+        var holdsPaste = true
+        var holdsNative = nativeKind
+        delivering.insert(sessionID)
+        if nativeKind { nativeDelivering.insert(sessionID) }
         defer {
-            if native { nativeDelivering.remove(sessionID) } else { delivering.remove(sessionID) }
+            if holdsPaste { delivering.remove(sessionID) }
+            if holdsNative { nativeDelivering.remove(sessionID) }
             // The lines queued behind this one go next — only those whose
             // guard is free now: one still behind a native send waits for
             // that send's end. Lines held for a reason of their own wait for
@@ -405,6 +405,24 @@ final class SessionLineDelivery {
             if queues[sessionID]?.contains(where: { $0.behindAnother && !isGoing($0.key, sessionID: sessionID) }) == true {
                 deliverHeldLater()
             }
+        }
+        let conversation = nativeKind ? await self.conversation(sessionID) ?? "" : ""
+        // The session may have started a new run during the read: the line
+        // was meant for the one before (PROJ-12), and must not queue under
+        // the new run's stamp.
+        guard center.liveIDs.contains(sessionID), center.runs[sessionID] == run else { return .noSession }
+        let native = !conversation.isEmpty
+        if native {
+            // A native send holds no paste (P9): the pastes queued during the
+            // read go now.
+            delivering.remove(sessionID)
+            holdsPaste = false
+            if queues[sessionID]?.contains(where: { $0.behindAnother && !isGoing($0.key, sessionID: sessionID) }) == true {
+                deliverHeldLater()
+            }
+        } else if holdsNative {
+            nativeDelivering.remove(sessionID)
+            holdsNative = false
         }
         // A failed read leaves the last good state, which may miss a
         // permission prompt shown since: hold, and try again on the next

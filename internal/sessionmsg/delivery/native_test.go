@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -304,7 +303,9 @@ func TestOrderInsideOneRecipient(t *testing.T) {
 }
 
 // A tick's wakes run one at a time, also when one comes from a running
-// recipient's group (its run ended after the tick's list).
+// recipient's group (its run ended after the tick's list): each reaches the
+// session's lock holding wakeMu, so no other wake can be past its own
+// wakeMu.Lock meanwhile. TryLock tells it without a race window to open.
 func TestWakesStayOneAtATime(t *testing.T) {
 	w := newWorld(t)
 	from := w.session(t, "A", "waiting", 0)
@@ -315,26 +316,21 @@ func TestWakesStayOneAtATime(t *testing.T) {
 			w.port.setRun(ended, time.Time{}, false)
 		}
 	}
-	var inside, most atomic.Int32
+	var reached, unguarded atomic.Int32
 	w.port.atLock = func() {
-		n := inside.Add(1)
-		for {
-			m := most.Load()
-			if n <= m || most.CompareAndSwap(m, n) {
-				break
-			}
+		reached.Add(1)
+		if w.del.wakeMu.TryLock() {
+			w.del.wakeMu.Unlock()
+			unguarded.Add(1)
 		}
-		for range 2000 {
-			runtime.Gosched()
-		}
-		inside.Add(-1)
 	}
 	w.queue(t, sessionmsg.KindMessage, from, ended, "one")
 	w.queue(t, sessionmsg.KindMessage, from, stopped, "two")
 
 	w.del.Tick(t.Context())
 	assert.ElementsMatch(t, []int64{ended, stopped}, w.port.resumes())
-	assert.Equal(t, int32(1), most.Load())
+	assert.Equal(t, int32(2), reached.Load(), "both wakes reach the session's lock")
+	assert.Zero(t, unguarded.Load(), "a wake reached the session's lock without wakeMu")
 }
 
 // A native hold (busy or slow channel) puts the row back like any hold.

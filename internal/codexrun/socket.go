@@ -35,12 +35,13 @@ func newSocketName() string {
 	return "cx-" + hex.EncodeToString(b)
 }
 
-// sweep removes the socket links in dir that a killed codex-run left:
-// links with its names, older than staleAge, that no app-server answers.
-// Then the relay sockets, gates and the relays' own links of those runs: older
-// than staleAge, with no app-server link beside them. Neither is dialled: a
-// live relay would take the dial for its screen. Best effort: what it cannot read or remove stays for
-// the next start.
+// sweep removes what a killed codex-run left in dir. First its socket
+// links: those with its names, older than staleAge, that no app-server
+// answers. Then the relay sockets, the gates and the relays' own links of
+// those runs: older than staleAge, with no app-server link beside them.
+// These are never dialled, since a live relay would take the dial for its
+// screen. Best effort: what it cannot read or remove stays for the next
+// start.
 func sweep(dir string, now time.Time) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {

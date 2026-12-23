@@ -389,7 +389,7 @@ func TestRelayForwardsEveryMessageUnchanged(t *testing.T) {
 
 	// The screen leaving its side is not a broken link.
 	_ = screen.Close(websocket.StatusNormalClosure, "")
-	<-r.relay.Done()
+	<-r.relay.done
 	if err := r.relay.Err(); err != nil {
 		t.Errorf("Err after the screen left = %v, want nil", err)
 	}
@@ -436,7 +436,7 @@ func TestRelayRegistersTheScreensThread(t *testing.T) {
 		r.thread(screen, server, `{"id":1,"method":"thread/start","params":{}}`)
 		_ = server.CloseNow()
 		<-r.relay.Broken()
-		<-r.relay.Done()
+		<-r.relay.done
 		if r.relay.Err() == nil {
 			t.Error("Err = nil after the app-server's connection ended, want the broken link")
 		}
@@ -703,7 +703,7 @@ func TestRelayFailures(t *testing.T) {
 		send(t, screen, websocket.MessageText, `{"id":1,"method":"thread/start","params":{}}`)
 		r.asked(time.Hour, 1) // held
 		r.relay.abort(errors.New("broken"))
-		<-r.relay.Done()
+		<-r.relay.done
 		// A request still held at the cancel is an error, which pump drops.
 		if err := r.relay.hold(r.relay.ctx, 1); err == nil {
 			t.Error("hold after the cancel = nil, want an error: the request would go on")
@@ -767,7 +767,7 @@ func TestRelayFailures(t *testing.T) {
 	t.Run("closed before a screen connected", func(t *testing.T) {
 		r := newRelayRig(t)
 		r.relay.Close()
-		<-r.relay.Done()
+		<-r.relay.done
 		if err := r.relay.Err(); err != nil {
 			t.Errorf("Err = %v, want nil after Close", err)
 		}
@@ -784,6 +784,69 @@ func TestRelayFailures(t *testing.T) {
 		}
 		if _, _, err := screen.Read(t.Context()); err == nil || errors.Is(err, context.Canceled) {
 			t.Errorf("the screen's read after Close = %v, want its connection ended", err)
+		}
+	})
+}
+
+// TestRelayAckKeepsTheRouteUnknownWhileNativeIsNotBack: a registration taken
+// clears the unknown route only once Native is a link to the relay's target
+// again. A failed restore is logged (the cause, no path) and leaves the route
+// unknown, so lines go on being pasted and the next one taken tries again.
+func TestRelayAckKeepsTheRouteUnknownWhileNativeIsNotBack(t *testing.T) {
+	newUnknown := func(t *testing.T, symlink func(string, string) error) (*Relay, *[]string) {
+		t.Helper()
+		dir := shortDir(t)
+		var logs []string
+		r := &Relay{taken: make(chan struct{}), link: filepath.Join(dir, "g"), unknown: true, unknownRev: 1,
+			o: RelayOptions{Native: filepath.Join(dir, "n"), Log: func(line string) { logs = append(logs, line) }, symlink: symlink}}
+		return r, &logs
+	}
+	pointsAtTarget := func(r *Relay) bool {
+		target, err := os.Readlink(r.o.Native)
+		return err == nil && target == r.link
+	}
+	t.Run("a failed restore keeps the route unknown and logs the cause, and the next ack tries again", func(t *testing.T) {
+		fail := true
+		r, logs := newUnknown(t, func(old, native string) error {
+			if fail {
+				return &os.LinkError{Op: "symlink", Old: old, New: native, Err: fs.ErrPermission}
+			}
+			return os.Symlink(old, native)
+		})
+		r.ack(registration{gen: 1, rev: 1})
+		if !r.unknown {
+			t.Fatal("the route counts as known with Native not back")
+		}
+		if len(*logs) != 1 || !strings.Contains((*logs)[0], "native link not restored") || !strings.Contains((*logs)[0], fs.ErrPermission.Error()) {
+			t.Fatalf("logs = %q, want one line with the cause", *logs)
+		}
+		if strings.Contains((*logs)[0], r.o.Native) || strings.Contains((*logs)[0], r.link) {
+			t.Errorf("the log line %q carries a path", (*logs)[0])
+		}
+		fail = false
+		r.ack(registration{gen: 2, rev: 2})
+		if r.unknown || !pointsAtTarget(r) {
+			t.Errorf("unknown = %v, link back = %v after a restore that worked", r.unknown, pointsAtTarget(r))
+		}
+	})
+	t.Run("a Native already linked to the target counts as back", func(t *testing.T) {
+		r, logs := newUnknown(t, os.Symlink)
+		if err := os.Symlink(r.link, r.o.Native); err != nil {
+			t.Fatal(err)
+		}
+		r.ack(registration{gen: 1, rev: 1})
+		if r.unknown || len(*logs) != 0 {
+			t.Errorf("unknown = %v, logs = %q; want known, no log", r.unknown, *logs)
+		}
+	})
+	t.Run("a Native that names another target keeps the route unknown", func(t *testing.T) {
+		r, logs := newUnknown(t, os.Symlink)
+		if err := os.Symlink(r.link+"x", r.o.Native); err != nil {
+			t.Fatal(err)
+		}
+		r.ack(registration{gen: 1, rev: 1})
+		if !r.unknown || len(*logs) != 1 {
+			t.Errorf("unknown = %v, logs = %q; want unknown, one log line", r.unknown, *logs)
 		}
 	})
 }

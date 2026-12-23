@@ -225,17 +225,22 @@ func (s *Server) runDelivery(c *conn, req DeliverReq, replies <-chan DeliverChec
 	}
 	text := PasteText(req.Text, req.KeepLineBreaks, req.KeepFormat)
 	// A run its hooks have not reported goes no other way than the paste.
+	triedNative := false
 	if req.AllowNative && req.SubmitIf {
-		if out, done := s.deliverNative(c, sess, req, text, replies, start); done {
+		out, done, tried := s.deliverNative(c, sess, req, text, replies, start)
+		if done {
 			return out
 		}
+		triedNative = tried
 	}
-	return s.pasteLine(c, sess, req, PastePayload(text), replies)
+	return s.pasteLine(c, sess, req, PastePayload(text), replies, triedNative)
 }
 
 // pasteLine pastes the line and, after a pause, submits it (PROJ-12). Every
-// exit clears the pending Return it set.
-func (s *Server) pasteLine(c *conn, sess *session, req DeliverReq, payload []byte, replies <-chan DeliverCheckReplyMsg) DeliveredMsg {
+// exit clears the pending Return it set. afterNative: the run's own channel
+// refused the line, which then holds at a permission dialog as a native
+// line would (spec C4), HoldIfPromptText or not.
+func (s *Server) pasteLine(c *conn, sess *session, req DeliverReq, payload []byte, replies <-chan DeliverCheckReplyMsg, afterNative bool) DeliveredMsg {
 	// Decide and paste under wmu, so no owner key lands between the
 	// prompt read and the paste.
 	sess.wmu.Lock()
@@ -250,7 +255,7 @@ func (s *Server) pasteLine(c *conn, sess *session, req DeliverReq, payload []byt
 		sess.wmu.Unlock()
 		return DeliveredMsg{Outcome: OutcomeNoPasteMode}
 	}
-	if sess.prompt.dialog && req.HoldIfPromptText {
+	if sess.prompt.dialog && (req.HoldIfPromptText || afterNative) {
 		sess.mu.Unlock()
 		sess.wmu.Unlock()
 		return DeliveredMsg{Outcome: OutcomeHeld, Reason: HeldDialog}
@@ -468,18 +473,16 @@ func (c *conn) answerCheck(p []byte) {
 		c.sendError(fmt.Sprintf("deliver_check_reply: bad request: %v", err))
 		return
 	}
+	// Sent under checksMu, so a reply read before checkAnswered drained the
+	// question can never land after it and answer the next one. The send
+	// never blocks: the channel is buffered and a full one drops it.
 	c.checksMu.Lock()
-	var replies chan DeliverCheckReplyMsg
+	defer c.checksMu.Unlock()
 	if pc := c.checks[m.ID]; pc != nil && pc.sent {
-		replies = pc.replies
-	}
-	c.checksMu.Unlock()
-	if replies == nil {
-		return
-	}
-	select {
-	case replies <- m:
-	default:
+		select {
+		case pc.replies <- m:
+		default:
+		}
 	}
 }
 
