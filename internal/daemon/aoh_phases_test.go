@@ -25,6 +25,7 @@ import (
 type fakeRunner struct {
 	held    atomic.Bool
 	refuse  map[string]bool // PhaseStart refuses these names while held
+	noCalls bool            // CallStart refuses even while held
 	mu      sync.Mutex
 	events  []string // "start:<name>", "end", "cycle"
 	open    bool
@@ -61,7 +62,7 @@ func (f *fakeRunner) CycleEnd() {
 func (f *fakeRunner) Resume() { f.resumes.Add(1) }
 
 func (f *fakeRunner) CallStart() bool {
-	if !f.held.Load() {
+	if !f.held.Load() || f.noCalls {
 		return false
 	}
 	f.calls.Add(1)
@@ -306,20 +307,31 @@ func TestAOHCycleEndLandsBeforeTheCycleIsDone(t *testing.T) {
 
 // TestAOHTowerCallWindow: the tower's settle window is nil without a hub
 // dir and a no-op while unlinked; linked, it opens a call on the runner
-// while it holds and returns its close, and refuses (nil) while no runner
-// is set or it does not hold.
+// while it holds and returns its close, and refuses (nil) while the lease
+// does not hold or the runner refuses the call after the lease check; a
+// lease without a call window lets the call go on.
 func TestAOHTowerCallWindow(t *testing.T) {
 	now := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
-	d := gateOnly(t, &fakeLease{}, &now)
+	fl := &fakeLease{}
+	d := gateOnly(t, fl, &now)
 	assert.Nil(t, d.TowerCall(), "never linked: no window")
 	d.UseWorkspaceLink(t.TempDir()) // no aoh.json yet
 	unlinked := d.TowerCall()()
 	require.NotNil(t, unlinked, "unlinked: a no-op close, the call goes on")
 	unlinked()
 	d.UseWorkspaceLink(writeLinkFile(t, "", true))
-	assert.Nil(t, d.TowerCall()(), "linked, no runner set: refused")
-	fr := &fakeRunner{}
+	assert.Nil(t, d.TowerCall()(), "linked, lease not held: refused")
+	fl.held.Store(true)
+	held := d.TowerCall()()
+	require.NotNil(t, held, "held lease without a call window: the call goes on")
+	held()
+	fr := &fakeRunner{noCalls: true}
+	fr.held.Store(true)
 	d.SetWriterLease(fr)
+	assert.Nil(t, d.TowerCall()(), "held, the runner refuses the call: refused")
+	assert.Zero(t, fr.calls.Load())
+	fr.noCalls = false
+	fr.held.Store(false)
 	call := d.TowerCall()
 	require.NotNil(t, call)
 	assert.Nil(t, call(), "not held: nothing opened")

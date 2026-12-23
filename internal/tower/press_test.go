@@ -448,26 +448,29 @@ func TestPressID_OnceHoldsTheSettleWindow(t *testing.T) {
 // Two deliveries of one press on a guarded handler that writes on its own
 // handle: the second waits for the first's record (the press lock) and
 // answers its result; the handler runs once. Without the lock the second
-// passes the lookup while the first is still acting and runs again.
+// passes the lookup while the first is still acting and runs again. The
+// first stays in its handler until the second is seen queueing on the lock
+// or entering the handler; the timeout only fails the test.
 func TestPressID_ConcurrentGuardedWithoutWriteRunsOnce(t *testing.T) {
 	f, _ := holderFixture(t)
+	waiting := make(chan struct{})
+	var once sync.Once
+	f.tower.presses.onWait = func() { once.Do(func() { close(waiting) }) }
 	var mu sync.Mutex
 	entered := 0
-	second := make(chan struct{})
 	f.beforeWrite = func() {
 		mu.Lock()
 		entered++
 		n := entered
 		mu.Unlock()
 		if n == 2 {
-			close(second)
+			once.Do(func() { close(waiting) })
 			return
 		}
-		// The first run waits for a second one to start; with the lock
-		// none can, and it goes on after the grace.
 		select {
-		case <-second:
-		case <-time.After(300 * time.Millisecond):
+		case <-waiting:
+		case <-time.After(10 * time.Second):
+			t.Error("the second delivery neither queued on the press lock nor entered the handler")
 		}
 	}
 	var resps [2]api.Response
@@ -480,6 +483,59 @@ func TestPressID_ConcurrentGuardedWithoutWriteRunsOnce(t *testing.T) {
 	wantStatus(t, resps[1], api.StatusOK)
 	if f.runsOf("test.rep_nowrite") != 1 || f.rows() != 1 || string(resps[0].Result) != string(resps[1].Result) {
 		t.Fatalf("runs=%d rows=%d answers %s / %s", f.runsOf("test.rep_nowrite"), f.rows(), resps[0].Result, resps[1].Result)
+	}
+}
+
+// A delivery queued on a held press lock leaves when its call is cancelled:
+// it answers at once, runs nothing, writes nothing and drops its claim, so
+// no retry resumes after the holder settles. The holder is not disturbed.
+func TestPressID_QueuedDeliveryHonoursCancellation(t *testing.T) {
+	f, _ := holderFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// Cancel once the second delivery is queued: the lock wait must end.
+	f.tower.presses.onWait = cancel
+	inHandler := make(chan struct{})
+	release := make(chan struct{})
+	f.beforeWrite = func() {
+		close(inHandler)
+		<-release
+	}
+	first := make(chan api.Response, 1)
+	go func() { first <- f.pressFrom("hub", "test.rep_nowrite", "r1", "p1", "a") }()
+	select {
+	case <-inHandler:
+	case <-time.After(10 * time.Second):
+		close(release)
+		t.Fatal("the first delivery never entered the handler")
+	}
+
+	p := write("r2", "a")
+	p.PressID, p.Target, p.Verb = "p1", "x", "done"
+	raw, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := make(chan api.Response, 1)
+	go func() {
+		second <- f.tower.Call(ctx, api.Request{V: api.EnvelopeVersion, ID: "c1", Command: "test.rep_nowrite", Params: raw}, Origin{Transport: "hub"})
+	}()
+	select {
+	case r := <-second:
+		wantStatus(t, r, api.StatusRefused)
+	case <-time.After(10 * time.Second):
+		close(release)
+		t.Fatal("the cancelled delivery kept waiting on the press lock")
+	}
+	close(release)
+	wantStatus(t, <-first, api.StatusOK)
+	if f.runsOf("test.rep_nowrite") != 1 || f.rows() != 1 || f.ledger("r2") != nil {
+		t.Fatalf("runs=%d rows=%d second's ledger=%+v", f.runsOf("test.rep_nowrite"), f.rows(), f.ledger("r2"))
+	}
+	f.tower.presses.mu.Lock()
+	defer f.tower.presses.mu.Unlock()
+	if n := len(f.tower.presses.held); n != 0 {
+		t.Fatalf("%d press locks left held", n)
 	}
 }
 

@@ -124,33 +124,54 @@ func (t *Tower) pressSettled(resp api.Response, c *Ctx, err error) (api.Response
 type pressLocks struct {
 	mu   sync.Mutex
 	held map[string]*pressLock
+	// onWait, a test seam, runs when a delivery finds the lock held and
+	// starts waiting for it.
+	onWait func()
 }
 
 type pressLock struct {
-	mu    sync.Mutex
-	users int // deliveries holding or waiting for mu
+	ch    chan struct{} // holds one token while a delivery owns the lock
+	users int           // deliveries holding or waiting for ch
 }
 
-// lock takes id's lock and returns its release.
-func (l *pressLocks) lock(id string) func() {
+// lock takes id's lock and returns its release. A wait ends with ctx: the
+// error is ctx's and nothing is held, so a retry the caller already
+// answered never runs after the delivery holding the lock settles.
+func (l *pressLocks) lock(ctx context.Context, id string) (func(), error) {
 	l.mu.Lock()
 	if l.held == nil {
 		l.held = map[string]*pressLock{}
 	}
 	p := l.held[id]
 	if p == nil {
-		p = &pressLock{}
+		p = &pressLock{ch: make(chan struct{}, 1)}
 		l.held[id] = p
 	}
 	p.users++
+	onWait := l.onWait
 	l.mu.Unlock()
-	p.mu.Lock()
-	return func() {
-		p.mu.Unlock()
+	leave := func() {
 		l.mu.Lock()
 		if p.users--; p.users == 0 {
 			delete(l.held, id)
 		}
 		l.mu.Unlock()
 	}
+	select {
+	case p.ch <- struct{}{}:
+	default:
+		if onWait != nil {
+			onWait()
+		}
+		select {
+		case p.ch <- struct{}{}:
+		case <-ctx.Done():
+			leave()
+			return nil, ctx.Err()
+		}
+	}
+	return func() {
+		<-p.ch
+		leave()
+	}, nil
 }

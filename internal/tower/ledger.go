@@ -64,7 +64,12 @@ func (t *Tower) callWrite(ctx context.Context, resp api.Response, c *Ctx,
 			// press only after it: deliveries of one press on this host run
 			// one at a time, so a second one looks up after the first's
 			// record and answers it.
-			defer t.presses.lock(wp.PressID)()
+			release, err := t.presses.lock(ctx, wp.PressID)
+			if err != nil {
+				// Cancelled while queued: nothing begun, nothing written.
+				return t.fail(resp, c.command, err)
+			}
+			defer release()
 		}
 		if r, answered := t.pressAnswer(ctx, resp, c); answered {
 			return r
