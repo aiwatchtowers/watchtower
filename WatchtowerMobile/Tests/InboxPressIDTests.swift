@@ -353,6 +353,24 @@ final class InboxPressIDTests: XCTestCase {
         XCTAssertEqual(dropped, 0, "no \"not applied\" line for a press that applied")
     }
 
+    /// A press queued before press ids (its row names none) refused `not_holder`, its reroute ended unsent and the
+    /// refusal kept with Retry: the press applied on the other hub under its request id (the reroute's press id)
+    /// clears the row here too, so no Retry is left to send it again.
+    func testForgetPressClearsAKeptRefusalOfARowWithoutPressID() async throws {
+        let center = try await startedInboxCenter(FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date())))
+        center.use(dismiss: { _ in }, retryUndelivered: { _ in })
+        center.resendNotHolder = { _, _ in false }
+        center.queuedPressDropped = { false }
+        let legacy = ActRequest(requestID: "req-row", target: request.target, verb: request.verb, params: request.params)
+        center.receive(InboxReplicaSnapshot(actions: [try FakeInboxHub.notHolderRow(legacy, id: "act-row")]))
+        XCTAssertFalse(center.rerouting.isEmpty, "the reroute started")
+        try await pollBounded({ center.rerouting.isEmpty }, "the reroute ended")
+        XCTAssertTrue(refused(center, row), "the refusal kept with its Retry")
+
+        center.forgetPress("req-row")
+        XCTAssertNil(center.rowState(row), "the refusal of the applied press goes")
+    }
+
     /// Spec §5 "App killed, relaunch": the first launch's reroute applied the press on the holder, the app died
     /// before the row here was dismissed; the relaunched center reroutes the old row again and the owner retries the
     /// newer Not delivered row of the same press. Both carry `p`: the press runs once.

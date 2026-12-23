@@ -28,6 +28,8 @@ final class AOHWorkspaceFixture {
     let phoneKeys: InMemoryPhoneKeyStore
     /// The Keychain under the workspace ring: a relaunch builds another `AOHWorkspaceKeys` over it (`relaunchKeys`).
     let ringBackend = InMemoryKeychainBackend()
+    private let paths: HubPaths
+    private let defaults: UserDefaults
 
     /// The tower's RelayAuth key: it signs the host's `removed/` record (`removeHost`).
     static let relayAuth = Curve25519.Signing.PrivateKey()
@@ -53,6 +55,8 @@ final class AOHWorkspaceFixture {
             localDirectory: base.appendingPathComponent("l"),
             recordingsBase: base.appendingPathComponent("r")
         )
+        self.paths = paths
+        self.defaults = defaults
         var transports: [String: InMemoryCloudTransport] = [:]
         env = AppEnvironment(backend: .live, defaults: defaults) { _ in }
         for hubID in [Self.tower, Self.host] {
@@ -100,6 +104,14 @@ final class AOHWorkspaceFixture {
             },
             sleep: { _ in try await sleepUntilCancelled() }
         )
+    }
+
+    /// Another hub paired with the phone, outside the workspace (a third Mac): its live session, added to `env`.
+    func addSession(_ hubID: String, test: XCTestCase) throws -> HubSession {
+        let session = try Self.session(hubID, transport: InMemoryCloudTransport(), paths: paths, defaults: defaults)
+        test.addTeardownBlock { @MainActor in session.stop() }
+        env.add(session)
+        return session
     }
 
     var tower: HubSession { env.sessions[Self.tower]! } // swiftlint:disable:this force_unwrapping

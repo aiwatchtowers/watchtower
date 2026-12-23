@@ -410,7 +410,7 @@ func TestPressID_GuardedWithoutWritePeerDoneMeanwhile(t *testing.T) {
 // A non-idempotent hub call holds the runner's settle window
 // (Options.Call) from before its begin until its begun row is finished or
 // voided, so a hand-back never ships the row unsettled; a guarded call
-// and a socket call do not.
+// with no press id and a socket call do not.
 func TestPressID_OnceHoldsTheSettleWindow(t *testing.T) {
 	var open, opened int
 	var duringBegin, duringWrite int
@@ -438,10 +438,50 @@ func TestPressID_OnceHoldsTheSettleWindow(t *testing.T) {
 	f.beforeWrite = nil
 
 	opened = 0
-	wantStatus(t, f.pressFrom("hub", "test.replicated", "r3", "p3", "a"), api.StatusOK)
+	wantStatus(t, f.callFrom("hub", "test.replicated", write("r3", "a")), api.StatusOK)
 	wantStatus(t, f.pressFrom("socket", "test.rep_once", "r4", "p4", "a"), api.StatusOK)
 	if opened != 0 {
-		t.Fatalf("%d windows opened by a guarded or a socket call, want none", opened)
+		t.Fatalf("%d windows opened by an unkeyed guarded or a socket call, want none", opened)
+	}
+}
+
+// A guarded hub call with a press id holds the settle window from before
+// its handler until its press record commits: a handler that writes on its
+// own handle (a reminder Snooze) commits its effect before the record, and
+// a hand-back that released the lease in between would let the new holder
+// apply the press again. A refused window refuses not_holder and runs
+// nothing.
+func TestPressID_GuardedPressHoldsTheSettleWindow(t *testing.T) {
+	var open, opened, duringRun int
+	var atClose string
+	f, _ := holderFixture(t)
+	f.tower.opts.Call = func() func() {
+		open++
+		opened++
+		return func() {
+			// The window closes only once the press record is committed.
+			for _, r := range f.presses("p1") {
+				if r.Host == "" {
+					atClose = r.State
+				}
+			}
+			open--
+		}
+	}
+	f.beforeWrite = func() { duringRun = open }
+	wantStatus(t, f.pressFrom("hub", "test.rep_nowrite", "r1", "p1", "a"), api.StatusOK)
+	if opened != 1 || duringRun != 1 || open != 0 || atClose != "done" || f.ownPress("p1").State != "done" {
+		t.Fatalf("opened %d, open in the handler %d, after %d, press at close %q, press %+v; want 1, 1, 0, done, done",
+			opened, duringRun, open, atClose, f.ownPress("p1"))
+	}
+
+	f.tower.opts.Call = func() func() { return nil }
+	r := f.pressFrom("hub", "test.rep_nowrite", "r2", "p2", "b")
+	wantStatus(t, r, api.StatusRefused)
+	if r.Refusal.Code != api.CodeNotHolder || f.runsOf("test.rep_nowrite") != 1 || f.ledger("r2") != nil ||
+		len(f.presses("p2")) != 0 {
+		t.Fatalf("refusal %+v runs=%d ledger=%+v presses=%+v", r.Refusal, f.runsOf("test.rep_nowrite"),
+			f.ledger("r2"), f.presses("p2"))
 	}
 }
 

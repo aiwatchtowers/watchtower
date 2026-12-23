@@ -290,7 +290,11 @@ extension AppEnvironment {
                 createdAt: createdAt, now: aohNow()
             ) {
             case .settle:
-                if waitingForHeartbeat { keep() }
+                // The press's time ran out on a pair whose `press_ids` support is not confirmed (a skew, a heartbeat
+                // not read yet), whether this pass waited for a heartbeat or for the lease: the refusal stays with its
+                // Retry, as `expiredBeforeResend`. A removal (settled at once) is dropped visibly, as main does.
+                let expired = aohNow() >= createdAt.addingTimeInterval(AOHOverlayMatcher.expiry)
+                if waitingForHeartbeat || (expired && pressIDsGate() != .on) { keep() }
                 return false
             case let .resend(toHubID: holder):
                 switch pressIDsGate() {
@@ -336,10 +340,12 @@ extension AppEnvironment {
     /// its store, so a relaunch sees it before that hub's Inbox observes it) holds an `inbox_act` row of the press — a
     /// resend is the only way the press gets there, and its row stays until that hub's applied echo (whose
     /// `pressApplied` drops this refusal), or failed. A store that cannot be read, or the pair's other hub with no
-    /// session: it may have.
+    /// session: it may have. The pair is read from the heartbeats or the memory without `aohPair`'s both-sessions
+    /// rule, so a holder whose session is not open this launch (its outbox unread) still counts.
     private func resendMayHaveGone(_ pressID: String?, from hubID: String) -> Bool {
         guard let pressID else { return true }
-        if let pair = aohPair, pair.contains(hubID),
+        if let pair = AOHWorkspacePair.find(sessions.compactMapValues(\.heartbeat)) ?? aohRemembered?.pair,
+           pair.contains(hubID),
            sessions[hubID == pair.primaryHubID ? pair.aohHubID : pair.primaryHubID] == nil { return true }
         return sessions.contains { id, session in
             guard id != hubID else { return false }
