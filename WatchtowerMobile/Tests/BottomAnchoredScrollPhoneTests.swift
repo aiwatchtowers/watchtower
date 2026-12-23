@@ -886,9 +886,11 @@ extension BottomAnchoredScrollPhoneTests {
     }
 
     /// A feed with a store opens with a jump to its end, and for `BottomUpPlace.landing` a scroll with no finger on it is
-    /// taken back there; one without a store makes no jump. Past that time both scroll alike.
-    private func letTheOpeningLand() {
-        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+    /// taken back there; one without a store makes no jump. Past that time, and once the feed rests (`FeedRest`: a busy
+    /// runner lands the jump later), both scroll alike.
+    private func letTheOpeningLand(file: StaticString = #filePath, line: UInt = #line) {
+        var rest = FeedRest(floor: 0.6)
+        repeat { turn(1) } while !rest.isOver(file: file, line: line)
     }
 
     private func costOfOpening(_ source: CostSource, at place: ChatReadingPlace?, isAtEnd: Bool = true) throws -> UInt64 {
@@ -922,6 +924,9 @@ extension BottomAnchoredScrollPhoneTests {
                     for _ in 0..<80 {
                         scroll.contentOffset.y = max(0, scroll.contentOffset.y + (pass == 0 ? 24 : -24))
                         turn(1)
+                        // One turn may end on another source before the main queue: the step's pass would take the
+                        // next step back.
+                        endPass()
                     }
                     XCTAssertEqual(scroll.contentOffset.y, pass == 0 ? 80 * 24 : 0, accuracy: 1, "store: \(place != nil)")
                 }
