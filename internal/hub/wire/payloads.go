@@ -246,7 +246,15 @@ type HeartbeatCapabilities struct {
 	// `always`, while chat or the Inbox is on; absent from an older hub,
 	// whose phone then offers only Allow and Deny.
 	BuiltinAlways string `json:"builtin_always,omitempty"`
+	// PressIDs says the hub's inbox.act honours the phone's press_id (#3277):
+	// PressIDsOn while the Inbox is on; absent otherwise and from an older
+	// hub, whose phone then does not resend a press under the same id.
+	PressIDs string `json:"press_ids,omitempty"`
 }
+
+// PressIDsOn is the press_ids capability of a hub that dedupes Inbox presses
+// by press_id.
+const PressIDsOn = "on"
 
 // BuiltinAlwaysOn is the builtin_always capability of a hub that takes
 // Allow always.

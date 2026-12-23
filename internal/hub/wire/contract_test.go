@@ -301,6 +301,11 @@ func TestHubContractFixture_RecordingSwitch(t *testing.T) {
 				require.NotNil(t, hb.Capabilities)
 				require.Equal(t, want, hb.Capabilities.BuiltinAlways)
 			}
+			if want, ok := c.Kit["press_ids"]; ok {
+				// #3277: the hub honours the phone's press_id on an Inbox press.
+				require.NotNil(t, hb.Capabilities)
+				require.Equal(t, want, hb.Capabilities.PressIDs)
+			}
 			if want, ok := c.Kit["inbox"]; ok {
 				// Mobile Inbox §6: "on", or "policy_off" with the reason.
 				require.NotNil(t, hb.Capabilities)

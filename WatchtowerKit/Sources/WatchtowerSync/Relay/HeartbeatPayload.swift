@@ -219,6 +219,12 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
     /// Allow always on a chat's built-in call card (#2595): "on" from a hub whose `chat_action_answer` and
     /// `inbox.act` take `always`; absent from an older hub, whose phone offers only Allow and Deny.
     public let builtinAlways: String?
+    /// The hub's `inbox.act` honours the phone's `press_id` (#3277): "on" while the Inbox is on; absent from an older
+    /// hub, whose phone does not resend a press under the same id.
+    public let pressIDs: String?
+
+    /// The hub dedupes Inbox presses by `press_id`.
+    public var pressIDsOn: Bool { pressIDs == "on" }
 
     /// The hub takes Allow always.
     public var builtinAlwaysOn: Bool { builtinAlways == "on" }
@@ -232,6 +238,19 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
     /// `chatReason` as a typed value; nil while absent.
     public var chatOffReason: ChatOffReason? { chatReason.map(ChatOffReason.init(rawValue:)) }
 
+    // convertFromSnakeCase maps "press_ids" -> "pressIds", so the CodingKey stringValue must be that to round-trip.
+    enum CodingKeys: String, CodingKey {
+        case recordings
+        case chat
+        case chatReason
+        case inbox
+        case inboxReason
+        case chatActions
+        case inboxTune
+        case builtinAlways
+        case pressIDs = "pressIds"
+    }
+
     public init(
         recordings: String? = nil,
         chat: String? = nil,
@@ -240,7 +259,8 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
         inboxReason: String? = nil,
         chatActions: String? = nil,
         inboxTune: String? = nil,
-        builtinAlways: String? = nil
+        builtinAlways: String? = nil,
+        pressIDs: String? = nil
     ) {
         self.recordings = recordings
         self.chat = chat
@@ -250,6 +270,7 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
         self.chatActions = chatActions
         self.inboxTune = inboxTune
         self.builtinAlways = builtinAlways
+        self.pressIDs = pressIDs
     }
 }
 
