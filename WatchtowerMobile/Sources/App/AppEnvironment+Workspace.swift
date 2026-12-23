@@ -237,6 +237,7 @@ extension AppEnvironment {
             await self?.resendNotHolder(from: hubID, request, createdAt: pressedAt) ?? false
         }
         session.inbox.queuedPressDropped = { [weak self] in self?.queuedPressDropped(from: hubID) ?? false }
+        session.inbox.pressApplied = { [weak self] pressID in self?.pressApplied(from: hubID, pressID) }
     }
 
     /// A press queued for `hubID` it refused `not_holder` and the holder did not take (`InboxCenter.reroute`): the
@@ -256,6 +257,9 @@ extension AppEnvironment {
     /// The holder gets it only when its feed shows the same card as drawn (`InboxCenter.carries`) and its row is
     /// free (`press` sends); otherwise the refusal settles here, so a press is never dropped or sent to another card.
     /// An approval never goes (`carries`): the holder's `a<id>` is always another action, so its refusal stays here.
+    /// The resend carries the tap's `press_id` and goes only while both hubs announce `press_ids` (`pressIDsGate`):
+    /// a hub that does not dedupe by it could apply the press twice, so the refusal settles here (skew); a heartbeat
+    /// not read yet (a cold launch) is waited for as a lease is, within the same bound.
     func resendNotHolder(
         from hubID: String, _ request: @escaping @Sendable (String) -> ActRequest, createdAt: Date
     ) async -> Bool {
@@ -268,8 +272,20 @@ extension AppEnvironment {
             case .settle:
                 return false
             case let .resend(toHubID: holder):
-                guard let session = sessions[holder], session.inbox.carries(request("")) else { return false }
-                return await session.inbox.press(request, isResend: true)
+                switch pressIDsGate() {
+                case .on:
+                    guard let session = sessions[holder], session.inbox.carries(request("")) else { return false }
+                    return await session.inbox.press(request, isResend: true)
+                case .skew:
+                    return false
+                case .notKnownYet:
+                    do {
+                        try await aohRecheckPause()
+                    } catch {
+                        return false
+                    }
+                    await refreshWorkspace()
+                }
             case .recheckLease:
                 do {
                     try await aohRecheckPause()
@@ -279,6 +295,34 @@ extension AppEnvironment {
                 await refreshWorkspace()
             }
         }
+    }
+}
+
+/// Whether both hubs of the workspace dedupe Inbox presses by `press_id` (shared press key spec §4.3), read from the
+/// heartbeats the phone has (`WorkbenchReplicaModel`).
+enum PressIDsGate: Equatable {
+    /// Both announce `press_ids`: a `not_holder` press may go to the other hub.
+    case on
+    /// A hub's heartbeat lacks it (an older build): no resend, the refusal stays with its Retry.
+    case skew
+    /// A heartbeat not read yet: wait, as for a lease recheck.
+    case notKnownYet
+}
+
+extension AppEnvironment {
+    /// A heartbeat read without `press_ids` wins over one not read yet: the skew is known, waiting cannot clear it.
+    func pressIDsGate() -> PressIDsGate {
+        guard let pair = aohPair else { return .notKnownYet }
+        let beats = [pair.primaryHubID, pair.aohHubID].map { sessions[$0]?.workbenchReplica.snapshot.heartbeat }
+        if beats.contains(where: { $0 != nil && $0?.capabilities?.pressIDsOn != true }) { return .skew }
+        return beats.contains { $0 == nil } ? .notKnownYet : .on
+    }
+
+    /// A press applied on `hubID`: the other hub of its workspace drops its kept refusal of it (spec §5 case 2).
+    func pressApplied(from hubID: String, _ pressID: String) {
+        guard let pair = aohPair, pair.contains(hubID) else { return }
+        let other = hubID == pair.primaryHubID ? pair.aohHubID : pair.primaryHubID
+        sessions[other]?.inbox.forgetPress(pressID)
     }
 }
 

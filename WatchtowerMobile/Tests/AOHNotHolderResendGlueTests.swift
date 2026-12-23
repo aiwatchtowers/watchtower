@@ -385,4 +385,179 @@ final class AOHNotHolderResendGlueTests: XCTestCase {
             return XCTFail("the second refusal stands on the row")
         }
     }
+
+    // MARK: - One press id per tap (shared press key spec §4.1, §5)
+
+    private let notHolder = InboxActSettlement.refused(code: .notHolder, sentence: "Another host holds the workspace.")
+
+    /// The resend carries the tap's press id (one press on both hubs), under its own `<original>:resend` delivery.
+    func testTheResendCarriesTheTapsPressID() async throws {
+        let hub = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
+        let center = try await startedInboxCenter(hub)
+        var resent: ActRequest?
+        center.resendNotHolder = { build, _ in
+            resent = build("fresh-id-from-the-holder-client")
+            return true
+        }
+        let request = request
+        let press = Task { await center.press { ActRequest(requestID: $0, target: request.target, verb: request.verb, params: request.params) } }
+        try await pollBounded({ hub.requests.count == 1 }, "pressed")
+        let original = hub.requests[0]
+        let pressID = try XCTUnwrap(original.pressID, "the tap mints a press id")
+        hub.transport.settle(actionID: "act-1", notHolder)
+        _ = await press.value
+        XCTAssertEqual(resent?.pressID, pressID)
+        XCTAssertEqual(resent?.requestID, "\(original.requestID):resend")
+    }
+
+    /// The resend's answer is lost (the holder applied it, the phone saw no queue), the refusal stays with Retry, and
+    /// the lease is back on the refusing hub: its Retry carries the same press id, so the towers' lookup answers it
+    /// from the record and the press runs once.
+    func testALostResendAnswerAndARetryApplyThePressOnce() async throws {
+        let source = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
+        let center = try await startedInboxCenter(source)
+        let ledger = FakePressLedger()
+        center.resendNotHolder = { build, _ in
+            _ = ledger.answer(build("holder-delivery"), holder: true)
+            return false
+        }
+        let request = request
+        let press = Task { await center.press { ActRequest(requestID: $0, target: request.target, verb: request.verb, params: request.params) } }
+        try await pollBounded({ source.requests.count == 1 }, "pressed")
+        ledger.settle(source, actionID: "act-1", source.requests[0], holder: false)
+        _ = await press.value
+        let pressID = try XCTUnwrap(source.requests[0].pressID)
+        XCTAssertEqual(ledger.applies(pressID), 1, "the holder applied it")
+
+        guard case let .refused(_, retry)? = center.rowState(InboxPress.row(of: request)) else {
+            return XCTFail("the refusal stays with its Retry")
+        }
+        let again = Task { await center.retry(retry) }
+        try await pollBounded({ source.requests.count == 2 }, "the Retry sent")
+        XCTAssertEqual(source.requests[1].pressID, pressID)
+        ledger.settle(source, actionID: "act-2", source.requests[1], holder: true)
+        _ = await again.value
+        XCTAssertEqual(ledger.applies(pressID), 1, "answered from the record, never applied twice")
+        XCTAssertNil(center.rowState(InboxPress.row(of: request)))
+    }
+
+    /// A hub that does not announce `press_ids` (an older build) could apply the press a second time: no resend to
+    /// it; the refusal stands where it was pressed, with its Retry.
+    func testNoResendWhenAHubLacksPressIDs() async throws {
+        let fixture = try AOHWorkspaceFixture(self, defaults: try makeDefaults())
+        try await fixture.publishHeartbeats(hostCapabilities: HeartbeatCapabilities(inbox: "on"))
+        fixture.lease(holder: AOHWorkspaceFixture.piHost, lastWriter: AOHWorkspaceFixture.piHost)
+        await fixture.env.refreshWorkspace()
+        showCards(on: fixture.host)
+        XCTAssertEqual(fixture.env.pressIDsGate(), .skew)
+        let resent = await fixture.env.resendNotHolder(from: AOHWorkspaceFixture.tower, { [request] _ in request }, createdAt: fixture.now)
+        XCTAssertFalse(resent)
+        XCTAssertEqual(queuedInboxActs(fixture.host), 0)
+        XCTAssertEqual(queuedInboxActs(fixture.tower), 0)
+    }
+
+    /// A heartbeat not read yet (a cold launch with the pair remembered): the resend waits as for a lease recheck and
+    /// goes once the heartbeat shows `press_ids`.
+    func testAMissingHeartbeatWaitsForIt() async throws {
+        let defaults = try makeDefaults()
+        AOHWorkspaceFixture.remember(in: defaults)
+        let fixture = try AOHWorkspaceFixture(self, defaults: defaults)
+        try await fixture.publishHeartbeat(AOHWorkspaceFixture.tower)
+        fixture.lease(holder: AOHWorkspaceFixture.piHost, lastWriter: AOHWorkspaceFixture.piHost)
+        await fixture.env.refreshWorkspace()
+        showCards(on: fixture.host)
+        XCTAssertEqual(fixture.env.pressIDsGate(), .notKnownYet)
+        var pauses = 0
+        fixture.env.aohRecheckPause = { @MainActor in
+            pauses += 1
+            if pauses == 1 { try await fixture.publishHeartbeat(AOHWorkspaceFixture.host) }
+        }
+        let request = request
+        let resend = Task { await fixture.env.resendNotHolder(from: AOHWorkspaceFixture.tower, { _ in request }, createdAt: fixture.now) }
+        addTeardownBlock { resend.cancel() }
+        try await pollBounded({ self.queuedInboxActs(fixture.host) == 1 }, "sent once the heartbeat showed press_ids")
+        XCTAssertGreaterThanOrEqual(pauses, 1, "it waited for the heartbeat")
+        XCTAssertEqual(queuedInboxActs(fixture.tower), 0)
+    }
+
+    /// The heartbeat never arrives within the press's time: nothing is sent; the refusal stands with its Retry.
+    func testAHeartbeatThatNeverArrivesSettlesTheRefusal() async throws {
+        let defaults = try makeDefaults()
+        AOHWorkspaceFixture.remember(in: defaults)
+        let fixture = try AOHWorkspaceFixture(self, defaults: defaults)
+        try await fixture.publishHeartbeat(AOHWorkspaceFixture.tower)
+        fixture.lease(holder: AOHWorkspaceFixture.piHost, lastWriter: AOHWorkspaceFixture.piHost)
+        await fixture.env.refreshWorkspace()
+        showCards(on: fixture.host)
+        let created = fixture.now
+        fixture.env.aohRecheckPause = { @MainActor in
+            fixture.now = fixture.now.addingTimeInterval(AOHOverlayMatcher.expiry + 1)
+        }
+        let resent = await fixture.env.resendNotHolder(from: AOHWorkspaceFixture.tower, { [request] _ in request }, createdAt: created)
+        XCTAssertFalse(resent)
+        XCTAssertEqual(queuedInboxActs(fixture.host), 0)
+    }
+
+    /// The press applied on one hub (an `ok` or its echo) clears the other hub's kept refusal of the same press:
+    /// no Retry is left there to send it again (spec §5 case 2).
+    func testAPressAppliedOnOneHubClearsTheOtherHubsRefusal() async throws {
+        let fixture = try await workspace()
+        let host = fixture.host
+        host.inbox.resendNotHolder = { _, _ in false }
+        let request = request
+        let press = Task { await host.inbox.press { ActRequest(requestID: $0, target: request.target, verb: request.verb, params: request.params) } }
+        try await pollBounded({ self.queuedInboxActs(host) == 1 }, "queued on the host")
+        let queued = try XCTUnwrap(try host.store.pendingActions().first { $0.action.kind == .inboxAct })
+        let pressID = try XCTUnwrap(InboxPress.request(of: queued)?.pressID, "the outbox row carries the press id")
+        host.inbox.transport.settle(actionID: queued.id, notHolder)
+        _ = await press.value
+        _ = try host.store.dismissAction(id: queued.id)
+        // The replica drops the queued row (it read busy until then); the kept refusal shows, with Retry.
+        try await pollBounded({
+            if case .refused? = host.inbox.rowState(InboxPress.row(of: request)) { return true }
+            return false
+        }, "the host keeps its refusal with Retry")
+
+        fixture.env.pressApplied(from: AOHWorkspaceFixture.tower, pressID)
+        try await pollBounded({ host.inbox.rowState(InboxPress.row(of: request)) == nil }, "the host's refusal goes")
+    }
+
+    /// The center reports each applied press id: the live `ok` and the applied echo alike.
+    func testTheCenterReportsAppliedPresses() async throws {
+        let hub = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
+        let center = try await startedInboxCenter(hub)
+        var applied: [String] = []
+        center.pressApplied = { applied.append($0) }
+        let request = request
+        let press = Task { await center.press { ActRequest(requestID: $0, target: request.target, verb: request.verb, params: request.params) } }
+        try await pollBounded({ hub.requests.count == 1 }, "pressed")
+        hub.transport.settle(actionID: "act-1", .applied(result: nil))
+        _ = await press.value
+        let pressID = try XCTUnwrap(hub.requests[0].pressID)
+        XCTAssertEqual(applied, [pressID])
+
+        let echoed = ActRequest(requestID: "req-echo", pressID: "press-echo", target: request.target, verb: request.verb, params: request.params)
+        var echo = try FakeInboxHub.notHolderRow(echoed, id: "act-echo").action
+        echo.status = .applied
+        echo.result = nil
+        center.receiveApplied(echo)
+        XCTAssertEqual(applied, [pressID, "press-echo"])
+    }
+
+    /// `forgetPress` drops a kept refusal of that press only.
+    func testForgetPressDropsOnlyThatPress() async throws {
+        let hub = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
+        let center = try await startedInboxCenter(hub)
+        center.resendNotHolder = { _, _ in false }
+        let request = request
+        let press = Task { await center.press { ActRequest(requestID: $0, target: request.target, verb: request.verb, params: request.params) } }
+        try await pollBounded({ hub.requests.count == 1 }, "pressed")
+        hub.transport.settle(actionID: "act-1", notHolder)
+        _ = await press.value
+        let pressID = try XCTUnwrap(hub.requests[0].pressID)
+        center.forgetPress("another-press")
+        XCTAssertNotNil(center.rowState(InboxPress.row(of: request)))
+        center.forgetPress(pressID)
+        XCTAssertNil(center.rowState(InboxPress.row(of: request)))
+    }
 }
