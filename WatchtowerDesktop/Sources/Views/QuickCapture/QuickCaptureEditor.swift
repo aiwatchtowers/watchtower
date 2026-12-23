@@ -104,11 +104,4 @@ final class QuickCaptureTextView: NSTextView {
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         NotificationCenter.default.post(name: NSText.didChangeNotification, object: self)
     }
-
-    /// Ends the composition on both sides: macOS forgets it, the text stays as ordinary text.
-    func endComposition() {
-        guard hasMarkedText() else { return }
-        inputContext?.discardMarkedText()
-        unmarkText()
-    }
 }

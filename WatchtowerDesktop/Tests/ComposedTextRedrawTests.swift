@@ -1,11 +1,14 @@
 import AppKit
+import GRDB
 import SwiftUI
+@testable import WatchtowerCore
 @testable import WatchtowerDesktop
+import WatchtowerTestSupport
 import XCTest
 
 /// Text macOS is still composing (dictation, an input method) in the editors
 /// whose binding does not hold it: a redraw from elsewhere keeps the phrase, a
-/// text from outside replaces it. Quick Capture's own are in `QuickCaptureViewModelTests`.
+/// text from outside replaces it, a submit takes it along. Quick Capture's own are in `QuickCaptureViewModelTests`.
 @MainActor
 final class ComposedTextRedrawTests: XCTestCase {
     private final class Box {
@@ -23,6 +26,96 @@ final class ComposedTextRedrawTests: XCTestCase {
     func testARedrawKeepsAPhraseComposedInANewTarget() throws { try checkARedrawKeepsThePhrase(Self.target) }
     func testTextFromOutsideReplacesAPhraseComposedInAComment() throws { try checkOutsideTextWins(Self.comment) }
     func testTextFromOutsideReplacesAPhraseComposedInANewTarget() throws { try checkOutsideTextWins(Self.target) }
+
+    /// One field serves the next ask or target: equal texts (two empty notes) do not carry the phrase over.
+    func testAPhraseDoesNotMoveToAnotherDraft() throws {
+        final class Drafts {
+            var texts = ["a": "", "b": ""]
+            var shown = "a"
+        }
+        let drafts = Drafts()
+        let (window, draw) = host(Box()) { _ in
+            let key = drafts.shown
+            return AnyView(CommentTextEditor(
+                text: Binding(get: { drafts.texts[key] ?? "" }, set: { drafts.texts[key] = $0 }), draftKey: key
+            ))
+        }
+        defer { window.close() }
+        let view = try composing("milk", in: window)
+        draw()
+        XCTAssertTrue(view.hasMarkedText(), "the same draft redrawn")
+        drafts.shown = "b"
+        draw()
+        XCTAssertFalse(view.hasMarkedText())
+        XCTAssertTrue(window.firstResponder === view, "the field keeps the keyboard")
+        view.unmarkText()
+        XCTAssertEqual(view.string, "")
+        XCTAssertEqual(drafts.texts, ["a": "", "b": ""])
+    }
+
+    func testReplyTakesThePhraseStillComposed() throws {
+        var sent: [String] = []
+        let thread = CommentThreadContent(id: 1, quote: "", statusNote: nil, entries: [])
+        func onReply(_ text: String) -> Bool {
+            sent.append(text)
+            return true
+        }
+        let (window, _) = host(Box()) { _ in
+            AnyView(CommentThreadView(thread: thread, onReply: onReply))
+        }
+        defer { window.close() }
+        let view = try composing("Note ", in: window)
+        view.insertText("Note ", replacementRange: NSRange(location: NSNotFound, length: 0))
+        _ = try composing("milk", in: window)
+        try press("Reply", in: window)
+        XCTAssertEqual(sent, ["Note milk"])
+        XCTAssertEqual(view.string, "")
+        XCTAssertFalse(view.hasMarkedText())
+    }
+
+    /// ⌘Return is the sheet's own shortcut: the editor never sees the key.
+    func testCommandReturnCreatesATargetWithThePhraseStillComposed() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let appState = AppState.isolated()
+        appState.databaseManager = manager
+        let created = expectation(description: "created")
+        let (window, _) = host(Box()) { _ in
+            AnyView(CreateTargetSheet(prefill: nil) { _ in created.fulfill() }.environment(appState))
+        }
+        defer { window.close() }
+        let view = try composing("Note ", in: window)
+        view.insertText("Note ", replacementRange: NSRange(location: NSNotFound, length: 0))
+        _ = try composing("milk", in: window)
+        let event = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+        XCTAssertTrue(window.performKeyEquivalent(with: event))
+        await fulfillment(of: [created], timeout: 10)
+        let titles = try await manager.dbPool.read { try String.fetchAll($0, sql: "SELECT text FROM targets") }
+        XCTAssertEqual(titles, ["Note milk"])
+    }
+
+    /// Presses a button by its label through accessibility: SwiftUI builds
+    /// that tree only for an assistive client, which the app-wide switch
+    /// stands in for.
+    private func press(_ label: String, in window: NSWindow) throws {
+        func assistiveClient(_ isOn: Bool) {
+            (NSApplication.shared as AnyObject).accessibilitySetValue?(
+                isOn, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+        }
+        func find(_ element: AnyObject) -> AnyObject? {
+            if element.accessibilityRole?() == .button, element.accessibilityLabel?() == label { return element }
+            return (element.accessibilityChildren?() ?? []).lazy.compactMap { find($0 as AnyObject) }.first
+        }
+        assistiveClient(true)
+        defer { assistiveClient(false) }
+        let content = try XCTUnwrap(window.contentView)
+        settle(content)
+        XCTAssertEqual(try XCTUnwrap(find(content), label).accessibilityPerformPress?(), true)
+        settle(content)
+    }
 
     private func checkARedrawKeepsThePhrase(_ editor: @escaping Editor) throws {
         let box = Box()
@@ -66,7 +159,7 @@ final class ComposedTextRedrawTests: XCTestCase {
     private func host(_ box: Box, _ editor: @escaping Editor) -> (NSWindow, () -> Void) {
         let root = { editor(Binding(get: { box.text }, set: { box.text = $0 })) }
         let host = NSHostingView(rootView: root())
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 120), styleMask: [.titled],
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 400), styleMask: [.titled],
                               backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         window.contentView = host

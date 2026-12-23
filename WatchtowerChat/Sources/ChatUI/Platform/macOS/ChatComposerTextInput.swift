@@ -252,6 +252,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
             if let outside, outside.id != context.coordinator.outsideEdit {
                 // The field already holds this text: the delegate's write back is skipped.
                 context.coordinator.applyingOutside = true
+                textView.endComposition()
                 textView.applyOutside(text, wake: outside.wake)
                 context.coordinator.applyingOutside = false
             } else if replaces {

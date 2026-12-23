@@ -18,10 +18,13 @@ import WatchtowerCore
 /// hears the field losing focus. Each new `focusRequest` puts the keyboard
 /// in the field (an ask drawer's Return on a stop, board #412); the one it
 /// was created with does not. Text set through the binding from outside
-/// is not undoable (`updateNSView`). The well keeps room on its right for
+/// is not undoable (`updateNSView`). `draftKey` names the draft the text
+/// belongs to where one field serves several (the next ask, another
+/// target): a phrase macOS is still composing ends with its own draft. The well keeps room on its right for
 /// the macOS dictation mic, so no text is ever under it.
 struct CommentTextEditor: View {
     @Binding var text: String
+    var draftKey: AnyHashable?
     var placeholder = ""
     var focusOnAppear = false
     var minHeight: CGFloat = 30
@@ -44,7 +47,7 @@ struct CommentTextEditor: View {
     static let formMaxHeight: CGFloat = 180
 
     var body: some View {
-        CommentNSTextEditor(text: $text, contentHeight: $contentHeight, focusOnAppear: focusOnAppear,
+        CommentNSTextEditor(text: $text, draftKey: draftKey, contentHeight: $contentHeight, focusOnAppear: focusOnAppear,
                             leavesOnSubmit: leavesOnSubmit, onSubmit: onSubmit, onShiftSubmit: onShiftSubmit,
                             onFocus: onFocus, onCancel: onCancel, onEndEditing: onEndEditing, focusRequest: focusRequest)
             .frame(height: min(max(contentHeight, minHeight), maxHeight))
@@ -77,6 +80,7 @@ private struct CommentNSTextEditor: NSViewRepresentable {
     static let linePadding: CGFloat = 5
 
     @Binding var text: String
+    let draftKey: AnyHashable?
     @Binding var contentHeight: CGFloat
     let focusOnAppear: Bool
     let leavesOnSubmit: Bool
@@ -143,7 +147,7 @@ private struct CommentNSTextEditor: NSViewRepresentable {
             // Not inside the SwiftUI update: the responder change runs callbacks that write state.
             if focusRequest != nil { DispatchQueue.main.async { textView.window?.makeFirstResponder(textView) } }
         }
-        if context.coordinator.sync.replaces(textView, with: text) {
+        if context.coordinator.sync.replaces(textView, with: text, draft: draftKey) {
             // Text from outside (another ask's draft under the same field,
             // a sent comment cleared) is not an edit: it is not undoable,
             // and the typing undo steps of the text it replaces go with it,

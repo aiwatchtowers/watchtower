@@ -303,7 +303,12 @@ public struct ChatComposerField: View {
             style.composerFieldBackground(AnyView(input))
             switch buttonMode {
             case .sendButton(let active):
-                style.sendStopButton(isStreaming: false, active: active, action: onSend)
+                style.sendStopButton(isStreaming: false, active: active) {
+                    #if os(macOS)
+                    ComposedText.commit()
+                    #endif
+                    onSend()
+                }
             case .stopButton(let active):
                 style.sendStopButton(isStreaming: true, active: active) { onStop?() }
             }

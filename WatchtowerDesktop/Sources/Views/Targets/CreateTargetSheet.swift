@@ -228,6 +228,7 @@ struct CreateTargetSheet: View {
     /// dismissal; `brief: false` (⌘Enter) stops at the row.
     private func submit(brief: Bool) async {
         guard !isCreating else { return }
+        ComposedText.commit()
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         guard let db = appState.databaseManager else {
@@ -311,6 +312,7 @@ struct CreateTargetSheet: View {
     }
 
     private func runExtract() async {
+        ComposedText.commit()
         guard let runner = ProcessCLIRunner.makeDefault() else {
             errorMessage = "watchtower CLI not found in PATH"
             return

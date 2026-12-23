@@ -1,4 +1,5 @@
 import AppKit
+import ChatUI
 import DesignKit
 import SwiftUI
 import WatchtowerCore
@@ -334,7 +335,7 @@ struct QuickCaptureContent: View {
         guard viewModel.state == .editing else { return }
         let draft = viewModel.startSaving()
         let window = anchor.view?.window
-        (window?.firstResponder as? QuickCaptureTextView)?.endComposition()
+        (window?.firstResponder as? NSTextView)?.endComposition()
         window?.makeFirstResponder(nil)
         guard let draft else { return }
         let tower = tower()
