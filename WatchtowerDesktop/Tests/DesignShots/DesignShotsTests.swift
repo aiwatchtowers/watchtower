@@ -224,6 +224,10 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("chat-markdown-") })
     }
 
+    func testDictationShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("dictation-") })
+    }
+
     func testClosedAsksShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("closed-asks-") })
     }

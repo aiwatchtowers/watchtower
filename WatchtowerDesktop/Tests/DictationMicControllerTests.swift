@@ -290,7 +290,7 @@ final class DictationMicControllerTests: XCTestCase {
                 return accepts
             },
             preference: { nil },
-            openSettings: {}
+            openSettings: { true }
         )
         let controller = DictationMicController(dictation: dictation, defaults: defaults) { [weak self] work in
             self?.turns.append(work)

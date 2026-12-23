@@ -13,8 +13,9 @@ struct MacDictation {
     /// The "Dictation Enabled" preference, read anew at each call: 1 is on;
     /// 0 or nil is not known to be on.
     var preference: () -> Int?
-    /// Opens the Keyboard pane of System Settings, where dictation is set up.
-    var openSettings: () -> Void
+    /// Opens the Keyboard pane of System Settings, where dictation is set up;
+    /// whether macOS accepted that.
+    var openSettings: () -> Bool
 
     /// Starts dictation in the first responder; false, with nothing sent,
     /// when this macOS does not know the action.
@@ -36,8 +37,8 @@ struct MacDictation {
             return CFPreferencesCopyAppValue("Dictation Enabled" as CFString, domain) as? Int
         },
         openSettings: {
-            guard let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") else { return }
-            NSWorkspace.shared.open(url)
+            guard let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") else { return false }
+            return NSWorkspace.shared.open(url)
         }
     )
 }

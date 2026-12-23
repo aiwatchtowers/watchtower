@@ -99,6 +99,13 @@ final class DictationMicController {
         return true
     }
 
+    /// Gives the keyboard back to the field's window, if the mic's own window
+    /// has it. A closing window is forgotten first, so it never gets it.
+    func returnKeyFromOwnWindow() {
+        guard let keyWindow, ownsWindow(keyWindow) else { return }
+        fieldWindow?.makeKey()
+    }
+
     // MARK: - Focus
 
     private func observe(

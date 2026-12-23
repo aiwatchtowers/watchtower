@@ -238,7 +238,7 @@ extension ChatComposerFieldViewTests {
         }
         let suite = "ChatComposerFieldViewTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        let dictation = MacDictation(isAvailable: { true }, send: { true }, preference: { nil }, openSettings: {})
+        let dictation = MacDictation(isAvailable: { true }, send: { true }, preference: { nil }, openSettings: { true })
         let controller = DictationMicController(dictation: dictation, defaults: defaults, schedule: schedule)
         let screen = CGRect(x: -2000, y: -2000, width: 6000, height: 6000)
         let presenter = DictationMicPresenter(

@@ -551,7 +551,7 @@ final class QuickCaptureViewModelTests: XCTestCase {
             isAvailable: { true },
             send: { [weak self] in self?.send() ?? false },
             preference: { [weak self] in self?.preference },
-            openSettings: {}
+            openSettings: { true }
         )
         let controller = DictationMicController(dictation: dictation, defaults: defaults) { [weak self] work in
             self?.turns.append(work)
