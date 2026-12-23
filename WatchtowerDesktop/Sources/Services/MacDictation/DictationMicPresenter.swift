@@ -24,7 +24,7 @@ final class DictationMicPresenter: NSObject {
     private let makePopover: @MainActor () -> NSPopover
     private lazy var mic = DictationMicView(
         onClick: { [weak self] in self?.micClicked() },
-        onOpenSettings: { [weak self] in _ = self?.controller.dictation.openSettings() }
+        onOpenSettings: { [weak self] in _ = self?.openSettings() }
     )
     private var panel: DictationMicPanel?
     private var wasOutside = false
@@ -90,7 +90,7 @@ final class DictationMicPresenter: NSObject {
     private func showOffPopover() {
         guard host != nil else { return }
         let content = NSHostingController(rootView: TurnOnDictationView { [weak self] in
-            guard let self, controller.dictation.openSettings() else { return }
+            guard let self, openSettings() else { return }
             closeOffPopover()
         })
         content.sizingOptions = .preferredContentSize
@@ -101,6 +101,14 @@ final class DictationMicPresenter: NSObject {
         // Before it shows: it may become key at once, and the controller asks whose it is.
         offPopover = popover
         popover.show(relativeTo: mic.bounds, of: mic, preferredEdge: mic.isFlipped ? .maxY : .minY)
+        // In time for `KeyLossRule`: it asks on the next turn.
+        content.view.window?.markAsDictationPopover()
+    }
+
+    private func openSettings() -> Bool {
+        let opened = controller.dictation.openSettings()
+        if !opened { NSLog("DictationMicPresenter: macOS did not open the Keyboard settings") }
+        return opened
     }
 
     private func closeOffPopover() {

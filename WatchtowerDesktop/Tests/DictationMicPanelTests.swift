@@ -565,6 +565,7 @@ final class DictationMicPanelTests: XCTestCase {
         let field = NSTextField(frame: NSRect(x: 20, y: 20, width: 200, height: 22))
         let foreign = makeWindow([field], type: popoverWindow)
         XCTAssertEqual(try [XCTUnwrap(popover.window), foreign, window, panel()].map { controller?.ownsWindow($0) }, [true, false, false, false])
+        XCTAssertEqual(try [XCTUnwrap(popover.window), foreign, window, panel()].map(\.isDictationPopover), [true, false, false, false])
 
         try resignKey(XCTUnwrap(popover.window))
         focus(field, in: foreign)

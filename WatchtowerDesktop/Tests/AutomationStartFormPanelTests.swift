@@ -133,8 +133,10 @@ final class AutomationStartFormPanelTests: XCTestCase {
     func testDelegateCancelsOnlyWhenIdle() async throws {
         var busy = true
         var cancelled = 0
-        let delegate = AutomationStartFormPanel.PanelDelegate(onCancel: { cancelled += 1 }, isBusy: { busy })
+        let keyLoss = KeyLossRule(keyWindow: { nil }, schedule: { $0() })
+        let delegate = AutomationStartFormPanel.PanelDelegate(onCancel: { cancelled += 1 }, isBusy: { busy }, keyLoss: keyLoss)
         let panel = AutomationStartFormPanel.FormPanel()
+        panel.delegate = delegate
         let resigned = Notification(name: NSWindow.didResignKeyNotification, object: panel)
 
         delegate.windowDidResignKey(resigned)
@@ -152,7 +154,7 @@ final class AutomationStartFormPanelTests: XCTestCase {
     /// it up; idle, it ends `present`.
     func testResignKeyClosesOnlyAnIdleForm() async throws {
         let ordered = Ordered()
-        let presenter = AutomationStartFormPanel(orderIn: ordered.record)
+        let presenter = AutomationStartFormPanel(orderIn: ordered.record, keyLoss: KeyLossRule(keyWindow: { nil }, schedule: { $0() }))
         let form = model()
         let (panel, task) = await presentForm(presenter, form, ordered: ordered)
         let resigned = Notification(name: NSWindow.didResignKeyNotification, object: panel)
@@ -165,6 +167,60 @@ final class AutomationStartFormPanelTests: XCTestCase {
         panel.delegate?.windowDidResignKey?(resigned)
         await task.value
         XCTAssertFalse(presenter.isOpen)
+    }
+
+    /// "Turn on Dictation" at a field of the form takes the keyboard: the
+    /// form and what was typed stay. A click elsewhere then still cancels.
+    func testTheMicsPopoverKeepsTheFormAnotherWindowCancelsIt() async throws {
+        let ordered = Ordered()
+        var key: NSWindow?
+        let presenter = AutomationStartFormPanel(orderIn: ordered.record, keyLoss: KeyLossRule(keyWindow: { key }, schedule: { $0() }))
+        let form = model()
+        let (panel, task) = await presentForm(presenter, form, ordered: ordered)
+        form.setText("OPS", for: "project")
+        let popover = NSWindow()
+        popover.isReleasedWhenClosed = false
+        popover.markAsDictationPopover()
+        let resigned = Notification(name: NSWindow.didResignKeyNotification, object: panel)
+
+        key = popover
+        panel.delegate?.windowDidResignKey?(resigned)
+        XCTAssertTrue(presenter.isOpen)
+        XCTAssertEqual(form.payload()["project"], .string("OPS"))
+        key = panel
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: popover)
+        XCTAssertTrue(presenter.isOpen, "the keyboard came back")
+
+        key = NSWindow()
+        panel.delegate?.windowDidResignKey?(resigned)
+        XCTAssertFalse(presenter.isOpen)
+        presenter.cancel()
+        await task.value
+    }
+
+    /// The turn that decides may come after the form closed and a Run that
+    /// started meanwhile; it cancels neither the next form nor that Run.
+    func testALateKeyLossCancelsNeitherTheNextFormNorARun() async throws {
+        let ordered = Ordered()
+        var turns: [@MainActor () -> Void] = []
+        let presenter = AutomationStartFormPanel(orderIn: ordered.record, keyLoss: KeyLossRule(keyWindow: { nil }, schedule: { turns.append($0) }))
+        let (panel, task) = await presentForm(presenter, model(), ordered: ordered)
+        panel.delegate?.windowDidResignKey?(Notification(name: NSWindow.didResignKeyNotification, object: panel))
+        presenter.cancel()
+        await task.value
+
+        let form = model()
+        let (next, nextTask) = await presentForm(presenter, form, ordered: ordered)
+        turns.removeFirst()()
+        XCTAssertTrue(presenter.isOpen)
+
+        next.delegate?.windowDidResignKey?(Notification(name: NSWindow.didResignKeyNotification, object: next))
+        form.isSubmitting = true
+        turns.removeFirst()()
+        XCTAssertTrue(presenter.isOpen, "the Run is on its way by now")
+        form.isSubmitting = false
+        presenter.cancel()
+        await nextTask.value
     }
 
     /// The editor's Stop closes the form even while its Run is on its way.

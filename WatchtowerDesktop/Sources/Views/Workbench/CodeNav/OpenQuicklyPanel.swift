@@ -20,6 +20,7 @@ final class OpenQuicklyPanelController: NSObject, OpenQuicklyPresenting, NSWindo
     private weak var session: OpenQuicklySession?
     private let previous = PreviousFirstResponder()
     private let quickLook = OpenQuicklyQuickLookSource()
+    private let keyLoss = KeyLossRule()
 
     func presentPanel(_ session: OpenQuicklySession, center: OpenQuicklyCenter, over window: NSWindow?) {
         self.center = center
@@ -168,12 +169,11 @@ final class OpenQuicklyPanelController: NSObject, OpenQuicklyPresenting, NSWindo
     // MARK: NSWindowDelegate
 
     /// A click outside closes the panel (and Quick Look with it); only
-    /// Quick Look taking the keyboard keeps it.
+    /// Quick Look or the mic's popover taking the keyboard keeps it.
     func windowDidResignKey(_ notification: Notification) {
         guard let resigned = notification.object as? NSPanel, resigned === panel else { return }
-        DispatchQueue.main.async { [weak self] in
+        keyLoss.panelLostKey(resigned) { [weak self, weak resigned] key in
             guard let self, let panel = self.panel, panel === resigned else { return }
-            let key = NSApp.keyWindow
             guard !OpenQuicklyFocusPolicy.keepsPanelOnResign(newKeyIsQuickLook: key is QLPreviewPanel, panelIsKeyAgain: key === panel) else {
                 return
             }
