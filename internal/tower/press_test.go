@@ -453,17 +453,26 @@ func TestPressID_OnceHoldsTheSettleWindow(t *testing.T) {
 // nothing.
 func TestPressID_GuardedPressHoldsTheSettleWindow(t *testing.T) {
 	var open, opened, duringRun int
+	var atClose string
 	f, _ := holderFixture(t)
 	f.tower.opts.Call = func() func() {
 		open++
 		opened++
-		return func() { open-- }
+		return func() {
+			// The window closes only once the press record is committed.
+			for _, r := range f.presses("p1") {
+				if r.Host == "" {
+					atClose = r.State
+				}
+			}
+			open--
+		}
 	}
 	f.beforeWrite = func() { duringRun = open }
 	wantStatus(t, f.pressFrom("hub", "test.rep_nowrite", "r1", "p1", "a"), api.StatusOK)
-	if opened != 1 || duringRun != 1 || open != 0 || f.ownPress("p1").State != "done" {
-		t.Fatalf("opened %d, open in the handler %d, after %d, press %+v; want 1, 1, 0, done",
-			opened, duringRun, open, f.ownPress("p1"))
+	if opened != 1 || duringRun != 1 || open != 0 || atClose != "done" || f.ownPress("p1").State != "done" {
+		t.Fatalf("opened %d, open in the handler %d, after %d, press at close %q, press %+v; want 1, 1, 0, done, done",
+			opened, duringRun, open, atClose, f.ownPress("p1"))
 	}
 
 	f.tower.opts.Call = func() func() { return nil }

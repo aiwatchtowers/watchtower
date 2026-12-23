@@ -290,9 +290,11 @@ extension AppEnvironment {
                 createdAt: createdAt, now: aohNow()
             ) {
             case .settle:
-                // The pair's `press_ids` support not confirmed (a skew, a heartbeat not read yet), whether this pass
-                // waited for a heartbeat or for the lease: the refusal stays with its Retry, as `expiredBeforeResend`.
-                if waitingForHeartbeat || pressIDsGate() != .on { keep() }
+                // The press's time ran out on a pair whose `press_ids` support is not confirmed (a skew, a heartbeat
+                // not read yet), whether this pass waited for a heartbeat or for the lease: the refusal stays with its
+                // Retry, as `expiredBeforeResend`. A removal (settled at once) is dropped visibly, as main does.
+                let expired = aohNow() >= createdAt.addingTimeInterval(AOHOverlayMatcher.expiry)
+                if waitingForHeartbeat || (expired && pressIDsGate() != .on) { keep() }
                 return false
             case let .resend(toHubID: holder):
                 switch pressIDsGate() {

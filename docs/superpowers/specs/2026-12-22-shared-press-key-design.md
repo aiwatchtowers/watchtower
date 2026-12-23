@@ -69,7 +69,7 @@ The new steps apply only to a call with a `press_id` that is `Replicated` and co
 
    A record does not ask the lease to end its own row: the row is this host's alone, and its effect is already written or never will be.
 
-**Invariant.** A host that holds a `done` row of a press also holds the press's effect, or gets it in the next batch. Within a host, the guarded record commits with the effect, and the non-idempotent `done` commits after it. Across hosts, the record and the effect go out in the same or adjacent batches (pack splits by size), and Apply applies them in seq order.
+**Invariant.** A host that holds a `done` row of a press also holds the press's effect, or gets it in the next batch. Within a host, a guarded record commits with the effect when the handler writes through `Write`; a guarded verb that writes on its own handle commits its record right after the effect, inside the hand-back's call window; the non-idempotent `done` commits after the effect. Across hosts, the record and the effect go out in the same or adjacent batches (pack splits by size), and Apply applies them in seq order.
 
 ### 3.3 Why the new holder cannot apply a press twice
 
