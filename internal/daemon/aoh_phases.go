@@ -41,7 +41,7 @@ type PhaseHooks interface {
 type resumer interface{ Resume() }
 
 // towerCalls is the runner's settle window for the tower's non-idempotent
-// hub calls (host.Host.CallStart/CallEnd).
+// hub calls and guarded ones with a press id (host.Host.CallStart/CallEnd).
 type towerCalls interface {
 	CallStart() bool
 	CallEnd()

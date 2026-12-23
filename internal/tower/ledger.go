@@ -153,6 +153,16 @@ func (c *Ctx) holderCheck() *RefusalError {
 
 func (t *Tower) runGuarded(ctx context.Context, resp api.Response, c *Ctx,
 	run func(context.Context, *Ctx) (any, error)) api.Response {
+	if c.press != nil {
+		// A handler writing on its own handle commits its effect before
+		// the press record below: the settle window keeps a hand-back
+		// from releasing the lease between the two.
+		end, opened := t.callWindow(c)
+		if !opened {
+			return refused(resp, api.CodeNotHolder, notHolderSentence)
+		}
+		defer end()
+	}
 	out, err := run(ctx, c)
 	if c.stored != nil {
 		return ok(resp, c.stored)
@@ -198,16 +208,14 @@ func (t *Tower) runGuarded(ctx context.Context, resp api.Response, c *Ctx,
 
 func (t *Tower) runOnce(ctx context.Context, resp api.Response, c *Ctx,
 	run func(context.Context, *Ctx) (any, error)) api.Response {
-	if t.opts.Call != nil && c.spec.Replicated && c.Origin.Transport == "hub" && !c.local {
-		end := t.opts.Call()
-		if end == nil {
-			// The runner refused the window (the gate closed since the
-			// pre-check): begin nothing, even if the gate reopens before
-			// the begin, since the hand-back would not wait for this call.
-			return refused(resp, api.CodeNotHolder, notHolderSentence)
-		}
-		defer end()
+	end, opened := t.callWindow(c)
+	if !opened {
+		// The runner refused the window (the gate closed since the
+		// pre-check): begin nothing, even if the gate reopens before the
+		// begin, since the hand-back would not wait for this call.
+		return refused(resp, api.CodeNotHolder, notHolderSentence)
 	}
+	defer end()
 	if t.beforeBegin != nil {
 		t.beforeBegin()
 	}
@@ -445,4 +453,18 @@ func (c *Ctx) pressConflict(ctx context.Context, tx *sql.Tx, err error) error {
 		return verr
 	}
 	return fmt.Errorf("tower: the row of press %q that %s conflicted with is gone", c.press.PressID, c.command)
+}
+
+// callWindow opens the runner's settle window (Options.Call) for a
+// replicated, non-local hub call and returns its close; a call that needs
+// none gets a no-op close. opened is false when the runner refused the
+// window: the call must refuse not_holder and do nothing.
+func (t *Tower) callWindow(c *Ctx) (end func(), opened bool) {
+	if t.opts.Call == nil || !c.spec.Replicated || c.Origin.Transport != "hub" || c.local {
+		return func() {}, true
+	}
+	if end = t.opts.Call(); end == nil {
+		return nil, false
+	}
+	return end, true
 }

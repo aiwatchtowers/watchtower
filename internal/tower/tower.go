@@ -71,11 +71,13 @@ type Options struct {
 	// always. Spec.Replicated writes from the hub ask it before they run
 	// and again inside their write transaction, right before the write.
 	Holder func() bool
-	// Call opens a non-idempotent call's settle window on the writer
-	// lease's runner (host.Host.CallStart) and returns its close, or nil
-	// when none opened (not held: the call is refused not_holder and
-	// begins nothing). A hand-back waits for the window, so the call's begun row
-	// is finished or voided before it ships. nil means none.
+	// Call opens a settle window on the writer lease's runner
+	// (host.Host.CallStart) for a non-idempotent hub call, and for a
+	// guarded one with a press id, and returns its close, or nil when none
+	// opened (not held: the call is refused not_holder and begins
+	// nothing). A hand-back waits for the window, so the call's begun row
+	// is finished or voided, and a guarded call's press recorded with its
+	// effect, before it ships. nil means none.
 	Call func() (end func())
 }
 
