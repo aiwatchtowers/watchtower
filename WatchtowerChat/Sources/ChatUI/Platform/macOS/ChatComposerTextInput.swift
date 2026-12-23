@@ -64,6 +64,9 @@ struct ChatComposerTextInput: View {
             .chips(chips)
             .frame(height: height)
         }
+        // The room the app's dictation mic stands in (`PastingTextView.dictationMicRoom`), inside the field's
+        // background: the text never reaches it.
+        .padding(.trailing, DictationMicMetrics.room)
         .accessibilityIdentifier("chat.composer.field")
     }
 }

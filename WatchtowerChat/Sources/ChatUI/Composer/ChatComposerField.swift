@@ -7,8 +7,6 @@ public struct ChatComposerFieldConfig {
     public var placeholder: String
     /// The field grows to this height, then scrolls (the main chat about 40 % of the window, Discuss 120).
     public var maxHeight: CGFloat = 120
-    /// The dictation target the field writes into (`"chat.workspace"`, each embedded surface's id); nil: no mic.
-    public var dictationTargetID: String?
     /// Why this provider takes no images or PDFs (U1): the paperclip picks text files only, with this help; a
     /// dropped or pasted image or PDF is not added and the reason shows. nil: it takes them.
     public var attachUnavailableReason: String?
@@ -43,8 +41,8 @@ public struct ChatComposerFieldConfig {
     /// The round button is Stop only while this client may stop the running reply; otherwise Send, off while it runs
     /// (the phone's Tune sheet: each device stops only its own turn).
     public var stopOnlyWhenActive = false
-    /// Where the field keeps its chips across a rebuild (`ComposerChipsCache`, #2833 D8); nil: `dictationTargetID`.
-    /// No two live fields may share one.
+    /// The draft's name: where the field keeps its chips across a rebuild (`ComposerChipsCache`, #2833 D8); nil: it
+    /// keeps none. No two live fields may share one.
     public var chipsKey: String?
     /// The Workchat only: the text behind each of its own live `[Pasted text #N …]` tokens, so they open the same
     /// popover as a field chip (#2833 §4.6).
@@ -57,13 +55,9 @@ public struct ChatComposerFieldConfig {
     /// message holds that text, so a host's "fits" never hides a field that is over).
     public var overLimit = false
 
-    /// The key the field's chips live under: `chipsKey`, else the dictation target; nil keeps none.
-    var effectiveChipsKey: String? { chipsKey ?? dictationTargetID }
-
     public init(
         placeholder: String,
         maxHeight: CGFloat = 120,
-        dictationTargetID: String? = nil,
         attachUnavailableReason: String? = nil,
         pdfUnavailableReason: String? = nil,
         hasPendingContent: Bool = false,
@@ -82,7 +76,6 @@ public struct ChatComposerFieldConfig {
     ) {
         self.placeholder = placeholder
         self.maxHeight = maxHeight
-        self.dictationTargetID = dictationTargetID
         self.attachUnavailableReason = attachUnavailableReason
         self.pdfUnavailableReason = pdfUnavailableReason
         self.hasPendingContent = hasPendingContent
@@ -120,7 +113,7 @@ struct ComposerFieldWiring {
 }
 
 /// The one input row every chat uses, on the Mac and the phone: the attachment notices and chips, the paperclip,
-/// the field (the platform's text view), dictation (`ChatComposerServices`) and the round Send/Stop. It holds no
+/// the field (the platform's text view) and the round Send/Stop. It holds no
 /// model: it edits its binding and calls its closures.
 public struct ChatComposerField: View {
     @Binding var text: String
@@ -152,7 +145,6 @@ public struct ChatComposerField: View {
     var attachButton: AnyView?
 
     @Environment(\.chatUIStyle) private var style
-    @Environment(\.chatComposerServices) private var services
     @State private var inputHeight: CGFloat = 22
     /// The field's chips over `text` (#2833 §4.2): the text view shows its `display`, the binding gets the
     /// expanded text.
@@ -213,7 +205,7 @@ public struct ChatComposerField: View {
         self.onInlinePasteDropped = onInlinePasteDropped
         self.onOptionArrowDown = onOptionArrowDown
         // Read here, not on appear: the first frame already shows the cached chips (no raw-text flash).
-        _fieldState = State(initialValue: .initial(bound: text.wrappedValue, key: config.effectiveChipsKey,
+        _fieldState = State(initialValue: .initial(bound: text.wrappedValue, key: config.chipsKey,
                                                    cache: .shared))
     }
 
@@ -262,9 +254,9 @@ public struct ChatComposerField: View {
         }
         .onChange(of: text) { _, bound in
             // Another draft (its key changed with the text): its own chips, and no ⌘Z back into the last one. This is
-            // the one key-change path; `.onChange(of: effectiveChipsKey)` below runs the same `switchDraft`, and
+            // the one key-change path; `.onChange(of: chipsKey)` below runs the same `switchDraft`, and
             // whichever fires second finds the key already followed and does nothing.
-            guard config.effectiveChipsKey == fieldState.key else { return switchDraft(to: config.effectiveChipsKey) }
+            guard config.chipsKey == fieldState.key else { return switchDraft(to: config.chipsKey) }
             let before = fieldState
             let result = fieldState.external(bound: bound)
             // The phone's view reads `outsideWrite` to apply it: only this change (an owner edit or the field's own
@@ -283,7 +275,7 @@ public struct ChatComposerField: View {
                 break
             }
         }
-        .onChange(of: config.effectiveChipsKey) { _, key in switchDraft(to: key) }
+        .onChange(of: config.chipsKey) { _, key in switchDraft(to: key) }
         .onChange(of: fieldState.cacheEntry) { _, entry in
             // One snapshot of key and chips: a draft's chips never land under another draft's key.
             ComposerChipsCache.shared.save(entry)
@@ -308,7 +300,7 @@ public struct ChatComposerField: View {
             } else if let attachButton {
                 attachButton
             }
-            dictated(style.composerFieldBackground(AnyView(input)))
+            style.composerFieldBackground(AnyView(input))
             switch buttonMode {
             case .sendButton(let active):
                 style.sendStopButton(isStreaming: false, active: active, action: onSend)
@@ -453,12 +445,6 @@ public struct ChatComposerField: View {
         onSend()
     }
 
-    /// The field with the app's dictation around it, when the surface has a target and the app offers it.
-    private func dictated(_ field: AnyView) -> AnyView {
-        guard let id = config.dictationTargetID, let dictation = services.dictation else { return field }
-        return dictation(field, $text, id)
-    }
-
     private var attachHelp: String {
         ComposerAttachmentRules.attachHelp(attach: config.attachUnavailableReason, pdf: config.pdfUnavailableReason)
     }
@@ -526,7 +512,7 @@ public struct ChatComposerField: View {
     }
 }
 
-/// A change to the field's text made outside its text view (a dictated tail, a send's clear, the over-limit attach):
+/// A change to the field's text made outside its text view (an added tail, a send's clear, the over-limit attach):
 /// a new `id` asks the Mac text view to apply it undoably; `wake` are the chips a clear made dormant, restored by its
 /// ⌘Z (#2833 D11/D12). `reset`: another draft took the field (its key changed): the text is set as it is and the
 /// field's undo stack is cleared instead.

@@ -54,7 +54,7 @@ struct DecisionDetailView: View {
                                            center: appState.embeddedChatCenter) {
                 Divider()
                 EmbeddedChatComposer(engine: engine, placeholder: "Ask about this decision…",
-                                     dictationTargetID: "chat.idea.\(idea.id)", chipsKey: "chat.decision.\(idea.id)",
+                                     chipsKey: "chat.decision.\(idea.id)",
                                      density: .compact)
             }
 
