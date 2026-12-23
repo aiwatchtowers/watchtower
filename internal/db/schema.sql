@@ -2968,6 +2968,7 @@ CREATE TABLE IF NOT EXISTS owner_asks (
     automation_run_id INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL, -- the automation run the ask belongs to (00122); NULL = not an automation's
     doc_type         TEXT NOT NULL DEFAULT '',   -- review asks: design | spec | plan | other (00158); '' for any other ask
     doc_folder_id    INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, -- review asks: the folder doc_path is relative to; NULL = the home folder (00209)
+    line_unknown     INTEGER NOT NULL DEFAULT 0 CHECK (line_unknown IN (0,1)), -- 1 = the answer line went natively and was never confirmed (00254); set once on an 'answered' ask
     CHECK ((kind = 'review') = (doc_path != '')),
     CHECK ((status IN ('answered','delivered')) = (answer != ''))
 );

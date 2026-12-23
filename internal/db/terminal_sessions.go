@@ -391,6 +391,11 @@ func (db *DB) SetTerminalSessionAITitle(id int64, title string) (bool, error) {
 // row ran", agentbus.ReasonNotStarted). The Desktop's Start fresh drops
 // the mark too: its conversation has not run yet.
 func (db *DB) SetTerminalClaudeSessionID(id, workbenchID int64, sessionID string) (bool, error) {
+	return setClaudeSessionIDOn(db, id, workbenchID, sessionID)
+}
+
+// setClaudeSessionIDOn is SetTerminalClaudeSessionID on db, a handle or a transaction.
+func setClaudeSessionIDOn(db txExecer, id, workbenchID int64, sessionID string) (bool, error) {
 	res, err := db.Exec(`UPDATE terminal_sessions SET claude_session_id = ?, agent_transcript_path = NULL,
 		agent_turn_end = NULL, agent_tool_run = 0,
 		agent_background = NULL, agent_background_at = NULL, agent_background_shells = NULL,
@@ -417,6 +422,11 @@ func (db *DB) SetTerminalClaudeSessionID(id, workbenchID int64, sessionID string
 // clears the turn order, the background agent count, the agent turns and
 // the chat question. false when a guard held it back or sessionID is "".
 func (db *DB) SetTerminalAgentSessionID(id, workbenchID int64, sessionID, transcriptPath string) (bool, error) {
+	return setAgentSessionIDOn(db, id, workbenchID, sessionID, transcriptPath)
+}
+
+// setAgentSessionIDOn is SetTerminalAgentSessionID on db, a handle or a transaction.
+func setAgentSessionIDOn(db txExecer, id, workbenchID int64, sessionID, transcriptPath string) (bool, error) {
 	if sessionID == "" {
 		return false, nil
 	}
@@ -443,6 +453,11 @@ func (db *DB) SetTerminalAgentSessionID(id, workbenchID int64, sessionID, transc
 // still run sessionID. false when path is "", nothing changed or a guard
 // held it back.
 func (db *DB) SetTerminalTranscriptPath(id, workbenchID int64, sessionID, path string) (bool, error) {
+	return setTranscriptPathOn(db, id, workbenchID, sessionID, path)
+}
+
+// setTranscriptPathOn is SetTerminalTranscriptPath on db, a handle or a transaction.
+func setTranscriptPathOn(db txExecer, id, workbenchID int64, sessionID, path string) (bool, error) {
 	if path == "" {
 		return false, nil
 	}
@@ -478,6 +493,11 @@ func (db *DB) SetTerminalTranscriptPath(id, workbenchID int64, sessionID, path s
 // is stored. cwd is the new run's working directory (board #566), stored in
 // agent_cwd stamped at; "" stores NULL in both cwd columns.
 func (db *DB) MarkTerminalAgentRun(id, workbenchID int64, sessionID string, at time.Time, cwd string) (bool, error) {
+	return markAgentRunOn(db, id, workbenchID, sessionID, at, cwd)
+}
+
+// markAgentRunOn is MarkTerminalAgentRun on db, a handle or a transaction.
+func markAgentRunOn(db txExecer, id, workbenchID int64, sessionID string, at time.Time, cwd string) (bool, error) {
 	stamp := at.UTC().Format(agentStateAtLayout)
 	var cwdValue, cwdAt sql.NullString
 	if cwd != "" {

@@ -180,6 +180,8 @@ the Return, `hold_if_prompt_text` for PROJ-16 lines; outcomes `submitted`, `type
 row gets the next value of a per-row launch counter; `InputTo`, `Deliver` and `Stop` name it. PROJ-12, PROJ-16, PROJ-20
 and PROJ-21 list the Go guards (`docs/inventory/workbench.md`).
 
+**Native lines (2026-12-22, #3436; `docs/features/workbench.md`, "Native session delivery").** A v2 host that lists `native_line` in `HelloOK` also takes `DeliverReq.allow_native` and `conversation`: with them a line may go through the agent's own input channel (a registered `RegisterRoute` address, `route_thread` for `codex-run`'s relay) with nothing typed, so a draft does not hold it and no Return is written. A new outcome `unknown` means the channel took the line and did not confirm it: the line is never sent again, the route is off for the run, and every caller (the daemon's deliverer, the hub's answerer, the Desktop) keeps it as "may have arrived", never `no_session` or `typed`. The hub's handlers deliver an ask answer natively and never a phone's typed line, its wrap-up line or a held phone line (`TestPhoneLinesNeverGoNative`); an answered ask whose line is `unknown` carries `owner_asks.line_unknown` (migration `00254`) and the phone gets its record again. One `Deliver` per recipient runs at a time, so a blocked session does not stop the hub's state loop (`TestBlockedAnswerDoesNotStopTheStateLane`). An old host or client leaves the field out and gets today's paste.
+
 ## v1 limits (phase 1)
 
 - Relay only: no CloudKit bridge, no adoption of the Swift hub's sidecar or keys, no transport switch, no pushes, no

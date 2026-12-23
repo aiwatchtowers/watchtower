@@ -608,6 +608,9 @@ final class WorkchatModel {
         case .typed: .typed
         case .copied: .copied
         case .noSession: .notSent
+        // A Workchat line always pastes (`LineKey.goesNative`); were one ever unconfirmed, it may have
+        // arrived: never put back for a second send (P25).
+        case .unknown: .sent
         }
         outgoing[index].state = state
         if state == .sent || state == .typed, let attempt = togetherAttempts[id] {

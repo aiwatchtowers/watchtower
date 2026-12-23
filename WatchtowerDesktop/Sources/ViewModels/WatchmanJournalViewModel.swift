@@ -916,6 +916,10 @@ final class WatchmanJournalViewModel {
             await courierFailed(item.id, WatchmanJournalCopy.noPaste)
         case .noSession:
             await courierFailed(item.id, WatchmanJournalCopy.sessionNotRunning)
+        case .unknown:
+            // A correction always pastes (`LineKey.goesNative`); an unconfirmed line is a cut-off one: never
+            // stamped sent, never sent again (P25).
+            await courierFailed(item.id, WatchmanJournalCopy.cutOff(item.sessionID))
         }
     }
 
@@ -1118,7 +1122,7 @@ final class WatchmanJournalViewModel {
         case .typed: WatchmanJournalCopy.typedIntoSession(sessionID)
         case .copied: WatchmanJournalCopy.copiedForSession(sessionID)
         case .held, .queued: WatchmanJournalCopy.heldForSession(sessionID)
-        case .noSession: nil
+        case .noSession, .unknown: nil
         }
     }
 

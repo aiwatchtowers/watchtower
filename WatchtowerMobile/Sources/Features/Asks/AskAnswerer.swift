@@ -10,6 +10,9 @@ enum AskDelivery: String, Equatable {
     case noSession = "no_session"
     /// An automation run's ask: the answer goes to the run, not a session.
     case automation
+    /// The line went through the session's own channel, which did not
+    /// confirm it: it may have arrived and is not sent again (P25).
+    case unknown
 
     /// The short line shown under an answered ask.
     var text: String {
@@ -21,6 +24,7 @@ enum AskDelivery: String, Equatable {
         case .copied: "On the tower's clipboard — paste it into the session"
         case .noSession: "No session is running — the answer is saved on the tower"
         case .automation: "Answer saved — the automation goes on with it"
+        case .unknown: "May not have reached the session — the answer is saved on the tower"
         }
     }
 }

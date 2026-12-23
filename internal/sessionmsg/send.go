@@ -66,6 +66,9 @@ const (
 	ReasonParentDeleted       = "parent_deleted"
 	ReasonCannotType          = "cannot_type"
 	ReasonDeliveryUnknown     = "delivery_unknown"
+	// ReasonTooLarge: the line does not fit one session host frame; it was
+	// refused before any byte went out and no retry can send it.
+	ReasonTooLarge = "too_large"
 	// ReasonNotAPeer: the row's receiver is not an agent session of the
 	// row's workbench (a shell, another bench); dropped, nobody told.
 	ReasonNotAPeer = "not_a_peer"
@@ -94,6 +97,19 @@ type Goal struct {
 // the session stopped before it was known to land.
 func DeliveryUnknownLine(toID int64) string {
 	return FailureLine(toID, ReasonDeliveryUnknown+": the session stopped while the message was typed; it may not have arrived")
+}
+
+// UnconfirmedLine is the sender's line when its message went to session
+// toID's live run and the session never confirmed it (#3436): it may have
+// arrived, and it is not sent again.
+func UnconfirmedLine(toID int64) string {
+	return FailureLine(toID, ReasonDeliveryUnknown+": the session did not confirm it; it may have arrived")
+}
+
+// ParentNoticeLine tells a parent that a finish or start-failure line of
+// sub-session sub may not have reached it (#3436); it repeats no content.
+func ParentNoticeLine(sub int64) string {
+	return fmt.Sprintf("[A line about sub-session #%d may not have reached you: read its state with list_sessions, include_stopped: true]", sub)
 }
 
 // DaemonNotRunningWarning is the warning send_to_session and finish_session

@@ -12,22 +12,24 @@ import (
 
 	"watchtower/internal/agentfiles"
 	"watchtower/internal/agentlogdb"
+	"watchtower/internal/peerorigin"
 )
 
 // ParserVersion is stamped on a Claude transcript's agent_log_files row;
 // bump it when parsing changes so present files are reparsed from 0
 // (idempotent keys, AGENTLOG-03). CodexParserVersion is a Codex rollout's
 // (spec 2026-11-03 §4.7, D56): 5 corrects the stored fresh-input and
-// cache-write split once without rereading Claude transcripts.
+// cache-write split once without rereading Claude transcripts. Claude 6: a
+// peer user record is a notification turn, not the owner's (native delivery).
 const (
-	ParserVersion      = 5
+	ParserVersion      = 6
 	CodexParserVersion = 5
 )
 
 // parserVersionFor is the parser version a file row of agent must carry to
 // count as read by this build. Every comparison with or stamp of a stored
 // file's version goes through it (TestParserVersionComparedOnlyThroughHelper).
-func parserVersionFor(agent string) int { //nolint:unparam // the two parsers bump their versions on their own; they only happen to match now
+func parserVersionFor(agent string) int {
 	if agent == AgentCodex {
 		return CodexParserVersion
 	}
@@ -50,6 +52,7 @@ type claudeRecord struct {
 	GitBranch          string          `json:"gitBranch"`
 	RequestID          string          `json:"requestId"`
 	IsMeta             bool            `json:"isMeta"`
+	Origin             json.RawMessage `json:"origin"` // a peer's native line carries {"kind":"peer"}
 	IsSidechain        bool            `json:"isSidechain"`
 	IsAPIError         bool            `json:"isApiErrorMessage"`
 	APIErrorStatus     json.RawMessage `json:"apiErrorStatus"`
@@ -457,6 +460,12 @@ func (p *claudeParser) user(rec claudeRecord, off int64) {
 	if rec.IsCompactSummary || rec.Message.Role != "user" {
 		return
 	}
+	if peerorigin.IsPeer(rec.Origin) { // another session's line (or the own subagent's): wakes an idle session like a notification, never the owner's turn
+		_, size := userText(rec.Message.Content)
+		p.add(rec, off, agentlogdb.AgentLogEvent{Key: p.recKey("owner_turn", rec, off), Kind: "owner_turn", Trigger: "notification"})
+		p.insert(rec.SessionID, InsertNotifications, size)
+		return
+	}
 	if rec.IsMeta { // text the harness added: an insert, never a turn
 		first, size := userText(rec.Message.Content)
 		p.insert(rec.SessionID, textClass(first), size)
@@ -638,7 +647,7 @@ func (p *claudeParser) attachment(rec claudeRecord) {
 	if !p.addPart(rec.SessionID, attachmentPart(a.Type), size) {
 		mode := a.CommandMode
 		if mode == "prompt" && (rec.IsMeta || a.IsMeta || (a.Origin != nil && a.Origin.Kind != "human")) {
-			mode = "task-notification" // a peer or channel message queued as a prompt: not an owner line (sessionfeed.queuedOwnerEntry)
+			mode = "task-notification" // a peer or channel message queued as a prompt: not an owner line (sessionfeed.queuedPromptEntry)
 		}
 		p.insert(rec.SessionID, insertClass(a.Type, mode), size)
 	}

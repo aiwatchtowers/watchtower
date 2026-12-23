@@ -22,6 +22,7 @@ import (
 	"watchtower/internal/calendar"
 	"watchtower/internal/chat/listenstub"
 	"watchtower/internal/codex"
+	"watchtower/internal/codexrun"
 	"watchtower/internal/db"
 	"watchtower/internal/dbkey"
 	"watchtower/internal/devpack"
@@ -97,6 +98,10 @@ func TestMain(m *testing.M) {
 	// The test binary as the real CLI (os.Args[1:] are its arguments), for
 	// tests that need a process: signals, stdin EOF, exit codes.
 	if os.Getenv(runCLIEnv) == "1" {
+		// The codex-run test's socket folder (test binary only).
+		if dir := os.Getenv(testCodexSocketDirEnv); dir != "" {
+			codexSocketDir = func() (string, error) { return dir, nil }
+		}
 		// The consent end-to-end test's CLI reads ai.background_runs from
 		// its config.yaml, as the shipped binary does (test binary only).
 		if os.Getenv(realConsentEnv) == "1" {
@@ -289,6 +294,14 @@ func TestMain(m *testing.M) {
 	if err := os.Unsetenv("CODEX_HOME"); err != nil {
 		fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
 		os.Exit(1)
+	}
+	// A suite run inside a workbench session holds that run's channel: no
+	// hook under test may register at the owner's session host.
+	for _, name := range []string{sessionhost.RunTokenEnv, sessionhost.RunHostSocketEnv, claudeSocketEnv, claudeTokenEnv, codexrun.SocketEnv} {
+		if err := os.Unsetenv(name); err != nil {
+			fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
+			os.Exit(1)
+		}
 	}
 	// No cmd test writes a real Time Machine exclusion (BACKUP-01); the
 	// backup_exclude tests record the calls through this seam.

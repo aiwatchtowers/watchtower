@@ -336,8 +336,13 @@ func (t *Twin) RunOnce(ctx context.Context) int {
 	return len(leased)
 }
 
-// Wait waits for the items RunOnce started.
-func (t *Twin) Wait() { t.wg.Wait() }
+// Wait waits for the items RunOnce started and for the Answerer's background
+// retry of the held native lines (RetryHeld); the daemon calls it once its
+// loop stopped and its context was cancelled.
+func (t *Twin) Wait() {
+	t.wg.Wait()
+	t.d.Answerer.Wait()
+}
 
 func (t *Twin) wake() {
 	if t.d.Wake != nil {
@@ -353,8 +358,15 @@ func (t *Twin) wakeAt(notBefore time.Time) {
 	}
 }
 
-// DeliverHeld tries the twin's held answer lines again.
+// DeliverHeld tries the twin's held answer lines again and returns when all
+// have ended.
 func (t *Twin) DeliverHeld(ctx context.Context) { t.d.Answerer.DeliverHeld(ctx) }
+
+// RetryHeld is the daemon loop's retry of the held lines: the paste lines in
+// the caller, the native ones (answers, round lines) in the background, so a
+// delivery waiting for the agent's confirmation never stops a pass or the
+// stall watch.
+func (t *Twin) RetryHeld(ctx context.Context) { t.d.Answerer.RetryHeld(ctx) }
 
 // errLeaseLost reports a finish whose lease was taken over (it ran past
 // LeaseFor): the answer's transaction rolls back, nothing is written.

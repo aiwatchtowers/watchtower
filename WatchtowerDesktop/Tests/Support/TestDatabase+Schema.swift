@@ -2539,7 +2539,7 @@ CREATE TABLE IF NOT EXISTS "owner_asks" (
     withdrawn_at     TEXT NOT NULL DEFAULT '',
     automation_run_id INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL,
     doc_type         TEXT NOT NULL DEFAULT '',
-    doc_folder_id    INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL,
+    doc_folder_id    INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, line_unknown INTEGER NOT NULL DEFAULT 0 CHECK (line_unknown IN (0,1)),
     CHECK ((kind = 'review') = (doc_path != '')),
     CHECK ((status IN ('answered','delivered')) = (answer != ''))
 );

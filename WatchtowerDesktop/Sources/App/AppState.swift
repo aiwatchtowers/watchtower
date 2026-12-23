@@ -1809,7 +1809,7 @@ final class AppState {
         let agentStates = SessionAgentStateCenter(
             dbPool: dbPool, terminalCenter: terminalCenter, notifier: sessionNotifier, probeRunner: cliRunner
         )
-        let lineDelivery = SessionLineDelivery(terminalCenter: terminalCenter)
+        let lineDelivery = SessionLineDelivery(terminalCenter: terminalCenter, conversationsFrom: dbPool)
         let vm = WorkbenchesViewModel(
             dbPool: dbPool, cli: cliRunner.map { WorkbenchCLI(runner: $0) }, defaults: workbenchDefaults,
             terminalCenter: terminalCenter, agentStates: agentStates, lineDelivery: lineDelivery,

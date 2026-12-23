@@ -34,6 +34,12 @@ final class FakeHostDelivery {
     /// sends it (`sendDeferredEvents`): the event and the requester's reply
     /// travel on different connections, so the reply may come first.
     var defersLeftTyped = false
+    /// Holds each `pasted` event back the same way.
+    var defersPasted = false
+    /// Runs as a line is left typed, after its events went (or were held
+    /// back), before its `.typed` reply: events sent here reach the app
+    /// before the reply.
+    var beforeTypedReply: (() -> Void)?
     private(set) var deferredEvents: [SessionHostDeliveryEvent] = []
     /// Whether a permission dialog is up (the host's PromptHint): the
     /// owner's keys then change nothing.
@@ -41,6 +47,15 @@ final class FakeHostDelivery {
     /// An answer to give without typing anything (`.interrupted`: the
     /// connection ended mid-delivery).
     var forced: DeliverOutcome?
+    /// The host announced `native_line` (Go `native.go`): a line with
+    /// `allowNative` goes through the session's own channel (`nativeSend`),
+    /// nothing typed into the prompt.
+    var nativeLine = false
+    /// The native send's answer (the channel's confirmation, or none).
+    var nativeSend: (SessionDeliverLine) async -> DeliverOutcome = { _ in .submitted }
+    /// The channel is not usable (Go `channelFor`): a line with
+    /// `allowNative` is pasted as any other.
+    var nativeFallsBack = false
     /// A line of this fake sits in the prompt without its Return.
     var leftTyped = false
     /// The owner's draft, by the host's draft model.
@@ -101,6 +116,7 @@ final class FakeHostDelivery {
         lines.append(line)
         onRequest?()
         if let forced { return forced }
+        if nativeLine, line.allowNative, !nativeFallsBack { return await nativeSend(line) }
         guard bracketedPaste() else { return .noPasteMode }
         // A line in its pause holds the prompt too (the host's pending Return).
         let besideText = leftTyped || draft.holdsText || pausing > 0
@@ -163,6 +179,12 @@ final class FakeHostDelivery {
         held.forEach(event)
     }
 
+    /// Sends the first held-back event of `kind`.
+    func sendDeferredEvent(_ kind: SessionHostDeliveryEvent.Kind) {
+        guard let index = deferredEvents.firstIndex(where: { $0.kind == kind }) else { return }
+        event(deferredEvents.remove(at: index))
+    }
+
     /// Leaves `line` typed: its `left_typed` names the request and says
     /// whether the line ends in `\` (a line with a pause never does).
     private func leaveTyped(_ line: SessionDeliverLine, besideText: Bool, endsInBackslash: Bool = false) -> DeliverOutcome {
@@ -172,10 +194,12 @@ final class FakeHostDelivery {
             row: 0, run: "", kind: .leftTyped, besideText: besideText, id: line.id, endsInBackslash: endsInBackslash
         )
         if defersLeftTyped { deferredEvents.append(typedEvent) } else { event(typedEvent) }
+        beforeTypedReply?()
         return .typed
     }
 
     private func send(_ kind: SessionHostDeliveryEvent.Kind) {
-        event(SessionHostDeliveryEvent(row: 0, run: "", kind: kind))
+        let sent = SessionHostDeliveryEvent(row: 0, run: "", kind: kind)
+        if kind == .pasted, defersPasted { deferredEvents.append(sent) } else { event(sent) }
     }
 }

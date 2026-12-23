@@ -130,6 +130,7 @@ func (codexAdapter) Caps() Caps {
 		MidturnInput: true, PhoneInput: true,
 		RegistryProbe: true, CompressedTranscript: true, SubagentFeed: true, Analytics: true,
 		LaunchHooks: true,
+		NativeRoute: RouteCodexAppServer,
 	}
 }
 
