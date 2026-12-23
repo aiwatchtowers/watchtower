@@ -102,6 +102,53 @@ func TestSweepSessionDirs_LockLinkedAtOpen(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(dir, "made"))
 }
 
+// The row folder, or the session folders themselves, are swapped for a link
+// between the check and the lock: what the link names is not touched.
+func TestSweepSessionDirs_SwappedAtOpen(t *testing.T) {
+	for _, swap := range []string{"sessions/9001", "sessions"} {
+		t.Run(swap, func(t *testing.T) {
+			w := newWorld(t)
+			ws := filepath.Dir(w.dbPath)
+			require.NoError(t, os.MkdirAll(filepath.Join(ws, "sessions", "9001"), 0o700))
+			outside := t.TempDir()
+			require.NoError(t, os.Mkdir(filepath.Join(outside, "9001"), 0o700))
+			defer func(f func()) { beforeSweepLock = f }(beforeSweepLock)
+			beforeSweepLock = func() {
+				require.NoError(t, os.Rename(filepath.Join(ws, swap), filepath.Join(ws, "moved")))
+				require.NoError(t, os.Symlink(outside, filepath.Join(ws, swap)))
+			}
+			n, err := SweepSessionDirs(context.Background(), w.db, ws, noRuns)
+			if swap == "sessions" {
+				require.NoError(t, err)
+				assert.Equal(t, 1, n, "the folder that was opened is swept")
+			} else {
+				require.Error(t, err)
+				assert.NotContains(t, err.Error(), ws)
+				assert.Zero(t, n)
+			}
+			assert.NoFileExists(t, filepath.Join(outside, "prepare.lock"))
+			assert.DirExists(t, filepath.Join(outside, "9001"))
+			assert.NoFileExists(t, filepath.Join(outside, "9001", "prepare.lock"))
+		})
+	}
+	// A link to another row's folder stays inside the session folders, where
+	// os.Root would follow it.
+	t.Run("another row's folder", func(t *testing.T) {
+		w := newWorld(t)
+		sessions := filepath.Join(filepath.Dir(w.dbPath), "sessions")
+		require.NoError(t, os.MkdirAll(filepath.Join(sessions, "9001"), 0o700))
+		require.NoError(t, os.Mkdir(filepath.Join(sessions, "other"), 0o700))
+		defer func(f func()) { beforeSweepLock = f }(beforeSweepLock)
+		beforeSweepLock = func() {
+			require.NoError(t, os.Remove(filepath.Join(sessions, "9001")))
+			require.NoError(t, os.Symlink("other", filepath.Join(sessions, "9001")))
+		}
+		_, err := SweepSessionDirs(context.Background(), w.db, filepath.Dir(sessions), noRuns)
+		require.Error(t, err)
+		assert.NoFileExists(t, filepath.Join(sessions, "other", "prepare.lock"))
+	})
+}
+
 // A database that cannot be read, a missing folder and a sessions entry that
 // is a link remove nothing.
 func TestSweepSessionDirs_RemovesNothingWhenUnsure(t *testing.T) {

@@ -81,11 +81,16 @@ func TestTryLockFile_SecondHolderGetsFalse(t *testing.T) {
 func TestLockFileNoFollow(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "x.lock")
+	at, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer at.Close()
 	unlock, err := LockFileNoFollow(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := TryLockFileNoFollow(path); ok || err != nil {
+	if _, ok, err := TryLockFileAt(at, "x.lock"); ok || err != nil {
 		t.Fatalf("second holder: ok=%v err=%v", ok, err)
 	}
 	if _, ok, err := TryLockFile(path); ok || err != nil {
@@ -97,7 +102,7 @@ func TestLockFileNoFollow(t *testing.T) {
 		t.Fatalf("waiting with a done ctx: %v", err)
 	}
 	unlock()
-	unlock, ok, err := TryLockFileNoFollow(path)
+	unlock, ok, err := TryLockFileAt(at, "x.lock")
 	if !ok || err != nil {
 		t.Fatalf("after unlock: ok=%v err=%v", ok, err)
 	}
@@ -108,7 +113,7 @@ func TestLockFileNoFollow(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, lerr := LockFileNoFollow(context.Background(), link)
-	_, ok, terr := TryLockFileNoFollow(link)
+	_, ok, terr := TryLockFileAt(at, "link.lock")
 	for _, err := range []error{lerr, terr} {
 		if !errors.Is(err, syscall.ELOOP) || strings.Contains(err.Error(), dir) {
 			t.Fatalf("a link: %v", err)

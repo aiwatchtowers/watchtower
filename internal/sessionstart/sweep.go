@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
 )
@@ -101,6 +103,9 @@ func sessionDirs(ctx context.Context, d *db.DB, workspace string, only []int64, 
 		return 0, fmt.Errorf("opening the session folders: %w", err)
 	}
 	defer func() { _ = root.Close() }()
+	if opened, err := root.Stat("."); err != nil || !os.SameFile(info, opened) {
+		return 0, errors.New("the session folders were replaced while they were opened")
+	}
 	rows := only
 	if rows == nil {
 		entries, err := fs.ReadDir(root.FS(), ".")
@@ -159,6 +164,23 @@ func sessionDirs(ctx context.Context, d *db.DB, workspace string, only []int64, 
 // lock; tests use it to put one there.
 var beforeSweepLock = func() {}
 
+// openRowDir opens the row folder name in root's own open folder, never
+// through a link and never by path: whatever takes the place of the row
+// folder, or of the session folders themselves, is not reached. os.Root alone
+// would follow a link that stays inside it, O_NOFOLLOW or not.
+func openRowDir(root *os.Root, name string) (*os.File, error) {
+	top, err := root.Open(".")
+	if err != nil {
+		return nil, fmt.Errorf("opening the session folders: %w", err)
+	}
+	defer func() { _ = top.Close() }()
+	fd, err := unix.Openat(int(top.Fd()), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the caller names the session
+	}
+	return os.NewFile(uintptr(fd), name), nil
+}
+
 // removeSessionDir removes gone row's folder when no launch holds its lock.
 func removeSessionDir(root *os.Root, row int64) (bool, error) {
 	name := strconv.FormatInt(row, 10)
@@ -167,9 +189,12 @@ func removeSessionDir(root *os.Root, row int64) (bool, error) {
 		_ = root.Remove(lock) // no launch holds a link
 	}
 	beforeSweepLock()
-	// By its full path, not through root: os.Root resolves a last link that
-	// stays inside it even with O_NOFOLLOW.
-	unlock, ok, err := fsutil.TryLockFileNoFollow(filepath.Join(root.Name(), lock))
+	dir, err := openRowDir(root, name)
+	if err != nil {
+		return false, fmt.Errorf("the folder of session %d: %w", row, err)
+	}
+	defer func() { _ = dir.Close() }()
+	unlock, ok, err := fsutil.TryLockFileAt(dir, "prepare.lock")
 	if err != nil {
 		return false, fmt.Errorf("the lock of session %d: %w", row, err)
 	}

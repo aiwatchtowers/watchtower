@@ -7,6 +7,8 @@ import (
 	"os"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // lockPollInterval is how often LockFile retries a held lock.
@@ -95,13 +97,15 @@ func LockFileNoFollow(ctx context.Context, path string) (func(), error) {
 	}
 }
 
-// TryLockFileNoFollow is LockFileNoFollow without the wait: ok=false, with no
-// error, when another holder has the lock.
-func TryLockFileNoFollow(path string) (unlock func(), ok bool, err error) {
-	f, err := openLockNoFollow(path)
+// TryLockFileAt is LockFileNoFollow without the wait for the file name in the
+// open folder dir, so no swap of a folder on dir's path redirects it:
+// ok=false, with no error, when another holder has the lock.
+func TryLockFileAt(dir *os.File, name string) (unlock func(), ok bool, err error) {
+	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
-		return nil, false, err
+		return nil, false, fmt.Errorf("opening lock file: %w", err)
 	}
+	f := os.NewFile(uintptr(fd), name)
 	if unlock, ok, err = tryLockOpened(f); !ok {
 		_ = f.Close()
 	}
