@@ -397,10 +397,57 @@ func TestPressID_GuardedWithoutWriteRecordsPress(t *testing.T) {
 // peer's result and adds no row of this host's.
 func TestPressID_GuardedWithoutWritePeerDoneMeanwhile(t *testing.T) {
 	f, _ := holderFixture(t)
-	f.beforeWrite = func() { f.seedPeerPress(pressKey("test.rep_nowrite", "p1"), "done", `{"row_id":5,"note":"a"}`, fixedNow) }
+	f.beforeWrite = func() {
+		f.seedPeerPress(pressKey("test.rep_nowrite", "p1"), "done", `{"row_id":5,"note":"a"}`, fixedNow)
+	}
 	r := f.pressFrom("hub", "test.rep_nowrite", "r1", "p1", "a")
 	wantStatus(t, r, api.StatusOK)
 	if string(r.Result) != `{"row_id":5,"note":"a"}` || len(f.presses("p1")) != 1 {
 		t.Fatalf("result %s presses=%+v", r.Result, f.presses("p1"))
 	}
+}
+
+// A non-idempotent hub call holds the runner's settle window
+// (Options.Call) from before its begin until its begun row is finished or
+// voided, so a hand-back never ships the row unsettled; a guarded call,
+// a socket call and a call the runner opens no window for do not.
+func TestPressID_OnceHoldsTheSettleWindow(t *testing.T) {
+	var open, opened int
+	var duringBegin, duringWrite int
+	f, held := holderFixture(t)
+	window := true
+	f.tower.opts.Call = func() func() {
+		if !window {
+			return nil
+		}
+		open++
+		opened++
+		return func() { open-- }
+	}
+	f.tower.beforeBegin = func() { duringBegin = open }
+	f.beforeWrite = func() { duringWrite = open }
+
+	wantStatus(t, f.pressFrom("hub", "test.rep_once", "r1", "p1", "a"), api.StatusOK)
+	if duringBegin != 1 || duringWrite != 1 || open != 0 {
+		t.Fatalf("open at begin %d, at write %d, after %d; want 1, 1, 0", duringBegin, duringWrite, open)
+	}
+
+	// The lease lost before the write: the void is in before the window closes.
+	f.beforeWrite = func() { duringWrite = open; *held = false }
+	wantStatus(t, f.pressFrom("hub", "test.rep_once", "r2", "p2", "a"), api.StatusRefused)
+	if duringWrite != 1 || open != 0 || f.ownPress("p2").State != "void" {
+		t.Fatalf("open at write %d, after %d, press %+v", duringWrite, open, f.ownPress("p2"))
+	}
+	*held = true
+	f.beforeWrite = nil
+
+	opened = 0
+	wantStatus(t, f.pressFrom("hub", "test.replicated", "r3", "p3", "a"), api.StatusOK)
+	wantStatus(t, f.pressFrom("socket", "test.rep_once", "r4", "p4", "a"), api.StatusOK)
+	if opened != 0 {
+		t.Fatalf("%d windows opened by a guarded or a socket call, want none", opened)
+	}
+
+	window = false // no runner, or not held: the call goes on to its begin
+	wantStatus(t, f.pressFrom("hub", "test.rep_once", "r5", "p5", "a"), api.StatusOK)
 }

@@ -194,6 +194,41 @@ func TestAOHHandbackRequestedStopsAfterPhase(t *testing.T) {
 	assert.Equal(t, []string{"e1"}, simtest.Emojis(t, a.DB))
 }
 
+// TestAOHHandbackWaitsForOpenTowerCall: a tower call open when the
+// hand-back request is seen (its begun ledger row not yet settled) holds
+// the release back like a phase; no call opens once the request is seen;
+// the call's settling rows ship in final_seq once it closes.
+func TestAOHHandbackWaitsForOpenTowerCall(t *testing.T) {
+	w, a, b := pair(t, nil)
+	b.Tick()
+	require.True(t, held(b))
+	a.Tick()
+	require.True(t, w.Lease(t, aohID).HandbackRequested)
+
+	require.True(t, b.Host.CallStart())
+	require.True(t, b.Host.CallStart(), "calls overlap")
+	simtest.Emoji(t, "e1")(b.DB)
+	b.Tick() // sees the request with two calls open
+	assert.False(t, held(b))
+	assert.False(t, b.Host.CallStart(), "no call opens once the request is seen")
+	assert.Equal(t, aohID, w.Lease(t, aohID).Holder, "not released under an open call")
+
+	b.Host.CallEnd()
+	b.Tick()
+	assert.False(t, w.Lease(t, aohID).ReleasedForHandback, "one call is still open")
+
+	simtest.Emoji(t, "e2")(b.DB) // the last call settles its row
+	b.Host.CallEnd()
+	b.Tick()
+	rec := w.Lease(t, aohID)
+	assert.True(t, rec.ReleasedForHandback)
+	assert.Equal(t, uint64(2), rec.FinalSeq[aohID], "the row the last call settled ships in final_seq (its own batch)")
+
+	a.Tick()
+	assert.True(t, held(a))
+	assert.Equal(t, []string{"e1", "e2"}, simtest.Emojis(t, a.DB))
+}
+
 // TestAOHFormatMismatchRefusesHandback: the primary does not ask a holder
 // running a newer format for the lease; it says why instead.
 func TestAOHFormatMismatchRefusesHandback(t *testing.T) {

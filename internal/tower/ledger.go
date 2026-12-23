@@ -186,6 +186,11 @@ func (t *Tower) runGuarded(ctx context.Context, resp api.Response, c *Ctx,
 
 func (t *Tower) runOnce(ctx context.Context, resp api.Response, c *Ctx,
 	run func(context.Context, *Ctx) (any, error)) api.Response {
+	if t.opts.Call != nil && c.spec.Replicated && c.Origin.Transport == "hub" && !c.local {
+		if end := t.opts.Call(); end != nil {
+			defer end()
+		}
+	}
 	if t.beforeBegin != nil {
 		t.beforeBegin()
 	}

@@ -29,6 +29,7 @@ type fakeRunner struct {
 	events  []string // "start:<name>", "end", "cycle"
 	open    bool
 	resumes atomic.Int32
+	calls   atomic.Int32 // tower calls open (CallStart)
 }
 
 func (f *fakeRunner) HeldNow() (uint64, bool) { return 1, f.held.Load() }
@@ -58,6 +59,16 @@ func (f *fakeRunner) CycleEnd() {
 }
 
 func (f *fakeRunner) Resume() { f.resumes.Add(1) }
+
+func (f *fakeRunner) CallStart() bool {
+	if !f.held.Load() {
+		return false
+	}
+	f.calls.Add(1)
+	return true
+}
+
+func (f *fakeRunner) CallEnd() { f.calls.Add(-1) }
 
 func (f *fakeRunner) log() []string {
 	f.mu.Lock()
@@ -291,4 +302,26 @@ func TestAOHCycleEndLandsBeforeTheCycleIsDone(t *testing.T) {
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
 	assert.False(t, fr.open)
+}
+
+// TestAOHTowerCallWindow: the tower's settle window is nil without a hub
+// dir; linked, it opens a call on the runner while it holds and returns
+// its close, and opens nothing (nil) while it does not.
+func TestAOHTowerCallWindow(t *testing.T) {
+	now := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+	d := gateOnly(t, &fakeLease{}, &now)
+	assert.Nil(t, d.TowerCall(), "never linked: no window")
+	d.UseWorkspaceLink(writeLinkFile(t, "", true))
+	fr := &fakeRunner{}
+	d.SetWriterLease(fr)
+	call := d.TowerCall()
+	require.NotNil(t, call)
+	assert.Nil(t, call(), "not held: nothing opened")
+	assert.Zero(t, fr.calls.Load())
+	fr.held.Store(true)
+	end := call()
+	require.NotNil(t, end, "held: a call is open")
+	assert.Equal(t, int32(1), fr.calls.Load())
+	end()
+	assert.Zero(t, fr.calls.Load(), "closed")
 }
