@@ -128,4 +128,20 @@ struct TranscriptionSettingsTests {
         defaults.set(false, forKey: "transcription.preloadBeforeMeetings")
         #expect(!MeetingRecorderCenter.preloadsBeforeMeetings(defaults))
     }
+
+    @Test("Apple engine: the first supported meeting language wins")
+    func appleLocaleTakesTheFirstSupportedLanguage() {
+        #expect(AppleLocaleCatalog.resolveLocale(langset: ["ru", "uk", "en"]) == Locale(identifier: "ru-RU"))
+    }
+
+    @Test("Apple engine: a language with no Apple model is skipped")
+    func appleLocaleSkipsAnUnsupportedLanguage() {
+        // Apple ships no Ukrainian model: "uk" is skipped, not defaulted.
+        #expect(AppleLocaleCatalog.resolveLocale(langset: ["uk", "ru"]) == Locale(identifier: "ru-RU"))
+    }
+
+    @Test("Apple engine: nothing supported gives en-US")
+    func appleLocaleFallsBackToEnglish() {
+        #expect(AppleLocaleCatalog.resolveLocale(langset: ["uk"]) == Locale(identifier: "en-US"))
+    }
 }
