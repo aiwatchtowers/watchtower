@@ -171,7 +171,7 @@ final class AppState {
 
     /// App-wide voice dictation. Shares one engine slot with `meetingRecorderCenter` (wired in `initialize()`).
     let dictationCenter = DictationCenter()
-    let dictationMic = DictationMicController(dictation: .live) // the field macOS dictation would type into
+    let dictationMic = DictationMicPresenter(controller: DictationMicController(dictation: .live)) // macOS dictation's mic at the focused field
 
     /// Opens the Quick Capture window. Set once, from `rootContent.onAppear`,
     /// where `@Environment(\.openWindow)` is actually available — the tray

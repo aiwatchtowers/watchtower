@@ -116,7 +116,7 @@ struct QuickCaptureView: View {
 
     var body: some View {
         QuickCaptureContent(
-            mic: appState.dictationMic,
+            mic: appState.dictationMic.controller,
             tower: { appState.screenTower },
             close: { dismiss() },
             openIdea: { id in

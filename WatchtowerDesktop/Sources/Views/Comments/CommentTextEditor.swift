@@ -1,4 +1,5 @@
 import AppKit
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -17,7 +18,8 @@ import WatchtowerCore
 /// hears the field losing focus. Each new `focusRequest` puts the keyboard
 /// in the field (an ask drawer's Return on a stop, board #412); the one it
 /// was created with does not. Text set through the binding from outside
-/// is not undoable (`updateNSView`).
+/// is not undoable (`updateNSView`). The well keeps room on its right for
+/// the macOS dictation mic, so no text is ever under it.
 struct CommentTextEditor: View {
     @Binding var text: String
     var placeholder = ""
@@ -55,6 +57,7 @@ struct CommentTextEditor: View {
                         .allowsHitTesting(false)
                 }
             }
+            .padding(.trailing, DictationMicMetrics.room)
             .background(RoundedRectangle(cornerRadius: cornerRadius).fill(wellColor))
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius)
@@ -212,7 +215,8 @@ private struct CommentNSTextEditor: NSViewRepresentable {
 /// Return included — is ordinary editing. Decided on the key event, not in
 /// `doCommandBy` like the chat composer: ⌘↩ arrives as a key equivalent
 /// and never as `insertNewline:`, and ⌃↩ arrives as `insertLineBreak:`.
-private final class SubmittingTextView: NSTextView {
+private final class SubmittingTextView: NSTextView, DictationMicRoom {
+    var dictationMicRoom: CGFloat { DictationMicMetrics.room }
     var onSubmit: (() -> Void)?
     var onShiftSubmit: (() -> Void)?
     var onFocus: (() -> Void)?

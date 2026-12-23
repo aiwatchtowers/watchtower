@@ -16,6 +16,8 @@ final class DictationMicController {
     /// Whether a window is the mic's own (its popover): while such a window
     /// is key the field keeps the mic.
     @ObservationIgnored var ownsWindow: (NSWindow) -> Bool = { _ in false }
+    /// Runs right after `target` changed, so the mic leaves a closing window at once.
+    @ObservationIgnored var onTargetChange: () -> Void = {}
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let schedule: (@escaping @MainActor () -> Void) -> Void
@@ -25,6 +27,9 @@ final class DictationMicController {
     /// The window whose first responder is followed; never the mic's own.
     @ObservationIgnored private weak var fieldWindow: NSWindow?
     @ObservationIgnored private var responderObservation: NSKeyValueObservation?
+    /// Follows `isEditable` of the first responder: an editor is locked and
+    /// unlocked in place, with no focus change.
+    @ObservationIgnored private var editableObservation: NSKeyValueObservation?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var startedField: StartedField?
 
@@ -83,11 +88,11 @@ final class DictationMicController {
     }
 
     /// Starts dictation in the target; whether macOS accepted it. The action
-    /// goes to the first responder, so nothing is sent when the focus has
-    /// already left the target.
+    /// goes to the key window's first responder, so nothing is sent while the
+    /// mic's popover is key or when the focus has already left the target.
     @discardableResult
     func startInTarget() -> Bool {
-        guard let target, isFocused(target) else { return false }
+        guard let target, let keyWindow, target.view.window === keyWindow, isFocused(target) else { return false }
         let length = target.length()
         guard dictation.start() else { return false }
         watchGrowth(of: target, from: length)
@@ -130,7 +135,10 @@ final class DictationMicController {
 
     /// At once: nothing may keep a closing window alive.
     private func windowWillClose(_ window: NSWindow) {
-        if window === keyWindow { keyWindow = nil }
+        if window === keyWindow {
+            keyWindow = nil
+            refresh() // the mic's own popover may have closed with no other window taking the keyboard
+        }
         if window === fieldWindow {
             forgetField()
         } else if window === target?.view.window {
@@ -140,11 +148,22 @@ final class DictationMicController {
 
     private func resolve() {
         guard keyWindow != nil else { return forgetField() }
-        setTarget(DictationTarget.resolve(fieldWindow?.firstResponder))
+        let responder = fieldWindow?.firstResponder
+        followEditable(of: responder as? NSTextView)
+        setTarget(DictationTarget.resolve(responder))
+    }
+
+    /// Also while the text is locked and so no target: it may be unlocked.
+    private func followEditable(of text: NSTextView?) {
+        editableObservation = text?.observe(\.isEditable, options: [.old, .new]) { [weak self] _, change in
+            guard change.oldValue != change.newValue else { return }
+            MainActor.assumeIsolated { self?.refresh() }
+        }
     }
 
     private func forgetField() {
         responderObservation = nil
+        editableObservation = nil
         fieldWindow = nil
         setTarget(nil)
     }
@@ -154,6 +173,7 @@ final class DictationMicController {
         if let target, target.isSame(as: new) { return }
         if target == nil, new == nil { return }
         target = new
+        onTargetChange()
     }
 
     private func isFocused(_ target: DictationTarget) -> Bool {
