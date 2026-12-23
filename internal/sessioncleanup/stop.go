@@ -50,12 +50,13 @@ func stopSignals(p Proc) []syscall.Signal {
 //
 // A key is signalled only when holdersOf, on facts read now, calls it
 // stoppable and its session, read once more right before the signal, is
-// still over; a failed read signals nothing. The scan decides an outcome,
-// never the answer to a signal. The request that comes back knows the
-// orphans of before the stop: the cleanup may end those, but none the stop
-// made or already signalled (Request.orphansIn). After an error (a
-// cancelled run, a failed scan in the wait) the list still says what is
-// known, and the caller removes nothing.
+// still over. A failed evaluation signals nothing at all; a failed re-read
+// of a session fails only that key. The scan decides an outcome, never the
+// answer to a signal. The request that comes back knows the orphans of
+// before the stop: the cleanup may end those, but no holder and none the
+// stop made (Request.orphansIn). After an error (a cancelled run, a failed
+// scan in the wait) the list still says what is known, and the caller
+// removes nothing.
 func stopConfirmed(ctx context.Context, d Deps, r Request) ([]StoppedProcess, Request, error) {
 	if r.Sweep || r.automatic() || r.CallerSessionID != 0 {
 		return nil, r, errors.New("session cleanup: only the owner's cleanup of one session stops processes")
@@ -128,7 +129,7 @@ func stopConfirmed(ctx context.Context, d Deps, r Request) ([]StoppedProcess, Re
 		return list, r, fmt.Errorf("session cleanup: waiting for the stopped processes: %w", waitErr)
 	}
 	r = r.withoutLive(d, endedSessions(ctx, d, b, set, signalled, procs))
-	r.orphansBefore = orphansBefore(parts, confirmed)
+	r.orphansBefore = orphansBefore(parts, set)
 	return list, r, nil
 }
 
@@ -146,8 +147,10 @@ func ownerOver(ctx context.Context, d Deps, id int64) (bool, error) {
 }
 
 // orphansBefore are the keys of the orphans the parts found in their
-// worktrees, without the ones the stop dealt with itself. Never nil.
-func orphansBefore(parts []*builder, confirmed []Proc) map[string]bool {
+// worktrees, without the holders of another one: a confirmed holder got the
+// stop's own signal, and a refused or unconfirmed one gets none. A program
+// a holder started is never among them, for it has a parent. Never nil.
+func orphansBefore(parts []*builder, set *holderSet) map[string]bool {
 	keys := map[string]bool{}
 	for _, b := range parts {
 		var roots []string
@@ -157,15 +160,14 @@ func orphansBefore(parts []*builder, confirmed []Proc) map[string]bool {
 		orphans, _ := OrphansIn(b.procs, roots, b.self)
 		maps.Copy(keys, procKeys(orphans))
 	}
-	for _, p := range confirmed {
-		delete(keys, procKey(p))
-	}
+	maps.DeleteFunc(keys, func(key string, _ bool) bool { return set.holders[key] })
 	return keys
 }
 
 // orphansIn is OrphansIn of one worktree for this request: after a stop,
-// an orphan that was none before it is a blocker. It was not confirmed, or
-// it was signalled already; either way it gets no signal and keeps root.
+// an orphan that was none before it, or that holds another worktree, is a
+// blocker. It was not confirmed, or it was signalled already; either way it
+// gets no signal and keeps root.
 func (r Request) orphansIn(procs []Proc, root string, self int) (orphans, blockers []Proc) {
 	orphans, blockers = OrphansIn(procs, []string{root}, self)
 	if r.orphansBefore == nil {

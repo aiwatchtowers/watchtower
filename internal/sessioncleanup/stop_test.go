@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -733,6 +734,58 @@ func TestProj18_StopMakesNoOrphanToSignal(t *testing.T) {
 		wantStopped(t, res, outcome(p, StopSurvived, ""))
 		s.wantStays(res, root, ReasonProcessRunning)
 		s.wantStays(res, root2, ReasonProcessRunning)
+	})
+	// The same process, but the stop does not signal it: it is refused there,
+	// or the owner confirmed only another worktree's. Its row shows it as not
+	// stopped, so the cleanup of the first worktree does not end it either.
+	for name, session := range map[string]string{"a refused holder": "8", "a holder not confirmed": "7"} {
+		t.Run(name+" that is an orphan of another worktree", func(t *testing.T) {
+			f, root := holderFixture(t)
+			root2, root3 := f.ownWorktree(otherWT), f.ownWorktree("wt3")
+			f.addSession(SessionActivity{ID: 8, WorkbenchID: testWorkbench, Title: "U"})
+			h := hproc(900, 1, filepath.Join(root2, ".build", "server"), root)
+			f.env[900] = env(session)
+			p := f.claude(700, root3)
+			s := newStopRun(f, p, h)
+			res := s.stop(Request{}, p)
+			s.wantSignalled(700)
+			wantStopped(t, res, outcome(p, StopExited, ""))
+			s.wantStays(res, root, ReasonProcessRunning)
+			s.wantStays(res, root2, ReasonProcessRunning)
+			s.wantGone(res, root3)
+		})
+	}
+	// A program a row names without a key, for its worktree is kept by its
+	// uncommitted files. It has a parent, so it is no orphan before the stop,
+	// and it gets no signal when it is one after it.
+	t.Run("a program without a key that loses its parent", func(t *testing.T) {
+		f, root := holderFixture(t)
+		root2, root3 := f.ownWorktree(otherWT), f.ownWorktree("wt3")
+		f.addSession(SessionActivity{ID: 8, WorkbenchID: testWorkbench, Title: "U"})
+		draft := filepath.Join(root2, "draft.txt")
+		writeFile(t, draft, "draft")
+		h := hproc(900, 1, "/opt/bin/claude", root)
+		program := hproc(901, 900, filepath.Join(root2, ".build", "server"), root2)
+		f.env[900], f.env[901] = env("8"), env("8")
+		p := f.claude(700, root3)
+		s := newStopRun(f, p, h, program)
+		f.procs.list = s.procs.list
+		row := f.holder(900)
+		wantRefused(t, row, RefusalSessionUnfinished, "")
+		if want := []HolderProgram{{PID: 901, Name: "server"}}; !slices.Equal(row.Programs, want) {
+			t.Fatalf("programs = %+v, want %+v", row.Programs, want)
+		}
+		s.procs.onSignal = func(_ int, procs *stopProcs) {
+			procs.drop(900)
+			orphaned(procs, 901)
+			if err := os.Remove(draft); err != nil {
+				t.Error(err)
+			}
+		}
+		res := s.stop(Request{}, p)
+		s.wantSignalled(700)
+		s.wantStays(res, root2, ReasonProcessRunning)
+		s.wantGone(res, root3)
 	})
 	// One that appears only once the cleanup ends its own orphans.
 	t.Run("started by an orphan as it ends", func(t *testing.T) {

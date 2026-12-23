@@ -94,6 +94,8 @@ func Holders(ctx context.Context, d Deps, r Request) (HolderList, error) {
 // session's worktrees.
 type holderSet struct {
 	list HolderList
+	// holders are the keys of every holder, a refused one too.
+	holders map[string]bool
 	// stoppable are the rows and keyed programs a stop may signal, by key.
 	stoppable map[string]Proc
 	// owner is the session of this workspace of every scanned process that
@@ -525,9 +527,11 @@ func (t heldTree) stays(ctx context.Context) (string, error) {
 
 // set builds the rows. A holder joins the row of the nearest holder that
 // started it when both may be stopped, are of one session and are in one
-// worktree (the row says what else keeps that one); else it has its own. Anything else a holder started is named in its row, without a key.
+// worktree (the row says what else keeps that one); else it has its own.
+// Anything else a holder started is named in its row, without a key.
 func (s *holderScan) set(ctx context.Context) (*holderSet, error) {
-	set := &holderSet{list: HolderList{Processes: []Holder{}}, stoppable: map[string]Proc{}, owner: map[string]int64{}}
+	set := &holderSet{list: HolderList{Processes: []Holder{}}, holders: map[string]bool{},
+		stoppable: map[string]Proc{}, owner: map[string]int64{}}
 	stays := map[int]string{}
 	rows := map[int]*Holder{} // by the pid that heads the row
 	head := map[int]int{}     // holder pid -> the pid heading its row
@@ -544,6 +548,7 @@ func (s *holderScan) set(ctx context.Context) (*holderSet, error) {
 		return head[h.PID]
 	}
 	for _, h := range s.holders {
+		set.holders[procKey(h.Proc)] = true
 		if h.refusal == "" {
 			set.stoppable[procKey(h.Proc)] = h.Proc
 		}

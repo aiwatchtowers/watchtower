@@ -61,8 +61,9 @@ type Request struct {
 	// Only the command's --stop-process sets it; NoTerminate wins over it.
 	StopProcesses []string
 	// orphansBefore, set by stopConfirmed, are the keys of the orphans that
-	// were there before the stop: the only ones the cleanup after it may
-	// signal (orphansIn). nil = no stop, every orphan as before.
+	// were there before the stop and hold no worktree: the only ones the
+	// cleanup after it may signal (orphansIn). nil = no stop, every orphan
+	// as before.
 	orphansBefore map[string]bool
 	// Automatic marks a session plan or apply no owner asked for — the
 	// Desktop's cleanup when a placed session's agent exits (workbench
