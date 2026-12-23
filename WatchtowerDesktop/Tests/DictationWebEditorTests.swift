@@ -4,6 +4,7 @@ import SwiftUI
 @testable import WatchtowerCore
 @testable import WatchtowerDesktop
 import WebKit
+import WatchtowerTestSupport
 import XCTest
 
 /// The app's side of the mic in the code editor and the recipe editor: the
@@ -152,13 +153,19 @@ final class DictationWebEditorTests: XCTestCase {
         code[1].attach(codePage)
         await assertAPostArrives(codePage, "code")
 
-        let buffer = RecipeBufferModel(automationID: 1, text: "short", contentHash: "h")
+        let buffers = (0..<2).map { RecipeBufferModel(automationID: Int64($0), text: "short", contentHash: "h") }
         let recipePage = DictationWebView.editorPage()
-        let recipe = (0..<2).map { _ in RecipePageView.Coordinator(buffer: buffer, readOnly: false, path: "digest.md") }
+        let recipe = buffers.map { RecipePageView.Coordinator(buffer: $0, readOnly: false, path: "digest.md") }
         recipe[0].attach(recipePage)
         recipe[0].dismantle(recipePage)
         recipe[1].attach(recipePage)
         await assertAPostArrives(recipePage, "recipe")
+        // Both editors are alive and share the page: only the new one may take its posts.
+        _ = try await recipePage.evaluateJavaScript(
+            "window.webkit.messageHandlers.wt.postMessage({ type: 'error', message: 'here' }); 0"
+        )
+        await untilObserved { buffers.contains { $0.pageError != nil } }
+        XCTAssertEqual(buffers.map(\.pageError), [nil, "here"])
         withExtendedLifetime((code, recipe)) {}
     }
 

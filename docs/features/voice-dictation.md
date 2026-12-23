@@ -8,7 +8,7 @@ Watchtower has no dictation of its own. One mic button follows the focused text 
 
 - `start()` sends `startDictation:` through `NSApp.sendAction`, after asking `NSApp.responds(to:)`. When the action is unavailable there is no mic at all.
 - A click only starts. Nothing in Watchtower stops dictation.
-- `preference` reads `Dictation Enabled` in the domain `com.apple.assistant.support` at each use: 1 is on, 0 or missing means "not known to be on". It is undocumented, so it only decides two hints, never whether the mic shows.
+- `preference` reads `Dictation Enabled` in the domain `com.apple.assistant.support` at each use: 1 is on, 0 or missing means "not known to be on". It is undocumented, so it only decides what the app expects macOS to do (listen, or show its own window), never whether the mic shows.
 - `openSettings()` opens the Keyboard settings pane.
 
 ## The mic and the target rule
@@ -22,6 +22,23 @@ Watchtower has no dictation of its own. One mic button follows the focused text 
 - `DictationRepeatRule`: a second click in the same field with no new text since the first, while the preference is not 1, shows **Turn on Dictation**. The right-click menu has **Open Dictation Settings…**.
 - `learn.dictationUsed` is only ever set to true, when the field's text grew after a start while it kept the focus.
 
+## Panels that close when they lose the keyboard
+
+The automation start form and Open Quickly close when another window or app takes the keyboard. `KeyLossRule` is their exception for the mic:
+
+- The mic's own popover (**Turn on Dictation**) keeps the panel open while it has the keyboard.
+- One armed state, "the mic is about to send the app inactive", is set by **Open Settings** and, before `startDictation:` is sent, by a start while the preference is not 1 (macOS answers with a window of its own). A loss with no key window then keeps the panel. The state ends with that loss, a refused start, text from the dictation, the app becoming active, or a panel opening or closing.
+- When the person is back, one decision (`askForKey`) says who has the keyboard. The panel takes it from an ordinary window. A modal window or a sheet keeps it, and the panel asks again when that ends. Another floating panel keeps it and the waiting panel closes. If the app is inactive again, the panel waits for the next return.
+- A panel of ours that floats and can be key sets `isFloatingPanel`, not only `level = .floating`: the rule reads that flag.
+
+## Text still being composed
+
+Dictation and input methods leave the last phrase as marked text, which is in the field and not yet in its binding.
+
+- `ComposedText.commit()` before a submit turns it into text, and our `NSTextView` wrappers write their binding at once.
+- It does not reach a SwiftUI `TextEditor` from inside a button's or shortcut's action: SwiftUI writes nothing to the binding and puts the old text back, and a `didChangeText()` or a posted `NSText.didChangeNotification` does not help. `ComposedText.commit(then:)` runs the commit on the next main-loop turn, which works; the **Notes** tab's **Generate** uses it. The other plain `TextEditor`s are not converted, so a button pressed mid-phrase there still loses the phrase.
+- An editor that serves more than one draft passes the draft's key (`BoundTextSync.replaces(_:with:draft:)`), so a phrase never moves to another draft with the same text.
+
 ## Web editors
 
 The code editor (workbench **Files** pane) and the automation recipe editor are Monaco in a `WKWebView`. `CodeEditorWeb/dictation.js` posts `{type: "editable", on: Bool}` on each change of whether an editable text input has the focus; the message carries no text. `DictationWebView` keeps the flag (cleared on reload, a dead web process and dismantle), and the mic stands in a native 30 pt `DictationStrip` under the editor, so it never covers the page. A read-only editor has no strip. Each open file counts as another field. Pages of the built-in browser and HTML previews get neither script nor strip.
@@ -31,7 +48,7 @@ The code editor (workbench **Files** pane) and the automation recipe editor are 
 `Views/QuickCapture/QuickCaptureView.swift` (`QuickCaptureViewModel`, owned by the app) is the **New Voice Idea** window, opened from the menu bar item or ⌃⌥D.
 
 - The hotkey is one binding of `GlobalHotKeyCenter` (Carbon `RegisterEventHotKey`), which needs no Accessibility permission. A taken combination is logged and left unregistered.
-- Its editor is an `NSTextView` wrapper (`QuickCaptureEditor`): a SwiftUI `TextEditor` drops text still being composed.
+- Its editor is an `NSTextView` wrapper (`QuickCaptureEditor`): a SwiftUI `TextEditor` drops a phrase still being composed (see below).
 - Dictation starts by itself once per opening, only when the preference is 1.
 - **Save** takes the text as it is at the press; words macOS has not typed yet are lost. The first non-empty line, cut to 80 characters, is the title and the whole text the body (`status='active'`, `source='owner'`, no AI pass). It goes through the tower interface, so it may be queued for the always-on hub.
 - Esc closes only a window with no text; **Discard** always drops it.

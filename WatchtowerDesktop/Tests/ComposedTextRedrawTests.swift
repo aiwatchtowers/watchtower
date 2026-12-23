@@ -1,6 +1,8 @@
 import AppKit
+import ChatUI
 import GRDB
 import SwiftUI
+import WatchtowerChatText
 @testable import WatchtowerCore
 @testable import WatchtowerDesktop
 import WatchtowerTestSupport
@@ -95,6 +97,26 @@ final class ComposedTextRedrawTests: XCTestCase {
         await fulfillment(of: [created], timeout: 10)
         let titles = try await manager.dbPool.read { try String.fetchAll($0, sql: "SELECT text FROM targets") }
         XCTAssertEqual(titles, ["Note milk"])
+    }
+
+    /// The phrase replaces the answer with a blank: the card was complete only
+    /// until the phrase was in it.
+    func testAPhraseThatEmptiesAnAnswerIsNotSent() throws {
+        let card = ChatQuestionCard(questions: [ChatQuestion(id: "q", question: "Which?", options: [ChatQuestionOption(label: "A")])])
+        var sent: [String] = []
+        let (window, draw) = host(Box()) { _ in
+            AnyView(QuestionPartView(card: card, answerText: nil) { sent.append($0) }
+                .environment(\.chatUIStyle, DesignKitChatStyle()))
+        }
+        defer { window.close() }
+        let view = try composing("Neither", in: window)
+        view.unmarkText()
+        draw()
+        view.setMarkedText(" ", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: 0, length: 7))
+        try press("Send answers", in: window)
+        XCTAssertEqual(view.string, " ")
+        XCTAssertFalse(view.hasMarkedText())
+        XCTAssertEqual(sent, [])
     }
 
     /// Presses a button by its label through accessibility: SwiftUI builds

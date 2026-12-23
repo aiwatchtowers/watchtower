@@ -132,6 +132,8 @@ public struct QuestionPartView: View {
         #if os(macOS)
         ComposedText.commit()
         #endif
+        // The phrase can also empty an answer.
+        guard Self.isComplete(card, picks: picks) else { return }
         onAnswer?(ChatQuestionAnswer.format(card, answers: picks))
     }
 

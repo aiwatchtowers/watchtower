@@ -40,7 +40,7 @@
       "paragraphs": [
         "Watchtower does not ship an AI of its own. It uses the one you already pay for: <b>Claude</b> through Claude Code, or <b>Codex</b> through the Codex CLI, under your own account. Set a preferred one and a reserve, and a chat moves to the reserve when the first hits its limit.",
         "Only the text a task needs is sent: the thread to summarise, the question you asked. Nothing runs in the background until you allow it once, and your company can pin which providers are allowed.",
-        "Want nothing to leave the Mac? Point it at a <b>local model</b> through Ollama, LM Studio or vLLM. Meeting audio never leaves anyway: it is recognised <b>on the Mac</b> with WhisperKit, Parakeet or Apple Speech."
+        "Want nothing to leave the Mac? Point it at a <b>local model</b> through Ollama, LM Studio or vLLM. Meeting audio never leaves anyway: it is recognised <b>on the Mac</b> with WhisperKit, Parakeet or Apple Speech. Voice typing is macOS's own dictation and follows Apple's settings."
       ],
       "availability": [
         {
@@ -56,7 +56,7 @@
           "status": "available"
         },
         {
-          "name": "Voice on device",
+          "name": "Meeting speech on device",
           "status": "available"
         }
       ],
@@ -205,7 +205,7 @@
       ]
     },
     "voice": {
-      "title": "Voice · on device",
+      "title": "Meetings · speech on device",
       "color": "#5be08a",
       "facts": [
         "WhisperKit Large v3 Turbo, live",
