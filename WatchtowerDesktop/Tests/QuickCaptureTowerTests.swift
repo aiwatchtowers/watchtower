@@ -166,6 +166,95 @@ final class QuickCaptureTowerTests: XCTestCase {
         XCTAssertNil(vm.savedIdeaID, "the answer belongs to the closed window")
     }
 
+    // MARK: - A save that fails after its window closed
+
+    func testAFailureAfterCloseShowsInTheNextOpening() async throws {
+        var starts = 0
+        let vm = QuickCaptureViewModel(preference: { 1 }, startDictation: { starts += 1; return true })
+        vm.opened()
+        vm.text = "first thought"
+        let tower = FakeScreenTower()
+        tower.next(.ideasCreate, .failed(TowerText.daemonDown))
+        tower.next(.ideasCreate, .ok(#"{"id":4}"#))
+
+        let draft = try XCTUnwrap(vm.startSaving())
+        vm.closed()
+        await vm.send(draft, through: tower)
+        XCTAssertEqual(vm.text, "", "the window is closed")
+        XCTAssertNil(vm.error)
+        vm.opened()
+        vm.editorIsTarget()
+
+        XCTAssertEqual(vm.text, "first thought")
+        XCTAssertEqual(vm.error?.hasPrefix("Failed to save idea: "), true)
+        XCTAssertEqual(starts, 0, "dictation does not start over a text to look at")
+
+        await save(vm, tower)
+        XCTAssertEqual(vm.savedIdeaID, 4)
+        let ids = tower.calls(.ideasCreate).map { $0.params["request_id"] as? String }
+        XCTAssertEqual(ids.count, 2)
+        XCTAssertEqual(Set(ids.compactMap(\.self)).count, 1, "a first send that landed is not saved twice")
+        vm.closed()
+        vm.opened()
+        XCTAssertEqual(vm.text, "", "shown once")
+        XCTAssertNil(vm.error)
+    }
+
+    func testAFailureAfterReopeningKeepsBothTexts() async throws {
+        let vm = makeModel(text: "first thought")
+        let draft = try XCTUnwrap(vm.startSaving())
+        vm.closed()
+        vm.opened()
+        vm.text = "second thought"
+
+        await vm.send(draft, through: nil)
+
+        XCTAssertEqual(vm.text, "first thought\n\nsecond thought")
+        XCTAssertEqual(vm.state, .editing)
+        XCTAssertNotNil(vm.error)
+    }
+
+    func testAFailureAfterReopeningFillsAnEmptyEditor() async throws {
+        let vm = makeModel(text: "first thought")
+        let draft = try XCTUnwrap(vm.startSaving())
+        vm.closed()
+        vm.opened()
+
+        await vm.send(draft, through: nil)
+
+        XCTAssertEqual(vm.text, "first thought")
+        XCTAssertNotNil(vm.error)
+    }
+
+    /// The next opening is saving its own text: the failed one waits for it.
+    func testAFailureDuringTheNextSaveWaitsForItsEnd() async throws {
+        for secondFails in [false, true] {
+            let vm = makeModel(text: "first thought")
+            let first = try XCTUnwrap(vm.startSaving())
+            vm.closed()
+            vm.opened()
+            vm.text = "second thought"
+            let second = try XCTUnwrap(vm.startSaving())
+
+            await vm.send(first, through: nil)
+            XCTAssertEqual(vm.state, .saving)
+            XCTAssertEqual(vm.text, "second thought")
+            let tower = FakeScreenTower()
+            tower.next(.ideasCreate, secondFails ? .failed(TowerText.daemonDown) : .ok(#"{"id":4}"#))
+            await vm.send(second, through: tower)
+
+            if secondFails {
+                XCTAssertEqual(vm.text, "first thought\n\nsecond thought")
+            } else {
+                XCTAssertEqual(vm.savedIdeaID, 4)
+                vm.closed()
+                vm.opened()
+                XCTAssertEqual(vm.text, "first thought")
+            }
+            XCTAssertNotNil(vm.error)
+        }
+    }
+
     // MARK: - Helpers
 
     private func makeModel(text: String) -> QuickCaptureViewModel {

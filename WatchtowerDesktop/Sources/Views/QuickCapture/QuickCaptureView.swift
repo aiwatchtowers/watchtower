@@ -28,13 +28,16 @@ final class QuickCaptureViewModel {
     /// A new value gives the editor the keyboard: at each opening, and after
     /// a Save that did not end in an idea.
     private(set) var focusRequest = 0
+    /// Tells a save that outlived its window from the opening on screen.
+    private(set) var opening = 0
 
     @ObservationIgnored private let preference: () -> Int?
     @ObservationIgnored private let startDictation: () -> Bool
     /// This opening has not tried to start dictation yet.
     @ObservationIgnored private var startPending = false
-    /// Tells a save that outlived its window from the opening on screen.
-    @ObservationIgnored private var opening = 0
+    @ObservationIgnored private var isOpen = false
+    /// Saves that failed after their window closed, oldest first, not shown yet.
+    @ObservationIgnored private var unshown: [(essence: String, error: String)] = []
 
     init(preference: @escaping () -> Int?, startDictation: @escaping () -> Bool) {
         self.preference = preference
@@ -43,16 +46,20 @@ final class QuickCaptureViewModel {
 
     func opened() {
         reset()
+        isOpen = true
         startPending = true
         focusRequest += 1
+        showFailedSaves()
     }
 
     func closed() {
         reset()
+        isOpen = false
         startPending = false
     }
 
-    /// The window scene is reused, so nothing of the last opening may stay.
+    /// The window scene is reused, so nothing of the last opening may stay
+    /// but the text of a save that failed after it.
     private func reset() {
         opening += 1
         text = ""
@@ -101,16 +108,34 @@ final class QuickCaptureViewModel {
             savedIdeaID = (created.pendingAction ?? 0) > 0 ? 0 : Int(created.id)
             state = .saved
         } catch {
-            guard draft.opening == opening else { return }
-            // What Save tried to send, without a phrase macOS typed again since.
-            text = draft.essence
-            fail("Failed to save idea: \(error.localizedDescription)")
+            let message = "Failed to save idea: \(error.localizedDescription)"
+            if draft.opening == opening {
+                // What Save tried to send, without a phrase macOS typed again since.
+                text = draft.essence
+                fail(message)
+            } else {
+                unshown.append((draft.essence, message))
+            }
+            showFailedSaves()
         }
     }
 
+    /// Puts texts whose save failed after their window closed above what the
+    /// editor holds. A closed window, a pending save or a saved idea on screen
+    /// makes them wait: the next opening shows them.
+    private func showFailedSaves() {
+        guard isOpen, state == .editing, let last = unshown.last else { return }
+        let typed = Self.title(of: text) == nil ? [] : [text]
+        text = (unshown.map(\.essence) + typed).joined(separator: "\n\n")
+        unshown = []
+        fail(last.error)
+    }
+
+    /// The user has an error to read, so dictation no longer starts by itself.
     private func fail(_ error: String) {
         self.error = error
         state = .editing
+        startPending = false
         focusRequest += 1
     }
 
@@ -205,7 +230,9 @@ struct QuickCaptureContent: View {
         .onAppear { viewModel.opened() }
         .onDisappear { viewModel.closed() }
         .onChange(of: mic.target.map { ObjectIdentifier($0.view) }) { startIfTarget() }
-        // An opening whose editor already is the target.
+        // An opening whose editor already is the target: the scene kept the
+        // view and its focus, so the line above sees no change. No test covers
+        // this line; in a test window a new opening always changes the target.
         .onChange(of: viewModel.focusRequest) { startIfTarget() }
         // Confirmation is a courtesy, not a decision point: the window closes
         // itself a beat after a save. A window closed before that cancels it.
@@ -218,7 +245,8 @@ struct QuickCaptureContent: View {
     private var editor: some View {
         VStack(alignment: .leading, spacing: Spacing.medium) {
             QuickCaptureEditor(
-                text: $viewModel.text, label: Self.placeholder, focusRequest: viewModel.focusRequest, onEscape: escape
+                text: $viewModel.text, label: Self.placeholder, opening: viewModel.opening,
+                focusRequest: viewModel.focusRequest, onEscape: escape
             )
                 .disabled(viewModel.state == .saving)
                 .overlay(alignment: .topLeading) {
@@ -268,13 +296,16 @@ struct QuickCaptureContent: View {
         if viewModel.closesOnEscape { close() }
     }
 
-    /// The press takes the text and ends dictation at once. Composed text
-    /// becomes ordinary text first: losing the keyboard does not do that.
+    /// The press takes the text and ends dictation at once, also with nothing
+    /// to save: the failure then gives the focus back a turn later. Composed
+    /// text becomes ordinary text first: losing the keyboard does not do that.
     private func save() {
-        guard let draft = viewModel.startSaving() else { return }
+        guard viewModel.state == .editing else { return }
+        let draft = viewModel.startSaving()
         let window = anchor.view?.window
-        (window?.firstResponder as? QuickCaptureTextView)?.commitComposition()
+        (window?.firstResponder as? QuickCaptureTextView)?.endComposition()
         window?.makeFirstResponder(nil)
+        guard let draft else { return }
         let tower = tower()
         Task { await viewModel.send(draft, through: tower) }
     }

@@ -10,6 +10,8 @@ struct QuickCaptureEditor: NSViewRepresentable {
 
     @Binding var text: String
     let label: String
+    /// A new value is a new opening of the window: ⌘Z must not reach the last one.
+    let opening: Int
     /// Each new value puts the keyboard in the field, the first one too.
     let focusRequest: Int
     let onEscape: () -> Void
@@ -47,11 +49,12 @@ struct QuickCaptureEditor: NSViewRepresentable {
         coordinator.parent = self
         guard let view = scroll.documentView as? QuickCaptureTextView else { return }
         view.isEditable = context.environment.isEnabled
-        if view.string != text {
+        if coordinator.opening != opening || view.string != text {
             // Never the user's own edit: `text` holds even composed text. A new
             // opening or a failed save set it, and that wins; ⌘Z must not bring
             // the replaced text back.
-            view.dropComposition()
+            coordinator.opening = opening
+            view.endComposition()
             view.string = text
             view.breakUndoCoalescing()
             coordinator.undoManager.removeAllActions()
@@ -68,6 +71,7 @@ struct QuickCaptureEditor: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: QuickCaptureEditor
+        var opening: Int?
         var focusRequest: Int?
         /// The field's own, so replaced text can take its undo steps with it.
         let undoManager = UndoManager()
@@ -92,22 +96,16 @@ struct QuickCaptureEditor: NSViewRepresentable {
 }
 
 final class QuickCaptureTextView: NSTextView {
-    /// AppKit posts no change while text is composed.
+    /// AppKit posts no change while text is composed. The delegate and the
+    /// mic's controller both listen: a phrase still composed when the field
+    /// loses the keyboard is Learn's only sign that dictation was used.
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
-        delegate?.textDidChange?(Notification(name: NSText.didChangeNotification, object: self))
+        NotificationCenter.default.post(name: NSText.didChangeNotification, object: self)
     }
 
-    /// Makes composed text ordinary text. Run it while the field has the
-    /// keyboard: the change is posted, and Learn counts it as dictated.
-    func commitComposition() {
-        guard hasMarkedText() else { return }
-        dropComposition()
-        didChangeText()
-    }
-
-    /// Ends the composition on both sides: macOS forgets it, the text stays.
-    func dropComposition() {
+    /// Ends the composition on both sides: macOS forgets it, the text stays as ordinary text.
+    func endComposition() {
         guard hasMarkedText() else { return }
         inputContext?.discardMarkedText()
         unmarkText()

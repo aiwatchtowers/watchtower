@@ -185,9 +185,11 @@ it. So the app asks `responds(to:)` first (F1).
   and a click on the mic goes by S2, so macOS offers to turn dictation on. Missing is treated as off here because a Mac
   where dictation was never set up may have no value (not checked: the probe saw 0 only after a manual switch-off).
   The cost: if a macOS version drops or renames the preference, Quick Capture needs one click on the mic to start.
-- Save first resigns the first responder, which ends dictation and commits text still being composed, and reads the text
-  on the next main-loop turn. What the window shows at Save is what is saved. Words macOS has not typed yet are lost;
-  the window does not wait for them, because the app cannot know that any are coming.
+- Save takes the text in the press, text still being composed included, and then resigns the first responder, which ends
+  dictation. What the window shows at Save is what is saved. Words macOS has not typed yet are lost; the window does not
+  wait for them, because the app cannot know that any are coming. When a save fails after its window was closed, the
+  next opening shows its text and the error and does not start dictation by itself; in a window that is open again, that
+  text goes above what is already there.
   Title: the first non-empty line, cut to 80 characters. Body: the whole text.
 - The write stays `ideas.create` with today's request key, so a repeated Save after a lost answer makes one idea.
 

@@ -394,6 +394,86 @@ final class QuickCaptureViewModelTests: XCTestCase {
         XCTAssertTrue(defaults.bool(forKey: LearnInputs.dictationUsedKey))
     }
 
+    /// Save ends dictation even with nothing to save; a phrase that lands then stays.
+    func testAnEmptySaveEndsDictationAndKeepsALatePhrase() async throws {
+        preference = 1
+        let window = makeWindow()
+        await settleTurns(window)
+        let editor = try editor(in: window)
+        becomeKey(window)
+        await settleTurns(window)
+        XCTAssertEqual(starts, 1)
+        try pressSave(in: window)
+        XCTAssertFalse(window.firstResponder === editor, "the lost focus ends dictation")
+        editor.insertText("Buy milk", replacementRange: Self.noRange)
+        await settleTurns(window)
+        XCTAssertEqual(editor.string, "Buy milk")
+        XCTAssertEqual(models[0].text, "Buy milk")
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertEqual(starts, 1)
+    }
+
+    /// The start was refused, so it was still due when Save was pressed.
+    func testAnEmptySaveStartsNoDictation() async throws {
+        preference = 1
+        accepts = false
+        let window = makeWindow()
+        becomeKey(window)
+        await settleTurns(window)
+        accepts = true
+        try pressSave(in: window)
+        await settleTurns(window)
+        XCTAssertTrue(window.firstResponder === (try editor(in: window)))
+        XCTAssertEqual(starts, 0)
+    }
+
+    /// Both texts are empty, so only the opening tells them apart.
+    func testUndoDoesNotReachThePreviousOpening() async throws {
+        let window = makeWindow()
+        await settleTurns(window)
+        let first = try editor(in: window)
+        first.insertText("Buy milk", replacementRange: Self.noRange)
+        await settleTurns(window)
+        first.insertText("", replacementRange: NSRange(location: 0, length: 8))
+        await settleTurns(window)
+        XCTAssertEqual(first.undoManager?.canUndo, true)
+        window.contentView = closeWindow(window)
+        await settleTurns(window)
+        let reopened = try editor(in: window)
+        XCTAssertEqual(reopened.string, "")
+        XCTAssertEqual(reopened.undoManager?.canUndo, false)
+    }
+
+    func testAFailedSaveOfAClosedWindowIsInTheReopenedEditor() async throws {
+        let window = makeWindow(tower: nil)
+        await settleTurns(window)
+        try editor(in: window).insertText("Buy milk", replacementRange: Self.noRange)
+        try pressSave(in: window)
+        let content = closeWindow(window)
+        await settleTurns(window)
+        window.contentView = content
+        await settleTurns(window)
+        let reopened = try editor(in: window)
+        XCTAssertEqual(reopened.string, "Buy milk")
+        XCTAssertNotNil(models[0].error)
+        XCTAssertTrue(window.firstResponder === reopened)
+        XCTAssertTrue(reopened.isEditable)
+    }
+
+    /// Learn's step: the window loses the keyboard while the only phrase is still composed.
+    func testAPhraseStillComposedWhenTheWindowLosesTheKeyboardCountsAsUsed() async throws {
+        preference = 1
+        let window = makeWindow()
+        becomeKey(window)
+        await settleTurns(window)
+        XCTAssertEqual(starts, 1)
+        XCTAssertFalse(defaults.bool(forKey: LearnInputs.dictationUsedKey))
+        compose("Buy milk", in: try editor(in: window))
+        resignKey(window)
+        await settleTurns(window)
+        XCTAssertTrue(defaults.bool(forKey: LearnInputs.dictationUsedKey))
+    }
+
     func testAClosedWindowIsReleased() {
         weak var closed: NSWindow?
         autoreleasepool {
