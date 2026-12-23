@@ -1622,7 +1622,7 @@ func (t *Twin) fixStartReady(ctx context.Context, j *job, p mergePlace, reason s
 }
 
 // startFixSession starts a fix session on the item's target for reason, in
-// the item's place (fixPlace). A session that is to make the merge is started
+// the item's place, of the item's agent (fixAgent). A session that is to make the merge is started
 // only while the merge is still Watchman's (mergeStillOurs).
 func (t *Twin) startFixSession(ctx context.Context, j *job, p mergePlace, reason string) (bool, error) {
 	r := StartReq{WorkbenchID: j.it.WorkbenchID, TargetID: j.it.TargetID, ItemID: j.it.ID,
@@ -1630,29 +1630,30 @@ func (t *Twin) startFixSession(ctx context.Context, j *job, p mergePlace, reason
 	if isMergeRequest(reason) {
 		r.Wanted = j.mergeStillOurs
 	}
+	// The agent comes first: canStart asks whether it may be started at all.
+	if err := t.fixAgent(j.it, &r); err != nil {
+		return false, err
+	}
 	// A start the start path would refuse anyway makes no worktree.
 	if ok, err := t.canStart(ctx, r); err != nil || !ok {
 		return false, err
 	}
-	if err := t.fixPlace(ctx, j.it, p, &r); err != nil {
+	// On the item's branch itself: in the checkout that has it checked out,
+	// else in a worktree made for it; a failure is errPlaceDeferred.
+	dir, err := t.branchCheckout(ctx, p.dir, p.branch)
+	if err != nil {
 		return false, err
 	}
+	r.Dir = dir
 	started, _, err := t.startForTarget(ctx, r)
 	return started, noStaleErr(err)
 }
 
-// fixPlace places a fix session on the item's branch itself: in the
-// checkout that has it checked out, else in a worktree made for it
-// (branchCheckout; a failure is errPlaceDeferred), for the workbench folder
-// and of the agent kind of the item's session; with no session row (none,
-// or deleted), for the target's folder — an umbrella's final item (ref
-// target) for the folder it was queued for, as its place.
-func (t *Twin) fixPlace(ctx context.Context, it db.WatchmanItem, p mergePlace, r *StartReq) error {
-	dir, err := t.branchCheckout(ctx, p.dir, p.branch)
-	if err != nil {
-		return err
-	}
-	r.Dir = dir
+// fixAgent sets whose fix session r starts: of the agent kind and for the
+// workbench folder of the item's session; with no session row (none, or
+// deleted), of the default agent for the target's folder — an umbrella's
+// final item (ref target) for the folder it was queued for, as its place.
+func (t *Twin) fixAgent(it db.WatchmanItem, r *StartReq) error {
 	if it.SessionID != 0 {
 		s, err := t.d.DB.GetTerminalSession(it.SessionID)
 		switch {
