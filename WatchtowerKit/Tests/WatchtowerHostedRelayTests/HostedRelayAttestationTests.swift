@@ -186,16 +186,22 @@ final class HostedRelayAttestationTests: XCTestCase {
         XCTAssertEqual(sent.last, Data(base64Encoded: try XCTUnwrap(stored)))
     }
 
+    /// A phone's identity with an account id an earlier process stored.
+    private func storedIdentity() throws -> (identity: KeychainRelayIdentity, origin: RelayOrigin, id: UUID) {
+        let identity = KeychainRelayIdentity(backend: InMemoryKeychainBackend(), group: nil)
+        let origin = try RelayOrigin(RelayClientHarness.originString)
+        return (identity, origin, try identity.keepAccountID(UUID(), origin: origin))
+    }
+
     /// #3529: a relaunch with a stored account id registers nothing, so the working App Attest key stays.
     func testAStoredAccountIDRegistersNothingAndKeepsTheKey() async throws {
-        let id = UUID().uuidString.lowercased()
-        let stored: @Sendable () throws -> String? = { id }
-        let harness = try RelayClientHarness(storedAccountID: stored)
+        let stored = try storedIdentity()
+        let harness = try RelayClientHarness(storedAccountID: stored.identity.storedAccountID(origin: stored.origin))
         let key = await harness.keys.keyID()
 
         let first = try await harness.client.registerIfNeeded()
 
-        XCTAssertEqual(first.accountID, id)
+        XCTAssertEqual(first.accountID, stored.id.uuidString.lowercased())
         XCTAssertFalse(first.contacted)
         XCTAssertEqual(harness.http.ops, [])
         XCTAssertEqual(harness.fake.calls, [])
@@ -203,9 +209,9 @@ final class HostedRelayAttestationTests: XCTestCase {
         XCTAssertEqual(kept, key)
     }
 
-    /// A stored id that cannot be read (a locked Keychain) is not "none": no register goes out.
-    func testAnUnreadableStoredAccountIDRegistersNothing() async throws {
-        let locked: @Sendable () throws -> String? = { throw KeyStoreError.locked }
+    /// A stored id that cannot be read or removed (a locked Keychain) is not "none": no register goes out.
+    func testALockedStoredAccountIDRegistersNothing() async throws {
+        let locked = RelayStoredAccountID(read: { throw KeyStoreError.locked }, forget: { throw KeyStoreError.locked })
         let harness = try RelayClientHarness(storedAccountID: locked)
         do {
             _ = try await harness.client.registerIfNeeded()
@@ -214,30 +220,80 @@ final class HostedRelayAttestationTests: XCTestCase {
             XCTAssertEqual(error as? KeyStoreError, .locked)
         }
         XCTAssertEqual(harness.http.ops, [])
+
+        harness.http.script("challenge", [.error(.unauthenticated)])
+        await assertRelayError(.server(code: .unauthenticated, retryAfter: nil)) { try await harness.client.login() }
+        XCTAssertEqual(harness.http.ops, ["challenge"])
         XCTAssertEqual(harness.fake.calls, [])
     }
 
-    /// The relay lost a phone whose account id is stored: the login registers once and goes on. A second refusal is final.
-    func testAnUnknownPhoneWithAStoredIDRegistersOnce() async throws {
-        let id = UUID().uuidString.lowercased()
-        let stored: @Sendable () throws -> String? = { id }
-        let healed = try RelayClientHarness(storedAccountID: stored)
-        healed.http.script("challenge", [.error(.unauthenticated)])
-        try await healed.client.login()
-        XCTAssertEqual(healed.http.ops, ["challenge", "challenge", "register", "challenge", "login"])
+    /// The relay lost a phone whose account id is stored: the login registers it and goes on, and the new account id
+    /// replaces the old one, so a purchase is made for the account the relay knows.
+    func testAnUnknownPhoneRegistersAndTakesTheNewAccountID() async throws {
+        let stored = try storedIdentity()
+        let harness = try RelayClientHarness(storedAccountID: stored.identity.storedAccountID(origin: stored.origin))
+        let account = HostedRelayAccount(session: HostedRelaySession(client: harness.client), identity: stored.identity)
+        _ = try await harness.client.registerIfNeeded()
+        harness.http.script("challenge", [.error(.unauthenticated)])
+        let fresh = UUID()
+        var registered = Relay_V1_Response()
+        registered.registered.deviceID = harness.client.deviceID
+        registered.registered.accountID = fresh.uuidString.lowercased()
+        harness.http.script("register", [.ok(registered)])
 
-        let refused = try RelayClientHarness(storedAccountID: stored)
-        refused.http.script("login", [.error(.unauthenticated), .error(.unauthenticated)])
-        await assertRelayError(.server(code: .unauthenticated, retryAfter: nil)) { try await refused.client.login() }
-        XCTAssertEqual(refused.http.requests("register").count, 1)
+        try await harness.client.login()
+
+        XCTAssertEqual(harness.http.ops, ["challenge", "challenge", "register", "challenge", "login"])
+        let now = try await account.accountID()
+        XCTAssertEqual(now, fresh)
+        XCTAssertEqual(try stored.identity.accountID(origin: stored.origin), now)
+        XCTAssertEqual(harness.http.requests("register").count, 1)
     }
 
-    /// While a deletion blocks registering, the stored id opens no transport and an unknown phone stays unknown: the
-    /// deletion reads that answer.
+    /// The register of an unknown phone fails half-way: the old id is gone, so the next use registers again, in this
+    /// process or the next.
+    func testAFailedRegisterOfAnUnknownPhoneIsTriedAgain() async throws {
+        let stored = try storedIdentity()
+        let harness = try RelayClientHarness(storedAccountID: stored.identity.storedAccountID(origin: stored.origin))
+        harness.http.script("challenge", [.error(.unauthenticated)])
+        harness.http.script("register", [.failure(HostedRelayError.unreachable)])
+
+        await assertRelayError(.unreachable) { try await harness.client.login() }
+        XCTAssertNil(try stored.identity.accountID(origin: stored.origin))
+
+        let again = try await harness.client.registerIfNeeded()
+        XCTAssertTrue(again.contacted)
+        XCTAssertNotEqual(UUID(uuidString: again.accountID), stored.id)
+        try await harness.client.login()
+    }
+
+    /// A relay that refuses the login right after the register is not asked in a loop.
+    func testALoginRefusedAfterTheRegisterIsFinal() async throws {
+        let stored = try storedIdentity()
+        let harness = try RelayClientHarness(storedAccountID: stored.identity.storedAccountID(origin: stored.origin))
+        var nonce = Relay_V1_Response()
+        nonce.challenge.nonce = Data(repeating: 1, count: 32)
+        harness.http.script("challenge", [.error(.unauthenticated), .ok(nonce), .error(.unauthenticated)])
+        await assertRelayError(.server(code: .unauthenticated, retryAfter: nil)) { try await harness.client.login() }
+        XCTAssertEqual(harness.http.ops, ["challenge", "challenge", "register", "challenge"])
+    }
+
+    /// The login's own refusal (a nonce that expired while the app was suspended) is no unknown phone: the id and the key stay.
+    func testARefusedNonceRegistersNothing() async throws {
+        let stored = try storedIdentity()
+        let harness = try RelayClientHarness(storedAccountID: stored.identity.storedAccountID(origin: stored.origin))
+        harness.http.script("login", [.error(.unauthenticated)])
+        await assertRelayError(.server(code: .unauthenticated, retryAfter: nil)) { try await harness.client.login() }
+        XCTAssertEqual(harness.http.ops, ["challenge", "login"])
+        XCTAssertEqual(try stored.identity.accountID(origin: stored.origin), stored.id)
+    }
+
+    /// While a deletion blocks registering, the stored id opens no transport and an unknown phone stays unknown, its id
+    /// kept: the deletion reads that answer.
     func testABlockedPhoneWithAStoredIDNeverRegisters() async throws {
-        let id = UUID().uuidString.lowercased()
-        let stored: @Sendable () throws -> String? = { id }
-        let harness = try RelayClientHarness(registrationBlocked: { true }, storedAccountID: stored)
+        let stored = try storedIdentity()
+        let harness = try RelayClientHarness(
+            registrationBlocked: { true }, storedAccountID: stored.identity.storedAccountID(origin: stored.origin))
         do {
             _ = try await harness.client.registerIfNeeded()
             XCTFail("expected a refusal")
@@ -247,6 +303,17 @@ final class HostedRelayAttestationTests: XCTestCase {
         harness.http.script("challenge", [.error(.unauthenticated)])
         await assertRelayError(.server(code: .unauthenticated, retryAfter: nil)) { try await harness.client.login() }
         XCTAssertEqual(harness.http.ops, ["challenge"])
+        XCTAssertEqual(try stored.identity.accountID(origin: stored.origin), stored.id)
+    }
+
+    /// Another relay's id is not this relay's to remove, and a retired identity removes nothing.
+    func testForgettingAnAccountIDKeepsWhatIsNotItsOwn() throws {
+        let stored = try storedIdentity()
+        try stored.identity.forgetAccountID(origin: RelayOrigin("https://other.example.com"))
+        XCTAssertEqual(try stored.identity.accountID(origin: stored.origin), stored.id)
+        stored.identity.retire()
+        XCTAssertThrowsError(try stored.identity.forgetAccountID(origin: stored.origin))
+        XCTAssertEqual(try stored.identity.accountID(origin: stored.origin), stored.id)
     }
 
     func testAttestationFailedOnRegisterShowsUpdate() async throws {
