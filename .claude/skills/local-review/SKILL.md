@@ -88,7 +88,7 @@ A single review pass is not a guarantee. After applying accepted fixes, reviewer
 ```
 round = 1
 loop:
-    run Step 1 (CI gate; -race test run every round, swift test only if Desktop changed)
+    run Step 1 (CI gate; -race test run in every round that changed Go code, swift test only if Desktop changed)
     run Step 2 (reviewers) — same lens as the first pass for the BASE_BRANCH
     run Step 3 (dedup + triage)
     if accepted findings == 0:

@@ -85,7 +85,7 @@ status=0
 run_lint checkout-b 7 || status=$?
 [ "$status" -eq 7 ] || note_fail "lint failure lost exit status $status"
 for checkout in checkout-a checkout-b; do
-    [ "$(cat "$fixture/$checkout/cache")" = "$fixture/$checkout/.lint-cache" ] ||
+    [ "$(cat "$fixture/$checkout/cache")" = "$fixture/$checkout/.build/go-lint" ] ||
         note_fail "lint in $checkout used the cache $(cat "$fixture/$checkout/cache")"
     expected_args=$(printf '%s\n' run --new-from-rev origin/main ./...)
     [ "$(cat "$fixture/$checkout/args")" = "$expected_args" ] || note_fail "lint changed the linter arguments"
@@ -95,10 +95,10 @@ LINT_TEST_SIGNAL=TERM run_lint checkout-b 0 || status=$?
 [ "$status" -eq 143 ] || note_fail "lint interruption returned $status"
 # Two runs each: the second, after a failure too, found the first one's cache.
 for checkout in checkout-a checkout-b; do
-    [ "$(grep -c run "$fixture/$checkout/.lint-cache/archive")" -eq 2 ] || note_fail "$checkout did not keep its lint cache"
+    [ "$(grep -c run "$fixture/$checkout/.build/go-lint/archive")" -eq 2 ] || note_fail "$checkout did not keep its lint cache"
 done
 [ -f "$fixture/shared/keep" ] && [ ! -e "$fixture/shared/archive" ] || note_fail "lint touched the shared cache"
-git -C "$ROOT" check-ignore -q .lint-cache/x || note_fail ".lint-cache is not ignored by git"
+git -C "$ROOT" check-ignore -q .build/go-lint/x || note_fail ".build/go-lint is not ignored by git"
 
 for w in "$ROOT"/.github/workflows/*.yml; do
     grep -Eq '^  GOFLAGS: -trimpath$' "$w" || note_fail "$(basename "$w"): no top-level GOFLAGS: -trimpath"

@@ -254,7 +254,7 @@ mobile-gen:
 	cd WatchtowerMobile && xcodegen generate
 
 mobile-build: mobile-dd-check
-	xcodebuild build -project $(MOBILE_PROJ) -scheme WatchtowerMobile \
+	$(LOW_PRIO) xcodebuild build -project $(MOBILE_PROJ) -scheme WatchtowerMobile \
 		-destination '$(MOBILE_DEST)' CODE_SIGNING_ALLOWED=NO $(MOBILE_XCB)
 
 # The test host shares one on-disk replica with the simulator's installed app
@@ -268,7 +268,7 @@ MOBILE_TEST_LIMIT := 120
 mobile-test: mobile-dd-check
 	xcrun simctl boot "$(SIM)" 2>/dev/null || true
 	xcrun simctl uninstall "$(SIM)" $(MOBILE_BUNDLE_ID) 2>/dev/null || true
-	xcodebuild test -project $(MOBILE_PROJ) -scheme WatchtowerMobile \
+	$(LOW_PRIO) xcodebuild test -project $(MOBILE_PROJ) -scheme WatchtowerMobile \
 		-destination '$(MOBILE_DEST)' CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- \
 		CODE_SIGN_ENTITLEMENTS="$(CURDIR)/WatchtowerMobile/StoreKitTesting.entitlements" \
 		-test-timeouts-enabled YES -default-test-execution-time-allowance $(MOBILE_TEST_LIMIT) \
@@ -307,7 +307,7 @@ mobile-shots: mobile-dd-check
 	xcrun simctl boot "$(SIM)" 2>/dev/null || true
 	xcrun simctl uninstall "$(SIM)" $(MOBILE_BUNDLE_ID) 2>/dev/null || true
 	mkdir -p "$(SHOTS_DIR)"
-	TEST_RUNNER_WATCHTOWER_SHOTS_ONLY="$(SHOTS_ONLY)" TEST_RUNNER_WATCHTOWER_SHOTS_DIR="$(abspath $(SHOTS_DIR))" xcodebuild test -project $(MOBILE_PROJ) \
+	TEST_RUNNER_WATCHTOWER_SHOTS_ONLY="$(SHOTS_ONLY)" TEST_RUNNER_WATCHTOWER_SHOTS_DIR="$(abspath $(SHOTS_DIR))" $(LOW_PRIO) xcodebuild test -project $(MOBILE_PROJ) \
 		-scheme WatchtowerMobile -destination '$(MOBILE_DEST)' CODE_SIGNING_ALLOWED=NO $(MOBILE_XCB) \
 		-only-testing:WatchtowerMobileTests/ScreenshotTourTests$(if $(filter relay-phase5,$(SHOTS_ONLY)),/testTheRelayPhase5Shots,$(if $(filter chat,$(SHOTS_ONLY)),/testTheChatShots,$(if $(filter inbox,$(SHOTS_ONLY)),/testTheInboxShots,$(if $(filter inbox-approval,$(SHOTS_ONLY)),/testTheInboxApprovalMockShots,$(if $(filter spec-review,$(SHOTS_ONLY)),/testTheSpecReviewShots,$(if $(filter workchat-agents,$(SHOTS_ONLY)),/testTheWorkchatAgentsShots,$(if $(filter watchman,$(SHOTS_ONLY)),/testTheWatchmanShots,$(if $(filter watchman-mode,$(SHOTS_ONLY)),/testTheWatchmanModeShots,$(if $(filter review-questions,$(SHOTS_ONLY)),/testTheReviewQuestionsShots,$(if $(filter usage,$(SHOTS_ONLY)),/testTheUsageShots,$(if $(filter session-close,$(SHOTS_ONLY)),/testTheSessionCloseShots,$(if $(filter aoh-phase1,$(SHOTS_ONLY)),/testTheAOHPhase1MockShots,$(if $(filter notifications,$(SHOTS_ONLY)),/testTheNotificationsShots,$(if $(filter start-form,$(SHOTS_ONLY)),/testTheStartFormShots,$(if $(SHOTS_ONLY),/testTheRelayPhase4Shots)))))))))))))))
 
@@ -627,7 +627,7 @@ install:
 
 clean:
 	rm -f $(BINARY_NAME)
-	rm -rf build/ build.next/ build.old/
+	rm -rf build/ build.next/ build.old/ .build/go-lint/
 
 # Dead Swift code detection. Periphery scans the WatchtowerDesktop SPM target
 # and reports unused declarations. The check target gates new dead code:

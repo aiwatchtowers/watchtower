@@ -9,9 +9,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # reach the shared cache (#2737), but an empty one recompiles everything,
 # SQLCipher included, on every run (#3432; kept, a lint costs a fifth of the
 # CPU). ~2 GB; go itself trims entries unused for five days, and the directory
-# goes with the worktree. Concurrent or interrupted lints are safe in it: go
+# goes with the worktree: session cleanup takes a .build for a cache, any other
+# ignored name for unsaved work that keeps the worktree. Concurrent or interrupted lints are safe in it: go
 # writes an entry under its content hash and checks it when it reads it.
-cache_dir="$ROOT/.lint-cache"
+cache_dir="$ROOT/.build/go-lint"
 mkdir -p "$cache_dir"
 
 # Most of a lint's CPU was the garbage collector's: collect less often, up to

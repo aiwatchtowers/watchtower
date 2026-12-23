@@ -36,6 +36,15 @@ check "make, local" "$(mk -u CI -u GOMAXPROCS)" "4 [nice -n 10]"
 check "make, caller's GOMAXPROCS" "$(mk -u CI GOMAXPROCS=2)" "2 [nice -n 10]"
 check "make, CI" "$(mk -u GOMAXPROCS CI=true)" "unset []"
 
+# Every recipe that runs tests takes the low priority.
+for t in test test-verbose test-codeindex-full test-race test-swift kit-test chattext-test \
+    interface-test chat-test test-swift-strict-pool mobile-build mobile-test mobile-shots; do
+    recipe=$(awk -v t="$t:" 'index($0, t) == 1 {on=1; next} /^[^\t]/ {on=0} on' "$ROOT/Makefile")
+    bare=$(grep -E 'go test|swift test|xcodebuild (build|test) ' <<< "$recipe" | grep -vF '$(LOW_PRIO)' || true)
+    check "$t without LOW_PRIO" "$bare" ""
+    grep -qF '$(LOW_PRIO)' <<< "$recipe" || check "$t" "no LOW_PRIO" "LOW_PRIO"
+done
+
 # One Desktop build without the hashing flag makes the next one recompile all.
 bare=$(grep -E 'cd WatchtowerDesktop && .*swift (build|test|run)' "$ROOT/Makefile" | grep -vF '$(DESKTOP_SWIFT_FLAGS)' || true)
 check "Desktop recipes without DESKTOP_SWIFT_FLAGS" "$bare" ""

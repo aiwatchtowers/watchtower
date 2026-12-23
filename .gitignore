@@ -8,7 +8,7 @@ build-mobile/
 build-appstore/
 build-release/
 # scripts/lint-go.sh: this checkout's Go lint build cache
-/.lint-cache/
+/.build/
 WatchtowerDesktop/.build/
 WatchtowerChatText/.build/
 WatchtowerInterface/.build/
