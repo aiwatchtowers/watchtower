@@ -721,6 +721,30 @@ func TestWatchmanItemArmed_SessionOrTargetAncestor(t *testing.T) {
 	require.True(t, armed, "the session armed directly")
 }
 
+// Of two owed handover starts on one target only one is under way; the other
+// can be claimed once the first is no longer claimed.
+func TestClaimWatchmanItemStep_OneStartPerTarget(t *testing.T) {
+	d, wb, _, leaf := driveFixture(t)
+	owed := func(ref int64) int64 {
+		res, err := d.Exec(`INSERT INTO watchman_items (workbench_id, target_id, kind, ref_kind, ref_id, state, outcome, error, created_at, decided_at)
+			VALUES (?, ?, 'handover', 'ask', ?, 'done', 'answered', ?, '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z')`, wb, leaf, ref, WatchmanStartPending)
+		require.NoError(t, err)
+		id, _ := res.LastInsertId()
+		return id
+	}
+	claim := func(id int64) bool {
+		_, claimed, err := d.ClaimWatchmanItemStep(id, WatchmanStartPending, WatchmanStartClaimed)
+		require.NoError(t, err)
+		return claimed
+	}
+	first, second := owed(1), owed(2)
+	require.True(t, claim(first))
+	require.False(t, claim(second))
+	_, err := d.SetWatchmanItemError(first, WatchmanStartClaimed, WatchmanHandoverMayHaveStarted)
+	require.NoError(t, err)
+	require.True(t, claim(second))
+}
+
 // The claim re-checks the arming in its own statement: no row, no claim.
 func TestClaimWatchmanItemStep_NeedsTheArming(t *testing.T) {
 	d := openTestDB(t)

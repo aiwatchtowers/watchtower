@@ -1320,7 +1320,7 @@ func (j *job) waitFix(ctx context.Context, p mergePlace) {
 	if j.it.FixRequestedAt != nil {
 		asked = *j.it.FixRequestedAt
 	}
-	if j.now().Sub(asked) >= fixWaitMax {
+	if j.now().Sub(asked) >= fixWaitMax && !j.fixAwaitsAgent(ctx) {
 		reason := j.it.FixReason
 		if strings.HasPrefix(j.it.Error, placeCardPrefix) {
 			reason = j.it.Error // the latest retry could not make its place
@@ -1429,7 +1429,7 @@ func (t *Twin) requestFix(ctx context.Context, j *job, p mergePlace, reason, hea
 	}
 	// Without a start, a refusal on earlier passes ends like a wait that never
 	// saw a push — naming the place error when the last refusal was one.
-	if !delivered && j.it.FixRequestedAt != nil && j.now().Sub(since) >= fixWaitMax {
+	if !delivered && j.it.FixRequestedAt != nil && j.now().Sub(since) >= fixWaitMax && !j.fixAwaitsAgent(ctx) {
 		if strings.HasPrefix(j.it.FixReason, placeCardPrefix) {
 			reason = j.it.FixReason
 		}
@@ -1478,6 +1478,18 @@ func (t *Twin) requestFix(ctx context.Context, j *job, p mergePlace, reason, hea
 	default:
 		t.wakeAt(notBefore)
 	}
+}
+
+// fixAwaitsAgent reports whether the item's fix waits for the owner to set
+// another default agent (its refusal card, not closed by him): the 6 h
+// deadline does not end that wait. A card that cannot be read counts as
+// there: the item waits one more pass.
+func (j *job) fixAwaitsAgent(ctx context.Context) bool {
+	open, err := j.t.d.DB.WatchmanFixRefusalOpen(ctx, j.it.ID)
+	if err != nil {
+		log.Printf("watchman twin: %v", err)
+	}
+	return open || err != nil
 }
 
 // What deliverFix did with the fix line.
@@ -1607,9 +1619,9 @@ func (t *Twin) fixStartReady(ctx context.Context, j *job, p mergePlace, reason s
 	}
 	// Nothing started and nothing failed: the start path settled the item
 	// (cap card, disarm) or refused for now (another live session, a start
-	// under way). A settled item has no lease left, so the defer writes
-	// nothing; a refused one is asked again, its 6 h counting from the first
-	// refusal.
+	// under way, a default agent nothing guards: that one has its card). A
+	// settled item has no lease left, so the defer writes nothing; a refused
+	// one is asked again, its 6 h counting from the first refusal.
 	now := j.now()
 	notBefore := now.Add(StartRetryAfter)
 	switch ok, err := t.d.DB.DeferFixStartWatchmanItem(j.it.ID, j.lease, notBefore, deferReason, now, j.it.OwnerMergeAsk, now); {
@@ -1622,8 +1634,9 @@ func (t *Twin) fixStartReady(ctx context.Context, j *job, p mergePlace, reason s
 }
 
 // startFixSession starts a fix session on the item's target for reason, in
-// the item's place, of the item's agent (fixAgent). A session that is to make the merge is started
-// only while the merge is still Watchman's (mergeStillOurs).
+// the item's place, of the item's agent (fixAgent). A session that is to make
+// the merge is started only while the merge is still Watchman's
+// (mergeStillOurs).
 func (t *Twin) startFixSession(ctx context.Context, j *job, p mergePlace, reason string) (bool, error) {
 	r := StartReq{WorkbenchID: j.it.WorkbenchID, TargetID: j.it.TargetID, ItemID: j.it.ID,
 		Cause: db.WatchmanStartFix, Brief: reason + " " + fixSuffix(p.branch), CapCause: reason, FailPark: fixParkPrefix + reason}

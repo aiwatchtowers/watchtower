@@ -222,6 +222,9 @@ func (t *Twin) RunOnce(ctx context.Context) int {
 		return 0
 	}
 	t.retryStarts(ctx)
+	if err := t.d.DB.CloseEndedWatchmanFixCards(ctx); err != nil {
+		log.Printf("watchman twin: %v", err)
+	}
 	now := t.d.Clock()
 	sessions, err := t.d.DB.WatchmanArmedSessions()
 	if err != nil {

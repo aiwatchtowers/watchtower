@@ -1047,7 +1047,10 @@ func TestStart_UnguardedAgentRefusal(t *testing.T) {
 		agent := kind
 		refusal := e.unguarded(&agent, kind)
 		r := e.req(item)
-		r.Cause, r.FailPark = db.WatchmanStartFix, "the PR could not be fixed: lint"
+		r.Cause, r.FailPark, r.Agent = db.WatchmanStartFix, "the PR could not be fixed: lint", kind
+		e.twin.d.StartSessionIn = func(ctx context.Context, p StartPlace) (int64, error) {
+			return e.twin.d.StartSession(ctx, p.WorkbenchID, p.TargetID, p.Brief)
+		}
 		assert.False(t, e.mustStart(r))
 		parked := e.item(item)
 		assert.Equal(t, "parked", parked.Outcome)

@@ -40,7 +40,9 @@ type StartReq struct {
 	// — last cause: <CapCause>".
 	CapCause string
 	// FailPark, when set with ItemID, is the park reason prefix of the
-	// requesting item on the third failed start (instead of a drive card).
+	// requesting item on the third failed start (instead of a drive card), and
+	// on a refusal of the agent the request names. A refused default agent
+	// leaves the item open with a card: the caller asks again.
 	FailPark string
 	// Replacing is the session a restart replaces: it does not count as the
 	// target's live session.
@@ -448,8 +450,10 @@ func refusalCardText(refusal *workbenchfolders.Refusal, requested string) string
 
 // settleRefused settles a start of an unguarded agent (db.ParkWatchmanRefusal):
 // the claim, if one was made, deleted, and with it the requesting item parked
-// (r.FailPark) or one card for the owner. A stopping daemon still finishes it,
-// and a claim it could not settle is deleted on its own. What remains is a
+// (r.FailPark, of an agent the request names) or one card for the owner; a
+// fix of the default agent keeps its item open beside the card. A stopping
+// daemon still finishes it, and a claim it could not settle is deleted on its
+// own. What remains is a
 // claim left behind when the daemon dies between the claim and here, or when
 // both deletes fail: it reads as a failed start, so the request waits
 // StartRetryAfter once and one slot of the day's cap is spent. A stall
@@ -463,7 +467,11 @@ func (t *Twin) settleRefused(ctx context.Context, r StartReq, claim int64, refus
 	p := db.WatchmanRefusal{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, ItemID: r.ItemID, Cause: r.Cause,
 		Requested: r.Agent, Agent: refusal.Agent, ClaimID: claim, Reason: refusalCardText(refusal, r.Agent)}
 	if r.FailPark != "" && r.ItemID != 0 {
-		p.ParkItem, p.Reason = true, notStartedReason(r.FailPark, watchman.Clip(logredact.Full(refusal), errorTextLimit))
+		if r.Agent == "" {
+			p.KeepItem = true
+		} else {
+			p.ParkItem, p.Reason = true, notStartedReason(r.FailPark, watchman.Clip(logredact.Full(refusal), errorTextLimit))
+		}
 	}
 	if carded, err = t.d.DB.ParkWatchmanRefusal(ctx, p, t.d.Clock()); err != nil {
 		return false, errors.Join(err, t.dropClaim(ctx, claim))

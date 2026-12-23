@@ -813,28 +813,44 @@ func (db *DB) SetWatchmanItemError(id int64, was, errText string) (bool, error) 
 	return n > 0, err
 }
 
+var errWatchmanStepOver = errors.New("the owed step is over")
+
 // ClaimWatchmanItemStep is SetWatchmanItemError for a step that is tried a
 // bounded number of times: it also counts the try in attempts (reset by
 // ResetWatchmanItemAttemptsTx when the step became owed) and returns the
 // count. The claim also requires the start's arming (watchmanStartArmed: the
 // session's row or an armed target covering the destination) in the same
-// statement; claimed false when the
-// error was no longer was or the item is no longer armed.
+// statement. In the same transaction it refuses a start that is over
+// (watchmanStartOverTx) and one while another handover's start on the same
+// target is under way. claimed is false, and nothing written, when the error
+// was no longer was, the item is no longer armed, or for those two.
 func (db *DB) ClaimWatchmanItemStep(id int64, was, errText string) (tries int, claimed bool, err error) {
 	err = db.WithTx(func(tx *sql.Tx) error {
 		//nolint:gosec // G202: watchmanStartArmed is a constant predicate built once from a constant table name; every value is a bound arg.
 		res, err := tx.Exec(`UPDATE watchman_items SET error = ?, attempts = attempts + 1
-			WHERE id = ? AND state = 'done' AND error = ? AND `+watchmanStartArmed,
-			errText, id, was)
+			WHERE id = ? AND state = 'done' AND error = ? AND `+watchmanStartArmed+`
+			AND NOT EXISTS (SELECT 1 FROM watchman_items o WHERE o.kind = 'handover' AND o.state = 'done' AND o.error = ?
+				AND o.target_id = watchman_items.target_id AND o.id <> watchman_items.id)`,
+			errText, id, was, errText)
 		if err != nil {
 			return err
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			return nil
 		}
+		over, err := watchmanStartOverTx(context.Background(), tx, id)
+		if err != nil {
+			return err
+		}
+		if over != "" {
+			return errWatchmanStepOver // rolls the claim back
+		}
 		claimed = true
 		return tx.QueryRow(`SELECT attempts FROM watchman_items WHERE id = ?`, id).Scan(&tries)
 	})
+	if errors.Is(err, errWatchmanStepOver) {
+		return 0, false, nil
+	}
 	if err != nil {
 		return 0, false, fmt.Errorf("claiming watchman item %d step: %w", id, err)
 	}

@@ -72,7 +72,9 @@ const (
 	mayHaveStarted = "next session may have started — check the workbench"
 	// startTakenBack ends an owed start whose session and target are no
 	// longer armed.
-	startTakenBack    = "Next session not started: Watchman was taken back"
+	startTakenBack = "Next session not started: Watchman was taken back"
+	// startAskGone ends an owed start whose handover text was deleted.
+	startAskGone      = "Next session not started: its handover was deleted"
 	startFailedPrefix = "starting the next session: "
 	handoverBriefHead = "The previous session on this target handed its work over to a new session:\n\n"
 )
@@ -526,7 +528,14 @@ func (j *job) answerText(ctx context.Context, p asks.Payload, text string, o db.
 // owed again, and the MaxAttempts-th failure ends it with the error. While
 // nothing guards the default agent the start stays owed: no try is spent, one
 // card tells the owner, and the first pass after he sets another agent starts
-// it. One start per item at a time in this process.
+// it. The start ends unmade once nobody needs it (overStart), and waits while
+// another live session is on the target or under it. One start per item at a
+// time in this process.
+//
+// The owner may start a session himself meanwhile. Its row is there before
+// the claim: he wins, the claim re-reads the rows in its own transaction. Its
+// row comes after the claim: the claimed start goes on and both run, as with
+// every start of this package; the claim is held for the launch alone.
 func (t *Twin) startNext(ctx context.Context, it db.WatchmanItem, ask *db.OwnerAsk) {
 	t.mu.Lock()
 	if t.starting[it.ID] {
@@ -540,6 +549,9 @@ func (t *Twin) startNext(ctx context.Context, it db.WatchmanItem, ask *db.OwnerA
 		delete(t.starting, it.ID)
 		t.mu.Unlock()
 	}()
+	if t.overStart(ctx, it) {
+		return
+	}
 	armed, err := t.d.DB.WatchmanStartArmed(it.SessionID, it.TargetID)
 	if err != nil {
 		log.Printf("watchman twin: item %d: %v", it.ID, err)
@@ -548,6 +560,14 @@ func (t *Twin) startNext(ctx context.Context, it db.WatchmanItem, ask *db.OwnerA
 	if !armed {
 		t.endStart(ctx, it, pendingStart, startTakenBack)
 		return
+	}
+	if t.d.LiveForTarget != nil {
+		if _, live, err := t.d.LiveForTarget(ctx, it.TargetID, it.SessionID); err != nil || live {
+			if err != nil {
+				log.Printf("watchman twin: item %d: %v", it.ID, err)
+			}
+			return // still owed
+		}
 	}
 	if t.d.CheckAgent != nil {
 		if refusal := unguardedRefusal(t.d.CheckAgent(ctx, "")); refusal != nil {
@@ -566,8 +586,12 @@ func (t *Twin) startNext(ctx context.Context, it db.WatchmanItem, ask *db.OwnerA
 		return
 	}
 	if !claimed {
-		// The claim re-checks the arming: a Take back since the check above
-		// ends the owed start (a start that moved the error leaves it).
+		// The claim re-checks the arming and whether the start is over: a Take
+		// back or an act of the owner since the checks above ends the owed
+		// start (a start that moved the error leaves it).
+		if t.overStart(ctx, it) {
+			return
+		}
 		if armed, err := t.d.DB.WatchmanStartArmed(it.SessionID, it.TargetID); err == nil && !armed {
 			t.endStart(ctx, it, pendingStart, startTakenBack)
 		}
@@ -617,6 +641,21 @@ func (t *Twin) endStart(ctx context.Context, it db.WatchmanItem, was, errText st
 	}
 }
 
+// overStart ends it's owed start when nobody needs it any more
+// (db.EndWatchmanStartIfOver) and reports that nothing is to be started now:
+// it ended, or that could not be read (still owed).
+func (t *Twin) overStart(ctx context.Context, it db.WatchmanItem) bool {
+	over, err := t.d.DB.EndWatchmanStartIfOver(context.WithoutCancel(ctx), it.ID, it.TargetID)
+	if err != nil {
+		log.Printf("watchman twin: item %d: %v", it.ID, err)
+		return true
+	}
+	if over != "" {
+		log.Printf("watchman twin: item %d: the next session is not started: %s", it.ID, over)
+	}
+	return over != ""
+}
+
 // beforeStartClaim runs between the arming check and the start's claim; a
 // seam for the race test.
 var beforeStartClaim = func() {}
@@ -651,6 +690,10 @@ func (t *Twin) retryStarts(ctx context.Context) {
 	}
 	for _, it := range owed {
 		ask, err := t.d.DB.GetOwnerAskByID(it.RefID)
+		if errors.Is(err, db.ErrAskNotFound) {
+			t.endStart(ctx, it, pendingStart, startAskGone)
+			continue
+		}
 		if err != nil || it.TargetID == 0 {
 			continue
 		}
