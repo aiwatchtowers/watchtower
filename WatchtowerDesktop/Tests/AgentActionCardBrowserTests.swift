@@ -43,9 +43,12 @@ final class AgentActionCardBrowserTests: XCTestCase {
         AgentActionCard.browserButtons(for: action, proposal: BrowserCardProposal(action: action), services: services)
     }
 
-    /// Waits for the press's own task to end.
+    /// Waits for the press's own task to end: the fake saw the call, and the feed took the row out of flight, which it
+    /// does in the same main-actor turn as the read back from disk. Both waits end on the event, never on a count of
+    /// turns: a bounded yield loop ran out under a loaded runner and let the test read the rows before the press ended.
     private func settle(_ feed: AgentActionFeed, _ runner: FakeCLIRunner, calls: Int) async {
-        for _ in 0..<10_000 where runner.invocations.count < calls || !feed.inFlight.isEmpty { await Task.yield() }
+        await runner.untilInvocations(calls)
+        await untilObserved { feed.inFlight.isEmpty }
     }
 
     func testGrantCardShowsHostsReasonAndFourOptions() async throws {
@@ -129,6 +132,9 @@ final class AgentActionCardBrowserTests: XCTestCase {
         let runner = FakeCLIRunner(stdout: Data(#"{"ok":false,"applied_ok":false,"error":"action #1 is applied, not pending"}"#.utf8))
         let (feed, pool) = try await feed("browser_grant", runner: runner)
         let shown = try XCTUnwrap(feed.rows.first)
+        // The observation's first read, taken before the phone's write, must land before the press: delivered after
+        // the press read the row back, it would put the pending row back on the card.
+        await untilObserved { feed.hasObserved }
         try await pool.write { db in try db.execute(sql: "UPDATE agent_actions SET status = 'applied' WHERE id = 1") }
         services(feed).decide(shown, .answer(try XCTUnwrap(BrowserCardProposal(action: shown)?.answer(.savedLogins, sites: nil))))
         await settle(feed, runner, calls: 1)
