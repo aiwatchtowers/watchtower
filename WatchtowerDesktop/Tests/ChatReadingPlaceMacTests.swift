@@ -814,7 +814,7 @@ final class ChatReadingPlaceMacTests: XCTestCase {
         addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
         let agentStates = SessionAgentStateCenter(
             dbPool: pool, terminalCenter: center, interval: .seconds(3600), notifier: RecordingSessionNotifier(),
-            defaults: defaults, notificationCenter: NotificationCenter()
+            notificationCenter: NotificationCenter()
         ) { _ in
             guard state == .working else { return [] }
             return [SessionAgentStateRow(id: 5, projectID: 1, title: "Plan", agentState: "working",
