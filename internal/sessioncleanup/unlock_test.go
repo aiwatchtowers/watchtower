@@ -514,7 +514,7 @@ type failingScan struct{}
 func (failingScan) Scan(context.Context) ([]Proc, error) {
 	return nil, errors.New("injected scan failure")
 }
-func (failingScan) Terminate(Proc) error { return nil }
+func (failingScan) Terminate(Proc, ...syscall.Signal) error { return nil }
 
 // TestLocked_RestoreRunsBeforeTheFactsLoad (fix round 1, F6): an apply
 // whose evaluation cannot load its facts still turns an interrupted

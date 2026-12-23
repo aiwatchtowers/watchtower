@@ -56,6 +56,15 @@ type Request struct {
 	// in it is kept (process_running), as in a sweep. The daemon's
 	// automatic apply sets it (#2131): no owner action asked for it.
 	NoTerminate bool
+	// StopProcesses are the keys (procKey) of the holders the owner
+	// confirmed: an apply stops them before it cleans up (stopConfirmed).
+	// Only the command's --stop-process sets it; NoTerminate wins over it.
+	StopProcesses []string
+	// orphansBefore, set by stopConfirmed, are the keys of the orphans that
+	// were there before the stop and hold no worktree: the only ones the
+	// cleanup after it may signal (orphansIn). nil = no stop, every orphan
+	// as before.
+	orphansBefore map[string]bool
 	// Automatic marks a session plan or apply no owner asked for — the
 	// Desktop's cleanup when a placed session's agent exits (workbench
 	// cleanup --automatic): it obeys the workbench's cleanup mode as the
@@ -147,6 +156,9 @@ type Request struct {
 	// (liveClear); a quiet session's automatic apply, right before each
 	// destructive step, for the session itself (quietStillStands).
 	liveNow func(ctx context.Context) ([]int64, error)
+	// stoppedLive are the ids stopConfirmed took out of LiveSessions: live
+	// again as soon as the session is no longer over (reopened).
+	stoppedLive []int64
 	// repoKey, when set, is the git common dir whose cleanup lock the
 	// caller holds (the repository pass): an evaluation whose folder now
 	// resolves to another repository fails (errRepositoryMoved).
@@ -208,7 +220,12 @@ type builder struct {
 	// so a worktree is walked once there and once more right before
 	// `git worktree remove`.
 	walked map[string]string
-	walkMu sync.Mutex // guards walked and judged: worktrees are checked concurrently
+	walkMu sync.Mutex // guards walked, judged and gitErr: worktrees are checked concurrently
+	// evaluated are the items of evaluate (nil = it did not run), and gitErr
+	// the first failure of git that a worktree's or a branch's catch met:
+	// what the listing of holders reads (holdersOf).
+	evaluated []Item
+	gitErr    error
 	// judged is, per root, the lock W3 let pass (merged and idle): the only
 	// lock an apply may then unlock (unlock.go).
 	judged map[string]lockSeen
@@ -500,6 +517,7 @@ func (b *builder) evaluate(ctx context.Context) Plan {
 	items = append(items, b.branchItems(ctx, items)...)
 	items = append(items, b.leftoverItems(ctx)...)
 	items = append(items, b.extraItems(ctx, items)...)
+	b.evaluated = append([]Item{}, items...)
 	return Plan{Items: items, DefaultBranch: b.repo.defaultBranch, Notes: append([]string{}, b.notes...)}
 }
 
@@ -537,7 +555,15 @@ func newBuilder(ctx context.Context, d Deps, r Request) (*builder, error) {
 		return nil, fmt.Errorf("%w: %s, not one of %s", errRepositoryMoved, b.repo.commonDir,
 			strings.Join(sc.locked, ", "))
 	}
-	return b, b.loadFacts(ctx)
+	if err := b.loadFacts(ctx); err != nil {
+		return b, err
+	}
+	for _, id := range r.stoppedLive {
+		if !sessionOver(b.activity[id]) {
+			b.live[id] = true
+		}
+	}
+	return b, nil
 }
 
 func clockNow(d Deps) time.Time {
@@ -1100,6 +1126,7 @@ func (b *builder) evaluateWorktree(ctx context.Context, w worktree) Item {
 	for _, c := range b.worktreeCatches(w) {
 		reason, detail, err := c(ctx, b, w)
 		if err != nil {
+			b.noteGitFailure(err)
 			reason, detail = ReasonCheckFailed, err.Error()
 		}
 		if reason != "" {
@@ -1134,6 +1161,19 @@ func (b *builder) evaluateWorktree(ctx context.Context, w worktree) Item {
 		it.Merged = b.repo.isMerged(ctx, head)
 	}
 	return it
+}
+
+// noteGitFailure keeps the first catch error that is a failed run of git.
+func (b *builder) noteGitFailure(err error) {
+	var failed *gitReadError
+	if !errors.As(err, &failed) {
+		return
+	}
+	b.walkMu.Lock()
+	defer b.walkMu.Unlock()
+	if b.gitErr == nil {
+		b.gitErr = err
+	}
 }
 
 // ownerHint is the most recently active session that recorded root, or
@@ -1266,6 +1306,7 @@ func (b *builder) evaluateBranch(ctx context.Context, br branchRef) Item {
 	for _, c := range b.branchCatches() {
 		reason, detail, err := c(ctx, b, br)
 		if err != nil {
+			b.noteGitFailure(err)
 			reason, detail = ReasonCheckFailed, err.Error()
 		}
 		if reason != "" {
@@ -1342,7 +1383,7 @@ func sizedPath(it Item) string {
 }
 
 func (b *builder) orphanItems(root string) []Item {
-	orphans, _ := OrphansIn(b.procs, []string{root}, b.self)
+	orphans, _ := b.req.orphansIn(b.procs, root, b.self)
 	items := make([]Item, 0, len(orphans))
 	for _, p := range orphans {
 		items = append(items, Item{Key: procKey(p), Kind: KindProcess,

@@ -73,8 +73,14 @@ func (b *builder) worktreeCatches(w worktree) []worktreeCatch {
 	if w.Prunable {
 		return []worktreeCatch{catchClaudeHome, catchFolders, own, catchUnlockPending, catchUnpushed}
 	}
-	return []worktreeCatch{catchClaudeHome, catchFolders, own, catchLocked, catchUncommitted, catchProcesses,
-		catchSessionInIt, catchUnpushed, catchOperation, catchNested, catchIgnoredWork}
+	return append([]worktreeCatch{catchClaudeHome, catchFolders, own, catchLocked, catchUncommitted, catchProcesses,
+		catchSessionInIt}, laterCatches()...)
+}
+
+// laterCatches are W7–W10, the ones after the in-use catches: what keeps a
+// worktree even when nothing holds it (Holder.WorktreeStays).
+func laterCatches() []worktreeCatch {
+	return []worktreeCatch{catchUnpushed, catchOperation, catchNested, catchIgnoredWork}
 }
 
 // catchClaudeHome keeps anything under the owner's ~/.claude, and every
@@ -220,9 +226,10 @@ func catchIgnoredWork(ctx context.Context, b *builder, w worktree) (string, stri
 }
 
 // catchProcesses is W5: a process inside that is not an orphan of this
-// session. The sweep never terminates, so an orphan blocks it too.
+// session, or an orphan the stop left behind (Request.orphansIn). The sweep
+// never terminates, so an orphan blocks it too.
 func catchProcesses(_ context.Context, b *builder, w worktree) (string, string, error) {
-	orphans, blockers := OrphansIn(b.procs, []string{w.Root}, b.self)
+	orphans, blockers := b.req.orphansIn(b.procs, w.Root, b.self)
 	if b.req.Sweep {
 		blockers = append(blockers, orphans...)
 	}

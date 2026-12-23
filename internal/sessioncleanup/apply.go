@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"watchtower/internal/db"
@@ -78,8 +79,11 @@ type Result struct {
 	// (--no-size, or the walk ran over): RemovedBytes is then a lower bound.
 	RemovedBytesKnown bool   `json:"removed_bytes_known"`
 	Summary           string `json:"summary"`
-	ResultSaved       bool   `json:"result_saved"`
-	ResultError       string `json:"result_error"`
+	// Stopped is what became of each process the owner confirmed
+	// (Request.StopProcesses); absent when none was.
+	Stopped     []StoppedProcess `json:"stopped,omitempty"`
+	ResultSaved bool             `json:"result_saved"`
+	ResultError string           `json:"result_error"`
 }
 
 // Apply evaluates the request afresh and removes what is eligible now and,
@@ -135,6 +139,11 @@ func Apply(ctx context.Context, d Deps, r Request, only []string) (Result, error
 	// Undo an unlock an interrupted apply left (#2402 §3), under the
 	// repository locks taken above, before any fact is loaded.
 	restored := restoreScope(ctx, d, r)
+	if len(r.StopProcesses) > 0 && !r.NoTerminate {
+		if res.Stopped, r, err = stopConfirmed(ctx, d, r); err != nil {
+			return res, err
+		}
+	}
 	parts, err := evaluationBuilders(ctx, d, r)
 	if err != nil {
 		return res, err
@@ -164,6 +173,7 @@ func Apply(ctx context.Context, d Deps, r Request, only []string) (Result, error
 	if len(parts) > 1 {
 		res.Items = dropForeignNotInPlan(res.Items)
 	}
+	settleRefused(res.Stopped, res.Items)
 	res.RemovedBytes, res.RemovedBytesKnown = removedBytes(res.Items)
 	res.Summary = Summarize(res.Items)
 	a.save(ctx, &res) // a session's apply has one part; a sweep saves nothing
@@ -811,7 +821,7 @@ func (a *applier) clearOrphans(ctx context.Context, it *Item, root string) bool 
 	if !ok {
 		return false
 	}
-	orphans, _ := OrphansIn(b.procs, []string{root}, a.self)
+	orphans, _ := a.req.orphansIn(b.procs, root, a.self)
 	if len(orphans) == 0 {
 		a.markGone(root, b.procs)
 		return true
@@ -838,7 +848,7 @@ func (a *applier) recheckClear(ctx context.Context, it *Item, root, prefix strin
 	if !ok {
 		return nil, false
 	}
-	if orphans, _ := OrphansIn(b.procs, []string{root}, a.self); len(orphans) > 0 {
+	if orphans, _ := a.req.orphansIn(b.procs, root, a.self); len(orphans) > 0 {
 		keepItem(it, ReasonProcessRunning, prefix+procText(orphans[0]))
 		return nil, false
 	}
@@ -849,7 +859,7 @@ func (a *applier) recheckClear(ctx context.Context, it *Item, root, prefix strin
 // awaitExit re-runs the process scan alone each poll step until no orphan
 // of root is left (true) or the grace runs out (kept, false).
 func (a *applier) awaitExit(ctx context.Context, it *Item, root string) bool {
-	deadline := time.Now().Add(a.grace())
+	deadline := time.Now().Add(a.deps.grace())
 	for {
 		if !a.pause(ctx, it) {
 			return false
@@ -859,7 +869,7 @@ func (a *applier) awaitExit(ctx context.Context, it *Item, root string) bool {
 			a.fail(it, fmt.Errorf("re-scanning processes: %w", err))
 			return false
 		}
-		orphans, _ := OrphansIn(procs, []string{root}, a.self)
+		orphans, _ := a.req.orphansIn(procs, root, a.self)
 		if len(orphans) == 0 {
 			return true
 		}
@@ -870,9 +880,9 @@ func (a *applier) awaitExit(ctx context.Context, it *Item, root string) bool {
 	}
 }
 
-func (a *applier) grace() time.Duration {
-	if a.deps.OrphanGrace > 0 {
-		return a.deps.OrphanGrace
+func (d Deps) grace() time.Duration {
+	if d.OrphanGrace > 0 {
+		return d.OrphanGrace
 	}
 	return defaultOrphanGrace
 }
@@ -902,7 +912,7 @@ func (a *applier) terminate(it *Item, orphans []Proc) bool {
 		}
 	}
 	for _, p := range orphans {
-		if err := a.deps.Procs.Terminate(p); err != nil && !errors.Is(err, errPidReused) {
+		if err := a.deps.Procs.Terminate(p, syscall.SIGTERM); err != nil && !errors.Is(err, errPidReused) {
 			a.find(procKey(p)).Error = err.Error()
 			keepItem(it, ReasonProcessRunning, "stopping "+procText(p)+": "+err.Error())
 			return false
