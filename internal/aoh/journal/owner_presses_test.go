@@ -1,11 +1,15 @@
 package journal
 
 import (
+	"context"
 	"database/sql"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/db"
 )
 
 // pressCols is every owner_presses column but the host-local ones (id, host,
@@ -85,4 +89,35 @@ func TestAOHOwnerPressesNeverCollide(t *testing.T) {
 	// A peer's copy is never shipped back.
 	assert.Empty(t, send(t, testWriter(p), s))
 	assert.Empty(t, send(t, aohWriter(a), s))
+}
+
+// The prune deletes both hosts' old press records under the no-echo marker
+// (spec §3.4): it logs nothing, so it ships nothing, and leaves no marker.
+// It lives here, not in internal/db, because the triggers come from this
+// package, which imports db.
+func TestPrunePressRecordsLogsNothing(t *testing.T) {
+	ctx := context.Background()
+	d := db.OpenTestDB(t)
+	_, err := InstallTriggers(ctx, d.DB, RoleAOH)
+	require.NoError(t, err)
+	cutoff := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	ins := `INSERT INTO owner_presses (host, origin_id, press_id, command, target, verb, state, result_json, request_id, at)
+		VALUES (?, ?, ?, 'inbox.act', '42', 'resolve', 'done', '', 'r', ?)`
+	mustExec(t, d.DB, ins, "", nil, "p-old", "2026-12-13T23:59:59.999Z")
+	mustExec(t, d.DB, ins, testHost, 7, "p-old", "2026-12-01T00:00:00.000Z")
+	mustExec(t, d.DB, ins, "", nil, "p-new", "2026-12-14T00:00:00.001Z")
+	logged := count(t, d.DB, `SELECT COUNT(*) FROM handback_log`)
+	require.Positive(t, logged, "the own rows' inserts were logged")
+
+	n, err := d.PrunePressRecords(ctx, cutoff)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), n)
+	assert.Equal(t, []string{"p-new"}, []string{str(t, d.DB, `SELECT press_id FROM owner_presses`)})
+	assert.Equal(t, 1, count(t, d.DB, `SELECT COUNT(*) FROM owner_presses`))
+	assert.Equal(t, logged, count(t, d.DB, `SELECT COUNT(*) FROM handback_log`), "the prune logs nothing")
+	assert.Zero(t, count(t, d.DB, `SELECT COUNT(*) FROM handback_applying`), "the marker is gone")
+
+	// Without the marker the same delete is logged: the check above is not vacuous.
+	mustExec(t, d.DB, `DELETE FROM owner_presses`)
+	assert.Greater(t, count(t, d.DB, `SELECT COUNT(*) FROM handback_log`), logged)
 }
