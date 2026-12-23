@@ -108,11 +108,11 @@ func barrier(t *testing.T, n int) func() {
 	}
 }
 
-// Two deliveries of one press pass the press lookup before either writes:
-// the UNIQUE (host, press_id) index decides, and the press applies once.
-// The guarded deliveries meet right before their Write (they have no
-// begin); the non-idempotent ones before their begin transaction, which
-// the loser never gets past.
+// Two concurrent deliveries of one press apply it once. The non-idempotent
+// ones both pass the press lookup; the UNIQUE (host, press_id) index decides.
+// The non-idempotent deliveries meet before their begin transaction,
+// which the loser never gets past; the guarded ones run one at a time on
+// this host (the press lock), so the second answers the first's record.
 func TestPressID_ConcurrentDeliveriesApplyOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name, command string
@@ -122,8 +122,6 @@ func TestPressID_ConcurrentDeliveriesApplyOnce(t *testing.T) {
 			f, _ := holderFixture(t)
 			if tc.once {
 				f.tower.beforeBegin = barrier(t, 2)
-			} else {
-				f.beforeWrite = barrier(t, 2)
 			}
 			var resps [2]api.Response
 			var wg sync.WaitGroup
@@ -411,17 +409,13 @@ func TestPressID_GuardedWithoutWritePeerDoneMeanwhile(t *testing.T) {
 
 // A non-idempotent hub call holds the runner's settle window
 // (Options.Call) from before its begin until its begun row is finished or
-// voided, so a hand-back never ships the row unsettled; a guarded call,
-// a socket call and a call the runner opens no window for do not.
+// voided, so a hand-back never ships the row unsettled; a guarded call
+// and a socket call do not.
 func TestPressID_OnceHoldsTheSettleWindow(t *testing.T) {
 	var open, opened int
 	var duringBegin, duringWrite int
 	f, held := holderFixture(t)
-	window := true
 	f.tower.opts.Call = func() func() {
-		if !window {
-			return nil
-		}
 		open++
 		opened++
 		return func() { open-- }
@@ -449,7 +443,58 @@ func TestPressID_OnceHoldsTheSettleWindow(t *testing.T) {
 	if opened != 0 {
 		t.Fatalf("%d windows opened by a guarded or a socket call, want none", opened)
 	}
+}
 
-	window = false // no runner, or not held: the call goes on to its begin
-	wantStatus(t, f.pressFrom("hub", "test.rep_once", "r5", "p5", "a"), api.StatusOK)
+// Two deliveries of one press on a guarded handler that writes on its own
+// handle: the second waits for the first's record (the press lock) and
+// answers its result; the handler runs once. Without the lock the second
+// passes the lookup while the first is still acting and runs again.
+func TestPressID_ConcurrentGuardedWithoutWriteRunsOnce(t *testing.T) {
+	f, _ := holderFixture(t)
+	var mu sync.Mutex
+	entered := 0
+	second := make(chan struct{})
+	f.beforeWrite = func() {
+		mu.Lock()
+		entered++
+		n := entered
+		mu.Unlock()
+		if n == 2 {
+			close(second)
+			return
+		}
+		// The first run waits for a second one to start; with the lock
+		// none can, and it goes on after the grace.
+		select {
+		case <-second:
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+	var resps [2]api.Response
+	var wg sync.WaitGroup
+	for i := range resps {
+		wg.Go(func() { resps[i] = f.pressFrom("hub", "test.rep_nowrite", fmt.Sprintf("r%d", i+1), "p1", "a") })
+	}
+	wg.Wait()
+	wantStatus(t, resps[0], api.StatusOK)
+	wantStatus(t, resps[1], api.StatusOK)
+	if f.runsOf("test.rep_nowrite") != 1 || f.rows() != 1 || string(resps[0].Result) != string(resps[1].Result) {
+		t.Fatalf("runs=%d rows=%d answers %s / %s", f.runsOf("test.rep_nowrite"), f.rows(), resps[0].Result, resps[1].Result)
+	}
+}
+
+// A configured settle window that refuses (the gate closed between the
+// lease pre-check and the window) refuses not_holder and begins nothing,
+// even if the gate is open again at the begin.
+func TestPressID_RefusedSettleWindowWritesNothing(t *testing.T) {
+	f, _ := holderFixture(t)
+	f.tower.opts.Call = func() func() { return nil }
+	r := f.pressFrom("hub", "test.rep_once", "r1", "p1", "a")
+	wantStatus(t, r, api.StatusRefused)
+	if r.Refusal.Code != api.CodeNotHolder {
+		t.Fatalf("refusal %+v, want not_holder", r.Refusal)
+	}
+	if f.rows() != 0 || f.runsOf("test.once") != 0 || f.ledger("r1") != nil || len(f.presses("p1")) != 0 {
+		t.Fatalf("rows=%d runs=%d ledger=%+v presses=%+v", f.rows(), f.runsOf("test.once"), f.ledger("r1"), f.presses("p1"))
+	}
 }

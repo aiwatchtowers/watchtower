@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"sync"
 
 	"watchtower/internal/db"
 	"watchtower/internal/tower/api"
@@ -115,5 +116,41 @@ func (t *Tower) pressSettled(resp api.Response, c *Ctx, err error) (api.Response
 		return unknown(resp), true
 	default:
 		return resp, false
+	}
+}
+
+// pressLocks is a lock per press id, held by a guarded delivery from its
+// press lookup through its run and its record. The zero value is ready.
+type pressLocks struct {
+	mu   sync.Mutex
+	held map[string]*pressLock
+}
+
+type pressLock struct {
+	mu    sync.Mutex
+	users int // deliveries holding or waiting for mu
+}
+
+// lock takes id's lock and returns its release.
+func (l *pressLocks) lock(id string) func() {
+	l.mu.Lock()
+	if l.held == nil {
+		l.held = map[string]*pressLock{}
+	}
+	p := l.held[id]
+	if p == nil {
+		p = &pressLock{}
+		l.held[id] = p
+	}
+	p.users++
+	l.mu.Unlock()
+	p.mu.Lock()
+	return func() {
+		p.mu.Unlock()
+		l.mu.Lock()
+		if p.users--; p.users == 0 {
+			delete(l.held, id)
+		}
+		l.mu.Unlock()
 	}
 }

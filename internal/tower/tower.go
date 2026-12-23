@@ -73,8 +73,8 @@ type Options struct {
 	Holder func() bool
 	// Call opens a non-idempotent call's settle window on the writer
 	// lease's runner (host.Host.CallStart) and returns its close, or nil
-	// when none opened (no link, not held: the call is refused at its
-	// begin). A hand-back waits for the window, so the call's begun row
+	// when none opened (not held: the call is refused not_holder and
+	// begins nothing). A hand-back waits for the window, so the call's begun row
 	// is finished or voided before it ships. nil means none.
 	Call func() (end func())
 }
@@ -86,6 +86,8 @@ type Tower struct {
 	// beforeBegin, a test seam, runs in runOnce between the lease
 	// pre-check and the begin transaction.
 	beforeBegin func()
+	// presses serialises guarded deliveries of one press id (callWrite).
+	presses pressLocks
 }
 
 // New returns a Tower over d.

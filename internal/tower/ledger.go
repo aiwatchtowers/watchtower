@@ -59,6 +59,13 @@ func (t *Tower) callWrite(ctx context.Context, resp api.Response, c *Ctx,
 			return t.fail(resp, c.command, err)
 		}
 		c.press = &db.PressKey{PressID: wp.PressID, Command: c.command, Target: target, Verb: verb}
+		if guarded {
+			// A guarded handler may act on its own handle and record its
+			// press only after it: deliveries of one press on this host run
+			// one at a time, so a second one looks up after the first's
+			// record and answers it.
+			defer t.presses.lock(wp.PressID)()
+		}
 		if r, answered := t.pressAnswer(ctx, resp, c); answered {
 			return r
 		}
@@ -187,9 +194,14 @@ func (t *Tower) runGuarded(ctx context.Context, resp api.Response, c *Ctx,
 func (t *Tower) runOnce(ctx context.Context, resp api.Response, c *Ctx,
 	run func(context.Context, *Ctx) (any, error)) api.Response {
 	if t.opts.Call != nil && c.spec.Replicated && c.Origin.Transport == "hub" && !c.local {
-		if end := t.opts.Call(); end != nil {
-			defer end()
+		end := t.opts.Call()
+		if end == nil {
+			// The runner refused the window (the gate closed since the
+			// pre-check): begin nothing, even if the gate reopens before
+			// the begin, since the hand-back would not wait for this call.
+			return refused(resp, api.CodeNotHolder, notHolderSentence)
 		}
+		defer end()
 	}
 	if t.beforeBegin != nil {
 		t.beforeBegin()

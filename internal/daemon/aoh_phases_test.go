@@ -305,13 +305,19 @@ func TestAOHCycleEndLandsBeforeTheCycleIsDone(t *testing.T) {
 }
 
 // TestAOHTowerCallWindow: the tower's settle window is nil without a hub
-// dir; linked, it opens a call on the runner while it holds and returns
-// its close, and opens nothing (nil) while it does not.
+// dir and a no-op while unlinked; linked, it opens a call on the runner
+// while it holds and returns its close, and refuses (nil) while no runner
+// is set or it does not hold.
 func TestAOHTowerCallWindow(t *testing.T) {
 	now := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
 	d := gateOnly(t, &fakeLease{}, &now)
 	assert.Nil(t, d.TowerCall(), "never linked: no window")
+	d.UseWorkspaceLink(t.TempDir()) // no aoh.json yet
+	unlinked := d.TowerCall()()
+	require.NotNil(t, unlinked, "unlinked: a no-op close, the call goes on")
+	unlinked()
 	d.UseWorkspaceLink(writeLinkFile(t, "", true))
+	assert.Nil(t, d.TowerCall()(), "linked, no runner set: refused")
 	fr := &fakeRunner{}
 	d.SetWriterLease(fr)
 	call := d.TowerCall()
