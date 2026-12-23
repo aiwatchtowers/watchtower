@@ -126,7 +126,7 @@ A holder that appeared after the listing was not confirmed. It is not signalled,
 - The row shows **Stop and Clean Up…** in place of **Clean Up Again** when `heldByProcess`; the ⋯ and context menus follow the same rule.
 - A press checks `markedRowIsFree`, turns the row's actions off and runs `--processes` (60 s limit). An empty list runs the cleanup at once. Otherwise the sheet opens. The sheet scrolls past six rows, its title counts the processes that will be signalled (rows and the programs on them that have a key), and its button is off at zero, where the title reads "Nothing to stop for “T”".
 - Confirming checks `markedRowIsFree` again, then queues the row as Clean Up Again does, with the confirmed keys. `applyInBackground` passes them as `--stop-process` flags. The keys live only in the queue entry and are dropped once used.
-- After the run, a `survived` or `failed` process is named: "Not fully cleaned: 1 worktree — zsh (pid 5410) did not stop." For several: "zsh (pid 5410) and 2 more did not stop." In every other case the text is today's.
+- After the run, a `survived` or `failed` process is named: "Not fully cleaned: 1 worktree — zsh (pid 5410) did not stop." For several: "zsh (pid 5410) and 2 more did not stop." It is named also when every worktree that stays is kept on purpose: "Not fully cleaned: zsh (pid 5410) did not stop." In every other case the text is today's.
 
 ## Failures
 

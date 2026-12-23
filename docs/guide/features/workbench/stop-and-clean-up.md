@@ -42,7 +42,7 @@ action: nav:projects
 ## When it's empty or wrong
 <!-- learn: none -->
 
-- **A program did not stop.** The row says so, such as **zsh (pid 5410) did not stop**, and its worktree stays. Quit it yourself, then choose **Stop and Clean Up…** again.
+- **A program did not stop.** The row says so, such as **zsh (pid 5410) did not stop**, and its worktree stays. The row says it also when your uncommitted changes keep that worktree anyway. Quit it yourself, then choose **Stop and Clean Up…** again.
 - **"Nothing to stop for “T”".** None of the listed programs may be stopped. Each row says why; the worktrees stay while they run.
 - **"Its worktree will stay: …".** Something else, such as unpushed commits, keeps that worktree even after the stop.
 - **Not fully cleaned: could not list the processes.** Choose **Clean Up Again**.
