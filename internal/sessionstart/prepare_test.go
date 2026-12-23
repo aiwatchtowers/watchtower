@@ -205,6 +205,9 @@ func TestWatchmanStartRefusesAnUnguardedAgent(t *testing.T) {
 		var refusal *workbenchfolders.Refusal
 		require.ErrorAs(t, err, &refusal, agent)
 		assert.Equal(t, CodeAgentUnguarded, refusal.Code)
+		assert.Equal(t, string(opencode.ID), refusal.Agent)
+		// The check before a claim answers as the start does.
+		assert.Equal(t, err, newPort(d, nil).CheckWatchmanStart(context.Background(), agent))
 		assert.Contains(t, err.Error(), "Watchman can't start sessions of OpenCode: nothing checks OpenCode's tool calls")
 	}
 	var n int
@@ -217,4 +220,18 @@ func TestWatchmanStartRefusesAnUnguardedAgent(t *testing.T) {
 	assert.Equal(t, string(opencode.ID), w.row(res.SessionID).kind)
 	assert.False(t, IsWatchmanStart(context.Background()))
 	assert.True(t, IsWatchmanStart(watchman))
+}
+
+// The check follows the default agent as it is set now, and leaves every
+// other refusal to the start itself.
+func TestCheckWatchmanStart(t *testing.T) {
+	def := opencode.ID
+	d := newWorld(t).preparedDeps()
+	d.DefaultAgent = func() agentkind.Kind { return agentkind.Kind(def) }
+	p := newPort(d, nil)
+	require.Error(t, p.CheckWatchmanStart(context.Background(), ""))
+	assert.NoError(t, p.CheckWatchmanStart(context.Background(), "claude"))
+	assert.NoError(t, p.CheckWatchmanStart(context.Background(), "no-such-agent"))
+	def = "claude"
+	assert.NoError(t, p.CheckWatchmanStart(context.Background(), ""))
 }

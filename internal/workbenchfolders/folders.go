@@ -32,9 +32,8 @@ const (
 	CodeFolderRemoved   = "folder_removed"
 	CodeFolderPresent   = "folder_present"
 	// CodeAgentUnguarded refuses a start Watchman makes of an agent whose
-	// tool calls nothing checks against its limits. Final: the claim is
-	// marked refused and the same request starts nothing more until its
-	// target is armed again (watchmanact's canStartUnder).
+	// tool calls nothing checks against its limits. It is asked again on
+	// every pass and counts as no failed start (watchmanact's canStartUnder).
 	CodeAgentUnguarded = "agent_unguarded"
 	// CodeGoalTooLong refuses a merge whose two Watchman goals together
 	// are over the goal limit (spec #2727 §2).
@@ -51,6 +50,8 @@ type Refusal struct {
 	Code, Detail string
 	Folder       *db.WorkbenchFolder
 	OtherBench   *db.Workbench
+	// Agent is the refused agent's kind (agent_unguarded only).
+	Agent string
 }
 
 // Error is "<code>: <sentence>" (spec D42), the text every caller — the CLI,

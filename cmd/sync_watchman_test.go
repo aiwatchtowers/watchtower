@@ -3,11 +3,15 @@ package cmd
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
+	"watchtower/internal/config"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionstart"
 	"watchtower/internal/watchmanact"
@@ -66,4 +70,22 @@ func TestWatchmanStarts_StartInPassesPlace(t *testing.T) {
 	assert.Equal(t, "codex", port.req.Agent)
 	assert.EqualValues(t, 3, port.req.FolderID)
 	assert.True(t, port.watchman, "an Unguarded agent is refused to Watchman's start")
+}
+
+// Watchman's starts follow a default agent set while the daemon runs; an
+// unreadable file leaves the one the daemon started with.
+func TestCurrentDefaultAgent(t *testing.T) {
+	old := flagConfig
+	t.Cleanup(func() { flagConfig = old })
+	flagConfig = filepath.Join(t.TempDir(), "config.yaml")
+	write := func(text string) { require.NoError(t, os.WriteFile(flagConfig, []byte(text), 0o600)) }
+	started := &config.Config{Workbench: config.WorkbenchConfig{DefaultAgent: "claude"}}
+	agent := currentDefaultAgent(started)
+
+	write("workbench:\n  default_agent: codex\n")
+	assert.Equal(t, agentkind.Codex, agent())
+	write("workbench:\n  default_agent: claude\n")
+	assert.Equal(t, agentkind.Claude, agent())
+	write("workbench: [")
+	assert.Equal(t, agentkind.Claude, agent())
 }

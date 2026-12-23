@@ -1322,24 +1322,25 @@ func TestStall_RestartDefersWhenTheCarriedAsksCannotBeRead(t *testing.T) {
 	require.Contains(t, e.placed()[0].Brief, "handover_ask_id "+strconv.FormatInt(ask, 10))
 }
 
-// A restart refused for good (nothing guards the agent) writes one card; a
-// later stall on the target past StartRetryAfter starts nothing more and
-// writes no second card.
-func TestStall_UnguardedRestartRefusalIsFinal(t *testing.T) {
+// A stalled session of an agent nothing guards is not stopped for a restart
+// that would be refused: one card tells the owner and the stall is closed.
+func TestStall_UnguardedAgentIsNotRestarted(t *testing.T) {
 	e := newRestartEnv(t)
-	e.startErr = &workbenchfolders.Refusal{Code: workbenchfolders.CodeAgentUnguarded, Detail: "Watchman can't start sessions of Acme"}
+	var asked []string
+	e.twin.d.CheckAgent = func(_ context.Context, agent string) error {
+		asked = append(asked, agent)
+		return &workbenchfolders.Refusal{Code: workbenchfolders.CodeAgentUnguarded, Agent: agent, Detail: "Watchman can't start sessions of Acme"}
+	}
 	at := e.decide(e.stalledAfterThreePings())
-	require.Len(t, e.placed(), 1)
+	require.Equal(t, []string{"claude"}, asked, "the stalled session's own agent, not the default")
+	require.Empty(t, e.stopped())
+	require.Empty(t, e.placed())
+	require.Zero(t, e.startRows())
 	require.Equal(t, 1, e.capCards(), "the start-failure card")
+	require.Zero(t, e.stallItemCount())
 	require.NotNil(t, e.rowOf(e.session).ParkedAt)
 
 	e.now = at.Add(StartRetryAfter + time.Minute)
-	req := StartReq{WorkbenchID: e.wb, TargetID: e.target, Cause: db.WatchmanStartRestart, Replacing: e.session, CapCause: "stalled"}
-	ok, carded, err := e.twin.canStartCarded(context.Background(), req)
-	require.NoError(t, err)
-	require.False(t, ok)
-	require.False(t, carded)
-	require.Len(t, e.placed(), 1)
-	require.Equal(t, 1, e.startRows())
+	e.check(e.now)
 	require.Equal(t, 1, e.capCards())
 }

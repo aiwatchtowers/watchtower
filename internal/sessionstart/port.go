@@ -74,6 +74,17 @@ func newPort(d Deps, client *sessionhost.Client) *Port {
 	return p
 }
 
+// CheckWatchmanStart is the refusal a start Watchman makes of agent ("" =
+// the default agent now) would get for having no guard, with nothing
+// started; nil for any other agent, one the start itself refuses included.
+func (p *Port) CheckWatchmanStart(ctx context.Context, agent string) error {
+	kind, err := startAgent(p.d, agent)
+	if err != nil {
+		return nil //nolint:nilerr // the start reports it, as an ordinary failure
+	}
+	return checkGuarded(WithWatchmanStart(ctx), kind)
+}
+
 // Warm reaches the host now (starting one when none answers) on the
 // delivery connection, instead of at the first session action.
 func (p *Port) Warm(ctx context.Context) error {

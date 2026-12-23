@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"encoding/json"
+	"watchtower/internal/agentkind"
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/askanswer"
@@ -1420,6 +1421,19 @@ func chatRoutingCatalog(cfg *config.Config) func(context.Context) *chatengine.Ro
 	}
 }
 
+// currentDefaultAgent reads workbench.default_agent afresh on every call (the
+// daemon's cfg when the file cannot be read): a refused agent's card tells
+// the owner to set another one, which must not wait for a daemon restart.
+func currentDefaultAgent(cfg *config.Config) func() agentkind.Kind {
+	return func() agentkind.Kind {
+		cur := cfg
+		if c, err := config.Load(flagConfig); err == nil {
+			cur = c
+		}
+		return agentkind.Kind(cur.Workbench.DefaultAgent)
+	}
+}
+
 // watchmanHeldKey is the twin's held answer lines' key (its own ledger file
 // in the workspace; the hub's stays under askanswer.HeldMetaKey in its store).
 const watchmanHeldKey = "watchman_held_asks"
@@ -1432,13 +1446,15 @@ const watchmanHeldKey = "watchman_held_asks"
 // It returns the Answerer, which also types the Watchman chat's approved
 // lines (chatLineDelivery), and the func that closes the port.
 func wireWatchmanTwin(d *daemon.Daemon, cfg *config.Config, database *db.DB) (answerer *askanswer.Answerer, closePort func()) {
-	port := sessionstart.NewPort(sessionStartDeps(cfg, database), nil)
+	startDeps := sessionStartDeps(cfg, database)
+	startDeps.DefaultAgent = currentDefaultAgent(cfg)
+	port := sessionstart.NewPort(startDeps, nil)
 	answerer = askanswer.New(askanswer.Deps{
 		DB: database, Sessions: port,
 		Held: watchmanact.FileHeldStore{Dir: cfg.WorkspaceDir()}, HeldKey: watchmanHeldKey,
 	})
 	start, stop, startIn := watchmanStarts(port)
-	d.SetWatchmanTwin(answerer, port.Live, start, stop, startIn, watchmanSessionFeed(database))
+	d.SetWatchmanTwin(answerer, port.Live, start, stop, startIn, port.CheckWatchmanStart, watchmanSessionFeed(database))
 	d.SetWatchmanJudge(watchmanJudgeDeps(cfg, database))
 	return answerer, func() { _ = port.Close() }
 }

@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -12,7 +13,9 @@ import (
 // A cap card's ref is ('start', -<newest start id under its armed target>),
 // or a fresh negative id when another card holds that one: ref_id is opaque
 // (and negative) for category cap, so it never collides with a start-failure
-// card, whose ref is the failing start's own id.
+// card, whose ref is the failing start's own id. The card of a refused agent
+// (ParkWatchmanRefusal) is a start-failure card with a fresh negative ref of
+// the same kind; its `delivery` column holds its key.
 const (
 	WatchmanCardCap         = "cap"          // a target at its daily start cap
 	WatchmanCardStartFailed = "start_failed" // a start that failed MaxAttempts times
@@ -233,14 +236,127 @@ func watchmanCapRefTx(ctx context.Context, tx *sql.Tx, root int64) (int64, error
 		SELECT COALESCE(MAX(id), 0) FROM watchman_starts WHERE target_id IN (SELECT id FROM down)`, root).Scan(&latest); err != nil {
 		return 0, fmt.Errorf("reading the newest watchman start under target %d: %w", root, err)
 	}
-	var ref int64
-	if err := tx.QueryRowContext(ctx, `SELECT CASE
-			WHEN EXISTS (SELECT 1 FROM watchman_items WHERE ref_kind = 'start' AND kind = 'drive' AND ref_id = ?1)
-			THEN MIN(COALESCE((SELECT MIN(ref_id) FROM watchman_items WHERE ref_kind = 'start' AND kind = 'drive'), 0), 0) - 1
-			ELSE ?1 END`, -latest).Scan(&ref); err != nil {
+	var taken bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_items WHERE ref_kind = 'start' AND kind = 'drive' AND ref_id = ?)`,
+		-latest).Scan(&taken); err != nil {
 		return 0, fmt.Errorf("choosing the cap card ref of target %d: %w", root, err)
 	}
+	if !taken {
+		return -latest, nil
+	}
+	return watchmanFreshStartRefTx(ctx, tx)
+}
+
+// watchmanFreshStartRefTx is a negative ref_id no start card holds: one below
+// the lowest.
+func watchmanFreshStartRefTx(ctx context.Context, tx *sql.Tx) (int64, error) {
+	var ref int64
+	if err := tx.QueryRowContext(ctx, `SELECT MIN(COALESCE(MIN(ref_id), 0), 0) - 1 FROM watchman_items
+		WHERE ref_kind = 'start' AND kind = 'drive'`).Scan(&ref); err != nil {
+		return 0, fmt.Errorf("choosing a watchman start card ref: %w", err)
+	}
 	return ref, nil
+}
+
+// WatchmanRefusal is a start refused because nothing guards the agent it
+// would run. Its card's key is (target, cause, item, Requested, Agent).
+type WatchmanRefusal struct {
+	WorkbenchID, TargetID, ItemID int64
+	Cause                         string
+	// Requested is the agent the request named ("" = the default agent),
+	// Agent the one that was refused.
+	Requested, Agent string
+	// ClaimID is the claim made before the refusal (0 = none): deleted, so a
+	// refused start is no failed start and spends nothing of the cap.
+	ClaimID int64
+	// Reason is the card's text, or the item's park reason with ParkItem.
+	Reason string
+	// ParkItem parks ItemID instead of writing a card.
+	ParkItem bool
+}
+
+// watchmanRefusalKey is the key of a request's refusal cards, up to the
+// refused agent's kind, which follows it.
+func watchmanRefusalKey(cause string, itemID int64, requested string) string {
+	return fmt.Sprintf("refused:%s:%d:%s:", cause, itemID, requested)
+}
+
+// ParkWatchmanRefusal settles a refused start in one transaction: the claim,
+// if any, is deleted; then, while the target is still armed, the item is
+// parked (ParkItem), or the owner's card is written once per key and the
+// item superseded. A card already there for the key is kept as it is, also
+// one the owner closed or judged, until CloseWatchmanRefusalCards ends that
+// refusal. carded says the owner has an open card now (or the item was
+// parked now).
+func (db *DB) ParkWatchmanRefusal(ctx context.Context, r WatchmanRefusal, now time.Time) (carded bool, err error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("parking the refused start on target %d: %w", r.TargetID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if r.ClaimID != 0 {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM watchman_starts WHERE id = ? AND ok = 0`, r.ClaimID); err != nil {
+			return false, fmt.Errorf("dropping the refused watchman start %d: %w", r.ClaimID, err)
+		}
+	}
+	armed, err := watchmanTargetArmedTx(ctx, tx, r.TargetID)
+	if err != nil {
+		return false, err
+	}
+	switch {
+	case !armed:
+	case r.ParkItem:
+		carded, err = parkWatchmanItemTx(ctx, tx, r.ItemID, r.Reason, now)
+	default:
+		if carded, err = writeWatchmanRefusalCardTx(ctx, tx, r, now); err == nil {
+			err = supersedeWatchmanItemTx(ctx, tx, r.ItemID, now)
+		}
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("parking the refused start on target %d: %w", r.TargetID, err)
+	}
+	return carded, nil
+}
+
+// writeWatchmanRefusalCardTx writes r's card unless its key has one that was
+// not ended yet; open says that card waits for the owner.
+func writeWatchmanRefusalCardTx(ctx context.Context, tx *sql.Tx, r WatchmanRefusal, now time.Time) (open bool, err error) {
+	key := watchmanRefusalKey(r.Cause, r.ItemID, r.Requested) + r.Agent
+	err = tx.QueryRowContext(ctx, `SELECT `+WatchmanWaitingClause+` FROM watchman_items
+		WHERE ref_kind = 'start' AND kind = 'drive' AND target_id = ? AND delivery = ? AND outcome = 'parked'`,
+		r.TargetID, key).Scan(&open)
+	if err == nil {
+		return open, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("reading the refusal card of target %d: %w", r.TargetID, err)
+	}
+	ref, err := watchmanFreshStartRefTx(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO watchman_items (workbench_id, target_id, kind, ref_kind, ref_id, state, outcome,
+			category, park_reason, delivery, created_at, decided_at)
+		VALUES (?, ?, 'drive', 'start', ?, 'done', 'parked', ?, ?, ?, ?, ?)`,
+		r.WorkbenchID, r.TargetID, ref, WatchmanCardStartFailed, r.Reason, key, wmTime(now), wmTime(now)); err != nil {
+		return false, fmt.Errorf("writing the refusal card of target %d: %w", r.TargetID, err)
+	}
+	return true, nil
+}
+
+// CloseWatchmanRefusalCards ends the refusals of a request that started now:
+// its refusal cards, whatever agent they name and whether or not the owner
+// closed them, turn superseded, so a later refusal writes a new card.
+func (db *DB) CloseWatchmanRefusalCards(targetID int64, cause string, itemID int64, requested string) error {
+	if _, err := db.Exec(`UPDATE watchman_items SET outcome = 'superseded'
+		WHERE ref_kind = 'start' AND kind = 'drive' AND target_id = ?1 AND outcome = 'parked' AND substr(delivery, 1, length(?2)) = ?2`,
+		targetID, watchmanRefusalKey(cause, itemID, requested)); err != nil {
+		return fmt.Errorf("closing the refusal cards of target %d: %w", targetID, err)
+	}
+	return nil
 }
 
 // ParkWatchmanItemOpen finishes an open item parked with reason, whatever
@@ -256,14 +372,21 @@ func (db *DB) ParkWatchmanItemOpen(ctx context.Context, id, targetID int64, reas
 	if armed, err := watchmanTargetArmedTx(ctx, tx, targetID); err != nil || !armed {
 		return false, err
 	}
+	parked, err := parkWatchmanItemTx(ctx, tx, id, reason, now)
+	if err != nil {
+		return false, err
+	}
+	return parked, tx.Commit()
+}
+
+// parkWatchmanItemTx parks an open item with reason; false when it was
+// already done.
+func parkWatchmanItemTx(ctx context.Context, tx *sql.Tx, id int64, reason string, now time.Time) (bool, error) {
 	res, err := tx.ExecContext(ctx, `UPDATE watchman_items SET state = 'done', outcome = 'parked', park_reason = ?, lease_until = NULL, decided_at = ?, `+dropOwnerMerge+`
 		WHERE id = ? AND state != 'done'`, reason, wmTime(now), id)
 	if err != nil {
 		return false, fmt.Errorf("parking watchman item %d: %w", id, err)
 	}
 	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return n > 0, tx.Commit()
+	return n > 0, err
 }

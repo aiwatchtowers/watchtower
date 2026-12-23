@@ -90,6 +90,11 @@ type TwinDeps struct {
 	// agent (a stall restart keeps the stalled session's worktree and kind);
 	// nil = no restart is made.
 	StartSessionIn func(ctx context.Context, p StartPlace) (sessionID int64, err error)
+	// CheckAgent refuses a start of agent ("" = the default agent as it is
+	// set now) that Watchman may not make (workbenchfolders.CodeAgentUnguarded);
+	// any other trouble is the start's own to report. nil = the start alone
+	// refuses.
+	CheckAgent func(ctx context.Context, agent string) error
 	// AIAllowed is the background-AI consent gate (BGAI-01) the stall restart
 	// waits on; nil = allowed.
 	AIAllowed func() bool
