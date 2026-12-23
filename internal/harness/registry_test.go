@@ -81,6 +81,8 @@ func TestHARNESS01_RegisterRejectsBadID(t *testing.T) {
 }
 
 func TestHARNESS01_RegisterRejectsCapsFacetMismatch(t *testing.T) {
+	gatedLLM := llmCaps.LLM
+	gatedLLM.ChatGate = true
 	cases := []struct {
 		name string
 		h    Harness
@@ -96,6 +98,9 @@ func TestHARNESS01_RegisterRejectsCapsFacetMismatch(t *testing.T) {
 		{"quota without the LLM facet", fake{id: "alpha", caps: Caps{Quota: true}}, "Caps.Quota is set but the module does not implement LLM"},
 		{"quota that disagrees with the LLM row", fakeLLM{fake{id: "alpha", caps: Caps{LLM: llmCaps.LLM, Quota: true}}},
 			"Caps.Quota disagrees with Caps.LLM.Quota"},
+		{"a native route without NativeLines",
+			fakeSession{fake{id: "alpha", caps: Caps{Session: SessionCaps{NativeRoute: "socket"}}}}, "NativeLines implemented is false"},
+		{"a chat gate without GatedChild", fakeLLM{fake{id: "alpha", caps: Caps{LLM: gatedLLM}}}, "GatedChild implemented is false"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -131,7 +131,7 @@ func TestBrowserWire_DialEPERMNamesCodexSandbox(t *testing.T) {
 
 	_, err := Dial(context.Background(), "/w/browser.sock", testHello)
 	msg := requireCode(t, err, CodeNoDesktop)
-	assert.Contains(t, msg, MsgCodexSandbox)
+	assert.Contains(t, msg, MsgSandboxBlocked)
 }
 
 func TestBrowserWire_PeerNotWatchtowerRefused(t *testing.T) {

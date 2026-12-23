@@ -399,7 +399,9 @@ func TestClaudeSendNotSent(t *testing.T) {
 		return func(_ *claudeTestRoute, _ int, nc net.Conn) { time.Sleep(d); _ = nc.Close() }
 	}
 	run("dial refused", 0, "", nil, func(_ *testing.T, r *claudeTestRoute) {
-		r.dial = func(context.Context, string) (net.Conn, error) { return nil, errors.New("route socket: not this user's own socket") }
+		r.dial = func(context.Context, string) (net.Conn, error) {
+			return nil, errors.New("route socket: not this user's own socket")
+		}
 	})
 	run("closed after auth", 0, claudeAuthJSON, closeAfter(0), nil)
 	run("closed 199 ms after auth", 199*time.Millisecond, claudeAuthJSON, closeAfter(199*time.Millisecond), nil)

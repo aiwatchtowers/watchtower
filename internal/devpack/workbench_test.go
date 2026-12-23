@@ -530,8 +530,8 @@ func TestInstallProjectWithoutClaudeStillInstallsTheFilesAndReportsTheCommand(t 
 	f.missing = true
 
 	rep, err := InstallWorkbench(context.Background(), workbenchOpts(folder, f))
-	if !errors.Is(err, ErrClaudeNotFound) {
-		t.Fatalf("expected ErrClaudeNotFound, got %v", err)
+	if !errors.Is(err, ErrCLINotFound) {
+		t.Fatalf("expected ErrCLINotFound, got %v", err)
 	}
 	if rep.MCPRegistered || rep.MCPCommand == "" {
 		t.Fatalf("the report must carry the command to run by hand: %+v", rep)

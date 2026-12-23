@@ -25,7 +25,6 @@ import (
 	"watchtower/internal/aoh/lease"
 	"watchtower/internal/aoh/link"
 	"watchtower/internal/config"
-	"watchtower/internal/harness/claude"
 	"watchtower/internal/hub"
 	"watchtower/internal/providers"
 )
@@ -269,11 +268,13 @@ func (w *aohStatusWriter) reportNow() *journal.HostStatus { return w.report }
 // daemon's model providers (primary, fallback "" when off), read once per
 // tick by the route probe (the daemon reloads its routing without a
 // restart); the tick's reasons are for the same providers as its route.
-// routing also gives the daemon's configured claude (the same generation's),
+// routing also gives the primary's configured CLI (the same generation's),
 // the one the CLI answer is asked of; ctx is the daemon's, so a stop kills
 // an ask in flight.
-func aohDaemonFacts(ctx context.Context, database *sql.DB, routing func() (primary, fallback, claudePath string), logger *log.Logger) aohStatusFacts {
-	cli := newAOHCLIAuth(ctx, func(ctx context.Context, path string) (string, error) { return aohClaudeAuthAsk(ctx, path) }, time.Now, logger)
+func aohDaemonFacts(ctx context.Context, database *sql.DB, routing func() (primary, fallback, cliPath string), logger *log.Logger) aohStatusFacts {
+	cli := newAOHCLIAuth(ctx, func(ctx context.Context, provider, path string) (string, error) {
+		return aohAskSignIn(ctx, provider, path)
+	}, time.Now, logger)
 	route := &aohRouteProbe{routing: routing, logger: logger, cli: cli}
 	return aohStatusFacts{
 		name:         aohRelay.Name,
@@ -304,22 +305,22 @@ func aohHostKind(goos string, readFile func(string) ([]byte, error)) string {
 // on every tick (a key or a sign-in set in the host's console shows at the
 // next tick). A stored key it cannot use is logged once per change.
 type aohRouteProbe struct {
-	routing func() (primary, fallback, claudePath string)
+	routing func() (primary, fallback, cliPath string)
 	logger  *log.Logger
 	problem string
 	// primary, fallback and claudePath are what the last now read, from
 	// one routing; reason uses the providers, so one tick's route and
 	// reason never mix two routings.
-	primary, fallback, claudePath string
+	primary, fallback, cliPath string
 	// cli is the CLI's own answer on how it authenticates, for the
 	// provider whose sign-in is never looked at (providers.AuthFromCLI),
-	// asked of claudePath's CLI.
+	// asked of cliPath's CLI.
 	cli *aohCLIAuth
 }
 
 // load reads the daemon's providers; an empty primary is the default.
 func (p *aohRouteProbe) load() {
-	p.primary, p.fallback, p.claudePath = p.routing()
+	p.primary, p.fallback, p.cliPath = p.routing()
 	if p.primary == "" {
 		p.primary = config.DefaultAIProvider
 	}
@@ -347,9 +348,9 @@ func (p *aohRouteProbe) now(aoh bool) string {
 	provider := p.primary
 	cliRoute := ""
 	if p.cli != nil && providers.AuthFromCLI(provider) {
-		cliRoute = p.cli.get(p.claudePath)
+		cliRoute = p.cli.get(provider, p.cliPath)
 	}
-	route, problem := aohLLMRoute(provider, keyDir, os.Getenv, home, os.Getenv("CODEX_HOME"), cliRoute)
+	route, problem := aohLLMRoute(provider, keyDir, os.Getenv, home, cliRoute)
 	key := ""
 	if problem != "" {
 		key = provider + ": " + problem
@@ -373,7 +374,7 @@ func (p *aohRouteProbe) now(aoh bool) string {
 // provider's key or sign-in does not count, since the daemon's calls do
 // not use it. Only provider's key file is read, and no key is kept;
 // problem names why that file is skipped.
-func aohLLMRoute(provider, keyDir string, getenv func(string) string, home, codexHome, cliRoute string) (route, problem string) {
+func aohLLMRoute(provider, keyDir string, getenv func(string) string, home, cliRoute string) (route, problem string) {
 	envName, ok := providers.APIKeyEnv(provider)
 	if !ok {
 		return "", ""
@@ -386,7 +387,7 @@ func aohLLMRoute(provider, keyDir string, getenv func(string) string, home, code
 		// The env key works; a stored file it skipped is still reported.
 		return hub.AOHLLMRouteKey, problem
 	}
-	if signIn := providers.SignInFile(provider, home, codexHome); signIn != "" {
+	if signIn := providers.SignInFile(provider, home, getenv); signIn != "" {
 		if fi, err := os.Stat(signIn); err == nil && fi.Mode().IsRegular() && filepath.IsAbs(signIn) {
 			return hub.AOHLLMRoutePlan, problem
 		}
@@ -409,22 +410,23 @@ const (
 	aohCLIAuthTimeout = 15 * time.Second
 )
 
-// aohCLIAuth caches a CLI's answer on how it authenticates, for one CLI
-// path at a time. get never blocks: a missing or stale answer starts one
+// aohCLIAuth caches a CLI's answer on how it authenticates, for one provider
+// and CLI path at a time. get never blocks: a missing or stale answer starts one
 // refresh goroutine and the tick uses what is cached ("" before the first
 // answer: not known for one tick after a restart). Writers: only the
-// refresh goroutine, one at a time (inflight), and get when the path
-// changes (it drops the old path's answer; a refresh for the old path
+// refresh goroutine, one at a time (inflight), and get when the
+// provider or path changes (it drops the old answer; a refresh for the old one
 // that ends later is discarded). Reads and writes are under mu. A failed
 // ask keeps the last answer and logs its class once per change (a CLI
 // that is gone reads none); ctx is the daemon's, so a stop kills the ask's
 // process group.
 type aohCLIAuth struct {
 	ctx      context.Context
-	ask      func(ctx context.Context, path string) (string, error)
+	ask      func(ctx context.Context, provider, path string) (string, error)
 	now      func() time.Time
 	logger   *log.Logger
 	mu       sync.Mutex
+	provider string
 	path     string
 	route    string
 	at       time.Time
@@ -433,37 +435,37 @@ type aohCLIAuth struct {
 	done     chan struct{} // closed after each refresh, for tests
 }
 
-func newAOHCLIAuth(ctx context.Context, ask func(context.Context, string) (string, error), now func() time.Time, logger *log.Logger) *aohCLIAuth {
+func newAOHCLIAuth(ctx context.Context, ask func(ctx context.Context, provider, path string) (string, error), now func() time.Time, logger *log.Logger) *aohCLIAuth {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	return &aohCLIAuth{ctx: ctx, ask: ask, now: now, logger: logger}
 }
 
-func (c *aohCLIAuth) get(path string) string {
+func (c *aohCLIAuth) get(provider, path string) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if path != c.path {
-		c.path, c.route, c.at = path, "", time.Time{}
+	if provider != c.provider || path != c.path {
+		c.provider, c.path, c.route, c.at = provider, path, "", time.Time{}
 	}
 	if !c.inflight && (c.at.IsZero() || c.now().Sub(c.at) >= aohCLIAuthTTL) {
 		c.inflight = true
 		done := make(chan struct{})
 		c.done = done
-		go c.refresh(path, done)
+		go c.refresh(provider, path, done)
 	}
 	return c.route
 }
 
-func (c *aohCLIAuth) refresh(path string, done chan struct{}) {
+func (c *aohCLIAuth) refresh(provider, path string, done chan struct{}) {
 	defer close(done)
 	ctx, cancel := context.WithTimeout(c.ctx, aohCLIAuthTimeout)
 	defer cancel()
-	r, err := c.ask(ctx, path)
+	r, err := c.ask(ctx, provider, path)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.inflight = false
-	if path != c.path {
+	if provider != c.provider || path != c.path {
 		return
 	}
 	c.at = c.now()
@@ -473,11 +475,11 @@ func (c *aohCLIAuth) refresh(path string, done chan struct{}) {
 		return // the daemon stops: not a failure of the CLI
 	case err == nil:
 		c.route = r
-	case claude.IsCLIMissing(err):
+	case errors.Is(err, providers.ErrSignInCLIMissing):
 		c.route = hub.AOHLLMRouteNone
 	case errors.Is(err, context.DeadlineExceeded):
 		failure = "timeout"
-	case errors.Is(err, claude.ErrAuthStatusUnreadable):
+	case errors.Is(err, providers.ErrSignInUnreadable):
 		failure = "unreadable answer"
 	default:
 		failure = errorClass(err)
@@ -485,91 +487,19 @@ func (c *aohCLIAuth) refresh(path string, done chan struct{}) {
 	if failure != c.failure {
 		c.failure = failure
 		if failure != "" && c.logger != nil {
-			c.logger.Printf("aoh: asking claude for its sign-in state failed (%s); llm_route keeps its last value", failure)
+			c.logger.Printf("aoh: asking %s for its sign-in state failed (%s); llm_route keeps its last value", provider, failure)
 		}
 	}
 }
 
-// aohClaudeAuthAsk is the CLI ask aohDaemonFacts wires; tests replace it.
-var aohClaudeAuthAsk = aohClaudeAuthRoute
-
-// aohClaudeAuthRoute asks claude how it authenticates: the binary and the
-// environment the daemon's own claude calls use (claude.FindBinary of the
-// configured path; the inherited environment without CLAUDECODE, with
-// claude.RichPATH). The stored key the calls also get is not passed: a
-// stored key is the key route before the CLI is asked.
-//
-// The binary and PATH lookups may run a login shell with no deadline of
-// their own (read once per process, shared with the daemon's claude
-// calls), so the ask waits for them only until ctx ends: a hung shell
-// costs one goroutine for the process, never a stuck refresh.
-func aohClaudeAuthRoute(ctx context.Context, path string) (string, error) {
-	return aohClaudeLookups.ask(ctx, path)
-}
-
-// aohClaudeLookup runs claude's lookups off the ask's goroutine: each
-// slow first call (a login shell behind its sync.Once) runs once per
-// process in its own goroutine, and asks wait for it within ctx.
-type aohClaudeLookup struct {
-	richPATH  func() string
-	find      func(override string) string
-	pathOnce  sync.Once
-	pathReady chan struct{}
-	path      string // RichPATH's answer, set before pathReady closes
-	findOnce  sync.Once
-	findReady chan struct{}
-}
-
-var aohClaudeLookups = newAOHClaudeLookup(claude.RichPATH, claude.FindBinary)
-
-// aohWaitReady waits for ready until ctx ends.
-func aohWaitReady(ctx context.Context, ready <-chan struct{}) error {
-	select {
-	case <-ready:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+// aohAskSignIn is the CLI ask aohDaemonFacts wires, the provider's module's
+// (providers.Account.AskSignIn); tests replace it.
+var aohAskSignIn = func(ctx context.Context, provider, path string) (string, error) {
+	a, ok := providers.AccountOf(provider)
+	if !ok || a.AskSignIn == nil {
+		return "", fmt.Errorf("%s: no CLI to ask for a sign-in", provider)
 	}
-}
-
-func newAOHClaudeLookup(richPATH func() string, find func(string) string) *aohClaudeLookup {
-	return &aohClaudeLookup{richPATH: richPATH, find: find, pathReady: make(chan struct{}), findReady: make(chan struct{})}
-}
-
-func (l *aohClaudeLookup) ask(ctx context.Context, path string) (string, error) {
-	l.pathOnce.Do(func() {
-		go func() {
-			l.path = l.richPATH()
-			close(l.pathReady)
-		}()
-	})
-	if err := aohWaitReady(ctx, l.pathReady); err != nil {
-		return "", err
-	}
-	// A configured claude that is there is used as is (claude.FindBinary's
-	// override); only the default discovery may run a login shell.
-	bin := path
-	if info, err := os.Stat(path); path == "" || err != nil || info.IsDir() {
-		l.findOnce.Do(func() {
-			go func() {
-				l.find("")
-				close(l.findReady)
-			}()
-		})
-		if err := aohWaitReady(ctx, l.findReady); err != nil {
-			return "", err
-		}
-		bin = l.find(path)
-	}
-	env := make([]string, 0, len(os.Environ())+1)
-	for _, e := range os.Environ() {
-		if strings.HasPrefix(e, "CLAUDECODE=") || strings.HasPrefix(e, "PATH=") {
-			continue
-		}
-		env = append(env, e)
-	}
-	env = append(env, "PATH="+l.path)
-	return claude.AuthRoute(ctx, bin, env)
+	return a.AskSignIn(ctx, path)
 }
 
 // `watchtower aoh status --json`: the block without the hub (UI spec §2,

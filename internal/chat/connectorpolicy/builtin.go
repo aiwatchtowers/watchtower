@@ -20,7 +20,7 @@ import (
 
 	"watchtower/internal/chatsandbox"
 	"watchtower/internal/db"
-	"watchtower/internal/harness/claude"
+	"watchtower/internal/harness"
 	"watchtower/internal/shellread"
 )
 
@@ -1487,7 +1487,19 @@ func relativePATH() bool {
 
 // childPATH is the PATH the chat's child is built from; a variable so tests
 // pin it (the real one reads the owner's login shell once per process).
-var childPATH = claude.RichPATH
+var childPATH = gatedChildPATH
+
+// gatedChildPATH joins the PATH of every harness whose chat child this gate
+// answers for (harness.GatedChild). With none registered it is empty, which
+// relativePATH reports: the gate then trusts no bare program name.
+func gatedChildPATH() string {
+	var paths []string
+	for _, h := range harness.With[harness.GatedChild]() {
+		g, _ := harness.As[harness.GatedChild](h)
+		paths = append(paths, g.GatedChildPATH())
+	}
+	return strings.Join(paths, ":")
+}
 
 // readsOnly reports a part Read rules reach (D4): a read-only program
 // given no option that writes a file or runs one (canWrite). A git log

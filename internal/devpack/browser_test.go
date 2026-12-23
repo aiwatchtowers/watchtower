@@ -126,7 +126,7 @@ func TestUnregisterBrowserMCP_Failures(t *testing.T) {
 	const byHand = "claude mcp remove --scope local " + BrowserMCPServerName
 	f := &getClaude{getErr: fmt.Errorf("exec: %w", exec.ErrNotFound)}
 	_, removed, err := f.unregister(t.TempDir())
-	require.ErrorIs(t, err, ErrClaudeNotFound)
+	require.ErrorIs(t, err, ErrCLINotFound)
 	assert.ErrorContains(t, err, byHand)
 	assert.False(t, removed)
 

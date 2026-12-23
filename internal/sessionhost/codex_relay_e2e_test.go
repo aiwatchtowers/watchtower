@@ -17,7 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"watchtower/internal/codexrun"
+	"watchtower/internal/harness/codex/codexrun"
 	"watchtower/internal/sessionagent"
 )
 
@@ -258,7 +258,7 @@ func TestCodexLineFollowsTheScreensThread(t *testing.T) {
 	h.started()
 	hub, regHub := h.hub(), h.hub()
 
-	// codex-run's relay, registering as cmd's codexRunRegister does, through
+	// codex-run's relay, registering as cmd's relayRegister does, through
 	// its own link to its gate.
 	native, gatePath := filepath.Join(filepath.Dir(server.path), "n"), filepath.Join(filepath.Dir(server.path), "g")
 	gate, err := net.Listen("unix", gatePath)

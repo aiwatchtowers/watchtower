@@ -257,32 +257,19 @@ func (c *Client) SetChildEnv(env []string) { c.childEnv, c.childEnvSet = env, tr
 // SetMaxTurns passes --max-turns n to the CLI; 0 = no limit flag.
 func (c *Client) SetMaxTurns(n int) { c.maxTurns = n }
 
-// childEnviron is the child's environment: os.Environ() plus the rich PATH,
-// or, with SetChildEnv, exactly that env (any PATH entry dropped) plus the
-// rich PATH; a gated chat run (chatGated) also keeps its shell in the start
-// folder (claude.KeepStartFolderEnv), gets only the absolute PATH entries
-// (a relative one would run a file of a cd folder) and none of
-// claude.GatedChildEnvDrop (CDPATH, GREP_OPTIONS, MAGIC, POSIXLY_CORRECT),
-// so a leading `cd` and the programs after it run as the Bash gate read them,
-// and GIT_OPTIONAL_LOCKS=0 (git never refreshes .git/index).
+// childEnviron is the child's environment: this process's with the stored API
+// key, or, with SetChildEnv, exactly that env, with the rich PATH as its PATH
+// (claude.ChildEnv); a gated chat run (chatGated) gets the environment its
+// Bash gate reads commands by (claude.GatedChildEnv).
 func (c *Client) childEnviron() []string {
-	// The stored API key (`aoh llm set-key`) rides only the inherited
-	// environment; a replaced one (a probe, agent()'s allowlist) stays
-	// exactly as its caller built it.
-	base := append(os.Environ(), providers.ChildAPIKeyEnv("claude")...)
+	var base []string // nil: this process's
 	if c.childEnvSet {
-		base = make([]string, 0, len(c.childEnv)+2)
-		for _, e := range c.childEnv {
-			if !strings.HasPrefix(e, "PATH=") {
-				base = append(base, e)
-			}
-		}
+		base = append([]string{}, c.childEnv...)
 	}
 	if c.chatGated() {
-		return append(claude.WithoutEnv(base, slices.Concat(claude.GatedChildEnvDrop, []string{"GIT_OPTIONAL_LOCKS"})),
-			"PATH="+claude.AbsolutePATH(claude.RichPATH()), claude.KeepStartFolderEnv, claude.GitNoOptionalLocksEnv)
+		return claude.GatedChildEnv(base, nil, nil)
 	}
-	return append(base, "PATH="+claude.RichPATH())
+	return claude.ChildEnv(base)
 }
 
 // GroupKillGrace is how long a CLI child (ConfigureChild, e.g. an

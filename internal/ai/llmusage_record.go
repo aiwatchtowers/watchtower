@@ -38,6 +38,6 @@ func recordClaude(ctx context.Context, requestedModel string, u *resultUsage, ra
 	}
 	// Before the ledger write: a slow write past the deadline must not make
 	// a real refusal look cut by its context.
-	providers.NoteHostCall(ctx, "claude", err)
+	providers.NoteHostCall(ctx, c.Provider, err)
 	llmusage.Record(ctx, c)
 }

@@ -31,9 +31,9 @@ import (
 	"watchtower/internal/daemon"
 	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
-	"watchtower/internal/harness/claude"
 	"watchtower/internal/hub"
 	"watchtower/internal/hub/transport"
+	"watchtower/internal/providers"
 )
 
 // thisBootID is the boot id host.ReadHeld compares with, read as the host
@@ -442,7 +442,8 @@ func TestAOHOAuthTickerKeepsZoneUntilTransportChanges(t *testing.T) {
 // is the config's until the daemon's routing is set, then the published
 // generation's, so a reload from claude to codex shows at the next tick.
 func TestAOHStatusProviderFollowsRoutingReload(t *testing.T) {
-	s := &aohRunnerStarter{cfgClaudePath: "/start/claude"}
+	start := &config.Config{ClaudePath: "/start/claude"}
+	s := &aohRunnerStarter{cfgAgentPath: start.AgentPath}
 	s.cfgAI.Provider = "claude"
 	s.cfgAI.Fallback = config.AIFallbackConfig{Enabled: false, Provider: "codex"}
 	p, fb, cp := s.aohRouting()
@@ -454,7 +455,7 @@ func TestAOHStatusProviderFollowsRoutingReload(t *testing.T) {
 		c := &config.Config{}
 		c.AI.Provider = p
 		c.AI.Fallback = config.AIFallbackConfig{Enabled: fb, Provider: "claude"}
-		c.ClaudePath = "/" + p + "/claude"
+		c.ClaudePath, c.CodexPath = "/"+p+"/claude", "/"+p+"/codex"
 		return &routingGeneration{cfg: c}
 	}
 	r.current.Store(gen("claude", false))
@@ -466,7 +467,7 @@ func TestAOHStatusProviderFollowsRoutingReload(t *testing.T) {
 	assert.Equal(t, "codex", p, "a reload shows")
 	assert.Equal(t, "claude", fb)
 	p, _, cp = s.aohRouting()
-	assert.Equal(t, []string{"codex", "/codex/claude"}, []string{p, cp}, "provider and claude from one generation")
+	assert.Equal(t, []string{"codex", "/codex/codex"}, []string{p, cp}, "provider and its CLI from one generation")
 	var none *aohRunnerStarter
 	none.useRouting(r) // no hub dir: no starter, no panic
 }
@@ -515,7 +516,7 @@ func TestAOHCLIAuthCache(t *testing.T) {
 	started := make(chan string, 8)
 	release := make(chan struct{})
 	var logs strings.Builder
-	c := newAOHCLIAuth(context.Background(), func(_ context.Context, path string) (string, error) {
+	c := newAOHCLIAuth(context.Background(), func(_ context.Context, _, path string) (string, error) {
 		started <- path
 		<-release
 		mu.Lock()
@@ -528,9 +529,9 @@ func TestAOHCLIAuthCache(t *testing.T) {
 		now, answer, fail = now.Add(d), a, f
 	}
 
-	assert.Empty(t, c.get("/bin/claude"), "no answer before the first ask")
+	assert.Empty(t, c.get("claude", "/bin/claude"), "no answer before the first ask")
 	assert.Equal(t, "/bin/claude", <-started)
-	assert.Empty(t, c.get("/bin/claude"), "still asking")
+	assert.Empty(t, c.get("claude", "/bin/claude"), "still asking")
 	select {
 	case p := <-started:
 		t.Fatalf("a second ask started while one runs (%s)", p)
@@ -538,41 +539,40 @@ func TestAOHCLIAuthCache(t *testing.T) {
 	}
 	close(release)
 	waitCLIAuth(t, c)
-	assert.Equal(t, hub.AOHLLMRoutePlan, c.get("/bin/claude"))
+	assert.Equal(t, hub.AOHLLMRoutePlan, c.get("claude", "/bin/claude"))
 
 	advance(aohCLIAuthTTL-time.Second, hub.AOHLLMRouteNone, nil)
-	assert.Equal(t, hub.AOHLLMRoutePlan, c.get("/bin/claude"), "inside the TTL: cached")
+	assert.Equal(t, hub.AOHLLMRoutePlan, c.get("claude", "/bin/claude"), "inside the TTL: cached")
 	assert.Empty(t, started, "no ask inside the TTL")
 
 	advance(time.Second, hub.AOHLLMRouteNone, nil)
-	c.get("/bin/claude")
+	c.get("claude", "/bin/claude")
 	waitCLIAuth(t, c)
-	assert.Equal(t, hub.AOHLLMRouteNone, c.get("/bin/claude"), "the TTL ended: asked again")
+	assert.Equal(t, hub.AOHLLMRouteNone, c.get("claude", "/bin/claude"), "the TTL ended: asked again")
 
 	advance(aohCLIAuthTTL, "", context.DeadlineExceeded)
-	c.get("/bin/claude")
+	c.get("claude", "/bin/claude")
 	waitCLIAuth(t, c)
-	assert.Equal(t, hub.AOHLLMRouteNone, c.get("/bin/claude"), "a failed ask keeps the last answer")
+	assert.Equal(t, hub.AOHLLMRouteNone, c.get("claude", "/bin/claude"), "a failed ask keeps the last answer")
 	advance(aohCLIAuthTTL, "", context.DeadlineExceeded)
-	c.get("/bin/claude")
+	c.get("claude", "/bin/claude")
 	waitCLIAuth(t, c)
 	assert.Equal(t, 1, strings.Count(logs.String(), "(timeout)"), "one log line per failure class: %s", logs.String())
 
 	stopping, stop := context.WithCancel(context.Background())
-	stopped := newAOHCLIAuth(stopping, func(ctx context.Context, _ string) (string, error) {
+	stopped := newAOHCLIAuth(stopping, func(ctx context.Context, _, _ string) (string, error) {
 		stop()
 		return "", ctx.Err()
 	}, time.Now, log.New(&logs, "", 0))
 	before := logs.Len()
-	stopped.get("/bin/claude")
+	stopped.get("claude", "/bin/claude")
 	waitCLIAuth(t, stopped)
 	assert.Equal(t, before, logs.Len(), "a daemon stop mid-ask is not logged as a failure")
 
-	_, missing := claude.AuthRoute(context.Background(), filepath.Join(t.TempDir(), "claude"), nil)
-	advance(aohCLIAuthTTL, hub.AOHLLMRoutePlan, missing)
-	c.get("/bin/claude")
+	advance(aohCLIAuthTTL, hub.AOHLLMRoutePlan, providers.ErrSignInCLIMissing)
+	c.get("claude", "/bin/claude")
 	waitCLIAuth(t, c)
-	assert.Equal(t, hub.AOHLLMRouteNone, c.get("/bin/claude"), "a CLI that is gone reads none")
+	assert.Equal(t, hub.AOHLLMRouteNone, c.get("claude", "/bin/claude"), "a CLI that is gone reads none")
 }
 
 // TestAOHCLIAuthPathChange: a new claude path drops the old answer at once
@@ -581,31 +581,31 @@ func TestAOHCLIAuthCache(t *testing.T) {
 func TestAOHCLIAuthPathChange(t *testing.T) {
 	gates := map[string]chan struct{}{"/old": make(chan struct{}), "/new": make(chan struct{})}
 	answers := map[string]string{"/old": hub.AOHLLMRoutePlan, "/new": hub.AOHLLMRouteKey}
-	c := newAOHCLIAuth(context.Background(), func(_ context.Context, path string) (string, error) {
+	c := newAOHCLIAuth(context.Background(), func(_ context.Context, _, path string) (string, error) {
 		<-gates[path]
 		return answers[path], nil
 	}, time.Now, nil)
 
-	c.get("/old")
+	c.get("claude", "/old")
 	close(gates["/old"])
 	waitCLIAuth(t, c)
-	assert.Equal(t, hub.AOHLLMRoutePlan, c.get("/old"))
+	assert.Equal(t, hub.AOHLLMRoutePlan, c.get("claude", "/old"))
 
 	gates["/old"] = make(chan struct{})
 	c.mu.Lock()
 	c.at = time.Time{} // stale: the next get asks /old again
 	c.mu.Unlock()
-	c.get("/old")
+	c.get("claude", "/old")
 	c.mu.Lock()
 	oldDone := c.done
 	c.mu.Unlock()
-	assert.Empty(t, c.get("/new"), "the old path's answer is dropped at once")
+	assert.Empty(t, c.get("claude", "/new"), "the old path's answer is dropped at once")
 	close(gates["/old"])
 	<-oldDone
-	assert.Empty(t, c.get("/new"), "the old path's late answer is discarded")
+	assert.Empty(t, c.get("claude", "/new"), "the old path's late answer is discarded")
 	close(gates["/new"])
 	waitCLIAuth(t, c)
-	assert.Equal(t, hub.AOHLLMRouteKey, c.get("/new"))
+	assert.Equal(t, hub.AOHLLMRouteKey, c.get("claude", "/new"))
 }
 
 // TestAOHRouteProbeAsksClaudeOnly: the probe asks claude's CLI only for a
@@ -618,7 +618,7 @@ func TestAOHRouteProbeAsksClaudeOnly(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "")
 	t.Setenv("CODEX_HOME", "")
 	var asked []string
-	cli := newAOHCLIAuth(context.Background(), func(_ context.Context, path string) (string, error) {
+	cli := newAOHCLIAuth(context.Background(), func(_ context.Context, _, path string) (string, error) {
 		asked = append(asked, path)
 		return hub.AOHLLMRoutePlan, nil
 	}, time.Now, nil)
@@ -638,7 +638,7 @@ func TestAOHRouteProbeAsksClaudeOnly(t *testing.T) {
 }
 
 // TestAOHDaemonFactsWiresClaudeAuth: the daemon's facts ask the CLI the
-// daemon wires (aohClaudeAuthAsk) with the daemon's claude path, so a
+// daemon wires (aohAskSignIn) with the daemon's claude path, so a
 // claude host on a plan reads plan without a call (standby included).
 func TestAOHDaemonFactsWiresClaudeAuth(t *testing.T) {
 	home := t.TempDir()
@@ -646,14 +646,14 @@ func TestAOHDaemonFactsWiresClaudeAuth(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "")
 	var mu sync.Mutex
 	var asked []string
-	prev := aohClaudeAuthAsk
-	aohClaudeAuthAsk = func(_ context.Context, path string) (string, error) {
+	prev := aohAskSignIn
+	aohAskSignIn = func(_ context.Context, _, path string) (string, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		asked = append(asked, path)
 		return hub.AOHLLMRoutePlan, nil
 	}
-	t.Cleanup(func() { aohClaudeAuthAsk = prev })
+	t.Cleanup(func() { aohAskSignIn = prev })
 	facts := aohDaemonFacts(context.Background(), nil, func() (string, string, string) { return "claude", "", "/opt/claude" },
 		log.New(io.Discard, "", 0))
 	deadline := time.Now().Add(5 * time.Second)
@@ -666,34 +666,4 @@ func TestAOHDaemonFactsWiresClaudeAuth(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	assert.Equal(t, []string{"/opt/claude"}, asked)
-}
-
-// TestAOHClaudeAuthRouteLookupBounded: a login shell that hangs while the
-// claude PATH or binary is looked up does not hold the ask past its
-// context: the ask ends with ctx's error, so the cache's refresh ends and
-// a later one can run.
-func TestAOHClaudeAuthRouteLookupBounded(t *testing.T) {
-	hang := make(chan struct{})
-	t.Cleanup(func() { close(hang) })
-	ask := func(l *aohClaudeLookup) error {
-		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-		defer cancel()
-		_, err := l.ask(ctx, "")
-		return err
-	}
-	stuckPATH := newAOHClaudeLookup(func() string { <-hang; return "" }, func(string) string { return "" })
-	require.ErrorIs(t, ask(stuckPATH), context.DeadlineExceeded, "PATH lookup")
-	require.ErrorIs(t, ask(stuckPATH), context.DeadlineExceeded, "a later ask ends too")
-	stuckFind := newAOHClaudeLookup(func() string { return "/usr/bin" }, func(string) string { <-hang; return "" })
-	require.ErrorIs(t, ask(stuckFind), context.DeadlineExceeded, "binary lookup")
-
-	// A configured claude that is there skips the stuck default discovery:
-	// the ask reaches the CLI (a stub answering plan).
-	bin := filepath.Join(t.TempDir(), "claude")
-	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\necho '{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}'\n"), 0o755))
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	got, err := stuckFind.ask(ctx, bin)
-	require.NoError(t, err)
-	assert.Equal(t, hub.AOHLLMRoutePlan, got)
 }

@@ -12,6 +12,7 @@ import (
 	"watchtower/internal/agentlog"
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 )
 
 // Hint thresholds (spec "Hints (rule-based)"); tune them here, not in the rules.
@@ -738,7 +739,7 @@ func instructionsHeavy(in HintInput) []Hint {
 		finding += l.f("c1.sub", int(math.Round(sp.Share*100)))
 	}
 	h := Hint{ID: "C1", EstimateTokens: est, Action: l.f("c1.action"), Finding: finding}
-	if in.Context.Disk.ClaudeMDBytes > 0 { // else the instructions come from elsewhere (home, nested, rules)
+	if in.Context.Disk.InstructionsBytes > 0 { // else the instructions come from elsewhere (home, nested, rules)
 		h.Fix = &Fix{Kind: FixOpenFile, Ref: "CLAUDE.md"}
 	}
 	for _, sid := range b.sessions {
@@ -941,34 +942,50 @@ func moneyHint(in HintInput, id, variant string, of func(*DaySpend) (amount, sav
 
 // C4: code read through Bash (bash_read: cat, grep, sed and the like) cost
 // BashReadUSDMin+ a week; Read, Grep and Glob would save BashReadSaveShare of it.
-// The advice is the harness's of the larger share: Claude Code's (Read, Grep,
-// Glob in CLAUDE.md) or Codex's (rg and capped output in AGENTS.md). When both
-// read through the shell, the finding is neutral (no one harness's tool as the
+// The advice is the harness's of the larger share: each one's own way of
+// reading code (harness.AnalyticsReport.ShellReadText). When several read
+// through the shell, the finding is neutral (no one harness's tool as the
 // saver) and splits the saving between them, the larger first; the estimate
 // stays the total.
 func bashReads(in HintInput) []Hint {
-	var codex, claude float64
+	by := map[harness.ID]float64{}
+	var total float64
 	for _, sid := range slices.Sorted(maps.Keys(in.Spend)) {
-		if d := in.Spend[sid]; d.period.codex {
-			codex += d.period.bashRead
-		} else {
-			claude += d.period.bashRead
+		d := in.Spend[sid]
+		if d.period.bashRead > 0 {
+			by[harness.ID(cmp.Or(d.period.agent, string(harness.DefaultID)))] += d.period.bashRead
+			total += d.period.bashRead
 		}
 	}
-	variant, first, second, a, b := "", "Claude", "Codex", claude, codex
-	if codex > claude {
-		variant, first, second, a, b = ".codex", "Codex", "Claude", codex, claude
+	agents := slices.SortedFunc(maps.Keys(by), func(a, b harness.ID) int {
+		return cmp.Or(cmp.Compare(by[b], by[a]), cmp.Compare(a, b))
+	})
+	variant := ""
+	if len(agents) > 0 {
+		variant = reportRow(string(agents[0])).ShellReadText
 	}
 	hs := moneyHint(in, "C4", variant, func(d *DaySpend) (float64, float64) {
 		return d.period.bashRead, d.period.bashRead * BashReadSaveShare
 	}, BashReadUSDMin)
-	if len(hs) == 1 && b > 0 { // both harnesses: a neutral finding with each one's part
+	if len(hs) == 1 && len(agents) > 1 { // several harnesses: a neutral finding with each one's part
 		scale := weekScale(in)
-		save := BashReadSaveShare * scale
-		hs[0].Finding = in.Lang.f("c4.finding.mixed", fmtUSD(a+b), fmtUSD((a+b)*scale), fmtUSD(hs[0].EstimateUSD),
-			first, fmtUSD(a*save), second, fmtUSD(b*save))
+		parts := make([]string, len(agents))
+		for i, id := range agents {
+			parts[i] = harnessTag(id) + " " + fmtUSD(by[id]*BashReadSaveShare*scale)
+		}
+		hs[0].Finding = in.Lang.f("c4.finding.mixed", fmtUSD(total), fmtUSD(total*scale), fmtUSD(hs[0].EstimateUSD),
+			strings.Join(parts, ", "))
 	}
 	return hs
+}
+
+// harnessTag is the harness's short name; the id itself for one no module
+// registers.
+func harnessTag(id harness.ID) string {
+	if h, err := harness.Lookup(id); err == nil {
+		return h.Info().Tag
+	}
+	return string(id)
 }
 
 // C5: the cache written again after a pause (pause_5m, pause_1h) or a

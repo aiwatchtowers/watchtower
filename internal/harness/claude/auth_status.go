@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"watchtower/internal/providers"
 )
 
 // authStatusScript is the only command AuthRoute runs: the CLI ($0) with
@@ -24,17 +26,6 @@ const authStatusScript = `"$0" auth status --json; kill -KILL 0`
 // bytes in practice).
 const authStatusOutputCap = 64 << 10
 
-// Auth routes AuthRoute reports.
-const (
-	AuthRoutePlan = "plan" // a claude.ai sign-in or a plan OAuth token
-	AuthRouteKey  = "key"  // an API key, or another API-billed method
-	AuthRouteNone = "none" // not signed in
-)
-
-// ErrAuthStatusUnreadable is AuthRoute's error for an answer that is not
-// the status JSON.
-var ErrAuthStatusUnreadable = errors.New("claude auth status: unreadable answer")
-
 // AuthRoute asks the installed CLI how it authenticates: bin `auth status
 // --json`, run in the neutral temp folder with env, in its own process
 // group (killed whole when ctx ends, and by its /bin/sh leader once the
@@ -42,14 +33,14 @@ var ErrAuthStatusUnreadable = errors.New("claude auth status: unreadable answer"
 // stdout capped. Only the answer's loggedIn and authMethod are decoded; the
 // rest (account names, ids) is dropped unread. Watchtower never reads the
 // CLI's credential store itself (PLANUSAGE-01); the CLI answers about its
-// own. A missing CLI is errCLIMissing (IsCLIMissing); an answer that is not
-// the status JSON is ErrAuthStatusUnreadable; ctx's end is ctx's error.
+// own. A missing CLI is providers.ErrSignInCLIMissing; an answer that is not
+// the status JSON is providers.ErrSignInUnreadable; ctx's end is ctx's error.
 // os/exec owns the stdout copy, so WaitDelay also bounds a descendant that
 // left the group holding the pipe.
 func AuthRoute(ctx context.Context, bin string, env []string) (string, error) {
 	path, err := exec.LookPath(bin)
 	if err != nil {
-		return "", errCLIMissing
+		return "", providers.ErrSignInCLIMissing
 	}
 	// A relative bin was found against our cwd; the child runs in Dir (as
 	// usageProcess).
@@ -78,7 +69,7 @@ func AuthRoute(ctx context.Context, bin string, env []string) (string, error) {
 	}
 	route, ok := authRouteFromAnswer(out.buf.Bytes())
 	if !ok {
-		return "", errors.Join(ErrAuthStatusUnreadable, runErr)
+		return "", errors.Join(providers.ErrSignInUnreadable, runErr)
 	}
 	return route, nil
 }
@@ -107,16 +98,13 @@ func authRouteFromAnswer(out []byte) (string, bool) {
 	}
 	switch {
 	case !*a.LoggedIn || a.AuthMethod == "none" || a.AuthMethod == "":
-		return AuthRouteNone, true
+		return providers.SignInNone, true
 	case a.AuthMethod == "claude.ai" || a.AuthMethod == "oauth_token":
-		return AuthRoutePlan, true
+		return providers.SignInPlan, true
 	default:
-		return AuthRouteKey, true
+		return providers.SignInKey, true
 	}
 }
-
-// IsCLIMissing reports whether err is AuthRoute's missing-CLI answer.
-func IsCLIMissing(err error) bool { return errors.Is(err, errCLIMissing) }
 
 // withoutShellStartup drops the variables that make /bin/sh run a startup
 // file or take options (errexit would end the leader before its kill),

@@ -216,6 +216,7 @@ func checkFacets(h Harness, c Caps) error {
 	_, llm := As[LLM](h)
 	_, session := As[SessionAgent](h)
 	_, lines := As[NativeLines](h)
+	_, gated := As[GatedChild](h)
 	hasLLM := c.LLM != (caps.Capabilities{})
 	hasSession := !reflect.ValueOf(c.Session).IsZero()
 	switch {
@@ -233,6 +234,8 @@ func checkFacets(h Harness, c Caps) error {
 		return fmt.Errorf("Caps.LaunchViaCLI is set but the module does not implement SessionAgent")
 	case lines != (c.Session.NativeRoute != ""):
 		return fmt.Errorf("Caps.Session.NativeRoute is %q but NativeLines implemented is %v", c.Session.NativeRoute, lines)
+	case gated != c.LLM.ChatGate:
+		return fmt.Errorf("Caps.LLM.ChatGate is %v but GatedChild implemented is %v (the gate reads the child's PATH from it)", c.LLM.ChatGate, gated)
 	case c.Quota != c.LLM.Quota:
 		return fmt.Errorf("Caps.Quota disagrees with Caps.LLM.Quota (the fallback reads one, the quota status the other)")
 	}

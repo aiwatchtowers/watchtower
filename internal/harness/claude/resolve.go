@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"watchtower/internal/providers"
 )
 
 var (
@@ -333,4 +335,35 @@ func WithoutEnv(env []string, keys []string) []string {
 		}
 	}
 	return out
+}
+
+// inheritedEnv is base, or for a nil base this process's environment plus
+// the stored API key (`aoh llm set-key`), last, so it wins. A replaced
+// environment (a probe, agent()'s allowlist) stays as its caller built it:
+// an empty one is an empty non-nil slice.
+func inheritedEnv(base []string) []string {
+	if base != nil {
+		return base
+	}
+	return append(os.Environ(), providers.ChildAPIKeyEnv(string(ID))...)
+}
+
+// ChildEnv is a claude child's environment: base (nil = this process's) without
+// the drop variables, its PATH the rich PATH.
+func ChildEnv(base []string, drop ...string) []string {
+	return append(WithoutEnv(inheritedEnv(base), append(drop, "PATH")), "PATH="+RichPATH())
+}
+
+// GatedChildEnv is a gated chat child's environment: base (nil = this
+// process's) with the rich PATH in place of its own, then extra (a later
+// entry of a key wins), without the drop variables. It keeps its shell in the
+// start folder (KeepStartFolderEnv), gets only the absolute PATH entries (a
+// relative one would run a file of a cd folder, #2874) and none of
+// GatedChildEnvDrop, so a leading `cd` and the programs after it run as the
+// Bash gate read them, and GIT_OPTIONAL_LOCKS=0 (git never refreshes
+// .git/index).
+func GatedChildEnv(base, extra, drop []string) []string {
+	env := append(WithoutEnv(inheritedEnv(base), []string{"PATH"}), "PATH="+AbsolutePATH(RichPATH()), KeepStartFolderEnv)
+	drop = slices.Concat(GatedChildEnvDrop, []string{"GIT_OPTIONAL_LOCKS"}, drop)
+	return append(WithoutEnv(append(env, extra...), drop), GitNoOptionalLocksEnv)
 }

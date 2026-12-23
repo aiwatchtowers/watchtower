@@ -19,8 +19,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/codexrun"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/codex/codexrun"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionhost"
 )

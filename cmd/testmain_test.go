@@ -21,7 +21,6 @@ import (
 	"watchtower/internal/browserwire/wiretest"
 	"watchtower/internal/calendar"
 	"watchtower/internal/chat/listenstub"
-	"watchtower/internal/codexrun"
 	"watchtower/internal/db"
 	"watchtower/internal/dbkey"
 	"watchtower/internal/devpack"
@@ -30,6 +29,7 @@ import (
 	"watchtower/internal/gittest"
 	_ "watchtower/internal/harness/all"
 	"watchtower/internal/harness/codex"
+	"watchtower/internal/harness/codex/codexrun"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/policy"
 	"watchtower/internal/sessioncleanup"
@@ -101,7 +101,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv(runCLIEnv) == "1" {
 		// The codex-run test's socket folder (test binary only).
 		if dir := os.Getenv(testCodexSocketDirEnv); dir != "" {
-			codexSocketDir = func() (string, error) { return dir, nil }
+			relaySocketDir = func() (string, error) { return dir, nil }
 		}
 		// The consent end-to-end test's CLI reads ai.background_runs from
 		// its config.yaml, as the shipped binary does (test binary only).

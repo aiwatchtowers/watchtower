@@ -89,7 +89,6 @@ cmd/generator.go | ident codexEnvSkips | 2
 cmd/generator.go | ident markCodexSkipped | 2
 cmd/generator.go | import watchtower/internal/harness/codex | 1
 cmd/integrate.go | ident claude | 1
-cmd/integrate.go | ident claudeBin | 6
 cmd/integrate.go | ident claudeFindBinary | 3
 cmd/integrate.go | ident integrateClaudeCodeCmd | 5
 cmd/integrate.go | ident integrateCodexCmd | 4
@@ -244,9 +243,7 @@ cmd/workbench_askguard_stop.go | import watchtower/internal/harness/claude | 1
 cmd/workbench_brief.go | ident codexHookRow | 1
 cmd/workbench_brief.go | ident recordCodexSessionStart | 1
 cmd/workbench_brief.go | ident runCodexBrief | 1
-cmd/workbench_brief_session.go | ident applyCodexSessionStart | 2
 cmd/workbench_brief_session.go | ident codexPathToStore | 2
-cmd/workbench_brief_session.go | ident codexSessionSource | 4
 cmd/workbench_brief_session.go | ident codexStartMarksRun | 2
 cmd/workbench_brief_session.go | ident noteForeignCodexSession | 1
 cmd/workbench_brief_session.go | ident planCodexSessionStart | 3
@@ -339,8 +336,6 @@ cmd/workbench_worktree_spare.go | ident claudeErr | 6
 cmd/workbench_worktree_spare.go | ident codex | 2
 cmd/workbench_worktree_spare.go | ident codexErr | 10
 cmd/workbench_worktree_spare.go | import watchtower/internal/harness/codex | 1
-internal/agentbrowser/requirements.go | ident claude | 1
-internal/agentbrowser/requirements.go | import watchtower/internal/harness/claude | 1
 internal/agentkind/kind.go | ident Claude | 2
 internal/agentkind/kind.go | ident Codex | 2
 internal/agentkind/kind.go | literal "Claude Code" | 1
@@ -428,11 +423,8 @@ internal/agentreport/build.go | ident Claude | 1
 internal/agentreport/build.go | ident ClaudeTerminalSessionIDs | 2
 internal/agentreport/build.go | ident Codex | 1
 internal/agentreport/build.go | ident CodexTerminalSessionIDs | 1
-internal/agentreport/context.go | ident ClaudeMDBytes | 2
-internal/agentreport/context.go | ident ClaudeMDLines | 2
 internal/agentreport/context.go | ident claudeMDReadCap | 2
 internal/agentreport/context.go | ident claudeMDSize | 2
-internal/agentreport/hints.go | ident ClaudeMDBytes | 1
 internal/ai/client.go | ident ClaudeAISessionBuiltinTools | 2
 internal/ai/client.go | ident ClaudeAISessionDisallowedTools | 2
 internal/ai/client.go | ident IsClaudeInternalTool | 2
@@ -471,7 +463,7 @@ internal/chat/claude_backend.go | ident ClaudeOptionsForTest | 1
 internal/chat/claude_backend.go | ident ClaudeTranslator | 1
 internal/chat/claude_backend.go | ident NewClaudeBackend | 1
 internal/chat/claude_backend.go | ident NewClaudeTranslator | 1
-internal/chat/claude_backend.go | ident claude | 3
+internal/chat/claude_backend.go | ident claude | 2
 internal/chat/claude_backend.go | ident claudeAIEnv | 1
 internal/chat/claude_backend.go | ident claudeArgs | 2
 internal/chat/claude_backend.go | ident claudeBackend | 37
@@ -692,9 +684,7 @@ internal/db/workbench_agent_analytics.go | ident ClaudeTerminalSessionIDs | 1
 internal/db/workbench_agent_analytics.go | ident CodexAnalyticsRow | 4
 internal/db/workbench_agent_analytics.go | ident CodexTerminalSessionIDs | 1
 internal/db/workbench_agent_analytics.go | ident WorkbenchCodexSessions | 1
-internal/devpack/browser.go | ident ErrClaudeNotFound | 2
 internal/devpack/browser.go | ident relativeClaudeConfigDir | 1
-internal/devpack/browser.go | literal "claude" | 1
 internal/devpack/mcp_linked.go | ident ClaudeUserConfigPath | 2
 internal/devpack/mcp_linked.go | ident claudeConfigPath | 2
 internal/devpack/mcp_linked.go | ident relativeClaudeConfigDir | 2
@@ -703,7 +693,6 @@ internal/devpack/methodology.go | ident Codex | 2
 internal/devpack/methodology.go | ident CodexFlowExcludeLine | 2
 internal/devpack/methodology.go | ident CodexSkillsDir | 1
 internal/devpack/workbench.go | ident CodexSkillsDir | 1
-internal/devpack/workbench.go | ident ErrClaudeNotFound | 5
 internal/devpack/workbench.go | ident ErrCodexNotFound | 1
 internal/devpack/workbench.go | ident relativeClaudeConfigDir | 1
 internal/devpack/workbench.go | literal "claude" | 4
@@ -785,7 +774,6 @@ internal/policy/policy.go | ident AllowClaudeAITools | 4
 internal/policy/policy.go | ident ClaudeAIToolsAllowed | 1
 internal/policy/policy.go | ident KeyAllowClaudeAITools | 4
 internal/pricing/pricing.go | ident CodexCost | 1
-internal/pricing/pricing.go | ident codexPrice | 2
 internal/pricing/pricing.go | ident codexPrices | 2
 internal/providers/caps/caps.go | literal "claude" | 2
 internal/providers/caps/caps.go | literal "codex" | 2

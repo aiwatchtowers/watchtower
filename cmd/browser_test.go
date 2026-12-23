@@ -387,7 +387,7 @@ func TestWorkbenchRemoveTakesTheOldBrowserMCPEntry(t *testing.T) {
 	}
 	assert.ErrorContains(t, removeWorkbenchInstall(ctx, nil, p), "the old agent browser registration: config file is not valid JSON")
 	unregisterOldBrowser = func(context.Context, devpack.WorkbenchInstallOptions) (string, bool, error) {
-		return "", false, devpack.ErrClaudeNotFound
+		return "", false, devpack.ErrCLINotFound
 	}
 	_, err := removeOldBrowserEntry(ctx, p)
 	assert.NoError(t, err)

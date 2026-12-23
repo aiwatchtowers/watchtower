@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"watchtower/internal/harness"
 )
 
 // relaySuffix names the relay's socket beside the app-server's link:
@@ -54,7 +56,7 @@ const (
 // ErrRefused marks a registration the host refused for good (its answer is a
 // refusal, not silence): it is not sent again, and the route stays unknown
 // until a newer registration is taken.
-var ErrRefused = errors.New("the session host refused the registration")
+var ErrRefused = harness.ErrRelayRefused
 
 // errNativeStuck is a Native the relay could not remove: a held request must
 // not go on, and the relay breaks.

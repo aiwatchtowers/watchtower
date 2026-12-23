@@ -134,7 +134,7 @@ func browserOpenError(ctx context.Context, dbPath string, err error) error {
 	cl, derr := browserDial(ctx, browserwire.SocketPath(dbPath), browserwire.Hello{Cwd: cwd, PID: os.Getpid(), V: browserwire.Version})
 	if derr == nil {
 		_ = cl.Close()
-	} else if errors.As(derr, &we) && (we.Message == browserwire.MsgCodexSandbox || isBusy && we.Code == browserwire.CodeNoDesktop) {
+	} else if errors.As(derr, &we) && (we.Message == browserwire.MsgSandboxBlocked || isBusy && we.Code == browserwire.CodeNoDesktop) {
 		return we
 	}
 	if isBusy {

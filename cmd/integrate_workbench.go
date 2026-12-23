@@ -159,7 +159,7 @@ func removeOldBrowserEntry(ctx context.Context, p *db.Workbench) (removed bool, 
 		return false, err
 	}
 	_, removed, err = unregisterOldBrowser(ctx, o)
-	if err != nil && !errors.Is(err, devpack.ErrClaudeNotFound) {
+	if err != nil && !errors.Is(err, devpack.ErrCLINotFound) {
 		return removed, fmt.Errorf("the old agent browser registration: %w", err)
 	}
 	return removed, nil

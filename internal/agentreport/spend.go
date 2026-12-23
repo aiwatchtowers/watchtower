@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"watchtower/internal/agentlog"
 	"watchtower/internal/agentlogdb"
+	"watchtower/internal/harness"
 	"watchtower/internal/pricing"
 )
 
@@ -86,7 +86,7 @@ type DaySpend struct {
 // walk's window, so a session that started before the period counts only
 // what it spent in it.
 type periodSpend struct {
-	codex    bool                // a Codex session's bucket (C4's advice)
+	agent    string              // the session's agent (C4's advice)
 	bashRead float64             // as Tags.BashRead
 	writes   [numReasons]float64 // as writes[i].CostUSD
 	atRead   [numReasons]float64 // each reason's written tokens priced at the cache-read rate
@@ -318,7 +318,7 @@ func walkSpend(sessions []agentlogdb.AgentReportSession, events map[string][]age
 		if s.OldFormat {
 			delete(by, s.SessionUUID)
 		} else if d := by[s.SessionUUID]; d != nil {
-			d.period.codex = s.Agent == agentlog.AgentCodex
+			d.period.agent = s.Agent
 		}
 	}
 	return total, all, by
@@ -418,10 +418,24 @@ func (w *spendWalk) day(sid, ts string) *DaySpend {
 }
 
 // pauseExpires says whether a pause lets the agent's cache expire on the
-// Anthropic TTLs (pause_5m, pause_1h): not for Codex, whose provider keeps
-// its cache on rules of its own, so its writes after a pause are not
-// re-writes.
-func pauseExpires(agent string) bool { return agent != agentlog.AgentCodex }
+// Anthropic TTLs (pause_5m, pause_1h): not for an agent whose provider keeps
+// its cache on rules of its own (harness.AnalyticsReport.PauseKeepsCache), so
+// its writes after a pause are not re-writes.
+func pauseExpires(agent string) bool { return !reportRow(agent).PauseKeepsCache }
+
+// reportRow is agent's row of the report's rules ("" = the default agent, a
+// session from before agents were stored); the zero row for an agent no
+// module registers.
+func reportRow(agent string) harness.AnalyticsReport {
+	h, err := harness.Resolve(harness.ID(agent), nil)
+	if err != nil {
+		return harness.AnalyticsReport{}
+	}
+	if a, ok := harness.As[harness.Analytics](h); ok {
+		return a.AnalyticsReport()
+	}
+	return harness.AnalyticsReport{}
+}
 
 func (w *spendWalk) session(sid string, pauses bool, evs []agentlogdb.AgentReportEvent) {
 	lanes := map[string]*spendLane{}

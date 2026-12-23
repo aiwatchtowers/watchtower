@@ -101,7 +101,7 @@ func ModelTiers() []string {
 	return out
 }
 
-type codexPrice struct {
+type openAIRates struct {
 	input, cached, output float64 // $ per million tokens
 	// cacheWrite is the published short-retention (30-minute) cache write
 	// rate; 0 = none published, so a cache write is priced at the input rate
@@ -114,7 +114,7 @@ type codexPrice struct {
 // https://developers.openai.com/api/docs/pricing on 2026-11-10. The
 // long-context tier is not applied (v1 limit). Kept apart from prices:
 // ModelTiers and the LLM ledger stay Anthropic-only.
-var codexPrices = map[string]codexPrice{
+var codexPrices = map[string]openAIRates{
 	"gpt-6-astra":   {input: 10, cached: 1, output: 50, cacheWrite: 12.50},
 	"gpt-6.1-sol":   {input: 2, cached: 0.10, output: 10, cacheWrite: 2.50},
 	"gpt-6.1-terra": {input: 1, cached: 0.05, output: 5, cacheWrite: 1.25},
@@ -135,16 +135,22 @@ var codexPrices = map[string]codexPrice{
 	"gpt-5-nano":    {input: 0.05, cached: 0.005, output: 0.40},
 }
 
+// openAIPrice is model's row and its cache-write rate: the published one, else
+// the input rate.
+func openAIPrice(model string) (p openAIRates, write float64, ok bool) {
+	p, ok = codexPrices[model]
+	return p, cmp.Or(p.cacheWrite, p.input), ok
+}
+
 // CodexCost prices one Codex model response: fresh input at the input rate,
 // cache reads at the cached rate, cache writes at the published write rate
 // (else the input rate), output at the output rate. known=false (cost 0) for
 // a model with no row — never guessed.
 func CodexCost(model string, in, out, cacheRead, cacheWrite int64) (float64, bool) {
-	p, ok := codexPrices[model]
+	p, write, ok := openAIPrice(model)
 	if !ok {
 		return 0, false
 	}
-	write := cmp.Or(p.cacheWrite, p.input)
 	return (float64(in)*p.input + float64(cacheRead)*p.cached + float64(cacheWrite)*write + float64(out)*p.output) / 1e6, true
 }
 
@@ -165,8 +171,8 @@ func Rates(model string) (RateSet, bool) {
 		return RateSet{Input: p.input / 1e6, Output: p.output / 1e6, CacheRead: p.cacheRead / 1e6,
 			CacheWrite5m: p.input * 1.25 / 1e6, CacheWrite1h: p.input * 2 / 1e6}, true
 	}
-	if p, ok := codexPrices[model]; ok {
-		write := cmp.Or(p.cacheWrite, p.input) / 1e6
+	if p, write, ok := openAIPrice(model); ok {
+		write /= 1e6
 		return RateSet{Input: p.input / 1e6, Output: p.output / 1e6, CacheRead: p.cached / 1e6,
 			CacheWrite5m: write, CacheWrite1h: write}, true
 	}

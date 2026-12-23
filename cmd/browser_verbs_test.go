@@ -196,11 +196,11 @@ func TestBrowserVerbs_SandboxBlocksTheDatabase(t *testing.T) {
 	require.NoError(t, os.Remove(cfg.DBPath()))
 	require.NoError(t, os.Mkdir(cfg.DBPath(), 0o700)) // cannot be opened as a database
 	browserDial = func(context.Context, string, browserwire.Hello) (*browserwire.Client, error) {
-		return nil, &browserwire.Error{Code: browserwire.CodeNoDesktop, Message: browserwire.MsgCodexSandbox}
+		return nil, &browserwire.Error{Code: browserwire.CodeNoDesktop, Message: browserwire.MsgSandboxBlocked}
 	}
 	_, err = runBrowserCmd(t, "read")
 	assert.Equal(t, 3, exitCodeOf(err))
-	assert.Contains(t, err.Error(), browserwire.MsgCodexSandbox)
+	assert.Contains(t, err.Error(), browserwire.MsgSandboxBlocked)
 
 	browserDial = func(context.Context, string, browserwire.Hello) (*browserwire.Client, error) {
 		return nil, &browserwire.Error{Code: browserwire.CodeNoDesktop, Message: browserwire.MsgNoDesktop}

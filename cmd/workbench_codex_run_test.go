@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/codexrun"
+	"watchtower/internal/harness/codex/codexrun"
 )
 
 // testCodexSocketDirEnv is codex-run's socket folder in a runCLIEnv

@@ -6,14 +6,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
 	"watchtower/internal/harness/claude"
 )
 
@@ -239,53 +238,29 @@ func runIntegrateRemove(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	return unregisterMCPWithClaudeCode()
+	return unregisterUserMCP()
 }
 
-// claudeMCPServer is one MCP server `integrate claude-code` registers with
-// Claude Code: its name there and the `watchtower` arguments it runs.
-type claudeMCPServer struct {
-	name string
-	args []string
-}
-
-// claudeMCPServers are the servers `integrate claude-code` registers and
-// `integrate remove` takes out: the read-only one and the personal targets
-// one (`mcp --targets`, whose changes wait for the owner's Approve).
-var claudeMCPServers = []claudeMCPServer{
-	{name: "watchtower", args: []string{"mcp"}},
-	{name: "watchtower-targets", args: []string{"mcp", "--targets"}},
-}
-
-// unregisterMCPWithClaudeCode removes every claudeMCPServers entry from
-// Claude Code. The skill pack removal already happened; a missing claude CLI
-// or a failed removal is reported with the command to run, not failed.
-func unregisterMCPWithClaudeCode() error {
-	claudeBin := claudeFindBinary()
-	if _, err := exec.LookPath(claudeBin); err != nil {
-		fmt.Println("\nclaude CLI not found — remove the MCP servers yourself with:")
-		for _, srv := range claudeMCPServers {
-			fmt.Printf("  claude mcp remove %s\n", srv.name)
-		}
-		return nil // a missing claude CLI is reported, not a failure
+// unregisterUserMCP takes the MCP servers registerMCPWithClaudeCode registers
+// out again. The skill pack removal already happened; a missing CLI or a
+// failed removal is reported with the command to run, not failed.
+func unregisterUserMCP() error {
+	reg, err := userMCPRegistrar()
+	if err != nil {
+		return err
 	}
-	for _, srv := range claudeMCPServers {
-		out, err := exec.Command(claudeBin, "mcp", "remove", srv.name).CombinedOutput()
-		if err != nil && mcpServerNotRegistered(out) {
-			// An install from before watchtower-targets existed has only
-			// the plain server: nothing to remove is not a failure.
-			fmt.Printf("\nMCP server %s was not registered.\n", srv.name)
-			continue
-		}
-		if err != nil {
-			fmt.Printf("\nCould not unregister the MCP server %s (%v). Remove it with:\n", srv.name, err)
-			fmt.Printf("  claude mcp remove %s\n", srv.name)
-			fmt.Printf("%s\n", out)
-			continue
-		}
-		fmt.Printf("\nMCP server %s unregistered.\n", srv.name)
-	}
+	reg.UnregisterUserMCP(os.Stdout, claudeFindBinary())
 	return nil
+}
+
+// userMCPRegistrar is the one harness module whose CLI registers MCP servers
+// for the user (harness.UserMCP).
+func userMCPRegistrar() (harness.UserMCP, error) {
+	for _, h := range harness.With[harness.UserMCP]() {
+		reg, _ := harness.As[harness.UserMCP](h)
+		return reg, nil
+	}
+	return nil, errors.New("no harness module registers MCP servers for the user")
 }
 
 // shouldTouchMCP decides whether "integrate claude-code" should also
@@ -371,71 +346,18 @@ func skillStateNote(state devpack.State) string {
 	}
 }
 
-// registerMCPWithClaudeCode registers this binary as every claudeMCPServers
-// server. When the claude CLI is absent we print the exact commands instead
-// of failing: the skills are already installed and useful, and the user may
-// be configuring a different client.
+// registerMCPWithClaudeCode registers this binary as every MCP server the
+// module names. A missing CLI prints the exact commands instead of failing:
+// the skills are already installed and useful, and the user may be
+// configuring a different client.
 func registerMCPWithClaudeCode() error {
 	bin, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("determining the watchtower binary path: %w", err)
 	}
-	claudeBin := claudeFindBinary()
-	if _, err := exec.LookPath(claudeBin); err != nil {
-		// The skills are already installed and useful on their own, and the
-		// user may be configuring a different client — report the commands
-		// they'd need instead of failing the whole integrate step.
-		fmt.Println("\nclaude CLI not found. Register the MCP servers yourself with:")
-		for _, srv := range claudeMCPServers {
-			fmt.Printf("  %s\n", claudeMCPAddLine(srv, bin))
-		}
-		return nil // a missing claude CLI is reported, not a failure
-	}
-	for _, srv := range claudeMCPServers {
-		if err := registerOneMCPServer(claudeBin, bin, srv); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// mcpServerNotRegistered reports whether `claude mcp remove`'s output says
-// there is no server of that name (`No MCP server named "…"`; older CLIs:
-// "No MCP server found with name: …"), which leaves the server as removed as
-// a successful remove would.
-func mcpServerNotRegistered(out []byte) bool {
-	text := strings.ToLower(string(out))
-	return strings.Contains(text, "no mcp server named") || strings.Contains(text, "no mcp server found")
-}
-
-// claudeMCPAddLine is the `claude mcp add` command that registers srv.
-func claudeMCPAddLine(srv claudeMCPServer, bin string) string {
-	return "claude mcp add " + srv.name + " -- " + bin + " " + strings.Join(srv.args, " ")
-}
-
-// registerOneMCPServer runs `claude mcp add` for srv.
-func registerOneMCPServer(claudeBin, bin string, srv claudeMCPServer) error {
-	argv := append([]string{"mcp", "add", srv.name, "--", bin}, srv.args...)
-	out, err := exec.Command(claudeBin, argv...).CombinedOutput()
+	reg, err := userMCPRegistrar()
 	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			// claude mcp add's exit code and output do not distinguish
-			// "already registered" from a malformed invocation, a corrupted
-			// config, or a permissions problem — so say plainly that this
-			// did NOT succeed rather than guessing which one it was. The
-			// skill pack install above already succeeded and the message
-			// below is actionable, so the command still exits 0 instead of
-			// failing the whole invocation over the MCP half alone — but
-			// nothing here reads as success.
-			fmt.Printf("\nMCP registration of %s did not succeed (%v):\n%s\n", srv.name, err, out)
-			fmt.Printf("The most common cause is that %s is already registered. Check with:\n", srv.name)
-			fmt.Println("  claude mcp list")
-			fmt.Printf("If it is not registered, run:\n  %s\n", claudeMCPAddLine(srv, bin))
-			return nil
-		}
-		return fmt.Errorf("registering the MCP server %s: %w", srv.name, err)
+		return err
 	}
-	fmt.Printf("\nMCP server %s registered: %s %s\n", srv.name, bin, strings.Join(srv.args, " "))
-	return nil
+	return reg.RegisterUserMCP(os.Stdout, claudeFindBinary(), bin)
 }

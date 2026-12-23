@@ -56,9 +56,9 @@ var (
 	// "not registered" answer from `claude mcp get` is told apart from a
 	// runner that could not start at all.
 	ErrCommandExit = errors.New("command exited non-zero")
-	// ErrClaudeNotFound means the claude CLI could not be run; the printable
+	// ErrCLINotFound means the claude CLI could not be run; the printable
 	// command in the report is then the owner's way to finish by hand.
-	ErrClaudeNotFound = errors.New("claude CLI not found")
+	ErrCLINotFound = errors.New("claude CLI not found")
 )
 
 // workbenchExcludeLines are the folder-relative paths the install makes
@@ -519,7 +519,7 @@ func StatusWorkbench(ctx context.Context, o WorkbenchInstallOptions) (WorkbenchS
 		ps.LegacyMCP, err = mcpRegistered(ctx, o, LegacyMCPServerName)
 	}
 	switch {
-	case errors.Is(err, ErrClaudeNotFound):
+	case errors.Is(err, ErrCLINotFound):
 		ps.CLIFound = false
 	case err != nil:
 		errs = append(errs, err)
@@ -696,7 +696,7 @@ func registerWorkbenchMCP(ctx context.Context, o WorkbenchInstallOptions, legacy
 	}
 	registered, err = registerCurrentMCP(ctx, o)
 	switch {
-	case errors.Is(err, ErrClaudeNotFound):
+	case errors.Is(err, ErrCLINotFound):
 		if legacyFolder {
 			err = fmt.Errorf("%w — once %s is registered, also remove the old MCP server yourself with: %s",
 				err, WorkbenchMCPServerName, mcpRemoveCommand(o, LegacyMCPServerName))
@@ -739,7 +739,7 @@ func UnregisterWorkbenchMCP(ctx context.Context, o WorkbenchInstallOptions) erro
 // pre-rename one, whichever are there.
 func unregisterWorkbenchMCP(ctx context.Context, o WorkbenchInstallOptions) error {
 	_, err := removeMCPRegistration(ctx, o, WorkbenchMCPServerName)
-	if errors.Is(err, ErrClaudeNotFound) {
+	if errors.Is(err, ErrCLINotFound) {
 		return fmt.Errorf("%w — unregister the MCP server yourself with: %s (and, for a folder set up before the Workbench rename: %s)",
 			err, mcpRemoveCommand(o, WorkbenchMCPServerName), mcpRemoveCommand(o, LegacyMCPServerName))
 	}
@@ -791,7 +791,7 @@ func mcpGet(ctx context.Context, o WorkbenchInstallOptions, server string, stric
 	case err == nil:
 		return out, true, nil
 	case errors.Is(err, exec.ErrNotFound):
-		return nil, false, ErrClaudeNotFound
+		return nil, false, ErrCLINotFound
 	case errors.Is(err, ErrCommandExit) && (!strict || mcpNotFound(out, server)):
 		return nil, false, nil
 	default:

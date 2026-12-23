@@ -249,7 +249,8 @@ func useWorkspaceLink(ctx context.Context, d *daemon.Daemon, database *db.DB, cf
 	}
 	s := newAOHRunnerStarter(ctx, d, database.DB, dir, logger)
 	s.workspace = workspace
-	s.cfgAI, s.cfgClaudePath = cfg.AI, cfg.ClaudePath
+	start := *cfg
+	s.cfgAI, s.cfgAgentPath = cfg.AI, start.AgentPath
 	aohDaemonWorkspace = workspace
 	// The sign-in flows store per-account files in the workspace the
 	// database is, not one a config reload may have switched to.

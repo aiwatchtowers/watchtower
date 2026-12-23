@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -477,11 +478,11 @@ func partOfApp(p Proc) bool {
 	return watchtowerApp(p.Name) || strings.HasPrefix(procLabel(p), "Watchtower")
 }
 
-// holderName is procLabel, but claude for Claude Code's own install, whose
-// executable is named by its version.
+// holderName is procLabel, but the program's folder name for an install whose
+// executable is named by its version (`…/<program>/versions/<version>`).
 func holderName(p Proc) string {
-	if strings.Contains(p.Exe, "/claude/versions/") {
-		return "claude"
+	if dir := filepath.Dir(p.Exe); filepath.Base(dir) == "versions" {
+		return filepath.Base(filepath.Dir(dir))
 	}
 	return procLabel(p)
 }

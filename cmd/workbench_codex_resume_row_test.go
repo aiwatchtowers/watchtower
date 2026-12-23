@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/codexrun"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/codex/codexrun"
 	"watchtower/internal/sessionhost"
 )
 
@@ -257,9 +257,9 @@ func TestCodexUnchangedCompactionTakesNoWriteLock(t *testing.T) {
 	require.NoError(t, database.SetReadOnly())
 	compact := hookEvent{SessionID: codexTUISession, Source: "compact"}
 
-	require.NoError(t, applyCodexSessionStart(database, row, compact, "", time.Now()))
+	require.NoError(t, applyLaunchSessionStart(database, row, compact, "", time.Now()))
 	assert.Equal(t, before, rowSnapshot(t, database, id))
 
 	compact.TranscriptPath = codexTUIRollout
-	assert.Error(t, applyCodexSessionStart(database, row, compact, "", time.Now()), "a path to store takes the write transaction")
+	assert.Error(t, applyLaunchSessionStart(database, row, compact, "", time.Now()), "a path to store takes the write transaction")
 }

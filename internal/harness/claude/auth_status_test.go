@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"watchtower/internal/providers"
 )
 
 // authStub writes an executable shell script answering like `claude auth
@@ -35,11 +37,11 @@ func TestAOHClaudeAuthRoute(t *testing.T) {
 	cases := []struct {
 		name, body, want string
 	}{
-		{"claude.ai", `echo '{"loggedIn":true,"authMethod":"claude.ai","email":"x@example.com"}'`, AuthRoutePlan},
-		{"oauth token", `echo '{"loggedIn":true,"authMethod":"oauth_token"}'`, AuthRoutePlan},
-		{"api key", `echo '{"loggedIn":true,"authMethod":"api_key"}'`, AuthRouteKey},
-		{"other method", `echo '{"loggedIn":true,"authMethod":"bedrock"}'`, AuthRouteKey},
-		{"signed out", `echo '{"loggedIn":false,"authMethod":"none"}'; exit 1`, AuthRouteNone},
+		{"claude.ai", `echo '{"loggedIn":true,"authMethod":"claude.ai","email":"x@example.com"}'`, providers.SignInPlan},
+		{"oauth token", `echo '{"loggedIn":true,"authMethod":"oauth_token"}'`, providers.SignInPlan},
+		{"api key", `echo '{"loggedIn":true,"authMethod":"api_key"}'`, providers.SignInKey},
+		{"other method", `echo '{"loggedIn":true,"authMethod":"bedrock"}'`, providers.SignInKey},
+		{"signed out", `echo '{"loggedIn":false,"authMethod":"none"}'; exit 1`, providers.SignInNone},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -64,10 +66,10 @@ func TestAOHClaudeAuthRoute(t *testing.T) {
 	}
 
 	bin, _ := authStub(t, `echo 'error: boom' ; exit 2`)
-	if _, err := AuthRoute(context.Background(), bin, os.Environ()); !errors.Is(err, ErrAuthStatusUnreadable) {
+	if _, err := AuthRoute(context.Background(), bin, os.Environ()); !errors.Is(err, providers.ErrSignInUnreadable) {
 		t.Fatalf("non-JSON answer: %v", err)
 	}
-	if _, err := AuthRoute(context.Background(), filepath.Join(t.TempDir(), "claude"), nil); !IsCLIMissing(err) {
+	if _, err := AuthRoute(context.Background(), filepath.Join(t.TempDir(), "claude"), nil); !errors.Is(err, providers.ErrSignInCLIMissing) {
 		t.Fatalf("missing CLI: %v", err)
 	}
 }
@@ -125,7 +127,7 @@ func TestAOHClaudeAuthRouteRelativeBin(t *testing.T) {
 	bin, _ := authStub(t, `echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
 	t.Chdir(filepath.Dir(bin))
 	got, err := AuthRoute(context.Background(), "./claude", os.Environ())
-	if err != nil || got != AuthRoutePlan {
+	if err != nil || got != providers.SignInPlan {
 		t.Fatalf("AuthRoute = %q, %v", got, err)
 	}
 	// A path with .. runs as LookPath checked it (not cleaned): sub is a
@@ -142,7 +144,7 @@ func TestAOHClaudeAuthRouteRelativeBin(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err = AuthRoute(context.Background(), "sub/../claude", os.Environ())
-	if err != nil || got != AuthRouteKey {
+	if err != nil || got != providers.SignInKey {
 		t.Fatalf("AuthRoute(sub/../claude) = %q, %v; want the linked folder's claude", got, err)
 	}
 }
@@ -170,7 +172,7 @@ echo '{"loggedIn":true,"authMethod":"claude.ai"}'`)
 	if b, rerr := os.ReadFile(pidFile); rerr == nil {
 		pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
 	}
-	if err != nil || got != AuthRoutePlan {
+	if err != nil || got != providers.SignInPlan {
 		t.Fatalf("AuthRoute = %q, %v", got, err)
 	}
 	// Far above WaitDelay's 2 s, for a loaded machine.
@@ -196,7 +198,7 @@ echo '{"loggedIn":true,"authMethod":"api_key"}'`)
 	if b, rerr := os.ReadFile(pidFile); rerr == nil {
 		pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
 	}
-	if err != nil || got != AuthRouteKey {
+	if err != nil || got != providers.SignInKey {
 		t.Fatalf("AuthRoute = %q, %v", got, err)
 	}
 	if pid <= 0 {
@@ -251,7 +253,7 @@ exit 1`)
 	if b, rerr := os.ReadFile(pidFile); rerr == nil {
 		pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
 	}
-	if err != nil || got != AuthRouteNone {
+	if err != nil || got != providers.SignInNone {
 		t.Fatalf("AuthRoute = %q, %v", got, err)
 	}
 	if pid <= 0 {

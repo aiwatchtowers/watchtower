@@ -110,6 +110,7 @@ func upgradeSchemaFormat() error {
 
 // Execute runs the root command and returns the exit code.
 func Execute() int {
+	addRelayRunCmds()
 	role := initProcessOrigin(os.Args[1:], os.Getenv)
 	lockmetrics.SetProcessRole(role)
 	llmusage.SetProcess(role, surfaceFor(role, os.Args[1:]))

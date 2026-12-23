@@ -421,34 +421,24 @@ func claudeArgs(o ClaudeOptions, promptFile, mcpFile string) []string {
 	return append(args, "--system-prompt-file", promptFile)
 }
 
-// claudeEnv is the child's environment: this process's, a PATH that finds
-// the CLI's own helpers (only its absolute entries: a relative one would
-// run a file of a cd folder, #2874), the shell kept in the start folder
-// (claude.KeepStartFolderEnv), the claude.ai mode values, then the extra
-// ClaudeOptions.Env (a later entry of a key wins), all without any of
-// claude.GatedChildEnvDrop (CDPATH, GREP_OPTIONS, MAGIC, POSIXLY_CORRECT),
-// so a leading cd and the programs after it run as the Bash gate read them,
-// and with GIT_OPTIONAL_LOCKS=0 (git never refreshes .git/index). With
-// ForwardHelpers the CLI runs no helper in the background: one that outlived
-// its turn would have no answer to report to, so the owner's own value of
-// that variable loses. Last comes the chat's own agentbrowser.ChatEnv, which
-// names it to the CLI verbs it runs ("watchtower browser …"): an inherited
-// one is dropped, and so is a terminal session's id, which those verbs would
-// act as (#3215).
+// claudeEnv is the child's environment: claude.GatedChildEnv (this process's
+// with an absolute-only PATH, the shell kept in the start folder, what a Bash
+// gate cannot read left out) with the claude.ai mode values, then the extra
+// ClaudeOptions.Env (a later entry of a key wins). With ForwardHelpers the
+// CLI runs no helper in the background: one that outlived its turn would have
+// no answer to report to, so the owner's own value of that variable loses.
+// Last comes the chat's own agentbrowser.ChatEnv, which names it to the CLI
+// verbs it runs ("watchtower browser …"): an inherited one is dropped, and so
+// is a terminal session's id, which those verbs would act as (#3215).
 func claudeEnv(o ClaudeOptions) []string {
-	env := append(os.Environ(), providers.ChildAPIKeyEnv("claude")...)
-	env = append(env, "PATH="+claude.AbsolutePATH(claude.RichPATH()), claude.KeepStartFolderEnv)
-	env = append(env, claudeAIEnv(o.ClaudeAI)...)
-	drop := slices.Concat(claude.GatedChildEnvDrop,
-		[]string{"GIT_OPTIONAL_LOCKS", agentbrowser.ChatEnv, aiconsent.TerminalSessionEnv})
+	drop := []string{agentbrowser.ChatEnv, aiconsent.TerminalSessionEnv}
 	if o.ForwardHelpers {
 		drop = append(drop, noBackgroundTasksEnv)
 	}
-	env = claude.WithoutEnv(append(env, o.Env...), drop)
+	env := claude.GatedChildEnv(nil, slices.Concat(claudeAIEnv(o.ClaudeAI), o.Env), drop)
 	if o.ForwardHelpers {
 		env = append(env, noBackgroundTasksEnv+"=1")
 	}
-	env = append(env, claude.GitNoOptionalLocksEnv)
 	if o.ConversationID > 0 {
 		env = append(env, agentbrowser.ChatEnv+"="+strconv.FormatInt(o.ConversationID, 10))
 	}

@@ -36,10 +36,10 @@ type DailyRow struct {
 
 // DiskSnapshot is a workbench's CLAUDE.md and .claude/rules sizes on one day.
 type DiskSnapshot struct {
-	Day           string
-	ClaudeMDBytes int64
-	ClaudeMDLines int
-	RulesBytes    int64
+	Day               string
+	InstructionsBytes int64
+	InstructionsLines int
+	RulesBytes        int64
 }
 
 // DayAgent keys a day's signature.
@@ -304,7 +304,7 @@ func (d *DB) UpsertDaily(rows []DailyRow) error {
 func (d *DB) SnapshotDisk(projectID int64, day string, s DiskSnapshot) error {
 	_, err := d.Exec(`INSERT INTO agent_log_disk_snapshots (project_id, day, claude_md_bytes, claude_md_lines, rules_bytes)
 		VALUES (?, ?, ?, ?, ?) ON CONFLICT(project_id, day) DO NOTHING`,
-		projectID, day, s.ClaudeMDBytes, s.ClaudeMDLines, s.RulesBytes)
+		projectID, day, s.InstructionsBytes, s.InstructionsLines, s.RulesBytes)
 	if err != nil {
 		return fmt.Errorf("disk snapshot: %w", err)
 	}
@@ -390,7 +390,7 @@ func (d *DB) DiskSnapshots(projectID int64) ([]DiskSnapshot, error) {
 	err := d.agentLogRows(`SELECT day, claude_md_bytes, claude_md_lines, rules_bytes FROM agent_log_disk_snapshots
 		WHERE project_id = ? ORDER BY day`, []any{projectID}, func(r *sql.Rows) error {
 		var s DiskSnapshot
-		if err := r.Scan(&s.Day, &s.ClaudeMDBytes, &s.ClaudeMDLines, &s.RulesBytes); err != nil {
+		if err := r.Scan(&s.Day, &s.InstructionsBytes, &s.InstructionsLines, &s.RulesBytes); err != nil {
 			return err
 		}
 		out = append(out, s)
