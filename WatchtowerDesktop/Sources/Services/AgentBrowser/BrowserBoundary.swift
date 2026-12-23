@@ -53,6 +53,9 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         var leaving = 0
         /// One let through that is either, until what follows tells.
         var unclear: (url: URL, since: ContinuousClock.Instant)?
+        /// A page let through that takes the page away and has not started yet: WebKit
+        /// starts it a while later, and meanwhile tells nothing of it.
+        var isStarting = false
         var committed = 0
         /// What became of the page `load` asked for last, and which call that was.
         var asked = (id: 0, fate: Fate.coming)
@@ -454,7 +457,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
             coming?.hasRival = true
         }
         switch course {
-        case .load: loads.leaving += 1
+        case .load: (loads.leaving, loads.isStarting) = (loads.leaving + 1, true)
         case .move: break
         case .unclear: loads.unclear = (url, .now)
         }
@@ -595,7 +598,7 @@ extension BrowserBoundary: WKNavigationDelegate {
             if coming.hasRival || coming.course == .move { ends(.lost) } else { self.coming?.isOvertaken = true }
         }
         loads.leaving += 1
-        loads.unclear = nil
+        (loads.unclear, loads.isStarting) = (nil, false)
         instance?.facts.didStart()
     }
 
@@ -609,7 +612,7 @@ extension BrowserBoundary: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation?) {
         guard webView === instance?.webView else { return }
-        loads.committed += 1
+        (loads.committed, loads.isStarting) = (loads.committed + 1, false)
         (frames, scriptRan) = ([], scripts.running > 0)
         // The page before it may still commit after the app's own was asked for.
         let notice = notice.flatMap { navigation != nil && navigation === $0.page ? $0 : nil }
@@ -670,7 +673,7 @@ extension BrowserBoundary: WKNavigationDelegate {
             ends((error as NSError).code == NSURLErrorCancelled ? .lost : .failed(error))
         }
         loads.failures += 1
-        loads.failure = error
+        (loads.failure, loads.isStarting) = (error, false)
         instance?.facts.didFail(error)
     }
 

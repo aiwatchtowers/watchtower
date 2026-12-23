@@ -219,13 +219,14 @@ final class BrowserCommandGuardTests: XCTestCase {
               setTimeout(() => { location.href = '\(Self.secretPage)' }, 0);
             }, 0)</script>
             """))
+        // Only a look sent once the page waits for the network: it runs after the timer that
+        // waits, so the redirect is due by then. One the page ran before that timer may answer
+        // before the redirect is known, and rightly: the redirect was not due when it ran.
+        // Such a look ends at its own time limit, and the next one counts.
         var looks = 0
         browser.host.commands.quiet = .zero
-        browser.host.commands.probing = { looks += 1 }
+        browser.host.commands.probing = { if browser.proxy.contacted("/hold") { looks += 1 } }
         let call = Task { try await browser.command("open", ["url": "http://allowed.example.com/away"]) }
-        await eventually("the page waits for the network") { browser.proxy.contacted("/hold") }
-        // Every look sent after onload waits in the page behind its blocked timer, so one
-        // look at all is enough; waiting for a newer one could take a look's own time limit.
         await eventually("a look goes to the page that waits") { looks > 0 }
         browser.instance.wheel.takeOver()
         browser.proxy.release()
