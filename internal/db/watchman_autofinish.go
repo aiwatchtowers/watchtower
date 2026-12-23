@@ -288,7 +288,7 @@ type WatchmanStart struct {
 // the starts since `since` under s.RootID (its subtree) and the insert run in
 // one write transaction: with limit starts already counted nothing is inserted and ok is
 // false. A StartedAt before `since` (a zero one included) is an error: the count would never see the row.
-// The returned id goes to MarkWatchmanStartOK once a session exists.
+// The returned id goes to MarkWatchmanStartMade once a session exists.
 func (db *DB) ClaimWatchmanStart(ctx context.Context, s WatchmanStart, limit int, since time.Time) (id int64, ok bool, err error) {
 	id, res, err := db.claimWatchmanStart(ctx, s, limit, since, false)
 	return id, res == WatchmanClaimMade, err
@@ -361,14 +361,6 @@ func (db *DB) claimWatchmanStart(ctx context.Context, s WatchmanStart, limit int
 		return 0, WatchmanClaimCapped, fmt.Errorf("claiming a watchman start on target %d: %w", s.TargetID, err)
 	}
 	return id, WatchmanClaimMade, nil
-}
-
-// MarkWatchmanStartOK records the session a claimed start made.
-func (db *DB) MarkWatchmanStartOK(id, sessionID int64) error {
-	if _, err := db.Exec(`UPDATE watchman_starts SET ok = 1, session_id = ? WHERE id = ?`, sessionID, id); err != nil {
-		return fmt.Errorf("marking watchman start %d made: %w", id, err)
-	}
-	return nil
 }
 
 // FailWatchmanStart records that the claimed start id's launch failed, with

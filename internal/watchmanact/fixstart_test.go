@@ -309,7 +309,7 @@ func TestMerge_FixCrashAfterStartDoesNotStartTwice(t *testing.T) {
 		db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartFix, ItemID: e.itemID, StartedAt: e.now()}, MaxStartsPerDay, e.now().Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
-	e.must(e.db.MarkWatchmanStartOK(id, 601))
+	e.must(e.db.MarkWatchmanStartMade(context.Background(), id, 601, ""))
 	e.run()
 	assert.Empty(t, e.briefs)
 	it := e.full(e.itemID)
@@ -350,7 +350,7 @@ func (e *fixStartEnv) confirmedFixStart(at time.Time) {
 		db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartFix, ItemID: e.itemID, StartedAt: at}, MaxStartsPerDay, at.Add(-time.Hour))
 	e.must(err)
 	require.True(e.t, ok)
-	e.must(e.db.MarkWatchmanStartOK(id, 650))
+	e.must(e.db.MarkWatchmanStartMade(context.Background(), id, 650, ""))
 }
 
 // A later cycle (the first fix was pushed, the new head is red again) is a
