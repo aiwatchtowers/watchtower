@@ -433,46 +433,6 @@ final class CatchUpViewModelTowerTests: XCTestCase {
     }
 }
 
-// MARK: - Quick capture
-
-@MainActor
-final class QuickCaptureTowerTests: XCTestCase {
-    func testRefusalShowsTheSentenceAndRetry() async throws {
-        let vm = QuickCaptureViewModel()
-        vm.result = DictationCleanResult(title: "Ship it", text: "ship the weekly digest")
-        let tower = FakeScreenTower()
-        let sentence = "Couldn't save the idea: the database is busy."
-        tower.next(.ideasCreate, .refused(sentence))
-        tower.next(.ideasCreate, .ok(#"{"id":4}"#))
-
-        await vm.save(tower: tower)
-
-        XCTAssertNil(vm.savedIdeaID)
-        XCTAssertEqual(vm.error, "Failed to save idea: \(sentence)")
-
-        await vm.save(tower: tower)
-
-        XCTAssertEqual(vm.savedIdeaID, 4)
-        XCTAssertNil(vm.error)
-    }
-
-    func testRetryAfterNoAnswerResendsTheSameRequestID() async throws {
-        let vm = QuickCaptureViewModel()
-        vm.result = DictationCleanResult(title: "Ship it", text: "ship the weekly digest")
-        let tower = FakeScreenTower()
-        tower.next(.ideasCreate, .failed(TowerText.daemonDown))
-        tower.next(.ideasCreate, .ok(#"{"id":4}"#))
-
-        await vm.save(tower: tower)
-        await vm.save(tower: tower)
-
-        let ids = requestIDs(tower, .ideasCreate)
-        XCTAssertEqual(ids.count, 2)
-        XCTAssertEqual(ids.first, ids.last, "Save again re-sends the same request_id: one idea, never two")
-        XCTAssertEqual(vm.savedIdeaID, 4)
-    }
-}
-
 // MARK: - Targets
 
 @MainActor
