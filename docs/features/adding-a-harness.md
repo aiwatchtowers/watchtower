@@ -78,10 +78,13 @@ change beyond its capability row.
    running session's folder is never removed. Until its hooks map tool
    calls for the guard, the module sets `Caps.Unguarded`: Watchman takes
    none of its sessions and refuses to start one (`agent_unguarded`). The
-   agent is asked on every pass, before anything is claimed: a refusal is
-   no failed start, writes one card per (target, cause, item, agent), or
-   parks the requesting item, and the pass after the owner sets another
-   agent starts.
+   agent the start would run is asked on every pass, before anything is
+   claimed: a refusal is no failed start, and writes one card per (target,
+   cause, item, agent) or parks the requesting item. A request that runs the
+   default agent (a drive, an umbrella session, a handover's next session)
+   starts on the pass after the owner sets another default agent. A fix or a
+   stall restart runs its own session's agent: another default does not
+   start it, and it stays parked for the owner.
 6. **Schema**: nothing. Since migration 00232 `terminal_sessions.kind`
    names no agent; the kind validator that `internal/harness/all` installs
    (`db.ValidateKind`) admits every registered module with a session and
