@@ -358,7 +358,7 @@ Inventory: none.
 
 Entry points: CI triggers and their inputs; dependency pins (Go modules, SwiftPM,
 the vendored SQLCipher amalgamation, the relay proto pin); model downloads for
-transcription and dictation; the Homebrew cask.
+transcription; the Homebrew cask.
 
 Sinks: the signed app bundle and CLI binary store, entitlements, release artifacts,
 the pre-push hook.

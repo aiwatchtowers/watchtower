@@ -190,7 +190,8 @@ it. So the app asks `responds(to:)` first (F1).
   dictation. What the window shows at Save is what is saved. Words macOS has not typed yet are lost; the window does not
   wait for them, because the app cannot know that any are coming. When a save fails after its window was closed, the
   next opening shows its text and the error and does not start dictation by itself; in a window that is open again, that
-  text goes above what is already there. The app owns the window's model for that, not the window's content.
+  text goes above what is already there. A window that is saving or shows a saved idea makes it wait: it appears when
+  that save fails, or at the next opening. The app owns the window's model for that, not the window's content.
   Title: the first non-empty line, cut to 80 characters. Body: the whole text.
 - The write stays `ideas.create` with today's request key, so a repeated Save after a lost answer makes one idea.
 
