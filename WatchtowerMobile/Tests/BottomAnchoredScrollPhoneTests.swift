@@ -888,9 +888,10 @@ extension BottomAnchoredScrollPhoneTests {
     /// A feed with a store opens with a jump to its end, and for `BottomUpPlace.landing` a scroll with no finger on it is
     /// taken back there; one without a store makes no jump. Past that time, and once the feed rests (`FeedRest`: a busy
     /// runner lands the jump later), both scroll alike.
-    private func letTheOpeningLand(file: StaticString = #filePath, line: UInt = #line) {
-        var rest = FeedRest(floor: 0.6)
-        repeat { turn(1) } while !rest.isOver(file: file, line: line)
+    private func letTheOpeningLand() {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+        var rest = FeedRest(floor: 0)
+        repeat { turn(1) } while !rest.isOver()
     }
 
     private func costOfOpening(_ source: CostSource, at place: ChatReadingPlace?, isAtEnd: Bool = true) throws -> UInt64 {

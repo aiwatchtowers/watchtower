@@ -261,9 +261,9 @@ final class FakeHandler: BrowserCommandHandler {
     }
 }
 
-/// Waits for `op`; one that never ends hangs the run until the lane watchdog names the test (#3441).
+/// Waits for `op`; one that never ends hangs the run (see `eventually`).
 @MainActor
-func ending(_ what: String, file: StaticString = #filePath, line: UInt = #line, _ op: @escaping @MainActor () async -> Void) async throws {
+func ending(_ what: String, file: StaticString = #filePath, line: UInt = #line, _ op: @escaping @MainActor () async -> Void) async {
     var hasEnded = false
     Task {
         await op()
@@ -274,8 +274,9 @@ func ending(_ what: String, file: StaticString = #filePath, line: UInt = #line, 
 
 /// Waits for a condition another thread or process brings about. No wall-clock cap: a loaded
 /// Mac may take far longer than any cap (#3441), and a condition that never holds hangs the run
-/// until the lane watchdog kills it and names the test. After 1000 polls it prints, once, what
-/// it waits for and `facts`, so the hung lane's log tells why; the test goes on waiting.
+/// until something outside stops it: the lane watchdog of scripts/swift-test-sharded.sh, which
+/// names the test, or a CI step's timeout. After 1000 polls it prints, once, what it waits for
+/// and `facts`, so the hung run's log tells why; the test goes on waiting.
 @MainActor
 func eventually(
     _ what: String,

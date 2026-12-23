@@ -38,7 +38,7 @@ final class BoundaryFixture {
         space = try BrowserWorkspace()
         proxy = try BrowserProxy()
         let proxy = proxy
-        try await ending("the proxy's start") { await proxy.start() }
+        await ending("the proxy's start") { await proxy.start() }
         let space = space
         host = space.host {
             $0.makeDataStore = { proxy.dataStore() }
@@ -54,7 +54,7 @@ final class BoundaryFixture {
         }
         try host.start()
         let host = host
-        try await ending("the host's start") { await host.started() }
+        await ending("the host's start") { await host.started() }
         if chat {
             let id = try space.chat()
             key = .chat(id)

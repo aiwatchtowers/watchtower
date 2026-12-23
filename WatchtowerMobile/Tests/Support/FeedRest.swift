@@ -1,6 +1,5 @@
 @testable import ChatUI
 import UIKit
-import XCTest
 
 /// The hosted feeds of a phone test at rest: no feed has work due on time alone (`FeedWorkDue`: a landing, a check, a
 /// relayout or a rest it scheduled) and no scroll view in the scene's shown windows has moved for three turns. A step
@@ -8,12 +7,10 @@ import XCTest
 /// fixed wait held only on the latter (#3441).
 ///
 /// `floor` keeps the margin the fixed wait gave what tells no due work (a replica's observation on its way, SwiftUI's
-/// own updates). At `wall` it gives up and fails the test: a feed that keeps scheduling work or moving never rests.
+/// own updates). There is no wall-clock cap: a feed that never rests hangs the test until xcodebuild's per-test
+/// allowance (`MOBILE_TEST_LIMIT`) fails it by name.
 @MainActor
 struct FeedRest {
-    /// Also how long `turnUntil` waits for a condition of the test's own.
-    static let wall: TimeInterval = 20
-
     private let start = Date()
     private let floor: TimeInterval
     private var look: [CGRect]
@@ -24,18 +21,12 @@ struct FeedRest {
         look = Self.look()
     }
 
-    /// Called after each turn of the caller's run loop; true once the feeds rest, or once the wall is passed (failed).
-    mutating func isOver(file: StaticString = #filePath, line: UInt = #line) -> Bool {
+    /// Called after each turn of the caller's run loop; true once the feeds rest.
+    mutating func isOver() -> Bool {
         let now = Self.look()
         still = now == look ? still + 1 : 0
         look = now
-        let elapsed = Date().timeIntervalSince(start)
-        let isDue = Self.feedHasWorkDue
-        if still >= 3, !isDue, elapsed >= floor { return true }
-        guard elapsed >= Self.wall else { return false }
-        let why = isDue ? "a feed still has work due" : "a feed still moves"
-        XCTFail("the feeds did not rest in \(Int(Self.wall)) s: \(why)", file: file, line: line)
-        return true
+        return still >= 3 && !Self.feedHasWorkDue && Date().timeIntervalSince(start) >= floor
     }
 
     /// Only a debug build of ChatUI tells; the tests build one.

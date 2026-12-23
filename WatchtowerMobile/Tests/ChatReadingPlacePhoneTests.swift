@@ -145,12 +145,12 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
 
     /// Longer than a landing with its second scroll, and on until the feed rests (`FeedRest`); `each` runs after every
     /// turn.
-    private func land(file: StaticString = #filePath, line: UInt = #line, _ each: () throws -> Void) rethrows {
+    private func land(_ each: () throws -> Void) rethrows {
         var rest = FeedRest(floor: 1)
         repeat {
             turn()
             try each()
-        } while !rest.isOver(file: file, line: line)
+        } while !rest.isOver()
     }
 
     /// The reader's finger, which UIKit tells only of a real touch.
@@ -400,7 +400,7 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
     }
 
     private func turnUntil(_ message: String, line: UInt = #line, _ isDone: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(FeedRest.wall)
+        let deadline = Date().addingTimeInterval(20)
         while !isDone() {
             guard Date() < deadline else {
                 XCTFail(message, line: line)
@@ -413,12 +413,12 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
 
     /// Past a landing with its second scroll, and on until the feeds rest (`FeedRest`); the yields let the main actor's
     /// tasks run.
-    private func settle(file: StaticString = #filePath, line: UInt = #line) async {
+    private func settle() async {
         var rest = FeedRest(floor: 0.6)
         repeat {
             turn()
             await Task.yield()
-        } while !rest.isOver(file: file, line: line)
+        } while !rest.isOver()
     }
 
     /// Up from where the feed is; the jump that opened the chat has landed.
