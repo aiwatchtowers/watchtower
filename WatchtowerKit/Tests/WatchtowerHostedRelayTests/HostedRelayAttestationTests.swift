@@ -169,6 +169,22 @@ final class HostedRelayAttestationTests: XCTestCase {
         XCTAssertTrue(key.isValidSignature(register.signature, for: hash))
     }
 
+    /// #3529: the answer to a register is lost after Apple attested the key. Apple attests a key once, so the next register
+    /// goes out with a new one instead of failing on the old key for good.
+    func testARegisterLostAfterTheAttestationSucceedsWithANewKey() async throws {
+        let harness = try RelayClientHarness(storedKey: false)
+        harness.http.script("register", [.error(.unspecified)])
+        await assertRelayError(.server(code: .unspecified, retryAfter: nil)) { _ = try await harness.client.register() }
+
+        _ = try await harness.client.register()
+
+        XCTAssertEqual(harness.fake.calls, ["generateKey", "attestKey", "attestKey", "generateKey", "attestKey"])
+        let sent = harness.http.requests("register").map(\.request.register.attestation.appAttest.keyID)
+        XCTAssertEqual(Set(sent).count, 2, "each register carries its own key")
+        let stored = await harness.keys.keyID()
+        XCTAssertEqual(sent.last, Data(base64Encoded: try XCTUnwrap(stored)))
+    }
+
     func testAttestationFailedOnRegisterShowsUpdate() async throws {
         // A register always carries a fresh attestation: a refusal is "update the app", no retry.
         let harness = try RelayClientHarness(storedKey: false)

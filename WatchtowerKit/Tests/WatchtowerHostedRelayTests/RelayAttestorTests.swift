@@ -99,6 +99,47 @@ final class RelayAttestorTests: XCTestCase {
         XCTAssertEqual(stored, kept)
     }
 
+    /// A phone registers again with the key it attested before (another relay, a lost answer, a kill between the two):
+    /// Apple refuses a second attestation of a key, so the key is replaced instead of failing forever.
+    func testRegisteringAgainReplacesTheAttestedKey() async throws {
+        let fake = FakeAppAttest()
+        let keys = InMemoryAppAttestKeyStore()
+        let first = try appAttest(try await makeAttestor(fake, keys: keys).registerAttestation(clientDataHash: registerHash))
+
+        // A new attestor over the same key store: the app was restarted.
+        let attestor = makeAttestor(fake, keys: keys)
+        let second = try appAttest(try await attestor.registerAttestation(clientDataHash: registerHash))
+        XCTAssertNotEqual(second.keyID, first.keyID)
+        let stored = try await storedKey(keys)
+        XCTAssertEqual(second.keyID, Data(base64Encoded: stored), "the new key is the one kept")
+        XCTAssertEqual(fake.calls, ["generateKey", "attestKey", "attestKey", "generateKey", "attestKey"])
+
+        // The next login signs with it.
+        let login = try await attestor.loginAttestation(clientDataHash: loginHash)
+        XCTAssertEqual(try json(login.appAttestAssertion.assertion)["key_id"] as? String, stored)
+    }
+
+    func testInvalidInputOnTheNewKeyTooBacksOffWithoutALoop() async {
+        let fake = FakeAppAttest()
+        fake.script(.attestKey, failures: [.invalidInput, .invalidInput])
+        let attestor = makeAttestor(fake, keys: InMemoryAppAttestKeyStore(keyID: fake.makeKeyID()))
+        await assertThrows(.retryLater(after: .seconds(1))) { _ = try await attestor.registerAttestation(clientDataHash: self.registerHash) }
+        XCTAssertEqual(fake.calls, ["attestKey", "generateKey", "attestKey"])
+    }
+
+    /// The app was killed between `generateKey` and `attestKey`: the stored key never was attested and signs nothing.
+    func testAssertionInvalidInputAttestsANewKey() async throws {
+        let fake = FakeAppAttest()
+        let old = fake.makeKeyID()
+        let keys = InMemoryAppAttestKeyStore(keyID: old)
+        fake.script(.generateAssertion, failures: [.invalidInput])
+        let value = try appAttest(try await makeAttestor(fake, keys: keys).loginAttestation(clientDataHash: loginHash))
+        let fresh = try await storedKey(keys)
+        XCTAssertNotEqual(fresh, old)
+        XCTAssertEqual(value.keyID, Data(base64Encoded: fresh))
+        XCTAssertEqual(fake.calls, ["generateAssertion", "generateKey", "attestKey"])
+    }
+
     func testInvalidKeyRegeneratesAndAttests() async throws {
         // attestKey: invalidKey once → a new key, attested and stored.
         let fake = FakeAppAttest()
@@ -193,6 +234,7 @@ final class RelayAttestorTests: XCTestCase {
     #if canImport(DeviceCheck)
     func testDeviceCheckErrorsAreClassified() {
         XCTAssertEqual(AppAttestFailure.classify(DCError(.invalidKey)), .invalidKey)
+        XCTAssertEqual(AppAttestFailure.classify(DCError(.invalidInput)), .invalidInput)
         XCTAssertEqual(AppAttestFailure.classify(DCError(.serverUnavailable)), .serverUnavailable)
         XCTAssertEqual(AppAttestFailure.classify(URLError(.notConnectedToInternet)), .serverUnavailable)
         XCTAssertEqual(AppAttestFailure.classify(DCError(.featureUnsupported)), .other("dc_1"))

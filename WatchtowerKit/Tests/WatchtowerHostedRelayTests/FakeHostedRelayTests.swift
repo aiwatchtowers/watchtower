@@ -970,9 +970,10 @@ final class FakeHostedRelayTests: XCTestCase {
         attestation.appAttest.attestationObject = try await phone.attest.attestKey(keyID, clientDataHash: Data(repeating: 7, count: 32))
         XCTAssertEqual(try errorCode(relay, nil, .register(registerOp(phone, nonce: nonce, attestation: attestation))), .attestationFailed)
 
-        // The attested key id must be the one in the request.
+        // The attested key id must be the one in the request. Apple attests a key once, so this is a second key.
         let right = registerHash(phone, nonce: nonce)
-        attestation.appAttest.attestationObject = try await phone.attest.attestKey(keyID, clientDataHash: right)
+        let other = try await phone.attest.generateKey()
+        attestation.appAttest.attestationObject = try await phone.attest.attestKey(other, clientDataHash: right)
         attestation.appAttest.keyID = Data(repeating: 9, count: 32)
         XCTAssertEqual(try errorCode(relay, nil, .register(registerOp(phone, nonce: nonce, attestation: attestation))), .attestationFailed)
     }

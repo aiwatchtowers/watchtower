@@ -69,6 +69,7 @@ struct RelaySubscriptionModel: Equatable {
     /// S26 over any finished press, never **Subscribe**, and its **Try Again** only checks the account (#1752).
     /// `buysBlocked`: a deletion of the account runs or waits for its answer (`RelayCardModel.buysBlocked`, #3349):
     /// **Subscribe** and **Restore Purchases** stay in place, dimmed.
+    /// `readNoAnswer`, `pressNoAnswer` (the center's): why the account is `.unknown`, and why S46 and S46b stopped.
     init(
         purchase: RelayAccountCenter.PurchaseState,
         unconfirmed: RelayAccountCenter.UnconfirmedPurchase?,
@@ -77,17 +78,19 @@ struct RelaySubscriptionModel: Equatable {
         product: RelayProduct? = nil,
         updateRequired: Bool = false,
         entitlementPending: Bool = false,
-        buysBlocked: Bool = false
+        buysBlocked: Bool = false,
+        readNoAnswer: RelayNoAnswer = .unreachable,
+        pressNoAnswer: RelayNoAnswer = .unreachable
     ) {
         let shown = Self.shown(purchase, unconfirmed, phase, updateRequired: updateRequired, entitlementPending: entitlementPending)
-        var own = Self.frame(of: shown, product: product)
+        var own = Self.frame(of: shown, product: product, pressNoAnswer: pressNoAnswer)
         if entitlementPending, own.primary?.action == .retryConfirm {
             own.primary = Button(title: "Try Again", action: .refreshAccount)
         }
         let frame: Frame
         switch phase {
-        case .unknown: frame = Self.unchecked(shown, own, with: Self.retryCheck)
-        case .checking: frame = Self.unchecked(shown, own, with: Self.checking)
+        case .unknown: frame = Self.unchecked(shown, own, with: Self.retryCheck, noAnswer: readNoAnswer)
+        case .checking: frame = Self.unchecked(shown, own, with: Self.checking, noAnswer: readNoAnswer)
         default: frame = own
         }
         lead = frame.sells ? Self.leadLine : nil
@@ -172,11 +175,14 @@ struct RelaySubscriptionModel: Equatable {
 
     /// An account with no answer yet (`.unknown`, or `.checking` while the first read is out): nothing sells, nothing
     /// says Relay is on, and a Buy's retry opens no payment sheet. `button` is **Retry**, or the check's progress label.
-    private static func unchecked(_ shown: RelayAccountCenter.PurchaseState, _ own: Frame, with button: Button) -> Frame {
+    private static func unchecked(
+        _ shown: RelayAccountCenter.PurchaseState, _ own: Frame, with button: Button, noAnswer: RelayNoAnswer
+    ) -> Frame {
         switch shown {
         case .idle, .loadingProduct, .ready, .productFailed, .done:
             guard button.action != nil else { return Frame(primary: button) }
-            return Frame(primary: button, line: "Couldn't check your subscription. Check your connection.", isError: true)
+            let line = noAnswer == .unreachable ? "Couldn't check your subscription. Check your connection." : noAnswer.line
+            return Frame(primary: button, line: line, isError: true)
         case .noSubscriptionFound, .storeFailed, .accountFailed:
             return Frame(primary: button, line: own.line, isError: own.isError)
         default:
@@ -194,7 +200,9 @@ struct RelaySubscriptionModel: Equatable {
     /// S45 and S57 with no price: a Restore ended there, so "Retry" would not say what the press does.
     private static let loadPrice = Button(title: "Load the Price", action: .reloadProduct)
 
-    private static func frame(of state: RelayAccountCenter.PurchaseState, product: RelayProduct?) -> Frame {
+    private static func frame(
+        of state: RelayAccountCenter.PurchaseState, product: RelayProduct?, pressNoAnswer: RelayNoAnswer
+    ) -> Frame {
         func subscribe(_ product: RelayProduct?) -> Button? {
             product.map { Button(title: "Subscribe — \($0.displayPrice) / month", action: .subscribe) }
         }
@@ -223,12 +231,12 @@ struct RelaySubscriptionModel: Equatable {
             )
         case .productFailed, .accountFailed, .restoreFailed, .pending, .boughtNotConfirmed, .refused, .transferLimit, .notImplemented,
              .updateRequired, .done:
-            return answer(state)
+            return answer(state, pressNoAnswer: pressNoAnswer)
         }
     }
 
     /// The frames that answer one question and sell nothing. The selling states never reach it.
-    private static func answer(_ state: RelayAccountCenter.PurchaseState) -> Frame {
+    private static func answer(_ state: RelayAccountCenter.PurchaseState, pressNoAnswer: RelayNoAnswer) -> Frame {
         func manage(_ line: String) -> Frame {
             Frame(primary: Button(title: "Manage Subscription", action: .manageSubscription), line: line, isError: true)
         }
@@ -241,11 +249,11 @@ struct RelaySubscriptionModel: Equatable {
         case .accountFailed:
             return Frame(
                 primary: Button(title: "Try Again", action: .retryAccount),
-                line: "Couldn't reach Relay. You weren't charged.", isError: true
+                line: "\(pressNoAnswer.line) You weren't charged.", isError: true
             )
         case .restoreFailed:
             return Frame(
-                primary: Button(title: "Try Again", action: .retryAccount), line: RelayCardModel.unreachable, isError: true
+                primary: Button(title: "Try Again", action: .retryAccount), line: pressNoAnswer.line, isError: true
             )
         case .pending:
             return Frame(line: "Waiting for approval. Relay turns on when it's approved.")
