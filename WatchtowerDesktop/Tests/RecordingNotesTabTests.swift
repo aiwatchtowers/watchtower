@@ -189,6 +189,62 @@ final class RecordingNotesTabTests: XCTestCase {
         XCTAssertEqual(log.events, ["save:", "generate"])
     }
 
+    /// Dictation leaves its last phrase composing, so the draft lacks it when
+    /// the button is pressed: the phrase alone is text to ask about.
+    func testGenerateTakesThePhraseStillComposed() throws {
+        let log = Log()
+        let draft = RecordingNotesDraft(notes: nil)
+        let hosted = host(tab(nil, log: log, draft: draft))
+        defer { hosted.window.close() }
+        try compose("milk", in: hosted)
+        try click("Generate", in: hosted)
+        XCTAssertEqual(draft.text, "milk")
+        XCTAssertTrue(draft.asksReplace)
+        XCTAssertEqual(log.runs, 0)
+        try question(tab(nil, log: log, draft: draft)).actions().find(button: "Replace").tap()
+        XCTAssertEqual(log.events, ["save:milk", "generate"])
+        if let sheet = hosted.window.attachedSheet { hosted.window.endSheet(sheet) }
+    }
+
+    /// A phrase that is no text to keep: no question, and its save is not
+    /// left to land over the new notes.
+    func testAComposedBlankIsSavedBeforeTheRun() throws {
+        let log = Log()
+        let draft = RecordingNotesDraft(notes: nil)
+        let hosted = host(tab(nil, log: log, draft: draft))
+        defer { hosted.window.close() }
+        try compose(" ", in: hosted)
+        try click("Generate", in: hosted)
+        XCTAssertEqual(log.events, ["save: ", "generate"])
+    }
+
+    private func compose(_ phrase: String, in hosted: Hosted) throws {
+        let editor = try XCTUnwrap(hosted.editor)
+        XCTAssertTrue(hosted.window.makeFirstResponder(editor))
+        editor.setMarkedText(phrase, selectedRange: NSRange(location: phrase.utf16.count, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(editor.hasMarkedText())
+    }
+
+    /// Presses the hosted button itself, through accessibility: inside a real
+    /// button's action SwiftUI holds a field's changes back, and a
+    /// `ViewInspector` tap does not show that.
+    private func click(_ label: String, in hosted: Hosted) throws {
+        func assistiveClient(_ isOn: Bool) {
+            (NSApplication.shared as AnyObject).accessibilitySetValue?(
+                isOn, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+        }
+        func find(_ element: AnyObject) -> AnyObject? {
+            if element.accessibilityRole?() == .button, element.accessibilityLabel?() == label { return element }
+            return (element.accessibilityChildren?() ?? []).lazy.compactMap { find($0 as AnyObject) }.first
+        }
+        assistiveClient(true)
+        defer { assistiveClient(false) }
+        settle(hosted.view)
+        XCTAssertEqual(try XCTUnwrap(find(hosted.view), label).accessibilityPerformPress?(), true)
+        settle(hosted.view)
+    }
+
     func testAFailedRunKeepsTheNotes() throws {
         let log = Log()
         let hosted = host(tab(nil, log: log))

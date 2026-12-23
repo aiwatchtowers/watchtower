@@ -5,12 +5,26 @@ import AppKit
 public enum ComposedText {
     /// Call before a button or a window shortcut takes a field's text: a click leaves the field focused and composing,
     /// so its binding lacks the phrase. The phrase becomes ordinary text and the field writes its binding; read the
-    /// text after this call, not from what the view's `body` captured.
+    /// text after this call, not from what the view's `body` captured. SwiftUI's own `TextEditor` needs `commit(then:)`.
     @MainActor
     public static func commit() {
-        for window in NSApplication.shared.windows {
-            (window.firstResponder as? NSTextView)?.endComposition()
+        focusedTextViews.forEach { $0.endComposition() }
+    }
+
+    /// The same for a SwiftUI `TextEditor`: inside a button's action it writes nothing to its binding and drops the
+    /// phrase, so the phrase becomes text on the next main-loop turn, and `work` reads the binding then. With nothing
+    /// composed, `work` runs at once.
+    @MainActor
+    public static func commit(then work: @escaping @MainActor () -> Void) {
+        guard focusedTextViews.contains(where: { $0.hasMarkedText() }) else { return work() }
+        DispatchQueue.main.async {
+            commit()
+            work()
         }
+    }
+
+    @MainActor private static var focusedTextViews: [NSTextView] {
+        NSApplication.shared.windows.compactMap { $0.firstResponder as? NSTextView }
     }
 }
 

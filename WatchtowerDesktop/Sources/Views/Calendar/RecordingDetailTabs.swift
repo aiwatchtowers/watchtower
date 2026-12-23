@@ -559,11 +559,14 @@ struct RecordingNotesTab: View {
         !RecordingNotesRules.opensAsEditor(notes: draft.text)
     }
 
+    /// The phrase still being composed first: it is text to ask about and to save.
     private func generatePressed() {
-        if RecordingNotesRules.asksBeforeGenerate(draft: draft.text) {
-            draft.asksReplace = true
-        } else {
-            generate()
+        ComposedText.commit {
+            if RecordingNotesRules.asksBeforeGenerate(draft: draft.text) {
+                draft.asksReplace = true
+            } else {
+                generate()
+            }
         }
     }
 
