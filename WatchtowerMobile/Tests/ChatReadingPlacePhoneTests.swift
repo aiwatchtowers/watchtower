@@ -143,13 +143,14 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         }
     }
 
-    /// Longer than a landing with its second scroll; `each` runs after every turn.
+    /// Longer than a landing with its second scroll, and on until the feed rests (`FeedRest`); `each` runs after every
+    /// turn.
     private func land(_ each: () throws -> Void) rethrows {
-        let end = Date().addingTimeInterval(1)
-        while Date() < end {
+        var rest = FeedRest(floor: 1)
+        repeat {
             turn()
             try each()
-        }
+        } while !rest.isOver()
     }
 
     /// The reader's finger, which UIKit tells only of a real touch.
@@ -410,13 +411,14 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         }
     }
 
-    /// Past a landing with its second scroll; the yields let the main actor's tasks run.
+    /// Past a landing with its second scroll, and on until the feeds rest (`FeedRest`); the yields let the main actor's
+    /// tasks run.
     private func settle() async {
-        let end = Date().addingTimeInterval(0.6)
-        while Date() < end {
+        var rest = FeedRest(floor: 0.6)
+        repeat {
             turn()
             await Task.yield()
-        }
+        } while !rest.isOver()
     }
 
     /// Up from where the feed is; the jump that opened the chat has landed.
@@ -927,7 +929,8 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         try await chat.publish(1...95, hasAgent: true)
         let (window, _) = try await openScreen(chat.view(store), env: chat.root.env, rows: Self.entryNames)
         clock.advance(5)
-        XCTAssertTrue(WorkbenchHostedDemo.activate(WorkchatAgentsText.title))
+        // The toolbar's button may come some turns after the feed's rows: tapped once it is there.
+        try await turnUntil("the agents button takes the tap") { WorkbenchHostedDemo.activate(WorkchatAgentsText.title) }
         try await turnUntil("the sheet is up") { window.rootViewController?.presentedViewController?.view.window != nil }
         await settle()
         try await chat.publish(1...97, hasAgent: true)

@@ -181,6 +181,7 @@
 		4C142DAF123A25E1208E83EE /* TowerText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EA9A77C68138BE881A21E52 /* TowerText.swift */; };
 		4C5CF5839FB87E4E1E061FB2 /* AppsTabHostedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 211B73C0939502F50F07988E /* AppsTabHostedTests.swift */; };
 		4C91F81D0C0C3D00A3DF1344 /* StoreKitRelayStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB51D5844D98DDBFB3E2B8C3 /* StoreKitRelayStore.swift */; };
+		4C95730F373E0E2453A6C0EC /* FeedRest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C80C1DEAFEF74938B70C353 /* FeedRest.swift */; };
 		4CC11EBE1DF90C0C89628B34 /* WatchtowerHostedRelay in Frameworks */ = {isa = PBXBuildFile; productRef = 7FD33DE7CAA4EFCB621F1395 /* WatchtowerHostedRelay */; };
 		4CF6B8088DE86AE15CD85609 /* HubListSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23FAC5D7A97B8E470DD52F4A /* HubListSheet.swift */; };
 		4D6748338C1E07858C8D01CE /* AppNavigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE8CBE8F6FE96F94C560CA24 /* AppNavigation.swift */; };
@@ -603,6 +604,7 @@
 		0B65C9C102B9642AC8CD236F /* MobileTestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileTestSupport.swift; sourceTree = "<group>"; };
 		0B8CF6FCC46E929260DB783D /* AppProcess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppProcess.swift; sourceTree = "<group>"; };
 		0C5CD25DB0A6F118267E627D /* ScannedHubKeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScannedHubKeys.swift; sourceTree = "<group>"; };
+		0C80C1DEAFEF74938B70C353 /* FeedRest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedRest.swift; sourceTree = "<group>"; };
 		0D403CB3F9A7FA2CB7C28C34 /* TargetStatusStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TargetStatusStyle.swift; sourceTree = "<group>"; };
 		0D7A4A25EFB771DEDFC814AD /* InboxPhoneText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxPhoneText.swift; sourceTree = "<group>"; };
 		0D8387DD84C6A96214997949 /* NotificationsSettingsWiringTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationsSettingsWiringTests.swift; sourceTree = "<group>"; };
@@ -1893,6 +1895,7 @@
 				35372CA19BC784E3D4B6F314 /* AOHWorkspaceFixture.swift */,
 				02FDCC4B6B738F0B3B9F9EA4 /* ChatFakes.swift */,
 				BE39270EDDD7222835BC7B62 /* DesignSystemGallery.swift */,
+				0C80C1DEAFEF74938B70C353 /* FeedRest.swift */,
 				A9B36395090AC010CA5D10E8 /* HostedStack.swift */,
 				732AD6EBE7102F126A7FD739 /* HubSwitcherTourPages.swift */,
 				AC733539A370A499F9706407 /* InboxFakes.swift */,
@@ -2451,6 +2454,7 @@
 				170A3014B595F49DB5D805F8 /* FakeHostedRelay+Network.swift in Sources */,
 				AD204ABB83F330AB42425FE7 /* FakeHostedRelay+Zones.swift in Sources */,
 				D08E3DC43E238FF3AF3A53D1 /* FakeHostedRelay.swift in Sources */,
+				4C95730F373E0E2453A6C0EC /* FeedRest.swift in Sources */,
 				F4D349E6D62C941C637E5556 /* FetchCadenceWiringTests.swift in Sources */,
 				85906C65622DBB179B5AA6CD /* HostedStack.swift in Sources */,
 				6AE59E68E188FE8BEADD6C7A /* HubBootTests.swift in Sources */,
