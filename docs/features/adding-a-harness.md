@@ -82,9 +82,13 @@ change beyond its capability row.
    claimed: a refusal is no failed start, and writes one card per (target,
    cause, item, agent) or parks the requesting item. A request that runs the
    default agent (a drive, an umbrella session, a handover's next session)
-   starts on the pass after the owner sets another default agent. A fix or a
-   stall restart runs its own session's agent: another default does not
-   start it, and it stays parked for the owner.
+   starts on the pass after the owner sets another default agent, unless
+   its reason ended meanwhile. A fix or a stall restart runs its own
+   session's agent: another default does not start it, and it stays parked
+   for the owner. A fix with no such agent (the session's kind is not
+   known, its row is gone, or an umbrella's final merge item) runs the
+   default one: it waits with one card and starts after the switch
+   (`docs/features/watchman.md`, "One start path").
 6. **Schema**: nothing. Since migration 00232 `terminal_sessions.kind`
    names no agent; the kind validator that `internal/harness/all` installs
    (`db.ValidateKind`) admits every registered module with a session and
