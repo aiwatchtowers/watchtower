@@ -8,11 +8,14 @@ import WatchtowerDesign
 /// (`ConnectorCallProposal.approval`).
 struct ConnectorInputEditor: View {
     @Binding var text: String
+    /// The draft the text is (`ApprovalTextEditor`).
+    let draftKey: String
     let approval: ConnectorCallProposal.Approval?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
-            ApprovalTextEditor(text: $text, font: .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular),
+            ApprovalTextEditor(text: $text, draftKey: draftKey,
+                               font: .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular),
                                isProse: false)
                 .frame(minHeight: 80, maxHeight: 260)
                 .padding(Spacing.small)
@@ -36,10 +39,14 @@ extension View {
     func approvalLinkStyle() -> some View { buttonStyle(.link) }
 }
 
-/// The approval card's plain-text editor. SwiftUI's `TextEditor` cannot take its place: `ComposedText.commit()` does
-/// not reach its binding, so Approve would send the text without the phrase still being composed.
+/// The approval card's plain-text editor. SwiftUI's `TextEditor` cannot take its place: inside a button's action
+/// `ComposedText.commit()` does not reach its binding, so Approve would send the text without the phrase still being
+/// composed.
 struct ApprovalTextEditor: NSViewRepresentable {
     @Binding var text: String
+    /// The row and args the text belongs to (`AgentActionCard.draftKey`): a phrase still being composed never moves to
+    /// another draft, even one with the same text.
+    let draftKey: String
     let font: NSFont
     /// False turns every macOS substitution off: a smart quote would break the JSON (Approve disabled for no visible
     /// reason) and a smart dash inside a string would silently change what is sent. True keeps the system's settings.
@@ -70,7 +77,7 @@ struct ApprovalTextEditor: NSViewRepresentable {
         context.coordinator.parent = self
         guard let textView = scrollView.documentView as? NSTextView else { return }
         textView.isEditable = context.environment.isEnabled
-        if context.coordinator.sync.replaces(textView, with: text) { textView.string = text }
+        if context.coordinator.sync.replaces(textView, with: text, draft: draftKey) { textView.string = text }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }

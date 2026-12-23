@@ -294,7 +294,8 @@ public struct AgentActionCard: View {
                 ConfluenceEditChangesView(edit: edit)
             }
             if action.isPending, editsSlack, let slack = SlackSendProposal(action: action) {
-                SlackSendEditor(proposal: slack, text: slackTextBinding(slack), pick: slackPickBinding)
+                SlackSendEditor(proposal: slack, text: slackTextBinding(slack), draftKey: Self.draftKey(action),
+                                pick: slackPickBinding)
                     .disabled(inFlight)
             }
             // A built-in card words its reason itself (`builtinLines`).
@@ -358,7 +359,8 @@ public struct AgentActionCard: View {
         } else if action.isBrowserCard {
             browserContent(BrowserCardProposal(action: action))
         } else if let connector {
-            ConnectorCallDetails(proposal: connector, draft: connectorDraftBinding, approval: connectorApproval(connector))
+            ConnectorCallDetails(proposal: connector, draft: connectorDraftBinding, draftKey: Self.draftKey(action),
+                                 approval: connectorApproval(connector))
                 .disabled(inFlight)
         } else if let choose = Self.slackChooseLine(action, editsSlack: editsSlack, hostText: hostText) {
             // Nothing to pick with here: say where to choose, and offer no Approve (`pendingApproval`).

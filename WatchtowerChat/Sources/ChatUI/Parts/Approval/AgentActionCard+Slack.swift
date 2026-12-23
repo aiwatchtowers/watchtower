@@ -34,6 +34,8 @@ extension AgentActionCard {
 struct SlackSendEditor: View {
     let proposal: SlackSendProposal
     @Binding var text: String
+    /// `AgentActionCard.draftKey` of the row the text belongs to.
+    let draftKey: String
     @Binding var pick: Int?
 
     var body: some View {
@@ -67,7 +69,7 @@ struct SlackSendEditor: View {
 
     private var editor: some View {
         #if os(macOS)
-        ApprovalTextEditor(text: $text, font: .preferredFont(forTextStyle: .callout), isProse: true)
+        ApprovalTextEditor(text: $text, draftKey: draftKey, font: .preferredFont(forTextStyle: .callout), isProse: true)
         #else
         TextEditor(text: $text).font(.callout)
         #endif

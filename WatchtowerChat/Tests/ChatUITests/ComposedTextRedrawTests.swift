@@ -16,7 +16,7 @@ final class ComposedTextRedrawTests: XCTestCase {
 
     private typealias Editor = @MainActor (Binding<String>) -> AnyView
 
-    private static let connector: Editor = { AnyView(ConnectorInputEditor(text: $0, approval: nil)) }
+    private static let connector: Editor = { AnyView(ConnectorInputEditor(text: $0, draftKey: "1", approval: nil)) }
     private static let composer: Editor = { text in
         AnyView(ExpandingTextInput(text: text, height: .constant(40)) {})
     }
@@ -128,6 +128,39 @@ final class ComposedTextRedrawTests: XCTestCase {
         XCTAssertTrue(patch.contains("Note milk"), patch)
     }
 
+    /// The card serves the next proposal too: an equal text under another key does not take the phrase over.
+    func testAPhraseDoesNotMoveToAnotherCardsDraft() throws {
+        func slack(_ id: Int64) throws -> SlackSendProposal {
+            let args = #"{"text":"Note ","target":{"account_id":1,"channel_id":"D1","team":"acme","recipient":"colleague"}}"#
+            return try XCTUnwrap(SlackSendProposal(action: ChatAgentAction(
+                id: id, tool: SlackSendProposal.tool, external: true, argsJSON: args, argsSHA256: "abc"
+            )))
+        }
+        let proposals = ["a": try slack(1), "b": try slack(2)]
+        let editors: [(Binding<String>, String) -> AnyView] = [
+            { AnyView(ConnectorInputEditor(text: $0, draftKey: $1, approval: nil)) },
+            { text, key in
+                proposals[key].map { AnyView(SlackSendEditor(proposal: $0, text: text, draftKey: key, pick: .constant(nil))) }
+                    ?? AnyView(EmptyView())
+            }
+        ]
+        for editor in editors {
+            var key = "a"
+            let box = Box()
+            let (window, draw) = host(box) { editor($0, key) }
+            defer { window.close() }
+            let view = try composing("milk", in: window)
+            draw()
+            XCTAssertEqual(view.string, "Note milk", "the same draft redrawn")
+            XCTAssertTrue(view.hasMarkedText())
+            key = "b"
+            draw()
+            XCTAssertFalse(view.hasMarkedText())
+            XCTAssertEqual(view.string, "Note ")
+            XCTAssertEqual(box.text, "Note ")
+        }
+    }
+
     /// The Slack message's editor is as tall as the `TextEditor` it replaced, both in a feed and with room to grow.
     func testTheSlackEditorKeepsTheSizeOfATextEditor() {
         let text = Binding.constant("Hello")
@@ -138,7 +171,7 @@ final class ComposedTextRedrawTests: XCTestCase {
                         .sizeThatFits(in: CGSize(width: 300, height: 1000)).height]
         }
         let font = NSFont.preferredFont(forTextStyle: .callout)
-        XCTAssertEqual(heights(ApprovalTextEditor(text: text, font: font, isProse: true)),
+        XCTAssertEqual(heights(ApprovalTextEditor(text: text, draftKey: "1", font: font, isProse: true)),
                        heights(TextEditor(text: text).font(.callout)))
     }
 
