@@ -181,6 +181,38 @@ extension ChatComposerFieldViewTests {
         return view.subviews.lazy.compactMap { self.textView(in: $0) }.first
     }
 
+    /// 16 pt right of the scrolled text, level with its first line: inside the room kept for the mic.
+    private func stripPoint(of text: NSTextView) throws -> NSPoint {
+        let scroll = try XCTUnwrap(text.enclosingScrollView)
+        let firstLine = NSPoint(x: scroll.bounds.maxX + 16, y: scroll.isFlipped ? 8 : scroll.bounds.maxY - 8)
+        return scroll.convert(firstLine, to: nil)
+    }
+
+    private func hit(_ window: NSWindow, inTheStripOf text: NSTextView) throws -> NSView? {
+        let content = try XCTUnwrap(window.contentView)
+        let point = try stripPoint(of: text)
+        return content.hitTest(content.superview?.convert(point, from: nil) ?? point)
+    }
+
+    private func click(inTheStripOf text: NSTextView, _ window: NSWindow, on view: NSView? = nil) throws {
+        let point = try stripPoint(of: text)
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                             context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        let target = try XCTUnwrap(view ?? hit(window, inTheStripOf: text))
+        // The text view's tracking loop ends on this mouse-up.
+        NSApp.postEvent(try event(.leftMouseUp), atStart: false)
+        target.mouseDown(with: try event(.leftMouseDown))
+        while NSApp.nextEvent(matching: .leftMouseUp, until: nil, inMode: .eventTracking, dequeue: true) != nil {}
+    }
+
+    private func strip(in view: NSView) -> NSView? {
+        if String(describing: type(of: view)) == "DictationMicStrip" { return view }
+        return view.subviews.lazy.compactMap { self.strip(in: $0) }.first
+    }
+
     private func composer(_ text: String, chipsKey: String) -> some View {
         ChatComposerField(
             text: .constant(text),
@@ -191,6 +223,14 @@ extension ChatComposerFieldViewTests {
     }
 
     func testTheMicNeverCoversTheText() throws {
+        try assertTheMicIsClear(of: String(repeating: "full line of text ", count: 10), fills: true)
+    }
+
+    func testTheMicStaysInsideAOneLineField() throws {
+        try assertTheMicIsClear(of: "short", fills: false)
+    }
+
+    private func assertTheMicIsClear(of words: String, fills: Bool) throws {
         var turns: [@MainActor () -> Void] = []
         let schedule: (@escaping @MainActor () -> Void) -> Void = { turns.append($0) }
         func runTurns() {
@@ -198,7 +238,7 @@ extension ChatComposerFieldViewTests {
         }
         let suite = "ChatComposerFieldViewTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        let dictation = MacDictation(isAvailable: { true }, send: { true }, preference: { nil }, openSettings: {})
+        let dictation = MacDictation(isAvailable: { true }, send: { true }, preference: { nil }, openSettings: { true })
         let controller = DictationMicController(dictation: dictation, defaults: defaults, schedule: schedule)
         let screen = CGRect(x: -2000, y: -2000, width: 6000, height: 6000)
         let presenter = DictationMicPresenter(
@@ -207,7 +247,6 @@ extension ChatComposerFieldViewTests {
             schedule: schedule
         )
         presenter.start()
-        let words = String(repeating: "full line of text ", count: 10)
         let (window, host) = hosted(composer(words, chipsKey: "test.\(UUID().uuidString)"))
         defer {
             controller.stop()
@@ -232,7 +271,8 @@ extension ChatComposerFieldViewTests {
                 .intersection(visible)
             return rect.isEmpty ? nil : rect
         }
-        XCTAssertGreaterThan(glyphs.map(\.maxX).max() ?? 0, anchor.maxX - 60, "the lines are full")
+        XCTAssertFalse(glyphs.isEmpty)
+        if fills { XCTAssertGreaterThan(glyphs.map(\.maxX).max() ?? 0, anchor.maxX - 60, "the lines are full") }
         XCTAssertFalse(glyphs.contains { $0.intersects(mic) })
         // Inside the field, in the room it keeps: not outside it, and not on Send.
         XCTAssertGreaterThanOrEqual(mic.minX, anchor.maxX)
@@ -242,6 +282,47 @@ extension ChatComposerFieldViewTests {
             - ComposerMetrics.rowInset - send.fittingSize.width - ComposerMetrics.rowSpacing
         XCTAssertEqual(anchor.maxX + DictationMicMetrics.room + Spacing.regular, fieldEdge, accuracy: 1,
                        "the room is inside the field's background")
+        XCTAssertEqual(mic.maxX, fieldEdge - Spacing.regular - DictationMicMetrics.inset, accuracy: 1)
+        XCTAssertLessThan(mic.maxX, fieldEdge + ComposerMetrics.rowSpacing, "left of Send")
+        XCTAssertGreaterThanOrEqual(mic.minY, anchor.minY)
+        XCTAssertLessThanOrEqual(mic.maxY, anchor.maxY)
+    }
+
+    /// The room kept for the mic looks like part of the field: a click there puts the caret at the end of its line,
+    /// and a disabled composer takes none.
+    func testAClickInTheMicsStripPutsTheCaretInTheText() throws {
+        try WindowServerTestGate.skipIfAbsent()
+        let (window, host) = hosted(composer("first\nsecond", chipsKey: "test.\(UUID().uuidString)"))
+        defer { window.close() }
+        let text = try XCTUnwrap(textView(in: host))
+        text.setSelectedRange(NSRange(location: 0, length: 0))
+        try click(inTheStripOf: text, window)
+        XCTAssertTrue(window.firstResponder === text)
+        XCTAssertEqual(text.selectedRange(), NSRange(location: 5, length: 0))
+
+        let (lockedWindow, lockedHost) = hosted(composer("first", chipsKey: "test.\(UUID().uuidString)").disabled(true))
+        defer { lockedWindow.close() }
+        let locked = try XCTUnwrap(textView(in: lockedHost))
+        try click(inTheStripOf: locked, lockedWindow)
+        XCTAssertFalse(lockedWindow.firstResponder === locked)
+        // SwiftUI keeps the click from a disabled strip; the strip refuses it too.
+        try click(inTheStripOf: locked, lockedWindow, on: try XCTUnwrap(strip(in: lockedHost)))
+        XCTAssertFalse(lockedWindow.firstResponder === locked)
+    }
+
+    func testTheWheelOverTheMicsStripScrollsTheText() throws {
+        try WindowServerTestGate.skipIfAbsent()
+        let (window, host) = hosted(composer(String(repeating: "line\n", count: 40), chipsKey: "test.\(UUID().uuidString)"))
+        defer { window.close() }
+        let text = try XCTUnwrap(textView(in: host))
+        let scroll = try XCTUnwrap(text.enclosingScrollView)
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -40, wheel2: 0, wheel3: 0)
+        let wheel = try XCTUnwrap(NSEvent(cgEvent: XCTUnwrap(event)))
+        try XCTUnwrap(hit(window, inTheStripOf: text)).scrollWheel(with: wheel)
+        settle(host)
+        XCTAssertEqual(scroll.contentView.bounds.minY, 40)
     }
 
     func testAChipsKeyKeepsTheDraftsChips() throws {

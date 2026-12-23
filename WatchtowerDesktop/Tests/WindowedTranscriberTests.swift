@@ -257,7 +257,7 @@ final class WindowedTranscriberTests: XCTestCase {
     }
 
     func testGateOffKeepsTheThreeWindowExpiry() async throws {
-        // The kill switch (and dictation) keep today's limit: two silent
+        // The kill switch keeps today's limit: two silent
         // windows still prompt, the third expires the context.
         var config = tinyConfig()
         config.forcedLanguage = "en"

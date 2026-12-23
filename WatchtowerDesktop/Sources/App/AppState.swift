@@ -169,8 +169,6 @@ final class AppState {
     /// the calendar event that started it.
     let meetingRecorderCenter = MeetingRecorderCenter()
 
-    /// App-wide voice dictation. Shares one engine slot with `meetingRecorderCenter` (wired in `initialize()`).
-    let dictationCenter = DictationCenter()
     let dictationMic = DictationMicPresenter(controller: DictationMicController(dictation: .live)) // macOS dictation's mic at the focused field
 
     /// Opens the Quick Capture window. Set once, from `rootContent.onAppear`,
@@ -871,12 +869,6 @@ final class AppState {
         // A recording captured before a crash/relaunch is surfaced once the
         // pool opens (`wireMeetingRecorderLoaders`): its pending row lives in
         // the database.
-        // Neither direction of this handshake needs the DB, so it is wired
-        // unconditionally rather than inside the DB-dependent Task below.
-        dictationCenter.meetingBusy = { [meetingRecorderCenter] in meetingRecorderCenter.isBusy }
-        meetingRecorderCenter.captureWillStart = { [dictationCenter] in dictationCenter.meetingCaptureWillStart() }
-        meetingRecorderCenter.dictationEngineResident = { [dictationCenter] in dictationCenter.hasResidentEngine }
-        dictationCenter.engineReleased = { [meetingRecorderCenter] in meetingRecorderCenter.dictationEngineDidRelease() }
         dictationMic.start()
         wireTranscriptionModelDownloads()
         installLifecycleHooks()

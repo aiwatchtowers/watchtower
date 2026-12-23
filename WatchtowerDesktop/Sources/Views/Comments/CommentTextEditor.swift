@@ -223,7 +223,7 @@ private final class CommentFieldView: NSView {
 
     init(scroll: NSScrollView) {
         self.scroll = scroll
-        strip = DictationMicStrip(scroll: scroll)
+        strip = DictationMicStrip { [weak scroll] in scroll }
         super.init(frame: .zero)
         addSubview(scroll)
         addSubview(strip)
@@ -239,44 +239,6 @@ private final class CommentFieldView: NSView {
         let room = DictationMicMetrics.room
         scroll.frame = NSRect(x: 0, y: 0, width: max(0, newSize.width - room), height: newSize.height)
         strip.frame = NSRect(x: scroll.frame.maxX, y: 0, width: room, height: newSize.height)
-    }
-}
-
-/// Looks like part of the field, so it acts as the text: a click puts the
-/// caret at the end of that line, and the wheel scrolls.
-private final class DictationMicStrip: NSView {
-    private let scroll: NSScrollView
-    private var text: NSTextView? { scroll.documentView as? NSTextView }
-
-    init(scroll: NSScrollView) {
-        self.scroll = scroll
-        super.init(frame: .zero)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        guard let text, text.isEditable, let window, window.makeFirstResponder(text) else { return }
-        text.mouseDown(with: event)
-    }
-
-    /// The scroll view's next responder is not this view, so nothing comes back.
-    override func scrollWheel(with event: NSEvent) {
-        scroll.scrollWheel(with: event)
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.filter { $0.owner === self }.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: bounds, options: [.cursorUpdate, .activeInKeyWindow], owner: self))
-    }
-
-    override func cursorUpdate(with event: NSEvent) {
-        guard text?.isEditable == true else { return super.cursorUpdate(with: event) }
-        NSCursor.iBeam.set()
     }
 }
 
