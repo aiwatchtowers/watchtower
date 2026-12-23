@@ -149,8 +149,9 @@ it. So the app asks `responds(to:)` first (F1).
 
   With the value 1 a second click is most likely impatience, because text can take several seconds to arrive.
 - Right click: "Open Dictation Settings…" opens the same pane.
-- **Popovers.** In a popover the mic is always a subview of the popover's content view, not a panel: a click outside a
-  transient popover closes it, and a panel would count as outside.
+- **Popovers.** In a popover the mic is always a view above the popover's content view, inside the popover's window, not a
+  panel: a click outside a transient popover closes it, and a panel would count as outside. It is not a subview of the
+  content view, because SwiftUI does not support foreign views in its own.
 
 ### S2a — Web editors (P6)
 

@@ -935,8 +935,8 @@ jobs:
         timeout-minutes: 30
         run: |
           set -o pipefail
-          swift test --skip-build --filter 'OwnerAskKeysTests|SessionsPanelKeyViewTests|SessionsPanelListKeyboardTests|WorkbenchBackSwipeTests|ChatSelectionQuoteTrackerTests|WelcomeTourKeyboardTests|BrowserCommandTests|BrowserCommandFailureTests|BrowserCommandGuardTests|BrowserPanelModelTests|BrowserPlacementTests|BrowserWheelTests|BrowserWheelRaceTests' 2>&1 | tee "$RUNNER_TEMP/ui-tests.log"
-          for class in OwnerAskKeysTests SessionsPanelKeyViewTests SessionsPanelListKeyboardTests WorkbenchBackSwipeTests ChatSelectionQuoteTrackerTests WelcomeTourKeyboardTests BrowserCommandTests BrowserCommandFailureTests BrowserCommandGuardTests BrowserPanelModelTests BrowserPlacementTests BrowserWheelTests BrowserWheelRaceTests; do
+          swift test --skip-build --filter 'OwnerAskKeysTests|SessionsPanelKeyViewTests|SessionsPanelListKeyboardTests|WorkbenchBackSwipeTests|ChatSelectionQuoteTrackerTests|WelcomeTourKeyboardTests|BrowserCommandTests|BrowserCommandFailureTests|BrowserCommandGuardTests|BrowserPanelModelTests|BrowserPlacementTests|BrowserWheelTests|BrowserWheelRaceTests|CommentTextEditorHostedTests' 2>&1 | tee "$RUNNER_TEMP/ui-tests.log"
+          for class in OwnerAskKeysTests SessionsPanelKeyViewTests SessionsPanelListKeyboardTests WorkbenchBackSwipeTests ChatSelectionQuoteTrackerTests WelcomeTourKeyboardTests BrowserCommandTests BrowserCommandFailureTests BrowserCommandGuardTests BrowserPanelModelTests BrowserPlacementTests BrowserWheelTests BrowserWheelRaceTests CommentTextEditorHostedTests; do
             grep -q "Test Suite '$class' passed" "$RUNNER_TEMP/ui-tests.log" ||
               { echo "::error::$class did not run"; exit 1; }
           done

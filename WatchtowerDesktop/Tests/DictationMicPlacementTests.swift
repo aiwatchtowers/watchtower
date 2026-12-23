@@ -143,6 +143,41 @@ final class DictationMicPlacementTests: XCTestCase {
         )
     }
 
+    /// The field ends 6 pt before the display does; its room is on the next one.
+    func testReservedRoomOnTheNextDisplayIsUsed() {
+        var across = field(CGRect(x: 100, y: 100, width: 294, height: 80))
+        across.room = 32
+        across.displays = [CGRect(x: 0, y: 0, width: 394, height: 600), CGRect(x: 394, y: 0, width: 406, height: 600)]
+        XCTAssertEqual(place(across), .init(frame: CGRect(x: 394, y: 106, width: 26, height: 26), isOutside: false))
+        across.displays = [CGRect(x: 0, y: 0, width: 400, height: 600), CGRect(x: 400, y: 0, width: 400, height: 600)]
+        XCTAssertNil(place(across), "the display's edge would cut it")
+    }
+
+    func testScrollersKeepTheCorner() {
+        var scrolled = field(CGRect(x: 100, y: 100, width: 300, height: 80))
+        scrolled.content = CGRect(x: 100, y: 115, width: 285, height: 65)
+        XCTAssertEqual(place(scrolled), .init(frame: CGRect(x: 353, y: 121, width: 26, height: 26), isOutside: false))
+    }
+
+    /// With separate Spaces a window across two displays is drawn on the one
+    /// that holds most of it; else on both.
+    func testOnlyTheDisplaysThatDrawTheWindowCount() {
+        let left = DictationMicDisplays.Display(
+            frame: CGRect(x: 0, y: 0, width: 400, height: 600), usable: CGRect(x: 0, y: 50, width: 400, height: 520)
+        )
+        let right = DictationMicDisplays.Display(
+            frame: CGRect(x: 400, y: 0, width: 400, height: 600), usable: CGRect(x: 400, y: 0, width: 400, height: 570)
+        )
+        var displays = DictationMicDisplays(all: [left, right], haveSeparateSpaces: true)
+        let window = CGRect(x: 300, y: 100, width: 300, height: 200)
+        XCTAssertEqual(displays.rects(for: window, isFullScreen: false), [right.usable])
+        XCTAssertEqual(displays.rects(for: window.offsetBy(dx: -100, dy: 0), isFullScreen: true), [left.frame])
+        displays.haveSeparateSpaces = false
+        XCTAssertEqual(displays.rects(for: window, isFullScreen: false), [left.usable, right.usable])
+        displays.all = []
+        XCTAssertEqual(displays.rects(for: window, isFullScreen: false), [])
+    }
+
     func testAScrolledOutFieldHidesIt() {
         var gone = field(CGRect(x: 100, y: 100, width: 300, height: 80))
         for visible in [CGRect.zero, .null, CGRect(x: 100, y: 300, width: 300, height: 100)] {
@@ -152,7 +187,7 @@ final class DictationMicPlacementTests: XCTestCase {
     }
 
     private func field(_ anchor: CGRect) -> DictationMicPlacement.Field {
-        .init(anchor: anchor, visible: anchor, window: window, displays: [window], room: 0, clearButton: nil, text: [])
+        .init(anchor: anchor, content: anchor, visible: anchor, window: window, displays: [window], room: 0, clearButton: nil, text: [])
     }
 
     private func place(_ field: DictationMicPlacement.Field) -> DictationMicPlacement.Result? {

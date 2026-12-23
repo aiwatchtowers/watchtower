@@ -211,15 +211,16 @@ private struct CommentNSTextEditor: NSViewRepresentable {
 }
 
 /// The scrolled text, and on its right the strip kept for the dictation mic.
-/// The strip looks like part of the field, so a click there is a click in
-/// the text: the caret goes to the end of that line.
 private final class CommentFieldView: NSView {
     let scroll: NSScrollView
+    private let strip: DictationMicStrip
 
     init(scroll: NSScrollView) {
         self.scroll = scroll
+        strip = DictationMicStrip(scroll: scroll)
         super.init(frame: .zero)
         addSubview(scroll)
+        addSubview(strip)
     }
 
     @available(*, unavailable)
@@ -229,14 +230,47 @@ private final class CommentFieldView: NSView {
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
-        scroll.frame = NSRect(x: 0, y: 0, width: max(0, newSize.width - DictationMicMetrics.room), height: newSize.height)
+        let room = DictationMicMetrics.room
+        scroll.frame = NSRect(x: 0, y: 0, width: max(0, newSize.width - room), height: newSize.height)
+        strip.frame = NSRect(x: scroll.frame.maxX, y: 0, width: room, height: newSize.height)
+    }
+}
+
+/// Looks like part of the field, so it acts as the text: a click puts the
+/// caret at the end of that line, and the wheel scrolls.
+private final class DictationMicStrip: NSView {
+    private let scroll: NSScrollView
+    private var text: NSTextView? { scroll.documentView as? NSTextView }
+
+    init(scroll: NSScrollView) {
+        self.scroll = scroll
+        super.init(frame: .zero)
     }
 
-    /// Only the strip's clicks come here; the text view takes its own.
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
     override func mouseDown(with event: NSEvent) {
-        guard let text = scroll.documentView as? NSTextView, text.isEditable, let window,
-              window.makeFirstResponder(text) else { return }
+        guard let text, text.isEditable, let window, window.makeFirstResponder(text) else { return }
         text.mouseDown(with: event)
+    }
+
+    /// The scroll view's next responder is not this view, so nothing comes back.
+    override func scrollWheel(with event: NSEvent) {
+        scroll.scrollWheel(with: event)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.filter { $0.owner === self }.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.cursorUpdate, .activeInKeyWindow], owner: self))
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        guard text?.isEditable == true else { return super.cursorUpdate(with: event) }
+        NSCursor.iBeam.set()
     }
 }
 

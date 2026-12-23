@@ -6,7 +6,8 @@ import XCTest
 
 /// The mic at real fields in real windows, which are never ordered in: a
 /// child panel of such a window is attached to it and stays off screen too.
-/// The next main-loop turn is a queue the test runs.
+/// The next main-loop turn is a queue the test runs, and the displays are
+/// made up: a CI runner may have none.
 @MainActor
 final class DictationMicPanelTests: XCTestCase {
     private var turns: [@MainActor () -> Void] = []
@@ -16,6 +17,15 @@ final class DictationMicPanelTests: XCTestCase {
     private var windows: [NSWindow] = []
     private var defaults = UserDefaults.standard
     private var suite = ""
+    private var displays = DictationMicDisplays(all: [], haveSeparateSpaces: true)
+
+    /// SwiftUI and AppKit only log a warning when a view is put where they do not support it.
+    override func record(_ issue: XCTIssue) {
+        guard issue.compactDescription.contains("is not supported and may result in a broken view hierarchy") else {
+            return super.record(issue)
+        }
+        super.record(XCTIssue(type: .assertionFailure, compactDescription: issue.compactDescription))
+    }
 
     override func setUp() async throws {
         try await super.setUp()
@@ -32,7 +42,11 @@ final class DictationMicPanelTests: XCTestCase {
         )
         let schedule: (@escaping @MainActor () -> Void) -> Void = { [weak self] in self?.turns.append($0) }
         let controller = DictationMicController(dictation: dictation, defaults: defaults, schedule: schedule)
-        let presenter = DictationMicPresenter(controller: controller, schedule: schedule)
+        displays = .init(all: [Self.display(x: 0)], haveSeparateSpaces: true)
+        let presenter = DictationMicPresenter(
+            controller: controller, displays: { [weak self] in self?.displays ?? .init(all: [], haveSeparateSpaces: true) },
+            schedule: schedule
+        )
         presenter.start()
         self.controller = controller
         self.presenter = presenter
@@ -122,7 +136,7 @@ final class DictationMicPanelTests: XCTestCase {
         let field = NSTextField(frame: NSRect(x: 20, y: 20, width: 200, height: 22))
         let window = makeWindow([field])
         focus(field, in: window)
-        let screen = try XCTUnwrap(NSScreen.screens.max { $0.frame.maxX < $1.frame.maxX }).visibleFrame
+        let screen = displays.all[0].usable
         window.setFrameOrigin(NSPoint(x: screen.maxX - 150, y: screen.midY))
         runTurns()
         let mic = try panel().frame
@@ -131,6 +145,80 @@ final class DictationMicPanelTests: XCTestCase {
         window.setFrameOrigin(NSPoint(x: screen.maxX - 10, y: screen.midY))
         runTurns()
         XCTAssertNil(presenter?.host, "the field is off the screen")
+    }
+
+    /// More of the window is on the right display, more of its field on the left one.
+    func testAWindowAcrossTwoDisplaysHasTheMicWhereItIsDrawn() throws {
+        let field = NSTextField(frame: NSRect(x: 20, y: 20, width: 200, height: 22))
+        let window = makeWindow([field])
+        displays.all.append(Self.display(x: 1440))
+        window.setFrameOrigin(NSPoint(x: 1440 - 150, y: 300))
+        focus(field, in: window)
+        XCTAssertEqual(try panel().frame, corner(of: field))
+        XCTAssertGreaterThanOrEqual(try panel().frame.minX, 1440)
+        displays.haveSeparateSpaces = false
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
+        runTurns()
+        XCTAssertEqual(try panel().frame.maxX, 1440 - DictationMicMetrics.inset, "drawn on both: where most of the field is")
+    }
+
+    /// The Dock grows over the field's right end.
+    func testAChangeOfTheDisplaysMovesTheMic() throws {
+        let (window, field) = try focusedField()
+        let right = window.convertToScreen(field.convert(field.bounds, to: nil)).maxX - 60
+        displays.all[0].usable.size.width = right
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
+        runTurns()
+        XCTAssertEqual(try panel().frame.maxX, right - DictationMicMetrics.inset)
+    }
+
+    /// Only a full-screen window, and a sheet or a popover over one, covers
+    /// the part the Dock takes, where this field is.
+    func testInFullScreenTheWholeDisplayCounts() throws {
+        displays.all[0].usable = CGRect(x: 0, y: 500, width: 1440, height: 370)
+        for over in ["the window", "a sheet", "a popover", "a popover of a sheet"] {
+            let field = NSTextField(frame: NSRect(x: 20, y: 20, width: 200, height: 22))
+            let main = try XCTUnwrap(makeWindow(over == "the window" ? [field] : [], type: SpaceWindow.self) as? SpaceWindow)
+            var window: NSWindow = main
+            if over.contains("sheet") {
+                let sheet = try XCTUnwrap(makeWindow(over == "a sheet" ? [field] : [], type: SpaceWindow.self) as? SpaceWindow)
+                sheet.over = main
+                window = sheet
+            }
+            if over.contains("a popover") {
+                let popoverWindow = try XCTUnwrap(NSClassFromString("_NSPopoverWindow") as? NSWindow.Type)
+                let popover = makeWindow([field], type: popoverWindow)
+                window.addChildWindow(popover, ordered: .above)
+                window = popover
+            }
+            focus(field, in: window)
+            XCTAssertNil(presenter?.host, over)
+            main.isFullScreen = true
+            NotificationCenter.default.post(name: NSWindow.didEnterFullScreenNotification, object: main)
+            runTurns()
+            XCTAssertNotNil(presenter?.host, over)
+            main.isFullScreen = false
+            NotificationCenter.default.post(name: NSWindow.didExitFullScreenNotification, object: main)
+            runTurns()
+            XCTAssertNil(presenter?.host, over)
+            resignKey(window)
+            runTurns()
+        }
+    }
+
+    /// "Always show scroll bars": the scroller takes its own part of the field.
+    func testTheMicIsBesideAVisibleScroller() throws {
+        let scroll = NSTextView.scrollableTextView()
+        scroll.frame = NSRect(x: 20, y: 20, width: 200, height: 60)
+        scroll.scrollerStyle = .legacy
+        scroll.autohidesScrollers = false
+        let window = makeWindow([scroll])
+        focus(try XCTUnwrap(scroll.documentView), in: window)
+        let scroller = try XCTUnwrap(scroll.verticalScroller)
+        XCTAssertFalse(scroller.isHidden)
+        let bar = window.convertToScreen(scroller.convert(scroller.bounds, to: nil))
+        XCTAssertGreaterThan(bar.width, 5)
+        XCTAssertEqual(try panel().frame.maxX, bar.minX - DictationMicMetrics.inset)
     }
 
     func testItHidesWhenTheFieldScrollsOut() throws {
@@ -208,7 +296,7 @@ final class DictationMicPanelTests: XCTestCase {
         let window = makeWindow([field], type: popoverWindow)
         focus(field, in: window)
         guard case .subview(let view) = try XCTUnwrap(presenter?.host) else { return XCTFail("a panel in a popover") }
-        XCTAssertTrue(view.superview === window.contentView)
+        try assertAboveContent(view, in: window)
         XCTAssertEqual(window.convertToScreen(view.convert(view.bounds, to: nil)), corner(of: field))
         XCTAssertEqual(window.childWindows ?? [], [])
 
@@ -242,7 +330,7 @@ final class DictationMicPanelTests: XCTestCase {
             focus(field, in: window)
             let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
             settle(hosted)
-            XCTAssertTrue(try mic().superview === hosted)
+            try assertAboveContent(mic(), in: window)
             try click(mic())
             XCTAssertEqual(sends, index + 1)
             XCTAssertTrue(window.firstResponder === editor)
@@ -377,6 +465,21 @@ final class DictationMicPanelTests: XCTestCase {
 
     // MARK: - Helpers
 
+    private static func display(x: CGFloat) -> DictationMicDisplays.Display {
+        .init(frame: CGRect(x: x, y: 0, width: 1440, height: 900), usable: CGRect(x: x, y: 0, width: 1440, height: 870))
+    }
+
+    /// Not in the content view: SwiftUI owns it. In the same window, and
+    /// drawn over the content.
+    private func assertAboveContent(_ mic: NSView, in window: NSWindow) throws {
+        let content = try XCTUnwrap(window.contentView)
+        let root = try XCTUnwrap(content.superview)
+        XCTAssertTrue(mic.window === window)
+        XCTAssertTrue(mic.superview === root)
+        let order = root.subviews.compactMap { $0 === mic ? "mic" : $0 === content ? "content" : nil }
+        XCTAssertEqual(order, ["content", "mic"])
+    }
+
     private func makeWindow(_ views: [NSView], type: NSWindow.Type = NSWindow.self) -> NSWindow {
         let window = type.init(
             contentRect: NSRect(x: 200, y: 200, width: 320, height: 160), styleMask: [.titled, .resizable],
@@ -449,9 +552,10 @@ final class DictationMicPanelTests: XCTestCase {
     /// button tracks the mouse through them, so the press is `performClick`.
     private func click(_ view: NSView) throws {
         let window = try XCTUnwrap(view.window)
-        let content = try XCTUnwrap(window.contentView)
+        // The window's root view, as AppKit's own hit test: its superview's coordinates are the window's.
+        let root = try XCTUnwrap(window.contentView?.superview)
         let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
-        let hit = try XCTUnwrap(content.hitTest(content.superview?.convert(point, from: nil) ?? point) as? NSButton)
+        let hit = try XCTUnwrap(root.hitTest(point) as? NSButton)
         XCTAssertTrue(hit === view)
         if hit.acceptsFirstResponder { window.makeFirstResponder(hit) }
         hit.performClick(nil)
@@ -478,6 +582,17 @@ final class DictationMicPanelTests: XCTestCase {
 
 private final class FlippedView: NSView {
     override var isFlipped: Bool { true }
+}
+
+/// A window that is full screen, or a sheet, without being on a screen.
+private final class SpaceWindow: NSWindow {
+    var isFullScreen = false
+    weak var over: NSWindow?
+    override var sheetParent: NSWindow? { over }
+    override var styleMask: NSWindow.StyleMask {
+        get { isFullScreen ? super.styleMask.union(.fullScreen) : super.styleMask }
+        set { super.styleMask = newValue }
+    }
 }
 
 private struct NotAPanel: Error {}
