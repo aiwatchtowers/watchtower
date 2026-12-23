@@ -88,6 +88,20 @@ final class ChatFeedPlace {
     /// The feed may still go to a place: its end on screen is not yet what the chat opens at.
     var isRestoring: Bool { isLanding || restore?.isOnItsWay == true }
     private var isAtEnd = false
+    /// The feed opened away from its end (at a place, at a search hit, or with pages on their way to a place) and has
+    /// not stood at its end since, the landing over (decision 455): the newest reply stays unread until the reader gets
+    /// there. An opening at the end holds nothing.
+    private(set) var holdsRead = false {
+        didSet { if holdsRead != oldValue { onHoldsRead?(holdsRead) } }
+    }
+    /// Told each change of `holdsRead` (`ChatFeedContext.onReadHold`).
+    var onHoldsRead: ((Bool) -> Void)?
+    /// Told when `isRestoring` may have changed with no change of the feed: a loading still on its way at the 3 s (#3463).
+    var onRestoringChanged: (() -> Void)?
+    private let schedule: ChatPlaceSchedule
+    /// When the current opening began, and the end of its 3 s while a loading is on its way.
+    private var openedAt: Date?
+    private var cancelDeadline: (() -> Void)?
     /// Loads the page a place further back needs (`ChatFeedContext.loadEarlierPage`).
     var loadPage: (@MainActor () async -> ChatEarlierOutcome)?
     /// Counts the openings: a page asked for by an earlier one, or before the feed left, moves nothing.
@@ -100,6 +114,7 @@ final class ChatFeedPlace {
         self.scroll = scroll
         self.content = content
         now = clock.now
+        schedule = clock.schedule
         let read = { [weak scroll] () -> ChatReadingPlaceKeeper.Reading? in
             guard let newest = content.newest, let scroll, let offset = scroll.offset,
                   let top = scroll.topmost(among: content.names, newest: newest) else { return nil }
@@ -137,11 +152,14 @@ final class ChatFeedPlace {
             scroll.holdsAtEnd = true
             restore = nil
             opening += 1
+            dropDeadline()
             landingOn = nil
             // A covered pane does not move, nor waits to; the next return decides afresh.
             scroll.stopLanding()
             scroll.dropRelease()
             guard isNewChat, !wasShown else { return .nothing }
+            // Another chat, at its end: the last one's hold is not its own.
+            holdsRead = false
             keeper.show(place)
             return .end
         }
@@ -151,19 +169,30 @@ final class ChatFeedPlace {
             keeper.changed()
             let rows = input(new, at: now())
             let wasLoading = restore?.isLoading == true
+            // A capture may have replaced the record since the opening: the pages look for its place, and a page must find
+            // this one unchanged (#3462).
+            let current = place.store.record(for: place.key)
+            if !wasLoading, let current { restore?.aim(at: current) }
             var step = restore?.step(rows)
-            // The rows that came no longer reach back to the place. A capture may have replaced the record since the
-            // opening; from here on it is this one that a page must find unchanged.
+            // The rows that came no longer reach back to the place.
             let startsLoading = step == .loadEarlier && !wasLoading
-            if startsLoading { openedRecord = place.store.record(for: place.key) }
+            if startsLoading { openedRecord = current }
             // Its row went on the way: the feed goes to its end, also while the page that may bring it back loads.
             let rowWent = !startsLoading && landingOn.map { !content.names.contains($0) } ?? false
             if rowWent { step = restore?.rowWent(rows) }
-            defer { giveHold() }
+            defer {
+                giveHold()
+                noteRead()
+                armDeadline()
+            }
             return answer(step, isFresh: rowWent || startsLoading)
         }
-        // A gesture of the last chat's is over for this one: its restore does not give way to it.
-        if isNewChat { scroll.newOpening() }
+        // A gesture of the last chat's is over for this one: its restore does not give way to it. Its hold is not this
+        // chat's either: this opening tells its own.
+        if isNewChat {
+            scroll.newOpening()
+            holdsRead = false
+        }
         keeper.show(place)
         keeper.isInSight = true
         // It also drops a capture that is waiting: the feed is leaving that place.
@@ -171,6 +200,8 @@ final class ChatFeedPlace {
         hold = .restoring
         let openedAt = now()
         opening += 1
+        self.openedAt = openedAt
+        dropDeadline()
         content.isFreshAtHit = false
         openedRecord = place.store.record(for: place.key)
         restore = ChatPlaceRestore(record: openedRecord, openedAt: openedAt)
@@ -185,27 +216,56 @@ final class ChatFeedPlace {
         isAtEnd = answer == .end || (scroll.offset ?? 0) <= 1
         keeper.atEndChanged(isAtEnd)
         giveHold()
+        noteRead()
+        armDeadline()
         return answer
+    }
+
+    /// A loading on its way is over at the 3 s, whether or not its rows come by then (#3463): the host is told, as the
+    /// rows would tell it.
+    private func armDeadline() {
+        guard cancelDeadline == nil, restore?.isOnItsWay == true, let openedAt else { return }
+        let armed = opening
+        let delay = max(0, openedAt.addingTimeInterval(ChatPlaceRestore.jumpWindow).timeIntervalSince(now()))
+        cancelDeadline = schedule(delay) { [weak self] in
+            guard let self else { return }
+            cancelDeadline = nil
+            guard armed == opening, restore?.isOnItsWay == true, let shown else { return }
+            if restore?.step(input(shown, at: now())) == .loadEarlier { askPage() }
+            giveHold()
+            noteRead()
+            onRestoringChanged?()
+        }
+    }
+
+    private func dropDeadline() {
+        cancelDeadline?()
+        cancelDeadline = nil
     }
 
     private func answer(_ step: ChatPlaceRestore.Step?, isFresh: Bool) -> Answer {
         switch step {
         case let .place(item, hidden):
             landingOn = item
+            holdsRead = true
             return .place(item: item, hidden: hidden)
         case let .focus(id):
             landingOn = ChatFeedLayout.rowID(id)
             content.isFreshAtHit = true
+            holdsRead = true
             return .focus(id)
         case .end:
             landingOn = nil
             return .end
         case .loadEarlier:
             landingOn = nil
+            holdsRead = true
             askPage()
             // The end stays while the pages load; the rows they bring keep what is shown in place.
             return isFresh ? .end : .asUsual
         case .wait, .stay, nil:
+            // A hit whose page is on its way may still take the feed up (fix round 1 F2).
+            if restore?.isWaitingForFocus == true { holdsRead = true }
             guard isFresh else { return .asUsual }
             landingOn = nil
             return .end
@@ -218,11 +278,15 @@ final class ChatFeedPlace {
         landingOn = nil
         switch landing {
         case .failed: restore?.failed()
-        // Where the reader's hold left the feed is the opening's, not theirs: their first step (`reader`) is.
-        case .yielded: restore?.yielded()
+        // Where the reader's hold left the feed is the opening's, not theirs: their first step (`reader`) is. The hold
+        // took the feed off the hit, so a cover captures where it is (fix round 2 G3).
+        case .yielded:
+            restore?.yielded()
+            content.isFreshAtHit = false
         case .landed, .interrupted: break
         }
         giveHold()
+        noteRead()
         return landing == .failed
     }
 
@@ -235,9 +299,13 @@ final class ChatFeedPlace {
             landingOn = nil
             keeper.readerActed()
         }
+        // A send or Jump to latest is the reader's own move off a hit, unlike a scroll, which may be SwiftUI landing its
+        // jump again: where it takes the feed is their place (fix round 1 F1).
+        if act == .sent || act == .jumped { content.isFreshAtHit = false }
         restore?.reader(act)
         giveHold()
         noteEnd()
+        noteRead()
         return !before.abandonsFocus && restore?.abandonsFocus == true
     }
 
@@ -253,6 +321,7 @@ final class ChatFeedPlace {
         restore = nil
         landingOn = nil
         opening += 1
+        dropDeadline()
     }
 
     /// The restore asked for an earlier page. Its rows reach the feed as a change, which goes to the place in the same
@@ -280,6 +349,7 @@ final class ChatFeedPlace {
         // The page's rows came first, with no answer to ask again on.
         if restore?.step(input(shown, at: now())) == .loadEarlier { askPage() }
         giveHold()
+        noteRead()
     }
 
     /// The host keeps no place any more.
@@ -304,9 +374,16 @@ final class ChatFeedPlace {
     }
 
     private func noteEnd() {
+        defer { noteRead() }
         guard let offset = scroll.offset, (offset <= 1) != isAtEnd else { return }
         isAtEnd.toggle()
         keeper.atEndChanged(isAtEnd)
+    }
+
+    /// The reader is at the end in sight, with no landing, page or search hit on its way that may still take the feed up.
+    /// A covered feed laid out at its end is no reader there (fix round 1 F3).
+    private func noteRead() {
+        if holdsRead, isAtEnd, keeper.isInSight, !isRestoring, restore?.isWaitingForFocus != true { holdsRead = false }
     }
 
     private func note(_ new: Shown) {

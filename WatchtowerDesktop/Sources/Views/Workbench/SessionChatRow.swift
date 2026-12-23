@@ -20,6 +20,9 @@ struct WorkchatFeed {
     var onAnswer: ((String) -> Void)?
     /// The agent works: no card is answered meanwhile.
     var isWorking = false
+    /// The session's state was read: until then nobody knows whether the agent is still writing its newest entry
+    /// (the entries come first), and the reading place keeps no end over it (#3459).
+    var isTurnKnown = true
     /// A line the owner sent is still on its way (not yet read back in the feed): a card just answered takes no
     /// second answer.
     var answerPending = false
@@ -73,6 +76,7 @@ struct WorkchatFeed {
                                       rowActions: rowActions)
         // Read-only: the cards are locked, but no answer is being written.
         context.holdsTurns = onAnswer == nil
+        context.isTurnKnown = isTurnKnown
         context.compact = true
         context.agentTextHighlighting = highlighting
         context.margins = EdgeInsets(top: Spacing.medium, leading: Spacing.medium, bottom: Spacing.medium,

@@ -1022,6 +1022,21 @@ final class ChatConversationModelTests: XCTestCase {
         XCTAssertEqual(client.ops.last, .read(conversationID: 7, messageID: 2))
     }
 
+    /// Decision 455 (#3456): while the feed holds the read (it opened above the end), the newest reply stays unread;
+    /// once the reader reaches the end the key moves and the read goes out. The feed tells it through the context.
+    func testAReadHeldByTheFeedWaitsForTheEnd() async {
+        let context = conversation.feedContext(composer: composer, partActions: ChatPartActions())
+        context.onReadHold?(true)
+        XCTAssertTrue(conversation.holdsRead)
+        let held = conversation.readKey
+        await conversation.markRead()
+        XCTAssertTrue(client.ops.isEmpty, "no read above the end")
+        context.onReadHold?(false)
+        XCTAssertNotEqual(conversation.readKey, held, "reaching the end re-runs the read")
+        await conversation.markRead()
+        XCTAssertEqual(client.ops.last, .read(conversationID: 7, messageID: 2))
+    }
+
     func testFixedTextLeavesTheDraftAlone() async {
         composer.draft = "my own words"
         await composer.sendFixed("Please try again.")

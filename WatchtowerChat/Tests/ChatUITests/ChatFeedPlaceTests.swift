@@ -119,6 +119,23 @@ final class ChatFeedPlaceTests: XCTestCase {
         XCTAssertEqual(bench.kept, "m2", "a letter moves nothing")
     }
 
+    /// The same chat mounted again (`old == new`: SwiftUI shows a covered feed anew) is an opening, as a feed with no
+    /// place is (#3466): its restore runs afresh, so a gesture begun before it is no reader's of this showing. A feed
+    /// only covered and shown again is no opening (`ChatFeedGestureTests.testAGestureGoesOnOverAJumpToTheEndInTheSameChat`).
+    func testTheSameChatMountedAgainEndsAGestureBegunBeforeIt() throws {
+        let bench = try bench()
+        XCTAssertFalse(bench.feed.ended(.landed))
+        rest()
+        let view = try XCTUnwrap(scrollView)
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: view)
+        defer { NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: view) }
+        XCTAssertTrue(bench.scroll.isScrolledByReader)
+        _ = bench.feed.change(from: shown(bench), to: shown(bench), at: bench.place, isOpening: false)
+        XCTAssertTrue(bench.scroll.isScrolledByReader, "a change of the same chat leaves the gesture the reader's")
+        _ = bench.feed.change(from: shown(bench), to: shown(bench), at: bench.place, isOpening: true)
+        XCTAssertFalse(bench.scroll.isScrolledByReader, "mounted again: the gesture is over for it")
+    }
+
     /// The reader's gesture on the Mac took the feed before it got to the place, with no step of its own (momentum left
     /// from the last chat, an end never told): where the feed stands is the opening's, so the record stays until a step
     /// of the reader's, as after the iPhone's finger.
@@ -248,6 +265,135 @@ final class ChatFeedPlaceTests: XCTestCase {
         rest()
         XCTAssertEqual(changed.store.record(for: "a"), old)
         XCTAssertNil(changed.store.record(for: "b"))
+    }
+
+    // MARK: - The read held above the end (#3456)
+
+    /// A place or a hit holds the read through the landing and while the reader stays above; at the end it goes.
+    func testAnOpeningAboveTheEndHoldsTheReadUntilTheEnd() throws {
+        for (focus, answer) in [(nil, .place(item: "m2", hidden: 0)), (3, .focus(3))] as [(Int64?, ChatFeedPlace.Answer)] {
+            let bench = try bench(focus: focus, expecting: answer)
+            XCTAssertTrue(bench.feed.holdsRead, "on its way")
+            XCTAssertFalse(bench.feed.ended(.landed))
+            XCTAssertTrue(bench.feed.holdsRead, "landed above the end")
+            bench.feed.reader(.scrolled)
+            XCTAssertTrue(bench.feed.holdsRead, "a step that stays above")
+            try XCTUnwrap(scrollView).contentView.scroll(to: .zero)
+            XCTAssertFalse(bench.feed.holdsRead, "at the end")
+        }
+    }
+
+    /// The landing is under way while the feed still stands at its end: that is not the reader reaching it.
+    func testTheEndBeforeTheLandingDoesNotReleaseTheRead() throws {
+        let bench = try bench()
+        try XCTUnwrap(scrollView).contentView.scroll(to: .zero)
+        XCTAssertTrue(bench.feed.holdsRead)
+        XCTAssertFalse(bench.feed.ended(.landed))
+        XCTAssertFalse(bench.feed.holdsRead, "it landed at the end")
+    }
+
+    /// No record, or one left at the end with nothing new: the feed opens at its end and holds nothing.
+    func testAnOpeningAtTheEndHoldsNoRead() throws {
+        for record in [nil, ChatReadingPlaceRecord(item: "m9", hidden: 0, newest: "m9", atEnd: true, savedAt: Date(timeIntervalSince1970: 0))] {
+            let bench = try bench()
+            bench.feed.leave()
+            if let record { bench.store.keep(record, for: "b") }
+            var told: [Bool] = []
+            bench.feed.onHoldsRead = { told.append($0) }
+            let other = ChatReadingPlace(key: "b", store: bench.store)
+            XCTAssertEqual(bench.feed.change(from: nil, to: shown(bench, key: "b"), at: other, isOpening: true), .end)
+            XCTAssertFalse(bench.feed.holdsRead)
+            XCTAssertEqual(told, [false], "the last opening's hold goes")
+        }
+    }
+
+    /// Pages on their way to the place hold the read; past the 3 s the feed stays at its end, which lets it go.
+    func testPagesTowardThePlaceHoldTheReadUntilTheThreeSeconds() throws {
+        let (bench, pages) = try askingAtOnce()
+        XCTAssertTrue(bench.feed.holdsRead, "the place may still come")
+        pages.waitForPage(1)
+        clock.advance(3.1)
+        _ = bench.feed.change(from: shown(bench, from: 5, hasEarlier: true), to: shown(bench, from: 4, hasEarlier: true),
+                              at: bench.place, isOpening: false)
+        XCTAssertFalse(bench.feed.holdsRead, "the opening stays at its end")
+        pages.answer(.loaded)
+    }
+
+    /// Fix round 1 F2: a search hit not among the rows yet (its page is on the way) holds the read while the feed waits at
+    /// its end; the host giving the hit up lets it go there.
+    func testAHitStillLoadingHoldsTheRead() throws {
+        let hit = try bench(focus: 30, expecting: .end)
+        try XCTUnwrap(scrollView).contentView.scroll(to: .zero)
+        XCTAssertTrue(hit.feed.holdsRead, "the hit may still take the feed up")
+        _ = hit.feed.change(from: shown(hit, focus: 30), to: shown(hit, to: 30, focus: 30), at: hit.place, isOpening: false)
+        XCTAssertTrue(hit.feed.holdsRead, "on its way to the hit")
+        XCTAssertFalse(hit.feed.ended(.landed))
+        try XCTUnwrap(scrollView).contentView.scroll(to: NSPoint(x: 0, y: 1))
+        try XCTUnwrap(scrollView).contentView.scroll(to: .zero)
+        XCTAssertFalse(hit.feed.holdsRead, "the reader is at the end after the hit")
+
+        let given = try bench(focus: 30, expecting: .end)
+        try XCTUnwrap(scrollView).contentView.scroll(to: .zero)
+        XCTAssertTrue(given.feed.holdsRead)
+        _ = given.feed.change(from: shown(given, focus: 30), to: shown(given), at: given.place, isOpening: false)
+        XCTAssertFalse(given.feed.holdsRead, "the host gave the hit up, and the feed is at its end")
+    }
+
+    /// Fix round 1 F3: the feed covered on its way to the place keeps the read held; its layout at the end while nobody
+    /// sees it is not the reader reaching the end.
+    func testACoveredFeedAtItsEndKeepsTheReadHeld() throws {
+        let bench = try bench()
+        XCTAssertTrue(bench.feed.holdsRead)
+        _ = bench.feed.change(from: shown(bench), to: shown(bench, isInSight: false), at: bench.place, isOpening: false)
+        try XCTUnwrap(scrollView).contentView.scroll(to: .zero)
+        XCTAssertTrue(bench.feed.holdsRead, "nobody saw the end")
+        _ = bench.feed.change(from: shown(bench, isInSight: false), to: shown(bench), at: bench.place, isOpening: false)
+        XCTAssertTrue(bench.feed.holdsRead, "back on its way to the place")
+        bench.feed.reader(.jumped)
+        XCTAssertFalse(bench.feed.holdsRead, "the reader went to the end in sight")
+    }
+
+    /// Fix round 1 F6: the deadline that fires at exactly the 3 s ends the loading too: the 3 s are over at their end.
+    func testALoadingIsOverAtExactlyTheThreeSeconds() throws {
+        let (bench, pages) = try askingAtOnce()
+        var told: [Bool] = []
+        bench.feed.onRestoringChanged = { [weak feed = bench.feed] in told.append(feed?.isRestoring == true) }
+        pages.waitForPage(1)
+        pages.answer(.loaded)
+        clock.advance(ChatPlaceRestore.jumpWindow)
+        XCTAssertFalse(bench.feed.isRestoring)
+        XCTAssertEqual(told, [false])
+    }
+
+    /// #3463: the rows toward the place stall (the iPhone's Workchat draws a tail, the full chat never comes). At the 3 s
+    /// the feed is no longer on its way, and the host hears it then, not at some later change.
+    func testALoadingThatStallsIsOverAtTheThreeSeconds() throws {
+        let (bench, pages) = try askingAtOnce()
+        var told: [Bool] = []
+        bench.feed.onRestoringChanged = { [weak feed = bench.feed] in told.append(feed?.isRestoring == true) }
+        pages.waitForPage(1)
+        pages.answer(.loaded)
+        XCTAssertTrue(bench.feed.isRestoring)
+        XCTAssertTrue(bench.feed.holdsRead)
+        clock.advance(2.8)
+        XCTAssertTrue(bench.feed.isRestoring, "within the 3 s")
+        clock.advance(0.3)
+        XCTAssertFalse(bench.feed.isRestoring)
+        XCTAssertEqual(told, [false])
+        XCTAssertFalse(bench.feed.holdsRead, "the opening stays at its end")
+        XCTAssertEqual(pages.asked, 1)
+    }
+
+    /// The feed left before the 3 s: its deadline tells nothing.
+    func testALeftLoadingTellsNothingAtTheThreeSeconds() throws {
+        let (bench, pages) = try askingAtOnce()
+        var told = 0
+        bench.feed.onRestoringChanged = { told += 1 }
+        pages.waitForPage(1)
+        bench.feed.leave()
+        pages.answer(.loaded)
+        clock.advance(3.1)
+        XCTAssertEqual(told, 0)
     }
 
     // MARK: - Pages after the 3 s
@@ -435,6 +581,30 @@ final class ChatFeedPlaceTests: XCTestCase {
         clock.advance(14)
         XCTAssertEqual(bench.kept, "m5", "the 15 s at the end ran on and replaced it")
         pages.answer(.loaded)
+    }
+
+    /// #3462: the feed landed and the keeper captured where it stands (m5), not the opening's row (m2). The tower's rows
+    /// then leave both out, and the pages toward the place come after the 3 s: they look for the record the keeper
+    /// holds, so the one that brings m5 back ends the loading and m5 stays the record.
+    func testLatePagesLookForTheRecordCapturedBeforeTheyStarted() throws {
+        let bench = try bench()
+        XCTAssertFalse(bench.feed.ended(.landed))
+        rest()
+        XCTAssertEqual(bench.kept, "m5", "captured after the landing")
+        let pages = Pages()
+        bench.feed.loadPage = { await pages.load() }
+        // Rows written before the opening, the place's out of them.
+        XCTAssertEqual(bench.feed.change(from: shown(bench), to: shown(bench, from: 7, to: 12, hasEarlier: true), at: bench.place,
+                                         isOpening: false), .end)
+        pages.waitForPage(1)
+        clock.advance(3.1)
+        XCTAssertEqual(bench.feed.change(from: shown(bench, from: 7, to: 12, hasEarlier: true),
+                                         to: shown(bench, from: 5, to: 12, hasEarlier: true), at: bench.place, isOpening: false), .asUsual)
+        pages.answer(.loaded)
+        pages.turn()
+        XCTAssertEqual(pages.asked, 1, "m5 is among the rows")
+        clock.advance(15)
+        XCTAssertEqual(bench.kept, "m5")
     }
 
     func testAPageThatBringsThePlaceAfterThreeSecondsMovesNothing() throws {
