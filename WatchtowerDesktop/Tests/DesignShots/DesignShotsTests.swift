@@ -57,6 +57,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(DesignShotCatalog.all)
     }
 
+    /// The Quick Capture window alone (#3483).
+    func testQuickCaptureShotsRender() throws {
+        try renderShots(QuickCaptureShotFixtures.shots)
+    }
+
     /// Inbox builder A's shots alone (mockups a-01 … a-11).
     func testInboxBuilderAShotsRender() throws {
         try renderShots(InboxBuilderAShotFixtures.shots)
@@ -222,6 +227,10 @@ final class DesignShotsTests: XCTestCase {
 
     func testChatMarkdownShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("chat-markdown-") })
+    }
+
+    func testDictationShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("dictation-") })
     }
 
     func testClosedAsksShotsRender() throws {

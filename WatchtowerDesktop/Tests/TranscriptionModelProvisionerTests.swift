@@ -80,7 +80,7 @@ private enum WrappingHubError: Error {
 
 /// The model-download registry (#744): background downloads, first-use
 /// `prepare` (joining a running download, failure, retry, cancellation),
-/// supersede by purpose, and the on-disk marker a launch reads.
+/// superseding, and the on-disk marker a launch reads.
 @MainActor
 final class TranscriptionModelProvisionerTests: XCTestCase {
     private typealias Key = TranscriptionModelProvisioner.ModelKey
@@ -162,7 +162,6 @@ final class TranscriptionModelProvisionerTests: XCTestCase {
         provisioner.ensureDownloaded(large)
         _ = await entered.next()
         provisioner.ensureDownloaded(large)
-        provisioner.ensureDownloaded(large, purpose: .dictation)
 
         XCTAssertEqual(downloader.callCount, 1, "a duplicate request for the same in-flight model must be a no-op")
         downloader.release("large-v3")
@@ -170,7 +169,7 @@ final class TranscriptionModelProvisionerTests: XCTestCase {
         XCTAssertTrue(provisioner.downloads.isEmpty)
     }
 
-    func testDifferentModelOfTheSamePurposeSupersedesTheRunningDownload() async throws {
+    func testDifferentModelSupersedesTheRunningDownload() async throws {
         let downloader = GateDownloader()
         let provisioner = makeProvisioner(downloader)
         var entered = downloader.enteredStream.makeAsyncIterator()
@@ -220,28 +219,6 @@ final class TranscriptionModelProvisionerTests: XCTestCase {
         await provisioner.downloadTask(for: apple)?.value
         XCTAssertTrue(provisioner.isDownloaded(apple))
         XCTAssertFalse(provisioner.isDownloaded(large))
-    }
-
-    /// The meeting model and the dictation model are different downloads
-    /// for different surfaces: one never cancels the other.
-    func testMeetingAndDictationDownloadsRunSideBySide() async throws {
-        let downloader = GateDownloader()
-        let provisioner = makeProvisioner(downloader)
-        var entered = downloader.enteredStream.makeAsyncIterator()
-
-        provisioner.ensureDownloaded(large, purpose: .meetings)
-        _ = await entered.next()
-        provisioner.ensureDownloaded(small, purpose: .dictation)
-        _ = await entered.next()
-        await drainMainActor()
-
-        XCTAssertEqual(Set(provisioner.downloads.map(\.key)), [large, small])
-        downloader.release("small")
-        downloader.release("large-v3")
-        await provisioner.downloadTask(for: small)?.value
-        await provisioner.downloadTask(for: large)?.value
-        XCTAssertTrue(provisioner.isDownloaded(small))
-        XCTAssertTrue(provisioner.isDownloaded(large))
     }
 
     func testNetworkFailureSaysSoAndRetryDownloadsAgain() async throws {
@@ -303,7 +280,7 @@ final class TranscriptionModelProvisionerTests: XCTestCase {
         let relaunched = makeProvisioner(downloader)
         XCTAssertTrue(relaunched.isDownloaded(large))
         relaunched.ensureDownloaded(large)
-        try await relaunched.prepare(large, purpose: .meetings)
+        try await relaunched.prepare(large)
 
         XCTAssertEqual(downloader.callCount, 1, "a model on disk must not be downloaded again")
         XCTAssertTrue(relaunched.downloads.isEmpty)
@@ -316,12 +293,12 @@ final class TranscriptionModelProvisionerTests: XCTestCase {
         let provisioner = makeProvisioner(downloader)
         var entered = downloader.enteredStream.makeAsyncIterator()
 
-        provisioner.ensureDownloaded(large, purpose: .meetings)
+        provisioner.ensureDownloaded(large)
         _ = await entered.next()
 
         var prepared = false
         let firstUse = Task { @MainActor in
-            try await provisioner.prepare(large, purpose: .meetings)
+            try await provisioner.prepare(large)
             prepared = true
         }
         await drainMainActor()
@@ -340,7 +317,7 @@ final class TranscriptionModelProvisionerTests: XCTestCase {
         let provisioner = makeProvisioner(downloader)
         var entered = downloader.enteredStream.makeAsyncIterator()
 
-        let firstUse = Task { @MainActor in try await provisioner.prepare(small, purpose: .dictation) }
+        let firstUse = Task { @MainActor in try await provisioner.prepare(small) }
         _ = await entered.next()
         await waitForHalfProgress(provisioner, small)
         XCTAssertEqual(downloadState(provisioner, small), .downloading(progress: 0.5), "first use shows its download")
@@ -353,7 +330,7 @@ final class TranscriptionModelProvisionerTests: XCTestCase {
             XCTAssertTrue(failure.message.contains("connection dropped"), failure.message)
         }
 
-        let secondUse = Task { @MainActor in try await provisioner.prepare(small, purpose: .dictation) }
+        let secondUse = Task { @MainActor in try await provisioner.prepare(small) }
         _ = await entered.next()
         downloader.release("small")
         try await secondUse.value
@@ -361,14 +338,14 @@ final class TranscriptionModelProvisionerTests: XCTestCase {
         XCTAssertTrue(provisioner.isDownloaded(small))
     }
 
-    /// A cancelled first use (a dictation cancelled mid-download) stops
+    /// A cancelled first use (its load cancelled mid-download) stops
     /// waiting at once; the download itself carries on.
     func testCancelledFirstUseStopsWaitingButTheDownloadContinues() async throws {
         let downloader = GateDownloader()
         let provisioner = makeProvisioner(downloader)
         var entered = downloader.enteredStream.makeAsyncIterator()
 
-        let firstUse = Task { @MainActor in try await provisioner.prepare(small, purpose: .dictation) }
+        let firstUse = Task { @MainActor in try await provisioner.prepare(small) }
         _ = await entered.next()
         await waitForHalfProgress(provisioner, small)
         firstUse.cancel()
@@ -389,10 +366,10 @@ final class TranscriptionModelProvisionerTests: XCTestCase {
         let provisioner = makeProvisioner(downloader)
         var entered = downloader.enteredStream.makeAsyncIterator()
 
-        let firstUse = Task { @MainActor in try await provisioner.prepare(large, purpose: .meetings) }
+        let firstUse = Task { @MainActor in try await provisioner.prepare(large) }
         _ = await entered.next()
         await drainMainActor()
-        provisioner.ensureDownloaded(distil, purpose: .meetings)
+        provisioner.ensureDownloaded(distil)
         _ = await entered.next()
         await drainMainActor()
 
@@ -440,7 +417,7 @@ final class TranscriptionModelProvisionerTests: XCTestCase {
         missing = true
         XCTAssertFalse(provisioner.isDownloaded(large))
         var entered = downloader.enteredStream.makeAsyncIterator()
-        let firstUse = Task { @MainActor in try await provisioner.prepare(large, purpose: .meetings) }
+        let firstUse = Task { @MainActor in try await provisioner.prepare(large) }
         _ = await entered.next()
         await waitForHalfProgress(provisioner, large)
         XCTAssertEqual(downloadState(provisioner, large), .downloading(progress: 0.5))
@@ -471,37 +448,9 @@ final class TranscriptionModelProvisionerTests: XCTestCase {
         let downloadsModel: (Key) -> Bool = { $0.providerID != "apple" }
         let provisioner = makeProvisioner(downloader, downloadsModel: downloadsModel)
         XCTAssertTrue(provisioner.isDownloaded(apple))
-        try await provisioner.prepare(apple, purpose: .meetings)
+        try await provisioner.prepare(apple)
         XCTAssertEqual(downloader.callCount, 0)
         XCTAssertTrue(provisioner.downloads.isEmpty)
-    }
-
-    /// Retry keeps the failed download's purpose: retrying the dictation
-    /// model must not supersede a running meeting download.
-    func testRetryKeepsThePurpose() async throws {
-        let downloader = GateDownloader()
-        let provisioner = makeProvisioner(downloader)
-        var entered = downloader.enteredStream.makeAsyncIterator()
-
-        provisioner.ensureDownloaded(small, purpose: .dictation)
-        _ = await entered.next()
-        downloader.release("small", error: FakeDownloadError())
-        await provisioner.downloadTask(for: small)?.value
-        provisioner.ensureDownloaded(large, purpose: .meetings)
-        _ = await entered.next()
-
-        provisioner.retry(small)
-        _ = await entered.next()
-        await drainMainActor()
-        XCTAssertEqual(Set(provisioner.downloads.map(\.key)), [large, small])
-        XCTAssertNotNil(provisioner.downloadTask(for: large), "the meeting download keeps running")
-
-        downloader.release("small")
-        downloader.release("large-v3")
-        await provisioner.downloadTask(for: small)?.value
-        await provisioner.downloadTask(for: large)?.value
-        XCTAssertTrue(provisioner.isDownloaded(small))
-        XCTAssertTrue(provisioner.isDownloaded(large))
     }
 
     /// Two first uses waiting on one download both learn it failed.
@@ -510,9 +459,9 @@ final class TranscriptionModelProvisionerTests: XCTestCase {
         let provisioner = makeProvisioner(downloader)
         var entered = downloader.enteredStream.makeAsyncIterator()
 
-        let first = Task { @MainActor in try await provisioner.prepare(large, purpose: .meetings) }
+        let first = Task { @MainActor in try await provisioner.prepare(large) }
         _ = await entered.next()
-        let second = Task { @MainActor in try await provisioner.prepare(large, purpose: .meetings) }
+        let second = Task { @MainActor in try await provisioner.prepare(large) }
         await drainMainActor()
         downloader.release("large-v3", error: URLError(.timedOut))
 

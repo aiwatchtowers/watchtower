@@ -16,6 +16,24 @@ final class CodeEditorPageProtocolTests: XCTestCase {
         XCTAssertTrue(script.contains("window.wt = {"), "editor.js no longer defines window.wt")
     }
 
+    /// The focus report the dictation mic follows (board #3483): both hosts of
+    /// the page handle it.
+    func testEditableIsDocumentedPostedAndHandled() throws {
+        let html = try String(contentsOf: Self.web.appendingPathComponent("index.html"), encoding: .utf8)
+        XCTAssertTrue(try Self.headerComment().contains("editable {on}"), "index.html's header does not document editable")
+        let shared = try XCTUnwrap(html.range(of: #"<script src="dictation.js"></script>"#), "index.html does not load dictation.js")
+        let own = try XCTUnwrap(html.range(of: #"<script src="editor.js"></script>"#))
+        XCTAssertLessThan(shared.lowerBound, own.lowerBound, "dictation.js loads after editor.js")
+        let script = try String(contentsOf: Self.web.appendingPathComponent("dictation.js"), encoding: .utf8)
+        XCTAssertTrue(script.contains(#"type: "editable""#), "dictation.js does not post editable")
+        for host in ["Workbench/CodeFilesPaneView.swift", "Automations/RecipeEditorView.swift"] {
+            let swift = try String(
+                contentsOf: Self.web.deletingLastPathComponent().appendingPathComponent("Views/\(host)"), encoding: .utf8
+            )
+            XCTAssertTrue(swift.contains(#"case "editable":"#), "\(host) does not handle editable")
+        }
+    }
+
     /// The diff page's Changes | Full file switch (board #959).
     func testDiffSetFullFileIsDocumentedAndHandled() throws {
         let header = try Self.headerComment(page: "diff.html")

@@ -15,7 +15,7 @@ public enum ChatComposerStatus: Equatable {
 }
 
 /// The composer every chat shares: an optional status line, the input field (`ChatComposerField`: Enter sends,
-/// Shift+Enter a new line, Esc stops, dictation) and an optional accessory row under it (the main chat's routing
+/// Shift+Enter a new line, Esc stops) and an optional accessory row under it (the main chat's routing
 /// accessory).
 public struct ChatComposerBar<Accessory: View>: View {
     var status: ChatComposerStatus?

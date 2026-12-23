@@ -780,6 +780,7 @@ enum DesignShotCatalog {
             }
         ] + ProviderFallbackShotFixtures.shots
         + SoftwareUpdateShotFixtures.shots // The Software Update window, required update included (#2096).
+        + QuickCaptureShotFixtures.shots // A plain text window over macOS dictation (#3483).
         + OnboardingAgentShotFixtures.shots
         + OnboardingStepLiveShotFixtures.shots
         + MobileSettingsShotFixtures.Frame.allCases.map { frame in
@@ -831,6 +832,7 @@ enum DesignShotCatalog {
             + CompanySetupShotFixtures.shots // Company setup screens spec (#1887), design only.
             + MultiFolderShotFixtures.shots // The multi-folder workbench spec's mockups (#2003), design only.
             + WorkbenchShellShotFixtures.shots // The workbench terminal session's states (spec 2026-11-27).
+            + DictationShotFixtures.shots // "Turn on Dictation" at the mic (#3483).
             + WorkbenchStripChipShotFixtures.shots // The compact session strip's popovers (spec 2026-12-09).
             + BackgroundAIConsentShotFixtures.shots // Background AI consent spec (#1886), design only.
             + WatchmanShotFixtures.shots // Watchman spec (#1824), design only.

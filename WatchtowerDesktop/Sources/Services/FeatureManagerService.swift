@@ -444,7 +444,7 @@ final class FeatureManagerService {
 
 extension FeatureManagerService {
     /// Production convenience initializer for `AppState`, resolving the CLI
-    /// runner the same way `MeetingRecorderCenter`/`DictationCenter` do (a
+    /// runner the same way `MeetingRecorderCenter` does (a
     /// resolver defaulting to `ProcessCLIRunner.makeDefault()`) so this type
     /// can still be a plain, always-constructed `let` there instead of an
     /// optional gated on DB/launch timing — `FeatureManagerService` has no DB

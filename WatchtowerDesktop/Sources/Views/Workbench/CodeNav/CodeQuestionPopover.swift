@@ -15,7 +15,6 @@ struct CodeQuestionPopoverHost: View {
     var body: some View {
         CodeQuestionPopover(questions: questions, workbenchID: workbenchID)
             .popoverSurface()
-            .environment(\.dictationCenter, questions.dictation)
             .codeAnswerLinks { [questions, workbenchID] url in
                 Task { await questions.openLink(url, workbenchID: workbenchID) }
             }

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Compact mic level meter for the dictation capsule: `barCount` capsules lit
+/// Compact level meter for the recording indicator: `barCount` capsules lit
 /// proportionally to `displayFraction(level)`.
 struct MicLevelBars: View {
     let level: Float

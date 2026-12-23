@@ -83,7 +83,7 @@ final class ChatReadingPlaceMacTests: XCTestCase {
         }
         let harness = ConnectHarness(id: "h", name: "Agent", capability: .words)
         let panels: [(String, AnyView)] = [
-            ("setup", AnyView(SetupAssistantPanel(chatVM: setup, placeholder: "Ask", dictationTargetID: "test") {})),
+            ("setup", AnyView(SetupAssistantPanel(chatVM: setup, placeholder: "Ask", chipsKey: "test") {})),
             ("connect", AnyView(ConnectAssistantPanel(
                 presentation: ConnectAssistantPresentation(service: "Slack", harness: harness, mode: .words, state: .listening),
                 harnesses: [harness], engine: connect))),

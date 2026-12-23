@@ -245,7 +245,7 @@ enum ApprovalCardShotFixtures {
         let edited = proposal.inputJSON.replacingOccurrences(of: "ACME", with: "ACME-OPS")
         return AnyView(VStack(alignment: .leading, spacing: Spacing.regular) {
             card(action, editable: true, holds: true)
-            ConnectorCallDetails(proposal: proposal, draft: .constant(edited),
+            ConnectorCallDetails(proposal: proposal, draft: .constant(edited), draftKey: "shot",
                                  approval: proposal.approval(editedInput: edited))
         })
     }

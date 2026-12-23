@@ -1,3 +1,4 @@
+import ChatUI
 import DesignKit
 import SwiftUI
 import WatchtowerCore
@@ -26,12 +27,12 @@ struct ArtifactEditActions: View {
                     .buttonStyle(.kitSecondary)
             } else if let conflict = model.editConflict {
                 // No default key: a Return meant for the plain Save must not decide this.
-                Button(Self.saveMineTitle) { Task { await model.saveEdit() } }
+                Button(Self.saveMineTitle) { ComposedText.commit { Task { await model.saveEdit() } } }
                     .buttonStyle(.kitSecondary)
-                Button(Self.seeTitle(conflict)) { model.viewNewVersion() }
+                Button(Self.seeTitle(conflict)) { ComposedText.commit { model.viewNewVersion() } }
                     .buttonStyle(.kitSecondary)
             } else {
-                Button("Save") { Task { await model.saveEdit() } }
+                Button("Save") { ComposedText.commit { Task { await model.saveEdit() } } }
                     .keyboardShortcut(.defaultAction)
                     .buttonStyle(.kitPrimary)
             }

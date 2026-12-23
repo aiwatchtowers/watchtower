@@ -17,7 +17,7 @@ import (
 )
 
 // chatTitleGeneratorFactory is the seam tests override to inject a mock
-// generator (the dictateGeneratorFactory pattern).
+// generator (the transcriptGeneratorFactory pattern).
 //
 // The title call's user message is the owner's first exchange, so CHAT-04
 // forbids it on argv at any size: the CLI generators always pass it on

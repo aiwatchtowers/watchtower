@@ -91,7 +91,7 @@ public struct ComposerFieldState: Equatable {
     public enum ExternalResult: Equatable {
         /// The binding holds what the display stands for.
         case none
-        /// Insert this at the end of the text view (dictation): its undo stack stays (D12).
+        /// Insert this at the end of the text view (text added from outside): its undo stack stays (D12).
         case append(String)
         /// Set the text view's whole string to this.
         case replace(String)

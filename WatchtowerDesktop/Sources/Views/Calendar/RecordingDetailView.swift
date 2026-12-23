@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 import WatchtowerInterface
@@ -33,6 +34,12 @@ struct RecordingDetailView: View {
     /// Deselects the entry in the host list, dismissing this pane. nil when
     /// embedded under an event header that already carries the close button.
     var onClose: (() -> Void)?
+
+    /// The CLI behind the AI actions; nil when it is not installed. A test
+    /// gives its own.
+    var makeNotesService: () -> TranscriptSaveService? = {
+        ProcessCLIRunner.makeDefault().map { TranscriptSaveService(runner: $0) }
+    }
 
     @Environment(AppState.self) private var appState
     @State private var transcript: MeetingTranscript?
@@ -72,8 +79,6 @@ struct RecordingDetailView: View {
     /// against the struct it started from — so after an `await`, a write
     /// touches the screen only while `isShowing(_:)` its own recording.
     @State private var shownTranscriptID: Int64?
-    /// The notes saves handed to the writer, in order (`saveNotes`).
-    @State private var notesSaves = NotesSaveChain()
     @State private var followup: FollowupState?
     /// `CallAudioGapNote` for this recording, read off-main from its
     /// activity sidecar in `load()`. Gone once retention sweeps the audio
@@ -92,22 +97,24 @@ struct RecordingDetailView: View {
         var isLoading = true
     }
 
-    /// The pane's own error and the header action's, each once.
+    /// The pane's own error, the notes save's and the header action's, each once.
     private var errorLines: [String] {
-        let lines = [errorMessage, appState.recordingActionsCenter.lastError[transcriptID]].compactMap { $0 }
-        return lines.count == 2 && lines[0] == lines[1] ? [lines[0]] : lines
+        let lines = [
+            errorMessage,
+            appState.transcriptNotesCenter.saveError[transcriptID],
+            appState.recordingActionsCenter.lastError[transcriptID]
+        ].compactMap { $0 }
+        return lines.enumerated().filter { lines.firstIndex(of: $0.element) == $0.offset }.map(\.element)
     }
 
-    private var notesService: TranscriptSaveService? {
-        guard let runner = ProcessCLIRunner.makeDefault() else { return nil }
-        return TranscriptSaveService(runner: runner)
-    }
+    private var notesService: TranscriptSaveService? { makeNotesService() }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let transcript {
                 header(transcript)
-                Picker("", selection: $tab) {
+                // A phrase still composing in the Notes tab goes into the notes before the tab closes.
+                Picker("", selection: Binding(get: { tab }, set: { new in ComposedText.commit { tab = new } })) {
                     ForEach(RecordingDetailTab.allCases, id: \.self) { t in
                         Text(t.title).tag(t)
                     }
@@ -214,14 +221,26 @@ struct RecordingDetailView: View {
                 onConvertActionItem: convertActionItem,
                 onFollowup: generateFollowup)
         case .notes:
+            // Bound to the row on screen, not to `transcriptID`: the pane
+            // gets its next id before that recording's row is read, and the
+            // tab's last flush must reach the recording it was typed for.
+            let notesID = transcript.id ?? transcriptID
+            let revision = center.revision[notesID, default: 0]
+            let save: (String) -> Void = { text in
+                // The last flush of a tab that a run's notes replaced.
+                guard center.revision[notesID, default: 0] == revision else { return }
+                saveNotes(text, for: notesID)
+            }
             RecordingNotesTab(
-                transcript: transcript,
-                notesMD: transcript.notesMD,
+                notesMD: center.notes[notesID],
+                unsaved: center.unsaved[notesID],
                 isPrivate: transcript.isPrivate,
-                onGenerate: generateNotes,
-                isGenerating: center.generating.contains(transcriptID),
-                generationError: center.lastError[transcriptID],
-                onSave: saveNotes)
+                onGenerate: { generateNotes(transcript, id: notesID) },
+                isGenerating: center.generating.contains(notesID),
+                generationError: center.lastError[notesID],
+                onSave: save)
+            // A run's notes start the tab over, whatever it held.
+            .id("\(notesID)-\(revision)")
         case .transcript:
             RecordingTranscriptTab(
                 transcriptText: transcript.transcriptText,
@@ -360,6 +379,8 @@ struct RecordingDetailView: View {
     private func load() async {
         guard let db = appState.databaseManager else { return }
         let transcriptID = transcriptID
+        let notesCenter = appState.transcriptNotesCenter
+        let notesVersion = await notesCenter.beginLoad(transcriptID)
         do {
             let loaded = try await Task.detached(priority: .userInitiated) {
                 try db.dbPool.read { conn -> LoadedDetail in
@@ -388,6 +409,7 @@ struct RecordingDetailView: View {
             // The pane moved to another recording during the read: its own
             // load fills the screen, this one must not overwrite it.
             guard isShowing(transcriptID) else { return }
+            notesCenter.loaded(loaded.row?.notesMD, for: transcriptID, since: notesVersion)
             transcript = loaded.row
             if loaded.row?.isPrivate == true {
                 // Made private elsewhere (the CLI, another window) while a
@@ -644,48 +666,31 @@ struct RecordingDetailView: View {
         }
     }
 
-    private func generateNotes() {
-        guard aiActionsAllowed else { return }
+    /// The pane may show another recording, or be gone, before the run
+    /// starts: `id` stays the one Generate was pressed for.
+    private func generateNotes(_ row: MeetingTranscript, id: Int64) {
+        guard !row.isPrivate else { return }
         guard let service = notesService else {
             errorMessage = "watchtower CLI not found"
             return
         }
+        let db = appState.databaseManager
         appState.transcriptNotesCenter.generate(
-            transcriptID: transcriptID, service: service
-        ) {
-            Task { await load() }
-            onChanged()
-        }
+            transcriptID: id,
+            service: service,
+            // MEETPRIV-01: made private while the save ran.
+            isAllowed: { transcript?.id != id || transcript?.isPrivate == false },
+            readNotes: { try await db?.dbPool.read { try MeetingTranscriptQueries.fetch($0, id: id)?.notesMD } },
+            onFinished: onChanged)
     }
 
-    /// Saves in its own task (not the caller's), so the tab cancels its
-    /// debounce task freely and a save already handed over still lands. Each
-    /// save awaits the one before it (`NotesSaveChain`): an older draft can
-    /// never land after a newer one (the debounced save, then the flush as
-    /// the pane goes away). A queued save that a newer draft of the same
-    /// recording overtook while it waited skips its write — only the newest
-    /// draft is written; another recording's save never skips this one.
-    private func saveNotes(_ markdown: String) {
+    private func saveNotes(_ markdown: String, for id: Int64) {
         guard let db = appState.databaseManager else { return }
-        let transcriptID = transcriptID
-        // The chain object itself, not the @State: the flush's task outlives
-        // the pane.
-        let chain = notesSaves
-        let (previous, ticket) = chain.enqueue(transcriptID)
-        chain.last = Task {
-            await previous?.value
-            guard chain.isNewest(ticket, for: transcriptID) else { return }
-            do {
-                try await db.dbPool.write { conn in
-                    try MeetingTranscriptQueries.saveNotes(conn, id: transcriptID, markdown: markdown)
-                }
-                onChanged()
-            } catch {
-                // The final flush runs as the pane goes away, with nobody left to
-                // read `errorMessage`: keep a trace as well.
-                NSLog("RecordingDetailView: could not save notes: %@", error.localizedDescription)
-                if isShowing(transcriptID) { errorMessage = error.localizedDescription }
+        appState.transcriptNotesCenter.save(markdown, for: id) { text in
+            try await db.dbPool.write { conn in
+                try MeetingTranscriptQueries.saveNotes(conn, id: id, markdown: text)
             }
+            onChanged()
         }
     }
 

@@ -283,6 +283,75 @@ final class MeetingRecorderLiveJobQueueTests: MeetingRecorderTestCase {
         XCTAssertEqual(engineLoads, 2)
     }
 
+    /// A live-text job's end must not start a live pass parked on something
+    /// else: meeting 0's job saves (it holds no engine) while meeting 1's tail
+    /// drains and meeting 2 waits for that tail. The save ending leaves meeting
+    /// 2 parked, with no second engine loaded; the drained tail starts it.
+    func testLiveTextJobEndingLeavesALivePassParkedOnADrainingTail() async throws {
+        let recorders = [FakeRecorder(), FakeRecorder(), FakeRecorder()]
+        var recorderCalls = 0
+        var engineLoads = 0
+        let gate = GateEngine(texts: ["live zero", "live one", "live two"])
+        let runner = GatedSaveRunner(stdout: recapOKEnvelope)
+        let center = MeetingRecorderCenter(
+            pendingStore: pendingStore,
+            recorderFactory: { recorderCalls += 1; return recorders[recorderCalls - 1] },
+            engineFactory: { _ in
+                engineLoads += 1
+                return TestTranscriber(gate)
+            },
+            decode: stubDecode(sampleCount: 1600),
+            runnerResolver: { runner },
+            notifier: FakeNotifier(),
+            defaults: try warmDefaults(),
+            recordingsDirectory: recordingsDir
+        )
+        let config = threeWindowConfig()
+        var entered = gate.enteredStream.makeAsyncIterator()
+
+        await center.startRecording(eventID: nil, title: "Zero", config: config)
+        recorders[0].stopResult = RecordingResult(audioURL: try XCTUnwrap(recorders[0].lastStartURL), durationSec: 1)
+        recorders[0].emitLive([Float](repeating: 0, count: 1600))
+        let stopZero = Task { await center.stopAndProcess(config: config) }
+        _ = await entered.next()
+        gate.release()
+        guard await waitUntil("meeting 0's job to be inside its save", { runner.isHoldingASave }) else {
+            bailOut(center, gate: gate, runner: runner)
+            return
+        }
+
+        await center.startRecording(eventID: nil, title: "One", config: config)
+        recorders[1].stopResult = RecordingResult(audioURL: try XCTUnwrap(recorders[1].lastStartURL), durationSec: 1)
+        recorders[1].emitLive([Float](repeating: 0, count: 1600))
+        let stopOne = Task { await center.stopAndProcess(config: config) }
+        _ = await entered.next() // meeting 1's tail is parked in the engine
+        guard await waitUntil("meeting 1's stop to enqueue its job", { center.jobs.count == 2 }) else {
+            bailOut(center, gate: gate, runner: runner)
+            return
+        }
+        await center.startRecording(eventID: nil, title: "Two", config: config)
+        XCTAssertEqual(center.liveEngineState, .waiting, "meeting 2 waits for meeting 1's draining tail")
+
+        runner.releaseAll()
+        await stopZero.value
+        await runEnqueuedMainActorWork()
+        XCTAssertEqual(runner.savedTranscripts, ["live zero"])
+        XCTAssertEqual(center.liveEngineState, .waiting, "the job's end must not start the parked pass")
+        XCTAssertEqual(engineLoads, 1, "nor load an engine beside the tail's")
+
+        gate.release()
+        let running = await waitUntil("meeting 2's live pass to run") { center.liveEngineState == .running }
+        guard running else { bailOut(center, gate: gate, runner: runner, recorder: recorders[2]); return }
+        await stopOne.value
+        XCTAssertEqual(engineLoads, 1, "meeting 2 takes the tail's engine")
+
+        recorders[2].stopResult = RecordingResult(audioURL: try XCTUnwrap(recorders[2].lastStartURL), durationSec: 1)
+        recorders[2].emitLive([Float](repeating: 0, count: 1600))
+        gate.release()
+        await center.stopAndProcess(config: config)
+        XCTAssertEqual(runner.savedTranscripts, ["live zero", "live one", "live two"])
+    }
+
     /// Meeting 2 capturing (capture only) with meeting 1's batch job queued
     /// behind it — what `makeWaitingBatchJob` leaves running.
     private struct WaitingBatchJob {
@@ -632,7 +701,7 @@ final class MeetingRecorderLiveJobQueueTests: MeetingRecorderTestCase {
         XCTAssertEqual(engineLoads, 1)
     }
 
-    // MARK: - Serial queue, dictation, handed engines, failures
+    // MARK: - Serial queue, handed engines, failures
 
     /// Two live-text jobs stay serial: the second one's save never starts
     /// before the first one's has returned.
@@ -683,106 +752,6 @@ final class MeetingRecorderLiveJobQueueTests: MeetingRecorderTestCase {
         await stopSecond.value
         XCTAssertEqual(jobsAtTurn, [1, 1], "job 2 started only once job 1 had saved and left the queue")
         XCTAssertEqual(runner.savedTranscripts, ["live one", "live two"])
-    }
-
-    /// What `makeLivePassParkedOnDictation` leaves running: meeting 1's
-    /// live-text job held in its save, meeting 2's live pass parked on a
-    /// dictation engine that is still resident.
-    private struct ParkedOnDictation {
-        let center: MeetingRecorderCenter
-        let runner: GatedSaveRunner
-        let recorder2: FakeRecorder
-        let stopFirst: Task<Void, Never>
-        let dictation: FakeDictationSlot
-        let config: TranscriptionConfig
-
-        /// Drives both meetings to their saves.
-        func finish() async {
-            runner.releaseAll()
-            await stopFirst.value
-            recorder2.emitLive([Float](repeating: 0, count: 1600))
-            await center.stopAndProcess(config: config)
-        }
-    }
-
-    /// The dictation side of the shared engine slot, as the Center sees it.
-    final class FakeDictationSlot {
-        var resident = false
-        var engineLoads = 0
-    }
-
-    private func makeLivePassParkedOnDictation() async throws -> ParkedOnDictation? {
-        let recorder1 = FakeRecorder()
-        let recorder2 = FakeRecorder()
-        var recorderCalls = 0
-        let dictation = FakeDictationSlot()
-        let runner = GatedSaveRunner(stdout: recapOKEnvelope)
-        let center = MeetingRecorderCenter(
-            pendingStore: pendingStore,
-            recorderFactory: { recorderCalls += 1; return recorderCalls == 1 ? recorder1 : recorder2 },
-            engineFactory: { _ in
-                dictation.engineLoads += 1
-                return TestTranscriber(ScriptedEngine(texts: ["live one", "live two"]))
-            },
-            decode: stubDecode(sampleCount: 1600),
-            runnerResolver: { runner },
-            notifier: FakeNotifier(),
-            defaults: try warmDefaults(),
-            recordingsDirectory: recordingsDir
-        )
-        center.dictationEngineResident = { dictation.resident }
-        let config = threeWindowConfig()
-
-        await center.startRecording(eventID: nil, title: "First", config: config)
-        recorder1.stopResult = RecordingResult(audioURL: try XCTUnwrap(recorder1.lastStartURL), durationSec: 1)
-        recorder1.emitLive([Float](repeating: 0, count: 1600))
-        let stopFirst = Task { await center.stopAndProcess(config: config) }
-        guard await waitUntil("the first job's save", { runner.isHoldingASave }) else {
-            bailOut(center, runner: runner)
-            return nil
-        }
-        dictation.resident = true // a dictation still draining when meeting 2 starts
-        await center.startRecording(eventID: nil, title: "Second", config: config)
-        recorder2.stopResult = RecordingResult(audioURL: try XCTUnwrap(recorder2.lastStartURL), durationSec: 1)
-        XCTAssertEqual(center.liveEngineState, .waiting, "a resident dictation engine parks the live pass")
-        return ParkedOnDictation(center: center, runner: runner, recorder2: recorder2, stopFirst: stopFirst,
-                                 dictation: dictation, config: config)
-    }
-
-    /// The live-text job's end must not start a live pass parked on a
-    /// resident dictation engine (it held no engine), nor load one beside it;
-    /// the dictation's release does.
-    func testLiveTextJobEndingLeavesALivePassParkedOnDictation() async throws {
-        guard let parked = try await makeLivePassParkedOnDictation() else { return }
-        let center = parked.center
-        parked.runner.releaseAll()
-        await parked.stopFirst.value
-        await runEnqueuedMainActorWork()
-        XCTAssertEqual(center.liveEngineState, .waiting, "the job's end must not start the parked pass")
-        XCTAssertEqual(parked.dictation.engineLoads, 1, "nor load an engine beside the dictation's")
-
-        parked.dictation.resident = false
-        center.dictationEngineDidRelease()
-        let running = await waitUntil("the live pass to run") { center.liveEngineState == .running }
-        XCTAssertTrue(running)
-        XCTAssertEqual(parked.dictation.engineLoads, 1, "it takes the engine meeting 1's job parked")
-        await parked.finish()
-        XCTAssertEqual(parked.runner.savedTranscripts, ["live one", "live two"])
-    }
-
-    /// The dictation letting go starts the parked live pass even while the
-    /// live-text job is still working — that job holds no engine.
-    func testDictationReleaseStartsTheParkedPassWhileALiveTextJobRuns() async throws {
-        guard let parked = try await makeLivePassParkedOnDictation() else { return }
-        let center = parked.center
-        parked.dictation.resident = false
-        center.dictationEngineDidRelease()
-        let running = await waitUntil("the live pass to run") { center.liveEngineState == .running }
-        XCTAssertTrue(running)
-        XCTAssertNotNil(center.activeJobID, "meeting 1's job is still saving")
-        XCTAssertEqual(parked.dictation.engineLoads, 1)
-        await parked.finish()
-        XCTAssertEqual(parked.runner.savedTranscripts, ["live one", "live two"])
     }
 
     /// Meeting 0's live-text job holds the queue (save held); meeting 1 stops

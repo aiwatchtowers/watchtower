@@ -25,9 +25,11 @@ final class AutomationStartFormPanel: StartFormPresenting {
     /// Orders the panel in as the key window (a test seam: a test never
     /// puts a window on screen).
     private let orderIn: @MainActor (NSPanel) -> Void
+    private let keyLoss: KeyLossRule
 
-    init(orderIn: @escaping @MainActor (NSPanel) -> Void = { $0.makeKeyAndOrderFront(nil) }) {
+    init(orderIn: @escaping @MainActor (NSPanel) -> Void = { $0.makeKeyAndOrderFront(nil) }, keyLoss: KeyLossRule? = nil) {
         self.orderIn = orderIn
+        self.keyLoss = keyLoss ?? KeyLossRule()
     }
 
     /// A form is up.
@@ -46,7 +48,7 @@ final class AutomationStartFormPanel: StartFormPresenting {
             let panel = FormPanel()
             panel.title = model.subject.name
             let delegate = PanelDelegate(onCancel: { [weak self] in self?.cancel() },
-                                         isBusy: { model.isSubmitting })
+                                         isBusy: { model.isSubmitting }, keyLoss: keyLoss)
             panel.delegate = delegate
             panel.onCancel = { [weak self] in self?.cancel() }
             let view = StartFormView(
@@ -61,6 +63,7 @@ final class AutomationStartFormPanel: StartFormPresenting {
             panel.setContentSize(host.view.fittingSize)
             open = Open(panel: panel, model: model, submit: submit, delegate: delegate, finished: finished)
             Self.centre(panel)
+            keyLoss.reset()
             orderIn(panel)
         }
     }
@@ -97,6 +100,7 @@ final class AutomationStartFormPanel: StartFormPresenting {
 
     private func finish(_ open: Open) {
         self.open = nil
+        keyLoss.reset()
         open.panel.delegate = nil
         open.panel.orderOut(nil)
         open.panel.close()
@@ -133,6 +137,7 @@ final class AutomationStartFormPanel: StartFormPresenting {
                 standardWindowButton(button)?.isHidden = true
             }
             isMovableByWindowBackground = true
+            isFloatingPanel = true // `KeyLossRule` asks for this, not the level
             level = .floating
             collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             hidesOnDeactivate = false
@@ -149,20 +154,27 @@ final class AutomationStartFormPanel: StartFormPresenting {
         }
     }
 
-    /// A click outside (the panel stops being key) cancels, unless a Run is
-    /// on its way.
+    /// A click outside (the panel stops being key, but not to the mic's own
+    /// popover) cancels, unless a Run is on its way.
     final class PanelDelegate: NSObject, NSWindowDelegate {
         private let onCancel: @MainActor () -> Void
         private let isBusy: @MainActor () -> Bool
+        private let keyLoss: KeyLossRule
 
-        init(onCancel: @escaping @MainActor () -> Void, isBusy: @escaping @MainActor () -> Bool) {
+        init(onCancel: @escaping @MainActor () -> Void, isBusy: @escaping @MainActor () -> Bool, keyLoss: KeyLossRule) {
             self.onCancel = onCancel
             self.isBusy = isBusy
+            self.keyLoss = keyLoss
         }
 
         func windowDidResignKey(_ notification: Notification) {
             MainActor.assumeIsolated {
-                if !isBusy() { onCancel() }
+                guard let panel = notification.object as? NSWindow else { return }
+                keyLoss.panelLostKey(panel) { [weak self, weak panel] _ in
+                    // A closed form has no delegate: the next form may be up by now.
+                    guard let self, panel?.delegate === self, !isBusy() else { return }
+                    onCancel()
+                }
             }
         }
 
