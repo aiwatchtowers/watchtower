@@ -20,12 +20,20 @@ final class OpenQuicklyPanelController: NSObject, OpenQuicklyPresenting, NSWindo
     private weak var session: OpenQuicklySession?
     private let previous = PreviousFirstResponder()
     private let quickLook = OpenQuicklyQuickLookSource()
-    private let keyLoss = KeyLossRule()
+    private let keyLoss: KeyLossRule
+    /// Orders the panel in as the key window (a test seam: a test never
+    /// puts a window on screen).
+    private let orderIn: (NSPanel) -> Void
+
+    init(orderIn: @escaping (NSPanel) -> Void = { $0.makeKeyAndOrderFront(nil) }, keyLoss: KeyLossRule? = nil) {
+        self.orderIn = orderIn
+        self.keyLoss = keyLoss ?? KeyLossRule()
+    }
 
     func presentPanel(_ session: OpenQuicklySession, center: OpenQuicklyCenter, over window: NSWindow?) {
         self.center = center
         if let panel, self.session === session {
-            panel.makeKeyAndOrderFront(nil)
+            orderIn(panel)
             return
         }
         dismissPanel(restoringFocus: false)
@@ -47,7 +55,7 @@ final class OpenQuicklyPanelController: NSObject, OpenQuicklyPresenting, NSWindo
         parent = window
         window?.addChildWindow(panel, ordered: .above)
         self.panel = panel
-        panel.makeKeyAndOrderFront(nil)
+        orderIn(panel)
     }
 
     func dismissPanel(restoringFocus: Bool) {

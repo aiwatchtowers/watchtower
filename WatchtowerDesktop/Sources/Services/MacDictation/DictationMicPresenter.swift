@@ -107,7 +107,11 @@ final class DictationMicPresenter: NSObject {
 
     private func openSettings() -> Bool {
         let opened = controller.dictation.openSettings()
-        if !opened { NSLog("DictationMicPresenter: macOS did not open the Keyboard settings") }
+        if opened {
+            NotificationCenter.default.post(name: .dictationSettingsOpened, object: nil)
+        } else {
+            NSLog("DictationMicPresenter: macOS did not open the Keyboard settings")
+        }
         return opened
     }
 

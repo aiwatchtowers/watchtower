@@ -198,6 +198,30 @@ final class AutomationStartFormPanelTests: XCTestCase {
         await task.value
     }
 
+    /// "Open Settings" in that popover: the app goes inactive, and the form
+    /// waits with what was typed. Back in the app, another window cancels it.
+    func testOpeningDictationSettingsKeepsTheForm() async throws {
+        let ordered = Ordered()
+        var key: NSWindow?
+        let presenter = AutomationStartFormPanel(orderIn: ordered.record, keyLoss: KeyLossRule(keyWindow: { key }, schedule: { $0() }))
+        let form = model()
+        let (panel, task) = await presentForm(presenter, form, ordered: ordered)
+        form.setText("OPS", for: "project")
+
+        NotificationCenter.default.post(name: .dictationSettingsOpened, object: nil)
+        panel.delegate?.windowDidResignKey?(Notification(name: NSWindow.didResignKeyNotification, object: panel))
+        XCTAssertTrue(presenter.isOpen)
+        XCTAssertEqual(form.payload()["project"], .string("OPS"))
+
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertTrue(presenter.isOpen)
+        key = NSWindow()
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: key)
+        XCTAssertFalse(presenter.isOpen)
+        presenter.cancel()
+        await task.value
+    }
+
     /// The turn that decides may come after the form closed and a Run that
     /// started meanwhile; it cancels neither the next form nor that Run.
     func testALateKeyLossCancelsNeitherTheNextFormNorARun() async throws {

@@ -17,6 +17,7 @@ final class KeyLossRuleTests: XCTestCase {
         try await super.setUp()
         [panel, other, popover].forEach { $0.isReleasedWhenClosed = false }
         popover.markAsDictationPopover()
+        _ = rule
     }
 
     func testAnotherWindowOrAppCloses() {
@@ -56,6 +57,64 @@ final class KeyLossRuleTests: XCTestCase {
         XCTAssertEqual(closedFor, [other])
         popoverLoses(to: nil)
         XCTAssertEqual(closedFor, [other], "once")
+    }
+
+    /// The person goes to System Settings and comes back to the panel.
+    func testThePanelStaysWhileSettingsAreOpenAndThenFollowsTheRuleAgain() {
+        post(.dictationSettingsOpened)
+        lose(to: nil)
+        XCTAssertEqual(closedFor, [])
+        post(NSApplication.didBecomeActiveNotification)
+        becomesKey(panel)
+        XCTAssertEqual(closedFor, [])
+        lose(to: nil)
+        XCTAssertEqual(closedFor, [nil], "another app, this time not through the mic")
+    }
+
+    /// The panel is not key then, so it hears nothing of the window that is.
+    func testComingBackToAnotherWindowCloses() {
+        post(.dictationSettingsOpened)
+        lose(to: nil)
+        XCTAssertEqual(closedFor, [])
+        post(NSApplication.didBecomeActiveNotification)
+        becomesKey(other)
+        XCTAssertEqual(closedFor, [other])
+        becomesKey(panel)
+        XCTAssertEqual(closedFor, [other], "once")
+    }
+
+    /// A form a hotkey opened over another app: Watchtower never gets active.
+    func testTheExceptionIsUsedOnceInAnAppThatIsNeverActive() {
+        post(.dictationSettingsOpened)
+        lose(to: nil)
+        becomesKey(panel)
+        XCTAssertEqual(closedFor, [])
+        lose(to: nil)
+        XCTAssertEqual(closedFor, [nil])
+    }
+
+    /// Settings opened from a field of an ordinary window.
+    func testAnExceptionNoPanelUsedEndsWhenTheAppIsActiveAgain() {
+        post(.dictationSettingsOpened)
+        post(NSApplication.didBecomeActiveNotification)
+        lose(to: nil)
+        XCTAssertEqual(closedFor, [nil])
+    }
+
+    func testAnotherWindowClosesEvenAsSettingsOpen() {
+        post(.dictationSettingsOpened)
+        lose(to: other)
+        XCTAssertEqual(closedFor, [other])
+    }
+
+    private func post(_ name: Notification.Name) {
+        NotificationCenter.default.post(name: name, object: nil)
+    }
+
+    private func becomesKey(_ window: NSWindow) {
+        key = window
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        runTurns()
     }
 
     private func lose(to window: NSWindow?) {

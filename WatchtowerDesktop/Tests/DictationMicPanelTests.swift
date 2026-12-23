@@ -651,12 +651,18 @@ final class DictationMicPanelTests: XCTestCase {
         XCTAssertNoThrow(try view.inspect().find(text: "Turn on Dictation"))
         XCTAssertNoThrow(try view.inspect().find(text: "macOS dictation is off. Turn it on in System Settings → Keyboard."))
         settingsOpen = false
+        var closed = 0
+        let keyLoss = KeyLossRule(keyWindow: { nil }, schedule: { $0() })
         try view.inspect().find(button: "Open Settings").tap()
+        keyLoss.panelLostKey(window) { _ in closed += 1 }
+        XCTAssertEqual(closed, 1, "a refused open leaves no exception for the panel behind it")
         XCTAssertEqual(settingsOpened, 1)
         XCTAssertTrue(popover.isShown, "nothing opened: the text still says where to go")
         settingsOpen = true
         try view.inspect().find(button: "Open Settings").tap()
         XCTAssertEqual(settingsOpened, 2)
+        keyLoss.panelLostKey(window) { _ in closed += 1 }
+        XCTAssertEqual(closed, 1, "the panel waits for the person to come back")
         XCTAssertFalse(popover.isShown)
         XCTAssertEqual(window.madeKey, 1)
         XCTAssertEqual(sends, 2)
@@ -671,7 +677,11 @@ final class DictationMicPanelTests: XCTestCase {
         ))
         let menu = try XCTUnwrap(mic().menu(for: event))
         XCTAssertEqual(menu.items.map(\.title), ["Open Dictation Settings…"])
+        var closed = 0
+        let keyLoss = KeyLossRule(keyWindow: { nil }, schedule: { $0() })
         menu.performActionForItem(at: 0)
+        keyLoss.panelLostKey(window) { _ in closed += 1 }
+        XCTAssertEqual(closed, 0, "the panel waits for the person to come back")
         XCTAssertEqual(settingsOpened, 1)
         XCTAssertEqual(sends, 0)
         XCTAssertTrue(popovers.isEmpty)
