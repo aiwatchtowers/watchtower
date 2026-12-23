@@ -46,11 +46,6 @@ package final class NotesSaveChain {
         saves[recordingID]
     }
 
-    /// The newest save handed over for the recording.
-    package func ticket(for recordingID: Int64) -> Int? {
-        newest[recordingID]
-    }
-
     /// Forgets a save that failed, unless a newer one took its place: the
     /// tab hands its text over again, and a run started later must not wait
     /// for the old failure.

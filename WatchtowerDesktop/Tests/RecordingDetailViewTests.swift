@@ -61,7 +61,7 @@ final class RecordingDetailViewTests: XCTestCase {
 
         /// Clicks a tab of the segmented picker.
         func open(_ tab: RecordingDetailTab) async throws {
-            await until { self.tabs != nil }
+            await until("the tabs are shown") { self.tabs != nil }
             let tabs = try XCTUnwrap(tabs)
             tabs.selectedSegment = try XCTUnwrap(RecordingDetailTab.allCases.firstIndex(of: tab))
             tabs.sendAction(tabs.action, to: tabs.target)
@@ -76,13 +76,29 @@ final class RecordingDetailViewTests: XCTestCase {
             try await manager.dbPool.read { try MeetingTranscriptQueries.fetch($0, id: id)?.notesMD }
         }
 
-        /// Lets the main actor run until `condition` holds. No deadline: it
-        /// ends on the view's and the database's state.
-        func until(_ condition: () async throws -> Bool) async rethrows {
-            while try await !condition() {
+        /// Lets the main actor run until `condition` holds, for a bounded
+        /// number of turns: it counts turns, not time.
+        func until(_ name: String, _ condition: () async throws -> Bool) async rethrows {
+            for _ in 0..<200_000 {
+                if try await condition() { return }
                 view.layoutSubtreeIfNeeded()
                 await Task.yield()
             }
+            XCTFail("never happened: \(name)")
+        }
+
+        /// A few turns for a change that must not come.
+        func settle() async {
+            for _ in 0..<50 {
+                view.layoutSubtreeIfNeeded()
+                await Task.yield()
+            }
+        }
+
+        /// Another meeting is selected: the pane is gone with its state.
+        func leaveMeeting() {
+            view.rootView = AnyView(EmptyView())
+            view.layoutSubtreeIfNeeded()
         }
 
         private func find<V: NSView>(_ type: V.Type, where matches: (V) -> Bool) -> V? {
@@ -104,12 +120,12 @@ final class RecordingDetailViewTests: XCTestCase {
         defer { pane.close() }
         pane.show(1)
         try await pane.open(.notes)
-        await pane.until { pane.editor != nil }
+        await pane.until("the editor is shown") { pane.editor != nil }
         try pane.type("For the first")
-        await pane.until { pane.editor?.string == "For the first" }
+        await pane.until("the text is typed") { pane.editor?.string == "For the first" }
 
         pane.show(2)
-        try await pane.until {
+        try await pane.until("a save landed") {
             let first = try await pane.notes(1), second = try await pane.notes(2)
             return first != nil || second != nil
         }
@@ -125,40 +141,119 @@ final class RecordingDetailViewTests: XCTestCase {
         defer { pane.close() }
         pane.show(1)
         try await pane.open(.notes)
-        await pane.until { pane.editor != nil }
+        await pane.until("the editor is shown") { pane.editor != nil }
         try pane.type("Agree on dates")
         try await pane.open(.transcript)
         XCTAssertEqual(pane.tab, 2)
-        try await pane.until { try await pane.notes(1) == "Agree on dates" }
-        await pane.until { pane.editor == nil }
+        try await pane.until("the save landed") { try await pane.notes(1) == "Agree on dates" }
+        await pane.until("the tab is left") { pane.editor == nil }
 
         try await pane.open(.notes)
         // Written notes open rendered: the empty editor is not back.
-        for _ in 0..<50 { await Task.yield() }
+        await pane.settle()
         XCTAssertNil(pane.editor)
     }
 
-    /// A run started before the pane was opened (the owner left and came
-    /// back) ends while the pane shows the empty editor: the pane reads the
-    /// new notes, so nobody types over them.
+    /// The write of a failed save.
+    private struct DiskFull: Error {}
+
+    private func service(_ runner: FakeCLIRunner) -> TranscriptSaveService { TranscriptSaveService(runner: runner) }
+
+    private func generated() -> FakeCLIRunner {
+        FakeCLIRunner(stdout: Data(##"{"transcript_id": 1, "notes_md": "# Generated"}"##.utf8))
+    }
+
+    /// The owner leaves the Notes tab and comes back before the save lands:
+    /// the new tab starts with the typed text, not the row's. Selecting
+    /// another meeting then does not stop the save.
+    func testANewTabStartsWithTextStillOnItsWayToTheRow() async throws {
+        let pane = try await Pane()
+        defer { pane.close() }
+        pane.show(1)
+        try await pane.open(.notes)
+        await pane.until("the editor is shown") { pane.editor != nil }
+        // The pane's save waits behind this one.
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        let center = pane.appState.transcriptNotesCenter
+        center.save("", for: 2) { _ in for await _ in gate { break } }
+        try pane.type("Agree on dates")
+        await pane.until("the text is typed") { pane.editor?.string == "Agree on dates" }
+        try await pane.open(.transcript)
+        await pane.until("the tab is left") { pane.editor == nil }
+        await pane.settle()
+        try await pane.open(.notes)
+        await pane.settle()
+        // Written text opens rendered.
+        XCTAssertNil(pane.editor, "the empty editor hides the text")
+
+        pane.leaveMeeting()
+        let before = try await pane.notes(1)
+        XCTAssertNil(before, "the save landed too early for this test")
+        open.yield()
+        try await pane.until("the save landed with the pane gone") { try await pane.notes(1) == "Agree on dates" }
+    }
+
+    /// The save failed and the pane is gone: the next pane has the text, and
+    /// says why it is not saved.
+    func testANewPaneStartsWithTextThatFailedToSave() async throws {
+        let pane = try await Pane()
+        defer { pane.close() }
+        let center = pane.appState.transcriptNotesCenter
+        center.save("Agree on dates", for: 1) { _ in throw DiskFull() }
+        await pane.until("the save failed") { center.saveError[1] != nil }
+        pane.show(1)
+        try await pane.open(.notes)
+        await pane.settle()
+        // Written text opens rendered; leaving the tab tries the save again.
+        XCTAssertNil(pane.editor, "the empty editor hides the text")
+        try await pane.open(.transcript)
+        try await pane.until("the text is saved again") { try await pane.notes(1) == "Agree on dates" }
+        XCTAssertNil(center.saveError[1])
+    }
+
+    /// The lock survives the pane: a pane opened during a run has no editor,
+    /// and it starts over from the run's notes.
     func testARunThatEndsUnderAnotherPaneBringsItsNotes() async throws {
         let pane = try await Pane()
         defer { pane.close() }
         let (gate, open) = AsyncStream<Void>.makeStream()
-        let pool = pane.manager.dbPool
-        let runner = FakeCLIRunner(stdout: Data(##"{"transcript_id": 1, "notes_md": "# Generated"}"##.utf8))
-        runner.onRun = { _ in
-            for await _ in gate { break }
-            try? await pool.write { try MeetingTranscriptQueries.saveNotes($0, id: 1, markdown: "# Generated") }
-        }
-        pane.appState.transcriptNotesCenter.generate(
-            transcriptID: 1, service: TranscriptSaveService(runner: runner)) {}
+        let center = pane.appState.transcriptNotesCenter
         pane.show(1)
         try await pane.open(.notes)
-        await pane.until { pane.editor != nil }
-        try pane.type("typed during the run")
-        guard pane.editor?.string.isEmpty == true else { return XCTFail("the editor is not locked") }
+        await pane.until("the editor is shown") { pane.editor != nil }
+        let runner = generated()
+        runner.onRun = { _ in for await _ in gate { break } }
+        center.generate(transcriptID: 1, service: service(runner)) {}
+        await pane.until("the editor is locked") { pane.editor == nil }
+        pane.leaveMeeting()
+
+        pane.show(1)
+        try await pane.open(.notes)
+        await pane.settle()
+        XCTAssertNil(pane.editor, "the new pane is not locked")
         open.yield()
-        await pane.until { pane.editor == nil }
+        await pane.until("the run ended") { center.generating.isEmpty }
+        await pane.settle()
+        XCTAssertNil(pane.editor, "the empty editor is back, over the new notes")
+        XCTAssertEqual(center.notes[1], "# Generated")
+    }
+
+    /// Text still in the tab when a run's notes replace it must not be
+    /// flushed over them.
+    func testATabReplacedByARunDoesNotSaveOverIt() async throws {
+        let pane = try await Pane()
+        defer { pane.close() }
+        let center = pane.appState.transcriptNotesCenter
+        pane.show(1)
+        try await pane.open(.notes)
+        await pane.until("the editor is shown") { pane.editor != nil }
+        try pane.type("late")
+        await pane.until("the text is typed") { pane.editor?.string == "late" }
+        center.generate(transcriptID: 1, service: service(generated())) {}
+        await pane.until("the run ended") { center.generating.isEmpty }
+        await pane.until("the tab started over") { pane.editor == nil }
+        await pane.settle()
+        XCTAssertNil(center.unsaved[1])
+        XCTAssertEqual(center.notes[1], "# Generated")
     }
 }

@@ -403,12 +403,13 @@ struct FollowupDraftSheet: View {
 /// pasting into Slack/Mail keeps the formatting.
 struct RecordingNotesTab: View {
     let notesMD: String?
+    /// Text of an earlier tab that is not in the row (`RecordingNotesDraft`).
+    let unsaved: String?
     /// MEETPRIV-01: Generate gives way to `PrivateRecordingNotice`; the
     /// owner's own notes stay editable.
     let isPrivate: Bool
     let onGenerate: () -> Void
-    /// Notes are being generated, or Replace waits for its save: the editor
-    /// is locked.
+    /// From Generate until the new notes are here: the text is read-only.
     let isGenerating: Bool
     let generationError: String?
     let onSave: (String) -> Void
@@ -419,6 +420,7 @@ struct RecordingNotesTab: View {
     /// `draft` is given by tests only.
     init(
         notesMD: String?,
+        unsaved: String? = nil,
         isPrivate: Bool,
         onGenerate: @escaping () -> Void,
         isGenerating: Bool,
@@ -427,12 +429,13 @@ struct RecordingNotesTab: View {
         draft: RecordingNotesDraft? = nil
     ) {
         self.notesMD = notesMD
+        self.unsaved = unsaved
         self.isPrivate = isPrivate
         self.onGenerate = onGenerate
         self.isGenerating = isGenerating
         self.generationError = generationError
         self.onSave = onSave
-        _draft = State(initialValue: draft ?? RecordingNotesDraft(notes: notesMD))
+        _draft = State(initialValue: draft ?? RecordingNotesDraft(notes: notesMD, unsaved: unsaved))
     }
 
     var body: some View {
@@ -505,12 +508,11 @@ struct RecordingNotesTab: View {
                     .foregroundStyle(.secondary)
             }
 
-            if draft.isEditing {
+            if draft.isEditing && isGenerating {
+                lockedText
+            } else if draft.isEditing {
                 TextEditor(text: editorText)
                     .font(.callout)
-                    // Editing is locked during generation so the finished AI output
-                    // can never clobber text typed mid-run.
-                    .disabled(isGenerating)
                     .scrollContentBackground(.hidden)
                     .padding(Spacing.compact)
                     .background(Color(.textBackgroundColor).opacity(0.6), in: RoundedRectangle(cornerRadius: Radius.row))
@@ -533,8 +535,21 @@ struct RecordingNotesTab: View {
         }
     }
 
-    /// Refuses text while locked: `.disabled` stops the mouse only, an editor
-    /// that has the focus would still take keys and dictation.
+    /// Not a disabled editor: that one stays editable for AppKit, so it would
+    /// keep the focus and the dictation mic.
+    private var lockedText: some View {
+        ScrollView {
+            Text(draft.text)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(Spacing.cozy)
+        }
+        .background(Color(.textBackgroundColor).opacity(0.6), in: RoundedRectangle(cornerRadius: Radius.row))
+    }
+
+    /// Refuses text while locked: the second guard, for a key that arrives
+    /// before the editor has left the screen.
     private var editorText: Binding<String> {
         Binding(get: { draft.text }, set: { if !isGenerating { draft.text = $0 } })
     }

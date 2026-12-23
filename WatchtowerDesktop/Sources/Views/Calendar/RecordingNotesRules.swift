@@ -13,35 +13,8 @@ enum RecordingNotesRules {
         hasText(draft)
     }
 
-    /// The editor is locked from Replace until the run ends: while the
-    /// recording waits for its save (`preparing`), then while it runs.
-    static func isLocked(_ recordingID: Int64, preparing: Set<Int64>, generating: Set<Int64>) -> Bool {
-        preparing.contains(recordingID) || generating.contains(recordingID)
-    }
-
     private static func hasText(_ text: String) -> Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-}
-
-/// The order Generate needs: the pending edit is written before the run
-/// starts, so the run writes last.
-@MainActor
-enum NotesGeneration {
-    /// Calls `preparing(true)` first and `preparing(false)` last, on every
-    /// path. `generate` marks a started run before it returns, so the editor
-    /// goes from one lock to the other; a refused run leaves it open.
-    /// Returns false when the save failed: `generate` was not called.
-    static func run(
-        lastSave: Task<Bool, Never>?,
-        preparing: (Bool) -> Void,
-        generate: () -> Void
-    ) async -> Bool {
-        preparing(true)
-        defer { preparing(false) }
-        if let lastSave, await !lastSave.value { return false }
-        generate()
-        return true
     }
 }
 
@@ -62,10 +35,12 @@ final class RecordingNotesDraft {
     /// The debounced autosave.
     @ObservationIgnored private var pending: Task<Void, Never>?
 
-    init(notes: String?) {
-        text = notes ?? ""
+    /// `unsaved` is text of an earlier tab that is not in the row: its save
+    /// is on the way, or failed. It is handed over again like a new edit.
+    init(notes: String?, unsaved: String? = nil) {
+        text = unsaved ?? notes ?? ""
         stored = notes ?? ""
-        isEditing = RecordingNotesRules.opensAsEditor(notes: notes)
+        isEditing = RecordingNotesRules.opensAsEditor(notes: unsaved ?? notes)
     }
 
     private var isUnsaved: Bool {

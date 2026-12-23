@@ -77,10 +77,9 @@ final class RecordingNotesTabTests: XCTestCase {
         settle(hosted.view)
     }
 
-    /// Types a letter and looks whether it stayed. `.disabled` alone leaves
-    /// the text view editable, so its flags say nothing.
+    /// Types a letter and looks whether it stayed. A locked tab has no editor.
     private func takesText(_ hosted: Hosted) throws -> Bool {
-        let before = try XCTUnwrap(hosted.editor).string
+        guard let before = hosted.editor?.string else { return false }
         try type("?", in: hosted)
         return hosted.editor?.string != before
     }
@@ -201,96 +200,7 @@ final class RecordingNotesTabTests: XCTestCase {
         XCTAssertTrue(try takesText(hosted))
     }
 
-    // MARK: - The order of a run
-
-    func testAFailedSaveStartsNoRun() async {
-        var runs = 0
-        let started = await NotesGeneration.run(lastSave: Task { false }, preparing: { _ in }, generate: { runs += 1 })
-        XCTAssertFalse(started)
-        XCTAssertEqual(runs, 0)
-    }
-
-    func testTheEditorUnlocksWhenTheSaveFails() async {
-        var locks: [Bool] = []
-        _ = await NotesGeneration.run(lastSave: Task { false }, preparing: { locks.append($0) }, generate: {})
-        XCTAssertEqual(locks, [true, false])
-    }
-
-    /// No CLI, or AI is not allowed: `generate` returns without a run.
-    func testTheEditorUnlocksWhenTheRunIsRefused() async {
-        var preparing: Set<Int64> = []
-        var locks: [Bool] = []
-        _ = await NotesGeneration.run(
-            lastSave: nil,
-            preparing: { on in
-                locks.append(on)
-                if on { preparing.insert(1) } else { preparing.remove(1) }
-            },
-            generate: {})
-        XCTAssertEqual(locks, [true, false])
-        XCTAssertFalse(RecordingNotesRules.isLocked(1, preparing: preparing, generating: []))
-    }
-
-    /// The editor is locked while the save still runs, before the center
-    /// knows of a run, and stays locked as the run takes over.
-    func testTheEditorLocksFromReplaceOn() async {
-        var preparing: Set<Int64> = []
-        var generating: Set<Int64> = []
-        let (gate, open) = AsyncStream<Void>.makeStream()
-        let save = Task { for await _ in gate { return true }; return false }
-        let hosted = host(tab("draft", draft: Self.editing("draft")))
-        defer { hosted.window.close() }
-        XCTAssertTrue(try takesText(hosted))
-
-        let run = Task {
-            await NotesGeneration.run(
-                lastSave: save,
-                preparing: { on in if on { preparing.insert(1) } else { preparing.remove(1) } },
-                generate: { generating.insert(1) })
-        }
-        while preparing.isEmpty { await Task.yield() }
-        XCTAssertEqual(generating, [], "the save has not landed")
-        XCTAssertTrue(RecordingNotesRules.isLocked(1, preparing: preparing, generating: generating))
-        show(tab("draft", isGenerating: RecordingNotesRules.isLocked(1, preparing: preparing, generating: generating)),
-             in: hosted)
-        XCTAssertFalse(try takesText(hosted))
-
-        open.yield()
-        let started = await run.value
-        XCTAssertTrue(started)
-        XCTAssertEqual(preparing, [])
-        XCTAssertTrue(RecordingNotesRules.isLocked(1, preparing: preparing, generating: generating))
-    }
-
-    func testSwitchingRecordingsWhileSavingLocksOnlyTheFirst() async {
-        var preparing: Set<Int64> = []
-        var runs: [Int64] = []
-        let (gate, open) = AsyncStream<Void>.makeStream()
-        let save = Task { for await _ in gate { return true }; return false }
-        func replace(_ id: Int64, after save: Task<Bool, Never>?) -> Task<Bool, Never> {
-            Task {
-                await NotesGeneration.run(
-                    lastSave: save,
-                    preparing: { on in if on { preparing.insert(id) } else { preparing.remove(id) } },
-                    generate: { runs.append(id) })
-            }
-        }
-        let first = replace(1, after: save)
-        while preparing.isEmpty { await Task.yield() }
-
-        let hosted = host(tab(nil, isGenerating: RecordingNotesRules.isLocked(2, preparing: preparing, generating: [])))
-        defer { hosted.window.close() }
-        XCTAssertTrue(try takesText(hosted), "recording 2 is on screen, only 1 waits")
-        XCTAssertTrue(RecordingNotesRules.isLocked(1, preparing: preparing, generating: []))
-
-        // A run of recording 2 meanwhile does not free the first.
-        _ = await replace(2, after: nil).value
-        XCTAssertEqual(preparing, [1])
-        open.yield()
-        _ = await first.value
-        XCTAssertEqual(runs, [2, 1])
-        XCTAssertEqual(preparing, [])
-    }
+    // MARK: - The lock
 
     func testTheEditorIsLockedWhileNotesAreGenerated() {
         let hosted = host(tab(nil, isGenerating: true))
@@ -300,7 +210,38 @@ final class RecordingNotesTabTests: XCTestCase {
         XCTAssertTrue(try takesText(hosted))
     }
 
+    /// The mic follows the focused text view: a locked tab must not leave one
+    /// behind, or the owner speaks into a field that drops every word.
+    func testTheLockTakesTheDictationTargetAway() throws {
+        let draft = Self.editing("draft")
+        let hosted = host(tab("draft", draft: draft))
+        defer { hosted.window.close() }
+        XCTAssertTrue(hosted.window.makeFirstResponder(hosted.editor))
+        XCTAssertNotNil(DictationTarget.resolve(hosted.window.firstResponder))
+
+        show(tab("draft", isGenerating: true), in: hosted)
+        XCTAssertNil(DictationTarget.resolve(hosted.window.firstResponder), "the focus stayed in a locked editor")
+        XCTAssertNil(DictationTarget.resolve(hosted.editor), "a locked editor would still take dictation")
+
+        show(tab("draft"), in: hosted)
+        XCTAssertNotNil(DictationTarget.resolve(hosted.editor))
+        XCTAssertEqual(hosted.editor?.string, "draft")
+    }
+
     // MARK: - No text is lost
+
+    /// Back before the exit save landed, or after it failed: the tab starts
+    /// with the typed text, and Generate asks.
+    func testATabStartsFromTextThatIsNotInTheRow() throws {
+        for row in [nil, "old"] as [String?] {
+            var saves: [String] = []
+            let draft = RecordingNotesDraft(notes: row, unsaved: "mine")
+            XCTAssertEqual(draft.text, "mine")
+            XCTAssertTrue(RecordingNotesRules.asksBeforeGenerate(draft: draft.text))
+            draft.leave(isLocked: false) { saves.append($0) }
+            XCTAssertEqual(saves, ["mine"], "a failed save is tried again")
+        }
+    }
 
     private static func editing(_ notes: String) -> RecordingNotesDraft {
         let draft = RecordingNotesDraft(notes: notes)

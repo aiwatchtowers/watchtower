@@ -72,11 +72,6 @@ struct RecordingDetailView: View {
     /// against the struct it started from — so after an `await`, a write
     /// touches the screen only while `isShowing(_:)` its own recording.
     @State private var shownTranscriptID: Int64?
-    /// The notes saves handed to the writer, in order (`saveNotes`).
-    @State private var notesSaves = NotesSaveChain()
-    /// Recordings whose Generate waits for the notes' save. A set, not the
-    /// one on screen: the pane can move on and start a second one meanwhile.
-    @State private var preparingNotesFor: Set<Int64> = []
     @State private var followup: FollowupState?
     /// `CallAudioGapNote` for this recording, read off-main from its
     /// activity sidecar in `load()`. Gone once retention sweeps the audio
@@ -95,10 +90,14 @@ struct RecordingDetailView: View {
         var isLoading = true
     }
 
-    /// The pane's own error and the header action's, each once.
+    /// The pane's own error, the notes save's and the header action's, each once.
     private var errorLines: [String] {
-        let lines = [errorMessage, appState.recordingActionsCenter.lastError[transcriptID]].compactMap { $0 }
-        return lines.count == 2 && lines[0] == lines[1] ? [lines[0]] : lines
+        let lines = [
+            errorMessage,
+            appState.transcriptNotesCenter.saveError[transcriptID],
+            appState.recordingActionsCenter.lastError[transcriptID]
+        ].compactMap { $0 }
+        return lines.enumerated().filter { lines.firstIndex(of: $0.element) == $0.offset }.map(\.element)
     }
 
     private var notesService: TranscriptSaveService? {
@@ -165,11 +164,6 @@ struct RecordingDetailView: View {
             callAudioNote = nil
             await load()
         }
-        // A run started from a pane that is gone reports to that pane:
-        // without this read, the owner would type over the new notes.
-        .onChange(of: appState.transcriptNotesCenter.generating.contains(transcriptID)) { wasRunning, isRunning in
-            if wasRunning && !isRunning { Task { await load() } }
-        }
         .sheet(isPresented: Binding(
             get: { followup != nil },
             set: { if !$0 { followup = nil } }
@@ -226,16 +220,22 @@ struct RecordingDetailView: View {
             // gets its next id before that recording's row is read, and the
             // tab's last flush must reach the recording it was typed for.
             let notesID = transcript.id ?? transcriptID
-            let save: (String) -> Void = { saveNotes($0, for: notesID) }
+            let revision = center.revision[notesID, default: 0]
+            let save: (String) -> Void = { text in
+                // The last flush of a tab that a run's notes replaced.
+                guard center.revision[notesID, default: 0] == revision else { return }
+                saveNotes(text, for: notesID)
+            }
             RecordingNotesTab(
-                notesMD: transcript.notesMD,
+                notesMD: center.notes[notesID],
+                unsaved: center.unsaved[notesID],
                 isPrivate: transcript.isPrivate,
                 onGenerate: { generateNotes(transcript, id: notesID) },
-                isGenerating: RecordingNotesRules.isLocked(
-                    notesID, preparing: preparingNotesFor, generating: center.generating),
+                isGenerating: center.generating.contains(notesID),
                 generationError: center.lastError[notesID],
                 onSave: save)
-            .id(notesID)
+            // A run's notes start the tab over, whatever it held.
+            .id("\(notesID)-\(revision)")
         case .transcript:
             RecordingTranscriptTab(
                 transcriptText: transcript.transcriptText,
@@ -374,10 +374,8 @@ struct RecordingDetailView: View {
     private func load() async {
         guard let db = appState.databaseManager else { return }
         let transcriptID = transcriptID
-        // Notes on their way to the row come first, or the read below would
-        // put the text before them back on screen.
-        _ = await notesSaves.save(for: transcriptID)?.value
-        let notesTicket = notesSaves.ticket(for: transcriptID)
+        let notesCenter = appState.transcriptNotesCenter
+        let notesVersion = await notesCenter.beginLoad(transcriptID)
         do {
             let loaded = try await Task.detached(priority: .userInitiated) {
                 try db.dbPool.read { conn -> LoadedDetail in
@@ -406,12 +404,8 @@ struct RecordingDetailView: View {
             // The pane moved to another recording during the read: its own
             // load fills the screen, this one must not overwrite it.
             guard isShowing(transcriptID) else { return }
-            var row = loaded.row
-            if let shown = transcript, shown.id == transcriptID, notesSaves.ticket(for: transcriptID) != notesTicket {
-                // Saved during the read: the row on screen follows that save.
-                row?.notesMD = shown.notesMD
-            }
-            transcript = row
+            notesCenter.loaded(loaded.row?.notesMD, for: transcriptID, since: notesVersion)
+            transcript = loaded.row
             if loaded.row?.isPrivate == true {
                 // Made private elsewhere (the CLI, another window) while a
                 // chat engine of it was alive.
@@ -667,71 +661,31 @@ struct RecordingDetailView: View {
         }
     }
 
-    /// Starts once the notes' last save landed; a failed one starts nothing
-    /// and its error is on screen. The pane may show another recording by
-    /// then: `id` stays the one Generate was pressed for.
+    /// The pane may show another recording, or be gone, before the run
+    /// starts: `id` stays the one Generate was pressed for.
     private func generateNotes(_ row: MeetingTranscript, id: Int64) {
-        guard !row.isPrivate, !preparingNotesFor.contains(id) else { return }
-        // At once, not when the task starts: nothing typed in between.
-        preparingNotesFor.insert(id)
-        let lastSave = notesSaves.save(for: id)
-        Task {
-            _ = await NotesGeneration.run(
-                lastSave: lastSave,
-                preparing: { waits in
-                    if waits { preparingNotesFor.insert(id) } else { preparingNotesFor.remove(id) }
-                },
-                generate: { startNotesRun(row, id: id) })
-        }
-    }
-
-    private func startNotesRun(_ row: MeetingTranscript, id: Int64) {
-        // MEETPRIV-01: made private while the save ran.
-        let current = transcript.flatMap { $0.id == id ? $0 : nil } ?? row
-        guard !current.isPrivate else { return }
+        guard !row.isPrivate else { return }
         guard let service = notesService else {
-            if isShowing(id) { errorMessage = "watchtower CLI not found" }
+            errorMessage = "watchtower CLI not found"
             return
         }
-        // The new notes are read by the `generating` change in `body`.
-        appState.transcriptNotesCenter.generate(transcriptID: id, service: service, onFinished: onChanged)
+        let db = appState.databaseManager
+        appState.transcriptNotesCenter.generate(
+            transcriptID: id,
+            service: service,
+            // MEETPRIV-01: made private while the save ran.
+            isAllowed: { transcript?.id != id || transcript?.isPrivate == false },
+            readNotes: { try await db?.dbPool.read { try MeetingTranscriptQueries.fetch($0, id: id)?.notesMD } },
+            onFinished: onChanged)
     }
 
-    /// Saves in its own task (not the caller's), so the tab cancels its
-    /// debounce task freely and a save already handed over still lands. Each
-    /// save awaits the one before it (`NotesSaveChain`): an older draft can
-    /// never land after a newer one (the debounced save, then the flush as
-    /// the pane goes away). A queued save that a newer draft of the same
-    /// recording overtook while it waited skips its write — only the newest
-    /// draft is written; another recording's save never skips this one.
-    private func saveNotes(_ markdown: String, for transcriptID: Int64) {
+    private func saveNotes(_ markdown: String, for id: Int64) {
         guard let db = appState.databaseManager else { return }
-        // The chain object itself, not the @State: the flush's task outlives
-        // the pane.
-        let chain = notesSaves
-        let (previous, ticket) = chain.enqueue(transcriptID)
-        chain.last = Task {
-            _ = await previous?.value
-            guard chain.isNewest(ticket, for: transcriptID) else { return true }
-            do {
-                try await db.dbPool.write { conn in
-                    try MeetingTranscriptQueries.saveNotes(conn, id: transcriptID, markdown: markdown)
-                }
-                // The row on screen follows, so the tab opened again shows
-                // this text; a newer draft on its way brings its own.
-                if transcript?.id == transcriptID, chain.isNewest(ticket, for: transcriptID) {
-                    transcript?.notesMD = markdown
-                }
-                onChanged()
-                return true
-            } catch {
-                // The final flush runs as the pane goes away, with nobody left to
-                // read `errorMessage`: keep a trace as well.
-                NSLog("RecordingDetailView: could not save notes: %@", error.localizedDescription)
-                if isShowing(transcriptID) { errorMessage = error.localizedDescription }
-                chain.dropFailed(ticket, for: transcriptID)
-                return false
+        appState.transcriptNotesCenter.save(markdown, for: id) { text in
+            try await db.dbPool.write { conn in
+                try MeetingTranscriptQueries.saveNotes(conn, id: id, markdown: text)
             }
+            onChanged()
         }
     }
 
