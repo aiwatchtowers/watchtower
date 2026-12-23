@@ -816,12 +816,9 @@ final class AppState {
                     // Sessions waiting in the Undo batch were deleted in the
                     // quit's async phase (PROJ-17, `QuitCoordinator`).
                     self?.stopHubCenterForQuit()
-                    self?.automationsViewModel?.stop()
-                    self?.automationSessionCenter?.stop()
-                    self?.homeCenter.endReading()
-                    self?.learnCenter.stop()
-                    self?.readinessCenter.stop()
-                    NotificationRoutesStore.shared.stop()
+                    self?.automationsViewModel?.stop(); self?.automationSessionCenter?.stop()
+                    self?.homeCenter.endReading(); self?.learnCenter.stop()
+                    self?.readinessCenter.stop(); NotificationRoutesStore.shared.stop()
                 }
             }
         }
