@@ -31,6 +31,19 @@ export ENV_FILE
 # `override` so a command-line value cannot replace this line and drop the flag.
 override GOFLAGS := $(strip $(filter-out -trimpath,$(GOFLAGS)) -trimpath)
 export GOFLAGS
+# A local run leaves the Mac usable (#3432): four threads per Go process and a
+# priority below the apps in front, as scripts/local-limits.sh does for the
+# scripts. CI sets its own limits.
+ifndef CI
+GOMAXPROCS ?= 4
+export GOMAXPROCS
+LOW_PRIO := nice -n 10
+endif
+# Every debug build of WatchtowerDesktop passes the same flags: a build without
+# them recompiles everything the last one built. This one makes the driver
+# compare a source's content, not its mtime, so a checkout, merge or rebase
+# that only touched files recompiles nothing (as in ci.yml's Build step).
+DESKTOP_SWIFT_FLAGS := -Xswiftc -enable-incremental-file-hashing
 export WATCHTOWER_OAUTH_CLIENT_ID WATCHTOWER_OAUTH_CLIENT_SECRET RETIRED_SLACK_CLIENT_ID WATCHTOWER_GOOGLE_CLIENT_ID WATCHTOWER_GOOGLE_CLIENT_SECRET WATCHTOWER_JIRA_CLIENT_ID WATCHTOWER_JIRA_CLIENT_SECRET BUILD_FLAVOR
 
 BINARY_NAME := watchtower
@@ -60,7 +73,7 @@ app-dev:
 # The CloudKit bridge helper alone (debug, unsigned: no iCloud), for a quick
 # compile check; `make app` builds, embeds and signs the release one.
 bridge-build:
-	cd WatchtowerDesktop && swift build --product WatchtowerCloudBridge
+	cd WatchtowerDesktop && swift build $(DESKTOP_SWIFT_FLAGS) --product WatchtowerCloudBridge
 
 # `make app` builds into build.next/ and swaps it into build/ at the end; while
 # the app runs from build/ the swap is deferred until you quit it and run
@@ -73,17 +86,19 @@ app-swap:
 app-install:
 	INSTALL_DIR="$(INSTALL_DIR)" ./scripts/app-install.sh
 
+# 20m, as in coverage-gate.sh: watchtower/cmd runs its tests one by one, ~9.5 min
+# alone, and Go stops a package at 10.
 test:
-	go test ./...
+	$(LOW_PRIO) go test ./... -timeout 20m
 
 test-verbose:
-	go test ./... -v
+	$(LOW_PRIO) go test ./... -v -timeout 20m
 
 # The code index over the full grammar set (-tags codegrammars, the release
 # build's). Plain `make test` and the inner loop stay untagged: they compile
 # only the Go, Swift and Python grammars the index's own tests need.
 test-codeindex-full:
-	go test -tags codegrammars ./internal/codeindex/...
+	$(LOW_PRIO) go test -tags codegrammars ./internal/codeindex/...
 
 # Coverage gate — fails when any package in coverage.thresholds
 # regresses below its declared floor. Run after touching production
@@ -144,8 +159,8 @@ test-race:
 	[ -n "$$pkgs" ] || { echo "test-race: no packages to test (did go list fail?)" >&2; exit 1; }; \
 	db=0; rest=""; for p in $$pkgs; do if [ "$$p" = watchtower/internal/db ]; then db=1; else rest="$$rest $$p"; fi; done; \
 	db_log="$$(mktemp)"; \
-	if [ $$db -eq 1 ]; then go test ./internal/db -race -count=1 -timeout 25m -skip '$(RACE_SKIP)' > "$$db_log" 2>&1 & db_pid=$$!; fi; \
-	rc=0; if [ -n "$$rest" ]; then go test $$rest -race -count=1 -timeout 25m || rc=$$?; fi; \
+	if [ $$db -eq 1 ]; then $(LOW_PRIO) go test ./internal/db -race -count=1 -timeout 25m -skip '$(RACE_SKIP)' > "$$db_log" 2>&1 & db_pid=$$!; fi; \
+	rc=0; if [ -n "$$rest" ]; then $(LOW_PRIO) go test $$rest -race -count=1 -timeout 25m || rc=$$?; fi; \
 	db_rc=0; if [ $$db -eq 1 ]; then wait $$db_pid || db_rc=$$?; fi; \
 	cat "$$db_log"; rm -f "$$db_log"; \
 	[ $$rc -eq 0 ] && [ $$db_rc -eq 0 ]
@@ -157,7 +172,7 @@ test-race:
 # text package (chattext-test), the interface package (interface-test) and the
 # chat package (chat-test), so the gate covers every package.
 test-swift:
-	cd WatchtowerDesktop && caffeinate -i swift test $(if $(FILTER),--filter '$(FILTER)',)
+	cd WatchtowerDesktop && $(LOW_PRIO) caffeinate -i swift test $(DESKTOP_SWIFT_FLAGS) $(if $(FILTER),--filter '$(FILTER)',)
 	$(if $(FILTER),,caffeinate -i $(MAKE) kit-test)
 	$(if $(FILTER),,caffeinate -i $(MAKE) chattext-test)
 	$(if $(FILTER),,caffeinate -i $(MAKE) interface-test)
@@ -168,18 +183,18 @@ test-swift:
 # works too). Without FILTER the whole Kit suite runs — it is small and links
 # no ML stack.
 kit-test:
-	cd WatchtowerKit && swift test $(if $(FILTER),--filter '$(FILTER)',)
+	cd WatchtowerKit && $(LOW_PRIO) swift test $(if $(FILTER),--filter '$(FILTER)',)
 
 # Inner-loop tests for WatchtowerChatText (the chat text helpers shared by the
 # Mac and the phone, no GRDB, no ML stack): make chattext-test FILTER=SomeTestClass.
 chattext-test:
-	cd WatchtowerChatText && swift test $(if $(FILTER),--filter '$(FILTER)',)
+	cd WatchtowerChatText && $(LOW_PRIO) swift test $(if $(FILTER),--filter '$(FILTER)',)
 
 # Inner-loop tests for WatchtowerInterface (the tower interface's Swift side,
 # Foundation only): make interface-test FILTER=SomeTestClass. Its generated
 # GoldenRoundTripTests read internal/tower/api/testdata.
 interface-test:
-	cd WatchtowerInterface && swift test $(if $(FILTER),--filter '$(FILTER)',)
+	cd WatchtowerInterface && $(LOW_PRIO) swift test $(if $(FILTER),--filter '$(FILTER)',)
 
 # Writes the tower interface's generated files (WatchtowerInterface/.../Generated,
 # internal/tower/interface_version.go) from the commands internal/tower/commands
@@ -194,7 +209,7 @@ gen-interface-check:
 # and stores; ChatUI: the chat views and models; both shared by the Mac and the
 # phone, no ML stack): make chat-test FILTER=SomeTestClass.
 chat-test:
-	cd WatchtowerChat && swift test $(if $(FILTER),--filter '$(FILTER)',)
+	cd WatchtowerChat && $(LOW_PRIO) swift test $(if $(FILTER),--filter '$(FILTER)',)
 
 # The Kit E2E vectors the Go hub's golden tests read: padding, envelope, kdf,
 # hpke-envelope and asset .json in WatchtowerKit/Tests/Fixtures/e2e
@@ -241,7 +256,7 @@ mobile-gen:
 	cd WatchtowerMobile && xcodegen generate
 
 mobile-build: mobile-dd-check
-	xcodebuild build -project $(MOBILE_PROJ) -scheme WatchtowerMobile \
+	$(LOW_PRIO) xcodebuild build -project $(MOBILE_PROJ) -scheme WatchtowerMobile \
 		-destination '$(MOBILE_DEST)' CODE_SIGNING_ALLOWED=NO $(MOBILE_XCB)
 
 # The test host shares one on-disk replica with the simulator's installed app
@@ -255,7 +270,7 @@ MOBILE_TEST_LIMIT := 120
 mobile-test: mobile-dd-check
 	xcrun simctl boot "$(SIM)" 2>/dev/null || true
 	xcrun simctl uninstall "$(SIM)" $(MOBILE_BUNDLE_ID) 2>/dev/null || true
-	xcodebuild test -project $(MOBILE_PROJ) -scheme WatchtowerMobile \
+	$(LOW_PRIO) xcodebuild test -project $(MOBILE_PROJ) -scheme WatchtowerMobile \
 		-destination '$(MOBILE_DEST)' CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- \
 		CODE_SIGN_ENTITLEMENTS="$(CURDIR)/WatchtowerMobile/StoreKitTesting.entitlements" \
 		-test-timeouts-enabled YES -default-test-execution-time-allowance $(MOBILE_TEST_LIMIT) \
@@ -294,7 +309,7 @@ mobile-shots: mobile-dd-check
 	xcrun simctl boot "$(SIM)" 2>/dev/null || true
 	xcrun simctl uninstall "$(SIM)" $(MOBILE_BUNDLE_ID) 2>/dev/null || true
 	mkdir -p "$(SHOTS_DIR)"
-	TEST_RUNNER_WATCHTOWER_SHOTS_ONLY="$(SHOTS_ONLY)" TEST_RUNNER_WATCHTOWER_SHOTS_DIR="$(abspath $(SHOTS_DIR))" xcodebuild test -project $(MOBILE_PROJ) \
+	TEST_RUNNER_WATCHTOWER_SHOTS_ONLY="$(SHOTS_ONLY)" TEST_RUNNER_WATCHTOWER_SHOTS_DIR="$(abspath $(SHOTS_DIR))" $(LOW_PRIO) xcodebuild test -project $(MOBILE_PROJ) \
 		-scheme WatchtowerMobile -destination '$(MOBILE_DEST)' CODE_SIGNING_ALLOWED=NO $(MOBILE_XCB) \
 		-only-testing:WatchtowerMobileTests/ScreenshotTourTests$(if $(filter relay-phase5,$(SHOTS_ONLY)),/testTheRelayPhase5Shots,$(if $(filter chat,$(SHOTS_ONLY)),/testTheChatShots,$(if $(filter inbox,$(SHOTS_ONLY)),/testTheInboxShots,$(if $(filter inbox-approval,$(SHOTS_ONLY)),/testTheInboxApprovalMockShots,$(if $(filter spec-review,$(SHOTS_ONLY)),/testTheSpecReviewShots,$(if $(filter workchat-agents,$(SHOTS_ONLY)),/testTheWorkchatAgentsShots,$(if $(filter watchman,$(SHOTS_ONLY)),/testTheWatchmanShots,$(if $(filter watchman-mode,$(SHOTS_ONLY)),/testTheWatchmanModeShots,$(if $(filter review-questions,$(SHOTS_ONLY)),/testTheReviewQuestionsShots,$(if $(filter usage,$(SHOTS_ONLY)),/testTheUsageShots,$(if $(filter session-close,$(SHOTS_ONLY)),/testTheSessionCloseShots,$(if $(filter aoh-phase1,$(SHOTS_ONLY)),/testTheAOHPhase1MockShots,$(if $(filter notifications,$(SHOTS_ONLY)),/testTheNotificationsShots,$(if $(filter start-form,$(SHOTS_ONLY)),/testTheStartFormShots,$(if $(SHOTS_ONLY),/testTheRelayPhase4Shots)))))))))))))))
 
@@ -306,12 +321,12 @@ mobile-shots: mobile-dd-check
 DESKTOP_SHOTS ?= build/desktop-shots
 desktop-shots:
 	mkdir -p "$(DESKTOP_SHOTS)"
-	cd WatchtowerDesktop && DESKTOP_SHOTS_DIR="$(abspath $(DESKTOP_SHOTS))" caffeinate -i swift test --filter DesignShotsTests
+	cd WatchtowerDesktop && DESKTOP_SHOTS_DIR="$(abspath $(DESKTOP_SHOTS))" $(LOW_PRIO) caffeinate -i swift test $(DESKTOP_SWIFT_FLAGS) --filter DesignShotsTests
 
 # The design gallery (#760): a separate window over the Desktop design kit,
 # one page per token, component and pattern. Never part of the app bundle.
 design-gallery:
-	cd WatchtowerDesktop && swift run DesignGallery
+	cd WatchtowerDesktop && swift run $(DESKTOP_SWIFT_FLAGS) DesignGallery
 
 # TestFlight archive: a Release archive for generic iOS plus an .ipa export
 # through the committed ExportOptions.plist. Needs the gitignored
@@ -493,7 +508,7 @@ mobile-testflight-upload: asc-key-check
 # A new suite that spawns a child process belongs in this list.
 STRICT_POOL_SUITES = ProcessPipes|CLIRunner|JiraBoardsCLITests|DaemonManager|UpdateService|FoundationChatSessionProcessTests|CodeCLIProcessTests|CodeIndexCenterTests|CodeNavRealCLITests|OpenQuicklyCenterTests|CodeUsagesCenterTests|CodeNavQuitTests
 test-swift-strict-pool:
-	cd WatchtowerDesktop && LIBDISPATCH_COOPERATIVE_POOL_STRICT=1 swift test --skip-build --filter '$(STRICT_POOL_SUITES)'
+	cd WatchtowerDesktop && LIBDISPATCH_COOPERATIVE_POOL_STRICT=1 $(LOW_PRIO) swift test $(DESKTOP_SWIFT_FLAGS) --skip-build --filter '$(STRICT_POOL_SUITES)'
 
 # Shell-level tests for build-app.sh and the app-swap/app-install scripts. They
 # extract marked blocks or run the scripts in a temp tree against stubbed
@@ -541,7 +556,7 @@ relay-interop:
 # stream, starts a stub claude session and types one line into it. Live mode
 # on Linux, the test workspace mode on darwin. CI runs it on amd64 and arm64.
 hub-smoke:
-	go test -tags smoke ./cmd -run TestHeadlessSmoke -timeout 5m
+	$(LOW_PRIO) go test -tags smoke ./cmd -run TestHeadlessSmoke -timeout 5m
 
 # The relay client Phase 5 staging run's headless hub (ask #1077): the binary
 # with a 10-minute relay epoch (or WATCHTOWER_RELAYSTAGING_EPOCH) and 30-minute
@@ -614,7 +629,7 @@ install:
 
 clean:
 	rm -f $(BINARY_NAME)
-	rm -rf build/ build.next/ build.old/
+	rm -rf build/ build.next/ build.old/ .build/go-lint/
 
 # Dead Swift code detection. Periphery scans the WatchtowerDesktop SPM target
 # and reports unused declarations. The check target gates new dead code:
@@ -623,10 +638,10 @@ clean:
 # `make periphery-baseline`.
 PERIPHERY ?= $(shell command -v periphery 2>/dev/null || echo /usr/local/bin/periphery)
 periphery:
-	cd WatchtowerDesktop && swift build && $(PERIPHERY) scan --skip-build
+	cd WatchtowerDesktop && swift build $(DESKTOP_SWIFT_FLAGS) && $(PERIPHERY) scan --skip-build
 
 periphery-check:
-	@cd WatchtowerDesktop && swift build >/dev/null 2>&1 && \
+	@cd WatchtowerDesktop && swift build $(DESKTOP_SWIFT_FLAGS) >/dev/null 2>&1 && \
 	current=$$($(PERIPHERY) scan --skip-build 2>/dev/null | grep -cE "warning:" || echo 0); \
 	baseline=$$(cat .periphery-baseline-count.txt 2>/dev/null || echo 0); \
 	if [ "$$current" -gt "$$baseline" ]; then \
@@ -637,7 +652,7 @@ periphery-check:
 	fi
 
 periphery-baseline:
-	@cd WatchtowerDesktop && swift build >/dev/null 2>&1 && \
+	@cd WatchtowerDesktop && swift build $(DESKTOP_SWIFT_FLAGS) >/dev/null 2>&1 && \
 	count=$$($(PERIPHERY) scan --skip-build 2>/dev/null | grep -cE "warning:" || echo 0); \
 	echo "$$count" > .periphery-baseline-count.txt; \
 	echo "Periphery baseline saved: $$count warnings"

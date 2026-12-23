@@ -20,7 +20,7 @@ Run this skill after writing or modifying code and before it merges anywhere —
 Run, in order, and keep only exit codes + `tail` of failures in context (full logs stay on disk — do not `cat` whole outputs into the conversation):
 
 1. **Format & vet (Go).** `gofmt -l $(git diff --name-only main... -- '*.go')` must print nothing; `go vet ./...` must pass.
-2. **Lint & build.** `make lint` (`golangci-lint run ./...`) and `make build` (`go build`) — both clean. If the change touches `WatchtowerDesktop/`, also `make lint-swift` and `cd WatchtowerDesktop && swift build`.
+2. **Lint & build.** `make lint` (`golangci-lint run ./...`) and `make build` (`go build`) — both clean. If the change touches `WatchtowerDesktop/`, also `make lint-swift` and `cd WatchtowerDesktop && swift build -Xswiftc -enable-incremental-file-hashing`.
 3. **Anti-pattern guardrail over the diff.** grep the changed files for the patterns that recurred on past reviews:
    - a weakened/renamed/split `docs/inventory/` guard test (`Test<Module>NN_` convention) — these are load-bearing; a change here is **stop-and-ask-the-owner**, not a review nit;
    - `db.Open(":memory:")` (or `sql.Open` on `:memory:`) without a `SetMaxOpenConns(1)` nearby — the transaction-opens-a-fresh-empty-DB gotcha;
@@ -88,7 +88,7 @@ A single review pass is not a guarantee. After applying accepted fixes, reviewer
 ```
 round = 1
 loop:
-    run Step 1 (CI gate; -race test run every round, swift test only if Desktop changed)
+    run Step 1 (CI gate; -race test run in every round that changed Go code or its build inputs (go.mod, go.sum, C sources), swift test only if Desktop changed)
     run Step 2 (reviewers) — same lens as the first pass for the BASE_BRANCH
     run Step 3 (dedup + triage)
     if accepted findings == 0:
