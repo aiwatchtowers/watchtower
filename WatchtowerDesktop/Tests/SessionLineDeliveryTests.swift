@@ -439,9 +439,10 @@ final class SessionLineDeliveryTests: XCTestCase {
     }
 
     /// Codex r1 #1 (PROJ-12): the session starts a new run while the
-    /// line's conversation is read, and the new run has a paste in its
-    /// pause. The line was meant for the old run: it goes nowhere, never
-    /// queued under the new run's stamp.
+    /// line's conversation is read, and the new run gets a paste. The line
+    /// was meant for the old run: it goes nowhere, never queued under the
+    /// new run's stamp. The paste queues behind the read (#3436: the line
+    /// takes its place before the read) and goes once the line is dropped.
     func testANewRunDuringTheConversationReadDropsTheLine() async throws {
         let (s, vm, channel) = try await nativeSession()
         var release: CheckedContinuation<Void, Never>?
@@ -457,7 +458,8 @@ final class SessionLineDeliveryTests: XCTestCase {
             self.processes[0].onExit?(0)
             self.center.start(s, fresh: false)
             chat = Task { await vm.lineDelivery.deliverLine("first", key: .workchat(UUID()), sessionID: s.id) { _ in } }
-            await self.waitUntil { inPause }
+            let chatFirst = await chat?.value
+            XCTAssertEqual(chatFirst, .queued, "the paste waits for the line reading its conversation")
             return Self.conversationID
         }
         var events: [SessionLineDelivery.HeldEvent] = []
@@ -465,14 +467,75 @@ final class SessionLineDeliveryTests: XCTestCase {
         let answer = await vm.lineDelivery.deliverLine(Self.answerLine, key: .ask(7), sessionID: s.id) { events.append($0) }
 
         XCTAssertEqual(answer, .noSession)
-        XCTAssertTrue(vm.lineDelivery.heldKeys(sessionID: s.id).isEmpty, "not queued under the new run")
+        XCTAssertFalse(vm.lineDelivery.heldKeys(sessionID: s.id).contains(.ask(7)), "not queued under the new run")
+        await waitUntil { inPause } // the queued paste goes now
         release?.resume()
-        _ = await chat?.value
         for _ in 0..<100 { await Task.yield() }
         XCTAssertTrue(channel.started.isEmpty, "the old run's answer never reaches the new conversation")
         while channel.inFlight > 0 { channel.confirm() } // ends a wrong send, so a failing run does not hang
         await vm.lineDelivery.settled()
         XCTAssertTrue(events.isEmpty)
+    }
+
+    /// #3436 final review: a native-kind line takes its place before its
+    /// conversation is read, so a native line and a paste that come during
+    /// the read queue behind it, and the two native lines go in order.
+    func testLinesDuringTheConversationReadQueueBehindIt() async throws {
+        let (s, vm, channel) = try await nativeSession()
+        var release: CheckedContinuation<Void, Never>?
+        var reading = false
+        vm.lineDelivery.conversation = { _ in
+            guard !reading else { return Self.conversationID }
+            reading = true
+            await withCheckedContinuation { release = $0 }
+            return Self.conversationID
+        }
+        let first = Task { await vm.lineDelivery.deliverLine(Self.answerLine, key: .ask(7), sessionID: s.id) { _ in } }
+        await waitUntil { release != nil }
+        var reviewEvents: [SessionLineDelivery.HeldEvent] = []
+        var chatEvents: [SessionLineDelivery.HeldEvent] = []
+
+        // In a task: a review line that went first would wait for its own confirmation.
+        var review: SessionLineDelivery.Delivery?
+        let reviewTry = Task {
+            review = await vm.lineDelivery.deliverLine(Self.reviewLine, key: .review(3), sessionID: s.id) {
+                reviewEvents.append($0)
+            }
+        }
+        await waitUntil { review != nil || channel.inFlight > 0 }
+        guard review != nil else {
+            XCTFail("the review line went before the answer whose conversation was being read: \(channel.started)")
+            while channel.inFlight > 0 { channel.confirm() }
+            release?.resume()
+            await reviewTry.value
+            await waitUntil { channel.inFlight > 0 }
+            while channel.inFlight > 0 { channel.confirm() }
+            _ = await first.value
+            await vm.lineDelivery.settled()
+            return
+        }
+        let chat = await vm.lineDelivery.deliverLine("first", key: .workchat(UUID()), sessionID: s.id) {
+            chatEvents.append($0)
+        }
+
+        XCTAssertEqual(review, .queued, "the later native line waits for the one reading its conversation")
+        XCTAssertEqual(chat, .queued, "a paste waits too: the line being read may still go as a paste")
+        XCTAssertTrue(typed.isEmpty)
+        XCTAssertTrue(channel.started.isEmpty)
+        release?.resume()
+        await waitUntil { channel.inFlight == 1 }
+        XCTAssertEqual(channel.started, [Self.answerLine])
+        await vm.lineDelivery.settled()
+        XCTAssertEqual(chatEvents, [.tried(.submitted)], "the paste goes beside the native send (P9)")
+        XCTAssertTrue(reviewEvents.isEmpty, "the review line still waits for the answer's confirmation")
+        channel.confirm()
+        let answered = await first.value
+        XCTAssertEqual(answered, .submitted)
+        await waitUntil { channel.started.count == 2 }
+        XCTAssertEqual(channel.started, [Self.answerLine, Self.reviewLine])
+        channel.confirm()
+        await vm.lineDelivery.settled()
+        XCTAssertEqual(reviewEvents, [.tried(.submitted)])
     }
 
     /// Codex r1 #4: a native-kind line with no conversation (a paste) waits
