@@ -47,7 +47,7 @@ func fillRow(t *testing.T, raw *sql.DB, table string, n int, vals map[string]any
 	}
 	require.NotEmpty(t, cols, table)
 	require.Equal(t, len(vals), used, "%s: a named column is missing", table)
-	_, err := raw.Exec(`INSERT INTO `+table+` (`+strings.Join(cols, ", ")+`) VALUES (`+strings.Join(marks, ", ")+`)`, args...)
+	_, err := raw.Exec(`INSERT INTO `+table+` (`+strings.Join(cols, ", ")+`) VALUES (`+strings.Join(marks, ", ")+`)`, args...) //nolint:gosec // table and columns come from the test and the schema
 	require.NoError(t, err, table)
 }
 

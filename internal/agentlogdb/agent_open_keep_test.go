@@ -74,7 +74,7 @@ func fillEvery(t *testing.T, d *sql.DB, table string, vals map[string]any) {
 		}
 		cols, marks, args = append(cols, `"`+name+`"`), append(marks, "?"), append(args, v)
 	}
-	_, err := d.Exec(`INSERT INTO `+table+` (`+strings.Join(cols, ", ")+`) VALUES (`+strings.Join(marks, ", ")+`)`, args...)
+	_, err := d.Exec(`INSERT INTO `+table+` (`+strings.Join(cols, ", ")+`) VALUES (`+strings.Join(marks, ", ")+`)`, args...) //nolint:gosec // table and columns come from the test and the schema
 	require.NoError(t, err, table)
 }
 

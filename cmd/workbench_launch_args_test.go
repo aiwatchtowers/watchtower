@@ -155,9 +155,11 @@ func TestLaunchArgs_codex(t *testing.T) {
 	out, code := runLaunchArgs(t, "--agent", "codex", "--workbench", "7", "--json")
 	require.Equal(t, 0, code, out)
 	la := decodeLaunchArgs(t, out)
-	assert.Equal(t, found, la.Binary)
+	// Codex starts through this binary's relay, which runs the found CLI.
+	require.Greater(t, len(la.Args), 4)
+	assert.NotEqual(t, found, la.Binary)
+	assert.Equal(t, []string{"workbench", "codex-run", "--", found}, la.Args[:4])
 	assert.Equal(t, filepath.Dir(found), la.PathPrepend)
-	assert.NotEmpty(t, la.Args)
 
 	setupLaunchArgs(t, "", func() (string, error) { return "codex", nil })
 	out, code = runLaunchArgs(t, "--agent", "codex", "--workbench", "7", "--json")
