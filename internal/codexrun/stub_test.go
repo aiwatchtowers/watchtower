@@ -434,40 +434,6 @@ func (p *peer) expect(want string) {
 	}
 }
 
-// trySend is send to a peer that may have ended already.
-func (p *peer) trySend(do, arg string) {
-	b, _ := json.Marshal(command{Do: do, Arg: []byte(arg)})
-	_, _ = fmt.Fprintln(p.c, string(b))
-}
-
-// await waits for want from p alone, whatever became of codex-run: it
-// fails once p has ended without saying it.
-func (p *peer) await(want string) {
-	p.t.Helper()
-	for {
-		e, ok := p.next()
-		if !ok {
-			p.t.Fatalf("%s ended without %q", p.Role, want)
-		}
-		if e == want {
-			return
-		}
-	}
-}
-
-// rest is everything p says until it ends.
-func (p *peer) rest() []string {
-	p.t.Helper()
-	var said []string
-	for {
-		e, ok := p.next()
-		if !ok {
-			return said
-		}
-		said = append(said, e)
-	}
-}
-
 // nextSignal is the next signal p got.
 func (p *peer) nextSignal() string {
 	p.t.Helper()

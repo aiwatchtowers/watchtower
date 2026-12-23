@@ -123,7 +123,7 @@ func runCodexGuard(args []string) error {
 	// Only codex-run's pipe: the end of anything else would signal the pid.
 	// Checked before an *os.File owns fd 3, which may be another's then.
 	var st syscall.Stat_t
-	if err := syscall.Fstat(3, &st); len(args) != 0 || codexRunGuardPid <= 0 || err != nil || uint32(st.Mode)&syscall.S_IFMT != syscall.S_IFIFO {
+	if err := syscall.Fstat(3, &st); len(args) != 0 || codexRunGuardPid <= 0 || err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFIFO {
 		return usageError("usage: watchtower workbench codex-run %s <app-server pid>, with codex-run's pipe on fd 3", codexrun.GuardArg)
 	}
 	if code := codexrun.Guard(codexRunGuardPid, os.NewFile(3, "codex-run"), codexrun.GuardOptions{}); code != 0 {
