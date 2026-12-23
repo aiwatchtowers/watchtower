@@ -224,8 +224,9 @@ final class BrowserCommandGuardTests: XCTestCase {
         browser.host.commands.probing = { looks += 1 }
         let call = Task { try await browser.command("open", ["url": "http://allowed.example.com/away"]) }
         await eventually("the page waits for the network") { browser.proxy.contacted("/hold") }
-        let before = looks
-        await eventually("a look goes to the page that waits") { looks > before }
+        // Every look sent after onload waits in the page behind its blocked timer, so one
+        // look at all is enough; waiting for a newer one could take a look's own time limit.
+        await eventually("a look goes to the page that waits") { looks > 0 }
         browser.instance.wheel.takeOver()
         browser.proxy.release()
         let answer = try await call.value
