@@ -82,15 +82,21 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
 
     private(set) var loads = Loads()
 
+    /// The time of `mayLeave` and `isStarting` (a seam for tests).
+    var now: () -> ContinuousClock.Instant = { .now }
+
     /// Whether the page may be about to leave. Nothing follows one the page gave up.
-    var mayLeave: Bool { loads.unclear.map { $0.since.duration(to: .now) < .seconds(1) } ?? false }
+    var mayLeave: Bool { loads.unclear.map { $0.since.duration(to: now()) < .seconds(1) } ?? false }
 
     /// Whether a page let through is about to start. One that WebKit drops unsaid is
     /// given up after a while.
-    var isStarting: Bool { loads.starting.map { $0.since.duration(to: .now) < .seconds(1) } ?? false }
+    var isStarting: Bool { loads.starting.map { $0.since.duration(to: now()) < .seconds(1) } ?? false }
 
     /// What WebKit says of `url`: the page let through has started, come or failed. Not
     /// what it says of another, an earlier one say.
+    /// Known limits, which the 1 s bound of `isStarting` covers: a start is matched by the
+    /// view's address (WebKit gives no navigation for a page's own before it starts), and
+    /// a failure or commit of an earlier try at the same address ends the mark as well.
     private func isDone(_ url: URL?) {
         guard let url, loads.starting?.url == url else { return }
         loads.starting = nil
@@ -475,9 +481,9 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         case .load:
             loads.leaving += 1
             // A redirect is of a page that has started already.
-            if !isRedirect { loads.starting = (url, .now) }
+            if !isRedirect { loads.starting = (url, now()) }
         case .move: break
-        case .unclear: loads.unclear = (url, .now)
+        case .unclear: loads.unclear = (url, now())
         }
     }
 
