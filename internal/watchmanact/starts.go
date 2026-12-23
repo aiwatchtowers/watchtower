@@ -91,9 +91,15 @@ var beforeCapPark = func() {}
 // the start is asked again after StartRetryAfter, no attempt spent.
 var errPlaceDeferred = errors.New("the start's place could not be made")
 
-// errStartUnwanted marks a start its StartReq.Wanted refused: nothing was
-// claimed, and the requesting item is already settled.
+// errStartUnwanted marks a start its StartReq.Wanted refused: no start is
+// under way, and the requesting item is already settled.
 var errStartUnwanted = errors.New("the start is no longer wanted")
+
+// unwanted reports whether r's Wanted refuses the start now. Every place that
+// settles the requesting item asks it first: a request taken away meanwhile
+// was settled by Wanted, and a park or a card would tell the owner of a start
+// nobody asks for.
+func (r StartReq) unwanted() bool { return r.Wanted != nil && !r.Wanted() }
 
 // placeCardPrefix leads placeCard's text.
 const placeCardPrefix = "Watchman could not make a place for "
@@ -270,6 +276,9 @@ func (t *Twin) canStartUnder(ctx context.Context, r StartReq, root int64) (ok, c
 // under another armed target, or the count there is below the cap now
 // (errStartStale: the item stays open and the next pass decides again).
 func (t *Twin) parkCap(ctx context.Context, r StartReq, now time.Time) (carded bool, err error) {
+	if r.unwanted() {
+		return false, errStartUnwanted
+	}
 	res, err := t.d.DB.ParkWatchmanCap(ctx, db.WatchmanStartCard{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, RootID: r.root, ItemID: r.ItemID,
 		ParkReason: "the target keeps restarting — last cause: " + r.CapCause}, MaxStartsPerDay, now.Add(-startWindow), now)
 	switch {
@@ -343,7 +352,7 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 	if ok, _, err := t.canStartUnder(ctx, r, root); err != nil || !ok {
 		return false, 0, err // errStartStale included: the caller tries again next pass
 	}
-	if r.Wanted != nil && !r.Wanted() {
+	if r.unwanted() {
 		return false, 0, errStartUnwanted
 	}
 	now := t.d.Clock()
@@ -390,11 +399,8 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 		}
 		return false, 0, t.startFailed(ctx, r, id, err)
 	}
-	if err := t.d.DB.MarkWatchmanStartOK(id, sid); err != nil {
+	if err := t.d.DB.MarkWatchmanStartMade(ctx, id, sid, r.Agent); err != nil {
 		return true, sid, fmt.Errorf("watchman start on target %d made, marking it: %w", r.TargetID, err)
-	}
-	if err := t.d.DB.CloseWatchmanRefusalCards(r.TargetID, r.Cause, r.ItemID, r.Agent); err != nil {
-		log.Printf("watchman start on target %d: %v", r.TargetID, err) // the next start of the request closes them
 	}
 	return true, sid, nil
 }
@@ -424,18 +430,53 @@ func unguardedRefusal(err error) *workbenchfolders.Refusal {
 	return nil
 }
 
+// defaultAgentHint follows a refusal's sentence on a card whose request runs
+// the default agent and is asked again every pass. A request that names its
+// agent, or that the refusal ends (a parked item), is not started by a switch
+// of the default, so its text has no such hint.
+const defaultAgentHint = " Or set another default agent, and Watchman starts it."
+
+// refusalCardText is the card's text for a refused start of the agent
+// requested ("" = the default one).
+func refusalCardText(refusal *workbenchfolders.Refusal, requested string) string {
+	hint := ""
+	if requested == "" {
+		hint = defaultAgentHint
+	}
+	return startFailedPrefix + watchman.Clip(logredact.Full(refusal), errorTextLimit) + hint
+}
+
 // settleRefused settles a start of an unguarded agent (db.ParkWatchmanRefusal):
 // the claim, if one was made, deleted, and with it the requesting item parked
-// (r.FailPark) or one card for the owner. It runs to its end when the daemon
-// stops, so no claim is left to read as a failed start.
+// (r.FailPark) or one card for the owner. A stopping daemon still finishes it,
+// and a claim it could not settle is deleted on its own. What remains is a
+// claim left behind when the daemon dies between the claim and here, or when
+// both deletes fail: it reads as a failed start, so the request waits
+// StartRetryAfter once and one slot of the day's cap is spent. A stall
+// restart left that way parks with unconfirmedStart (reconcileRestart), as
+// for any start the daemon died in: nothing records that it was refused.
 func (t *Twin) settleRefused(ctx context.Context, r StartReq, claim int64, refusal *workbenchfolders.Refusal) (carded bool, err error) {
-	text := watchman.Clip(logredact.Full(refusal), errorTextLimit)
-	p := db.WatchmanRefusal{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, ItemID: r.ItemID, Cause: r.Cause,
-		Requested: r.Agent, Agent: refusal.Agent, ClaimID: claim, Reason: startFailedPrefix + text}
-	if r.FailPark != "" && r.ItemID != 0 {
-		p.ParkItem, p.Reason = true, notStartedReason(r.FailPark, text)
+	ctx = context.WithoutCancel(ctx)
+	if r.unwanted() {
+		return false, errors.Join(errStartUnwanted, t.dropClaim(ctx, claim))
 	}
-	return t.d.DB.ParkWatchmanRefusal(context.WithoutCancel(ctx), p, t.d.Clock())
+	p := db.WatchmanRefusal{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, ItemID: r.ItemID, Cause: r.Cause,
+		Requested: r.Agent, Agent: refusal.Agent, ClaimID: claim, Reason: refusalCardText(refusal, r.Agent)}
+	if r.FailPark != "" && r.ItemID != 0 {
+		p.ParkItem, p.Reason = true, notStartedReason(r.FailPark, watchman.Clip(logredact.Full(refusal), errorTextLimit))
+	}
+	if carded, err = t.d.DB.ParkWatchmanRefusal(ctx, p, t.d.Clock()); err != nil {
+		return false, errors.Join(err, t.dropClaim(ctx, claim))
+	}
+	return carded, nil
+}
+
+// dropClaim deletes a refused start's claim (0 = none was made).
+func (t *Twin) dropClaim(ctx context.Context, claim int64) error {
+	if claim == 0 {
+		return nil
+	}
+	return t.d.DB.DropWatchmanStart(ctx, claim)
 }
 
 // notStartedReason is the park reason of an item whose session did not start.
@@ -453,6 +494,9 @@ const unconfirmedStart = "a session may have started; Watchman could not confirm
 // Idempotent: the card has one row per start, a done item is left alone. A
 // target taken back since the caller's arming read gets nothing written.
 func (t *Twin) giveUp(ctx context.Context, r StartReq, lastID int64, text string, now time.Time) (carded bool, err error) {
+	if r.unwanted() {
+		return false, errStartUnwanted
+	}
 	if r.FailPark != "" && r.ItemID != 0 {
 		reason := notStartedReason(r.FailPark, text)
 		if text == unconfirmedStart {

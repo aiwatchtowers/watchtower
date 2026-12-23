@@ -209,6 +209,7 @@ func TestWatchmanStartRefusesAnUnguardedAgent(t *testing.T) {
 		// The check before a claim answers as the start does.
 		assert.Equal(t, err, newPort(d, nil).CheckWatchmanStart(context.Background(), agent))
 		assert.Contains(t, err.Error(), "Watchman can't start sessions of OpenCode: nothing checks OpenCode's tool calls")
+		assert.NotContains(t, err.Error(), "another agent", "setting one does not help a request that names its agent")
 	}
 	var n int
 	require.NoError(t, w.db.QueryRow(`SELECT count(*) FROM terminal_sessions`).Scan(&n))

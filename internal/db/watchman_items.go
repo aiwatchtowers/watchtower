@@ -914,14 +914,7 @@ func watchmanStartArmedOn(arming string) string {
 // own target does not count (WatchmanItemArmed's lease fallback).
 func (db *DB) WatchmanStartArmed(sessionID, targetID int64) (bool, error) {
 	var n int
-	err := db.QueryRow(`WITH RECURSIVE up(id) AS (
-			SELECT ? WHERE ? > 0
-			UNION
-			SELECT t.parent_id FROM targets t JOIN up ON t.id = up.id WHERE t.parent_id IS NOT NULL
-		)
-		SELECT COUNT(*) FROM watchman_arming
-		WHERE (scope = 'session' AND ref_id = ?) OR (scope = 'target' AND ref_id IN (SELECT id FROM up))`,
-		targetID, targetID, sessionID).Scan(&n)
+	err := db.QueryRow(watchmanStartArmedSQL, targetID, sessionID).Scan(&n)
 	if err != nil {
 		return false, fmt.Errorf("checking watchman start arming of session %d / target %d: %w", sessionID, targetID, err)
 	}

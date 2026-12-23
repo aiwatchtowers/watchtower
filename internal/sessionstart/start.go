@@ -768,7 +768,7 @@ func checkGuarded(ctx context.Context, agent agentkind.Kind) error {
 		name = string(agent)
 	}
 	return &workbenchfolders.Refusal{Code: CodeAgentUnguarded, Agent: string(agent), Detail: fmt.Sprintf(
-		"Watchman can't start sessions of %s: nothing checks %s's tool calls against Watchman's limits. Start it yourself, or set another agent.",
+		"Watchman can't start sessions of %s: nothing checks %s's tool calls against Watchman's limits. Start it yourself.",
 		name, name)}
 }
 

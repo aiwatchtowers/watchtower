@@ -13,6 +13,7 @@ import (
 	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
 	"watchtower/internal/watchman"
+	"watchtower/internal/workbenchfolders"
 	"watchtower/internal/workbenchgit"
 )
 
@@ -522,8 +523,10 @@ func (j *job) answerText(ctx context.Context, p asks.Payload, text string, o db.
 // is armed directly or that destination target is covered by an armed
 // target (else the start is dropped as taken back). The start is claimed first (pendingStart → startingMark, counted),
 // so two passes never start it twice; success clears it, a failure makes it
-// owed again, and the MaxAttempts-th failure ends it with the error. One
-// start per item at a time in this process.
+// owed again, and the MaxAttempts-th failure ends it with the error. While
+// nothing guards the default agent the start stays owed: no try is spent, one
+// card tells the owner, and the first pass after he sets another agent starts
+// it. One start per item at a time in this process.
 func (t *Twin) startNext(ctx context.Context, it db.WatchmanItem, ask *db.OwnerAsk) {
 	t.mu.Lock()
 	if t.starting[it.ID] {
@@ -543,8 +546,14 @@ func (t *Twin) startNext(ctx context.Context, it db.WatchmanItem, ask *db.OwnerA
 		return // still owed
 	}
 	if !armed {
-		t.setStartError(it.ID, pendingStart, startTakenBack)
+		t.endStart(ctx, it, pendingStart, startTakenBack)
 		return
+	}
+	if t.d.CheckAgent != nil {
+		if refusal := unguardedRefusal(t.d.CheckAgent(ctx, "")); refusal != nil {
+			t.keepOwed(ctx, it, false, refusal)
+			return
+		}
 	}
 	// An armed target's open tasks are checked against main by the
 	// relevance pass (only enqueued, before the claim: nothing runs between
@@ -560,22 +569,51 @@ func (t *Twin) startNext(ctx context.Context, it db.WatchmanItem, ask *db.OwnerA
 		// The claim re-checks the arming: a Take back since the check above
 		// ends the owed start (a start that moved the error leaves it).
 		if armed, err := t.d.DB.WatchmanStartArmed(it.SessionID, it.TargetID); err == nil && !armed {
-			t.setStartError(it.ID, pendingStart, startTakenBack)
+			t.endStart(ctx, it, pendingStart, startTakenBack)
 		}
 		return
 	}
 	brief := handoverBriefHead + db.WatchmanAskText(ask.Title, ask.Summary)
 	// Unattended, as every start Watchman makes (startForTarget).
 	_, err = t.d.StartSession(workbenchgit.WithUnattendedCheckout(ctx), it.WorkbenchID, it.TargetID, brief)
+	refusal := unguardedRefusal(err) // the agent changed since the check above
 	switch {
 	case err == nil:
-		t.setStartError(it.ID, startingMark, "")
-	case tries >= MaxAttempts || unguardedRefusal(err) != nil:
+		t.endStart(ctx, it, startingMark, "")
+	case refusal != nil:
+		t.keepOwed(ctx, it, true, refusal)
+	case tries >= MaxAttempts:
 		log.Printf("watchman twin: item %d: the next session did not start, giving up", it.ID)
-		t.setStartError(it.ID, startingMark, watchman.Clip(startFailedPrefix+logredact.Full(err), errorTextLimit))
+		t.endStart(ctx, it, startingMark, watchman.Clip(startFailedPrefix+logredact.Full(err), errorTextLimit))
 	default:
 		log.Printf("watchman twin: item %d: the next session did not start, retried next pass", it.ID)
 		t.setStartError(it.ID, startingMark, pendingStart)
+	}
+}
+
+// keepOwed leaves a handover's start owed while nothing guards the default
+// agent, with one card for the owner; claimed puts the claimed step back, its
+// try unspent, also when the card cannot be written. A step not put back (the
+// daemon died here, or the database refused both writes) becomes
+// mayHaveStarted on the next pass, as any start the daemon died in.
+func (t *Twin) keepOwed(ctx context.Context, it db.WatchmanItem, claimed bool, refusal *workbenchfolders.Refusal) {
+	ctx = context.WithoutCancel(ctx)
+	_, err := t.d.DB.ParkWatchmanRefusal(ctx, db.WatchmanRefusal{WorkbenchID: it.WorkbenchID, TargetID: it.TargetID, ItemID: it.ID,
+		SessionID: it.SessionID, Cause: db.WatchmanRefusedHandover, Agent: refusal.Agent, ReturnStep: claimed,
+		Reason: refusalCardText(refusal, "")}, t.d.Clock())
+	if err != nil && claimed {
+		err = errors.Join(err, t.d.DB.ReturnWatchmanHandoverStart(ctx, it.ID))
+	}
+	if err != nil {
+		log.Printf("watchman twin: item %d: %v", it.ID, err)
+	}
+}
+
+// endStart ends a handover's owed start with errText ("" = started), its
+// refusal cards with it: they speak of a start nobody owes any more.
+func (t *Twin) endStart(ctx context.Context, it db.WatchmanItem, was, errText string) {
+	if err := t.d.DB.EndWatchmanHandoverStart(context.WithoutCancel(ctx), it.ID, it.TargetID, was, errText); err != nil {
+		log.Printf("watchman twin: %v", err)
 	}
 }
 
@@ -603,7 +641,7 @@ func (t *Twin) retryStarts(ctx context.Context) {
 		running := t.starting[it.ID]
 		t.mu.Unlock()
 		if !running {
-			t.setStartError(it.ID, startingMark, mayHaveStarted)
+			t.endStart(ctx, it, startingMark, mayHaveStarted)
 		}
 	}
 	owed, err := t.d.DB.DoneWatchmanItemsWithError("handover", pendingStart)
