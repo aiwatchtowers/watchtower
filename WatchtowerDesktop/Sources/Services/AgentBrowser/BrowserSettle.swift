@@ -274,8 +274,11 @@ struct BrowserSettle {
             if run.instance.webView.isLoading { continue }
             // A sign-in page is not the agent's to look at.
             if !run.isOnGrantedPage { break }
-            let hasMoved = hasMoved
+            let hasMoved = hasMoved, begun = run.boundary.loads.begun
             guard let seen = try await Self.activity(run, start: false, limit: ContinuousClock.now.duration(to: end)) else { continue }
+            // The page's timers that were due ran before the answer, and WebKit asked about
+            // where they lead before it came: such a page is not at rest.
+            if run.boundary.loads.begun != begun || run.instance.webView.isLoading { continue }
             (last, isSeen) = (seen, true)
             let isLateOver = seen.isActHeard ? seen.isLateOver : start.duration(to: .now) >= Self.lateAddress
             let mayStillMove = mayMove && !hasMoved && !isLateOver
