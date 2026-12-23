@@ -152,8 +152,10 @@ func TestPressID_ConcurrentDeliveriesApplyOnce(t *testing.T) {
 					t.Fatalf("answer %+v", r)
 				}
 			}
-			if tc.once && (oks != 1 || unknowns != 1) {
-				t.Fatalf("answers %+v, want one ok and one unknown", resps)
+			// The loser answers unknown if the winner is still acting at its
+			// begin, or the winner's stored result if it has finished.
+			if tc.once && (oks < 1 || oks+unknowns != 2) {
+				t.Fatalf("answers %+v, want one ok and the other ok or unknown", resps)
 			}
 			if tc.once && (f.ledger("r1") == nil) == (f.ledger("r2") == nil) {
 				t.Fatalf("ledger r1=%+v r2=%+v, want the loser to have left no row", f.ledger("r1"), f.ledger("r2"))
