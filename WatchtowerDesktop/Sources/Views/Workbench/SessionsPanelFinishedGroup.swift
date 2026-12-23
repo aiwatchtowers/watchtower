@@ -120,11 +120,11 @@ struct SessionsPanelSessionRow: View {
 /// show on hover; their space is always laid out, so the row never changes
 /// height. A row a running process keeps marked shows **Stop and Clean Up…**
 /// in place of Clean Up Again (spec 2026-12-22-stop-and-clean-up-design);
-/// it stays, turned off, while that cleanup runs. While Clean Up Again runs the line reads "Cleaning up…" and they
-/// are off. In a narrow panel the line keeps to one line and the actions
-/// move into a ⋯ menu. A click opens the session's report (with its
-/// Cleanup section), never the session. No ⌘1…⌘9 number: it is not in the
-/// panel's order.
+/// it stays, turned off, while that cleanup runs. While Clean Up Again runs
+/// the line reads "Cleaning up…" and they are off. In a narrow panel the
+/// line keeps to one line and the actions move into a ⋯ menu. A click opens
+/// the session's report (with its Cleanup section), never the session. No
+/// ⌘1…⌘9 number: it is not in the panel's order.
 struct NotFullyCleanedSessionRow: View {
     @Bindable var vm: WorkbenchesViewModel
     let projectID: Int64

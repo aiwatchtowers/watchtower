@@ -16,8 +16,9 @@ package enum CleanupItemGroup: Equatable, Sendable {
 /// The warning line of a row that was not fully cleaned.
 package struct NotFullyCleanedMark: Equatable, Sendable {
     package let text: String
-    /// A process keeps something that should have gone: the row offers to
-    /// stop it (spec 2026-12-22-stop-and-clean-up).
+    /// A process keeps something that should have gone, or did not stop when
+    /// the owner stopped it: the row offers to stop it (spec
+    /// 2026-12-22-stop-and-clean-up).
     package let heldByProcess: Bool
 
     package init(text: String, heldByProcess: Bool = false) {
@@ -84,7 +85,8 @@ package enum SessionAutoCleanupOutcome: Equatable, Sendable {
     /// The outcome of one session's background apply. `result` is the
     /// apply's JSON (nil when none was printed); `runError` says why the run
     /// failed as a whole (a non-zero exit, `timeoutRunError`), nil when it
-    /// did not.
+    /// did not. A process the owner stopped and that still runs keeps the
+    /// row, also when all that stays is kept on purpose.
     package static func evaluate(
         result: SessionCleanupPlan?,
         title: String,
@@ -93,6 +95,9 @@ package enum SessionAutoCleanupOutcome: Equatable, Sendable {
         if let result {
             let couldNot = result.items.filter { group($0) == .couldNot }
             if !couldNot.isEmpty { return .notFullyCleaned(itemsMark(couldNot, stopped: result.stopped)) }
+            if let running = stillRunningText(result.stopped) {
+                return .notFullyCleaned(NotFullyCleanedMark(text: "Not fully cleaned: \(running)", heldByProcess: true))
+            }
         }
         if let runError { return .notFullyCleaned(runMark(runError)) }
         guard let result else { return .notFullyCleaned(runMark("it printed no result")) }
@@ -106,13 +111,8 @@ package enum SessionAutoCleanupOutcome: Equatable, Sendable {
         let counts = SessionCleanupPresentation.countText(items)
             ?? (items.count == 1 ? "1 item" : "\(items.count) items")
         let held = items.contains { $0.reason == .known(.processRunning) || $0.reason == .known(.processUnknown) }
-        let running = stopped.filter(\.isStillRunning)
-        if held, let first = running.first {
-            let more = running.count > 1 ? " and \(running.count - 1) more" : ""
-            return NotFullyCleanedMark(
-                text: "Not fully cleaned: \(counts) — \(first.name) (pid \(first.pid))\(more) did not stop.",
-                heldByProcess: true
-            )
+        if held, let running = stillRunningText(stopped) {
+            return NotFullyCleanedMark(text: "Not fully cleaned: \(counts) — \(running)", heldByProcess: true)
         }
         var seen: Set<String> = []
         let reasons = items.compactMap { item -> String? in
@@ -122,6 +122,14 @@ package enum SessionAutoCleanupOutcome: Equatable, Sendable {
         return NotFullyCleanedMark(
             text: "Not fully cleaned: \(counts) — \(reasons.joined(separator: ", ")).", heldByProcess: held
         )
+    }
+
+    /// "zsh (pid 5410) and 2 more did not stop."; nil when none still runs.
+    private static func stillRunningText(_ stopped: [StoppedProcess]) -> String? {
+        let running = stopped.filter(\.isStillRunning)
+        guard let first = running.first else { return nil }
+        let more = running.count > 1 ? " and \(running.count - 1) more" : ""
+        return "\(first.name) (pid \(first.pid))\(more) did not stop."
     }
 
     /// The mark of a row whose cleanup ended clean but whose DELETE then

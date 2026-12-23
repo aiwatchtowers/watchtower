@@ -14,9 +14,8 @@ struct StopAndCleanUpSheet: View {
 
     private typealias Copy = SessionStopPresentation
 
-    /// More rows than this scroll in a list of `scrollHeight`.
-    static let visibleRows = 6
-    static let scrollHeight: CGFloat = 372
+    /// The list is as high as its rows, up to this; then it scrolls.
+    static let maxListHeight: CGFloat = 372
 
     private var count: Int { confirmation.stopKeys.count }
 
@@ -27,12 +26,10 @@ struct StopAndCleanUpSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
             Text(Copy.message(count: count))
                 .fixedSize(horizontal: false, vertical: true)
-            if confirmation.processes.count > Self.visibleRows {
-                ScrollView { rows }
-                    .frame(height: Self.scrollHeight)
-            } else {
-                rows
-            }
+            ScrollView { rows }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: Self.maxListHeight)
+                .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: Spacing.regular) {
                 Spacer()
                 Button("Cancel", role: .cancel) { vm.cancelStop() }

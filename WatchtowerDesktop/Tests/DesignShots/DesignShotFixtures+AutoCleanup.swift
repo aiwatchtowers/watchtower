@@ -175,6 +175,13 @@ enum AutoCleanupShotFixtures {
             },
             DesignShot(name: "auto-cleanup-15-stop-sheet-nothing", size: NSSize(width: 440, height: 250)) {
                 stopSheet("Tidy the changelog", changelogHolders)
+            },
+            // Few rows, each of many lines: the list scrolls all the same.
+            DesignShot(name: "auto-cleanup-16-stop-sheet-tall-rows", size: NSSize(width: 440, height: 560)) {
+                stopSheet("Move the billing service to the new queue", tallHolders)
+            },
+            DesignShot(name: "auto-cleanup-17-stop-sheet-one-row", size: NSSize(width: 440, height: 250)) {
+                stopSheet("Fix the payments webhook", Array(paymentsHolders.prefix(1)))
             }
         ]
     }
@@ -276,6 +283,17 @@ enum AutoCleanupShotFixtures {
             holder(6371, "watchtower", at: "search-d", refusal: .watchtower),
             holder(6409, "make", at: "search-f", refusal: .otherUser)
         ]
+    }
+
+    private static var tallHolders: [SessionHolder] {
+        (0..<6).map { index in
+            holder(
+                7100 + index * 20, "claude", at: "billing-queue-\(index)/services/billing/internal/consumer",
+                sessionID: Int64(40 + index), session: "Billing queue: lane \(index) with a long session title",
+                finishedDays: 3, stays: .known(.unpushedCommits),
+                programs: ["node", "watchtower", "python3", "make", "typescript-language-server", "postgres", "redis-server"]
+            )
+        }
     }
 
     private static var changelogHolders: [SessionHolder] {

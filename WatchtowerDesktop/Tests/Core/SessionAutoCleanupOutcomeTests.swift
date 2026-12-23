@@ -376,6 +376,38 @@ final class SessionAutoCleanupOutcomeTests: XCTestCase {
         )
     }
 
+    /// A worktree kept on purpose (or none at all) does not hide a program
+    /// the owner stopped and that still runs; the row offers to stop it.
+    func testSurvivorKeepsTheRowWhateverWasKept() {
+        for reason in ["uncommitted_changes", "unpushed_commits", "not_this_session"] {
+            for outcome in ["survived", "failed"] {
+                let mark = markOf(Outcome.evaluate(result: busyResult([stopped(outcome)], reason: reason), title: "T", runError: nil))
+                XCTAssertEqual(mark?.text, "Not fully cleaned: zsh (pid 5410) did not stop.", "\(reason), \(outcome)")
+                XCTAssertEqual(mark?.heldByProcess, true, "\(reason), \(outcome)")
+            }
+        }
+        var gone = result([worktree("a", done: true)])
+        gone.stopped = [stopped("survived"), stopped("exited", pid: 5411), stopped("failed", pid: 5412, name: "node")]
+        XCTAssertEqual(
+            markText(Outcome.evaluate(result: gone, title: "T", runError: nil)),
+            "Not fully cleaned: zsh (pid 5410) and 1 more did not stop."
+        )
+    }
+
+    /// It comes before the run's own error, like an item that could not go.
+    func testSurvivorIsNamedOverARunError() {
+        let plan = busyResult([stopped("survived")], reason: "uncommitted_changes")
+        XCTAssertEqual(
+            markText(Outcome.evaluate(result: plan, title: "T", runError: "watchtower exited with code 1")),
+            "Not fully cleaned: zsh (pid 5410) did not stop."
+        )
+    }
+
+    func testRefusedOrExitedDoesNotKeepACleanRow() {
+        let plan = busyResult([stopped("refused"), stopped("exited", pid: 5411)], reason: "uncommitted_changes")
+        XCTAssertNil(markOf(Outcome.evaluate(result: plan, title: "T", runError: nil)))
+    }
+
     func testListingFailedMark() {
         XCTAssertEqual(Outcome.listingFailedMark.text, "Not fully cleaned: could not list the processes")
         XCTAssertFalse(Outcome.listingFailedMark.heldByProcess)

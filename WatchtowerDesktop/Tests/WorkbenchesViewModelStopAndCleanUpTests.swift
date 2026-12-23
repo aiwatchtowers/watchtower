@@ -202,6 +202,35 @@ final class WorkbenchesViewModelStopAndCleanUpTests: XCTestCase {
         XCTAssertFalse(kept, "cleaned up and gone")
     }
 
+    /// The worktree is kept for its changes, but the program did not stop:
+    /// the row stays, and the owner can stop it again.
+    func testSurvivorInAWorktreeKeptOnPurposeCanBeStoppedAgain() async throws {
+        let survived = Data("""
+        {"session_id":9,"workbench_id":2,"mode":"apply","items":[
+          {"key":"worktree:/tmp/example/.claude/worktrees/x","kind":"worktree","name":"x","branch":"feat/x",
+           "action":"keep","reason":"uncommitted_changes"}
+        ],"stopped":[{"key":"\(Self.claudeKey)","pid":5321,"name":"claude","outcome":"survived"}]}
+        """.utf8)
+        let (vm, streamer) = makeVM(then: [.success(survived), .success(CleanupFixture.applied)])
+        let row = try await markedRow(vm)
+
+        let opened = await pressed(vm, row.id, streamer, Self.holders)
+        vm.confirmStop(try XCTUnwrap(opened))
+        await vm.autoCleanupIdle()
+        XCTAssertEqual(vm.notFullyCleaned[row.id], NotFullyCleanedMark(
+            text: "Not fully cleaned: claude (pid 5321) did not stop.", heldByProcess: true
+        ))
+        // No row, no second listing: the press below would wait for it.
+        guard try await exists(row.id) else { return XCTFail("the row is gone") }
+
+        let again = await pressed(vm, row.id, streamer, Self.holders, nth: 2)
+        vm.confirmStop(try XCTUnwrap(again))
+        await vm.autoCleanupIdle()
+        XCTAssertEqual(stopFlags(streamer.applies.runs.last), Self.allKeys.map { "--stop-process=\($0)" })
+        let left = try await exists(row.id)
+        XCTAssertFalse(left, "cleaned up and gone")
+    }
+
     func testListingFailureMarksTheRow() async throws {
         let (vm, streamer) = makeVM()
         let row = try await markedRow(vm)
