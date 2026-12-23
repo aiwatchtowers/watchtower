@@ -164,6 +164,10 @@ func sessionDirs(ctx context.Context, d *db.DB, workspace string, only []int64, 
 // lock; tests use it to put one there.
 var beforeSweepLock = func() {}
 
+// beforeSweepRemove runs with the lock held, before the delete; tests use it
+// to put another folder in the locked one's place.
+var beforeSweepRemove = func() {}
+
 // openRowDir opens the row folder name in root's own open folder, never
 // through a link and never by path: whatever takes the place of the row
 // folder, or of the session folders themselves, is not reached. os.Root alone
@@ -202,6 +206,14 @@ func removeSessionDir(root *os.Root, row int64) (bool, error) {
 		return false, nil // a launch holds it
 	}
 	defer unlock()
+	beforeSweepRemove()
+	// The delete goes by name: only while it still names the locked folder. A
+	// swap between this check and the delete is accepted.
+	if named, serr := root.Lstat(name); serr != nil {
+		return false, nil //nolint:nilerr // gone or unreadable: a later sweep looks again
+	} else if locked, serr := dir.Stat(); serr != nil || !os.SameFile(locked, named) {
+		return false, nil //nolint:nilerr // another folder took the name
+	}
 	if err := root.RemoveAll(name); err != nil {
 		return false, fmt.Errorf("removing the folder of session %d: %w", row, err)
 	}

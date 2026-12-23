@@ -149,6 +149,33 @@ func TestSweepSessionDirs_SwappedAtOpen(t *testing.T) {
 	})
 }
 
+// Another folder takes the name after the lock was taken on the old one: it
+// stays, whoever made it. So does a name that is gone.
+func TestSweepSessionDirs_SwappedUnderTheLock(t *testing.T) {
+	for name, replaced := range map[string]bool{"replaced": true, "gone": false} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			sessions := filepath.Join(filepath.Dir(w.dbPath), "sessions")
+			dir := filepath.Join(sessions, "9001")
+			require.NoError(t, os.MkdirAll(dir, 0o700))
+			defer func(f func()) { beforeSweepRemove = f }(beforeSweepRemove)
+			beforeSweepRemove = func() {
+				require.NoError(t, os.Rename(dir, filepath.Join(sessions, "moved")))
+				if replaced {
+					require.NoError(t, os.Mkdir(dir, 0o700))
+				}
+			}
+			n, err := SweepSessionDirs(context.Background(), w.db, filepath.Dir(sessions), noRuns)
+			require.NoError(t, err)
+			assert.Zero(t, n)
+			if replaced {
+				assert.DirExists(t, dir)
+			}
+			assert.DirExists(t, filepath.Join(sessions, "moved"))
+		})
+	}
+}
+
 // A database that cannot be read, a missing folder and a sessions entry that
 // is a link remove nothing.
 func TestSweepSessionDirs_RemovesNothingWhenUnsure(t *testing.T) {
