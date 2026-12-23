@@ -55,7 +55,7 @@ final class QuickCaptureViewModelTests: XCTestCase {
         vm.opened()
         vm.editorIsTarget()
         XCTAssertEqual(starts, 0)
-        vm.closed()
+        vm.closed(vm.opening)
         preference = 1
         vm.opened()
         vm.editorIsTarget()
@@ -105,7 +105,7 @@ final class QuickCaptureViewModelTests: XCTestCase {
         preference = 1
         let vm = makeModel()
         vm.opened()
-        vm.closed()
+        vm.closed(vm.opening)
         vm.editorIsTarget()
         XCTAssertEqual(starts, 0)
     }
@@ -121,7 +121,7 @@ final class QuickCaptureViewModelTests: XCTestCase {
         tower.next(.ideasCreate, .ok(#"{"id":3}"#))
         await save(vm, tower)
         XCTAssertEqual(vm.savedIdeaID, 3)
-        vm.closed()
+        vm.closed(vm.opening)
         XCTAssertNil(vm.savedIdeaID)
         XCTAssertEqual(vm.state, .editing)
         XCTAssertEqual(vm.text, "")
@@ -129,7 +129,7 @@ final class QuickCaptureViewModelTests: XCTestCase {
         vm.opened()
         XCTAssertNil(vm.startSaving())
         XCTAssertNotNil(vm.error)
-        vm.closed()
+        vm.closed(vm.opening)
         XCTAssertNil(vm.error)
     }
 
@@ -316,7 +316,7 @@ final class QuickCaptureViewModelTests: XCTestCase {
         XCTAssertTrue(editor.isEditable)
     }
 
-    /// The scene keeps its state between openings: after a save the next
+    /// The scene may keep its content between openings: after a save the next
     /// opening is an empty editor with the focus and its own start.
     func testAWindowReopenedAfterASaveStartsAnew() async throws {
         preference = 1
@@ -460,6 +460,43 @@ final class QuickCaptureViewModelTests: XCTestCase {
         XCTAssertTrue(reopened.isEditable)
     }
 
+    /// Nothing says that the scene keeps its content: the text outlives it.
+    func testAFailedSaveOfAClosedWindowIsInNewContent() async throws {
+        preference = 1
+        let closed = makeWindow()
+        await settleTurns(closed)
+        try editor(in: closed).insertText("Buy milk", replacementRange: Self.noRange)
+        try pressSave(in: closed)
+        _ = closeWindow(closed)
+        await settleTurns(closed)
+        let window = host(models[0], controllers[0])
+        becomeKey(window)
+        await settleTurns(window)
+        XCTAssertEqual(try editor(in: window).string, "Buy milk")
+        XCTAssertEqual(models[0].error, "Failed to save idea: \(TowerText.daemonDown)")
+        XCTAssertNotNil(controllers[0].target)
+        XCTAssertEqual(starts, 0)
+    }
+
+    /// SwiftUI does not promise that old content disappears before new content appears.
+    func testOldContentThatDisappearsLateLeavesTheNewOpeningAlone() async throws {
+        preference = 1
+        let old = makeWindow()
+        await settleTurns(old)
+        let window = host(models[0], controllers[0])
+        await settleTurns(window)
+        let editor = try editor(in: window)
+        editor.insertText("Buy milk", replacementRange: Self.noRange)
+        await settleTurns(window)
+        _ = closeWindow(old)
+        await settleTurns(old)
+        becomeKey(window)
+        await settleTurns(window)
+        XCTAssertEqual(editor.string, "Buy milk")
+        XCTAssertEqual(models[0].text, "Buy milk")
+        XCTAssertEqual(starts, 1, "its start is still due")
+    }
+
     /// Learn's step: the window loses the keyboard while the only phrase is still composed.
     func testAPhraseStillComposedWhenTheWindowLosesTheKeyboardCountsAsUsed() async throws {
         preference = 1
@@ -521,8 +558,13 @@ final class QuickCaptureViewModelTests: XCTestCase {
         }
         controller.start()
         controllers.append(controller)
-        let model = QuickCaptureViewModel(preference: dictation.preference, startDictation: controller.startInTarget)
+        let model = QuickCaptureViewModel(mic: controller)
         models.append(model)
+        return host(model, controller, tower: tower)
+    }
+
+    /// New content in a new window, as the scene may build it at any opening.
+    private func host(_ model: QuickCaptureViewModel, _ controller: DictationMicController, tower: FakeScreenTower? = nil) -> NSWindow {
         let window = KeyableWindow.make()
         windows.append(window)
         window.contentView = NSHostingView(rootView: QuickCaptureContent(
@@ -553,7 +595,7 @@ final class QuickCaptureViewModelTests: XCTestCase {
         NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
     }
 
-    /// Closes the window as the scene does: its content, with its state, is kept for the next opening.
+    /// Closes the window. Its content may be put back, as a scene that keeps it would do.
     private func closeWindow(_ window: NSWindow) -> NSView? {
         let content = window.contentView
         window.close()

@@ -8,8 +8,9 @@ enum QuickCaptureShotFixtures {
     static var shots: [DesignShot] {
         [DesignShot(name: "quick-capture", size: NSSize(width: 360, height: 0)) {
             let dictation = MacDictation(isAvailable: { false }, send: { false }, preference: { nil }, openSettings: {})
+            let mic = DictationMicController(dictation: dictation)
             return AnyView(QuickCaptureContent(
-                mic: DictationMicController(dictation: dictation), tower: { nil }, close: {}, openIdea: { _ in }
+                viewModel: QuickCaptureViewModel(mic: mic), mic: mic, tower: { nil }, close: {}, openIdea: { _ in }
             ).background(Surface.window))
         }]
     }

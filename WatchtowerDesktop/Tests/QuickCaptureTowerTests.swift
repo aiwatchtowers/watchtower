@@ -142,7 +142,7 @@ final class QuickCaptureTowerTests: XCTestCase {
 
         let first = Task { await save(vm, tower) }
         await untilObserved { vm.state == .saving }
-        vm.closed()
+        vm.closed(vm.opening)
         vm.opened()
         vm.text = "second thought"
         open.yield()
@@ -159,7 +159,7 @@ final class QuickCaptureTowerTests: XCTestCase {
         let tower = FakeScreenTower()
 
         let draft = try XCTUnwrap(vm.startSaving())
-        vm.closed()
+        vm.closed(vm.opening)
         await vm.send(draft, through: tower)
 
         XCTAssertEqual(sent(tower), [["idea", "ship the weekly digest", "ship the weekly digest"]])
@@ -178,7 +178,7 @@ final class QuickCaptureTowerTests: XCTestCase {
         tower.next(.ideasCreate, .ok(#"{"id":4}"#))
 
         let draft = try XCTUnwrap(vm.startSaving())
-        vm.closed()
+        vm.closed(vm.opening)
         await vm.send(draft, through: tower)
         XCTAssertEqual(vm.text, "", "the window is closed")
         XCTAssertNil(vm.error)
@@ -194,7 +194,7 @@ final class QuickCaptureTowerTests: XCTestCase {
         let ids = tower.calls(.ideasCreate).map { $0.params["request_id"] as? String }
         XCTAssertEqual(ids.count, 2)
         XCTAssertEqual(Set(ids.compactMap(\.self)).count, 1, "a first send that landed is not saved twice")
-        vm.closed()
+        vm.closed(vm.opening)
         vm.opened()
         XCTAssertEqual(vm.text, "", "shown once")
         XCTAssertNil(vm.error)
@@ -203,7 +203,7 @@ final class QuickCaptureTowerTests: XCTestCase {
     func testAFailureAfterReopeningKeepsBothTexts() async throws {
         let vm = makeModel(text: "first thought")
         let draft = try XCTUnwrap(vm.startSaving())
-        vm.closed()
+        vm.closed(vm.opening)
         vm.opened()
         vm.text = "second thought"
 
@@ -217,7 +217,7 @@ final class QuickCaptureTowerTests: XCTestCase {
     func testAFailureAfterReopeningFillsAnEmptyEditor() async throws {
         let vm = makeModel(text: "first thought")
         let draft = try XCTUnwrap(vm.startSaving())
-        vm.closed()
+        vm.closed(vm.opening)
         vm.opened()
 
         await vm.send(draft, through: nil)
@@ -228,10 +228,11 @@ final class QuickCaptureTowerTests: XCTestCase {
 
     /// The next opening is saving its own text: the failed one waits for it.
     func testAFailureDuringTheNextSaveWaitsForItsEnd() async throws {
+        let daemonDown = "Failed to save idea: \(TowerText.daemonDown)"
         for secondFails in [false, true] {
             let vm = makeModel(text: "first thought")
             let first = try XCTUnwrap(vm.startSaving())
-            vm.closed()
+            vm.closed(vm.opening)
             vm.opened()
             vm.text = "second thought"
             let second = try XCTUnwrap(vm.startSaving())
@@ -240,19 +241,45 @@ final class QuickCaptureTowerTests: XCTestCase {
             XCTAssertEqual(vm.state, .saving)
             XCTAssertEqual(vm.text, "second thought")
             let tower = FakeScreenTower()
-            tower.next(.ideasCreate, secondFails ? .failed(TowerText.daemonDown) : .ok(#"{"id":4}"#))
+            let sentence = "Couldn't save the idea: the database is busy."
+            tower.next(.ideasCreate, secondFails ? .refused(sentence) : .ok(#"{"id":4}"#))
             await vm.send(second, through: tower)
 
             if secondFails {
                 XCTAssertEqual(vm.text, "first thought\n\nsecond thought")
+                XCTAssertEqual(vm.error, "\(daemonDown)\nFailed to save idea: \(sentence)")
             } else {
                 XCTAssertEqual(vm.savedIdeaID, 4)
-                vm.closed()
+                vm.closed(vm.opening)
                 vm.opened()
                 XCTAssertEqual(vm.text, "first thought")
+                XCTAssertEqual(vm.error, daemonDown)
             }
-            XCTAssertNotNil(vm.error)
         }
+    }
+
+    /// Two saves that failed for one reason show it once.
+    func testTheSameErrorShowsOnce() async throws {
+        let vm = makeModel(text: "first thought")
+        let first = try XCTUnwrap(vm.startSaving())
+        vm.closed(vm.opening)
+        vm.opened()
+        vm.text = "second thought"
+        let second = try XCTUnwrap(vm.startSaving())
+        await vm.send(first, through: nil)
+        await vm.send(second, through: nil)
+        XCTAssertEqual(vm.error, "Failed to save idea: \(TowerText.daemonDown)")
+    }
+
+    /// "Nothing to save." is not true any more once the failed text is there.
+    func testAFailedSaveReplacesTheEmptySaveError() async throws {
+        let vm = makeModel(text: "first thought")
+        let first = try XCTUnwrap(vm.startSaving())
+        vm.closed(vm.opening)
+        vm.opened()
+        XCTAssertNil(vm.startSaving())
+        await vm.send(first, through: nil)
+        XCTAssertEqual(vm.error, "Failed to save idea: \(TowerText.daemonDown)")
     }
 
     // MARK: - Helpers

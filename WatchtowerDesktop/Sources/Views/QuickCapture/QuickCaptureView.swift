@@ -5,8 +5,10 @@ import WatchtowerCore
 import WatchtowerInterface
 
 /// Screen-local state of the "New Voice Idea" window: a plain text the user
-/// types or speaks to macOS dictation, saved as one idea. It lives and dies
-/// with the window (docs/superpowers/specs/2026-12-22-macos-dictation-design.md, S3).
+/// types or speaks to macOS dictation, saved as one idea. The app owns the one
+/// model, not the window's content: a save may fail after its window closed, and
+/// SwiftUI may build new content for the next opening
+/// (docs/superpowers/specs/2026-12-22-macos-dictation-design.md, S3).
 @MainActor
 @Observable
 final class QuickCaptureViewModel {
@@ -44,21 +46,31 @@ final class QuickCaptureViewModel {
         self.startDictation = startDictation
     }
 
-    func opened() {
+    convenience init(mic: DictationMicController) {
+        self.init(preference: mic.dictation.preference, startDictation: mic.startInTarget)
+    }
+
+    /// Begins an opening; its number is for `closed`.
+    @discardableResult
+    func opened() -> Int {
         reset()
         isOpen = true
         startPending = true
         focusRequest += 1
         showFailedSaves()
+        return opening
     }
 
-    func closed() {
+    /// Ends that opening. Old content may disappear after new content has
+    /// appeared: it must not close the newer opening.
+    func closed(_ opening: Int) {
+        guard opening == self.opening else { return }
         reset()
         isOpen = false
         startPending = false
     }
 
-    /// The window scene is reused, so nothing of the last opening may stay
+    /// The model outlives the window, so nothing of the last opening may stay
     /// but the text of a save that failed after it.
     private func reset() {
         opening += 1
@@ -85,7 +97,7 @@ final class QuickCaptureViewModel {
     func startSaving() -> Draft? {
         guard state == .editing else { return nil }
         guard let title = Self.title(of: text) else {
-            fail("Nothing to save.")
+            fail(Self.nothingToSave)
             return nil
         }
         state = .saving
@@ -122,14 +134,22 @@ final class QuickCaptureViewModel {
 
     /// Puts texts whose save failed after their window closed above what the
     /// editor holds. A closed window, a pending save or a saved idea on screen
-    /// makes them wait: the next opening shows them.
+    /// makes them wait: the next opening shows them. An error of this opening's
+    /// own save stays, below theirs like its text.
     private func showFailedSaves() {
-        guard isOpen, state == .editing, let last = unshown.last else { return }
+        guard isOpen, state == .editing, !unshown.isEmpty else { return }
+        var errors: [String] = []
+        for message in unshown.map(\.error) + [error].compactMap(\.self)
+        where message != Self.nothingToSave && !errors.contains(message) {
+            errors.append(message)
+        }
         let typed = Self.title(of: text) == nil ? [] : [text]
         text = (unshown.map(\.essence) + typed).joined(separator: "\n\n")
         unshown = []
-        fail(last.error)
+        fail(errors.joined(separator: "\n"))
     }
+
+    private static let nothingToSave = "Nothing to save."
 
     /// The user has an error to read, so dictation no longer starts by itself.
     private func fail(_ error: String) {
@@ -156,12 +176,16 @@ struct QuickCaptureView: View {
     /// `openWindow` call site in `WatchtowerApp`.
     static let sceneID = "quick-capture"
 
+    /// The app's one model; see `QuickCaptureViewModel`.
+    let viewModel: QuickCaptureViewModel
+
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         QuickCaptureContent(
+            viewModel: viewModel,
             mic: appState.dictationMic.controller,
             tower: { appState.screenTower },
             close: { dismiss() },
@@ -185,15 +209,16 @@ struct QuickCaptureContent: View {
     private let close: () -> Void
     private let openIdea: (Int) -> Void
 
-    @State private var viewModel: QuickCaptureViewModel
+    @Bindable private var viewModel: QuickCaptureViewModel
+    /// The opening this content began.
+    @State private var opening: Int?
     @State private var anchor = WindowAnchor()
 
     private static let editorHeight: CGFloat = 120
     private static let placeholder = "Say what’s on your mind"
 
-    /// `viewModel` is a test's own, to follow what the window does.
     init(
-        viewModel: QuickCaptureViewModel? = nil,
+        viewModel: QuickCaptureViewModel,
         mic: DictationMicController,
         tower: @escaping () -> (any TowerSending)?,
         close: @escaping () -> Void,
@@ -203,9 +228,7 @@ struct QuickCaptureContent: View {
         self.tower = tower
         self.close = close
         self.openIdea = openIdea
-        _viewModel = State(initialValue: viewModel ?? QuickCaptureViewModel(
-            preference: mic.dictation.preference, startDictation: mic.startInTarget
-        ))
+        self.viewModel = viewModel
     }
 
     var body: some View {
@@ -227,11 +250,11 @@ struct QuickCaptureContent: View {
         .frame(width: 360)
         .background(WindowAnchorView(anchor: anchor))
         .onExitCommand(perform: escape)
-        .onAppear { viewModel.opened() }
-        .onDisappear { viewModel.closed() }
+        .onAppear { opening = viewModel.opened() }
+        .onDisappear { if let opening { viewModel.closed(opening) } }
         .onChange(of: mic.target.map { ObjectIdentifier($0.view) }) { startIfTarget() }
-        // An opening whose editor already is the target: the scene kept the
-        // view and its focus, so the line above sees no change. No test covers
+        // An opening whose editor already is the target: if the scene keeps
+        // the view and its focus, the line above sees no change. No test covers
         // this line; in a test window a new opening always changes the target.
         .onChange(of: viewModel.focusRequest) { startIfTarget() }
         // Confirmation is a courtesy, not a decision point: the window closes
