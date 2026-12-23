@@ -28,11 +28,21 @@ final class DictationWebView: WKWebView {
     /// The UTF-16 length of the buffer on screen.
     var textLength: () -> Int = { 0 }
 
+    /// Who hears the page's posts: the editor that shows it now. The handler
+    /// itself lives as long as the page, so no editor's end can take it from the next one.
+    var messageTarget: (any WKScriptMessageHandler)? {
+        get { messages.target }
+        set { messages.target = newValue }
+    }
+
+    private let messages = WeakMessageHandler()
+
     /// For the app's editor page, served by `CodeEditorSchemeHandler`.
     static func editorPage() -> DictationWebView {
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(CodeEditorSchemeHandler.shared, forURLScheme: CodeEditorSchemeHandler.scheme)
         let webView = DictationWebView(frame: .zero, configuration: config)
+        config.userContentController.add(webView.messages, name: "wt")
         // No white flash before Monaco paints its (dark) background.
         webView.setValue(false, forKey: "drawsBackground")
         return webView

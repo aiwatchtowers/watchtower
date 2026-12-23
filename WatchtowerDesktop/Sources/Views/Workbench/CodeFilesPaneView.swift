@@ -441,7 +441,6 @@ struct MonacoEditorView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> DictationWebView {
-        webView.configuration.userContentController.add(WeakMessageHandler(context.coordinator), name: "wt")
         context.coordinator.attach(webView)
         files.register(context.coordinator, for: root)
         files.navigation?.registerPage(context.coordinator, for: project.id)
@@ -515,6 +514,7 @@ struct MonacoEditorView: NSViewRepresentable {
 
         func attach(_ webView: DictationWebView) {
             webView.navigationDelegate = self
+            webView.messageTarget = self
             webView.textLength = { [weak self] in
                 guard let self else { return 0 }
                 return self.shown.flatMap { self.files.buffer(id: $0) }?.text.utf16.count ?? 0
@@ -840,15 +840,14 @@ struct MonacoEditorView: NSViewRepresentable {
             files.unregisterBridge(self)
             files.navigation?.unregisterPage(self, for: project.id)
             files.usages?.unregisterPage(self, for: project.id)
+            guard ready else { return }
             let files = files
-            let wasReady = ready
             Task { @MainActor in
                 // `webView` and `files` are held by this task, not by the
                 // coordinator SwiftUI is releasing.
-                if wasReady, let edits = await Self.takePending(from: webView) {
+                if let edits = await Self.takePending(from: webView) {
                     files.apply(edits, now: true)
                 }
-                webView.configuration.userContentController.removeScriptMessageHandler(forName: "wt")
             }
         }
 
@@ -919,11 +918,11 @@ struct MonacoEditorView: NSViewRepresentable {
 }
 
 /// WKUserContentController retains its handlers; this breaks the
-/// controller → coordinator → web view cycle. Shared with RecipeEditorView.
+/// controller → coordinator → web view cycle. Shared with `DictationWebView`.
 final class WeakMessageHandler: NSObject, WKScriptMessageHandler {
     weak var target: WKScriptMessageHandler?
 
-    init(_ target: WKScriptMessageHandler) {
+    init(_ target: WKScriptMessageHandler? = nil) {
         self.target = target
     }
 

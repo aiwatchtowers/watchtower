@@ -137,6 +137,93 @@ final class DictationWebEditorTests: XCTestCase {
         }
     }
 
+    // MARK: - Shown again
+
+    /// The first editor's cleanup runs in a later turn, when the page may
+    /// already have its next one: the page's posts must still arrive.
+    func testAPageShownAgainStillReports() async throws {
+        let files = makeCenter()
+        let codePage = DictationWebView.editorPage()
+        let code = (0..<2).map { _ in
+            MonacoEditorView.Coordinator(files: files, project: project, root: project.mainCodeRoot)
+        }
+        code[0].attach(codePage)
+        code[0].dismantle(codePage)
+        code[1].attach(codePage)
+        await assertAPostArrives(codePage, "code")
+
+        let buffer = RecipeBufferModel(automationID: 1, text: "short", contentHash: "h")
+        let recipePage = DictationWebView.editorPage()
+        let recipe = (0..<2).map { _ in RecipePageView.Coordinator(buffer: buffer, readOnly: false, path: "digest.md") }
+        recipe[0].attach(recipePage)
+        recipe[0].dismantle(recipePage)
+        recipe[1].attach(recipePage)
+        await assertAPostArrives(recipePage, "recipe")
+        withExtendedLifetime((code, recipe)) {}
+    }
+
+    func testTheStripComesAndGoesOverOneWebView() throws {
+        let host = hostToggled()
+        let webView = try XCTUnwrap(webViews(in: host).first)
+        XCTAssertEqual(strips(in: host).count, 1)
+        show(.init(canEdit: false), in: host)
+        XCTAssertEqual(strips(in: host), [])
+        XCTAssertNil(webView.strip)
+        show(.init(), in: host)
+        XCTAssertEqual(strips(in: host).count, 1)
+        XCTAssertTrue(webViews(in: host).first === webView, "a remade page would lose the undo history")
+    }
+
+    func testAnEditorShownAgainHasANewWebView() async throws {
+        let host = hostToggled()
+        let released = XCTestExpectation(description: "the old web view is released")
+        weak var old: DictationWebView?
+        try autoreleasepool {
+            let webView = try XCTUnwrap(webViews(in: host).first)
+            objc_setAssociatedObject(webView, &releaseKey, ReleaseSignal(released), .OBJC_ASSOCIATION_RETAIN)
+            old = webView
+            show(.init(isShown: false), in: host)
+            XCTAssertEqual(webViews(in: host), [])
+            show(.init(), in: host)
+            let new = try XCTUnwrap(webViews(in: host).first)
+            XCTAssertFalse(new === webView)
+            XCTAssertTrue(new.strip === strips(in: host).first)
+        }
+        let result = await XCTWaiter().fulfillment(of: [released], timeout: 10)
+        XCTAssertEqual(result, .completed)
+        XCTAssertNil(old)
+    }
+
+    /// Posts from the web view's own (empty) document, through WebKit.
+    private func assertAPostArrives(_ page: DictationWebView, _ name: String) async {
+        let arrived = XCTNSNotificationExpectation(name: DictationWebView.focusChanged, object: page)
+        do {
+            // A round trip to the page: the first editor's cleanup has run by then.
+            _ = try await page.evaluateJavaScript("0")
+            _ = try await page.evaluateJavaScript(
+                "window.webkit.messageHandlers.wt.postMessage({ type: 'editable', on: true }); 0"
+            )
+        } catch {
+            return XCTFail("\(name): the page has no message handler: \(error)")
+        }
+        let result = await XCTWaiter().fulfillment(of: [arrived], timeout: 10)
+        XCTAssertEqual(result, .completed, name)
+        XCTAssertTrue(page.hasEditableFocus, name)
+    }
+
+    private func hostToggled() -> NSHostingView<ToggledEditor> {
+        let host = NSHostingView(rootView: ToggledEditor())
+        host.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        emptyWindow().contentView = host
+        host.layoutSubtreeIfNeeded()
+        return host
+    }
+
+    private func show(_ editor: ToggledEditor, in host: NSHostingView<ToggledEditor>) {
+        host.rootView = editor
+        host.layoutSubtreeIfNeeded()
+    }
+
     // MARK: - Learn
 
     func testLearnComparesTheBufferLength() throws {
@@ -316,6 +403,36 @@ final class DictationWebEditorTests: XCTestCase {
         if let match = view as? V { return [match] }
         return view.subviews.flatMap { all(type, in: $0) }
     }
+}
+
+/// A recipe editor its host shows, hides or turns into a mere view.
+private struct ToggledEditor: View {
+    let isShown: Bool
+    let canEdit: Bool
+    @State private var buffer = RecipeBufferModel(automationID: 1, text: "log(1)", contentHash: "h")
+
+    init(isShown: Bool = true, canEdit: Bool = true) {
+        self.isShown = isShown
+        self.canEdit = canEdit
+    }
+
+    var body: some View {
+        VStack {
+            if isShown { RecipeEditorView(buffer: buffer, readOnly: false, slug: "digest", canEdit: canEdit) }
+        }
+        .frame(width: 400, height: 300)
+    }
+}
+
+nonisolated(unsafe) private var releaseKey: UInt8 = 0
+
+/// Hung on an object, it reports the object's end.
+private final class ReleaseSignal {
+    private let released: XCTestExpectation
+
+    init(_ released: XCTestExpectation) { self.released = released }
+
+    deinit { released.fulfill() }
 }
 
 /// What a page posts, without a page.

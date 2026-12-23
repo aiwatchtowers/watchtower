@@ -34,7 +34,7 @@ final class CodeEditorStubPage: NSObject {
         window.contentView = webView
         let ready = expectation("ready")
         webView.load(URLRequest(url: CodeEditorSchemeHandler.pageURL))
-        await XCTWaiter().fulfillment(of: [ready], timeout: 10)
+        await arrival(of: ready, timeout: 10)
         XCTAssertTrue(window.makeFirstResponder(webView))
         try await run(script)
         XCTAssertEqual(errors, [])
@@ -52,7 +52,7 @@ final class CodeEditorStubPage: NSObject {
         let seen = expectation(marker)
         // The trailing value: WebKit cannot return `undefined`.
         _ = try await webView.evaluateJavaScript("\(script); post({ type: '\(marker)' }); 0")
-        await XCTWaiter().fulfillment(of: [seen], timeout: 5)
+        await arrival(of: seen)
     }
 
     /// Another view of the window takes the keyboard; returns once the page has seen it.
@@ -60,7 +60,12 @@ final class CodeEditorStubPage: NSObject {
         try await run("window.addEventListener('blur', function () { post({ type: 'pageBlur' }); })")
         let blurred = expectation("pageBlur")
         window.makeFirstResponder(nil)
-        await XCTWaiter().fulfillment(of: [blurred], timeout: 5)
+        await arrival(of: blurred)
+    }
+
+    private func arrival(of expectation: XCTestExpectation, timeout: TimeInterval = 5) async {
+        let result = await XCTWaiter().fulfillment(of: [expectation], timeout: timeout)
+        XCTAssertEqual(result, .completed, expectation.expectationDescription)
     }
 
     private func expectation(_ type: String) -> XCTestExpectation {

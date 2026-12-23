@@ -36,7 +36,6 @@ struct RecipePageView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> DictationWebView {
-        webView.configuration.userContentController.add(WeakMessageHandler(context.coordinator), name: "wt")
         context.coordinator.attach(webView)
         webView.load(URLRequest(url: CodeEditorSchemeHandler.pageURL))
         return webView
@@ -82,6 +81,7 @@ struct RecipePageView: NSViewRepresentable {
 
         func attach(_ webView: DictationWebView) {
             webView.navigationDelegate = self
+            webView.messageTarget = self
             webView.textLength = { [weak self] in self?.buffer.text.utf16.count ?? 0 }
             webView.bufferID = RecipeEditorPageState.modelID(buffer)
             self.webView = webView
@@ -201,18 +201,17 @@ struct RecipePageView: NSViewRepresentable {
 
         func dismantle(_ webView: DictationWebView) {
             webView.hasEditableFocus = false
+            guard state.ready, !readOnly, retiring == nil else { return }
             let buffer = buffer
-            let takeEdits = state.ready && !readOnly && retiring == nil
             let modelID = RecipeEditorPageState.modelID(buffer)
             Task { @MainActor in
                 // `webView` and `buffer` are held by this task, not by the
                 // coordinator SwiftUI is releasing.
-                if takeEdits, let edits = await MonacoEditorView.Coordinator.takePending(from: webView) {
+                if let edits = await MonacoEditorView.Coordinator.takePending(from: webView) {
                     for edit in edits where edit.id == modelID {
                         buffer.pageSent(text: edit.text, base: edit.base)
                     }
                 }
-                webView.configuration.userContentController.removeScriptMessageHandler(forName: "wt")
             }
         }
 
