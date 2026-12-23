@@ -203,6 +203,35 @@ final class BrowserCommandGuardTests: XCTestCase {
         try await assertNoSecret(answer, browser)
     }
 
+    /// The race of the test before, made to happen each time: the page counts as quiet at
+    /// once, and its redirect is set, already due, while a look whether it is at rest waits
+    /// in the page (behind a timer of the page that waits for the network). The look must
+    /// not answer before the redirect is known.
+    func testOpenWhosePageRedirectsWhileALookWaitsTellsNothingOfIt() async throws {
+        let browser = try await fixture(window: false)
+        serveSecret(browser)
+        browser.proxy.serve("allowed.example.com/hold", .init(body: "", held: true))
+        browser.proxy.serve("allowed.example.com/away", .html("""
+            <script>onload = () => setTimeout(() => {
+              const wait = new XMLHttpRequest();
+              wait.open('GET', '/hold', false);
+              wait.send();
+              setTimeout(() => { location.href = '\(Self.secretPage)' }, 0);
+            }, 0)</script>
+            """))
+        var looks = 0
+        browser.host.commands.quiet = .zero
+        browser.host.commands.probing = { looks += 1 }
+        let call = Task { try await browser.command("open", ["url": "http://allowed.example.com/away"]) }
+        await eventually("the page waits for the network") { browser.proxy.contacted("/hold") }
+        let before = looks
+        await eventually("a look goes to the page that waits") { looks > before }
+        browser.instance.wheel.takeOver()
+        browser.proxy.release()
+        let answer = try await call.value
+        try await assertNoSecret(answer, browser)
+    }
+
     func testDialogOfAForeignFrameIsDropped() async throws {
         let browser = try await fixture(window: false)
         serveSecret(browser)

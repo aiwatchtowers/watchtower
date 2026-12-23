@@ -18,6 +18,10 @@ final class BrowserRun {
     let now: () -> ContinuousClock.Instant
     /// Sleeps until a time of `now`'s (a seam for tests, with `now`).
     let sleep: Sleep
+    /// How long a page is still before it counts as at rest (a seam for tests).
+    let quiet: Duration
+    /// As a look whether the page is at rest goes to it (a seam for tests).
+    let probing: () -> Void
 
     typealias Sleep = @MainActor (ContinuousClock.Instant) async throws -> Void
     static let realSleep: Sleep = { try await Task.sleep(until: $0, clock: .continuous) }
@@ -38,10 +42,13 @@ final class BrowserRun {
         until deadline: ContinuousClock.Instant,
         duringSignin: DuringSignin = .allowed,
         now: @escaping () -> ContinuousClock.Instant = { .now },
-        sleep: @escaping Sleep = BrowserRun.realSleep
+        sleep: @escaping Sleep = BrowserRun.realSleep,
+        quiet: Duration = BrowserSettle.quiet,
+        probing: @escaping () -> Void = {}
     ) {
         self.duringSignin = duringSignin
         (self.now, self.sleep) = (now, sleep)
+        (self.quiet, self.probing) = (quiet, probing)
         foreignLoads = boundary.foreignLoads
         self.instance = instance
         self.boundary = boundary
@@ -203,7 +210,8 @@ struct BrowserSettle {
         do {
             value = try await run.script(
                 "return globalThis.__wt?.ready === true ? __wt.quiet(start, late) : null",
-                ["start": start, "late": lateAddress / .milliseconds(1)], limit: min(limit, .seconds(2))
+                ["start": start, "late": lateAddress / .milliseconds(1)], limit: min(limit, .seconds(2)),
+                sending: start ? {} : run.probing
             )
         } catch let failure as BrowserWire.Failure {
             throw failure
@@ -282,7 +290,7 @@ struct BrowserSettle {
             (last, isSeen) = (seen, true)
             let isLateOver = seen.isActHeard ? seen.isLateOver : start.duration(to: .now) >= Self.lateAddress
             let mayStillMove = mayMove && !hasMoved && !isLateOver
-            if seen.quiet >= Self.quiet, !mayStillMove { break }
+            if seen.quiet >= run.quiet, !mayStillMove { break }
         }
         // A page that never ends loading may have changed all the same.
         if !isSeen, run.isOnGrantedPage, run.left > .zero {
