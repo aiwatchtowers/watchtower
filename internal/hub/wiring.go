@@ -102,6 +102,9 @@ type wiring struct {
 	live *liveness
 	// away nudges the work alerts when the owner leaves the Mac.
 	away *awayWatch
+	// notify is the owner's notification rules for the phone: the work
+	// alerts, the chat_answer pushes and the pusher's away input read it.
+	notify *notifyRule
 	// chat is the daemon's chat engine (Options.ChatEngine; nil = chat off,
 	// runner_down). The hub uses it and never closes it: the daemon stops
 	// it after the hub.
@@ -263,6 +266,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		live = w.live.get
 	}
 	away := o.awayInput()
+	w.notify = newNotifyRule(o.DB)
 	w.away = &awayWatch{away: away, active: h.phoneLinked, nudge: func() { h.publishSoon(slices.KindAskAlert) }}
 	home, _ := os.UserHomeDir()
 	watches := handlers.NewChatWatchRegistry()
@@ -306,6 +310,9 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 
 		PlanUsageEnabled: o.PlanUsageEnabled,
 		UsageSpend:       o.UsageSpend,
+		Notify:           w.notify,
+
+		NotificationSettings: sources.NotificationSettingsFromTower(o.Tower),
 	})
 	if err != nil {
 		w.close()
@@ -330,7 +337,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		if w.tune != nil {
 			w.chatTimer.tune, w.chatTimer.held = set.TuneWatches, w.tune.Held
 		}
-		w.chatPush = newChatPushWatch(o.DB.DB, set.ChatWatches, h.onRelay, clock, h.chatPushEnqueue)
+		w.chatPush = newChatPushWatch(o.DB.DB, set.ChatWatches, w.notify, h.onRelay, clock, h.chatPushEnqueue)
 		h.chatPush.Store(w.chatPush)
 	}
 	deps.RecordingQueued = func(uploadID string) {
@@ -351,7 +358,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 	if o.laneBackstop > 0 {
 		w.lane.backstop = o.laneBackstop
 	}
-	w.lane.held = w.handlers.DeliverHeld
+	w.lane.held = w.handlers.RetryHeld
 	w.lane.nudge = h.publishSoon
 	w.seeded = make(chan struct{})
 	if set.Report != nil {
@@ -678,6 +685,9 @@ func (w *wiring) close() {
 		// Before the processor goes: work still running is handed to the
 		// next hub of this process.
 		w.handlers.StopRunning()
+		// The lane stopped and its context is cancelled: a native answer
+		// line still being retried ends before the port closes.
+		w.handlers.WaitAnswerer()
 		w.handlers.ReleaseAnswerer()
 	}
 	if w.port != nil {

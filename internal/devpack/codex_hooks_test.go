@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/codex"
+	"watchtower/internal/codexrun"
 	"watchtower/internal/config"
 )
 
@@ -75,14 +77,15 @@ func TestCodexHookSet_GoldenOrderAndTimeouts(t *testing.T) {
 	assertCodexLaunchArgsGolden(t)
 }
 
-// assertCodexLaunchArgsGolden pins the full launch argv, one arg per line.
+// assertCodexLaunchArgsGolden pins the full launch argv, one arg per line,
+// with the test's codex path as <codex>.
 func assertCodexLaunchArgsGolden(t *testing.T) {
 	t.Helper()
 	codexBin := filepath.Join(t.TempDir(), "codex")
 	require.NoError(t, os.WriteFile(codexBin, []byte("#!/bin/sh\n"), 0o755))
 	la, err := CodexLaunchArgs(&config.Config{}, goldenWatchtowerBin, 7, func() (string, error) { return codexBin, nil })
 	require.NoError(t, err)
-	got := strings.Join(la.Args, "\n") + "\n"
+	got := strings.Replace(strings.Join(la.Args, "\n")+"\n", codexBin+"\n", "<codex>\n", 1)
 	path := filepath.Join("testdata", "codex_launch_args.golden")
 	if *updateCodexGolden {
 		require.NoError(t, os.WriteFile(path, []byte(got), 0o644))
@@ -235,14 +238,28 @@ func TestCodexLaunchArgs_Resolution(t *testing.T) {
 
 	la, err := CodexLaunchArgs(&config.Config{CodexPath: cfgPath}, "/w", 1, missing)
 	require.NoError(t, err)
-	assert.Equal(t, cfgPath, la.Binary)
-	assert.Equal(t, filepath.Dir(cfgPath), la.PathPrepend)
-	assert.Equal(t, []string{"-c", "check_for_update_on_startup=false"}, la.Args[:2])
+	assert.Equal(t, "/w", la.Binary)
+	assert.Equal(t, filepath.Dir(cfgPath), la.PathPrepend, "codex's folder, where the npm shim finds its node")
+	assert.Equal(t, []string{"workbench", "codex-run", "--", cfgPath, "-c", "check_for_update_on_startup=false"}, la.Args[:6])
 
 	for _, stale := range []string{"", "/nonexistent/codex", "codex", filepath.Dir(foundPath)} {
 		la, err = CodexLaunchArgs(&config.Config{CodexPath: stale}, "/w", 1, found)
 		require.NoError(t, err, stale)
-		assert.Equal(t, foundPath, la.Binary, stale)
+		assert.Equal(t, foundPath, la.Args[3], stale)
+	}
+}
+
+// codex-run runs a line it cannot split as plain Codex, so the launch line
+// and its parser must agree: with a resume and with a first prompt too.
+func TestCodexLaunchArgs_CodexRunSplitsThem(t *testing.T) {
+	la, err := CodexLaunchArgs(nil, "/w", 1, fakeCodex(t))
+	require.NoError(t, err)
+	for _, tail := range [][]string{{}, {"resume", "an-id"}, {"--", "-a prompt"}} {
+		plan, ok := codexrun.ParseArgs(slices.Concat(la.Args[3:], tail))
+		require.True(t, ok, tail)
+		assert.Equal(t, la.Args[3], plan.Codex)
+		assert.Equal(t, la.Args[4:], plan.ServerFlags)
+		assert.Equal(t, tail, plan.Screen)
 	}
 }
 

@@ -154,7 +154,7 @@ jobs:
               - 'docs/guide/reference/keyboard-shortcuts.md'
               - 'docs/mdm/site.json'
               - 'cmd/testdata/**'
-              - 'internal/{agentreport,aiconsent,asks,automations,automations/blocks,automations/builtin,chat,chatengine,chatstore,coach,codewalk,codex,companybundle,config,connectwire,db,dbkey,ideas,inbox,inboxfeed,instructions,jira,orchestrator,planusage,policy,purge,reviewdiff,sessionhost,sessionstart,sessionstate,skills,slackapp,slackconnect,slackmode,specreview,tools,watchman,watchmangoal}/testdata/**'
+              - 'internal/{agentreport,aiconsent,asks,automations,automations/blocks,automations/builtin,chat,chatengine,chatstore,coach,codewalk,codex,companybundle,config,connectwire,db,dbkey,ideas,inbox,inboxfeed,instructions,jira,notify,orchestrator,planusage,policy,purge,reviewdiff,sessionhost,sessionstart,sessionstate,skills,slackapp,slackconnect,slackmode,specreview,tools,watchman,watchmangoal}/testdata/**'
               - 'internal/hub/{identity,secure,slices/sources,transport/cloudkit}/testdata/**'
               - 'internal/{agentbrowser,browserwire}/testdata/**'
               - 'internal/tower/api/testdata/**'
@@ -935,8 +935,8 @@ jobs:
         timeout-minutes: 30
         run: |
           set -o pipefail
-          swift test --skip-build --filter 'OwnerAskKeysTests|SessionsPanelKeyViewTests|SessionsPanelListKeyboardTests|WorkbenchBackSwipeTests|ChatSelectionQuoteTrackerTests|WelcomeTourKeyboardTests|BrowserCommandTests|BrowserCommandFailureTests|BrowserCommandGuardTests|BrowserPanelModelTests|BrowserPlacementTests|BrowserWheelTests|BrowserWheelRaceTests' 2>&1 | tee "$RUNNER_TEMP/ui-tests.log"
-          for class in OwnerAskKeysTests SessionsPanelKeyViewTests SessionsPanelListKeyboardTests WorkbenchBackSwipeTests ChatSelectionQuoteTrackerTests WelcomeTourKeyboardTests BrowserCommandTests BrowserCommandFailureTests BrowserCommandGuardTests BrowserPanelModelTests BrowserPlacementTests BrowserWheelTests BrowserWheelRaceTests; do
+          swift test --skip-build --filter 'OwnerAskKeysTests|SessionsPanelKeyViewTests|SessionsPanelListKeyboardTests|WorkbenchBackSwipeTests|ChatSelectionQuoteTrackerTests|WelcomeTourKeyboardTests|BrowserCommandTests|BrowserCommandFailureTests|BrowserCommandGuardTests|BrowserPanelModelTests|BrowserPlacementTests|BrowserWheelTests|BrowserWheelRaceTests|CommentTextEditorHostedTests|ChatComposerFieldViewTests' 2>&1 | tee "$RUNNER_TEMP/ui-tests.log"
+          for class in OwnerAskKeysTests SessionsPanelKeyViewTests SessionsPanelListKeyboardTests WorkbenchBackSwipeTests ChatSelectionQuoteTrackerTests WelcomeTourKeyboardTests BrowserCommandTests BrowserCommandFailureTests BrowserCommandGuardTests BrowserPanelModelTests BrowserPlacementTests BrowserWheelTests BrowserWheelRaceTests CommentTextEditorHostedTests ChatComposerFieldViewTests; do
             grep -q "Test Suite '$class' passed" "$RUNNER_TEMP/ui-tests.log" ||
               { echo "::error::$class did not run"; exit 1; }
           done

@@ -9,6 +9,9 @@ package struct DatabaseKeyScreenModel: Equatable, Sendable {
         /// Opens the Enter recovery phrase sheet; only for a missing key
         /// with a recovery file that matches the sidecar.
         case enterRecoveryPhrase
+        /// Picks a recovery file and puts it in the workspace, then asks for
+        /// its phrase; for a missing key, whatever file is there now.
+        case chooseRecoveryFile
         /// Sets the database aside (`watchtower db start-fresh`), after the
         /// confirm; only when the key is lost.
         case startFresh
@@ -28,6 +31,7 @@ package struct DatabaseKeyScreenModel: Equatable, Sendable {
         package var title: String {
             switch self {
             case .enterRecoveryPhrase: DatabaseKeyCopy.enterRecoveryPhraseButton
+            case .chooseRecoveryFile: DatabaseKeyCopy.chooseRecoveryFileButton
             case .startFresh: DatabaseKeyCopy.startFreshButton
             case .checkAgain: DatabaseKeyCopy.checkAgainButton
             case .tryAgain: DatabaseKeyCopy.tryAgainButton
@@ -91,12 +95,12 @@ package struct DatabaseKeyScreenModel: Equatable, Sendable {
             switch recovery {
             case .ready:
                 body = DatabaseKeyCopy.recoveryFileReadyBody
-                actions = [.enterRecoveryPhrase, .startFresh, .quit]
+                actions = [.enterRecoveryPhrase, .chooseRecoveryFile, .startFresh, .quit]
                 defaultAction = .enterRecoveryPhrase
             case .absent, .corrupt, .unreadable, .otherKey:
                 body = Self.lostKeyBody(recovery)
-                actions = [.startFresh, .checkAgain, .quit]
-                defaultAction = .checkAgain
+                actions = [.chooseRecoveryFile, .startFresh, .checkAgain, .quit]
+                defaultAction = .chooseRecoveryFile
             }
         case .wrongKey:
             // Check Again would only loop: nothing the owner copies in

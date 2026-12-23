@@ -38,7 +38,7 @@ final class BoundaryFixture {
         space = try BrowserWorkspace()
         proxy = try BrowserProxy()
         let proxy = proxy
-        try await ending("the proxy's start") { await proxy.start() }
+        await ending("the proxy's start") { await proxy.start() }
         let space = space
         host = space.host {
             $0.makeDataStore = { proxy.dataStore() }
@@ -54,7 +54,7 @@ final class BoundaryFixture {
         }
         try host.start()
         let host = host
-        try await ending("the host's start") { await host.started() }
+        await ending("the host's start") { await host.started() }
         if chat {
             let id = try space.chat()
             key = .chat(id)
@@ -244,14 +244,13 @@ final class BoundaryFixture {
     func settle(file: StaticString = #filePath, line: UInt = #line) async throws {
         let mark = "/mark-\(UUID().uuidString)"
         try await run("window.mark = 'is on its way'; fetch('\(mark)').then(() => mark = 'ended', error => mark = String(error))")
-        let hasCome = await eventually("the page still loads", file: file, line: line) { proxy.contacted(mark) }
-        if !hasCome {
-            let fetched = (try? await text("window.mark + ' on ' + location.href")) ?? "no answer"
-            XCTFail("""
-                the request \(fetched); the view is at \(view.url?.absoluteString ?? "nothing"), loading: \(view.isLoading), \
-                blocked: \((try? boundary.blockedURL)?.absoluteString ?? "no"); \(proxy.log.suffix(8))
-                """, file: file, line: line)
+        let facts = {
+            """
+            the view is at \(self.view.url?.absoluteString ?? "nothing"), loading: \(self.view.isLoading), \
+            blocked: \((try? self.boundary.blockedURL)?.absoluteString ?? "no"); \(self.proxy.log.suffix(8))
+            """
         }
+        await eventually("the page still loads", file: file, line: line, facts: facts) { proxy.contacted(mark) }
         try await Task.sleep(for: .milliseconds(200))
     }
 

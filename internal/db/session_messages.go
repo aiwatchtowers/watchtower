@@ -35,6 +35,10 @@ type SessionMessage struct {
 	// GoalArmed: the goal's scope is its handed-over sessions
 	// (watchman_agent_line), not its whole session tree.
 	GoalArmed bool
+	// AboutFrom marks a notice whose text is about its From session (a
+	// parent's notice about its child) and sends the reader to look it up:
+	// it is dropped once that row is gone. Not stored.
+	AboutFrom bool
 }
 
 // ErrSessionMessageNotPending is a settle or requeue of a message that is
@@ -230,7 +234,11 @@ func (db *DB) sessionMessages(ctx context.Context, what, where string) ([]Sessio
 // scanSessionMessages runs query (selecting or returning sessionMessageCols)
 // and scans its rows, sorted by id; never nil. what names the failure.
 func (db *DB) scanSessionMessages(ctx context.Context, what, query string, args ...any) ([]SessionMessage, error) {
-	rows, err := db.QueryContext(ctx, query, args...)
+	return scanSessionMessagesQ(ctx, db, what, query, args...)
+}
+
+func scanSessionMessagesQ(ctx context.Context, q Querier, what, query string, args ...any) ([]SessionMessage, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
@@ -254,10 +262,81 @@ func (db *DB) scanSessionMessages(ctx context.Context, what, query string, args 
 // FailInFlightSessionMessages fails, with reason, every message left
 // delivering (a daemon start: whether its Deliver landed is unknown, so it
 // is never retried) and returns them as they are now, oldest first; never
-// nil.
-func (db *DB) FailInFlightSessionMessages(ctx context.Context, reason string) ([]SessionMessage, error) {
-	return db.scanSessionMessages(ctx, "failing in-flight session messages",
-		`UPDATE session_messages SET state = 'failed', reason = ? WHERE state = 'delivering' RETURNING `+sessionMessageCols, reason)
+// nil. notice (may be nil, or answer nil) is the row to queue about each
+// one, in the same transaction, so a crash never leaves a row failed with
+// its notice unwritten or written twice (#3436).
+func (db *DB) FailInFlightSessionMessages(ctx context.Context, reason string, notice func(SessionMessage) *SessionMessage) ([]SessionMessage, error) {
+	var failed []SessionMessage
+	err := db.WithTx(func(tx *sql.Tx) error {
+		var err error
+		failed, err = scanSessionMessagesQ(ctx, tx, "failing in-flight session messages",
+			`UPDATE session_messages SET state = 'failed', reason = ? WHERE state = 'delivering' RETURNING `+sessionMessageCols, reason)
+		if err != nil || notice == nil {
+			return err
+		}
+		for _, m := range failed {
+			if err := insertNoticeTx(ctx, tx, notice(m)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the steps name the failure
+	}
+	return failed, nil
+}
+
+// FailSessionMessage fails claimed message id with reason and queues notice
+// (nil: none) in the same transaction, so the notice is written exactly
+// when the row fails here (#3436). A row no longer delivering is
+// ErrSessionMessageNotPending, and nothing is queued.
+func (db *DB) FailSessionMessage(ctx context.Context, id int64, reason string, notice *SessionMessage) error {
+	return db.WithTx(func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE session_messages SET state = 'failed', reason = ?
+			WHERE id = ? AND state = 'delivering'`, reason, id)
+		if err := requireMessageMoved(res, err, id, "failing"); err != nil {
+			return err
+		}
+		return insertNoticeTx(ctx, tx, notice)
+	})
+}
+
+// insertNoticeTx queues notice n (nil: none) against the sessions as they
+// are now: a session deleted while its line was out leaves the notice
+// without that end, and a notice whose receiver is gone is dropped (nobody
+// is left to tell), as is an AboutFrom notice whose From is gone (nothing
+// left to look up); the row's failure is still written. A row in its
+// delete's Undo window still exists, except as an AboutFrom notice's From:
+// list_sessions hides it, so the notice would point at nothing.
+func insertNoticeTx(ctx context.Context, tx *sql.Tx, n *SessionMessage) error {
+	if n == nil {
+		return nil
+	}
+	out := *n
+	for _, end := range []*sql.NullInt64{&out.FromSessionID, &out.ToSessionID} {
+		if !end.Valid {
+			continue
+		}
+		q := `SELECT 1 FROM terminal_sessions WHERE id = ?`
+		if out.AboutFrom && end == &out.FromSessionID {
+			q = `SELECT 1 FROM terminal_sessions WHERE id = ? AND ` + NotDeletingSQL
+		}
+		var one int
+		err := tx.QueryRowContext(ctx, q, end.Int64).Scan(&one)
+		if errors.Is(err, sql.ErrNoRows) {
+			*end = sql.NullInt64{}
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("queueing a notice: reading session %d: %w", end.Int64, err)
+		}
+	}
+	if !out.ToSessionID.Valid || out.AboutFrom && !out.FromSessionID.Valid {
+		return nil
+	}
+	_, err := insertSessionMessage(ctx, tx, out)
+	return err
 }
 
 // ClearPromptFlag records that message id's text left the receiver's

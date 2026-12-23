@@ -153,6 +153,7 @@ struct CommentableDocumentText: View {
     private var isSavingInHost: Bool { isHostSaving?() ?? false }
 
     private func save() {
+        ComposedText.commit()
         guard canSave else { return }
         if let refusal = SelectionCommentCheck.refusal(openedOn: composeContentID, current: contentID) {
             composeError = refusal

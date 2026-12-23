@@ -2539,7 +2539,7 @@ CREATE TABLE IF NOT EXISTS "owner_asks" (
     withdrawn_at     TEXT NOT NULL DEFAULT '',
     automation_run_id INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL,
     doc_type         TEXT NOT NULL DEFAULT '',
-    doc_folder_id    INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL,
+    doc_folder_id    INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, line_unknown INTEGER NOT NULL DEFAULT 0 CHECK (line_unknown IN (0,1)),
     CHECK ((kind = 'review') = (doc_path != '')),
     CHECK ((status IN ('answered','delivered')) = (answer != ''))
 );
@@ -2981,6 +2981,32 @@ CREATE TABLE IF NOT EXISTS "automation_runs" (
     live_slack INTEGER NOT NULL DEFAULT 0,
     input_json TEXT
 , host TEXT NOT NULL DEFAULT '', origin_id INTEGER);
+CREATE TABLE IF NOT EXISTS notification_routes (
+  kind_id    TEXT PRIMARY KEY,
+  mac        INTEGER NOT NULL CHECK (mac IN (0,1)),
+  phone      INTEGER NOT NULL CHECK (phone IN (0,1)),
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notification_settings (
+  id               INTEGER PRIMARY KEY CHECK (id = 1),
+  paused_mac       INTEGER NOT NULL DEFAULT 0 CHECK (paused_mac IN (0,1)),
+  paused_phone     INTEGER NOT NULL DEFAULT 0 CHECK (paused_phone IN (0,1)),
+  quiet_enabled    INTEGER NOT NULL DEFAULT 0 CHECK (quiet_enabled IN (0,1)),
+  quiet_start_min  INTEGER NOT NULL DEFAULT 1320 CHECK (quiet_start_min BETWEEN 0 AND 1439),
+  quiet_end_min    INTEGER NOT NULL DEFAULT 480  CHECK (quiet_end_min BETWEEN 0 AND 1439),
+  phone_mode       TEXT    NOT NULL DEFAULT 'away' CHECK (phone_mode IN ('away','always')),
+  reminder_minutes INTEGER NOT NULL DEFAULT 5 CHECK (reminder_minutes BETWEEN 0 AND 60),
+  imported_at      TEXT,
+  updated_at       TEXT NOT NULL
+, quiet_tz TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS notification_events (
+  key        TEXT PRIMARY KEY,
+  kind_id    TEXT NOT NULL,
+  title      TEXT NOT NULL,
+  body       TEXT NOT NULL,
+  deeplink   TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS handback_log (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     tbl            TEXT NOT NULL,
@@ -3574,6 +3600,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_runs_queued_trigger ON automati
     WHERE status = 'queued' AND trigger <> 'reply' AND input_json IS NULL;
 CREATE INDEX IF NOT EXISTS idx_automation_runs_rerun_of ON automation_runs(rerun_of);
 CREATE INDEX IF NOT EXISTS idx_automation_runs_started_at ON automation_runs(started_at);
+CREATE INDEX IF NOT EXISTS idx_notification_events_created ON notification_events(created_at, key);
 CREATE INDEX IF NOT EXISTS idx_handback_log_shipped_seq ON handback_log(shipped_seq);
 CREATE INDEX IF NOT EXISTS idx_handback_log_account ON handback_log(account_source, account_id);
 CREATE INDEX IF NOT EXISTS idx_handback_log_key ON handback_log(tbl, nkey, id);

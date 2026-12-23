@@ -10,6 +10,6 @@ struct TrackChatSection: View {
 
     var body: some View {
         EmbeddedChatView(engine: engine, density: .compact, placeholder: "Ask about this track…",
-                         dictationTargetID: "chat.track.\(trackID)")
+                         chipsKey: "chat.track.\(trackID)")
     }
 }

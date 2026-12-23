@@ -1095,6 +1095,19 @@ var Tables = map[string]TableSpec{
 		Account:    &AccountRef{NamespacedColumns: []string{"user_id"}},
 		Columns:    []string{"user_id", "created_at"},
 	},
+	// the owner's notification choices: per-kind overrides of the catalog
+	// defaults, and the single row of global rules (pause, quiet hours,
+	// phone mode, reminder lead)
+	"notification_routes": {
+		Class:      Config,
+		NaturalKey: []string{"kind_id"},
+		Columns:    []string{"kind_id", "mac", "phone", "updated_at"},
+	},
+	"notification_settings": {
+		Class:      Config,
+		NaturalKey: []string{"id"},
+		Columns:    []string{"id", "paused_mac", "paused_phone", "quiet_enabled", "quiet_start_min", "quiet_end_min", "phone_mode", "reminder_minutes", "imported_at", "updated_at", "quiet_tz"},
+	},
 	// Per-host state: each host keeps its own.
 	"calendar_accounts":        {Class: HostLocal}, // per-host grants (§5.1); no watermark to project
 	"email_accounts":           {Class: HostLocal}, // per-host grants (§5.1); watermarks in Projections
@@ -1121,6 +1134,9 @@ var Tables = map[string]TableSpec{
 	"external_connection_tools": {Class: HostLocal}, // each host lists its own Quick Connection tools
 	"media_state":               {Class: HostLocal}, // the media phase runs per host
 	"meeting_prep_cache":        {Class: HostLocal}, // cache
+	// the outbox of notices this host detected, read by this host's own
+	// hub and pruned after 7 days; a peer's rows would push them twice
+	"notification_events":       {Class: HostLocal},
 	"messages_fts":              {Class: HostLocal}, // filled by local triggers on apply
 	"prompt_history":            {Class: HostLocal}, // the prompts writer adds its rows as a side effect; the AOH's prompt apply writes its own
 	"workspace":                 {Class: HostLocal}, // per-host singleton watermarks; memory_* are primary-only

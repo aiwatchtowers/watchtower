@@ -33,9 +33,10 @@ extension BoundaryFixture {
     }
 
     func socketEnds(_ socket: WatchedSocket, file: StaticString = #filePath, line: UInt = #line) async {
-        let isOver = { self.proxy.allSockets.contains { $0.number == socket.number && $0.end != nil } }
-        guard await !eventually("socket #\(socket.number) is gone, \(socket.pass)", file: file, line: line, isOver) else { return }
-        XCTFail(facts(socket), file: file, line: line)
+        let facts = { self.facts(socket) }
+        await eventually("socket #\(socket.number) is gone, \(socket.pass)", file: file, line: line, facts: facts) {
+            self.proxy.allSockets.contains { $0.number == socket.number && $0.end != nil }
+        }
     }
 
     /// The watched socket ends, and every other the page opened after it: a second one
@@ -43,12 +44,11 @@ extension BoundaryFixture {
     func pageSocketsEnd(_ socket: WatchedSocket, file: StaticString = #filePath, line: UInt = #line) async {
         await socketEnds(socket, file: file, line: line)
         let left = { self.proxy.allSockets.filter { $0.number > socket.after && $0.end == nil } }
-        let what = "every socket after #\(socket.after) is gone, \(socket.pass)"
-        guard await !eventually(what, file: file, line: line, { left().isEmpty }) else { return }
-        for other in left() {
-            let leftover = WatchedSocket(number: other.number, after: socket.after, pass: socket.pass, process: socket.process)
-            XCTFail(facts(leftover), file: file, line: line)
+        let facts = {
+            left().map { self.facts(WatchedSocket(number: $0.number, after: socket.after, pass: socket.pass, process: socket.process)) }
+                .joined(separator: "\n")
         }
+        await eventually("every socket after #\(socket.after) is gone, \(socket.pass)", file: file, line: line, facts: facts) { left().isEmpty }
     }
 
     // MARK: - Processes

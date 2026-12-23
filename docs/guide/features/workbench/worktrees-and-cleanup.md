@@ -1,6 +1,6 @@
 # Worktrees and cleanup
 
-Watchtower gives each agent session its own git worktree, so parallel agents never overwrite each other, and tidies up what a session leaves. It is for anyone running several agents in one repository.
+Watchtower gives each agent session its own git worktree, so parallel agents never overwrite each other, and tidies up what a session leaves. For anyone running several agents in one repository.
 
 ## Why use it
 
@@ -81,14 +81,14 @@ A kept item shows its reason. Nothing is forced.
 
 ### What a delete cleans up
 
-Once a deleted session's **Undo** bar goes away, the merged or pushed worktrees and branches it and its agents created are removed without asking. The panel reads **Cleaning up 2 sessions…**, then a notice such as **Cleaned up “Fix login flow”: removed 3 worktrees and 12 branches (~2.1 GB).** shows for six seconds.
+Once a deleted session's **Undo** bar goes, the merged or pushed worktrees and branches it and its agents created are removed without asking. The panel reads **Cleaning up 2 sessions…**, then a notice such as **Cleaned up “Fix login flow”: removed 3 worktrees and 12 branches (~2.1 GB).** shows for six seconds.
 
 - Kept on purpose, and named in the notice: uncommitted changes, unsaved ignored files, unpushed commits, a locked worktree (unless merged and idle 3 days), a git operation in progress, and branches when the default branch is unknown ("default branch unknown"). The session still goes.
 - If Claude Code's subagent records are unreadable, the notice says **Could not read the subagent records of “T” — check the Clean Up screen.**
-- Never touched, not mentioned: what the session did not create (the main folder, the default branch, an older worktree), a worktree an agent made in a folder of its own, or a branch made in the main folder. Remove those in Clean Up.
+- Never touched, not mentioned: what the session did not create, such as the main folder or default branch. Yours to remove in Clean Up: an older worktree, a worktree an agent made in a folder of its own, or a branch made in the main folder.
 - If something could not be removed (a process runs in a worktree, git refused, the cleanup failed), the session comes back in **▸ N finished** with an orange line such as **Not fully cleaned: 1 worktree — a process is running in it.** Click it for its report and **Cleanup** section. Hover it, or use its **⋯** menu in a narrow panel:
-  - **Clean Up Again** runs the cleanup again; the row reads **Cleaning up…** and goes once nothing is left.
-  - **Delete Anyway** deletes the session now; what was not removed stays on disk and in Clean Up.
+  - **Clean Up Again** runs the cleanup again; the row reads **Cleaning up…** and goes once nothing is left. For a running program it is [**Stop and Clean Up…**](stop-and-clean-up.md) instead.
+  - **Delete Anyway** deletes it now; the rest stays on disk and in Clean Up.
   - **Show in Clean Up** opens **Clean Up** for this session.
 
 ### What a finished session cleans up on its own
@@ -147,12 +147,11 @@ action: nav:projects
 ## When it's empty or wrong
 
 - **Something is "kept".** Its reason is next to it, often uncommitted changes or unpushed commits. Fix that and run cleanup again.
-- **A deleted session reads "Not fully cleaned: …".** Fix what it names, then **Clean Up Again**, or **Delete Anyway** to keep the files ([What a delete cleans up](#what-a-delete-cleans-up)).
+- **A deleted session reads "Not fully cleaned: …".** Fix what it names, then **Clean Up Again** (or **Stop and Clean Up…**), or **Delete Anyway** to keep the files ([What a delete cleans up](#what-a-delete-cleans-up)).
 - **A deleted workbench says "Kept n worktree(s) with work in them".** Work or a session keeps them.
 
 ## Related
 
-- [Cleanup settings](worktree-cleanup-settings.md): the mode and cache folders per workbench.
 - [Sessions](sessions.md): the place label and the session report's **Cleanup** line.
 - [Code viewer](code-viewer.md): follows the session's worktree.
 

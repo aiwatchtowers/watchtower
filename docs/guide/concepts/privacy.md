@@ -74,7 +74,7 @@ since: 0.35.0
 Migration Assistant carries your Watchtower data and sign-ins; the recovery phrase carries the key.
 
 1. On the old Mac, open **Settings → System → Database**, choose **Prepare to move to a new Mac…**, then **Create Recovery Phrase**. Write the phrase down or save it in your password manager: Watchtower shows it once. **Copy** marks it private on the clipboard and clears it after two minutes if it is still there.
-2. Move with Migration Assistant, Mac to Mac. Not from a Time Machine backup: it holds no Watchtower data.
+2. Move with Migration Assistant, Mac to Mac. It carries the recovery file too. If you copy the Watchtower folder another way and the new Mac says it has no recovery file, choose **Save Recovery File…** on the old Mac and **Choose recovery file…** on the new one. Keep the file apart from the phrase. Not from a Time Machine backup: it holds no Watchtower data.
 3. Open Watchtower on the new Mac. It says **Watchtower can't unlock its database on this Mac.** Choose **Enter recovery phrase…**, type the phrase, press **Unlock**, then **Continue**. Your accounts keep working; nothing syncs again.
 4. Pair your iPhone again in **Settings → Mobile**.
 5. Back in **Settings → System → Database**, make a new phrase (**Prepare to move to a new Mac…** → **Replace Recovery Phrase**) or choose **Forget Recovery Phrase…**. The old phrase still opens copies of the folder made before.
@@ -153,7 +153,7 @@ When it is on, your Mac publishes a trimmed view of its data to your own iCloud 
 
 It is end-to-end encrypted.
 
-Records are sealed with keys held only by your Mac and your paired phones, so iCloud holds ciphertext. A few payload-free alert signals are the exception. Relay is the paid alternative to iCloud: it carries the same sealed records in under a second. Relay isn't in the current version of Watchtower for iPhone. Over Relay, a work alert reaches the phone as a push that carries only an encrypted envelope: the relay and Apple's push service see the word **Watchtower**, never the alert's title or text. The Mac keeps its keys in a file readable only by your user, `~/.local/share/watchtower/.hub/identity.key`. An older version kept them in the Keychain; the update moves them into that file and then deletes the Keychain items.
+Records are sealed with keys held only by your Mac and your paired phones, so iCloud holds ciphertext. A few payload-free alert signals are the exception. Relay is the paid alternative to iCloud: it carries the same sealed records in under a second. Over Relay, a work alert reaches the phone as a push that carries only an encrypted envelope: the relay and Apple's push service see the word **Watchtower**, never the alert's title or text. The Mac keeps its keys in a file readable only by your user, `~/.local/share/watchtower/.hub/identity.key`. An older version kept them in the Keychain; the update moves them into that file and then deletes the Keychain items.
 
 **Diagnostics** in **Settings → Mobile** shows how long the Mac took to apply phone actions. Those timings hold no content, are kept for 7 days on the Mac and never leave it.
 

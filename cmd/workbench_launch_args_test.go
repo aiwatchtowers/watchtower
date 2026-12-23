@@ -80,8 +80,8 @@ func TestLaunchArgs_CodexPathConfigWins(t *testing.T) {
 	out, code := runLaunchArgs(t, "--agent", "codex", "--workbench", "7", "--json")
 	require.Equal(t, 0, code, out)
 	la := decodeLaunchArgs(t, out)
-	assert.Equal(t, configured, la.Binary)
-	assert.Equal(t, []string{"-c", "check_for_update_on_startup=false"}, la.Args[:2],
+	assert.Equal(t, launchArgsTestBin, la.Binary)
+	assert.Equal(t, []string{"workbench", "codex-run", "--", configured, "-c", "check_for_update_on_startup=false"}, la.Args[:6],
 		"the update notice would take a typed Enter as consent to npm install")
 	assert.Contains(t, la.Args, `mcp_servers.watchtower-workbench.args=["mcp","--workbench","7","--agent","codex"]`)
 	assert.Contains(t, la.Args, `mcp_servers.watchtower-workbench.command="`+launchArgsTestBin+`"`)
@@ -92,13 +92,13 @@ func TestLaunchArgs_FallsBackToFindBinary(t *testing.T) {
 	setupLaunchArgs(t, "", func() (string, error) { return found, nil })
 	out, code := runLaunchArgs(t, "--agent", "codex", "--workbench", "7", "--json")
 	require.Equal(t, 0, code, out)
-	assert.Equal(t, found, decodeLaunchArgs(t, out).Binary)
+	assert.Equal(t, found, decodeLaunchArgs(t, out).Args[3])
 
 	// A codex_path that names nothing falls back too.
 	setupLaunchArgs(t, "/nonexistent/codex", func() (string, error) { return found, nil })
 	out, code = runLaunchArgs(t, "--agent", "codex", "--workbench", "7", "--json")
 	require.Equal(t, 0, code, out)
-	assert.Equal(t, found, decodeLaunchArgs(t, out).Binary)
+	assert.Equal(t, found, decodeLaunchArgs(t, out).Args[3])
 }
 
 func TestLaunchArgs_MissingCodexExits3WithJSON(t *testing.T) {

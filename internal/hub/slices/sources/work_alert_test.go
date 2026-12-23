@@ -15,12 +15,14 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/hub/alerts"
 	"watchtower/internal/hub/identity"
 	"watchtower/internal/hub/secure"
 	"watchtower/internal/hub/slices"
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/transport"
 	"watchtower/internal/hub/transport/memfake"
+	notifyrules "watchtower/internal/notify"
 	"watchtower/internal/policy"
 
 	"github.com/rivo/uniseg"
@@ -58,7 +60,10 @@ type alertRig struct {
 	enabledAt time.Time
 	kr        *identity.Keyring
 	tr        *memfake.Fake
-	chatText  bool // the phone may read goal-chat text (WorkAlertConfig.ChatText)
+	chatText  bool            // the phone may read goal-chat text (WorkAlertConfig.ChatText)
+	rule      *fakeNotifyRule // nil = WorkAlertConfig.Notify unset
+	// workbenchOnly is MobileSync workbench_only (WorkAlertConfig.WorkbenchOnly).
+	workbenchOnly bool
 }
 
 func newAlertRig(t *testing.T) *alertRig {
@@ -118,8 +123,12 @@ func (r *alertRig) setLive(ids ...int64) {
 }
 
 func (r *alertRig) source() slices.Source {
+	var rule NotifyRule
+	if r.rule != nil {
+		rule = r.rule
+	}
 	return WorkAlert(WorkAlertConfig{
-		DB: r.d, Store: r.st, Away: r.away, Now: r.clock,
+		DB: r.d, Store: r.st, Away: r.away, Now: r.clock, Notify: rule, WorkbenchOnly: r.workbenchOnly,
 		ChatText: func() (bool, error) { return r.chatText, nil },
 		Live: func() Liveness {
 			r.mu.Lock()
@@ -804,7 +813,7 @@ func TestWorkAlertSurvivesARotation(t *testing.T) {
 // runtime runs it after an iCloud account change.
 func (r *alertRig) wipe() {
 	r.t.Helper()
-	if err := r.st.WipeSyncState(context.Background(), r.clock().Add(-WorkAlertLifetime)); err != nil {
+	if err := r.st.WipeSyncState(context.Background(), r.clock().Add(-WorkAlertLifetime), r.clock().Add(-alerts.Freshness)); err != nil {
 		r.t.Fatal(err)
 	}
 }
@@ -889,7 +898,7 @@ func TestWorkAlertThePayloadIsCappedAndTitled(t *testing.T) {
 	if items[0].ID != askKey(id) {
 		t.Fatalf("id %s", items[0].ID)
 	}
-	if got := strings.Join(keysOf(raw), ","); got != "ask_id,body,event,key,quick,session_id,title,workbench_id,workbench_name" {
+	if got := strings.Join(keysOf(raw), ","); got != "ask_id,body,event,key,kind_id,quick,session_id,title,workbench_id,workbench_name" {
 		t.Fatalf("keys %s", got)
 	}
 	var p secure.WorkAlertFields
@@ -1240,5 +1249,306 @@ func TestWorkAlert_CheckinOfAParentGoalSkipsAChildGoalsSession(t *testing.T) {
 	r.hidden[own] = true
 	if got := r.alerts(); len(got) != 1 || got[0].SessionID != nil {
 		t.Fatalf("alerts %+v, want the goal itself", got)
+	}
+}
+
+// ---- the notification rules (notifyrules.Resolve, phone_mode) ----
+
+// fakeNotifyRule is a NotifyRule the test moves: phone answers each kind
+// (nil = deliver), mode is the phone mode ("" = away).
+type fakeNotifyRule struct {
+	mu    sync.Mutex
+	mode  string
+	phone func(kindID string, now time.Time) notifyrules.Decision
+	asked []string
+}
+
+func (f *fakeNotifyRule) Phone(_ context.Context, kindID string, now time.Time) notifyrules.Decision {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asked = append(f.asked, kindID)
+	if f.phone == nil {
+		return notifyrules.Decision{Deliver: true, Reason: notifyrules.ReasonOK}
+	}
+	return f.phone(kindID, now)
+}
+
+func (f *fakeNotifyRule) Mode(context.Context) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.mode == "" {
+		return notifyrules.PhoneModeAway
+	}
+	return f.mode
+}
+
+// Snapshot is the fake itself: the test moves it between passes only.
+func (f *fakeNotifyRule) Snapshot(context.Context) NotifyRule { return f }
+
+func (f *fakeNotifyRule) set(mode string, phone func(string, time.Time) notifyrules.Decision) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mode, f.phone = mode, phone
+}
+
+func (f *fakeNotifyRule) kinds() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.asked...)
+}
+
+// refusing refuses kindID with reason and delivers every other kind.
+func refusing(kindID string, reason notifyrules.Reason) func(string, time.Time) notifyrules.Decision {
+	return func(k string, _ time.Time) notifyrules.Decision {
+		if k == kindID {
+			return notifyrules.Decision{Reason: reason}
+		}
+		return notifyrules.Decision{Deliver: true, Reason: notifyrules.ReasonOK}
+	}
+}
+
+// An alert the rule refuses when it would push is dropped, not held: turning
+// the route back on never pushes it late.
+func TestWorkAlert_RouteOffDropsNotHolds(t *testing.T) {
+	r := newAlertRig(t)
+	r.rule = &fakeNotifyRule{}
+	r.rule.set(notifyrules.PhoneModeAway, refusing("agent.ask", notifyrules.ReasonRouteOff))
+	id := r.ask(askSpec{project: r.workbench("acme")})
+	if got := r.alerts(); len(got) != 0 {
+		t.Fatalf("alerts with the route off: %+v", got)
+	}
+	m := r.marks()
+	if mk, ok := m[mutedKey(askKey(id))]; !ok || mk.Pushed() {
+		t.Fatalf("muted mark %+v (%v), want seen only", mk, ok)
+	}
+	if mk := m[askKey(id)]; mk.Pushed() {
+		t.Fatalf("the ask's mark %+v was pushed", mk)
+	}
+	r.rule.set(notifyrules.PhoneModeAway, nil)
+	r.advance(time.Minute)
+	if got := r.alerts(); len(got) != 0 {
+		t.Fatalf("alerts once the route is back on: %+v", got)
+	}
+	// The muted mark lives as long as the ask is open.
+	r.advance(WorkAlertLifetime + time.Hour)
+	r.alerts()
+	if _, ok := r.marks()[mutedKey(askKey(id))]; !ok {
+		t.Fatal("the muted mark of an open ask was pruned")
+	}
+}
+
+func TestWorkAlert_QuietDropsAndQuietEndPushesNothingLate(t *testing.T) {
+	r := newAlertRig(t)
+	r.rule = &fakeNotifyRule{}
+	quiet := func(string, time.Time) notifyrules.Decision {
+		return notifyrules.Decision{Reason: notifyrules.ReasonQuiet}
+	}
+	r.rule.set(notifyrules.PhoneModeAway, quiet)
+	project := r.workbench("acme")
+	early := r.ask(askSpec{project: project})
+	if got := r.alerts(); len(got) != 0 {
+		t.Fatalf("alerts in quiet hours: %+v", got)
+	}
+	r.rule.set(notifyrules.PhoneModeAway, nil) // quiet hours end
+	r.advance(time.Minute)
+	later := r.ask(askSpec{project: project})
+	if got := r.keys(); !equalStrings(got, []string{askKey(later)}) {
+		t.Fatalf("alerts after quiet hours %v, want only %s (not %s late)", got, askKey(later), askKey(early))
+	}
+}
+
+// Pausing the Mac alone leaves the phone's pushes as they are.
+func TestWorkAlert_PausedMacAloneStillPushes(t *testing.T) {
+	r := newAlertRig(t)
+	r.rule = &fakeNotifyRule{}
+	s := notifyrules.DefaultSettings()
+	s.PausedMac = true
+	r.rule.set(notifyrules.PhoneModeAway, func(k string, now time.Time) notifyrules.Decision {
+		return notifyrules.Resolve(k, notifyrules.DevicePhone, now, s, nil)
+	})
+	id := r.ask(askSpec{project: r.workbench("acme")})
+	if got := r.keys(); !equalStrings(got, []string{askKey(id)}) {
+		t.Fatalf("alerts %v, want %s", got, askKey(id))
+	}
+}
+
+func TestWorkAlert_AlwaysModePushesAtTheMac(t *testing.T) {
+	r := newAlertRig(t)
+	r.setAway(false)
+	r.rule = &fakeNotifyRule{}
+	project := r.workbench("acme")
+	s := r.session(project)
+	r.setLive(s)
+	r.setState(s, "waiting", r.clock().Add(-time.Minute), false, "")
+	r.rule.set(notifyrules.PhoneModeAlways, nil)
+	if got := r.alerts(); len(got) != 0 {
+		t.Fatalf("a stop that began before the switch pushed: %+v", got)
+	}
+	r.advance(time.Minute)
+	id := r.ask(askSpec{project: project})
+	if got := r.keys(); !equalStrings(got, []string{askKey(id)}) {
+		t.Fatalf("alerts at the Mac in always mode %v, want %s", got, askKey(id))
+	}
+	// Back to away mode at the Mac: the switch's stamp goes.
+	r.rule.set(notifyrules.PhoneModeAway, nil)
+	r.alerts()
+	if _, ok, err := r.st.Meta(state.MetaNotifyAlwaysSince); err != nil || ok {
+		t.Fatalf("always-since kept in away mode (%v, %v)", ok, err)
+	}
+}
+
+// Entering always mode removes the away stamp, so a switch back to away
+// while away is a fresh departure stamped at the switch.
+func TestWorkAlert_AlwaysModeDropsTheAwayStamp(t *testing.T) {
+	r := newAlertRig(t)
+	r.rule = &fakeNotifyRule{}
+	r.rule.set(notifyrules.PhoneModeAway, nil)
+	r.alerts()
+	if _, ok, err := r.st.Meta(state.MetaWorkAlertsAwaySince); err != nil || !ok {
+		t.Fatalf("no away stamp while away (%v, %v)", ok, err)
+	}
+	r.advance(time.Hour)
+	r.rule.set(notifyrules.PhoneModeAlways, nil)
+	r.alerts()
+	if _, ok, err := r.st.Meta(state.MetaWorkAlertsAwaySince); err != nil || ok {
+		t.Fatalf("away stamp kept in always mode (%v, %v)", ok, err)
+	}
+	r.advance(time.Hour)
+	r.rule.set(notifyrules.PhoneModeAway, nil)
+	r.alerts()
+	// Stored already, so EnsureMetaTime only reads it.
+	since, err := r.st.EnsureMetaTime(context.Background(), state.MetaWorkAlertsAwaySince, time.Time{})
+	if err != nil || !since.Equal(r.clock()) {
+		t.Fatalf("away stamp after the switch back %v (%v), want %v", since, err, r.clock())
+	}
+}
+
+func TestWorkAlert_AlwaysModeIsNotRetroactive(t *testing.T) {
+	r := newAlertRig(t)
+	r.setAway(false)
+	r.rule = &fakeNotifyRule{}
+	project := r.workbench("acme")
+	before := r.ask(askSpec{project: project})
+	if got := r.alerts(); len(got) != 0 {
+		t.Fatalf("alerts at the Mac: %+v", got)
+	}
+	r.advance(time.Minute)
+	r.rule.set(notifyrules.PhoneModeAlways, nil)
+	if got := r.alerts(); len(got) != 0 {
+		t.Fatalf("asks open before the switch pushed: %+v", got)
+	}
+	r.advance(time.Minute)
+	after := r.ask(askSpec{project: project})
+	if got := r.keys(); !equalStrings(got, []string{askKey(after)}) {
+		t.Fatalf("alerts %v, want only %s (not %s)", got, askKey(after), askKey(before))
+	}
+}
+
+// A reached goal and a check-in travel as session stops and are gated as
+// agent.session_stopped.
+func TestWorkAlert_GoalAndCheckinUseSessionStopped(t *testing.T) {
+	r := newAlertRig(t)
+	r.rule = &fakeNotifyRule{}
+	wb := r.workbench("acme")
+	target, _ := r.goal(wb, r.clock())
+	r.checkin(target, r.clock(), "report")
+	r.rule.set(notifyrules.PhoneModeAway, refusing("agent.session_stopped", notifyrules.ReasonRouteOff))
+	if got := r.alerts(); len(got) != 0 {
+		t.Fatalf("goal alerts with agent.session_stopped off: %+v", got)
+	}
+	if got := r.rule.kinds(); !equalStrings(got, []string{"agent.session_stopped", "agent.session_stopped"}) {
+		t.Fatalf("kinds asked %v", got)
+	}
+}
+
+func TestWorkAlert_PayloadCarriesKindID(t *testing.T) {
+	r := newAlertRig(t)
+	project := r.workbench("acme")
+	s := r.session(project)
+	r.setLive(s)
+	r.setState(s, "approval", r.clock().Add(-time.Minute), false, "")
+	r.request(s, project)
+	got := r.alerts()
+	if len(got) != 1 || got[0].Event != eventPermission || got[0].KindID != "agent.permission" {
+		t.Fatalf("alerts %+v, want one permission alert of kind agent.permission", got)
+	}
+}
+
+func TestKindOfEvent(t *testing.T) {
+	for event, want := range map[string]string{
+		"ask": "agent.ask", "permission": "agent.permission", "session_stopped": "agent.session_stopped",
+		"session_failed": "agent.session_failed", "chat_answer": "agent.chat_answer", "other": "",
+	} {
+		if got := KindOfEvent(event); got != want {
+			t.Errorf("KindOfEvent(%q) = %q, want %q", event, got, want)
+		}
+		if want == "" {
+			continue
+		}
+		if k, ok := notifyrules.Lookup(want); !ok || !k.HubNative {
+			t.Errorf("%s is not a hub-native kind of the catalog", want)
+		}
+	}
+}
+
+// A push whose publish failed is retried only if the rules still let it
+// through (NOTIFY-01): the owner pausing the phone in between drops it, as a
+// refusal at its first push would (muted, never pushed later).
+func TestWorkAlert_RetriedPushRechecksTheRule(t *testing.T) {
+	r := newAlertRig(t)
+	r.rule = &fakeNotifyRule{}
+	r.rule.set(notifyrules.PhoneModeAway, nil)
+	id := r.ask(askSpec{project: r.workbench("acme")})
+	// The pass marks it pushing; nothing publishes it (the publish failed).
+	if got := r.keys(); !equalStrings(got, []string{askKey(id)}) {
+		t.Fatalf("pushed while away: %v", got)
+	}
+	if !r.marks()[askKey(id)].Pushed() {
+		t.Fatal("the ask is not marked pushing")
+	}
+	s := notifyrules.DefaultSettings()
+	s.PausedPhone = true
+	r.rule.set(notifyrules.PhoneModeAway, func(k string, now time.Time) notifyrules.Decision {
+		return notifyrules.Resolve(k, notifyrules.DevicePhone, now, s, nil)
+	})
+	r.advance(30 * time.Second)
+	if got := r.alerts(); len(got) != 0 {
+		t.Fatalf("the retry pushed under Pause: %+v", got)
+	}
+	if _, ok := r.marks()[mutedKey(askKey(id))]; !ok {
+		t.Fatal("the refused retry left no muted mark")
+	}
+	p := r.publisher()
+	r.cycle(p)
+	if len(r.savedAlerts()) != 0 || r.signals() != 0 {
+		t.Fatalf("saved %v, %d signals under Pause", r.savedAlerts(), r.signals())
+	}
+	// Unpaused: still dropped, never pushed late.
+	r.rule.set(notifyrules.PhoneModeAway, nil)
+	r.advance(30 * time.Second)
+	if got := r.alerts(); len(got) != 0 {
+		t.Fatalf("the dropped alert came back: %+v", got)
+	}
+}
+
+// An alert already in the zone is never re-decided: a route turned off after
+// it was published keeps it (no muted mark), so it is not deleted.
+func TestWorkAlert_PublishedAlertSurvivesARouteTurnedOff(t *testing.T) {
+	r := newAlertRig(t)
+	r.rule = &fakeNotifyRule{}
+	r.rule.set(notifyrules.PhoneModeAway, nil)
+	id := r.ask(askSpec{project: r.workbench("acme")})
+	p := r.publisher()
+	r.cycle(p)
+	if len(r.savedAlerts()) != 1 {
+		t.Fatalf("saved %v", r.savedAlerts())
+	}
+	r.rule.set(notifyrules.PhoneModeAway, refusing("agent.ask", notifyrules.ReasonRouteOff))
+	r.advance(30 * time.Second)
+	if got := r.keys(); !equalStrings(got, []string{askKey(id)}) {
+		t.Fatalf("alerts %v after the route went off, want %s kept", got, askKey(id))
+	}
+	if _, ok := r.marks()[mutedKey(askKey(id))]; ok {
+		t.Fatal("a published alert was muted")
 	}
 }

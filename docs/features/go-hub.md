@@ -180,6 +180,8 @@ the Return, `hold_if_prompt_text` for PROJ-16 lines; outcomes `submitted`, `type
 row gets the next value of a per-row launch counter; `InputTo`, `Deliver` and `Stop` name it. PROJ-12, PROJ-16, PROJ-20
 and PROJ-21 list the Go guards (`docs/inventory/workbench.md`).
 
+**Native lines (2026-12-22, #3436; `docs/features/workbench.md`, "Native session delivery").** A v2 host that lists `native_line` in `HelloOK` also takes `DeliverReq.allow_native` and `conversation`: with them a line may go through the agent's own input channel (a registered `RegisterRoute` address, `route_thread` for `codex-run`'s relay) with nothing typed, so a draft does not hold it and no Return is written. A new outcome `unknown` means the channel took the line and did not confirm it: the line is never sent again, the route is off for the run, and every caller (the daemon's deliverer, the hub's answerer, the Desktop) keeps it as "may have arrived", never `no_session` or `typed`. The hub's handlers deliver an ask answer natively and never a phone's typed line, its wrap-up line or a held phone line (`TestPhoneLinesNeverGoNative`); an answered ask whose line is `unknown` carries `owner_asks.line_unknown` (migration `00254`) and the phone gets its record again. One `Deliver` per recipient runs at a time, so a blocked session does not stop the hub's state loop (`TestBlockedAnswerDoesNotStopTheStateLane`). An old host or client leaves the field out and gets today's paste.
+
 ## v1 limits (phase 1)
 
 - Relay only: no CloudKit bridge, no adoption of the Swift hub's sidecar or keys, no transport switch, no pushes, no
@@ -1044,6 +1046,52 @@ never shown.
   is a new action dated at its tap. The age is counted from the phone's clock, which may run `MaxClockSkew` (300 s) ahead:
   a save that could not be withdrawn (already sent, or sent without ordered actions) can still be applied up to that long
   after the phone gave up.
+
+## Notification settings from the phone: `notification_settings` and `notifications_act` (2026-12-20)
+
+- **Slice `notification_settings`**, one record `notification_settings-tower` (`sources/notification_settings.go`): the
+  payload is the `notifications.get` result read through the daemon's tower as the hub (`api.NotificationsState`: the
+  catalog with every kind's routes, the global rules, `linked_phones`, `phone_limited_to_agents`). Published under both
+  MobileSync modes (it is in `WorkbenchOnlyKinds`), rebuilt on every read (no gap), dirtied by `notification_routes` and
+  `notification_settings` (`ChangeTables`). No tower, no source.
+- **Phone facts.** The daemon's `notify.PhoneCounter` and `notify.PhoneScope` (`Options.PhoneCounter`/`PhoneScope`, the
+  ones `cmd/sync.go` hands its tower) are set by a starting hub before its publisher runs: the count reads the sidecar's
+  linked devices, the scope is `true` under `workbench_only`. A stopped hub sets 0 and `false`. A mode change restarts the
+  hub, so the new run's first cycle republishes the record with the new scope.
+- **Action `notifications_act`** (`handlers/notifications_act.go`, the `watchman_act` pattern): params `{command,
+  params}`; listed are `notifications.set_route`, `notifications.set_category` and `notifications.set_settings`, all
+  `permissions` and idempotent (`notifications.reset` is the Mac's). Hub refusals: a command outside the list
+  `not_supported` "Update Watchtower on your tower to do this from the phone"; no grant `device_not_allowed` "This iPhone
+  is not allowed to change notification settings"; unreadable params `invalid_params`; `MobileSync` `off` or no tower
+  `not_supported`. The tower checks the grant again and keeps the phone to its own routes and the global rules; its
+  refusals pass through as for `inbox_act`. The window is `watchmanActMaxAge` (10 min); the applied echo has no result
+  and the kind nudges `notification_settings`.
+- **`linked_phones` in the `notification_settings` record refreshes on a settings change or a hub restart** (a link or
+  unlink alone does not republish it).
+- **The phone rules** (`internal/hub/notify_rule.go`, `sources.NotifyRule`): `Phone(kind, now)` is `notify.Resolve` for
+  the phone in the Mac's local time, `Mode` the settings' `phone_mode`, `Snapshot` both read once for a whole pass. The
+  tables are read on every call, so a change on the Mac or the phone applies to the next alert; an unreadable store
+  answers the defaults (deliver, mode `away`) and logs once per run.
+- **`phone_mode` in the away gates.** `always` skips all three: the `ask_alert` slice's `awaySince` (the owner reads
+  away from the mode's first pass, `hub_meta` `notify_always_since`, so only stops beginning at or after it push — not
+  retroactive), the 30-minute departure window of `pushesWhileAway`, and the pusher's `owner_back` re-check (the
+  pusher's and `Publisher.Resignal`'s `Away` is `modeAway`, which reads the mode at each send). A pass in mode `away`
+  removes `notify_always_since`, so the next switch is not retroactive either; back in `away` while away, still-open
+  never-muted asks push as on a normal departure.
+- **The muted ledger.** An alert `Resolve` refuses when it would push (`paused`, `route_off`, `quiet`) is noted in the
+  `work_alerts` ledger as `muted-<key>` (seen, never pushed) and is never pushed later; `agent.chat_answer` is gated the
+  same way in `chatPushWatch` before `Pusher.Enqueue`. `WipeSyncState` keeps `muted-` rows.
+- **The notice input** (`sources/notice_input.go`, the `ask_alert` source's second input; the publisher works per slice
+  kind, so it is not a source of its own): reads `notification_events` page by page (200 rows) after the watermark
+  `hub_meta` `notice_watermark` = `(created_at, key)` (rowids can be reused after the 7-day prune), from 5 minutes
+  before it (`noticeLookback` = `alerts.Freshness`: a row committed late by another process is still read; the ledger
+  keeps each `ntc-<key>` decided once). At first sight a row is skipped when its kind is unknown, not phone-capable, or
+  not of category `agents` under `workbench_only`; noted seen-only when older than 5 minutes, refused by the phone
+  rules, or met while the owner is at the Mac in mode `away`; else pushed. Pushed rows within 7 days of the current
+  generation are records `ask_alert-ntc-<key>`, event `notice`. An unreadable watermark restarts at now less the
+  lookback (logged once); a failing notice input keeps the published `ntc-` records (`keptNotices`) instead of
+  withdrawing them. `WipeSyncState` moves a `ntc-` row pushed within the freshness window before the wipe and never
+  saved into the new generation; older ones stay.
 
 ## A failing publish is visible (2026-11-16, #1873, asks #1396/#1398)
 

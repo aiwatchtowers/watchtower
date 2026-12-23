@@ -12,6 +12,7 @@ final class ScriptedCleanupStreamer: SessionCleanupStreaming, @unchecked Sendabl
         let args: [String]
         let environment: [String: String]
         let lines: AsyncStream<String>
+        private let ignoresStop: Bool
         private let continuation: AsyncStream<String>.Continuation
         private let lock = NSLock()
         private var exit: SessionCleanupStream.Exit?
@@ -24,9 +25,11 @@ final class ScriptedCleanupStreamer: SessionCleanupStreaming, @unchecked Sendabl
         /// `ignoresCancellation`: the lines go through a channel whose
         /// reads ignore the reader's cancellation, as a pipe read already
         /// under way would — so a line sent after a stop is really read.
-        init(args: [String], environment: [String: String], ignoresCancellation: Bool) {
+        /// `ignoresStop`: a stop is only recorded, the run never exits on it.
+        init(args: [String], environment: [String: String], ignoresCancellation: Bool, ignoresStop: Bool) {
             self.args = args
             self.environment = environment
+            self.ignoresStop = ignoresStop
             let (source, continuation) = AsyncStream.makeStream(of: String.self)
             self.continuation = continuation
             if ignoresCancellation {
@@ -66,6 +69,7 @@ final class ScriptedCleanupStreamer: SessionCleanupStreaming, @unchecked Sendabl
                 stop: { [self] in lock.withLock { stops += 1 } },
                 stopWithin: { [self] grace in
                     lock.withLock { groupStops.append(grace) }
+                    guard !ignoresStop else { return }
                     finish(status: 143, message: "terminated")
                 }
             )
@@ -103,11 +107,15 @@ final class ScriptedCleanupStreamer: SessionCleanupStreaming, @unchecked Sendabl
     private var started: [Run] = []
     /// See `Run.init`.
     var ignoresCancellation = false
+    /// See `Run.init`: a child not even SIGKILL is seen to end.
+    var ignoresStop = false
 
     var runs: [Run] { lock.withLock { started } }
 
     func streamCleanup(args: [String], environment: [String: String]) throws -> SessionCleanupStream {
-        let run = Run(args: args, environment: environment, ignoresCancellation: ignoresCancellation)
+        let run = Run(
+            args: args, environment: environment, ignoresCancellation: ignoresCancellation, ignoresStop: ignoresStop
+        )
         lock.withLock { started.append(run) }
         return run.stream()
     }

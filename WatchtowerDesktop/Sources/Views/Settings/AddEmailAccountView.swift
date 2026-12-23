@@ -140,7 +140,7 @@ struct AddEmailAccountView: View {
             if showAssistant, let chatVM = setupChatVM {
                 Divider()
                     .padding(.leading, 16)
-                SetupAssistantPanel(chatVM: chatVM, placeholder: "e.g. \"my mail is on Yahoo\"", dictationTargetID: "chat.setup.email") {
+                SetupAssistantPanel(chatVM: chatVM, placeholder: "e.g. \"my mail is on Yahoo\"", chipsKey: "chat.setup.email") {
                     withAnimation(.easeInOut(duration: 0.2)) { showAssistant = false }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

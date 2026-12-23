@@ -164,6 +164,9 @@ memory_retrieve_shadow	Never
 memory_step_state	Never
 messages	Journal
 messages_fts	HostLocal
+notification_events	HostLocal
+notification_routes	Config
+notification_settings	Config
 orchestrator_answers	Never
 orchestrator_now	Never
 orchestrator_turns	Never

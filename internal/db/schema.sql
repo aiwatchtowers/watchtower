@@ -2968,6 +2968,7 @@ CREATE TABLE IF NOT EXISTS owner_asks (
     automation_run_id INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL, -- the automation run the ask belongs to (00122); NULL = not an automation's
     doc_type         TEXT NOT NULL DEFAULT '',   -- review asks: design | spec | plan | other (00158); '' for any other ask
     doc_folder_id    INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, -- review asks: the folder doc_path is relative to; NULL = the home folder (00209)
+    line_unknown     INTEGER NOT NULL DEFAULT 0 CHECK (line_unknown IN (0,1)), -- 1 = the answer line went natively and was never confirmed (00254); set once on an 'answered' ask
     CHECK ((kind = 'review') = (doc_path != '')),
     CHECK ((status IN ('answered','delivered')) = (answer != ''))
 );
@@ -4933,3 +4934,37 @@ CREATE TABLE IF NOT EXISTS handback_watermarks (
     voided_at      TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (tbl, nkey)
 );
+
+-- notification_routes: per-kind delivery overrides of the notifications module (kind_id = a catalog id of internal/notify, e.g. 'briefing.ready'; mac/phone 0/1). A kind without a row uses its catalog defaults; a row for an unknown kind is kept and ignored. Writer: internal/notify (tower notifications.* commands).
+CREATE TABLE IF NOT EXISTS notification_routes (
+  kind_id    TEXT PRIMARY KEY,
+  mac        INTEGER NOT NULL CHECK (mac IN (0,1)),
+  phone      INTEGER NOT NULL CHECK (phone IN (0,1)),
+  updated_at TEXT NOT NULL
+);
+
+-- notification_settings: the single row (id = 1) of global notification rules; an absent row reads as the defaults. Pause is per device; quiet hours are minutes of the Mac's local day, window [start, end), wrapping past midnight when start > end; quiet_tz = the Mac's IANA time zone the hub reads them in ('' = not stamped: the hub's local time). imported_at = when the Mac imported its pre-module preferences (NULL: not yet).
+CREATE TABLE IF NOT EXISTS notification_settings (
+  id               INTEGER PRIMARY KEY CHECK (id = 1),
+  paused_mac       INTEGER NOT NULL DEFAULT 0 CHECK (paused_mac IN (0,1)),
+  paused_phone     INTEGER NOT NULL DEFAULT 0 CHECK (paused_phone IN (0,1)),
+  quiet_enabled    INTEGER NOT NULL DEFAULT 0 CHECK (quiet_enabled IN (0,1)),
+  quiet_start_min  INTEGER NOT NULL DEFAULT 1320 CHECK (quiet_start_min BETWEEN 0 AND 1439),
+  quiet_end_min    INTEGER NOT NULL DEFAULT 480  CHECK (quiet_end_min BETWEEN 0 AND 1439),
+  phone_mode       TEXT    NOT NULL DEFAULT 'away' CHECK (phone_mode IN ('away','always')),
+  reminder_minutes INTEGER NOT NULL DEFAULT 5 CHECK (reminder_minutes BETWEEN 0 AND 60),
+  imported_at      TEXT,
+  updated_at       TEXT NOT NULL,
+  quiet_tz         TEXT NOT NULL DEFAULT ''
+);
+
+-- notification_events: outbox of Mac-detected notices for the phone (key = the producer's idempotency key, INSERT OR IGNORE; created_at = UTC '2006-01-02T15:04:05.000Z'). Every emit prunes rows older than 7 days in the same transaction. The hub reads the rows newer than its watermark.
+CREATE TABLE IF NOT EXISTS notification_events (
+  key        TEXT PRIMARY KEY,
+  kind_id    TEXT NOT NULL,
+  title      TEXT NOT NULL,
+  body       TEXT NOT NULL,
+  deeplink   TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_notification_events_created ON notification_events(created_at, key);

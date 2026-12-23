@@ -38,6 +38,7 @@ action: nav:chat
 
 ## Related
 
+- [Voice dictation](voice-dictation.md): the mic in the box's corner starts macOS dictation.
 - [Chats](ai-chat.md)
 - [Workchat](workbench/workchat.md)
 - [Chats on the iPhone](iphone-chat.md)

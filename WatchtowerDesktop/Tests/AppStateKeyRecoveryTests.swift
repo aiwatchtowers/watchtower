@@ -75,8 +75,41 @@ final class AppStateKeyRecoveryTests: XCTestCase {
         // Check Again reads it again: a file removed meanwhile changes the variant.
         appState.databaseKeyRecovery.readFile = { .absent }
         await appState.retryDatabaseKeyOpen()
-        XCTAssertEqual(appState.databaseKeyScreenModel?.defaultAction, .checkAgain)
+        XCTAssertEqual(appState.databaseKeyScreenModel?.defaultAction, .chooseRecoveryFile)
         XCTAssertFalse(appState.databaseKeyScreenModel?.actions.contains(.enterRecoveryPhrase) ?? true)
+    }
+
+    /// Choose recovery file…: the picked file goes to the workspace and its
+    /// phrase is asked for right away.
+    func testAChosenFileOpensThePhraseSheet() async {
+        let (appState, _) = await keyScreen(
+            KeyOpenScript([.failure(DatabaseKeyFailure.keyMissing)]), files: [.absent, Self.ready], cli: FakeCLI([])
+        )
+        let picked = URL(fileURLWithPath: "/tmp/dbkey 2.recovery")
+        var installed: [URL] = []
+        appState.databaseKeyRecovery.pickFile = { picked }
+        appState.databaseKeyRecovery.installFile = { installed.append($0) }
+        appState.chooseRecoveryFile()
+        XCTAssertEqual(installed, [picked])
+        XCTAssertNotNil(appState.databaseKeyRecovery.unlock)
+        XCTAssertNil(appState.databaseKeyRecovery.chooseFileError)
+    }
+
+    /// A refused file keeps the screen and says why; Cancel changes nothing.
+    func testARefusedOrCancelledFileKeepsTheScreen() async {
+        let (appState, reads) = await keyScreen(
+            KeyOpenScript([.failure(DatabaseKeyFailure.keyMissing)]), files: [.absent]
+        )
+        appState.databaseKeyRecovery.pickFile = { URL(fileURLWithPath: "/tmp/other") }
+        appState.databaseKeyRecovery.installFile = { _ in throw DatabaseRecoveryFile.TransferError.otherDatabase }
+        appState.chooseRecoveryFile()
+        XCTAssertEqual(appState.databaseKeyRecovery.chooseFileError, DatabaseKeyCopy.chosenFileOtherDatabase)
+        XCTAssertNil(appState.databaseKeyRecovery.unlock)
+
+        appState.databaseKeyRecovery.pickFile = { nil }
+        appState.databaseKeyRecovery.installFile = { _ in XCTFail("cancelled") }
+        appState.chooseRecoveryFile()
+        XCTAssertEqual(reads(), 1, "the file is read again only after an install")
     }
 
     /// The sheet opens only for a missing key with a ready file.
@@ -101,6 +134,8 @@ final class AppStateKeyRecoveryTests: XCTestCase {
         let opens = KeyOpenScript([.failure(DatabaseKeyFailure.keyMissing), .success(manager)])
         let cli = FakeCLI([.success(RecoveryUnlockAnswer(ok: true, alreadyUnlocked: false))])
         let (appState, _) = await keyScreen(opens, files: [Self.ready], cli: cli)
+        var discards = 0
+        appState.databaseKeyRecovery.discardReplacedFiles = { discards += 1 }
         appState.openRecoveryUnlock()
         let model = try XCTUnwrap(appState.databaseKeyRecovery.unlock)
 
@@ -113,6 +148,7 @@ final class AppStateKeyRecoveryTests: XCTestCase {
         model.continueAfterUnlock()
         XCTAssertNil(appState.databaseKeyRecovery.unlock, "the sheet closes")
         await appState.databaseKeyRecovery.reopen?.value
+        XCTAssertEqual(discards, 1, "an unlock ends the replaced files")
         XCTAssertEqual(opens.count, 2)
         XCTAssertNil(appState.databaseKeyFailure)
         XCTAssertNotNil(appState.databaseManager)
@@ -178,7 +214,7 @@ final class AppStateKeyRecoveryTests: XCTestCase {
         let screen = try XCTUnwrap(appState.databaseKeyScreenModel)
         XCTAssertEqual(screen.body, DatabaseKeyCopy.recoveryFileOtherDatabaseBody)
         XCTAssertFalse(screen.actions.contains(.enterRecoveryPhrase), "no loop back into the sheet")
-        XCTAssertEqual(screen.defaultAction, .checkAgain)
+        XCTAssertEqual(screen.defaultAction, .chooseRecoveryFile)
         appState.openRecoveryUnlock()
         XCTAssertNil(appState.databaseKeyRecovery.unlock, "Enter recovery phrase is off")
     }

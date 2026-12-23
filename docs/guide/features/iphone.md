@@ -31,7 +31,7 @@ A Mac build without iCloud signing shows **Needs a signed build** and can't use 
 ### Relay
 <!-- learn: none -->
 
-Relay isn't in the current version of Watchtower for iPhone. See [iPhone: Relay](iphone-relay.md).
+Relay is paid and faster than iCloud. See [iPhone: Relay](iphone-relay.md).
 
 ## Using it
 

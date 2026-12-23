@@ -6,7 +6,7 @@ This version is for the first App Store release **with Relay and its subscriptio
 
 **Before submission** (each blocks the release the texts describe):
 
-- A Release archive with the production relay origin (#3348): today Release forces `WATCHTOWER_RELAY_ORIGIN` empty, so `make mobile-archive` has no Relay, no paywall and no chat. Test the sandbox purchase on that archive, not on the staging TestFlight build.
+- A Release archive with the production relay origin (#3348): `make mobile-appstore` builds it with the origin read from a file outside the repo (`scripts/relay-origin.sh appstore`, which refuses the staging origin); `make mobile-archive` still forces `WATCHTOWER_RELAY_ORIGIN` empty and has no Relay, no paywall and no chat. Build it only once production relay answers `/healthz`. Test the sandbox purchase on that archive, not on the staging TestFlight build.
 - Account deletion in the app (#3349), for guideline 5.1.1(v): Relay gives the phone an account id, and the purchase screen gets one before StoreKit opens.
 - The sandbox purchase from the demo is run once: Try the Demo → Apps → Towers → Relay → Subscribe (#3353), on a real iPhone with the Release archive above. The card needs the relay origin and App Attest, so a simulator or a build without the origin does not show it. Nobody has run this purchase yet.
 
@@ -26,6 +26,8 @@ What the release contains, as the texts below describe it:
 **Subtitle** (≤ 30): `Your Mac's AI agents, in hand` [29]
 
 **Category:** Productivity (primary), Developer Tools (secondary).
+
+**Content Rights:** "No, it does not contain, show, or access third-party content": the app ships no third-party content; it shows only the user's own data, synced from their own Mac (ask #2962).
 
 **Copyright:** `2026 <developer account name>` (the name on the Apple developer account).
 
@@ -148,23 +150,28 @@ Apple's questionnaire (2025–2026 version: 4+/9+/13+/16+/18+) has no separate A
 | Capabilities: Unrestricted Web Access | **No** — the artifact view loads nothing from the network; links open in the default browser, outside the app |
 | Capabilities: User-Generated Content | No — nothing is shared with other users |
 | Capabilities: Social Media / Messaging and Chat | No / No — chat is with the user's own AI, not with other people |
+| Capabilities: Social Media Disabled for Users Under 13 | **No** — a mandatory question even when Social Media is No; Yes would claim that the app has social features and calls the Declared Age Range API, and it does neither |
 | Capabilities: Shared Location / Advertising | No / No |
 | Mature Themes: Profanity or Crude Humor | **Infrequent** |
 | Mature Themes: Horror or Fear Themes | None |
 | Mature Themes: Alcohol, Tobacco or Drug Use | None |
-| Mature Themes: Dating and Relationships | None |
+| Mature Themes: Dating and Relationships | No (a No/Yes question) |
 | Medical or Wellness: Medical or Treatment Information | **Infrequent** |
-| Medical or Wellness: Health or Wellness Topics | None |
+| Medical or Wellness: Health or Wellness Topics | **Yes** (a No/Yes question, no Infrequent) — the user's AI chat can answer a question about health just as it can one about treatment; the app itself offers no such content |
 | Sexuality or Nudity, Violence (all items) | None |
 | Chance-Based Activities (all items) | None / No |
+| Additional Information: Age Categories and Override | Not Applicable — the licence is Apple's standard EULA, with no age minimum of ours |
+| Additional Information: Age Suitability URL (optional) | empty |
 
 **Result: 13+.** Answering every item None would give 4+, which an AI assistant that can answer anything would not honestly earn; 13+ also matches general-purpose AI chat apps. Guideline 5.1.2(i) (sharing personal data with a third-party AI): a chat written on the phone travels sealed to the user's own Mac, which sends it to the AI provider the user set up there, under the user's own provider account; neither the app nor our server sends anything to an AI provider. The privacy policy states this flow ("AI chat" and "AI and your data"), and the user chose and connected the provider on the Mac.
 
 ## Price, availability, release (#180)
 
 - **Price:** the app is free; Relay is an auto-renewable subscription (Paid Apps Agreement signed, product created — ask #2812).
-- **Availability:** all countries and regions, the EU included: the DSA trader status is declared (ask #2812).
+- **Availability:** 174 countries and regions, the EU included: the DSA trader status is declared (ask #2812). China mainland is excluded: App Store Connect asks for a Security Assessment and an AI-generated content (AIGC) services declaration there, and neither is filed (ask #2961).
 - **Release:** manual after approval (ask #142).
+- **Version:** the number on the version page is the app's real version (0.35.1 now), never 1.0. It must equal the `MARKETING_VERSION` of the attached build, which `make mobile-archive` takes from the Mac's version, so change it on the page when a newer build is submitted.
+- **Apple silicon Macs and Apple Vision Pro:** both off (on by default). On a Mac the iPhone app would appear in the Mac App Store, while the real Mac app is distributed outside it (ask #2961).
 
 ## Screenshots (#179)
 

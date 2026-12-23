@@ -28,6 +28,10 @@ protocol TerminalSessionProcess: AnyObject {
     /// False for a run in a v1-only host — one an app update left running —
     /// whose lines the app types itself (`sendInput`), as before v2.
     var hostDelivers: Bool { get }
+    /// The host may send a line through the run's own channel
+    /// (`native_line`, `SessionDeliverLine.allowNative`). False for a host
+    /// without the feature, and for a fake unless it says otherwise.
+    var nativeLine: Bool { get }
     /// The session host types `line` into the current run (PROJ-12; Go
     /// `sessionhost.Deliver`): one bracketed paste, then — only after the
     /// pause and `check`'s fresh answer — one Return of its own. The host
@@ -88,6 +92,7 @@ extension TerminalSessionProcess {
     var exitRequested: Bool { false }
     /// A test fake stands in for a v2 host unless it says otherwise.
     var hostDelivers: Bool { true }
+    var nativeLine: Bool { false }
 
     var onOwnerFocus: (() -> Void)? {
         get { nil }
@@ -129,6 +134,11 @@ struct SessionDeliverLine: Equatable {
     var submitIf: Bool
     /// Hold the line, nothing written, while the prompt holds text.
     var holdIfPromptText = false
+    /// The host may send it through the run's own channel
+    /// (`DeliverRequest.allowNative`); only set for a host with `native_line`.
+    var allowNative = false
+    /// The conversation id the row holds (`DeliverRequest.conversation`).
+    var conversation = ""
 }
 
 /// Process-group signalling seam, so tests never signal a real process.
@@ -202,6 +212,9 @@ final class TerminalCenter {
     /// The app's pre-checks read it, and Workchat observes it only while showing a startup
     /// terminal: a late state read must not hide a draft. The host owns delivery's final check.
     var drafts: [Int64: DraftModel] = [:]
+    /// The run whose first prompt Workchat is showing inline. Kept here with
+    /// the draft so both survive switching to another session and back.
+    private(set) var workchatStartupRuns: [Int64: Int] = [:]
     /// The session's draft model changed through the owner's keys.
     @ObservationIgnored var onDraftChanged: ((Int64) -> Void)?
     /// How many of the owner's key chunks each session's draft model read (`lineLeftTyped`).
@@ -473,6 +486,12 @@ final class TerminalCenter {
         processes[sessionID]
     }
 
+    func setWorkchatStartupTerminal(_ shown: Bool, sessionID: Int64, run: Int) {
+        guard runs[sessionID] == run else { return }
+        let shownRun = shown ? run : nil
+        if workchatStartupRuns[sessionID] != shownRun { workchatStartupRuns[sessionID] = shownRun }
+    }
+
     /// Sessions of `projectID` this center holds a process for (running or not).
     func sessionIDs(ofWorkbench projectID: Int64) -> Set<Int64> {
         Set(rows.values.filter { $0.projectID == projectID }.map(\.id))
@@ -618,13 +637,13 @@ final class TerminalCenter {
                                                       keepingFormatCharacters: keepingFormatCharacters) {
         case let .paste(bytes):
             clipboardHints.remove(sessionID)
-            pasteHints.remove(sessionID)
+            clearPasteHint(sessionID, pasted: true)
             process.sendInput(bytes)
             drafts[sessionID, default: DraftModel()].appPasted(endingInBackslash: DraftModel.pasteEndsInBackslash(bytes))
             return .sent
         case let .clipboard(text):
             copyToClipboard(text)
-            pasteHints.remove(sessionID)
+            clearPasteHint(sessionID, pasted: false)
             clipboardHints.insert(sessionID)
             return .copied
         }
@@ -965,6 +984,7 @@ final class TerminalCenter {
             guard let self else { return }
             // The owner's stop (the host's requested exit) is the app's too.
             let closedByApp = process.map { self.processes[id] !== $0 || $0.neverStarted || $0.exitRequested } ?? true
+            if let process, processes[id] === process { workchatStartupRuns[id] = nil }
             states[id] = .exited(code)
             hostLinks[id] = nil
             answerHints[id] = nil
@@ -1001,6 +1021,7 @@ final class TerminalCenter {
         startedAt[id] = started
         lastRun += 1
         runs[id] = lastRun
+        workchatStartupRuns[id] = nil
         // A new run starts with an empty prompt: no line of the last run
         // waits for a Return there (board #389), and its host has no hint.
         clearPromptDraft(id)
@@ -1325,6 +1346,7 @@ final class TerminalCenter {
         if extraHostRuns[sessionID] == nil { rows[sessionID] = nil }
         startedAt[sessionID] = nil
         runs[sessionID] = nil
+        workchatStartupRuns[sessionID] = nil
         clearPromptDraft(sessionID)
         ownerKeys[sessionID] = nil
         sentPromptHints[sessionID] = nil

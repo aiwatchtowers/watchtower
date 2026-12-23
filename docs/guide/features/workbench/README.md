@@ -89,6 +89,7 @@ Session or ask stuck? See [A Workbench session or ask is stuck](../../troublesho
 - [Code viewer](code-viewer.md): the Files pane, Open Quickly and go to definition.
 - [Switching branches](branches.md): switch, fetch and check out branches safely.
 - [Worktrees and cleanup](worktrees-and-cleanup.md): own worktree per session, cleaning up after a session.
+- [Stop what holds a worktree](stop-and-clean-up.md): stop the programs that keep a deleted session's worktree.
 - [Reviewing a spec or plan](spec-review.md): the independent reviewer for specs and plans.
 - [Discussing a spec review](spec-review-discuss.md): the short version of a spec and a thread on every finding.
 - [Branch review](diff-review.md): guided review of a session's changes.

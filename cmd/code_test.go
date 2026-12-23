@@ -126,7 +126,14 @@ type cliProcess struct {
 
 func startCLI(t *testing.T, args ...string) *cliProcess {
 	t.Helper()
+	return startCLIFiles(t, nil, args...)
+}
+
+// startCLIFiles is startCLI with files on the process's fd 3 onwards.
+func startCLIFiles(t *testing.T, files []*os.File, args ...string) *cliProcess {
+	t.Helper()
 	c := exec.Command(os.Args[0], args...)
+	c.ExtraFiles = files
 	// GORACE: a -race binary otherwise sleeps 1 s at every exit.
 	c.Env = append(os.Environ(), runCLIEnv+"=1", "GORACE=atexit_sleep_ms=0")
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

@@ -49,6 +49,17 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         /// Taken off the feed's height at its top, where the newest end does not move.
         var lost: CGFloat = 0
         @ObservationIgnored var frames: [Int64: CGRect] = [:]
+        /// What earlier pages bring, 60 messages each; none when empty.
+        @ObservationIgnored var earlier: [ChatFeed.Message] = []
+        var hasEarlier: Bool { !earlier.isEmpty && messages.first?.id != earlier.first?.id }
+
+        func loadEarlier() -> ChatEarlierOutcome {
+            guard let first = messages.first?.id, let index = earlier.firstIndex(where: { $0.id == first }), index > 0 else {
+                return .nothing
+            }
+            messages = Array(earlier[max(0, index - 60)..<index]) + messages
+            return .loaded
+        }
     }
 
     private struct Chat: View {
@@ -62,6 +73,10 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
             follow.anchorsBottom = true
             context.follow = follow
             context.readingPlace = place
+            if !source.earlier.isEmpty {
+                context.hasEarlier = source.hasEarlier
+                context.loadEarlierPage = { [source] in source.loadEarlier() }
+            }
             context.messageHeader = { [source] message in
                 AnyView(Color.blue.frame(height: 4)
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { source.frames[message.id] = $0 })
@@ -128,13 +143,14 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         }
     }
 
-    /// Longer than a landing with its second scroll; `each` runs after every turn.
+    /// Longer than a landing with its second scroll, and on until the feed rests (`FeedRest`); `each` runs after every
+    /// turn.
     private func land(_ each: () throws -> Void) rethrows {
-        let end = Date().addingTimeInterval(1)
-        while Date() < end {
+        var rest = FeedRest(floor: 1)
+        repeat {
             turn()
             try each()
-        }
+        } while !rest.isOver()
     }
 
     /// The reader's finger, which UIKit tells only of a real touch.
@@ -177,6 +193,34 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         }
         XCTAssertEqual(try XCTUnwrap(source.frames[102]).minY, first, accuracy: 2, "still there after the landing")
         XCTAssertEqual(store.record(for: "a")?.newest, "m200", "from then on it is kept")
+    }
+
+    /// Pushed onto a screen that is already up, the feed has its window and its size when it opens: the place is still
+    /// there at the first frame.
+    func testAPushedFeedIsAtThePlaceAtTheFirstFrame() throws {
+        _ = try keepPlace()
+        let source = Source()
+        source.messages = Self.messages
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: UIScreen.main.bounds)
+        if let scene { window.frame = scene.screen.bounds }
+        let navigation = UINavigationController(rootViewController: UIViewController())
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        addTeardownBlock { @MainActor in
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        window.layoutIfNeeded()
+        let chat = UIHostingController(rootView: Chat(source: source, place: ChatReadingPlace(key: "a", store: store), clock: placeClock))
+        navigation.pushViewController(chat, animated: false)
+        window.layoutIfNeeded()
+        let scroll = try XCTUnwrap(Self.scrollView(in: chat.view))
+        let first = try XCTUnwrap(source.frames[102], "the row is laid out in the first frame").minY
+        XCTAssertEqual(scroll.convert(CGPoint(x: 0, y: scroll.contentOffset.y + scroll.bounds.height), to: nil).y - first, 120,
+                       accuracy: 8, "120 pt of the row are above the view")
+        land {}
+        XCTAssertEqual(try XCTUnwrap(source.frames[102]).minY, first, accuracy: 2, "still there after the landing")
     }
 
     func testTheReadersScrollEndsTheLanding() throws {
@@ -367,13 +411,14 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         }
     }
 
-    /// Past a landing with its second scroll; the yields let the main actor's tasks run.
+    /// Past a landing with its second scroll, and on until the feeds rest (`FeedRest`); the yields let the main actor's
+    /// tasks run.
     private func settle() async {
-        let end = Date().addingTimeInterval(0.6)
-        while Date() < end {
+        var rest = FeedRest(floor: 0.6)
+        repeat {
             turn()
             await Task.yield()
-        }
+        } while !rest.isOver()
     }
 
     /// Up from where the feed is; the jump that opened the chat has landed.
@@ -457,6 +502,66 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         land {}
         try assertTop(names, is: before.item, before.hidden, "the missed rows are below")
         XCTAssertGreaterThan(try XCTUnwrap(feed.offset), 100)
+    }
+
+    /// Rows whose heights follow no period, the oldest ones much taller: a place guessed from a row's index misses.
+    private static let unevenMessages: [ChatFeed.Message] = {
+        var seed: UInt64 = 42
+        return (Int64(1)...200).map { id in
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            let lines = 4 + Int(seed >> 61) + (id <= 70 ? 8 : 0)
+            return ChatFeed.Message(id: id, role: "assistant", text: (1...lines).map { "Line \($0) of \(id)." }.joined(separator: "\n\n"),
+                                    status: "complete", errorCode: nil, createdAt: Date(timeIntervalSince1970: 0), steps: [], parts: nil)
+        }
+    }()
+
+    /// The phone looks for a row that pages brought far above the view near where its place among the rows puts it,
+    /// then a view height at a time toward it: that search lands it, with no `scrollTo` and no walk from the newest end.
+    func testAPlaceThatPagesBringIsLandedOn() throws {
+        let names = Self.names(1...200)
+        for (item, hidden) in [("m39", 120.0), ("m1", 30.0), ("m100", 60.0)] {
+            store.keep(ChatReadingPlaceRecord(item: item, hidden: hidden, newest: "m200", atEnd: false, savedAt: clock.date), for: "a")
+            let source = Source()
+            source.earlier = Self.unevenMessages
+            _ = try open(source, Array(Self.unevenMessages.suffix(60)))
+            land {}
+            XCTAssertEqual(source.messages.count, item == "m1" ? 200 : item == "m39" ? 180 : 120, item)
+            try assertTop(names, is: item, hidden, "at \(item)")
+            XCTAssertEqual(feed.finds, BottomUpPlace.Finds(seek: 1), item)
+        }
+    }
+
+    /// A loaded row that the phone's search and the walk both miss is still landed on: the caller's `scrollTo` brings it.
+    func testARowTheSearchMissesIsBroughtByScrollTo() throws {
+        BottomUpPlace.seekAndWalkMiss = true
+        addTeardownBlock { @MainActor in BottomUpPlace.seekAndWalkMiss = false }
+        store.keep(ChatReadingPlaceRecord(item: "m39", hidden: 120, newest: "m200", atEnd: false, savedAt: clock.date), for: "a")
+        let source = Source()
+        source.earlier = Self.unevenMessages
+        _ = try open(source, Array(Self.unevenMessages.suffix(60)))
+        land {}
+        XCTAssertEqual(source.messages.count, 180)
+        try assertTop(Self.names(1...200), is: "m39", 120, "at m39")
+        XCTAssertEqual(feed.finds, BottomUpPlace.Finds(brought: 1))
+    }
+
+    /// The `scrollTo` issued at the landing's last turn, when the feed was ready only by then, still gets a turn to
+    /// settle before the landing is judged.
+    func testARowBroughtAtTheLastTurnIsLandedOn() throws {
+        BottomUpPlace.seekAndWalkMiss = true
+        BottomUpPlace.firstTurnNotReady = true
+        addTeardownBlock { @MainActor in
+            BottomUpPlace.seekAndWalkMiss = false
+            BottomUpPlace.firstTurnNotReady = false
+        }
+        store.keep(ChatReadingPlaceRecord(item: "m39", hidden: 120, newest: "m200", atEnd: false, savedAt: clock.date), for: "a")
+        let source = Source()
+        source.earlier = Self.unevenMessages
+        _ = try open(source, Array(Self.unevenMessages.suffix(60)))
+        land {}
+        XCTAssertEqual(source.messages.count, 180)
+        try assertTop(Self.names(1...200), is: "m39", 120, "at m39")
+        XCTAssertEqual(feed.finds, BottomUpPlace.Finds(brought: 1))
     }
 
     func testALiveMessageIsFollowedAtTheEnd() throws {
@@ -824,7 +929,8 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         try await chat.publish(1...95, hasAgent: true)
         let (window, _) = try await openScreen(chat.view(store), env: chat.root.env, rows: Self.entryNames)
         clock.advance(5)
-        XCTAssertTrue(WorkbenchHostedDemo.activate(WorkchatAgentsText.title))
+        // The toolbar's button may come some turns after the feed's rows: tapped once it is there.
+        try await turnUntil("the agents button takes the tap") { WorkbenchHostedDemo.activate(WorkchatAgentsText.title) }
         try await turnUntil("the sheet is up") { window.rootViewController?.presentedViewController?.view.window != nil }
         await settle()
         try await chat.publish(1...97, hasAgent: true)
@@ -1100,6 +1206,24 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         }
     }
 
+    /// The whole chat does not come at all: the end drawn for the tail is where the chat opened, once the 3 s are over
+    /// (#3463), with no change of the feed to tell it.
+    func testAWorkchatWhoseWholeChatStallsIsMeasuredAtTheThreeSeconds() async throws {
+        let chat = try await workchat()
+        let timings = chat.root.env.chatRequests.timings
+        try await chat.publish(61...100, isPartial: true)
+        keep("e25", hidden: 40, newest: "e100", for: "session:10")
+        _ = try await openScreen(chat.view(store), env: chat.root.env, rows: Self.entryNames)
+        await settle()
+        clock.advance(2.8)
+        await settle()
+        XCTAssertNil(timings.last, "the place may still come")
+        clock.advance(0.3)
+        await settle()
+        XCTAssertEqual(feed.screensAway("e100"), 0)
+        XCTAssertNotNil(try XCTUnwrap(timings.last, "measured at the 3 s").firstFrameMs)
+    }
+
     /// The letter comes before the first rows, so the feed opens where they are and stays.
     func testALetterBeforeAWorkchatsFirstRowsLeavesThemInPlace() async throws {
         for isTyping in [false, true] {
@@ -1286,5 +1410,22 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         window.rootViewController = nil
         await settle()
         XCTAssertEqual(places.record(for: "session:10"), kept)
+    }
+
+    /// #3459: a cold open's tail comes before the chat's activity. Until the phone knows the turn is over, the newest
+    /// entry may still grow, and the place keeps no end over it.
+    func testNoEndIsKeptOverAnEntryThatMayGrow() {
+        func chat(live: Bool = true, _ activity: SessionChat.Activity?) -> SessionChat {
+            SessionChat(sessionID: 10, live: live, partial: activity == nil, entries: [], activity: activity)
+        }
+        XCTAssertTrue(WorkchatView.newestMayGrow(agentWorks: false, chat: chat(nil)), "the tail: no activity yet")
+        XCTAssertTrue(WorkchatView.newestMayGrow(agentWorks: false, chat: chat(.init(turnActive: true))),
+                      "the chat's turn runs, the hook state lags")
+        XCTAssertFalse(WorkchatView.newestMayGrow(agentWorks: false, chat: chat(.init(turnActive: false))))
+        XCTAssertTrue(WorkchatView.newestMayGrow(agentWorks: true, chat: chat(.init(turnActive: false))))
+        XCTAssertFalse(WorkchatView.newestMayGrow(agentWorks: false, chat: chat(live: false, nil)), "a finished session")
+        XCTAssertFalse(WorkchatView.newestMayGrow(agentWorks: false, chat: nil))
+        XCTAssertFalse(WorkchatView.newestMayGrow(agentWorks: false, chat: SessionChat(sessionID: 10, live: true, entries: [])),
+                       "a whole chat with no activity (an older Mac): the hook state says")
     }
 }

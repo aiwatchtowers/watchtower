@@ -173,6 +173,41 @@ final class ChatFeedReadingPlaceTests: HostedFeedTestCase {
         XCTAssertEqual(again.fromEnd, 0, accuracy: 1, "it follows")
     }
 
+    /// Decision 455 (#3456): a chat that opens above its end, over a reply the reader has not seen, keeps that reply
+    /// unread until the reader reaches the end; one that opens at its end lets it be read at once.
+    func testAChatOpenedAboveANewReplyHoldsTheReadUntilTheEnd() throws {
+        let store = try makeStore()
+        let first = try open(source(Self.messages(1...60), store))
+        _ = try leaveAbove(first)
+        close(first)
+        var holds: [Bool] = []
+        let above = source(Self.messages(1...60) + [Self.reply(61, lines: 1)], store)
+        above.onReadHold = { holds.append($0) }
+        let again = try open(above)
+        rest()
+        XCTAssertGreaterThan(again.fromEnd, 100, "at the place")
+        XCTAssertEqual(holds.last, true, "the new reply stays unread")
+        scroll(again, up: 200)
+        rest()
+        XCTAssertEqual(holds.last, true, "still above the end")
+        go(again, to: 0)
+        rest()
+        XCTAssertEqual(holds.last, false, "read at the end")
+        close(again)
+
+        let atEnd = try makeStore()
+        let left = try open(source(Self.messages(1...60), atEnd))
+        rest()
+        close(left)
+        var endHolds: [Bool] = []
+        let end = source(Self.messages(1...60), atEnd)
+        end.onReadHold = { endHolds.append($0) }
+        let opened = try open(end)
+        rest()
+        XCTAssertEqual(opened.fromEnd, 0, accuracy: 1)
+        XCTAssertFalse(endHolds.contains(true), "an opening at the end is read at once")
+    }
+
     func testAnAnswerThatGrewOpensAtTheTextLastSeen() throws {
         let store = try makeStore()
         let messages = Self.messages(1...59)
@@ -348,6 +383,78 @@ final class ChatFeedReadingPlaceTests: HostedFeedTestCase {
         settle()
         XCTAssertNotNil(shown(feed, from: 0, to: 600)["m20"])
         XCTAssertEqual(applied, 1)
+    }
+
+    /// #3460: the hit is the host's until its row lands. Covered on the way, the feed lands nowhere, so the hit stays
+    /// and the return goes to it, not to the place from before.
+    func testASearchHitCoveredBeforeItLandsIsKept() throws {
+        let store = try makeStore()
+        let first = try open(source(Self.messages(1...60), store))
+        let place = try leaveAbove(first)
+        close(first)
+        let hit = source(Self.messages(1...60), store)
+        var applied = 0
+        hit.onFocusApplied = { [weak hit] in applied += 1; hit?.focus = nil }
+        let feed = try open(hit)
+        try assertTop(place.id, place.top, in: feed)
+        hit.focus = 20
+        // The jump is issued and its landing not yet checked: the check waits for the run loop.
+        feed.window.contentView?.layoutSubtreeIfNeeded()
+        hit.isInSight = false
+        settle()
+        XCTAssertEqual(applied, 0, "it never landed")
+        XCTAssertEqual(hit.focus, 20)
+        hit.isInSight = true
+        settle()
+        XCTAssertNotNil(shown(feed, from: 0, to: 600)["m20"], "the return goes to the hit")
+        XCTAssertEqual(applied, 1)
+    }
+
+    /// Fix round 1 F1 (#3460): only a cover keeps a hit whose landing is under way. A send, Jump to latest or the
+    /// reader's gesture (fix round 2 G3, G4) ends the landing, and the hit is let go with it: the next showing stays
+    /// where the reader went, not at the hit. A landing the reader's gesture took is given up, not applied.
+    func testAHitWhoseLandingTheReaderEndedIsLetGo() throws {
+        let acts: [(String, (Hosted) -> Void)] = [
+            ("send", { $0.source.ownSends += 1 }),
+            ("jump", { $0.source.jumpToEnd += 1 }),
+            ("gesture", { feed in
+                // A step of the reader's gesture, told by its live-scroll notice, while the jump to the row is under way.
+                let clip = feed.scroll.contentView
+                NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: feed.scroll)
+                clip.scroll(to: NSPoint(x: 0, y: max(0, clip.bounds.origin.y - 300)))
+                NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: feed.scroll)
+                feed.scroll.reflectScrolledClipView(clip)
+                NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: feed.scroll)
+            })
+        ]
+        for (name, act) in acts {
+            let store = try makeStore()
+            let first = try open(source(Self.messages(1...60), store))
+            _ = try leaveAbove(first)
+            close(first)
+            let hit = source(Self.messages(1...60), store)
+            var applied = 0
+            hit.onFocusApplied = { [weak hit] in applied += 1; hit?.focus = nil }
+            hit.onFocusAbandoned = { [weak hit] in hit?.focus = nil }
+            let feed = try open(hit)
+            hit.focus = 20
+            // The jump is issued and its landing not yet checked.
+            feed.window.contentView?.layoutSubtreeIfNeeded()
+            act(feed)
+            settle()
+            XCTAssertNil(hit.focus, "\(name): the hit is let go")
+            if name == "gesture" { XCTAssertEqual(applied, 0, "the reader's gesture gives the hit up") }
+            let left = feed.fromEnd
+            hit.isInSight = false
+            settle()
+            hit.isInSight = true
+            settle()
+            if name == "gesture" {
+                XCTAssertEqual(feed.fromEnd, left, accuracy: 1, "gesture: the return stays where the reader took it")
+            } else {
+                XCTAssertEqual(feed.fromEnd, 0, accuracy: 1, "\(name): the return stays at the end")
+            }
+        }
     }
 
     func testThePagersFocusIsNotASearchHit() throws {
@@ -687,6 +794,40 @@ final class ChatFeedReadingPlaceTests: HostedFeedTestCase {
         settle()
         XCTAssertEqual(feed.fromEnd, 0, accuracy: 1)
         XCTAssertTrue(try isFollowing(feed), "also after a return to that end")
+    }
+
+    /// #3459: Workchat's entries come before the session's state. Until the screen knows whether a turn runs, the
+    /// newest row may still be written: the end is not kept over it, also when the chat closes meanwhile.
+    func testNoEndIsKeptBeforeTheTurnIsKnown() throws {
+        let store = try makeStore()
+        let entries = source(Self.messages(1...60), store)
+        entries.isTurnKnown = false
+        let feed = try open(entries)
+        rest()
+        XCTAssertEqual(feed.fromEnd, 0, accuracy: 1)
+        XCTAssertEqual(store.record(for: "a")?.atEnd, false, "the newest row may be half written")
+        XCTAssertEqual(store.record(for: "a")?.newest, "m60")
+        entries.isTurnRunning = true
+        entries.isTurnKnown = true
+        rest()
+        XCTAssertEqual(store.record(for: "a")?.atEnd, false, "it is: a turn runs")
+        entries.isTurnRunning = false
+        rest()
+        XCTAssertEqual(store.record(for: "a")?.atEnd, true, "the turn is over: the end is read")
+        close(feed)
+
+        // The chat closes before the state comes; the reply grows meanwhile. It opens at the text last seen.
+        let closed = try makeStore()
+        let messages = Self.messages(1...59)
+        let early = source(messages + [Self.reply(60, lines: 100)], closed)
+        early.isTurnKnown = false
+        let left = try open(early)
+        rest()
+        let top = try XCTUnwrap(left.top("m60"))
+        close(left)
+        XCTAssertEqual(closed.record(for: "a")?.atEnd, false)
+        let again = try open(source(messages + [Self.reply(60, lines: 200)], closed))
+        try assertTop("m60", top, in: again)
     }
 
     func testAnAnswerInTheFooterStaysThePlaceWhenItBecomesARow() throws {

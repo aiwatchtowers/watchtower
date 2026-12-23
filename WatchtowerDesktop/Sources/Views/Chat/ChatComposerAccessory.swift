@@ -17,7 +17,6 @@ struct MainChatComposer: View {
             field: ChatComposerFieldConfig(
                 placeholder: placeholder,
                 maxHeight: maxHeight,
-                dictationTargetID: "chat.workspace",
                 attachUnavailableReason: chatVM.attachUnavailableReason,
                 pdfUnavailableReason: chatVM.pdfUnavailableReason,
                 focusRequest: chatVM.composerFocusRequest,

@@ -32,6 +32,9 @@ const (
 	deliveryCopied     = "copied"
 	deliveryNoSession  = askanswer.DeliveryNoSession
 	deliveryAutomation = askanswer.DeliveryAutomation
+	// deliveryUnknown: the answer line went natively and its confirmation
+	// never came; kept and echoed like the others, the ask stays answered.
+	deliveryUnknown = askanswer.DeliveryUnknown
 	// deliveryCannotType is kept, never echoed as a delivery: the answer is
 	// stored but its line could not be typed (echo failed cannot_type).
 	deliveryCannotType = askanswer.DeliveryCannotType
@@ -185,10 +188,28 @@ func vouch(s sessionstate.State, row sessionstate.Row, fresh bool) CheckAnswer {
 }
 
 // DeliverHeld tries every held answer again (askanswer.Answerer.DeliverHeld,
-// after a read of the session states), then the held phone lines (PROJ-16),
-// then the running actions' late echoes due again.
+// after a read of the session states) and returns when all have ended, then
+// the held phone lines (PROJ-16), then the running actions' late echoes due
+// again. The lane uses RetryHeld.
 func (h *Handlers) DeliverHeld(ctx context.Context) {
 	h.d.Answerer.DeliverHeld(ctx)
+	h.afterHeldAnswers(ctx)
+}
+
+// RetryHeld is the state lane's pass after each read of the session states:
+// askanswer.Answerer.RetryHeld (a native answer line that waits for the
+// agent's confirmation runs in the background, so it never stops the lane),
+// then the held phone lines and the late echoes, as DeliverHeld.
+func (h *Handlers) RetryHeld(ctx context.Context) {
+	h.d.Answerer.RetryHeld(ctx)
+	h.afterHeldAnswers(ctx)
+}
+
+// WaitAnswerer returns once the Answerer's background retry has ended; the
+// hub calls it after its lane stopped and its context was cancelled.
+func (h *Handlers) WaitAnswerer() { h.d.Answerer.Wait() }
+
+func (h *Handlers) afterHeldAnswers(ctx context.Context) {
 	h.deliverHeldLines(ctx)
 	// Late echoes of running actions that failed while this hub stayed
 	// attached, once their backoff ended (#2572 F1).

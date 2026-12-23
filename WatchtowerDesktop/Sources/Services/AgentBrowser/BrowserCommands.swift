@@ -325,7 +325,7 @@ final class BrowserCommands: BrowserCommandHandler {
         do {
             return try result.get()
         } catch {
-            BrowserSocketServer.log.error("agent browser: writing a result failed: \(error.localizedDescription, privacy: .public)")
+            BrowserSocketServer.log.error("agent browser: writing a result failed: \(error.localizedDescription)")
             throw Failure(.failed, "the result is too large for one answer and could not be saved: \(error.localizedDescription)")
         }
     }
@@ -1059,7 +1059,7 @@ final class BrowserCommands: BrowserCommandHandler {
             _ = try await showFrames(own)
         } catch {
             BrowserSocketServer.log.error(
-                "agent browser: the frames of a failed screenshot were not shown again: \(error.localizedDescription, privacy: .public)"
+                "agent browser: the frames of a failed screenshot were not shown again: \(error.localizedDescription)"
             )
         }
     }

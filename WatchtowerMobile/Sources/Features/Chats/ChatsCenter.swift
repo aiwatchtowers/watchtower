@@ -50,6 +50,8 @@ struct ChatActionFailure: Equatable, Sendable {
 struct ChatFeedEntry: Equatable, Sendable {
     let feed: ChatFeed
     let payload: Data
+    /// The replica's seq of the record: a record put again with the same payload is still one received anew (#3461).
+    var seq: Int64 = 0
 }
 
 /// One `chat_page` record as decoded, with the payload the offline copy keeps.
@@ -168,7 +170,7 @@ final class ChatRecordCache: @unchecked Sendable {
         var fresh: [String: (seq: Int64, entry: Entry)] = [:]
         for (name, seq) in seqs where known[name] != seq {
             guard let data = try payload(name) else { continue }
-            fresh[name] = (seq, Self.decode(name: name, data: data))
+            fresh[name] = (seq, Self.decode(name: name, data: data, seq: seq))
         }
         lock.withLock {
             entries = entries.filter { seqs[$0.key] != nil }.merging(fresh) { $1 }
@@ -193,10 +195,10 @@ final class ChatRecordCache: @unchecked Sendable {
     }
 
     /// `chat_feed-<conversation>`, `chat_page-<conversation>-<before>` and `tune_feed-<conversation>`.
-    private static func decode(name: String, data: Data) -> Entry {
+    private static func decode(name: String, data: Data, seq: Int64) -> Entry {
         let parts = name.split(separator: "-").dropFirst().compactMap { Int64($0) }
         if name.hasPrefix(SliceKind.chatFeed.rawValue + "-"), parts.count == 1, let feed = try? ChatFeed.decode(payload: data) {
-            return .feed(parts[0], ChatFeedEntry(feed: feed, payload: data))
+            return .feed(parts[0], ChatFeedEntry(feed: feed, payload: data, seq: seq))
         }
         if name.hasPrefix(SliceKind.chatPage.rawValue + "-"), parts.count == 2, let page = try? ChatPage.decode(payload: data) {
             return .page(parts[0], parts[1], ChatPageEntry(page: page, payload: data))

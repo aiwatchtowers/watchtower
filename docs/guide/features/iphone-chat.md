@@ -10,9 +10,9 @@ You think of a question away from your desk: "what did the vendor say about rene
 ## Availability
 <!-- learn: none -->
 
-Chat on the phone needs Relay. Relay isn't in the current version of Watchtower for iPhone.
+Chat on the phone needs [Relay](iphone-relay.md).
 
-Until then the **Chats** tab explains what is missing, for example **Chat works over Relay**, with **Switch to Relay…**. With iCloud as the transport, chat stays on the Mac. Chat also needs the Mac's chat permission for this phone, which is on by default, and an up-to-date Watchtower on the Mac (**Update Watchtower on your Mac** otherwise). If your organization limits what phones may read, the tab says **Chat is turned off by your organization**.
+Without it the **Chats** tab explains what is missing, for example **Chat works over Relay**, with **Switch to Relay…**. With iCloud as the transport, chat stays on the Mac. Chat also needs the Mac's chat permission for this phone, which is on by default, and an up-to-date Watchtower on the Mac (**Update Watchtower on your Mac** otherwise). If your organization limits what phones may read, the tab says **Chat is turned off by your organization**.
 
 ## How it works
 <!-- learn: none -->
@@ -21,7 +21,7 @@ Your phone never talks to an AI provider. It sends your message to your tower, t
 
 One answer runs per chat at a time, and it streams live on both devices whichever one started it; **Stop** works from either. Pressing Send while an answer is running, on either device, queues your message above the field; it goes when the answer finishes. An answer keeps running when the Mac's background service restarts, and ends when you quit Watchtower on the Mac. Your message shows **Sending…** at once, then **Tower picked it up**; if stalled, **Waiting for your Mac…** (or tower).
 
-When an answer is ready, a chat you are not looking at sends a notification (**Answer ready**, **The answer stopped**, or **Waiting for your approval**), only while you are away from the Mac. It never shows the answer text. Tap it to open the chat.
+When an answer is ready, a chat you are not looking at sends a notification (**Answer ready**, **The answer stopped**, or **Waiting for your approval**), per your [iPhone rules](notifications.md). It never shows the answer. Tap it to open the chat.
 
 ## Using it
 

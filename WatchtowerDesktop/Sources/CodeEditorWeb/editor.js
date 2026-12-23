@@ -111,6 +111,7 @@
     // Go to definition and Usages (codenav.js): requests name the buffer
     // on screen.
     var nav = wtCodeNav(editor, function () { return current; }, post);
+    wtDictation(editor, post);
 
     // `fn` at most once per 100 ms: the first call at once, the last one
     // always made.

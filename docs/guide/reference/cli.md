@@ -186,7 +186,7 @@ Commands for an [always-on host](../start/always-on-host.md). Add `--json` to `s
 | `watchtower prompts`, `tune` | Prompt templates and feedback-based tuning |
 | `--provider claude\|codex\|ollama` | Per-command provider override |
 
-`terminal`, `dictate` and `chat` are helpers the Desktop app calls; `ai` is too, apart from `ai models` and `ai background`.
+`terminal` and `chat` are helpers the Desktop app calls; `ai` is too, apart from `ai models` and `ai background`.
 
 A daemon started without the app (a [headless host](../features/headless-host.md) included) keeps background AI paused until you run `watchtower ai background allow`; `watchtower status` prints a **Background AI:** line. `config set ai.background_runs` is refused: use `ai background`.
 

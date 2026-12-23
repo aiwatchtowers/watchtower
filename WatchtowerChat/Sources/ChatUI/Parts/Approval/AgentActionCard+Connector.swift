@@ -9,6 +9,8 @@ struct ConnectorCallDetails: View {
     let proposal: ConnectorCallProposal
     /// The editor's text while the owner edits the input; nil shows it read-only.
     let draft: Binding<String>?
+    /// `AgentActionCard.draftKey` of the row the text belongs to.
+    let draftKey: String
     /// What Approve would run for the editor's text (nil: not an object).
     let approval: ConnectorCallProposal.Approval?
 
@@ -17,7 +19,7 @@ struct ConnectorCallDetails: View {
             Text("Connector: \(proposal.server)").font(.callout)
             Text("Tool: \(proposal.toolName)").font(.callout)
             if let draft {
-                ConnectorInputEditor(text: draft, approval: approval)
+                ConnectorInputEditor(text: draft, draftKey: draftKey, approval: approval)
             } else {
                 ScrollView {
                     Text(proposal.inputJSON)

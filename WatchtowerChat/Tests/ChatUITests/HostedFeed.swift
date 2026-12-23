@@ -19,12 +19,14 @@ class HostedFeedTestCase: XCTestCase {
         var hasEarlier = false
         var provisional: ChatFeedProvisional?
         var isTurnRunning = false
+        var isTurnKnown = true
         var ownSends = 0
         var jumpToEnd = 0
         /// Told when the feed starts or stops following.
         @ObservationIgnored var onFollowing: (Bool) -> Void = { _ in }
         @ObservationIgnored var onFocusApplied: () -> Void = {}
         @ObservationIgnored var onFocusAbandoned: () -> Void = {}
+        @ObservationIgnored var onReadHold: (Bool) -> Void = { _ in }
         var readingPlace: ChatReadingPlace?
         var isInSight = true
         var focusIsPager = false
@@ -129,6 +131,7 @@ class HostedFeedTestCase: XCTestCase {
             context.focusMessageID = source.focus
             context.onFocusApplied = { [source] in source.onFocusApplied() }
             context.onFocusAbandoned = { [source] in source.onFocusAbandoned() }
+            context.onReadHold = { [source] in source.onReadHold($0) }
             context.readingPlace = source.readingPlace
             context.isInSight = source.isInSight
             context.liveReplyName = source.liveReplyName
@@ -136,6 +139,7 @@ class HostedFeedTestCase: XCTestCase {
             context.hasEarlier = source.hasEarlier
             context.provisional = source.provisional
             context.isTurnRunning = source.isTurnRunning
+            context.isTurnKnown = source.isTurnKnown
             context.messageHeader = HostedFeedTestCase.marks(frames)
             return ChatFeedView(messages: source.messages, context: context,
                                 reader: ChatReaderSignals(ownSends: source.ownSends) {

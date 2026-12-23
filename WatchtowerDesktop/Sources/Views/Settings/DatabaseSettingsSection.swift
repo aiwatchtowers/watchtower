@@ -50,6 +50,8 @@ struct DatabaseSettingsSection: View {
             if let model {
                 DatabaseSettingsDetailRows(
                     model: model, isForgetting: center.isForgetting,
+                    saveFileError: center.saveFileError,
+                    onSaveFile: { center.saveRecoveryFile() },
                     onForget: { confirmsForget = true },
                     onPrepare: { center.open(replacing: model.hasRecoveryFile) }
                 )
@@ -112,6 +114,8 @@ struct DatabaseSettingsStatusRow: View {
 struct DatabaseSettingsDetailRows: View {
     let model: DatabaseSettingsModel
     var isForgetting = false
+    var saveFileError: String?
+    var onSaveFile: () -> Void = {}
     let onForget: () -> Void
     let onPrepare: () -> Void
 
@@ -125,11 +129,21 @@ struct DatabaseSettingsDetailRows: View {
         if let line = model.keyProblemLine {
             Text(line).foregroundStyle(.secondary)
         }
+        if let saveFileError {
+            Text(saveFileError)
+                .foregroundStyle(Tone.status("red"))
+                .fixedSize(horizontal: false, vertical: true)
+        }
         if model.showsForget || model.showsPrepare {
             HStack(spacing: Spacing.regular) {
                 Spacer()
                 if model.showsForget {
                     Button(DatabaseKeyCopy.forgetButton, action: onForget)
+                        .buttonStyle(.kitSecondary)
+                        .disabled(isForgetting)
+                }
+                if model.showsSaveFile {
+                    Button(DatabaseKeyCopy.saveRecoveryFileButton, action: onSaveFile)
                         .buttonStyle(.kitSecondary)
                         .disabled(isForgetting)
                 }

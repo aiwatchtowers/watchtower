@@ -297,7 +297,7 @@ struct WorkchatView: View {
             // A cold open's tail: the full chat follows, and the place may be in it.
             isPartial: chat.chat?.partial == true,
             // Its newest line may be growing under the same id.
-            isTurnRunning: agentWorks(session),
+            isTurnRunning: Self.newestMayGrow(agentWorks: agentWorks(session), chat: chat.chat),
             onPlaceReached: { chat.placeReached() },
             onRestoring: { chat.restoring($0) },
             items: {
@@ -440,6 +440,16 @@ struct WorkchatView: View {
         return WorkchatLineProgress.caption(
             delivery: delivery, deliveredAt: env.sessionInputs.lineDeliveredAt[id], session: session, stale: stale
         ) ?? delivery.caption(for: session)
+    }
+
+    /// Whether the chat's newest entry may still be written, for its reading place, which keeps no end over it
+    /// (#3459): the agent works, the chat's own read says a turn runs while the hook state lags, or a live chat's
+    /// cold-open tail came, whose activity comes with the full chat, so nobody knows yet. A whole chat with no activity
+    /// (a failed read, an older Mac) has the hook state alone.
+    static func newestMayGrow(agentWorks: Bool, chat: SessionChat?) -> Bool {
+        guard !agentWorks else { return true }
+        guard let chat, chat.live else { return false }
+        return chat.activity.map { $0.turnActive || $0.current != nil } ?? chat.partial
     }
 
     /// The main agent is in its turn, not only background work or child sessions.

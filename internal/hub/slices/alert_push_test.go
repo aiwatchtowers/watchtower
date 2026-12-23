@@ -316,3 +316,26 @@ func TestOnSavedReportsAnUnchangedRecord(t *testing.T) {
 		t.Fatalf("OnSaved calls %v, want %v", got, want)
 	}
 }
+
+// TestAlertPush_NoticeEnqueuedOnRelay: a notice's first relay save reaches
+// OnAlertSaved with its kind, category and deeplink.
+func TestAlertPush_NoticeEnqueuedOnRelay(t *testing.T) {
+	r := newRig(t, transport.KindRelay)
+	src := &fakeSource{kind: KindAskAlert}
+	b, err := json.Marshal(secure.WorkAlertFields{Event: "notice", Key: "ntc-k1", KindID: "briefing.ready",
+		Category: "briefing", Title: "Briefing for acme", Body: "b", Deeplink: "tab:inbox"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.set(Item{ID: "ntc-k1", Payload: b})
+	var log alertLog
+	r.cycle(r.publisherWith(Config{OnAlertSaved: log.saved}, src), KindAskAlert)
+	if len(log.calls) != 1 {
+		t.Fatalf("%d OnAlertSaved calls, want 1", len(log.calls))
+	}
+	c := log.calls[0]
+	if c.key != "ntc-k1" || c.fields.Event != "notice" || c.fields.KindID != "briefing.ready" ||
+		c.fields.Category != "briefing" || c.fields.Deeplink != "tab:inbox" {
+		t.Fatalf("call %+v", c)
+	}
+}

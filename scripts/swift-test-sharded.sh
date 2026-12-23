@@ -43,6 +43,7 @@ if ! [[ $LANE_TIMEOUT =~ ^[1-9][0-9]*$ ]]; then
 fi
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+. "$ROOT/scripts/local-limits.sh"
 cd "$ROOT/WatchtowerDesktop"
 
 WORK="$(mktemp -d)"

@@ -277,7 +277,6 @@ var cliNoContentCommands = map[string]bool{
 	"db start-fresh":                  true, // Prints the set-aside file names only.
 	"db wipe-llm":                     true,
 	"diagnostics":                     true, // kinds, counts, states and error classes only (DIAG-01)
-	"dictate clean":                   true,
 	"digest generate":                 true,
 	"digest reset-context":            true,
 	"digest stats":                    true,
@@ -498,6 +497,7 @@ var cliNoContentCommands = map[string]bool{
 	"workbench brief":                 true,
 	"workbench check":                 true,
 	"workbench cleanup":               true,
+	"workbench codex-run":             true, // the terminal's own Codex process
 	"workbench columns":               true,
 	"workbench create":                true,
 	"workbench delete":                true,

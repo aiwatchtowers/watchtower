@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -88,9 +89,17 @@ type Options struct {
 	// inPause runs inside a delivery's pause, after its settle sleep and
 	// before the re-check (tests only: the owner typing during the pause).
 	inPause func()
+	// chose runs once a native line's address is chosen, before the dialog
+	// look and the re-check (tests only: a registration in that gap).
+	chose func()
 	// submitWrite replaces the write of a delivery's Return (tests only: a
 	// PTY that refuses it after the paste went in).
 	submitWrite func() error
+	// after is the timer of a delivery's waits: time.After, or a test's.
+	after func(time.Duration) <-chan time.Time
+	// newRoute makes a run's own channel for its agent's route kind: routeFor,
+	// or a test's.
+	newRoute func(kind string, address func() (RegisterRouteMsg, bool), runDone <-chan struct{}) lineRoute
 	// CodexWatch opens the store of a codex launch's database for its
 	// rollout watch (spec 2026-11-05 §3.5); nil = the host watches nothing.
 	// Its error is logged, so it must carry no path (FILES-01).
@@ -114,6 +123,7 @@ type Server struct {
 	launches map[int64]uint64 // per-row launch counter; never reset
 	conns    map[*conn]struct{}
 	closed   bool
+	socket   string // the listener's path, for RunHostSocketEnv
 
 	changed chan struct{} // nudges the idle check; capacity 1
 }
@@ -131,6 +141,12 @@ func NewServer(opts Options) *Server {
 	}
 	if opts.settle == nil {
 		opts.settle = time.Sleep
+	}
+	if opts.after == nil {
+		opts.after = time.After
+	}
+	if opts.newRoute == nil {
+		opts.newRoute = routeFor
 	}
 	if opts.codexWatchEvery <= 0 {
 		opts.codexWatchEvery = CodexWatchEvery
@@ -162,6 +178,14 @@ func Listen(socketPath string) (net.Listener, error) {
 // Serve accepts clients on l until ctx ends or the idle exit fires. It closes
 // l and every client connection on return; hosted sessions are left running.
 func (s *Server) Serve(ctx context.Context, l net.Listener) error {
+	socket := l.Addr().String()
+	// A run calls back from its own folder.
+	if abs, err := filepath.Abs(socket); err == nil {
+		socket = abs
+	}
+	s.mu.Lock()
+	s.socket = socket
+	s.mu.Unlock()
 	acceptErr := make(chan error, 1)
 	go func() {
 		for {
@@ -350,6 +374,10 @@ func (s *Server) handle(c *conn) {
 			s.promptHint(c, p)
 		case PromptStateReq:
 			s.promptState(c, p)
+		case RegisterRoute:
+			s.registerRoute(c, p)
+		case RouteThread:
+			s.routeThread(c, p)
 		case Deliver:
 			s.deliver(c, p)
 		case DeliverCheckReply:
@@ -382,7 +410,7 @@ func (s *Server) hello(c *conn) bool {
 		_ = WriteFrame(c.nc, Error, encode(ErrorMsg{Message: msg}))
 		return false
 	}
-	ok := HelloMsg{Version: ProtocolVersion, Pid: os.Getpid(), Features: []string{FeaturePromptState, FeatureRowGuard}}
+	ok := HelloMsg{Version: ProtocolVersion, Pid: os.Getpid(), Features: []string{FeaturePromptState, FeatureRowGuard, FeatureNativeLine, FeatureRouteThread}}
 	return WriteFrame(c.nc, HelloOK, encode(ok)) == nil
 }
 
@@ -422,7 +450,7 @@ func (s *Server) launch(c *conn, bound *session, p []byte) *session {
 		return nil
 	}
 	launch := s.launches[req.Row] + 1
-	sess, err := startSession(req, launch, s.opts.RingSize, s.opts.Now())
+	sess, err := startSession(req, launch, s.opts.RingSize, s.opts.Now(), s.socket)
 	if err != nil {
 		s.mu.Unlock()
 		closeStore()
@@ -430,6 +458,9 @@ func (s *Server) launch(c *conn, bound *session, p []byte) *session {
 		return nil
 	}
 	sess.watched = store != nil
+	if kind := sessionagent.CapsOf(req.Agent).NativeRoute; sess.native.token != "" && kind != "" {
+		sess.native.route = s.opts.newRoute(kind, sess.routeAddress, sess.native.runDone)
+	}
 	if s.opts.stopTimer != nil {
 		sess.afterFunc = s.opts.stopTimer
 	}

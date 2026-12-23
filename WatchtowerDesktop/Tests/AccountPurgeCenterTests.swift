@@ -1,5 +1,6 @@
 import XCTest
 import GRDB
+import UserNotifications
 import WatchtowerCore
 import WatchtowerTestSupport
 @testable import WatchtowerDesktop
@@ -19,7 +20,9 @@ final class AccountPurgeCenterTests: XCTestCase {
 
     final class FakeNotifier: AccountPurgeNotifying {
         var sent: [AccountPurgeNotice] = []
+        var emitted: [String] = []
         func sendAccountPurgeNotice(_ notice: AccountPurgeNotice) { sent.append(notice) }
+        func emitOnly(kind: NotificationKind, request: UNNotificationRequest) { emitted.append(request.identifier) }
     }
 
     struct Boom: Error {}
@@ -45,9 +48,12 @@ final class AccountPurgeCenterTests: XCTestCase {
         try await pool.write { try $0.execute(sql: sql) }
     }
 
-    private func makeCenter(runner: StubRunner? = nil, notifier: FakeNotifier? = nil) -> AccountPurgeCenter {
+    private func makeCenter(
+        runner: StubRunner? = nil, notifier: FakeNotifier? = nil, routes: TestNotificationRoutes = TestNotificationRoutes()
+    ) -> AccountPurgeCenter {
         let at = now
-        return AccountPurgeCenter(dbPool: pool, runner: runner, notifier: notifier, defaults: defaults) { at }
+        return AccountPurgeCenter(
+            dbPool: pool, runner: runner, notifier: notifier, defaults: defaults, routes: routes.store) { at }
     }
 
     func testReloadListsRowsAndNotifiesOncePerState() async throws {
@@ -91,14 +97,18 @@ final class AccountPurgeCenterTests: XCTestCase {
             INSERT INTO account_purges (id, source, account_id, reason, due_at)
             VALUES (1, 'google', 1, 'revoked', '2026-10-24T09:00:00Z');
             """)
-        defaults.set(true, forKey: NotificationPreferences.pausedKey)
+        var paused = NotificationSettingsSnapshot.defaults
+        paused.pausedMac = true
+        let routes = TestNotificationRoutes(settings: paused)
         let notifier = FakeNotifier()
-        let center = makeCenter(notifier: notifier)
+        let center = makeCenter(notifier: notifier, routes: routes)
+        await center.reload()
         await center.reload()
         XCTAssertEqual(notifier.sent, [])
-        defaults.removeObject(forKey: NotificationPreferences.pausedKey)
+        XCTAssertEqual(Set(notifier.emitted), ["accountPurge.1:scheduled"], "emitted for the phone, one key")
+        routes.pauseMac(false)
         await center.reload()
-        XCTAssertEqual(notifier.sent.count, 1, "still due after the pause")
+        XCTAssertEqual(notifier.sent.map(\.identifier), ["accountPurge.1:scheduled"], "still due after the pause")
     }
 
     func testReloadStatusReadsTheCLIAndRecordsAFailure() async throws {

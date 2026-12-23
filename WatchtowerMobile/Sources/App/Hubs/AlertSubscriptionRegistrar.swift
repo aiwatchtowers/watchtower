@@ -2,7 +2,7 @@ import Foundation
 import os
 import WatchtowerSync
 
-/// One hub's work-alert push subscription (D14): registered while the phone's "When work stops" switch is on, removed
+/// One hub's work-alert push subscription (D14): registered while the phone's "Notifications on this iPhone" switch is on, removed
 /// when it is off. A private-scope hub gets the `WatchtowerSignal` query subscription (saving by ID replaces, so a
 /// repeat is harmless); a shared-scope hub has none: the phone posts its alerts itself after each fetch
 /// (`SharedAlertPoster`, ask #622).
@@ -123,8 +123,8 @@ final class AlertSubscriptionRegistrar {
 
 /// The Settings copy of the alerts switch.
 enum WorkAlertsCopy {
-    static let title = "When work stops"
-    static let footer = "Asks, approvals and finished or failed sessions, only while you're away from your tower."
+    static let title = "Notifications on this iPhone"
+    static let footer = "Off: this iPhone gets nothing. Other phones and your tower are not affected."
     /// The line in Settings while iOS notifications are off for the app, and its button.
     static let notificationsOff = "Notifications are off for Watchtower in iOS Settings, so alerts can't show."
     static let openSettings = "Open Settings"

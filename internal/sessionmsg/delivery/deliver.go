@@ -16,6 +16,7 @@ import (
 
 	"watchtower/internal/agentbus"
 	"watchtower/internal/aiconsent"
+	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionhost"
@@ -57,8 +58,10 @@ type Port interface {
 var _ Port = (*sessionstart.Port)(nil)
 
 // Deliverer delivers session_messages. Exactly one runs, in the daemon (the
-// sync lock's single instance). Every write is one autocommit statement;
-// none spans a Deliver.
+// sync lock's single instance). A tick delivers to its recipients in
+// parallel, one goroutine per recipient, each in queue order (#3436). Every
+// write is one autocommit statement or one short transaction; none spans a
+// Deliver.
 type Deliverer struct {
 	DB    *db.DB
 	Port  Port
@@ -80,11 +83,19 @@ type Deliverer struct {
 	// process has no config path. Delivery to a live run is not gated.
 	Consent aiconsent.Reader
 
-	once      sync.Once
-	wake      chan struct{}
+	once sync.Once
+	wake chan struct{}
+	// wakeMu keeps a tick's wakes one at a time across its recipients:
+	// a wake reads the sessions the tick has woken so far (liveSet).
+	wakeMu sync.Mutex
+	// mu guards the maps below and a tick's wakes; it is never held over a
+	// port call or a database write.
 	mu        sync.Mutex
 	submitted map[int64]time.Time // session → its last submitted line
 	lastHold  map[int64]string    // message → why it was last held
+	// notSent is message → the last ErrDeliverNotSent error logged for it,
+	// so a row the host cannot be reached for logs once until that changes.
+	notSent map[int64]string
 	// oldHostLogged is session → the pid of the host without the row guard
 	// whose refusal of its wake was logged (oldHost).
 	oldHostLogged map[int64]int
@@ -103,6 +114,7 @@ func (d *Deliverer) init() {
 		d.wake = make(chan struct{}, 1)
 		d.submitted = map[int64]time.Time{}
 		d.lastHold = map[int64]string{}
+		d.notSent = map[int64]string{}
 		d.oldHostLogged = map[int64]int{}
 		d.prevLive = map[int64]bool{}
 		d.stoppedAt = map[int64]time.Time{}
@@ -153,12 +165,15 @@ func (d *Deliverer) Start(ctx context.Context) error {
 	d.init()
 	// A row left delivering is never claimed again (a claim takes only
 	// queued rows), so a failed sweep is logged and the next start retries.
-	failed, err := d.DB.FailInFlightSessionMessages(ctx, sessionmsg.ReasonUnknownAfterRestart)
-	if err != nil {
+	// Each row's notice is written with its failure: a message's sender is
+	// told, a finish line's parent gets its notice.
+	if _, err := d.DB.FailInFlightSessionMessages(ctx, sessionmsg.ReasonUnknownAfterRestart, func(m db.SessionMessage) *db.SessionMessage {
+		if finishLine(m) {
+			return parentNotice(m)
+		}
+		return senderNotice(m, sessionmsg.FailureLine(m.ToSessionID.Int64, sessionmsg.ReasonUnknownAfterRestart))
+	}); err != nil {
 		d.logf("%v", err)
-	}
-	for _, m := range failed {
-		d.tellSender(ctx, m, sessionmsg.FailureLine(m.ToSessionID.Int64, sessionmsg.ReasonUnknownAfterRestart))
 	}
 	d.resolveOrphanWakes(ctx)
 	t := time.NewTicker(TickInterval)
@@ -198,14 +213,59 @@ func (d *Deliverer) Tick(ctx context.Context) {
 		d.logf("%v", err)
 		return
 	}
+	// One goroutine per running recipient, its rows in queue order: a
+	// recipient slow to confirm a line never holds a line to another one up.
+	// The rows to stopped recipients (wakes) share one goroutine in plain
+	// queue order, not grouped, so a tick's wakes keep their order. The tick
+	// ends when every lane has, so upkeep and the prompt flags never overlap
+	// a delivery.
 	tried := wakes{}
+	var running []int64
+	var stopped []db.SessionMessage
+	groups := map[int64][]db.SessionMessage{}
 	for _, m := range queued {
-		if ctx.Err() != nil {
-			return
+		to := m.ToSessionID.Int64
+		if _, up := runs[to]; !up || !m.ToSessionID.Valid {
+			stopped = append(stopped, m)
+			continue
 		}
-		d.deliver(ctx, m, runs, tried)
+		if _, ok := groups[to]; !ok {
+			running = append(running, to)
+		}
+		groups[to] = append(groups[to], m)
+	}
+	lane := func(rows []db.SessionMessage) {
+		for _, m := range rows {
+			if ctx.Err() != nil {
+				return
+			}
+			d.deliver(ctx, m, runs, tried)
+		}
+	}
+	var wg sync.WaitGroup
+	for _, to := range running {
+		wg.Go(func() { lane(groups[to]) })
+	}
+	wg.Go(func() { lane(stopped) })
+	wg.Wait()
+	if ctx.Err() != nil {
+		return
 	}
 	d.clearPromptFlags(ctx, runs)
+}
+
+// goesNative: m may go through the receiver's own channel (#3436): a peer's
+// message, a finish line and a failure line. A goal chat's or the owner
+// chat's line, and any other kind, is a paste.
+func goesNative(m db.SessionMessage) bool {
+	switch m.Kind {
+	case sessionmsg.KindMessage:
+		return !m.GoalTargetID.Valid && !ownerChat(m)
+	case sessionmsg.KindFinished, sessionmsg.KindFailure:
+		return !m.GoalTargetID.Valid
+	default:
+		return false
+	}
 }
 
 // deliver is one queued row's turn: settled when its target is gone or it
@@ -302,6 +362,7 @@ func (d *Deliverer) deliver(ctx context.Context, m db.SessionMessage, runs map[i
 	}
 	res, err := d.Port.Deliver(ctx, handlers.DeliverRequest{
 		SessionID: to, Run: live.Run, Text: d.wokeText(ctx, m, live.StartedAt), KeepLineBreaks: true, HoldIfPromptText: true, Settle: submitSettle,
+		AllowNative: goesNative(m),
 		Check: func(ctx context.Context) handlers.CheckAnswer {
 			s, row, err := sessionline.Load(ctx, d.DB, to, live.StartedAt, d.now())
 			fresh, canSubmit, answersDialog := sessionline.Vouch(row, s, err == nil)
@@ -328,16 +389,37 @@ func (d *Deliverer) inGoal(ctx context.Context, m db.SessionMessage) (bool, erro
 }
 
 // settle maps Deliver's outcome onto the claimed row (spec §6.6 "At most
-// once"): only a host hold (nothing pasted) puts it back in the queue.
+// once"): only a host hold or a request that never left (nothing written)
+// puts it back in the queue.
 func (d *Deliverer) settle(ctx context.Context, m db.SessionMessage, res handlers.DeliverResult, err error) {
 	to := m.ToSessionID.Int64
+	if errors.Is(err, askanswer.ErrDeliverNotSent) {
+		d.notSentYet(ctx, m, err)
+		return
+	}
+	// Refused before any I/O: nothing went out, and a requeue would loop. An
+	// oversized reply (ErrFrameTooLarge alone) came after the request went
+	// out, so it is any other error below: the line may have landed.
+	if errors.Is(err, sessionhost.ErrDeliverTooLarge) {
+		d.logf("message %d: delivering into session %d: %v", m.ID, to, err)
+		d.failClaimed(ctx, m, sessionmsg.ReasonTooLarge)
+		return
+	}
 	if err != nil {
 		d.logf("message %d: delivering into session %d: %v", m.ID, to, err)
-		d.fail(ctx, m, sessionmsg.ReasonDeliveryUnknown, true)
+		line := sessionmsg.DeliveryUnknownLine(to)
+		if goesNative(m) { // it may have gone natively: no paste to speak of
+			line = sessionmsg.UnconfirmedLine(to)
+		}
+		d.failUnconfirmed(ctx, m, line)
 		return
 	}
 	now := d.now()
 	switch res.Outcome {
+	case handlers.DeliverUnknown:
+		// Written through the session's own channel and never confirmed:
+		// final, never sent again; the sender (or the parent) is told.
+		d.failUnconfirmed(ctx, m, sessionmsg.UnconfirmedLine(to))
 	case handlers.DeliverSubmitted:
 		d.noteSubmit(to, now)
 		d.done(m.ID)
@@ -369,6 +451,72 @@ func (d *Deliverer) settle(ctx context.Context, m db.SessionMessage, res handler
 		// no_session before any byte: the run ended or was replaced since Live.
 		d.notRunning(ctx, m, true)
 	}
+}
+
+// notSentYet puts back in the queue a claimed row whose request never left
+// the daemon (the host could not be reached): nothing is lost, so nobody is
+// told; the error is logged once per row until it changes.
+func (d *Deliverer) notSentYet(ctx context.Context, m db.SessionMessage, err error) {
+	d.mu.Lock()
+	logged := d.notSent[m.ID] == err.Error()
+	d.notSent[m.ID] = err.Error()
+	d.mu.Unlock()
+	if !logged {
+		d.logf("message %d: not sent, queued again: %v", m.ID, err)
+	}
+	if err := d.DB.RequeueSessionMessage(ctx, m.ID); err != nil {
+		d.logf("%v", err)
+	}
+}
+
+// failUnconfirmed fails a claimed row whose line may have landed (at most
+// once) and, in the same transaction, tells who waits for it: a message's
+// sender gets senderLine, a sub-session's finish or start-failure line its
+// parent's notice. A notice that may be lost is only logged: no chain.
+func (d *Deliverer) failUnconfirmed(ctx context.Context, m db.SessionMessage, senderLine string) {
+	d.done(m.ID)
+	var notice *db.SessionMessage
+	switch {
+	case m.Kind == sessionmsg.KindMessage:
+		notice = senderNotice(m, senderLine)
+	case finishLine(m):
+		notice = parentNotice(m)
+	}
+	if err := d.DB.FailSessionMessage(ctx, m.ID, sessionmsg.ReasonDeliveryUnknown, notice); err != nil {
+		d.logf("%v", err)
+		return
+	}
+	if m.Kind != sessionmsg.KindMessage {
+		d.logf("%s message %d to session %d may not have arrived", m.Kind, m.ID, m.ToSessionID.Int64)
+	}
+}
+
+// failClaimed fails a claimed row that never went out with reason and, in
+// the same transaction, queues its sender's failure line (a message's only;
+// any other kind is dropped, logged): a stop between the two never leaves a
+// failed row untold, and a sender or receiver deleted meanwhile drops or
+// blanks that end of the notice instead of failing the write (#3436).
+func (d *Deliverer) failClaimed(ctx context.Context, m db.SessionMessage, reason string) {
+	d.done(m.ID)
+	to := m.ToSessionID.Int64
+	notice := senderNotice(m, sessionmsg.FailureLine(to, reason))
+	if err := d.DB.FailSessionMessage(ctx, m.ID, reason, notice); err != nil {
+		d.logf("%v", err)
+		return
+	}
+	if m.Kind != sessionmsg.KindMessage {
+		d.logf("%s message %d to session %d dropped: %s", m.Kind, m.ID, to, reason)
+	}
+}
+
+// parentNotice is the parent's notice about sub-session line m, which may
+// not have reached it; nil when the sub-session row is gone.
+func parentNotice(m db.SessionMessage) *db.SessionMessage {
+	if !m.FromSessionID.Valid {
+		return nil
+	}
+	return &db.SessionMessage{WorkbenchID: m.WorkbenchID, FromSessionID: m.FromSessionID, ToSessionID: m.ToSessionID,
+		Kind: sessionmsg.KindFailure, Text: sessionmsg.ParentNoticeLine(m.FromSessionID.Int64), Notice: true, AboutFrom: true}
 }
 
 // notRunning is a claimed row whose run ended before any byte was pasted: a
@@ -516,6 +664,7 @@ func (d *Deliverer) done(id int64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	delete(d.lastHold, id)
+	delete(d.notSent, id)
 }
 
 func (d *Deliverer) noteSubmit(sessionID int64, at time.Time) {
@@ -531,9 +680,10 @@ func (d *Deliverer) submittedAt(sessionID int64) time.Time {
 }
 
 // clearPromptFlags sets prompt_cleared_at on every typed message whose text
-// left the receiver's prompt: the session or its run is gone, a prompt was
-// submitted after the paste (a UserPromptSubmit's `working` with no tool
-// run), or the host reads the prompt empty. An unknown read keeps the flag.
+// left the receiver's prompt: the session or its run is gone, the host
+// reads the prompt empty, or (only where the host's read is unknown) a
+// prompt was submitted after the paste (a UserPromptSubmit's `working` with
+// no tool run). An unknown read with no such submit keeps the flag.
 func (d *Deliverer) clearPromptFlags(ctx context.Context, runs map[int64]time.Time) {
 	rows, err := d.DB.UnclearedPromptMessages(ctx)
 	if err != nil {
@@ -572,19 +722,22 @@ func (d *Deliverer) promptCleared(ctx context.Context, m db.SessionMessage, runs
 	if !running || started.After(deliveredAt) {
 		return true
 	}
-	if target.AgentState.String == "working" && !target.ToolRun && target.AgentStateAt.After(deliveredAt) {
-		return true // a prompt was submitted after the paste
-	}
+	// A UserPromptSubmit after the paste (`working`, no tool run) is a
+	// submit only where the host cannot read the prompt: a native line fires
+	// it too without touching the prompt (#3436), so a host's read wins.
+	submitted := target.AgentState.String == "working" && !target.ToolRun && target.AgentStateAt.After(deliveredAt)
 	live, ok, err := d.Port.Live(ctx, to)
 	if err != nil {
 		d.logf("message %d: reading session %d: %v", m.ID, to, err)
-		return false
+		return submitted
 	}
 	if !ok || live.Exited {
 		return true
 	}
-	holds, known := d.promptState(ctx, to, live.Run)
-	return known && !holds
+	if holds, known := d.promptState(ctx, to, live.Run); known {
+		return !holds
+	}
+	return submitted
 }
 
 // promptHolds: the host is known to read text in the run's prompt. An

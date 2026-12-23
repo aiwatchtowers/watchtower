@@ -443,6 +443,10 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// itself, as before v2 (`TerminalCenter.typeLocally`).
     var hostDelivers: Bool { client.speaksV2 }
 
+    /// The host may send a line through the run's own channel: it
+    /// announced `native_line` (`SessionHostClient.hostSendsNative`).
+    var nativeLine: Bool { client.speaksV2 && client.hostSendsNative }
+
     /// The host types `line` into the current run (`SessionHostClient.deliver`,
     /// PROJ-12): nothing here writes the PTY. No bound run, or a run whose
     /// launch the host has not reported, is no session; so is a host that
@@ -453,7 +457,8 @@ final class HostedTerminalSession: TerminalSessionProcess {
             id: line.id, row: key.row, run: key.run, launch: launch, text: line.text,
             keepLineBreaks: line.keepLineBreaks, keepFormat: line.keepFormat,
             settleMs: line.settle.map(Self.milliseconds) ?? 0,
-            submitIf: line.submitIf, holdIfPromptText: line.holdIfPromptText
+            submitIf: line.submitIf, holdIfPromptText: line.holdIfPromptText,
+            allowNative: line.allowNative, conversation: line.conversation
         )
         do {
             return try await client.deliver(request, check: check)

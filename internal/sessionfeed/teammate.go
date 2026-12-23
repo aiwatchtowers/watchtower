@@ -3,14 +3,16 @@ package sessionfeed
 import (
 	"encoding/json"
 	"strings"
+
+	"watchtower/internal/peerorigin"
 )
 
 // Claude Code delivers a message from another session (an agent-team
 // teammate) as one or more <teammate-message> blocks between a lead line and a
 // caution paragraph. Both are harness text, not the teammate's.
 const (
-	mateEnvelopeLead    = "Another Claude session sent a message:"
-	mateEnvelopeCaution = "This came from another Claude session"
+	mateEnvelopeLead    = peerorigin.EnvelopeLead
+	mateEnvelopeCaution = peerorigin.EnvelopeCaution
 	// mateCautionEnd ends the caution, which is one fixed sentence line.
 	mateCautionEnd = "permission laundering."
 )

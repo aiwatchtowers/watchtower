@@ -57,7 +57,7 @@ final class BrowserAddressTests: XCTestCase {
     override func setUp() async throws {
         proxy = try BrowserProxy()
         let proxy = try XCTUnwrap(proxy)
-        try await ending("the proxy's start") { await proxy.start() }
+        await ending("the proxy's start") { await proxy.start() }
     }
 
     override func tearDown() async throws {
