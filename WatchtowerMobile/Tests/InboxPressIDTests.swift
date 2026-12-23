@@ -255,4 +255,140 @@ final class InboxPressIDTests: XCTestCase {
         XCTAssertNotNil(ids[1])
         XCTAssertNotEqual(ids[0], ids[1])
     }
+
+    // MARK: - Fix round 1 (#3277)
+
+    /// A press refused `not_holder` here may still apply on the other hub: a direct press of the same thing (Run Now,
+    /// a card verb) on the refused row is the same press, so it carries the kept press id.
+    func testADirectPressOnANotHolderRefusalReusesItsPressID() async throws {
+        let hub = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
+        let center = try await startedInboxCenter(hub)
+        center.resendNotHolder = { _, _ in false }
+        let first = pressing(center, request)
+        try await pollBounded({ hub.requests.count == 1 }, "pressed")
+        hub.transport.settle(actionID: "act-1", notHolder)
+        _ = await first.value
+        let pressID = try XCTUnwrap(hub.requests[0].pressID)
+        XCTAssertTrue(refused(center, row))
+
+        let second = pressing(center, request)
+        try await pollBounded({ hub.requests.count == 2 }, "pressed again")
+        XCTAssertEqual(hub.requests[1].pressID, pressID, "the same press, sent again")
+        hub.transport.settle(actionID: "act-2", .applied(result: nil))
+        _ = await second.value
+    }
+
+    /// Edited input on a row holding a `not_holder` refusal is another press: a new press id.
+    func testAnEditedPressOnANotHolderRefusalIsANewPress() async throws {
+        let hub = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
+        let center = try await startedInboxCenter(hub)
+        center.resendNotHolder = { _, _ in false }
+        func reply(_ text: String) -> ActRequest {
+            ActRequest(requestID: "", target: request.target, verb: .replyPropose, params: ActParams(text: text, refKind: .inboxItem, refID: 301))
+        }
+        let first = pressing(center, reply("Thanks, on it."))
+        try await pollBounded({ hub.requests.count == 1 }, "proposed")
+        hub.transport.settle(actionID: "act-1", notHolder)
+        _ = await first.value
+        XCTAssertTrue(refused(center, InboxPress.row(of: reply(""))))
+
+        let second = pressing(center, reply("Thanks, on it today."))
+        try await pollBounded({ hub.requests.count == 2 }, "proposed again")
+        let ids = hub.requests.map(\.pressID)
+        XCTAssertNotNil(ids[0])
+        XCTAssertNotNil(ids[1])
+        XCTAssertNotEqual(ids[0], ids[1])
+        hub.transport.settle(actionID: "act-2", .applied(result: nil))
+        _ = await second.value
+    }
+
+    /// The row here reads busy only because its own reroute of the same press waits on the lease: nothing is on its
+    /// way to this hub, so another hub's resend of that press is not counted as sent here.
+    func testAResendOnARowOnlyReroutingThatPressIsNotSent() async throws {
+        let hub = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
+        let center = try await startedInboxCenter(hub)
+        center.use(dismiss: { _ in }, retryUndelivered: { _ in })
+        var waiting: CheckedContinuation<Bool, Never>?
+        center.resendNotHolder = { _, _ in await withCheckedContinuation { waiting = $0 } }
+        let pressed = ActRequest(requestID: "req-row", pressID: "press-row", target: request.target, verb: request.verb, params: request.params)
+        center.receive(InboxReplicaSnapshot(actions: [try FakeInboxHub.notHolderRow(pressed, id: "act-row")]))
+        try await pollBounded({ waiting != nil }, "the reroute waits")
+        guard case .busy? = center.rowState(row) else {
+            waiting?.resume(returning: false)
+            return XCTFail("busy while the reroute waits")
+        }
+        let resent = await center.press(InboxPress.resent(pressed, requestID: "req-other-hub"), isResend: true)
+        waiting?.resume(returning: false)
+        XCTAssertFalse(resent, "a reroute wait delivers nothing here")
+        XCTAssertEqual(hub.requests.count, 0)
+    }
+
+    /// The press applied on the other hub while this hub's queued reroute of it waits: the row is free at once, and
+    /// the wait's end, unsent, says nothing (the press did apply).
+    func testAPressAppliedElsewhereEndsTheRerouteWaitQuietly() async throws {
+        let center = try await startedInboxCenter(FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date())))
+        center.use(dismiss: { _ in }, retryUndelivered: { _ in })
+        var dropped = 0
+        center.queuedPressDropped = {
+            dropped += 1
+            return true
+        }
+        var waiting: CheckedContinuation<Bool, Never>?
+        var ended = false
+        center.resendNotHolder = { _, _ in
+            let sent = await withCheckedContinuation { waiting = $0 }
+            ended = true
+            return sent
+        }
+        let pressed = ActRequest(requestID: "req-row", pressID: "press-row", target: request.target, verb: request.verb, params: request.params)
+        center.receive(InboxReplicaSnapshot(actions: [try FakeInboxHub.notHolderRow(pressed, id: "act-row")]))
+        try await pollBounded({ waiting != nil }, "the reroute waits")
+
+        center.forgetPress("press-row")
+        XCTAssertTrue(center.rerouting.isEmpty, "the reroute wait is let go")
+        XCTAssertNil(center.rowState(row), "the row is free")
+        waiting?.resume(returning: false)
+        try await pollBounded({ ended }, "the wait ended")
+        await Task.yield()
+        XCTAssertEqual(dropped, 0, "no \"not applied\" line for a press that applied")
+    }
+
+    /// Spec §5 "App killed, relaunch": the first launch's reroute applied the press on the holder, the app died
+    /// before the row here was dismissed; the relaunched center reroutes the old row again and the owner retries the
+    /// newer Not delivered row of the same press. Both carry `p`: the press runs once.
+    func testARelaunchRerouteAndAnOutboxRetryApplyOnce() async throws {
+        let ledger = FakePressLedger()
+        let pressed = ActRequest(requestID: "req-old", pressID: "press-p", target: request.target, verb: request.verb, params: request.params)
+        let oldRow = try FakeInboxHub.notHolderRow(pressed, id: "act-old", at: Date(timeIntervalSinceNow: -60))
+        let newer = ActRequest(requestID: "req-new", pressID: "press-p", target: request.target, verb: request.verb, params: request.params)
+        let outboxRow = try FakeInboxHub.failedRow(newer, id: "act-new", reason: nil, message: nil, undelivered: true)
+
+        for launch in 1 ... 2 {
+            let center = try await startedInboxCenter(FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date())))
+            let holder = FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date()))
+            let holderCenter = try await startedInboxCenter(holder)
+            var retried: [ActRequest] = []
+            center.use(dismiss: { _ in }, retryUndelivered: { actionID in
+                // The outbox sends the stored action again; the lease is on a hub that holds it now.
+                if actionID == outboxRow.id, let stored = InboxPress.request(of: outboxRow) {
+                    retried.append(stored)
+                    _ = ledger.answer(stored, holder: true)
+                }
+            })
+            center.resendNotHolder = { build, _ in await holderCenter.press(build, isResend: true) }
+            center.receive(InboxReplicaSnapshot(actions: launch == 1 ? [oldRow] : [oldRow, outboxRow]))
+            try await pollBounded({ holder.requests.count == 1 }, "launch \(launch): rerouted to the holder")
+            XCTAssertEqual(holder.requests[0].pressID, "press-p")
+            ledger.settle(holder, actionID: "act-1", holder.requests[0], holder: true)
+            try await pollBounded({ center.rerouting.isEmpty }, "launch \(launch): the reroute ended")
+            guard launch == 2 else { continue }
+            guard case let .refused(_, .outbox(actionID, stored))? = center.rowState(row) else {
+                return XCTFail("the newer Not delivered row, with its Retry: \(String(describing: center.rowState(row)))")
+            }
+            XCTAssertEqual(stored.pressID, "press-p")
+            await center.retry(.outbox(actionID: actionID, stored))
+            XCTAssertEqual(retried.map(\.pressID), ["press-p"])
+        }
+        XCTAssertEqual(ledger.applies("press-p"), 1, "two reroutes and an outbox Retry, one apply")
+    }
 }

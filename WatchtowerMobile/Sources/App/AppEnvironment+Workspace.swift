@@ -263,6 +263,12 @@ extension AppEnvironment {
     func resendNotHolder(
         from hubID: String, _ request: @escaping @Sendable (String) -> ActRequest, createdAt: Date
     ) async -> Bool {
+        // The refusal stays on `hubID` with its Retry (`InboxCenter.keepRefusal`) when the gate stopped the resend: a
+        // hub without `press_ids`, or a heartbeat waited for until the press's time ran out.
+        let keep = { [weak self] in
+            if let pressID = request("").pressID { self?.sessions[hubID]?.inbox.keepRefusal(pressID) }
+        }
+        var waitingForHeartbeat = false
         while true {
             guard let workspace = aohWorkspace, aohPair?.contains(hubID) == true else { return false }
             switch AOHResendPolicy.decide(
@@ -270,6 +276,7 @@ extension AppEnvironment {
                 createdAt: createdAt, now: aohNow()
             ) {
             case .settle:
+                if waitingForHeartbeat { keep() }
                 return false
             case let .resend(toHubID: holder):
                 switch pressIDsGate() {
@@ -277,8 +284,10 @@ extension AppEnvironment {
                     guard let session = sessions[holder], session.inbox.carries(request("")) else { return false }
                     return await session.inbox.press(request, isResend: true)
                 case .skew:
+                    keep()
                     return false
                 case .notKnownYet:
+                    waitingForHeartbeat = true
                     do {
                         try await aohRecheckPause()
                     } catch {
@@ -287,6 +296,7 @@ extension AppEnvironment {
                     await refreshWorkspace()
                 }
             case .recheckLease:
+                waitingForHeartbeat = false
                 do {
                     try await aohRecheckPause()
                 } catch {
