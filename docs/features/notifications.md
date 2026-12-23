@@ -49,14 +49,14 @@ order: `agents` "Agents & Workbench", `meetings` "Meetings", `briefing` "Briefin
 The defaults reproduce the behaviour before the module (NOTIFY-03): the iPhone gets only the hub-native kinds, the Mac
 gets every kind it can show. The test notification is not a kind and ignores every rule.
 
-## Storage (migration `00250_notifications.sql`)
+## Storage (migration `00252_notifications.sql`)
 
 - **`notification_routes`** (`kind_id` PK, `mac`, `phone`, `updated_at`) holds overrides only; a kind without a row
   uses its defaults. A row for a kind this build does not know is ignored and kept (a newer build, a removed kind).
   `notifications.reset` deletes every row.
 - **`notification_settings`**, one row (`id = 1`): `paused_mac`, `paused_phone`, `quiet_enabled`, `quiet_start_min`
   (default 1320), `quiet_end_min` (default 480), `phone_mode` (`away` | `always`, default `away`),
-  `reminder_minutes` (0…60, default 5), `imported_at`, `updated_at`, and `quiet_tz` (migration `00251`: the Mac's IANA
+  `reminder_minutes` (0…60, default 5), `imported_at`, `updated_at`, and `quiet_tz` (migration `00253`: the Mac's IANA
   time zone, `''` until the Mac stamps it). A missing row reads as `notify.DefaultSettings()`.
 - **`notification_events`** (`key` PK, `kind_id`, `title`, `body`, `deeplink`, `created_at`) is the outbox of
   Mac-detected notices. `created_at` is `notify.EventTimeLayout` (UTC, milliseconds, fixed width, so text order is

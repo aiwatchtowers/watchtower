@@ -47,7 +47,7 @@ Code reality forces these; each keeps the spec's decision and changes only the m
 - The repository is public: fixtures use `acme`, `example.com`, "colleague A". No live data.
 - UI strings are English and exact as written in this plan (from the spec and the layout).
 - JSON fields added to shipped payloads are `omitempty` in Go and `decodeIfPresent` in Swift; the Kit's `WorkAlertPayload.Event` gains `notice` only.
-- A migration number is claimed when its task starts (next free at plan time: `00250`). Follow `.claude/skills/add-migration`.
+- A migration number is claimed when its task starts (next free at plan time: `00250`; renumbered to `00252` + `00253` when main took 250 and 251). Follow `.claude/skills/add-migration`.
 - Inventory: new `docs/inventory/notifications.md` (NOTIFY-01…04). Existing entries untouched; PROJ-11 (session notices only while the app is inactive) stays on top of the gate.
 - Each task runs only its inner loop: `go test ./internal/<pkg>`, `make test-swift FILTER=…`, `make kit-test FILTER=…`, `make mobile-test MOBILE_FILTER=…`, `make interface-test FILTER=…`, `make lint-diff`. Never `go test ./...` per task. The full gate (CLAUDE.md "Build & Test") runs once per phase and before the umbrella PR.
 - Swift views use DesignKit and `docs/design/desktop-style-guide.md`; Swift conventions: `docs/review/review-rules.md` "Swift / Desktop conventions".
@@ -67,7 +67,7 @@ Code reality forces these; each keeps the spec's decision and changes only the m
 | Area | Create | Modify |
 |---|---|---|
 | Go catalog/rule/store/commands | `internal/notify/{catalog,resolve,store,commands,phones}.go` + tests, `internal/notify/testdata/{resolve_vectors,catalog}.json` | — |
-| Schema | `internal/db/migrations/00250_notifications.sql` | `internal/db/schema.sql`, `internal/db/db_test.go`, `internal/db/testdata/*.golden`, `WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift` |
+| Schema | `internal/db/migrations/00252_notifications.sql` | `internal/db/schema.sql`, `internal/db/db_test.go`, `internal/db/testdata/*.golden`, `WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift` |
 | Tower | `internal/tower/api/notifications.go`, `internal/tower/api/testdata/Notifications*.json` | `internal/tower/commands/commands.go`, `cmd/sync.go`, generated Swift + `internal/tower/interface_version.go` |
 | Hub | `internal/hub/notify_rule.go`, `internal/hub/slices/sources/notice_input.go`, `internal/hub/slices/sources/notification_settings.go`, `internal/hub/actions/handlers/notifications_act.go` | `work_alert.go`, `registry.go`, `chat_turn_watch.go`, `alerts_wiring.go`, `wiring.go`, `slices/kinds.go`, `secure/record.go`, `state/workalerts.go`, `actions/handlers/{deps,nudge}.go` |
 | Kit | `WatchtowerKit/Sources/WatchtowerKit/Models/{NotificationSettingsModel,NotificationSettingsReader}.swift` | `AlertOpener.swift`, `WorkAlertContent.swift`, `SliceRecord.swift`, `ActionRequestPayload.swift`, `ActionEffectKinds.swift` |
@@ -131,7 +131,7 @@ Omitted settings fields take `DefaultSettings()`. At least 32 cases, named: `def
 **Depends on:** Task 1
 
 **Files:**
-- Create: `internal/db/migrations/00250_notifications.sql` (claim the number at start), `internal/notify/store.go`, `internal/notify/store_test.go`
+- Create: `internal/db/migrations/00252_notifications.sql` (claim the number at start), `internal/notify/store.go`, `internal/notify/store_test.go`
 - Modify: `internal/db/schema.sql`, `internal/db/db_test.go` (`TestAllTablesExist`), `internal/db/testdata/*.golden`, `WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift`
 
 **Interfaces:**
@@ -588,7 +588,7 @@ Input rules:
 
 **Files:**
 - Create: `docs/features/notifications.md`, `docs/inventory/notifications.md`, `docs/guide/features/notifications.md`
-- Modify: `CLAUDE.md` (Feature Notes line "Notifications module — `notifications.md`"), `docs/features/README.md` (one-paragraph summary: `internal/notify` catalog + `Resolve`, migration 00250 tables, `notifications.*` commands, `notification_settings` slice, `notifications_act`, `notice` event, `NotificationRule`, NOTIFY-01…04), `docs/features/mobile-companion.md` ("Work alerts and pushes": the `notice` event, `ntc-` records, `phone_mode`), `docs/inventory/README.md` (row: Notifications → `notifications.md`, code paths `internal/notify/`, `internal/hub/slices/sources/{work_alert,notice_input}.go`, `internal/hub/chat_turn_watch.go`, `WatchtowerDesktop/Sources/Services/NotificationService.swift`, `WatchtowerDesktop/Sources/WatchtowerCore/Services/Notifications/`), `docs/guide/reference/settings.md` (Notifications section → pointer), `docs/guide/features/iphone-alerts.md` (the renamed switch, kinds beyond agent alerts), `docs/guide/README.md` (index line)
+- Modify: `CLAUDE.md` (Feature Notes line "Notifications module — `notifications.md`"), `docs/features/README.md` (one-paragraph summary: `internal/notify` catalog + `Resolve`, migration 00252 tables, `notifications.*` commands, `notification_settings` slice, `notifications_act`, `notice` event, `NotificationRule`, NOTIFY-01…04), `docs/features/mobile-companion.md` ("Work alerts and pushes": the `notice` event, `ntc-` records, `phone_mode`), `docs/inventory/README.md` (row: Notifications → `notifications.md`, code paths `internal/notify/`, `internal/hub/slices/sources/{work_alert,notice_input}.go`, `internal/hub/chat_turn_watch.go`, `WatchtowerDesktop/Sources/Services/NotificationService.swift`, `WatchtowerDesktop/Sources/WatchtowerCore/Services/Notifications/`), `docs/guide/reference/settings.md` (Notifications section → pointer), `docs/guide/features/iphone-alerts.md` (the renamed switch, kinds beyond agent alerts), `docs/guide/README.md` (index line)
 
 - [ ] **Step 1: Write the inventory** — NOTIFY-01…04 with the spec's wording and their guards: `TestNotify01_DevicePauseSilencesEveryKind` + `testNotify01_TestNotificationIgnoresPause`; `TestNotify02_LockedKindPostsOnMacWhateverRouteOrQuiet` + `testNotify02_StillRecordingPostsWithRouteOffAndQuiet`; `testNotify03_ImportOfEveryOldKeyKeepsPreModuleRoutes` + `TestNotify03_DefaultsMatchPreModuleBehaviour`; `TestNotify04_ResolveMatchesEveryVector` + `testNotify04_RuleMatchesEveryVector`. Note that PROJ-11 stays on top of the gate.
 
