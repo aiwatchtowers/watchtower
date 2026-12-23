@@ -291,6 +291,27 @@ final class DictationMicPanelTests: XCTestCase {
         XCTAssertEqual(try panel().frame, corner(of: field), "back in the empty field")
     }
 
+    /// The app setting the text posts only a selection change; an edit away
+    /// from the caret posts only a text change.
+    func testTextChangedWithoutTypingMovesTheMic() throws {
+        let (_, field) = try focusedField()
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        // One word: a wrapped line could end just before the mic.
+        let long = String(repeating: "w", count: 40)
+        editor.string = long
+        runTurns()
+        XCTAssertNotEqual(try panel().frame, corner(of: field), "the app set a long text")
+        editor.string = "w"
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        runTurns()
+        XCTAssertEqual(try panel().frame, corner(of: field))
+        editor.textStorage?.append(NSAttributedString(string: long, attributes: editor.typingAttributes))
+        editor.didChangeText()
+        runTurns()
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 0, length: 0))
+        XCTAssertNotEqual(try panel().frame, corner(of: field), "text was added after the caret")
+    }
+
     /// The text and the caret as TextKit 2 and TextKit 1 lay them out.
     func testTextRectsAreTheVisibleLinesAndTheCaret() throws {
         let scroll = NSTextView.scrollableTextView()

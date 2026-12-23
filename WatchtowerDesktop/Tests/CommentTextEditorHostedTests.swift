@@ -59,7 +59,7 @@ final class CommentTextEditorHostedTests: XCTestCase {
     /// The strip on the right, kept for the dictation mic, looks like part
     /// of the field: a click there puts the caret at the end of its line.
     func testAClickInTheMicsStripPutsTheCaretInTheText() throws {
-        func click(_ window: NSWindow, _ host: NSView) throws -> NSTextView {
+        func click(_ window: NSWindow, _ host: NSView, onStrip: Bool = false) throws -> NSTextView {
             let text = try XCTUnwrap(textView(in: host))
             let scroll = try XCTUnwrap(text.enclosingScrollView)
             let firstLine = NSPoint(x: scroll.bounds.maxX + 16, y: scroll.isFlipped ? 12 : scroll.bounds.maxY - 12)
@@ -69,7 +69,7 @@ final class CommentTextEditorHostedTests: XCTestCase {
                                                  timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                                                  context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
             }
-            let hit = try XCTUnwrap(host.hitTest(host.superview?.convert(point, from: nil) ?? point))
+            let hit = try XCTUnwrap(onStrip ? scroll.superview : host.hitTest(host.superview?.convert(point, from: nil) ?? point))
             let up = try event(.leftMouseUp)
             // The text view's tracking loop ends on this mouse-up.
             NSApp.postEvent(up, atStart: false)
@@ -89,6 +89,9 @@ final class CommentTextEditorHostedTests: XCTestCase {
         defer { lockedWindow.close() }
         let locked = try click(lockedWindow, lockedHost)
         XCTAssertFalse(locked.isEditable)
+        XCTAssertFalse(lockedWindow.firstResponder === locked)
+        // SwiftUI keeps the click from a disabled strip; the strip refuses it too.
+        _ = try click(lockedWindow, lockedHost, onStrip: true)
         XCTAssertFalse(lockedWindow.firstResponder === locked)
     }
 
