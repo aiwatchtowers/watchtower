@@ -51,8 +51,6 @@ struct SessionChatView: View {
     @State private var indexLease = WorkchatIndexLease()
     /// The messages this session sent to another session that still wait (`session_messages`, state `queued`).
     @State private var waitingMessages: [SessionMessage] = []
-    /// A startup terminal the owner can already be typing in. Scope it to the process run.
-    @State private var startupTerminalRun: Int?
 
     init(
         vm: WorkbenchesViewModel,
@@ -102,7 +100,7 @@ struct SessionChatView: View {
     /// Codex can defer SessionStart until its first message. Keep its own terminal
     /// available for that message and for any login or trust prompt before it.
     enum StartupInput: Equatable {
-        case loading, inWorkchat, inTerminalPane
+        case loading, closing, inWorkchat, inTerminalPane
 
         static func location(
             session: TerminalSession,
@@ -110,9 +108,11 @@ struct SessionChatView: View {
             status: SessionAgentStatus?,
             terminalVisible: Bool,
             terminalAlreadyShown: Bool,
+            terminalClosing: @autoclosure () -> Bool = false,
             hasDraft: @autoclosure () -> Bool
         ) -> Self? {
             guard live, let agent = session.kind.agent, !agent.session.caps.appSessionID else { return nil }
+            if !terminalVisible, terminalClosing() { return .closing }
             let current = status.flatMap { $0.state.live ? $0 : nil }
             // Read the observable draft only when a reported turn would take the live terminal off screen.
             if current?.at != nil, !(terminalAlreadyShown && hasDraft()) { return nil }
@@ -125,11 +125,13 @@ struct SessionChatView: View {
         guard path.isRoot, hostPane == .sessionChat(sessionID),
               let row = vm.session(sessionID, projectID: projectID) else { return nil }
         let center = appState.terminalCenter
-        let alreadyShown = startupTerminalRun != nil && startupTerminalRun == center.runs[sessionID]
         return StartupInput.location(
             session: row, live: composerShown, status: vm.sessionStatuses[sessionID],
             terminalVisible: vm.layout(projectID: projectID).showsOtherMode(of: hostPane),
-            terminalAlreadyShown: alreadyShown, hasDraft: center.drafts[sessionID]?.holdsText == true
+            terminalAlreadyShown: center.workchatStartupRuns[sessionID] != nil,
+            // Close removes the process before waiting for its host to stop.
+            terminalClosing: center.states[sessionID] == .running && center.process(for: sessionID) == nil,
+            hasDraft: center.drafts[sessionID]?.holdsText == true
         )
     }
 
@@ -150,13 +152,22 @@ struct SessionChatView: View {
                 Button("Open Terminal", action: showInTerminal)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .closing:
+            ProgressView("Closing terminal…")
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .inWorkchat:
-            Text("Send your first message in the \(agent) terminal below to start the chat.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .padding(Spacing.cozy)
+            if appState.terminalCenter.states[sessionID] == .running {
+                Text("Send your first message in the \(agent) terminal below to start the chat.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .padding(Spacing.cozy)
+            }
             TerminalSessionPane(session: session, error: nil,
-                                obscured: vm.isObscured(sessionID: sessionID, projectID: projectID)) { EmptyView() }
+                                obscured: vm.isObscured(sessionID: sessionID, projectID: projectID)) {
+                Button("Open Terminal", action: showInTerminal)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .inTerminalPane:
             Text("Send your first message in the \(agent) terminal beside this chat.")
                 .font(.callout)
@@ -211,6 +222,7 @@ struct SessionChatView: View {
 
     var body: some View {
         let startup = startupInput
+        let terminalRun = appState.terminalCenter.runs[sessionID]
         let emptyShown = path.stack.last == nil && Self.showsEmptyState(
             dialogEmpty: dialogEntries.isEmpty,
             nothingPending: (workchat?.outgoing.isEmpty ?? true) && permission == nil && openAsks.isEmpty,
@@ -279,8 +291,9 @@ struct SessionChatView: View {
                                  focusRequest: composerFocus, onToggleSteps: toggleSteps)
             }
         }
-        .onChange(of: startup == .inWorkchat ? appState.terminalCenter.runs[sessionID] : nil, initial: true) { _, run in
-            startupTerminalRun = run
+        .onChange(of: startup == .inWorkchat ? terminalRun : nil, initial: true) { _, _ in
+            guard hostPane == .sessionChat(sessionID), let terminalRun else { return }
+            appState.terminalCenter.setWorkchatStartupTerminal(startupInput == .inWorkchat, sessionID: sessionID, run: terminalRun)
         }
         // Each hook write for the session reads its permission prompt again
         // (its hook writes the row and the state): keyed on the stamp

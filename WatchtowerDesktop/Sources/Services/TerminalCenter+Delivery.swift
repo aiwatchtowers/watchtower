@@ -447,7 +447,7 @@ extension TerminalCenter {
         // Taken out of `drafts` and compared by its length only, so the run's
         // buffer has one owner and a key appends to it in place, never copies it.
         var draft = drafts.removeValue(forKey: sessionID) ?? DraftModel()
-        let before = (draft.count, draft.exact, draft.holdsText)
+        let before = (draft.count, draft.exact, hasText: draft.holdsText)
         let inPause = runs[sessionID].map { pendingReturns.contains($0) && !ownerReturnsInPause.contains($0) } ?? false // line unsent
         let key = draft.feed(bytes, profile: inputProfile(sessionID), dialog: inputAnswersDialog(sessionID))
         switch key {
@@ -455,7 +455,11 @@ extension TerminalCenter {
             break
         case .submit:
             sharedPrompts.remove(sessionID)
-            if inPause, let run = runs[sessionID] { ownerReturnsInPause.insert(run) }
+            if let run = runs[sessionID] {
+                // An empty Return can confirm a startup prompt before the first message.
+                if before.hasText { setWorkchatStartupTerminal(false, sessionID: sessionID, run: run) }
+                if inPause { ownerReturnsInPause.insert(run) }
+            }
         case .edit where inPause:
             draft.markInexact()
         case .edit, .neutral:
