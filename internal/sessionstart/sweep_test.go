@@ -84,6 +84,24 @@ func TestSweepSessionDirs_LockIsNoLink(t *testing.T) {
 	assert.NoFileExists(t, elsewhere)
 }
 
+// A link put in the lock's place after the check is refused at the open, also
+// one that stays inside the session folders: nothing is made, locked or
+// removed through it.
+func TestSweepSessionDirs_LockLinkedAtOpen(t *testing.T) {
+	w := newWorld(t)
+	ws := filepath.Dir(w.dbPath)
+	dir := filepath.Join(ws, "sessions", "9001")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	defer func(f func()) { beforeSweepLock = f }(beforeSweepLock)
+	beforeSweepLock = func() { require.NoError(t, os.Symlink("made", filepath.Join(dir, "prepare.lock"))) }
+	n, err := SweepSessionDirs(context.Background(), w.db, ws, noRuns)
+	require.ErrorIs(t, err, syscall.ELOOP)
+	assert.NotContains(t, err.Error(), ws)
+	assert.Zero(t, n)
+	assert.DirExists(t, dir)
+	assert.NoFileExists(t, filepath.Join(dir, "made"))
+}
+
 // A database that cannot be read, a missing folder and a sessions entry that
 // is a link remove nothing.
 func TestSweepSessionDirs_RemovesNothingWhenUnsure(t *testing.T) {

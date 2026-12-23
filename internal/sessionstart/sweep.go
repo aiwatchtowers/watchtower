@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/fsutil"
 )
 
 // LiveRows is the rows whose launch runs on the session host (Port.Runs).
@@ -154,6 +155,10 @@ func sessionDirs(ctx context.Context, d *db.DB, workspace string, only []int64, 
 	return removed, errors.Join(errs...)
 }
 
+// beforeSweepLock runs between the check for a link in a lock's place and the
+// lock; tests use it to put one there.
+var beforeSweepLock = func() {}
+
 // removeSessionDir removes gone row's folder when no launch holds its lock.
 func removeSessionDir(root *os.Root, row int64) (bool, error) {
 	name := strconv.FormatInt(row, 10)
@@ -161,26 +166,16 @@ func removeSessionDir(root *os.Root, row int64) (bool, error) {
 	if info, err := root.Lstat(lock); err == nil && info.Mode()&fs.ModeSymlink != 0 {
 		_ = root.Remove(lock) // no launch holds a link
 	}
-	// Opened without following a link, and that same descriptor is locked:
-	// a link put there after the open is never what the lock is taken on.
-	f, err := root.OpenFile(lock, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	beforeSweepLock()
+	// By its full path, not through root: os.Root resolves a last link that
+	// stays inside it even with O_NOFOLLOW.
+	unlock, ok, err := fsutil.TryLockFileNoFollow(filepath.Join(root.Name(), lock))
 	if err != nil {
 		return false, fmt.Errorf("the lock of session %d: %w", row, err)
 	}
-	defer func() { _ = f.Close() }()
-	for {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if !errors.Is(err, syscall.EINTR) {
-			break
-		}
-	}
-	if errors.Is(err, syscall.EWOULDBLOCK) {
+	if !ok {
 		return false, nil // a launch holds it
 	}
-	if err != nil {
-		return false, fmt.Errorf("locking the folder of session %d: %w", row, err)
-	}
-	unlock := func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }
 	defer unlock()
 	if err := root.RemoveAll(name); err != nil {
 		return false, fmt.Errorf("removing the folder of session %d: %w", row, err)

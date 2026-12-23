@@ -3,7 +3,10 @@ package fsutil
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -73,4 +76,45 @@ func TestTryLockFile_SecondHolderGetsFalse(t *testing.T) {
 		t.Fatalf("after unlock: ok=%v err=%v", ok3, err)
 	}
 	unlock2()
+}
+
+func TestLockFileNoFollow(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "x.lock")
+	unlock, err := LockFileNoFollow(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := TryLockFileNoFollow(path); ok || err != nil {
+		t.Fatalf("second holder: ok=%v err=%v", ok, err)
+	}
+	if _, ok, err := TryLockFile(path); ok || err != nil {
+		t.Fatalf("the plain lock excludes too: ok=%v err=%v", ok, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := LockFileNoFollow(ctx, path); !errors.Is(err, context.Canceled) {
+		t.Fatalf("waiting with a done ctx: %v", err)
+	}
+	unlock()
+	unlock, ok, err := TryLockFileNoFollow(path)
+	if !ok || err != nil {
+		t.Fatalf("after unlock: ok=%v err=%v", ok, err)
+	}
+	unlock()
+
+	link := filepath.Join(dir, "link.lock")
+	if err := os.Symlink("made", link); err != nil {
+		t.Fatal(err)
+	}
+	_, lerr := LockFileNoFollow(context.Background(), link)
+	_, ok, terr := TryLockFileNoFollow(link)
+	for _, err := range []error{lerr, terr} {
+		if !errors.Is(err, syscall.ELOOP) || strings.Contains(err.Error(), dir) {
+			t.Fatalf("a link: %v", err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "made")); ok || !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the link was followed: ok=%v err=%v", ok, err)
+	}
 }
