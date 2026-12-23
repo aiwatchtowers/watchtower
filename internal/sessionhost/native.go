@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
 )
 
@@ -96,51 +97,41 @@ func (m RegisterRouteMsg) complete(want string) bool {
 	if m.Kind != want || !filepath.IsAbs(m.Socket) {
 		return false
 	}
-	switch m.Kind {
-	case sessionagent.RouteMessagingSocket:
-		return m.Conversation != "" && m.Secret != "" && filepath.IsAbs(m.Transcript)
-	case sessionagent.RouteAppServer:
-		// An empty conversation is codex-run's relay while the screen opens
-		// another thread: channelFor matches no line to it, so lines paste.
-		return true
-	default:
-		return false
+	lines, ok := linesOf(m.Kind)
+	return ok && lines.LineAddressComplete(m.address())
+}
+
+func (m RegisterRouteMsg) address() harness.LineAddress {
+	return harness.LineAddress{Socket: m.Socket, Secret: m.Secret, Conversation: m.Conversation, Transcript: m.Transcript}
+}
+
+// linesOf is the module whose sessions have the route kind.
+func linesOf(kind string) (harness.NativeLines, bool) {
+	if kind == "" {
+		return nil, false
 	}
+	for _, h := range harness.With[harness.NativeLines]() {
+		if h.Caps().Session.NativeRoute == kind {
+			return harness.As[harness.NativeLines](h)
+		}
+	}
+	return nil, false
 }
 
 // nativeResult is what became of a line given to a lineRoute.
-type nativeResult int
+type nativeResult = harness.LineResult
 
 const (
-	nativeSent    nativeResult = iota // the agent has the line
-	nativeNotSent                     // it certainly has not
-	nativeUnknown                     // it may have: never sent again
+	nativeSent    = harness.LineSent
+	nativeNotSent = harness.LineNotSent
+	nativeUnknown = harness.LineUnknown
 )
 
-// Why a line given to a lineRoute was certainly not sent: a code for the
-// log, never text or a secret.
-const (
-	whyNoAddress     = "no_address"     // the address names no socket or no transcript
-	whyDialRefused   = "dial_refused"   // the agent's socket did not answer
-	whyAuthRefused   = "auth_refused"   // the agent did not take the messaging token in time
-	whyNoTranscript  = "no_transcript"  // the transcript could not be read, so no line could be confirmed
-	whyNotWritten    = "not_written"    // not one byte of the line went out
-	whyChannelOver   = "channel_over"   // the connection was over before the line went out
-	whyTurnRefused   = "turn_refused"   // the agent answered the line with a refusal
-	whyUnknownReason = "unknown_reason" // a route that gave no reason
-)
+// whyUnknownReason stands for a route that gave no reason (harness.Why…).
+const whyUnknownReason = "unknown_reason"
 
-// lineRoute gives one line to a run through its agent's own channel. Its
-// caller makes one call at a time, and no Send while a line is unconfirmed.
-type lineRoute interface {
-	// Send writes text to the address to, the one the caller checked: its
-	// socket, secret and conversation, never a later registration's. why is
-	// the reason code (whyDialRefused …) of a nativeNotSent, "" otherwise.
-	Send(ctx context.Context, to RegisterRouteMsg, text string) (res nativeResult, why string)
-	// LateConfirmed reports, once, that the line of a Send that ended
-	// nativeUnknown has reached the agent after all.
-	LateConfirmed() bool
-}
+// lineRoute gives one line to a run through its agent's own channel.
+type lineRoute = harness.LineRoute
 
 // Why a run's channel is no longer used (nativeState.off).
 const (
@@ -171,18 +162,20 @@ type nativeState struct {
 // routeFor is the default Options.newRoute: the route of an agent's kind,
 // which dials only a socket of this user.
 func routeFor(kind string, address func() (RegisterRouteMsg, bool), runDone <-chan struct{}) lineRoute {
-	switch kind {
-	case sessionagent.RouteMessagingSocket:
-		return &claudeRoute{address: address, dial: func(ctx context.Context, path string) (net.Conn, error) {
-			return dialOwnSocket(ctx, path, os.Getuid(), false)
-		}}
-	case sessionagent.RouteAppServer:
-		return &codexRoute{runDone: runDone, dial: func(ctx context.Context, path string) (net.Conn, error) {
-			return dialOwnSocket(ctx, path, os.Getuid(), true)
-		}}
-	default:
+	lines, ok := linesOf(kind)
+	if !ok {
 		return nil
 	}
+	return lines.NewLineRoute(harness.LineRouteEnv{
+		Address: func() (harness.LineAddress, bool) {
+			m, ok := address()
+			return m.address(), ok
+		},
+		Dial: func(ctx context.Context, path string, resolveLink bool) (net.Conn, error) {
+			return dialOwnSocket(ctx, path, os.Getuid(), resolveLink)
+		},
+		RunDone: runDone,
+	})
 }
 
 // newRunToken is a fresh 256-bit token in hex.
@@ -460,7 +453,7 @@ func (s *Server) sendNative(sess *session, to RegisterRouteMsg, text string) (na
 		case <-ctx.Done():
 		}
 	}()
-	return sess.native.route.Send(ctx, to, text)
+	return sess.native.route.Send(ctx, to.address(), text)
 }
 
 func heldFor(reason string) DeliveredMsg { return DeliveredMsg{Outcome: OutcomeHeld, Reason: reason} }

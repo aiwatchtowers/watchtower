@@ -17,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
 )
 
@@ -37,7 +38,7 @@ type fakeRoute struct {
 	lateAsked int
 }
 
-func (r *fakeRoute) Send(ctx context.Context, to RegisterRouteMsg, text string) (nativeResult, string) {
+func (r *fakeRoute) Send(ctx context.Context, to harness.LineAddress, text string) (nativeResult, string) {
 	r.mu.Lock()
 	r.lines = append(r.lines, text)
 	r.to = append(r.to, to.Conversation)
@@ -49,7 +50,7 @@ func (r *fakeRoute) Send(ctx context.Context, to RegisterRouteMsg, text string) 
 	if res := f(ctx, text); res != nativeNotSent {
 		return res, ""
 	}
-	return nativeNotSent, whyDialRefused
+	return nativeNotSent, harness.WhyDialRefused
 }
 
 func (r *fakeRoute) LateConfirmed() bool {
@@ -444,44 +445,46 @@ func TestNativeWriteGoesToTheCheckedAddress(t *testing.T) {
 // dialled (after the last look) and before turn/start is written; the turn
 // still goes to thread-a, the conversation that was checked.
 func TestNativeCodexWritesTheCheckedThread(t *testing.T) {
-	var h *nativeHost
-	// The /clear's registration, made on the peer's goroutine: no Fatal
-	// there, and a client and an address set up on the test's.
-	var reg *Client
-	var threadB RegisterRouteMsg
-	f := newCodex(t, func(p *codexPeer) {
-		p.read() // initialize: Send is past every look
-		if err := reg.RegisterRoute(context.Background(), threadB); err != nil {
-			t.Errorf("register thread-b: %v", err)
-		}
-		p.send(codexInitOK)
-		p.read() // initialized
-		p.read() // turn/start
-		p.send(codexTurnOK)
-	})
-	h = &nativeHost{
-		routes: &routeLog{},
+	server := newRelayAppServer(t)
+	h := &nativeHost{
 		clock:  &fakeClock{now: time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)},
 		timers: &timerLog{asked: make(chan fakeTimer, 64)},
 	}
-	realRoute := func(string, func() (RegisterRouteMsg, bool), <-chan struct{}) lineRoute { return f.route }
-	h.stubSession = newStub(t, Options{newRoute: realRoute, Now: h.clock.Now, after: h.timers.after}, "codex", nativeScript)
+	h.stubSession = newStub(t, Options{Now: h.clock.Now, after: h.timers.after}, "codex", nativeScript)
 	h.started()
-	h.register("thread-a")
-	reg = h.hub()
-	threadB = RegisterRouteMsg{RunToken: h.token, Kind: sessionagent.RouteAppServer, Socket: "/tmp/acme/c.sock", Conversation: "thread-b"}
-
-	wantOutcome(t, h.deliver(h.hub(), h.nreq("for a"), nil), OutcomeSubmitted, "")
-	// Ending the client's side ends the peer's reading too, so the wait for
-	// it is bounded even if the route kept its connection open.
-	_ = f.conn.Close()
-	<-f.peer.gone
-	if got := f.peer.methods(); got != "initialize initialized turn/start" {
-		t.Fatalf("client sent %q", got)
+	reg := h.hub()
+	register := func(thread string) {
+		t.Helper()
+		if err := reg.RegisterRoute(ctxT(t), RegisterRouteMsg{
+			RunToken: h.token, Kind: sessionagent.RouteAppServer, Socket: server.path, Conversation: thread,
+		}); err != nil {
+			t.Fatalf("register %s: %v", thread, err)
+		}
 	}
-	params, _ := f.peer.got[2]["params"].(map[string]any)
-	if got := params["threadId"]; got != "thread-a" {
-		t.Fatalf("turn/start threadId = %v, want thread-a", got)
+	register("thread-a")
+
+	asked, release := server.holdNextInitialize(t)
+	type delivered struct {
+		out DeliveredMsg
+		err error
+	}
+	done := make(chan delivered, 1)
+	hub, req := h.hub(), h.nreq("for a")
+	req.Conversation = "thread-a"
+	go func() {
+		out, err := hub.Deliver(ctxT(t), req, okCheck)
+		done <- delivered{out, err}
+	}()
+	<-asked // Send is past every look; go test's -timeout bounds a missing one
+	register("thread-b")
+	release()
+	d := <-done
+	if d.err != nil {
+		t.Fatal(d.err)
+	}
+	wantOutcome(t, d.out, OutcomeSubmitted, "")
+	if got := server.turnThreads(); !slices.Equal(got, []string{"thread-a"}) {
+		t.Fatalf("turn/start threads = %q, want thread-a", got)
 	}
 	if a, _ := h.sess.routeAddress(); a.Conversation != "thread-b" {
 		t.Fatalf("registered %q, want thread-b", a.Conversation)
@@ -836,11 +839,8 @@ func TestNativeOneAtATime(t *testing.T) {
 // confirmation at 14 s, still ends submitted; HostLongestNative is that
 // way's bound and sits below the app's limit (testdata/native_limits.json).
 func TestNativeLongestWaysEndInTime(t *testing.T) {
-	if nativeTurnWait != 5*time.Second || CheckTimeout != 5*time.Second || claudeSendLimit != 15*time.Second {
+	if nativeTurnWait != 5*time.Second || CheckTimeout != 5*time.Second || harness.LineSendLimit != 15*time.Second {
 		t.Fatal("the waits changed: check the limits file and the app's timeout")
-	}
-	if codexAnswerLimit > claudeSendLimit {
-		t.Fatal("codex's answer limit is past claude's")
 	}
 	if HostLongestNative != 25*time.Second {
 		t.Fatalf("HostLongestNative = %s", HostLongestNative)
@@ -869,7 +869,7 @@ func TestNativeLongestWaysEndInTime(t *testing.T) {
 			<-release
 			return nativeSent
 		}
-		h.clock.advance(claudeSendLimit - time.Second)
+		h.clock.advance(harness.LineSendLimit - time.Second)
 		return nativeSent
 	})
 	first := make(chan DeliveredMsg, 1)
@@ -1126,7 +1126,7 @@ func TestNativeLogsCarryAReasonAndNoToken(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	all := strings.Join(seen, "\n")
-	for _, want := range []string{"native_not_sent (" + whyDialRefused + ")", "native_slow (" + whyDialRefused + ")"} {
+	for _, want := range []string{"native_not_sent (" + harness.WhyDialRefused + ")", "native_slow (" + harness.WhyDialRefused + ")"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("no log line with %q in:\n%s", want, all)
 		}

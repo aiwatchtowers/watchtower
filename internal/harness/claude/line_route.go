@@ -1,4 +1,4 @@
-package sessionhost
+package claude
 
 import (
 	"bytes"
@@ -15,13 +15,14 @@ import (
 	"strings"
 	"time"
 
+	"watchtower/internal/harness"
 	"watchtower/internal/peerorigin"
 )
 
 const (
 	// claudeSendLimit bounds a whole Send: the last look at the transcript
 	// falls on it.
-	claudeSendLimit = 15 * time.Second
+	claudeSendLimit = harness.LineSendLimit
 	// claudeAuthWait is how long Claude gets to refuse the token, which it
 	// does by closing the connection. After it the line is written.
 	claudeAuthWait = 200 * time.Millisecond
@@ -41,12 +42,27 @@ const (
 type claudeRoute struct {
 	// address is read during the wait: /clear moves the transcript. The
 	// write itself goes to Send's address.
-	address func() (RegisterRouteMsg, bool)
+	address func() (harness.LineAddress, bool)
 	dial    func(ctx context.Context, path string) (net.Conn, error)
 	pending *claudePending // the one unconfirmed line
 }
 
-var _ lineRoute = (*claudeRoute)(nil)
+var (
+	_ harness.LineRoute   = (*claudeRoute)(nil)
+	_ harness.NativeLines = module{}
+)
+
+// LineAddressComplete: the messaging socket takes a line only after the
+// token, and only the transcript confirms one.
+func (module) LineAddressComplete(a harness.LineAddress) bool {
+	return a.Conversation != "" && a.Secret != "" && filepath.IsAbs(a.Transcript)
+}
+
+func (module) NewLineRoute(env harness.LineRouteEnv) harness.LineRoute {
+	return &claudeRoute{address: env.Address, dial: func(ctx context.Context, path string) (net.Conn, error) {
+		return env.Dial(ctx, path, false)
+	}}
+}
 
 // claudePending is a written line and the place its record comes after.
 type claudePending struct {
@@ -73,39 +89,39 @@ type claudeUserContent struct {
 
 // Send writes text to the socket and waits for its record. ctx may end it
 // earlier than claudeSendLimit.
-func (r *claudeRoute) Send(ctx context.Context, addr RegisterRouteMsg, text string) (nativeResult, string) {
+func (r *claudeRoute) Send(ctx context.Context, addr harness.LineAddress, text string) (harness.LineResult, string) {
 	ctx, cancel := context.WithTimeout(ctx, claudeSendLimit)
 	defer cancel()
 	if addr.Socket == "" || !filepath.IsAbs(addr.Transcript) {
-		return nativeNotSent, whyNoAddress
+		return harness.LineNotSent, harness.WhyNoAddress
 	}
 	nc, err := r.dial(ctx, addr.Socket)
 	if err != nil {
-		return nativeNotSent, whyDialRefused
+		return harness.LineNotSent, harness.WhyDialRefused
 	}
 	defer func() { _ = nc.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = nc.SetDeadline(time.Unix(1, 0)) })
 	defer stop()
 
 	if !claudeAccepts(nc, addr.Secret) || ctx.Err() != nil {
-		return nativeNotSent, whyAuthRefused
+		return harness.LineNotSent, harness.WhyAuthRefused
 	}
 	offset, err := transcriptSize(addr.Transcript)
 	if err != nil {
-		return nativeNotSent, whyNoTranscript // the line could never be confirmed
+		return harness.LineNotSent, harness.WhyNoTranscript // the line could never be confirmed
 	}
 	p := &claudePending{text: text, transcript: addr.Transcript, offset: offset, sent: time.Now()}
-	n, err := nc.Write(append(encode(claudeUserMsg{Type: "user",
-		Message: claudeUserContent{Role: "user", Content: text}}), '\n'))
+	n, err := nc.Write(jsonLine(claudeUserMsg{Type: "user",
+		Message: claudeUserContent{Role: "user", Content: text}}))
 	if n == 0 {
-		return nativeNotSent, whyNotWritten
+		return harness.LineNotSent, harness.WhyNotWritten
 	}
 	r.pending = p
 	if err != nil || !r.watch(p).wait(ctx) {
-		return nativeUnknown, ""
+		return harness.LineUnknown, ""
 	}
 	r.pending = nil
-	return nativeSent, ""
+	return harness.LineSent, ""
 }
 
 // LateConfirmed looks once more for the line of a Send that ended unknown.
@@ -121,7 +137,7 @@ func (r *claudeRoute) LateConfirmed() bool {
 // claudeAccepts writes the auth line and reports whether Claude kept the
 // connection open after it.
 func claudeAccepts(nc net.Conn, secret string) bool {
-	if _, err := nc.Write(append(encode(claudeAuthMsg{Type: "auth", Token: secret}), '\n')); err != nil {
+	if _, err := nc.Write(jsonLine(claudeAuthMsg{Type: "auth", Token: secret})); err != nil {
 		return false
 	}
 	if err := nc.SetReadDeadline(time.Now().Add(claudeAuthWait)); err != nil {
@@ -133,7 +149,7 @@ func claudeAccepts(nc net.Conn, secret string) bool {
 
 // claudeWatch looks for one line in the transcripts its run had since.
 type claudeWatch struct {
-	address func() (RegisterRouteMsg, bool)
+	address func() (harness.LineAddress, bool)
 	line    *claudePending
 	first   *claudeTail // the transcript of the send
 }
@@ -313,4 +329,13 @@ func jsonString(raw json.RawMessage) string {
 	var s string
 	_ = json.Unmarshal(raw, &s)
 	return s
+}
+
+// jsonLine is v, which always marshals, and a line feed.
+func jsonLine(v any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(fmt.Sprintf("claude: encode %T: %v", v, err))
+	}
+	return append(b, '\n')
 }

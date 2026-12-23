@@ -1,4 +1,4 @@
-package sessionhost
+package claude
 
 import (
 	"bufio"
@@ -16,6 +16,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"watchtower/internal/harness"
 )
 
 // claudeFixtureLine is the line the recorded records of testdata/claude_native
@@ -201,14 +203,14 @@ type claudeTestRoute struct {
 	*claudeRoute
 	peer *claudePeer
 	mu   sync.Mutex // a test moves addr while Send runs
-	addr RegisterRouteMsg
+	addr harness.LineAddress
 }
 
 // newClaudeTestRoute is a route to a peer with an existing, empty transcript.
 // onLine runs once the peer has read line n (1 = auth, 2 = the user line).
 func newClaudeTestRoute(t *testing.T, onLine func(r *claudeTestRoute, n int, nc net.Conn)) *claudeTestRoute {
 	t.Helper()
-	r := &claudeTestRoute{addr: RegisterRouteMsg{Kind: "claude_socket", Socket: "/s", Secret: "messaging-secret",
+	r := &claudeTestRoute{addr: harness.LineAddress{Socket: "/s", Secret: "messaging-secret",
 		Conversation: "c1", Transcript: filepath.Join(t.TempDir(), "c1.jsonl")}}
 	appendFile(t, r.addr.Transcript, "")
 	peer, nc := newClaudePeer(func(n int, nc net.Conn) {
@@ -218,7 +220,7 @@ func newClaudeTestRoute(t *testing.T, onLine func(r *claudeTestRoute, n int, nc 
 	})
 	r.peer = peer
 	r.claudeRoute = &claudeRoute{
-		address: func() (RegisterRouteMsg, bool) {
+		address: func() (harness.LineAddress, bool) {
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			return r.addr, true
@@ -253,24 +255,24 @@ const (
 )
 
 // current is the address the caller checked: the one registered now.
-func (r *claudeTestRoute) current() RegisterRouteMsg {
+func (r *claudeTestRoute) current() harness.LineAddress {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.addr
 }
 
 // wantSend sends claudeTestLine and checks the result and the time it took.
-func (r *claudeTestRoute) wantSend(t *testing.T, want nativeResult, took time.Duration) {
+func (r *claudeTestRoute) wantSend(t *testing.T, want harness.LineResult, took time.Duration) {
 	t.Helper()
 	start := time.Now()
 	got, why := r.Send(t.Context(), r.current(), claudeTestLine)
 	if d := time.Since(start); got != want || d != took {
 		t.Errorf("Send = %v after %v, want %v after %v", got, d, want, took)
 	}
-	if (why != "") != (got == nativeNotSent) {
-		t.Errorf("Send = %v with reason %q: a reason goes with nativeNotSent only", got, why)
+	if (why != "") != (got == harness.LineNotSent) {
+		t.Errorf("Send = %v with reason %q: a reason goes with harness.LineNotSent only", got, why)
 	}
-	if (r.pending != nil) != (want == nativeUnknown) {
+	if (r.pending != nil) != (want == harness.LineUnknown) {
 		t.Errorf("pending = %v after %v", r.pending, want)
 	}
 }
@@ -290,7 +292,7 @@ func TestClaudeSendWritesAuthThenUser(t *testing.T) {
 						appendFile(t, r.addr.Transcript, claudeRecordOf(t, form, claudeTestLine))
 					}
 				})
-				r.wantSend(t, nativeSent, 1400*time.Millisecond) // 1.201 s, next look
+				r.wantSend(t, harness.LineSent, 1400*time.Millisecond) // 1.201 s, next look
 				if got := r.peer.bytes(); got != claudeAuthJSON+claudeLineJSON {
 					t.Errorf("wrote %s", got)
 				}
@@ -306,7 +308,7 @@ func TestClaudeSendWritesAuthThenUser(t *testing.T) {
 func TestClaudeSendIsUnknownAfter15s(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newClaudeTestRoute(t, nil)
-		r.wantSend(t, nativeUnknown, 15*time.Second)
+		r.wantSend(t, harness.LineUnknown, 15*time.Second)
 		if got := r.peer.bytes(); got != claudeAuthJSON+claudeLineJSON {
 			t.Errorf("wrote %s", got)
 		}
@@ -322,7 +324,7 @@ func TestClaudeSendConfirmedAtTheLimit(t *testing.T) {
 				appendFile(t, r.addr.Transcript, claudeRecordOf(t, "enqueue", claudeTestLine))
 			}
 		})
-		r.wantSend(t, nativeSent, 15*time.Second)
+		r.wantSend(t, harness.LineSent, 15*time.Second)
 	})
 }
 
@@ -332,10 +334,10 @@ func TestClaudeSendEndsWithTheCaller(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		recordAt time.Duration // after the user line, which goes out at 200 ms; 0 = never
-		want     nativeResult
+		want     harness.LineResult
 	}{
-		{"no record", 0, nativeUnknown},
-		{"a record just before", 2850 * time.Millisecond, nativeSent},
+		{"no record", 0, harness.LineUnknown},
+		{"a record just before", 2850 * time.Millisecond, harness.LineSent},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -385,7 +387,7 @@ func TestClaudeSendNotSent(t *testing.T) {
 				if change != nil {
 					change(t, r)
 				}
-				r.wantSend(t, nativeNotSent, took)
+				r.wantSend(t, harness.LineNotSent, took)
 				_ = r.peer.conn.Close() // for the cases that never dialled
 				if got := r.peer.bytes(); got != wrote {
 					t.Errorf("wrote %q, want %q", got, wrote)
@@ -397,7 +399,7 @@ func TestClaudeSendNotSent(t *testing.T) {
 		return func(_ *claudeTestRoute, _ int, nc net.Conn) { time.Sleep(d); _ = nc.Close() }
 	}
 	run("dial refused", 0, "", nil, func(_ *testing.T, r *claudeTestRoute) {
-		r.dial = func(context.Context, string) (net.Conn, error) { return nil, errNotOwnSocket }
+		r.dial = func(context.Context, string) (net.Conn, error) { return nil, errors.New("route socket: not this user's own socket") }
 	})
 	run("closed after auth", 0, claudeAuthJSON, closeAfter(0), nil)
 	run("closed 199 ms after auth", 199*time.Millisecond, claudeAuthJSON, closeAfter(199*time.Millisecond), nil)
@@ -417,7 +419,7 @@ func TestClaudeSendNotSent(t *testing.T) {
 	})
 	run("closed before auth", 0, "", nil, func(_ *testing.T, r *claudeTestRoute) { _ = r.peer.conn.Close() })
 	run("stops reading after auth", 15*time.Second, claudeAuthJSON, closeAfter(16*time.Second), nil)
-	run("empty address", 0, "", nil, func(_ *testing.T, r *claudeTestRoute) { r.addr = RegisterRouteMsg{} })
+	run("empty address", 0, "", nil, func(_ *testing.T, r *claudeTestRoute) { r.addr = harness.LineAddress{} })
 	run("relative transcript", 0, "", nil, func(_ *testing.T, r *claudeTestRoute) { r.addr.Transcript = "c1.jsonl" })
 	run("transcript cannot be opened", 200*time.Millisecond, claudeAuthJSON, nil, func(t *testing.T, r *claudeTestRoute) {
 		if os.Getuid() == 0 {
@@ -440,7 +442,7 @@ func TestClaudeSendToADeafPeer(t *testing.T) {
 		r := newClaudeTestRoute(t, nil)
 		_ = r.peer.conn.Close()
 		r.dial = func(context.Context, string) (net.Conn, error) { return client, nil }
-		r.wantSend(t, nativeNotSent, 15*time.Second)
+		r.wantSend(t, harness.LineNotSent, 15*time.Second)
 	})
 }
 
@@ -457,7 +459,7 @@ func TestClaudeSendPartialWriteIsUnknown(t *testing.T) {
 		r := newClaudeTestRoute(t, nil)
 		_ = r.peer.conn.Close()
 		r.dial = func(context.Context, string) (net.Conn, error) { return client, nil }
-		r.wantSend(t, nativeUnknown, 200*time.Millisecond)
+		r.wantSend(t, harness.LineUnknown, 200*time.Millisecond)
 		if got := <-read; got != claudeAuthJSON+claudeLineJSON[:10] {
 			t.Errorf("the peer read %q", got)
 		}
@@ -470,7 +472,7 @@ func TestClaudeSendIgnoresOlderRecords(t *testing.T) {
 		for _, form := range claudeForms {
 			appendFile(t, r.addr.Transcript, claudeRecordOf(t, form, claudeTestLine))
 		}
-		r.wantSend(t, nativeUnknown, 15*time.Second)
+		r.wantSend(t, harness.LineUnknown, 15*time.Second)
 	})
 }
 
@@ -488,7 +490,7 @@ func TestClaudeSendWaitsForACompleteRecord(t *testing.T) {
 			time.Sleep(time.Second + time.Millisecond)
 			appendFile(t, r.addr.Transcript, "\n")
 		})
-		r.wantSend(t, nativeSent, 2400*time.Millisecond)
+		r.wantSend(t, harness.LineSent, 2400*time.Millisecond)
 	})
 }
 
@@ -504,7 +506,7 @@ func TestClaudeSendBeforeTheTranscriptExists(t *testing.T) {
 		if err := os.Remove(r.addr.Transcript); err != nil {
 			t.Fatal(err)
 		}
-		r.wantSend(t, nativeSent, 600*time.Millisecond)
+		r.wantSend(t, harness.LineSent, 600*time.Millisecond)
 	})
 }
 
@@ -525,7 +527,7 @@ func TestClaudeSendFollowsClear(t *testing.T) {
 			time.Sleep(time.Second + time.Millisecond)
 			appendFile(t, r.moveTo("c2.jsonl"), claudeRecordOf(t, "idle_user", claudeTestLine))
 		}()
-		r.wantSend(t, nativeSent, 1200*time.Millisecond)
+		r.wantSend(t, harness.LineSent, 1200*time.Millisecond)
 	})
 }
 
@@ -540,7 +542,7 @@ func TestClaudeSendStillReadsTheOldTranscriptAfterClear(t *testing.T) {
 			time.Sleep(time.Second + time.Millisecond)
 			appendFile(t, old, claudeRecordOf(t, "enqueue", claudeTestLine))
 		}()
-		r.wantSend(t, nativeSent, 2200*time.Millisecond)
+		r.wantSend(t, harness.LineSent, 2200*time.Millisecond)
 	})
 }
 
@@ -556,7 +558,7 @@ func TestClaudeSendIgnoresOlderRecordsOfAResumedConversation(t *testing.T) {
 			time.Sleep(time.Second + time.Millisecond)
 			r.moveTo("c0.jsonl")
 		}()
-		r.wantSend(t, nativeUnknown, 15*time.Second)
+		r.wantSend(t, harness.LineUnknown, 15*time.Second)
 		if r.LateConfirmed() {
 			t.Error("an older record confirmed the line late")
 		}
@@ -581,7 +583,7 @@ func TestClaudeSendFollowsResumeIntoALongTranscript(t *testing.T) {
 			time.Sleep(time.Second)
 			appendFile(t, resumed, claudeRecordOf(t, "idle_user", claudeTestLine))
 		}()
-		r.wantSend(t, nativeSent, 2200*time.Millisecond) // not at 1.2 s, by the older one
+		r.wantSend(t, harness.LineSent, 2200*time.Millisecond) // not at 1.2 s, by the older one
 	})
 }
 
@@ -590,7 +592,7 @@ func TestClaudeLateConfirmedInALongTranscript(t *testing.T) {
 		r := newClaudeTestRoute(t, nil)
 		resumed := filepath.Join(filepath.Dir(r.addr.Transcript), "c0.jsonl")
 		appendFile(t, resumed, claudeFiller(9<<10)+claudeRecordOf(t, "enqueue", claudeTestLine))
-		r.wantSend(t, nativeUnknown, 15*time.Second)
+		r.wantSend(t, harness.LineUnknown, 15*time.Second)
 		r.moveTo("c0.jsonl")
 		if r.LateConfirmed() {
 			t.Error("an older record confirmed the line")
@@ -612,7 +614,7 @@ func TestClaudeLateConfirmedInATranscriptThatGrew(t *testing.T) {
 			time.Sleep(time.Second + time.Millisecond)
 			appendFile(t, r.moveTo("c2.jsonl"), "{}\n")
 		}()
-		r.wantSend(t, nativeUnknown, 15*time.Second)
+		r.wantSend(t, harness.LineUnknown, 15*time.Second)
 		appendFile(t, cleared, claudeRecordOf(t, "idle_user", claudeTestLine)+claudeFiller(9<<10))
 		if !r.LateConfirmed() {
 			t.Error("not confirmed by a record at the start of the new file")
@@ -626,22 +628,22 @@ func TestClaudeSendReadLimits(t *testing.T) {
 	filler := claudeFiller(8 << 10)
 	for _, tc := range []struct {
 		name  string
-		want  nativeResult
+		want  harness.LineResult
 		took  time.Duration
 		write func(t *testing.T, path, rec string)
 	}{
-		{"inside 8 MiB", nativeSent, 400 * time.Millisecond, func(t *testing.T, path, rec string) {
+		{"inside 8 MiB", harness.LineSent, 400 * time.Millisecond, func(t *testing.T, path, rec string) {
 			appendFile(t, path, filler[:len(filler)-1024]+rec)
 		}},
-		{"past 8 MiB", nativeUnknown, 15 * time.Second, func(t *testing.T, path, rec string) {
+		{"past 8 MiB", harness.LineUnknown, 15 * time.Second, func(t *testing.T, path, rec string) {
 			appendFile(t, path, filler+rec)
 		}},
-		{"shorter file", nativeUnknown, 15 * time.Second, func(t *testing.T, path, rec string) {
+		{"shorter file", harness.LineUnknown, 15 * time.Second, func(t *testing.T, path, rec string) {
 			if err := os.WriteFile(path, []byte(rec), 0o600); err != nil {
 				t.Error(err)
 			}
 		}},
-		{"file gone", nativeUnknown, 15 * time.Second, func(t *testing.T, path, _ string) {
+		{"file gone", harness.LineUnknown, 15 * time.Second, func(t *testing.T, path, _ string) {
 			if err := os.Remove(path); err != nil {
 				t.Error(err)
 			}
@@ -669,7 +671,7 @@ func TestClaudeLateConfirmed(t *testing.T) {
 			if r.LateConfirmed() {
 				t.Error("confirmed without a line")
 			}
-			r.wantSend(t, nativeUnknown, 15*time.Second)
+			r.wantSend(t, harness.LineUnknown, 15*time.Second)
 			if r.LateConfirmed() || r.pending == nil {
 				t.Error("confirmed before the record")
 			}

@@ -34,7 +34,7 @@ func TestIntegrateWorkbenchRemove_NamesAKeptBrowserSkill(t *testing.T) {
 func TestPrintWorkbenchLeftovers_NamesBrowserPermissionAndPreset(t *testing.T) {
 	var out bytes.Buffer
 	printWorkbenchLeftovers(&out, devpack.WorkbenchStatus{
-		CLIFound:       true,
+		CLIFound:          true,
 		BrowserPermission: true,
 		Flow:              devpack.SkillStatus{Name: devpack.FlowSkillName, State: devpack.StateDrifted, Path: "/f/skill"},
 	})

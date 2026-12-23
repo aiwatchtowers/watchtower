@@ -1,4 +1,4 @@
-package sessionhost
+package codex
 
 import (
 	"context"
@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"watchtower/internal/harness"
 )
 
 const (
@@ -36,6 +38,22 @@ type codexRoute struct {
 	late atomic.Bool
 }
 
+var (
+	_ harness.LineRoute   = (*codexRoute)(nil)
+	_ harness.NativeLines = module{}
+)
+
+// LineAddressComplete: an empty conversation is codex-run's relay while the
+// screen opens another thread; the host matches no line to it, so lines paste.
+func (module) LineAddressComplete(harness.LineAddress) bool { return true }
+
+// NewLineRoute: Codex names its socket through one symbolic link.
+func (module) NewLineRoute(env harness.LineRouteEnv) harness.LineRoute {
+	return &codexRoute{runDone: env.RunDone, dial: func(ctx context.Context, path string) (net.Conn, error) {
+		return env.Dial(ctx, path, true)
+	}}
+}
+
 // codexAnswer is the server's answer to one request of ours.
 type codexAnswer struct {
 	Result json.RawMessage `json:"result"`
@@ -47,10 +65,10 @@ func absent(v json.RawMessage) bool { return len(v) == 0 || string(v) == "null" 
 
 // turnResult is what an answer to turn/start says about the line. A refusal
 // lets the caller paste it, so anything but a clear one leaves it unknown.
-func (a codexAnswer) turnResult() nativeResult {
+func (a codexAnswer) turnResult() harness.LineResult {
 	switch {
 	case a.err != nil:
-		return nativeUnknown
+		return harness.LineUnknown
 	case absent(a.Error):
 		var r struct {
 			Turn struct {
@@ -58,31 +76,31 @@ func (a codexAnswer) turnResult() nativeResult {
 			} `json:"turn"`
 		}
 		if json.Unmarshal(a.Result, &r) == nil && r.Turn.ID != "" {
-			return nativeSent
+			return harness.LineSent
 		}
 	case absent(a.Result):
 		var e struct {
 			Code *float64 `json:"code"`
 		}
 		if json.Unmarshal(a.Error, &e) == nil && e.Code != nil {
-			return nativeNotSent
+			return harness.LineNotSent
 		}
 	}
-	return nativeUnknown
+	return harness.LineUnknown
 }
 
-// Send starts a turn with text. After nativeUnknown for want of an answer
+// Send starts a turn with text. After harness.LineUnknown for want of an answer
 // the connection stays open until the answer comes, it breaks or the run ends.
 // The socket and the thread come from one address, addr.
-func (r *codexRoute) Send(ctx context.Context, addr RegisterRouteMsg, text string) (nativeResult, string) {
+func (r *codexRoute) Send(ctx context.Context, addr harness.LineAddress, text string) (harness.LineResult, string) {
 	if addr.Socket == "" {
-		return nativeNotSent, whyNoAddress
+		return harness.LineNotSent, harness.WhyNoAddress
 	}
 	ctx, cancel := context.WithTimeout(ctx, codexAnswerLimit)
 	defer cancel()
 	ws, err := r.connect(ctx, addr.Socket)
 	if err != nil {
-		return nativeNotSent, whyDialRefused
+		return harness.LineNotSent, harness.WhyDialRefused
 	}
 	kept := false
 	defer func() {
@@ -99,15 +117,15 @@ func (r *codexRoute) Send(ctx context.Context, addr RegisterRouteMsg, text strin
 	go func() { answer <- readCodexAnswer(context.WithoutCancel(ctx), ws, codexTurnStartID) }()
 
 	if err := writeCodex(ctx, ws, map[string]any{"method": "initialized"}); err != nil {
-		return nativeNotSent, whyChannelOver
+		return harness.LineNotSent, harness.WhyChannelOver
 	}
 	// The line is not out yet: do not start on a connection known to be over.
 	if ctx.Err() != nil {
-		return nativeNotSent, whyChannelOver
+		return harness.LineNotSent, harness.WhyChannelOver
 	}
 	select {
 	case <-answer:
-		return nativeNotSent, whyChannelOver
+		return harness.LineNotSent, harness.WhyChannelOver
 	default:
 	}
 	if err := writeCodex(ctx, ws, map[string]any{
@@ -117,31 +135,31 @@ func (r *codexRoute) Send(ctx context.Context, addr RegisterRouteMsg, text strin
 			"input":               []map[string]any{{"type": "text", "text": text}},
 		},
 	}); err != nil {
-		return nativeUnknown, "" // how much of the frame went out is not known
+		return harness.LineUnknown, "" // how much of the frame went out is not known
 	}
 
 	select {
 	case a := <-answer:
-		return turnOutcome(a)
+		return lineOutcome(a)
 	case <-r.runDone:
 	case <-ctx.Done():
 	}
 	// select picks by chance when the answer is there as well.
 	select {
 	case a := <-answer:
-		return turnOutcome(a)
+		return lineOutcome(a)
 	default:
 	}
 	kept = true
 	go r.awaitLate(ws, answer)
-	return nativeUnknown, ""
+	return harness.LineUnknown, ""
 }
 
-// turnOutcome is Send's answer for a: a refusal is the only nativeNotSent.
-func turnOutcome(a codexAnswer) (nativeResult, string) {
+// lineOutcome is Send's answer for a: a refusal is the only harness.LineNotSent.
+func lineOutcome(a codexAnswer) (harness.LineResult, string) {
 	res := a.turnResult()
-	if res == nativeNotSent {
-		return res, whyTurnRefused
+	if res == harness.LineNotSent {
+		return res, harness.WhyTurnRefused
 	}
 	return res, ""
 }
@@ -207,7 +225,7 @@ func (r *codexRoute) awaitLate(ws *websocket.Conn, answer <-chan codexAnswer) {
 	defer func() { _ = ws.CloseNow() }()
 	select {
 	case a := <-answer:
-		if a.turnResult() != nativeUnknown {
+		if a.turnResult() != harness.LineUnknown {
 			r.late.Store(true)
 		}
 	case <-r.runDone:

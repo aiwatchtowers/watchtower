@@ -253,7 +253,7 @@ func TestCodexLineFollowsTheScreensThread(t *testing.T) {
 		clock:  &fakeClock{now: time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)},
 		timers: &timerLog{asked: make(chan fakeTimer, 64)},
 	}
-	// The real codexRoute, dialling the app-server's socket.
+	// Codex's real line route, dialling the app-server's socket.
 	h.stubSession = newStub(t, Options{Now: h.clock.Now, after: h.timers.after}, "codex", nativeScript)
 	h.started()
 	hub, regHub := h.hub(), h.hub()

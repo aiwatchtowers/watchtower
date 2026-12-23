@@ -1,4 +1,4 @@
-package sessionhost
+package codex
 
 import (
 	"context"
@@ -16,7 +16,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"watchtower/internal/sessionagent"
+	"watchtower/internal/harness"
 )
 
 const (
@@ -27,7 +27,7 @@ const (
 )
 
 // codexAddr is a checked address for the tests that never reach a server.
-var codexAddr = RegisterRouteMsg{Kind: sessionagent.RouteAppServer, Socket: "/tmp/acme/cx.sock", Conversation: "thread-0"}
+var codexAddr = harness.LineAddress{Socket: "/tmp/acme/cx.sock", Conversation: "thread-0"}
 
 // codexPeer is a fake app-server's end of the one connection a test makes.
 type codexPeer struct {
@@ -168,16 +168,16 @@ func newCodex(t *testing.T, script func(p *codexPeer)) *codexFixture {
 }
 
 // next is the address a caller checked; a later one is a later registration.
-func (f *codexFixture) next() RegisterRouteMsg {
+func (f *codexFixture) next() harness.LineAddress {
 	f.addresses++
 	n := string(rune('0' + f.addresses))
-	return RegisterRouteMsg{
-		Kind: sessionagent.RouteAppServer, Socket: "/tmp/acme/cx-" + n + ".sock", Conversation: "thread-" + n,
+	return harness.LineAddress{
+		Socket: "/tmp/acme/cx-" + n + ".sock", Conversation: "thread-" + n,
 	}
 }
 
 // send sends the line and wants the result after exactly the time given.
-func (f *codexFixture) send(want nativeResult, after time.Duration) {
+func (f *codexFixture) send(want harness.LineResult, after time.Duration) {
 	f.t.Helper()
 	start := time.Now()
 	if got, _ := f.route.Send(context.Background(), f.next(), codexLine); got != want {
@@ -223,7 +223,7 @@ func TestCodexSendAccepted(t *testing.T) {
 			p.takeTurn()
 			p.send(codexTurnOK)
 		})
-		f.send(nativeSent, 0)
+		f.send(harness.LineSent, 0)
 		f.wantClosed(true)
 		f.wantLate(false)
 
@@ -306,7 +306,7 @@ func TestCodexSendRefused(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newCodex(t, tc.script)
-				f.send(nativeNotSent, tc.after)
+				f.send(harness.LineNotSent, tc.after)
 				f.wantClosed(true)
 				f.wantLate(false)
 				if got := f.peer.methods(); got != tc.seen {
@@ -327,7 +327,7 @@ func TestCodexSendRefused(t *testing.T) {
 					time.Sleep(time.Second) // the reader sees the break
 				}
 			}
-			f.send(nativeNotSent, time.Second)
+			f.send(harness.LineNotSent, time.Second)
 			f.wantLate(false)
 		})
 	})
@@ -340,8 +340,8 @@ func TestCodexSendRefused(t *testing.T) {
 					cancel()
 				}
 			}
-			if got, _ := f.route.Send(ctx, f.next(), codexLine); got != nativeNotSent {
-				t.Errorf("Send = %v, want nativeNotSent", got)
+			if got, _ := f.route.Send(ctx, f.next(), codexLine); got != harness.LineNotSent {
+				t.Errorf("Send = %v, want harness.LineNotSent", got)
 			}
 			f.wantClosed(true)
 			if got := f.peer.methods(); got != "initialize initialized" {
@@ -353,16 +353,16 @@ func TestCodexSendRefused(t *testing.T) {
 		r := &codexRoute{
 			dial: func(context.Context, string) (net.Conn, error) { t.Error("dialled"); return nil, io.EOF },
 		}
-		if got, why := r.Send(t.Context(), RegisterRouteMsg{}, codexLine); got != nativeNotSent || why != whyNoAddress {
-			t.Errorf("Send = %v (%s), want nativeNotSent (%s)", got, why, whyNoAddress)
+		if got, why := r.Send(t.Context(), harness.LineAddress{}, codexLine); got != harness.LineNotSent || why != harness.WhyNoAddress {
+			t.Errorf("Send = %v (%s), want harness.LineNotSent (%s)", got, why, harness.WhyNoAddress)
 		}
 	})
 	t.Run("dial fails", func(t *testing.T) {
 		r := &codexRoute{
 			dial: func(context.Context, string) (net.Conn, error) { return nil, errors.New("no socket") },
 		}
-		if got, why := r.Send(t.Context(), codexAddr, codexLine); got != nativeNotSent || why != whyDialRefused {
-			t.Errorf("Send = %v (%s), want nativeNotSent (%s)", got, why, whyDialRefused)
+		if got, why := r.Send(t.Context(), codexAddr, codexLine); got != harness.LineNotSent || why != harness.WhyDialRefused {
+			t.Errorf("Send = %v (%s), want harness.LineNotSent (%s)", got, why, harness.WhyDialRefused)
 		}
 	})
 	t.Run("no websocket", func(t *testing.T) {
@@ -375,8 +375,8 @@ func TestCodexSendRefused(t *testing.T) {
 			r := &codexRoute{
 				dial: func(context.Context, string) (net.Conn, error) { return client, nil },
 			}
-			if got, _ := r.Send(t.Context(), codexAddr, codexLine); got != nativeNotSent {
-				t.Errorf("Send = %v, want nativeNotSent", got)
+			if got, _ := r.Send(t.Context(), codexAddr, codexLine); got != harness.LineNotSent {
+				t.Errorf("Send = %v, want harness.LineNotSent", got)
 			}
 			if _, err := server.Read(make([]byte, 1)); err == nil {
 				t.Error("the connection is still open")
@@ -409,7 +409,7 @@ func TestCodexSendClosedAfterRequest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newCodex(t, tc.script)
-				f.send(nativeUnknown, tc.after)
+				f.send(harness.LineUnknown, tc.after)
 				time.Sleep(time.Hour)
 				f.wantClosed(true)
 				f.wantLate(false)
@@ -427,7 +427,7 @@ func TestCodexSendWriteFails(t *testing.T) {
 				_ = f.peer.nc.Close()
 			}
 		}
-		f.send(nativeUnknown, 0)
+		f.send(harness.LineUnknown, 0)
 		f.wantClosed(true)
 		f.wantLate(false)
 	})
@@ -455,7 +455,7 @@ func TestCodexSendOddAnswer(t *testing.T) {
 		t.Run(odd, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := newCodex(t, func(p *codexPeer) { p.takeTurn(); p.send(odd) })
-				f.send(nativeUnknown, 0)
+				f.send(harness.LineUnknown, 0)
 				f.wantClosed(true)
 				f.wantLate(false)
 			})
@@ -465,7 +465,7 @@ func TestCodexSendOddAnswer(t *testing.T) {
 					time.Sleep(time.Minute)
 					p.send(odd)
 				})
-				f.send(nativeUnknown, 10*time.Second)
+				f.send(harness.LineUnknown, 10*time.Second)
 				time.Sleep(time.Minute)
 				f.wantClosed(true)
 				f.wantLate(false)
@@ -478,7 +478,7 @@ func TestCodexSendOddAnswer(t *testing.T) {
 				p.takeTurn()
 				p.send(`{"id":2,"error":null,"result":{"turn":{"id":"turn-1"}}}`)
 			})
-			f.send(nativeSent, 0)
+			f.send(harness.LineSent, 0)
 		})
 	})
 }
@@ -494,11 +494,11 @@ func TestCodexSendAnswerAtTheLimit(t *testing.T) {
 				p.send(codexTurnOK)
 			})
 			got, _ := f.route.Send(t.Context(), f.next(), codexLine)
-			if got != nativeSent && got != nativeUnknown {
+			if got != harness.LineSent && got != harness.LineUnknown {
 				t.Errorf("Send = %v", got)
 			}
 			f.wantClosed(true)
-			f.wantLate(got == nativeUnknown)
+			f.wantLate(got == harness.LineUnknown)
 		})
 		// An answer that is there when Send looks is always taken.
 		synctest.Test(t, func(t *testing.T) {
@@ -511,7 +511,7 @@ func TestCodexSendAnswerAtTheLimit(t *testing.T) {
 					time.Sleep(10 * time.Second)
 				}
 			}
-			f.send(nativeSent, 10*time.Second)
+			f.send(harness.LineSent, 10*time.Second)
 			f.wantClosed(true)
 			f.wantLate(false)
 		})
@@ -544,7 +544,7 @@ func TestCodexSendSkipsForeignTraffic(t *testing.T) {
 			foreign(p)
 			p.send(codexTurnOK)
 		})
-		f.send(nativeSent, 0)
+		f.send(harness.LineSent, 0)
 		f.wantClosed(true)
 		if got := f.peer.methods(); got != "initialize initialized turn/start" {
 			t.Errorf("client sent %q", got)
@@ -576,7 +576,7 @@ func TestCodexSendUnknownAfter10sKeepsTheConnection(t *testing.T) {
 					time.Sleep(answerAfter)
 					tc.then(p)
 				})
-				f.send(nativeUnknown, 10*time.Second)
+				f.send(harness.LineUnknown, 10*time.Second)
 				f.wantClosed(false)
 				f.wantLate(false)
 				time.Sleep(answerAfter)
@@ -590,7 +590,7 @@ func TestCodexSendUnknownAfter10sKeepsTheConnection(t *testing.T) {
 	t.Run("run ends", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			f := newCodex(t, (*codexPeer).takeTurn)
-			f.send(nativeUnknown, 10*time.Second)
+			f.send(harness.LineUnknown, 10*time.Second)
 			f.wantClosed(false)
 			f.endRun()
 			f.wantClosed(true)
@@ -604,7 +604,7 @@ func TestCodexSendUnknownAfter10sKeepsTheConnection(t *testing.T) {
 				time.Sleep(answerAfter)
 				p.send(codexTurnOK)
 			})
-			f.send(nativeUnknown, 10*time.Second)
+			f.send(harness.LineUnknown, 10*time.Second)
 			time.Sleep(answerAfter)
 			f.wantClosed(true)
 			f.endRun()
@@ -615,7 +615,7 @@ func TestCodexSendUnknownAfter10sKeepsTheConnection(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			f := newCodex(t, (*codexPeer).takeTurn)
 			time.AfterFunc(time.Second, f.endRun)
-			f.send(nativeUnknown, time.Second)
+			f.send(harness.LineUnknown, time.Second)
 			f.wantClosed(true)
 			f.wantLate(false)
 		})
@@ -629,8 +629,8 @@ func TestCodexSendUnknownAfter10sKeepsTheConnection(t *testing.T) {
 			})
 			ctx, cancel := context.WithCancel(t.Context())
 			time.AfterFunc(time.Second, cancel)
-			if got, _ := f.route.Send(ctx, f.next(), codexLine); got != nativeUnknown {
-				t.Errorf("Send = %v, want nativeUnknown", got)
+			if got, _ := f.route.Send(ctx, f.next(), codexLine); got != harness.LineUnknown {
+				t.Errorf("Send = %v, want harness.LineUnknown", got)
 			}
 			f.wantClosed(false)
 			time.Sleep(answerAfter)
@@ -638,4 +638,11 @@ func TestCodexSendUnknownAfter10sKeepsTheConnection(t *testing.T) {
 			f.wantLate(true)
 		})
 	})
+}
+
+// The host's longest delivery is built on harness.LineSendLimit.
+func TestCodexAnswerLimitIsInsideTheHosts(t *testing.T) {
+	if codexAnswerLimit > harness.LineSendLimit {
+		t.Fatalf("codexAnswerLimit = %s, past the host's %s", codexAnswerLimit, harness.LineSendLimit)
+	}
 }
