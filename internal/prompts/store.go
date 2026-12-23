@@ -6,6 +6,7 @@ package prompts
 import (
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"watchtower/internal/db"
 )
@@ -49,7 +50,6 @@ const (
 	IdeasDigestEmail           = "ideas.digest_email"
 	IdeasDigestJira            = "ideas.digest_jira"
 	IdeasConsolidate           = "ideas.consolidate"
-	DictationClean             = "dictation.clean"
 	ReactionCommand            = "reactioncmd.command"
 	CatchupCompose             = "catchup.compose"
 	CatchupLearn               = "catchup.learn"
@@ -73,6 +73,10 @@ const (
 	WatchmanProfile            = "watchman.profile"
 	WatchmanRelevance          = "watchman.relevance"
 )
+
+// retiredPrompts are ids nothing reads any more. An installed database keeps
+// their rows (no migration), so the list leaves them out.
+var retiredPrompts = map[string]bool{"dictation.clean": true}
 
 // Store loads, caches, and persists prompt templates.
 type Store struct {
@@ -177,12 +181,14 @@ func (s *Store) GetForRole(id string, role string) (string, int, error) {
 	return s.Get(id)
 }
 
-// GetAll returns all prompts (from DB, with defaults for any missing).
+// GetAll returns all prompts (from DB, with defaults for any missing), without
+// the retired ones.
 func (s *Store) GetAll() ([]db.Prompt, error) {
 	dbPrompts, err := s.db.GetAllPrompts()
 	if err != nil {
 		return nil, err
 	}
+	dbPrompts = slices.DeleteFunc(dbPrompts, func(p db.Prompt) bool { return retiredPrompts[p.ID] })
 
 	// Build a map of what's in DB
 	inDB := make(map[string]bool, len(dbPrompts))

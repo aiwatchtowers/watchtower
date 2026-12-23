@@ -174,7 +174,9 @@ struct ChatFollowingScroll: View {
                 guard case let .message(message, _) = row else { return nil }
                 return .init(id: message.id, writtenAt: message.createdAt)
             },
-            hasEarlier: context.hasEarlier || context.earlierPageFailed, isTurnRunning: context.isTurnRunning, liveReplyName: context.liveReplyName,
+            hasEarlier: context.hasEarlier || context.earlierPageFailed,
+            // A turn nobody knows of yet may be writing the newest row: no end is kept over it.
+            isTurnRunning: context.isTurnRunning || !context.isTurnKnown, liveReplyName: context.liveReplyName,
             hasOrderedIDs: follow.hasOrderedIDs
         )
     }
@@ -304,19 +306,39 @@ struct ChatFollowingScroll: View {
 
     /// Loads earlier messages when it comes on screen while the reader reads older text (a following view keeps the
     /// newest content; the row can lay out at open).
+    /// After a page failed with nobody told (`earlierPageFailed`, #3458) it is the reader's button: a short feed's
+    /// row never comes on screen again, and asking by layout once more would only fail the same way. In a long feed the
+    /// row comes on screen only by the reader's scroll, which is the reader's ask, told if it fails (fix round 2: F4
+    /// taken back, `ChatReadingPlaceMacTests.testTheReadersOwnPageOfASessionTellsOfItsFailure`).
     private var loadingEarlierRow: some View {
-        HStack(spacing: Spacing.compact) {
-            ProgressView().controlSize(.mini)
-            Text(Self.loadingEarlierLabel)
+        Group {
+            if context.earlierPageFailed {
+                SystemRow(kind: .earlier(onLoad: context.rowActions.loadEarlier))
+            } else {
+                HStack(spacing: Spacing.compact) {
+                    ProgressView().controlSize(.mini)
+                    Text(Self.loadingEarlierLabel)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+            }
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity)
         .onAppear {
             earlierRowVisible = true
-            if !isFollowing || isShort(viewportHeight: box.tracker.lastMetrics?.viewportHeight ?? 0) { context.rowActions.loadEarlier() }
+            if !isFollowing {
+                context.rowActions.loadEarlier()
+            } else if isShort(viewportHeight: box.tracker.lastMetrics?.viewportHeight ?? 0) {
+                loadEarlierForLayout()
+            }
         }
         .onDisappear { earlierRowVisible = false }
+    }
+
+    /// A page nobody scrolled for (#3458): the host's quiet load, else its usual one.
+    private func loadEarlierForLayout() {
+        guard !context.earlierPageFailed else { return }
+        (context.rowActions.loadEarlierForLayout ?? context.rowActions.loadEarlier)()
     }
 
     /// Content shorter than the viewport keeps the loading row on screen, so it never appears again: load from here.
@@ -334,6 +356,8 @@ struct ChatFollowingScroll: View {
         // `.end` answer, a landing that failed) leaves the reader's gesture theirs.
         if old.thread.conversationID != new.thread.conversationID { box.place.newOpening() }
         guard let shown = new.shown, let place = context.readingPlace else {
+            // A feed with no place holds no read.
+            if box.reading?.holdsRead == true { context.onReadHold?(false) }
             box.reading?.end()
             box.reading = nil
             return handle(change, proxy: proxy)
@@ -343,6 +367,7 @@ struct ChatFollowingScroll: View {
         )
         box.reading = reading
         reading.loadPage = context.loadEarlierPage
+        reading.onHoldsRead = context.onReadHold
         // Not through `readerDid`: this view holds the box, and the box would hold this view.
         box.place.onReaderScroll = { [weak reading, abandoned = context.onFocusAbandoned] in
             if reading?.reader(.scrolled) == true { abandoned?() }
@@ -414,13 +439,25 @@ struct ChatFollowingScroll: View {
             box.leaveBubble()
             box.tracker.restartTracking(following: false)
             sync()
-            if box.reading?.isLanding == true {
-                box.place.willJump(to: ChatFeedLayout.rowID(target)) { landingEnded($0, proxy: proxy) }
+            // A hit whose landing is watched is done with once the landing ends, however it ends (#3460): landed, taken
+            // by the reader's hold, cut short by a send or Jump to latest, or not found. Only a feed covered on the way
+            // keeps it for the next return: covering drops the landing with no end told (`BottomUpPlace.stopLanding`).
+            // A hit not found or taken by the reader's hold was given up, not applied (fix round 2 G4).
+            let watchesLanding = box.reading?.isLanding == true
+            if watchesLanding {
+                let (applied, abandoned) = (context.onFocusApplied, context.onFocusAbandoned)
+                box.place.willJump(to: ChatFeedLayout.rowID(target)) { landing in
+                    landingEnded(landing, proxy: proxy)
+                    switch landing {
+                    case .landed, .interrupted: applied?()
+                    case .failed, .yielded: abandoned?()
+                    }
+                }
             } else {
                 box.place.willJump(toEnd: false)
             }
             proxy.scrollTo(ChatFeedLayout.rowID(target), anchor: follow.loadsEarlierAtTop ? .bottom : .center)
-            context.onFocusApplied?()
+            if !watchesLanding { context.onFocusApplied?() }
         case .switchedConversation:
             // A move held for the gesture was the last conversation's, or the last opening's. The gesture is ended only by
             // a real switch (`update`, `ChatFeedPlace.change`): this case also carries an `.end` in the same chat.
@@ -510,8 +547,10 @@ struct ChatFollowingScroll: View {
         if pull { followWhenReleased(proxy, ifStill: { box.tracker.following }, move: { jumpToEnd(proxy) }) }
         guard follow.loadsEarlierAtTop, context.hasEarlier else { return }
         // The loading row appeared before this scroll registered, or the content is still short.
-        if (wasFollowing && !box.tracker.following && earlierRowVisible) || isShort(viewportHeight: viewportHeight) {
+        if wasFollowing && !box.tracker.following && earlierRowVisible {
             context.rowActions.loadEarlier()
+        } else if isShort(viewportHeight: viewportHeight) {
+            loadEarlierForLayout()
         }
     }
 

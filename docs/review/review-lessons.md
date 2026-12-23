@@ -3977,6 +3977,18 @@ Entry format:
 - rule-gap: a spec's "before the PR" manual check that cannot run must be moved in the spec itself (or put to the owner in an ask), not only noted in the PR body.
 - outcome: TBD
 
+## 2026-12-21 — feature/notifications-module (PR #1280: the notifications module, i.e. a catalog, per-kind Mac/iPhone routes, pause, quiet hours, phone mode, the Mac outbox `notifications.emit`, the legacy import and overlay, migration 00250, NOTIFY-01..04; panel: prosecutor (9) + codex (6) + silent-failure-hunter + pr-test-analyzer + code-reviewer; judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: prosecutor F1 (socket callers trusted as the Mac). Upheld as major. The plan's line "socket callers are the Mac" contradicts `watchmanact.ownerAllowed`, which documents that agents' processes do use the socket and requires `Origin.Desktop` for an owner gesture. An agent able to switch off `agent.permission`/`agent.ask` can silence the alerts about itself. [9]
+- contested: prosecutor F7 / silent H1 (`try? read()` in the importer). Kept as a blocker under §9. The retry is documented, but no line is ever logged and the overlay can mask the tables. This is not a known-safe idempotency case. [9]
+- contested: F2 (quiet hours in `now.Local()`). Upheld as major because `notification_settings` is replicated `Config`. The always-on host applies the Mac's window in its own zone, and it is the hub that pushes at night. The approach is left to the owner. [6]
+- false-positive: none refuted. Two were cut to nits: silent H2 (needs a locked `agents` kind that does not exist) and M5 (the "not retried" emit is an adopted spec decision). [9]
+- miss: only codex saw that the hub's "already pushing" guard skips the rule on a publish retry (NOTIFY-01 leak). pr-test-analyzer #4 asked for the opposite guard test (a pushed alert must not be muted), so a fix must separate published from merely marked-pushing. [6]
+- weak-dimension: 9. A new tower command family copied the socket-means-Mac assumption from the plan instead of from the codebase's owner-gesture helper.
+- rule-gap (candidate, dim 9): *a tower command that changes the owner's settings or writes on the owner's behalf from the socket admits only `Origin.Desktop` (the `watchmanact.ownerAllowed` shape); `Transport == "socket"` alone is the tell.*
+- rule-gap (candidate, dim 6): *a rule evaluated on a replicated `Config` table that reads local wall-clock time (`now.Local()`, `.autoupdatingCurrent`) names the zone it means and holds on every host role that applies it, the always-on host included.*
+- outcome: TBD
+
 ## 2026-12-22 — wt/3436 (native session delivery, final whole-branch review vs origin/main: lines reach a running workbench agent through its own channel (Claude messaging socket confirmed by the transcript, Codex `workbench codex-run` relay + gate socket), `unknown` never resent or pasted, migration 00252 `owner_asks.line_unknown`; panel: prosecutor (5 + ledger triage) + codex (1 P1, 5 P2) + style-guardian for code-reviewer + general-purpose Sonnet for pr-test-analyzer/silent-failure-hunter; pr-review-toolkit unavailable; judge verified by reading, no runs) — verdict: changes-needed
 
 - contested: codex P1 (paste fallback after `nativeNotSent` ignores an open permission dialog for Mac lines with `holdIfPromptText: false`). Held as major, not blocker: main's non-phone paste had the same window. But the native path holds at a dialog for every line (spec C4), so the fallback is inconsistent with what the host just checked. The fix is one condition. [6]

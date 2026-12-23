@@ -270,7 +270,7 @@ extension PastingTextView {
         return true
     }
 
-    /// An edit made outside the text view (a dictated tail, a send's clear, the over-limit attach) applied so ⌘Z
+    /// An edit made outside the text view (an added tail, a send's clear, the over-limit attach) applied so ⌘Z
     /// undoes it. `wake`: chips a send made dormant, restored when that ⌘Z brings their labels back (and made dormant
     /// again by its redo).
     func applyOutside(_ text: String, wake: [ComposerChipEntry]) {

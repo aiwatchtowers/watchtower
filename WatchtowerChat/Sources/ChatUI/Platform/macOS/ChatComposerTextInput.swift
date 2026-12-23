@@ -29,6 +29,8 @@ struct ChatComposerTextInput: View {
     /// The field's chips (#2833): nil keeps the text view without them.
     var chips: ComposerChipWiring?
     let onSubmit: () -> Void
+    /// Hands the scroll view to the mic's strip; a view's own state, so it lives as long as the field.
+    @State var micStripLink = DictationMicStripLink()
 
     /// The placeholder sits over the text view's first glyph (its line padding plus a point).
     private static let placeholderLeading: CGFloat = 5
@@ -62,10 +64,32 @@ struct ChatComposerTextInput: View {
                 onSubmit: onSubmit
             )
             .chips(chips)
+            .micStrip(micStripLink)
             .frame(height: height)
+        }
+        // The room the app's dictation mic stands in (`PastingTextView.dictationMicRoom`), inside the field's
+        // background: the text never reaches it.
+        .padding(.trailing, DictationMicMetrics.room)
+        .overlay(alignment: .trailing) {
+            ComposerMicStrip(link: micStripLink).frame(width: DictationMicMetrics.room)
         }
         .accessibilityIdentifier("chat.composer.field")
     }
+}
+
+/// The composer's scroll view, for the strip beside it.
+final class DictationMicStripLink {
+    weak var scroll: NSScrollView?
+}
+
+private struct ComposerMicStrip: NSViewRepresentable {
+    let link: DictationMicStripLink
+
+    func makeNSView(context: Context) -> DictationMicStrip {
+        DictationMicStrip { [link] in link.scroll }
+    }
+
+    func updateNSView(_ strip: DictationMicStrip, context: Context) {}
 }
 
 /// What the field hands the Mac text view for its chips (#2833 §4.5); the phone's view takes `ComposerFieldWiring`.
@@ -117,6 +141,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
     var pasteRequest: UUID?
     var onSubmit: () -> Void
     var chips: ComposerChipWiring?
+    var micStripLink: DictationMicStripLink?
 
     private let minHeight: CGFloat = 20
 
@@ -165,6 +190,12 @@ public struct ExpandingTextInput: NSViewRepresentable {
         return copy
     }
 
+    func micStrip(_ link: DictationMicStripLink) -> Self {
+        var copy = self
+        copy.micStripLink = link
+        return copy
+    }
+
     public func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
         let textView = PastingTextView(frame: .zero)
@@ -196,6 +227,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
         wireChips(textView, context: context)
 
         scrollView.documentView = textView
+        micStripLink?.scroll = scrollView
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
@@ -234,6 +266,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
         textView.onOptionArrowDown = onOptionArrowDown
         textView.takesKeyboard = context.environment.isEnabled
         wireChips(textView, context: context)
+        let replaces = context.coordinator.sync.replaces(textView, with: text)
         let outside = chips?.outsideEdit
         if let outside, outside.reset, outside.id != context.coordinator.outsideEdit {
             // Another draft took the field: its text as it is, nothing to undo back into the last one, and no popover
@@ -248,9 +281,10 @@ public struct ExpandingTextInput: NSViewRepresentable {
             if let outside, outside.id != context.coordinator.outsideEdit {
                 // The field already holds this text: the delegate's write back is skipped.
                 context.coordinator.applyingOutside = true
+                textView.endComposition()
                 textView.applyOutside(text, wake: outside.wake)
                 context.coordinator.applyingOutside = false
-            } else {
+            } else if replaces {
                 textView.string = text
             }
             DispatchQueue.main.async {
@@ -300,6 +334,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
 
     public final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: ExpandingTextInput
+        var sync = BoundTextSync()
         /// The last `focusRequest` seen: only one made after the field
         /// appeared moves the keyboard.
         var focusRequest: UUID?
@@ -325,7 +360,10 @@ public struct ExpandingTextInput: NSViewRepresentable {
 
         public func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
-            if !applyingOutside { parent.text = textView.string }
+            if !applyingOutside {
+                sync.wrote(textView.string)
+                parent.text = textView.string
+            }
             recalculateHeight(textView)
         }
 
@@ -351,6 +389,7 @@ public struct ExpandingTextInput: NSViewRepresentable {
 
         private func apply(_ edit: ComposerEdit, to textView: NSTextView) {
             textView.string = edit.text
+            sync.wrote(edit.text)
             textView.setSelectedRange(NSRange(location: edit.cursor, length: 0))
             parent.text = edit.text
             recalculateHeight(textView)

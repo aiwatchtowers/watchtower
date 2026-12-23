@@ -142,7 +142,7 @@ var (
 		"workbench_target", "workbench_comment", "terminal_session", "owner_ask", "session_report",
 		"session_timeline", "permission_request", "session_chat", "chat_list", "chat_feed", "chat_page", "chat_search",
 		"inbox_folder", "inbox_card", "inbox_brief_day", "tune_feed", "watchman_session",
-		"orchestrator_feed", "orchestrator_setup", "usage", "transport",
+		"orchestrator_feed", "orchestrator_setup", "usage", "notification_settings", "transport",
 	}
 	relayKinds = []string{"action", "recording_upload", "chat_attachment", "workbench_upload", "device", "control", "heartbeat"}
 )
@@ -325,7 +325,10 @@ var ErrAlertTooLarge = errors.New("secure: alert does not fit a push")
 // pinned by TestAlertPushPayloadKeysMatchTheKit): titles only, never chat
 // text. It is the payload of both the ask_alert record and its push.
 type WorkAlertFields struct {
-	Event         string `json:"event"`
+	Event string `json:"event"`
+	// KindID is the notification kind of the event (agent.ask, …): what
+	// the owner's notification rules gated it by.
+	KindID        string `json:"kind_id,omitempty"`
 	Key           string `json:"key"`
 	WorkbenchID   int64  `json:"workbench_id"`
 	WorkbenchName string `json:"workbench_name"`
@@ -338,6 +341,11 @@ type WorkAlertFields struct {
 	// ConversationID is the AI chat a chat_answer alert is about (the
 	// iPhone chat spec §4.7); absent on every other alert.
 	ConversationID int64 `json:"conversation_id,omitempty"`
+	// Category and Deeplink are a notice's (event notice, a notification
+	// the Mac detected): its kind's category and the producer's deeplink
+	// (tab:inbox, …), passed through unchanged; absent on every other alert.
+	Category string `json:"category,omitempty"`
+	Deeplink string `json:"deeplink,omitempty"`
 }
 
 // Push is a sealed alert for send_alert. Its fields are unexported, so only
@@ -352,7 +360,7 @@ type Push struct {
 func (p Push) Envelope() []byte { return bytes.Clone(p.envelope) }
 
 // Key is the alert's key (ask-<id>, perm-<id>, stop-<session>-<ms>,
-// goal-<target>-<ms>): ids only.
+// goal-<target>-<ms>, ntc-<notice key>): ids only.
 func (p Push) Key() string { return p.key }
 
 // Sealed is true only for a Push the Sealer produced.

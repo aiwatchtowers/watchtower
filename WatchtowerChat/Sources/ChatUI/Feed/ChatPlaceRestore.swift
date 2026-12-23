@@ -56,7 +56,7 @@ struct ChatPlaceRestore {
         case over
     }
 
-    private let record: ChatReadingPlaceRecord?
+    private var record: ChatReadingPlaceRecord?
     private let openedAt: Date
     private var phase = Phase.opening
     /// Every row there has been, so a missed one is answered once.
@@ -82,6 +82,8 @@ struct ChatPlaceRestore {
     }
     /// A page may still take the feed to its place.
     var isOnItsWay: Bool { if case .loading = phase { true } else { false } }
+    /// A search hit is not among the rows yet: its page may still take the feed up.
+    var isWaitingForFocus: Bool { if case .waitingForFocus = phase { true } else { false } }
 
     init(record: ChatReadingPlaceRecord?, openedAt: Date) {
         self.record = record
@@ -115,6 +117,13 @@ struct ChatPlaceRestore {
             return .end
         }
         return open(input)
+    }
+
+    /// The keeper's record since the opening (#3462): the feed rested somewhere, and that is the place a later page looks
+    /// for. A loading keeps the one it looks for; it stops once the record changes (`Input.isRecordKept`).
+    mutating func aim(at record: ChatReadingPlaceRecord) {
+        guard !isLoading else { return }
+        self.record = record
     }
 
     /// The feed could not get to the place or the hit: the old record stays.
@@ -235,7 +244,8 @@ struct ChatPlaceRestore {
         return first < item
     }
 
-    private func isInTime(_ input: Input) -> Bool { input.now.timeIntervalSince(openedAt) <= Self.jumpWindow }
+    /// The 3 s are over at their end: the deadline that fires then (`ChatFeedPlace.armDeadline`) finds them over.
+    private func isInTime(_ input: Input) -> Bool { input.now.timeIntervalSince(openedAt) < Self.jumpWindow }
 
     /// The rows from the oldest of the newest `loadLimit` messages on.
     private func newest(of rows: [Row]) -> [Row] {

@@ -13,14 +13,29 @@ package enum CleanupItemGroup: Equatable, Sendable {
     case couldNot
 }
 
+/// The warning line of a row that was not fully cleaned.
+package struct NotFullyCleanedMark: Equatable, Sendable {
+    package let text: String
+    /// A process keeps something that should have gone, or did not stop when
+    /// the owner stopped it: the row offers to stop it (spec
+    /// 2026-12-22-stop-and-clean-up).
+    package let heldByProcess: Bool
+
+    package init(text: String, heldByProcess: Bool = false) {
+        self.text = text
+        self.heldByProcess = heldByProcess
+    }
+}
+
 /// What the background cleanup after a session delete came to: clean (the
 /// row goes, with a notice when anything was removed) or not fully cleaned
-/// (the row stays with a warning line). Pure; the strings are spec §3's.
+/// (the row stays with a warning line). Pure; the strings are spec §3's
+/// and the Stop and Clean Up spec's.
 package enum SessionAutoCleanupOutcome: Equatable, Sendable {
     /// Nil notice: nothing was removed, the row simply goes.
     case clean(SessionCleanupNotice?)
     /// The row's warning line.
-    case notFullyCleaned(mark: String)
+    case notFullyCleaned(NotFullyCleanedMark)
 
     /// The run error of a cleanup stopped at the 10-minute limit.
     package static let timeoutRunError = "the cleanup took longer than 10 minutes"
@@ -70,7 +85,8 @@ package enum SessionAutoCleanupOutcome: Equatable, Sendable {
     /// The outcome of one session's background apply. `result` is the
     /// apply's JSON (nil when none was printed); `runError` says why the run
     /// failed as a whole (a non-zero exit, `timeoutRunError`), nil when it
-    /// did not.
+    /// did not. A process the owner stopped and that still runs keeps the
+    /// row, also when all that stays is kept on purpose.
     package static func evaluate(
         result: SessionCleanupPlan?,
         title: String,
@@ -78,31 +94,59 @@ package enum SessionAutoCleanupOutcome: Equatable, Sendable {
     ) -> Self {
         if let result {
             let couldNot = result.items.filter { group($0) == .couldNot }
-            if !couldNot.isEmpty { return .notFullyCleaned(mark: itemsMark(couldNot)) }
+            if !couldNot.isEmpty { return .notFullyCleaned(itemsMark(couldNot, stopped: result.stopped)) }
+            if let running = stillRunningText(result.stopped) {
+                return .notFullyCleaned(NotFullyCleanedMark(text: "Not fully cleaned: \(running)", heldByProcess: true))
+            }
         }
-        if let runError { return .notFullyCleaned(mark: runMark(runError)) }
-        guard let result else { return .notFullyCleaned(mark: runMark("it printed no result")) }
+        if let runError { return .notFullyCleaned(runMark(runError)) }
+        guard let result else { return .notFullyCleaned(runMark("it printed no result")) }
         return .clean(SessionCleanupNotice.single(title: title, result: result))
     }
 
-    /// "Not fully cleaned: 1 worktree — a process is running in it."
-    private static func itemsMark(_ items: [SessionCleanupItem]) -> String {
+    /// "Not fully cleaned: 1 worktree — a process is running in it.", or,
+    /// when a process holds an item and a stopped one is still running,
+    /// "… — zsh (pid 5410) did not stop."
+    private static func itemsMark(_ items: [SessionCleanupItem], stopped: [StoppedProcess]) -> NotFullyCleanedMark {
         let counts = SessionCleanupPresentation.countText(items)
             ?? (items.count == 1 ? "1 item" : "\(items.count) items")
+        let held = items.contains { $0.reason == .known(.processRunning) || $0.reason == .known(.processUnknown) }
+        if held, let running = stillRunningText(stopped) {
+            return NotFullyCleanedMark(text: "Not fully cleaned: \(counts) — \(running)", heldByProcess: true)
+        }
         var seen: Set<String> = []
         let reasons = items.compactMap { item -> String? in
             let phrase = item.reason.map(SessionCleanupPresentation.reasonText) ?? "could not be removed"
             return seen.insert(phrase).inserted ? phrase : nil
         }
-        return "Not fully cleaned: \(counts) — \(reasons.joined(separator: ", "))."
+        return NotFullyCleanedMark(
+            text: "Not fully cleaned: \(counts) — \(reasons.joined(separator: ", ")).", heldByProcess: held
+        )
+    }
+
+    /// "zsh (pid 5410) and 2 more did not stop."; nil when none still runs.
+    private static func stillRunningText(_ stopped: [StoppedProcess]) -> String? {
+        let running = stopped.filter(\.isStillRunning)
+        guard let first = running.first else { return nil }
+        let more = running.count > 1 ? " and \(running.count - 1) more" : ""
+        return "\(first.name) (pid \(first.pid))\(more) did not stop."
     }
 
     /// The mark of a row whose cleanup ended clean but whose DELETE then
     /// failed: "Not fully cleaned: the session could not be deleted —
     /// database is locked."
-    package static func deleteFailedMark(_ error: String) -> String {
-        "Not fully cleaned: the session could not be deleted — \(sentence(error))."
+    package static func deleteFailedMark(_ error: String) -> NotFullyCleanedMark {
+        NotFullyCleanedMark(text: "Not fully cleaned: the session could not be deleted — \(sentence(error)).")
     }
+
+    /// The mark of a row whose cleanup was not started since its delete mark
+    /// could not be read.
+    package static func unreadableMark(_ error: String) -> NotFullyCleanedMark {
+        NotFullyCleanedMark(text: "Not fully cleaned: the session could not be read — \(sentence(error)).")
+    }
+
+    /// The mark of a row whose holding processes could not be listed.
+    package static let listingFailedMark = NotFullyCleanedMark(text: "Not fully cleaned: could not list the processes")
 
     /// `text` trimmed, without trailing full stops.
     private static func sentence(_ text: String) -> String {
@@ -113,9 +157,9 @@ package enum SessionAutoCleanupOutcome: Equatable, Sendable {
 
     /// "Not fully cleaned: the cleanup could not run — watchtower exited
     /// with code 1."
-    private static func runMark(_ runError: String) -> String {
-        if runError == timeoutRunError { return "Not fully cleaned: \(timeoutRunError)." }
-        return "Not fully cleaned: the cleanup could not run — \(sentence(runError))."
+    private static func runMark(_ runError: String) -> NotFullyCleanedMark {
+        if runError == timeoutRunError { return NotFullyCleanedMark(text: "Not fully cleaned: \(timeoutRunError).") }
+        return NotFullyCleanedMark(text: "Not fully cleaned: the cleanup could not run — \(sentence(runError)).")
     }
 }
 

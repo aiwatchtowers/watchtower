@@ -8,11 +8,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"watchtower/internal/db"
 	"watchtower/internal/gitbin"
+	"watchtower/internal/sessionhost"
 )
 
 // fixture is a repository on main pushed to a bare "remote" (origin, with
@@ -34,6 +36,32 @@ type fixture struct {
 	projects string
 	// clock is Deps.Clock; nil = the wall clock.
 	clock func() time.Time
+	// runs, runsErr and env (by pid) are Deps.SessionOf's answers; a pid
+	// without an entry is readable and has no session variable.
+	runs    []sessionhost.HostRun
+	runsErr error
+	env     map[int]envAnswer
+}
+
+// envAnswer is what the fixture answers for one process's environment.
+type envAnswer struct {
+	EnvSession
+	err error
+}
+
+// testScope is the fixture's workspace.
+const testScope = "acme"
+
+// sessionOf never reaches a session host or a real process.
+func (f *fixture) sessionOf() *SessionReads {
+	return &SessionReads{
+		Scope: testScope,
+		Runs:  func(context.Context) ([]sessionhost.HostRun, error) { return f.runs, f.runsErr },
+		Env: func(pid int) (EnvSession, error) {
+			a := f.env[pid]
+			return a.EnvSession, a.err
+		},
+	}
 }
 
 // stampBirth stands in for the filesystem birth time: a fixture's admin dir
@@ -141,7 +169,7 @@ func (f *fixture) deps() Deps {
 		birth = stampBirth
 	}
 	projects := f.projects
-	return Deps{Git: g, DB: f.store, Procs: f.procs, Home: f.home, WorktreeBirth: birth,
+	return Deps{Git: g, DB: f.store, Procs: f.procs, SessionOf: f.sessionOf(), Home: f.home, WorktreeBirth: birth,
 		ClaudeProjects: func() string { return projects }, Clock: f.clock}
 }
 
@@ -231,6 +259,10 @@ type fakeStore struct {
 	agentIDs          []db.AgentSessionID
 	uuidOwners        map[string][]int64
 	idsErr, ownersErr error
+	// afterActivityRead, when set, runs once after the first
+	// AllSessionActivity; activityOfErr fails every SessionActivityOf.
+	afterActivityRead func(*fakeStore)
+	activityOfErr     error
 	// afterSessionRead, when set, runs once after the first CleanupSession
 	// read: the database changing between two reads.
 	afterSessionRead func(*fakeStore)
@@ -381,10 +413,18 @@ func (s *fakeStore) AllSessionActivity(context.Context) ([]SessionActivity, erro
 	if s.activityReads++; s.activityReads == s.activityFailAt {
 		return nil, errors.New("activity: database is locked")
 	}
-	return s.activity, nil
+	rows := slices.Clone(s.activity)
+	if after := s.afterActivityRead; after != nil {
+		s.afterActivityRead = nil
+		after(s)
+	}
+	return rows, nil
 }
 
 func (s *fakeStore) SessionActivityOf(_ context.Context, id int64) (SessionActivity, bool, error) {
+	if s.activityOfErr != nil {
+		return SessionActivity{}, false, s.activityOfErr
+	}
 	for _, a := range s.activity {
 		if a.ID == id {
 			return a, true, nil
@@ -409,7 +449,7 @@ type fakeProcs struct {
 
 func (p *fakeProcs) Scan(context.Context) ([]Proc, error) { return p.list, nil }
 
-func (p *fakeProcs) Terminate(pr Proc) error {
+func (p *fakeProcs) Terminate(pr Proc, _ ...syscall.Signal) error {
 	p.terminated = append(p.terminated, pr)
 	return nil
 }

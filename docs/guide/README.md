@@ -86,6 +86,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Code viewer](features/workbench/code-viewer.md) — read and edit the folder's files, jump to definitions with Open Quickly, and ask about code
 - [Switching branches](features/workbench/branches.md) — switch, create, fetch and check out branches from a workbench page without losing work
 - [Worktrees and cleanup](features/workbench/worktrees-and-cleanup.md) — an own git worktree per parallel session, and safe removal of what a session leaves behind
+- [Stop what holds a worktree](features/workbench/stop-and-clean-up.md) — stop the programs that keep a deleted session's worktree, after you check the list
 - [Choose how a workbench cleans up](features/workbench/worktree-cleanup-settings.md) — per workbench: what cleanup removes, which folders are caches, and the disk line
 - [Reviewing a spec or plan](features/workbench/spec-review.md) — an independent reviewer checks the document against your idea, the agent fixes what it finds, and you decide the disputes
 - [Discussing a spec review](features/workbench/spec-review-discuss.md) — read a spec's short version first and ask about any finding in place, with the agent that wrote it a question away
@@ -130,7 +131,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Calendar and meeting prep](features/calendar-and-meeting-prep.md) — one timeline of meetings and recordings, plus an AI brief on the people before you join
 - [Meeting recording](features/meeting-recording.md) — record a call locally and get a transcript, recap, action items and named speakers
 - [Private recordings and transcript export](features/meeting-recording-private-and-export.md) — keep a recording away from AI, and copy or save any transcript as a file
-- [Voice dictation](features/voice-dictation.md) — speak instead of typing in chats, ideas and notes, or capture an idea from anywhere
+- [Voice dictation](features/voice-dictation.md) — start macOS dictation from a mic in any text field, or capture an idea from anywhere
 
 ## Apps & integration
 
@@ -142,11 +143,12 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [iPhone: images](features/iphone-images.md) — paste or attach pictures to a session line, a new session or a new target from your phone
 - [iPhone: close a session](features/iphone-close-session.md) — stop a session and remove its worktree and branch from your phone, when nothing unsaved is left
 - [iPhone: changes that are not delivered](features/iphone-not-delivered.md) — what Waiting to send and Not delivered mean on the phone, Retry and Dismiss All
-- [iPhone: work alerts](features/iphone-alerts.md) — alerts when work stops while you are away from your Mac; tap one to open its ask or session
+- [iPhone: work alerts](features/iphone-alerts.md) — alerts on your iPhone when work stops or a notice you chose comes; tap one to open its ask, session or screen
 - [iPhone: Relay](features/iphone-relay.md) — a paid link between your phone and your Macs that carries changes in under a second instead of waiting on iCloud
 - [iPhone: delete your Relay account](features/iphone-relay-delete.md) — erasing the account from the phone, and cancelling the subscription in Apple's subscriptions
 - [Headless host](features/headless-host.md) — run your workbenches on a Linux box or a Mac without the app, as a service; a host links a phone only over Relay
 - [Menu bar and updates](features/menu-bar-and-updates.md) — what the menu shows, what closing and quitting do, and how updates arrive
+- [Notifications](features/notifications.md) — choose where each kind of notification goes, Mac, iPhone or both, with pause, quiet hours and when the iPhone gets them
 - [Claude Code integration](features/claude-code-integration.md) — let your coding agent query Watchtower through a read-only MCP server and three skills, and propose changes to your targets for your Approve
 
 ## Connect with an agent

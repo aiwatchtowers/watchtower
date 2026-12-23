@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Notifications — Mac mockup</title>
+<style>
+body{margin:0;font:13px -apple-system,BlinkMacSystemFont,sans-serif;background:#1e1e1e;color:#e6e6e6}
+.win{display:flex;width:1100px;height:900px;background:#232323}
+.rail{width:64px;background:#1a1a1a;display:flex;flex-direction:column;align-items:center;padding-top:16px;gap:18px;color:#9a9a9a;font-size:20px}
+.rail .sep{width:28px;border-top:1px solid #333;margin:6px 0}
+.rail .on{color:#fff;background:#3a3a3a;border-radius:8px;padding:4px 8px;position:relative}
+.rail .tag{font-size:9px;color:#7aa7ff;display:block;text-align:center}
+.main{flex:1;overflow:hidden;padding:20px 28px}
+h1{font-size:18px;margin:0 0 4px}
+.sub{color:#8a8a8a;font-size:12px;margin-bottom:16px}
+.banner{background:rgba(255,200,0,.12);border:1px solid rgba(255,200,0,.35);border-radius:8px;padding:8px 12px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center}
+.card{background:rgba(255,255,255,.06);border-radius:10px;padding:10px 14px;margin-bottom:14px}
+.row{display:flex;align-items:center;justify-content:space-between;min-height:28px;padding:3px 0}
+.cap{color:#8a8a8a;font-size:11px}
+.sw{width:30px;height:17px;border-radius:9px;background:#3d7bf7;display:inline-block;position:relative}
+.sw:after{content:"";position:absolute;right:2px;top:2px;width:13px;height:13px;border-radius:50%;background:#fff}
+.sw.off{background:#555}.sw.off:after{right:auto;left:2px}
+.seg{display:inline-flex;border:1px solid #444;border-radius:6px;overflow:hidden;font-size:11px}
+.seg span{padding:2px 8px}.seg .a{background:#3d7bf7;color:#fff}
+.time{background:#333;border-radius:5px;padding:1px 6px;font-variant-numeric:tabular-nums}
+.sec{font-size:11px;letter-spacing:.6px;text-transform:uppercase;color:#8a8a8a;margin:6px 0 6px;display:flex;justify-content:space-between}
+.chips{display:flex;gap:6px;width:170px;justify-content:flex-end}
+.chip{border-radius:12px;padding:2px 9px;font-size:11px;border:.5px solid #555;color:#9a9a9a}
+.chip.on{background:rgba(61,123,247,.2);border-color:rgba(61,123,247,.6);color:#cfe0ff}
+.chip.dis{opacity:.35}
+.chip.mixed{background:rgba(61,123,247,.08);border-style:dashed;color:#cfe0ff}
+.lock{color:#8a8a8a;font-size:11px}
+.hdr{display:flex;justify-content:space-between;align-items:center;font-weight:600}
+.cols{font-size:10px;color:#777;display:flex;gap:6px;width:170px;justify-content:flex-end}
+.note{font-size:11px;color:#8a8a8a;margin-top:4px}
+.btn{border:1px solid #555;border-radius:6px;padding:3px 10px;display:inline-block}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+</style></head><body>
+<div class="win">
+ <div class="rail">
+  <div>⌂</div><div>✉</div><div>◎</div><div>▤</div><div>⚙︎</div><div>🗓</div>
+  <div class="sep"></div>
+  <div>🔌</div><div>▥</div><div>▸_</div>
+  <div class="on">🔔<span class="tag">new</span></div>
+ </div>
+ <div class="main">
+  <h1>Notifications</h1>
+  <div class="sub">Choose where each kind of notification goes. Applies to this Mac and every linked iPhone.</div>
+
+  <div class="banner"><span>⚠︎ Notifications are disabled for Watchtower in System Settings.</span><span class="btn">Open Settings</span></div>
+
+  <div class="card">
+   <div class="row"><div>Pause all notifications<div class="cap">Silences everything, including always-on alerts, until you turn it off.</div></div><span class="sw off"></span></div>
+   <div class="row"><div>Quiet hours<div class="cap">Nothing but always-on alerts between these times, every day.</div></div><div><span class="time">22:00</span> – <span class="time">08:00</span> &nbsp;<span class="sw"></span></div></div>
+   <div class="row"><div>Send to iPhone<div class="cap">2 iPhones linked</div></div><span class="seg"><span class="a">When I'm away from this Mac</span><span>Always</span></span></div>
+   <div class="row"><div>Remind before a meeting</div><span class="time">5 min</span></div>
+   <div class="row"><div></div><span class="btn">Send Test Notification</span></div>
+  </div>
+
+  <div class="sec"><span>By kind</span><span>Reset to defaults</span></div>
+
+  <div class="card">
+   <div class="hdr"><span>Agents &amp; Workbench</span><div class="chips"><span class="chip on">Mac</span><span class="chip mixed">iPhone</span></div></div>
+   <div class="row"><div>Agent asks a question or opens an ask</div><div class="chips"><span class="chip on">Mac</span><span class="chip on">iPhone</span></div></div>
+   <div class="row"><div>Permission needed</div><div class="chips"><span class="chip on">Mac</span><span class="chip on">iPhone</span></div></div>
+   <div class="row"><div>Session stopped or finished</div><div class="chips"><span class="chip on">Mac</span><span class="chip on">iPhone</span></div></div>
+   <div class="row"><div>Session failed</div><div class="chips"><span class="chip on">Mac</span><span class="chip on">iPhone</span></div></div>
+   <div class="row"><div>Target done</div><div class="chips"><span class="chip on">Mac</span><span class="chip">iPhone</span></div></div>
+   <div class="row"><div>Action awaits approval</div><div class="chips"><span class="chip on">Mac</span><span class="chip">iPhone</span></div></div>
+   <div class="row"><div>Chat answer ready</div><div class="chips"><span class="chip dis">Mac</span><span class="chip on">iPhone</span></div></div>
+  </div>
+
+  <div class="card">
+   <div class="hdr"><span>Meetings</span><div class="chips"><span class="chip mixed">Mac</span><span class="chip">iPhone</span></div></div>
+   <div class="row"><div>Meeting reminder</div><div class="chips"><span class="chip on">Mac</span><span class="chip">iPhone</span></div></div>
+   <div class="row"><div>Meeting ended — still recording</div><div class="chips"><span class="lock">🔒 Always on · Mac</span><span class="chip">iPhone</span></div></div>
+   <div class="row"><div>Transcript ready / failed</div><div class="chips"><span class="chip on">Mac</span><span class="chip">iPhone</span></div></div>
+   <div class="row"><div>Voices to label</div><div class="chips"><span class="chip">Mac</span><span class="chip">iPhone</span></div></div>
+  </div>
+
+  <div class="two">
+   <div class="card">
+    <div class="hdr"><span>Briefing &amp; Decisions</span><div class="chips" style="width:auto"><span class="chip on">Mac</span><span class="chip">iPhone</span></div></div>
+    <div class="row"><div>Briefing ready</div><div class="chips" style="width:auto"><span class="chip on">Mac</span><span class="chip">iPhone</span></div></div>
+    <div class="row"><div>New decision</div><div class="chips" style="width:auto"><span class="chip on">Mac</span><span class="chip">iPhone</span></div></div>
+   </div>
+   <div class="card">
+    <div class="hdr"><span>Automations</span><div class="chips" style="width:auto"><span class="chip on">Mac</span><span class="chip">iPhone</span></div></div>
+    <div class="row"><div>Run finished</div><div class="chips" style="width:auto"><span class="chip on">Mac</span><span class="chip">iPhone</span></div></div>
+    <div class="row"><div>Automation turned off</div><div class="chips" style="width:auto"><span class="chip on">Mac</span><span class="chip">iPhone</span></div></div>
+   </div>
+  </div>
+  <div class="note">More below: Targets · Account &amp; System (plan limits, data removal, updates).</div>
+ </div>
+</div>
+</body></html>

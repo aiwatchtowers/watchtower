@@ -19,6 +19,7 @@ since: 0.35.1
 
 - Each device keeps its own places. The Mac does not tell the iPhone where you were.
 - A chat you left at its end opens at its end, if nothing you have not seen arrived. If new messages came, it opens where you stopped, with the new ones below.
+- A chat that opens above its end stays unread in the list until you reach its end. One that opens at its end is read at once.
 - Text counts as seen only while the chat could be seen.
 - On the Mac, a window that is closed, minimised, hidden, wholly covered or behind a locked screen shows nothing.
 - On the iPhone, the app in the background, another screen over the chat or a full-height sheet (the camera and system pickers too) does the same. A half-height sheet does not.

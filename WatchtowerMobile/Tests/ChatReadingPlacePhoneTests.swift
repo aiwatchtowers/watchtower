@@ -1203,6 +1203,24 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         }
     }
 
+    /// The whole chat does not come at all: the end drawn for the tail is where the chat opened, once the 3 s are over
+    /// (#3463), with no change of the feed to tell it.
+    func testAWorkchatWhoseWholeChatStallsIsMeasuredAtTheThreeSeconds() async throws {
+        let chat = try await workchat()
+        let timings = chat.root.env.chatRequests.timings
+        try await chat.publish(61...100, isPartial: true)
+        keep("e25", hidden: 40, newest: "e100", for: "session:10")
+        _ = try await openScreen(chat.view(store), env: chat.root.env, rows: Self.entryNames)
+        await settle()
+        clock.advance(2.8)
+        await settle()
+        XCTAssertNil(timings.last, "the place may still come")
+        clock.advance(0.3)
+        await settle()
+        XCTAssertEqual(feed.screensAway("e100"), 0)
+        XCTAssertNotNil(try XCTUnwrap(timings.last, "measured at the 3 s").firstFrameMs)
+    }
+
     /// The letter comes before the first rows, so the feed opens where they are and stays.
     func testALetterBeforeAWorkchatsFirstRowsLeavesThemInPlace() async throws {
         for isTyping in [false, true] {
@@ -1389,5 +1407,22 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
         window.rootViewController = nil
         await settle()
         XCTAssertEqual(places.record(for: "session:10"), kept)
+    }
+
+    /// #3459: a cold open's tail comes before the chat's activity. Until the phone knows the turn is over, the newest
+    /// entry may still grow, and the place keeps no end over it.
+    func testNoEndIsKeptOverAnEntryThatMayGrow() {
+        func chat(live: Bool = true, _ activity: SessionChat.Activity?) -> SessionChat {
+            SessionChat(sessionID: 10, live: live, partial: activity == nil, entries: [], activity: activity)
+        }
+        XCTAssertTrue(WorkchatView.newestMayGrow(agentWorks: false, chat: chat(nil)), "the tail: no activity yet")
+        XCTAssertTrue(WorkchatView.newestMayGrow(agentWorks: false, chat: chat(.init(turnActive: true))),
+                      "the chat's turn runs, the hook state lags")
+        XCTAssertFalse(WorkchatView.newestMayGrow(agentWorks: false, chat: chat(.init(turnActive: false))))
+        XCTAssertTrue(WorkchatView.newestMayGrow(agentWorks: true, chat: chat(.init(turnActive: false))))
+        XCTAssertFalse(WorkchatView.newestMayGrow(agentWorks: false, chat: chat(live: false, nil)), "a finished session")
+        XCTAssertFalse(WorkchatView.newestMayGrow(agentWorks: false, chat: nil))
+        XCTAssertFalse(WorkchatView.newestMayGrow(agentWorks: false, chat: SessionChat(sessionID: 10, live: true, entries: [])),
+                       "a whole chat with no activity (an older Mac): the hook state says")
     }
 }

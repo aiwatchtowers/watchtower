@@ -77,7 +77,7 @@ struct AddCalendarAccountView: View {
             if showAssistant, let chatVM = setupChatVM {
                 Divider()
                     .padding(.leading, 16)
-                SetupAssistantPanel(chatVM: chatVM, placeholder: "e.g. \"my calendar is on iCloud\"", dictationTargetID: "chat.setup.calendar") {
+                SetupAssistantPanel(chatVM: chatVM, placeholder: "e.g. \"my calendar is on iCloud\"", chipsKey: "chat.setup.calendar") {
                     withAnimation(.easeInOut(duration: 0.2)) { showAssistant = false }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

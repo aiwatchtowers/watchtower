@@ -59,6 +59,8 @@ var NudgeTable = map[string][]slices.Kind{
 	// a settings change or a merge moves the setup and feed records.
 	"watchman_act": {slices.KindInboxCard, slices.KindInboxFolder,
 		slices.KindOrchestratorFeed, slices.KindOrchestratorSetup},
+	// A settings write moves the one notification_settings record.
+	"notifications_act": {slices.KindNotificationSettings},
 	// The composer's pickers answer in the echo: nothing to republish
 	// (EchoOnlyKinds).
 	"chat_entity_search": {},

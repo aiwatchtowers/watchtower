@@ -31,6 +31,7 @@ import (
 	"watchtower/internal/gittest"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/policy"
+	"watchtower/internal/sessioncleanup"
 	"watchtower/internal/sessionhost"
 )
 
@@ -243,6 +244,15 @@ func TestMain(m *testing.M) {
 	// No cmd test asks the machine's earlier darwin session hosts (#3134);
 	// the tests of that union stub it themselves.
 	cleanupLegacyLive = func(context.Context) ([]int64, error) { return nil, nil }
+	// No cmd test asks a session host whose a process is, or reads a real
+	// process's environment; the tests of holders set their own reads.
+	cleanupSessionReads = func(string) *sessioncleanup.SessionReads {
+		return &sessioncleanup.SessionReads{
+			Scope: "test-scope",
+			Runs:  func(context.Context) ([]sessionhost.HostRun, error) { return nil, nil },
+			Env:   func(int) (sessioncleanup.EnvSession, error) { return sessioncleanup.EnvSession{}, nil },
+		}
+	}
 	spareStartDelay = 0
 	spareBackground = func(bool) {}
 	// No git a cmd test starts may leave maintenance writing into a

@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import os
+import UserNotifications
 import WatchtowerCore
 import WatchtowerInterface
 
@@ -34,6 +35,57 @@ extension AppState {
     /// with the daemon's sentence instead of waiting out the client's retries.
     var screenTower: (any TowerSending)? {
         ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil ? towerClient : nil
+    }
+
+    /// The Notifications rail item's model (`notificationsViewModel`, built
+    /// once): tower-only, no database (plan Task 11).
+    func makeNotificationsViewModel() -> NotificationsViewModel {
+        NotificationsViewModel(tower: screenTower, phones: NotificationRoutesStore.shared)
+    }
+
+    /// The notification gate reads its rules from `dbPool` (re-read on the
+    /// tower's watch), the old Mac switches are imported, and Mac-detected
+    /// notices reach the phone through `notifications.emit`
+    /// (`NotificationRoutesLauncher`). Only the app: a test run never
+    /// reaches a daemon and keeps the shared store at the catalog defaults.
+    func startNotificationRoutes(dbPool: DatabasePool) {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        NotificationRoutesLauncher.shared.start(dbPool: dbPool, watcher: towerClient, tower: towerClient)
+    }
+
+    /// The Notifications screen's ties to the app: the notification
+    /// center's permission, the tower's `notifications.watch` and the test
+    /// push. Nil in a test run, which reaches neither.
+    var notificationsScreenHooks: NotificationsScreenHooks? {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return nil }
+        let tower = towerClient
+        return NotificationsScreenHooks(
+            permissionDenied: {
+                await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .denied
+            },
+            changes: {
+                let events = await tower.watch(.notificationsWatch)
+                let phones = NotificationRoutesStore.shared.phoneCountChanges()
+                return AsyncStream { continuation in
+                    let task = Task {
+                        for await _ in events { continuation.yield() }
+                        continuation.finish()
+                    }
+                    let phoneTask = Task {
+                        for await _ in phones { continuation.yield() }
+                    }
+                    continuation.onTermination = { _ in
+                        task.cancel()
+                        phoneTask.cancel()
+                    }
+                }
+            },
+            sendTest: {
+                guard await NotificationService.shared.requestPermission() else { return false }
+                NotificationService.shared.sendTestNotification()
+                return true
+            }
+        )
     }
 
     /// The Inbox reads its lists, counts and badge from the daemon's

@@ -282,6 +282,11 @@ extension AgentActionCard {
         case let .slack(slack):
             let text = drafts.slack ?? slack.text
             style.approvalButton(state?.approveFailed == true ? Self.retryLabel : "Approve & send", prominent: true) {
+                #if os(macOS)
+                ComposedText.commit()
+                let text = drafts.slack ?? slack.text
+                guard slack.canApprove(text: text, pick: drafts.pick) else { return }
+                #endif
                 approveSlack(slack, text: text)
             }
             .disabled(!slack.canApprove(text: text, pick: drafts.pick))
@@ -330,10 +335,15 @@ extension AgentActionCard {
         if readable, ConnectorCallProposal.canApprove(action, sessionHolds: sessionHolds), action.approveDigest != nil {
             let approval = connector.map(connectorApproval) ?? .plain
             style.approvalButton(approveTitle, prominent: true) {
+                #if os(macOS)
+                ComposedText.commit()
+                // Judged again: the commit may have changed the input since `body` ran.
+                let approval = connector.map(connectorApproval) ?? .plain
+                #endif
                 switch approval {
                 case .plain?: services.decide(action, .approve(patch: nil))
                 case .edited(let patch)?: services.decide(action, .approve(patch: patch))
-                case nil: break // disabled below
+                case nil: break // not an object
                 }
             }
             .disabled(approval == nil)

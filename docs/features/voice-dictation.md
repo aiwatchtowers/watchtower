@@ -1,14 +1,69 @@
-# Voice Dictation (2026-08-11)
+# Voice Dictation
 
-- Dictation is a **consumer** of the transcription stack, not a fork of it — it never modifies `StreamingTranscriber`/`WindowedTranscriber`/`WindowPlanner` or the live↔batch equivalence pins; it rides the existing Settings engine/model choice with a dictation-tuned `TranscriptionConfig` override (`windowSec = 3`, `boundarySnapSec = 0`, `diarization = false` — latency-first, 2026-08-16) and ignores the `transcription.liveTranscription` meeting toggle — live-ness is decided by whether the active provider supports it.
-- `DictationCenter` (`WatchtowerDesktop/Sources/Services/DictationCenter.swift`) — an `@Observable` app-wide single-slot center on `AppState` (the `MeetingRecorderCenter`/`TranscriptNotesCenter` surviving-state precedent, minus the FIFO queue: only one dictation at a time). State machine `idle → loadingEngine → recording → cleaning → idle`, plus `failed(message)` with retry. Owns the target text span (base text captured once, cleaned/live text re-derived from it — never incremental field mutation, see `DictationSpan` in `DictationButton.swift`), the raw transcript (kept for the "Raw" revert), and the in-memory 16 kHz sample buffer.
-- **Sticky engine, 15-minute idle TTL** (`engineIdleTTL`, constant in v1): the loaded `Transcriber` stays resident after a dictation finishes so a burst of quick dictations reuses one warm engine; unloads after 15 min of no dictation.
-- **`captureWillStart` seam (single-engine invariant, both directions):** `MeetingRecorderCenter` and `DictationCenter` share one physical engine slot. `DictationCenter.meetingCaptureWillStart()` is dictation's side of the handshake — recording → deliver what was said (same as `stop()`) then drop the resident engine as soon as transcription completes (before the cleanup CLI call); idle-with-warm-engine → drop immediately; loading → cancel the dictation outright (the stop-during-load rule — almost nothing decoded yet); cleaning → drop the engine immediately (it plays no part in the CLI cleanup) while the cleanup runs to completion and still delivers its result. While the dictation engine is still resident at meeting-record start, the meeting's live pass parks (`dictationEngineResident` → the busy-queue `.waiting` path) and catches up when `DictationCenter.engineReleased` fires (`dictationEngineDidRelease()`), so two engines are never resident at once. The dictation mic button is disabled whenever `MeetingRecorderCenter.isBusy` (active capture OR any non-failed processing job) — meeting capture always wins the shared slot.
-- **First-use model download (#744):** a whisper lane's `resolveTranscriber` awaits `TranscriptionModelProvisioner.prepare` (purpose `.dictation`, key `whisperkit|<model>`) before the engine load, while the mic is already hot; `DictationCenter.modelDownload` exposes the download for the capsule ("Downloading model… N%") and Quick Capture, and a failed download fails the run with the download's own sentence. See the meeting transcriber's "Model download" note.
-- `MicRecorder` (`Sources/Services/Transcription/MicRecorder.swift`) — mic-only `AVAudioEngine` capture, downsampled 16 kHz mono `Float`, `AsyncStream<[Float]>`. Deliberately none of the meeting recorder's machinery: no system audio, no aggregate device, no `MicAGC`, no `rec_X.activity` sidecars, nothing written to disk.
-- **Go: `dictation.clean` prompt + `dictate clean` CLI** — new prompt `dictation.clean` (light/cheap tier, both providers, `internal/prompts`). `watchtower dictate clean --mode idea|note --transcript-file <path>` (`cmd/dictate.go`) is a pure transform: no DB writes (DB opened only to read the tunable `dictation.clean` prompt), transcript travels by file (never argv), JSON envelope on stdout (`{"mode":...}` plus `idea` → `title`+`body`, `note` → `markdown`; failure → non-zero exit with the error on stderr, no JSON). `DictationCleanService` (Swift) is the CLI wrapper consumed by `DictationCenter`.
-- **Chat destinations skip the AI pass entirely (owner call 2026-08-18):** `DictationMode.cleanupMode` is nil for `.chat`, so a dictation into any chat composer field (target/situation/idea/meeting Discuss, the setup assistants) delivers the raw transcript — no `dictate clean` call, no `.cleaning` phase, no "Cleaned/Raw" revert chip. The assistant on the other side reads speech-shaped text fine; the round trip only added latency and rewrote the user's wording. `--mode chat` is retired from the CLI, which now rejects it. Idea and note keep the pass — they need a title/markdown shape the transcript hasn't got.
-- **Carbon `RegisterEventHotKey`, not an `NSEvent` global monitor** — the quick-capture hotkey (⌃⌥D, "dictate") is one binding of `GlobalHotKeyCenter` (`GlobalHotKeyCenter.swift`, which also registers the automation leader; one Carbon handler, dispatch by hotkey id) — registered via Carbon specifically because it needs **no Accessibility permission** (no TCC prompt); an `NSEvent` global monitor would trigger one, which is a P0 for this project (see `[No TCC prompts from Watchtower]` project convention). Failure to register (combo already taken) is logged and left unregistered — never crashes, never blocks the tray item.
-- **Quick Capture** (`Sources/Views/QuickCapture/QuickCaptureView.swift`) — a floating window opened from the tray's "New Voice Idea" item or the hotkey; starts dictating on `onAppear` into a fixed `targetID` (`"quick-capture"`), tracks its own `ownsCapture` (whether it actually won the shared `DictationCenter` slot vs. another surface already owning it — closing the window must never cancel a capture it doesn't own) and saves the cleaned result via the existing manual-create path (`IdeaQueries.createManual`, `status='active'`, `source='owner'`).
-- Integrations: `IdeaCreateSheet` (mode `idea`, fills `essence` always + `title` only when empty), Recording Notes tab in `RecordingDetailTabs.swift` (mode `note`), the shared chat composer field (mode `chat`, minimal cleanup preserving intent — covers all 8+ Discuss chat surfaces via one integration point). Since the unified chat (#1822 T13) that field is `ChatUI`'s `ChatComposerField` (`WatchtowerChat/Sources/ChatUI/Composer/ChatComposerField.swift`); `ChatUI` knows no dictation, it calls the `dictation` hook of `\.chatComposerServices`, which the Mac fills with `ChatComposerServices.mac(center:)` (`Views/Chat/DesignKitChatStyle.swift`: `dictationHighlight` around the field and `DictationButton` beside it), set on each composer by `.macComposerStyle()`; the phone sets none.
-- Design: `docs/superpowers/specs/2026-08-11-voice-dictation-design.md`.
+Watchtower has no dictation of its own. One mic button follows the focused text field and starts the dictation built into macOS; macOS records, recognises and types. Guide page: [voice-dictation.md](../guide/features/voice-dictation.md). Design: `docs/superpowers/specs/2026-12-22-macos-dictation-design.md` (it replaces the 2026-08-11 design).
+
+## Starting dictation
+
+`Services/MacDictation/MacDictation.swift` is the only door to macOS, built of injected closures (tests never send the real action, read the real preference or open System Settings).
+
+- `start()` sends `startDictation:` through `NSApp.sendAction`, after asking `NSApp.responds(to:)`. When the action is unavailable there is no mic at all.
+- A click only starts. Nothing in Watchtower stops dictation.
+- `preference` reads `Dictation Enabled` in the domain `com.apple.assistant.support` at each use: 1 is on, 0 or missing means "not known to be on". It is undocumented, so it only decides what the app expects macOS to do (listen, or show its own window), never whether the mic shows.
+- `openSettings()` opens the Keyboard settings pane.
+
+## The mic and the target rule
+
+`DictationMicController` follows the key window and its first responder; `DictationMicPresenter` draws the mic (one `DictationMicPresenter` on `AppState`).
+
+- `DictationTarget.resolve` takes an editable `NSTextView` (the field editor stands for its `NSTextField`). Secure fields and views marked `DictationExcluded` (the recovery phrase field) get no mic.
+- The mic is a child panel that never becomes key, so it never takes the keyboard; inside a popover it is a view above the content.
+- `DictationMicPlacement` puts it in the lower right corner, outside the field (right, above, below) once the text reaches it or the field is narrower than 80 pt, and hides it when there is no room.
+- Composer and comment fields reserve a strip for it, so it never covers text (`PastingTextView.dictationMicRoom`, `ChatUI`'s `DictationMicStrip`, `SubmittingTextView` in `CommentTextEditor`).
+- `DictationRepeatRule`: a second click in the same field with no new text since the first, while the preference is not 1, shows **Turn on Dictation**. The right-click menu has **Open Dictation Settings…**.
+- `learn.dictationUsed` is only ever set to true, when the field's text grew after a start while it kept the focus.
+
+## Panels that close when they lose the keyboard
+
+The automation start form and Open Quickly close when another window or app takes the keyboard. `KeyLossRule` is their exception for the mic:
+
+- The mic's own popover (**Turn on Dictation**) keeps the panel open while it has the keyboard.
+- One armed state, "the mic is about to send the app inactive", is set by **Open Settings** and, before `startDictation:` is sent, by a start while the preference is not 1 (macOS answers with a window of its own). A loss with no key window then keeps the panel. The state ends with that loss, a refused start, text from the dictation, the app becoming active, or a panel opening or closing.
+- When the person is back, one decision (`askForKey`) says who has the keyboard. The panel takes it from an ordinary window. A modal window or a sheet keeps it, and the panel asks again when that ends. Another floating panel keeps it and the waiting panel closes. If the app is inactive again, the panel waits for the next return.
+- A panel of ours that floats and can be key sets `isFloatingPanel`, not only `level = .floating`: the rule reads that flag.
+
+## Text still being composed
+
+Dictation and input methods leave the last phrase as marked text, which is in the field and not yet in its binding.
+
+- `ComposedText.commit()` before a submit turns it into text, and our `NSTextView` wrappers write their binding at once.
+- It does not reach a SwiftUI `TextEditor` from inside a button's or shortcut's action: SwiftUI writes nothing to the binding and puts the old text back, and a `didChangeText()` or a posted `NSText.didChangeNotification` does not help. `ComposedText.commit(then:)` runs the commit on the next main-loop turn, which works. Every submit that reads a plain `TextEditor` goes through it, button and shortcut alike, and so do **Done** and the tab picker over the **Notes** tab; a new one must too, with its checks and its read of the text inside the closure. A second press before that turn is dropped.
+- Still lost there: a phrase composing when the view closes some other way (another recording or project is selected, the window closes). The autosave on leaving runs too late for it.
+- An editor that serves more than one draft passes the draft's key (`BoundTextSync.replaces(_:with:draft:)`), so a phrase never moves to another draft with the same text.
+
+## Web editors
+
+The code editor (workbench **Files** pane) and the automation recipe editor are Monaco in a `WKWebView`. `CodeEditorWeb/dictation.js` posts `{type: "editable", on: Bool}` on each change of whether an editable text input has the focus; the message carries no text. `DictationWebView` keeps the flag (cleared on reload, a dead web process and dismantle), and the mic stands in a native 30 pt `DictationStrip` under the editor, so it never covers the page. A read-only editor has no strip. Each open file counts as another field. Pages of the built-in browser and HTML previews get neither script nor strip.
+
+## Quick Capture
+
+`Views/QuickCapture/QuickCaptureView.swift` (`QuickCaptureViewModel`, owned by the app) is the **New Voice Idea** window, opened from the menu bar item or ⌃⌥D.
+
+- The hotkey is one binding of `GlobalHotKeyCenter` (Carbon `RegisterEventHotKey`), which needs no Accessibility permission. A taken combination is logged and left unregistered.
+- Its editor is an `NSTextView` wrapper (`QuickCaptureEditor`): a SwiftUI `TextEditor` drops a phrase still being composed (see below).
+- Dictation starts by itself once per opening, only when the preference is 1.
+- **Save** takes the text as it is at the press; words macOS has not typed yet are lost. The first non-empty line, cut to 80 characters, is the title and the whole text the body (`status='active'`, `source='owner'`, no AI pass). It goes through the tower interface, so it may be queued for the always-on hub.
+- Esc closes only a window with no text; **Discard** always drops it.
+- The text of a save that failed after its window closed is shown in the next open window that can be edited, above what is typed there.
+
+## Meeting notes
+
+With no notes the recording's **Notes** tab is an editor, so notes can be typed or dictated. **Generate** over existing text asks **Replace your notes?** first; the editor is locked while notes are being generated.
+
+## Known limits
+
+- Not checked on macOS 14 to 26.
+- A text field that is neither `NSTextView`-based nor one of the two web editors above has no mic. The terminal has none.
+
+## Left for old data
+
+The old engine's UserDefaults keys and downloaded speech models stay (the guide page names the folder). The LLM usage ledger keeps the name of the `dictation.clean` purpose (`LLMPurposeNames`), `StaleTempSweep` still removes leftover `dictation-<UUID>.txt` files, and the retired prompt's row is hidden. `learn.dictationUsed` keeps its key.
