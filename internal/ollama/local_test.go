@@ -22,6 +22,7 @@ const (
 // nothing until /api/generate has loaded the model.
 type fakeOllama struct {
 	tags, show, ps string
+	load           string
 	status         map[string]int // path -> status, 200 when absent
 	redirectTo     string         // when set, redirectPath is redirected there
 	redirectPath   string
@@ -33,7 +34,7 @@ type fakeOllama struct {
 
 func newFakeOllama() *fakeOllama {
 	return &fakeOllama{
-		tags: localTags, show: localShow, ps: localPS,
+		tags: localTags, show: localShow, ps: localPS, load: `{"done":true,"done_reason":"load"}`,
 		status: map[string]int{}, bodies: map[string]string{},
 	}
 }
@@ -73,7 +74,7 @@ func (f *fakeOllama) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/show":
 		answer = f.show
 	case "/api/generate":
-		answer = `{"done":true,"done_reason":"load"}`
+		answer = f.load
 	case "/api/ps":
 		answer = `{"models":[]}`
 		if _, loaded := f.bodies["/api/generate"]; loaded {
@@ -208,6 +209,9 @@ func TestCheckLocal_RemoteOrLookAlikeHostGetsNoRequest(t *testing.T) {
 		"http://192.0.2.10:11434",
 		"http://0.0.0.0:11434",
 		"localhost:11434",
+		"http://:11434",
+		"http://localhost.:11434",
+		"user@localhost",
 	} {
 		t.Run(base, func(t *testing.T) {
 			transport := &countRequests{}
@@ -215,6 +219,20 @@ func TestCheckLocal_RemoteOrLookAlikeHostGetsNoRequest(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, State{}, st)
 			require.Empty(t, transport.hosts)
+		})
+	}
+}
+
+func TestCheckLocal_LoopbackSpellingsAreAsked(t *testing.T) {
+	for base, host := range map[string]string{
+		"http://[::1]:11434":          "[::1]:11434",
+		"http://user@localhost:11434": "localhost:11434", // a user name, not part of the host
+	} {
+		t.Run(base, func(t *testing.T) {
+			transport := &countRequests{}
+			_, err := checkLocal(context.Background(), &http.Client{Transport: transport}, base, "acme")
+			require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+			require.Equal(t, []string{host}, transport.hosts)
 		})
 	}
 }
@@ -227,6 +245,17 @@ func TestCheckLocal_ServerDown(t *testing.T) {
 	require.Equal(t, State{}, st)
 }
 
+func TestCheckLocal_ModelRunningTwiceUsesTheSmallerContext(t *testing.T) {
+	entry := func(size string) string { return `{"name":"acme:latest","context_length":` + size + `}` }
+	for _, sizes := range [][]string{{"65536", "32768", "0"}, {"0", "32768", "65536"}} {
+		f := newFakeOllama()
+		f.ps = `{"models":[` + entry(sizes[0]) + `,` + entry(sizes[1]) + `,` + entry(sizes[2]) + `]}`
+		st, err := CheckLocal(context.Background(), f.start(t), "acme")
+		require.NoError(t, err)
+		require.Equal(t, 32768, st.ContextTokens, "%v", sizes)
+	}
+}
+
 func TestCheckLocal_ContextUnknownIsZero(t *testing.T) {
 	want := State{Reachable: true, Installed: true, OnThisMac: true}
 
@@ -236,6 +265,14 @@ func TestCheckLocal_ContextUnknownIsZero(t *testing.T) {
 		st, err := CheckLocal(context.Background(), f.start(t), "acme")
 		require.NoError(t, err)
 		require.Equal(t, want, st)
+	})
+	t.Run("load answers 200 with an error", func(t *testing.T) {
+		f := newFakeOllama()
+		f.load = `{"error":"not enough memory"}`
+		st, err := CheckLocal(context.Background(), f.start(t), "acme")
+		require.ErrorContains(t, err, "/api/generate")
+		require.Equal(t, want, st)
+		require.NotContains(t, f.seen(), "GET /api/ps")
 	})
 	t.Run("load fails", func(t *testing.T) {
 		f := newFakeOllama()

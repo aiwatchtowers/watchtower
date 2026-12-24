@@ -112,7 +112,7 @@ func (g *Generator) Generate(ctx context.Context, systemPrompt, userMessage, _ s
 		recordOllamaCall(ctx, model, start, result.Usage, systemPrompt+userMessage, text, ok)
 	}()
 
-	resp, err := g.http.Do(req)
+	resp, err := Do(g.http, req)
 	if err != nil {
 		return "", nil, "", providers.OllamaRequestFailure(fmt.Errorf("ollama request failed: %w", err))
 	}

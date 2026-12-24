@@ -50,9 +50,11 @@ type State struct {
 // Reading the context size loads the model, which can take a minute and a lot
 // of memory, so that happens only once every other check has passed.
 func CheckLocal(ctx context.Context, baseURL, model string) (State, error) {
-	client := NewHTTPClient()
-	// Any redirect is an unexpected answer here, reported by its status.
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client := &http.Client{
+		Transport: localClient.Transport,
+		// Any redirect is an unexpected answer here, reported by its status.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	return checkLocal(ctx, client, baseURL, model)
 }
 
@@ -108,8 +110,14 @@ func checkLocal(ctx context.Context, client *http.Client, baseURL, model string)
 	st.OnThisMac = true
 
 	// A generate call without a prompt only loads the model.
-	if err := api.call(ctx, http.MethodPost, "/api/generate", map[string]any{"model": model, "stream": false}, nil); err != nil {
+	var load struct {
+		Error string `json:"error"`
+	}
+	if err := api.call(ctx, http.MethodPost, "/api/generate", map[string]any{"model": model, "stream": false}, &load); err != nil {
 		return st, err
+	}
+	if load.Error != "" {
+		return st, logredact.Errorf("ollama /api/generate: loading the model failed: %s", logredact.Text(load.Error))
 	}
 	var running struct {
 		Models []struct {
@@ -121,7 +129,8 @@ func checkLocal(ctx context.Context, client *http.Client, baseURL, model string)
 		return st, err
 	}
 	for _, m := range running.Models {
-		if m.is(model) {
+		// Listed twice, either copy may answer: count on the smaller one.
+		if m.is(model) && m.ContextLength > 0 && (st.ContextTokens == 0 || m.ContextLength < st.ContextTokens) {
 			st.ContextTokens = m.ContextLength
 		}
 	}
@@ -176,8 +185,7 @@ func (a nativeAPI) quickCall(ctx context.Context, method, path string, in, out a
 	return a.call(ctx, method, path, in, out)
 }
 
-// call sends in as JSON (nil: no body) and decodes the answer into out (nil:
-// ignored).
+// call sends in as JSON (nil: no body) and decodes the answer into out.
 func (a nativeAPI) call(ctx context.Context, method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {
@@ -208,9 +216,6 @@ func (a nativeAPI) call(ctx context.Context, method, path string, in, out any) e
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxNativeAnswer))
 	if err != nil {
 		return fmt.Errorf("ollama %s: reading the answer: %w", path, err)
-	}
-	if out == nil {
-		return nil
 	}
 	if err := json.Unmarshal(b, out); err != nil {
 		return fmt.Errorf("ollama %s: decoding the answer: %w", path, err)

@@ -1,11 +1,16 @@
 package ollama
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
+
+	"watchtower/internal/netsec"
 )
 
 // responseHeaderTimeout bounds how long a request waits for the server's
@@ -25,13 +30,71 @@ var dialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.S
 
 // NewHTTPClient returns the client for an OpenAI-compatible server: bounded
 // dial, TLS handshake and wait for response headers, and no total timeout, so
-// a legitimately long generation or stream is never cut short.
+// a legitimately long generation or stream is never cut short. Send its
+// requests with Do.
 func NewHTTPClient() *http.Client {
+	t := newTransport()
+	proxy := t.Proxy
+	// Asked before every request, so a call that must stay on this Mac but
+	// skipped Do stops here, before a proxy or an unchecked connection.
+	t.Proxy = func(req *http.Request) (*url.URL, error) {
+		if staysOnThisMac(req) {
+			return nil, errors.New("a request that must stay on this Mac was not sent with ollama.Do")
+		}
+		if proxy == nil {
+			return nil, nil
+		}
+		return proxy(req)
+	}
+	return &http.Client{Transport: t, CheckRedirect: checkRedirect}
+}
+
+func newTransport() *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.DialContext = dialContext
 	t.TLSHandshakeTimeout = 10 * time.Second
 	t.ResponseHeaderTimeout = responseHeaderTimeout
-	return &http.Client{Transport: t, CheckRedirect: checkRedirect}
+	return t
+}
+
+// Do sends req with c, except for a call made with CallOptions to a loopback
+// address: that one goes through newLocalTransport. It has its own
+// connections, because one that c opened was never checked.
+func Do(c *http.Client, req *http.Request) (*http.Response, error) {
+	if staysOnThisMac(req) {
+		return localClient.Do(req) //nolint:gosec // G704: the address is the owner's own ai.ollama_url
+	}
+	return c.Do(req) //nolint:gosec // G704: as above
+}
+
+func staysOnThisMac(req *http.Request) bool {
+	_, ok := callOptionsFrom(req.Context())
+	return ok && netsec.IsLoopbackHost(req.URL.Hostname())
+}
+
+var localClient = &http.Client{Transport: newLocalTransport(), CheckRedirect: checkRedirect}
+
+// newLocalTransport reaches only this Mac: no proxy (Go's own exception for
+// "localhost" is case-sensitive), and only connections whose peer is loopback.
+func newLocalTransport() *http.Transport {
+	t := newTransport()
+	t.Proxy = nil
+	t.DialContext = dialLoopback
+	return t
+}
+
+// dialLoopback refuses a peer elsewhere before anything is sent to it: a
+// hosts file can give "localhost" any address.
+func dialLoopback(ctx context.Context, network, addr string) (net.Conn, error) {
+	conn, err := dialContext(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	if peer, ok := conn.RemoteAddr().(*net.TCPAddr); !ok || !peer.IP.IsLoopback() {
+		_ = conn.Close()
+		return nil, fmt.Errorf("%s is not on this Mac: it connected to %s", addr, conn.RemoteAddr())
+	}
+	return conn, nil
 }
 
 // checkRedirect keeps a call made with CallOptions on the server it was sent

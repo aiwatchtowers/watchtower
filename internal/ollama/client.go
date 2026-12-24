@@ -210,7 +210,7 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 		req.Header.Set("Content-Type", "application/json")
 
 		start := time.Now()
-		resp, err := c.http.Do(req)
+		resp, err := Do(c.http, req)
 		if err != nil {
 			recordOllamaCall(ctx, c.model, start, nil, systemPrompt+userMessage, "", false)
 			errCh <- providers.OllamaRequestFailure(fmt.Errorf("ollama request failed: %w", err))
@@ -343,7 +343,7 @@ func (c *Client) QuerySync(ctx context.Context, systemPrompt, userMessage, _ str
 		recordOllamaCall(ctx, c.model, start, result.Usage, systemPrompt+userMessage, text, ok)
 	}()
 
-	resp, err := c.http.Do(req)
+	resp, err := Do(c.http, req)
 	if err != nil {
 		return "", nil, providers.OllamaRequestFailure(fmt.Errorf("ollama request failed: %w", err))
 	}
