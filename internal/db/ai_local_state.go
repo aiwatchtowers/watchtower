@@ -133,13 +133,40 @@ func (db *DB) IsLocalSkipped(tag, item string) (bool, error) {
 }
 
 // ClearLocalState forgets an item's waiting time and failures (it succeeded).
-// A skipped row stays: it is the record the settings screen counts.
+// A skipped row stays: it is the record the settings screen counts. With
+// nothing to forget, the usual case, it takes no write lock.
 func (db *DB) ClearLocalState(tag, item string) error {
+	var found bool
+	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM ai_local_state
+		WHERE kind IN ('waiting', 'failing') AND tag = ? AND item = ?)`, tag, item).Scan(&found); err != nil {
+		return fmt.Errorf("reading the local model state of %s %q: %w", tag, item, err)
+	}
+	if !found {
+		return nil
+	}
 	if _, err := db.Exec(`DELETE FROM ai_local_state
 		WHERE kind IN ('waiting', 'failing') AND tag = ? AND item = ?`, tag, item); err != nil {
 		return fmt.Errorf("clearing the local model state of %s %q: %w", tag, item, err)
 	}
 	return nil
+}
+
+// LocalFailing returns the tag's items that failed and are not given up on.
+func (db *DB) LocalFailing(tag string) ([]string, error) {
+	rows, err := db.Query(`SELECT item FROM ai_local_state WHERE kind = 'failing' AND tag = ? ORDER BY item`, tag)
+	if err != nil {
+		return nil, fmt.Errorf("listing items the local model failed at: %w", err)
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var item string
+		if err := rows.Scan(&item); err != nil {
+			return nil, fmt.Errorf("scanning items the local model failed at: %w", err)
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
 }
 
 // CountLocalSkipped counts the items skipped at or after since.
