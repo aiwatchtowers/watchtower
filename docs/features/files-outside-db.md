@@ -67,7 +67,9 @@
 - **Writers**: any process that reads "on" while the marker is missing (`config.KeepLocalOnlyMarker`, `LocalOnlyMarker.keep`); a failure never fails the read and is logged once. `ai local set --enabled=true` writes it before the settings and refuses when it cannot.
 - **When it is removed**: when `ai local set` has written settings that say off. "Remove everything" removes it with its folder. No reader removes it.
 - **Races**: every write and removal happens under config.yaml's write lock. A reader does not wait for the lock, and under it reads the file again: only a file that still says on gets a marker, so a reader late by an off does not bring it back.
-- **No list of sources**: the marker does not say which sources were ticked. A file that says on and has no `sources` value is damaged, marker or not, so everything is held; `sources: []`, which `ai local set` writes, is nothing ticked.
+- **No list of sources**: the marker does not say which sources were ticked. A file that says on and has no `sources` value is damaged, marker or not, so everything is held; `sources: []`, which `ai local set` writes, is nothing ticked. An `enabled` that is no boolean (`""`, a word, a number other than 0 and 1) is damaged too.
+- **Limit: a process remembers "on".** One that read "on" holds everything when the setting is lost after an off, until it restarts. A new process, `ai local status` and the settings screen among them, says "off" then, so the screen does not explain the wait.
+- **Limit: no fsync.** Neither config.yaml nor the marker is synced to the disk. A power cut right after the first "on" can lose both, and the Mac reads as off.
 
 ## Not in Stage A
 

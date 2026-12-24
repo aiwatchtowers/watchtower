@@ -56,6 +56,25 @@ final class LocalOnlyMarkerTests: XCTestCase {
         }
     }
 
+    /// Whatever stands at the marker's path, or keeps it from being looked at,
+    /// counts as the marker.
+    func testAnythingAtItsPathHolds() throws {
+        let lost = "active_workspace: acme\n"
+        let folder = try newFile(lost)
+        try FileManager.default.createDirectory(atPath: LocalOnlyMarker.path(for: folder), withIntermediateDirectories: false)
+        XCTAssertEqual(LocalOnlySettings.current(configPath: folder), .everything, "a folder")
+
+        let link = try newFile(lost)
+        try FileManager.default.createSymbolicLink(atPath: LocalOnlyMarker.path(for: link), withDestinationPath: "nowhere")
+        XCTAssertEqual(LocalOnlySettings.current(configPath: link), .everything, "a broken symlink")
+
+        // The marker's name is too long, the file's is not: lstat fails.
+        let dir = (try newFile(nil) as NSString).deletingLastPathComponent
+        let long = (dir as NSString).appendingPathComponent(String(repeating: "c", count: 250))
+        try LocalOnlyConfigFile.write(lost, to: long)
+        XCTAssertEqual(LocalOnlySettings.current(configPath: long), .everything, "lstat fails")
+    }
+
     func testTheMarkerIsAnEmptyPrivateFile() throws {
         let path = try newFile(LocalOnlyConfigFile.on("slack"))
         _ = LocalOnlySettings.current(configPath: path)

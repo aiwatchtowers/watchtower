@@ -4,7 +4,8 @@ import os
 /// Says that On This Mac Only was turned on and not turned off again: an empty
 /// file beside config.yaml (Go: `internal/config/local_only_marker.go`). With
 /// it a file that lost `ai.local_only`, or is lost itself, does not read as the
-/// switch being off. Only `watchtower ai local set` removes it.
+/// switch being off. `watchtower ai local set` removes it with any write that
+/// leaves the switch off, also one it finds off by hand; the app never does.
 package enum LocalOnlyMarker {
     package static func path(for configPath: String) -> String { configPath + ".local-only" }
 

@@ -157,7 +157,7 @@ package struct LocalOnlySettings: Equatable, Sendable {
         let resolver = try Resolver.default.replacing(.bool, with: "^(?:true|True|TRUE|false|False|FALSE)$")
         guard let section = try section(in: try mapping(try Yams.load(yaml: text, resolver))) else { return File() }
 
-        let enabled = try flag(section["enabled"])
+        let enabled = try mainSwitch(section["enabled"])
         _ = try flag(section["on_battery"])
         let sources = try names(section["sources"]).map { name in
             guard let source = Source(rawValue: name) else { throw Refused() }
@@ -197,6 +197,17 @@ package struct LocalOnlySettings: Equatable, Sendable {
         if let list = value as? [Any] { return try list.map { try scalar($0) } }
         let text = try scalar(value)
         return text.isEmpty ? [] : text.components(separatedBy: ",")
+    }
+
+    /// `flag` takes "" for off and any number for on; for the main switch both
+    /// are damage (Go: `config.LoadBytes`).
+    private static func mainSwitch(_ value: Any?) throws -> Bool {
+        switch value {
+        case let text as String where text.isEmpty: throw Refused()
+        case let number as Int where number != 0 && number != 1: throw Refused()
+        case let number as Double where number != 0 && number != 1: throw Refused()
+        default: return try flag(value)
+        }
     }
 
     private static func flag(_ value: Any?) throws -> Bool {
