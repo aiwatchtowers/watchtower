@@ -1,0 +1,268 @@
+package cmd
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"sync"
+
+	"watchtower/internal/ai"
+	"watchtower/internal/chat"
+	"watchtower/internal/config"
+)
+
+// On This Mac Only (ai.local_only) for the chats and `ask`: they run on cloud
+// models, so a ticked source is read neither through the owner's connectors nor
+// by a question over the whole database. What the raw text of a source is, and
+// the agent-run commands: local_only_guard.go.
+
+// currentLocalOnly is the setting as the file has it now, for processes that
+// outlive a change of it. A file that cannot be read keeps every source on this
+// Mac.
+func currentLocalOnly() config.LocalOnlyConfig {
+	cfg, err := config.Load(flagConfig)
+	if err != nil {
+		all := config.LocalOnlyConfig{Enabled: true}
+		for _, s := range localOnlySources {
+			all.Sources = append(all.Sources, s.id)
+		}
+		return all
+	}
+	return cfg.AI.LocalOnly
+}
+
+// tickedSources are the sources rule keeps on this Mac, in display order.
+func tickedSources(rule config.LocalOnlyConfig) []string {
+	var ticked []string
+	for _, s := range localOnlySources {
+		if rule.Covers(s.id) {
+			ticked = append(ticked, s.id)
+		}
+	}
+	return ticked
+}
+
+// withCurrentLocalOnly is cfg with the setting read anew.
+func withCurrentLocalOnly(cfg *config.Config) *config.Config {
+	fresh := *cfg
+	fresh.AI.LocalOnly = currentLocalOnly()
+	return &fresh
+}
+
+// keptConnectors describes the claude.ai connectors that read a source: names
+// are claude.ai's own, server and tool are the lower-case fragments that give
+// away the same source under another name ("Slack (Acme)") or behind a connector
+// that bridges several apps ("slack_find_message").
+var keptConnectors = []struct {
+	source              string
+	names, server, tool []string
+}{
+	{config.LocalOnlySlack, []string{"Slack"}, []string{"slack"}, []string{"slack"}},
+	{config.LocalOnlyEmail, []string{"Gmail", "Outlook", "Microsoft 365"},
+		[]string{"mail", "outlook", "microsoft 365", "office 365", "m365", "o365", "microsoft exchange", "exchange online", "imap"},
+		[]string{"gmail", "outlook", "imap"}},
+}
+
+// keptConnectorSource is the ticked source a connector reads, judged by its
+// name and, when given, by the called tool's; "" for none.
+func keptConnectorSource(rule config.LocalOnlyConfig, server, tool string) string {
+	has := func(name string, fragments []string) bool {
+		name = strings.NewReplacer("_", " ", "-", " ").Replace(strings.ToLower(name))
+		return slices.ContainsFunc(fragments, func(f string) bool { return strings.Contains(name, f) })
+	}
+	for _, k := range keptConnectors {
+		if rule.Covers(k.source) && (has(server, k.server) || has(tool, k.tool)) {
+			return k.source
+		}
+	}
+	return ""
+}
+
+// effectiveDisabledConnectors is the claude.ai connectors a chat must not have:
+// the ones the owner switched off, and those that read a source kept on this
+// Mac — by claude.ai's names and by the account's own (known). With nothing
+// ticked it is the owner's list itself.
+func effectiveDisabledConnectors(cfg *config.Config, known ...chat.MCPServerStatus) []string {
+	out := slices.Clip(cfg.AI.ClaudeAI.DisabledConnectors)
+	add := func(name string) {
+		for token := range chat.DisabledConnectorTokens([]string{name}) {
+			if !chat.DisabledConnectorTokens(out)[token] {
+				out = append(out, name)
+			}
+		}
+	}
+	for _, k := range keptConnectors {
+		if cfg.AI.LocalOnly.Covers(k.source) {
+			for _, name := range k.names {
+				add(name)
+			}
+		}
+	}
+	for _, s := range known {
+		if keptConnectorSource(cfg.AI.LocalOnly, s.Name, "") != "" {
+			add(s.Name)
+		}
+	}
+	return out
+}
+
+// keptConnectorRefusal is the gate's answer to a call that would read a ticked
+// source, "" when the call is not one. It judges the call itself, so a connector
+// the account got after the session started is refused too.
+func keptConnectorRefusal(rule config.LocalOnlyConfig) func(server, tool string) string {
+	return func(server, tool string) string {
+		if source := keptConnectorSource(rule, server, tool); source != "" {
+			return rawKeptNotice([]string{source})
+		}
+		return ""
+	}
+}
+
+// localOnlyBackend is one chat session's backend that follows the setting: each
+// turn reads it, and when other sources are ticked than the backend was built
+// for, the turn goes to a new one. A warm child cannot be corrected in place:
+// its prompt and its connectors are fixed when it starts. The new child gets the
+// chat's history by the usual replay.
+type localOnlyBackend struct {
+	build func(context.Context, config.LocalOnlyConfig) (chat.Backend, error)
+
+	mu        sync.Mutex
+	inner     chat.Backend // nil between a close and a successful rebuild
+	ticked    []string     // what inner was built for
+	closed    bool
+	cancelled bool // a Stop the running turn has not seen yet
+}
+
+func newLocalOnlyBackend(ctx context.Context, build func(context.Context, config.LocalOnlyConfig) (chat.Backend, error)) (*localOnlyBackend, error) {
+	rule := currentLocalOnly()
+	inner, err := build(ctx, rule)
+	if err != nil {
+		return nil, err
+	}
+	return &localOnlyBackend{build: build, inner: inner, ticked: tickedSources(rule)}, nil
+}
+
+func (b *localOnlyBackend) current() chat.Backend {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.inner
+}
+
+func (b *localOnlyBackend) Start(ctx context.Context) (string, error) { return b.current().Start(ctx) }
+
+func (b *localOnlyBackend) Turn(ctx context.Context, c chat.Command, emit func(chat.Event)) error {
+	defer func() {
+		b.mu.Lock()
+		b.cancelled = false
+		b.mu.Unlock()
+	}()
+	inner, err := b.follow(ctx, currentLocalOnly())
+	if err != nil {
+		return err
+	}
+	return inner.Turn(ctx, c, emit)
+}
+
+// follow returns the backend for rule, replacing the present one when it was
+// built for other sources. The old one is closed first, whatever comes after:
+// a failed rebuild fails the turn and never falls back to it.
+func (b *localOnlyBackend) follow(ctx context.Context, rule config.LocalOnlyConfig) (chat.Backend, error) {
+	ticked := tickedSources(rule)
+	b.mu.Lock()
+	old := b.inner
+	if b.closed {
+		b.mu.Unlock()
+		return nil, errChatSessionClosed
+	}
+	if old != nil && slices.Equal(ticked, b.ticked) {
+		b.mu.Unlock()
+		return old, nil
+	}
+	b.inner = nil
+	b.mu.Unlock()
+	if old != nil {
+		if err := old.Close(); err != nil {
+			return nil, err
+		}
+	}
+
+	// Built outside the lock: a Stop must not wait for it.
+	next, err := b.build(ctx, rule)
+	if err != nil {
+		return nil, err
+	}
+	b.mu.Lock()
+	switch {
+	case b.closed:
+		err = errChatSessionClosed
+	case b.cancelled:
+		err = context.Canceled
+	default:
+		// Before Start, so that a Close from here on reaches it.
+		b.inner, b.ticked = next, ticked
+	}
+	b.mu.Unlock()
+	if err != nil {
+		return nil, errors.Join(err, next.Close())
+	}
+	if _, err := next.Start(ctx); err != nil {
+		b.mu.Lock()
+		b.inner = nil
+		b.mu.Unlock()
+		return nil, errors.Join(err, next.Close())
+	}
+	return next, nil
+}
+
+var errChatSessionClosed = errors.New("chat session closed")
+
+func (b *localOnlyBackend) Cancel() error {
+	b.mu.Lock()
+	b.cancelled = true
+	inner := b.inner
+	b.mu.Unlock()
+	if inner == nil {
+		return nil
+	}
+	return inner.Cancel()
+}
+
+func (b *localOnlyBackend) Close() error {
+	b.mu.Lock()
+	b.closed = true
+	inner := b.inner
+	b.mu.Unlock()
+	if inner == nil {
+		return nil
+	}
+	return inner.Close()
+}
+
+// refuseWholeDatabaseAI refuses `ask` and the REPL while a source is ticked:
+// they give a cloud model the whole database to query, raw text included.
+func refuseWholeDatabaseAI(rule config.LocalOnlyConfig) error {
+	ticked := tickedSources(rule)
+	if len(ticked) == 0 {
+		return nil
+	}
+	return errors.New(rawKeptNotice(ticked) + " Ask in the chat in the Watchtower app instead.")
+}
+
+// wholeDatabaseProvider asks refuseWholeDatabaseAI before every call: the REPL
+// stays open while the owner changes the setting.
+type wholeDatabaseProvider struct{ inner ai.Provider }
+
+func (p wholeDatabaseProvider) Query(ctx context.Context, systemPrompt, userMessage, sessionID string) (<-chan ai.StreamChunk, <-chan error, <-chan string) {
+	if err := refuseWholeDatabaseAI(currentLocalOnly()); err != nil {
+		return newRefusedProvider(err).Query(ctx, systemPrompt, userMessage, sessionID)
+	}
+	return p.inner.Query(ctx, systemPrompt, userMessage, sessionID)
+}
+
+func (p wholeDatabaseProvider) QuerySync(ctx context.Context, systemPrompt, userMessage, sessionID string) (string, *ai.Usage, error) {
+	if err := refuseWholeDatabaseAI(currentLocalOnly()); err != nil {
+		return "", nil, err
+	}
+	return p.inner.QuerySync(ctx, systemPrompt, userMessage, sessionID)
+}

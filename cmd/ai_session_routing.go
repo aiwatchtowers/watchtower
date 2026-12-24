@@ -152,13 +152,28 @@ func (b *sessionMetadataBackend) Start(ctx context.Context) (string, error) {
 }
 func (b *sessionMetadataBackend) RoutingEvent() chat.Event { return b.ready }
 
+// buildSessionActual is the session's backend on provider p, built anew when
+// the owner changes what stays on this Mac (localOnlyBackend).
 func buildSessionActual(ctx context.Context, cmd *cobra.Command, cfg *config.Config, database *db.DB, dbPath string, conv *db.ChatConversation, turnFile string, project *db.ChatProjectContext, projectID int64, mcpArgs []string, cancel context.CancelFunc, p, m string) (chat.Backend, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	actual := *cfg
-	actual.AI = cfg.AI
-	actual.AI.Provider = p
+	b, err := newLocalOnlyBackend(ctx, func(ctx context.Context, rule config.LocalOnlyConfig) (chat.Backend, error) {
+		actual := *cfg
+		actual.AI.Provider = p
+		actual.AI.LocalOnly = rule
+		return buildSessionFor(ctx, cmd, actual, database, dbPath, conv, turnFile, project, projectID, mcpArgs, cancel, m)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// buildSessionFor builds the prompt, the connectors and the transport of a
+// session under actual, the config with the session's own provider.
+func buildSessionFor(ctx context.Context, cmd *cobra.Command, actual config.Config, database *db.DB, dbPath string, conv *db.ChatConversation, turnFile string, project *db.ChatProjectContext, projectID int64, mcpArgs []string, cancel context.CancelFunc, m string) (chat.Backend, error) {
+	p := actual.AI.Provider
 	claudeAI := resolveClaudeAI(&actual, aiSessionFlagSurface, conv.ID, os.Environ(), cmd.ErrOrStderr())
 	writeUnavailableConnectors(dbPath, claudeAI, cmd.ErrOrStderr())
 	opts := sessionPromptOptions(&actual, aiSessionFlagSurface, projectID, time.Now(), claudeAI.prompt, conv)

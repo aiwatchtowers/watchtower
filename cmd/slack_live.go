@@ -78,7 +78,8 @@ func runSlackLiveProbe(cmd *cobra.Command, _ []string) error {
 	now := time.Now()
 
 	out := slackLiveJSON{Provider: provider, Teams: []string{}}
-	if ifOlder > 0 {
+	// While Slack is kept on this Mac an earlier ok must not stand.
+	if ifOlder > 0 && !cfg.AI.LocalOnly.Covers(config.LocalOnlySlack) {
 		if rows, err := database.ListSlackLiveStatus(); err == nil {
 			if fresh, ok := freshSlackLive(rows, provider, now, ifOlder); ok {
 				out = fresh
@@ -112,10 +113,10 @@ func runSlackLiveProbe(cmd *cobra.Command, _ []string) error {
 
 // freshSlackLive returns the provider's newest verdict when it is younger
 // than maxAge, shaped as a skipped result. The verdict is the provider's
-// newest probe batch (newestSlackLive); teams are the workspaces that check
+// newest probe batch (probedSlackLive); teams are the workspaces that check
 // found ok (not the ones it recorded as absent).
 func freshSlackLive(rows []db.SlackLiveStatus, provider string, now time.Time, maxAge time.Duration) (slackLiveJSON, bool) {
-	newest, ok := newestSlackLive(rows, provider)
+	newest, ok := probedSlackLive(rows, provider)
 	if !ok || now.Sub(newest.CheckedAt) >= maxAge {
 		return slackLiveJSON{}, false
 	}
@@ -152,12 +153,16 @@ func teamIDs(in []string) []string {
 // Error classes of a Slack Live verdict decided without a probe: the
 // organization's policy (AllowClaudeAITools, AllowedAIProviders), the
 // owner's claude.ai connectors switch, the claude.ai Slack connector switched
-// off one by one.
+// off one by one, Slack kept on this Mac (ai.local_only).
 const (
 	slackLiveClassPolicy        = "policy"
 	slackLiveClassConnectorsOff = "connectors_off"
 	slackLiveClassDisabled      = "disabled"
+	slackLiveClassLocalOnly     = "local_only"
 )
+
+// slackLiveLocalOnlyWhy is slackLiveClassLocalOnly in words.
+const slackLiveLocalOnlyWhy = "Slack is kept on this Mac, so Slack Live is off"
 
 // claudeSlackLiveOff is why the claude.ai Slack connector is off for every
 // Watchtower child whatever a probe says (class for the status row, why for
@@ -170,9 +175,11 @@ func claudeSlackLiveOff(cfg *config.Config) (class, why string) {
 		return slackLiveClassPolicy, "the Claude provider is turned off by your organization's policy"
 	case !policy.ClaudeAIToolsAllowed():
 		return slackLiveClassPolicy, "claude.ai tools are turned off by your organization's policy"
+	case cfg.AI.LocalOnly.Covers(config.LocalOnlySlack):
+		return slackLiveClassLocalOnly, slackLiveLocalOnlyWhy
 	case !cfg.AI.ClaudeAI.Connectors:
 		return slackLiveClassConnectorsOff, "claude.ai connectors are switched off in Settings"
-	case chat.DisabledConnectorTokens(cfg.AI.ClaudeAI.DisabledConnectors)[slackconnector.ClaudeServer]:
+	case chat.DisabledConnectorTokens(effectiveDisabledConnectors(cfg))[slackconnector.ClaudeServer]:
 		return slackLiveClassDisabled, "the claude.ai Slack connector is switched off in Settings"
 	}
 	return "", ""
@@ -204,10 +211,14 @@ func claudeSlackLiveProbe(cfg *config.Config) slacklive.Probe {
 }
 
 // codexSlackLiveProbe is the Codex probe: a fixed verdict when the
-// organization's policy turns the Codex provider off.
-func codexSlackLiveProbe(*config.Config) slacklive.Probe {
+// organization's policy turns the Codex provider off, or Slack is kept on this
+// Mac.
+func codexSlackLiveProbe(cfg *config.Config) slacklive.Probe {
 	if providers.Allowed("codex") != nil {
 		return fixedSlackLiveVerdict("codex", slacklive.StatusNotConnected, slackLiveClassPolicy)
+	}
+	if cfg.AI.LocalOnly.Covers(config.LocalOnlySlack) {
+		return fixedSlackLiveVerdict("codex", slacklive.StatusNotConnected, slackLiveClassLocalOnly)
 	}
 	return slacklive.ProbeCodex
 }

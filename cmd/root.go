@@ -283,6 +283,9 @@ func runREPL(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
 	}
+	if err := refuseWholeDatabaseAI(cfg.AI.LocalOnly); err != nil {
+		return err
+	}
 	if flagWorkspace != "" {
 		cfg.ActiveWorkspace = flagWorkspace
 	}
@@ -331,7 +334,7 @@ func runREPL(cmd *cobra.Command, args []string) error {
 // and the configured provider's policy first — also ahead of the reserve
 // routing, which on a resumed turn checks only the session's provider — then
 // the long-lived checkedAIClient routes it. The call's ctx and the current
-// state decide (spec §4.3).
+// state decide (spec §4.3); a source ticked meanwhile refuses the call too.
 func replAIProvider(cfg *config.Config) ai.Provider {
-	return policyCheckedProvider{inner: checkedAIClient(cfg, cfg.DBPath()), provider: cfg.AI.Provider}
+	return wholeDatabaseProvider{policyCheckedProvider{inner: checkedAIClient(cfg, cfg.DBPath()), provider: cfg.AI.Provider}}
 }
