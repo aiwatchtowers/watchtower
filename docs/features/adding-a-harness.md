@@ -59,6 +59,18 @@ change beyond its capability row.
    per-verb lines; switching them to the generic argv waits on the owner
    (guard WATCHMAN-05, the Desktop's install check and the Codex trust
    hashes read the exact lines).
+   **Typing into its terminal** is data of the module, never a check of its
+   name: `ComposerNewline`, `ComposerExactBackspace` and the `session.input`
+   row (`sessionhost.ProfileFor`, the Desktop's `AgentInputProfile`), with
+   its cases in `internal/sessionhost/testdata/draft_cases.json`, which Go
+   and Swift both run. Every line Watchtower types (an ask's answer, a phone
+   or Workchat line, `send_to_session`, bus and finish lines) goes through
+   the one host delivery: a bracketed paste, a pause, a Return. Over the
+   owner's draft it adds no Return, and a queued line is held with nothing
+   written. `MidturnInput` says that the agent takes a line while it works;
+   Watchtower sends one then only with `Elicitation` too (every form that
+   can open mid-turn raises a state), else the line waits for idle. OpenCode
+   has the first and not the second, as Codex.
 5. **Start**: a launch command, a not-found reason and message, and a wire
    value for the phone.
    An agent whose session id is not a UUID declares its format

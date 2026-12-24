@@ -666,6 +666,26 @@ func TestProj16_AWorkingCodexSessionHoldsTheLineUntilIdle(t *testing.T) {
 	}
 }
 
+// OpenCode takes phone lines like Codex: held while it works, typed once it
+// stops, never into its permission prompt.
+func TestAWorkingOpenCodeSessionHoldsThePhoneLineUntilIdle(t *testing.T) {
+	le := newLineEnv(t)
+	sid := le.agentSession("opencode")
+	le.lp.start(sid)
+	le.setState(sid, "working")
+
+	wantOutcome(t, le.send(le.h, le.input(sid, "Also update the changelog")), wire.StatusHeld, inputReasonAgentBusy)
+	le.setStateAt(sid, "needs_approval", le.clock.Now().Add(time.Second))
+	le.h.DeliverHeld(context.Background())
+	settled(le.h)
+	wantPastes(t, le)
+
+	le.setStateAt(sid, "stopped", le.clock.Now().Add(2*time.Second))
+	le.h.DeliverHeld(context.Background())
+	settled(le.h)
+	wantPastes(t, le, "Also update the changelog")
+}
+
 // The other side of the same gate: a Codex row that reported every mid-turn
 // dialog (TakesLineWhileWorking) takes the line while it works, sent while
 // busy, as Claude's does; Needs approval still holds the next one.

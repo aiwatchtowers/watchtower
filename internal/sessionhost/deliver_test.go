@@ -430,6 +430,64 @@ func TestProj12_CodexMultilineAnswerOnePrompt(t *testing.T) {
 		cat(paste("first\nsecond\nthird"), []byte{0x0D}, paste("line oneline two"), []byte{0x0D}), "codex")
 }
 
+// A multi-line text goes to OpenCode as one bracketed paste and one Return:
+// one message, its line breaks inside (L0-6).
+func TestOpenCodeMultilineLineIsOneMessage(t *testing.T) {
+	st := newStub(t, Options{}, "opencode", rawEchoAgent)
+	r := st.phoneReq("first\nsecond\r\nthird")
+	r.KeepLineBreaks = true
+	wantOutcome(t, st.deliver(st.hub(), r, nil), OutcomeSubmitted, "")
+	wantBytes(t, st.written(), cat(paste("first\nsecond\nthird"), []byte{0x0D}), "opencode")
+}
+
+// A queued message never submits or clears the owner's OpenCode draft,
+// however it was typed: it is held, nothing written, until the owner sent
+// or erased the draft.
+func TestOpenCodeDraftIsNeverSubmittedOrCleared(t *testing.T) {
+	drafts := []struct {
+		name  string
+		keys  []string
+		holds bool
+	}{
+		{"typed", []string{"a", "b"}, true},
+		{"multi-line", []string{"a", "\n", "b"}, true},
+		{"multi-line, Ctrl+U clears its last line only", []string{"a", "\n", "b", "\x15"}, true},
+		{"Backspace takes one", []string{"a", "b", "\x7f"}, true},
+		{"erased", []string{"a", "b", "\x7f", "\x7f"}, false},
+		{"sent by the owner", []string{"a", "\x1b\r", "b", "\r"}, false},
+	}
+	for _, d := range drafts {
+		t.Run(d.name, func(t *testing.T) {
+			st := newStub(t, Options{}, "opencode", rawEchoAgent)
+			for _, k := range d.keys {
+				st.desktop.typeChunks([]byte(k))
+			}
+			typed := []byte(strings.Join(d.keys, ""))
+			wantBytes(t, st.written(), typed, "the owner's keys")
+			cl := st.hub()
+			if d.holds {
+				wantOutcome(t, st.deliver(cl, st.phoneReq("queued"), noCheck(t)), OutcomeHeld, HeldPromptHasText)
+				wantBytes(t, st.written(), nil, "over the draft")
+				st.desktop.typeChunks([]byte{0x0D})
+				wantBytes(t, st.written(), []byte{0x0D}, "the owner's Return")
+			}
+			wantOutcome(t, st.deliver(cl, st.phoneReq("queued"), nil), OutcomeSubmitted, "")
+			wantBytes(t, st.written(), cat(paste("queued"), []byte{0x0D}), "the empty prompt")
+		})
+	}
+}
+
+// The profile is data and nothing of a half-typed line is kept: OpenCode
+// restarted mid-typing starts with an empty prompt, and the next line goes.
+func TestOpenCodeRestartMidTypingKeepsNothing(t *testing.T) {
+	st := newStub(t, Options{}, "opencode", rawEchoAgent)
+	st.desktop.typeChunks([]byte("half"), []byte{0x0A})
+	wantOutcome(t, st.deliver(st.hub(), st.phoneReq("x"), noCheck(t)), OutcomeHeld, HeldPromptHasText)
+	next := st.relaunch("opencode")
+	wantOutcome(t, next.deliver(next.hub(), next.phoneReq("x"), nil), OutcomeSubmitted, "")
+	wantBytes(t, next.written(), cat(paste("x"), []byte{0x0D}), "a new run starts with an empty prompt")
+}
+
 // Twin of testALineIntoARelaunchedRunDuringAnOldPauseIsSubmitted (Go hub
 // phase 3, Task 7): the row is relaunched while an older line waits out its
 // pause; a line into the new run, sent before that pause ends, is submitted

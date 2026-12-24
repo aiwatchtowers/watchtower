@@ -87,12 +87,30 @@ func TestGate_CodexOnlyWhenIdle(t *testing.T) {
 	}
 }
 
+// An OpenCode session takes the line only when idle. Its composer would take
+// it as a steer message (L0-6, MidturnInput), but a form it opens mid-turn
+// may raise no state, so the hold is Watchtower's.
+func TestGate_OpenCodeOnlyWhenIdle(t *testing.T) {
+	c := sessionagent.CapsOf("opencode")
+	if !c.MidturnInput || !c.PhoneInput || c.TakesLineWhileWorking() {
+		t.Fatalf("opencode caps = %+v", c)
+	}
+	at := runStart.Add(time.Minute)
+	runGate(t, []gateCase{
+		{"working", row("opencode", "working", at), HoldAgentBusy, false},
+		{"stopped", row("opencode", "waiting", at), "", false},
+		{"marked idle", row("opencode", "", at), "", false},
+		{"no hook this run", row("opencode", "working", runStart.Add(-time.Minute)), HoldAgentBusy, false},
+	})
+}
+
 // A permission prompt holds the line for every agent.
 func TestGate_PermissionPromptHolds(t *testing.T) {
 	at := runStart.Add(time.Minute)
 	runGate(t, []gateCase{
 		{"claude", row("claude", "approval", at), HoldNeedsApproval, false},
 		{"codex", row("codex", "approval", at), HoldNeedsApproval, false},
+		{"opencode", row("opencode", "approval", at), HoldNeedsApproval, false},
 	})
 }
 

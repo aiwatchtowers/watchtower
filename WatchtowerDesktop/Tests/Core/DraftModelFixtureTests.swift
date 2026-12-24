@@ -49,6 +49,7 @@ final class DraftModelFixtureTests: XCTestCase {
             let profile: AgentInputProfile = switch c.profile {
             case "claude": .claude
             case "codex": .codex
+            case "opencode": .for(.opencode)
             default: .unidentified // Go `ProfileFor` of a shell or an unknown agent
             }
             let draft = Self.run(c, profile: profile)

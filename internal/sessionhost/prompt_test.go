@@ -68,6 +68,16 @@ func TestCodexProfileIsCRSubmitWithCtrlJNewline(t *testing.T) {
 	}
 }
 
+// OpenCode's composer as captured on 2.5.1 (L0-6): CR submits, LF breaks
+// the line, Backspace erases exactly one character.
+func TestOpenCodeProfileIsCRSubmitWithLFNewlineAndExactBackspace(t *testing.T) {
+	p := ProfileFor("opencode")
+	if !bytes.Equal(p.Submit, []byte{0x0D}) || !bytes.Equal(p.Newline, []byte{0x0A}) || !p.ExactDraft ||
+		p.PasteSettle != 150*time.Millisecond || p.SubmitSettle != 500*time.Millisecond {
+		t.Fatalf("opencode profile = %+v", p)
+	}
+}
+
 // Twin of testIsSubmitPerProfile: only a plain CR submits, under every
 // profile; `\` then Return stays a draft in Codex too (fail safe).
 func TestIsSubmitPerProfile(t *testing.T) {
@@ -83,7 +93,7 @@ func TestIsSubmitPerProfile(t *testing.T) {
 		{"Ctrl+C", []byte{0x03}},
 		{"empty", nil},
 	}
-	for _, agent := range []string{"claude", "codex"} {
+	for _, agent := range []string{"claude", "codex", "opencode"} {
 		p := ProfileFor(agent)
 		for _, d := range drafts {
 			if IsSubmit(d.b, false, p) {
