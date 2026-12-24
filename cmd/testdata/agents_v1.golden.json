@@ -454,7 +454,9 @@
           "background_tasks": false,
           "app_session_id": true,
           "analytics_context": false,
-          "claude_session_files": false
+          "claude_session_files": false,
+          "wake": false,
+          "native_route": ""
         },
         "launch_via_cli": true,
         "assistant_connectors": false,
