@@ -21,11 +21,16 @@ func keptRawSources() []string {
 		log.Printf("on this Mac only: the config could not be read, so every source counts as kept on this Mac: %v", err)
 		return tools.AllLocalSources()
 	}
-	var kept []string
+	return tickedSources(cfg)
+}
+
+// tickedSources are the sources cfg keeps on this Mac.
+func tickedSources(cfg *config.Config) []string {
+	var ticked []string
 	for _, s := range tools.AllLocalSources() {
 		if cfg.AI.LocalOnly.Covers(s) {
-			kept = append(kept, s)
+			ticked = append(ticked, s)
 		}
 	}
-	return kept
+	return ticked
 }

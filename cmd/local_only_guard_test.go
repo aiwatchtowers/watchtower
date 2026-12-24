@@ -412,7 +412,7 @@ func TestLocalOnly_PrintingCommandsUnderAgent(t *testing.T) {
 				f.tick(t, true, c.source)
 				code, out, errOut := f.run(t, c.args...)
 				assert.NotContains(t, out+errOut, c.raw)
-				assert.Contains(t, errOut, rawKeptNotice([]string{c.source}))
+				assert.Contains(t, errOut, tools.KeptOnThisMac(c.source))
 				if c.keep == "" {
 					assert.NotZero(t, code)
 					assert.Empty(t, out)
@@ -563,9 +563,9 @@ func TestLocalOnly_AgentsOwnProposalsStayReadable(t *testing.T) {
 
 func TestLocalOnly_NoticeNamesEverySource(t *testing.T) {
 	assert.Equal(t, "Email is kept on this Mac, so its raw content isn't available here. Summaries are.",
-		rawKeptNotice([]string{"email"}))
+		tools.KeptOnThisMac("email"))
 	assert.Equal(t, "Slack, Email and Meetings are kept on this Mac, so their raw content isn't available here. Summaries are.",
-		rawKeptNotice([]string{"meetings", "email", "slack"}))
+		tools.KeptOnThisMac("meetings", "email", "slack"))
 	var buf bytes.Buffer
 	cmd := &cobra.Command{}
 	cmd.SetErr(&buf)

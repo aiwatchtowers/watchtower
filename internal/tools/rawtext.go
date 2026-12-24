@@ -89,18 +89,45 @@ func keptOnThisMacError(sources ...string) error {
 // server is open is hidden from its next call. Without it nothing is hidden.
 func (r *Registry) SetHiddenSources(fn func() []string) { r.hiddenSources = fn }
 
-// hiddenFor returns the sources whose raw text a call bound to b may not read.
-func (r *Registry) hiddenFor(b Binding) []string {
+// HiddenFor returns the sources whose raw text a call bound to b may not read.
+func (r *Registry) HiddenFor(b Binding) []string {
 	if b.LocalModel || r.hiddenSources == nil {
 		return nil
 	}
 	return r.hiddenSources()
 }
 
+// HiddenText stands in for raw text left out of a row that is still shown.
+const HiddenText = "hidden"
+
+// HideActionText drops the text of a proposed action and reports whether there
+// was any: a connector call's stored result is the messages it read, and an
+// automation's or an Inbox card's arguments can quote one. Nothing says which
+// source, so a caller applies it while any is hidden. The proposals of agent
+// sessions stay readable: the agent wrote them itself.
+func HideActionText(a *db.AgentAction) bool {
+	if a.Surface == WorkbenchSurface || a.Surface == TargetsSurface {
+		return false
+	}
+	hid := false
+	for _, f := range []struct {
+		text *string
+		with string
+	}{
+		{&a.ArgsJSON, `"` + HiddenText + `"`}, {&a.ResultJSON, `"` + HiddenText + `"`},
+		{&a.Reason, HiddenText}, {&a.Error, HiddenText},
+	} {
+		if *f.text != "" {
+			*f.text, hid = f.with, true
+		}
+	}
+	return hid
+}
+
 // executeRead runs a read tool's Execute with the hidden sources of this
 // call, and refuses a RawRefuse tool while one of its sources is among them.
 func (r *Registry) executeRead(ctx context.Context, t *Tool, args json.RawMessage, b Binding) (any, error) {
-	hidden := r.hiddenFor(b)
+	hidden := r.HiddenFor(b)
 	if t.RawText == RawRefuse {
 		var kept []string
 		for _, s := range t.RawSources {

@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/agentbus"
 	"watchtower/internal/agentkind"
 	"watchtower/internal/asks"
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/instructions"
@@ -411,6 +412,7 @@ func reviewRoundLine(r db.ReviewRound, n int) string {
 type briefRecent struct {
 	hits    []kb.Hit
 	indexed bool
+	kept    bool // every recent document is raw text kept on this Mac
 	err     error
 }
 
@@ -442,6 +444,12 @@ func readBriefRecent(ctx context.Context, database *db.DB, workbenchID int64, no
 	hits, err := kb.Recent(ctx, database, scope, now.AddDate(0, 0, -briefRecentDays), briefRecentLimit, kept)
 	if err != nil || len(hits) > 0 {
 		return &briefRecent{hits: hits, indexed: len(hits) > 0, err: err}
+	}
+	if len(kept) > 0 {
+		all, err := kb.Recent(ctx, database, scope, now.AddDate(0, 0, -briefRecentDays), 1, nil)
+		if err != nil || len(all) > 0 {
+			return &briefRecent{kept: len(all) > 0, err: err}
+		}
 	}
 	// Only whether anything is indexed: a hidden document counts.
 	older, err := kb.Recent(ctx, database, scope, time.Time{}, 1, nil)
@@ -598,6 +606,9 @@ func briefRecentSection(recent *briefRecent, limit int) string {
 	switch {
 	case recent.err != nil:
 		return briefClip(title+" unavailable: "+recent.err.Error(), min(limit, briefLineChars))
+	case recent.kept:
+		// Slack is the only raw text a workbench's sources hold (kb.Scope).
+		return briefClip(title+" "+tools.KeptOnThisMac(config.LocalOnlySlack), min(limit, briefLineChars))
 	case len(recent.hits) == 0 && !recent.indexed:
 		return title + " nothing indexed from them yet (knowledge search off or still indexing)."
 	}

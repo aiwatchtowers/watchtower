@@ -119,6 +119,17 @@ func TestWorkbenchBrief_RecentLeavesOutKeptSources(t *testing.T) {
 	assert.ElementsMatch(t, []string{"slack:1", "jira:1"}, refs())
 	write(strings.Replace(keepsMeetings, "meetings", "slack", 1))
 	assert.Equal(t, []string{"jira:1"}, refs())
+
+	const title = "Recent in workbench sources (last 14 days):"
+	section := func() string {
+		return briefRecentSection(readBriefRecent(context.Background(), database, pid, now), briefRecentChars)
+	}
+	_, err = database.Exec(`DELETE FROM kb_documents WHERE id = 'jira:1'`)
+	require.NoError(t, err)
+	assert.Equal(t, title+" "+tools.KeptOnThisMac("slack"), section(), "not \"none\": there are recent documents")
+	_, err = database.Exec(`UPDATE kb_documents SET doc_time_unix = 1`)
+	require.NoError(t, err)
+	assert.Equal(t, title+" none.", section(), "an old hidden document is not a recent one")
 }
 
 // rawSourcesOllama is an Ollama server with a model that asks for a transcript
@@ -240,9 +251,14 @@ func TestMCPProcess_TickHoldsForTheNextCall(t *testing.T) {
 }
 
 // `watchtower tools call` answers as the MCP server does.
-func TestToolsCall_HidesKeptSources(t *testing.T) {
+// A cloud agent runs this command as easily as it calls the tool; the owner's
+// own terminal and the Desktop see everything (cmd/local_only_guard.go).
+func TestToolsCall_HidesKeptSourcesFromAnAgent(t *testing.T) {
 	cleanup := setupWatchTestEnv(t)
 	defer cleanup()
+	for _, marker := range agentEnvMarkers {
+		t.Setenv(marker, "")
+	}
 	body, err := os.ReadFile(flagConfig)
 	require.NoError(t, err)
 	call := func() string {
@@ -252,5 +268,7 @@ func TestToolsCall_HidesKeptSources(t *testing.T) {
 	}
 	assert.NotContains(t, call(), "kept on this Mac")
 	require.NoError(t, os.WriteFile(flagConfig, append(body, strings.TrimPrefix(keepsMeetings, "active_workspace: acme\n")...), 0o600))
+	assert.NotContains(t, call(), "kept on this Mac", "the owner's terminal")
+	t.Setenv(agentEnvMarkers[0], "1")
 	assert.Contains(t, call(), "kept on this Mac")
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	internalmcp "watchtower/internal/mcp"
@@ -144,9 +145,9 @@ func openToolSession(cmd *cobra.Command) (*internalmcp.LocalSession, func(), err
 		// Lines tie to the agent session that ran the command (READ-02);
 		// the budget lives only as long as this one invocation (v1 limit).
 		internalmcp.WithReadSession(mcpProcessSessionKey(os.Getenv, os.Getpid())),
-		// What an MCP client sees, in the owner's own terminal too: an agent runs
-		// this command as easily as it calls the tool.
-		internalmcp.WithHiddenSources(keptRawSources),
+	}
+	if aiconsent.UnderAgent() { // the rule of cmd/local_only_guard.go
+		mcpOpts = append(mcpOpts, internalmcp.WithHiddenSources(keptRawSources))
 	}
 	var shadowDB *db.DB
 	if cfg.Memory.Enabled {
