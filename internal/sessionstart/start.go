@@ -83,6 +83,10 @@ type Deps struct {
 	// set = none.
 	LegacySockets []string
 
+	// Env are the NAME=value entries every launch gets besides its own: the
+	// config file of the process that starts it, for the session's hooks and
+	// MCP server (none for the default file).
+	Env []string
 	// Shell is the owner's login shell ("" = $SHELL, else FallbackShell).
 	Shell string
 	// DefaultAgent is `workbench.default_agent` for a start that names no
@@ -1329,7 +1333,7 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, row int64, dir s
 	run = NewSessionID()
 	_, err = c.Launch(ctx, sessionhost.LaunchReq{
 		Row: row, Run: run, Executable: spec.Executable, Args: spec.Args,
-		Env: append(baseEnv(spec.Executable), spec.Env...), Cwd: spec.Dir, Cols: launchCols, Rows: launchRows,
+		Env: slices.Concat(baseEnv(spec.Executable), d.Env, spec.Env), Cwd: spec.Dir, Cols: launchCols, Rows: launchRows,
 		Scope: d.scope(), Agent: m.Agent, Watch: watchSpec(d, m.Agent),
 	})
 	if errors.Is(err, sessionhost.ErrRowRunning) {

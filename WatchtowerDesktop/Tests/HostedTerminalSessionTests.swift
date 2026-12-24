@@ -192,6 +192,14 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertGreaterThan(request.cols, 0)
     }
 
+    /// The session's stored hooks and MCP server read the app's config file.
+    func testAConfigFileOfTheAppGoesToTheSession() {
+        let launch = TerminalLaunch(executable: "/bin/zsh", args: ["-l"], currentDirectory: "/tmp/acme")
+        let name = "WATCHTOWER_CONFIG_PATH"
+        XCTAssertTrue(launch.processEnvironment(app: [name: "/data/other.yaml"]).contains("\(name)=/data/other.yaml"))
+        XCTAssertFalse(launch.processEnvironment(app: [:]).contains { $0.hasPrefix(name) })
+    }
+
     func testARelaunchUsesANewRunOnANewConnection() async throws {
         let (session, first) = try await startedSession()
         let firstRun = try XCTUnwrap(session.key?.run)

@@ -235,7 +235,7 @@ func (s *session) onKick() {
 // spawn starts the process; a failure ends the held turn as an error, as
 // the Mac's failTurn does.
 func (s *session) spawn(held *heldTurn) bool {
-	argv := s.cfg.argv(s.conv, s.r.c.DBPath)
+	argv := append(s.cfg.argv(s.conv, s.r.c.DBPath), s.r.c.Flags...)
 	if s.r.listening() {
 		argv = append(argv, "--listen", s.r.sessionSocket(s.conv))
 	}

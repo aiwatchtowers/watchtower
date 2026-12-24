@@ -112,10 +112,22 @@ func automationBackends(cfg *config.Config, database *db.DB, gen digest.Generato
 		Registry:   buildAutomationRegistry(cfg, database),
 		Clock:      automations.RealClock{},
 		Workbench:  automationWorkbenchResolver(cfg, database),
-		Shell:      automations.NewProcessShellRunner(),
+		Shell:      scopedShell{next: automations.NewProcessShellRunner(), env: configScopeEnv()},
 		MCP:        newAutomationMCPCaller(cfg, database),
 		Agent:      newAutomationAgentRunner(cfg, flagConfig, cfg.DBPath(), database),
 	}
+}
+
+// scopedShell runs a recipe's shell() with env added to its environment: a
+// `watchtower` command in it then reads the config file of this process.
+type scopedShell struct {
+	next automations.ShellRunner
+	env  []string
+}
+
+func (s scopedShell) Run(ctx context.Context, c automations.ShellCommand) (automations.ShellResult, error) {
+	c.Env = slices.Concat(c.Env, s.env)
+	return s.next.Run(ctx, c) //nolint:wrapcheck // the runner's own errors are matched
 }
 
 // automationWorkbenchResolver is the workbench lookup of the executors and

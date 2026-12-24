@@ -208,14 +208,15 @@ var (
 
 // serviceUnit is this binary (serviceExe), the installing shell's PATH, and
 // the global flags this run was given, so the daemon reads the config and
-// workspace the install just set up (an absolute config path).
+// workspace the install just set up (an absolute config path, one named by
+// WATCHTOWER_CONFIG_PATH too: the unit does not carry that variable).
 func serviceUnit(cmd *cobra.Command) (service.Unit, error) {
 	exe, err := serviceExe()
 	if err != nil {
 		return service.Unit{}, err
 	}
 	var flags []string
-	if f := cmd.Flags().Lookup("config"); f != nil && f.Changed {
+	if f := cmd.Flags().Lookup("config"); (f != nil && f.Changed) || os.Getenv(configPathEnv) != "" {
 		abs, err := filepath.Abs(flagConfig)
 		if err != nil {
 			return service.Unit{}, fmt.Errorf("resolving the config path: %w", err)

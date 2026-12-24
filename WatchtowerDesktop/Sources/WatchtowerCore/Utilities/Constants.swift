@@ -5,7 +5,8 @@ package enum Constants {
     /// `WATCHTOWER_CONFIG_PATH` lets a dev/verification run point the app at
     /// an isolated config.yaml instead of the real one, without touching it —
     /// mirrors ConfigService's existing test-friendly `init(configPath:)`.
-    package static let configPath = ProcessInfo.processInfo.environment["WATCHTOWER_CONFIG_PATH"]
+    package static let configPathEnv = "WATCHTOWER_CONFIG_PATH"
+    package static let configPath = ProcessInfo.processInfo.environment[configPathEnv]
         ?? NSString("~/.config/watchtower/config.yaml").expandingTildeInPath
 
     package static let databasePath = NSString("~/.local/share/watchtower").expandingTildeInPath

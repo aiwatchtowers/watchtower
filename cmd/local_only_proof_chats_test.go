@@ -191,14 +191,16 @@ func asDefaultConfig(run func(*testing.T, *proofEnv)) func(*testing.T, *proofEnv
 	}
 }
 
-// otherConfigLeak is finding 1 of the proof.
-const otherConfigLeak = "finding 1: with --config of another file, the Watchtower server the agent gets is started without it " +
-	"(sessionMCPArgs, buildAIClient), reads the default file and returns raw text of a source ticked in the given one"
-
 var chatPaths = []proofPath{
 	{name: "chat session", noLocal: true, shows: slices.Concat(localTurnMarks, readByServer, []string{"slack/attached", "email/attached", "meetings/attached"}),
 		run: asDefaultConfig(sessionTurn)},
-	{name: "chat session of another config file", noLocal: true, shows: readByServer, run: sessionTurn, leak: otherConfigLeak},
+	{name: "chat session of another config file", noLocal: true, shows: readByServer, run: sessionTurn},
+	// Without --tools a message still gets the read-only Watchtower server.
+	{name: "message without chat tools, of another config file", noLocal: true, shows: readByServer, run: func(t *testing.T, e *proofEnv) {
+		clearAgentMarkers(t)
+		runQuery(t, query(t, "and now", nil, ""), "ai", "query", "--config", flagConfig, "--events", "v2", "--prompt-stdin")
+		askServers(t, e)
+	}},
 	{name: "meeting chat", noLocal: true, shows: readByServer, run: embeddedChat("meeting", "transcript")},
 	{name: "idea chat", noLocal: true, shows: readByServer, run: embeddedChat("idea", "idea slack")},
 	{name: "Inbox tuning chat", noLocal: true, shows: localTurnMarks, run: func(t *testing.T, e *proofEnv) {
@@ -232,7 +234,7 @@ var chatPaths = []proofPath{
 		askServers(t, e)
 	}},
 	{name: "Jira analyzers", noLocal: true, shows: readByServer, run: asDefaultConfig(jiraAnalyzer)},
-	{name: "Jira analyzers of another config file", noLocal: true, shows: readByServer, run: jiraAnalyzer, leak: otherConfigLeak},
+	{name: "Jira analyzers of another config file", noLocal: true, shows: readByServer, run: jiraAnalyzer},
 	{name: "session brief", noLocal: true, shows: []string{"slack/headline"}, run: func(t *testing.T, e *proofEnv) {
 		id := proofWorkbench(t, e)
 		seedThread(t, e)

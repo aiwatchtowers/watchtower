@@ -1141,27 +1141,47 @@ func chatMCPArgs() []string {
 }
 
 // configScopeArgs hands this process's --config and --workspace to a child
-// `watchtower` (the chat's MCP server), so it reads the same workspace's
-// database and host; an absolute default is left out. The child starts in
-// another folder, so a relative config path — a relative
-// WATCHTOWER_CONFIG_PATH default included — is joined to this process's
-// working folder; an absolute one goes as given (never cleaned: through a
-// symlink, "a/link/.." is not "a"). --workspace is a name, not a path.
+// `watchtower` (an agent's MCP server, a chat session), so it reads the same
+// workspace's database and judges by the same On This Mac Only setting; the
+// built-in default file is left out. One named by WATCHTOWER_CONFIG_PATH goes
+// too: codex starts MCP servers with a filtered environment. --workspace is a
+// name, not a path.
 func configScopeArgs() []string {
 	var args []string
-	if flagConfig != "" && (flagConfig != defaultConfigPath() || !filepath.IsAbs(flagConfig)) {
-		path := flagConfig
-		if !filepath.IsAbs(path) {
-			if cwd, err := os.Getwd(); err == nil {
-				path = filepath.Join(cwd, path)
-			}
-		}
+	if path := otherConfigPath(); path != "" {
 		args = append(args, "--config", path)
 	}
 	if flagWorkspace != "" {
 		args = append(args, "--workspace", flagWorkspace)
 	}
 	return args
+}
+
+// configScopeEnv hands the config file on in the environment, for a child
+// whose command line is not ours: a workbench session, whose stored hooks and
+// MCP registration name no config, and a recipe's shell command. nil = the
+// built-in default file.
+func configScopeEnv() []string {
+	if path := otherConfigPath(); path != "" {
+		return []string{configPathEnv + "=" + path}
+	}
+	return nil
+}
+
+// otherConfigPath is this process's config file, "" for the built-in default.
+// The child may start in another folder, so a relative path is joined to this
+// process's working folder; an absolute one goes as given (never cleaned:
+// through a symlink, "a/link/.." is not "a").
+func otherConfigPath() string {
+	if flagConfig == "" || flagConfig == builtinConfigPath() {
+		return ""
+	}
+	if !filepath.IsAbs(flagConfig) {
+		if cwd, err := os.Getwd(); err == nil {
+			return filepath.Join(cwd, flagConfig)
+		}
+	}
+	return flagConfig
 }
 
 // isExecutableFile reports whether p is a regular file with an execute bit.

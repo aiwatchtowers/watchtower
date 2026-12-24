@@ -171,9 +171,14 @@ func buildAIClient(cfg *config.Config, dbPath, modelOverride string) ai.Provider
 }
 
 // buildQuerier is the configured provider's client built with opts (its
-// Config set to cfg), unchecked.
+// Config set to cfg), unchecked. A run that gives the Watchtower server it
+// mounts no arguments of its own passes this process's config scope: the
+// server judges the ticked sources by that file.
 func buildQuerier(cfg *config.Config, opts transport.Options) ai.Provider {
 	opts.Config = cfg
+	if opts.DBPath != "" && opts.MCPArgs == nil {
+		opts.MCPArgs = configScopeArgs()
+	}
 	return transport.For(cfg.AI.Provider).NewQuerier(opts)
 }
 
