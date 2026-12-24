@@ -124,6 +124,7 @@ type Pipeline struct {
 	profile      *db.UserProfile
 
 	lastOutcome RunOutcome
+	localWait   error // LocalWait
 }
 
 // New creates a new people card pipeline.
@@ -150,6 +151,12 @@ func (p *Pipeline) LastOutcome() RunOutcome {
 	return p.lastOutcome
 }
 
+// LocalWait is why the last Run left out people the batch call had no card
+// for: their own call has to wait for the local model. Nil when it left out
+// none, or when the batch call itself failed (Run's error then says that). For
+// the owner's command: a scheduled run counts as done without these people.
+func (p *Pipeline) LocalWait() error { return p.localWait }
+
 // SetPromptStore sets an optional prompt store for loading customized prompts.
 func (p *Pipeline) SetPromptStore(store *prompts.Store) {
 	p.promptStore = store
@@ -170,6 +177,7 @@ func (p *Pipeline) AccumulatedUsage() (int, int, float64, int) {
 // pipeline_runs row on every throttled cycle when reached with the daemon's
 // old People.Enabled-only gate (Digest off, People on).
 func (p *Pipeline) Run(ctx context.Context) (int, error) {
+	p.localWait = nil
 	// Reset accumulated usage from previous run (pipeline is reused across daemon cycles).
 	p.totalInputTokens.Store(0)
 	p.totalOutputTokens.Store(0)
@@ -421,6 +429,9 @@ func (p *Pipeline) RunForWindow(ctx context.Context, from, to float64) (int, err
 		}
 		if localWaits == 0 {
 			batchErr = cause
+			if errors.Is(cause, errOmitted) {
+				p.localWait = wait
+			}
 		}
 		localWaits++
 		skipped++

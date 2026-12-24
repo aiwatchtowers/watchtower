@@ -95,15 +95,18 @@ func TestPeople_NoCardAndLocalWaitIsTheBatchError(t *testing.T) {
 	for name, tc := range map[string]struct {
 		gen  splitGenerator
 		want string
+		wait error // LocalWait: only what the owner can put right
 	}{
-		"the batch failed":            {splitGenerator{batchErr: errors.New("AI overloaded"), reduceErr: wait}, "AI overloaded"},
-		"the batch left everyone out": {splitGenerator{batchReply: `[]`, reduceErr: wait}, "people batch omitted a required user"},
+		"the batch failed":            {splitGenerator{batchErr: errors.New("AI overloaded"), reduceErr: wait}, "AI overloaded", nil},
+		"the batch left everyone out": {splitGenerator{batchReply: `[]`, reduceErr: wait}, "people batch omitted a required user", wait},
 	} {
 		t.Run(name, func(t *testing.T) {
 			database := testDB(t)
 			from, to := seedFullDataUsers(t, database)
-			_, err := New(database, testConfig(), &tc.gen, testLogger()).RunForWindow(context.Background(), from, to)
+			p := New(database, testConfig(), &tc.gen, testLogger())
+			_, err := p.RunForWindow(context.Background(), from, to)
 			require.ErrorContains(t, err, tc.want)
+			assert.Equal(t, tc.wait, p.LocalWait())
 			assert.False(t, digest.ProviderDeferred(err))
 			assert.Equal(t, 1, strings.Count(err.Error(), tc.want), "one batch, one error")
 			assert.Equal(t, 1, tc.gen.batches)
