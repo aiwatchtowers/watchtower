@@ -252,7 +252,7 @@ func TestHubContractFixture_RecordingSwitch(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &f))
 	require.ElementsMatch(t, []string{"capabilities_on", "capabilities_off", "capabilities_absent",
 		"capabilities_unknown_value", "unknown_capability_key",
-		"hub_kind_mac", "hub_kind_server", "hub_kind_unknown_value", "chat_on", "chat_actions_retry_dismiss", "builtin_always_on", "chat_off_runner_down",
+		"hub_kind_mac", "hub_kind_server", "hub_kind_unknown_value", "chat_on", "chat_actions_retry_dismiss", "builtin_always_on", "first_load_on", "chat_off_runner_down",
 		"inbox_on", "inbox_policy_off", "stuck_since", "background_ai_organization", "aoh_link_and_reason"}, names(f.Heartbeat))
 	require.ElementsMatch(t, []string{"failed_not_supported", "failed_expired", "received",
 		"failed_legacy_no_reason"}, names(f.UploadEcho))
@@ -305,6 +305,12 @@ func TestHubContractFixture_RecordingSwitch(t *testing.T) {
 				// #3277: the hub honours the phone's press_id on an Inbox press.
 				require.NotNil(t, hb.Capabilities)
 				require.Equal(t, want, hb.Capabilities.PressIDs)
+			}
+			if want, ok := c.Kit["first_load"]; ok {
+				// #3549: the hub sends the first-load hint in the heartbeat copy.
+				require.NotNil(t, hb.Capabilities)
+				require.Equal(t, want, hb.Capabilities.FirstLoad)
+				require.Equal(t, wire.FirstLoadOn, hb.Capabilities.FirstLoad)
 			}
 			if want, ok := c.Kit["inbox"]; ok {
 				// Mobile Inbox §6: "on", or "policy_off" with the reason.

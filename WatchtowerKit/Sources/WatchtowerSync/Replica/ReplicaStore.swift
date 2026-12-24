@@ -1157,9 +1157,23 @@ public final class ReplicaStore: Sendable {
         undecodableHeartbeatLogs.withLock { $0 }
     }
 
-    /// The one heartbeat field liveness needs; also the whole payload of the hub's mailbox copy (#2771).
+    /// The one heartbeat field liveness needs; also the whole payload of the hub's mailbox copy (#2771), which may
+    /// carry the first-load hint beside it (#3549).
     struct HeartbeatStamp: Decodable {
         let updatedAt: Date
+        /// nil when absent; a malformed one is nil too, so it never costs the stamp.
+        let firstLoad: FirstLoadHint?
+
+        enum CodingKeys: String, CodingKey {
+            case updatedAt
+            case firstLoad
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+            firstLoad = try? c.decodeIfPresent(FirstLoadHint.self, forKey: .firstLoad)
+        }
     }
 
     // MARK: - Alert watermark (NotificationCoordinator dedup state)

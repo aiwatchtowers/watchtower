@@ -57,6 +57,7 @@ final class HubContractFixtureTests: XCTestCase {
     func testHeartbeatCasesReadTheHubKind() throws {
         let cases = try XCTUnwrap(load()["heartbeat"])
         XCTAssertTrue(cases.contains { $0["name"] as? String == "hub_kind_server" })
+        XCTAssertTrue(cases.contains { $0["name"] as? String == "first_load_on" })
         for fixtureCase in cases {
             let name = try XCTUnwrap(fixtureCase["name"] as? String)
             let json = try XCTUnwrap(fixtureCase["json"] as? [String: Any], name)
@@ -83,6 +84,9 @@ final class HubContractFixtureTests: XCTestCase {
             // #3277: the hub honours the phone's press_id; absent from an older hub.
             XCTAssertEqual(heartbeat.capabilities?.pressIDs, kit["press_ids"] as? String, name)
             XCTAssertEqual(heartbeat.capabilities?.pressIDsOn ?? false, kit["press_ids"] as? String == "on", name)
+            // #3549: the hub sends the first-load hint; absent from an older hub.
+            XCTAssertEqual(heartbeat.capabilities?.firstLoad, kit["first_load"] as? String, name)
+            XCTAssertEqual(heartbeat.capabilities?.firstLoadOn ?? false, kit["first_load"] as? String == "on", name)
             // #1873: stuck_since reads as a date and re-encodes as the hub wrote it; absent unless a kind is stuck.
             XCTAssertEqual(heartbeat.stuckSince?.timeIntervalSince1970, kit["stuck_since"] as? Double, name)
             XCTAssertEqual(encoded["stuck_since"] as? Double, json["stuck_since"] as? Double, name)
@@ -97,7 +101,7 @@ final class HubContractFixtureTests: XCTestCase {
             // Re-encoded, the capabilities this build knows are what the hub wrote (an unknown key is dropped).
             let knownKeys = [
                 "recordings", "chat", "chat_reason", "inbox", "inbox_reason", "chat_actions", "inbox_tune",
-                "builtin_always", "press_ids"
+                "builtin_always", "press_ids", "first_load"
             ]
             let known = (json["capabilities"] as? [String: Any])?.filter { knownKeys.contains($0.key) }
             XCTAssertEqual(encoded["capabilities"] as? NSDictionary, known as NSDictionary?, name)

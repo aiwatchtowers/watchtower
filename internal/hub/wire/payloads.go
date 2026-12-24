@@ -250,7 +250,15 @@ type HeartbeatCapabilities struct {
 	// PressIDsOn while the Inbox is on; absent otherwise and from an older
 	// hub, whose phone then does not resend a press under the same id.
 	PressIDs string `json:"press_ids,omitempty"`
+	// FirstLoad says the hub sends the first-load hint in the phone's
+	// heartbeat copy (#3549): FirstLoadOn; absent from an older hub, whose
+	// phone then does not wait for a hint.
+	FirstLoad string `json:"first_load,omitempty"`
 }
+
+// FirstLoadOn is the first_load capability of a hub that sends the first-load
+// hint.
+const FirstLoadOn = "on"
 
 // PressIDsOn is the press_ids capability of a hub that dedupes Inbox presses
 // by press_id.
