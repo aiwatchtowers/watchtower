@@ -69,8 +69,9 @@ var (
 )
 
 // UseSystemReader makes FullWake read this Mac's power state from the
-// IORegistry, and OnBattery its power source. main calls it once at startup; a test binary never does, so
-// tests see the fail-open default or what setReaderForTesting installs.
+// IORegistry, and OnBattery its power source. main calls it once at startup; a
+// test binary never does, so tests see the fail-open default or what
+// setReaderForTesting installs.
 func UseSystemReader() {
 	setReader(readSystem)
 	setBatteryReader(readBattery)

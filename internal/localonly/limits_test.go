@@ -1,0 +1,156 @@
+package localonly
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/config"
+	"watchtower/internal/digest"
+	"watchtower/internal/fsutil"
+	"watchtower/internal/llmusage"
+	"watchtower/internal/ollama"
+	"watchtower/internal/providers"
+)
+
+func requireItem(t *testing.T, err error, want ItemKind) {
+	t.Helper()
+	var item *ItemError
+	require.ErrorAs(t, err, &item)
+	assert.Equal(t, want, item.Kind)
+	assert.False(t, digest.ProviderDeferred(err))
+}
+
+// Text dense in digits and ids has fewer than four bytes per token.
+func TestLocal_PromptIsCountedAtThreeBytesPerToken(t *testing.T) {
+	r := newRig(t, config.LocalOnlySlack)
+	r.state.ContextTokens = minContextTokens
+	room := (minContextTokens - replyTokens) * 3
+	g := r.wrap()
+
+	_, _, _, err := g.Generate(background("digest.channel"), "", strings.Repeat("7", room), "")
+	require.NoError(t, err, "a prompt that just fits is sent")
+	_, _, _, err = g.Generate(background("digest.channel"), "7", strings.Repeat("7", room), "")
+	requireItem(t, err, TooLong)
+	assert.True(t, NotSent(err))
+	assert.Len(t, r.local.tags(), 1)
+}
+
+// meteredGen reports input prompt tokens.
+type meteredGen struct {
+	input int64
+	err   error
+	calls int
+}
+
+func (g *meteredGen) Generate(context.Context, string, string, string) (string, *digest.Usage, string, error) {
+	g.calls++
+	usage := &digest.Usage{Tokens: llmusage.Tokens{Input: g.input, Output: 5}}
+	if g.err != nil {
+		return "", usage, "", g.err
+	}
+	return localReply, usage, "", nil
+}
+
+// A server cuts a prompt that does not fit without a word; its own count at
+// the edge of the room shows it.
+func TestLocal_PromptCountAtTheLimitIsTooLong(t *testing.T) {
+	edge := int64(minContextTokens - replyTokens)
+	for _, tc := range []struct {
+		name  string
+		input int64
+		err   error
+		long  bool
+	}{
+		{"under", edge - 1, nil, false},
+		{"at the edge, a good reply", edge, nil, true},
+		{"over, a cut reply", edge + 1, invalid(ollama.ErrCutReply), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, config.LocalOnlySlack)
+			r.state.ContextTokens = minContextTokens
+			gen := &meteredGen{input: tc.input, err: tc.err}
+			r.d.NewLocal = func(string, string) digest.Generator { return gen }
+			text, usage, _, err := r.wrap().Generate(background("digest.channel"), "", "user", "")
+			assert.Equal(t, 1, gen.calls, "asking again cannot help")
+			require.NotNil(t, usage)
+			assert.Equal(t, tc.input, usage.Input)
+			if !tc.long {
+				require.NoError(t, err)
+				return
+			}
+			requireItem(t, err, TooLong)
+			assert.Empty(t, text)
+			assert.False(t, NotSent(err))
+		})
+	}
+}
+
+// The first try fails near the end of the ten minutes and the check call uses
+// up the rest: the server answered it, so the item is to blame.
+func TestLocal_SecondTryOutOfTimeIsTheItems(t *testing.T) {
+	r := newRig(t, config.LocalOnlySlack)
+	r.d.CheckOnThisMac = func(ctx context.Context, _, _ string) (ollama.State, error) {
+		if err := ctx.Err(); err != nil {
+			return ollama.State{}, err
+		}
+		return r.state, nil
+	}
+	r.local.on = func(_ context.Context, n int, _ string) (string, error) {
+		if n == 1 {
+			time.Sleep(callLimit - 30*time.Second)
+			return "", providers.OllamaFailure(500, "runner stopped", errors.New("HTTP 500"))
+		}
+		time.Sleep(40 * time.Second)
+		return "OK", nil
+	}
+	g := r.wrap()
+	synctest.Test(t, func(t *testing.T) {
+		_, err := call(background("digest.channel"), g)
+		requireItem(t, err, TimedOut)
+		assert.Equal(t, []string{"digest.channel", "probe"}, r.local.tags())
+	})
+}
+
+func TestLocal_BatteryIsReadAgainAfterTheWaitForTheLock(t *testing.T) {
+	r := newRig(t, config.LocalOnlySlack)
+	start := time.Time{}
+	r.d.OnBattery = func() (bool, error) { return time.Since(start) > 10*time.Minute, nil }
+	g := r.wrap()
+	synctest.Test(t, func(t *testing.T) {
+		start = time.Now()
+		unlock, err := fsutil.LockFile(context.Background(), r.lockPath(lockFile))
+		require.NoError(t, err)
+		time.AfterFunc(20*time.Minute, unlock)
+		_, err = call(background("digest.channel"), g)
+		requireWaiting(t, r, err, OnBattery)
+		assert.Empty(t, r.local.tags())
+		held, err := fsutil.ProbeLockFile(r.lockPath(lockFile))
+		require.NoError(t, err)
+		assert.False(t, held)
+	})
+}
+
+func TestNotSent(t *testing.T) {
+	r := newRig(t, config.LocalOnlySlack)
+	r.d.OnBattery = func() (bool, error) { return true, nil }
+	_, err := call(background("digest.channel"), r.wrap())
+	assert.True(t, NotSent(err))
+
+	r = newRig(t, config.LocalOnlySlack)
+	r.local.on = func(context.Context, int, string) (string, error) {
+		return "", providers.OllamaFailure(503, "", errors.New("HTTP 503"))
+	}
+	_, err = call(background("digest.channel"), r.wrap())
+	requireWaiting(t, r, err, ServerDown)
+	assert.False(t, NotSent(err), "the model had the prompt")
+
+	assert.False(t, NotSent(errors.New("a cloud failure")))
+	assert.False(t, NotSent(nil))
+}

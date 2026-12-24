@@ -12,7 +12,6 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
-	"watchtower/internal/llmusage"
 	"watchtower/internal/ollama"
 	"watchtower/internal/providers"
 )
@@ -49,12 +48,8 @@ func (g guard) generateLocal(ctx context.Context, ai config.AIConfig, system, us
 	if err := g.d.Allowed(); err != nil {
 		return "", nil, g.waiting(ctx, Policy, err)
 	}
-	if !ai.LocalOnly.OnBattery {
-		// An unknown power source counts as mains: a Mac without a battery has
-		// none to report.
-		if on, err := g.d.OnBattery(); err == nil && on {
-			return "", nil, g.waiting(ctx, OnBattery, nil)
-		}
+	if err := g.powered(ctx, ai.LocalOnly); err != nil {
+		return "", nil, err
 	}
 
 	run, stop := untilCancelled(ctx)
@@ -63,8 +58,7 @@ func (g guard) generateLocal(ctx context.Context, ai config.AIConfig, system, us
 		guard: g, run: run, url: ai.OllamaURL, model: ai.LocalOnly.Model, reply: reply,
 		gen: g.d.NewLocal(ai.OllamaURL, ai.LocalOnly.Model), system: system, user: user,
 	}
-	contextTokens, err := c.load()
-	if err != nil {
+	if err := c.load(); err != nil {
 		return "", nil, err
 	}
 	unlock, err := g.lock(run)
@@ -72,11 +66,32 @@ func (g guard) generateLocal(ctx context.Context, ai config.AIConfig, system, us
 		return "", nil, err
 	}
 	defer unlock()
-	if llmusage.EstimateTokens(system+user)+replyTokens > int64(contextTokens) {
+	// The wait has no limit: the Mac may have been unplugged since.
+	if err := g.powered(run, ai.LocalOnly); err != nil {
+		return "", nil, err
+	}
+	if promptTokens(system, user) > c.promptLimit {
 		return "", nil, &ItemError{Kind: TooLong}
 	}
 	return c.generate()
 }
+
+// powered is a Waiting while the Mac runs on battery and the owner has not
+// allowed that. An unknown power source counts as mains: a Mac without a
+// battery has none to report.
+func (g guard) powered(ctx context.Context, setting config.LocalOnlyConfig) error {
+	if setting.OnBattery {
+		return nil
+	}
+	if on, err := g.d.OnBattery(); err == nil && on {
+		return g.waiting(ctx, OnBattery, nil)
+	}
+	return nil
+}
+
+// promptTokens is a high estimate, three bytes per token: a prompt full of
+// digits, ids and links has fewer than the four of llmusage.EstimateTokens.
+func promptTokens(system, user string) int64 { return int64(len(system)+len(user)+2) / 3 }
 
 // replyShape is what the local model must answer with.
 type replyShape struct {
@@ -148,21 +163,24 @@ type localCall struct {
 	gen          digest.Generator
 	reply        replyShape
 	system, user string
+	promptLimit  int64 // the tokens a prompt may have, set by load
+	sent         bool  // the model was given the prompt
 }
 
 // load checks that the server and the model are on this Mac, loads the model
-// and returns the context it runs with.
-func (c *localCall) load() (contextTokens int, err error) {
+// and sets the room its context has for the prompt.
+func (c *localCall) load() error {
 	ctx, cancel := context.WithTimeout(c.run, loadLimit)
 	defer cancel()
 	st, err := c.d.CheckLocal(ctx, c.url, c.model)
 	if err := c.ready(st, err); err != nil {
-		return 0, err
+		return err
 	}
 	if st.ContextTokens < minContextTokens {
-		return 0, c.waiting(c.run, ContextTooSmall, fmt.Errorf("the server reports %d tokens", st.ContextTokens))
+		return c.waiting(c.run, ContextTooSmall, fmt.Errorf("the server reports %d tokens", st.ContextTokens))
 	}
-	return st.ContextTokens, nil
+	c.promptLimit = int64(st.ContextTokens - replyTokens)
+	return nil
 }
 
 // ready is nil only when a check confirmed that the model runs on this Mac.
@@ -192,6 +210,9 @@ func (c *localCall) generate() (string, *digest.Usage, error) {
 		text, second, err = c.try(ctx)
 		usage = sum(usage, second)
 	}
+	if c.sent {
+		markSent(err)
+	}
 	return text, usage, err
 }
 
@@ -199,12 +220,23 @@ func (c *localCall) generate() (string, *digest.Usage, error) {
 // any time, so where the model runs is checked right before.
 func (c *localCall) try(ctx context.Context) (string, *digest.Usage, error) {
 	st, err := c.d.CheckOnThisMac(ctx, c.url, c.model)
+	if ctx.Err() != nil && c.run.Err() == nil {
+		// The first try and the check after it used up the time. The server
+		// answered that check, so it is not to blame.
+		return "", nil, &ItemError{Kind: TimedOut, Cause: ctx.Err()}
+	}
 	if err := c.ready(st, err); err != nil {
 		return "", nil, err
 	}
 	// The options, even empty, also keep the request on this Mac: no proxy, no
 	// redirect, only a loopback peer; and they report a cut reply.
+	c.sent = true
 	text, usage, _, err := c.gen.Generate(ollama.WithCallOptions(ctx, c.reply.options), c.system, c.user, "")
+	if usage != nil && usage.AllInput() >= c.promptLimit && (err == nil || badReply(err)) {
+		// The estimate was too low. A server cuts such a prompt without a
+		// word, so the reply may be about a part of it.
+		return "", usage, &ItemError{Kind: TooLong, Cause: err}
+	}
 	if err != nil {
 		return "", usage, c.explain(ctx, err)
 	}

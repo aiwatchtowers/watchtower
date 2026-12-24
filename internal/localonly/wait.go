@@ -49,6 +49,7 @@ func (r Reason) Text() string { return reasonTexts[r] }
 type Waiting struct {
 	Reason Reason
 	Cause  error // what was found out, for the log; may be nil
+	Sent   bool  // the local model was given the prompt before this came up
 }
 
 func (w *Waiting) Error() string { return w.Reason.Text() }
@@ -85,9 +86,32 @@ var itemTexts = map[ItemKind]string{
 type ItemError struct {
 	Kind  ItemKind
 	Cause error
+	Sent  bool // the local model was given the prompt
 }
 
 func (e *ItemError) Error() string { return itemTexts[e.Kind] }
+
+// NotSent reports whether err says that no model was given the prompt, so the
+// call used no tokens.
+func NotSent(err error) bool {
+	var wait *Waiting
+	if errors.As(err, &wait) {
+		return !wait.Sent
+	}
+	var item *ItemError
+	return errors.As(err, &item) && !item.Sent
+}
+
+// markSent notes on a Waiting or an ItemError that the model had the prompt.
+func markSent(err error) {
+	var wait *Waiting
+	var item *ItemError
+	if errors.As(err, &wait) {
+		wait.Sent = true
+	} else if errors.As(err, &item) {
+		item.Sent = true
+	}
+}
 
 // IsItemError reports whether err holds a failure of the local model at one
 // item. A cloud call never returns one.

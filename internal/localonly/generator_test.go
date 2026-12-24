@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -206,21 +205,6 @@ func TestLocal_ItemErrors(t *testing.T) {
 		})
 	}
 	assert.False(t, IsItemError(errors.New("a cloud failure")))
-}
-
-func TestLocal_PromptThatDoesNotFitIsNotSent(t *testing.T) {
-	r := newRig(t, config.LocalOnlySlack)
-	r.state.ContextTokens = minContextTokens
-	room := (minContextTokens - replyTokens) * 4
-	g := r.wrap()
-
-	_, _, _, err := g.Generate(background("digest.channel"), "", strings.Repeat("a", room), "")
-	require.NoError(t, err, "a prompt that just fits is sent")
-	_, _, _, err = g.Generate(background("digest.channel"), "abcd", strings.Repeat("a", room), "")
-	var item *ItemError
-	require.ErrorAs(t, err, &item)
-	assert.Equal(t, TooLong, item.Kind)
-	assert.Len(t, r.local.tags(), 1)
 }
 
 func TestLocal_ServerTroubleWaits(t *testing.T) {
