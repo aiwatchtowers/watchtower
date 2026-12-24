@@ -29,8 +29,8 @@ type localOnlyFile struct {
 	// unclear: the file is damaged and does not say whether the switch is on.
 	// Only a call that says it may change such settings.
 	unclear bool
-	// lost: the file does not say it, yet work waits for the local model. The
-	// switch was on, and a daemon that saw it on still holds everything.
+	// lost: the file does not say it, yet the marker beside it says that the
+	// switch was on. Every process holds everything.
 	lost bool
 }
 
@@ -54,7 +54,7 @@ func readLocalOnlyFile(path string) (localOnlyFile, error) {
 			}
 		}
 	}
-	if !said && localWorkWaits(f.cfg) {
+	if !said && config.LocalOnlyMarked(path) {
 		f.lost, f.unclear = true, true
 		if len(f.kept.Sources) == 0 {
 			f.kept.Sources = everythingHeld().Sources
@@ -85,8 +85,9 @@ func (f localOnlyFile) heldBefore(enabled *bool) config.LocalOnlyConfig {
 // the owner can do on the settings screen. Turning the switch off is never the
 // first advice: it lets the waiting work go to the cloud. allowed: the
 // organization allows local AI; otherwise off is all that can be changed.
-func (f localOnlyFile) unreadText(allowed bool) string {
-	hint := "Change any setting here to repair them." // each goes with --enabled=true
+// noModels: why there is no model to choose, "" when there is one.
+func (f localOnlyFile) unreadText(allowed bool, noModels string) string {
+	hint := "Change any setting below the switch to repair them." // each goes with --enabled=true
 	switch {
 	case f.cfg == nil:
 		hint = "Open config.yaml and correct it."
@@ -94,8 +95,11 @@ func (f localOnlyFile) unreadText(allowed bool) string {
 		hint = localonly.Policy.Text() + "."
 	case f.kept.Model == "":
 		hint = "Choose a model to repair them, or turn the switch off."
+		if noModels != "" {
+			hint += " " + noModels + "."
+		}
 	}
-	return localonly.SettingsUnread.Text() + ". " + hint
+	return localonly.SettingsUnread.Text() + ". " + hint + " All sources stay on this Mac."
 }
 
 // refusal is the answer to a call that does not say on or off.
@@ -134,15 +138,4 @@ func openLocalWork(cfg *config.Config) (*db.DB, error) {
 		return nil, fmt.Errorf("opening database: %w", err)
 	}
 	return database, nil
-}
-
-// localWorkWaits reports whether work is known to wait for the local model.
-func localWorkWaits(cfg *config.Config) bool {
-	database, err := openLocalWork(cfg)
-	if err != nil || database == nil {
-		return false
-	}
-	defer database.Close()
-	_, waits, err := database.LocalWaitingSince()
-	return err == nil && waits
 }

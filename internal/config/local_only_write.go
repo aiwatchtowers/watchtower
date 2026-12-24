@@ -23,10 +23,12 @@ var localOnlySourceIDs = []string{LocalOnlySlack, LocalOnlyEmail, LocalOnlyMeeti
 // file's.
 var ErrConfigChanged = errors.New("config.yaml changed in the meantime; nothing was written, try again")
 
-// ReplaceIfUnchanged writes next over the config file at path while it still
+// SaveLocalOnly writes next, the file with new On This Mac Only settings
+// (RewriteLocalOnly), over the config file at path while it still
 // holds read (a missing file holds nothing). last runs under the write lock
-// just before the write and can still refuse it.
-func ReplaceIfUnchanged(path string, read, next []byte, last func() error) error {
+// just before the write and can still refuse it. The marker goes along
+// (withLocalOnlyMarker).
+func SaveLocalOnly(path string, read, next []byte, last func() error) error {
 	return WithWriteLock(path, func(lk *WriteLock) error {
 		now, err := os.ReadFile(path)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -38,7 +40,7 @@ func ReplaceIfUnchanged(path string, read, next []byte, last func() error) error
 		if err := last(); err != nil {
 			return err
 		}
-		return writeFeatureMigrationConfigBytes(lk, next, path)
+		return withLocalOnlyMarker(path, next, func() error { return writeFeatureMigrationConfigBytes(lk, next, path) })
 	})
 }
 
@@ -291,7 +293,11 @@ func SalvageLocalOnly(data []byte) (c LocalOnlyConfig, said, clean bool) {
 	return c, said, said || sections == 0
 }
 
+// ticks: a list, or one text with commas, as the loader reads it too.
 func ticks(v any, source string) bool {
+	if text, ok := v.(string); ok {
+		return slices.Contains(strings.Split(text, ","), source)
+	}
 	list, ok := v.([]any)
 	return ok && slices.Contains(list, any(source))
 }

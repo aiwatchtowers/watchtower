@@ -213,7 +213,7 @@ func TestAILocalStatus_UnreadableSettingsSayWhatToDo(t *testing.T) {
 	localOllama(t, "OK")
 	st := aiLocalStatus(t)
 	assert.Equal(t, "settings_unread", st.State)
-	assert.Equal(t, "Watchtower's settings can't be read. Change any setting here to repair them. All sources stay on this Mac.", st.Text)
+	assert.Equal(t, "Watchtower's settings can't be read. Change any setting below the switch to repair them. All sources stay on this Mac.", st.Text)
 	assert.True(t, st.Enabled, "everything is held back")
 	assert.Equal(t, []string{"slack"}, st.Sources)
 

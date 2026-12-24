@@ -128,25 +128,34 @@ func TestAILocalStatus_AdviceForDamagedSettings(t *testing.T) {
 		want   string
 	}{
 		"a model named": {"  local_only:\n    enabled: true\n    model: qwen\n    sources: [jira]\n", nil,
-			unread + "Change any setting here to repair them." + held},
+			unread + "Change any setting below the switch to repair them." + held},
 		"no model": {"  local_only:\n    enabled: true\n    sources: [slack]\n", nil,
 			unread + "Choose a model to repair them, or turn the switch off." + held},
 		"forbidden, so no control repairs them": {"  local_only:\n    enabled: true\n    model: qwen\n    sources: [jira]\n", forbid,
 			unread + "Local AI is turned off by your organization." + held},
-		// A process that starts now reads these as off, so nothing is promised.
 		"lost, a model named": {"  local_only:\n    model: qwen\n    sources: [slack]\n", nil,
-			unread + "Change any setting here to repair them."},
+			unread + "Change any setting below the switch to repair them." + held},
 		"lost, no model": {"", nil,
-			unread + "Choose a model to repair them, or turn the switch off."},
+			unread + "Choose a model to repair them, or turn the switch off." + held},
 	} {
 		t.Run(name, func(t *testing.T) {
-			d, _ := aiLocalFixture(t, tc.ai)
+			aiLocalFixture(t, tc.ai)
 			localOllama(t, "OK")
 			policytest.Set(t, tc.policy)
-			require.NoError(t, d.MarkLocalWaiting("digest.channel", "", time.Now()))
+			markOn(t)
 			st := aiLocalStatus(t)
 			assert.Equal(t, "settings_unread", st.State)
 			assert.Equal(t, tc.want, st.Text)
 		})
 	}
+}
+
+func TestAILocalStatus_DamagedWithoutAModelNamesTheReason(t *testing.T) {
+	const choose = "Watchtower's settings can't be read. Choose a model to repair them, or turn the switch off. "
+	aiLocalFixture(t, "  local_only:\n    enabled: true\n    sources: [slack]\n")
+	t.Setenv("WATCHTOWER_AI_OLLAMA_URL", "http://127.0.0.1:1")
+	assert.Equal(t, choose+"Local server isn't running. All sources stay on this Mac.", aiLocalStatus(t).Text)
+	hangingServer(t)
+	aiLocalLookLimit = 50 * time.Millisecond
+	assert.Equal(t, choose+"Local server is slow to answer. All sources stay on this Mac.", aiLocalStatus(t).Text)
 }

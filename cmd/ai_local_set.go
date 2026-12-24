@@ -202,7 +202,7 @@ func setLocalOnly(ctx context.Context, ch localOnlyChange, confirmed int) (aiLoc
 	count, done := workLetGo(cfg, held, after)
 	defer done()
 	result := aiLocalSetJSON{}
-	err = config.ReplaceIfUnchanged(path, file.raw, next, func() error {
+	err = config.SaveLocalOnly(path, file.raw, next, func() error {
 		if result.Waiting = count(); result.Waiting > confirmed {
 			return errWaitingWork
 		}

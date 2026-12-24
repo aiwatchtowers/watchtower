@@ -1,0 +1,211 @@
+package cmd
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/config"
+)
+
+const markerSuffix = ".local-only"
+
+// markerCases is the table the Desktop's LocalOnlyMarkerTests reads too.
+func markerCases(t *testing.T) []markerCase {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "internal", "config", "testdata", "local_only_marker.json"))
+	require.NoError(t, err)
+	var fixture struct {
+		Config, Marker string
+		Cases          []markerCase
+	}
+	require.NoError(t, json.Unmarshal(raw, &fixture))
+	require.Equal(t, fixture.Config+markerSuffix, fixture.Marker)
+	require.NotEmpty(t, fixture.Cases)
+	return fixture.Cases
+}
+
+type markerCase struct {
+	Name             string
+	Config           *string
+	Marked, Unmarked []string
+	On               bool
+}
+
+// newConfigFile points this process at a config file it has never read; nil =
+// there is none.
+func newConfigFile(t *testing.T, body *string) {
+	t.Helper()
+	old := flagConfig
+	t.Cleanup(func() { flagConfig = old })
+	flagConfig = filepath.Join(t.TempDir(), "config.yaml")
+	if body != nil {
+		require.NoError(t, os.WriteFile(flagConfig, []byte(*body), 0o600))
+	}
+}
+
+func markOn(t *testing.T) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(flagConfig+markerSuffix, nil, 0o600))
+}
+
+// forgetLocalOnly makes the next command run as a new process would, which has
+// read no config file yet.
+func forgetLocalOnly() {
+	localOnlySeenOn.Delete(flagConfig)
+	localOnlySeenTicked.Delete(flagConfig)
+}
+
+func TestLocalOnlyMarker_WhatANewProcessKeepsHere(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, tc := range markerCases(t) {
+		t.Run(tc.Name, func(t *testing.T) {
+			newConfigFile(t, tc.Config)
+			assert.ElementsMatch(t, tc.Unmarked, keptRawSources(), "no marker: as before")
+			if tc.On {
+				assert.FileExists(t, flagConfig+markerSuffix)
+			} else {
+				assert.NoFileExists(t, flagConfig+markerSuffix)
+			}
+
+			newConfigFile(t, tc.Config)
+			markOn(t)
+			assert.ElementsMatch(t, tc.Marked, keptRawSources(), "marker")
+			assert.ElementsMatch(t, tc.Marked, tickedSources(currentLocalOnly()))
+			assert.FileExists(t, flagConfig+markerSuffix, "no reader removes it")
+		})
+	}
+}
+
+func TestLocalOnlyMarker_SurvivesARestart(t *testing.T) {
+	cfg, write := localOnlyConfig(t, slackTicked)
+	emptyOllama(t)
+	requireHeld(t, routedGenerator(cfg, &reloadGenerator{provider: "cloud"}, nil, 0))
+
+	write("")
+	forgetLocalOnly()
+	cfg, err := config.Load(flagConfig)
+	require.NoError(t, err)
+	gen := routedGenerator(cfg, &reloadGenerator{provider: "cloud"}, nil, 0)
+	requireHeld(t, gen)
+	write(switchOff) // the owner's word, by hand
+	requireCloud(t, gen)
+	write("")
+	requireHeld(t, gen)
+}
+
+// The commands that judge the config they loaded themselves take the marker
+// into account too.
+func TestLocalOnlyMarker_CommandsThatLoadTheConfigOnce(t *testing.T) {
+	lost := "active_workspace: acme\n"
+	newConfigFile(t, &lost)
+	markOn(t)
+	const kept = "are kept on this Mac"
+	require.ErrorContains(t, runAsk(askCmd, []string{"what is new"}), kept)
+	require.ErrorContains(t, runREPL(rootCmd, nil), kept)
+}
+
+// Reading "on" does not fail over the marker, and says so once.
+func TestLocalOnlyMarker_AFailedWriteIsLoggedOnce(t *testing.T) {
+	localOnlyConfig(t, slackTicked)
+	require.NoError(t, os.Mkdir(flagConfig+".lock", 0o700)) // it cannot be opened as a file
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	for range 3 {
+		ai, err := localOnlySettings()
+		require.NoError(t, err)
+		assert.True(t, ai.LocalOnly.Covers("slack"))
+	}
+	assert.Equal(t, 1, strings.Count(out.String(), "marker"), out.String())
+	assert.NoFileExists(t, flagConfig+markerSuffix)
+}
+
+func TestLocalOnlyMarker_NothingAppearsWhileNothingWasOn(t *testing.T) {
+	aiLocalFixture(t, "")
+	localOllama(t, "OK")
+	aiLocalStatus(t)
+	require.True(t, aiLocalSet(t, "--model", "qwen").Saved)
+	require.True(t, aiLocalSet(t, "--enabled=false").Saved)
+	assert.NoFileExists(t, flagConfig+markerSuffix)
+}
+
+func TestAILocalSet_OnlyAWrittenOffRemovesTheMarker(t *testing.T) {
+	d, _ := aiLocalFixture(t, "")
+	localOllama(t, "OK")
+	require.True(t, aiLocalSet(t, "--enabled=true", "--model", "qwen", "--add-source", "slack").Saved)
+	assert.FileExists(t, flagConfig+markerSuffix)
+	require.True(t, aiLocalSet(t, "--on-battery=true").Saved)
+	assert.FileExists(t, flagConfig+markerSuffix)
+
+	require.NoError(t, d.MarkLocalWaiting("digest.channel", "", time.Now()))
+	require.True(t, aiLocalSet(t, "--enabled=false").NeedsConfirmation)
+	assert.FileExists(t, flagConfig+markerSuffix, "nothing was turned off yet")
+	require.True(t, aiLocalSet(t, "--enabled=false", "--confirm-waiting", "1").Saved)
+	assert.NoFileExists(t, flagConfig+markerSuffix)
+}
+
+// "enabled: false" by hand is off; the marker goes with the next write.
+func TestAILocalSet_OffByHandLosesTheMarkerAtTheNextWrite(t *testing.T) {
+	aiLocalFixture(t, section(false, "slack"))
+	localOllama(t, "OK")
+	markOn(t)
+	assert.Equal(t, "off", aiLocalStatus(t).State)
+	assert.FileExists(t, flagConfig+markerSuffix)
+	require.True(t, aiLocalSet(t, "--add-source", "email").Saved)
+	assert.NoFileExists(t, flagConfig+markerSuffix)
+}
+
+func TestAILocalSet_OnIsRefusedWithoutTheMarker(t *testing.T) {
+	aiLocalFixture(t, section(false, "slack"))
+	localOllama(t, "OK")
+	before := fileText(t)
+	dir := filepath.Dir(flagConfig)
+	require.NoError(t, os.WriteFile(flagConfig+".lock", nil, 0o600))
+	require.NoError(t, os.Chmod(dir, 0o500)) // a folder nothing can be written to
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	_, err := runAILocal(t, "set", "--enabled=true")
+	require.ErrorContains(t, err, "marker")
+	assert.Equal(t, before, fileText(t))
+}
+
+func TestAILocal_AMissingFileIsRepairedFromTheScreen(t *testing.T) {
+	aiLocalFixture(t, "")
+	localOllama(t, "OK")
+	markOn(t)
+	require.NoError(t, os.Remove(flagConfig))
+	st := aiLocalStatus(t)
+	assert.Equal(t, "settings_unread", st.State)
+	assert.True(t, st.Enabled)
+	assert.Equal(t, []string{"slack", "email", "meetings"}, st.Sources)
+	require.True(t, aiLocalSet(t, "--enabled=true", "--model", "qwen").Saved)
+	assert.Equal(t, "ready", aiLocalStatus(t).State)
+}
+
+func TestLocalOnlyMarker_SlackLiveProbe(t *testing.T) {
+	setupSlackLiveCLI(t, "ok")
+	markOn(t)
+	stdout, _, err := runRootCmd(t, []*cobra.Command{slackLiveProbeCmd}, "slack", "live", "probe", "--provider", "claude", "--json")
+	require.NoError(t, err)
+	assert.Contains(t, stdout, `"error_class":"local_only"`)
+}
+
+func TestLocalOnlyMarker_AIQuery(t *testing.T) {
+	e := newComposeEnv(t, false)
+	conv := e.newChat(t, "idea", "1")
+	seedLocalTurn(t, e.d, conv)
+	require.NoError(t, os.WriteFile(e.cfg+markerSuffix, nil, 0o600))
+	evs := runQuery(t, query(t, "next question", ptr("next question"), "SYSTEM"), "ai", "query", "--config", e.cfg, "--db-path", e.dbPath,
+		"--events", "v2", "--prompt-stdin", "--persist", "--conversation", fmt.Sprint(conv), "--turn", "t1")
+	assert.Contains(t, eventsText(evs), localTurnsLine)
+}
