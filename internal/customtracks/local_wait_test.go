@@ -9,6 +9,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/localonly"
+	"watchtower/internal/providerrouting"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -30,29 +31,44 @@ func waiting(t *testing.T, d *db.DB) bool {
 	return len(rows) == 1
 }
 
-// A scan that waits for the local model stops the run: the other tracks would
-// wait too. No track loses an attempt and no watermark moves.
-func TestRun_LocalWaitStopsAndRecordsNoFailure(t *testing.T) {
-	d, ids := newWaitFixture(t)
-	gen := &mockGenerator{err: &localonly.Waiting{Reason: localonly.ServerDown}}
-	p := New(d, gen, "", nil)
-	ctx := aiconsent.WithAdmitted(context.Background(), "phase:custom_tracks")
+// A scan that waits, for the local model or for a provider's quota, stops the
+// run: the other tracks would wait too. No track loses an attempt and no
+// watermark moves; the next run scans them all. Only the local model's wait is
+// noted as such.
+func TestRun_WaitStopsAndRecordsNoFailure(t *testing.T) {
+	for name, tc := range map[string]struct {
+		wait error
+		row  bool
+	}{
+		"local model":    {&localonly.Waiting{Reason: localonly.ServerDown}, true},
+		"provider quota": {&providerrouting.Deferred{Provider: "claude"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, ids := newWaitFixture(t)
+			gen := &mockGenerator{err: tc.wait}
+			p := New(d, gen, "", nil)
+			ctx := aiconsent.WithAdmitted(context.Background(), "phase:custom_tracks")
 
-	for range maxDailyScanAttempts + 1 {
-		_, err := p.Run(ctx)
-		require.True(t, digest.ProviderDeferred(err), "err = %v", err)
-	}
-	assert.Equal(t, maxDailyScanAttempts+1, gen.calls, "one call a run")
-	for _, id := range ids {
-		assert.Zero(t, scanAttempts(t, d, id))
-		assert.Empty(t, watermark(t, d, id))
-	}
-	assert.True(t, waiting(t, d))
+			for range maxDailyScanAttempts + 1 {
+				_, err := p.Run(ctx)
+				require.True(t, digest.ProviderDeferred(err), "err = %v", err)
+			}
+			assert.Equal(t, maxDailyScanAttempts+1, gen.calls, "one call a run")
+			for _, id := range ids {
+				assert.Zero(t, scanAttempts(t, d, id))
+				assert.Empty(t, watermark(t, d, id))
+			}
+			assert.Equal(t, tc.row, waiting(t, d))
 
-	gen.err, gen.out = nil, `{"events":[]}`
-	_, err := p.Run(ctx)
-	require.NoError(t, err)
-	assert.False(t, waiting(t, d))
+			gen.err, gen.out = nil, `{"events":[]}`
+			_, err := p.Run(ctx)
+			require.NoError(t, err)
+			for _, id := range ids {
+				assert.NotEmpty(t, watermark(t, d, id))
+			}
+			assert.False(t, waiting(t, d))
+		})
+	}
 }
 
 func TestRun_OrdinaryErrorsAreFailures(t *testing.T) {

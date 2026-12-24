@@ -21,6 +21,7 @@ import (
 	"watchtower/internal/digest"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/localonly"
+	"watchtower/internal/providerrouting"
 )
 
 // scanGenerator is the custom-track scan's model: it records each prompt and
@@ -693,11 +694,21 @@ func TestRunWatchSlot_PausedSkipsWithoutGate(t *testing.T) {
 	}
 }
 
-// A scan that waits for the local model fails its run but keeps the track's
-// budget, so the next slot scans the same activity again.
-func TestWatchSlot_LocalWaitKeepsTheBudget(t *testing.T) {
+// A scan that waits, for the local model or for a provider's quota, fails its
+// run but keeps the track's budget, so the next slot scans the same activity
+// again.
+func TestWatchSlot_WaitKeepsTheBudget(t *testing.T) {
+	for _, wait := range []error{
+		&localonly.Waiting{Reason: localonly.ServerDown},
+		&providerrouting.Deferred{Provider: "claude"},
+	} {
+		t.Run(wait.Error(), func(t *testing.T) { testWatchSlotWaits(t, wait) })
+	}
+}
+
+func testWatchSlotWaits(t *testing.T, wait error) {
 	f := newWatchFixture(t)
-	f.gen.failOn, f.gen.failWith = "watch the refund", &localonly.Waiting{Reason: localonly.ServerDown}
+	f.gen.failOn, f.gen.failWith = "watch the refund", wait
 	a := f.addWatch(t, "waits", "watch the refund", true, true)
 	f.seedActivity(t, "the refund was approved")
 
@@ -710,7 +721,7 @@ func TestWatchSlot_LocalWaitKeepsTheBudget(t *testing.T) {
 		t.Errorf("failures = %v; want none", got)
 	}
 	runs := f.runsOf(t, a.ID)
-	if len(runs) != 4 || !strings.Contains(runs[0].Error, "Local server isn't running") {
+	if len(runs) != 4 || !strings.Contains(runs[0].Error, wait.Error()) {
 		t.Errorf("runs = %+v; want four with the reason", runs)
 	}
 	f.gen.failOn = ""

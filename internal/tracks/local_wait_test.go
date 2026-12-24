@@ -9,6 +9,7 @@ import (
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/digest"
 	"watchtower/internal/localonly"
+	"watchtower/internal/providerrouting"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -30,10 +31,12 @@ func (g *scriptedGenerator) Generate(_ context.Context, sys, user, _ string) (st
 	return answerForFirstChannel(g.response, sys+user), nil, "", nil
 }
 
-// A run whose batch waits for the local model stops there: the waiting batch
-// owes no retry, and the error keeps the run from being stamped.
-func TestRunForWindow_LocalWaitStopsTheRunAndChargesNothing(t *testing.T) {
+// A run whose batch waits, for the local model or for a provider's quota, stops
+// there: the waiting batch owes no retry, and the error keeps the run from
+// being stamped. Only the local model's wait is noted as such.
+func TestRunForWindow_WaitStopsTheRunAndChargesNothing(t *testing.T) {
 	wait := &localonly.Waiting{Reason: localonly.ServerDown}
+	quota := &providerrouting.Deferred{Provider: "claude"}
 	for name, tc := range map[string]struct {
 		errs     []error
 		calls    int
@@ -43,6 +46,8 @@ func TestRunForWindow_LocalWaitStopsTheRunAndChargesNothing(t *testing.T) {
 	}{
 		"the first batch waits":             {errs: []error{wait}, calls: 1, deferred: true, waiting: true},
 		"a batch worked, the next waits":    {errs: []error{nil, wait}, calls: 2, deferred: true, waiting: true},
+		"the first batch has no quota":      {errs: []error{quota}, calls: 1, deferred: true},
+		"a batch worked, the next has none": {errs: []error{nil, quota}, calls: 2, deferred: true},
 		"an ordinary error goes on":         {errs: []error{errBatchGenerator}, calls: 2, owed: true},
 		"a failure at the item is a charge": {errs: []error{&localonly.ItemError{Kind: localonly.BadReply}}, calls: 2, owed: true},
 	} {

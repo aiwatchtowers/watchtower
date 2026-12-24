@@ -17,6 +17,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/localonly"
+	"watchtower/internal/providerrouting"
 )
 
 // splitGenerator answers people.batch and people.reduce apart, as the cloud
@@ -116,14 +117,26 @@ func TestPeople_NoCardAndLocalWaitIsTheBatchError(t *testing.T) {
 }
 
 func TestPeople_DeferredBatchStillStopsTheRun(t *testing.T) {
-	database := testDB(t)
-	from, to := seedFullDataUsers(t, database)
-	gen := &splitGenerator{batchErr: &localonly.Waiting{Reason: localonly.SettingsUnread}}
-	p := New(database, testConfig(), gen, testLogger())
-	_, err := p.RunForWindow(context.Background(), from, to)
-	require.True(t, digest.ProviderDeferred(err), "err = %v", err)
-	assert.Equal(t, OutcomeDeferred, p.LastOutcome())
-	assert.Zero(t, gen.reduces)
+	for name, wait := range map[string]error{
+		"settings unread": &localonly.Waiting{Reason: localonly.SettingsUnread},
+		"provider quota":  &providerrouting.Deferred{Provider: "claude"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			database := testDB(t)
+			from, to := seedFullDataUsers(t, database)
+			gen := &splitGenerator{batchErr: wait}
+			p := New(database, testConfig(), gen, testLogger())
+			_, err := p.RunForWindow(context.Background(), from, to)
+			require.True(t, digest.ProviderDeferred(err), "err = %v", err)
+			assert.Equal(t, OutcomeDeferred, p.LastOutcome())
+			assert.Zero(t, gen.reduces)
+
+			gen.batchErr, gen.batchReply = nil, batchCardJSON("1:U1", "1:U2", "1:U3")
+			_, err = p.RunForWindow(context.Background(), from, to)
+			require.NoError(t, err)
+			assert.True(t, hasCard(t, database, "1:U1"))
+		})
+	}
 }
 
 // An ordinary failure of the fallback counts as it did.

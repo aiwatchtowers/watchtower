@@ -10,6 +10,7 @@ import (
 
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/db"
+	"watchtower/internal/providerrouting"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,6 +28,7 @@ func TestNoteCall(t *testing.T) {
 	const tag = "tracks.extract_batch"
 	wait := fmt.Errorf("batch AI generation failed: %w", &Waiting{Reason: ServerDown})
 	item := fmt.Errorf("batch AI generation failed: %w", &ItemError{Kind: BadReply})
+	quota := fmt.Errorf("batch AI generation failed: %w", &providerrouting.Deferred{Provider: "claude"})
 	background := aiconsent.WithAdmitted(context.Background(), "phase:test")
 	owner := aiconsent.WithOwnerStarted(context.Background())
 	ended, cancel := context.WithCancel(background)
@@ -50,6 +52,8 @@ func TestNoteCall(t *testing.T) {
 		"an ordinary error leaves it":                 {background, true, errors.New("boom"), true},
 		"an ordinary error writes none":               {background, false, errors.New("boom"), false},
 		"an owner's wait leaves the background one's": {owner, true, wait, true},
+		"a provider without quota writes none":        {background, false, quota, false},
+		"a provider without quota leaves it":          {background, true, quota, true},
 		"a success with nothing waiting":              {background, false, nil, false},
 	} {
 		t.Run(name, func(t *testing.T) {
