@@ -26,6 +26,10 @@ var (
 	errUnsafeFile    = errors.New("is a symlink, not a regular file, too large or not text")
 	errSkillNotFound = errors.New("skill not found")
 	errBadSkillName  = errors.New("not a skill name")
+	// errFolderUnknown stands for a missing file in a folder that is a guess
+	// (harnessFile.userFile): it is neither read as empty nor created.
+	errFolderUnknown = errors.New("no AGENTS.md in the agent's default folder, and your login shell, which may name " +
+		"another folder, did not answer; check that it starts, then try again")
 	// errPackSkill refuses a user-skill edit of an installed Watchtower pack
 	// copy: the pack overlay is the way to change a pack skill.
 	errPackSkill = errors.New("is a Watchtower pack skill; change it through the pack overlay")

@@ -47,11 +47,9 @@ type skillKind struct {
 }
 
 // skillKinds has a row for every agentkind (TestSkillKinds_EveryAgent): the
-// two the coach has rules for and every harness file agent. Read it through
-// skillKindOf: a module may register after this package's variables are set.
-var skillKinds = allSkillKinds()
-
-func allSkillKinds() map[agentkind.Kind]skillKind {
+// two the coach has rules for and every harness file agent. A function, not a
+// variable: a module may register after this package's variables are set.
+func skillKinds() map[agentkind.Kind]skillKind {
 	out := map[agentkind.Kind]skillKind{
 		agentkind.Claude: {agentkind.Claude, coach.DestClaudeSkillUser, coach.DestRepoClaudeSkill, ".claude"},
 		agentkind.Codex:  {agentkind.Codex, coach.DestCodexSkillUser, coach.DestRepoCodexSkill, ".agents"},
@@ -66,14 +64,6 @@ func allSkillKinds() map[agentkind.Kind]skillKind {
 // folderSkills is a harness file agent's skill kind.
 func folderSkills(f coach.HarnessFolder) skillKind {
 	return skillKind{agentkind.Kind(f.Agent), f.SkillUser, f.SkillRepo, f.Repo}
-}
-
-func skillKindOf(agent agentkind.Kind) (skillKind, bool) {
-	k, ok := skillKinds[agent]
-	if !ok {
-		k, ok = allSkillKinds()[agent]
-	}
-	return k, ok
 }
 
 // unreadableSkills is the note of a skills folder that exists but could not
@@ -168,7 +158,8 @@ func listSkills(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]skillRow, 
 	if err != nil {
 		return nil, err
 	}
-	claude, codex := skillKinds[agentkind.Claude], skillKinds[agentkind.Codex]
+	kinds := skillKinds()
+	claude, codex := kinds[agentkind.Claude], kinds[agentkind.Codex]
 	out := []skillRow{}
 	unreadable := func(k skillKind, scope, path string) {
 		out = append(out, skillRow{Agent: string(k.agent), Scope: scope, Path: path, Note: unreadableSkills})
@@ -325,7 +316,7 @@ func getSkill(d *db.DB, deps Deps, b tools.Binding, a getSkillArgs) (*skillText,
 	if slices.Contains(devpack.PackSkillNames(), a.Name) {
 		return nil, &tools.ValidationError{Msg: a.Name + " is a Watchtower pack skill: read it with agent watchtower"}
 	}
-	k, ok := skillKindOf(agentkind.Kind(a.Agent))
+	k, ok := skillKinds()[agentkind.Kind(a.Agent)]
 	if !ok {
 		return nil, &tools.ValidationError{Msg: fmt.Sprintf("agent %s has no skill folders", a.Agent)}
 	}
@@ -454,9 +445,10 @@ func agentInstructions(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]ins
 		{coach.DestCodexRulesAllow, filepath.Join(codexHome, "rules", "default.rules")},
 	}
 	for _, f := range coach.HarnessFolders(env) {
-		if fi, err := os.Stat(f.User); err == nil && fi.IsDir() { // else the agent is not in use here
-			home = append(home, struct{ dest, path string }{f.InstructionsUser, filepath.Join(f.User, "AGENTS.md")})
+		if _, err := os.Stat(f.User); errors.Is(err, fs.ErrNotExist) {
+			continue // the agent is not in use here
 		}
+		home = append(home, struct{ dest, path string }{f.InstructionsUser, filepath.Join(f.User, "AGENTS.md")})
 	}
 	for _, h := range home {
 		row := instructionRow{Destination: h.dest, Path: homePath(env.Home, h.path)}

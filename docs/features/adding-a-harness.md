@@ -237,7 +237,7 @@ change beyond its capability row.
    servers for the user), `CoachFolders` (a `Coach` whose files are plain
    `AGENTS.md` and `skills/<name>/SKILL.md` in its own folders: name them, and
    the coach's and the tuning session's destinations need no code of their
-   own; the Desktop's `legacyNames` and labels and the pinned set of
+   own; the Desktop's labels and the pinned set of
    `TestCOACH01_HarnessDestinationsArePinned` do), and `Analytics.AnalyticsReport` (the report's
    per-agent advice text and cache rule).
 11. **Swift**: the Desktop's `AgentKind` case (in the registry's order) and

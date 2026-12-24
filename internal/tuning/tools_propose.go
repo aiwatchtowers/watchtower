@@ -60,7 +60,7 @@ func ProposalTools(deps Deps) []*tools.Tool {
 			if err != nil {
 				return nil, err
 			}
-			id, err := fileProposal(d, p, nil, deps.Now())
+			id, err := fileProposal(d, p, deps.Now())
 			if err != nil {
 				return nil, err
 			}
@@ -192,12 +192,11 @@ func insertAfter(find, after string) string {
 	}
 }
 
-// fileProposal inserts p as the open chat proposal of conversation conv (nil =
-// none: a workbench session has no conversation). A
-// fingerprint another call filed between validation and this insert is
+// fileProposal inserts p as an open chat proposal of no conversation (a
+// workbench session has none). A fingerprint another call filed between validation and this insert is
 // "already proposed as #N", never a success.
-func fileProposal(d *db.DB, p db.CoachProposal, conv *int64, now time.Time) (int64, error) {
-	id, err := d.InsertChatCoachProposal(p, conv, now)
+func fileProposal(d *db.DB, p db.CoachProposal, now time.Time) (int64, error) {
+	id, err := d.InsertChatCoachProposal(p, nil, now, coach.SameText(p.Destination)...)
 	switch {
 	case err != nil:
 		return 0, err

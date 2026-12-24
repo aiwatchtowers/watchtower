@@ -3,6 +3,7 @@ package coach
 import (
 	"path"
 	"path/filepath"
+	"slices"
 
 	"watchtower/internal/harness"
 )
@@ -59,13 +60,25 @@ func (f harnessFile) skill() bool {
 }
 
 // userFile is where the owner's file is, like userFileOf (which has checked
-// the home folder and the skill's name).
+// the home folder and the skill's name). When the login shell could not be
+// read the folder is a guess: a file that is there may be edited, a missing
+// one is errFolderUnknown.
 func (f harnessFile) userFile(e Env, skill string) (userFile, error) {
-	dir, _ := f.folders.CoachFolders(e.Home, e.LoginEnv)
+	login := e.LoginEnv
+	guess := false
+	if login != nil {
+		env := login()
+		login, guess = func() map[string]string { return env }, env == nil
+	}
+	dir, _ := f.folders.CoachFolders(e.Home, login)
 	if f.skill() {
 		return under(skillFileKind, dir, filepath.Join("skills", skill, "SKILL.md"), false)
 	}
-	return under(agentsMDKind, dir, "AGENTS.md", true)
+	kind := agentsMDKind
+	if guess {
+		kind.missing = errFolderUnknown
+	}
+	return under(kind, dir, "AGENTS.md", !guess)
 }
 
 // repoRel is the repository file, like RepoRelPath.
@@ -116,6 +129,22 @@ func textOf(dest string) string {
 		return DestRepoAgentsMD
 	}
 	return dest
+}
+
+// SameText is the other destination names of the text dest edits (textOf),
+// for the check that a text has one open proposal.
+func SameText(dest string) []string {
+	if textOf(dest) != DestRepoAgentsMD {
+		return nil
+	}
+	names := []string{DestRepoAgentsMD}
+	for _, h := range harness.With[harness.CoachFolders]() {
+		c, _ := harness.As[harness.CoachFolders](h)
+		if name := c.CoachDestinations()[neutralInstructionsRepo]; name != "" {
+			names = append(names, name)
+		}
+	}
+	return slices.DeleteFunc(names, func(name string) bool { return name == dest })
 }
 
 // HarnessFolder is one agent whose files the coach writes through the

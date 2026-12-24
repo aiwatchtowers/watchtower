@@ -126,6 +126,69 @@ func TestCoachSharedInstructionsFileOnce(t *testing.T) {
 	}
 }
 
+// Two chats that both pass validation before either files: the insert itself
+// refuses the second name of the workbench's AGENTS.md.
+func TestCoachSharedInstructionsFile_InsertRace(t *testing.T) {
+	assert.Equal(t, []string{ocRepo}, SameText(DestRepoAgentsMD))
+	assert.Equal(t, []string{DestRepoAgentsMD}, SameText(ocRepo))
+	for _, dest := range []string{ocUser, ocSkillRepo, ocSkillUser, DestRepoClaudeMD, DestSession} {
+		assert.Empty(t, SameText(dest), dest)
+	}
+	for _, order := range [][2]string{{DestRepoAgentsMD, ocRepo}, {ocRepo, DestRepoAgentsMD}} {
+		d := openDBs(t)
+		wb := repoWorkbench(t, d, repoFolderWith(t, map[string]string{"AGENTS.md": "Owner's rule.\n"}))
+		a, _ := repoApplier(t, d)
+		var ps [2]db.CoachProposal
+		for i, dest := range order {
+			e := ocEdit(dest)
+			e.WorkbenchID, e.Replace = wb, []string{"One rule.", "Another rule."}[i]
+			var err error
+			ps[i], err = ValidateChatProposal(context.Background(), d.DB, e, a.env())
+			require.NoError(t, err)
+		}
+		_, err := d.InsertChatCoachProposal(ps[0], nil, t0, SameText(order[0])...)
+		require.NoError(t, err)
+		_, err = d.InsertChatCoachProposal(ps[1], nil, t0, SameText(order[1])...)
+		require.ErrorIs(t, err, db.ErrCoachTextBusy)
+	}
+}
+
+// When the login shell does not answer, the folder is a guess: Accept creates
+// nothing there and the card stays open, for a new file and for an edit
+// drafted from a file in the moved folder. The next Accept, with an answer,
+// writes the right one. A file that is in the default folder is still edited.
+func TestHarnessFile_UnknownFolderCreatesNothing(t *testing.T) {
+	d := openDBs(t)
+	a := newApplier(t, d)
+	moved := t.TempDir()
+	t.Setenv("OPENCODE_CONFIG_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	def := filepath.Join(a.Home, ".config", "opencode", "AGENTS.md")
+	for _, before := range []string{"", "Before."} {
+		if before != "" {
+			writeFile(t, filepath.Join(moved, "AGENTS.md"), before)
+		}
+		id := propose(t, d, db.CoachProposal{Fingerprint: "fp" + before, Destination: ocUser, BeforeText: before, AfterText: "After."})
+		a.LoginEnv = func() map[string]string { return nil }
+		err := a.acceptErr(id, "")
+		require.ErrorIs(t, err, errFolderUnknown)
+		assert.NotContains(t, err.Error(), a.Home)
+		assert.Equal(t, "open", proposal(t, d, id).Status)
+		assert.NoDirExists(t, filepath.Dir(def))
+
+		a.LoginEnv = func() map[string]string { return map[string]string{"OPENCODE_CONFIG_DIR": moved} }
+		require.NoError(t, a.acceptErr(id, ""))
+		assert.Equal(t, "After.", readFile(t, filepath.Join(moved, "AGENTS.md")))
+		assert.NoFileExists(t, def)
+	}
+
+	writeFile(t, def, "Before.")
+	id := propose(t, d, db.CoachProposal{Destination: ocUser, BeforeText: "Before.", AfterText: "After it."})
+	a.LoginEnv = func() map[string]string { return nil }
+	require.NoError(t, a.acceptErr(id, ""))
+	assert.Equal(t, "After it.", readFile(t, def))
+}
+
 // The owner's edit between the read and the write wins, and a status write
 // that fails puts the text back only while the file is still Accept's.
 func TestHarnessFile_OwnerEditWins(t *testing.T) {

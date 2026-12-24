@@ -227,7 +227,7 @@ func writeCut(d *db.DB, al *agentlogdb.DB, home string, p db.CoachProposal, afte
 		if errors.Is(err, errNotSupported) || errors.Is(err, errClaudeMDNotRegular) ||
 			errors.Is(err, errClaudeMDTooBig) || errors.Is(err, errUnsafeFile) ||
 			errors.Is(err, errSkillNotFound) || errors.Is(err, errBadSkillName) || errors.Is(err, errPackSkill) ||
-			errors.Is(err, errCodexRulesMissing) || errors.Is(err, errCodexSkillTwice) {
+			errors.Is(err, errCodexRulesMissing) || errors.Is(err, errCodexSkillTwice) || errors.Is(err, errFolderUnknown) {
 			return false, nil
 		}
 		return false, err

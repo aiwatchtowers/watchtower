@@ -27,7 +27,8 @@ extension CoachProposal {
     /// destination + harness id) had before, the one the CLI's JSON and every
     /// label here use — `instructions_user` + `claude` is `claude_md_user`.
     /// Mirrors the Go harness modules' Coach facets (`coach.LegacyName`); a
-    /// pair no module knows reads as `<destination>:<harness>`, as Go does.
+    /// newer module's names and a pair no module knows read as
+    /// `<destination>:<harness>`, as Go does.
     package static func destinationName(_ destination: String, harness: String?) -> String {
         guard let harness else { return destination }
         return legacyNames["\(destination)/\(harness)"] ?? "\(destination):\(harness)"
@@ -43,10 +44,6 @@ extension CoachProposal {
         "skill_user/codex": "codex_skill_user",
         "rules_allow/codex": "codex_rules_allow",
         "instructions_repo/codex": "repo_agents_md",
-        "skill_repo/codex": "repo_codex_skill",
-        "instructions_user/opencode": "instructions_user:opencode",
-        "skill_user/opencode": "skill_user:opencode",
-        "instructions_repo/opencode": "instructions_repo:opencode",
-        "skill_repo/opencode": "skill_repo:opencode"
+        "skill_repo/codex": "repo_codex_skill"
     ]
 }

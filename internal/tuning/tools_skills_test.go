@@ -558,7 +558,7 @@ func TestWorkbenchFiles_FolderGone(t *testing.T) {
 
 func TestSkillKinds_EveryAgent(t *testing.T) {
 	for _, k := range agentkind.All() {
-		_, ok := skillKinds[k]
+		_, ok := skillKinds()[k]
 		assert.True(t, ok, "agent %s has no skill folders", k)
 	}
 }
@@ -577,6 +577,36 @@ func TestSkillTools_CoachEnvNotWired(t *testing.T) {
 	_, err := reg.CallRead(context.Background(), "get_skill", json.RawMessage(`{"agent":"claude","name":"acme"}`), f.binding(fmt.Sprint(f.wb)))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not wired")
+}
+
+// A harness agent's config folder that cannot be read is a row with an error
+// that names no path; only a missing one means the agent is not in use.
+func TestAgentInstructions_UnreadableHarnessFolderIsAnError(t *testing.T) {
+	for name, block := range map[string]func(t *testing.T, config string){
+		"no access to its parent": func(t *testing.T, config string) {
+			require.NoError(t, os.MkdirAll(config, 0o700))
+			parent := filepath.Dir(config)
+			require.NoError(t, os.Chmod(parent, 0))
+			t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
+		},
+		"a file in its parent's place": func(t *testing.T, config string) { put(t, filepath.Dir(config), "x") },
+		"a file in its place":          func(t *testing.T, config string) { put(t, config, "x") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			if os.Geteuid() == 0 {
+				t.Skip("root reads every folder")
+			}
+			f := newFixture(t)
+			block(t, filepath.Join(f.home, ".config", "opencode"))
+			row := find(f.rows(t, "get_agent_instructions", `{}`), map[string]any{"destination": "instructions_user:opencode"})
+			require.NotNil(t, row)
+			msg := fmt.Sprint(row["error"])
+			assert.Contains(t, msg, "AGENTS.md")
+			assert.NotContains(t, msg, f.home)
+			assert.NotContains(t, msg, ".config")
+			assert.Empty(t, row["text"])
+		})
+	}
 }
 
 // A skills folder that exists but cannot be listed is a note row, never an
