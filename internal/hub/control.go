@@ -169,8 +169,9 @@ type ControlRequest struct {
 	// request id in the link's own transaction (hubRuntime.confirm).
 	Request string `json:"request,omitempty"`
 	// Grants (confirm, optional) is what the owner lets the phone do, saved
-	// with the link (link.Center.ConfirmRequest). All four keys are
-	// required; without the object the hub keeps a stored phone's grants.
+	// with the link (link.Center.ConfirmRequest). A yes needs all four keys;
+	// without the object the hub keeps a stored phone's grants. A no's
+	// grants are ignored, whatever they are (UnmarshalJSON).
 	Grants       *link.PhoneGrants `json:"grants,omitempty"`
 	Upload       string            `json:"upload,omitempty"`
 	TranscriptID *int64            `json:"transcript_id,omitempty"`
@@ -190,6 +191,27 @@ type ControlRequest struct {
 	// (aoh_signin_code) the browser's callback (aoh_signin.go).
 	OAuthStart *oauth.ClientRecord `json:"oauth_start,omitempty"`
 	OAuthCode  *oauth.CodeRecord   `json:"oauth_code,omitempty"`
+}
+
+// UnmarshalJSON reads the grants of a yes alone, and strictly: one that
+// lacks a key is a line the hub cannot read. A no is a no with any grants.
+func (r *ControlRequest) UnmarshalJSON(b []byte) error {
+	type plain ControlRequest
+	in := struct {
+		plain
+		Grants json.RawMessage `json:"grants"`
+	}{plain: plain(*r)}
+	if err := json.Unmarshal(b, &in); err != nil {
+		return err
+	}
+	in.plain.Grants = nil
+	if in.Op == OpConfirm && in.Confirm && len(in.Grants) > 0 {
+		if err := json.Unmarshal(in.Grants, &in.plain.Grants); err != nil {
+			return fmt.Errorf("hub: a confirm's grants: %w", err)
+		}
+	}
+	*r = ControlRequest(in.plain)
+	return nil
 }
 
 // ControlAnswer is one line from the hub: the answer to a request (Op set,
@@ -222,7 +244,8 @@ type ControlAnswer struct {
 	TypingRequested bool `json:"typing_requested,omitempty"`
 	// Grants and LinkedBefore (every sas event, no other line) are what the
 	// phone may do unless the owner changes it before Link, and whether the
-	// hub has a row for the phone.
+	// hub has a row for the phone. Grants the reader cannot use are nil, as
+	// from an older hub (UnmarshalJSON).
 	Grants       *link.PhoneGrants `json:"grants,omitempty"`
 	LinkedBefore *bool             `json:"linked_before,omitempty"`
 	// At is when a desktop heartbeat was written; UploadID, Status and
@@ -260,6 +283,31 @@ type ControlAnswer struct {
 	// session the phone started there.
 	WorkbenchID int64 `json:"workbench_id,omitempty"`
 	SessionID   int64 `json:"session_id,omitempty"`
+}
+
+// UnmarshalJSON reads grants that lack a key, or are no grants at all, as
+// absent, and the rest of the line as it is: a pairing stream must get the
+// line to say that the hub is too old, and no value is guessed.
+func (a *ControlAnswer) UnmarshalJSON(b []byte) error {
+	type plain ControlAnswer
+	in := struct {
+		plain
+		Grants json.RawMessage `json:"grants"`
+	}{plain: plain(*a)}
+	if err := json.Unmarshal(b, &in); err != nil {
+		return err
+	}
+	in.plain.Grants = nil
+	if len(in.Grants) > 0 {
+		var g *link.PhoneGrants
+		if err := json.Unmarshal(in.Grants, &g); err == nil {
+			in.plain.Grants = g
+		} else {
+			log.Printf("hub: a pairing line's grants cannot be used (%v): read as absent", err)
+		}
+	}
+	*a = ControlAnswer(in.plain)
+	return nil
 }
 
 // serveControl listens on <dir>/hub.sock until the returned stop is called

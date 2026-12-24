@@ -186,6 +186,34 @@ func TestARelinkCanTakeTypingAway(t *testing.T) {
 	}
 }
 
+// A row whose id differs only in letter case is the phone's own: a re-link
+// moves that row's grants and takes its typing, and adds no second row.
+func TestARelinkSavesGrantsOnTheRowInAnotherCase(t *testing.T) {
+	r := newRig(t)
+	p := newPhone(t)
+	r.linkWith(p, &PhoneGrants{Chat: true, Typing: true})
+	r.exec(`UPDATE devices SET device_id = lower(device_id)`)
+	var revoked []string
+	r.c.OnRevoke(func(device string) { revoked = append(revoked, device) })
+	want := PhoneGrants{Permissions: true}
+	r.linkWith(p, &want)
+	var rows int
+	if err := r.st.ReadTx(context.Background(), func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT COUNT(*) FROM devices`).Scan(&rows)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 {
+		t.Fatalf("%d devices rows, want 1", rows)
+	}
+	if got := r.mustGrants(p).grants; got != want {
+		t.Errorf("stored %+v, want %+v", got, want)
+	}
+	if len(revoked) != 1 || !strings.EqualFold(revoked[0], p.id.String()) {
+		t.Errorf("onRevoke called with %v, want once with %s", revoked, p.id)
+	}
+}
+
 func TestAFailedGrantWriteLinksNothing(t *testing.T) {
 	r := newRig(t)
 	p := newPhone(t)
