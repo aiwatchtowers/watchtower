@@ -18,7 +18,7 @@ The six frames of the mockup (the gap frame was added during the spec review). T
 | Slow | after 30 s with no new data: "Taking longer than usual. Check that Acme Mac is awake."; goes away when data moves |
 | Stopped | "Loading stopped at 62%. It will go on from here.", **Try again**, **Open now**. The title is "No internet connection" only when iOS reports no network; for any other failure it is "Couldn't load your data" |
 | Ended with a gap | a source on the Mac is broken: title "Linked to Acme Mac", "Almost everything is here", no bar and no percent; an orange mark on its row, "Calendar and recordings: not loaded yet. Acme Mac will keep trying.", and the screen waits for **Open Inbox** |
-| After Open now | the Inbox with a thin strip (label, percent) under the tower chip; a tap reopens the screen; gone when loading ends |
+| After Open now, or whenever the screen is not up | the Inbox with a thin strip (label, percent) under the tower chip while the active tower's load is pending; a tap reopens the screen; gone when loading ends |
 
 - When loading ends the Inbox opens by itself, except after a gap.
 - The notification prompt comes when the screen appears, before the owner starts to watch the bar.
@@ -112,9 +112,9 @@ percent waits. The two numbers beside it are always the real ones.
 - Without a count: a row is done when it has data and a later page with data brought none for it. If more comes, it
   goes back to loading. The tick then means "arrived so far".
 - At the end a row is done when it has data, except when one of its kinds is in `missing`. A row with no data and
-  not in `missing` gets no tick and says "Nothing here yet". This is all the phone can say over iCloud or with an
-  older hub, which send no `missing`: a broken source and an empty one look the same there. The Inbox still opens by
-  itself.
+  not in `missing` gets no tick and says "Nothing here yet". The rows end only on the "Almost everything is here"
+  screen (a normal end closes the screen at once), so that is where it shows. Over iCloud or with an older hub, which
+  send no `missing`, the phone cannot name a broken source: the Inbox opens by itself.
 
 **The end.** The last fetch succeeded, `dataLoadComplete()` is true, the data is applied, and:
 
@@ -180,6 +180,16 @@ Found while planning, after the approval of this spec (ask #3019); the plan's re
 - **`epoch` in the hint.** An unlink of any phone rotates the keys and the hub writes every record again. Without the
   epoch, a phone linked right after could get a false `ready`, and rows left from an earlier link would count as loaded.
 - **One more fetch after `ready`**, and after a gap closes: the hint can reach the phone before the last records.
+
+## Decisions made while building
+
+- The strip shows for the active Mac whenever its first load is pending and no linking flow or first-load screen is up, not only after Open now.
+- A Relay link that finishes later (the app was closed or the network was lost) also shows the screen, with the notification prompt. At the moment of linking the screen is for the Mac just linked. The strip is drawn for the active Mac only, and after a restart the screen returns for the active Mac.
+- A tap on a work alert closes the screen as Open now does, and the alert's own screen opens.
+- Closing the screen opens the Inbox before the notification permission is asked for.
+- The phone starts one full fetch itself right after linking, and again after a restart.
+- In the stopped phase the strip keeps the label "Getting your data"; with no count it has no bar then.
+- A hub restart before `ready` loses the count and the "first link" memory: no count until `ready`, and the heartbeat does not go ahead of the rest, but the load still ends.
 
 ## Compatibility
 
@@ -247,8 +257,7 @@ My calls, not in the mockup, to check while reading:
 
 - "Stopped" says "No internet connection" only when that is true; other failures get "Couldn't load your data".
 - A source broken for 2 minutes ends the load with a visible gap instead of holding it.
-- With an older version on the Mac, or over iCloud, the phone cannot name a broken source: the row says "Nothing here
-  yet" and the Inbox opens by itself.
+- With an older version on the Mac, or over iCloud, the phone cannot name a broken source: the Inbox opens by itself.
 - A re-scan of a tower already linked shows "Linked to Acme Mac" for a second and opens the Inbox.
 - With an older version on the Mac, or over iCloud, the screen can close before everything has arrived.
 - The Inbox row is hidden when policy turns the Inbox off.
