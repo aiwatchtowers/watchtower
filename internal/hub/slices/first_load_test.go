@@ -164,7 +164,7 @@ func TestFirstLoad_OrderOfANewlyLinkedCycle(t *testing.T) {
 	if want := []string{"device_grant", "heartbeat", "count", "digest", "workbench", "ready"}; !slices.Equal(order, want) {
 		t.Fatalf("order = %v, want %v", order, want)
 	}
-	want := map[Kind]int{KindDeviceGrant: 1, KindHeartbeat: 1, "digest": 1, "workbench": 3}
+	want := map[Kind]int{KindHeartbeat: 1, "digest": 1, "workbench": 3}
 	if snap.Ready || !maps.Equal(snap.Kinds, want) {
 		t.Fatalf("snapshot at the count = %+v, want kinds %v, not ready", snap, want)
 	}

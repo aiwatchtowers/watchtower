@@ -1182,7 +1182,9 @@ never shown.
   - **Count.** A newly linked cycle publishes the urgent kinds and the heartbeat first, reads the sources of the other
     kinds once and counts the items, then publishes the rest. A source whose read fails is left out. The urgent kinds
     and the heartbeat are counted from `slice_state` (`Store.SliceCounts`), and so is every kind once ready, or in a
-    fill that a rotation began after a ready one. Another transport's zone sends no count until it is full.
+    fill that a rotation began after a ready one. `device_grant` is never counted: the zone holds a keybox per phone and
+    a phone stores only its own, so two phones would never reach the total. Another transport's zone sends no count until
+    it is full.
   - **Ready.** Cleared by a cycle with no phone linked, a key rotation or a changed transport; right after a rotation
     or a switch `FirstLoad()` already says false. A kind goes through, or holds `ready`:
 
@@ -1196,7 +1198,7 @@ never shown.
     of the kinds it stopped.
   - **A held hub.** A fresh hub is held until its first phone vouches for it; `noteLinkWhileHeld` remembers that it saw
     no phone, so the first cycle after the hold is a newly linked one.
-  - **Limit.** The count and that memory do not survive a restart. A hub restarted before `ready`
+  - **Limit.** The count and that memory do not survive a restart. A hub restarted after the link and before `ready`
     sends no count until `ready`, and its heartbeat does not go ahead of the rest; the full diff still publishes
     everything and sets `ready`, so the load ends.
   - Tests: `internal/hub/slices/first_load_test.go`, plus the copy tests above.

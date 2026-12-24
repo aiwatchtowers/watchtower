@@ -63,13 +63,14 @@ records to expect, and that the fill is complete.
 
 - `link`: the nonce of this phone's link, so a copy left from an earlier link is ignored.
 - `epoch`: the key epoch the fill is sealed under (see Amendments from the plan).
-- `kinds`: records per kind to expect. The total is their sum. Absent while the hub has no count.
+- `kinds`: records per kind to expect, without `device_grant` (a phone stores only its own keybox, not the other
+  phones'). The total is their sum. Absent while the hub has no count.
 - `ready`: the zone is filled.
 - `missing`: kinds that `ready` did not wait for (below). Absent when there are none.
 
 **Count.** In a `newlyLinked` cycle, after `UrgentKinds` are published (the link confirmation must not wait), the
 publisher publishes the heartbeat, reads the sources of the remaining kinds once and counts the items, then publishes
-as today. The urgent kinds and the heartbeat are counted from `slice_state`, so the pass builds neither a keybox
+as today. The urgent kinds (without `device_grant`) and the heartbeat are counted from `slice_state`, so the pass builds neither a keybox
 payload nor a new heartbeat. `Items` is already read by each
 60 s full diff, so one more read is safe. A source whose read fails is left out of the count. Once ready, `kinds`
 comes from `slice_state` instead.
@@ -125,7 +126,9 @@ percent waits. The two numbers beside it are always the real ones.
 | iCloud | the heartbeat is in the replica (no copy exists there, so the capability is ignored) |
 
 With no heartbeat in the replica yet, the load is never over. With an older hub or over iCloud the end can come early for the
-first phone, because nothing says the hub is still writing; the rest arrives in the open Inbox, as today.
+first phone, because nothing says the hub is still writing; the rest arrives in the open Inbox, as today. Over iCloud
+this is common, not rare: the heartbeat now goes out before the bulk, so the first phone's screen often closes while the
+hub is still sending.
 
 When the end comes with `missing`, the screen stays with the gap. After Open now the strip says "Some data is not
 loaded yet"; a tap opens the screen. The mark is removed, and the strip with it, when `missing` becomes empty and one more fetch has brought the data, or when the
@@ -184,12 +187,12 @@ Found while planning, after the approval of this spec (ask #3019); the plan's re
 ## Decisions made while building
 
 - The strip shows for the active Mac whenever its first load is pending and no linking flow or first-load screen is up, not only after Open now.
-- A Relay link that finishes later (the app was closed or the network was lost) also shows the screen, with the notification prompt. At the moment of linking the screen is for the Mac just linked. The strip is drawn for the active Mac only, and after a restart the screen returns for the active Mac.
+- A Relay link that finishes later (the app was closed or the network was lost) also shows the screen, with the notification prompt. At the moment of linking the screen is for the Mac just linked. The strip is drawn for the active Mac only, and after a restart the screen returns for the active Mac, unless Open now was tapped.
 - A tap on a work alert closes the screen as Open now does, and the alert's own screen opens.
 - Closing the screen opens the Inbox before the notification permission is asked for.
 - The phone starts one full fetch itself right after linking, and again after a restart.
 - In the stopped phase the strip keeps the label "Getting your data"; with no count it has no bar then.
-- A hub restart before `ready` loses the count and the "first link" memory: no count until `ready`, and the heartbeat does not go ahead of the rest, but the load still ends.
+- A hub restarted after the link and before `ready` loses the count and the "first link" memory: no count until `ready`, and the heartbeat does not go ahead of the rest, but the load still ends.
 
 ## Compatibility
 

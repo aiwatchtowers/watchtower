@@ -23,7 +23,7 @@ const firstLoadHold = 2 * time.Minute
 // FirstLoad is a snapshot of the fill for the phone.
 type FirstLoad struct {
 	Epoch   uint32       // the store's latest epoch when the snapshot was taken
-	Kinds   map[Kind]int // records per kind to expect; nil = no count
+	Kinds   map[Kind]int // records per kind to expect, KindDeviceGrant left out; nil = no count
 	Ready   bool
 	Missing []Kind // kinds Ready did not wait for, in publishOrder; nil = none
 }
@@ -93,6 +93,11 @@ func (p *Publisher) FirstLoad() (FirstLoad, error) {
 	}
 	out.Kinds = map[Kind]int{}
 	for _, k := range p.sourceKinds() {
+		if k == KindDeviceGrant {
+			// A keybox per phone, and a phone stores its own only: counted,
+			// the total of two phones is never reached.
+			continue
+		}
 		n, ok := rows[string(k)]
 		if !f.ready && !f.refill && !slices.Contains(firstOfFill, k) {
 			n, ok = f.counted[k]

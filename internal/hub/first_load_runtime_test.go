@@ -156,7 +156,6 @@ func wantHint(t *testing.T, h sentHint, link string, ready bool, kinds map[strin
 	}
 	got := maps.Clone(f.Kinds)
 	delete(got, string(hubslices.KindHeartbeat))
-	delete(got, string(hubslices.KindDeviceGrant))
 	if !maps.Equal(got, kinds) {
 		t.Fatalf("kinds %v, want %v", got, kinds)
 	}
@@ -230,6 +229,38 @@ func TestRuntime_FirstLoad_RefusedRecordStillEnds(t *testing.T) {
 		want := []string{"target-1", "target-2", "track-1", "track-2"}
 		if ids := zoneIDs(t, e.phone, data); !slices.Equal(ids, want) {
 			t.Fatalf("the zone holds %v, want %v", ids, want)
+		}
+	})
+}
+
+// Two phones are linked: the hint counts nothing a phone does not store, so
+// each of them reaches the total (a phone skips the other one's keybox).
+func TestRuntime_FirstLoad_TotalIsReachableWithTwoPhones(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		f := &fillRig{}
+		e := runEndToEnd(t, "", f.configure)
+		data := transport.DataZone(e.rig.rec.last().RelayDeviceID)
+		f.waitReady(t, e.phone, data)
+		c := e.rig.dial()
+		defer func() { _ = c.Close() }()
+		_, second := pairSecond(t, e.rig, c)
+		f.waitReady(t, second, data)
+		settle()
+		for name, ph := range map[string]*hubtest.Phone{"first": e.phone, "second": second} {
+			sent := f.sent(t, ph, data)
+			hint := sent[len(sent)-1].FirstLoad
+			recs, err := ph.OpenData(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored := map[string]int{}
+			for _, r := range recs {
+				kind, _, _ := strings.Cut(r.Frame.ID, "-")
+				stored[kind]++
+			}
+			if hint == nil || !hint.Ready || len(hint.Kinds) == 0 || !maps.Equal(hint.Kinds, stored) {
+				t.Errorf("%s phone: hint %+v, but it stores %v", name, hint, stored)
+			}
 		}
 	})
 }
