@@ -189,7 +189,7 @@ jobs:
               # The interop helper GoInteropHelper builds for the Swift
               # interop tests (internal/sqlcipher/cmd/interop) and the
               # packages it links.
-              - 'internal/{agentkind,asks,db,dbfile,dbkey,fsutil,gitdir,llmusage,netsec,oauthclient,pricing,slack}/**'
+              - 'internal/{agentkind,asks,db,dbfile,dbkey,fsutil,gitdir,llmusage,netsec,oauthclient,pricing,providers/caps,slack}/**'
 
       # Only the gate scripts: the job stays a few seconds long.
       - uses: actions/checkout@v4
