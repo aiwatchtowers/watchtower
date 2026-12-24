@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strconv"
 	"strings"
@@ -383,6 +384,22 @@ func TestOpenCodePermissionEvaluateArmed(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, out, "input that does not decode")
 	assert.Len(t, guardItems(t), 5)
+}
+
+// A database whose key fails is one sentence on the hook's stderr, never the
+// opener's text: that one holds the database path.
+func TestOpenCodePermissionEvaluateKeyFailureHidesThePath(t *testing.T) {
+	_, _, _ = openCodeRow(t)
+	const path = "/tmp/acme-workspace/watchtower.db"
+	deps := defaultWatchmanGuardDeps()
+	deps.open = func() (watchmanGuardStore, error) {
+		return nil, fmt.Errorf("opening database %s: %w", path, db.ErrWrongKey)
+	}
+	var out, errOut bytes.Buffer
+	runPermissionEvaluate(hookModule(t, "opencode"), strings.NewReader(envelope(t, "permission.evaluate", "", shellAsk("ls"))), &out, &errOut, deps)
+	assert.Empty(t, out.String())
+	assert.NotContains(t, errOut.String(), path)
+	assert.Contains(t, errOut.String(), "permission not evaluated: "+keySentenceWrongKey)
 }
 
 func TestOpenCodePermissionEvaluateUnarmed(t *testing.T) {
