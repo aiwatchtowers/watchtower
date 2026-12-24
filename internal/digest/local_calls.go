@@ -2,8 +2,11 @@ package digest
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
+
+	"github.com/google/jsonschema-go/jsonschema"
 )
 
 // RawSource is a kind of raw text the owner can keep on this Mac. The strings
@@ -157,6 +160,27 @@ type rawSourcesKey struct{}
 // known and holds nothing raw.
 func WithRawSources(ctx context.Context, s ...RawSource) context.Context {
 	return context.WithValue(ctx, rawSourcesKey{}, s)
+}
+
+// ErrImageHeld marks an image call refused because the image's source stays on
+// this Mac, where no model takes images. It is about that image only: the
+// provider works, and images of other sources can go on.
+var ErrImageHeld = errors.New("the image's source stays on this Mac, where no model takes images")
+
+type replySchemaKey struct{}
+
+// WithReplySchema gives the reply schema of a call whose reply differs from
+// call to call: a reaction command (by the tool it builds) and an automation's
+// llm(). Only a local model is held to it. A call whose tag has a fixed schema
+// ignores it, so a value left on a context cannot change another call.
+func WithReplySchema(ctx context.Context, s *jsonschema.Schema) context.Context {
+	return context.WithValue(ctx, replySchemaKey{}, s)
+}
+
+// ReplySchemaFrom returns the schema WithReplySchema set, nil when none.
+func ReplySchemaFrom(ctx context.Context) *jsonschema.Schema {
+	s, _ := ctx.Value(replySchemaKey{}).(*jsonschema.Schema)
+	return s
 }
 
 // RawSourcesFor returns the raw sources the call on ctx may send. An untagged

@@ -95,6 +95,10 @@ var skipGenerateCallFiles = map[string]bool{
 	filepath.Join("internal", "digest", "pooled.go"):             true,
 	filepath.Join("internal", "digest", "timeout_generator.go"):  true,
 	filepath.Join("cmd", "provider_policy.go"):                   true,
+	// The guard of ai.local_only forwards the caller's context; its one call
+	// of its own is the tagged "probe" that asks whether the server answers.
+	filepath.Join("internal", "localonly", "select.go"):    true,
+	filepath.Join("internal", "localonly", "generator.go"): true,
 }
 
 // TestTierForSource_EveryGenerateCallIsTagged is a property scan, not an

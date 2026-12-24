@@ -1,0 +1,190 @@
+// Package localonly keeps raw text of the sources the owner ticked
+// (ai.local_only) on this Mac: it stands before the cloud generator and sends
+// each call that may hold such text to a local model, or makes it wait. A
+// ticked source never reaches the cloud, whatever goes wrong.
+package localonly
+
+import (
+	"context"
+	"log"
+	"slices"
+	"time"
+
+	"github.com/google/jsonschema-go/jsonschema"
+
+	"watchtower/internal/aiconsent"
+	"watchtower/internal/config"
+	"watchtower/internal/digest"
+	"watchtower/internal/ollama"
+	"watchtower/internal/powerstate"
+	"watchtower/internal/providers"
+)
+
+// Deps is what the guard asks. Settings and Schema are required; every other
+// nil field gets the real implementation.
+type Deps struct {
+	// Settings reads the AI settings. It is asked before every call; an error
+	// means the call goes nowhere.
+	Settings func() (config.AIConfig, error)
+	// Schema is the fixed reply schema of a call tag, nil when it has none. A
+	// call whose reply differs from call to call brings its own
+	// (digest.WithReplySchema).
+	Schema func(tag string) *jsonschema.Schema
+
+	Consent   func(ctx context.Context) error // background-AI consent
+	Allowed   func() error                    // the organization's policy on local AI
+	OnBattery func() (bool, error)
+	// CheckLocal and CheckOnThisMac are ollama's functions of these names.
+	CheckLocal     func(ctx context.Context, baseURL, model string) (ollama.State, error)
+	CheckOnThisMac func(ctx context.Context, baseURL, model string) (ollama.State, error)
+	NewLocal       func(baseURL, model string) digest.Generator
+	Logf           func(format string, args ...any)
+}
+
+func (d Deps) withDefaults() Deps {
+	if d.Consent == nil {
+		d.Consent = aiconsent.Check
+	}
+	if d.Allowed == nil {
+		d.Allowed = func() error { return providers.Allowed("ollama") }
+	}
+	if d.OnBattery == nil {
+		d.OnBattery = powerstate.OnBattery
+	}
+	if d.CheckLocal == nil {
+		d.CheckLocal = ollama.CheckLocal
+	}
+	if d.CheckOnThisMac == nil {
+		d.CheckOnThisMac = ollama.CheckOnThisMac
+	}
+	if d.NewLocal == nil {
+		d.NewLocal = func(baseURL, model string) digest.Generator { return ollama.NewGenerator(model, model, baseURL) }
+	}
+	if d.Logf == nil {
+		d.Logf = log.Printf
+	}
+	return d
+}
+
+// Wrap returns cloud behind the guard, or cloud itself while the main switch
+// is off in cfg. The guard reads the setting anew for every call.
+func Wrap(cfg *config.Config, cloud digest.Generator, d Deps) digest.Generator {
+	if !cfg.AI.LocalOnly.Enabled {
+		return cloud
+	}
+	return guard{dir: cfg.WorkspaceDir(), d: d.withDefaults()}.around(cloud)
+}
+
+// guard makes the choice from the call's own context on every call, so a
+// caller that resolved its generator early, or without a tag, is checked too.
+type guard struct {
+	cloud digest.Generator
+	dir   string // the workspace folder, for the locks
+	d     Deps
+}
+
+// around is the guard of cloud with cloud's optional capabilities: having
+// RoutingPreflight alone changes how pipelines behave, so the guard has it
+// only when cloud does.
+func (g guard) around(cloud digest.Generator) digest.Generator {
+	g.cloud = cloud
+	if s, ok := cloud.(selector); ok {
+		return contextGuard{guard: g, selector: s}
+	}
+	if digest.RoutingEnabled(cloud) {
+		return routedGuard{g}
+	}
+	return g
+}
+
+// selector is a generator that picks another one by the context
+// (digest.ResolveGenerator).
+type selector interface {
+	digest.Generator
+	GeneratorForContext(ctx context.Context) digest.Generator
+}
+
+// contextGuard guards a selector: whatever it picks is handed out guarded.
+type contextGuard struct {
+	guard
+	selector selector
+}
+
+func (g contextGuard) GeneratorForContext(ctx context.Context) digest.Generator {
+	return g.around(digest.ResolveGenerator(ctx, g.selector))
+}
+
+// routedGuard guards a generator with the quota router inside.
+type routedGuard struct{ guard }
+
+// RoutingPreflight asks the cloud router, except for a call that will not go
+// to the cloud: Claude and Codex being out of quota never holds back local
+// work, which makes its own checks. An untagged preflight names no call, so it
+// asks the router.
+func (g routedGuard) RoutingPreflight(ctx context.Context) error {
+	if tag, _ := digest.SourceFromContext(ctx); tag != "" {
+		ai, err := g.d.Settings()
+		if err != nil {
+			return g.waiting(ctx, SettingsUnread, err)
+		}
+		if staysHere(ctx, ai.LocalOnly) {
+			return nil
+		}
+	}
+	return digest.Preflight(ctx, g.cloud)
+}
+
+// staysHere reports whether the call on ctx may hold raw text of a ticked
+// source.
+func staysHere(ctx context.Context, setting config.LocalOnlyConfig) bool {
+	return slices.ContainsFunc(digest.RawSourcesFor(ctx), func(s digest.RawSource) bool {
+		return setting.Covers(string(s))
+	})
+}
+
+// Generate implements digest.Generator.
+func (g guard) Generate(ctx context.Context, system, user, session string) (string, *digest.Usage, string, error) {
+	ai, err := g.d.Settings()
+	if err != nil {
+		return "", nil, "", g.waiting(ctx, SettingsUnread, err)
+	}
+	if !staysHere(ctx, ai.LocalOnly) {
+		return g.cloud.Generate(ctx, system, user, session)
+	}
+	text, usage, err := g.generateLocal(ctx, ai, system, user)
+	return text, usage, "", err
+}
+
+// GenerateWithImage implements digest.ImageGenerator. The local provider takes
+// no images, so one that must stay on this Mac waits.
+func (g guard) GenerateWithImage(ctx context.Context, system, user, path, mediaType string) (string, *digest.Usage, error) {
+	ai, err := g.d.Settings()
+	if err != nil {
+		return "", nil, g.waiting(ctx, SettingsUnread, err)
+	}
+	if staysHere(ctx, ai.LocalOnly) {
+		return "", nil, &Waiting{Reason: ImageHeld}
+	}
+	inner, ok := digest.ImageCapable(g.cloud, ctx)
+	if !ok {
+		return "", nil, providers.CapabilityError("", providers.Image, nil)
+	}
+	return inner.GenerateWithImage(ctx, system, user, path, mediaType)
+}
+
+// ImageCapability reports whether the cloud generator takes images
+// (digest.ImageCapable).
+func (g guard) ImageCapability() bool {
+	_, ok := digest.ImageCapable(g.cloud)
+	return ok
+}
+
+// CallTimeout is the cloud generator's bound (digest.CallTimeout).
+func (g guard) CallTimeout() (time.Duration, bool) { return digest.CallTimeout(g.cloud) }
+
+// SetIsolatedChild passes the host's isolation on to the cloud generator.
+func (g guard) SetIsolatedChild(dropEnv ...string) {
+	if s, ok := g.cloud.(interface{ SetIsolatedChild(...string) }); ok {
+		s.SetIsolatedChild(dropEnv...)
+	}
+}
