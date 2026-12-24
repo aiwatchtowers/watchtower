@@ -45,6 +45,7 @@ final class OnboardingGoalsModelTests: XCTestCase {
 
     private func makeModel(
         systemLanguage: String = "Russian",
+        checkTiles: (() async -> OnboardingAgentCheckResult)? = nil,
         checkAgents: (() async -> OnboardingAgentCheckResult)? = nil
     ) -> OnboardingGoalsModel {
         let spy = self.spy
@@ -52,6 +53,7 @@ final class OnboardingGoalsModelTests: XCTestCase {
             defaults: defaults,
             systemLanguage: systemLanguage,
             checkAgents: checkAgents ?? { spy.cliResult },
+            checkTiles: checkTiles,
             configuredProvider: { spy.configured },
             actions: OnboardingGoalsActions(
                 initWorkspace: {
@@ -364,6 +366,7 @@ final class OnboardingGoalsModelTests: XCTestCase {
         }
 
         func release(_ index: Int, with result: OnboardingAgentCheckResult) {
+            guard waiting.indices.contains(index) else { return XCTFail("check \(index) never started") }
             waiting[index].resume(returning: result)
         }
 
@@ -758,17 +761,239 @@ final class OnboardingGoalsModelTests: XCTestCase {
         XCTAssertEqual(savedAgents, [])
     }
 
-    /// The provider changed in Settings after the check preselected an agent.
-    func testPendingAgentProviderSetAfterTheCheckIsKept() async {
-        spy.configured = nil
+    // MARK: - ai.provider changes in Settings under the step
+
+    /// `configured` maps a configured provider to its test; Claude is ready.
+    private func settingsModel(_ works: @escaping @MainActor (String) -> Bool) -> OnboardingGoalsModel {
         registerSample()
-        let model = await readyModel()
+        let spy = self.spy
+        return makeModel(checkTiles: { Self.claudeReady }, checkAgents: { Self.answer(spy.configured, works) })
+    }
+
+    private static func answer(_ provider: String?, _ works: (String) -> Bool) -> OnboardingAgentCheckResult {
+        guard provider == "sample-agent" else { return claudeReady }
+        if works("sample-agent") { return OnboardingAgentCheckResult(otherProvider: "Sample") }
+        var failed = claudeReady
+        failed.otherProvider = "Sample"
+        failed.otherProviderFailure = "Couldn’t reach it."
+        return failed
+    }
+
+    func testProviderSetAfterThePreselectionIsTestedBeforeContinuing() async {
+        spy.configured = nil
+        let model = settingsModel { _ in true }
+        await model.prepareGoalsStep(configuredLanguage: nil)
         XCTAssertEqual(model.agentChoice.selected, .claude)
         spy.configured = "sample-agent"
-        _ = await model.submit(hasSlackAccount: true)
+        let stopped = await model.submit(hasSlackAccount: true)
+        XCTAssertNil(stopped)
+        XCTAssertEqual(spy.calls, [])
+        XCTAssertEqual(model.agentChoice.otherProvider, "Sample")
+        XCTAssertTrue(model.canContinue)
+        let route = await model.submit(hasSlackAccount: true)
+        XCTAssertNotNil(route)
         XCTAssertEqual(savedAgents, [])
+    }
+
+    func testProviderSetAfterATapBeatsTheTapAndALaterTapWins() async {
+        let model = settingsModel { _ in false }
+        await model.prepareGoalsStep(configuredLanguage: nil)
         model.pickAgent(.claude)
-        _ = await model.submit(hasSlackAccount: true)
+        spy.configured = "sample-agent"
+        let stopped = await model.submit(hasSlackAccount: true)
+        XCTAssertNil(stopped)
+        // The recheck failed: nothing replaced, nothing preselected.
+        XCTAssertEqual(spy.calls, [])
+        XCTAssertNil(model.agentChoice.selected)
+        XCTAssertFalse(model.agentChoice.picked)
+        XCTAssertFalse(model.canContinue)
+        XCTAssertTrue(model.agentChoice.showsCheckAgain)
+
+        model.pickAgent(.claude)
+        let route = await model.submit(hasSlackAccount: true)
+        XCTAssertNotNil(route)
         XCTAssertEqual(savedAgents, ["agent claude"])
+    }
+
+    /// A tap made after the change needs no recheck.
+    func testTapAfterTheChangeWinsWithoutARecheck() async {
+        let model = settingsModel { _ in true }
+        await model.prepareGoalsStep(configuredLanguage: nil)
+        spy.configured = "sample-agent"
+        model.pickAgent(.claude)
+        await model.windowBecameActive()
+        let route = await model.submit(hasSlackAccount: true)
+        XCTAssertNotNil(route)
+        XCTAssertEqual(savedAgents, ["agent claude"])
+    }
+
+    /// The step's own write is no change in Settings: Continue pressed again
+    /// after a later failure goes on.
+    func testOwnWriteIsNotAChange() async {
+        spy.configured = "sample-agent"
+        let model = settingsModel { _ in false }
+        await model.prepareGoalsStep(configuredLanguage: nil)
+        model.pickAgent(.claude)
+        spy.languageError = Failure(errorDescription: "boom")
+        _ = await model.submit(hasSlackAccount: true)
+        XCTAssertNotNil(model.continueError)
+        spy.configured = "claude"
+        spy.languageError = nil
+        let route = await model.submit(hasSlackAccount: true)
+        XCTAssertNotNil(route)
+        XCTAssertEqual(savedAgents, ["agent claude"])
+    }
+
+    func testWindowBecameActiveNoticesTheChange() async {
+        let model = settingsModel { _ in true }
+        await model.prepareGoalsStep(configuredLanguage: nil)
+        XCTAssertTrue(model.canContinue)
+        spy.configured = "sample-agent"
+        await model.windowBecameActive()
+        XCTAssertEqual(model.agentChoice.otherProvider, "Sample")
+        XCTAssertTrue(model.canContinue)
+    }
+
+    /// Changes among the providers the step always knew start no recheck.
+    func testChangeBetweenOtherProvidersBehavesAsBefore() async {
+        let calls = Counter()
+        let model = makeModel {
+            calls.value += 1
+            return Self.claudeReady
+        }
+        await model.prepareGoalsStep(configuredLanguage: nil)
+        for provider in ["codex", "ollama", "acme-llm"] {
+            spy.configured = provider
+            await model.windowBecameActive()
+            XCTAssertEqual(calls.value, 1)
+        }
+        let route = await model.submit(hasSlackAccount: true)
+        XCTAssertNotNil(route)
+        XCTAssertEqual(savedAgents, ["agent claude"])
+    }
+
+    /// A step whose provider became `sample-agent` and whose Continue
+    /// started the recheck, held by the gate.
+    private func overtakenModel(_ gate: GatedCheck) async -> (OnboardingGoalsModel, Task<OnboardingRoute?, Never>) {
+        registerSample()
+        let model = makeModel(checkTiles: { Self.claudeReady }, checkAgents: { await gate.runCheck() })
+        let first = Task { await model.prepareGoalsStep(configuredLanguage: nil) }
+        await yieldALot()
+        gate.release(0, with: Self.claudeReady)
+        await first.value
+        spy.configured = "sample-agent"
+        let pressed = Task { await model.submit(hasSlackAccount: true) }
+        await yieldALot()
+        XCTAssertEqual(gate.calls, 2)
+        return (model, pressed)
+    }
+
+    func testContinuePressedTwiceRunsOneRecheck() async {
+        let gate = GatedCheck()
+        let (model, pressed) = await overtakenModel(gate)
+        XCTAssertFalse(model.canContinue)
+        XCTAssertFalse(model.isContinuing, "the tiles stay usable")
+        let second = await model.submit(hasSlackAccount: true)
+        XCTAssertNil(second)
+        XCTAssertEqual(gate.calls, 2)
+        gate.release(1, with: Self.answer("sample-agent") { _ in true })
+        let route = await pressed.value
+        XCTAssertNil(route)
+        XCTAssertEqual(spy.calls, [])
+        XCTAssertTrue(model.canContinue)
+    }
+
+    /// The provider changes again while the recheck runs: its answer is
+    /// about the old one, so the new one is checked too.
+    func testProviderChangedDuringTheRecheckIsCheckedToo() async {
+        let gate = GatedCheck()
+        let (model, pressed) = await overtakenModel(gate)
+        spy.configured = "claude"
+        gate.release(1, with: Self.answer("sample-agent") { _ in true })
+        await yieldALot()
+        XCTAssertEqual(gate.calls, 3)
+        XCTAssertFalse(model.canContinue)
+        gate.release(2, with: Self.claudeReady)
+        _ = await pressed.value
+        XCTAssertNil(model.agentChoice.otherProvider)
+        XCTAssertEqual(model.agentChoice.selected, .claude)
+        XCTAssertTrue(model.canContinue)
+        XCTAssertEqual(spy.calls, [])
+    }
+
+    /// "Run setup again" cuts the recheck off: its late answer is dropped.
+    func testInterruptedRecheckReplacesNothing() async {
+        let gate = GatedCheck()
+        let (model, pressed) = await overtakenModel(gate)
+        model.prepareForRerun()
+        gate.release(1, with: Self.claudeReady)
+        let route = await pressed.value
+        XCTAssertNil(route)
+        XCTAssertEqual(spy.calls, [])
+        XCTAssertNil(model.agentChoice.selected)
+        XCTAssertFalse(model.canContinue)
+    }
+
+    /// A tap while the recheck runs is later than the change: it wins even
+    /// when the provider then passes.
+    func testTapDuringTheRecheckWins() async {
+        let gate = GatedCheck()
+        let (model, pressed) = await overtakenModel(gate)
+        model.pickAgent(.claude)
+        gate.release(1, with: Self.answer("sample-agent") { _ in true })
+        _ = await pressed.value
+        XCTAssertTrue(model.agentChoice.showsTiles)
+        XCTAssertEqual(model.agentChoice.selected, .claude)
+        let route = await model.submit(hasSlackAccount: true)
+        XCTAssertNotNil(route)
+        XCTAssertEqual(savedAgents, ["agent claude"])
+    }
+
+    /// A tapped agent that is not ready does not block the step once the
+    /// configured agent works; nothing is written.
+    func testTapOnAnAgentThatIsNotReadyYieldsToTheWorkingProvider() async {
+        let gate = GatedCheck()
+        let (model, pressed) = await overtakenModel(gate)
+        model.pickAgent(.codex)
+        gate.release(1, with: Self.answer("sample-agent") { _ in true })
+        _ = await pressed.value
+        XCTAssertEqual(model.agentChoice.otherProvider, "Sample")
+        XCTAssertTrue(model.canContinue)
+        let route = await model.submit(hasSlackAccount: true)
+        XCTAssertNotNil(route)
+        XCTAssertEqual(savedAgents, [])
+    }
+
+    // MARK: - Check again after the pending agent failed
+
+    func testFailedPendingAgentShowsCheckAgainAndAsksForAPick() async {
+        let model = pendingAgentModel { ["": .init(ok: false), "claude": .init(ok: true)] }
+        await model.prepareGoalsStep(configuredLanguage: nil)
+        XCTAssertNil(model.agentChoice.setup)
+        XCTAssertTrue(model.agentChoice.showsCheckAgain)
+        XCTAssertEqual(model.agentChoice.continueHint, "Pick an AI agent to continue")
+        // A ready pick has no setup panel either; the failure is still shown.
+        model.pickAgent(.claude)
+        XCTAssertTrue(model.agentChoice.showsCheckAgain)
+        // An agent that is not ready brings the panel's own button.
+        model.pickAgent(.codex)
+        XCTAssertNotNil(model.agentChoice.setup)
+        XCTAssertFalse(model.agentChoice.showsCheckAgain)
+    }
+
+    func testFailedPendingAgentWithNoReadyTileKeepsTheHint() async {
+        let model = pendingAgentModel { ["": .init(ok: false)] }
+        await model.prepareGoalsStep(configuredLanguage: nil)
+        XCTAssertTrue(model.agentChoice.showsCheckAgain)
+        XCTAssertEqual(model.agentChoice.continueHint, "Continue unlocks once an AI agent is ready")
+    }
+
+    func testOllamaFailureShowsNoExtraCheckAgain() async {
+        spy.configured = "ollama"
+        spy.cliResult.otherProvider = "Ollama / Local"
+        spy.cliResult.otherProviderFailure = "Couldn’t reach it."
+        let model = await readyModel()
+        XCTAssertEqual(model.agentChoice.selected, .claude)
+        XCTAssertFalse(model.agentChoice.showsCheckAgain)
     }
 }

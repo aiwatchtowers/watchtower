@@ -105,6 +105,16 @@ package enum OnboardingAgentCheck {
             }
             if answer.ok { return result }
         }
+        let tiles = await runTiles(probes)
+        result.statuses = tiles.statuses
+        result.installs = tiles.installs
+        result.outdated = tiles.outdated
+        return result
+    }
+
+    /// The tiles' agents alone, whatever provider is configured.
+    package static func runTiles(_ probes: OnboardingAgentProbes) async -> OnboardingAgentCheckResult {
+        var result = OnboardingAgentCheckResult()
         let outcomes = await withTaskGroup(of: AgentOutcome.self) { group in
             for agent in Agent.launchable {
                 group.addTask { await check(agent, probes) }

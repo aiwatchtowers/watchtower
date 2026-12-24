@@ -25,6 +25,12 @@ extension OnboardingGoalsModel {
                 }
                 return await OnboardingAgentCheck.run(probes)
             },
+            checkTiles: {
+                let probes = await MainActor.run {
+                    OnboardingAgentProbes.production(config: ConfigService(), policy: policy())
+                }
+                return await OnboardingAgentCheck.runTiles(probes)
+            },
             configuredProvider: { ConfigService().aiProvider },
             actions: OnboardingGoalsActions(
                 initWorkspace: { try await run(["workspace", "init", "--json"]) },
