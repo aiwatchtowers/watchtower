@@ -161,7 +161,7 @@ package enum SessionStatePresentation {
         case "compressed": "This session's log is compressed, so Watchtower can't read it."
         default: "Watchtower can't read this session's log."
         }
-        return "\(reason) Watching starts again with the next prompt."
+        return "\(reason) Watching starts again with the next prompt. If it doesn't, start the session again."
     }
 
     /// `StopFailure`'s error type (`rate_limit`) read as words: "Error: rate

@@ -25,6 +25,7 @@ const (
 	stateWorking  = "working"
 	stateApproval = "approval"
 	stateIdle     = "idle"
+	stateLost     = "lost" // the plugin's event stream is gone for good
 
 	// shellTool is both the tool and the permission action of a command, the
 	// one pair whose fields the L0 captures show.
@@ -89,6 +90,8 @@ func normalize(raw []byte) (harness.Event, error) {
 	case event == eventPermission:
 		ev.Event = "PermissionRequest"
 		permissionCall(&ev, payload)
+	case state == stateLost:
+		ev.StateLost = true
 	case state == stateApproval:
 		ev.Event = "PermissionRequest"
 	case state == stateIdle:

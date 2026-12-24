@@ -1538,6 +1538,13 @@ clears the mark. The Desktop and the phone show "Working · not watched"
 `watchIssue`); an automation `session()` waiting on the row ends at once
 with `not_watched` (AUTO-11, N6 in ask #516).
 
+A harness that reports through its own plugin (OpenCode, #3394) uses the same
+mark: when the plugin loses its event stream for good, the row becomes
+`working` with `unreadable`, whatever it read before
+(`db.MarkHookPluginLost`, only for the run and conversation that lost it), so
+no line is typed into that run. The next run clears it
+(`db.StartHookPluginRun`).
+
 Codex v1 limits: the Error state comes from the rollout, not a hook, so it
 shows up to 2 s after the turn failed (the host's tick). The app's bridge
 (`SessionBackgroundProber` running `workbench session-probe` once per 5 s for

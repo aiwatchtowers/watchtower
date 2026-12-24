@@ -686,6 +686,26 @@ func TestAWorkingOpenCodeSessionHoldsThePhoneLineUntilIdle(t *testing.T) {
 	wantPastes(t, le, "Also update the changelog")
 }
 
+// The OpenCode plugin lost its events while the session was idle: a line from
+// the phone is held, not typed into a dialog nobody reported, also after a
+// hub restart.
+func TestOpenCodeLostStreamHoldsThePhoneLine(t *testing.T) {
+	le := newLineEnv(t)
+	sid := le.agentSession("opencode")
+	le.exec(`UPDATE terminal_sessions SET agent_session_id = 'ses_lost' WHERE id = ?`, sid)
+	le.lp.start(sid)
+	le.setState(sid, "stopped")
+	if err := le.db.MarkHookPluginLost(sid, le.wb, "ses_lost", le.clock.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	wantOutcome(t, le.send(le.h, le.input(sid, "yes")), wire.StatusHeld, inputReasonAgentBusy)
+	le.h = le.register()
+	le.h.DeliverHeld(context.Background())
+	settled(le.h)
+	wantPastes(t, le)
+}
+
 // The other side of the same gate: a Codex row that reported every mid-turn
 // dialog (TakesLineWhileWorking) takes the line while it works, sent while
 // busy, as Claude's does; Needs approval still holds the next one.

@@ -70,7 +70,10 @@ change beyond its capability row.
    written. `MidturnInput` says that the agent takes a line while it works;
    Watchtower sends one then only with `Elicitation` too (every form that
    can open mid-turn raises a state), else the line waits for idle. OpenCode
-   has the first and not the second, as Codex.
+   has the first and not the second, as Codex. For OpenCode the paste is
+   assumed: the capture (L0-6) sent raw typed bytes, where CR submits and LF
+   breaks the line, and no bracketed paste. The tests prove the bytes the
+   host writes, not what OpenCode does with them.
 5. **Start**: a launch command, a not-found reason and message, and a wire
    value for the phone.
    An agent whose session id is not a UUID declares its format
@@ -188,6 +191,33 @@ change beyond its capability row.
    `TestOpenCodeRelaunchStoresTheFirstState`,
    `TestOpenCodeLaunchErrorAndHooksOrderByTime`; among the hooks
    `TestOpenCodeLateStateHookLoses`).
+   **A plugin that loses its events** says so. Nothing can then tell an idle
+   agent from one at a permission dialog, where a Return confirms. OpenCode's
+   plugin gives up after five subscriptions in a row (about 4 s) and sends
+   one last `session-state` hook, state `lost` (`harness.Event.StateLost`):
+   `db.MarkHookPluginLost` stores `working` with `agent_watch_issue =
+   unreadable`. Every line of Watchtower's is held (`agent_busy`), an
+   automation's `session()` wait ends as `not_watched`, and the row reads
+   "Working · not watched" with the reason in its tooltip. The owner's own
+   typing is untouched. The plugin reports no state after it, and only the
+   next run clears it (`StartHookPluginRun`); the paths:
+   - lost while idle, or before the first event: the row goes to the lost
+     state all the same;
+   - lost while working: the silent-child timers and a running stop guard are
+     stopped, so none says "idle" later; one already past its kill writes an
+     older stamp and loses;
+   - the report fails (a busy database, a hook that cannot start): it is sent
+     again, 1 s to 60 s apart, until it is stored. Until then, and during the
+     4 s of retries, the row keeps its last state and a line can still go;
+   - the agent or its plugin is killed: the run is over, nothing is typed into
+     it;
+   - the app or the hub starts again: the state is in the row, lines stay
+     held; the session host starts again: the run is gone with it, and the
+     next one clears the mark.
+   Tests: `plugin_test.ts` ("stream lost …", "the lost report fails …"),
+   `TestOpenCodeLostStreamHoldsEveryLine`,
+   `TestOpenCodeLostStreamHoldsThePhoneLine`,
+   `TestStartHookPluginRunMarksItsOwnRowOnly`.
 6. **Schema**: nothing. Since migration 00255 `terminal_sessions.kind`
    names no agent; the kind validator that `internal/harness/all` installs
    (`db.ValidateKind`) admits every registered module with a session and

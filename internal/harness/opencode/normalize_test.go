@@ -42,6 +42,7 @@ func TestOpenCodeNormalizeEvents(t *testing.T) {
 		{"the turn fails", "session.execution.failed", "", own, "Stop"},
 		{"the plugin loaded", "hello", "", `{}`, ""},
 		{"an unknown event", "session.renamed", "", own, ""},
+		{"the event stream is lost", "event.stream.lost", "lost", `{}`, ""},
 		{"an unknown state", "session.execution.started", "resting", own, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -55,6 +56,9 @@ func TestOpenCodeNormalizeEvents(t *testing.T) {
 			assert.Empty(t, ev.ToolName)
 		})
 	}
+
+	assert.True(t, input(t, "event.stream.lost", `"state":"lost"`, `{}`).StateLost)
+	assert.False(t, input(t, "event.stream.lost", `"state":"idle"`, `{}`).StateLost)
 
 	ev := input(t, "session.execution.succeeded", `"stop_hook_active":true,"last_assistant_message":"Shall I?"`, own)
 	assert.True(t, ev.StopHookActive)

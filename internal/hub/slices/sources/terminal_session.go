@@ -554,7 +554,7 @@ func watchHelp(issue string) string {
 	case db.WatchIssueCompressed:
 		reason = "This session's log is compressed, so Watchtower can't read it."
 	}
-	return reason + " Watching starts again with the next prompt."
+	return reason + " Watching starts again with the next prompt. If it doesn't, start the session again."
 }
 
 // notWatched: a working session the Mac cannot watch (§3.5, U6).

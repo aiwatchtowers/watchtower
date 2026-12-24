@@ -333,7 +333,8 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         XCTAssertEqual(session.watchIssue, "compressed")
         XCTAssertEqual(
             session.watchHelp,
-            "This session's log is compressed, so Watchtower can't read it. Watching starts again with the next prompt."
+            "This session's log is compressed, so Watchtower can't read it. "
+                + "Watching starts again with the next prompt. If it doesn't, start the session again."
         )
         XCTAssertEqual(
             session.phone,

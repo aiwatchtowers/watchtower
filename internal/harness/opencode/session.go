@@ -110,9 +110,11 @@ func (adapter) Watch() (sessionagent.Puller, bool) { return nil, false }
 func (adapter) NewProgramStatus() sessionagent.ProgramStatus { return nil }
 
 // Caps is only what works today: the app chooses the session id, and the
-// plugin's hooks report the state. A line pasted with its Return while the
+// plugin's hooks report the state. A line typed and sent with Return while the
 // agent works is a steer message, taken at the next step boundary (L0-6), so
-// MidturnInput and PhoneInput are on. Elicitation stays off: no capture shows
+// MidturnInput and PhoneInput are on. The capture sent raw typed bytes: that a
+// bracketed paste and a Return, which is how Watchtower sends a line, does the
+// same is assumed. Elicitation stays off: no capture shows
 // that every form OpenCode can open mid-turn reaches the plugin, so Watchtower's
 // own lines wait until the agent is idle (TakesLineWhileWorking), as Codex's
 // do. Every other signal stays off until the task that brings it.

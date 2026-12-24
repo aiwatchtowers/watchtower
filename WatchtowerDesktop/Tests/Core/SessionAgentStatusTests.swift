@@ -584,14 +584,15 @@ final class SessionAgentStatusTests: XCTestCase {
         XCTAssertEqual(SessionStatePresentation.caption(for: state), "Working · not watched")
         XCTAssertEqual(
             SessionStatePresentation.watchIssueHelp(for: state),
-            "This session's log is compressed, so Watchtower can't read it. Watching starts again with the next prompt."
+            "This session's log is compressed, so Watchtower can't read it. "
+                + "Watching starts again with the next prompt. If it doesn't, start the session again."
         )
         XCTAssertEqual(SessionStatePresentation.color(for: state), .green)
         var unknown = watched
         unknown.agentWatchIssue = "future"
         XCTAssertEqual(
             SessionStatePresentation.watchIssueHelp(for: SessionAgentStatus.effective(row: unknown, live: true, startedAt: started, now: readAt)),
-            "Watchtower can't read this session's log. Watching starts again with the next prompt.",
+            "Watchtower can't read this session's log. Watching starts again with the next prompt. If it doesn't, start the session again.",
             "a code the table does not know reads as unreadable"
         )
 

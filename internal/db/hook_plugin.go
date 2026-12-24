@@ -33,7 +33,8 @@ func (db *DB) StartHookPluginRun(id int64, sessionID string, at time.Time) error
 		agent_state = NULL, agent_state_at = NULL, agent_failed_at = NULL, agent_error = '',
 		agent_turn_end = NULL, agent_tool_run = 0,
 		agent_background = NULL, agent_background_at = NULL, agent_background_shells = NULL,
-		chat_question = NULL, chat_question_at = NULL
+		chat_question = NULL, chat_question_at = NULL,
+		agent_watch_issue = NULL, agent_watch_issue_at = NULL
 		WHERE id = ? AND agent_session_id = ? AND `+NotDeletingSQL+` AND kind IN `+agentkind.SQLHookPlugins(),
 		at.UTC().Format(agentStateAtLayout), id, sessionID)
 	if err != nil {
@@ -60,6 +61,27 @@ func (db *DB) RecordHookPluginHeartbeat(id, workbenchID int64, sessionID string,
 		  AND agent_cwd_at IS NULL AND COALESCE(`+runStartExpr+` <= ?, 1)`,
 		cwd, stamp, id, workbenchID, sessionID, stamp); err != nil {
 		return fmt.Errorf("recording the plugin heartbeat of terminal session %d: %w", id, err)
+	}
+	return nil
+}
+
+// MarkHookPluginLost records that the plugin of row id's run lost its events
+// for good at the time at: whether the agent is idle or waits at a dialog is
+// not known any more. The row reads `working` and not watched, which holds
+// every line of Watchtower's (sessionline.Gate) and tells the owner why. It
+// replaces whatever is stored, a newer stamp and a background Stop's claim
+// included, so no hook still under way turns it back; only the next run
+// (StartHookPluginRun) clears it. Nothing for a report of an earlier run or
+// of another conversation: that run is over.
+func (db *DB) MarkHookPluginLost(id, workbenchID int64, sessionID string, at time.Time) error {
+	stamp := at.UTC().Format(agentStateAtLayout)
+	if _, err := db.Exec(`UPDATE terminal_sessions SET agent_state = 'working', agent_tool_run = 0,
+		agent_state_at = CASE WHEN agent_state_at GLOB '`+agentStateAtGlob+`' AND agent_state_at > ? THEN agent_state_at ELSE ? END,
+		agent_failed_at = NULL, agent_error = '', agent_watch_issue = ?, agent_watch_issue_at = ?
+		WHERE id = ? AND project_id = ? AND agent_session_id = ? AND `+NotDeletingSQL+` AND kind IN `+agentkind.SQLHookPlugins()+`
+		  AND COALESCE(`+runStartExpr+` <= ?, 1)`,
+		stamp, stamp, WatchIssueUnreadable, stamp, id, workbenchID, sessionID, stamp); err != nil {
+		return fmt.Errorf("recording the lost events of terminal session %d: %w", id, err)
 	}
 	return nil
 }

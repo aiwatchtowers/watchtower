@@ -9,7 +9,8 @@ import (
 )
 
 // Watch issues (migration 00175): why the session host's codex rollout watch
-// cannot read a working codex row's rollout (spec 2026-11-05 §3.5). The class
+// cannot read a working codex row's rollout (spec 2026-11-05 §3.5), or that a
+// session's plugin lost its events (unreadable, MarkHookPluginLost). The class
 // only; never a path (FILES-01).
 const (
 	WatchIssueMissing    = "missing"

@@ -87,9 +87,9 @@ func TestGate_CodexOnlyWhenIdle(t *testing.T) {
 	}
 }
 
-// An OpenCode session takes the line only when idle. Its composer would take
-// it as a steer message (L0-6, MidturnInput), but a form it opens mid-turn
-// may raise no state, so the hold is Watchtower's.
+// An OpenCode session takes the line only when idle. What is typed into its
+// composer mid-turn is a steer message (L0-6: typed bytes, not a paste), but a
+// form it opens mid-turn may raise no state, so the hold is Watchtower's.
 func TestGate_OpenCodeOnlyWhenIdle(t *testing.T) {
 	c := sessionagent.CapsOf("opencode")
 	if !c.MidturnInput || !c.PhoneInput || c.TakesLineWhileWorking() {

@@ -430,8 +430,9 @@ func TestProj12_CodexMultilineAnswerOnePrompt(t *testing.T) {
 		cat(paste("first\nsecond\nthird"), []byte{0x0D}, paste("line oneline two"), []byte{0x0D}), "codex")
 }
 
-// A multi-line text goes to OpenCode as one bracketed paste and one Return:
-// one message, its line breaks inside (L0-6).
+// A multi-line text goes to OpenCode as one bracketed paste and one Return.
+// This proves the bytes the host writes. That OpenCode takes them as one
+// message is assumed: L0-6 captured typed bytes, no bracketed paste.
 func TestOpenCodeMultilineLineIsOneMessage(t *testing.T) {
 	st := newStub(t, Options{}, "opencode", rawEchoAgent)
 	r := st.phoneReq("first\nsecond\r\nthird")
