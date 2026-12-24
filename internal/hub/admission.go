@@ -350,7 +350,8 @@ func (h *hubRuntime) refreshGate() {
 // applyGate holds or releases the publisher and the processor: held while
 // the relay-only rules pause the hub or the relay has not vouched for it
 // (isHeld). Releasing them runs one full diff and one mailbox pass, which
-// write what was queued meanwhile.
+// write what was queued meanwhile, and one heartbeat copy, which nothing
+// queued (#3549).
 func (h *hubRuntime) applyGate() {
 	h.gateMu.Lock()
 	defer h.gateMu.Unlock()
@@ -370,6 +371,7 @@ func (h *hubRuntime) applyGate() {
 		}
 		h.pub.Resume()
 		h.kick(h.passKick)
+		h.refreshCopy()
 	}
 	h.sup.poke()
 }

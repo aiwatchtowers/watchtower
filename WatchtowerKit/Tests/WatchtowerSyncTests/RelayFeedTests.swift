@@ -722,11 +722,12 @@ final class RelayFeedTests: XCTestCase {
     // MARK: - The hub's heartbeat copy in the mailbox (#2771)
 
     /// The hub's copy as the Go hub seals it: h2p to the paired phone, kind and plain name `heartbeat`, payload
-    /// `{"updated_at": …}`, under `wireName` (the phone's `heartbeatCopyWireName()`).
+    /// `{"updated_at": …}`, plus `first_load` (JSON) when given, under `wireName` (the phone's `heartbeatCopyWireName()`).
     private func sealedHeartbeatCopy(
-        wireName: String, updatedAt: Date, epoch: UInt32 = 1, seq: UInt64 = 90
+        wireName: String, updatedAt: Date, epoch: UInt32 = 1, seq: UInt64 = 90, firstLoad: String? = nil
     ) throws -> CloudRecord {
-        let payload = Data("{\"updated_at\":\(Int(updatedAt.timeIntervalSince1970))}".utf8)
+        let extra = firstLoad.map { ",\"first_load\":\($0)" } ?? ""
+        let payload = Data("{\"updated_at\":\(Int(updatedAt.timeIntervalSince1970))\(extra)}".utf8)
         let frame = InnerFrame(kind: RelayRecordKind.heartbeat.rawValue, id: "heartbeat", payload: payload)
         let envelope = try EnvelopeSealer.sealSymmetric(
             frame, envelopeClass: .relayToPhone,
@@ -862,5 +863,94 @@ final class RelayFeedTests: XCTestCase {
         _ = try await f.feed.pollOnce()
         XCTAssertEqual(try mergedUpdatedAt(f.store), base, "the fetch end refused it")
         XCTAssertNotNil(try f.store.relayToken(), "the feed moves on")
+    }
+
+    // MARK: - The first-load hint in the copy (#3549)
+
+    private static let firstLoadLink = "link-a"
+    private static let firstLoadJSON = #"{"link":"link-a","epoch":1,"ready":false,"kinds":{"inbox_card":240}}"#
+    private static let firstLoadHint = FirstLoadHint(
+        link: firstLoadLink, epoch: 1, ready: false, kinds: ["inbox_card": 240], missing: nil)
+
+    /// The mid-pull peek or the fetch end.
+    private enum Reader: CaseIterable {
+        case peek, route
+
+        func read(_ feed: RelayFeed) async throws {
+            switch self {
+            case .peek: await feed.peekHeartbeat()
+            case .route: _ = try await feed.pollOnce()
+            }
+        }
+    }
+
+    /// A phone at `base` whose mailbox holds one copy with the hint, stamped `updatedAt`.
+    private func firstLoadFixtures(updatedAt: Date) async throws -> Fixtures {
+        let f = try makeFixtures(now: phoneClock(at: base))
+        try hydrateHeartbeat(f.store, updatedAt: base.addingTimeInterval(-60))
+        let name = try await copyName(f.transport)
+        try await f.inner.save([
+            try sealedHeartbeatCopy(wireName: name, updatedAt: updatedAt, firstLoad: Self.firstLoadJSON)
+        ])
+        return f
+    }
+
+    /// Every write of the `replica_meta` key fails.
+    private func refuseWrites(of key: String, in store: ReplicaStore) throws {
+        try store.writer.write { db in
+            try db.execute(sql: """
+                CREATE TRIGGER refuse_meta BEFORE INSERT ON replica_meta WHEN NEW.key = '\(key)'
+                BEGIN SELECT RAISE(ABORT, 'refused by the test'); END
+                """)
+        }
+    }
+
+    /// The extra copies of a first load carry the stamp of the last saved heartbeat, which the phone may hold already.
+    func testFeedTakesAHintWithAnEqualStamp() async throws {
+        for reader in Reader.allCases {
+            let f = try await firstLoadFixtures(updatedAt: base)
+            try f.store.noteMailboxHeartbeat(updatedAt: base, now: base)
+
+            try await reader.read(f.feed)
+
+            XCTAssertEqual(try mergedUpdatedAt(f.store), base, "\(reader)")
+            XCTAssertEqual(try f.store.firstLoadHint(link: Self.firstLoadLink), Self.firstLoadHint, "\(reader)")
+            XCTAssertNil(try f.store.firstLoadMark(), "\(reader)")
+        }
+    }
+
+    func testFeedTakesAHintWithAStampAheadOfTheClock() async throws {
+        for reader in Reader.allCases {
+            let f = try await firstLoadFixtures(updatedAt: base.addingTimeInterval(10 * 60))
+
+            try await reader.read(f.feed)
+
+            XCTAssertEqual(try mergedUpdatedAt(f.store), base.addingTimeInterval(-60), "\(reader): the stamp is refused")
+            XCTAssertEqual(try f.store.firstLoadHint(link: Self.firstLoadLink), Self.firstLoadHint, "\(reader)")
+        }
+    }
+
+    /// One of the two values cannot be written: the other is stored all the same, and the fetch end keeps the token, so
+    /// the next cycle reads the copy again.
+    func testAFailedHintDoesNotStopTheStampNorTheReverse() async throws {
+        for reader in Reader.allCases {
+            for key in ["first_load_hint", "mailbox_heartbeat_at"] {
+                let f = try await firstLoadFixtures(updatedAt: base)
+                try refuseWrites(of: key, in: f.store)
+
+                do {
+                    try await reader.read(f.feed)
+                    XCTAssertEqual(reader, .peek, "the fetch end reports the failure")
+                } catch let error as DatabaseError {
+                    XCTAssertEqual(reader, .route, "the peek is quiet: \(error)")
+                }
+
+                let hintRefused = key == "first_load_hint"
+                XCTAssertEqual(try mergedUpdatedAt(f.store), hintRefused ? base : base.addingTimeInterval(-60), "\(reader) \(key)")
+                XCTAssertEqual(
+                    try f.store.firstLoadHint(link: Self.firstLoadLink), hintRefused ? nil : Self.firstLoadHint, "\(reader) \(key)")
+                XCTAssertNil(try f.store.relayToken(), "\(reader) \(key)")
+            }
+        }
     }
 }
