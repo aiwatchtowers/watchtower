@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -445,6 +446,16 @@ func (e *proofEnv) cliStdin(t *testing.T, stdin string, args ...string) (code in
 	t.Helper()
 	cmd, _, err := rootCmd.Find(args)
 	require.NoError(t, err)
+	// Another test may have assigned a flag's variable, which no Changed mark
+	// tells. --config is the test's own workspace.
+	configFlag := rootCmd.PersistentFlags().Lookup("config")
+	fromDefault := func(f *pflag.Flag) {
+		if f != configFlag {
+			require.NoError(t, resetFlag(f), "--%s", f.Name)
+		}
+	}
+	cmd.LocalFlags().VisitAll(fromDefault)
+	cmd.InheritedFlags().VisitAll(fromDefault)
 	for c := cmd; c != rootCmd; c = c.Parent() { // another test may have set a command's own writer
 		c.SetOut(nil)
 		c.SetErr(nil)
@@ -452,6 +463,17 @@ func (e *proofEnv) cliStdin(t *testing.T, stdin string, args ...string) (code in
 	code, stdout, stderr := execKeyCLI(t, []*cobra.Command{cmd}, stdin, args...)
 	e.printed.WriteString(stdout + stderr)
 	return code, stdout + stderr
+}
+
+// A command of the proof starts from its flags' defaults, whatever an earlier
+// test left in their variables.
+func TestLocalOnlyProof_CommandsStartFromTheirDefaults(t *testing.T) {
+	e := newProofEnv(t, proofRun{provider: "claude"}, nil)
+	channelsFlagSort, channelsFlagType = "", "dm"
+	t.Cleanup(func() { channelsFlagSort, channelsFlagType = "name", "" })
+	code, out := e.cli(t, "channels")
+	assert.Zero(t, code, out)
+	assert.Contains(t, out, "backend")
 }
 
 // TestLocalOnlyProof_FindsAMarker is the proof of the proof: the search sees a
