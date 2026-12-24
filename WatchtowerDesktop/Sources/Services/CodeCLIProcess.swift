@@ -92,6 +92,7 @@ final class CodeCLIProcess: @unchecked Sendable {
     /// Spawns `executable arguments` with stdin, stdout and stderr on pipes.
     static func launch(executable: String, arguments: [String], environment: [String: String]) throws -> CodeCLIProcess {
         guard FileManager.default.isExecutableFile(atPath: executable) else { throw LaunchError.notFound }
+        // A throw below drops the pipes, which closes every end.
         let pipes = (input: Pipe(), output: Pipe(), error: Pipe())
         var actions = try SpawnFileActions(
             stdin: pipes.input.fileHandleForReading.fileDescriptor,
@@ -309,13 +310,17 @@ private final class ReapedFlag: @unchecked Sendable {
 }
 
 /// `posix_spawn_file_actions_t` mapping the three pipe ends onto 0, 1, 2.
-private struct SpawnFileActions {
+struct SpawnFileActions {
     var raw: posix_spawn_file_actions_t?
 
     init(stdin: Int32, stdout: Int32, stderr: Int32) throws {
         guard posix_spawn_file_actions_init(&raw) == 0 else { throw CodeCLIProcess.LaunchError.spawn(errno) }
         for (fd, target) in [(stdin, STDIN_FILENO), (stdout, STDOUT_FILENO), (stderr, STDERR_FILENO)] {
-            posix_spawn_file_actions_adddup2(&raw, fd, target)
+            let rc = SpawnStandardStream.add(fd, as: target, to: &raw)
+            guard rc == 0 else {
+                destroy()
+                throw CodeCLIProcess.LaunchError.spawn(rc)
+            }
         }
     }
 
