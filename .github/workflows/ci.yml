@@ -638,8 +638,20 @@ jobs:
     name: Swift Lint + Kit Test
     needs: gate
     if: needs.gate.outputs.run == 'true' && needs.gate.outputs.swift == 'true'
-    runs-on: macos-26
-    timeout-minutes: 30
+    # A rerun goes to the Intel pool. The first attempt runs on macos-26
+    # (arm64). GitHub's arm64 macOS pool often has no runner for 15-30 min,
+    # then cancels the job ("not acquired by Runner of type hosted ...") and
+    # rerun-unacquired.yml starts it again: up to 4 attempts, about an hour
+    # per run (2026-12-18..23). A rerun (run_attempt > 1) goes to
+    # macos-26-intel, a separate pool whose image carries the same Xcode
+    # 26.4.1 (actions/runner-images, images/macos/macos-26-Readme.md). The
+    # job caches no build, so the two architectures share nothing. There it
+    # takes ~25 min against ~14 on arm64 (run 51485586879), hence the longer
+    # limit. Mobile App stays on arm64: its simulator suite ran ~25x slower on
+    # Intel and timed out; Swift Test and Swift UI Tests build mlx-swift,
+    # which has no x86_64 macOS build.
+    runs-on: ${{ fromJSON(github.run_attempt) > 1 && 'macos-26-intel' || 'macos-26' }}
+    timeout-minutes: ${{ fromJSON(github.run_attempt) > 1 && 45 || 30 }}
     defaults:
       run:
         working-directory: WatchtowerDesktop

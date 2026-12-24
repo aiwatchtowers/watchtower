@@ -516,11 +516,14 @@ WARN="title=$LISTING::"
 WARN2="title=RUNNER_STATUS_TOKEN expires soon::"
 warn_case "401 with the expiry header" HTTP401 HTTP401 "$MACOS_CLOUD"
 
-# Every ci.yml job but swift-test names a GitHub runner outright (#3439).
+# Every ci.yml job but swift-test names a GitHub runner outright (#3439),
+# or picks between two by the attempt number (a rerun on the Intel pool).
 CI_YML="$SCRIPT_DIR/../../.github/workflows/ci.yml"
 not_hosted=$(awk '
     /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { job = $1 }
-    /^    runs-on:/ && $0 !~ /^    runs-on: (ubuntu|macos)-[0-9.]+(-arm)?[[:space:]]*$/ { print job $0 }
+    /^    runs-on:/ \
+        && $0 !~ /^    runs-on: (ubuntu|macos)-[0-9.]+(-arm)?[[:space:]]*$/ \
+        && $0 !~ /^    runs-on: \$\{\{ fromJSON\(github\.run_attempt\) > 1 && .macos-[0-9.]+-intel. \|\| .macos-[0-9.]+. \}\}[[:space:]]*$/ { print job $0 }
 ' "$CI_YML")
 want='swift-test:    runs-on: ${{ fromJSON(needs.gate.outputs.swifttest) }}'
 if [ "$not_hosted" = "$want" ]; then
