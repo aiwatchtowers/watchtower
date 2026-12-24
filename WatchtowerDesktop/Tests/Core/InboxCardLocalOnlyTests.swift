@@ -98,6 +98,19 @@ final class InboxCardLocalOnlyTests: XCTestCase {
         XCTAssertTrue(InboxCardTexts.agentActionTask(card, task: "Fix it", localOnly: .off).contains("raw words"))
     }
 
+    /// While anything is ticked an Agent button only makes the task, and its help says so.
+    func testAnAgentButtonsHelpSaysWhoStarts() {
+        let ticked = LocalOnlySettings(ticked: [.email])
+        XCTAssertEqual(InboxCardTexts.agentActionHelp("Fix it", workbench: "acme", localOnly: ticked),
+                       "Creates a task in acme; you start it. Task:\nFix it")
+        XCTAssertEqual(InboxCardTexts.agentActionHelp("", workbench: nil, localOnly: ticked),
+                       "Creates a task in the workbench you pick; you start it")
+        XCTAssertEqual(InboxCardTexts.agentActionHelp("Fix it", workbench: "acme", localOnly: .off),
+                       "Hands this card to an agent in acme. Task:\nFix it")
+        XCTAssertEqual(InboxCardTexts.agentActionHelp("", workbench: nil, localOnly: .off),
+                       "Hands this card to an agent in the workbench you pick")
+    }
+
     /// Once the switch was on, a config file that is missing or cut keeps the
     /// raw text out of every text a card sends.
     func testABadConfigFileKeepsTheTextToo() throws {

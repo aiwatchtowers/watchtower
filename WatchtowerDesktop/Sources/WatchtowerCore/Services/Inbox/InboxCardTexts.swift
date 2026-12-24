@@ -112,9 +112,13 @@ package enum InboxCardTexts {
     /// pressing: the workbench (`nil`: the owner picks one at the press),
     /// then the task — blank lines dropped, whitespace runs in a line made
     /// one space — clipped to `agentHelpLimit` characters with an ellipsis.
-    package static func agentActionHelp(_ task: String, workbench: String?) -> String {
-        let lead = workbench.map { "Hands this card to an agent in \($0)" }
-            ?? "Hands this card to an agent in the workbench you pick"
+    /// While a source stays on this Mac the press only makes the task.
+    package static func agentActionHelp(
+        _ task: String, workbench: String?, localOnly: LocalOnlySettings = .current()
+    ) -> String {
+        let place = workbench ?? "the workbench you pick"
+        let lead = localOnly.ticked.isEmpty
+            ? "Hands this card to an agent in \(place)" : "Creates a task in \(place); you start it"
         let lines = task.split(whereSeparator: \.isNewline).map { flattened(String($0)) }
         var text = lines.filter { !$0.isEmpty }.joined(separator: "\n")
         if text.count > agentHelpLimit {
