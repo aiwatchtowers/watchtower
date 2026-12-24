@@ -158,6 +158,9 @@ final class RelayLinkingTests: XCTestCase {
         await link(payload, model: model)
 
         XCTAssertEqual(model.phase, .linked(macName: "build-box"))
+        XCTAssertEqual(model.linkedHubID, hub)
+        for _ in 0..<2 { await model.askForNotifications() }
+        XCTAssertEqual(host.permissionRequests, 1, "the screen came once (#3549)")
         XCTAssertEqual(host.pairings.map(\.slot), ["slot-1"])
         XCTAssertEqual(host.pairings.first?.mac, mac.deviceID)
         let hellos = try await host.pairHellos()

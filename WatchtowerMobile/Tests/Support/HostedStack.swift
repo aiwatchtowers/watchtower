@@ -88,6 +88,11 @@ extension HostedStack {
         accessibilityStrings(in: root) { $0.accessibilityLabel }
     }
 
+    /// Every accessibility value under `root` (a bar's percent).
+    static func accessibilityValues(in root: UIView) -> [String] {
+        accessibilityStrings(in: root) { $0.accessibilityValue }
+    }
+
     /// Every accessibility identifier under `root`.
     static func accessibilityIdentifiers(in root: UIView) -> [String] {
         // SwiftUI's elements answer the identification selector without declaring the protocol.

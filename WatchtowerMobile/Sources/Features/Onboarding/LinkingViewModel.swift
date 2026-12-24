@@ -28,7 +28,7 @@ final class LinkingViewModel {
         /// An unlink or a Forget is running.
         case unlinking
         case failed(LinkFailure)
-        /// "Linked to <Mac name>", until the owner continues.
+        /// "Linked to <Mac name>": the first sync's screen, until the data is here or the owner opens the app.
         case linked(macName: String)
         /// The relay account holds 3 Macs (the `open_pairing` pre-check, before any hello): the slots screen,
         /// whose removal lets the link go on with the same code (`relaySlots`).
@@ -53,6 +53,9 @@ final class LinkingViewModel {
             }
         }
     }
+    /// The tower of `.linked`, set with it.
+    private(set) var linkedHubID: String?
+    @ObservationIgnored private var owesNotificationPrompt = false
     /// When `phase` last changed, on the flow's clock; nil before the first
     /// change. The waiting screen's hint reads it (design pass O2).
     private(set) var phaseStartedAt: Date?
@@ -256,7 +259,7 @@ final class LinkingViewModel {
                let keybox = await host?.storedKeybox(hubID: row.hubID, deviceID: deviceID) {
                 await mergeKeys(of: keybox, into: row.link)
             }
-            phase = .linked(macName: row.link.macName)
+            showLinked(hubID: row.hubID, macName: row.link.macName, clearsNotice: false)
             return
         }
         // A fifth Mac: refused before any share is accepted or written. A confirmed Relay link still finishing
@@ -362,12 +365,32 @@ final class LinkingViewModel {
         }
     }
 
-    /// "Linked to <Mac name>" → the notification prompt → the Inbox.
+    /// A link completed: the first sync's screen, which asks for notifications once (#3549).
+    private func showLinked(hubID: String, macName: String, clearsNotice: Bool = true) {
+        if clearsNotice { clearNoticeAfterLink() }
+        (linkedHubID, owesNotificationPrompt) = (hubID, true)
+        phase = .linked(macName: macName)
+    }
+
+    /// The first sync's screen again, for a load still pending; no prompt. Whatever is on screen wins.
+    func showFirstLoad(hubID: String, macName: String) {
+        guard phase == .idle else { return }
+        (linkedHubID, owesNotificationPrompt) = (hubID, false)
+        phase = .linked(macName: macName)
+    }
+
+    func askForNotifications() async {
+        guard owesNotificationPrompt else { return }
+        owesNotificationPrompt = false
+        await host?.requestNotificationPermission()
+    }
+
+    /// "Linked to <Mac name>" → the Inbox, then the notification prompt: an alert tapped while it is open wins.
     func finish() async {
         guard case .linked = phase else { return }
         phase = .idle
-        await host?.requestNotificationPermission()
         host?.openInbox()
+        await host?.requestNotificationPermission()
     }
 
     /// Steps 3–5 for a valid code.
@@ -974,8 +997,7 @@ final class LinkingViewModel {
             phase = .failed(.macOnRelay(macName: record.macName))
             return
         }
-        clearNoticeAfterLink()
-        phase = .linked(macName: record.macName)
+        showLinked(hubID: hubID, macName: record.macName)
     }
 
     /// A notice about another link's state no longer applies once a link completes; a report of what an unlink
@@ -1606,31 +1628,6 @@ final class LinkingViewModel {
 
 // MARK: - Linking over the relay (relay client Phase 3 Task 10)
 
-/// Who links an iCloud code: the Mac's owner (from the code) and this phone's Apple ID.
-struct ICloudLinker {
-    let ownerUser: String
-    let userRecordName: String
-
-    /// The owner links through the private database.
-    var isOwner: Bool { userRecordName == ownerUser }
-
-    /// Step 3's precondition: the owner, or another Apple ID with both share URLs in the code.
-    func canLink(_ payload: LinkPayload) -> Bool {
-        isOwner || (payload.dataShare.flatMap(URL.init(string:)) != nil && payload.relayShare.flatMap(URL.init(string:)) != nil)
-    }
-}
-
-/// Step 2's answer for one attempt: who links, or why iCloud cannot.
-enum ICloudLinkCheck {
-    case ready(ICloudLinker)
-    case cannot(LinkFailure)
-
-    func canLink(_ payload: LinkPayload) -> Bool {
-        guard case let .ready(linker) = self else { return false }
-        return linker.canLink(payload)
-    }
-}
-
 /// A scanned code that links over a relay pairing slot: the code, the Mac's relay id and `relay_auth` key, and the
 /// hub's keys from it.
 struct RelayCode {
@@ -1805,8 +1802,7 @@ extension LinkingViewModel {
         let outcome = await resumer.run(hubID, ownerAsked: ownerAsked)
         switch outcome {
         case .linked:
-            clearNoticeAfterLink()
-            phase = .linked(macName: macName)
+            showLinked(hubID: hubID, macName: macName)
         case let .needsOwner(reason):
             storedNotice = .needsOwner(macName: macName, reason: reason)
             phase = .idle
@@ -1845,6 +1841,10 @@ extension LinkingViewModel {
         store.removePromoted(link.hubID)
         resumer.forget(link.hubID)
         refreshLinks()
+        switch phase { // finished later (a resume, Try Again): its screen now, in place of another tower's
+        case .idle, .linked: showLinked(hubID: link.hubID, macName: link.macName)
+        default: break // a scan, a check or a failure stays
+        }
         return .linked
     }
 
