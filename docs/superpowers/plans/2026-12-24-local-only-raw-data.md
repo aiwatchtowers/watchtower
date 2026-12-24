@@ -101,7 +101,22 @@ Rows are the spec's section 2, without F2. Replies: free text for `inbox.style_s
 | three | `digest.channel*`, `memory.extract_email_episodes`, `ideas.digest_email`, `ideas.consolidate`, `reactioncmd.command` |
 | once | every `meeting.*`, `inbox.style_sample`, `customtrack.shortlist`, `catchup.compose`, `memory.render_channel_digest`, `automation.llm*` |
 
-- [ ] Failing tests: `TestLocalCalls_EveryGenerateTagHasARow` (same scan as the tier test, same floors on files and calls walked); `TestLocalCalls_EmptySetHasAReason`; `TestLocalCalls_RawRowHasReplyAndLimit`; `TestRawSourcesFor_UntaggedSeesEverything`; a table test pinning the spec's rows; `TestMedia_TickedSourceIsLeftOut` (Slack ticked: a Slack image is not listed and keeps its status, a Confluence image is described; unticked: both are described; the rows are new, with an empty `kb_source`); `TestMedia_TickDuringThePassSkipsOnlyThatImage`; `TestMedia_EveryParentKindIsMapped` (against the column's CHECK list); `CountHeldMedia` counts only undescribed rows of the given kinds.
+Tags with an empty set stay in the cloud. Checked in the code, reasons as the table's `Why`:
+
+| Tags | What they get instead of raw text |
+|---|---|
+| `people.batch` | counts and situations written by digests; only `people.reduce` adds the person's messages |
+| `people.team` | finished people cards |
+| `digest.daily`, `digest.weekly`, `digest.period` | finished digests |
+| `memory.render_map`, belief, reflect and rewrite calls | memory pages and episodes |
+| `day_plan.generate` | briefing, targets, calendar, Jira, people cards |
+| `targets.link`, `targets.next_step`, `tasks.generate`, `tasks.update`, `customtrack.compose` | targets, track or digest summaries, the owner's request |
+| `catchup.learn` | a finished recap topic, ids and the owner's comment; an inbox item's label is its trigger type |
+| `meeting.extract_topics` | text the owner pasted |
+| `ideas.digest_jira` | Jira and Linear, outside the three sources (D5) |
+| `chat.title`, `terminal.title`, `ask`, `probe`, `prompts.tune`, `watchman.*`, `coach.*`, `instructions.*`, `workbench.*`, review and spec-review calls | chats, sessions, code, documents |
+
+- [ ] Failing tests: `TestLocalCalls_PeopleBatchSeesNoMessages` (a marker in a message reaches the `people.reduce` prompt and not the `people.batch` prompt); `TestLocalCalls_EveryGenerateTagHasARow` (same scan as the tier test, same floors on files and calls walked); `TestLocalCalls_EmptySetHasAReason`; `TestLocalCalls_RawRowHasReplyAndLimit`; `TestRawSourcesFor_UntaggedSeesEverything`; a table test pinning the spec's rows; `TestMedia_TickedSourceIsLeftOut` (Slack ticked: a Slack image is not listed and keeps its status, a Confluence image is described; unticked: both are described; the rows are new, with an empty `kb_source`); `TestMedia_TickDuringThePassSkipsOnlyThatImage`; `TestMedia_EveryParentKindIsMapped` (against the column's CHECK list); `CountHeldMedia` counts only undescribed rows of the given kinds.
 - [ ] Implement, `go test ./internal/digest ./internal/media ./internal/db`. Commit.
 
 ### Task 4: Ollama client — schema, reasoning, locality, context
@@ -151,7 +166,7 @@ Decisions:
 - `Wrap` sits on the result of `routedGenerator`, so a local call takes no cloud worker slot.
 - While the switch is on, the bare cloud generator is never handed out. `GeneratorForContext` returns a guard around it, and the guard makes the choice again from the call's own context on **every** `Generate` and `GenerateWithImage`. A caller that resolved its generator early, or without a tag, is therefore still checked.
 - The guard has `RoutingPreflight` only when the generator inside has it (two types), because having that method alone changes pipeline behaviour.
-- `RoutingPreflight` makes the same choice from the context's tag. For a call that will go local it returns nil without asking the cloud router, so Claude and Codex being out of quota never holds back local work; the local call then does its own checks. `people.batch`, the tag the people check uses, has the same sources as `people.reduce`. An untagged preflight asks the cloud router, as today.
+- `RoutingPreflight` makes the same choice from the context's tag. For a call that will go local it returns nil without asking the cloud router, so Claude and Codex being out of quota never holds back local work; the local call then does its own checks. An untagged preflight asks the cloud router, as today.
 - `GenerateWithImage` for a ticked or unknown source returns `Waiting` and starts nothing: the local provider takes no images.
 - `Generate` with no tag counts as "sees everything" and goes local.
 - Order of checks: policy, battery, `CheckLocal`, context, lock, prompt estimate (`llmusage.EstimateTokens` plus an 8,000-token reply), call.
@@ -160,14 +175,14 @@ Decisions:
 - One second try on a bad or cut reply. After a timeout a one-word call decides between `ServerDown` and `TimedOut`.
 - An error is never wrapped with `digest.WithCause`: that hides the deferral.
 
-- [ ] Failing tests with fake cloud and local generators: `TestGuard_ImageResolvedWithoutTagIsStillRefused` (resolve through `digest.ImageCapable` with a bare context, then call with a Slack source: zero cloud calls); `TestGuard_ResolvedBeforeTheCallIsStillChecked`; `TestGuard_CloudOutOfQuotaDoesNotHoldLocalWork` (both cloud providers waiting: channel digests, people cards and ideas mail run locally when their source is ticked, and wait as today when it is not); `RoutingEnabled` is the same with and without the wrapper; each reason gives zero cloud calls and `digest.ProviderDeferred` = true; each item error is not deferred; switch off returns the very same cloud generator; not ticked → cloud; mixed tag → local; a settings change during a call does not move that call; two processes never overlap; a waiting button runs before the next background call; a caller deadline of 60 s does not cut a 90 s call (fake clock); no battery information counts as "on power".
+- [ ] Failing tests with fake cloud and local generators: `TestGuard_ImageResolvedWithoutTagIsStillRefused` (resolve through `digest.ImageCapable` with a bare context, then call with a Slack source: zero cloud calls); `TestGuard_ResolvedBeforeTheCallIsStillChecked`; `TestGuard_CloudOutOfQuotaDoesNotHoldLocalWork` (both cloud providers waiting: channel digests and ideas mail run locally when their source is ticked, and wait as today when it is not); `RoutingEnabled` is the same with and without the wrapper; each reason gives zero cloud calls and `digest.ProviderDeferred` = true; each item error is not deferred; switch off returns the very same cloud generator; not ticked → cloud; mixed tag → local; a settings change during a call does not move that call; two processes never overlap; a waiting button runs before the next background call; a caller deadline of 60 s does not cut a 90 s call (fake clock); no battery information counts as "on power".
 - [ ] Implement, `go test ./internal/localonly ./internal/powerstate`, `go test ./cmd -run Generator`. Commit.
 
 ### Task 7: Pipelines learn to wait
 
 **Depends on:** 6
 
-**Files:** Modify `internal/tracks/pipeline.go`, `internal/memory/{pipeline,extract_budget,gmail_extract}.go`, `internal/media/errclass.go`, `internal/customtracks/pipeline.go`, `internal/catchup/pipeline.go`, `internal/automations/attempt_meter.go`, `internal/daemon/{daemon,morning_brief,builtin_slots}.go`, `internal/reactioncmd/pipeline.go`.
+**Files:** Modify `internal/tracks/pipeline.go`, `internal/guide/{pipeline,scheduled_window}.go`, `internal/memory/{pipeline,extract_budget,gmail_extract}.go`, `internal/media/errclass.go`, `internal/customtracks/pipeline.go`, `internal/catchup/pipeline.go`, `internal/automations/attempt_meter.go`, `internal/daemon/{daemon,morning_brief,builtin_slots}.go`, `internal/reactioncmd/pipeline.go`.
 
 On `digest.ProviderDeferred(err)`:
 
@@ -175,6 +190,7 @@ On `digest.ProviderDeferred(err)`:
 |---|---|
 | Tracks | stop the run, charge no digest, keep the watermark |
 | Memory, Slack and mail | stop, count nothing |
+| People | with Slack ticked one run uses both models: `people.batch` in the cloud, `people.reduce` locally. `guide.Preflight` checks both tags and waits only when both must; inside the run each card waits by itself, as `deferredCardError` does today |
 | Media | defer the item, spend no attempt, also when the cause is a deadline |
 | Ideas | do not stamp `lastIdeas`, slot run included |
 | Custom tracks | no `RecordFailure`, stop |
