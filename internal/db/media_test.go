@@ -350,6 +350,118 @@ func TestListPendingMedia(t *testing.T) {
 	}
 }
 
+// heldMediaFixtures records one new image per parent kind but target (whose
+// row, like the chat one, comes from the upload trigger).
+func heldMediaFixtures(t *testing.T, d *DB) {
+	t.Helper()
+	mediaFixtures(t, d)
+	start, err := d.MediaStartAt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := start.Add(time.Minute)
+	for _, p := range []MediaParent{
+		slackParent(at),
+		{Kind: "confluence", ExtSourceID: 5, ExtID: "p1", ContentAt: at},
+		{Kind: "gmail", GmailAccountID: 1, GmailMessageID: "g1", ContentAt: at},
+		{Kind: "imap", IMAPAccountID: 1, IMAPUIDValidity: 7, IMAPUID: 42, ContentAt: at},
+	} {
+		if _, err := RecordMedia(context.Background(), d, p, []MediaFound{{Kind: "image", Locator: "att"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestListPendingMedia_LeavesHiddenKindsOut(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	heldMediaFixtures(t, d)
+
+	for _, c := range []struct {
+		hidden, want []string
+	}{
+		{nil, []string{"chat", "target", "slack", "confluence", "gmail", "imap"}},
+		{[]string{"slack"}, []string{"chat", "target", "confluence", "gmail", "imap"}},
+		{[]string{"gmail", "imap"}, []string{"chat", "target", "slack", "confluence"}},
+	} {
+		items, err := d.ListPendingMedia(ctx, true, time.Now(), MediaCursor{}, 100, c.hidden...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, it := range items {
+			got = append(got, it.ParentKind)
+		}
+		if !equalStrings(got, c.want) {
+			t.Errorf("hidden %v: %v, want %v", c.hidden, got, c.want)
+		}
+	}
+
+	// The limit counts listed rows, and the cursor still works.
+	items, err := d.ListPendingMedia(ctx, true, time.Now(), MediaCursor{}, 3, "slack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 3 || items[2].ParentKind != "confluence" {
+		t.Fatalf("first page: %+v", items)
+	}
+	last := items[2]
+	items, err = d.ListPendingMedia(ctx, true, time.Now(), MediaCursor{FromOwner: last.FromOwner, ID: last.ID}, 3, "slack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 || items[0].ParentKind != "gmail" {
+		t.Fatalf("second page: %+v", items)
+	}
+}
+
+func TestCountHeldMedia(t *testing.T) {
+	d := openTestDB(t)
+	heldMediaFixtures(t, d)
+	held := func(kinds ...string) int {
+		t.Helper()
+		n, err := d.CountHeldMedia(kinds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	if n := held("slack"); n != 1 {
+		t.Fatalf("slack: %d, want 1", n)
+	}
+	if n := held("gmail", "imap"); n != 2 {
+		t.Fatalf("mail: %d, want 2", n)
+	}
+	if n := held(); n != 0 {
+		t.Fatalf("no kinds: %d, want 0", n)
+	}
+
+	// Waiting for vision or deferred is still waiting work.
+	mustExecAll(t, d, `UPDATE media_items SET status = 'unavailable', next_try_at = '2099-01-01T00:00:00Z' WHERE parent_kind = 'slack'`)
+	if n := held("slack"); n != 1 {
+		t.Fatalf("unavailable and deferred: %d, want 1", n)
+	}
+	for _, status := range []string{"ok", "failed", "skipped_junk"} {
+		mustExecAll(t, d, `UPDATE media_items SET status = '`+status+`' WHERE parent_kind = 'gmail'`)
+		if n := held("gmail", "imap"); n != 1 {
+			t.Fatalf("a %s row counted: %d, want 1", status, n)
+		}
+	}
+
+	// A row older than the start mark is never described, so it does not wait.
+	start, err := d.MediaStartAt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetMediaStartAt(start.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if n := held("slack", "imap"); n != 0 {
+		t.Fatalf("rows below start_at counted: %d", n)
+	}
+}
+
 func equalStrings(a, b []string) bool {
 	return slices.Equal(a, b)
 }

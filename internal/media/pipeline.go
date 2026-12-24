@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"slices"
 	"time"
 
 	"watchtower/internal/db"
@@ -31,6 +32,28 @@ var (
 // maxMediaAttempts failed attempts end a row 'failed', never retried.
 const maxMediaAttempts = 3
 
+// parentKindSources is the raw source an image of each parent kind belongs to;
+// nil is a place with nothing raw in the sense of digest.RawSource. The parent
+// kind is known from the start (kb_source only once the image is described).
+var parentKindSources = map[string][]digest.RawSource{
+	"slack":      {digest.RawSlack},
+	"gmail":      {digest.RawEmail},
+	"imap":       {digest.RawEmail},
+	"confluence": nil,
+	"chat":       nil,
+	"target":     nil,
+}
+
+// withItemSource names the image's raw source for the model call. An unmapped
+// kind names none, so the call counts as holding everything an image may.
+func withItemSource(ctx context.Context, parentKind string) context.Context {
+	src, ok := parentKindSources[parentKind]
+	if !ok {
+		return ctx
+	}
+	return digest.WithRawSources(ctx, src...)
+}
+
 // Pipeline is the media describe pass: it works the pending media_items
 // image rows, owner items first, into stored descriptions. Bytes land only
 // in <WorkspaceDir>/tmp/media and are removed before the item's result is
@@ -47,9 +70,14 @@ type Pipeline struct {
 	// AfterDescribed run after an item is stored 'ok', with the stored
 	// result; a hook error is logged.
 	AfterDescribed []func(ctx context.Context, it db.MediaItem) error
-	WorkspaceDir   string
-	Now            func() time.Time
-	Logger         *log.Logger
+	// HiddenParentKinds are the parent kinds whose images no cloud model may
+	// see now: their rows are left as they are and wait. It is asked again
+	// before each item, before its image call and before a result that came
+	// without the model is stored, so a change during a pass counts. nil = none.
+	HiddenParentKinds func() []string
+	WorkspaceDir      string
+	Now               func() time.Time
+	Logger            *log.Logger
 }
 
 // Stats are one run's counts. Skipped holds every terminal status other
@@ -66,6 +94,17 @@ func (p *Pipeline) now() time.Time {
 		return p.Now()
 	}
 	return time.Now()
+}
+
+func (p *Pipeline) hidden() []string {
+	if p.HiddenParentKinds == nil {
+		return nil
+	}
+	return p.HiddenParentKinds()
+}
+
+func (p *Pipeline) isHidden(parentKind string) bool {
+	return slices.Contains(p.hidden(), parentKind)
 }
 
 func (p *Pipeline) logf(format string, args ...any) {
@@ -97,7 +136,7 @@ func (p *Pipeline) Run(ctx context.Context, budget time.Duration) (Stats, error)
 		if err := ctx.Err(); err != nil {
 			return st, err
 		}
-		items, err := p.DB.ListPendingMedia(ctx, r.vision, p.now(), cursor, mediaBatch)
+		items, err := p.DB.ListPendingMedia(ctx, r.vision, p.now(), cursor, mediaBatch, p.hidden()...)
 		if err != nil {
 			return st, err
 		}
@@ -123,10 +162,10 @@ func (p *Pipeline) Run(ctx context.Context, budget time.Duration) (Stats, error)
 
 // HasPending reports whether Run has any row to work now (a pending row;
 // an unavailable image too once a vision-capable provider is configured;
-// never a row deferred while it waits).
+// never a row deferred while it waits, or one of a hidden parent kind).
 func (p *Pipeline) HasPending(ctx context.Context) (bool, error) {
 	_, vision := digest.ImageCapable(p.Gen, ctx)
-	items, err := p.DB.ListPendingMedia(ctx, vision, p.now(), db.MediaCursor{}, 1)
+	items, err := p.DB.ListPendingMedia(ctx, vision, p.now(), db.MediaCursor{}, 1, p.hidden()...)
 	if err != nil {
 		return false, err
 	}
@@ -164,6 +203,12 @@ type outcome struct {
 	// soon: the row waits for a row the pass lists now (a reference's
 	// target), so it is not deferred; it is worked again next cycle.
 	soon bool
+	// held: the item's kind was hidden just before its model call. The row is
+	// left untouched; the next listing leaves it out.
+	held bool
+	// asked: the model was called for the item, so its result is stored even
+	// when the kind was hidden meanwhile.
+	asked bool
 }
 
 func failed(err error) outcome { return outcome{fail: err} }
@@ -172,9 +217,16 @@ func terminal(status, class string) outcome {
 	return outcome{res: &db.MediaResult{Status: status, ErrorClass: class}}
 }
 
-// item works one row and stores its result.
+// item works one row and stores its result. A row whose kind is hidden, before
+// the work or during it, is left untouched unless the model already saw it.
 func (r *run) item(ctx context.Context, it db.MediaItem) {
+	if r.p.isHidden(it.ParentKind) {
+		return
+	}
 	o := r.work(ctx, it)
+	if o.held || (!o.asked && r.p.isHidden(it.ParentKind)) {
+		return
+	}
 	if o.usage != nil {
 		r.st.InTok += o.usage.InputTokens()
 		r.st.OutTok += o.usage.OutputTokens()
@@ -386,13 +438,16 @@ func (r *run) describeBody(ctx context.Context, it db.MediaItem, body io.Reader)
 		}
 		return o
 	}
-	d, usage, err := callModel(ctx, describeTimeout, func(ctx context.Context) (Description, *digest.Usage, error) {
+	if r.p.isHidden(it.ParentKind) {
+		return outcome{held: true}
+	}
+	d, usage, err := callModel(withItemSource(ctx, it.ParentKind), describeTimeout, func(ctx context.Context) (Description, *digest.Usage, error) {
 		return DescribeImage(digest.WithWorkDir(ctx, r.dir), r.ig, r.p.Prompts, send, mt)
 	})
 	if err != nil {
-		return outcome{fail: err, usage: usage}
+		return outcome{asked: true, fail: err, usage: usage}
 	}
-	return outcome{usage: usage, res: &db.MediaResult{Status: "ok", ContentKey: key,
+	return outcome{asked: true, usage: usage, res: &db.MediaResult{Status: "ok", ContentKey: key,
 		Title: d.Title, Body: d.Body, ImageText: d.Text, Keys: d.Keys}}
 }
 
