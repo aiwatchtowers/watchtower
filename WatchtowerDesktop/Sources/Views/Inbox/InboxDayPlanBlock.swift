@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -227,7 +228,7 @@ struct InboxDayPlanBlock: View {
                 errorText(error)
             }
             HStack(spacing: Spacing.regular) {
-                Button("Regenerate") { Task { await submitRegenerate() } }
+                Button("Regenerate") { ComposedText.commit { Task { await submitRegenerate() } } }
                     .buttonStyle(.kitPrimary)
                     .disabled(!canRegenerate)
                 Button("Cancel") {
@@ -321,7 +322,7 @@ struct InboxDayPlanAddRow: View {
                 Text(error).font(.caption).foregroundStyle(Tone.error)
             }
             HStack(spacing: Spacing.regular) {
-                Button("Add") { Task { await add() } }
+                Button("Add") { ComposedText.commit { Task { await add() } } }
                     .buttonStyle(.kitPrimary)
                     .disabled(isAdding || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Button("Cancel") {

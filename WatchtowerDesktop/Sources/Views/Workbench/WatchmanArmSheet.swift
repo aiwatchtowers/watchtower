@@ -125,7 +125,7 @@ struct WatchmanArmSheet: View {
     }
 
     private var confirmButton: some View {
-        Button(action: confirm) {
+        Button { ComposedText.commit(then: confirm) } label: {
             HStack(spacing: Spacing.small) {
                 if busy { ProgressView().controlSize(.mini) }
                 Text(content.confirm)

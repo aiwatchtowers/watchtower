@@ -1,3 +1,4 @@
+import ChatUI
 import ChatWire
 import SwiftUI
 import WatchtowerCore
@@ -207,7 +208,7 @@ struct InboxRowActionsFooter: View {
                     .onAppear { composing = true }
                     .onExitCommand { onPress(.cancelReply) }
                     .disabled(content.isBusy)
-                Button("Propose Reply") { onPress(.proposeReply) }
+                Button("Propose Reply") { ComposedText.commit { onPress(.proposeReply) } }
                     .buttonStyle(.kitSecondary)
                     .keyboardShortcut(composing ? KeyboardShortcut(.return, modifiers: .command) : nil)
                     .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || content.isBusy

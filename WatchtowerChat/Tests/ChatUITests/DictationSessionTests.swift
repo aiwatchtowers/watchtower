@@ -9,13 +9,16 @@ import XCTest
 @MainActor
 final class DictationSessionTests: XCTestCase {
     private var stops = 0
-    private var savedStop: (@MainActor () -> Void)?
+    private var savedStop: (@MainActor () -> Bool)?
 
     override func setUp() async throws {
         try await super.setUp()
         stops = 0
         savedStop = DictationSession.shared.sendStop
-        DictationSession.shared.sendStop = { [weak self] in self?.stops += 1 }
+        DictationSession.shared.sendStop = { [weak self] in
+            self?.stops += 1
+            return true
+        }
     }
 
     override func tearDown() async throws {
@@ -44,6 +47,29 @@ final class DictationSessionTests: XCTestCase {
         XCTAssertFalse(session.isListening, "also when macOS never says that it ended")
         post(DictationSession.didStart)
         XCTAssertTrue(session.isListening, "dictation started again")
+    }
+
+    /// Else the next click on the mic would start dictation over the running one.
+    func testAStopThatCouldNotBeSentLeavesItListening() {
+        DictationSession.shared.sendStop = { false }
+        post(DictationSession.didStart)
+        session.stop()
+        XCTAssertTrue(session.isListening)
+        post(DictationSession.didEnd)
+        XCTAssertFalse(session.isListening)
+    }
+
+    func testANotificationFromAnotherThreadIsTakenOnTheMainOne() async {
+        await Task.detached {
+            NotificationCenter.default.post(name: DictationSession.didStart, object: nil)
+        }.value
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        XCTAssertTrue(session.isListening)
+    }
+
+    /// Sends nothing: only that this macOS still has the private command.
+    func testThisMacOSKnowsTheStopCommand() {
+        XCTAssertTrue(NSTextInputContext.instancesRespond(to: DictationSession.stopCommand))
     }
 
     func testTheCommandIsSentOnlyToAContextThatKnowsIt() {
@@ -76,9 +102,8 @@ final class DictationSessionTests: XCTestCase {
     func testReturnInTheComposerSendsAndEndsDictation() throws {
         var sends = 0
         let (window, view) = try host(ChatComposerField(
-            text: .constant("Hello"), isStreaming: false, config: ChatComposerFieldConfig(placeholder: "Ask"),
-            onSend: { sends += 1 }
-        ))
+            text: .constant("Hello"), isStreaming: false, config: ChatComposerFieldConfig(placeholder: "Ask")
+        ) { sends += 1 })
         defer { window.close() }
         post(DictationSession.didStart)
         view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
@@ -89,8 +114,8 @@ final class DictationSessionTests: XCTestCase {
     /// Return there sends nothing, so the person goes on speaking.
     func testReturnInAnEmptyComposerKeepsDictation() throws {
         let (window, view) = try host(ChatComposerField(
-            text: .constant(""), isStreaming: false, config: ChatComposerFieldConfig(placeholder: "Ask"), onSend: {}
-        ))
+            text: .constant(""), isStreaming: false, config: ChatComposerFieldConfig(placeholder: "Ask")
+        ) {})
         defer { window.close() }
         post(DictationSession.didStart)
         view.doCommand(by: #selector(NSResponder.insertNewline(_:)))

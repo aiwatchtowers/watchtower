@@ -16,13 +16,13 @@ public final class DictationSession {
 
     public private(set) var isListening = false
 
-    /// Tells macOS to stop listening. A test replaces it.
-    var sendStop: @MainActor () -> Void
+    /// Tells macOS to stop listening; false when the command could not be sent. A test replaces it.
+    var sendStop: @MainActor () -> Bool
 
     private let center: NotificationCenter
     private var observers: [any NSObjectProtocol] = []
 
-    init(center: NotificationCenter = .default, sendStop: @escaping @MainActor () -> Void = { DictationSession.stopSystemDictation() }) {
+    init(center: NotificationCenter = .default, sendStop: @escaping @MainActor () -> Bool = { DictationSession.stopSystemDictation() }) {
         self.center = center
         self.sendStop = sendStop
         observe(Self.didStart) { session, _ in session.isListening = true }
@@ -37,22 +37,27 @@ public final class DictationSession {
         observers.forEach(center.removeObserver)
     }
 
-    /// Stops dictation if it listens; the caret stays in the field. The phrase being spoken stays as ordinary text.
-    /// Dictation counts as over at once: if macOS never says so, the next click on the mic still starts it.
+    /// Stops dictation if it listens; the caret stays in the field. The phrase in the field so far stays as ordinary text.
+    /// Once the command is sent, dictation counts as over: if macOS never says so, the next click on the mic still
+    /// starts it. When it cannot be sent, macOS goes on listening, and so says `isListening`.
     public func stop() {
         guard isListening else { return }
-        isListening = false
         (Self.focusedView as? NSTextView)?.endComposition()
-        sendStop()
+        if sendStop() { isListening = false }
     }
 
-    private func observe(_ name: Notification.Name, _ handle: @escaping @MainActor (DictationSession, Int?) -> Void) {
+    private func observe(_ name: Notification.Name, _ handle: @escaping @MainActor @Sendable (DictationSession, Int?) -> Void) {
         observers.append(center.addObserver(forName: name, object: nil, queue: nil) { [weak self] notification in
             let movement = notification.userInfo?[NSText.movementUserInfoKey] as? Int
-            // AppKit posts all three on the main thread.
-            MainActor.assumeIsolated {
+            let deliver: @MainActor @Sendable () -> Void = {
                 guard let self else { return }
                 handle(self, movement)
+            }
+            // AppKit posts all three on the main thread today, but declares only the last.
+            if Thread.isMainThread {
+                MainActor.assumeIsolated(deliver)
+            } else {
+                DispatchQueue.main.async(execute: deliver)
             }
         })
     }
@@ -61,14 +66,13 @@ public final class DictationSession {
         NSApplication.shared.keyWindow?.firstResponder as? NSView
     }
 
-    private static let stopCommand = Selector(("_stopDictation:"))
+    static let stopCommand = Selector(("_stopDictation:"))
 
-    private static func stopSystemDictation() {
+    private static func stopSystemDictation() -> Bool {
         stopDictation(in: focusedView?.inputContext ?? NSTextInputContext.current)
     }
 
     /// Whether the command was sent: not without a context, nor on a macOS that does not know it.
-    @discardableResult
     static func stopDictation(in context: NSObject?, command: Selector = stopCommand) -> Bool {
         guard let context, context.responds(to: command) else { return false }
         _ = context.perform(command, with: nil)

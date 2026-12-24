@@ -15,11 +15,11 @@ Watchtower has no dictation of its own. One mic button follows the focused text 
 
 `DictationSession` (`ChatUI`, one shared object, created at launch) knows whether macOS listens and stops it.
 
-- State: AppKit's undeclared notifications `_NSTextInputContextDictationDidStartNotification` and `…DidEndNotification`. They come whoever started dictation (the mic, the person's shortcut) and also when macOS ends it by itself. Our own stop counts at once, so a missed end never blocks the next start.
-- `stop()` does nothing unless macOS listens. It turns the composed phrase into text, then sends the private `_stopDictation:` to the focused text's `NSTextInputContext`. The public `stopDictation:` runs the same code as `startDictation:` and stops nothing. The focus stays in the field.
-- Callers: `ComposedText.commit()` and `commit(then:)` (every button or shortcut that takes a field's text), Return in the chat composer, ⌘↩ in `CommentTextEditor`, Return in any one-line field (`NSControl.textDidEndEditingNotification` with a Return movement), and the mic. A button that only copies passes `keepsDictation: true`.
+- State: AppKit's undeclared notifications `_NSTextInputContextDictationDidStartNotification` and `…DidEndNotification`. They come whoever started dictation (the mic, the person's shortcut) and also when macOS ends it by itself. Our own stop counts once its command is sent, so a missed end never blocks the next start.
+- `stop()` does nothing unless macOS listens. It turns the phrase in the field so far into text, then sends the private `_stopDictation:` to the focused text's `NSTextInputContext`. The public `stopDictation:` runs the same code as `startDictation:` and stops nothing. The focus stays in the field.
+- Callers: `ComposedText.commit()` and `commit(then:)` (the buttons and shortcuts that send or save dictated text; a new one calls it too), Return in the chat composer, ⌘↩ in `CommentTextEditor`, Return in any one-line field (`NSControl.textDidEndEditingNotification` with a Return movement), and the mic. A button that only copies passes `keepsDictation: true`.
 - When a macOS drops the command or the notifications, dictation runs on until macOS ends it, as before; nothing crashes.
-- Limits: a send in the moment between a start and macOS's "did start" does not stop it. Return while a phrase is still composing belongs to the input method and sends nothing. In a web editor the phrase being spoken at the stop is left to macOS.
+- Limits: settings and connection forms, whose Save does not empty the field, do not all call `commit`. What macOS does with words spoken in the instant of the stop is not checked. A send or a second click on the mic in the moment between a start and macOS's "did start" does not stop it. Return while a phrase is still composing belongs to the input method and sends nothing. In a web editor the phrase being spoken at the stop is left to macOS.
 
 ## The mic and the target rule
 
