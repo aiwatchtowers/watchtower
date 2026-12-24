@@ -173,6 +173,13 @@ final class CatchUpViewModelTests: XCTestCase {
         )
         XCTAssertEqual(crashed, "invalid --from", "a Go-level error comes from stderr")
 
+        let localModelDown = CatchUpViewModel.failureMessage(
+            (exitCode: 1, stdout: "", stderr: "2026/01/02 03:04:05 catchup: a log line\nLocal server isn't running\n"),
+            label: "Feedback failed",
+            parseEnvelope: false
+        )
+        XCTAssertEqual(localModelDown, "Local server isn't running", "the reason alone, without log lines")
+
         let plainText = CatchUpViewModel.failureMessage(
             (exitCode: 0, stdout: "Recorded feedback on recap 3, topic 0.", stderr: ""),
             label: "Catch-up failed"

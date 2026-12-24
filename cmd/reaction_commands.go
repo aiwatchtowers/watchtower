@@ -13,6 +13,7 @@ import (
 	"watchtower/internal/daemon"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 	"watchtower/internal/prompts"
 	"watchtower/internal/reactioncmd"
 	watchtowerslack "watchtower/internal/slack"
@@ -115,6 +116,9 @@ func runReactionCommandsPoll(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "dispatched %d reaction command(s)\n", dispatched)
+	if wait := localonly.AsWait(pipe.LastWait()); wait != nil {
+		return wait // the owner sees why; the next poll tries these again
+	}
 	return nil
 }
 

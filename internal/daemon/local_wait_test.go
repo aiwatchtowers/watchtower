@@ -1,0 +1,425 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/aiconsent"
+	"watchtower/internal/automations"
+	"watchtower/internal/config"
+	"watchtower/internal/db"
+	"watchtower/internal/digest"
+	"watchtower/internal/guide"
+	"watchtower/internal/ideas"
+	"watchtower/internal/localonly"
+	"watchtower/internal/providerhealth"
+	"watchtower/internal/providerrouting"
+	"watchtower/internal/providers"
+	"watchtower/internal/tracks"
+)
+
+var (
+	errServerDown = &localonly.Waiting{Reason: localonly.ServerDown}
+	errNoQuota    = &providerrouting.Deferred{Provider: "claude"}
+)
+
+// deferrals are the two waits a call can end with. Neither spends anything;
+// only the local model's is noted as work that waits for it (row).
+var deferrals = map[string]struct {
+	wait error
+	row  bool
+}{
+	"local model":    {errServerDown, true},
+	"provider quota": {errNoQuota, false},
+}
+
+// asBackground is a phase's ctx: these tests run in a process whose default
+// origin is the owner.
+func asBackground() context.Context {
+	return aiconsent.WithAdmitted(context.Background(), "phase:test")
+}
+
+func localWaits(t *testing.T, database *db.DB, tag string) bool {
+	t.Helper()
+	rows, err := database.LocalWaiting(tag)
+	require.NoError(t, err)
+	return len(rows) > 0
+}
+
+// tagGenerator answers by call tag and counts the calls of each.
+type tagGenerator struct {
+	reply map[string]string
+	err   map[string]error
+	calls map[string]int
+}
+
+func (g *tagGenerator) Generate(ctx context.Context, _, _, _ string) (string, *digest.Usage, string, error) {
+	tag, _ := digest.SourceFromContext(ctx)
+	if g.calls == nil {
+		g.calls = map[string]int{}
+	}
+	g.calls[tag]++
+	return g.reply[tag], nil, "", g.err[tag]
+}
+
+// peopleWaitSetup is peopleBackoffTestSetup with three people who all have
+// enough messages for a full card, so one people.batch call covers them.
+func peopleWaitSetup(t *testing.T, gen *tagGenerator) (*Daemon, *db.DB) {
+	t.Helper()
+	d, database, _ := peopleBackoffTestSetup(t)
+	now := time.Now()
+	base := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).Add(-2 * 24 * time.Hour)
+	require.NoError(t, database.UpsertUser(db.User{ID: "1:U3", Name: "carol", DisplayName: "Carol"}))
+	for u, id := range []string{"1:U1", "1:U2", "1:U3"} {
+		for i := range guide.MinSituationMessages + 2 {
+			require.NoError(t, database.UpsertMessage(db.Message{ChannelID: "C1", UserID: id, Text: "msg <@U1>",
+				TS: fmt.Sprintf("%.6f", float64(base.Add(time.Duration(u*100+i)*time.Minute).Unix()))}))
+		}
+	}
+	d.SetPeoplePipeline(guide.New(database, d.config, gen, d.logger))
+	return d, database
+}
+
+func TestPeople_LocalWaitSkipsOnlyThatPerson(t *testing.T) {
+	const card = `{"user_id":%q,"summary":"s","communication_style":"driver","decision_role":"contributor"}`
+	gen := &tagGenerator{
+		reply: map[string]string{
+			"people.batch": "[" + fmt.Sprintf(card, "1:U1") + "," + fmt.Sprintf(card, "1:U3") + "]",
+			"people.team":  `{"summary":"team","tips":[]}`,
+		},
+		err: map[string]error{"people.reduce": errServerDown},
+	}
+	d, database := peopleWaitSetup(t, gen)
+
+	d.phasePeopleCards(asBackground())
+	assert.False(t, d.lastPeople.IsZero(), "the run is stamped")
+	assert.Zero(t, d.peopleAttempts)
+	d.phasePeopleCards(asBackground())
+
+	assert.Equal(t, 1, gen.calls["people.batch"], "no second cloud call next cycle")
+	assert.Equal(t, 1, gen.calls["people.reduce"])
+	var cards int
+	require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM people_cards`).Scan(&cards))
+	assert.Equal(t, 2, cards)
+	assert.False(t, localWaits(t, database, "people.reduce"), "people keep no waiting row")
+}
+
+func TestPeople_NoCardAndLocalWaitSpendsAnAttempt(t *testing.T) {
+	gen := &tagGenerator{err: map[string]error{"people.batch": errors.New("overloaded"), "people.reduce": errServerDown}}
+	d, _ := peopleWaitSetup(t, gen)
+	for range maxDailyAIAttempts + 3 {
+		d.phasePeopleCards(asBackground())
+	}
+	assert.Equal(t, maxDailyAIAttempts, gen.calls["people.batch"])
+	assert.True(t, d.lastPeople.IsZero())
+}
+
+// The one-time run after the Slack backfill spends the same attempts, so a
+// batch that fails does not go to the cloud on every Step.
+func TestPeople_BackfillRunSharesTheAttempts(t *testing.T) {
+	gen := &tagGenerator{err: map[string]error{"people.batch": errors.New("overloaded"), "people.reduce": errServerDown}}
+	d, _ := peopleWaitSetup(t, gen)
+	floor := time.Now().AddDate(0, 0, -30)
+	require.Error(t, d.onSlackBackfillDone(asBackground(), floor))
+	assert.Equal(t, 1, d.peopleAttempts)
+	for range maxDailyAIAttempts + 3 {
+		_ = d.onSlackBackfillDone(asBackground(), floor)
+	}
+	d.phasePeopleCards(asBackground())
+	assert.Equal(t, maxDailyAIAttempts, gen.calls["people.batch"])
+	assert.False(t, d.historyBackfillHooksDone(), "still due tomorrow")
+
+	d.peopleAttemptDate = time.Now().AddDate(0, 0, -1).Format(time.DateOnly)
+	gen.err = nil
+	gen.reply = map[string]string{"people.batch": `[{"user_id":"1:U1","summary":"s","communication_style":"driver","decision_role":"contributor"},` +
+		`{"user_id":"1:U3","summary":"s","communication_style":"driver","decision_role":"contributor"}]`,
+		"people.reduce": `{"summary":"s","communication_style":"driver","decision_role":"contributor"}`,
+		"people.team":   `{"summary":"team","tips":[]}`}
+	require.NoError(t, d.onSlackBackfillDone(asBackground(), floor))
+	assert.True(t, d.historyBackfillHooksDone())
+}
+
+func TestPeople_BackfillRunThatWaitsSpendsNoAttempt(t *testing.T) {
+	for name, tc := range deferrals {
+		t.Run(name, func(t *testing.T) {
+			gen := &tagGenerator{err: map[string]error{"people.batch": tc.wait}}
+			d, _ := peopleWaitSetup(t, gen)
+			for range maxDailyAIAttempts + 1 {
+				require.Error(t, d.onSlackBackfillDone(asBackground(), time.Now().AddDate(0, 0, -30)))
+			}
+			assert.Zero(t, d.peopleAttempts)
+			assert.Equal(t, maxDailyAIAttempts+1, gen.calls["people.batch"], "due again on the next Step")
+			assert.False(t, d.historyBackfillHooksDone())
+		})
+	}
+}
+
+func TestPeople_DeferredBatchStillStopsTheRun(t *testing.T) {
+	gen := &tagGenerator{err: map[string]error{"people.batch": errServerDown}}
+	d, _ := peopleWaitSetup(t, gen)
+	d.phasePeopleCards(asBackground())
+	assert.Zero(t, d.peopleAttempts)
+	assert.True(t, d.lastPeople.IsZero())
+	assert.Zero(t, gen.calls["people.reduce"])
+}
+
+func TestBriefing_LocalWaitRecordsNoAttempt(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err      error
+		attempts int
+	}{
+		"waits":       {errServerDown, 0},
+		"no quota":    {errNoQuota, 0},
+		"ordinary":    {errors.New("boom"), 1},
+		"at the item": {&localonly.ItemError{Kind: localonly.BadReply}, 1},
+	} {
+		t.Run("legacy/"+name, func(t *testing.T) {
+			d, database, gen := briefingBackoffTestSetup(t)
+			gen.err = tc.err
+			d.phaseBriefing(asBackground())
+			require.Equal(t, 1, gen.calls)
+			assert.Equal(t, tc.attempts, d.briefingAttempts)
+			assert.True(t, d.lastBriefing.IsZero())
+			assert.Equal(t, errors.Is(tc.err, errServerDown), localWaits(t, database, "briefing.daily"))
+		})
+		t.Run("built-in/"+name, func(t *testing.T) {
+			f := newMBFixture(t, nil)
+			f.gen.briefErr = tc.err
+			f.d.phaseMorningBrief(asBackground(), mbAt(10, 0))
+			assert.Equal(t, tc.attempts, f.d.briefingAttempts)
+			assert.True(t, f.d.lastBriefing.IsZero())
+		})
+	}
+}
+
+// The briefing is tried every cycle until the model is back.
+func TestMorningBrief_WaitTriesAgain(t *testing.T) {
+	for name, tc := range deferrals {
+		t.Run(name, func(t *testing.T) {
+			f := newMBFixture(t, nil)
+			f.gen.briefErr = tc.wait
+			for i := range maxDailyAIAttempts + 1 {
+				f.d.phaseMorningBrief(asBackground(), mbAt(10, i))
+			}
+			assert.Equal(t, tc.row, localWaits(t, f.db, "briefing.daily"))
+			f.gen.briefErr = nil
+			f.d.phaseMorningBrief(asBackground(), mbAt(11, 0))
+			assert.False(t, f.d.lastBriefing.IsZero())
+			assert.False(t, localWaits(t, f.db, "briefing.daily"))
+		})
+	}
+}
+
+// A digest run that made no call says nothing about the model.
+func TestDigests_RunWithoutACallKeepsTheWaitingRow(t *testing.T) {
+	f := newSlotFixture(t, nil)
+	require.NoError(t, f.db.MarkLocalWaiting("digest.channel", "", time.Now()))
+	gen := &tagGenerator{}
+	f.d.SetDigestPipeline(digest.New(f.db, f.cfg, gen, f.d.logger))
+	f.d.phaseChannelDigests(asBackground())
+	require.Empty(t, gen.calls)
+	assert.True(t, localWaits(t, f.db, "digest.channel"))
+}
+
+// Nor does one that found another process at the digests.
+func TestDigests_RunBehindTheLockKeepsTheWaitingRow(t *testing.T) {
+	f := newSlotFixture(t, nil)
+	seedDigestMessages(t, f)
+	require.NoError(t, f.db.MarkLocalWaiting("digest.channel", "", time.Now()))
+	path := filepath.Join(f.cfg.WorkspaceDir(), "digest.lock")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	lock, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	require.NoError(t, err)
+	defer lock.Close()
+	require.NoError(t, syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB))
+	gen := &tagGenerator{}
+	f.d.SetDigestPipeline(digest.New(f.db, f.cfg, gen, f.d.logger))
+	f.d.phaseChannelDigests(asBackground())
+	require.Empty(t, gen.calls)
+	assert.True(t, localWaits(t, f.db, "digest.channel"))
+}
+
+// Channel digests that wait store nothing and are due again next cycle.
+func TestDigests_WaitIsDueAgain(t *testing.T) {
+	for name, tc := range deferrals {
+		t.Run(name, func(t *testing.T) { testDigestsWait(t, tc.wait, tc.row) })
+	}
+}
+
+// seedDigestMessages gives a channel enough messages for a digest.
+func seedDigestMessages(t *testing.T, f *slotFixture) {
+	t.Helper()
+	require.NoError(t, f.db.UpsertChannel(db.Channel{ID: "C2", Name: "frontend", Type: "public"}))
+	base := time.Now().Add(-time.Hour).Unix()
+	for i := range f.cfg.Digest.MinMessages + 1 {
+		require.NoError(t, f.db.UpsertMessage(db.Message{ChannelID: "C2", UserID: "U2", Text: "a message",
+			TS: fmt.Sprintf("%d.000100", base+int64(i))}))
+	}
+}
+
+func testDigestsWait(t *testing.T, wait error, row bool) {
+	f := newSlotFixture(t, nil)
+	seedDigestMessages(t, f)
+	gen := &tagGenerator{err: map[string]error{"digest.channel": wait}}
+	f.d.SetDigestPipeline(digest.New(f.db, f.cfg, gen, f.d.logger))
+	before := countRows(t, f.db, `SELECT COUNT(*) FROM digests`)
+	f.d.phaseChannelDigests(asBackground())
+	f.d.phaseChannelDigests(asBackground())
+	assert.Equal(t, 2, gen.calls["digest.channel"])
+	assert.Equal(t, before, countRows(t, f.db, `SELECT COUNT(*) FROM digests`))
+	assert.Equal(t, row, localWaits(t, f.db, "digest.channel"))
+
+	gen.err, gen.reply = nil, map[string]string{"digest.channel": `{"summary":"s","topics":[]}`}
+	f.d.phaseChannelDigests(asBackground())
+	assert.Equal(t, before+1, countRows(t, f.db, `SELECT COUNT(*) FROM digests`))
+	assert.False(t, localWaits(t, f.db, "digest.channel"))
+}
+
+// Ideas that wait leave the throttle alone, in the legacy phase and in the
+// Idea finder's slot, so the next cycle tries again.
+func TestIdeas_LocalWaitDoesNotStampTheThrottle(t *testing.T) {
+	for _, builtinOn := range []bool{false, true} {
+		for name, tc := range map[string]struct {
+			err     error
+			stamped bool
+		}{
+			"waits":    {errServerDown, false},
+			"no quota": {errNoQuota, false},
+			"ordinary": {errors.New("boom"), true},
+		} {
+			t.Run(fmt.Sprintf("builtin=%v/%s", builtinOn, name), func(t *testing.T) {
+				f := newSlotFixture(t, nil)
+				ts := fmt.Sprintf("%d.000100", time.Now().Add(-90*time.Minute).Unix())
+				require.NoError(t, f.db.UpsertMessage(db.Message{ChannelID: "C1", TS: ts, UserID: "U2", Text: "an idea"}))
+				_, err := f.db.Exec(`UPDATE digest_topics SET ideas = ?`, `[{"text":"an idea","author":"@bob","message_ts":"`+ts+`"}]`)
+				require.NoError(t, err)
+				gen := &tagGenerator{err: map[string]error{"ideas.consolidate": tc.err}}
+				f.d.SetIdeasPipeline(ideas.New(f.db, f.cfg, gen, f.d.logger))
+				wireTestBuiltins(t, f.d, f.db, f.cfg, automations.RealClock{}) // its primitives hold the pipeline
+				f.d.builtinActive[ideaFinderID] = builtinOn
+
+				f.d.phaseIdeaFinder(asBackground())
+
+				require.Equal(t, 1, gen.calls["ideas.consolidate"])
+				assert.Equal(t, tc.stamped, !f.d.lastIdeas.IsZero())
+				assert.Equal(t, errors.Is(tc.err, errServerDown), localWaits(t, f.db, "ideas.consolidate"))
+				if !tc.stamped {
+					gen.err, gen.reply = nil, map[string]string{"ideas.consolidate": `{"items":[]}`}
+					f.d.phaseIdeaFinder(asBackground())
+					assert.Equal(t, 2, gen.calls["ideas.consolidate"], "tried again next cycle")
+					assert.False(t, f.d.lastIdeas.IsZero(), "and done")
+				}
+			})
+		}
+	}
+}
+
+// The Reactions built-in's run fails with the reason, the command is free
+// again, and the tag waits although the poll is owner-started.
+func TestReactions_LocalWaitThroughTheRecipe(t *testing.T) {
+	f := newReactionsFixture(t)
+	f.gen.set("", errServerDown)
+	f.lister.set(ownerReaction("111.1", "white_check_mark"))
+	f.poll()
+	assert.Empty(t, f.ledger(t))
+	require.Len(t, f.runs(t), 1)
+	assert.Equal(t, "line 13: PrimitiveFailed: Local server isn't running", f.runs(t)[0].Error)
+	assert.True(t, localWaits(t, f.db, "reactioncmd.command"))
+
+	f.gen.set(`{"text":"Handle the deploy","reason":"owner flagged it"}`, nil)
+	f.poll()
+	assert.Equal(t, []string{"dispatched"}, f.ledger(t))
+	assert.False(t, localWaits(t, f.db, "reactioncmd.command"))
+}
+
+// Tracks that wait are due again next cycle, on both paths: the watermark is
+// the last run that ended done.
+func TestTracks_WaitIsDueAgain(t *testing.T) {
+	for _, builtinOn := range []bool{false, true} {
+		for name, tc := range deferrals {
+			t.Run(fmt.Sprintf("builtin=%v/%s", builtinOn, name), func(t *testing.T) {
+				f := newSlotFixture(t, nil)
+				f.d.builtinActive[trackMyThreadsID] = builtinOn
+				f.gen.err = tc.wait
+				cycle := func() { f.d.phaseTrackMyThreads(asBackground(), time.Now(), true) }
+				cycle()
+				cycle()
+				assert.Equal(t, 2, f.gen.callsWith("=== CHANNEL DIGESTS ==="))
+				assert.Equal(t, tc.row, localWaits(t, f.db, "tracks.extract_batch"))
+				f.gen.err = nil
+				cycle()
+				assert.Equal(t, 1, countRows(t, f.db, `SELECT COUNT(*) FROM tracks`))
+				assert.False(t, localWaits(t, f.db, "tracks.extract_batch"))
+			})
+		}
+	}
+}
+
+// With the real router: both cloud providers run out of quota, the cycles
+// before the reset make no call, and the first one after it does the work. The
+// phase's own ctx has no deadline, which the router needs to try a provider
+// again (it sets its own).
+func TestTracks_QuotaWaitEndsAtTheReset(t *testing.T) {
+	f := newSlotFixture(t, func(cfg *config.Config) {
+		cfg.AI.Provider = "claude"
+		cfg.AI.Fallback = config.AIFallbackConfig{Enabled: true, Provider: "codex"}
+	})
+	now := time.Now()
+	clock := func() time.Time { return now }
+	router := &providerrouting.Router{Health: providerhealth.New(t.TempDir(), clock), Now: clock,
+		Allowed: func(string) error { return nil }}
+	leaf := &quotaGenerator{inner: f.gen, out: true, reset: now.Add(time.Hour)}
+	gen := providerrouting.WrapGenerator(f.cfg, leaf, func(p string) digest.Generator { return leaf.as(p) },
+		providerrouting.GeneratorOptions{Router: router})
+	f.d.SetTracksPipeline(tracks.New(f.db, f.cfg, gen, f.d.logger))
+	f.d.builtinActive[trackMyThreadsID] = false
+	cycle := func() { f.d.phaseTrackMyThreads(asBackground(), time.Now(), true) }
+
+	cycle()
+	require.Equal(t, 2, leaf.calls, "each provider said once that its quota is gone")
+	cycle()
+	assert.Equal(t, 2, leaf.calls, "before the reset nothing is called")
+	assert.Zero(t, countRows(t, f.db, `SELECT COUNT(*) FROM track_retry_digests`))
+	assert.False(t, localWaits(t, f.db, "tracks.extract_batch"))
+
+	leaf.out, now = false, now.Add(time.Hour+time.Minute)
+	cycle()
+	assert.Equal(t, 3, leaf.calls)
+	assert.Equal(t, 1, countRows(t, f.db, `SELECT COUNT(*) FROM tracks`))
+}
+
+// quotaGenerator is a cloud provider: out of quota until out is unset.
+type quotaGenerator struct {
+	inner digest.Generator
+	out   bool
+	reset time.Time
+	calls int
+}
+
+type quotaLeaf struct {
+	*quotaGenerator
+	provider string
+}
+
+func (g *quotaGenerator) as(provider string) digest.Generator { return quotaLeaf{g, provider} }
+
+func (g *quotaGenerator) Generate(ctx context.Context, system, user, session string) (string, *digest.Usage, string, error) {
+	return g.inner.Generate(ctx, system, user, session)
+}
+
+func (l quotaLeaf) Generate(ctx context.Context, system, user, session string) (string, *digest.Usage, string, error) {
+	l.calls++
+	if l.out {
+		return "", nil, "", &providers.Failure{Provider: l.provider, Category: providers.Quota, ResetAt: l.reset}
+	}
+	return l.inner.Generate(ctx, system, user, session)
+}

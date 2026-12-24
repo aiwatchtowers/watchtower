@@ -17,6 +17,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/ideas"
+	"watchtower/internal/localonly"
 	"watchtower/internal/prompts"
 )
 
@@ -325,15 +326,17 @@ func runCatchupFeedback(cmd *cobra.Command, args []string) error {
 	// A regenerating comment can create a recap row and still fail composing it,
 	// so the id is reported inside the error rather than as a success line.
 	regenID, err := p.SubmitTopicFeedback(cmd.Context(), recapID, catchupFeedbackTopic, rating, catchupFeedbackComment)
+	out := cmd.OutOrStdout()
+	// A wait comes only from a model call, and the feedback is stored before it.
+	if err == nil || regenID > 0 || localonly.AsWait(err) != nil {
+		fmt.Fprintf(out, "Recorded feedback on recap %d, topic %d.\n", recapID, catchupFeedbackTopic)
+	}
 	if err != nil {
 		if regenID > 0 {
 			return fmt.Errorf("regenerating recap %d as recap %d: %w", recapID, regenID, err)
 		}
 		return err
 	}
-
-	out := cmd.OutOrStdout()
-	fmt.Fprintf(out, "Recorded feedback on recap %d, topic %d.\n", recapID, catchupFeedbackTopic)
 	if regenID > 0 {
 		fmt.Fprintln(out, catchupRegenLine(database, regenID))
 	}

@@ -11,6 +11,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 	"watchtower/internal/prompts"
 )
 
@@ -536,6 +537,7 @@ func (p *Pipeline) mineStreamTopics(ctx context.Context, promptID, what, block, 
 
 	ctx = digest.WithSource(ctx, promptID)
 	reply, usage, _, err := p.generator.Generate(ctx, system, block, "")
+	localonly.NoteCall(ctx, p.db, p.logf, promptID, err)
 	p.accumulateUsage(usage)
 	if err != nil {
 		return nil, fmt.Errorf("generating %s: %w", promptID, err)

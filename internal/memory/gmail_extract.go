@@ -21,6 +21,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 	"watchtower/internal/prompts"
 )
 
@@ -214,6 +215,9 @@ func (p *Pipeline) runGmailExtract(ctx context.Context, runID int64, stepOffset 
 			p.logf("memory: gmail extract account %d: %v", acct.ID, aerr)
 		}
 		recorded += n
+		if digest.ProviderDeferred(aerr) {
+			break // the accounts share the model
+		}
 	}
 	return recorded, nil
 }
@@ -274,6 +278,9 @@ func (p *Pipeline) runGmailExtractAccount(ctx context.Context, runID int64, step
 		start := time.Now()
 		episodes, usage, werr := p.extractGmailBatch(ctx, runID, mailReg, threads, idxs)
 		acc.add(usage)
+		if stats.waits(werr) {
+			return recorded, fmt.Errorf("%d threads left for the next run: %w", remainingWindows(batches[bi:]), werr)
+		}
 		status := "done"
 		if werr != nil {
 			status = "error"
@@ -368,6 +375,7 @@ func (p *Pipeline) extractGmailBatch(ctx context.Context, runID int64, mailReg *
 func (p *Pipeline) generateValidatedGmailEpisodes(ctx context.Context, mailReg *provenanceRegistry, batch []gmailThread, msgToThread map[string]string, label string) (kept []extractedEpisode, usage *digest.Usage, err error) {
 	system, user := buildEmailEpisodesPrompt(p.getPrompt(prompts.MemoryExtractEmailEpisodes), p.Language, batch, len(batch))
 	raw, usage, _, err := p.generator.Generate(digest.WithSource(ctx, prompts.MemoryExtractEmailEpisodes), system, user, "")
+	localonly.NoteCall(ctx, p.db, p.logf, prompts.MemoryExtractEmailEpisodes, err)
 	if err != nil {
 		return nil, usage, fmt.Errorf("generate: %w", err)
 	}

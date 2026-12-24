@@ -663,7 +663,7 @@ func eventHasNoRecap(database *db.DB, eventID string, errOut io.Writer) bool {
 func printTranscriptEnvelope(cmd *cobra.Command, database *db.DB, id int64, recapErr, segmentsErr, speakersErr error, chaptersErr *error, skip saveSkip) error {
 	recapErrMsg := ""
 	if recapErr != nil {
-		recapErrMsg = recapErr.Error()
+		recapErrMsg = reasonAlone(recapErr).Error()
 	}
 	segmentsErrMsg := ""
 	if segmentsErr != nil {
@@ -695,7 +695,7 @@ func printTranscriptEnvelope(cmd *cobra.Command, database *db.DB, id int64, reca
 	if chaptersErr != nil {
 		chaptersErrMsg := ""
 		if *chaptersErr != nil {
-			chaptersErrMsg = (*chaptersErr).Error()
+			chaptersErrMsg = reasonAlone(*chaptersErr).Error()
 		}
 		envelope["chapters_ok"] = *chaptersErr == nil
 		envelope["chapters_error"] = chaptersErrMsg
