@@ -144,16 +144,19 @@ struct WorkbenchCommands: Commands {
             }
             .keyboardShortcut("t", modifiers: .command)
             .disabled(!Self.sessionKeysEnabled(context))
+            .disabled(!appState.mainCommandsEnabled)
             Button("New Terminal") {
                 onPage { context in Task { await Self.newTerminal(context) } }
             }
             .keyboardShortcut("t", modifiers: [.command, .shift])
             .disabled(!Self.sessionKeysEnabled(context))
+            .disabled(!appState.mainCommandsEnabled)
             // Inside the Files editor Monaco keeps ⌘K and ⌘[ (the page
             // consumes them before the menu sees them).
             Button("Go to…") { onPage { $0.openGoTo() } }
                 .keyboardShortcut("k", modifiers: .command)
                 .disabled(context == nil)
+                .disabled(!appState.mainCommandsEnabled)
             // The page in front's panel: a workbench's sessions, the Inbox's list.
             let panel = PanelToggleItem.current(workbench: context, inbox: inbox)
             Button(panel.title) {
@@ -162,6 +165,7 @@ struct WorkbenchCommands: Commands {
             }
             .keyboardShortcut("s", modifiers: [.command, .option])
             .disabled(!panel.isEnabled)
+            .disabled(!appState.mainCommandsEnabled)
             // ⌘[ (Back) and ⌘1…⌘9 (Go to Item) are the View menu's shared
             // items (`ItemShortcutCommands`, spec 2026-10-26 §4, §5.4).
             Divider()
@@ -174,6 +178,7 @@ struct WorkbenchCommands: Commands {
                 .disabled(appState.workbenchesViewModel?.canShowWaitingStack(
                     shownID: appState.openQuicklyCenter.keyWorkbench?.id
                 ) != true)
+                .disabled(!appState.mainCommandsEnabled)
         }
     }
 }
@@ -185,11 +190,19 @@ struct HelpCommands: Commands {
 
     var body: some Commands {
         CommandGroup(after: .help) {
+            // While the welcome tour is up only Welcome to Watchtower stays on.
+            let enabled = appState.mainCommandsEnabled
             Button("Ask Watchtower…") { appState.askWatchtower() }
                 .keyboardShortcut("/", modifiers: .command)
+                .disabled(!enabled)
             Button("Watchtower User Guide") { NSWorkspace.shared.open(GuideLinks.readme) }
+                .disabled(!enabled)
             Button(ReportProblemCopy.menu) { appState.reportProblem() }
+                .disabled(!enabled)
+            Button("Welcome to Watchtower") { appState.openWelcomeTour() }
+                .disabled(!appState.canOpenWelcomeTour)
             Button("Keyboard Shortcuts") { openWindow(id: KeyboardShortcutsView.sceneID) }
+                .disabled(!enabled)
         }
     }
 }

@@ -1,3 +1,4 @@
+import GRDB
 import WatchtowerCore
 import XCTest
 @testable import WatchtowerDesktop
@@ -136,5 +137,24 @@ extension ReviewChangesModelTests {
         await openDeep(h)
         await awaitOverview(h)
         XCTAssertNil(h.model.chapterRiskList("dir:pkg"))
+    }
+
+    /// P29 / codex 4 (#3436 fix round 1): a held round line whose later try
+    /// ends `unknown` shows that outcome, not the held one.
+    func testAHeldRoundLineShowsItsRetrysOutcome() async throws {
+        let h = try harness()
+        h.baseScript()
+        h.cli.script(["send": #"{"ok":true,"sent":true,"comments":1,"line":"review 7"}"#])
+        h.sink.result = .held
+        await h.model.open()
+        try await h.db.write { db in
+            _ = try ReviewQueries.addDraft(db, roundID: 7, path: "a.go", side: "new", startLine: 1, endLine: 1,
+                                           anchor: CommentAnchor(quote: "x", prefix: "", suffix: "", heading: ""), treeSHA: "t7", body: "x")
+        }
+        await h.model.send()
+        XCTAssertEqual(h.model.lastSend, .held)
+        let retry = try XCTUnwrap(h.sink.onRetry)
+        retry(.unknown)
+        XCTAssertEqual(h.model.lastSend, .unknown)
     }
 }

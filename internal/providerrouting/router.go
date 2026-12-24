@@ -433,6 +433,7 @@ func (r *Router) Run(ctx context.Context, req Request, call func(context.Context
 		var callMu sync.Mutex
 		attemptCtx := llmusage.WithAttempt(ctx, llmusage.Attempt{OperationID: a.OperationID, Number: a.Number, Revision: a.Revision}, func(c llmusage.Call) { callMu.Lock(); defer callMu.Unlock(); calls = append(calls, c) })
 		result, err := call(attemptCtx, a)
+		providers.NoteHostOutcome(a.Provider, err)
 		callMu.Lock()
 		observed := append([]llmusage.Call(nil), calls...)
 		callMu.Unlock()

@@ -109,7 +109,7 @@ func seedPre109Sessions(t *testing.T, raw *sql.DB) {
 	}
 }
 
-// The CHECKs 00109 wrote hold until 00232 drops them (the kind became the Go
+// The CHECKs 00109 wrote hold until 00255 drops them (the kind became the Go
 // validator's, TestCreateTerminalSessionRejectsUnknownKind), so these run on
 // a file at 231: a codex row may hold no id, an unknown kind is refused.
 func TestMigrationCodex_KindCheckAcceptsCodexWithNullID(t *testing.T) {
@@ -132,7 +132,7 @@ func TestMigrationCodex_KindCheckAcceptsCodexWithNullID(t *testing.T) {
 	assert.Error(t, err, "the kind CHECK accepted an unknown kind")
 }
 
-// Until 00232 a claude row needs its id in the schema; from 00232 its writers
+// Until 00255 a claude row needs its id in the schema; from 00255 its writers
 // supply it by Caps.AppSessionID (TestCreateTerminalSessionMatchesDesktopColumns).
 func TestMigrationCodex_ClaudeStillNeedsAnID(t *testing.T) {
 	t.Parallel()

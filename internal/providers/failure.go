@@ -43,6 +43,10 @@ type Failure struct {
 	Window   string
 	Required InvocationProfile
 	Cause    error
+	// route is set when the provider itself refused the credential's route
+	// (HTTP 403, permission_error, policy_denied), so HostReason tells it
+	// from a content filter or a local policy block.
+	route bool
 }
 
 func (e *Failure) Error() string {
@@ -122,6 +126,10 @@ func TerminalFailure(provider string, detail FailureDetail, status int, cause er
 		category = diagnosticCategory(detail.Message)
 	}
 	e := &Failure{Provider: provider, Category: category, Cause: cause}
+	// Everything here came from the provider (a local block is WithFailure),
+	// so a Policy failure is a refused route unless it filtered the content,
+	// whatever status came with the filter.
+	e.route = category == Policy && code != "content_filter"
 	if category == Quota {
 		e.Scope = "installation"
 		e.ResetAt = ResetTime(detail.ResetsAt)
@@ -167,7 +175,8 @@ func CleanExitFailure(provider, stderr string, cause error) error {
 	lines := strings.Split(stderr, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		if category := diagnosticCategory(lines[i]); category != Unknown {
-			return WithFailure(provider, category, cause)
+			// The only Policy diagnostic is the CLI's "API Error: 403".
+			return &Failure{Provider: provider, Category: category, Cause: cause, route: category == Policy}
 		}
 	}
 	return WithFailure(provider, InvalidOutput, cause)

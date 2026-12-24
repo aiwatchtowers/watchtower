@@ -85,7 +85,7 @@ final class AgentAnalyticsPaneTests: XCTestCase {
     }
 
     func testNotMeasuredCaptionForCodexBlocks() throws {
-        let caption = AgentAnalyticsCodexShare.notMeasuredLine
+        let caption = AgentAnalyticsUnmeasuredShare.notMeasuredLine
         XCTAssertEqual(caption, "Not measured for Codex and OpenCode sessions.")
 
         // Claude Code and Codex: Context and Skills keep their findings and
@@ -97,7 +97,7 @@ final class AgentAnalyticsPaneTests: XCTestCase {
 
         // Only Codex: the caption stands alone, no "older sessions" line.
         let only = try CodexAnalyticsShotFixtures.overview(codexOnly: true)
-        XCTAssertEqual(AgentAnalyticsCodexShare.of(only.sessions), .all)
+        XCTAssertEqual(AgentAnalyticsUnmeasuredShare.of(only.sessions), .all)
         let alone = try texts(overviewView(only))
         XCTAssertEqual(alone.filter { $0 == caption }.count, 2, "\(alone)")
         XCTAssertFalse(alone.contains { $0.hasPrefix("At session start") }, "\(alone)")
@@ -105,22 +105,22 @@ final class AgentAnalyticsPaneTests: XCTestCase {
 
         // No Codex session: no caption.
         let claudeOnly = try StatisticsShotFixtures.decode()
-        XCTAssertEqual(AgentAnalyticsCodexShare.of(claudeOnly.sessions), .none)
+        XCTAssertEqual(AgentAnalyticsUnmeasuredShare.of(claudeOnly.sessions), .none)
         XCTAssertFalse(try texts(overviewView(claudeOnly)).contains(caption))
-        XCTAssertEqual(AgentAnalyticsCodexShare.of([]), .none)
+        XCTAssertEqual(AgentAnalyticsUnmeasuredShare.of([]), .none)
     }
 
     /// The share counts the sessions whose agent's capability row has no
     /// context breakdown (`AgentSessionCaps.analyticsContext`), not a kind.
     func testShareReadsTheAnalyticsContextCapability() throws {
         let mixed = try CodexAnalyticsShotFixtures.overview()
-        XCTAssertEqual(AgentAnalyticsCodexShare.of(mixed.sessions), .some)
+        XCTAssertEqual(AgentAnalyticsUnmeasuredShare.of(mixed.sessions), .some)
         let none = AgentSessionCaps(midturnInput: false, phoneInput: false, permissionWait: false, idleSignal: false,
                                     elicitation: false)
-        let withoutBreakdown = AgentAnalyticsCodexShare.of(mixed.sessions) { _ in none }
+        let withoutBreakdown = AgentAnalyticsUnmeasuredShare.of(mixed.sessions) { _ in none }
         XCTAssertEqual(withoutBreakdown, .all, "every agent without the breakdown")
         let all = AgentSessionCaps(midturnInput: false, phoneInput: false, permissionWait: false, idleSignal: false,
                                    elicitation: false, analyticsContext: true)
-        XCTAssertEqual(AgentAnalyticsCodexShare.of(mixed.sessions) { _ in all }, .none)
+        XCTAssertEqual(AgentAnalyticsUnmeasuredShare.of(mixed.sessions) { _ in all }, .none)
     }
 }

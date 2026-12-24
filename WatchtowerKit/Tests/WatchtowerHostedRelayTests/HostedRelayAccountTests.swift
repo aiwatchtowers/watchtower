@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 @testable import WatchtowerHostedRelay
 import WatchtowerHostedRelayTesting
@@ -6,7 +7,8 @@ import WatchtowerSync
 import XCTest
 
 /// `HostedRelayAccount` (relay client Phase 4, Task 2) on the fake: the stored account id,
-/// the account state, `submit_transaction` (README "Subscriptions") and `register_push`.
+/// the account state, `submit_transaction` (README "Subscriptions"), `register_push` and `delete_account`
+/// (README "Deleting an account").
 final class HostedRelayAccountTests: HostedRelayScenarioCase {
     private static let group = "TEAM.com.example.app"
 
@@ -176,6 +178,116 @@ final class HostedRelayAccountTests: HostedRelayScenarioCase {
 
         await assertRelayError(.undecodable(status: 200)) { _ = try await phone.account.accountID() }
         XCTAssertNil(phone.keychain.item("relay.account"), "a refused id is never stored")
+    }
+
+    // MARK: - Another relay (#3357)
+
+    /// This phone's keys and Keychain in a build that talks to another relay (TestFlight, then the App Store).
+    private func moved(_ old: Phone, seed: UInt8, to relay: FakeHostedRelay, wrapHTTP: ((any RelayHTTP) -> any RelayHTTP)? = nil) throws -> Phone {
+        let key = try Curve25519.Signing.PrivateKey(rawRepresentation: Data(repeating: seed, count: 32))
+        let client = HostedRelayClient(
+            origin: try RelayOrigin(relay.origin), signer: Ed25519RelaySigner(key), kind: .phone,
+            attestor: RelayAttestor(attest: FakeAppAttest(), keys: InMemoryAppAttestKeyStore(), clock: try clock),
+            http: wrapHTTP?(relay.http) ?? relay.http, sockets: relay.sockets, clock: try clock)
+        let identity = KeychainRelayIdentity(backend: old.keychain, group: Self.group)
+        return Phone(
+            client: client, keychain: old.keychain,
+            account: HostedRelayAccount(session: HostedRelaySession(client: client), identity: identity))
+    }
+
+    private func production() throws -> FakeHostedRelay {
+        FakeHostedRelay(origin: "https://production.example.com", attest: .off, clock: try clock)
+    }
+
+    private func registers(at relay: FakeHostedRelay) -> Int {
+        relay.log.filter { if case .register = $0 { true } else { false } }.count
+    }
+
+    func testAnotherRelayGetsItsOwnAccountID() async throws {
+        let old = try await phone(seed: 60)
+        let oldID = try await old.account.accountID()
+        let production = try production()
+        let phone = try moved(old, seed: 60, to: production)
+
+        let id = try await phone.account.accountID()
+
+        XCTAssertNotEqual(id, oldID, "the purchase never carries the old relay's token")
+        let given = try await production.accountID(ofPhone: phone.client.deviceID)
+        XCTAssertEqual(id.uuidString.lowercased(), given)
+        // A relaunch reads the stored one.
+        let again = try await moved(old, seed: 60, to: production).account.accountID()
+        XCTAssertEqual(again, id)
+        XCTAssertEqual(registers(at: production), 1)
+    }
+
+    /// An older build's bare id, on the relay that gave it: one more register, the same account.
+    func testAnIDStoredWithoutItsRelayRegistersOnceMoreForTheSameAccount() async throws {
+        let phone = try await phone(seed: 61)
+        _ = try await phone.client.register()
+        let stored = try await stand.accountID(ofPhone: phone.client.deviceID)
+        try phone.keychain.write(
+            Data(stored.utf8), account: "relay.account", access: .afterFirstUnlock, group: Self.group, dataProtection: true)
+        let relaunched = try moved(phone, seed: 61, to: try relay)
+
+        let id = try await relaunched.account.accountID()
+
+        XCTAssertEqual(id.uuidString.lowercased(), stored)
+        XCTAssertEqual(registers(), 2)
+        XCTAssertEqual(phone.keychain.item("relay.account"), Data("\(stored) \(try relay.origin)".utf8))
+    }
+
+    /// The register did not go through: no id, the old record stays, and the next use recovers.
+    func testAFailedRegisterAtAnotherRelayThrowsAndTheNextUseRecovers() async throws {
+        let old = try await phone(seed: 62)
+        let oldID = try await old.account.accountID()
+        let before = old.keychain.item("relay.account")
+        let production = try production()
+        let phone = try moved(old, seed: 62, to: production) { RewritingAccountHTTP(inner: $0, times: 1) }
+
+        await assertRelayError(.undecodable(status: 200)) { _ = try await phone.account.accountID() }
+        XCTAssertEqual(old.keychain.item("relay.account"), before)
+
+        // A relaunch after the relay registered the phone and before the id was saved: the same account.
+        let id = try await moved(old, seed: 62, to: production).account.accountID()
+        XCTAssertNotEqual(id, oldID)
+        let given = try await production.accountID(ofPhone: phone.client.deviceID)
+        XCTAssertEqual(id.uuidString.lowercased(), given)
+    }
+
+    /// Each call may be the first one at the new relay: it registers the phone instead of failing its login.
+    func testTheFirstCallAtAnotherRelayRegistersFirst() async throws {
+        let calls: [(String, (HostedRelayAccount) async throws -> Void)] = [
+            ("state", { _ = try await $0.state() }),
+            ("push", { try await $0.registerPush(token: "ab", environment: .production) }),
+            // Another account's purchase: the relay knows the phone and refuses the transaction, not the login.
+            ("submit", { account in
+                await self.assertRefusal(.invalidTransaction) { _ = try await account.submit(jws: try self.jws(UUID())) }
+            })
+        ]
+        for (index, (name, call)) in calls.enumerated() {
+            let seed = UInt8(63 + index)
+            let old = try await phone(seed: seed)
+            _ = try await old.account.accountID()
+            let production = try production()
+            let phone = try moved(old, seed: seed, to: production)
+
+            try await call(phone.account)
+
+            XCTAssertEqual(registers(at: production), 1, name)
+        }
+    }
+
+    /// An account item that cannot be read stops no call of a registered phone.
+    func testACorruptAccountIDDoesNotStopTheState() async throws {
+        let phone = try await phone(seed: 66)
+        _ = try await phone.client.register()
+        try phone.keychain.write(
+            Data("junk".utf8), account: "relay.account", access: .afterFirstUnlock, group: Self.group, dataProtection: true)
+
+        let state = try await phone.account.state()
+
+        XCTAssertEqual(state.entitlement, .none)
+        XCTAssertEqual(phone.keychain.item("relay.account"), Data("junk".utf8))
     }
 
     // MARK: - State
@@ -397,6 +509,177 @@ final class HostedRelayAccountTests: HostedRelayScenarioCase {
             try await phone.account.registerPush(token: "not hex", environment: .sandbox)
         }
         XCTAssertEqual(relay.pushRegistrations, [])
+    }
+
+    // MARK: - delete_account
+
+    private func deletes() -> Int {
+        backend.opLog.filter { if case .deleteAccount = $0 { true } else { false } }.count
+    }
+
+    /// A phone registered at the relay.
+    private func registered(seed: UInt8) async throws -> Phone {
+        let phone = try await phone(seed: seed)
+        _ = try await phone.account.accountID()
+        return phone
+    }
+
+    /// The same phone after a restart: a new client (no session token) over the same key.
+    private func restarted(_ phone: Phone, seed: UInt8) async throws -> Phone {
+        try await self.phone(seed: seed, keychain: phone.keychain)
+    }
+
+    private func openSocket(_ phone: Phone) async {
+        await phone.account.session.attach(owner: ObjectIdentifier(phone.keychain), zones: []) { _ in }
+        await waitUntilLive(phone.account.session)
+    }
+
+    func testDeleteAccountOk() async throws {
+        let phone = try await registered(seed: 70)
+
+        try await phone.account.deleteAccount()
+
+        XCTAssertEqual(deletes(), 1)
+        await assertRelayError(.server(code: .accountDeleted, retryAfter: nil)) { try await phone.account.probe() }
+        XCTAssertNotNil(phone.keychain.item("relay.account"), "the call wipes nothing: the caller does")
+    }
+
+    /// Over the socket the Ok comes first, then the relay closes it (4403).
+    func testDeleteAccountOkOverTheSocket() async throws {
+        let phone = try await registered(seed: 71)
+        await openSocket(phone)
+
+        try await phone.account.deleteAccount()
+
+        XCTAssertEqual(deletes(), 1)
+    }
+
+    func testDeleteAccountUnavailableThenOk() async throws {
+        let phone = try await registered(seed: 72)
+        try relay.failNext("deleteAccount", with: .unavailable)
+
+        let call = Task { try await phone.account.deleteAccount() }
+        await (try clock).waitForSleepers(1)
+        try clock.advance(by: .milliseconds(500))
+        try await call.value
+
+        XCTAssertEqual(deletes(), 2, "one answer UNAVAILABLE, one retry")
+    }
+
+    /// `FORBIDDEN`: nothing is deleted, and it is not told as a success.
+    func testDeleteAccountForbidden() async throws {
+        let phone = try await registered(seed: 73)
+        try relay.failNext("deleteAccount", with: .forbidden)
+
+        await assertRelayError(.server(code: .forbidden, retryAfter: nil)) { try await phone.account.deleteAccount() }
+
+        XCTAssertEqual(deletes(), 1)
+        try await phone.account.probe()
+        let state = try await phone.account.state()
+        XCTAssertEqual(state.entitlement, .none, "the account still answers")
+    }
+
+    /// The account is gone already (an earlier delete whose answer was lost, the app restarted): the login says so.
+    func testDeleteAccountAccountDeleted() async throws {
+        let phone = try await registered(seed: 74)
+        try await phone.account.deleteAccount()
+        let again = try await restarted(phone, seed: 74)
+
+        await assertRelayError(.server(code: .accountDeleted, retryAfter: nil)) { try await again.account.deleteAccount() }
+
+        XCTAssertEqual(deletes(), 1, "refused at the login challenge")
+    }
+
+    /// The relay ran the op and the socket broke before the answer: nothing says which, so the call fails and is
+    /// not resent. The next try learns the truth.
+    func testDeleteAccountLostSocketIsNotResent() async throws {
+        let phone = try await registered(seed: 75)
+        await openSocket(phone)
+        try relay.cutSocketAfterNext("deleteAccount")
+
+        await assertRelayError(.unreachable) { try await phone.account.deleteAccount() }
+
+        XCTAssertEqual(deletes(), 1, "not resent over HTTPS")
+        let again = try await restarted(phone, seed: 75)
+        await assertRelayError(.server(code: .accountDeleted, retryAfter: nil)) { try await again.account.deleteAccount() }
+    }
+
+    /// The account committed but the phone's own flag failed: the error is not a success, the repeat is `Ok`, and a
+    /// call after that is `ACCOUNT_DELETED`.
+    func testDeleteAccountErrorThenOkThenAccountDeleted() async throws {
+        let phone = try await registered(seed: 82)
+        try relay.failDeletionFlag()
+
+        await assertRelayError(.server(code: .unspecified, retryAfter: nil)) { try await phone.account.deleteAccount() }
+        try await phone.account.deleteAccount()
+        await assertRelayError(.server(code: .accountDeleted, retryAfter: nil)) { try await phone.account.deleteAccount() }
+
+        XCTAssertEqual(deletes(), 3)
+    }
+
+    func testDeleteAccountOfflineFails() async throws {
+        let phone = try await registered(seed: 76)
+        try relay.crash()
+
+        await assertRelayError(.unreachable) { try await phone.account.deleteAccount() }
+
+        try relay.restart()
+        let state = try await phone.account.state()
+        XCTAssertEqual(state.entitlement, .none, "nothing was deleted")
+    }
+
+    /// `UNAUTHENTICATED` from the op may be only an expired session: one login, one repeat, as for any op.
+    func testDeleteAccountLogsInAgainWhenTheSessionExpired() async throws {
+        let phone = try await registered(seed: 77)
+        _ = try await phone.account.state()
+        try relay.expireSessions(of: phone.client.deviceID)
+
+        try await phone.account.deleteAccount()
+
+        XCTAssertEqual(deletes(), 2, "the expired session's, then the new one's")
+    }
+
+    /// The same on the socket: the op did not run there, so it goes over HTTPS.
+    func testDeleteAccountUnauthenticatedOnTheSocketGoesOverHTTPS() async throws {
+        let phone = try await registered(seed: 78)
+        await openSocket(phone)
+        try relay.failNext("deleteAccount", with: .unauthenticated)
+
+        try await phone.account.deleteAccount()
+
+        XCTAssertEqual(deletes(), 2)
+    }
+
+    /// Refused again after the new login: the error stays an error, and `probe` shows the account is alive.
+    func testDeleteAccountUnauthenticatedTwiceIsNotASuccess() async throws {
+        let phone = try await registered(seed: 79)
+        try relay.failNext("deleteAccount", with: .unauthenticated, times: 2)
+
+        await assertRelayError(.server(code: .unauthenticated, retryAfter: nil)) { try await phone.account.deleteAccount() }
+
+        try await phone.account.probe()
+    }
+
+    /// A phone this relay does not know has nothing to delete: the call never makes an account to delete it.
+    func testDeleteAccountAndProbeNeverRegister() async throws {
+        let phone = try await phone(seed: 80)
+
+        await assertRelayError(.server(code: .unauthenticated, retryAfter: nil)) { try await phone.account.deleteAccount() }
+        await assertRelayError(.server(code: .unauthenticated, retryAfter: nil)) { try await phone.account.probe() }
+
+        XCTAssertEqual(registers(), 0)
+    }
+
+    /// 35 days after the deletion the relay has forgotten the phone.
+    func testProbeAfterTheTombstoneIsUnauthenticated() async throws {
+        let phone = try await registered(seed: 81)
+        try await phone.account.deleteAccount()
+        try clock.advance(by: .seconds(35 * 86_400 - 1))
+        await assertRelayError(.server(code: .accountDeleted, retryAfter: nil)) { try await phone.account.probe() }
+
+        try clock.advance(by: .seconds(1))
+
+        await assertRelayError(.server(code: .unauthenticated, retryAfter: nil)) { try await phone.account.probe() }
     }
 
     // MARK: - Secrets

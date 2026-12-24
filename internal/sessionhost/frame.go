@@ -64,6 +64,23 @@ const (
 	PromptStateReply FrameType = 0x8D
 )
 
+// RegisterRoute gives the host the address of a run's own input channel
+// (native.go). It comes from inside the run, which holds a RunTokenEnv only
+// from a host that knows the frame.
+const (
+	RegisterRoute   FrameType = 0x0E
+	RouteRegistered FrameType = 0x8E
+)
+
+// RouteThread asks for the conversation registered for the live run a token
+// names (native.go): a Codex hook under codex-run follows the thread the
+// relay registered. Only a host whose HelloOK lists FeatureRouteThread
+// answers it. Its reply is 0x90: 0x8F is Error.
+const (
+	RouteThread      FrameType = 0x0F
+	RouteThreadReply FrameType = 0x90
+)
+
 // FeaturePromptState is the HelloOK feature of a host that answers
 // PromptStateReq.
 const FeaturePromptState = "prompt_state"
@@ -88,14 +105,33 @@ type HelloMsg struct {
 	Version int `json:"version"`
 	Pid     int `json:"pid,omitempty"`
 	// Features names the optional requests the host answers
-	// (FeaturePromptState); absent from an older host's HelloOK.
+	// (FeaturePromptState, FeatureNativeLine, FeatureRouteThread) and the
+	// guards it keeps
+	// (FeatureRowGuard); absent from an older host's HelloOK.
 	Features []string `json:"features,omitempty"`
 }
 
 // ErrorMsg is the payload of an Error frame.
 type ErrorMsg struct {
 	Message string `json:"message"`
+	// Code names a refusal a client acts on (ErrorRowRunning); empty for
+	// every other error and from an older host.
+	Code string `json:"code,omitempty"`
+	// Run is the live run an ErrorRowRunning refusal names, for the client
+	// to attach to or answer.
+	Run string `json:"run,omitempty"`
 }
+
+// ErrorRowRunning is the Code of a Launch refused because the host already
+// holds a run of the same row and scope whose process has not exited: one
+// live run per session row, whatever client asked (the Desktop's click or
+// Restart, the daemon's wake, a new session's first launch).
+const ErrorRowRunning = "row_running"
+
+// FeatureRowGuard is the HelloOK feature of a host that refuses a second
+// live run of a row (ErrorRowRunning). An older host, alive across an app
+// update, launches it: the deliverer's wake does not run against one.
+const FeatureRowGuard = "row_guard"
 
 // LaunchReq starts a session for a terminal row.
 type LaunchReq struct {
@@ -231,17 +267,25 @@ type StopReq struct {
 
 // WriteFrame writes one frame: type, big-endian uint32 length, payload.
 func WriteFrame(w io.Writer, t FrameType, payload []byte) error {
+	_, err := writeFrameN(w, t, payload)
+	return err
+}
+
+// writeFrameN is WriteFrame that also says how many of the frame's bytes
+// went out, for a caller that must know whether the peer may have read any.
+func writeFrameN(w io.Writer, t FrameType, payload []byte) (int, error) {
 	if len(payload) > MaxPayload {
-		return ErrFrameTooLarge
+		return 0, ErrFrameTooLarge
 	}
 	buf := make([]byte, 5+len(payload))
 	buf[0] = byte(t)
 	binary.BigEndian.PutUint32(buf[1:5], uint32(len(payload))) // bounded by MaxPayload above
 	copy(buf[5:], payload)
-	if _, err := w.Write(buf); err != nil {
-		return fmt.Errorf("write frame: %w", err)
+	n, err := w.Write(buf)
+	if err != nil {
+		return n, fmt.Errorf("write frame: %w", err)
 	}
-	return nil
+	return n, nil
 }
 
 // ReadFrame reads one frame. It returns io.EOF only when the stream ends on a

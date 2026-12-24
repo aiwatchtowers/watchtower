@@ -3,22 +3,34 @@ import ViewInspector
 import XCTest
 @testable import WatchtowerDesktop
 import WatchtowerCore
+import WatchtowerTestSupport
 
-/// U7 (plan Task G7, S10): codex reports no idle prompt, so Settings →
-/// Notifications says so under Workbench notifications. The line comes from
-/// the capability rows, never from a kind check.
+/// U7 (plan Task G7, S10): codex reports no idle prompt, so the
+/// Notifications screen says so under "Session stopped or finished" (it was
+/// Settings → Notifications' Workbench row before the notifications module).
+/// The line comes from the capability rows, never from a kind check.
 @MainActor
 final class SessionNoticePresentationTests: XCTestCase {
-    func testIdleNoticeDisclosedAsUnavailableForCodex() throws {
+    func testIdleNoticeDisclosedAsUnavailableForCodex() async throws {
         XCTAssertEqual(AgentSessionCaps.idleNoticeCaption(), "Idle notices are not available for Codex and OpenCode sessions.")
 
-        let caption = NotificationSettings.workbenchCaption(idleCaption: AgentSessionCaps.idleNoticeCaption())
+        let state = NotificationsShotFixtures.state()
+        let stopped = try XCTUnwrap(state.kinds.first { $0.id == "agent.session_stopped" })
+        let caption = NotificationsKindCard.rowCaption(kind: stopped, idleCaption: AgentSessionCaps.idleNoticeCaption())
         XCTAssertEqual(
             caption,
-            "Agent questions and asks, finished targets, proposals.\nIdle notices are not available for Codex and OpenCode sessions."
+            "Stopped, finished, a goal reached or a check-in.\nIdle notices are not available for Codex and OpenCode sessions."
         )
-        XCTAssertNoThrow(try NotificationSettings().inspect().find(text: "Workbench notifications"))
-        XCTAssertNoThrow(try NotificationSettings().inspect().find(text: caption))
+        let vm = NotificationsViewModel(tower: NotificationsShotFixtures.tower(state), defaults: .standard, now: Date.init)
+        await vm.load()
+        let card = NotificationsKindCard(
+            model: vm, categoryID: "agents", title: "Agents & Workbench", idleCaption: AgentSessionCaps.idleNoticeCaption()
+        )
+        XCTAssertNoThrow(try card.inspect().find(text: try XCTUnwrap(caption)))
+
+        // Only that row carries it.
+        let ask = try XCTUnwrap(state.kinds.first { $0.id == "agent.ask" })
+        XCTAssertNil(NotificationsKindCard.rowCaption(kind: ask, idleCaption: AgentSessionCaps.idleNoticeCaption()))
 
         // Codex alone without one: its line is what it always was.
         let codexOnly = AgentSessionCaps.idleNoticeCaption { $0 == .codex ? .of($0) : .of(.claude) }
@@ -32,8 +44,8 @@ final class SessionNoticePresentationTests: XCTestCase {
         }
         XCTAssertNil(allIdle)
         XCTAssertEqual(
-            NotificationSettings.workbenchCaption(idleCaption: allIdle),
-            "Agent questions and asks, finished targets, proposals."
+            NotificationsKindCard.rowCaption(kind: stopped, idleCaption: allIdle),
+            "Stopped, finished, a goal reached or a check-in."
         )
     }
 }

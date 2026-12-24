@@ -1,0 +1,1 @@
+{"ok":false,"error":"not_needed","message":"This database doesn't need a recovery phrase: it uses a development key that moves with the folder."}

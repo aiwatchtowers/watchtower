@@ -15,6 +15,7 @@ public enum TowerCommand: String, CaseIterable, Sendable {
     case chatNew = "chat.new"
     case chatReplyFinish = "chat.reply.finish"
     case chatReviewerThread = "chat.reviewer_thread"
+    case chatSelectBranch = "chat.select_branch"
     case chatSetModel = "chat.set_model"
     case chatSetTitle = "chat.set_title"
     case dayplanAdd = "dayplan.add"
@@ -43,12 +44,13 @@ public enum TowerCommand: String, CaseIterable, Sendable {
     case inboxWatch = "inbox.watch"
     case inboxItemsRead = "inbox_items.read"
     case meetingsDelete = "meetings.delete"
-    case orchestratorClear = "orchestrator.clear"
-    case orchestratorConfirm = "orchestrator.confirm"
-    case orchestratorFeed = "orchestrator.feed"
-    case orchestratorNowRefresh = "orchestrator.now_refresh"
-    case orchestratorSetup = "orchestrator.setup"
-    case orchestratorUndo = "orchestrator.undo"
+    case notificationsEmit = "notifications.emit"
+    case notificationsGet = "notifications.get"
+    case notificationsReset = "notifications.reset"
+    case notificationsSetCategory = "notifications.set_category"
+    case notificationsSetRoute = "notifications.set_route"
+    case notificationsSetSettings = "notifications.set_settings"
+    case notificationsWatch = "notifications.watch"
     case outputsDismiss = "outputs.dismiss"
     case outputsDone = "outputs.done"
     case outputsRead = "outputs.read"
@@ -56,6 +58,7 @@ public enum TowerCommand: String, CaseIterable, Sendable {
     case remindersSnooze = "reminders.snooze"
     case syncPause = "sync.pause"
     case syncResume = "sync.resume"
+    case targetsMove = "targets.move"
     case targetsSetColumn = "targets.set_column"
     case targetsSetStatus = "targets.set_status"
     case targetsSnooze = "targets.snooze"
@@ -92,6 +95,7 @@ public enum TowerCommand: String, CaseIterable, Sendable {
         case .chatNew: false
         case .chatReplyFinish: false
         case .chatReviewerThread: false
+        case .chatSelectBranch: false
         case .chatSetModel: false
         case .chatSetTitle: false
         case .dayplanAdd: false
@@ -120,12 +124,13 @@ public enum TowerCommand: String, CaseIterable, Sendable {
         case .inboxWatch: false
         case .inboxItemsRead: false
         case .meetingsDelete: false
-        case .orchestratorClear: false
-        case .orchestratorConfirm: false
-        case .orchestratorFeed: true
-        case .orchestratorNowRefresh: false
-        case .orchestratorSetup: true
-        case .orchestratorUndo: false
+        case .notificationsEmit: false
+        case .notificationsGet: true
+        case .notificationsReset: false
+        case .notificationsSetCategory: false
+        case .notificationsSetRoute: false
+        case .notificationsSetSettings: false
+        case .notificationsWatch: false
         case .outputsDismiss: false
         case .outputsDone: false
         case .outputsRead: false
@@ -133,6 +138,7 @@ public enum TowerCommand: String, CaseIterable, Sendable {
         case .remindersSnooze: false
         case .syncPause: false
         case .syncResume: false
+        case .targetsMove: false
         case .targetsSetColumn: false
         case .targetsSetStatus: false
         case .targetsSnooze: false

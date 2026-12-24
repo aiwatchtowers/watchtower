@@ -209,13 +209,28 @@ func activityOf(r db.TerminalSessionActivity, now func() time.Time) SessionActiv
 		ID: r.ID, WorkbenchID: r.WorkbenchID, Title: r.Title, AgentCwd: r.AgentCwd,
 		ReportedAt: activityStamp(r.AgentStateAt, now, db.ParseActivityStamp),
 		LastActive: activityStamp(r.LastActiveAt, now, db.ParseActivityStamp),
-		Finished:   r.Finished, DeleteRequested: r.DeleteRequested, Kind: r.Kind, Folder: r.Folder,
+		Finished:   r.Finished, FinishedAt: finishStamp(r.FinishedAt), DeleteRequested: r.DeleteRequested, Kind: r.Kind, Folder: r.Folder,
 	}
+}
+
+// finishStamp is a stored finish time as RFC 3339 UTC, "" when none is
+// stored or it does not parse: it is only shown.
+func finishStamp(raw string) string {
+	at, ok := db.ParseActivityStamp(raw)
+	if !ok {
+		return ""
+	}
+	return at.UTC().Format(time.RFC3339)
 }
 
 // WorktreeLastSeen is the database's newest ledger sighting of root.
 func (s DBStore) WorktreeLastSeen(ctx context.Context, root string) (time.Time, bool, error) {
 	return s.DB.WorktreeLastSeen(ctx, root)
+}
+
+// WorktreeCleanup is the workbench's worktree cleanup settings.
+func (s DBStore) WorktreeCleanup(ctx context.Context, workbenchID int64) (db.WorktreeCleanupSettings, error) {
+	return s.DB.WorktreeCleanup(ctx, workbenchID)
 }
 
 // activityStamp reads a stored stamp: zero when none is stored, now when

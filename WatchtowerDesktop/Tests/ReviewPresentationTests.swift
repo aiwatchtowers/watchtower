@@ -240,6 +240,10 @@ final class ReviewPresentationTests: XCTestCase {
             XCTAssertEqual(ReviewApprovePresentation.delivery(undelivered).text, "the agent will see it in its next brief")
             XCTAssertFalse(ReviewApprovePresentation.delivery(undelivered).reached)
         }
+        // P25: the channel did not confirm the round's line.
+        XCTAssertEqual(ReviewApprovePresentation.delivery(.unknown).text,
+                       "May not have reached the session. The review is saved.")
+        XCTAssertFalse(ReviewApprovePresentation.delivery(.unknown).reached)
     }
 
     func testApproveWarningsCountUnviewedLines() async throws {

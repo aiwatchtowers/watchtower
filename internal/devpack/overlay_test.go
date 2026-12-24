@@ -92,11 +92,11 @@ func TestInstall_UpgradeCarriesOverlay(t *testing.T) {
 	dir := t.TempDir()
 	lines := []string{"Be brief."}
 	v1 := Render(skillWithDigest("acme", "# Acme v1\n"), lines)
-	if _, err := installSkill(dir, v1); err != nil {
+	if _, err := InstallSkill(dir, v1); err != nil {
 		t.Fatalf("v1: %v", err)
 	}
 	v2 := Render(skillWithDigest("acme", "# Acme v2\n"), lines)
-	st, err := installSkill(dir, v2)
+	st, err := InstallSkill(dir, v2)
 	if err != nil {
 		t.Fatalf("v2: %v", err)
 	}

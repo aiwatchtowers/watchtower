@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -389,5 +390,42 @@ func TestFindBinary_WellKnownFallback(t *testing.T) {
 
 	if got := FindBinary(""); got != bin {
 		t.Errorf("FindBinary = %q, want %q", got, bin)
+	}
+}
+
+// #2874 review round 5: a gated chat child gets only the absolute PATH
+// entries, so a bare program name never runs a file in the folder its
+// shell stands in.
+func TestAbsolutePATH(t *testing.T) {
+	cases := map[string]string{
+		".:/usr/bin::node_modules/.bin:/bin:": "/usr/bin:/bin",
+		"/usr/bin:/bin":                       "/usr/bin:/bin",
+		"":                                    "",
+		"bin:.":                               "",
+	}
+	for in, want := range cases {
+		if got := AbsolutePATH(in); got != want {
+			t.Errorf("AbsolutePATH(%q) = %q; want %q", in, got, want)
+		}
+	}
+}
+
+func TestSetRichPATHForTest(t *testing.T) {
+	SetRichPATHForTest(t, ".:/usr/bin")
+	if got := RichPATH(); got != ".:/usr/bin" {
+		t.Errorf("RichPATH() = %q; want the test value", got)
+	}
+}
+
+// #2874 review round 7: a gated chat child gets none of these variables, not
+// an empty one: an empty MAGIC makes file find no magic at all.
+func TestWithoutEnv(t *testing.T) {
+	env := []string{"A=1", "CDPATH=/x", "MAGIC=", "B=2", "GREP_OPTIONS=-r", "POSIXLY_CORRECT", "MAGICAL=1"}
+	got := WithoutEnv(env, GatedChildEnvDrop)
+	if want := []string{"A=1", "B=2", "MAGICAL=1"}; !slices.Equal(got, want) {
+		t.Errorf("WithoutEnv = %q; want %q", got, want)
+	}
+	if !slices.Equal(env[:2], []string{"A=1", "CDPATH=/x"}) {
+		t.Errorf("WithoutEnv changed its input: %q", env)
 	}
 }

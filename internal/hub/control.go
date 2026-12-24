@@ -17,6 +17,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	aohlink "watchtower/internal/aoh/link"
+	"watchtower/internal/aoh/oauth"
+	"watchtower/internal/db"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/hub/adopt"
 	"watchtower/internal/hub/link"
@@ -70,6 +73,11 @@ const (
 	// after the key hand-over (plan 3 Task 16): identity adopted ->
 	// confirmed, written by the running hub, the sidecar's one writer.
 	OpConfirmDeleted = "confirm_deleted"
+	// OpSessionClosed is a session another process closed (the Watchman goal
+	// chat's close_session, spec 2026-12-13-watchman-chat-session-control
+	// §3.6): WorkbenchID and SessionID only; the hub writes nothing and
+	// relays it to Desktop as EventSessionClosed (its drop is idempotent).
+	OpSessionClosed = "session_closed"
 )
 
 // The desktop_watch events.
@@ -93,8 +101,9 @@ const (
 	// brings forward.
 	EventBringForward = "bring_forward"
 	// EventSessionClosed is a session the phone closed (session_close, phone
-	// session close spec §4.3): WorkbenchID and SessionID name the row the
-	// hub deleted, so Desktop drops it from its list without a re-read.
+	// session close spec §4.3) or another process did (OpSessionClosed):
+	// WorkbenchID and SessionID name the deleted row, so Desktop drops it
+	// from its list without a re-read.
 	EventSessionClosed = "session_closed"
 	// EventDevicesChanged is a change of the linked phones or their grants
 	// (a link, an unlink from either side): no fields; Desktop reads the
@@ -170,6 +179,13 @@ type ControlRequest struct {
 	// ignored for one release (unified chat §6.4: no desktop_too_old any
 	// more), then gone with the app's field.
 	ChatLease int `json:"chat_lease,omitempty"`
+	// WorkbenchID and SessionID name a session_closed's row.
+	WorkbenchID int64 `json:"workbench_id,omitempty"`
+	SessionID   int64 `json:"session_id,omitempty"`
+	// OAuthStart (aoh_signin) is the flow's client record, OAuthCode
+	// (aoh_signin_code) the browser's callback (aoh_signin.go).
+	OAuthStart *oauth.ClientRecord `json:"oauth_start,omitempty"`
+	OAuthCode  *oauth.CodeRecord   `json:"oauth_code,omitempty"`
 }
 
 // ControlAnswer is one line from the hub: the answer to a request (Op set,
@@ -189,6 +205,9 @@ type ControlAnswer struct {
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	Code      string     `json:"code,omitempty"`
 	Reason    string     `json:"reason,omitempty"`
+	// NoKey (aoh_done) names the linked phones that got no workspace key,
+	// with the reason (aohlink.PhoneSkip).
+	NoKey []aohlink.PhoneSkip `json:"no_key,omitempty"`
 	// MovesToRelay (a sas event): confirming the phone moves the hub from
 	// iCloud to Relay and cuts off iCloud phones (hubRuntime.movesToRelay).
 	MovesToRelay bool `json:"moves_to_relay,omitempty"`
@@ -205,6 +224,10 @@ type ControlAnswer struct {
 	Status       string     `json:"status,omitempty"`
 	TranscriptID *int64     `json:"transcript_id,omitempty"`
 	AudioPath    string     `json:"audio_path,omitempty"`
+	// OAuthRequest (an aoh_signin step "authorize") is the AOH's request;
+	// AOHAccounts (aoh_accounts) the AOH's own sign-ins (aoh_signin.go).
+	OAuthRequest *oauth.RequestRecord `json:"oauth_request,omitempty"`
+	AOHAccounts  *oauth.HostList      `json:"aoh_accounts,omitempty"`
 	// EventID and StartedAt are the claimed job's origin (claim only): the
 	// calendar event it was recorded for and its start (Unix seconds).
 	EventID   string     `json:"event_id,omitempty"`
@@ -549,6 +572,8 @@ func (s *supervisor) serveConn(ctx context.Context, c net.Conn) {
 	var (
 		pl, wl  *pairListener // this connection's pairing and desktop_watch streams
 		pumping sync.WaitGroup
+		aoh     *aohSession       // this connection's workspace link (aoh_link.go)
+		signin  *aohSigninSession // this connection's always-on sign-in (aoh_signin.go)
 	)
 	// stream is a new stream of this connection (the caller registers it);
 	// its own goroutine writes its queue.
@@ -565,6 +590,8 @@ func (s *supervisor) serveConn(ctx context.Context, c net.Conn) {
 		return p
 	}
 	defer func() {
+		aoh.stop()
+		signin.stop()
 		if pl != nil && pl.ckNonce != "" {
 			nonce := pl.ckNonce
 			s.withHubDo(func(h *hubRuntime) { h.abandonCode(nonce) })
@@ -611,12 +638,24 @@ func (s *supervisor) serveConn(ctx context.Context, c net.Conn) {
 			s.statusMu.Unlock()
 			continue
 		}
-		a := s.handle(r, pl)
+		a, run, ok := s.aohControl(ctx, r, w, &aoh)
+		if !ok {
+			a, run, ok = s.aohSigninControl(ctx, r, w, &signin)
+		}
+		if !ok {
+			a = s.handle(r, pl)
+		}
 		a.Op = r.Op
 		if a.Error != "" {
 			log.Printf("hub: control %s refused (%s)", opClass(r.Op), a.Error)
 		}
-		if !w.write(a) {
+		wrote := w.write(a)
+		if run != nil {
+			// A workspace link's events follow its answer; on a gone
+			// connection it starts too, and the deferred stop ends it.
+			run()
+		}
+		if !wrote {
 			return
 		}
 	}
@@ -626,7 +665,8 @@ func (s *supervisor) serveConn(ctx context.Context, c net.Conn) {
 func opClass(op string) string {
 	for _, known := range []string{OpUnlink, OpAllow, OpName, OpEnable, OpDisable, OpPair, OpConfirm,
 		OpDesktopHeartbeat, OpRecordingClaim, OpRecordingFinish, OpRecordings,
-		OpDesktopView, OpRecordingProgress, OpDesktopWatch, OpConfirmDeleted, OpRecordingDiscard} {
+		OpDesktopView, OpRecordingProgress, OpDesktopWatch, OpConfirmDeleted, OpRecordingDiscard, OpSessionClosed,
+		OpAOHLink, OpAOHAccept, OpAOHConfirm, OpAOHSignin, OpAOHSigninCode, OpAOHAccounts} {
 		if op == known {
 			return known
 		}
@@ -690,6 +730,30 @@ func (s *supervisor) handle(r ControlRequest, pl *pairListener) ControlAnswer {
 			return ControlAnswer{Error: ErrClassFailed}
 		}
 		return ControlAnswer{OK: true}
+	case OpSessionClosed:
+		if r.WorkbenchID <= 0 || r.SessionID <= 0 {
+			return ControlAnswer{Error: ErrClassBadRequest}
+		}
+		// Relay only a close that happened: the row must be gone from this
+		// hub's own database. A row still there (a caller that has not
+		// deleted it, or a restart that kept it) is refused, so the Desktop
+		// never drops a live row from its list; with no database or a failed
+		// read nothing is relayed either (the Desktop's reload drops a row
+		// that is really gone).
+		if s.o.DB == nil {
+			return ControlAnswer{Error: ErrClassFailed}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), sessionClosedCheckTimeout)
+		_, err := s.o.DB.TerminalDeleteRequestedAt(ctx, r.SessionID)
+		cancel()
+		switch {
+		case err == nil:
+			return ControlAnswer{Error: ErrClassBadRequest}
+		case !errors.Is(err, db.ErrTerminalSessionNotFound):
+			return ControlAnswer{Error: ErrClassFailed}
+		}
+		s.notifyDesktop(ControlAnswer{Event: EventSessionClosed, OK: true, WorkbenchID: r.WorkbenchID, SessionID: r.SessionID})
+		return ControlAnswer{OK: true}
 	case OpDesktopWatch:
 		// A second watch on one connection: its stream is already there
 		// (serveConn answers the first one itself, ahead of any event).
@@ -697,6 +761,9 @@ func (s *supervisor) handle(r ControlRequest, pl *pairListener) ControlAnswer {
 	}
 	return ControlAnswer{Error: ErrClassBadRequest}
 }
+
+// sessionClosedCheckTimeout bounds session_closed's read of the row.
+const sessionClosedCheckTimeout = 2 * time.Second
 
 // watchAnswer answers desktop_watch with the current status (State, Reason),
 // so a late subscriber starts from a snapshot.
@@ -977,7 +1044,7 @@ func (h *hubRuntime) handle(r ControlRequest, pl *pairListener) ControlAnswer {
 			// The chat slices publish only while a phone holds the grant; a
 			// sidecar write changes no watchtower.db row. A revoked grant's
 			// records go at once, past a kind's failure backoff.
-			h.publishPastRetry(chatKinds...)
+			h.publishPastRetry(grantKinds...)
 		}
 		on := r.On
 		return ControlAnswer{OK: true, DeviceID: strings.ToUpper(r.Device), Grant: r.Grant, Allowed: &on}
@@ -1097,6 +1164,17 @@ func Dial(dir string) (*ControlClient, error) {
 	return &ControlClient{c: c, enc: json.NewEncoder(c), dec: json.NewDecoder(c)}, nil
 }
 
+// DialContext is Dial bounded by ctx (its deadline and cancel) instead of
+// Dial's fixed timeout.
+func DialContext(ctx context.Context, dir string) (*ControlClient, error) {
+	var d net.Dialer
+	c, err := d.DialContext(ctx, "unix", filepath.Join(dir, SocketName))
+	if err != nil {
+		return nil, fmt.Errorf("hub: the hub is not running: %w", err)
+	}
+	return &ControlClient{c: c, enc: json.NewEncoder(c), dec: json.NewDecoder(c)}, nil
+}
+
 // Send writes one request.
 func (c *ControlClient) Send(r ControlRequest) error { return c.enc.Encode(r) }
 
@@ -1126,6 +1204,9 @@ func (c *ControlClient) Do(r ControlRequest) (ControlAnswer, error) {
 // SetReadDeadline bounds the wait of Next and Do (zero: no bound); a read
 // past it fails with a net.Error whose Timeout() is true.
 func (c *ControlClient) SetReadDeadline(t time.Time) error { return c.c.SetReadDeadline(t) }
+
+// SetDeadline bounds the connection's writes and reads.
+func (c *ControlClient) SetDeadline(t time.Time) error { return c.c.SetDeadline(t) }
 
 // Close closes the connection.
 func (c *ControlClient) Close() error { return c.c.Close() }

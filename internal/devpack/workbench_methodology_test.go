@@ -127,12 +127,21 @@ func TestShippedCoreDigestsAreTheFixtures(t *testing.T) {
 		"watchtower-workbench-v25.md": v25CoreSHA256,
 		"watchtower-workbench-v26.md": v26CoreSHA256,
 		"watchtower-workbench-v27.md": v27CoreSHA256,
-		"watchtower-workbench-v28.md": v28CoreSHA256} {
+		"watchtower-workbench-v28.md": v28CoreSHA256,
+		"watchtower-workbench-v29.md": v29CoreSHA256,
+		"watchtower-workbench-v30.md": v30CoreSHA256,
+		"watchtower-workbench-v31.md": v31CoreSHA256} {
 		b, err := os.ReadFile(filepath.Join("testdata", fixture))
 		require.NoError(t, err)
 		sum := sha256.Sum256(b)
 		assert.Equal(t, want, hex.EncodeToString(sum[:]), fixture)
 	}
+	// The third skill carries the digest of its embedded bytes, the one its
+	// install writes beside it (PROJ-04), and the pack marker.
+	_, body := BrowserSkill()
+	sum := sha256.Sum256(body)
+	assert.Equal(t, hex.EncodeToString(sum[:]), BrowserPackSkill().SHA256)
+	assert.True(t, HasMarker(string(body)))
 }
 
 // Spec §4.3: the shipped v8 … v21 bytes count as ours even
@@ -140,7 +149,7 @@ func TestShippedCoreDigestsAreTheFixtures(t *testing.T) {
 func TestInstallWorkbench_AdoptsTheShippedSingleFileWithoutASidecar(t *testing.T) {
 	for _, fixture := range []string{"watchtower-workbench-v8.md", "watchtower-workbench-v9.md", "watchtower-workbench-v10.md",
 		"watchtower-workbench-v11.md", "watchtower-workbench-v12.md", "watchtower-workbench-v13.md",
-		"watchtower-workbench-v14.md", "watchtower-workbench-v15.md", "watchtower-workbench-v16.md", "watchtower-workbench-v17.md", "watchtower-workbench-v18.md", "watchtower-workbench-v19.md", "watchtower-workbench-v20.md", "watchtower-workbench-v21.md", "watchtower-workbench-v22.md", "watchtower-workbench-v23.md", "watchtower-workbench-v24.md", "watchtower-workbench-v25.md", "watchtower-workbench-v26.md", "watchtower-workbench-v27.md", "watchtower-workbench-v28.md"} {
+		"watchtower-workbench-v14.md", "watchtower-workbench-v15.md", "watchtower-workbench-v16.md", "watchtower-workbench-v17.md", "watchtower-workbench-v18.md", "watchtower-workbench-v19.md", "watchtower-workbench-v20.md", "watchtower-workbench-v21.md", "watchtower-workbench-v22.md", "watchtower-workbench-v23.md", "watchtower-workbench-v24.md", "watchtower-workbench-v25.md", "watchtower-workbench-v26.md", "watchtower-workbench-v27.md", "watchtower-workbench-v28.md", "watchtower-workbench-v29.md", "watchtower-workbench-v30.md", "watchtower-workbench-v31.md"} {
 		t.Run(fixture, func(t *testing.T) {
 			shipped, err := os.ReadFile(filepath.Join("testdata", fixture))
 			require.NoError(t, err)

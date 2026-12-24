@@ -30,14 +30,18 @@ final class ActionOutboxOrderedTests: XCTestCase {
         }
     }
 
-    private func makePhone(ordered: Bool = true, route: HubRoute = .cloudKit(.private)) async throws -> Phone {
+    private func makePhone(
+        ordered: Bool = true, route: HubRoute = .cloudKit(.private), heldUntilListed: Bool = false
+    ) async throws -> Phone {
         let keys = try TestE2E.phoneStore()
         let inner = InMemoryCloudTransport()
         let recorder = RecordingConditionalTransport(inner: inner)
         let secure = TestE2E.phoneTransport(try TestE2E.phone(store: keys), inner: recorder)
         let store = try ReplicaStore.inMemory(opener: TestE2E.opener(store: keys))
         let clock = OSAllocatedUnfairLock(initialState: base)
-        let outbox = ActionOutbox(transport: secure, store: store, deviceID: device, route: route) {
+        let outbox = ActionOutbox(
+            transport: secure, store: store, deviceID: device, route: route, heldUntilListed: heldUntilListed
+        ) {
             clock.withLock { $0 }
         }
         if ordered { try await outbox.enableOrderedActions() }
@@ -130,6 +134,42 @@ final class ActionOutboxOrderedTests: XCTestCase {
             let id = try await phone.outbox.enqueue(kind: .boardTargetStatus, entityRecordName: "target-42", id: "tap-1")
             XCTAssertEqual(id, "tap-1")
             XCTAssertEqual(try phone.store.pendingActions().map(\.id), ["tap-1"], "ordered: \(ordered)")
+        }
+    }
+
+    /// Board #3119: `alongside` commits with the local row or not at all, on both paths. The phone forgets the chat
+    /// open numbers a request carries this way, only while the kept copy still holds them; a throw rolls the row
+    /// back. The relay send is not covered: on the legacy path `saveSealed` sent the action before the transaction,
+    /// so the rolled-back request below may still reach the hub (the outbox's known orphan); this test checks only
+    /// the local writes.
+    func testAlongsideCommitsWithTheRowOrNotAtAll() async throws {
+        struct Refused: Error {}
+        for ordered in [true, false] {
+            let phone = try await makePhone(ordered: ordered)
+            try phone.store.setLastChatOpen("sent")
+            _ = try await phone.outbox.enqueue(kind: .targetDone, entityRecordName: "target-1") { db in
+                try ReplicaStore.forgetLastChatOpen(db, ifStill: "sent")
+            }
+            XCTAssertNil(try phone.store.lastChatOpen(), "ordered: \(ordered)")
+            XCTAssertEqual(try phone.store.pendingActions().count, 1)
+
+            // A newer copy stored since is kept.
+            try phone.store.setLastChatOpen("newer")
+            _ = try await phone.outbox.enqueue(kind: .targetDone, entityRecordName: "target-2") { db in
+                try ReplicaStore.forgetLastChatOpen(db, ifStill: "sent")
+            }
+            XCTAssertEqual(try phone.store.lastChatOpen(), "newer", "ordered: \(ordered)")
+
+            do {
+                _ = try await phone.outbox.enqueue(kind: .targetDone, entityRecordName: "target-3") { db in
+                    try ReplicaStore.forgetLastChatOpen(db, ifStill: "newer")
+                    throw Refused()
+                }
+                XCTFail("the throw must reach the caller")
+            } catch is Refused {}
+            XCTAssertEqual(try phone.store.lastChatOpen(), "newer", "rolled back with the row, ordered: \(ordered)")
+            XCTAssertEqual(try phone.store.pendingActions().count, 2, "no row, ordered: \(ordered)")
+            if ordered { XCTAssertEqual(try phone.store.nextActionSeq(), 3, "the seq was not drawn") }
         }
     }
 
@@ -1507,6 +1547,38 @@ final class ActionOutboxOrderedTests: XCTestCase {
         XCTAssertEqual(control.reason, "entitlement_expired")
         XCTAssertEqual(control.target, "cloudkit")
         XCTAssertEqual(control.id, "REQ-2")
+    }
+
+    /// An outbox that starts held until its owed actions are listed (#3349) writes nothing; a transport move's hold and
+    /// release do not lift it; `releaseListedHold()` does.
+    func testAnOutboxHeldUntilListedFlushesNothingUntilReleased() async throws {
+        let phone = try await makePhone(heldUntilListed: true)
+        _ = try await phone.outbox.enqueue(kind: .targetDone, entityRecordName: "target-1")
+        _ = try await phone.outbox.flush()
+        await phone.outbox.holdFlushes()
+        await phone.outbox.releaseFlushes()
+        _ = try await phone.outbox.flush()
+        let held = await saves(phone)
+        XCTAssertTrue(held.isEmpty, "nothing written while held")
+
+        await phone.outbox.releaseListedHold()
+        _ = try await phone.outbox.flush()
+        let released = await saves(phone)
+        XCTAssertEqual(released.count, 1)
+    }
+
+    /// `below` lists only the actions queued before the cutoff (#3349): a later one stays queued.
+    func testListingBelowACutoffLeavesLaterActions() async throws {
+        let phone = try await makePhone(heldUntilListed: true)
+        let early = try await phone.outbox.enqueue(kind: .targetDone, entityRecordName: "target-1")
+        let cutoff = try phone.store.nextActionSeq()
+        let late = try await phone.outbox.enqueue(kind: .targetDone, entityRecordName: "target-2")
+
+        let listed = try await phone.outbox.listUnechoedAsUndelivered(reason: .refused, below: cutoff)
+
+        XCTAssertEqual(listed, 1)
+        XCTAssertEqual(try row(phone, early)?.delivery, .undelivered)
+        XCTAssertEqual(try row(phone, late)?.delivery, .queued)
     }
 
     func testAQueuedSwitchRequestCanBeWithdrawn() async throws {

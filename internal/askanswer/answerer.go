@@ -39,20 +39,10 @@ const (
 	// DeliveryDropped: the line's own check refused it, nothing was typed
 	// (DeliverLineUnsure).
 	DeliveryDropped = "dropped"
-	// DeliveryStopped: this process stopped and StopBudget ran out before the
-	// session host answered a try; the line may be in the session
-	// (DeliverLineSettled, always unsure).
-	DeliveryStopped = "stopped"
+	// DeliveryUnknown: the line went to the agent's own channel (native) and
+	// the session never confirmed it; it may have arrived. Never sent again.
+	DeliveryUnknown = "unknown"
 )
-
-// StopBudget is how long a DeliverLineSettled try already under way may go
-// on after its ctx ended: more than the host needs for one line (SubmitSettle
-// and one re-check of at most sessionhost.CheckTimeout), less than the 10 s
-// `watchtower sync stop` waits for the daemon.
-const StopBudget = 7 * time.Second
-
-// errStopBudget is the cause of a try's context that StopBudget ended.
-var errStopBudget = errors.New("stopped before the session host answered")
 
 // Deliver outcomes (session-host's DeliveredMsg): the line was submitted with
 // its own Return, pasted and left typed, held by the host (Reason
@@ -64,6 +54,9 @@ const (
 	DeliverHeld        = "held"
 	DeliverNoSession   = "no_session"
 	DeliverNoPasteMode = "no_paste_mode"
+	// DeliverUnknown (sessionhost.DeliverUnknown): a native line whose
+	// confirmation never came; only an AllowNative request gets it.
+	DeliverUnknown = "unknown"
 )
 
 // DeliverLostAfterPaste is a no_session's reason when the run ended or
@@ -90,12 +83,15 @@ const SubmitSettle = 500 * time.Millisecond
 // (SubmitSettle), Check the caller's re-check after that pause.
 // HoldIfPromptText makes the host hold the line instead of pasting it beside
 // the owner's draft, a pending Return or a line left typed (every phone line
-// of PROJ-16 sets it; an answer's line does not).
+// of PROJ-16 sets it; an answer's line does not). AllowNative lets the host
+// hand the line to the agent's own channel instead of the prompt (an answer's
+// and a review round's line only; the zero value pastes).
 type DeliverRequest struct {
 	SessionID                                    int64
 	Run                                          uint64
 	Text                                         string
 	KeepLineBreaks, KeepFormat, HoldIfPromptText bool
+	AllowNative                                  bool
 	Settle                                       time.Duration
 	Check                                        func(ctx context.Context) CheckAnswer
 }
@@ -135,13 +131,15 @@ type Sessions interface {
 // Deps is what an Answerer runs against. Held keeps the held lines' ids
 // across a restart under HeldKey (nil = memory only; "" = HeldMetaKey, the
 // hub's): two Answerers never share one key, or each would overwrite the
-// other's records. Clock nil is time.Now.
+// other's records. Clock nil is time.Now. OnHeldDone, when set, hears the
+// final outcome of each held answer or round line a retry settled.
 type Deps struct {
-	DB       *db.DB
-	Sessions Sessions
-	Held     HeldStore
-	HeldKey  string
-	Clock    func() time.Time
+	DB         *db.DB
+	Sessions   Sessions
+	Held       HeldStore
+	HeldKey    string
+	Clock      func() time.Time
+	OnHeldDone func(HeldDone)
 }
 
 // Hooks are the hub's additions to every delivery: Submitted hears each line
@@ -158,12 +156,27 @@ type Hooks struct {
 type Answerer struct {
 	d Deps
 
-	mu    sync.Mutex
-	held  []heldLine
+	mu   sync.Mutex
+	held []heldLine
+	// sending is the held lines a retry took and is trying now: their
+	// records stay in Held, marked, so a restart never sends them again.
+	sending []heldLine
+	// unmarked is the asks whose line went out unconfirmed (a native line
+	// never confirmed, or a record a restart found sending) and whose
+	// line_unknown write failed: never sent again, kept in Held as sending
+	// records, and marked again at the next retry pass or start.
+	unmarked []heldRecord
+	// busy is the sessions a retry delivers into now: another retry leaves
+	// them alone, so one session's lines go one at a time and in order.
+	busy  map[int64]bool
 	seq   uint64
 	hooks Hooks
 	// hooksOwner is the token of the SetHooks call whose hooks are set.
 	hooksOwner uint64
+	// retrying: RetryHeld's background retry runs; again: a call came
+	// during it and wants one more pass after it.
+	retrying, again bool
+	wg              sync.WaitGroup
 }
 
 // New builds an Answerer and reloads the lines Held kept.
@@ -174,7 +187,7 @@ func New(d Deps) *Answerer {
 	if d.HeldKey == "" {
 		d.HeldKey = HeldMetaKey
 	}
-	a := &Answerer{d: d}
+	a := &Answerer{d: d, busy: map[int64]bool{}}
 	a.loadHeld()
 	return a
 }
@@ -317,14 +330,24 @@ func (a *Answerer) deliverAnswer(ctx context.Context, ask *db.OwnerAsk, line str
 	if !ask.SessionID.Valid {
 		return DeliveryNoSession
 	}
-	return a.deliver(ctx, heldLine{askID: ask.ID, sessionID: ask.SessionID.Int64, line: line})
+	return a.deliver(ctx, heldLine{askID: ask.ID, sessionID: ask.SessionID.Int64, line: line, native: true})
 }
 
-// DeliverLine types a line that answers no ask (a review round's line) into
-// sessionID, as an answer's line goes: held while the session cannot take it,
-// in memory only and never into a launch started after now.
+// DeliverLine types a line that answers no ask into sessionID, as an
+// answer's line goes: held while the session cannot take it, in memory only
+// and never into a launch started after now. It always pastes.
 func (a *Answerer) DeliverLine(ctx context.Context, sessionID int64, line string) string {
 	d, _ := a.deliverUnsure(ctx, heldLine{sessionID: sessionID, line: line, notAfter: a.d.Clock()})
+	return d
+}
+
+// DeliverRoundLine is DeliverLine for the line of review round roundID that
+// Watchman sent or approved: it may go to the agent's own channel (native),
+// also when a retry sends it, and its held retry reports its outcome
+// (OnHeldDone) under roundID. Never kept across a restart: the round is
+// saved, and the brief of the session's next run lists it.
+func (a *Answerer) DeliverRoundLine(ctx context.Context, sessionID, roundID int64, line string) string {
+	d, _ := a.deliverUnsure(ctx, heldLine{sessionID: sessionID, roundID: roundID, line: line, notAfter: a.d.Clock(), native: true})
 	return d
 }
 
@@ -339,33 +362,6 @@ func (a *Answerer) DeliverLine(ctx context.Context, sessionID int64, line string
 // (DeliveryDropped).
 func (a *Answerer) DeliverLineUnsure(ctx context.Context, sessionID int64, line string, still func() bool) (delivery string, unsure bool) {
 	return a.deliverUnsure(ctx, heldLine{sessionID: sessionID, line: line, notAfter: a.d.Clock(), still: still})
-}
-
-// DeliverLineSettled is DeliverLineUnsure that returns only how the line
-// ended: it waits while the line is held (DeliverHeld tries it again). ctx's
-// end takes a held line out of the queue and returns DeliveryHeld: nothing
-// was typed and nothing will be. A try already sent to the session host is
-// not cancelled with ctx: its own outcome is returned, or DeliveryStopped
-// (unsure) when the host has not answered StopBudget after ctx ended.
-func (a *Answerer) DeliverLineSettled(ctx context.Context, sessionID int64, line string, still func() bool) (delivery string, unsure bool) {
-	settled := make(chan lineOutcome, 1)
-	delivery, unsure = a.deliverUnsure(ctx, heldLine{sessionID: sessionID, line: line, notAfter: a.d.Clock(), still: still,
-		settled: settled, until: ctx.Done()})
-	if delivery != DeliveryHeld {
-		return delivery, unsure
-	}
-	select {
-	case o := <-settled:
-		return o.delivery, o.unsure
-	case <-ctx.Done():
-	}
-	if a.takeHeld(func(l heldLine) bool { return l.settled == settled }) {
-		return DeliveryHeld, false
-	}
-	// A DeliverHeld has it: it settles the line, or finds until closed when
-	// it would keep it again (hold).
-	o := <-settled
-	return o.delivery, o.unsure
 }
 
 // DeliverLineOnce is DeliverLine that never keeps the line for later: with
@@ -409,31 +405,19 @@ func (a *Answerer) deliverUnsure(ctx context.Context, line heldLine) (string, bo
 	if line.still != nil && !line.still() {
 		return DeliveryDropped, false
 	}
-	tryCtx := ctx
-	if line.settled != nil {
-		if ctx.Err() != nil { // stopped before the try: nothing goes out
-			a.hold(line)
-			return DeliveryHeld, false
-		}
-		var end func()
-		tryCtx, end = outliveStop(ctx)
-		defer end()
-	}
-	res, err := a.d.Sessions.Deliver(tryCtx, DeliverRequest{
+	res, err := a.d.Sessions.Deliver(ctx, DeliverRequest{
 		SessionID: line.sessionID, Run: live.Run, Text: line.line, Settle: SubmitSettle,
-		Check: a.lineCheck(line.sessionID, live),
+		AllowNative: line.native, Check: a.lineCheck(line.sessionID, live),
 	})
 	if err != nil {
 		log.Printf("askanswer: ask %d: session %d did not take the line", line.askID, line.sessionID)
-		notSent := errors.Is(err, ErrDeliverNotSent)
-		if errors.Is(context.Cause(tryCtx), errStopBudget) {
-			if notSent { // nothing went out: as stopped before the try
-				a.hold(line)
-				return DeliveryHeld, false
-			}
-			return DeliveryStopped, true
+		sent := !errors.Is(err, ErrDeliverNotSent)
+		if line.native && sent {
+			// The request reached the host: a native line may have been
+			// written, so it is never sent again.
+			return a.unknown(line), false
 		}
-		return DeliveryNoSession, !notSent
+		return DeliveryNoSession, sent
 	}
 	hooks := a.currentHooks()
 	switch res.Outcome {
@@ -445,6 +429,9 @@ func (a *Answerer) deliverUnsure(ctx context.Context, line heldLine) (string, bo
 	case DeliverTyped:
 		return DeliveryTyped, false
 	case DeliverHeld:
+		// Under AllowNative every hold (native_busy, native_slow, a moved
+		// conversation or a dialog: check_failed, cannot_submit) means
+		// nothing was written, so it is retried like a paste's.
 		a.hold(line)
 		return DeliveryHeld, false
 	case DeliverNoPasteMode:
@@ -452,25 +439,28 @@ func (a *Answerer) deliverUnsure(ctx context.Context, line heldLine) (string, bo
 			return hooks.NoPasteMode(line.line), false
 		}
 		return DeliveryCannotType, false
+	case DeliverUnknown:
+		return a.unknown(line), false
 	}
 	pasted := res.Reason == DeliverLostAfterPaste || res.Reason == DeliverReturnLost
 	return DeliveryNoSession, res.Outcome == DeliverNoSession && pasted
 }
 
-// outliveStop is ctx for one try that goes on for StopBudget after ctx ends;
-// end releases it.
-func outliveStop(ctx context.Context) (try context.Context, end func()) {
-	try, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
-	stop := context.AfterFunc(ctx, func() {
-		budget := time.NewTimer(StopBudget)
-		defer budget.Stop()
-		select {
-		case <-budget.C:
-			cancel(errStopBudget)
-		case <-try.Done():
+// unknown settles a native line the session never confirmed: an ask's is
+// marked on owner_asks (line_unknown, set once on an ask still answered),
+// whoever sent it. The write does not use the delivery's context, so a stop
+// does not lose it.
+func (a *Answerer) unknown(line heldLine) string {
+	if line.askID != 0 {
+		if err := a.d.DB.MarkAskLineUnknown(line.askID); err != nil {
+			log.Printf("askanswer: ask %d: line_unknown not written, kept for a later try: %v", line.askID, err)
+			a.mu.Lock()
+			a.keepUnmarkedLocked(heldRecord{Ask: line.askID, Session: line.sessionID, Run: line.run, Pinned: line.pinned, Sending: true})
+			a.saveHeldLocked()
+			a.mu.Unlock()
 		}
-	})
-	return try, func() { stop(); cancel(nil) }
+	}
+	return DeliveryUnknown
 }
 
 // lineCheck is the re-check after a line's paste (PROJ-12): the Return

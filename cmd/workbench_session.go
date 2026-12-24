@@ -37,7 +37,9 @@ var workbenchSessionCmd = &cobra.Command{
 		"a failure with its reason. --folder starts it in another folder of the workbench (id, name or path;\n" +
 		"default the home folder) and --parent records the session it is a sub-session of. stop is the host's Stop request (the exit carries requested: no\n" +
 		"worktree cleanup); stopped: true means the session is not running any more (also when it was\n" +
-		"not). Inside an agent's terminal session only that session's workbench may be started or stopped.",
+		"not). resume reopens a stopped session with its conversation (a live one is left as is); it is\n" +
+		"refused under an AI agent. Inside an agent's terminal session only that session's workbench may be\n" +
+		"started or stopped.",
 }
 
 var (
@@ -192,7 +194,10 @@ func init() {
 	workbenchSessionCmd.AddCommand(finish)
 	stop := &cobra.Command{Use: "stop", Short: "Stop a session (the host's Stop request)", Args: cobra.NoArgs, RunE: runWorkbenchSessionStop}
 	stop.Flags().Int64Var(&sessionFlagSession, "session", 0, "terminal session id")
-	for _, c := range []*cobra.Command{start, stop} {
+	resume := &cobra.Command{Use: "resume", Short: "Resume a stopped session with its conversation (an agent wake's path)",
+		Args: cobra.NoArgs, RunE: runWorkbenchSessionResume}
+	resume.Flags().Int64Var(&sessionFlagSession, "session", 0, "terminal session id")
+	for _, c := range []*cobra.Command{start, stop, resume} {
 		c.Flags().BoolVar(&sessionFlagJSON, "json", false, "output JSON")
 		workbenchSessionCmd.AddCommand(c)
 	}
@@ -390,6 +395,42 @@ func runWorkbenchSessionStop(cmd *cobra.Command, _ []string) error {
 		return writeJSON(cmd.OutOrStdout(), out)
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "session %d stopped\n", out.SessionID)
+	return nil
+}
+
+type sessionResumeOutput struct {
+	SessionID int64 `json:"session_id"`
+	Resumed   bool  `json:"resumed"`
+}
+
+// runWorkbenchSessionResume reopens a session with its stored conversation
+// through the port's Resume, the deliverer's wake path (spec 2026-12-13
+// §4.4): a live run is answered as is. Refused under an AI agent — an agent
+// reaches a stopped session by a message, within the wake limits.
+func runWorkbenchSessionResume(cmd *cobra.Command, _ []string) error {
+	if err := refuseUnderAgent("resume a session"); err != nil {
+		return err
+	}
+	if sessionFlagSession <= 0 {
+		return usageError("--session: a positive terminal session id is required")
+	}
+	cfg, database, err := openJiraCmdDB()
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	d := sessionStartDeps(cfg, database)
+	d.LaunchWatch = finishLaunchWatch
+	port := sessionstart.NewPort(d, nil)
+	defer func() { _ = port.Close() }()
+	if err := port.Resume(cmdContext(cmd), sessionFlagSession); err != nil {
+		return err //nolint:wrapcheck // Resume names the session
+	}
+	out := sessionResumeOutput{SessionID: sessionFlagSession, Resumed: true}
+	if sessionFlagJSON {
+		return writeJSON(cmd.OutOrStdout(), out)
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "session %d resumed\n", out.SessionID)
 	return nil
 }
 

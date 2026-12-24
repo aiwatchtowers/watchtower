@@ -64,6 +64,8 @@ struct ChatConversationView: View {
         .sheet(isPresented: Binding(get: { sources != nil }, set: { if !$0 { sources = nil } })) {
             ChatSourcesList(sources: sources ?? []) { openURL($0) }
         }
+        .coversChat(while: artifact != nil || sources != nil)
+        .chatCoverScope()
         .onChange(of: composer.draft) { keepDraft() }
         .onChange(of: composer.quotes) { keepDraft() }
         // A new chat saved by its first turn: its late returns now come under the conversation's id.
@@ -108,12 +110,16 @@ struct ChatConversationView: View {
     private func screen(inputs: ChatsGateInputs) -> some View {
         let gate = ChatsGateModel(inputs)
         let hold = center.hold(conversation.conversationID, composerSending: composer.isSending, host: inputs.host)
-        ChatUI.ChatConversationView(
-            conversation: conversation, composer: composer, partActions: partActions(inputs),
-            attachButton: AnyView(ImageAddMenu(remaining: imageRoom, allowsFiles: true, cameraShown: $camera, onPick: add)),
-            onPasteData: { data, name in attach(data: data, fileName: name) },
-            composerFiles: draftFiles, focusMessageID: route.messageID, routing: routing
-        )
+        ChatScreenSight { isInSight in
+            ChatUI.ChatConversationView(
+                conversation: conversation, composer: composer, partActions: partActions(inputs),
+                attachButton: AnyView(ImageAddMenu(remaining: imageRoom, allowsFiles: true, cameraShown: $camera, onPick: add)),
+                onPasteData: { data, name in attach(data: data, fileName: name) },
+                composerFiles: draftFiles, focusMessageID: route.messageID, routing: routing,
+                readingPlace: conversation.conversationID.flatMap { center.readingPlace(ChatReadingPlaceKey.conversation($0)) },
+                isInSight: isInSight
+            )
+        }
         .environment(\.chatUIStyle, Self.style)
         .environment(\.chatHostText, .phone(inputs.heartbeat?.macName ?? ""))
         .overlay(alignment: .center) {
@@ -279,6 +285,7 @@ struct ChatConversationView: View {
             decide: { action, answer in
                 switch answer {
                 case .approve(nil): Task { await client.decide(action, .approve, permissions: permissions) }
+                case .answer(let browser): Task { await client.decide(action, .answer(browser), permissions: permissions) }
                 case .reject: Task { await client.decide(action, .reject, permissions: permissions, retryDismiss: retryDismiss) }
                 // The relay answer carries no patch: an edited approve is never sent as a plain one.
                 case .approve(_?): break
@@ -294,6 +301,7 @@ struct ChatConversationView: View {
         )
         // Reject on a failed row only to a hub that takes Retry and Dismiss (`chat_actions`) — an older one never asked.
         services.rejectsFailures = retryDismiss
+        services.answersBrowserGrant = true
         return services
     }
 
@@ -316,36 +324,43 @@ struct ChatConversationView: View {
     @discardableResult
     private func attach(data: Data, fileName: String) -> Bool {
         let notice = Self.stageImage(data, name: fileName, center: center, conversation: conversation.conversationID ?? 0)
-        if notice == ComposerAttachment.imageLimitNotice { capRefused = true } else { attachNotice = notice }
+        show(notice)
         return notice == nil
     }
 
     private func add(_ pick: ImagePick) {
-        switch pick {
-        case let .camera(data):
-            attach(data: data, fileName: Self.photoName)
-        case let .library(images, failed):
-            for (index, data) in images.enumerated() {
-                let ext = (PastedImageName.for(data) as NSString).pathExtension
-                attach(data: data, fileName: "Photo \(index + 1).\(ext)")
-            }
-            if failed > 0 { attachNotice = ImagePick.photosNotLoaded }
-        case let .pasted(images):
-            for data in images { attach(data: data, fileName: PastedImageName.for(data)) }
-        case let .files(urls):
-            importFiles(urls)
-        }
+        Self.stage(pick, center: center, conversation: conversation.conversationID ?? 0).forEach(show)
     }
 
-    private func importFiles(_ urls: [URL]) {
-        for url in urls {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url) else {
-                attachNotice = ChatSendCoordinator.couldNotSend
-                continue
+    /// One staged file's outcome over the feed: "Up to 4 images" while the draft stays full, any other refusal as
+    /// the attach line, a staged file clearing it.
+    private func show(_ notice: String?) {
+        if notice == ComposerAttachment.imageLimitNotice { capRefused = true } else { attachNotice = notice }
+    }
+
+    /// Stages what the + menu picked (camera, library, paste, Files) into the draft of `key`: each file's refusal or
+    /// nil, in order, plus "photos not loaded" after a library pick that lost some. The main chat and the Watchman
+    /// chat share it.
+    static func stage(_ pick: ImagePick, center: ChatsCenter, conversation key: Int64) -> [String?] {
+        func one(_ data: Data, _ name: String) -> String? { stageImage(data, name: name, center: center, conversation: key) }
+        switch pick {
+        case let .camera(data):
+            return [one(data, photoName)]
+        case let .library(images, failed):
+            var notices = images.enumerated().map { index, data in
+                one(data, "Photo \(index + 1).\((PastedImageName.for(data) as NSString).pathExtension)")
             }
-            attach(data: data, fileName: url.lastPathComponent)
+            if failed > 0 { notices.append(ImagePick.photosNotLoaded) }
+            return notices
+        case let .pasted(images):
+            return images.map { one($0, PastedImageName.for($0)) }
+        case let .files(urls):
+            return urls.map { url in
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                guard let data = try? Data(contentsOf: url) else { return ChatSendCoordinator.couldNotSend }
+                return one(data, url.lastPathComponent)
+            }
         }
     }
 }

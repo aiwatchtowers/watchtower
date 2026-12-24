@@ -63,7 +63,7 @@ func evaluatePermission(h harness.Harness, stdin io.Reader, stderr io.Writer, de
 	}
 	store, err := deps.open()
 	if err != nil {
-		fmt.Fprintf(stderr, "watchtower: %s: %v\n", what, err)
+		fmt.Fprintf(stderr, "watchtower: %s: %s\n", what, hookErrorText(err))
 		return nil
 	}
 	defer func() { _ = store.Close() }()

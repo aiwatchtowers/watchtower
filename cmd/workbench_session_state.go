@@ -210,7 +210,7 @@ func reportStateHookError(stderr io.Writer, err error) {
 		case errors.As(e, &cwd):
 			fmt.Fprintf(stderr, "watchtower: %v\n", cwd)
 		default:
-			fmt.Fprintf(stderr, "watchtower: session state not recorded: %v\n", e)
+			fmt.Fprintf(stderr, "watchtower: session state not recorded: %s\n", hookErrorText(e))
 		}
 	}
 }
@@ -334,6 +334,7 @@ func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writ
 	if !ok {
 		return
 	}
+	row = followRouteThread(stderr, row, in, at, os.Getenv, openHookDB)
 	if launchStateEvent(h, in.Event) {
 		noteForeignCodexSession(stderr, row, in.SessionID, in.Event)
 	}
@@ -375,6 +376,57 @@ func launchHookCwd(row db.TerminalSession, in hookEvent, event, agentID string) 
 		return ""
 	}
 	return hookCwd(event, agentID, in.Cwd)
+}
+
+// promptRouteWait bounds a prompt's ask for the route thread, the dial
+// included. A prompt comes after the screen shows its thread, so the relay
+// has already registered it; only the session host's taking that
+// registration (codex-run's local dial) may still be under way. A SessionStart
+// waits the whole registerRouteWait instead: it runs before the relay sees
+// the thread's reply. The short bound keeps a prompt whose thread the route
+// never shows (a nested codex under the same run, a relay that ended) from
+// paying a full second on each prompt; one that misses the take, under heavy
+// load, leaves the row where it was, and the next prompt asks again.
+const promptRouteWait = 300 * time.Millisecond
+
+// followRouteThread moves row onto a main-thread UserPromptSubmit's
+// session when that session is the thread codex-run's relay registered: an
+// in-screen /resume runs no SessionStart, so the resumed thread's first
+// prompt is where the row learns it (spec 2026-12-21 P32). The move is the
+// SessionStart's onto the route thread, through the same path (a startup of
+// that id): the id, the run's mark, the transcript path, the watch clear.
+// The host is asked only when the row stores another id (askRouteThread
+// compares first). The run's mark is stamped 1 ms before the prompt's at
+// (stamps are milliseconds, a newer state needs a later one), so the
+// prompt's working lands on the moved row. The row is returned as stored after the move; unchanged
+// when nothing moves, and on a failure (one stderr line, the hook goes on).
+func followRouteThread(stderr io.Writer, row db.TerminalSession, in hookEvent, at time.Time,
+	getenv func(string) string, open func() (*db.DB, error)) db.TerminalSession {
+	if in.Event != "UserPromptSubmit" || in.AgentID != "" {
+		return row
+	}
+	thread := askRouteThread(stderr, "session state", row, in.SessionID, promptRouteWait, getenv)
+	if thread == "" || thread != in.SessionID {
+		return row
+	}
+	start := in
+	start.Source = "startup"
+	database, err := open()
+	if err != nil {
+		fmt.Fprintf(stderr, "watchtower: session state: row not moved to the resumed thread: %s\n", hookErrorText(err))
+		return row
+	}
+	defer database.Close()
+	if err := applyLaunchSessionStart(database, row, start, thread, at.Add(-time.Millisecond)); err != nil {
+		fmt.Fprintf(stderr, "watchtower: session state: row not moved to the resumed thread: %v\n", err)
+		return row
+	}
+	moved, err := sessionagent.LoadSession(database, row.ID)
+	if err != nil {
+		fmt.Fprintf(stderr, "watchtower: session state: moved row not read again: %v\n", err)
+		return row
+	}
+	return *moved
 }
 
 // recordCodexHookState records a Codex state event of row's session (spec

@@ -843,3 +843,11 @@ func applyProviderOverride(cfg *config.Config) error {
 	cfg.AI.Provider = flagProvider
 	return nil
 }
+
+// applyFlagOverrides applies the root --workspace and --provider flags to cfg.
+func applyFlagOverrides(cfg *config.Config) error {
+	if flagWorkspace != "" {
+		cfg.ActiveWorkspace = flagWorkspace
+	}
+	return applyProviderOverride(cfg)
+}

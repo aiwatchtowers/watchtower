@@ -352,18 +352,7 @@ func (g *ClaudeGenerator) runClaude(ctx context.Context, profile providers.Invoc
 	// TCC isolation is handled via --setting-sources project,local on the args
 	// (skips ~/.claude/settings.json plugins/hooks). We leave CLAUDE_CONFIG_DIR
 	// alone — overriding it breaks keychain auth.
-	richPATH := "PATH=" + claude.RichPATH()
-	var env []string
-	for _, e := range os.Environ() {
-		if strings.HasPrefix(e, "CLAUDECODE=") {
-			continue
-		}
-		if strings.HasPrefix(e, "PATH=") {
-			continue
-		}
-		env = append(env, e)
-	}
-	cmd.Env = append(env, richPATH)
+	cmd.Env = claude.ChildEnv(nil, "CLAUDECODE") // a nested run is not a session's child
 	if g.isolated {
 		IsolateChild(cmd, g.dropEnv)
 	}

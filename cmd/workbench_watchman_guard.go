@@ -232,15 +232,15 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, h harness.Harne
 	}
 	dir := in.Cwd
 	if read.err != nil {
-		fmt.Fprintf(stderr, "watchtower: watchman guard: %v; the arm sidecar decides\n", read.err)
+		fmt.Fprintf(stderr, "watchtower: watchman guard: %s; the arm sidecar decides\n", hookErrorText(read.err))
 		// Watchman takes no session of an unguarded kind, so only a session the
 		// sidecar names (another agent's, this one run inside it) is armed.
 		neverArmed := agentkind.Kind(h.ID()).Unguarded()
 		sc, err := deps.sidecar()
 		if err != nil && neverArmed {
-			fmt.Fprintf(stderr, "watchtower: watchman guard: %v\n", err)
+			fmt.Fprintf(stderr, "watchtower: watchman guard: %s\n", hookErrorText(err))
 		} else if err != nil { // a sidecar that is there but cannot be read: armed, unreadable
-			fmt.Fprintf(stderr, "watchtower: watchman guard: %v\n", err)
+			fmt.Fprintf(stderr, "watchtower: watchman guard: %s\n", hookErrorText(err))
 			g.armed, unreadable = true, true
 		} else {
 			g.armed = slices.Contains(sc.Sessions, rowID) || (sc.TargetsArmed && !neverArmed)

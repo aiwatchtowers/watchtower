@@ -167,8 +167,9 @@ struct OwnerAskQuickNoticeRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: notice.notice == .withdrawn ? "exclamationmark.triangle" : "checkmark.circle")
-                .foregroundStyle(notice.notice == .withdrawn ? .orange : .green)
+            let warns = notice.notice == .withdrawn || notice.notice == .delivered(.unknown)
+            Image(systemName: warns ? "exclamationmark.triangle" : "checkmark.circle")
+                .foregroundStyle(warns ? .orange : .green)
                 .accessibilityHidden(true)
             Text("\(Text.askNumber(notice.ask.id)) \(vm.asks.noticeText(notice.notice, ask: notice.ask))")
                 .font(.caption)

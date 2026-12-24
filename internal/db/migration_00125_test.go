@@ -103,8 +103,10 @@ func TestMigration00125_MismatchedColumnFails(t *testing.T) {
 // The drift check sees the Go migration: the real newest version and the
 // tables 00125 changes.
 func TestLoadMigrations_IncludesGoMigrations(t *testing.T) {
-	migrations, err := loadMigrations()
+	all, err := loadMigrations()
 	require.NoError(t, err)
+	// Main's run only; the always-on hub's files follow it (aoh_migrations.go).
+	migrations := slices.DeleteFunc(slices.Clone(all), func(m migration) bool { return m.aoh })
 	want, err := embeddedMigrationVersions()
 	require.NoError(t, err)
 	require.Len(t, migrations, len(want))

@@ -53,7 +53,7 @@ func (db *DB) ListDueReminders(nowUTC string) ([]Reminder, error) {
 // already done or does not exist: nothing was written and the approval hook
 // is not called.
 func (db *DB) MarkReminderDone(id int64) (changed bool, err error) {
-	res, err := db.Exec(`UPDATE reminders SET status='done', done_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
+	res, err := db.execW(`UPDATE reminders SET status='done', done_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
 		WHERE id = ? AND status != 'done'`, id)
 	return db.reminderChanged(id, res, err, "marking reminder done")
 }
@@ -61,7 +61,7 @@ func (db *DB) MarkReminderDone(id int64) (changed bool, err error) {
 // SnoozeReminder moves reminder id to until and makes it pending again.
 // changed is false for an unknown id.
 func (db *DB) SnoozeReminder(id int64, until string) (changed bool, err error) {
-	res, err := db.Exec(`UPDATE reminders SET remind_at=?, status='pending' WHERE id=?`, until, id)
+	res, err := db.execW(`UPDATE reminders SET remind_at=?, status='pending' WHERE id=?`, until, id)
 	return db.reminderChanged(id, res, err, "snoozing reminder")
 }
 

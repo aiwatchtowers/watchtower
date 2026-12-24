@@ -15,7 +15,6 @@ cmd/connections_import.go | runConnectionsImport | "codex" | 1 | permanent: the 
 cmd/generator.go | codexEnvSkips | "http" | 1 | permanent: a Quick Connection's MCP transport kind ("http" vs "stdio"), not an LLM transport
 cmd/generator.go | connectionServer | "http" | 1 | permanent: a Quick Connection's MCP transport kind ("http" vs "stdio"), not an LLM transport
 cmd/integrate_workbench.go | execCommandRunner | "claude" | 1 | permanent: resolves the claude binary for `claude mcp add` (install plumbing, no model call)
-internal/chat/connectorpolicy/builtin.go | (*BuiltinContext).decideFetch | "http" | 1 | permanent: URL scheme check, not an LLM transport
 internal/confluenceedit/xhtml.go | safeHref | "http" | 1 | permanent: URL scheme check, not an LLM transport
 internal/externalmcp/discover.go | discoveryTransport | "http" | 1 | permanent: a Quick Connection's MCP transport kind ("http" vs "stdio"), not an LLM transport
 internal/externalmcp/importsrc.go | claudeCandidate | "http" | 1 | permanent: a Quick Connection's MCP transport kind ("http" vs "stdio"), not an LLM transport

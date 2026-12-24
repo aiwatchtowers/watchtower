@@ -27,6 +27,7 @@ enum SidebarDestination: String, CaseIterable, Identifiable {
     case connections
     case usage
     case mcpServer
+    case notifications
 
     var id: String { rawValue }
 
@@ -47,6 +48,7 @@ enum SidebarDestination: String, CaseIterable, Identifiable {
         case .connections: "Connections"
         case .usage: "Usage"
         case .mcpServer: "MCP Server"
+        case .notifications: "Notifications"
         }
     }
 
@@ -67,6 +69,7 @@ enum SidebarDestination: String, CaseIterable, Identifiable {
         case .connections: "powerplug"
         case .usage: "chart.bar"
         case .mcpServer: "terminal"
+        case .notifications: "bell"
         }
     }
 
@@ -89,9 +92,10 @@ enum SidebarDestination: String, CaseIterable, Identifiable {
         [.chat]
     }
 
-    /// Tool items (shown below the separator).
+    /// Tool items (shown below the separator). Notifications is last, after
+    /// MCP Server (notifications plan, deviation 1), and has no feature gate.
     static var toolItems: [Self] {
-        [.connections, .usage, .mcpServer]
+        [.connections, .usage, .mcpServer, .notifications]
     }
 }
 

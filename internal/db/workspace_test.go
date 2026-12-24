@@ -145,12 +145,17 @@ func TestStyleProfileRoundTrip(t *testing.T) {
 	}
 }
 
-func TestSetStyleProfileNoWorkspaceRowErrors(t *testing.T) {
+// A fresh install has no workspace row: SetStyleProfile creates it and the
+// profile and its stamp persist (they used to be dropped by an UPDATE that
+// matched no row).
+func TestSetStyleProfileFreshDBCreatesTheRow(t *testing.T) {
 	db, err := Open(":memory:")
 	require.NoError(t, err)
 	defer db.Close()
 
-	if err := db.SetStyleProfile("x"); err == nil {
-		t.Error("SetStyleProfile must error when no workspace row exists (mirrors SetSecretaryProfile)")
-	}
+	require.NoError(t, db.SetStyleProfile("x"))
+	var text, ts string
+	require.NoError(t, db.QueryRow(`SELECT style_profile, style_profile_updated_at FROM workspace`).Scan(&text, &ts))
+	require.Equal(t, "x", text)
+	require.NotEmpty(t, ts)
 }

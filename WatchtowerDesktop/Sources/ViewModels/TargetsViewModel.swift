@@ -521,6 +521,40 @@ final class TargetsViewModel {
         } != nil
     }
 
+    /// Moves personal target `id` under `parentID`, or to the top level when
+    /// nil (`targets.move`, Move to… and Move to Top Level): Go refuses a
+    /// workbench target and a cycle and recomputes both parents' progress in
+    /// one write. A press on the row, as a status press: a refusal's sentence
+    /// lands in `errorMessage`, the list re-reads after an answer.
+    @discardableResult
+    func move(_ id: Int, under parentID: Int?) async -> Bool {
+        let row = Self.row(id)
+        let target = Int64(id)
+        let parent = parentID.map(Int64.init)
+        let result: ActResult? = await presses.send(
+            .targetsMove, row: row, label: TowerPressText.moving, variant: parentID.map(String.init) ?? "top"
+        ) {
+            TargetMoveRequest(requestID: $0, id: target, parentID: parent)
+        }
+        if result == nil, case .refused(let sentence) = presses.state(row) {
+            errorMessage = sentence
+        }
+        return result != nil
+    }
+
+    /// The Move to… sheet's targets: every personal one, closed ones too, in
+    /// the list's order. A failed read says so in `errorMessage` and answers
+    /// nil, so the sheet does not open over the banner claiming there are no
+    /// other targets.
+    func moveCandidates() -> [TargetMovePickerModel.Candidate]? {
+        do {
+            return try dbManager.dbPool.read { try TargetQueries.fetchMoveCandidates($0) }
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+
     /// The row key of target `id`'s status presses.
     static func row(_ id: Int) -> String { "target:\(id)" }
 
@@ -586,10 +620,50 @@ final class TargetsViewModel {
         } != nil
     }
 
+    /// Deletes through Go's `targets delete` (#3014): Go removes the target's
+    /// Watchman chat folders and stored images after its commit, which a
+    /// GRDB delete here would leave on disk. A failed image cleanup still
+    /// deletes and says so (`files_ok` covers images only); a chat folder
+    /// left behind is logged by Go and swept at the chat's next turn. An
+    /// unreadable reply after exit 0 is a delete, and so is a failure on a
+    /// target another process deleted first (the board's precedent).
     @discardableResult
     func deleteTarget(_ target: Target) async -> Bool {
-        let id = target.id
-        return await perform("delete") { db in try TargetQueries.delete(db, id: id) } != nil
+        let id = Int64(target.id)
+        do {
+            let runner = try resolveCLIRunner()
+            var filesFailure: String?
+            do {
+                let result = try await writes.runThrowing {
+                    try await WorkbenchCLI(runner: runner).deleteTarget(id: id)
+                }
+                if !result.filesOK { filesFailure = result.filesError.isEmpty ? "unknown error" : result.filesError }
+            } catch is DecodingError {
+                // The command exited 0: the target is gone, its reply unreadable.
+            }
+            load()
+            if let filesFailure {
+                errorMessage = "Deleted the target, but could not remove its stored files: \(filesFailure)"
+            }
+            return true
+        } catch {
+            if await targetGone(id) {
+                // Deleted elsewhere meanwhile: what the owner asked for.
+                load()
+                errorMessage = nil
+                return true
+            }
+            reportWriteFailure("delete", error)
+            return false
+        }
+    }
+
+    /// Whether the target's row is confirmed gone; a failed read is not.
+    private func targetGone(_ id: Int64) async -> Bool {
+        let exists = try? await dbManager.dbPool.read { db in
+            try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM targets WHERE id = ?)", arguments: [id])
+        }
+        return exists == false
     }
 
     func fetchJiraIssue(key: String) -> JiraIssue? {
@@ -648,13 +722,17 @@ final class TargetsViewModel {
 
     // MARK: - Promote sub-item to child target
 
+    /// The bundled `watchtower` binary's runner, nil when there is none; a
+    /// test swaps it to reach the missing-CLI path on a machine that has one.
+    @ObservationIgnored var defaultCLIRunner: () -> CLIRunnerProtocol? = { ProcessCLIRunner.makeDefault() }
+
     /// Resolves a CLIRunner via the injected `cliRunner` or, in production, by
     /// locating the bundled `watchtower` binary via `ProcessCLIRunner.makeDefault()`.
     private func resolveCLIRunner() throws -> CLIRunnerProtocol {
         if let runner = cliRunner {
             return runner
         }
-        if let runner = ProcessCLIRunner.makeDefault() {
+        if let runner = defaultCLIRunner() {
             return runner
         }
         throw PromoteSubItemError.cliNotFound

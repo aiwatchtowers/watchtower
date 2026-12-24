@@ -70,11 +70,10 @@ const repoFolderGone = "workbench folder not found"
 func skillTools(deps Deps) []*tools.Tool {
 	return []*tools.Tool{
 		readTool[listSkillsArgs]("list_skills",
-			"List the owner's skills: global Claude Code skills (~/.claude/skills), global Codex skills "+
-				"(~/.agents/skills and the Codex home's skills), Watchtower's pack skills with the owner's overlay "+
-				"lines, and the workbench folder's .claude/skills and .agents/skills. destination is what "+
-				"propose_tuning_edit takes for that skill; a row without one cannot be proposed (its note says why). "+
-				"Open one with get_skill.",
+			"List the owner's skills: global Claude Code (~/.claude/skills) and Codex (~/.agents/skills, the Codex "+
+				"home's) skills, Watchtower's pack skills with the owner's overlay lines, and the workbench folder's "+
+				".claude/skills and .agents/skills. destination is what propose_tuning_edit takes; a row without one "+
+				"cannot be proposed (its note says why).",
 			func(_ context.Context, d *db.DB, b tools.Binding, a listSkillsArgs) (any, error) {
 				return listSkills(d, deps, b, a.WorkbenchID)
 			}),
@@ -93,17 +92,13 @@ func skillTools(deps Deps) []*tools.Tool {
 				return agentInstructions(d, deps, b, a.WorkbenchID)
 			}),
 		readTool[listProposalsArgs]("list_coach_proposals",
-			"List the coach's proposals — open, accepted, declined, rolled back — newest first, without their "+
-				"texts, so you never propose an edit that is already open, accepted or declined. Narrow with "+
-				"destination and skill; limit defaults to 50 (at most 100). Pass id for one proposal with its "+
-				"before and after texts. Each row carries the 14-day measure: metric, baseline, verdict (works, "+
-				"no_effect, too_little_data, not_measured (the coach cannot count that edit), or empty while measuring), verdict_value, decided_at, measure_from (a repo_* "+
-				"edit is measured from the owner's commit; empty = not committed yet) and reverts_id (a cut of that "+
-				"proposal). In Analytics → Accepted edits the dot is grey for a rolled_back proposal whatever its verdict; "+
-				"otherwise green for verdict works, grey for no_effect, a hollow ring for not_measured, and yellow for the rest: still "+
-				"measuring, waiting for the owner's commit, or too_little_data. Each row also names the signal the edit "+
-				"is judged on: signal, signal_arg, signal_label (empty on a row filed before coach v2), and the "+
-				"context_baseline and context_value of its context metric.",
+			"List the coach's proposals (open, accepted, declined, rolled back), newest first, without texts, so you never "+
+				"re-propose one. Rows carry the 14-day measure (metric, baseline; verdict works, no_effect, too_little_data, "+
+				"not_measured = cannot be counted, or empty while measuring; verdict_value, decided_at; measure_from: a repo_* "+
+				"edit counts from the owner's commit, empty = not committed; reverts_id: a cut of that proposal), the signal it "+
+				"is judged on (signal, signal_arg, signal_label; empty before coach v2) and context_baseline/context_value. "+
+				"Analytics → Accepted edits dot: grey for rolled_back whatever its verdict, or no_effect; green for works, hollow ring for "+
+				"not_measured, else yellow.",
 			func(_ context.Context, d *db.DB, _ tools.Binding, a listProposalsArgs) (any, error) {
 				return listCoachProposals(d, a)
 			}),

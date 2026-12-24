@@ -25,7 +25,7 @@ import (
 
 // codexExcludeLines are the folder-relative paths the codex install makes
 // git-invisible: the skill copies, nothing else.
-var codexExcludeLines = []string{".agents/skills/" + devpack.WorkbenchSkillName + "/", devpack.CodexFlowExcludeLine}
+var codexExcludeLines = []string{".agents/skills/" + devpack.WorkbenchSkillName + "/", devpack.CodexFlowExcludeLine, ".agents/skills/" + devpack.BrowserSkillName + "/"}
 
 // ErrCodexHooksNotEditable means a folder's .codex/config.toml holds our
 // imported hooks in a shape the installer does not rewrite in place (an
@@ -148,7 +148,7 @@ func InstallCodex(ctx context.Context, o devpack.WorkbenchInstallOptions, srv fu
 		errs = append(errs, err)
 	}
 	var sk devpack.SkillStatus
-	if err := devpack.SkillDirsInside(o.Folder, o.CodexSkillsDir(), o.CoreSkill(), o.FlowSkill()); err != nil {
+	if err := devpack.SkillDirsInside(o.Folder, o.CodexSkillsDir(), o.CoreSkill(), o.FlowSkill(), devpack.BrowserPackSkill()); err != nil {
 		errs = append(errs, err)
 	} else {
 		var flow devpack.SkillStatus
@@ -156,6 +156,9 @@ func InstallCodex(ctx context.Context, o devpack.WorkbenchInstallOptions, srv fu
 		sk, flow, st.SingleFileLayout, pairErrs = devpack.InstallSkillPair(o.CodexSkillsDir(), o)
 		st.FlowState = flow.State
 		errs = append(errs, pairErrs...)
+		if _, err := devpack.InstallSkill(o.CodexSkillsDir(), devpack.BrowserPackSkill()); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	st.SkillState, st.Skill = sk.State, sk.Path != "" // the core copy went in, whatever became of the preset
 	var err error
@@ -185,12 +188,15 @@ func RemoveCodex(ctx context.Context, o devpack.WorkbenchInstallOptions) (devpac
 	}
 	var errs []error
 	var sk devpack.SkillStatus
-	err := devpack.SkillDirsInside(o.Folder, o.CodexSkillsDir(), o.CoreSkill(), o.FlowSkill())
+	err := devpack.SkillDirsInside(o.Folder, o.CodexSkillsDir(), o.CoreSkill(), o.FlowSkill(), devpack.BrowserPackSkill())
 	if err == nil {
 		if sk, err = devpack.RemoveSkill(o.CodexSkillsDir(), o.CoreSkill()); err != nil {
 			errs = append(errs, err)
 		}
 		if _, err := devpack.RemoveSkill(o.CodexSkillsDir(), o.FlowSkill()); err != nil {
+			errs = append(errs, err)
+		}
+		if _, err := devpack.RemoveSkill(o.CodexSkillsDir(), devpack.BrowserPackSkill()); err != nil {
 			errs = append(errs, err)
 		}
 		devpack.RemoveIfEmpty(o.CodexSkillsDir())

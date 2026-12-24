@@ -134,6 +134,7 @@ func (adapter) Caps() sessionagent.Caps {
 		MidturnInput: true, PhoneInput: true,
 		RegistryProbe: true, CompressedTranscript: true, SubagentFeed: true, Analytics: true,
 		LaunchHooks: true,
+		NativeRoute: sessionagent.RouteAppServer,
 	}
 }
 

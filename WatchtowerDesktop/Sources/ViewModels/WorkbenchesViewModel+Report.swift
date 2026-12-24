@@ -169,6 +169,7 @@ extension WorkbenchesViewModel {
     /// on screen on that session's detail.
     func showSessionAnalytics(_ uuid: String, projectID: Int64) {
         analyticsSession[projectID] = uuid
+        analyticsHistory.remove(projectID)
         beginSwitch(projectID: projectID)
         var updated = layout(projectID: projectID)
         updated.showWorkbenchView(.analytics)
@@ -199,20 +200,20 @@ extension WorkbenchesViewModel {
     /// A merge card's PR page (#2731): the repository of the folder its
     /// item was queued for (its session's, a final item's target's, else the
     /// home folder), never a guess — PR numbers are per repository. The
-    /// folder comes with the card from the same feed read, so a requeued
+    /// folder comes with the card from the same journal read, so a requeued
     /// item never pairs its new PR with its old repository. Nil (no Open PR)
-    /// while that folder's remote is unread, when the folder is gone, or off
-    /// GitHub.
+    /// while that folder's remote is unread, when the folder is gone (empty),
+    /// or off GitHub.
     func pullRequestURL(folder: String?, number: Int) -> URL? {
         guard let folder, case let repository?? = folderGitHubRepositories[folder] else { return nil }
         return GitHubRemote.pullRequestURL(repository: repository, number: Int64(number))
     }
 
     /// Reads the `origin` of each merge card's folder once, keyed by folder
-    /// path, so consoles of several workbenches share it and never undo each
-    /// other's reads; a tick with every remote known reads nothing.
-    func loadMergeRepositories(_ entries: [OrchestratorFeedEntry]) async {
-        let folders = Set(entries.compactMap { $0.merge == nil ? nil : $0.mergeFolder })
+    /// path, so a read never undoes an earlier one's; a reread with every
+    /// remote known reads nothing. A gone folder (empty) is never read.
+    func loadMergeRepositories(_ merges: [WatchmanOwnerMerge]) async {
+        let folders = Set(merges.map(\.folder).filter { !$0.isEmpty })
         for folder in folders.sorted() {
             guard folderGitHubRepositories[folder] == nil, folderGitHubRepositoryReads.insert(folder).inserted
             else { continue }

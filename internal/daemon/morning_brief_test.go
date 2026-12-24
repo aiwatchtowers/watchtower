@@ -47,9 +47,13 @@ type mbGenerator struct {
 	planErr     error
 	calls       int
 	planPrompts []string
+	onBrief     func() // called on the briefing call, while the slot run is live (set before the cycle)
 }
 
 func (g *mbGenerator) Generate(_ context.Context, system, user, _ string) (string, *digest.Usage, string, error) {
+	if user == "Generate the daily briefing." && g.onBrief != nil {
+		g.onBrief()
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.calls++

@@ -9,6 +9,8 @@ package enum WatchmanJournalCopy {
     package static let title = "Watchman"
     package static let scopeAll = "All workbenches"
     package static let waitingTitle = "WAITING FOR YOU"
+    /// Waiting for you with no merge and no card: the pre-#3058 line, kept.
+    package static let nothingWaiting = "Nothing waits for you."
     package static let decidedTitle = "Decided"
     package static let checksTitle = "Checks nobody ran"
     package static let tonight = "Tonight"
@@ -57,16 +59,24 @@ package enum WatchmanJournalCopy {
     // MARK: Home
 
     /// Home's one line (Home switches spec §5): "Night: 4 decisions · 1
-    /// unsure"; "1 decision" in the singular; the unsure part left out at 0.
+    /// unsure · 2 merges wait for you"; "1 decision" in the singular; the
+    /// unsure and merges parts left out at 0.
     package static func homeRow(_ counts: WatchmanNightCounts) -> String {
         let parts = homeRowParts(counts)
-        return parts.unsure.map { "\(parts.decisions) · \($0)" } ?? parts.decisions
+        return ([parts.decisions] + [parts.unsure, parts.merges].compactMap { $0 }).joined(separator: " · ")
     }
 
-    /// `homeRow`'s two parts, so the view can draw the unsure part amber.
-    package static func homeRowParts(_ counts: WatchmanNightCounts) -> (decisions: String, unsure: String?) {
+    /// `homeRow`'s parts, so the view can draw the unsure and merges parts amber.
+    package static func homeRowParts(
+        _ counts: WatchmanNightCounts
+    ) -> (decisions: String, unsure: String?, merges: String?) {
         let decisions = "Night: \(counts.decided) \(counts.decided == 1 ? "decision" : "decisions")"
-        return (decisions, counts.unsure > 0 ? "\(counts.unsure) unsure" : nil)
+        let merges: String? = switch counts.merges {
+        case ...0: nil
+        case 1: "1 merge waits for you"
+        default: "\(counts.merges) merges wait for you"
+        }
+        return (decisions, counts.unsure > 0 ? "\(counts.unsure) unsure" : nil, merges)
     }
 
     // MARK: Nights
@@ -183,6 +193,7 @@ package enum WatchmanJournalCopy {
     /// a merge: a v1 limit).
     package static func outcome(_ item: WatchmanItem) -> String {
         if item.delivery == "no_session" { return sessionEnded }
+        if let line = lineOutcome(item) { return line }
         switch item.outcome {
         case "owner_first": return ownerFirst
         case "superseded": return superseded
@@ -197,6 +208,31 @@ package enum WatchmanJournalCopy {
             return item.kind == "drive" ? "Target finished" : "Answered in the session"
         }
     }
+
+    /// An answer or a review round whose line has not reached the session
+    /// for sure (`delivery` `unknown` or `held`, P18/P25); nil for any other
+    /// outcome — a parked or handed item keeps its reason.
+    private static func lineOutcome(_ item: WatchmanItem) -> String? {
+        let review: Bool
+        switch item.outcome {
+        case "answered": review = false
+        case "approved", "changes": review = true
+        default: return nil
+        }
+        switch item.delivery {
+        case "unknown": return mayNotHaveReached
+        case "held": return review ? reviewedWaiting : answeredWaiting
+        default: return nil
+        }
+    }
+
+    /// Delivery `unknown`: the line went through the session's channel,
+    /// which did not confirm it; it is not sent again.
+    package static let mayNotHaveReached = "may not have reached the session"
+    /// Delivery `held`: answered, the line not in the session yet.
+    package static let answeredWaiting = "Answered, waiting to reach the session"
+    /// Delivery `held` of a review round.
+    package static let reviewedWaiting = "Reviewed, waiting to reach the session"
 
     /// A task check that closed a task: what it was before.
     private static func closedTask(_ item: WatchmanItem) -> String {

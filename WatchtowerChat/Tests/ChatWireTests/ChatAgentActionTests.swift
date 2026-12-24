@@ -41,6 +41,23 @@ final class ChatAgentActionTests: XCTestCase {
         XCTAssertTrue(fromOld.isPending)
     }
 
+    /// The server's word on an artifact edit nobody finishes; a row the device read itself takes it from the payload,
+    /// and a row that has since ended is not interrupted whatever an older page said.
+    func testInterruptedComesFromThePayload() {
+        func payload(_ status: String, _ interrupted: Bool) -> ChatApprovalPayload {
+            ChatApprovalPayload(id: 9, tool: "artifact_edit", title: "", argsDisplay: "{}", argsSHA256: "a", status: status,
+                                interrupted: interrupted)
+        }
+        XCTAssertTrue(ChatAgentAction(payload: payload("executing", true)).isInterrupted)
+        XCTAssertFalse(ChatAgentAction(payload: payload("executing", false)).isInterrupted)
+        func row(_ status: String) -> ChatAgentAction { ChatAgentAction(id: 9, tool: "artifact_edit", argsJSON: "{}", status: status) }
+        XCTAssertTrue(row("executing").withServerFlags(of: payload("executing", true)).isInterrupted)
+        XCTAssertTrue(row("approved").withServerFlags(of: payload("approved", true)).isInterrupted)
+        XCTAssertFalse(row("executing").withServerFlags(of: payload("executing", false)).isInterrupted)
+        XCTAssertFalse(row("applied").withServerFlags(of: payload("executing", true)).isInterrupted, "it landed after all")
+        XCTAssertEqual(row("executing").withServerFlags(of: payload("executing", false)), row("executing"))
+    }
+
     /// The chat feed's `dismissed_at` (mobile Inbox spec §12.9): a dismissed session call stops awaiting dismissal; a
     /// payload or feed action without the field (an older engine) reads as not dismissed.
     func testDismissedAtDecodesWithAndWithoutTheField() throws {
@@ -157,5 +174,134 @@ final class ChatAgentActionTests: XCTestCase {
             XCTAssertFalse(action.canRetry, status)
         }
         XCTAssertTrue(ChatAgentAction(id: 2, tool: "create_jira_issue", status: "approved").canRetry)
+    }
+
+    // MARK: - What a Watchman write replaced (#2986)
+
+    /// A done `watchman_instruction_set` row shows the instruction it replaced, on the phone (the relay's text) and on
+    /// the Mac (the stored result); a goal write renders its stored object as one line; nothing replaced, no line.
+    func testDoneWatchmanWriteShowsWhatItReplaced() {
+        let args = #"{"scope":"session","ref_id":4,"text":"run the billing tests"}"#
+        let phone = ChatAgentAction(payload: ChatApprovalPayload(
+            id: 1, tool: "watchman_instruction_set", title: "", argsDisplay: args, argsSHA256: "abc",
+            status: "applied", result: ["previous": "keep the tests green"], argsComplete: true
+        ))
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: phone),
+                       ["Instruction for session #4:", "run the billing tests", "Was: keep the tests green"])
+
+        let mac = ChatAgentAction(id: 2, tool: "watchman_instruction_set", argsJSON: args, status: "applied",
+                                  resultJSON: #"{"scope":"session","ref_id":4,"previous":"keep the tests green"}"#)
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: mac).last, "Was: keep the tests green")
+
+        let goal = ChatAgentAction(
+            id: 3, tool: "watchman_goal_set", argsJSON: #"{"target_id":3,"goal":"Ship billing","criteria":["tests pass"]}"#,
+            status: "applied",
+            resultJSON: #"{"target_id":3,"previous":{"goal":"Ship v1","criteria":["tests pass","lint clean"]}}"#
+        )
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: goal).last, "Was: Ship v1 — done when: tests pass; lint clean")
+
+        let first = ChatAgentAction(id: 4, tool: "watchman_instruction_set", argsJSON: args, status: "applied",
+                                    resultJSON: #"{"scope":"session","ref_id":4,"previous":""}"#)
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: first), ["Instruction for session #4:", "run the billing tests"])
+    }
+
+    /// Args over the args_display limit reach the phone clipped; the "Was:" line comes from the result, which is whole,
+    /// so it still shows under the "too long" preview.
+    func testClippedArgsKeepWhatAWatchmanWriteReplaced() {
+        let longText = String(repeating: "x", count: 4100)
+        let clipped = String(#"{"scope":"session","ref_id":4,"text":""# + longText).prefix(4000)
+        let action = ChatAgentAction(payload: ChatApprovalPayload(
+            id: 5, tool: "watchman_instruction_set", title: "", argsDisplay: String(clipped), argsSHA256: "abc",
+            status: "applied", result: ["previous": "keep the tests green"], argsComplete: false
+        ))
+        XCTAssertTrue(action.argsClipped)
+        let lines = ActionSummaryLines.summaryLines(for: action)
+        XCTAssertEqual(lines.last, "Was: keep the tests green")
+        XCTAssertEqual(lines.count, 2, "the clipped preview, then what it replaced")
+    }
+
+    /// The Watchman goal chat's close_session (Go `Tool.NoRetry`) is never run twice: a failed close offers no Retry
+    /// and no Reject, only Dismiss.
+    func testFailedCloseSessionIsNeverRetried() {
+        let action = ChatAgentAction(id: 1, tool: "close_session", status: "failed")
+        XCTAssertFalse(action.canRetry)
+        XCTAssertFalse(action.canRejectFailure)
+        XCTAssertTrue(action.awaitsNoRetryDismissal)
+    }
+
+    /// The note beside Dismiss follows the row's surface (Go `inboxfeed.noRetryReason`): the goal chat's rows ask
+    /// Watchman, the console's keep the Tune note; the phone's payload has no surface, so only the three `watchman_*`
+    /// tools name Watchman there.
+    func testAskAgainNoteFollowsTheRowsSurface() {
+        let goalChat = ChatAgentAction(id: 1, tool: "message_session", surface: "watchman", status: "failed")
+        XCTAssertEqual(goalChat.askAgainNote, "Ask Watchman to do it again.")
+        let console = ChatAgentAction(id: 2, tool: "message_session", surface: "orchestrator", status: "failed")
+        XCTAssertEqual(console.askAgainNote, ChatAgentAction.askAgainNote)
+        let phone = ChatAgentAction(id: 3, tool: "watchman_goal_set", status: "failed")
+        XCTAssertEqual(phone.askAgainNote, "Ask Watchman to do it again.")
+    }
+
+    /// A failed artifact edit is asked of its own chat again (Go `inboxfeed.reasonNoRetryArtifact`), whatever the surface.
+    func testAskAgainNoteOfAnArtifactEditNamesTheChat() {
+        for surface in ["main", "", "watchman"] {
+            let edit = ChatAgentAction(id: 4, tool: "artifact_edit", surface: surface, status: "failed")
+            XCTAssertTrue(edit.awaitsNoRetryDismissal)
+            XCTAssertEqual(edit.askAgainNote, "Ask the chat to edit the artifact again.")
+        }
+    }
+
+    /// The phone's payload carries the row's surface (Go `FeedAction.surface`): each surface's failed
+    /// `message_session` names its own chat; a payload from an older engine falls back to the tool's name.
+    func testPayloadSurfaceDecidesTheAskAgainNote() throws {
+        func note(_ surface: String?) throws -> String {
+            let tail = surface.map { #", "surface": "\#($0)""# } ?? ""
+            let json = #"{"id": 5, "tool": "message_session", "status": "failed", "argsDisplay": "{}", "argsSha256": "a""#
+                + tail + "}"
+            let payload = try ChatWireCoder.makeDecoder().decode(ChatApprovalPayload.self, from: Data(json.utf8))
+            return ChatAgentAction(payload: payload).askAgainNote
+        }
+        XCTAssertEqual(try note("watchman"), ChatAgentAction.askWatchmanAgainNote)
+        XCTAssertEqual(try note("orchestrator"), ChatAgentAction.askAgainNote)
+        XCTAssertEqual(try note(nil), ChatAgentAction.askAgainNote)
+    }
+
+    /// An edit stranded mid-apply: the part says it on every page, an older daemon's payload reads as not interrupted.
+    func testPayloadCarriesInterrupted() throws {
+        func decoded(_ tail: String) throws -> ChatApprovalPayload {
+            let json = #"{"id": 6, "tool": "artifact_edit", "status": "executing", "args_sha256": "a""# + tail + "}"
+            return try ChatWireCoder.makeDecoder().decode(ChatApprovalPayload.self, from: Data(json.utf8))
+        }
+        XCTAssertTrue(try decoded(#", "interrupted": true"#).interrupted)
+        XCTAssertFalse(try decoded("").interrupted)
+
+        func action(_ interrupted: Bool) -> ChatFeed.Action {
+            ChatFeed.Action(id: 6, tool: "artifact_edit", title: "", argsDisplay: "{}", argsSHA256: "a", status: "executing",
+                            interrupted: interrupted)
+        }
+        XCTAssertTrue(ChatApprovalPayload(action: action(true)).interrupted)
+        XCTAssertFalse(ChatApprovalPayload(action: action(false)).interrupted)
+    }
+
+    /// A done close on the goal chat shows its result line under the card (spec 2026-12-13 §7); a failed or
+    /// line-less one adds nothing.
+    func testDoneGoalChatRowShowsResultLine() {
+        let done = ChatAgentAction(id: 1, tool: "close_session", argsJSON: #"{"session_id":12}"#, surface: "watchman",
+                                   status: "applied", resultJSON: #"{"line":"Closed #12: worktree removed"}"#)
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: done).last, "Closed #12: worktree removed")
+        let phone = ChatAgentAction(payload: ChatApprovalPayload(
+            id: 2, tool: "close_session", title: "", argsDisplay: #"{"session_id":12}"#, argsSHA256: "abc",
+            status: "applied", result: ["line": "Closed #12: worktree removed"], argsComplete: true, surface: "watchman"
+        ))
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: phone).last, "Closed #12: worktree removed")
+        for tool in ["stop_session", "restart_session", "start_project_session", "message_session", "answer_ask"] {
+            let row = ChatAgentAction(id: 4, tool: tool, argsJSON: "{}", surface: "watchman", status: "applied",
+                                      resultJSON: #"{"line":"Done #1"}"#)
+            XCTAssertEqual(ActionSummaryLines.summaryLines(for: row).last, "Done #1", tool)
+        }
+        let console = ChatAgentAction(id: 5, tool: "close_session", argsJSON: "{}", surface: "orchestrator",
+                                      status: "applied", resultJSON: #"{"line":"Closed #12"}"#)
+        XCTAssertFalse(ActionSummaryLines.summaryLines(for: console).contains("Closed #12"))
+        let bare = ChatAgentAction(id: 3, tool: "close_session", argsJSON: #"{"session_id":12}"#, status: "applied")
+        XCTAssertEqual(ActionSummaryLines.summaryLines(for: bare), [#"{"session_id":12}"#])
     }
 }

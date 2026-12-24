@@ -56,6 +56,7 @@ func TestViews_InitInstallsViewsOverTheGlobalRegistry(t *testing.T) {
 	first := providers.IDs()[0]
 	row, _ := caps.For(first)
 	row.Images = !row.Images
+	row.ChatGate = false // the fake implements no GatedChild
 	global.register(fakeLLM{fake{id: ID(first), caps: Caps{LLM: row, Quota: row.Quota}}})
 	global.register(fakeSession{fake{id: "newagent", caps: Caps{Session: SessionCaps{IdleSignal: true}}}})
 

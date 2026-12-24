@@ -377,6 +377,9 @@ package struct WatchmanNightCounts: Equatable, Sendable {
     package var decided: Int
     package var unsure: Int
     package var waiting: Int
+    /// Merges that wait for the owner (`WatchmanJournalQueries.ownerMerges`),
+    /// any night's: Home's merges part.
+    package var merges = 0
 
     package init(start: Date, decided: Int, unsure: Int, waiting: Int) {
         self.start = start

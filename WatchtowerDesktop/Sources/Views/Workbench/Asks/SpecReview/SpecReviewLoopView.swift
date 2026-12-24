@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -42,6 +43,7 @@ struct SpecReviewLoopView: View {
                 SpecReviewMarginCommentList(model: model)
                 CommentTextEditor(
                     text: Binding(get: { model.note }, set: { model.note = $0 }),
+                    draftKey: model.ask.id,
                     placeholder: "Note for the author (optional)",
                     minHeight: CommentTextEditor.formMinHeight,
                     maxHeight: CommentTextEditor.formMaxHeight
@@ -213,6 +215,7 @@ struct SpecReviewDisputeCard: View {
         switch button {
         case .reviewerRight, .fix:
             Button(button == .fix ? "Fix" : "Reviewer is right") {
+                ComposedText.commit()
                 Task { await model.pick(key, reviewerRight: true, body: comment) }
             }
             .buttonStyle(.kitSecondary)
@@ -330,6 +333,7 @@ struct SpecReviewFixRow: View {
     }
 
     private func save() {
+        ComposedText.commit()
         let body = text
         let key = entry.item.key
         Task { if await model.reopen(key, body: body) { editing = false } }

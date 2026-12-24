@@ -71,6 +71,12 @@ final class MacWatchmanRowTests: XCTestCase {
             XCTAssertEqual(ChatUI.AgentActionCard.pendingApproval(for: row, editsSlack: true), .plain, tool)
         }
     }
+
+    func testPendingArtifactEditRowOpensTheCardInsteadOfApproving() {
+        let row = AgentAction(id: 8, tool: "artifact_edit", argsJSON: #"{"old_text":"June 5"}"#, status: "pending")
+        XCTAssertEqual(MacAgentActionCard.rowButtons(for: row, sessionHolds: false), [.reject, .edit])
+        XCTAssertEqual(ChatUI.AgentActionCard.pendingApproval(for: row, editsSlack: true), .plain)
+    }
 }
 
 /// A chat's workbench-tool proposal pins `workbench_id` in its args (#2595 Task 2): the Mac Inbox row and card name the

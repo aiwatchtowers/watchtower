@@ -1045,7 +1045,8 @@ class HostedRelayTransportTests: HostedRelayScenarioCase {
         for name in ["a", "b", "x"] { try await macSave(mac, zone, name) }
         let store = try TransportStore.inMemory()
         let (transport, _) = try await makeTransport(phone, mac: mac, store: store)
-        try await transport.pull()
+        let whole = try await transport.pullReporting()
+        XCTAssertEqual(whole, .read, "#3119: every zone read")
         let floor = try buffered(store, .data).newToken
 
         // x's purged tombstone expires the cursor; the resync's second page (since 1) is refused too.
@@ -1055,7 +1056,7 @@ class HostedRelayTransportTests: HostedRelayScenarioCase {
         limits.changesPageBytes = 1
         try relay.limits = limits
         let refusals = OSAllocatedUnfairLock(initialState: 0)
-        intercepting.answer { request in
+        let refuse: @Sendable (Relay_V1_Request) -> Relay_V1_Response? = { request in
             guard case .changes(let changes) = request.op, changes.zone == zone, changes.resync, changes.sinceSeq == 1 else {
                 return nil
             }
@@ -1066,7 +1067,9 @@ class HostedRelayTransportTests: HostedRelayScenarioCase {
             response.error = refused
             return response
         }
-        try await transport.pull()
+        intercepting.answer(refuse)
+        let stalled = try await transport.pullReporting()
+        XCTAssertEqual(stalled, .held, "#3119: the stalled zone is on hold, not read")
         XCTAssertEqual(refusals.withLock { $0 }, 1)
         XCTAssertTrue(try store.relayResyncStalled(.data))
         XCTAssertTrue(try store.relayResyncPending(.data))
@@ -1075,8 +1078,27 @@ class HostedRelayTransportTests: HostedRelayScenarioCase {
 
         // Held: the next pull does not ask for the zone.
         let asked = try changesSinces(zone).count
-        try await transport.pull()
+        let skipped = try await transport.pullReporting()
         XCTAssertEqual(try changesSinces(zone).count, asked, "held")
+        XCTAssertEqual(skipped, .held, "#3119: a pull that skipped the zone says so")
+
+        // #3119 review round 3: the hold runs out after the data zone was skipped, while the mailbox is read: the
+        // pull still skipped the zone, so it is held, never judged by the hold as it stands at the end.
+        let clock = try XCTUnwrap(manualClock)
+        let mail = mailbox(mac, phone)
+        let ranOut = OSAllocatedUnfairLock(initialState: false)
+        intercepting.answer { request in
+            if case .changes(let changes) = request.op, changes.zone == mail, !ranOut.withLock({ $0 }) {
+                ranOut.withLock { $0 = true }
+                clock.advance(by: .seconds(HostedRelayTransport.resyncStallHold + 1))
+            }
+            return refuse(request)
+        }
+        let skippedThenRanOut = try await transport.pullReporting()
+        XCTAssertTrue(ranOut.withLock { $0 }, "the mailbox was read after the skip")
+        XCTAssertEqual(try changesSinces(zone).count, asked, "the data zone was skipped")
+        XCTAssertEqual(skippedThenRanOut, .held, "the skip counts, not the hold at the end")
+        intercepting.answer(refuse)
 
         // After the backoff it tries again (and stalls again on this relay).
         manualClock?.advance(by: .seconds(HostedRelayTransport.resyncStallHold + 1))
@@ -1123,6 +1145,54 @@ class HostedRelayTransportTests: HostedRelayScenarioCase {
         let redirected = try await transport.save([ConditionalSave(record: mailboxRecord("u2", asset: asset), expect: .absent)])
         XCTAssertEqual(redirected, [.refused(.transient(code: "malformed_answer"))])
         XCTAssertFalse(try savedNames().contains(["u2"]), "no save after a failed upload")
+    }
+
+    /// A phone whose account deletion is pending (#3349): its client refuses every register before sending it, so a
+    /// transport's start, an account op and a direct register all reach the relay with none.
+    func testABlockedRegisterSendsNothing() async throws {
+        let (mac, _) = try await hub()
+        // The same phone in a new process: not registered here yet.
+        let blocked: @Sendable () -> Bool = { true }
+        let phone = try await makeClient(kind: .phone, seed: 2, register: false, registrationBlocked: blocked)
+        let (transport, _) = try await makeTransport(phone, mac: mac, store: TransportStore.inMemory())
+        let before = try opNames().filter { $0 == "register" }.count
+
+        await transport.start()
+        do {
+            _ = try await phone.registerIfNeeded()
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertEqual(error as? RelayRegistrationBlocked, RelayRegistrationBlocked())
+        }
+
+        XCTAssertEqual(try opNames().filter { $0 == "register" }.count, before, "no register reached the relay")
+    }
+
+    /// On a session that replaces one still ending: `start()` runs its HTTPS flush and pull at once, and only the
+    /// socket waits for the old end (#3349).
+    func testStartPullsWhileTheOldSessionEnds() async throws {
+        let (mac, phone) = try await hub()
+        try await macSave(mac, dataZone(mac), "a")
+        let (ended, endedSink) = AsyncStream<Void>.makeStream()
+        let previous = Task { for await _ in ended {} }
+        let store = try TransportStore.inMemory()
+        let transport = try HostedRelayTransport(
+            session: HostedRelaySession(client: phone, after: previous), store: store, macDeviceID: mac.deviceID)
+        transports.append(transport)
+        let started = OSAllocatedUnfairLock(initialState: false)
+        let start = Task {
+            await transport.start()
+            started.withLock { $0 = true }
+        }
+
+        let returned = await settle("start returned while the old session ends") { started.withLock { $0 } }
+        XCTAssertTrue(returned)
+        XCTAssertEqual(try buffered(store, .data).changed.map(\.recordName), ["a"], "pulled over HTTPS")
+        XCTAssertFalse(try opNames().contains("subscribe"), "no socket before the old end")
+
+        endedSink.finish()
+        await start.value
+        await eventually { (try? self.opNames().contains("subscribe")) == true }
     }
 
     /// A `.retryLater` at `start()` leaves no socket; the first successful pull after the deadline dials it.

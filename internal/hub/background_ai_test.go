@@ -19,7 +19,7 @@ func TestBackgroundAIValue(t *testing.T) {
 		{"unanswered", aiconsent.State{Effective: aiconsent.EffectivePaused, Reason: aiconsent.ReasonUnanswered, Prompt: true}, wire.BackgroundAIPaused},
 	}
 	for _, c := range cases {
-		if got := backgroundAIValue(c.in); got != c.want {
+		if got := BackgroundAIValue(c.in); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}

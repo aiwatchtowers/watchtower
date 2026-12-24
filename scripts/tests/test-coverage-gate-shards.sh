@@ -21,6 +21,8 @@
 #   - --merge over the three db profiles checks db's threshold on the merged
 #     figure; a missing slice or a second slice set fails it
 #   - the unsharded run checks every threshold, db on its merged slices
+#   - cmd, db and ai are found in a list longer than a pipe holds (a `| grep -q`
+#     there ends its writer by SIGPIPE and loses them)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -171,6 +173,24 @@ while [[ $# -ge 2 ]]; do
     fi
     shift 2
 done
+
+# A list of ~330 KB, cmd and db near its start: several times a pipe's 64 KB, so
+# the writer is still writing when the reader has taken a buffer and left.
+pad="$(printf '%0300d' 0)"
+cp "$TMP/pkgs" "$TMP/pkgs.small"
+for i in $(seq 1 1000); do echo "watchtower/internal/z$pad$i"; done >> "$TMP/pkgs"
+printf 'watchtower/cmd 40\nwatchtower/internal/db 40\n' > "$TMP/thresholds.long"
+# ai's figure is near the start of the results, where its lookup stops reading.
+{ cat "$TMP/thresholds.long"; echo 'watchtower/internal/ai 40'; } > "$TMP/thresholds.long3"
+out="$(gate "$TMP/thresholds.long3" 2>&1)" || note_fail "long list: expected a pass, got: $(tail -3 <<<"$out")"
+[[ "$out" == *"watchtower/cmd[shard 1/"* ]] || note_fail "long list: cmd must run as slices"
+[[ "$out" == *"PASSED (3 package(s) checked)"* ]] || note_fail "long list: cmd, db and ai thresholds must be checked"
+out="$(SHARD=2/3 COVER_OUT="$TMP/long" gate "$TMP/thresholds.long" 2>&1)" || note_fail "long list, shard 2: got: $(tail -3 <<<"$out")"
+[[ -f "$TMP/long/watchtower_internal_db.2of3.cov" ]] || note_fail "long list: shard 2 must run its db slice"
+# db is in the tree, but its threshold is the merge's: shard 1 checks cmd only.
+out="$(SHARD=1/3 COVER_OUT="$TMP/long1" gate "$TMP/thresholds.long" 2>&1)" || note_fail "long list, shard 1: got: $(tail -3 <<<"$out")"
+[[ "$out" == *"PASSED (1 package(s) checked)"* ]] || note_fail "long list: shard 1 must check cmd's threshold only"
+mv "$TMP/pkgs.small" "$TMP/pkgs"
 
 if [[ $FAILURES -ne 0 ]]; then
     echo "$FAILURES failure(s)"

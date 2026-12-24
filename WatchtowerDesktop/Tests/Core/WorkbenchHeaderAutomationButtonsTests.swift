@@ -197,6 +197,157 @@ final class WorkbenchHeaderAutomationButtonsTests: XCTestCase {
         XCTAssertEqual(runs, 0, "Swift writes no run; the CLI queues it")
     }
 
+    /// A `confirm: true` button with a start form: the form is the
+    /// confirmation (spec §3.1), so the click runs through it — no "Run …?"
+    /// dialog first, one form, its values sent.
+    func testConfirmRecipeWithInputsRunsThroughFormOnly() async throws {
+        let (p, id) = try await pool.write { db -> (Int64, Int64) in
+            let p = try TestDatabase.insertWorkbench(db)
+            let id = try TestDatabase.insertAutomation(db, slug: "report", name: "ACME report", triggerKind: "button",
+                                                       triggerSpec: #"{"button":{"label":"Report","confirm":true}}"#,
+                                                       workbenchID: p)
+            try db.execute(sql: "UPDATE automations SET inputs_json = ? WHERE id = ?",
+                           arguments: [StartFormSample.inputsJSON, id])
+            return (p, id)
+        }
+        let vm = makeViewModel()
+        let presenter = RecordingStartFormPresenter()
+        presenter.onPresent = { model, submit in
+            model.setText("OPS", for: "project")
+            _ = await submit(model.payload())
+        }
+        vm.launcher = AutomationRunLauncher(cli: AutomationsCLI(runner: runner), presenter: presenter)
+        vm.refresh()
+        let b = try XCTUnwrap(vm.headerButtons(projectID: p).first)
+        XCTAssertTrue(b.confirm)
+        XCTAssertTrue(b.hasInputs)
+        XCTAssertEqual(Model.action(for: b), .run, "no dialog before the form")
+
+        let ran = await Model.perform(Model.action(for: b), on: b, vm: vm) { _, _ in }
+
+        XCTAssertTrue(ran)
+        XCTAssertEqual(presenter.presented.count, 1)
+        XCTAssertEqual(runner.invocations,
+                       [["automations", "run", String(id), "--json", "--input", #"{"days":7,"project":"OPS"}"#]])
+    }
+
+    /// A `confirm: true` button and a workbench, `form` set or not.
+    private func insertConfirmButton(form: Bool) async throws -> (workbench: Int64, id: Int64) {
+        try await pool.write { db -> (Int64, Int64) in
+            let p = try TestDatabase.insertWorkbench(db)
+            let id = try TestDatabase.insertAutomation(db, slug: "report", name: "ACME report", triggerKind: "button",
+                                                       triggerSpec: #"{"button":{"label":"Report","confirm":true}}"#,
+                                                       workbenchID: p)
+            if form { try Self.setInputs(db, id, StartFormSample.inputsJSON) }
+            return (p, id)
+        }
+    }
+
+    nonisolated private static func setInputs(_ db: Database, _ id: Int64, _ json: String) throws {
+        try db.execute(sql: "UPDATE automations SET inputs_json = ? WHERE id = ?", arguments: [json, id])
+    }
+
+    /// A form added after the poll read the buttons is honoured at the
+    /// click: no "Run …?" dialog, the form opens and its values are sent.
+    func testFormAddedSinceThePollOpensTheForm() async throws {
+        let (p, id) = try await insertConfirmButton(form: false)
+        let vm = makeViewModel()
+        let presenter = RecordingStartFormPresenter.submittingAsIs()
+        vm.launcher = AutomationRunLauncher(cli: AutomationsCLI(runner: runner), presenter: presenter)
+        vm.refresh()
+        let stale = try XCTUnwrap(vm.headerButtons(projectID: p).first)
+        XCTAssertEqual(Model.action(for: stale), .confirmThenRun(label: "Report"))
+        try await pool.write { db in
+            try Self.setInputs(db, id, #"[{"key":"project","label":"Project","type":"text","default":"WT"}]"#)
+        }
+
+        let clicked = try await Model.click(stale, vm: vm)
+        let click = try XCTUnwrap(clicked)
+        XCTAssertEqual(click.action, .run, "the form is the confirmation")
+        await Model.perform(click, vm: vm) { _, _ in }
+
+        XCTAssertEqual(presenter.presented.count, 1)
+        XCTAssertEqual(runner.invocations, [["automations", "run", String(id), "--json", "--input", #"{"project":"WT"}"#]])
+    }
+
+    /// A `confirm: true` button whose form was removed since the poll
+    /// still asks first, and the dialog's Run runs that same snapshot.
+    func testFormRemovedSinceThePollStillAsksFirst() async throws {
+        let (p, id) = try await insertConfirmButton(form: true)
+        let vm = makeViewModel()
+        let presenter = RecordingStartFormPresenter()
+        vm.launcher = AutomationRunLauncher(cli: AutomationsCLI(runner: runner), presenter: presenter)
+        vm.refresh()
+        let stale = try XCTUnwrap(vm.headerButtons(projectID: p).first)
+        XCTAssertEqual(Model.action(for: stale), .run)
+        try await pool.write { db in try Self.setInputs(db, id, "[]") }
+
+        let clicked = try await Model.click(stale, vm: vm)
+        let click = try XCTUnwrap(clicked)
+        XCTAssertEqual(click.action, .confirmThenRun(label: "Report"))
+        XCTAssertEqual(runner.invocations, [], "the click itself runs nothing")
+        await Model.perform(click.confirmed, vm: vm) { _, _ in }
+
+        XCTAssertEqual(presenter.presented.count, 0)
+        XCTAssertEqual(runner.invocations, [["automations", "run", String(id), "--json"]])
+    }
+
+    /// A failed read at the click is the menu's error, never the action the
+    /// (stale) list showed.
+    func testClickReadErrorIsShownNotTheListedAction() async throws {
+        let (p, _) = try await insertConfirmButton(form: false)
+        let vm = makeViewModel()
+        vm.refresh()
+        let b = try XCTUnwrap(vm.headerButtons(projectID: p).first)
+        try await pool.write { db in try db.execute(sql: "ALTER TABLE automations RENAME TO automations_away") }
+        var failed = false
+        do {
+            _ = try await Model.click(b, vm: vm)
+        } catch {
+            failed = true
+        }
+        try await pool.write { db in try db.execute(sql: "ALTER TABLE automations_away RENAME TO automations") }
+
+        XCTAssertTrue(failed, "a failed read must not fall back to the listed action")
+        XCTAssertEqual(runner.invocations, [])
+    }
+
+    /// Closing the menu's own read-error alert leaves the shared error (the
+    /// Automations tab's) alone; closing an alert that showed it clears it.
+    func testDismissingTheReadErrorKeepsTheSharedError() {
+        let vm = makeViewModel()
+        vm.lastError = "Delete failed"
+
+        Model.dismissFailure(shown: "Could not read the automation: disk I/O error", vm: vm)
+        XCTAssertEqual(vm.lastError, "Delete failed")
+
+        Model.dismissFailure(shown: "Delete failed", vm: vm)
+        XCTAssertNil(vm.lastError)
+    }
+
+    /// D15: a click while a form is up brings it forward and does nothing else.
+    func testClickWhileAFormIsUpBringsItForward() async throws {
+        let (p, id) = try await insertConfirmButton(form: true)
+        let vm = makeViewModel()
+        let presenter = RecordingStartFormPresenter()
+        vm.launcher = AutomationRunLauncher(cli: AutomationsCLI(runner: runner), presenter: presenter)
+        vm.refresh()
+        let b = try XCTUnwrap(vm.headerButtons(projectID: p).first)
+        var clickedWhileUp = false
+        var second: Model.Click?
+        presenter.onPresent = { _, _ in
+            second = try? await Model.click(b, vm: vm)
+            clickedWhileUp = true
+        }
+
+        await vm.runNow(id)
+
+        XCTAssertTrue(clickedWhileUp)
+        XCTAssertNil(second)
+        XCTAssertEqual(presenter.broughtForward, 1)
+        XCTAssertEqual(presenter.presented.count, 1)
+    }
+
     // MARK: - View model
 
     func testHeaderButtonsPerWorkbenchReloadOnRefresh() throws {

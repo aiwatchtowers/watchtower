@@ -215,6 +215,29 @@ final class SessionCleanupCenterTests: XCTestCase {
         XCTAssertEqual(plan.removableKeys, CleanupFixture.plannedKeys)
     }
 
+    /// `--automatic` (#2987 §3.1) only where asked: the placed session's
+    /// exit cleanup; every other caller keeps today's arguments.
+    func testAutomaticCleanupArgumentsCarryTheFlag() async {
+        let plain = SessionCleanupCenter.cleanupArguments(sessionID: 9, workbenchID: 2, live: [])
+        XCTAssertEqual(plain, ["workbench", "cleanup", "--session=9", "--workbench=2", "--json"])
+        XCTAssertEqual(
+            SessionCleanupCenter.cleanupArguments(sessionID: 9, workbenchID: 2, live: [], automatic: true),
+            ["workbench", "cleanup", "--session=9", "--workbench=2", "--automatic", "--json"])
+        XCTAssertEqual(
+            SessionCleanupCenter.cleanupArguments(
+                sessionID: 9, workbenchID: 2, live: [], applying: ["branch:x"], automatic: true),
+            ["workbench", "cleanup", "--session=9", "--workbench=2", "--apply", "--item=branch:x", "--automatic", "--json"])
+
+        let runner = FakeSessionCleanupRunner(replies: [.success(CleanupFixture.plan), .success(CleanupFixture.applied)])
+        let center = SessionCleanupCenter(runner: runner)
+        await center.planCleanup(sessionID: 9, workbenchID: 2)
+        _ = await center.applyCleanup(sessionID: 9, workbenchID: 2, items: CleanupFixture.plannedKeys)
+        XCTAssertEqual(runner.calls.count, 2)
+        for call in runner.calls {
+            XCTAssertFalse(call.args.contains(SessionCleanupCenter.automaticFlag), "\(call.args)")
+        }
+    }
+
     func testCleanupCallsDropTheTerminalSessionVariable() async {
         let runner = FakeSessionCleanupRunner(replies: [.success(CleanupFixture.plan), .success(CleanupFixture.applied)])
         let center = SessionCleanupCenter(runner: runner)

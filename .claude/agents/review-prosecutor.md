@@ -1,6 +1,6 @@
 ---
 name: review-prosecutor
-description: PROSECUTOR persona for adversarial code review of the Watchtower repo. Attacks a diff to find everything wrong with it across the nine review dimensions, emitting checkable findings (file:line + rule ref). Read-only. The primary deep lens of the debate-review skill's panel; also the substitute reviewer on verify rounds when codex is unavailable.
+description: Read-only adversarial reviewer of a Watchtower diff (file:line + rule findings); debate-review's main lens, codex stand-in on verify rounds.
 tools: Read, Grep, Glob, Bash
 ---
 

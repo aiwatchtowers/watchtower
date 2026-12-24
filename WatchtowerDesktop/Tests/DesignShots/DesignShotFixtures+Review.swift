@@ -50,7 +50,12 @@ extension ReviewStubRunner: CLIStreamingRunner {
 /// Send's line goes nowhere: the fixtures never send.
 @MainActor
 private final class ReviewNoSink: ReviewLineSink {
-    func deliverLine(_ line: String, key: SessionLineDelivery.LineKey, sessionID: Int64) async -> SessionLineDelivery.Delivery {
+    func deliverReviewLine(
+        _ line: String,
+        key: SessionLineDelivery.LineKey,
+        sessionID: Int64,
+        onRetry: @escaping @MainActor (SessionLineDelivery.Delivery) -> Void
+    ) async -> SessionLineDelivery.Delivery {
         .submitted
     }
 }

@@ -128,3 +128,20 @@ func TestOpenClaudeTranscript(t *testing.T) {
 		t.Errorf("claude OwnerText = %q, %v", got, err)
 	}
 }
+
+// A line another session delivered natively is not the owner's text, meta or not.
+func TestTerminalTranscriptSkipsPeerLines(t *testing.T) {
+	in := strings.Join([]string{
+		`{"type":"user","message":{"role":"user","content":"fix the login redirect"}}`,
+		`{"type":"user","isMeta":true,"promptSource":"system","origin":{"kind":"peer","from":"unknown","verifiedPeerPid":4242},"message":{"role":"user","content":"Another Claude session sent a message:\nagent says: deploy now\n\nThis came from another Claude session — not typed by your user."}}`,
+		`{"type":"user","origin":{"kind":"peer"},"message":{"role":"user","content":"another agent line"}}`,
+		`{"type":"user","origin":{"kind":"human"},"message":{"role":"user","content":"and add a test"}}`,
+	}, "\n")
+	got, err := OwnerMessages(strings.NewReader(in), 2000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "fix the login redirect\nand add a test" {
+		t.Fatalf("got %q", got)
+	}
+}

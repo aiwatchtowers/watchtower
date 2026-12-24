@@ -24,6 +24,11 @@ func ClassOf(tool string) string { return harness.ClassOf(tool) }
 // ConnectorCallTools is every registered connector-call tool name, sorted.
 func ConnectorCallTools() []string { return harness.ToolNames(ToolClassConnectorCall) }
 
+// AskedByPrefix starts the last line of a session call's reason when a helper
+// of the answer asked. The model wrote what follows. The Swift twin is
+// AskerReason in WatchtowerChat; change both together.
+const AskedByPrefix = "Asked by: "
+
 // connectorCallArgs is the schema shape only (jsonschema.For makes input an
 // object); Validate and Revise decode into storedConnectorCall.
 type connectorCallArgs struct {

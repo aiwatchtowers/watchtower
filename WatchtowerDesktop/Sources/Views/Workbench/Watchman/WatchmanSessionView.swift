@@ -41,7 +41,9 @@ struct WatchmanSessionView: View {
                     .controlSize(.small)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .legacy:
-                WatchmanLegacyPane(state: state) { vm.showTargetOnBoard($0, projectID: projectID) }
+                WatchmanLegacyPane(state: state, openJournal: center.openJournal.map { open in { open(sessionID) } }) {
+                    vm.showTargetOnBoard($0, projectID: projectID)
+                }
             case let .failed(line):
                 WriteErrorBanner(message: line, onClose: nil,
                                  action: .init(title: WatchmanSessionCopy.retry) { Task { await model.load() } })
@@ -225,11 +227,15 @@ struct WatchmanJudgeBanner: View {
     }
 }
 
-/// A session handed over with no goal (phase 2): who has it and every armed target over it, each with its link; the
-/// links scroll in a short pane.
+/// A session handed over with no goal (phase 2): who has it and every armed target over it, each with its link, and
+/// Journal › to the Inbox's journal narrowed to this session (#3058); the links scroll in a short pane.
 struct WatchmanLegacyPane: View {
     let state: WatchmanArmedState
+    /// Opens the session's journal; nil (no app wiring) hides the link.
+    var openJournal: (() -> Void)?
     let showTarget: (Int64) -> Void
+
+    static let journalTitle = "Journal ›"
 
     var body: some View {
         ScrollView {
@@ -246,6 +252,9 @@ struct WatchmanLegacyPane: View {
                         Button(WatchmanArmingCopy.openTarget(target)) { showTarget(target) }
                             .buttonStyle(.link)
                     }
+                }
+                if let openJournal {
+                    Button(Self.journalTitle, action: openJournal).buttonStyle(.link)
                 }
             }
             .padding(Spacing.regular)

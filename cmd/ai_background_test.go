@@ -353,7 +353,6 @@ var modelCommandFiles = map[string][][]string{
 	"catchup.go":                   {{"catchup", "run"}, {"catchup", "feedback"}},
 	"chat.go":                      {{"chat", "title"}},
 	"coach.go":                     {{"coach", "run"}},
-	"dictate.go":                   {{"dictate", "clean"}},
 	"digest.go":                    {{"digest", "generate"}, {"digest", "summary"}},
 	"ideas.go":                     {{"ideas", "mine"}},
 	"inbox.go":                     {{"inbox", "generate"}},

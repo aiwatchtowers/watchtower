@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stop and Clean Up mockup</title>
+<meta name="claude:search" content="Mockup of the Stop and Clean Up action on a Not fully cleaned session row in the Watchtower sessions panel: the row on hover, the confirmation sheet with the processes, the refused case and the rows after the stop. Sample data only.">
+<!-- Board #2999. Neutral sample data. Tokens from docs/design/desktop-style-guide.md; the row is NotFullyCleanedSessionRow, the sheet is SessionDeleteConfirmSheet (440 wide). -->
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ececec,#191919);--pane:light-dark(#f6f6f6,#262626);--sheet:light-dark(#fff,#2d2d2d);--ink:light-dark(#262626,#e2e2e2);--dim:light-dark(#6b6b6b,#a3a3a3);--fill:light-dark(#0000000f,#ffffff14);--hair:light-dark(#0002,#fff2);--accent:light-dark(#0064d6,#4da3ff);--warn:light-dark(#a35a00,#ffa833);--plate:light-dark(#ff950024,#ff9f0a24);--red:light-dark(#d70015,#ff6961)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;padding:24px 16px 48px}
+main{max-width:1000px;margin:auto;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:32px 28px;align-items:start}
+h1{font-size:22px;margin:0;grid-column:1/-1}h2{font-size:15px;margin:0 0 4px}
+.note{color:var(--dim);margin:0 0 12px;max-width:60ch}
+.panel{background:var(--pane);border-radius:10px;padding:10px;width:300px;max-width:100%;box-shadow:0 0 0 .5px var(--hair)}
+.group{color:var(--dim);font-size:12px;padding:0 0 6px}
+.row{background:var(--plate);border-radius:8px;padding:8px}.row+.row{margin-top:6px}
+.row b{display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row p{margin:2px 0 0;font-size:11px;color:var(--warn)}
+.acts{display:flex;flex-wrap:wrap;gap:2px 6px;margin-top:6px}.acts span{color:var(--accent);font-size:11px;padding:2px 6px;border-radius:6px}
+.acts span.new{background:var(--fill)}.acts.off{opacity:.5}
+.sheet{background:var(--sheet);border-radius:12px;padding:20px;width:440px;max-width:100%;box-shadow:0 0 0 .5px var(--hair),0 12px 32px #0003}
+.sheet h3{font-size:13px;margin:0 0 10px}.sheet p{margin:0 0 10px}
+.p{display:flex;justify-content:space-between;gap:12px;background:var(--fill);border-radius:8px;padding:8px 10px;margin-bottom:6px}
+.p b{font-weight:500}.p small{display:block;font-size:11px;color:var(--dim)}.p i{font-style:normal;font-size:11px;color:var(--dim);white-space:nowrap}
+.p small.w{color:var(--warn)}
+.btns{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+.btns span{padding:4px 12px;border-radius:6px;background:var(--fill)}.btns .d{color:var(--red);box-shadow:inset 0 0 0 1px var(--red);background:none}
+</style></head><body><main>
+<h1>Stop and Clean Up</h1>
+<section><h2>1. The row, on hover</h2>
+<p class="note">When a process holds a worktree, <b>Stop and Clean Up…</b> takes the place of Clean Up Again. The other two actions stay. Any other reason keeps today's buttons.</p>
+<div class="panel"><div class="group">▾ 2 finished</div>
+<div class="row"><b>Fix the payments webhook</b><p>Not fully cleaned: 1 worktree — a process is running in it.</p><div class="acts"><span class="new">Stop and Clean Up…</span><span>Delete Anyway</span><span>Show in Clean Up</span></div></div>
+<div class="row"><b>Review the export job</b><p>Not fully cleaned: 1 worktree — git refused.</p><div class="acts"><span>Clean Up Again</span><span>Delete Anyway</span><span>Show in Clean Up</span></div></div>
+</div></section>
+<section><h2>2. The confirmation</h2>
+<p class="note">Lists what is running right now. If nothing is running any more, there is no sheet: the cleanup just runs.</p>
+<div class="sheet"><h3>Stop 2 processes and clean up “Fix the payments webhook”?</h3>
+<p>They run in its worktrees. Uncommitted and unpushed work stays.</p>
+<div class="p"><div><b>claude</b><small>Session “Fix the payments webhook”, finished 8 days ago</small><small>session-12-1</small></div><i>pid 4101</i></div>
+<div class="p"><div><b>node</b><small>Not a Watchtower session</small><small>session-12-1/web</small></div><i>pid 4188</i></div>
+<div class="btns"><span>Cancel</span><span class="d">Stop and Clean Up</span></div></div></section>
+<section><h2>3. A session that is not finished</h2>
+<p class="note">It is never stopped from here. Its worktree stays; the others are cleaned. With nothing else to stop, the button is off.</p>
+<div class="sheet"><h3>Stop 1 process and clean up “Split the importer”?</h3>
+<p>It runs in its worktrees. Uncommitted and unpushed work stays.</p>
+<div class="p"><div><b>claude</b><small>Session “Importer: lane A”, finished 5 days ago</small><small>importer-a</small></div><i>pid 5230</i></div>
+<div class="p"><div><b>claude</b><small class="w">Will not stop: session “Importer: lane B” is not finished</small><small>importer-b</small></div><i>pid 5377</i></div>
+<div class="btns"><span>Cancel</span><span class="d">Stop and Clean Up</span></div></div></section>
+<section><h2>4. After the button</h2>
+<p class="note">While it works, the row reads as Clean Up Again does today. On success the row goes. A process that does not exit in 5 seconds is left alone and named.</p>
+<div class="panel"><div class="group">▾ 2 finished</div>
+<div class="row"><b>Fix the payments webhook</b><p>Cleaning up…</p><div class="acts off"><span class="new">Stop and Clean Up…</span><span>Delete Anyway</span><span>Show in Clean Up</span></div></div>
+<div class="row"><b>Split the importer</b><p>Not fully cleaned: 1 worktree — zsh (pid 5410) did not stop.</p><div class="acts"><span class="new">Stop and Clean Up…</span><span>Delete Anyway</span><span>Show in Clean Up</span></div></div>
+</div></section>
+<section><h2>5. The other rows of the sheet</h2>
+<p class="note">Added with the spec. The title counts each process, the programs too. A process that would be stopped for nothing is not stopped. The list scrolls after six rows.</p>
+<div class="sheet"><h3>Stop 6 processes and clean up “Rework the search page”?</h3><p>They run in its worktrees. Uncommitted and unpushed work stays.</p>
+<div style="max-height:372px;overflow-y:auto">
+<div class="p"><div><b>claude</b><small>Session “Rework the search page”</small><small>and 2 programs it started: node, watchtower</small><small>search-a</small></div><i>pid 6120</i></div>
+<div class="p"><div><b>zsh</b><small>Not a Watchtower session</small><small class="w">Its worktree will stay: unpushed commits</small><small>search-e/web</small></div><i>pid 6188</i></div>
+<div class="p"><div><b>zsh</b><small class="w">Could not tell whose it is: it has no running parent</small><small>search-g</small></div><i>pid 6195</i></div>
+<div class="p"><div><b>claude</b><small>A deleted Watchtower session</small><small>search-b</small></div><i>pid 6201</i></div>
+<div class="p"><div><b>claude</b><small class="w">Will not stop: it belongs to another Watchtower workspace</small><small>search-c</small></div><i>pid 6240</i></div>
+<div class="p"><div><b>node</b><small class="w">Will not stop: claude (pid 6240) keeps this worktree</small><small>search-c/web</small></div><i>pid 6255</i></div>
+<div class="p"><div><b>codex</b><small class="w">Will not stop: could not tell whose it is</small><small>search-d</small></div><i>pid 6302</i></div>
+<div class="p"><div><b>watchtower</b><small class="w">Will not stop: it is part of Watchtower</small><small>search-d</small></div><i>pid 6371</i></div>
+<div class="p"><div><b>make</b><small class="w">Will not stop: it runs as another user</small><small>search-f</small></div><i>pid 6409</i></div>
+</div><div class="btns"><span>Cancel</span><span class="d">Stop and Clean Up</span></div></div></section>
+<section><h2>6. Nothing to stop</h2>
+<p class="note">A process whose folder is hidden may work in any worktree, so all of them stay. The button is off.</p>
+<div class="sheet"><h3>Nothing to stop for “Tidy the changelog”</h3><p>Its worktrees stay while these processes run.</p>
+<div class="p"><div><b>python3</b><small class="w">Will not stop: could not see its folder</small><small>unknown folder</small></div><i>pid 6355</i></div>
+<div class="p"><div><b>node</b><small class="w">Will not stop: python3 (pid 6355) keeps this worktree</small><small>changelog</small></div><i>pid 6380</i></div>
+<div class="btns"><span>Cancel</span><span class="d" style="opacity:.4">Stop and Clean Up</span></div></div></section>
+</main></body></html>

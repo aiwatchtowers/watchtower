@@ -55,7 +55,7 @@ enum UnifiedChatShotFixtures {
             },
             DesignShot(name: "owner-ask-question-card", size: NSSize(width: 440, height: 520)) { ownerAskQuestion() },
             DesignShot(name: "chat-sidebar-rows", size: NSSize(width: 300, height: 320)) { sidebarRows() }
-        ]
+        ] + scrolledBackShots + panelShots
     }
 
     // MARK: - The Chats panel's rows (final review I5)
@@ -85,13 +85,16 @@ enum UnifiedChatShotFixtures {
         ]
     }
 
-    /// The rows as `ChatSidebarView.chatRow` draws them: ChatUI's list row through the Mac's style, on the tabs.
+    /// The rows as `ChatSidebarView.chatRow` draws them, on the tabs.
     private static func sidebarRows() -> AnyView {
         AnyView(HStack(spacing: 0) {
             List {
                 ForEach(Array(sidebarConversations.enumerated()), id: \.element.id) { index, conv in
                     HStack(alignment: .firstTextBaseline, spacing: Spacing.compact) {
-                        ChatListRow(content: ChatSidebarRow.content(conv, now: sidebarNow, showsProject: true))
+                        ChatSidebarRow(
+                            content: ChatSidebarRow.content(conv, now: sidebarNow, showsProject: true),
+                            counts: ChatRowCounts(conv)
+                        )
                     }
                     .panelTab(isSelected: index == 0)
                 }
@@ -102,6 +105,77 @@ enum UnifiedChatShotFixtures {
             Color.clear.detailBackground()
         }
         .macChatStyle(hooks: ChatMacArtifactHooks()))
+    }
+
+    // MARK: - The Chats panel at its widths (chat finish, stage 1)
+
+    private static var panelShots: [DesignShot] {
+        [200.0, 240, 300, 480].map { width in
+            DesignShot(name: "chat-sidebar-panel-\(Int(width))", size: NSSize(width: width + 60, height: 560)) {
+                chatsPanel(width: width)
+            }
+        } + [
+            DesignShot(name: "chat-sidebar-waiting-cards", size: NSSize(width: 300, height: 180)) { waitingCards() }
+        ]
+    }
+
+    /// Two chats wait (the second, of an older engine, only names its tool), one pinned chat answers with helpers,
+    /// the rest are recent or older.
+    private static var panelConversations: [ChatList.Conversation] {
+        func ago(_ minutes: Double) -> Date { sidebarNow.addingTimeInterval(-minutes * 60) }
+        let docs = ChatList.Project(id: 4, name: "Docs")
+        let older = (20..<34).map { ChatList.Conversation(id: $0, title: "Older \($0)", updatedAt: ago(60 * 24 * 30), state: .read) }
+        return [
+            ChatList.Conversation(id: 1, title: "Vendor comparison", updatedAt: ago(3), state: .waiting,
+                                  pendingTool: "send_slack_message", pendingAt: ago(3),
+                                  pendingTitle: "Send a Slack message to #vendors"),
+            ChatList.Conversation(id: 2, title: "Conference flights", updatedAt: ago(8), state: .waiting,
+                                  pendingTool: "send_slack_message"),
+            ChatList.Conversation(id: 3, title: "Q4 report", pinned: true, updatedAt: ago(0), state: .answering,
+                                  artifactCount: 4, agentsRunning: 2),
+            ChatList.Conversation(id: 4, title: "Launch slides", updatedAt: ago(5), state: .unread,
+                                  lastLine: "Deck is ready, 12 slides", artifactCount: 2),
+            ChatList.Conversation(id: 5, title: "Support handbook", updatedAt: ago(120), project: docs, state: .read,
+                                  lastLine: "Added the refund section", artifactCount: 6),
+            ChatList.Conversation(id: 6, title: "Pricing questions", updatedAt: ago(300), state: .read,
+                                  lastLine: "Compared the three plans")
+        ] + older
+    }
+
+    /// One card that waits and the same one answered elsewhere under the pointer: the same height.
+    private static func waitingCards() -> AnyView {
+        let cards = [false, true].map { ChatWaitingCardContent(panelConversations[0], answered: $0, now: sidebarNow) }
+        return AnyView(VStack(spacing: Spacing.small) {
+            ForEach(cards, id: \.offersOpen) { ChatWaitingCard(content: $0, isSelected: false) {} }
+            Spacer(minLength: 0)
+        }
+        .padding(Spacing.regular)
+        .panelSurface())
+    }
+
+    private static func chatsPanel(width: Double) -> AnyView {
+        do {
+            let (pool, path) = try TestDatabase.createPool()
+            poolPaths.append(path)
+            let vm = ChatViewModel(client: ShotChatClient(), dbPool: pool, provider: .claude)
+            chats.append(vm)
+            let suite = "ChatPanelShots.\(UUID().uuidString)"
+            let panel = ChatPanelModel(list: ChatListModel(client: ShotChatClient()), workspace: path,
+                                       defaults: UserDefaults(suiteName: suite) ?? .standard)
+            panel.now = { sidebarNow }
+            panel.list.store.apply(.snapshot(ChatList(conversations: panelConversations)))
+            panel.selectedConversationID = 3
+            return AnyView(HStack(spacing: 0) {
+                ChatSidebarView(historyVM: panel, chatVM: vm, onNewChat: {}, onArchive: { _ in }, onDelete: { _ in },
+                                panelWidth: width)
+                    .frame(width: width)
+                    .panelSurface()
+                Color.clear.detailBackground()
+            }
+            .macChatStyle(hooks: ChatMacArtifactHooks()))
+        } catch {
+            return DesignShotFixtures.failure(error)
+        }
     }
 
     // MARK: - The Mac's chat on ChatUI (§10)
@@ -128,7 +202,8 @@ enum UnifiedChatShotFixtures {
             return AnyView(VStack(alignment: .leading, spacing: Spacing.medium) {
                 Text(feed.conversation.title).font(.headline)
                 ChatUI.ChatFeedView(messages: vm.messages,
-                                    context: vm.conversation.feedContext(composer: vm.composer, partActions: ChatPartActions()))
+                                    context: vm.conversation.feedContext(composer: vm.composer, partActions: ChatPartActions()),
+                                    reader: .none)
                 MainChatComposer(chatVM: vm, maxHeight: 120)
             }
             .padding(Spacing.large)
@@ -248,6 +323,113 @@ enum UnifiedChatShotFixtures {
             return AnyView(OwnerAskDrawer(vm: vm, ask: ask).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top))
         } catch {
             return DesignShotFixtures.failure(error)
+        }
+    }
+}
+
+// MARK: - Scrolled above the end
+
+/// The main chat, the ⌘/ panel and the session chat with the reader above the newest end: "Jump to latest" over the feed.
+extension UnifiedChatShotFixtures {
+    private static var scrolledBackShots: [DesignShot] {
+        [
+            DesignShot(name: "chat-scrolled-back", size: NSSize(width: 720, height: 560)) {
+                scrolledBack { vm in
+                    VStack(spacing: 0) {
+                        ChatThreadView(chatVM: vm, ownerName: "Alex")
+                        MainChatComposer(chatVM: vm, maxHeight: 120).padding(Spacing.medium)
+                    }
+                    .macChatStyle(hooks: ChatMacArtifactHooks())
+                    .detailBackground()
+                }
+            },
+            DesignShot(name: "chat-panel-scrolled-back", size: NSSize(width: 460, height: 600)) {
+                scrolledBack { vm in
+                    HelpChatPanel(chatVM: vm).frame(maxWidth: .infinity, maxHeight: .infinity).detailBackground()
+                }
+            },
+            DesignShot(name: "session-chat-scrolled-back", size: NSSize(width: 720, height: 560)) { sessionScrolledBack }
+        ]
+    }
+
+    /// The session chat's button, which the other two repeat.
+    private static var sessionScrolledBack: AnyView {
+        let entries = longChat.map {
+            SessionFeedEntry(id: "\($0.id)", kind: $0.role == "user" ? "owner" : "agent", at: $0.createdAt, text: $0.text)
+        }
+        let feed = WorkchatFeed(entries: entries, markdown: SessionFeedMarkdownCache(), expandedEvents: []) { _ in }
+        var context = feed.context()
+        var follow = ChatFeedFollow(conversationID: 1)
+        follow.anchorsBottom = true
+        context.follow = follow
+        return AnyView(
+            VStack(spacing: 0) {
+                ChatUI.ChatFeedView(messages: feed.messages, context: context, reader: .none)
+                    .macChatStyle(hooks: .app, look: .workchat)
+                Divider()
+                WorkchatComposer(model: WorkchatPolishRealShotFixtures.model(), working: false)
+            }
+            .detailBackground()
+            .background(ScrollsBack())
+        )
+    }
+
+    private static func scrolledBack(_ view: (ChatViewModel) -> some View) -> AnyView {
+        do {
+            let (pool, path) = try TestDatabase.createPool()
+            poolPaths.append(path)
+            let vm = ChatViewModel(client: ShotChatClient(), dbPool: pool, provider: .claude)
+            chats.append(vm)
+            vm.select(conversationID: 7)
+            vm.conversation.stop()
+            vm.conversation.store.apply(.snapshot(ChatFeed(
+                conversation: ChatFeed.Conversation(id: 7, title: "Q3 roadmap summary"), messages: longChat
+            )))
+            vm.conversation.reachability = .connected
+            return AnyView(view(vm).environment(AppState()).background(ScrollsBack()))
+        } catch {
+            return DesignShotFixtures.failure(error)
+        }
+    }
+
+    private static let longChat = (Int64(1)...20).map { id in
+        let asks = !id.isMultiple(of: 2)
+        return ChatFeed.Message(
+            id: id, role: asks ? "user" : "assistant",
+            text: asks ? "What is still open in week \(id) of the plan?"
+                : "Two items are open: the SSO deadline and the export API. Both have an owner, and neither blocks the release.",
+            createdAt: Date(timeIntervalSince1970: 1_794_000_000 + Double(id) * 60)
+        )
+    }
+
+    /// Scrolls the window's feed, the scroll view with the tallest content, 480 pt above its newest end (offset 0): one
+    /// step a run-loop turn, as a wheel does, inside the time a shot gives its view to settle.
+    private struct ScrollsBack: NSViewRepresentable {
+        func makeNSView(context: Context) -> NSView { Probe() }
+        func updateNSView(_ view: NSView, context: Context) {}
+
+        private final class Probe: NSView {
+            override func viewDidMoveToWindow() {
+                super.viewDidMoveToWindow()
+                if window != nil { step(12) }
+            }
+
+            private func step(_ left: Int) {
+                guard left > 0 else { return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let root = self?.window?.contentView else { return }
+                    root.layoutSubtreeIfNeeded()
+                    func all(_ view: NSView) -> [NSScrollView] {
+                        ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(all)
+                    }
+                    let tallest = all(root).max { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }
+                    if let feed = tallest {
+                        feed.contentView.scroll(to: NSPoint(x: 0, y: feed.contentView.bounds.origin.y + 40))
+                        feed.reflectScrolledClipView(feed.contentView)
+                    }
+                    self?.step(left - 1)
+                }
+            }
         }
     }
 }

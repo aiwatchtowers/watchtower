@@ -1,8 +1,10 @@
 import SwiftUI
 import WatchtowerCore
 
-/// The overview: header, tiles, the main thing (the first hint), the
-/// Context, Skills and Trouble blocks, the other hints, then the collapsed
+/// The overview: header, tiles (with History…), the main thing (the first
+/// hint), the Context block, where the money goes and the cache re-writes,
+/// the Skills and Trouble blocks, what Watchtower itself costs, the other
+/// hints, then the collapsed
 /// Time section (where the time went, tasks, sessions, commands, models).
 struct AgentAnalyticsOverviewView: View {
     let state: AgentAnalyticsPaneState
@@ -118,10 +120,17 @@ struct AgentAnalyticsOverviewView: View {
             if let first = overview.hints.first {
                 AgentAnalyticsMainThingCard(hint: first, actions: actions)
             }
-            let codex = AgentAnalyticsCodexShare.of(overview.sessions)
-            AgentAnalyticsContextView(context: overview.context, codex: codex, actions: actions)
-            AgentAnalyticsSkillsView(skills: overview.skills, codex: codex)
+            let unmeasured = AgentAnalyticsUnmeasuredShare.of(overview.sessions)
+            AgentAnalyticsContextView(context: overview.context, unmeasured: unmeasured, actions: actions)
+            let unpricedTokens = AgentAnalyticsSpendView.unpricedTokens(overview.totals)
+            if let spend = overview.spend {
+                AgentAnalyticsSpendView(spend: spend, totalCost: overview.totals.costUSD, unpricedTokens: unpricedTokens)
+            }
+            AgentAnalyticsSkillsView(skills: overview.skills, unmeasured: unmeasured)
             AgentAnalyticsTroubleView(trouble: overview.trouble, actions: actions)
+            if let watchtower = overview.spend?.watchtower {
+                AgentAnalyticsWatchtowerCostView(watchtower: watchtower, unpriced: unpricedTokens != nil)
+            }
             if overview.hints.count > 1 {
                 section("What else would save") {
                     AgentAnalyticsCappedHints(hints: Array(overview.hints.dropFirst()), actions: actions)
@@ -196,6 +205,12 @@ struct AgentAnalyticsOverviewView: View {
                     .help("Input tokens read from the cache, of all input tokens")
                 subagentsTile(overview.subagents)
                 Spacer(minLength: 0)
+                if let openHistory = actions.openHistory {
+                    Button("History…", action: openHistory)
+                        .buttonStyle(.kitSecondary)
+                        .controlSize(.small)
+                        .help("Weeks and months of this workbench's agent spend")
+                }
             }
             if totals.costEstimatedCalls > 0 {
                 Text("\(totals.costEstimatedCalls) \(totals.costEstimatedCalls == 1 ? "call" : "calls") with no price")

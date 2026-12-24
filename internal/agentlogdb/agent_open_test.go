@@ -12,15 +12,15 @@ import (
 	"watchtower/internal/db"
 )
 
-// Migration 00004 on a populated version-3 file: the agent CHECK on
+// Migration 00006 on a populated version-5 file: the agent CHECK on
 // agent_log_files and agent_log_sessions is gone (spec
 // 2026-12-13-harness-modules-design, Database §4: the tables name no
 // harness), every row and child row stays, the sessions index and the
 // totals view are recreated, foreign keys check clean and the cascade from
 // sessions still fires.
-func TestMigration00004_AgentOpenKeepsRowsAndCascade(t *testing.T) {
+func TestMigration00006_AgentOpenKeepsRowsAndCascade(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agentlog.db")
-	raw, err := db.OpenSidecar(path, migrationsUpTo(t, 3))
+	raw, err := db.OpenSidecar(path, migrationsUpTo(t, 5))
 	require.NoError(t, err)
 	old := &DB{raw}
 	pid := int64(7)
@@ -95,10 +95,10 @@ func TestMigration00004_AgentOpenKeepsRowsAndCascade(t *testing.T) {
 // The rename fails after the copy and the drop ran (a planted view still
 // names the dropped table, so SQLite refuses the rename): Open returns the
 // error, the old table with its CHECK and its rows is back, and once the
-// plant is gone the next Open — the restart — runs 00004 to the end.
-func TestMigration00004_FailsWhole(t *testing.T) {
+// plant is gone the next Open — the restart — runs 00006 to the end.
+func TestMigration00006_FailsWhole(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agentlog.db")
-	raw, err := db.OpenSidecar(path, migrationsUpTo(t, 3))
+	raw, err := db.OpenSidecar(path, migrationsUpTo(t, 5))
 	require.NoError(t, err)
 	_, err = raw.Exec(`INSERT INTO agent_log_files (path, agent, read_offset) VALUES ('/t/a.jsonl', 'claude', 3)`)
 	require.NoError(t, err)
@@ -109,7 +109,7 @@ func TestMigration00004_FailsWhole(t *testing.T) {
 	_, err = Open(path)
 	require.Error(t, err)
 
-	raw, err = db.OpenSidecar(path, migrationsUpTo(t, 3))
+	raw, err = db.OpenSidecar(path, migrationsUpTo(t, 5))
 	require.NoError(t, err)
 	var offset int64
 	require.NoError(t, raw.QueryRow(`SELECT read_offset FROM agent_log_files WHERE path = '/t/a.jsonl'`).Scan(&offset))
@@ -133,7 +133,7 @@ func TestMigration00004_FailsWhole(t *testing.T) {
 // The Down (dev and tests only) drops the rows of an agent the old CHECK
 // refuses, with their child rows, keeps claude's and codex's, and puts the
 // CHECK back.
-func TestMigration00004_Down(t *testing.T) {
+func TestMigration00006_Down(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agentlog.db")
 	d, err := Open(path)
 	require.NoError(t, err)
@@ -150,9 +150,9 @@ func TestMigration00004_Down(t *testing.T) {
 		})
 		require.NoError(t, err)
 	}
-	p, err := goose.NewProvider(goose.DialectSQLite3, d.DB, migrationsUpTo(t, 4), goose.WithDisableGlobalRegistry(true))
+	p, err := goose.NewProvider(goose.DialectSQLite3, d.DB, migrationsUpTo(t, 6), goose.WithDisableGlobalRegistry(true))
 	require.NoError(t, err)
-	_, err = p.DownTo(context.Background(), 3)
+	_, err = p.DownTo(context.Background(), 5)
 	require.NoError(t, err)
 
 	agents := func(table string) []string {
@@ -197,7 +197,7 @@ func TestMigration00004_Down(t *testing.T) {
 // A Down that fails part-way (a planted agent_log_sessions_old table makes
 // the rebuild's CREATE fail) loses no row: the deletes ran in the same
 // transaction and roll back with it.
-func TestMigration00004_DownFailsWhole(t *testing.T) {
+func TestMigration00006_DownFailsWhole(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agentlog.db")
 	d, err := Open(path)
 	require.NoError(t, err)
@@ -215,9 +215,9 @@ func TestMigration00004_DownFailsWhole(t *testing.T) {
 	_, err = d.Exec(`CREATE TABLE agent_log_sessions_old (x INTEGER)`)
 	require.NoError(t, err)
 
-	p, err := goose.NewProvider(goose.DialectSQLite3, d.DB, migrationsUpTo(t, 4), goose.WithDisableGlobalRegistry(true))
+	p, err := goose.NewProvider(goose.DialectSQLite3, d.DB, migrationsUpTo(t, 6), goose.WithDisableGlobalRegistry(true))
 	require.NoError(t, err)
-	_, err = p.DownTo(context.Background(), 3)
+	_, err = p.DownTo(context.Background(), 5)
 	require.Error(t, err)
 
 	for _, table := range []string{"agent_log_files", "agent_log_sessions", "agent_log_events",
@@ -228,5 +228,5 @@ func TestMigration00004_DownFailsWhole(t *testing.T) {
 	}
 	var version int64
 	require.NoError(t, d.QueryRow(`SELECT MAX(version_id) FROM goose_db_version WHERE is_applied = 1`).Scan(&version))
-	assert.Equal(t, int64(4), version)
+	assert.Equal(t, int64(6), version)
 }

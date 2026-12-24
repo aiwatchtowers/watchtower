@@ -98,3 +98,12 @@ func TestOptionalClaudeMetadataStaysConservative(t *testing.T) {
 	_ = requireCategory(t, ResultFailure("result", "success", true, nil, "API Error: 429 rate_limit_error", nil, cause), providers.RateLimit)
 	_ = requireCategory(t, ResultFailure("result", "success", true, nil, "API Error: 4291 issue", nil, cause), providers.Unknown)
 }
+
+// A result event carrying the API's 403 text is a refused route for the
+// always-on host (providers.HostReason, its table's Claude row).
+func TestResultFailure_API403IsRouteRefused(t *testing.T) {
+	err := ResultFailure("result", "error_during_execution", true, nil, "API Error: 403 {\"type\":\"forbidden\"}", nil, errors.New("stub"))
+	if got, ok := providers.HostReason(err); !ok || got != providers.ReasonRouteRefused {
+		t.Fatalf("HostReason = %q, %v; want %q", got, ok, providers.ReasonRouteRefused)
+	}
+}

@@ -7,7 +7,7 @@ import (
 	"watchtower/internal/harness"
 )
 
-// coach_proposals keeps a destination as a neutral pair (migration 00235):
+// coach_proposals keeps a destination as a neutral pair (migration 00258):
 // the destination (instructions_user, skill_repo, settings_allow, …) and the
 // harness id that owns it, "" for the destinations no harness owns. The
 // coach's tools, prompt and CLI output keep the names they always had

@@ -1791,3 +1791,85 @@ func TestSessionInputResendAfterUnknownUsesSameUploads(t *testing.T) {
 	wantPastes(t, le, "look "+path)
 	wantFiles(t, path)
 }
+
+// A line submitted or typed into a session tells OnSessionInputApplied that
+// session once, on the first try or a held line's retry; a line held,
+// failed or refused tells it nothing.
+func TestSessionInputAppliedKicksChat(t *testing.T) {
+	le := newLineEnv(t)
+	var mu sync.Mutex
+	var applied []int64
+	noted := map[int64]bool{} // the line's submit was recorded when the kick ran
+	le.deps = func(d *Deps) {
+		d.OnSessionInputApplied = func(sid int64) {
+			_, ok := le.h.lines.submittedAt(sid)
+			mu.Lock()
+			applied = append(applied, sid)
+			noted[sid] = ok
+			mu.Unlock()
+		}
+	}
+	le.h = le.register()
+	got := func() []int64 {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(applied)
+	}
+
+	submitted := le.liveSession()
+	le.setState(submitted, "stopped")
+	wantLine(t, le.send(le.h, le.input(submitted, "go on")), deliverySubmitted, false)
+	if !slices.Equal(got(), []int64{submitted}) {
+		t.Fatalf("after a submitted line: %v, want [%d]", got(), submitted)
+	}
+	mu.Lock()
+	if !noted[submitted] {
+		t.Error("the chat kick ran before the submit was recorded: its read would not see the line busy")
+	}
+	mu.Unlock()
+
+	typed := le.liveSession()
+	le.setState(typed, "stopped")
+	le.lp.setResult(DeliverResult{Outcome: DeliverTyped})
+	wantLine(t, le.send(le.h, le.input(typed, "draft")), deliveryTyped, false)
+	if !slices.Equal(got(), []int64{submitted, typed}) {
+		t.Fatalf("after a typed line: %v, want [%d %d]", got(), submitted, typed)
+	}
+	le.lp.setResult(DeliverResult{Outcome: DeliverSubmitted})
+
+	held := le.liveSession()
+	le.setState(held, "needs_approval")
+	heldLine := le.input(held, "wait for it")
+	wantOutcome(t, le.send(le.h, heldLine), wire.StatusHeld, inputReasonNeedsApproval)
+
+	hostHeld := le.liveSession()
+	le.setState(hostHeld, "stopped")
+	le.lp.setResult(DeliverResult{Outcome: DeliverHeld})
+	wantOutcome(t, le.send(le.h, le.input(hostHeld, "over the draft")), wire.StatusHeld, inputReasonPromptHasText)
+	le.lp.setResult(DeliverResult{Outcome: DeliverSubmitted})
+
+	gone := le.agentSession("claude") // never started: not running
+	if out := le.send(le.h, le.input(gone, "hello?")); out.Status != wire.StatusFailed {
+		t.Fatalf("a line into a session not running: %+v, want failed", out)
+	}
+
+	refused := le.liveSession()
+	le.setState(refused, "stopped")
+	le.setTyping(false)
+	wantOutcome(t, le.send(le.h, le.input(refused, "no")), wire.StatusFailed, reasonDeviceNotAllowed)
+	le.setTyping(true)
+	if !slices.Equal(got(), []int64{submitted, typed}) {
+		t.Fatalf("held, failed and refused lines told %v, want only [%d %d]", got(), submitted, typed)
+	}
+
+	// Both held lines go on their retry (the prompt answered, the host
+	// takes the line now): each tells it once.
+	le.setStateAt(held, "stopped", le.clock.Now().Add(time.Second))
+	le.h.DeliverHeld(context.Background())
+	settled(le.h)
+	retried := got()[2:]
+	slices.Sort(retried)
+	if want := []int64{held, hostHeld}; len(got()) != 4 || !slices.Equal(retried, want) {
+		t.Fatalf("after the held lines' retry: %v, want [%d %d] then %v", got(), submitted, typed, want)
+	}
+}

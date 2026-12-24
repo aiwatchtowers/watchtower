@@ -36,6 +36,7 @@ func TestOrchestratorSetup_AllFieldsPresent(t *testing.T) {
 		"review_design": map[string]any{"value": "watchman", "source": "default"},
 		"review_spec":   map[string]any{"value": "watchman", "source": "default"},
 		"review_plan":   map[string]any{"value": "watchman", "source": "default"},
+		"checkin_every": map[string]any{"value": "2h", "source": "default"},
 	}, wm["settings"])
 	assert.Equal(t, map[string]any{"design": "me", "spec": "me", "plan": "me",
 		"hint": "All three are yours until you change them."}, wm["review_pre_fill"])

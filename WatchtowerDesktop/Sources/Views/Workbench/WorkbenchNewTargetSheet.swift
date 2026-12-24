@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -245,6 +246,10 @@ struct WorkbenchNewTargetSheet: View {
     }
 
     private func create() {
+        ComposedText.commit { createNow() }
+    }
+
+    private func createNow() {
         guard canCreate else { return }
         let sent = (title, intent)
         let more = createMore
