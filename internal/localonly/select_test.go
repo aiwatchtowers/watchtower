@@ -249,6 +249,27 @@ func TestGuard_SettingIsReadForEveryCall(t *testing.T) {
 	assert.Equal(t, "cloud", text)
 }
 
+// A text shortened for the local model is not the cloud's to read: the call
+// waits, and its caller starts again with the whole text.
+func TestGuard_ShortenedTextNeverGoesToTheCloud(t *testing.T) {
+	r := newRig(t, config.LocalOnlyEmail)
+	g := r.wrap()
+	ctx := WithShortened(background("memory.extract_email_episodes"))
+	text, err := call(ctx, g)
+	require.NoError(t, err)
+	assert.Equal(t, localReply, text)
+
+	r.setting.LocalOnly.Sources = nil
+	_, err = call(ctx, g)
+	assert.True(t, digest.ProviderDeferred(err), "%v", err)
+	assert.ErrorIs(t, err, digest.ErrAICall)
+	assert.Empty(t, r.cloud.tags())
+
+	text, err = call(background("memory.extract_email_episodes"), g)
+	require.NoError(t, err)
+	assert.Equal(t, "cloud", text, "a whole text goes as always")
+}
+
 func TestGuard_ChangeDuringACallDoesNotMoveIt(t *testing.T) {
 	r := newRig(t, config.LocalOnlySlack)
 	r.local.on = func(_ context.Context, n int, _ string) (string, error) {
