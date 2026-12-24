@@ -133,11 +133,11 @@ Every task below lists: **Depends on**, **Guards touched** (from the spec's "Gua
 
 **Interfaces:** Produces `module.LaunchRecipe() harness.LaunchRecipe`; `module.MintSessionID() string` — `ses_` + 26 random base62 characters.
 
-**Depends on:** S2. **Guards touched:** `TestLLMTRANSPORT01_SessionHarnessComplete` (launch/not-found/wire part), conformance session cells. **Failure tests:** binary missing → conformance "not-found" (start refused, row not created); host closed mid-session → conformance "reattach" for `opencode` (the TUI keeps running in its PTY host; hook calls made while the app is closed still write through the CLI); restart → `TestOpenCodeResumeArgv` (`-s` with the same id, never a new id); `TestOpenCodeMintedIDAccepted` (`^ses_[0-9A-Za-z]{26}$`, 1000 mints unique). **Race:** `agent_session_id` pre-minted by the launcher, the hook writes it only when empty; `kind` insert-only.
+**Depends on:** S2. **Guards touched:** `TestLLMTRANSPORT01_SessionHarnessComplete` (launch/not-found/wire part), conformance session cells (with S7). **Failure tests:** binary missing → not-found (start refused, row not created), in S3 `TestStartWithoutOpenCodeMakesNothing` (`internal/sessionstart`); host closed mid-session → reattach, in S3 `TestOpenCodeReopenKeepsTheLiveRun` (`internal/sessionstart`) and `TestAnOpenKeepsAHostedRunAndItsState` (`cmd`) (the TUI keeps running in its PTY host and a later open finds that run; the state in between is written by the hook command run with the launcher's config, not from the run's own environment, where a hook reads the default config: #3558); restart → `TestOpenCodeResumeArgv` (`-s` with the same id, never a new id); `TestOpenCodeMintedIDAccepted` (`^ses_[0-9A-Za-z]{26}$`, 1000 mints unique). **Race:** `agent_session_id` pre-minted by the launcher, the hook writes it only when empty; `kind` insert-only.
 
 - [ ] Step 1: `TestOpenCodeLaunchRecipe` (argv exactly `--standalone -s ses_… -p <brief>`; no model argument ever; brief with newlines and quotes passed as one argv element), `TestOpenCodeResumeArgv`, `TestOpenCodeMintedIDAccepted`; run → FAIL.
 - [ ] Step 2: implement; `agents --json` row regenerated (`make gen-agents`), Kit copy byte-equal.
-- [ ] Step 3: conformance session cells (not-found, reattach) for `opencode`; guard suites; commit `feat(opencode): launch and resume`.
+- [ ] Step 3: not-found and reattach as `internal/sessionstart` tests (the conformance session row and its cells come with S7); guard suites; commit `feat(opencode): launch and resume`.
 
 ---
 

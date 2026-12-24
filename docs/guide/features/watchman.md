@@ -80,7 +80,7 @@ A stopped agent is nudged after 3 minutes, at most three times, then waits for y
 
 **Take back** (**Undo** for 8 seconds) stops new decisions; one under way finishes. If its target is handed over too, only the direct one ends.
 
-The first hand-over on a workbench starts its learning (the sheet shows the estimate). Until it finishes, questions wait for it (the journal counts them) or for you; permission prompts come to you. It warns when main is unprotected, the git guard cannot enter a repository, or a session's folder lacks Watchman's guard (Repair the workbench, restart the session). Pushing to main, tags, releases, TestFlight, force pushes, edits outside the folder, messages to people and your own limits stay yours: Watchman parks them and a guard blocks the agent. Not caught: deletes or messages from a script, code the agent writes that runs later (hooks, tests), and commands hidden from the guard.
+The first hand-over on a workbench starts its learning (the sheet shows the estimate). Until it finishes, questions wait for it (the journal counts them) or for you; permission prompts come to you. It warns when main is unprotected, the git guard cannot enter a repository, or a session's folder lacks Watchman's guard (Repair the workbench, restart the session). Pushing to main, tags, releases, TestFlight, force pushes, edits outside the folder, messages to people and your own limits stay yours: Watchman parks them and a guard blocks the agent. Not caught: deletes or messages from a script, code the agent writes that runs later (hooks, tests), what an agent started from its shell does, and commands hidden from the guard.
 
 ### Who approves
 <!-- learn

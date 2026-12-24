@@ -39,6 +39,10 @@ package protocol SessionAgent: Sendable {
     /// the agent's transcript folder could not be listed, so "could not look"
     /// is never read as "none".
     func transcriptExists(id: String, storedPath: String?, home: URL?, in lookups: AgentTranscriptLookups) throws -> Bool
+    /// Whether `transcriptExists` can look at all (the row's
+    /// `transcript_lookup` names a lookup this build has). False: its false
+    /// means "not known", never "no conversation".
+    var looksUpTranscripts: Bool { get }
     /// The agent's transcript home in `environment` (the login shell's, which
     /// the launched agent reads); nil when its lookup needs none.
     func transcriptHome(environment: [String: String]) -> URL?

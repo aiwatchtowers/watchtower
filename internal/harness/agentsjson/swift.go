@@ -140,6 +140,7 @@ package struct AgentFixtureRow: Sendable {
     package let launchViaCLI: Bool
     package let assistantConnectors: Bool
     package let unguarded: Bool
+    package var preparesSession = false
     /// The session capability row's boolean caps by their JSON key.
     package let sessionCaps: [String: Bool]
     package let failureSignal: String
@@ -255,6 +256,9 @@ func writeFixtureRow(b *strings.Builder, r Row) {
 	field("launchViaCLI", fmt.Sprint(r.Caps.LaunchViaCLI))
 	field("assistantConnectors", fmt.Sprint(r.Caps.AssistantConnectors))
 	field("unguarded", fmt.Sprint(r.Caps.Unguarded))
+	if r.Caps.PreparesSession {
+		field("preparesSession", "true")
+	}
 	caps, failure := sessionCapFacts(r.Caps.Session)
 	field("sessionCaps", caps)
 	field("failureSignal", swiftString(failure))

@@ -47,12 +47,14 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
     private var path: String!
     private var defaults: UserDefaults!
     var folder: URL!
-    private var processes: [FakeTerminalSession] = []
-    private var center: TerminalCenter!
+    var processes: [FakeTerminalSession] = []
+    /// What the row says of a new process's run.
+    var newRunRecord = SessionRunRecord.unknown
+    var center: TerminalCenter!
     private var transcripts = true
     private var titleCalls: [Int64] = []
     private var titleResult: Result<TerminalTitleResult, Error> = .success(.init(title: "", written: false))
-    private var clock = Date(timeIntervalSince1970: 1_000_000)
+    var clock = Date(timeIntervalSince1970: 1_000_000)
 
     override func setUpWithError() throws {
         (pool, path) = try TestDatabase.createPool()
@@ -65,6 +67,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         titleResult = .success(.init(title: "", written: false))
         center = TerminalCenter { [weak self] in
             let process = FakeTerminalSession(pid: 0)
+            process.runRecord = self?.newRunRecord ?? .unknown
             self?.processes.append(process)
             return process
         }

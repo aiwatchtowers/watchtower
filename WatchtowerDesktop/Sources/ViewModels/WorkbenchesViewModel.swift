@@ -549,6 +549,9 @@ final class WorkbenchesViewModel {
     /// launched (Go hub 3 Task 8, `startInGo`). Unset (no CLI), the Swift
     /// launch path starts them.
     @ObservationIgnored var goSessionStart: GoSessionStartWait?
+    /// A seam for tests: the pause between two looks at a launch's record
+    /// (`confirmStart`).
+    @ObservationIgnored var startConfirmationSleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// Per workbench, the starts that began (`beginStart`) and were not
     /// withdrawn (`withdrawStart`), by ticket: `startNoticeSerial` at each
     /// one's begin. The highest ticket is the latest start (#1190).
@@ -935,6 +938,7 @@ final class WorkbenchesViewModel {
             rescanAutomations = { try await automations.rescan(workbenchID: $0) }
             asks.folderCLI = cli
         }
+        terminalCenter?.runMark = { id in try dbPool.read { try TerminalSessionQueries.runMark($0, id: id) } }
         codeFiles.onAutomationRecipesChanged = { [weak self] in self?.automationRecipesChanged(workbenchID: $0) }
         terminalCenter?.onSessionExit = { [weak self] id, code, closedByApp in
             self?.sessionExited(id, code: code, closedByApp: closedByApp)

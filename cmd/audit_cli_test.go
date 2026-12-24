@@ -549,6 +549,7 @@ var cliNoContentCommands = map[string]bool{
 	"workbench session finish":         true,
 	"workbench session-report":         true,
 	"workbench session-target":         true,
+	"workbench run-started":            true, // marks the row's new run; prints nothing
 	"workbench session-state":          true,
 	"workbench session ensure-install": true, // prints ok and a flag only
 	"workbench session resume":         true, // prints an id and a flag only

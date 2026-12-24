@@ -165,7 +165,8 @@ struct TerminalSessionPane<NotStarted: View>: View {
                 host(center)
                 Divider()
                 HStack {
-                    Text(TerminalLaunch.exitMessage(code: code, agent: session?.kind.agent))
+                    let recorded = session.map { !center.endedUnmarked($0.id) } ?? true
+                    Text(TerminalLaunch.exitMessage(code: code, agent: session?.kind.agent, recorded: recorded))
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     // A failed resume fails again on Restart: only a new id gets out.

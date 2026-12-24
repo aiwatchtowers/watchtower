@@ -162,6 +162,13 @@ package struct DataSessionAgent: SessionAgent {
         }
     }
 
+    package var looksUpTranscripts: Bool {
+        switch row?.session?.transcriptLookup {
+        case AgentRow.lookupSessionFile, AgentRow.lookupRollout: true
+        default: false
+        }
+    }
+
     /// A rollout's home (`$CODEX_HOME` when absolute, else `~/.codex`,
     /// `CodexRollout.home`); a session-file lookup finds its folder itself.
     package func transcriptHome(environment: [String: String]) -> URL? {

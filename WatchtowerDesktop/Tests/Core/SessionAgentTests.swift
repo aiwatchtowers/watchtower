@@ -121,7 +121,13 @@ final class SessionAgentTests: XCTestCase {
         )
         XCTAssertTrue(try AgentKind.claude.session.transcriptExists(id: id, storedPath: "/x", home: home, in: lookups))
         XCTAssertFalse(try AgentKind.codex.session.transcriptExists(id: id, storedPath: "/r.jsonl", home: home, in: lookups))
+        // No lookup: nothing is asked, and its false says "not known".
+        XCTAssertFalse(try AgentKind.opencode.session.transcriptExists(id: id, storedPath: "/r", home: home, in: lookups))
         XCTAssertEqual(calls, ["claude \(id)", "codex \(id) /r.jsonl /Users/example/.codex"])
+        XCTAssertTrue(AgentKind.claude.session.looksUpTranscripts)
+        XCTAssertTrue(AgentKind.codex.session.looksUpTranscripts)
+        XCTAssertFalse(AgentKind.opencode.session.looksUpTranscripts)
+        XCTAssertFalse(AgentKind(registryID: "newagent").session.looksUpTranscripts)
     }
 
     /// The phone's reason for a start whose binary is missing (the Kit's

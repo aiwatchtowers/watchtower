@@ -59,6 +59,9 @@ package struct AgentRow: Decodable, Equatable, Sendable {
         /// Nothing checks its tool calls against Watchman's limits yet:
         /// Watchman takes no session of it (Go's `harness.Caps.Unguarded`).
         package var unguarded: Bool = false
+        /// `launch-args` writes files for one session, and the session's run
+        /// records its own start (Go's `harness.SessionPreparer`).
+        package var preparesSession: Bool = false
 
         init() {}
 
@@ -69,6 +72,7 @@ package struct AgentRow: Decodable, Equatable, Sendable {
             assistantConnectors = c.value("assistant_connectors", false)
             quota = c.value("quota", false)
             unguarded = c.value("unguarded", false)
+            preparesSession = c.value("prepares_session", false)
         }
     }
 

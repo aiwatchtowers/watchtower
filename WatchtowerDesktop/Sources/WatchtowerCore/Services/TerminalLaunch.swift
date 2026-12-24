@@ -242,15 +242,19 @@ package struct TerminalLaunch: Equatable, Sendable {
     /// The terminal pane's line after the session ends. 127 is the shell's
     /// "command not found": `exec claude` found no `claude` on the login
     /// shell's PATH, which a bare exit code would not tell the owner. For
-    /// Codex it also names a `launch-args` that found no `codex`. A shell
-    /// (`agent` nil) names no agent.
-    package static func exitMessage(code: Int32?, agent: AgentKind?) -> String {
+    /// Codex it also names a `launch-args` that found no `codex`. A run that
+    /// ended without the record of its start (`recorded` false) never ran its
+    /// agent, whatever its code. A shell (`agent` nil) names no agent.
+    package static func exitMessage(code: Int32?, agent: AgentKind?, recorded: Bool = true) -> String {
         guard let agent else {
             switch code {
             case 127?: return "The shell found no command to run (code 127)."
             case let code?: return "The session exited (code \(code))."
             case nil: return "The session exited."
             }
+        }
+        if !recorded {
+            return "\(agent.displayName) did not start: \(GoSessionStartContract.runNotMarkedReason). Start it again."
         }
         return switch code {
         case 127?: agent.session.notFoundMessage

@@ -140,14 +140,15 @@ final class HostRestartStepTests: XCTestCase {
         return step
     }
 
-    private func sessionRow(kind: TerminalSession.Kind = .claude, folderPath: String? = nil) async throws -> TerminalSession {
+    private func sessionRow(kind: TerminalSession.Kind = .claude, folderPath: String? = nil, id: String? = nil)
+        async throws -> TerminalSession {
         let path = folderPath ?? folder.path
         return try await pool.write { db in
             let projectID = try Int64.fetchOne(db, sql: "SELECT id FROM projects WHERE folder_path = ?", arguments: [path])
                 ?? TestDatabase.insertWorkbench(db, name: "acme", folder: path)
             return try TerminalSessionQueries.create(db, .init(
                 projectID: projectID, kind: kind, title: "s", folderPath: path,
-                agentSessionID: UUID().uuidString.lowercased()
+                agentSessionID: id ?? UUID().uuidString.lowercased()
             ))
         }
     }
@@ -335,6 +336,42 @@ final class HostRestartStepTests: XCTestCase {
         XCTAssertTrue(vm.resumeFailed.contains(row.id), "the pane offers Start fresh")
         XCTAssertEqual(center.states[row.id], .exited(nil))
         XCTAssertNil(try list())
+    }
+
+    /// An agent whose id the app chooses and whose transcripts this build
+    /// cannot look up: "not known" is not "no conversation", so its valid id
+    /// is relaunched as it is.
+    func testAnAgentWithoutATranscriptLookupIsRelaunched() async throws {
+        center.transcriptExists = { _ in false }
+        center.agentLaunchArgs = { _, _, _ in
+            AgentLaunchArgs(binary: "/Users/example/bin/agent", pathPrepend: "", args: [], sessionFlag: "-s", promptFlag: "-p")
+        }
+        let id = "ses_0123456789ABCDEFGHIJKLMNOP"
+        let row = try await sessionRow(kind: .opencode, id: id)
+        await launch(listing: [run(row.id, pid: 5150)])
+        let step = makeStep()
+        await step.runIfNeeded()
+        await step.pressContinue()
+
+        XCTAssertEqual(step.phase, .finished)
+        XCTAssertFalse(vm.resumeFailed.contains(row.id))
+        XCTAssertEqual(center.states[row.id], .running)
+        let relaunch = try XCTUnwrap(launched.last?.launches.last)
+        XCTAssertTrue(relaunch.environment.contains { $0.hasSuffix(" '-s' '\(id)'") }, "\(relaunch.environment)")
+        XCTAssertNil(try list())
+    }
+
+    /// Such a row with an id that is not the agent's own has nothing to go
+    /// back to: Start fresh is offered.
+    func testAnAgentWithoutATranscriptLookupNeedsAValidID() async throws {
+        let row = try await sessionRow(kind: .opencode)
+        await launch(listing: [run(row.id, pid: 5150)])
+        let step = makeStep()
+        await step.runIfNeeded()
+        await step.pressContinue()
+
+        XCTAssertEqual(factoryCalls, 0)
+        XCTAssertTrue(vm.resumeFailed.contains(row.id))
     }
 
     func testOtherLaunchFailureLeavesTheRowStoppedWithReason() async throws {

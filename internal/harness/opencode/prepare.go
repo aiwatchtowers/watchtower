@@ -45,8 +45,8 @@ var writeFile = fsutil.WriteFileAtomic
 // repaired by the next. The plugin's events.jsonl and plugin.log are never
 // touched, nor is anything in the owner's folder.
 func (module) PrepareSession(ctx context.Context, s harness.PrepareInput) ([]string, error) {
-	if !filepath.IsAbs(s.Workspace) || s.Row <= 0 {
-		return nil, errors.New("opencode session: no workspace or session row")
+	if !filepath.IsAbs(s.Workspace) || !filepath.IsAbs(s.DBPath) || s.Row <= 0 {
+		return nil, errors.New("opencode session: no workspace, database or session row")
 	}
 	if !sessionIDFormat.Valid(s.SessionID) {
 		return nil, errors.New("opencode session: the session id is not an OpenCode one")
@@ -76,10 +76,15 @@ func (module) PrepareSession(ctx context.Context, s harness.PrepareInput) ([]str
 	if err != nil {
 		return nil, fmt.Errorf("opencode session: %w", err)
 	}
-	// Exported by the start command after the login profile, which may set
-	// either name itself.
+	// Evaluated by the start command after the login profile, which may set
+	// either name itself. The run marks itself here, before OpenCode is there
+	// (harness.LaunchExportsEnv says why not the launcher); one that cannot
+	// does not start OpenCode, whose first hooks would be read against the
+	// run before, and its RunNotMarkedExit tells the launcher.
 	env := []string{harness.LaunchExportsEnv + "=export " + configDirEnv + "=" + sessionagent.ShellQuote(dir) +
-		" " + sessionIDEnv + "=" + sessionagent.ShellQuote(s.SessionID)}
+		" " + sessionIDEnv + "=" + sessionagent.ShellQuote(s.SessionID) +
+		"; " + sessionagent.ShellQuote(s.HookBinary) + " workbench run-started --row " + strconv.FormatInt(s.Row, 10) +
+		" --session " + sessionagent.ShellQuote(s.SessionID) + " --db " + sessionagent.ShellQuote(s.DBPath) + " || exit " + strconv.Itoa(harness.RunNotMarkedExit)}
 	if len(notices) > 0 {
 		env = append(env, harness.LaunchNoticeEnv+"="+strings.Join(notices, " "))
 	}
@@ -90,7 +95,7 @@ func (module) PrepareSession(ctx context.Context, s harness.PrepareInput) ([]str
 func writeSessionFiles(dir, owner string, s harness.PrepareInput) (notices []string, err error) {
 	plugins := filepath.Join(dir, pluginsDir)
 	own := filepath.Join(plugins, pluginName)
-	plugin, err := renderPlugin(pluginParams{Binary: s.HookBinary, SessionID: s.SessionID, Dir: dir})
+	plugin, err := renderPlugin(pluginParams{Binary: s.HookBinary, Dir: dir})
 	if err != nil {
 		return nil, errors.New("the plugin could not be made: no watchtower binary or a path that is not text")
 	}

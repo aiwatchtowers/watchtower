@@ -69,7 +69,10 @@ change beyond its capability row.
    --row N` (the Desktop's starts) both call it for a start and a resume,
    under the row's lock (`<workspace>/sessions/<row>/prepare.lock`), and the
    entries it returns join the process's environment, never its command
-   line. A refused prepare starts nothing: the row keeps its id and gets
+   line. The Desktop's Start fresh that the session host refused asks
+   `launch-args` again after it took the row back, so the retry runs with
+   files made for the id it launches
+   (`testAStartFreshRetryAsksForItsLaunchArgsAgain`). A refused prepare starts nothing: the row keeps its id and gets
    the refusal as its `agent_error`. A Go path that deletes a row removes
    its folder right after the delete commits
    (`sessionstart.RemoveSessionDirs`); the daemon sweeps the folders of
@@ -103,11 +106,74 @@ change beyond its capability row.
    armed session is denied. `Caps.Unguarded` stands beside `HookPlugin` until
    the tools an agent needs are mapped, and its refusal comes first, since a
    restart would not help. OpenCode is there today: only its `shell` tool is
-   mapped (#3542). The state writes of such an agent order by time: the host
-   writes only at a launch (`db.StartHookPluginRun` clears the state) and for
-   a start that never ran (`db.SetTerminalSessionLaunchError`), a plugin's
-   hook stamped before either loses to it, a later one wins
-   (`TestOpenCodeRelaunchStoresTheFirstState`,
+   mapped (#3542). The state writes of such an agent order by time: the
+   run marks itself before its agent starts (`workbench run-started` in
+   `harness.LaunchExportsEnv`, `db.StartHookPluginRun`, which clears the
+   state and refuses a row that is gone, being deleted or on another
+   conversation than `--session`; `--db` is the launcher's database, since
+   the run's environment does not name its config) and the launcher writes
+   only for a start that never ran; a plugin's hook stamped before
+   either loses to it, a later one wins. The launcher never marks the run:
+   of two launchers of one row the session host starts one, and the refused
+   one leaves the live run's state and files usable, since the plugin file
+   holds no session id (it is in the run's environment). A run that cannot
+   mark itself says so and starts no agent, exit 119
+   (`harness.RunNotMarkedExit`). A start is confirmed by the mark on the
+   row, never by the code: `db.SessionRunMark` (`agent_turns.$.since`, the
+   Desktop's `TerminalSessionQueries.runMark`) is read right before the
+   launch and again after the host's answer about the run. A new mark: the
+   agent started, and any later exit, 119 too, is its own. The run over, or
+   gone from the host's list whoever forgot it, without a new mark: a failed
+   start, whatever its code. The Go launchers' watch (3 s) then answers an
+   error and writes `agent_error` "Watchtower could not record the session's
+   launch" on the row, only while the row is still on that launch and its
+   conversation (`db.SetSessionLaunchError`); a wake is failed. The Desktop
+   applies the rule to the run of its pane (`SessionRunRecord`): the pane
+   says so, a Start fresh gives the replaced conversation back, the end is no
+   failed resume. An automation's or a target's start, and a background
+   reopen, wait up to 3 s for the mark, the pane's end or Go's answer on the
+   row (`confirmStart`). A row that cannot be read is asked again until the
+   run or the watch ends; then
+   exit 119 alone says that no agent ran. Only a launch of the app's own can
+   be answered as never reached: an attach that fails says nothing of its
+   run, and a launch whose answer was lost has run when the row has a new
+   mark (a Start fresh then undoes nothing). A session closed or deleted
+   while its start is confirmed is not started ("This session was closed").
+   The mark waits at most 1.5 s for the
+   database, below the watch.
+   A Desktop attach during Go's watch starts a newer launch of the row: Go
+   still answers the error, but writes no `agent_error`.
+   Limits: a run still going unmarked at the end of the watch (a slow login
+   profile) is answered as running; if its mark then fails, the session is
+   stopped, its pane ends with the reason, and the next open or wake starts
+   it again. A changed mark means started whatever launch wrote it: the mark
+   of a newer run may be taken for that of the run asked for, by Go and by
+   the Desktop, and nothing is undone. A Desktop launch refused for another
+   client's live run attaches that run and compares its mark with the one
+   read at the open: a run that marked itself before the open is answered as
+   running at the end of the watch, and its end, but for exit 119, as an
+   ordinary one. An app that opens on
+   a run it did not launch has no mark from before it: a marked row says
+   nothing and its end is an ordinary exit. The rule covers only an agent
+   whose module prepares its sessions (`harness.SessionPreparer`,
+   `caps.prepares_session` of `agents --json`), which is also what makes the
+   Desktop's Start fresh retry ask `launch-args` again
+   (`TestALostLaunchLeavesTheLiveRunAsItIs`, `TestTheFirstHookOfARunIsKept`,
+   `TestARunThatCannotMarkItselfStartsNoAgent`,
+   `TestRunStartedMarksTheLaunchersDatabase`,
+   `TestStartHookPluginRunMarksItsOwnRowOnly`,
+   `TestAStartOverABusyDatabaseIsAFailedStart`, `TestAnOpenKeepsAHostedRunAndItsState`,
+   `TestAnUnmarkedRunForgottenBeforeTheNextLookIsAFailedStart`,
+   `TestAMarkedRunsOwnExitIsNoFailedStart`, `TestWatchLaunchAsksTheMark`,
+   `TestAnUnreadableMarkIsAskedAgain`, `TestTheMarkBeforeALaunchThatCannotBeRead`,
+   `TestAFailedLaunchLeavesTheNewerOnesRowAlone`,
+   `testAStartFreshWhoseRunLeftNoMarkUndoes`,
+   `testAStartIsConfirmedByTheRunsMark`,
+   `testABackgroundReopenIsConfirmedByTheRunsMark`,
+   `testALostStartFreshWhoseRunMarkedItselfUndoesNothing`,
+   `testAFailedAttachIsNoFailedStart`, `testARunAttachedInsteadWaitsForItsMark`,
+   `testASessionClosedDuringTheConfirmationIsNotStarted`,
+   `TestOpenCodeRelaunchStoresTheFirstState`,
    `TestOpenCodeLaunchErrorAndHooksOrderByTime`; among the hooks
    `TestOpenCodeLateStateHookLoses`).
 6. **Schema**: nothing. Since migration 00255 `terminal_sessions.kind`
@@ -143,7 +209,11 @@ change beyond its capability row.
    executable, the installer's folders and the update per install kind),
    so onboarding's AI agent section offers the kind without naming it
    (LLMTRANSPORT-01); `AgentKindRegistryTests.testEveryKindHasSetup` fails
-   until it is filled.
+   until it is filled. `session.transcript_lookup` names the lookup the
+   Desktop has for the agent's conversations; `"none"` means "not known",
+   never "no conversation": after a session host restart such a row is
+   relaunched with its valid stored id (`TerminalCenter.hasConversation`,
+   `testAnAgentWithoutATranscriptLookupIsRelaunched`).
 
 ## An LLM transport
 

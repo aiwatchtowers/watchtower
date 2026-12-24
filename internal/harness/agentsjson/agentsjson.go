@@ -84,6 +84,9 @@ type Caps struct {
 	Quota               bool                 `json:"quota"`
 	// Unguarded: Watchman takes no session of it (harness.Caps.Unguarded).
 	Unguarded bool `json:"unguarded"`
+	// PreparesSession: launch-args writes files for one session
+	// (harness.SessionPreparer), and the session's run marks itself.
+	PreparesSession bool `json:"prepares_session,omitempty"`
 }
 
 // Setup is how the module's CLI is installed and signed in to; Found,
@@ -208,10 +211,12 @@ func rows() []Row {
 		info, c := h.Info(), h.Caps()
 		_, session := harness.As[harness.SessionAgent](h)
 		_, llm := harness.As[harness.LLM](h)
+		_, prepares := harness.As[harness.SessionPreparer](h)
 		r := Row{ID: string(h.ID()), Label: info.Label, DisplayName: info.DisplayName, ProductName: info.ProductName,
 			Tag: info.Tag, Icon: info.Icon, Tint: info.Tint, DocsURL: info.DocsURL, WireAgent: info.WireAgent,
 			Roles: Roles{Session: session, LLM: llm},
-			Caps:  Caps{LaunchViaCLI: c.LaunchViaCLI, AssistantConnectors: c.AssistantConnectors, Quota: c.Quota, Unguarded: c.Unguarded}}
+			Caps: Caps{LaunchViaCLI: c.LaunchViaCLI, AssistantConnectors: c.AssistantConnectors, Quota: c.Quota, Unguarded: c.Unguarded,
+				PreparesSession: prepares}}
 		if session {
 			sc := c.Session
 			r.Caps.Session = &sc
