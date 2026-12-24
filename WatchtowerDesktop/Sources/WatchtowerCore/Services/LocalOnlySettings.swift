@@ -55,22 +55,39 @@ package struct LocalOnlySettings: Equatable, Sendable {
             + " and \(last) are kept on this Mac, so their raw content isn't available here. Summaries are."
     }
 
-    /// The setting as the file has it now. A file that cannot be read keeps
-    /// every source on this Mac.
-    package static func current(configPath path: String = Constants.configPath) -> Self {
-        (try? read(configPath: path)) ?? .everything
+    /// The setting as the app's config file has it now. Nothing is ticked under
+    /// XCTest, so no test depends on this Mac's own file.
+    package static func current() -> Self {
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            || NSClassFromString("XCTestCase") != nil {
+            return .off
+        }
+        return current(configPath: Constants.configPath)
+    }
+
+    /// The setting as the file at `path` has it now. A file that cannot be read,
+    /// or is broken and names `local_only`, keeps every source on this Mac; one
+    /// broken elsewhere holds nothing up. Go's `readLocalOnly` also remembers
+    /// that the switch was on; this reader does not.
+    package static func current(configPath path: String) -> Self {
+        guard let data = FileManager.default.contents(atPath: path) else {
+            // A missing file is an install with the defaults.
+            return FileManager.default.fileExists(atPath: path) ? .everything : .off
+        }
+        do {
+            return try read(data)
+        } catch {
+            // Latin-1 reads any bytes: a file that is not UTF-8 is judged too.
+            let text = String(data: data, encoding: .isoLatin1) ?? "local_only"
+            return text.lowercased().contains("local_only") ? .everything : .off
+        }
     }
 
     // MARK: - Reading
 
     private struct Refused: Error {}
 
-    private static func read(configPath path: String) throws -> Self {
-        guard let data = FileManager.default.contents(atPath: path) else {
-            // A missing file is an install with the defaults.
-            if FileManager.default.fileExists(atPath: path) { throw Refused() }
-            return .off
-        }
+    private static func read(_ data: Data) throws -> Self {
         guard let text = String(data: data, encoding: .utf8) else { throw Refused() }
         // Go's YAML 1.2 reads only true and false as a bool: "no" is a word
         // there, which its loader refuses for the switch.

@@ -57,9 +57,8 @@ final class LocalOnlySettingsTests: XCTestCase {
     /// What Go refuses to load ticks everything here.
     func testAFileThatCannotBeReadTicksEverySource() throws {
         let bodies = [
-            "broken": "ai: [",
-            "not a mapping": "- ai\n",
-            "ai is text": "ai: text\n",
+            "broken": "ai: [\nlocal_only",
+            "not a mapping": "- ai\n- LOCAL_ONLY\n",
             "section is text": "ai:\n  local_only: true\n",
             "unknown source": on.replacingOccurrences(of: "slack", with: "jira"),
             "unknown source, off": "ai:\n  local_only:\n    sources: [jira]\n",
@@ -90,6 +89,18 @@ final class LocalOnlySettingsTests: XCTestCase {
         }
         XCTAssertEqual(LocalOnlySettings.current(configPath: dir.path).ticked, LocalOnlySettings.Source.allCases, "a folder")
         XCTAssertEqual(try ticked(on + "    1: x\n"), [.slack], "a stray key alone is ignored, as in Go")
+    }
+
+    /// A file broken elsewhere holds nothing up, as in Go.
+    func testAFileBrokenElsewhereIsAsBefore() throws {
+        for body in ["ai: [", "- ai\n", "ai: text\n"] {
+            XCTAssertEqual(LocalOnlySettings.current(configPath: try file(body)), .off, body)
+        }
+    }
+
+    /// What a test that names no setting gets, whatever this Mac's file says.
+    func testUnderXCTestNothingIsTicked() {
+        XCTAssertEqual(LocalOnlySettings.current(), .off)
     }
 
     func testRawOrigins() {
