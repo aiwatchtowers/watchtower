@@ -245,23 +245,22 @@ func runIntegrateRemove(cmd *cobra.Command, args []string) error {
 // out again. The skill pack removal already happened; a missing CLI or a
 // failed removal is reported with the command to run, not failed.
 func unregisterUserMCP() error {
-	reg, cli, err := userMCPRegistrar()
+	reg, err := userMCPRegistrar()
 	if err != nil {
 		return err
 	}
-	reg.UnregisterUserMCP(os.Stdout, cli)
+	reg.UnregisterUserMCP(os.Stdout, claudeFindBinary())
 	return nil
 }
 
 // userMCPRegistrar is the one harness module whose CLI registers MCP servers
-// for the user (harness.UserMCP), and that harness's own executable.
-func userMCPRegistrar() (reg harness.UserMCP, cli string, err error) {
+// for the user (harness.UserMCP).
+func userMCPRegistrar() (harness.UserMCP, error) {
 	for _, h := range harness.With[harness.UserMCP]() {
 		reg, _ := harness.As[harness.UserMCP](h)
-		cli, _ := h.Setup().Binary(agentSeamsEnv(nil))
-		return reg, cli, nil
+		return reg, nil
 	}
-	return nil, "", errors.New("no harness module registers MCP servers for the user")
+	return nil, errors.New("no harness module registers MCP servers for the user")
 }
 
 // shouldTouchMCP decides whether "integrate claude-code" should also
@@ -356,9 +355,9 @@ func registerMCPWithClaudeCode() error {
 	if err != nil {
 		return fmt.Errorf("determining the watchtower binary path: %w", err)
 	}
-	reg, cli, err := userMCPRegistrar()
+	reg, err := userMCPRegistrar()
 	if err != nil {
 		return err
 	}
-	return reg.RegisterUserMCP(os.Stdout, cli, bin)
+	return reg.RegisterUserMCP(os.Stdout, claudeFindBinary(), bin)
 }

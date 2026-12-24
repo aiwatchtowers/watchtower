@@ -624,10 +624,7 @@ func runSync(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
 	}
-	if flagWorkspace != "" {
-		cfg.ActiveWorkspace = flagWorkspace
-	}
-	if err := applyProviderOverride(cfg); err != nil {
+	if err := applyFlagOverrides(cfg); err != nil {
 		return err
 	}
 
