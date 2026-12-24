@@ -1328,21 +1328,21 @@ func (db *DB) SetSessionLaunchError(ctx context.Context, id int64, l SessionLaun
 	return err
 }
 
-// SessionRunMark reads row id's launch_gen and its run mark: the stamp the
-// row's last run wrote before its agent started (StartHookPluginRun; for
-// another agent its SessionStart hook's), "" when there is none. Every other
-// writer of agent_turns keeps the stamp or clears it, so a stamp that differs
-// from the one read before a launch is a later run's. No write lock holds this
-// read up. ErrTerminalSessionNotFound when the row is gone.
-func (db *DB) SessionRunMark(ctx context.Context, id int64) (gen int64, mark string, err error) {
-	err = db.QueryRowContext(ctx, `SELECT launch_gen, COALESCE(`+runStartExpr+`, '') FROM terminal_sessions WHERE id = ?`, id).Scan(&gen, &mark)
+// SessionRunMark reads row id's run mark: the stamp the row's last run wrote
+// before its agent started (StartHookPluginRun; for another agent its
+// SessionStart hook's), "" when there is none. Every other writer of
+// agent_turns keeps the stamp or clears it, so a stamp that differs from the
+// one read before a launch is a later run's. No write lock holds this read up.
+// ErrTerminalSessionNotFound when the row is gone.
+func (db *DB) SessionRunMark(ctx context.Context, id int64) (mark string, err error) {
+	err = db.QueryRowContext(ctx, `SELECT COALESCE(`+runStartExpr+`, '') FROM terminal_sessions WHERE id = ?`, id).Scan(&mark)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, "", ErrTerminalSessionNotFound
+		return "", ErrTerminalSessionNotFound
 	}
 	if err != nil {
-		return 0, "", fmt.Errorf("reading the run mark of terminal session %d: %w", id, err)
+		return "", fmt.Errorf("reading the run mark of terminal session %d: %w", id, err)
 	}
-	return gen, mark, nil
+	return mark, nil
 }
 
 // setLaunchError is the launch error write; keepFinished leaves

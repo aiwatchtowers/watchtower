@@ -143,6 +143,18 @@ func (w *world) silent(row int64) bool {
 	return silent
 }
 
+// setMarkUnreadable makes every read of a run mark fail, and no write of a
+// launch error.
+func (w *world) setMarkUnreadable(on bool) {
+	w.t.Helper()
+	from, to := "agent_turns", "agent_turns_away"
+	if !on {
+		from, to = to, from
+	}
+	_, err := w.db.Exec(`ALTER TABLE terminal_sessions RENAME COLUMN ` + from + ` TO ` + to)
+	require.NoError(w.t, err)
+}
+
 func (w *world) sessionDir(row int64) string {
 	return filepath.Join(filepath.Dir(w.dbPath), "sessions", strconv.FormatInt(row, 10), string(opencode.ID))
 }
@@ -398,8 +410,8 @@ func TestAMarkedRunsOwnExitIsNoFailedStart(t *testing.T) {
 // The mark is asked of the agents that prepare a session only: any other
 // agent's exit with the code, and its run gone from the host, is the
 // session's end. For OpenCode a mark counts when it is not the one read
-// before the launch and the row was not launched again since; the failure of
-// an older launch leaves the newer one's row alone.
+// before the launch, whatever the row's launch generation is now; the failure
+// of an older launch leaves the newer one's row alone.
 func TestWatchLaunchAsksTheMark(t *testing.T) {
 	w := newWorld(t)
 	d := w.preparedDeps()
@@ -412,10 +424,10 @@ func TestWatchLaunchAsksTheMark(t *testing.T) {
 		Args: []string{"-c", "exit " + strconv.Itoa(harness.RunNotMarkedExit)}, Cwd: w.folder, Cols: 80, Rows: 24,
 		Scope: sessionhost.Scope(w.dbPath)})
 	require.NoError(t, err)
-	gen, before, err := w.db.SessionRunMark(context.Background(), row)
+	before, err := w.db.SessionRunMark(context.Background(), row)
 	require.NoError(t, err)
 	require.Empty(t, before)
-	run := launchedRun{row: row, id: "r", of: db.SessionLaunch{Gen: gen, Conversation: id}}
+	run := launchedRun{row: row, id: "r", of: db.SessionLaunch{Conversation: id}}
 	watch := func(run launchedRun, agent agentkind.Kind) error {
 		return watchLaunch(context.Background(), d, c, run, agent)
 	}
@@ -442,11 +454,124 @@ func TestWatchLaunchAsksTheMark(t *testing.T) {
 	assert.Empty(t, w.row(row).agentError)
 	older = run
 	older.of.Gen--
-	require.ErrorIs(t, watch(older, agentkind.Kind(opencode.ID)), ErrRunNotMarked, "the mark may be the newer launch's")
-	_, older.mark, err = w.db.SessionRunMark(context.Background(), row)
+	require.NoError(t, watch(older, agentkind.Kind(opencode.ID)), "a Desktop that attached raised the generation")
+	older.mark, err = w.db.SessionRunMark(context.Background(), row)
 	require.NoError(t, err)
-	older.of.Gen = gen
 	require.ErrorIs(t, watch(older, agentkind.Kind(opencode.ID)), ErrRunNotMarked, "the mark of the run before")
+}
+
+// A mark that cannot be read says nothing: it is asked again until the watch
+// ends, over a run that is over and forgotten too, and then only the exit
+// code a run could not mark itself with is a failed start.
+func TestAnUnreadableMarkIsAskedAgain(t *testing.T) {
+	w := newWorld(t)
+	d := w.preparedDeps()
+	res, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it")), Place: "folder"})
+	require.NoError(t, err)
+	row, id := res.SessionID, w.row(res.SessionID).claudeID
+	c := w.client()
+	// looks is how many looks see an unreadable mark, 0 = every one.
+	watch := func(token string, code, looks int, watch time.Duration) error {
+		t.Helper()
+		_, err := c.Launch(context.Background(), sessionhost.LaunchReq{Row: row, Run: token, Executable: "/bin/sh",
+			Args: []string{"-c", "exit " + strconv.Itoa(code)}, Cwd: w.folder, Cols: 80, Rows: 24, Scope: sessionhost.Scope(w.dbPath)})
+		require.NoError(t, err)
+		eventually(t, "the run is over", func() bool {
+			info, _ := findRun(w.list(), sessionhost.Scope(w.dbPath), row)
+			return info.Run == token && info.Exited
+		})
+		d := d
+		d.LaunchWatch = watch
+		n := 0
+		d.beforeWatchPoll = func(row int64) {
+			n++
+			if n == 2 {
+				require.NoError(t, c.Forget(context.Background(), row, token))
+			}
+			if n == looks+1 && looks > 0 {
+				w.setMarkUnreadable(false)
+			}
+		}
+		w.setMarkUnreadable(true)
+		err = watchLaunch(context.Background(), d, c,
+			launchedRun{row: row, id: token, of: db.SessionLaunch{Conversation: id}}, agentkind.Kind(opencode.ID))
+		if looks == 0 {
+			w.setMarkUnreadable(false)
+		}
+		return err
+	}
+
+	require.NoError(t, watch("ended", 0, 0, 3*launchWatchStep), "the mark could not be asked")
+	assert.Empty(t, w.row(row).agentError)
+	require.ErrorIs(t, watch("unmarked", harness.RunNotMarkedExit, 0, 3*launchWatchStep), ErrRunNotMarked)
+	assert.Equal(t, RunNotMarkedReason, w.row(row).agentError)
+	require.ErrorIs(t, watch("unmarked, read late", 0, 2, time.Hour), ErrRunNotMarked)
+	require.NoError(t, w.db.StartHookPluginRun(row, id, time.Now()))
+	require.NoError(t, watch("marked, read late", harness.RunNotMarkedExit, 2, time.Hour))
+	assert.Empty(t, w.row(row).agentError)
+}
+
+// A launch that fails after the row was launched again writes nothing on the
+// newer launch: its generation is its own, not what the row holds when the
+// host refuses it. For a new start and a reopen.
+func TestAFailedLaunchLeavesTheNewerOnesRowAlone(t *testing.T) {
+	w := newWorld(t)
+	d := w.preparedDeps()
+	away := w.folder + "-away"
+	d.LoginEnv = func() map[string]string {
+		// While the session's files are made the Desktop opens the row, and
+		// the folder goes: the host refuses the launch.
+		_, err := w.db.Exec(`UPDATE terminal_sessions SET launch_gen = launch_gen + 1`)
+		require.NoError(t, err)
+		require.NoError(t, os.Rename(w.folder, away))
+		return nil
+	}
+	back := func() { require.NoError(t, os.Rename(away, w.folder)) }
+	ctx := context.Background()
+	tid := w.target("Ship it")
+	res, err := Begin(ctx, d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
+	require.NoError(t, err)
+	row := res.SessionID
+	require.ErrorContains(t, Finish(ctx, d, row, "folder", "", false), "did not launch")
+	back()
+	assert.Empty(t, w.row(row).agentError)
+	_, err = Start(ctx, d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true})
+	require.ErrorContains(t, err, "did not launch")
+	back()
+	assert.Empty(t, w.row(row).agentError)
+
+	// Nobody opened it meanwhile: the failure is this launch's.
+	d.LoginEnv = func() map[string]string {
+		require.NoError(t, os.Rename(w.folder, away))
+		return nil
+	}
+	_, err = Start(ctx, d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true})
+	require.ErrorContains(t, err, "did not launch")
+	back()
+	assert.NotEmpty(t, w.row(row).agentError)
+}
+
+// The mark before the launch is read for an agent with session files only,
+// and a read that fails is recorded on the row as any failed launch.
+func TestTheMarkBeforeALaunchThatCannotBeRead(t *testing.T) {
+	w := newWorld(t)
+	d := w.preparedDeps()
+	ctx := context.Background()
+	beforeLaunch = func(int64) { w.setMarkUnreadable(true) }
+	t.Cleanup(func() { beforeLaunch = nil })
+
+	res, err := Begin(ctx, d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it")), Place: "folder"})
+	require.NoError(t, err)
+	require.ErrorContains(t, Finish(ctx, d, res.SessionID, "folder", "", false), "run mark")
+	assert.Equal(t, "the session could not be read before its launch", w.row(res.SessionID).agentError)
+	assert.Empty(t, w.list())
+	w.setMarkUnreadable(false)
+
+	claude := w.deps()
+	res, err = Begin(ctx, claude, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship that")), Place: "folder"})
+	require.NoError(t, err)
+	require.NoError(t, Finish(ctx, claude, res.SessionID, "folder", "", false))
+	assert.Empty(t, w.row(res.SessionID).agentError)
 }
 
 // The host closes while the launch is watched: without the mark by the end
@@ -460,9 +585,7 @@ func TestAHostThatClosedUnderTheWatch(t *testing.T) {
 	row, id := res.SessionID, w.row(res.SessionID).claudeID
 	c := w.client()
 	require.NoError(t, c.Close())
-	gen, _, err := w.db.SessionRunMark(context.Background(), row)
-	require.NoError(t, err)
-	run := launchedRun{row: row, id: "r", of: db.SessionLaunch{Gen: gen, Conversation: id}}
+	run := launchedRun{row: row, id: "r", of: db.SessionLaunch{Conversation: id}}
 
 	require.ErrorIs(t, watchLaunch(context.Background(), d, c, run, agentkind.Kind(opencode.ID)), ErrRunNotMarked)
 	assert.Equal(t, RunNotMarkedReason, w.row(row).agentError)

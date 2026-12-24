@@ -1057,7 +1057,7 @@ func (s *newStart) finish(ctx context.Context) error {
 		p := s.prompt
 		m.Prompt = &p
 	}
-	run, err := launch(ctx, s.d, c, s.wb.id, s.id, dir, m, s.codex, setup, setupNotice)
+	run, err := launch(ctx, s.d, c, s.wb.id, s.id, newRowGen, dir, m, s.codex, setup, setupNotice)
 	release()
 	if errors.Is(err, sessionhost.ErrRowRunning) {
 		// Another client (the Desktop) launched the row between the list
@@ -1122,13 +1122,16 @@ func (s *newStart) setNotice(ctx context.Context, notice string) {
 	}
 }
 
-// launchedRun is a run launch put in the session host, with what its row held
-// right before the host was asked.
+// newRowGen is the launch_gen a new row is born with (the column's default):
+// the generation of its first launch, which Begin and Finish share.
+const newRowGen = 0
+
+// launchedRun is a run launch put in the session host.
 type launchedRun struct {
 	row  int64
 	id   string // the host's run token
 	of   db.SessionLaunch
-	mark string // the run mark of the runs before (db.SessionRunMark)
+	mark string // the run mark on the row right before (db.SessionRunMark)
 }
 
 // watchLaunch is SessionStartStopHandlers.exitedNotFound: for d.LaunchWatch
@@ -1141,7 +1144,9 @@ type launchedRun struct {
 // (an attached Desktop does, before the next look here). So is a run whose
 // host stopped answering and that did not record itself within the watch. One
 // still going at the end of the watch counts as started: a login profile may
-// be slower than the watch. From the record on it is watched as any other run.
+// be slower than the watch. A record that cannot be read is asked for until
+// the watch ends; then harness.RunNotMarkedExit alone is ErrRunNotMarked.
+// From the record on it is watched as any other run.
 // Both failures are recorded on the row too, unless it was launched again since.
 func watchLaunch(ctx context.Context, d Deps, c *sessionhost.Client, run launchedRun, agent agentkind.Kind) error {
 	if d.LaunchWatch <= 0 {
@@ -1149,6 +1154,7 @@ func watchLaunch(ctx context.Context, d Deps, c *sessionhost.Client, run launche
 	}
 	awaitsMark := preparesSession(agent)
 	deadline := time.Now().Add(d.LaunchWatch)
+	var code *int // the run's exit, kept past its forget
 	for {
 		if d.beforeWatchPoll != nil {
 			d.beforeWatchPoll(run.row)
@@ -1161,10 +1167,22 @@ func watchLaunch(ctx context.Context, d Deps, c *sessionhost.Client, run launche
 			}
 		}
 		live := info != nil && !info.Exited
+		if info != nil && info.Exited {
+			code = info.Code
+		}
+		last := !time.Now().Before(deadline)
 		// After the list: a run that is over there has written its mark by now.
 		if awaitsMark && ctx.Err() == nil {
-			awaitsMark = !d.marked(ctx, run, live)
-			if awaitsMark && !live && (listErr == nil || !time.Now().Before(deadline)) {
+			notMarked := false
+			switch d.runMark(ctx, run) {
+			case marked:
+				awaitsMark = false
+			case unmarked:
+				notMarked = !live && (listErr == nil || last)
+			case unreadable:
+				notMarked = last && code != nil && *code == harness.RunNotMarkedExit
+			}
+			if notMarked {
 				d.recordFailure(ctx, run, RunNotMarkedReason)
 				return ErrRunNotMarked
 			}
@@ -1172,17 +1190,12 @@ func watchLaunch(ctx context.Context, d Deps, c *sessionhost.Client, run launche
 		switch {
 		case ctx.Err() != nil:
 			return nil //nolint:nilerr // the caller gave up; the launch itself ran
-		case awaitsMark: // still going, or the host does not say
-		case listErr != nil || info == nil:
-			return nil //nolint:nilerr // the launch ran; a failed watch read is no refusal
-		case info.Exited && info.Code != nil && *info.Code == 127:
+		case awaitsMark && !last: // still going, or the host or the row does not say
+		case code != nil && *code == 127:
 			d.recordFailure(ctx, run, notFoundReason(agent))
 			return &handlers.AgentNotFoundError{Agent: string(agent)}
-		case info.Exited:
-			return nil
-		}
-		if !time.Now().Before(deadline) {
-			return nil
+		case last || listErr != nil || !live:
+			return nil //nolint:nilerr // the launch ran; a failed watch read is no refusal
 		}
 		select {
 		case <-ctx.Done():
@@ -1192,17 +1205,31 @@ func watchLaunch(ctx context.Context, d Deps, c *sessionhost.Client, run launche
 	}
 }
 
-// marked says run recorded itself on its row: the mark is not the one read
-// before the launch. While the run is live no other run of the row can have
-// written it (the host keeps one). Once it is over, a mark on a row launched
-// again since may be the newer run's and confirms nothing.
-func (d Deps) marked(ctx context.Context, run launchedRun, live bool) bool {
-	gen, mark, err := d.DB.SessionRunMark(ctx, run.row)
-	if err != nil {
+// markState is what a launched run's row says about its start.
+type markState int
+
+const (
+	unmarked markState = iota
+	marked
+	unreadable
+)
+
+// runMark says whether run recorded itself on its row: the mark is not the one
+// read right before the launch. The row's launch generation says nothing here:
+// a Desktop that only attaches to the run raises it too. A row that is gone
+// has no mark.
+func (d Deps) runMark(ctx context.Context, run launchedRun) markState {
+	mark, err := d.DB.SessionRunMark(ctx, run.row)
+	switch {
+	case errors.Is(err, db.ErrTerminalSessionNotFound):
+		return unmarked
+	case err != nil:
 		log.Printf("sessionstart: session %d: the run mark could not be read (%s)", run.row, errClass(err))
-		return false
+		return unreadable
+	case mark == "" || mark == run.mark:
+		return unmarked
 	}
-	return mark != "" && mark != run.mark && (live || gen == run.of.Gen)
+	return marked
 }
 
 // recordFailure is launchError for a run already launched: the caller has its
@@ -1438,24 +1465,12 @@ func (s *newStart) markFailed(ctx context.Context, reason string) {
 // ran), so a reader that sees the failure sees the notice too. The files an
 // agent's session needs (PrepareSession) are written right before the host
 // is asked; when they cannot be, nothing launches and the next open writes
-// them again.
-func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row int64, dir string, m Mode,
+// them again. gen is the row's launch_gen as this launch wrote it: a failure is
+// recorded only while the row still holds it, never on a newer launch.
+func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row, gen int64, dir string, m Mode,
 	codex *devpack.LaunchArgs, setup, failNotice string,
 ) (run launchedRun, err error) {
-	run = launchedRun{row: row, id: NewSessionID(), of: db.SessionLaunch{Conversation: m.SessionID}}
-	// What the row holds before the run: a row gone meanwhile launches as
-	// read and is stopped by the caller.
-	readRow := func() error {
-		var err error
-		run.of.Gen, run.mark, err = d.DB.SessionRunMark(context.WithoutCancel(ctx), row)
-		if errors.Is(err, db.ErrTerminalSessionNotFound) {
-			return nil
-		}
-		return err //nolint:wrapcheck // the db names the row
-	}
-	if err := readRow(); err != nil {
-		return run, err
-	}
+	run = launchedRun{row: row, id: NewSessionID(), of: db.SessionLaunch{Gen: gen, Conversation: m.SessionID}}
 	failed := func(reason string) {
 		bg := context.WithoutCancel(ctx)
 		if failNotice != "" {
@@ -1483,9 +1498,13 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row int64, d
 	// launch it refuses as row_running would wipe the state of the live run)
 	// nor after (the run's first hooks may already have written): the run
 	// marks itself, in env's LaunchExportsEnv.
-	if err := readRow(); err != nil {
-		failed("the session could not be read before its launch")
-		return run, err
+	if preparesSession(agentkind.Kind(m.Agent)) {
+		// A row gone meanwhile launches and is stopped by the caller.
+		run.mark, err = d.DB.SessionRunMark(context.WithoutCancel(ctx), row)
+		if err != nil && !errors.Is(err, db.ErrTerminalSessionNotFound) {
+			failed("the session could not be read before its launch")
+			return run, err //nolint:wrapcheck // the db names the row
+		}
 	}
 	_, err = c.Launch(ctx, sessionhost.LaunchReq{
 		Row: row, Run: run.id, Executable: spec.Executable, Args: spec.Args,
@@ -1751,6 +1770,7 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		}
 	}
 	var stored string
+	var gen int64
 	touch, args := `UPDATE terminal_sessions SET last_active_at = strftime('%Y-%m-%dT%H:%M:%SZ','now'),
 		launch_gen = launch_gen + 1
 		WHERE id = ?`, []any{r.id}
@@ -1758,7 +1778,7 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		touch += ` AND COALESCE(agent_session_id, '') = ? AND ` + db.NotDeletingSQL
 		args = append(args, judged)
 	}
-	err = d.DB.QueryRowContext(ctx, touch+` RETURNING COALESCE(agent_session_id, '')`, args...).Scan(&stored)
+	err = d.DB.QueryRowContext(ctx, touch+` RETURNING COALESCE(agent_session_id, ''), launch_gen`, args...).Scan(&stored, &gen)
 	switch {
 	case err == nil:
 		r.agentSessionID = stored
@@ -1776,7 +1796,7 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 	if beforeReopenLaunch != nil {
 		beforeReopenLaunch(r.id)
 	}
-	run, err := launch(ctx, d, c, r.workbench, r.id, r.folder, m, codex, "", "")
+	run, err := launch(ctx, d, c, r.workbench, r.id, gen, r.folder, m, codex, "", "")
 	release()
 	if errors.Is(err, sessionhost.ErrRowRunning) {
 		// A launch path outside the reopen lock (the Desktop's click or
