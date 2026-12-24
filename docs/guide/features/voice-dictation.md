@@ -18,7 +18,7 @@ text: Click the mic in the corner of the text field you are in and speak: macOS 
 area: meetings
 level: basics
 kind: feature
-since: next
+since: 0.35.2
 replaces: [dictation-mic, dictation-raw, dictation-engine]
 changed: Dictation is now macOS's own, from one mic in whatever text field you are in.
 action: nav:chat
@@ -60,7 +60,7 @@ text: Press **⌃⌥D** in any app, say the idea and press **Save**: it lands in
 area: meetings
 level: next
 kind: shortcut
-since: next
+since: 0.35.2
 replaces: [dictation-quick-capture-finder, dictation-quick-capture]
 changed: It now uses macOS dictation and saves your words as they are, under the Inbox's Idea finder.
 action: hotkey:quick-capture

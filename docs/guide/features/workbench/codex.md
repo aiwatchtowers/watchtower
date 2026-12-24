@@ -18,7 +18,7 @@ Differences from Claude Code you may notice:
 
 - Resume works only when Codex left a rollout file for the session. Without one, the session starts again.
 - Session titles come from Codex's own history.
-- Watchtower types answers and comments the way Codex expects: Return submits, Ctrl+J starts a new line.
+- Answers and review lines reach a running session through Codex's own input, so your draft stays. When Watchtower has to type a line, Return submits and Ctrl+J starts a new line.
 - **Hand to Session** (⌥⌘↩ from a code question) works with either agent.
 - A turn that stops on an error, such as a usage limit or a provider error, shows **Error: …** within a couple of seconds, for example "Error: usage limit exceeded". Your next prompt clears it. Watchtower reads this from Codex's session log, also while the app is closed.
 - When Watchtower cannot read that log, the session shows **Working · not watched** instead of a plain **Working**. Hover over it for the reason. Watching starts again with your next prompt. An automation waiting on such a session gets "not watched" right away and reports it; it never counts it as done.

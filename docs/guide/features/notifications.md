@@ -26,7 +26,7 @@ text: In **Notifications** in the sidebar, switch each kind of notice on or off 
 area: setup
 level: next
 kind: feature
-since: next
+since: 0.35.2
 action: nav:notifications
 -->
 
@@ -44,7 +44,7 @@ text: **Pause all notifications** silences everything; **Quiet hours** lets only
 area: setup
 level: next
 kind: tip
-since: next
+since: 0.35.2
 action: nav:notifications
 replaces: [settings-pause-notifications]
 -->
@@ -60,6 +60,16 @@ replaces: [settings-pause-notifications]
 **Remind before a meeting** sets how many minutes ahead the meeting reminder comes, 0 to 60; 0 is **Off**. It also moves the in-app meeting banner.
 
 ### Change them on the iPhone
+
+<!-- learn
+id: notifications-change-on-iphone
+title: Choose notices on the iPhone
+text: On the phone, **Apps → Settings → Notifications** switches each kind of notice on or off.
+area: iphone
+level: next
+kind: feature
+since: 0.35.2
+-->
 
 On the phone, open **Apps → Settings → Notifications**.
 

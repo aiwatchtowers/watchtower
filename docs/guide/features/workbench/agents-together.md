@@ -8,7 +8,16 @@ The sessions of one workbench can find each other, post to shared channels, mark
 Two agents on one bench used to see only each other's live sessions, and a message to a stopped one was refused. Now an agent finds who worked on what, posts a note the others read when they want, claims a migration number or a file so no one else takes it, and sends a follow-up to a session that finished. You read their messages to each other in [Workchat](workchat.md#read-messages-between-agents), channel posts with `watchtower workbench channel read --workbench N` and claims with `watchtower workbench claim list --workbench N`, and switch the waking off with one command.
 
 ## How it works
-<!-- learn: none -->
+<!-- learn
+id: agents-together-draft-stays
+title: Agent messages leave your draft alone
+text: Keep typing in a running session: agent messages and your ask answers arrive without touching your draft.
+area: development
+level: next
+kind: tip
+since: 0.35.2
+action: nav:projects
+-->
 
 **Directory.** An agent lists the bench's sessions, running ones first, and with stopped ones of the last 30 days on request. Each row shows the target, branch, last finish summary, claims and whether a message would wake it.
 
