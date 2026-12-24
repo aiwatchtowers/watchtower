@@ -60,6 +60,8 @@ type Client struct {
 
 	toolEvents bool // the protocol-v2 chat events: tool start/end chunks and the turn's usage (EmitToolEvents)
 
+	hidden func() []string // the sources kept on this Mac (SetHiddenSources); nil = none
+
 	extLoader   func() []ai.ExternalMCPServer // the Quick Connections of a turn (external.go); nil = none
 	extListings map[string]externalListing    // tools/list per server, for the client's life
 }
@@ -70,6 +72,12 @@ type Client struct {
 // one ai.StreamChunk{Usage} when the server reported usage. Off by default:
 // v1 consumers see only the boundary and the text, unchanged.
 func (c *Client) EmitToolEvents() { c.toolEvents = true }
+
+// SetHiddenSources tells the loop which sources are kept on this Mac, as
+// tools.Registry.SetHiddenSources tells the registry; fn runs before every
+// model request. While it names one, the loop checks that its model runs on
+// this Mac and only then reads raw text (tools.Binding.LocalModel).
+func (c *Client) SetHiddenSources(fn func() []string) { c.hidden = fn }
 
 // Options restrict and meter a runtime-B loop (an automation's agent(),
 // spec 2026-10-14-automations-design §6.5). The zero value is NewClient's
@@ -209,10 +217,15 @@ func (c *Client) run(ctx context.Context, systemPrompt, userMessage string, emit
 	oaTools := append(c.buildTools(), ext.defs...)
 	var usage *ai.Usage
 	var lastContent string
+	turn := localTurn{binding: c.binding}
 
 	for i := 0; i < c.maxIter; i++ {
 		out.startMessage()
-		resp, err := c.meteredChat(ctx, msgs, oaTools, out.onText())
+		callCtx, err := c.beforeRequest(ctx, &turn)
+		if err != nil {
+			return "", usage, err
+		}
+		resp, err := c.meteredChat(callCtx, msgs, oaTools, out.onText())
 		if err != nil {
 			return "", usage, err
 		}
@@ -245,7 +258,7 @@ func (c *Client) run(ctx context.Context, systemPrompt, userMessage string, emit
 				// The start's send may have been what the stop released.
 				return "", usage, err
 			}
-			result := c.dispatch(ctx, call, ext)
+			result := c.dispatch(ctx, call, ext, &turn)
 			c.emitTool(emit, &ai.ToolEvent{ID: call.ID, Name: call.Function.Name, Done: true,
 				OK: !strings.HasPrefix(result, `{"error":`), Result: result})
 			msgs = append(msgs, oaMessage{
@@ -300,7 +313,7 @@ func (c *Client) emitTool(emit func(ai.StreamChunk), ev *ai.ToolEvent) {
 // that becomes the tool-result message. A tool error is returned as an error
 // JSON fed back to the model, never up the stack — one bad call must not kill
 // the turn. A name in ext is a mounted Quick Connection tool (external.go).
-func (c *Client) dispatch(ctx context.Context, call oaToolCall, ext mountedExternal) string {
+func (c *Client) dispatch(ctx context.Context, call oaToolCall, ext mountedExternal, turn *localTurn) string {
 	name := call.Function.Name
 	// The allowlist is checked first: a tool outside it was never offered,
 	// whatever the registry or the surface would say about it.
@@ -342,7 +355,8 @@ func (c *Client) dispatch(ctx context.Context, call oaToolCall, ext mountedExter
 		}
 		result = rc
 	default:
-		data, err := c.reg.CallRead(ctx, name, args, c.binding)
+		turn.readRaw = turn.readRaw || turn.binding.LocalModel
+		data, err := c.reg.CallRead(ctx, name, args, turn.binding)
 		if err != nil {
 			return errJSON(err.Error())
 		}

@@ -1,0 +1,228 @@
+package cmd
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/automations"
+	"watchtower/internal/automations/automationstest"
+	"watchtower/internal/config"
+	"watchtower/internal/db"
+	"watchtower/internal/tools"
+)
+
+// rawSourcesConfig points --config at a fresh file and returns its writer.
+func rawSourcesConfig(t *testing.T) func(body string) {
+	t.Helper()
+	old := flagConfig
+	t.Cleanup(func() { flagConfig = old })
+	flagConfig = filepath.Join(t.TempDir(), "config.yaml")
+	write := func(body string) { require.NoError(t, os.WriteFile(flagConfig, []byte(body), 0o600)) }
+	write("active_workspace: acme\n")
+	return write
+}
+
+const keepsMeetings = "active_workspace: acme\nai:\n  local_only:\n    enabled: true\n    sources: [meetings]\n    model: llama\n"
+
+func TestKeptRawSources(t *testing.T) {
+	write := rawSourcesConfig(t)
+	assert.Empty(t, keptRawSources(), "nothing ticked")
+
+	write(keepsMeetings)
+	assert.Equal(t, []string{"meetings"}, keptRawSources())
+
+	write(strings.Replace(keepsMeetings, "enabled: true", "enabled: false", 1))
+	assert.Empty(t, keptRawSources(), "the main switch is off")
+
+	for name, body := range map[string]string{
+		"broken YAML":     "ai: [",
+		"unknown source":  strings.Replace(keepsMeetings, "[meetings]", "[pigeons]", 1),
+		"ambiguous twice": keepsMeetings + "ai.local_only.enabled: false\n",
+	} {
+		write(body)
+		assert.Equal(t, tools.AllLocalSources(), keptRawSources(), name)
+	}
+}
+
+func rawSourcesDB(t *testing.T) *db.DB {
+	t.Helper()
+	database, err := db.Open(filepath.Join(t.TempDir(), "watchtower.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = database.Close() })
+	return database
+}
+
+// Every process that serves tools builds this registry once and keeps it: a
+// tick in Settings holds for the very next call.
+func TestToolRegistry_TickHoldsForTheNextCall(t *testing.T) {
+	write := rawSourcesConfig(t)
+	cfg := &config.Config{ActiveWorkspace: "acme"}
+	database := rawSourcesDB(t)
+	for name, reg := range map[string]*tools.Registry{
+		"chat":       buildToolRegistry(cfg, database),
+		"automation": buildAutomationRegistry(cfg, database),
+	} {
+		t.Run(name, func(t *testing.T) {
+			call := func() error {
+				_, err := reg.CallRead(context.Background(), "get_transcript", json.RawMessage(`{"id":1}`), tools.Binding{Surface: "main"})
+				return err
+			}
+			write("active_workspace: acme\n")
+			require.NotErrorIs(t, call(), tools.ErrKeptOnThisMac)
+			write(keepsMeetings)
+			require.ErrorIs(t, call(), tools.ErrKeptOnThisMac)
+			write("active_workspace: acme\n")
+			require.NotErrorIs(t, call(), tools.ErrKeptOnThisMac)
+		})
+	}
+}
+
+// The session brief lands in a cloud agent's context: a kept source's recent
+// documents are left out, the others stay.
+func TestWorkbenchBrief_RecentLeavesOutKeptSources(t *testing.T) {
+	write := rawSourcesConfig(t)
+	database := rawSourcesDB(t)
+	pid, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	_, err = database.Exec(`INSERT INTO channels (id, name, type) VALUES ('1:C1', 'general', 'public')`)
+	require.NoError(t, err)
+	for kind, ref := range map[string]string{"slack_channel": "1:C1", "jira_project": "PROJ"} {
+		_, err = database.AddWorkbenchSource(db.WorkbenchSource{WorkbenchID: pid, Kind: kind, Ref: ref})
+		require.NoError(t, err)
+	}
+	now := time.Now()
+	_, err = database.Exec(`INSERT INTO kb_documents (id, source, title, doc_time_unix, anchor_json) VALUES
+		('slack:1', 'slack', 'secret words', ?1, '{"channel_id":"1:C1"}'),
+		('jira:1', 'jira', 'PROJ-1 plan', ?1, '{"key":"PROJ-1"}')`, now.Add(-time.Hour).Unix())
+	require.NoError(t, err)
+	refs := func() (out []string) {
+		r := readBriefRecent(context.Background(), database, pid, now)
+		require.NotNil(t, r)
+		require.NoError(t, r.err)
+		for _, h := range r.hits {
+			out = append(out, h.Ref)
+		}
+		return out
+	}
+	assert.ElementsMatch(t, []string{"slack:1", "jira:1"}, refs())
+	write(strings.Replace(keepsMeetings, "meetings", "slack", 1))
+	assert.Equal(t, []string{"jira:1"}, refs())
+}
+
+// rawSourcesOllama is an Ollama server with a model that asks for a transcript
+// once and then answers. toolResult is what it was sent back.
+func rawSourcesOllama(t *testing.T, remoteHost string) (url string, toolResult *string) {
+	t.Helper()
+	toolResult = new(string)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/tags":
+			_ = json.NewEncoder(w).Encode(map[string]any{"models": []any{map[string]any{"name": "llama:latest", "remote_host": remoteHost}}})
+		case "/api/show":
+			_ = json.NewEncoder(w).Encode(map[string]any{"model_info": map[string]any{"general.architecture": "acme"}})
+		default:
+			var in struct {
+				Messages []struct{ Role, Content string } `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			last := in.Messages[len(in.Messages)-1]
+			if last.Role == "tool" {
+				*toolResult = last.Content
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"done"}}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"get_transcript","arguments":"{\"id\":1}"}}]}}]}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, toolResult
+}
+
+// The three in-process loops read raw text of a kept source only when the
+// server at ai.ollama_url runs the model on this Mac.
+func TestInProcessLoops_ReadRawTextOnlyOnThisMac(t *testing.T) {
+	rawSourcesConfig(t)(keepsMeetings)
+	loops := map[string]func(cfg *config.Config, database *db.DB) error{
+		"chat session": func(cfg *config.Config, database *db.DB) error {
+			loop := runtimeBSessionClient(sessionWiring{cfg: cfg, database: database,
+				conv: &db.ChatConversation{ID: 1}, model: "llama", turnFile: filepath.Join(t.TempDir(), "turn")})
+			_, _, err := loop.QuerySync(context.Background(), "", "hi", "")
+			return err
+		},
+		"ai query": func(cfg *config.Config, database *db.DB) error {
+			loop := newRuntimeBQuerier(cfg, "llama", buildToolRegistry(cfg, database), tools.Binding{Surface: "main"}, nil, false)
+			_, _, err := loop.QuerySync(context.Background(), "", "hi", "")
+			return err
+		},
+		"automation agent": func(cfg *config.Config, database *db.DB) error {
+			runner := &runtimeBAgentRunner{cfg: cfg, database: database, reg: buildAutomationRegistry(cfg, database)}
+			manifest, err := automations.ParseManifest([]string{"transcripts:read", "agent:run"}, nil, automations.Scope{Kind: automations.ScopePersonal})
+			if err != nil {
+				return err
+			}
+			a := automationstest.SeedAutomation(t, database, agentRecipeText(`return 1`, ""), automationstest.SeedOptions{Slug: "acme"})
+			runID, _, err := database.EnqueueAutomationRun(db.EnqueueRequest{AutomationID: a.ID, Trigger: db.TriggerManual, Now: time.Now()})
+			if err != nil {
+				return err
+			}
+			if _, err := database.ClaimAutomationRun(runID, "h", "snapshot", 50000, 5, time.Now()); err != nil {
+				return err
+			}
+			_, err = runner.Run(context.Background(), automations.AgentRequest{
+				Instruction: "hi", Deadline: time.Now().Add(time.Minute), Tools: []string{"get_transcript"},
+				Manifest: manifest, RunID: runID,
+				Binding: tools.Binding{Surface: tools.AutomationSurface},
+			})
+			return err
+		},
+	}
+	for name, run := range loops {
+		for _, tc := range []struct {
+			name, remoteHost string
+			hidden           bool
+		}{
+			{name: "on this Mac"},
+			{name: "a cloud model behind the local address", remoteHost: "https://cloud.example.com", hidden: true},
+		} {
+			t.Run(name+"/"+tc.name, func(t *testing.T) {
+				url, result := rawSourcesOllama(t, tc.remoteHost)
+				cfg := &config.Config{ActiveWorkspace: "acme"}
+				cfg.AI.Provider, cfg.AI.OllamaURL = "ollama", url
+				cfg.AI.Models.Light, cfg.AI.Models.Strong = "llama", "llama"
+				require.NoError(t, run(cfg, rawSourcesDB(t)))
+				require.NotEmpty(t, *result)
+				if tc.hidden {
+					assert.Contains(t, *result, "kept on this Mac")
+				} else {
+					assert.NotContains(t, *result, "kept on this Mac")
+				}
+			})
+		}
+	}
+}
+
+// `watchtower tools call` answers as the MCP server does.
+func TestToolsCall_HidesKeptSources(t *testing.T) {
+	cleanup := setupWatchTestEnv(t)
+	defer cleanup()
+	body, err := os.ReadFile(flagConfig)
+	require.NoError(t, err)
+	call := func() string {
+		out, err := runToolsSubcommand(t, runToolsCall, toolsCallCmd, []string{"get_transcript", "id=1"})
+		require.Error(t, err, "no such transcript, or refused")
+		return out + err.Error()
+	}
+	assert.NotContains(t, call(), "kept on this Mac")
+	require.NoError(t, os.WriteFile(flagConfig, append(body, strings.TrimPrefix(keepsMeetings, "active_workspace: acme\n")...), 0o600))
+	assert.Contains(t, call(), "kept on this Mac")
+}

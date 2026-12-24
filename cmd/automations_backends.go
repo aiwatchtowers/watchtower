@@ -543,6 +543,7 @@ func (r *runtimeBAgentRunner) Run(ctx context.Context, req automations.AgentRequ
 			BeforeModelCall: req.BeforeModelCall,
 			AfterModelCall:  req.AfterModelCall,
 		})
+	c.SetHiddenSources(keptRawSources)
 	text, usage, err := c.QuerySync(ctx, automationAgentSystemPrompt, req.Instruction, "")
 	if err != nil {
 		return automations.AgentResult{}, err

@@ -1,0 +1,48 @@
+package agentloop
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"watchtower/internal/ollama"
+	"watchtower/internal/tools"
+)
+
+// errModelLeftThisMac ends a turn that has read raw text of a kept source when
+// its model can no longer be shown to run on this Mac: the next request would
+// carry that text elsewhere.
+var errModelLeftThisMac = errors.New("the model is no longer confirmed to run on this Mac, so the turn stopped before raw text left it")
+
+// localTurn is what one run knows about its model: binding is the client's,
+// with LocalModel as the last check found it, and readRaw says that a tool was
+// read as a local model, so the conversation may hold raw text from then on.
+type localTurn struct {
+	binding tools.Binding
+	readRaw bool
+}
+
+// beforeRequest checks the model right before a model request (a cloud model
+// can appear under the same name at any time) and returns the context to send
+// it with. With no source kept on this Mac it does nothing: the request goes
+// out as it always did.
+func (c *Client) beforeRequest(ctx context.Context, turn *localTurn) (context.Context, error) {
+	turn.binding.LocalModel = false
+	if !turn.readRaw && (c.hidden == nil || len(c.hidden()) == 0) {
+		return ctx, nil
+	}
+	st, err := ollama.CheckOnThisMac(ctx, c.baseURL, c.model)
+	if err != nil || !st.OnThisMac {
+		if turn.readRaw {
+			if err != nil {
+				return nil, fmt.Errorf("%w: %w", errModelLeftThisMac, err)
+			}
+			return nil, errModelLeftThisMac
+		}
+		return ctx, nil // a model elsewhere: the registry hides the text from it
+	}
+	turn.binding.LocalModel = true
+	// Without options the request could go through a proxy, or to a peer that
+	// is not this Mac (ollama.Do).
+	return ollama.WithCallOptions(ctx, ollama.CallOptions{}), nil
+}
