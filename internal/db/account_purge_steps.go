@@ -334,6 +334,12 @@ func googleSteps(s *purgeSteps, id int64, digests []int64) {
 		Args:  []any{id},
 	})
 
+	// Mail threads the local model failed at in memory: their items start with
+	// the account's id.
+	lo, hi := prefixRange(fmt.Sprintf("%d:", id))
+	s.del("local model state", "ai_local_state",
+		`tag = 'memory.extract_email_episodes' AND item >= ? AND item < ?`, lo, hi)
+
 	s.streamDigests("gmail", id, digests)
 	s.knowledge("gmail", gmailPrefix)
 	s.del("history backfill", "history_backfill", `source_kind = 'gmail' AND account_id = ?`, id)
