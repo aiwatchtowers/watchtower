@@ -125,7 +125,14 @@ older than the mechanism below.)
    (`transport.constructors`) and cmd's wiring (`wirings`, through
    `moduleWiring`) take every registered builder. Two transports for one id
    panic at start; a module without a builder stays `ErrUnwired`.
-   `internal/harness/copilot/clients.go` is the example.
+   `internal/harness/copilot/clients.go` is the example. An LLM call must
+   not take in the owner's own MCP servers, hooks or saved approvals of that
+   CLI, nor leave its prompt on disk: the example gives every call a home of
+   its own and removes it (`private_home.go`). A permission request gets a
+   refusal, and a refused turn is an error, never an empty or half answer.
+   Our MCP server may run unasked, since its write tools only file a proposal
+   for the owner's card (AGENT-01). `Options.ConnectionTest` marks `ai test`,
+   which runs before a workspace exists.
 4. **Failures**: a classifier that types its failures
    (`providers.Failure` categories, each mapped by `chat.CodeForFailure`);
    the suite's `fail-*` cells prove it.
