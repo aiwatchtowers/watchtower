@@ -12,14 +12,32 @@ import (
 
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/automations"
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/guide"
 	"watchtower/internal/ideas"
 	"watchtower/internal/localonly"
+	"watchtower/internal/providerhealth"
+	"watchtower/internal/providerrouting"
+	"watchtower/internal/providers"
+	"watchtower/internal/tracks"
 )
 
-var errServerDown = &localonly.Waiting{Reason: localonly.ServerDown}
+var (
+	errServerDown = &localonly.Waiting{Reason: localonly.ServerDown}
+	errNoQuota    = &providerrouting.Deferred{Provider: "claude"}
+)
+
+// deferrals are the two waits a call can end with. Neither spends anything;
+// only the local model's is noted as work that waits for it (row).
+var deferrals = map[string]struct {
+	wait error
+	row  bool
+}{
+	"local model":    {errServerDown, true},
+	"provider quota": {errNoQuota, false},
+}
 
 // asBackground is a phase's ctx: these tests run in a process whose default
 // origin is the owner.
@@ -117,6 +135,7 @@ func TestBriefing_LocalWaitRecordsNoAttempt(t *testing.T) {
 		attempts int
 	}{
 		"waits":       {errServerDown, 0},
+		"no quota":    {errNoQuota, 0},
 		"ordinary":    {errors.New("boom"), 1},
 		"at the item": {&localonly.ItemError{Kind: localonly.BadReply}, 1},
 	} {
@@ -140,35 +159,56 @@ func TestBriefing_LocalWaitRecordsNoAttempt(t *testing.T) {
 }
 
 // The briefing is tried every cycle until the model is back.
-func TestMorningBrief_LocalWaitTriesAgain(t *testing.T) {
-	f := newMBFixture(t, nil)
-	f.gen.briefErr = errServerDown
-	for i := range maxDailyAIAttempts + 1 {
-		f.d.phaseMorningBrief(asBackground(), mbAt(10, i))
+func TestMorningBrief_WaitTriesAgain(t *testing.T) {
+	for name, tc := range deferrals {
+		t.Run(name, func(t *testing.T) {
+			f := newMBFixture(t, nil)
+			f.gen.briefErr = tc.wait
+			for i := range maxDailyAIAttempts + 1 {
+				f.d.phaseMorningBrief(asBackground(), mbAt(10, i))
+			}
+			assert.Equal(t, tc.row, localWaits(t, f.db, "briefing.daily"))
+			f.gen.briefErr = nil
+			f.d.phaseMorningBrief(asBackground(), mbAt(11, 0))
+			assert.False(t, f.d.lastBriefing.IsZero())
+			assert.False(t, localWaits(t, f.db, "briefing.daily"))
+		})
 	}
-	assert.True(t, localWaits(t, f.db, "briefing.daily"))
-	f.gen.briefErr = nil
-	f.d.phaseMorningBrief(asBackground(), mbAt(11, 0))
-	assert.False(t, f.d.lastBriefing.IsZero())
-	assert.False(t, localWaits(t, f.db, "briefing.daily"))
+}
+
+// A digest run that made no call says nothing about the model.
+func TestDigests_RunWithoutACallKeepsTheWaitingRow(t *testing.T) {
+	f := newSlotFixture(t, nil)
+	require.NoError(t, f.db.MarkLocalWaiting("digest.channel", "", time.Now()))
+	gen := &tagGenerator{}
+	f.d.SetDigestPipeline(digest.New(f.db, f.cfg, gen, f.d.logger))
+	f.d.phaseChannelDigests(asBackground())
+	require.Empty(t, gen.calls)
+	assert.True(t, localWaits(t, f.db, "digest.channel"))
 }
 
 // Channel digests that wait store nothing and are due again next cycle.
-func TestDigests_LocalWaitIsDueAgain(t *testing.T) {
+func TestDigests_WaitIsDueAgain(t *testing.T) {
+	for name, tc := range deferrals {
+		t.Run(name, func(t *testing.T) { testDigestsWait(t, tc.wait, tc.row) })
+	}
+}
+
+func testDigestsWait(t *testing.T, wait error, row bool) {
 	f := newSlotFixture(t, nil)
 	require.NoError(t, f.db.UpsertChannel(db.Channel{ID: "C2", Name: "frontend", Type: "public"}))
 	ts := func(i int) string { return fmt.Sprintf("%d.000100", time.Now().Add(-time.Hour).Unix()+int64(i)) }
 	for i := range f.cfg.Digest.MinMessages + 1 {
 		require.NoError(t, f.db.UpsertMessage(db.Message{ChannelID: "C2", TS: ts(i), UserID: "U2", Text: "a message"}))
 	}
-	gen := &tagGenerator{err: map[string]error{"digest.channel": errServerDown}}
+	gen := &tagGenerator{err: map[string]error{"digest.channel": wait}}
 	f.d.SetDigestPipeline(digest.New(f.db, f.cfg, gen, f.d.logger))
 	before := countRows(t, f.db, `SELECT COUNT(*) FROM digests`)
 	f.d.phaseChannelDigests(asBackground())
 	f.d.phaseChannelDigests(asBackground())
 	assert.Equal(t, 2, gen.calls["digest.channel"])
 	assert.Equal(t, before, countRows(t, f.db, `SELECT COUNT(*) FROM digests`))
-	assert.True(t, localWaits(t, f.db, "digest.channel"))
+	assert.Equal(t, row, localWaits(t, f.db, "digest.channel"))
 
 	gen.err, gen.reply = nil, map[string]string{"digest.channel": `{"summary":"s","topics":[]}`}
 	f.d.phaseChannelDigests(asBackground())
@@ -185,6 +225,7 @@ func TestIdeas_LocalWaitDoesNotStampTheThrottle(t *testing.T) {
 			stamped bool
 		}{
 			"waits":    {errServerDown, false},
+			"no quota": {errNoQuota, false},
 			"ordinary": {errors.New("boom"), true},
 		} {
 			t.Run(fmt.Sprintf("builtin=%v/%s", builtinOn, name), func(t *testing.T) {
@@ -202,10 +243,12 @@ func TestIdeas_LocalWaitDoesNotStampTheThrottle(t *testing.T) {
 
 				require.Equal(t, 1, gen.calls["ideas.consolidate"])
 				assert.Equal(t, tc.stamped, !f.d.lastIdeas.IsZero())
-				assert.Equal(t, !tc.stamped, localWaits(t, f.db, "ideas.consolidate"))
+				assert.Equal(t, errors.Is(tc.err, errServerDown), localWaits(t, f.db, "ideas.consolidate"))
 				if !tc.stamped {
+					gen.err, gen.reply = nil, map[string]string{"ideas.consolidate": `{"items":[]}`}
 					f.d.phaseIdeaFinder(asBackground())
 					assert.Equal(t, 2, gen.calls["ideas.consolidate"], "tried again next cycle")
+					assert.False(t, f.d.lastIdeas.IsZero(), "and done")
 				}
 			})
 		}
@@ -232,21 +275,83 @@ func TestReactions_LocalWaitThroughTheRecipe(t *testing.T) {
 
 // Tracks that wait are due again next cycle, on both paths: the watermark is
 // the last run that ended done.
-func TestTracks_LocalWaitIsDueAgain(t *testing.T) {
+func TestTracks_WaitIsDueAgain(t *testing.T) {
 	for _, builtinOn := range []bool{false, true} {
-		t.Run(fmt.Sprintf("builtin=%v", builtinOn), func(t *testing.T) {
-			f := newSlotFixture(t, nil)
-			f.d.builtinActive[trackMyThreadsID] = builtinOn
-			f.gen.err = errServerDown
-			cycle := func() { f.d.phaseTrackMyThreads(asBackground(), time.Now(), true) }
-			cycle()
-			cycle()
-			assert.Equal(t, 2, f.gen.callsWith("=== CHANNEL DIGESTS ==="))
-			assert.True(t, localWaits(t, f.db, "tracks.extract_batch"))
-			f.gen.err = nil
-			cycle()
-			assert.Equal(t, 1, countRows(t, f.db, `SELECT COUNT(*) FROM tracks`))
-			assert.False(t, localWaits(t, f.db, "tracks.extract_batch"))
-		})
+		for name, tc := range deferrals {
+			t.Run(fmt.Sprintf("builtin=%v/%s", builtinOn, name), func(t *testing.T) {
+				f := newSlotFixture(t, nil)
+				f.d.builtinActive[trackMyThreadsID] = builtinOn
+				f.gen.err = tc.wait
+				cycle := func() { f.d.phaseTrackMyThreads(asBackground(), time.Now(), true) }
+				cycle()
+				cycle()
+				assert.Equal(t, 2, f.gen.callsWith("=== CHANNEL DIGESTS ==="))
+				assert.Equal(t, tc.row, localWaits(t, f.db, "tracks.extract_batch"))
+				f.gen.err = nil
+				cycle()
+				assert.Equal(t, 1, countRows(t, f.db, `SELECT COUNT(*) FROM tracks`))
+				assert.False(t, localWaits(t, f.db, "tracks.extract_batch"))
+			})
+		}
 	}
+}
+
+// With the real router: both cloud providers run out of quota, the cycles
+// before the reset make no call, and the first one after it does the work. The
+// phase's own ctx has no deadline, which the router needs to try a provider
+// again (it sets its own).
+func TestTracks_QuotaWaitEndsAtTheReset(t *testing.T) {
+	f := newSlotFixture(t, func(cfg *config.Config) {
+		cfg.AI.Provider = "claude"
+		cfg.AI.Fallback = config.AIFallbackConfig{Enabled: true, Provider: "codex"}
+	})
+	now := time.Now()
+	clock := func() time.Time { return now }
+	router := &providerrouting.Router{Health: providerhealth.New(t.TempDir(), clock), Now: clock,
+		Allowed: func(string) error { return nil }}
+	leaf := &quotaGenerator{inner: f.gen, out: true, reset: now.Add(time.Hour)}
+	gen := providerrouting.WrapGenerator(f.cfg, leaf, func(p string) digest.Generator { return leaf.as(p) },
+		providerrouting.GeneratorOptions{Router: router})
+	f.d.SetTracksPipeline(tracks.New(f.db, f.cfg, gen, f.d.logger))
+	f.d.builtinActive[trackMyThreadsID] = false
+	cycle := func() { f.d.phaseTrackMyThreads(asBackground(), time.Now(), true) }
+
+	cycle()
+	require.Equal(t, 2, leaf.calls, "each provider said once that its quota is gone")
+	cycle()
+	assert.Equal(t, 2, leaf.calls, "before the reset nothing is called")
+	assert.Zero(t, countRows(t, f.db, `SELECT COUNT(*) FROM track_retry_digests`))
+	assert.False(t, localWaits(t, f.db, "tracks.extract_batch"))
+
+	leaf.out, now = false, now.Add(time.Hour+time.Minute)
+	cycle()
+	assert.Equal(t, 3, leaf.calls)
+	assert.Equal(t, 1, countRows(t, f.db, `SELECT COUNT(*) FROM tracks`))
+}
+
+// quotaGenerator is a cloud provider: out of quota until out is unset.
+type quotaGenerator struct {
+	inner digest.Generator
+	out   bool
+	reset time.Time
+	calls int
+}
+
+type quotaLeaf struct {
+	*quotaGenerator
+	provider string
+}
+
+func (g *quotaGenerator) as(provider string) digest.Generator { return quotaLeaf{g, provider} }
+
+func (g *quotaGenerator) Generate(ctx context.Context, system, user, session string) (string, *digest.Usage, string, error) {
+	return g.inner.Generate(ctx, system, user, session)
+}
+
+func (l quotaLeaf) Generate(ctx context.Context, system, user, session string) (string, *digest.Usage, string, error) {
+	l.calls++
+	if l.out {
+		return "", nil, "", &providers.Failure{Provider: l.provider, Category: providers.Quota, ResetAt: l.reset}
+	}
+	return l.inner.Generate(ctx, system, user, session)
 }

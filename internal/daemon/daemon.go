@@ -1670,8 +1670,9 @@ func (d *Daemon) phaseChannelDigests(ctx context.Context) {
 	d.digestPipe.DeferredSchedule = true
 	d.trackedPipelineRun("digests", func() pipelineRunStats {
 		n, usage, err := d.digestPipe.RunChannelDigestsOnly(ctx)
-		// Here and not in the pipeline: localonly builds on package digest.
-		if d.db != nil {
+		// Here and not in the pipeline: localonly builds on package digest. A
+		// run with no digest and no error may have made no call at all.
+		if d.db != nil && (err != nil || n > 0) {
 			localonly.NoteCall(ctx, d.db, d.logger.Printf, "digest.channel", err)
 		}
 		switch {
