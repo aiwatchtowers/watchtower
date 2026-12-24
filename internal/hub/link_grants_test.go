@@ -208,13 +208,105 @@ func TestConfirmRefusesStartWithoutTyping(t *testing.T) {
 	})
 }
 
+// asksAgain has phone ask once more, under a new code of stream c through
+// slot, and returns the new question's sas.
+func asksAgain(t *testing.T, r *deskRig, c *ControlClient, phone *hubtest.Phone, slot string) ControlAnswer {
+	t.Helper()
+	if err := phone.UseLink(pairCode(t, c)); err != nil {
+		t.Fatal(err)
+	}
+	if err := phone.Hello(transport.PairZone(slot)); err != nil {
+		t.Fatal(err)
+	}
+	r.fake.SendEvent(transport.Event{Control: &transport.Control{Kind: transport.PairingOpened, Detail: slot}})
+	_ = c.SetReadDeadline(time.Now().Add(time.Minute))
+	defer func() { _ = c.SetReadDeadline(time.Time{}) }()
+	a, err := c.Next()
+	if err != nil || a.Event != link.EventSAS || !strings.EqualFold(a.DeviceID, phone.ID().String()) {
+		t.Fatalf("waiting for the new sas: %+v, %v", a, err)
+	}
+	return a
+}
+
+// A yes with grants names the request it was chosen for: without it the
+// stream's newest request would take a choice made for the one it replaced.
+func TestConfirmWithGrantsNeedsTheRequest(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		r, _, c := startPairDesk(t, transport.KindRelay)
+		first, phone := slotSAS(t, r, c)
+		now := asksAgain(t, r, c, phone, "slot2")
+		if now.Request == "" || now.Request == first.Request {
+			t.Fatalf("the request was not replaced: %q, then %q", first.Request, now.Request)
+		}
+		chosen := link.PhoneGrants{Typing: true, Permissions: true}
+		req := ControlRequest{Op: OpConfirm, Device: phone.ID().String(), Confirm: true, Grants: &chosen}
+		if a := confirmAnswer(t, c, req); a.Error != ErrClassBadRequest {
+			t.Errorf("a yes with grants and no request: %+v, want %s", a, ErrClassBadRequest)
+		}
+		if d, linked := sidecarDevice(t, r.dir, phone); linked {
+			t.Fatalf("it linked the phone: %+v", d)
+		}
+		// The request still waits for a yes that names it.
+		req.Request = now.Request
+		if a := confirmAnswer(t, c, req); !a.OK {
+			t.Fatalf("the yes that names the request: %+v", a)
+		}
+		d, linked := sidecarDevice(t, r.dir, phone)
+		if got := (link.PhoneGrants{Chat: d.ChatAllowed, Typing: d.TypingAllowed, StartSessions: d.StartSessionsGranted,
+			Permissions: d.PermissionsAllowed}); !linked || got != chosen {
+			t.Fatalf("linked %v with %+v, want %+v", linked, got, chosen)
+		}
+		// Without grants the stream's last request still stands in.
+		asksAgain(t, r, c, phone, "slot3")
+		if a := confirmAnswer(t, c, ControlRequest{Op: OpConfirm, Device: phone.ID().String(), Confirm: true}); !a.OK {
+			t.Fatalf("a yes without grants and request: %+v", a)
+		}
+	})
+}
+
+// Unlink takes the waiting request with it, whether the phone was linked
+// before or not: the owner's yes then finds no request and creates no phone.
+func TestUnlinkWhileARequestWaitsLeavesNothingToLink(t *testing.T) {
+	for _, linkedBefore := range []bool{false, true} {
+		t.Run(fmt.Sprintf("linked before %v", linkedBefore), func(t *testing.T) {
+			bubble(t, func(t *testing.T) {
+				r, _, c := startPairDesk(t, transport.KindRelay)
+				sas, phone := slotSAS(t, r, c)
+				yes := ControlRequest{Op: OpConfirm, Device: phone.ID().String(), Confirm: true, Code: sas.Code, Request: sas.Request,
+					Grants: &link.PhoneGrants{Chat: true, Typing: true}}
+				if linkedBefore {
+					if a := confirmAnswer(t, c, yes); !a.OK {
+						t.Fatalf("the first link: %+v", a)
+					}
+					sas = asksAgain(t, r, c, phone, "slot2")
+					yes.Code, yes.Request = sas.Code, sas.Request
+				}
+				if sas.LinkedBefore == nil || *sas.LinkedBefore != linkedBefore {
+					t.Fatalf("the sas says linked before %v, want %v", sas.LinkedBefore, linkedBefore)
+				}
+				other := r.dial()
+				t.Cleanup(func() { _ = other.Close() })
+				if a, err := other.Do(ControlRequest{Op: OpUnlink, Device: yes.Device}); err != nil || !a.OK {
+					t.Fatalf("unlink: %+v, %v", a, err)
+				}
+				if a := confirmAnswer(t, c, yes); a.Error != ErrClassNoRequest {
+					t.Errorf("a yes after the unlink: %+v, want %s", a, ErrClassNoRequest)
+				}
+				if d, linked := sidecarDevice(t, r.dir, phone); linked {
+					t.Errorf("the unlinked phone has a row: %+v", d)
+				}
+			})
+		})
+	}
+}
+
 func TestAFailedLinkAnswersFailed(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		r, _, c := startPairDesk(t, transport.KindRelay)
 		sas, phone := slotSAS(t, r, c)
 		sidecarExec(t, r.dir, `CREATE TRIGGER fail_grants BEFORE UPDATE OF chat_allowed ON devices BEGIN SELECT RAISE(ABORT, 'test'); END`)
 		a := confirmAnswer(t, c, ControlRequest{Op: OpConfirm, Device: phone.ID().String(), Confirm: true, Code: sas.Code,
-			Grants: &link.PhoneGrants{Chat: true}})
+			Request: sas.Request, Grants: &link.PhoneGrants{Chat: true}})
 		if a.Error != ErrClassFailed {
 			t.Fatalf("a link whose grants fail to save: %+v, want %s", a, ErrClassFailed)
 		}
@@ -288,7 +380,7 @@ func (d *linkDesk) answer(yes bool, g *link.PhoneGrants) {
 		d.t.Fatalf("HandleHello = %+v, %v", p, err)
 	}
 	pl := &pairListener{codes: map[string]pairShown{strings.ToUpper(p.DeviceID): {code: p.Code, request: p.Request, nonce: lp.Nonce}}}
-	if a := d.h.confirm(ControlRequest{Op: OpConfirm, Device: p.DeviceID, Confirm: yes, Grants: g}, pl); !a.OK {
+	if a := d.h.confirm(ControlRequest{Op: OpConfirm, Device: p.DeviceID, Confirm: yes, Request: p.Request, Grants: g}, pl); !a.OK {
 		d.t.Fatalf("confirm = %+v", a)
 	}
 }

@@ -31,6 +31,10 @@ Nothing in the hub requires that order. The grants are columns of the linked pho
 - A9. Link with the owner's choice clears the phone's stored permission request. Without that, the first record of a reset phone would take back the grant just given.
 - A10. The result box adds a line, not in the approved mockup, that typing and permission prompts also need their own switch on the iPhone. It names only what was allowed.
 
+### Added after the final review (not an owner decision)
+
+- A11. A yes that carries `grants` must name its `request`; without one the hub answers `bad_request` and changes nothing. The hub's fallback, the stream's newest request, could save a choice made for one request on the request that replaced it. A no, and a yes without `grants`, keep the fallback. — final review, session ledger
+
 ## What changes
 
 ### 1. The `sas` line carries the starting values
@@ -55,6 +59,7 @@ The stdin line of `hub pair --json --stream` and `ControlRequest` for `confirm` 
 
 - **Absent:** today's behaviour (terminal pairing, `aoh link`, scripts).
 - **Present in a yes:** all four keys are required. A line with a missing key is not understood and is a no, as any malformed line is today (`readPairConfirm`).
+- **Present in a yes, the hub's side:** `request` is required too. Without it the hub answers `bad_request`, nothing is linked or written, and the request still waits (A11). The CLI fills it from the `sas` line it printed; after a replacement it sends nothing for an answer without one.
 - **Present in a no:** ignored.
 - **A yes with `grants` to a hub whose `sas` had none:** the CLI ends with `errPairHubTooOld` and sends nothing.
 - **`start_sessions` without `typing`:** the hub answers `bad_request` and changes nothing. The sheet cannot send it.
@@ -94,7 +99,7 @@ All writes are `BEGIN IMMEDIATE` transactions; the later commit wins.
 | `hub.AllowOffline` (`hub allow` with no hub running) | Cannot overlap: pairing needs a running hub. |
 | Device record (`Center.rewrite`: the phone withdraws its typing or permission request) | Before Link: Link wins, the owner's explicit choice. After Link: it can only revoke, as today. It never grants. A permission request stored by the old link is cleared by Link, so the first record cannot revoke on it. |
 | Another request of the same phone | The answer is bound to the request id; the older answer is `code_changed` and writes nothing. |
-| `Unlink` | After Link: the row and its grants go. Before Link: if the request still waits, Link creates the phone with the values shown; if not, `no_request`. |
+| `Unlink` | After Link: the row and its grants go. Before Link: the waiting request goes too, for a new phone and for a linked one waiting again, so Link is always `no_request` and creates no phone (H `TestUnlinkWhileARequestWaitsLeavesNothingToLink`). |
 | Terminal pairing (no grants) | Writes no grant: defaults or stored values, `decided_at` kept. |
 
 ## Failure modes and tests
@@ -110,6 +115,7 @@ Go tests are in `internal/hub/link` (L), `internal/hub` (H) and `cmd` (C). Swift
 | The hub fails to save (disk, database) | The hub answers `failed`, the stream ends, and the sheet shows its failed step: "the hub refused the request (failed)", **Try Again** (a new code) and **Done**; no result box, nothing reads as allowed | H `TestAFailedLinkAnswersFailed`, M `testAFailedLinkShowsTheErrorAndNoGrants` | T1, T3 |
 | Refuse, replaced request, expired code, or repeated confirm, each with grants | No grant changes | L `TestAnAnswerThatDoesNotLinkGrantsNothing` (table) | T1 |
 | `start_sessions` without `typing` | `bad_request`, nothing changes, the request waits | H `TestConfirmRefusesStartWithoutTyping` | T1 |
+| A yes with `grants` and no `request`, also after the request was replaced | `bad_request`, nothing changes, the request waits; the yes that names it links with the chosen values | H `TestConfirmWithGrantsNeedsTheRequest` | final review |
 | Typing asked for and left off | No typing ask; without grants the ask is still raised | L `TestNoTypingAskAfterTheOwnersChoice` | T1 |
 | `Allow` before and after Link | The later commit's value stands | L `TestLinkAndAllowLastWriteWins` | T1 |
 | Phone withdraws typing after Link | Revoked, as today | L `TestAPhoneCanStillWithdrawChosenTyping` | T1 |

@@ -600,6 +600,10 @@ decisions asks #843, #851, #956; the plan's Global Constraints are the contract)
     grants stay, as for terminal pairing and `aoh link`. A yes needs all four keys. A no's grants are ignored, whatever
     they hold. A yes with a missing key is refused by the hub as `bad_request` (`ControlRequest.UnmarshalJSON`); on the
     CLI's stdin such a line is never a yes (`readPairConfirm` reads it as any malformed line, a no).
+    A yes with `grants` must also name the `request` they were chosen for: without it the hub answers `bad_request`
+    (`hubRuntime.confirm`), because its fallback to the stream's newest request could save the choice for a request that
+    replaced the one shown. The CLI fills `request` from its last `sas` line, or sends nothing after a replacement
+    (`pairConfirmRequest`). A no, and a yes without `grants`, may still leave it out.
     `start_sessions` without `typing` is `bad_request` too (`link.ErrStartNeedsTyping`). A refusal as `bad_request`
     changes nothing; a socket client whose stream stays open may answer again. `hub pair --stream` does not: `pairStream` ends
     with "the hub refused the request as malformed", and the closing stream retires a CloudKit code it issued
@@ -609,6 +613,9 @@ decisions asks #843, #851, #956; the plan's Global Constraints are the contract)
     (`saveGrantsTx`): a failed write links nothing, and a refusal, `code_changed`, an expired or used code and a
     repeated confirm write none. It also clears `permissions_requested`, which belongs to the old link, so a reset
     phone's first record is not read as a withdrawal. A later `Allow`, or the phone's own withdrawal, wins.
+    Link writes what the switches show even if, after the code appeared, the phone withdrew a request or `hub allow`
+    changed a grant: neither is compared with the starting values on the `sas` line. An unlink in that time removes the
+    waiting request too, so the yes is `no_request` and creates no phone.
   - **After the commit:** typing that went from on to off reaches the revoke seam; no typing ask is raised; the runtime
     republishes `grantKinds` past the retry backoff.
   - **Old hub:** a yes with `grants` to a `sas` line without them ends the CLI with `errPairHubTooOld` and sends

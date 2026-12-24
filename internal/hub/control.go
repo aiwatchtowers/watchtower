@@ -166,7 +166,8 @@ type ControlRequest struct {
 	// owner answered. Code, MovesToRelay and Request, when given, must be
 	// this stream's last sas for the phone, else the answer (a yes or a
 	// no) is refused code_changed; the hub binds every answer to that sas's
-	// request id in the link's own transaction (hubRuntime.confirm).
+	// request id in the link's own transaction (hubRuntime.confirm). A yes
+	// with Grants must have it, else bad_request.
 	Request string `json:"request,omitempty"`
 	// Grants (confirm, optional) is what the owner lets the phone do, saved
 	// with the link (link.Center.ConfirmRequest). A yes needs all four keys;
@@ -1126,7 +1127,8 @@ func (h *hubRuntime) handle(r ControlRequest, pl *pairListener) ControlAnswer {
 // confirm is the owner's answer r on pairing stream pl, bound to the
 // stream's own last sas for the phone (pl.code): a code, request or
 // moves_to_relay the caller names that is not that sas's is another
-// request (code_changed), and the link center checks the stream's request
+// request (code_changed), a yes with grants names its request (else
+// bad_request), and the link center checks the stream's request
 // id, never only the caller's, in the transaction that links or refuses.
 // A request that moved to another stream's code (the phone paired again
 // through it) is no longer this stream's: no_request, which ends the
@@ -1135,6 +1137,11 @@ func (h *hubRuntime) handle(r ControlRequest, pl *pairListener) ControlAnswer {
 func (h *hubRuntime) confirm(r ControlRequest, pl *pairListener) ControlAnswer {
 	if pl == nil || r.Device == "" {
 		return ControlAnswer{Error: ErrClassNoCode}
+	}
+	if r.Confirm && r.Grants != nil && r.Request == "" {
+		// The stream's newest request may not be the one the grants were
+		// chosen for (#3547).
+		return ControlAnswer{Error: ErrClassBadRequest}
 	}
 	shown, ok := pl.code(r.Device)
 	if !ok {
