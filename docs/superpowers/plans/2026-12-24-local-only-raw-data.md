@@ -182,7 +182,7 @@ Decisions:
 
 **Depends on:** 6
 
-**Files:** Modify `internal/tracks/pipeline.go`, `internal/guide/{pipeline,scheduled_window}.go`, `internal/memory/{pipeline,extract_budget,gmail_extract}.go`, `internal/media/errclass.go`, `internal/customtracks/pipeline.go`, `internal/catchup/pipeline.go`, `internal/automations/attempt_meter.go`, `internal/daemon/{daemon,morning_brief,builtin_slots}.go`, `internal/reactioncmd/pipeline.go`.
+**Files:** Modify `internal/tracks/pipeline.go`, `internal/guide/pipeline.go`, `internal/memory/{pipeline,extract_budget,gmail_extract}.go`, `internal/media/errclass.go`, `internal/customtracks/pipeline.go`, `internal/catchup/pipeline.go`, `internal/automations/attempt_meter.go`, `internal/daemon/{daemon,morning_brief,builtin_slots}.go`, `internal/reactioncmd/pipeline.go`.
 
 On `digest.ProviderDeferred(err)`:
 
@@ -190,7 +190,7 @@ On `digest.ProviderDeferred(err)`:
 |---|---|
 | Tracks | stop the run, charge no digest, keep the watermark |
 | Memory, Slack and mail | stop, count nothing |
-| People | with Slack ticked one run uses both models: `people.batch` in the cloud, `people.reduce` locally. `guide.Preflight` checks both tags and waits only when both must; inside the run each card waits by itself, as `deferredCardError` does today |
+| People | see "People cards" below |
 | Media | defer the item, spend no attempt, also when the cause is a deadline |
 | Ideas | do not stamp `lastIdeas`, slot run included |
 | Custom tracks | no `RecordFailure`, stop |
@@ -198,6 +198,14 @@ On `digest.ProviderDeferred(err)`:
 | Reactions | the released row uses no slot of the run's budget |
 | Automations | `modelCallError` keeps the error detectable; the step fails with the reason text |
 | Catch-Up, meeting prep | owner action: fails at once with the reason text |
+
+**People cards.** `people.batch` makes the cards in the cloud. `people.reduce`, the local one, is only its fallback for a person the batch failed on or left out. Today any deferred card stops the whole run (`deferredCardError`); that stays for a deferred `people.batch`. A local `Waiting` from `people.reduce` is handled apart:
+- Only that person is skipped: no card, no "insufficient data" card, a log line with the count. The run goes on with the others.
+- A run that made at least one card ends as done and is stamped, so nothing repeats that day. The person is tried again by the next daily run, as after a failed fallback today.
+- A run that made no card returns the batch's own error (failed, or left the person out) as an ordinary failure, not as deferred. It spends one of the 3 daily attempts, so the cloud batch cannot repeat every cycle.
+- `guide.Preflight` keeps checking `people.batch` only. No `ai_local_state` row is written, because nothing is queued.
+
+Tests: `TestPeople_LocalWaitSkipsOnlyThatPerson` (three people, the batch leaves out one, local model down → two cards, run stamped, no second batch call in the next cycle); `TestPeople_NoCardAndLocalWaitSpendsAnAttempt` (batch fails, local model down → at most 3 batch calls a day); `TestPeople_DeferredBatchStillStopsTheRun`.
 
 Actions the owner presses never queue. Each returns the reason as its command's error, and the app shows it where that action shows errors today:
 
@@ -217,7 +225,7 @@ These rows are known today, but the full list comes from the code: `ModelCommand
 
 The implementer checks in the Desktop code that each place really shows the text, and fixes one that does not (as F6).
 
-Background waits call `MarkLocalWaiting(tag, "")`; the first success of that tag clears it.
+Background waits, people cards aside, call `MarkLocalWaiting(tag, "")`; the first success of that tag clears it.
 
 - [ ] `TestLocalOnly_EveryModelCommandHasAnAnswer`, over the whole Go list.
 - [ ] One CLI test per command answered "local": local model unavailable → non-zero exit, the exact reason text, zero cloud calls, no `ai_local_state` row, stored data untouched.
