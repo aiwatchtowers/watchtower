@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -21,6 +22,7 @@ import (
 	"watchtower/internal/meeting"
 	"watchtower/internal/policy/policytest"
 	"watchtower/internal/prompts"
+	"watchtower/internal/sessions"
 )
 
 // saveRecording runs `transcript save --stdin` with segments and returns its
@@ -240,6 +242,40 @@ func TestPolicyCheckedGenerator_AsksTheSendCheck(t *testing.T) {
 	_, _, _, err := policyCheckedGenerator{inner: inner, provider: "claude"}.Generate(ctx, "", "", "")
 	require.ErrorIs(t, err, closed)
 	assert.Zero(t, inner.calls)
+}
+
+// With the fallback between providers on, the daemon's cap is the route's own
+// deadline. A recap that always runs into it is paid for three times.
+func TestDaemonRoute_TheThirdTimeoutOfARecapIsTheLast(t *testing.T) {
+	w := newWaitCLI(t)
+	id := int64(saveRecording(t, longMeeting, "--auto")["transcript_id"].(float64))
+	require.True(t, aiLocalSet(t, "--enabled=false", "--confirm-waiting", "2").Saved)
+	cfg, err := config.Load(flagConfig)
+	require.NoError(t, err)
+	cfg.AI.Fallback = config.AIFallbackConfig{Enabled: true, Provider: "codex"}
+	// exec: the cap kills the process it started, with no child left behind.
+	require.NoError(t, os.WriteFile(cfg.ClaudePath, []byte("#!/bin/sh\necho called >> '"+w.cloudMark+"'\nexec sleep 30\n"), 0o700))
+	pool := sessions.NewSessionPool(1)
+	t.Cleanup(pool.Close)
+	pipe := meeting.New(w.d, cfg, routedGenerator(cfg, notRouted{t}, pool, 2*time.Second), nil)
+	ctx := aiconsent.WithAdmitted(context.Background(), "phase:test")
+	for try := 1; try <= 3; try++ {
+		assert.Len(t, waitingItems(t, w.d, prompts.MeetingRecap), 1, "before try %d", try)
+		require.ErrorIs(t, pipe.RetryWaiting(ctx, prompts.MeetingRecap, id), context.DeadlineExceeded)
+	}
+	assert.Equal(t, 3, w.cloudCalls(t))
+	assert.Empty(t, waitingItems(t, w.d, prompts.MeetingRecap))
+	var why int
+	require.NoError(t, w.d.QueryRow(`SELECT attempts FROM ai_local_state WHERE kind = 'skipped' AND tag = ?`, prompts.MeetingRecap).Scan(&why))
+	assert.Equal(t, db.TranscriptNoAnswer, why)
+}
+
+// notRouted is the generator a routed call must not use.
+type notRouted struct{ t *testing.T }
+
+func (g notRouted) Generate(context.Context, string, string, string) (string, *digest.Usage, string, error) {
+	g.t.Error("the call was not routed")
+	return "", nil, "", errors.New("not routed")
 }
 
 // The settings ask before a recap that really waits goes to the cloud, and

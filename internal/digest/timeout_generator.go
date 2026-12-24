@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os/exec"
 	"regexp"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -76,9 +77,11 @@ func (g *timeoutGenerator) Generate(ctx context.Context, systemPrompt, userMessa
 	ctx, cancel := context.WithTimeout(parent, g.timeout)
 	defer cancel()
 
+	ctx, markCap := WithCapMark(ctx)
+
 	result, usage, newSessionID, err := g.inner.Generate(ctx, systemPrompt, userMessage, sessionID)
 	if g.timedOut(parent, ctx, err) {
-		return "", nil, "", g.deadlineError(err)
+		return "", nil, "", markCap(g.deadlineError(err))
 	}
 	if err != nil && aiTransportFailure(err) {
 		return result, usage, newSessionID, WithCause(err, ErrAICall)
@@ -116,15 +119,37 @@ func (g *timeoutGenerator) timedOut(parent, ctx context.Context, err error) bool
 }
 
 func (g *timeoutGenerator) deadlineError(err error) error {
-	return providers.WithFailure("", providers.Timeout, WithCause(fmt.Errorf("ai call exceeded %s (%v): %w", g.timeout, err, context.DeadlineExceeded), errors.Join(err, ErrAICall, errCallCap)))
+	return providers.WithFailure("", providers.Timeout, WithCause(fmt.Errorf("ai call exceeded %s (%v): %w", g.timeout, err, context.DeadlineExceeded), errors.Join(err, ErrAICall)))
 }
 
 var errCallCap = errors.New("the call ran into its cap")
 
-// HitCallCap reports whether err is a call that WithCallTimeout ended. The
-// category providers.Timeout does not say so: a provider reports timeouts of
-// its own with it.
+// HitCallCap reports whether err is a text call that was given to a model and
+// ended by our own cap (WithCallTimeout, or the deadline of a routed call).
+// The category providers.Timeout does not say so: a provider reports timeouts
+// of its own with it.
 func HitCallCap(err error) bool { return errors.Is(err, errCallCap) }
+
+// WithCapMark is for whoever sets such a cap. The call runs under the returned
+// context; markCap marks the error of one the cap ended for HitCallCap, and
+// leaves it as it is when the prompt was not sent (CheckSend): the cap covers
+// the wait for a free worker too.
+func WithCapMark(ctx context.Context) (capped context.Context, markCap func(error) error) {
+	var sent atomic.Bool
+	capped = WithSendCheck(ctx, func() error {
+		err := CheckSend(ctx)
+		if err == nil {
+			sent.Store(true)
+		}
+		return err
+	})
+	return capped, func(err error) error {
+		if !sent.Load() {
+			return err
+		}
+		return WithCause(err, errCallCap)
+	}
+}
 
 // ErrAICall marks a failure of an AI call that says nothing about the
 // request: the call timed out, its process could not start or was killed,

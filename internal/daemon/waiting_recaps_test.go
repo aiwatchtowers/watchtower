@@ -163,6 +163,9 @@ func (g *slowOnce) Generate(ctx context.Context, system, user, session string) (
 	}
 	g.slow++
 	if !g.local {
+		if err := digest.CheckSend(ctx); err != nil { // as cmd's generators
+			return "", nil, "", err
+		}
 		<-ctx.Done()
 		return "", nil, "", ctx.Err()
 	}

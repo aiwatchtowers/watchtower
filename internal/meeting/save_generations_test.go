@@ -43,6 +43,9 @@ type savedGen struct {
 func (g *savedGen) StaysLocal(context.Context) bool { return g.local }
 
 func (g *savedGen) Generate(ctx context.Context, _, user, _ string) (string, *digest.Usage, string, error) {
+	if err := digest.CheckSend(ctx); err != nil { // as the real ones
+		return "", nil, "", err
+	}
 	g.calls.Add(1)
 	g.user = user
 	if g.on != nil {
@@ -223,6 +226,18 @@ func TestRetryWaiting_ALocalFailureIsFinalAtOnce(t *testing.T) {
 	}
 }
 
+// A try noted while the clock was ahead must not hold the recording back until
+// the clock is there.
+func TestWaitingResults_ATryInTheFutureDoesNotRest(t *testing.T) {
+	r := newSavedRig(t)
+	for ahead, want := range map[time.Duration]int{-time.Hour: 1, 48 * time.Hour: 2} {
+		require.NoError(t, r.db.TranscriptTried(prompts.MeetingRecap, r.id, time.Now().Add(ahead)))
+		rows, err := r.pipe.WaitingResults(daemonCtx)
+		require.NoError(t, err)
+		assert.Len(t, rows, want, "tried at %s from now", ahead)
+	}
+}
+
 // Trouble that is not the recording's keeps the row and ends the pass.
 func TestRetryWaiting_AnUnusableProviderKeepsTheRow(t *testing.T) {
 	for name, failure := range map[string]error{
@@ -231,9 +246,9 @@ func TestRetryWaiting_AnUnusableProviderKeepsTheRow(t *testing.T) {
 		"policy":      providers.WithFailure("claude", providers.Policy, errors.New("no")),
 		// A connection that timed out matches context.DeadlineExceeded too.
 		"no connection in time": digest.WithCause(fmt.Errorf("dial: %w", context.DeadlineExceeded), digest.ErrAICall),
-		// Only the cap on daemon calls counts, not a timeout the provider reports.
 		// Nobody was asked: the prompt may not leave and has no local form.
-		"refused as cloud only":  &localonly.CloudOnly{Sources: []string{"meetings"}},
+		"refused as cloud only": &localonly.CloudOnly{Sources: []string{"meetings"}},
+		// Only the cap on daemon calls counts, not a timeout the provider reports.
 		"provider's own timeout": digest.WithCause(providers.WithFailure("claude", providers.Timeout, errors.New("timeout_error")), digest.ErrAICall),
 	} {
 		t.Run(name, func(t *testing.T) {

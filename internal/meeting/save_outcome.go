@@ -143,9 +143,11 @@ func (p *Pipeline) WaitingResults(ctx context.Context) ([]db.WaitingTranscript, 
 	if err != nil {
 		return nil, err
 	}
-	rested := time.Now().Add(-localRest)
+	now := time.Now()
 	return slices.DeleteFunc(rows, func(w db.WaitingTranscript) bool {
-		return w.LocalTry.After(rested) && p.staysLocal(ctx, w.Tag)
+		// A try in the future was noted before the clock was moved back.
+		rests := w.LocalTry.After(now.Add(-localRest)) && !w.LocalTry.After(now)
+		return rests && p.staysLocal(ctx, w.Tag)
 	}), nil
 }
 
