@@ -1645,6 +1645,8 @@
           "builtin_always": "on",
           "chat": "on",
           "chat_actions": "retry_dismiss",
+          "inbox": "on",
+          "press_ids": "on",
           "recordings": "on"
         },
         "enabled_at": 1730000000,
@@ -1663,6 +1665,8 @@
           "builtin_always": "on",
           "chat": "on",
           "chat_actions": "retry_dismiss",
+          "inbox": "on",
+          "press_ids": "on",
           "recordings": "on"
         },
         "enabled_at": 1730000000,
@@ -1680,7 +1684,9 @@
         "chat": "on",
         "chat_reason": null,
         "chat_actions": "retry_dismiss",
-        "builtin_always": "on"
+        "builtin_always": "on",
+        "inbox": "on",
+        "press_ids": "on"
       }
     },
     {

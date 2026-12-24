@@ -163,6 +163,7 @@ func (h *heartbeatSource) Items(ctx context.Context) ([]Item, error) {
 	if h.f.Inbox != nil {
 		if h.f.Inbox() {
 			caps.Inbox, caps.BuiltinAlways = wire.InboxOn, wire.BuiltinAlwaysOn
+			caps.PressIDs = wire.PressIDsOn
 		} else {
 			caps.Inbox, caps.InboxReason = wire.InboxPolicyOff, wire.InboxOffPolicy
 		}

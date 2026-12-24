@@ -4851,6 +4851,24 @@ CREATE TABLE IF NOT EXISTS owner_actions (
     PRIMARY KEY (sender, n)
 );
 
+-- owner_presses: each host's record of the phone Inbox presses its tower took (aoh_migrations/00010, #3277), keyed by the phone's press id so a rerouted press is answered from the record, not applied twice; journalled host-scoped: host '' and origin_id NULL = this host's row, a peer's row carries its host id and its id there. state begun|done|void, result_json = the stored answer once done, request_id = the delivery that wrote it, at = last write (UTC).
+CREATE TABLE IF NOT EXISTS owner_presses (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    host        TEXT NOT NULL DEFAULT '',
+    origin_id   INTEGER,
+    press_id    TEXT NOT NULL,
+    command     TEXT NOT NULL,
+    target      TEXT NOT NULL,
+    verb        TEXT NOT NULL,
+    state       TEXT NOT NULL CHECK (state IN ('begun','done','void')),
+    result_json TEXT NOT NULL DEFAULT '',
+    request_id  TEXT NOT NULL,
+    at          TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_owner_presses_press ON owner_presses(host, press_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_owner_presses_origin ON owner_presses(host, origin_id);
+CREATE INDEX IF NOT EXISTS idx_owner_presses_at ON owner_presses(at);
+
 -- handback_action_outbox: this host's owner actions (n = act/<self>/<n>, never reused); local is what only this host keeps (a chat idea's conversation and message); saved/saved_at = the act record is in the peer zone, put again a week after (before the relay's retention drops an unanswered one); done/done_at/result_id/refusal = the holder's answer, copied once its owner_actions row is here. Never journalled.
 CREATE TABLE IF NOT EXISTS handback_action_outbox (
     n          INTEGER PRIMARY KEY AUTOINCREMENT,

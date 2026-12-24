@@ -25,10 +25,12 @@ import (
 type fakeRunner struct {
 	held    atomic.Bool
 	refuse  map[string]bool // PhaseStart refuses these names while held
+	noCalls bool            // CallStart refuses even while held
 	mu      sync.Mutex
 	events  []string // "start:<name>", "end", "cycle"
 	open    bool
 	resumes atomic.Int32
+	calls   atomic.Int32 // tower calls open (CallStart)
 }
 
 func (f *fakeRunner) HeldNow() (uint64, bool) { return 1, f.held.Load() }
@@ -58,6 +60,16 @@ func (f *fakeRunner) CycleEnd() {
 }
 
 func (f *fakeRunner) Resume() { f.resumes.Add(1) }
+
+func (f *fakeRunner) CallStart() bool {
+	if !f.held.Load() || f.noCalls {
+		return false
+	}
+	f.calls.Add(1)
+	return true
+}
+
+func (f *fakeRunner) CallEnd() { f.calls.Add(-1) }
 
 func (f *fakeRunner) log() []string {
 	f.mu.Lock()
@@ -291,4 +303,43 @@ func TestAOHCycleEndLandsBeforeTheCycleIsDone(t *testing.T) {
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
 	assert.False(t, fr.open)
+}
+
+// TestAOHTowerCallWindow: the tower's settle window is nil without a hub
+// dir and a no-op while unlinked; linked, it opens a call on the runner
+// while it holds and returns its close, and refuses (nil) while the lease
+// does not hold or the runner refuses the call after the lease check; a
+// lease without a call window lets the call go on.
+func TestAOHTowerCallWindow(t *testing.T) {
+	now := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+	fl := &fakeLease{}
+	d := gateOnly(t, fl, &now)
+	assert.Nil(t, d.TowerCall(), "never linked: no window")
+	d.UseWorkspaceLink(t.TempDir()) // no aoh.json yet
+	unlinked := d.TowerCall()()
+	require.NotNil(t, unlinked, "unlinked: a no-op close, the call goes on")
+	unlinked()
+	d.UseWorkspaceLink(writeLinkFile(t, "", true))
+	assert.Nil(t, d.TowerCall()(), "linked, lease not held: refused")
+	fl.held.Store(true)
+	held := d.TowerCall()()
+	require.NotNil(t, held, "held lease without a call window: the call goes on")
+	held()
+	fr := &fakeRunner{noCalls: true}
+	fr.held.Store(true)
+	d.SetWriterLease(fr)
+	assert.Nil(t, d.TowerCall()(), "held, the runner refuses the call: refused")
+	assert.Zero(t, fr.calls.Load())
+	fr.noCalls = false
+	fr.held.Store(false)
+	call := d.TowerCall()
+	require.NotNil(t, call)
+	assert.Nil(t, call(), "not held: nothing opened")
+	assert.Zero(t, fr.calls.Load())
+	fr.held.Store(true)
+	end := call()
+	require.NotNil(t, end, "held: a call is open")
+	assert.Equal(t, int32(1), fr.calls.Load())
+	end()
+	assert.Zero(t, fr.calls.Load(), "closed")
 }

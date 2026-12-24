@@ -516,6 +516,15 @@ CREATE INDEX idx_owner_asks_project ON owner_asks(project_id, status, created_at
 index	idx_owner_asks_session
 CREATE INDEX idx_owner_asks_session ON owner_asks(session_id)
 
+index	idx_owner_presses_at
+CREATE INDEX idx_owner_presses_at ON owner_presses(at)
+
+index	idx_owner_presses_origin
+CREATE UNIQUE INDEX idx_owner_presses_origin ON owner_presses(host, origin_id)
+
+index	idx_owner_presses_press
+CREATE UNIQUE INDEX idx_owner_presses_press ON owner_presses(host, press_id)
+
 index	idx_people_cards_period
 CREATE INDEX idx_people_cards_period ON people_cards(period_from, period_to)
 
@@ -3188,6 +3197,21 @@ CREATE TABLE owner_presence (
 id INTEGER PRIMARY KEY CHECK (id = 1),
 session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
 seen_at TEXT NOT NULL DEFAULT ''
+)
+
+table	owner_presses
+CREATE TABLE owner_presses (
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+host TEXT NOT NULL DEFAULT '',
+origin_id INTEGER,
+press_id TEXT NOT NULL,
+command TEXT NOT NULL,
+target TEXT NOT NULL,
+verb TEXT NOT NULL,
+state TEXT NOT NULL CHECK (state IN ('begun','done','void')),
+result_json TEXT NOT NULL DEFAULT '',
+request_id TEXT NOT NULL,
+at TEXT NOT NULL
 )
 
 table	pending_transcripts
@@ -7428,6 +7452,19 @@ GROUP BY up.ancestor
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1
 1	session_id	INTEGER	notnull=0	dflt=NULL	pk=0
 2	seen_at	TEXT	notnull=1	dflt=''	pk=0
+
+## owner_presses
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	host	TEXT	notnull=1	dflt=''	pk=0
+2	origin_id	INTEGER	notnull=0	dflt=NULL	pk=0
+3	press_id	TEXT	notnull=1	dflt=NULL	pk=0
+4	command	TEXT	notnull=1	dflt=NULL	pk=0
+5	target	TEXT	notnull=1	dflt=NULL	pk=0
+6	verb	TEXT	notnull=1	dflt=NULL	pk=0
+7	state	TEXT	notnull=1	dflt=NULL	pk=0
+8	result_json	TEXT	notnull=1	dflt=''	pk=0
+9	request_id	TEXT	notnull=1	dflt=NULL	pk=0
+10	at	TEXT	notnull=1	dflt=NULL	pk=0
 
 ## pending_transcripts
 0	recording	TEXT	notnull=0	dflt=NULL	pk=1
