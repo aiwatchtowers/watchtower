@@ -167,14 +167,18 @@ type ControlRequest struct {
 	// this stream's last sas for the phone, else the answer (a yes or a
 	// no) is refused code_changed; the hub binds every answer to that sas's
 	// request id in the link's own transaction (hubRuntime.confirm).
-	Request      string          `json:"request,omitempty"`
-	Upload       string          `json:"upload,omitempty"`
-	TranscriptID *int64          `json:"transcript_id,omitempty"`
-	ErrorClass   string          `json:"error_class,omitempty"`
-	Hidden       []int64         `json:"hidden,omitempty"`
-	DisplayOver  []ShownOverWire `json:"display_over,omitempty"`
-	Phase        string          `json:"phase,omitempty"`
-	Percent      *int            `json:"percent,omitempty"`
+	Request string `json:"request,omitempty"`
+	// Grants (confirm, optional) is what the owner lets the phone do, saved
+	// with the link (link.Center.ConfirmRequest). All four keys are
+	// required; without the object the hub keeps a stored phone's grants.
+	Grants       *link.PhoneGrants `json:"grants,omitempty"`
+	Upload       string            `json:"upload,omitempty"`
+	TranscriptID *int64            `json:"transcript_id,omitempty"`
+	ErrorClass   string            `json:"error_class,omitempty"`
+	Hidden       []int64           `json:"hidden,omitempty"`
+	DisplayOver  []ShownOverWire   `json:"display_over,omitempty"`
+	Phase        string            `json:"phase,omitempty"`
+	Percent      *int              `json:"percent,omitempty"`
 	// ChatLease is a desktop_heartbeat's old chat_lease flag: accepted and
 	// ignored for one release (unified chat §6.4: no desktop_too_old any
 	// more), then gone with the app's field.
@@ -216,6 +220,11 @@ type ControlAnswer struct {
 	// TypingRequested (a sas event): the phone's hello asks to type into
 	// sessions.
 	TypingRequested bool `json:"typing_requested,omitempty"`
+	// Grants and LinkedBefore (every sas event, no other line) are what the
+	// phone may do unless the owner changes it before Link, and whether the
+	// hub has a row for the phone.
+	Grants       *link.PhoneGrants `json:"grants,omitempty"`
+	LinkedBefore *bool             `json:"linked_before,omitempty"`
 	// At is when a desktop heartbeat was written; UploadID, Status and
 	// TranscriptID a recording job after a claim or finish; AudioPath the
 	// claimed job's audio file (claim only: Desktop never derives it).
@@ -453,6 +462,9 @@ const pairQueue = 64
 func (s *supervisor) broadcast(ev link.PairEvent) {
 	a := ControlAnswer{Event: ev.Kind, OK: true, URL: ev.URL, DeviceID: ev.DeviceID, Name: ev.Name, Code: ev.Code, Reason: ev.Reason,
 		MovesToRelay: ev.MovesToRelay, Request: ev.Request, TypingRequested: ev.TypingRequested}
+	if ev.Kind == link.EventSAS {
+		a.Grants, a.LinkedBefore = &ev.Grants, &ev.LinkedBefore
+	}
 	if !ev.ExpiresAt.IsZero() {
 		at := ev.ExpiresAt
 		a.ExpiresAt = &at
@@ -1084,7 +1096,7 @@ func (h *hubRuntime) confirm(r ControlRequest, pl *pairListener) ControlAnswer {
 		r.MovesToRelay != nil && *r.MovesToRelay != shown.movesToRelay {
 		return ControlAnswer{Error: ErrClassCodeChanged}
 	}
-	linked, err := h.center.ConfirmRequest(r.Device, shown.code, shown.request, r.Confirm)
+	linked, err := h.center.ConfirmRequest(r.Device, shown.code, shown.request, r.Confirm, r.Grants)
 	if err != nil {
 		if errors.Is(err, link.ErrCodeChanged) && !h.waitsOnStream(pl, r.Device) {
 			return ControlAnswer{Error: ErrClassNoRequest}
@@ -1092,6 +1104,11 @@ func (h *hubRuntime) confirm(r ControlRequest, pl *pairListener) ControlAnswer {
 		return ControlAnswer{Error: LinkErrClass(err)}
 	}
 	h.afterConfirm(r.Device, linked)
+	if linked && r.Grants != nil {
+		// The choice may have turned a re-linked phone's chat off: as after
+		// Allow, a revoked grant's records go at once.
+		h.publishPastRetry(grantKinds...)
+	}
 	if r.Confirm {
 		// The code is used (afterConfirm closes it CloseUsed) or was
 		// expired or used meanwhile: the stream's end closes nothing.
@@ -1129,6 +1146,8 @@ func LinkErrClass(err error) string {
 		return ErrClassNoDevice
 	case errors.Is(err, link.ErrUnknownGrant):
 		return ErrClassUnknownGrant
+	case errors.Is(err, link.ErrStartNeedsTyping):
+		return ErrClassBadRequest
 	case errors.Is(err, link.ErrNoRequest):
 		return ErrClassNoRequest
 	case errors.Is(err, link.ErrCodeChanged):

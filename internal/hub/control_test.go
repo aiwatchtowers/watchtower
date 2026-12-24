@@ -509,12 +509,14 @@ func TestNotificationsOffFlipHoldsTheStatusLockThroughTheNotify(t *testing.T) {
 }
 
 // TestPairSASAnswerCarriesTypingRequested: the pairing stream's sas answer
-// carries the phone's typing request from the event (#2865).
+// carries the phone's typing request from the event (#2865), and its
+// starting grants (#3547).
 func TestPairSASAnswerCarriesTypingRequested(t *testing.T) {
 	a := &pairListener{token: "stream-a", queue: make(chan ControlAnswer, 4), codes: map[string]pairShown{}}
 	s := &supervisor{o: Options{Dir: t.TempDir()}, pairs: map[*pairListener]bool{a: true}, watches: map[*pairListener]bool{}}
 	s.broadcast(link.PairEvent{Kind: link.EventQR, URL: "https://example.com/a", Nonce: "na", Token: "stream-a"})
 	s.broadcast(link.PairEvent{Kind: link.EventSAS, DeviceID: "AAAA", Code: "1234", Nonce: "na", TypingRequested: true})
+	s.broadcast(link.PairEvent{Kind: link.EventWaiting, Nonce: "na", Token: "stream-a"})
 	<-a.queue // qr
 	sas := <-a.queue
 	b, err := json.Marshal(sas)
@@ -527,6 +529,30 @@ func TestPairSASAnswerCarriesTypingRequested(t *testing.T) {
 	}
 	if sas.Event != link.EventSAS || m["typing_requested"] != true {
 		t.Fatalf("sas answer %s, want typing_requested true", b)
+	}
+	// The starting grants (#3547) are on every sas, all false included, and
+	// on no other line: a sheet without them reads an old hub.
+	grants, ok := m["grants"].(map[string]any)
+	if !ok || len(grants) != 4 || m["linked_before"] != false {
+		t.Fatalf("sas answer %s, want grants with four keys and linked_before false", b)
+	}
+	for _, key := range []string{"chat", "typing", "start_sessions", "permissions"} {
+		if v, ok := grants[key]; !ok || v != false {
+			t.Errorf("grants %s: %q = %v (present %v), want false", b, key, v, ok)
+		}
+	}
+	waiting := <-a.queue
+	if b, err = json.Marshal(waiting); err != nil {
+		t.Fatal(err)
+	}
+	m = nil
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	_, hasGrants := m["grants"]
+	_, hasBefore := m["linked_before"]
+	if waiting.Event != link.EventWaiting || hasGrants || hasBefore {
+		t.Fatalf("waiting answer %s, want neither grants nor linked_before", b)
 	}
 }
 
