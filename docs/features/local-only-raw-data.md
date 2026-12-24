@@ -78,14 +78,19 @@ A running chat is rebuilt on the first turn after a change.
 
 ## Automations
 
-A script's own `tool()` call gets the text of a ticked source. From then on that run's `llm()` stays local, and a cloud `agent()`, `session()` or day plan is refused. An **Agent** button on an automation's card creates the task but does not start the session. A `shell()` step counts as an agent, so the commands above refuse there too. More in [automations.md](automations.md) and [built-in-automations.md](built-in-automations.md).
+A script's own `tool()` call gets the text of a ticked source. From then on that run's `llm()` stays local, and a cloud `agent()`, `session()` or day plan is refused. An **Agent** button on an automation's card creates the task but does not start the session. A `shell()` step counts as an agent, so the commands above refuse there too. A run does not wait for the model: when an `llm()` step needs the local model while it is away, the run fails, and a scheduled one is not repeated, because its slot is already used. This holds on the Mac alone and on an always-on host (ask #1370 of 2026-12-24). Built-in jobs such as the briefing do wait and try again. More in [automations.md](automations.md) and [built-in-automations.md](built-in-automations.md).
 
 ## With an always-on host
 
 A linked [always-on host](always-on-hub.md) gets raw Slack messages and mail through the journal, never transcripts. So "on this Mac" then means "on the owner's own computers"; whoever wants the text on the Mac alone unlinks the host.
 
-The setting goes with the text: the `config` record carries `ai.local_only` (R35, 2026-12-24), so the host holds the same sources. The server address `ai.ollama_url` stays per host. With Ollama and the chosen model on it, the host works locally. Without them the work of ticked sources waits there, its watermarks do not move, and the Mac catches up when it holds the lease again.
-<!-- Last check: R35 is a code change of its own, not in this branch yet. Until it is merged, RecordKeyPaths (internal/aoh/config/record.go) lacks the key and the host's AI does read ticked text. The same behaviour is described in LOCAL-01, the spec's section 1, docs/guide/concepts/privacy.md and docs/guide/start/always-on-host.md. -->
+The setting goes with the text: the `config` record has a field of its own for it (`Record.LocalOnly`: on, off or unread, the sources and the model), so the host holds the same sources. With Ollama and the chosen model on it, the host works locally. Without them the work of ticked sources waits there, its watermarks do not move, and the Mac does it when it holds the lease again. Mechanism and all limits: the `config` record section of [always-on-hub.md](always-on-hub.md). What the owner has to know:
+
+- **Update the host first.** An older build ignores the setting and may send ticked text to the cloud.
+- **The Mac decides.** `ai local set` on the host refuses the switch, the sources and the model. `--server` and `--on-battery` are the host's own.
+- **A change travels through the relay.** One made while the Mac is offline, or just before it sleeps, arrives when the Mac is back. Until then the host works by the old setting, so a newly ticked source still goes to its cloud model.
+- **Damaged settings on the Mac** hold everything on a host that was off. A host that was on keeps its last ticks.
+- Work that waits on the host is not shown on the Mac, nor counted when the switch is turned off.
 
 ## What is not protected
 

@@ -111,7 +111,7 @@ You need [Ollama](https://ollama.com) running on this Mac and a model in it that
 
 **What runs locally.** Everything that can see the ticked text: digests, tracks, people cards, memory, mail digests and recaps, and also the briefing, Catch Up, meeting prep, ideas, reaction commands and `llm()` steps of automations. A local model is slower and can miss more. It does one thing at a time, and a button you press goes before background work.
 
-**When the model is away.** The work waits and starts by itself later. The line in the section says why, for example **Local server isn't running** or **Waiting for power**, and since when. Something you started yourself fails at once and tells you the reason.
+**When the model is away.** The work waits and starts by itself later. The line in the section says why, for example **Local server isn't running** or **Waiting for power**, and since when. Two things do not wait: something you started yourself fails at once and tells you the reason, and so does a run of your own automation, which is not repeated.
 
 **When the model fails on something.** After three tries Watchtower passes that one mail thread, stretch of a channel or idea source, so it will be missing from digests, memory or ideas. **N items skipped this week** counts them. Memory reads a very long mail thread without its oldest part.
 
