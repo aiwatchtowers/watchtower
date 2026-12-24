@@ -67,3 +67,19 @@ func TestNoteCall(t *testing.T) {
 		})
 	}
 }
+
+// The model came back and the only item failed there three times: nothing waits
+// for the model any more.
+func TestNoteCall_AnItemFailingThreeTimesIsNotWaiting(t *testing.T) {
+	d, err := db.Open(":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { d.Close() })
+	ctx := aiconsent.WithAdmitted(context.Background(), "phase:test")
+	item := &ItemError{Kind: BadReply}
+	for _, err := range []error{&Waiting{Reason: ServerDown}, item, item, item} {
+		NoteCall(ctx, d, t.Logf, "memory.extract", err)
+	}
+	_, waiting, err := d.LocalWaitingSince()
+	require.NoError(t, err)
+	assert.False(t, waiting)
+}
