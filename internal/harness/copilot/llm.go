@@ -27,7 +27,8 @@ import (
 // every call is one `copilot --acp` process with one session and one prompt,
 // killed with its process group when the call returns. So a crash or a
 // restart of this process loses only the call that ran, and the next one
-// starts anew.
+// starts anew. Copilot writes each session to its home; a background call's
+// is removed with the call (session_state.go).
 //
 // Copilot gets no permission for anything: the kit rejects every request
 // without a Gate, and sessionOptions turn off the owner's own "allow all".
@@ -77,12 +78,13 @@ func turn(ctx context.Context, r turnRequest, out chan<- ai.StreamChunk) (turnRe
 		base = os.Environ()
 	}
 	env := childEnv(ctx, base)
+	home := "" // the private home; "" = the owner's, where nothing is removed
 	if r.private {
-		own, err := backgroundEnv(r.env)
-		if err != nil {
+		var err error
+		if home, err = backgroundHome(r.env); err != nil {
 			return res, err
 		}
-		env = withEnv(env, own)
+		env = withEnv(env, []string{homeVar + "=" + home})
 	}
 	bin, _ := setup{}.Binary(r.env)
 	if bin == "" {
@@ -109,6 +111,18 @@ func turn(ctx context.Context, r turnRequest, out chan<- ai.StreamChunk) (turnRe
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
+	sessionID := ""
+	if home != "" {
+		lease, err := leaseSessions(ctx, home)
+		if ctx.Err() != nil {
+			return fail(ctx.Err())
+		}
+		if err != nil {
+			return res, isolationError(err.Error())
+		}
+		defer lease.release() // last: the process group is gone by then
+		defer func() { lease.remove(sessionID) }()
+	}
 	conn, err := acpkit.Start(ctx, acpkit.Spec{Argv: launchArgs(bin, r.model), Env: env, Dir: dir, MCPServers: r.mcp})
 	if err != nil {
 		// ctx was fine, so all that keeps a process from starting is this.
@@ -121,6 +135,7 @@ func turn(ctx context.Context, r turnRequest, out chan<- ai.StreamChunk) (turnRe
 	if err != nil {
 		return fail(err)
 	}
+	sessionID = session.ID
 	res.prompted = true
 	answer, err := session.Prompt(ctx, blocks, out)
 	res.tokens = readUsage(answer.Usage)

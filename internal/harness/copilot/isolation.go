@@ -3,6 +3,7 @@ package copilot
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,10 +34,13 @@ func isolationError(cause string) error {
 // none of the owner's settings, hooks or MCP servers; the sign-in is in the
 // keychain and works from any home (C0 capture 0.6).
 //
-// Writers: only the Copilot processes started with it. Watchtower creates the
-// folder and puts nothing inside, so nothing here can race them; two at once
-// (parallel background calls, a call after a crash or a restart) are
-// Copilot's own to settle, as in the owner's home.
+// Writers: the Copilot processes started with it, and Watchtower, which puts
+// nothing inside and only removes session folders, never one of a live call
+// (sessionLease). Two Copilots at once (parallel background calls, a call
+// after a crash or a restart) are Copilot's own to settle, as in the owner's
+// home.
+//
+// A link in the folder's place is refused: it could lead to the owner's home.
 func backgroundHome(e harness.Env) (string, error) {
 	if e.Config == nil || e.Config.ActiveWorkspace == "" {
 		return "", isolationError("no active workspace")
@@ -45,20 +49,13 @@ func backgroundHome(e harness.Env) (string, error) {
 	if !filepath.IsAbs(home) {
 		return "", isolationError("the workspace folder is not an absolute path")
 	}
+	if err := realDir(os.Lstat(home)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", isolationError(err.Error())
+	}
 	if err := fsutil.MakePrivateDir(home); err != nil {
 		return "", isolationError(err.Error())
 	}
 	return home, nil
-}
-
-// backgroundEnv is the variables a background role's Copilot gets on top of
-// childEnv: the private home.
-func backgroundEnv(e harness.Env) ([]string, error) {
-	home, err := backgroundHome(e)
-	if err != nil {
-		return nil, err
-	}
-	return []string{homeVar + "=" + home}, nil
 }
 
 // childEnv is base for a Copilot child: the rich PATH, the origin of ctx, no

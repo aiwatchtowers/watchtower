@@ -74,3 +74,30 @@ func TestTryLockFile_SecondHolderGetsFalse(t *testing.T) {
 	}
 	unlock2()
 }
+
+func TestLockFileShared(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.lock")
+	one, err := LockFileShared(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := LockFileShared(context.Background(), path)
+	if err != nil {
+		t.Fatalf("a second shared holder: %v", err)
+	}
+	one()
+	if _, ok, err := TryLockFile(path); ok || err != nil {
+		t.Fatalf("exclusive beside a shared holder: %v, %v", ok, err)
+	}
+	two()
+	exclusive, ok, err := TryLockFile(path)
+	if !ok || err != nil {
+		t.Fatalf("exclusive on a free lock: %v, %v", ok, err)
+	}
+	defer exclusive()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	if _, err := LockFileShared(ctx, path); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("shared beside an exclusive holder: %v", err)
+	}
+}

@@ -23,6 +23,8 @@ import (
 var knownNonLLMExec = map[string]string{
 	"hub.(*tuneRunner).command":          "spawns the daemon's own `watchtower ai query --persist --compose inbox_tuning` child for a phone Tune turn; the child records its model call itself (ai query's usage), so the hub records nothing (no double count)",
 	"cmd.execCheckinSpawner":             "spawns the daemon's own `watchtower ai query --checkin` child for a Watchman check-in; the child records its model call itself (purpose watchman.checkin), so the spawner records nothing (no double count)",
+	"acpkit.(*Conn).spawn":               "starts a harness module's ACP agent and runs no turn itself; recording a turn's usage is owed by the module's LLM facet (Copilot: copilot.recordCall)",
+	"acpkittest.spawnGrandchild":         "the fake ACP agent (tests only) starting its own copy as a grandchild",
 	"agentfiles.WorktreeRoots":           "git worktree list",
 	"agentbrowser.runCommand":            "runs macOS `security find-generic-password` to read a browser's Safe Storage key for the cookie import, no model call",
 	"auth.IsCertTrusted":                 "security verify-cert on the local TLS certificate",

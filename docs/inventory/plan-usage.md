@@ -74,6 +74,7 @@ The credential guard is the static scan `TestPlanUsage01_NoClaudeCredentialReade
 
 ## Changelog
 
+- 2026-12-24 (Copilot LLM transport, #3035): LLMUSAGE-01 unchanged — `knownNonLLMExec` adds `acpkit.(*Conn).spawn` (the shared ACP kit starts a module's agent and runs no turn; the module records: `copilot.recordCall`, one row per call, `TestCopilotEveryCallIsInTheLedger`) and `acpkittest.spawnGrandchild` (the tests' fake agent). No guard relaxed.
 - 2026-12-14: the always-on host (AOH Task 26) runs a second claude child within PLANUSAGE-01: `claude.AuthRoute` runs `claude auth status --json` to read whether the CLI is on a plan, a key or signed out, for the host's `llm_route`; Watchtower still reads no credential file or keychain item and makes no request of its own. LLMUSAGE-01: `knownNonLLMExec` adds `claude.AuthRoute` (no model call). No guard relaxed.
 - 2026-12-13: PLANUSAGE-01 static scan exempts `find-generic-password` in `internal/agentbrowser/keychain.go` only (agent browser Chrome cookie import reads the browser's Safe Storage key; owner approved in ask #2441); new guard `TestPlanUsage01_BrowserKeychainServicesOnly` pins that file to literal browser Safe Storage services; Claude markers unchanged. LLMUSAGE-01 unchanged: `knownNonLLMExec` adds `agentbrowser.runCommand` (`security` reading that key, no model call).
 - 2026-12-02 (instant session start, #2544): LLMUSAGE-01 unchanged — `knownNonLLMExec` adds `cmd.workbenchSpareSpawn` (the detached `workbench worktree spare` prep: git and the workbench install, no model call); no guard relaxed.

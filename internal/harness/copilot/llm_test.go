@@ -27,6 +27,7 @@ type fakeCopilot struct {
 	cfg  *config.Config
 	home string // the owner's Copilot home
 	log  string
+	sid  string // a file; the session id in it is the folder each launch writes, as Copilot does
 }
 
 // installFake puts a copilot that execs argv where the config finds it.
@@ -38,7 +39,7 @@ func installFake(t *testing.T, argv []string) *fakeCopilot {
 	for _, name := range append(slices.Clone(tokenVars), terminalSessionEnv) {
 		t.Setenv(name, "")
 	}
-	f := &fakeCopilot{home: filepath.Join(root, "home", ".copilot"), log: filepath.Join(root, "launches")}
+	f := &fakeCopilot{home: filepath.Join(root, "home", ".copilot"), log: filepath.Join(root, "launches"), sid: filepath.Join(root, "sid")}
 	if err := os.MkdirAll(f.home, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -48,6 +49,7 @@ func installFake(t *testing.T, argv []string) *fakeCopilot {
 	}
 	script := "#!/bin/sh\n" +
 		`echo "args=$* home=${COPILOT_HOME} session=${` + terminalSessionEnv + `} origin=${` + aiconsent.EnvOrigin + `} files=$(ls -A | wc -l | tr -d ' ')" >> '` + f.log + "'\n" +
+		"if [ -s '" + f.sid + "' ]; then d=\"${COPILOT_HOME:-$HOME/.copilot}/" + sessionStateDir + "/$(cat '" + f.sid + "')\"; mkdir -p \"$d\"; echo prompt > \"$d/events.jsonl\"; fi\n" +
 		"exec " + strings.Join(quoted, " ") + "\n"
 	bin := filepath.Join(root, "copilot")
 	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
