@@ -168,7 +168,7 @@ func TestRuntime_FirstLoad_RestartMidFill(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		k := newKindsRig("target", "track", "workbench", "terminal_session")
 		k.held = []hubslices.Kind{"workbench", "terminal_session"}
-		e := runEndToEnd(t, "", k.configure)
+		e := runFirstLink(t, k.configure)
 		data := transport.DataZone(e.rig.rec.last().RelayDeviceID)
 		want := map[string]int{"target": 2, "track": 2, "workbench": 2, "terminal_session": 2}
 
@@ -219,7 +219,7 @@ func TestRuntime_FirstLoad_RefusedRecordStillEnds(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		k := newKindsRig("target", "track")
 		k.items["target"] = append(k.items["target"], hubslices.Item{ID: "big", Payload: bigPayload})
-		e := runEndToEnd(t, "", k.configure)
+		e := runFirstLink(t, k.configure)
 		data := transport.DataZone(e.rig.rec.last().RelayDeviceID)
 		got := k.waitReady(t, e.phone, data)
 		if k.refused.Load() == 0 {
@@ -238,7 +238,7 @@ func TestRuntime_FirstLoad_RefusedRecordStillEnds(t *testing.T) {
 func TestRuntime_FirstLoad_TotalIsReachableWithTwoPhones(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		f := &fillRig{}
-		e := runEndToEnd(t, "", f.configure)
+		e := runFirstLink(t, f.configure)
 		data := transport.DataZone(e.rig.rec.last().RelayDeviceID)
 		f.waitReady(t, e.phone, data)
 		c := e.rig.dial()
