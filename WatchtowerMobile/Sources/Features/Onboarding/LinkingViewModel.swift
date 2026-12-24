@@ -1975,7 +1975,7 @@ extension LinkingViewModel {
     /// slot. After a removal the link goes on: on the link screen with the same code while it is valid, from
     /// Settings → Macs the confirmed link (vouch, promote); from the Relay card nothing does.
     func removeFromSlots(_ mac: String) async {
-        guard relaySlots.removing == nil, relaySlots.macs.contains(mac) else { return }
+        guard relaySlots.removing == nil, !relaySlots.managing || relaySlots.macs.contains(mac) else { return }
         if relaySlots.pinned[mac] == nil,
            let row = RelaySlotsModel(state: relaySlots, links: links, promoted: promotedLinks).rows.first(where: { $0.id == mac }) {
             relaySlots.pinned[mac] = RelaySlotsModel.Pinned(name: row.name, sub: row.sub, kind: row.kind)
