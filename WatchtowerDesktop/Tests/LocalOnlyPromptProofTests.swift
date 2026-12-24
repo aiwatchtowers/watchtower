@@ -268,7 +268,8 @@ final class LocalOnlyPromptProofTests: XCTestCase {
         var provider = "ollama"
         let spec = ChatSurfaceSpec(key: EmbeddedChatKey(contextType: "setup", contextID: "", conversationID: nil),
                                    persistence: .memory, toolAccess: .draftOnly, ownerInstructions: false,
-                                   systemPrompt: { "SYSTEM" }, emptyHint: "")
+                                   systemPrompt: { "SYSTEM" }, catalog: AIModelCatalog(providers: ProviderCatalogFixture.providers()),
+                                   emptyHint: "")
         let engine = EmbeddedChatEngine(
             spec: spec, store: MemoryEmbeddedChatStore(), aiService: ai, gate: EmbeddedStreamGate()
         ) { provider }

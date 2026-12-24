@@ -31,12 +31,13 @@ package enum EmbeddedChatReplay {
 
     /// `messages` without the replies the local model answered and the owner
     /// message each of them answers (Go: `withoutLocalTurns`): the local model
-    /// may read raw text of a source kept on this Mac, and quote it.
-    package static func withoutLocalTurns(_ messages: [ChatMessageRecord]) -> [ChatMessageRecord] {
+    /// may read raw text of a source kept on this Mac, and quote it. `isLocal`
+    /// answers for a reply's provider (`AIModelCatalog.mayBeLocalAnswer`).
+    package static func withoutLocalTurns(_ messages: [ChatMessageRecord], isLocal: (String?) -> Bool) -> [ChatMessageRecord] {
         var kept: [ChatMessageRecord] = []
         var question: Int?
         for message in messages {
-            if message.role == "assistant", message.provider == "ollama" {
+            if message.role == "assistant", isLocal(message.provider) {
                 if let question { kept.remove(at: question) }
                 question = nil
                 continue
@@ -53,9 +54,9 @@ package enum EmbeddedChatReplay {
 
     /// Whether a turn that leaves the local model's turns out still has to say
     /// so: there is one, and no notice after it.
-    package static func owesLocalTurnsNotice(_ messages: [ChatMessageRecord]) -> Bool {
+    package static func owesLocalTurnsNotice(_ messages: [ChatMessageRecord], isLocal: (String?) -> Bool) -> Bool {
         let last = messages.last { message in
-            (message.role == "assistant" && message.provider == "ollama")
+            (message.role == "assistant" && isLocal(message.provider))
                 || (message.role == "system" && message.text == localTurnsNotice)
         }
         return last?.role == "assistant"

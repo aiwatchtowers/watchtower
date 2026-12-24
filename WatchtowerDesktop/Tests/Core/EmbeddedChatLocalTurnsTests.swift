@@ -9,11 +9,12 @@ final class EmbeddedChatLocalTurnsTests: XCTestCase {
     private let ai = ScriptedAIService()
     private var provider = "ollama"
     private var localOnly = LocalOnlySettings(ticked: [.slack])
+    private var catalog = AIModelCatalog(providers: ProviderCatalogFixture.providers())
 
     private func makeEngine(_ store: MemoryEmbeddedChatStore) -> EmbeddedChatEngine {
         let spec = ChatSurfaceSpec(key: EmbeddedChatKey(contextType: "setup", contextID: "", conversationID: nil),
                                    persistence: .memory, toolAccess: .draftOnly, ownerInstructions: false,
-                                   systemPrompt: { "SYSTEM" }, emptyHint: "")
+                                   systemPrompt: { "SYSTEM" }, catalog: catalog, emptyHint: "")
         return EmbeddedChatEngine(spec: spec, store: store, aiService: ai, gate: EmbeddedStreamGate(limit: 3),
                                   currentProvider: { self.provider }, localOnly: { self.localOnly })
     }
@@ -87,6 +88,73 @@ final class EmbeddedChatLocalTurnsTests: XCTestCase {
         }
         let rows = [row(1, "user"), row(2, "user"), row(3, "system"), row(4, "assistant", provider: "ollama"),
                     row(5, "assistant", provider: "ollama"), row(6, "user"), row(7, "assistant", provider: "codex")]
-        XCTAssertEqual(EmbeddedChatReplay.withoutLocalTurns(rows).map(\.id), [1, 3, 6, 7])
+        XCTAssertEqual(EmbeddedChatReplay.withoutLocalTurns(rows, isLocal: catalog.mayBeLocalAnswer).map(\.id), [1, 3, 6, 7])
+    }
+
+    /// Before the catalog is read nothing says which answers were local: none
+    /// goes to the cloud. Once it is read, the cloud ones are back.
+    func testACatalogNotReadYetSendsNoAnswerToTheCloud() async throws {
+        catalog = AIModelCatalog(providers: [])
+        let engine = makeEngine(MemoryEmbeddedChatStore())
+        _ = try await send("LOCAL-QUESTION", to: engine)
+        provider = "claude"
+        _ = try await send("CLOUD-QUESTION", to: engine)
+        let unread = try await send("next", to: engine)
+        XCTAssertFalse(unread.contains("LOCAL-QUESTION"), unread)
+        XCTAssertFalse(unread.contains("CLOUD-QUESTION"), unread)
+
+        catalog.replaceProviders(ProviderCatalogFixture.providers())
+        let read = try await send("last", to: engine)
+        XCTAssertFalse(read.contains("LOCAL-QUESTION"), read)
+        XCTAssertTrue(read.contains("CLOUD-QUESTION"), read)
+    }
+
+    /// The launch read is still running when the owner sends: the turn waits
+    /// for it, so a cloud chat keeps its history.
+    func testATurnWaitsForTheCatalogBeingRead() async throws {
+        let rows = ProviderCatalogFixture.providers()
+        catalog = AIModelCatalog(providers: rows)
+        let store = MemoryEmbeddedChatStore()
+        provider = "claude"
+        _ = try await send("CLOUD-QUESTION", to: makeEngine(store))
+
+        let (gate, open) = AsyncStream.makeStream(of: Void.self)
+        catalog = AIModelCatalog {
+            for await _ in gate {}
+            return nil
+        }
+        let reading = Task { [catalog] in await catalog.load() }
+        let started = await waitForCondition { self.catalog.isLoading }
+        XCTAssertTrue(started)
+        let engine = makeEngine(store)
+        XCTAssertTrue(engine.send("next"))
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(ai.calls.count, 1, "nothing is sent while the catalog is read")
+
+        catalog.replaceProviders(rows)
+        open.finish()
+        await reading.value
+        await engine.finished()
+        let prompt = try XCTUnwrap(ai.calls.last).prompt
+        XCTAssertEqual(ai.calls.count, 2)
+        XCTAssertTrue(prompt.contains("CLOUD-QUESTION"), prompt)
+        ai.finish(call: 1)
+    }
+
+    /// An answer of a provider the catalog does not know counts as local; one
+    /// that names no provider ran on the default one.
+    func testAnUnknownProvidersAnswerStaysHere() async throws {
+        let engine = makeEngine(MemoryEmbeddedChatStore())
+        provider = "acme"
+        _ = try await send("UNKNOWN-QUESTION", to: engine)
+        provider = "claude"
+        let prompt = try await send("cloud question", to: engine)
+        XCTAssertFalse(prompt.contains("UNKNOWN-QUESTION"), prompt)
+
+        XCTAssertTrue(catalog.mayBeLocalAnswer("acme"))
+        XCTAssertTrue(catalog.mayBeLocalAnswer("ollama"))
+        XCTAssertFalse(catalog.mayBeLocalAnswer("codex"))
+        XCTAssertFalse(catalog.mayBeLocalAnswer(nil))
+        XCTAssertFalse(catalog.mayBeLocalAnswer(""))
     }
 }
