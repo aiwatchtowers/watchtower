@@ -11,6 +11,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 
 	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 )
 
 // Source tags of llm() calls (digest.TierForSource): light routes to the
@@ -260,6 +261,9 @@ func generateMetered(env *Env, b Backends, step *Step, tier, user string, schema
 		r, usage, err := generateTier(ctx, b.Generator, tier, user)
 		if err != nil {
 			u := modelUsage(usage, len(llmSystemPrompt)+len(user), len(r))
+			if localonly.NotSent(err) {
+				u = ModelUsage{}
+			}
 			return u, modelCallError(err, ErrNameTool, "the model call failed: ")
 		}
 		reply = r
