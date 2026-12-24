@@ -49,13 +49,15 @@ const (
 // dispatched) and Detail the ledger's error text; the other steps ignore them.
 // Usage is the compose call's token usage (zero when no call ran or the
 // generator reported none), whatever the step: the Reactions built-in reports
-// it as its run's usage.
+// it as its run's usage. Wait is set on the StepRelease of a command whose
+// model is not available: it takes no slot of the run's budget.
 type Outcome struct {
 	Status   string
 	ActionID int64
 	Detail   string
 	Step     Step
 	Usage    digest.Usage
+	Wait     error
 }
 
 // Dispatcher runs one claimed command. The pipeline keeps the budget, the
@@ -126,7 +128,7 @@ func normaliseOutcome(out Outcome) Outcome {
 // prompt as the system prompt ("" = the prompt store's reaction-command
 // prompt) and proposes the action on the reaction surface. With StepFinalize
 // the Outcome carries the terminal status (dispatched/failed); StepRelease
-// marks a TRANSIENT failure that produced no action (the pipeline releases the
+// marks a TRANSIENT failure (with Wait when the model is not available) that produced no action (the pipeline releases the
 // row so the next poll retries), StepStrand one whose outcome is unknown.
 func (p *Pipeline) DispatchWith(ctx context.Context, d Dispatch, prompt string) (out Outcome) {
 	if d.tool == nil {
@@ -141,6 +143,9 @@ func (p *Pipeline) DispatchWith(ctx context.Context, d Dispatch, prompt string) 
 		defer func() { out.Usage = *usage }()
 	}
 	if err != nil {
+		if digest.ProviderDeferred(err) {
+			return Outcome{Step: StepRelease, Wait: err} // Run logs it once
+		}
 		if transient {
 			p.logf("reaction-commands: transient compose failure for :%s: (%s), will retry: %v", c.Emoji, tool.Name, err)
 			return Outcome{Step: StepRelease}

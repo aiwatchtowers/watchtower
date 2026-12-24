@@ -126,6 +126,10 @@ func ReactionPrimitives(p ReactionDispatcher, s *ReactionSlot) map[string]automa
 			out := p.DispatchWith(ctx, d, call.Prompt)
 			s.store(call.Trigger.RunID, out)
 			usage := automations.PrimitiveUsage{InputTokens: out.Usage.InputTokens(), OutputTokens: out.Usage.OutputTokens()}
+			if out.Wait != nil {
+				// As it is: the step's error is the reason of the wait.
+				return automations.PrimitiveResult{Usage: usage}, out.Wait
+			}
 			if out.Step != reactioncmd.StepFinalize || out.Status != reactionDispatched {
 				return automations.PrimitiveResult{Usage: usage}, fmt.Errorf("the reaction was not dispatched (%s): %s",
 					outcomeKind(out), out.Detail)
