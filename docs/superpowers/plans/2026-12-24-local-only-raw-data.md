@@ -101,7 +101,7 @@ Rows are the spec's section 2, without F2. Replies: free text for `inbox.style_s
 | three | `digest.channel*`, `memory.extract_email_episodes`, `ideas.digest_email`, `ideas.consolidate`, `reactioncmd.command` |
 | once | every `meeting.*`, `inbox.style_sample`, `customtrack.shortlist`, `catchup.compose`, `memory.render_channel_digest`, `automation.llm*` |
 
-Tags with an empty set stay in the cloud. Checked in the code, reasons as the table's `Why`:
+Tags with an empty set stay in the cloud; the reason is the table's `Why`. The prompt builders of the people, target and Catch-Up rows were read for this plan. For the memory, day plan and last rows the implementer reads the prompt builder before writing the reason, and a call that turns out to get raw text moves to the raw rows:
 
 | Tags | What they get instead of raw text |
 |---|---|
