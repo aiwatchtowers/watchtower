@@ -150,7 +150,7 @@ final class TerminalLaunchFixtureTests: XCTestCase {
                 prompt: c.mode.prompt
             )
         }
-        let launch = TerminalLaunch.make(
+        let made = TerminalLaunch.make(
             shell: c.shell.isEmpty ? nil : c.shell,
             folder: c.folder,
             mode: mode,
@@ -158,7 +158,8 @@ final class TerminalLaunchFixtureTests: XCTestCase {
             codex: c.codex.map { CodexLaunchArgs(binary: $0.binary, pathPrepend: $0.pathPrepend, args: $0.args) },
             setup: c.setup.isEmpty ? nil : c.setup,
             automationRunID: c.automationRunID == 0 ? nil : c.automationRunID
-        ).withConfigFile(c.configFile ?? "")
+        )
+        let launch = made.withConfigFile(c.configFile ?? "")
         return Want(executable: launch.executable, args: launch.args, dir: launch.currentDirectory,
                     env: launch.environment, row: launch.rowID ?? 0)
     }
