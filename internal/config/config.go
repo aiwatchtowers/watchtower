@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -61,6 +62,32 @@ type AIConfig struct {
 	Provider           string `mapstructure:"provider"` // "claude" (default) | "codex" | "ollama"
 	// ClaudeAI holds the main chat's claude.ai connector switches (#737).
 	ClaudeAI ClaudeAIConfig `mapstructure:"claude_ai"`
+	// LocalOnly names the sources whose raw text stays on this Mac (#1351).
+	LocalOnly LocalOnlyConfig `mapstructure:"local_only"`
+}
+
+// The sources ai.local_only.sources accepts.
+const (
+	LocalOnlySlack    = "slack"
+	LocalOnlyEmail    = "email"
+	LocalOnlyMeetings = "meetings"
+)
+
+// LocalOnlyConfig is Settings → AI → On This Mac Only: raw text of the ticked
+// sources goes only to a local model. Every zero value is the default.
+type LocalOnlyConfig struct {
+	// Enabled is the main switch; off keeps the ticks without applying them.
+	Enabled bool     `mapstructure:"enabled"`
+	Sources []string `mapstructure:"sources"`
+	// Model is the local model's name on the ai.ollama_url server.
+	Model string `mapstructure:"model"`
+	// OnBattery lets the local model run while the Mac is on battery.
+	OnBattery bool `mapstructure:"on_battery"`
+}
+
+// Covers reports whether source's raw text must stay on this Mac.
+func (c LocalOnlyConfig) Covers(source string) bool {
+	return c.Enabled && slices.Contains(c.Sources, source)
 }
 
 // ClaudeAIConfig is Settings → Profile → claude.ai tools. Everything is on

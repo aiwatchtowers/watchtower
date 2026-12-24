@@ -62,3 +62,38 @@ func TestAIConfigValidate_InvalidValueError(t *testing.T) {
 		t.Fatalf("valid pair rejected: %v", err)
 	}
 }
+
+func TestValidate_LocalOnlyUnknownSourceIsRefused(t *testing.T) {
+	// Refused with the switch off too: the tick would apply once it is on.
+	for _, enabled := range []bool{true, false} {
+		for _, source := range []string{"jira", "Slack", ""} {
+			err := AIConfig{LocalOnly: LocalOnlyConfig{
+				Enabled: enabled, Sources: []string{LocalOnlySlack, source}, Model: "local-model",
+			}}.Validate()
+			var invalid *InvalidValueError
+			if !errors.As(err, &invalid) {
+				t.Fatalf("enabled=%t source %q: Validate() = %v (%T), want *InvalidValueError", enabled, source, err, err)
+			}
+		}
+	}
+	valid := AIConfig{LocalOnly: LocalOnlyConfig{
+		Enabled: true, Sources: []string{LocalOnlySlack, LocalOnlyEmail, LocalOnlyMeetings}, Model: "local-model",
+	}}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("every known source: %v", err)
+	}
+}
+
+func TestValidate_LocalOnlyEnabledWithoutModelIsRefused(t *testing.T) {
+	for _, model := range []string{"", "  "} {
+		err := AIConfig{LocalOnly: LocalOnlyConfig{Enabled: true, Model: model}}.Validate()
+		var invalid *InvalidValueError
+		if !errors.As(err, &invalid) {
+			t.Fatalf("model %q: Validate() = %v (%T), want *InvalidValueError", model, err, err)
+		}
+	}
+	off := AIConfig{LocalOnly: LocalOnlyConfig{Sources: []string{LocalOnlySlack}}}
+	if err := off.Validate(); err != nil {
+		t.Fatalf("switch off needs no model: %v", err)
+	}
+}

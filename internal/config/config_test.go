@@ -205,6 +205,37 @@ func TestConfig_PlanUsageDefaults(t *testing.T) {
 	assert.False(t, off.PlanUsage.Enabled)
 }
 
+func TestLocalOnly_Defaults(t *testing.T) {
+	cfg, err := Load(writeTestConfig(t, ""))
+	require.NoError(t, err)
+	assert.Equal(t, LocalOnlyConfig{}, cfg.AI.LocalOnly)
+}
+
+func TestLocalOnly_LoadsEveryField(t *testing.T) {
+	cfg, err := Load(writeTestConfig(t,
+		"ai:\n  local_only:\n    enabled: true\n    sources: [slack, meetings]\n    model: local-model\n    on_battery: true\n"))
+	require.NoError(t, err)
+	assert.Equal(t, LocalOnlyConfig{
+		Enabled: true, Sources: []string{LocalOnlySlack, LocalOnlyMeetings}, Model: "local-model", OnBattery: true,
+	}, cfg.AI.LocalOnly)
+}
+
+func TestLocalOnly_CoversNeedsTheSwitch(t *testing.T) {
+	c := LocalOnlyConfig{Sources: []string{LocalOnlySlack}, Model: "local-model"}
+	assert.False(t, c.Covers(LocalOnlySlack), "ticked, but the switch is off")
+	c.Enabled = true
+	assert.True(t, c.Covers(LocalOnlySlack))
+	assert.False(t, c.Covers(LocalOnlyEmail), "not ticked")
+}
+
+// An invalid value fails the load, so nothing runs on a guess about what may
+// leave the Mac.
+func TestLoad_InvalidLocalOnlyFails(t *testing.T) {
+	_, err := Load(writeTestConfig(t, "ai:\n  local_only:\n    sources: [jira]\n"))
+	var invalid *InvalidValueError
+	require.ErrorAs(t, err, &invalid)
+}
+
 func TestValidate_Valid(t *testing.T) {
 	cfg := &Config{
 		ActiveWorkspace: "test",
