@@ -131,6 +131,7 @@ func rawMarkProblem(t *Tool) string {
 				return fmt.Sprintf("names %q in RawSources, which cannot be kept on this Mac", s)
 			}
 		}
+	case RawProcessed: // its reason is checked above
 	}
 	return ""
 }

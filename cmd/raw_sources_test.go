@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -209,6 +211,32 @@ func TestInProcessLoops_ReadRawTextOnlyOnThisMac(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A running `watchtower mcp` (a terminal agent's server) hides the text from
+// the call after the tick, without a restart.
+func TestMCPProcess_TickHoldsForTheNextCall(t *testing.T) {
+	write := rawSourcesConfig(t)
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	c := exec.Command(exe, "mcp", "--config", flagConfig)
+	c.Env = append(os.Environ(), runCLIEnv+"=1", "HOME="+t.TempDir(), "GORACE=atexit_sleep_ms=0")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cs, err := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "acme"}, nil).Connect(ctx, &mcpsdk.CommandTransport{Command: c}, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = cs.Close() }) // ends the process's stdin and waits for it
+	call := func() string {
+		res, err := cs.CallTool(ctx, &mcpsdk.CallToolParams{Name: "get_transcript", Arguments: map[string]any{"id": 1}})
+		require.NoError(t, err)
+		require.NotEmpty(t, res.Content)
+		text, ok := res.Content[0].(*mcpsdk.TextContent)
+		require.True(t, ok)
+		return text.Text
+	}
+	assert.NotContains(t, call(), "kept on this Mac")
+	write(keepsMeetings)
+	assert.Contains(t, call(), "Meetings is kept on this Mac")
 }
 
 // `watchtower tools call` answers as the MCP server does.

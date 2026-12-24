@@ -24,8 +24,8 @@ type localTurn struct {
 
 // beforeRequest checks the model right before a model request (a cloud model
 // can appear under the same name at any time) and returns the context to send
-// it with. With no source kept on this Mac it does nothing: the request goes
-// out as it always did.
+// it with. With no source kept on this Mac, and none read as a local model
+// earlier in the turn, it does nothing: the request goes out as it always did.
 func (c *Client) beforeRequest(ctx context.Context, turn *localTurn) (context.Context, error) {
 	turn.binding.LocalModel = false
 	if !turn.readRaw && (c.hidden == nil || len(c.hidden()) == 0) {

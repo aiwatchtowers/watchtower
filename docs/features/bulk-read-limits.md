@@ -22,6 +22,16 @@ package's list (`TestRead01_EveryReadToolDecided`) and over the registries
 cmd really mounts (`TestRead01_BuildRegistryReadToolsDecided`), so a new read
 tool must be decided.
 
+The same guard asks each `CompanyData` tool for its raw-text mark
+(`Tool.RawText`, `internal/tools/rawtext.go`): what it does while the owner
+keeps Slack, Email or Meetings on this Mac (`ai.local_only`). `RawRefuse`
+refuses the call, `RawFilter` leaves the raw text out (`Call.Hides`,
+`kb.Request.Hidden`), `RawProcessed` returns no raw text and gives its reason in
+`processedReadTools`. cmd's `keptRawSources` reads the setting for every call,
+so a tick reaches running servers and chats; an unreadable config keeps every
+source. The in-process Ollama loop checks its model before each request
+(`internal/agentloop/local.go`) and reads raw text only from this Mac.
+
 ## The gate
 
 `Registry.CallRead` sends a `CompanyData` tool through `callCompanyRead`
