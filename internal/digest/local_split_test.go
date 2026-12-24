@@ -306,6 +306,21 @@ func TestLocalSplit_OnlyWhatCannotBeCutIsSkipped(t *testing.T) {
 	}
 }
 
+// `digest generate --since` opens the window at a chosen second, which no run
+// has digested: it is counted, not left out.
+func TestLocalSplit_ChosenStartIsNotLeftOut(t *testing.T) {
+	r := newSplitRig(t, smallContext, "alpha")
+	start := float64(int64(hourAgo()) / 60 * 60)
+	r.seed("alpha", start, 0, 100, 0, 480) // all in the opening second
+	r.seed("alpha", start+60, 100, 1, 60, 10)
+	r.p.SinceOverride = start
+	_, err := r.run()
+	require.ErrorIs(t, err, ErrLocalRetry)
+	calls, _ := r.gen.took()
+	assert.Empty(t, calls)
+	assert.Equal(t, 1, r.count("failing"))
+}
+
 // Any other failure is counted as before: the window is not cut for it.
 func TestLocalSplit_OnlyATooLongWindowIsCut(t *testing.T) {
 	for name, tc := range map[string]struct {

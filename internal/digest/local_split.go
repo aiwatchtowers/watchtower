@@ -29,9 +29,10 @@ func isVisible(m db.Message) bool { return m.Text != "" && !m.IsDeleted }
 
 // smaller returns the older half of the entry, by visible messages, cut
 // between two seconds and past the window's start. When there is no such cut
-// it leaves out the second the window opens on: the channel's mark covers it,
-// and it is only loaded for messages that came late. False when neither makes
-// the entry smaller. The messages are in order of time.
+// it leaves out the second the window opens on when that is the channel's mark,
+// which covers it. What the mark does not know of is lost then: a message of
+// that second that came late, or a second past BoundarySecondRowLimit (its mark
+// is one second further). False when neither makes the entry smaller. The messages are in order of time.
 func (e batchEntry) smaller() (batchEntry, bool) {
 	cut, visible, seen := 0, 0, 0
 	for i := range len(e.msgs) - 1 {
@@ -58,7 +59,7 @@ func (e batchEntry) smaller() (batchEntry, bool) {
 		}
 		opening++
 	}
-	if e.unmarked || opening == 0 || visible == 0 {
+	if e.unmarked || e.chosen || opening == 0 || visible == 0 {
 		return e, false
 	}
 	e.msgs, e.visibleCount, e.behind = e.msgs[opening:], visible, true

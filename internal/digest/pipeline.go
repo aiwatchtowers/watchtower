@@ -533,6 +533,8 @@ type channelWindow struct {
 	// unmarked: the channel was never digested or considered, so since is the
 	// first-run lookback.
 	unmarked bool
+	// chosen: since is the owner's (SinceOverride), not the channel's mark.
+	chosen bool
 }
 
 // loadFrom is the first ts_unix the window loads. ts_unix holds whole
@@ -584,7 +586,7 @@ func (p *Pipeline) runChannelDigestsForWindow(ctx context.Context, sinceUnix, no
 
 	windows := make([]channelWindow, 0, len(channels))
 	for _, channelID := range channels {
-		windows = append(windows, channelWindow{channelID: channelID, since: sinceUnix})
+		windows = append(windows, channelWindow{channelID: channelID, since: sinceUnix, chosen: true})
 	}
 	return p.runChannelWindows(ctx, windows, nowUnix)
 }
@@ -949,6 +951,7 @@ func (p *Pipeline) buildBatchEntry(w channelWindow, nowUnix float64) (batchEntry
 		channelName:       p.channelName(channelID),
 		since:             w.since,
 		afterSince:        w.afterSince,
+		chosen:            w.chosen,
 		unmarked:          w.unmarked,
 		backfill:          p.backfill != nil,
 		consideredThrough: consideredThrough,
@@ -2112,6 +2115,7 @@ type batchEntry struct {
 	channelName string
 	since       float64
 	afterSince  bool // see channelWindow
+	chosen      bool // see channelWindow
 	unmarked    bool // see channelWindow
 	backfill    bool // built by a backfill (backfillScope)
 	alone       bool // see goesAlone

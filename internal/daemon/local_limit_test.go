@@ -66,6 +66,13 @@ func TestHistoryBackfill_LocalItemFailureHoldsTheChunk(t *testing.T) {
 	assert.Equal(t, 1, countSkipped(t, database))
 }
 
+// The same goes for a quota wait beside a transport failure, without any local
+// model.
+func TestBackfillErr_WaitBesideATransportFailureHolds(t *testing.T) {
+	err := backfillErr(&digest.ChunkErrors{Errs: []error{historyProviderWait{}, digest.ErrAICall}})
+	assert.ErrorIs(t, err, historybackfill.ErrHold)
+}
+
 // fetchedSource is a slackSource whose messages are already stored.
 type fetchedSource struct{ slackSource }
 
