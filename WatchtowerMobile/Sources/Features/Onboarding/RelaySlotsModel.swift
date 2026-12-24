@@ -83,7 +83,7 @@ struct RelaySlotsModel: Equatable {
 
     var footnote: String { Self.footnote }
 
-    /// `state` from the link flow; each Mac named from the registry (its `relayMacDeviceID`), else from a confirmed
+    /// `state` from the link flow; each Mac named from the registry (`LinkRecord.names(relayMac:)`), else from a confirmed
     /// link still finishing, else "A Mac not on this iPhone".
     init(state: RelaySlotsState, links: [HubRow], promoted: [PromotedLink]) {
         title = Self.title(state)
@@ -99,7 +99,7 @@ struct RelaySlotsModel: Equatable {
                 kind = pinned.kind
                 name = pinned.name
                 sub = pinned.sub
-            } else if let row = links.first(where: { $0.link.relayMacDeviceID == mac }) {
+            } else if let row = links.first(where: { $0.link.names(relayMac: mac) }) {
                 kind = .linkedHere(hubID: row.hubID)
                 name = row.link.macName
             } else if let link = promoted.first(where: { $0.macDeviceID == mac }) {

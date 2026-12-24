@@ -92,7 +92,7 @@ final class AOHWorkspaceFixture {
     }
 
     /// The files under `directory` this process holds open.
-    private nonisolated static func openFiles(under directory: URL) -> [String] {
+    nonisolated private static func openFiles(under directory: URL) -> [String] {
         (0 ..< getdtablesize()).compactMap { descriptor in
             var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
             guard fcntl(descriptor, F_GETPATH, &path) != -1 else { return nil }

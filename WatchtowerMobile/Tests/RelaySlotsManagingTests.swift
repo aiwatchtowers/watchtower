@@ -95,6 +95,111 @@ final class RelaySlotsManagingTests: XCTestCase {
         XCTAssertEqual(model.relaySlots.macs, [])
     }
 
+    /// An iCloud link whose move to Relay took a slot and has not ended (#3550).
+    private func seedMovingTower() {
+        var record = LinkRecord(
+            hubID: "hub-work", macName: "Work Mac", scope: .private, ownerName: "", userRecordName: "", nonce: "n",
+            dataShareURL: nil, relayShareURL: nil, deviceID: TestE2E.deviceID.uuidString, linkedAt: Date()
+        )
+        record.relayUpgrade = RelayUpgradeRecord(step: .addingSlot, macDeviceID: linkedMac.deviceID)
+        host.seed(record)
+        model.host = host
+    }
+
+    func testATowerMovingToRelayIsUnlinkedWhole() async {
+        seedMovingTower()
+        relay.slots = [linkedMac.deviceID, "m2"]
+        await model.manageAccountSlots()
+        XCTAssertEqual(screen.rows.map(\.name), ["Work Mac", "A tower not on this iPhone"])
+
+        await model.removeFromSlots(linkedMac.deviceID)
+
+        XCTAssertEqual(host.removedHubIDs, ["hub-work"], "the link goes, not only its slot")
+        XCTAssertEqual(relay.slots, ["m2"])
+        XCTAssertEqual(model.relaySlots.macs, ["m2"])
+    }
+
+    /// The unlink ended the link, then `remove_slot` failed: the slot's removal is kept for the next launch, and Try
+    /// Again frees it now.
+    func testAMovingTowersFailedSlotRemovalIsKeptAndTriedAgain() async {
+        seedMovingTower()
+        relay.slots = [linkedMac.deviceID]
+        relay.fail("removeSlot", with: HostedRelayPairing.Refusal.unreachable)
+        await model.manageAccountSlots()
+
+        await model.removeFromSlots(linkedMac.deviceID)
+
+        XCTAssertEqual(host.slotRemovals, [linkedMac.deviceID])
+        XCTAssertEqual(screen.rows.map(\.name), ["Work Mac"])
+        XCTAssertEqual(screen.rows.map(\.action), [.tryAgain])
+
+        await model.removeFromSlots(linkedMac.deviceID)
+
+        XCTAssertEqual(relay.slots, [])
+        XCTAssertTrue(host.slotRemovals.isEmpty)
+    }
+
+    /// Two writers of one slot: a removal kept from an older link, and a move to Relay that names the same Mac. The
+    /// link on this iPhone wins.
+    func testAMovingTowerNamesItsMacSoAKeptRemovalLeavesItsSlot() {
+        seedMovingTower()
+        XCTAssertTrue(model.localLinkNames(linkedMac.deviceID))
+        XCTAssertFalse(model.localLinkNames("m2"))
+    }
+
+    // MARK: - The account was deleted elsewhere (#3550)
+
+    private let deleted = HostedRelayError.server(code: .accountDeleted, retryAfter: nil)
+
+    func testAReadOfADeletedAccountRunsTheWipe() async {
+        model.host = host
+        var wipes = 0
+        model.onRelayAccountDeleted = { [weak model] in
+            wipes += 1
+            await model?.dropRelayLinksInProgress()
+        }
+        relay.fail("accountState", with: deleted)
+
+        await model.manageAccountSlots()
+
+        await poll({ wipes == 1 }, "the wipe runs")
+        await poll({ model.relaySlots == RelaySlotsState(managing: true) }, "the screen ends empty")
+        XCTAssertEqual(screen.title, RelaySlotsModel.emptyTitle)
+    }
+
+    /// The answer is of the account already wiped, not of one bought or restored since.
+    func testADeletedAnswerFromBeforeAWipeWipesNothing() async {
+        model.host = host
+        var lateWipes = 0
+        var wipes = 0
+        model.onRelayAccountDeleted = { lateWipes += 1 }
+        relay.fail("accountState", with: deleted, deleted)
+        relay.park("accountState")
+        let late = Task { await model.manageAccountSlots() }
+        await poll({ relay.isParked("accountState") }, "the read runs")
+
+        await model.dropRelayLinksInProgress()
+        relay.release("accountState")
+        await late.value
+        XCTAssertEqual(model.relaySlots, RelaySlotsState(managing: true), "the late answer changes nothing")
+        // A read sent after the wipe still wipes; the late one's would have been spawned, and run, before it.
+        model.onRelayAccountDeleted = { wipes += 1 }
+        await model.manageAccountSlots()
+
+        await poll({ wipes == 1 }, "the later read's wipe runs")
+        XCTAssertEqual(lateWipes, 0)
+    }
+
+    func testAFailedRegistrationSaysWhy() async {
+        model.host = host
+        relay.fail("accountState", with: RelayRegistrationFailed(refusal: .updateRequired))
+
+        await model.manageAccountSlots()
+
+        XCTAssertEqual(screen.title, "Update Watchtower to use Relay.")
+        XCTAssertNotNil(screen.retryTitle)
+    }
+
     func testAReadOfAClosedScreenDoesNotFillTheNextOne() async {
         model.host = host
         relay.slots = ["dead-mac"]

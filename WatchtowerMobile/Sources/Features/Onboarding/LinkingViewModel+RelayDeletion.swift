@@ -6,9 +6,7 @@ import WatchtowerHostedRelay
 extension LinkingViewModel {
     /// `remove_slot` for the relay Mac `mac`. On failure the removal is kept for a retry at launch
     /// (`keepOnFailure`). True once the slot is free (`Ok` or `NOT_FOUND`). `ACCOUNT_DELETED` is no failure to retry:
-    /// the account and its slots are gone, nothing is kept, and the deletion's wipe runs (`onRelayAccountDeleted`, not
-    /// awaited: a slot removal inside the deletion's own run would wait for itself). An answer that comes after a wipe
-    /// is of the deleted account, not of one bought or restored since: it wipes nothing (`relayWipes`).
+    /// the account and its slots are gone, nothing is kept, and the deletion's wipe runs (`wipeDeletedAccount`).
     func removeRelaySlot(_ mac: String, keepOnFailure: Bool) async -> Bool {
         let wipes = relayWipes
         do {
@@ -19,13 +17,28 @@ extension LinkingViewModel {
             if RelayAccountDeletion.meansDeleted(error) {
                 Self.logger.notice("relay slot removal: the account was deleted")
                 host?.forgetSlotRemoval(mac)
-                if wipes == relayWipes, let wipe = onRelayAccountDeleted { Task { await wipe() } }
+                wipeDeletedAccount(askedAt: wipes)
                 return false
             }
             Self.logger.warning("relay slot removal failed: kept for the next launch")
             if keepOnFailure { host?.keepSlotRemoval(mac) }
             return false
         }
+    }
+
+    /// The relay answered `ACCOUNT_DELETED` to a call sent at `wipes`: the deletion's wipe runs (`onRelayAccountDeleted`,
+    /// not awaited: a slot removal inside the deletion's own run would wait for itself). An answer that comes after a
+    /// wipe is of the deleted account, not of one bought or restored since: it wipes nothing.
+    func wipeDeletedAccount(askedAt wipes: Int) {
+        guard wipes == relayWipes, let wipe = onRelayAccountDeleted else { return }
+        Task { await wipe() }
+    }
+
+    /// A local link record names the relay Mac `mac`: a registry row, a promoted link in any state, or the pending one.
+    func localLinkNames(_ mac: String) -> Bool {
+        (host?.linkedHubs() ?? []).contains { $0.link.names(relayMac: mac) }
+            || store.promoted.values.contains { $0.macDeviceID == mac }
+            || store.pending?.link.names(relayMac: mac) == true
     }
 
     /// A Mac the deletion told, unlinked on a Refused: its slot freed the way an unlink frees it, after the farewell's

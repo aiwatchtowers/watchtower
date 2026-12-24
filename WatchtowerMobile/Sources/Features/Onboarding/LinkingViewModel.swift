@@ -1934,13 +1934,6 @@ extension LinkingViewModel {
         }
     }
 
-    /// A local link record names the relay Mac `mac`: a registry row, a promoted link in any state, or the pending one.
-    func localLinkNames(_ mac: String) -> Bool {
-        (host?.linkedHubs() ?? []).contains { $0.link.relayMacDeviceID == mac }
-            || store.promoted.values.contains { $0.macDeviceID == mac }
-            || store.pending?.link.relayMacDeviceID == mac
-    }
-
     // MARK: - A Mac on Relay over iCloud (R4)
 
     /// Whether this phone may use the relay: off → no; else the paying check, where only a definite "no" says no.
@@ -1983,7 +1976,7 @@ extension LinkingViewModel {
         relaySlots.removing = mac
         relaySlots.failed = nil
         let freed: Bool
-        if let row = links.first(where: { $0.link.relayMacDeviceID == mac }) {
+        if let row = links.first(where: { $0.link.names(relayMac: mac) }) {
             freed = await unlinkRow(row, slot: mac)
         } else if let promoted = store.promoted.values.first(where: { $0.macDeviceID == mac }) {
             freed = await cancelPromoted(promoted.hubID)
@@ -2031,7 +2024,9 @@ extension LinkingViewModel {
         await readSlots(into: RelaySlotsState(finishing: relaySlots.finishing, managing: relaySlots.managing))
     }
 
+    /// `ACCOUNT_DELETED` here is the deletion's wipe, as on a slot's removal (`removeRelaySlot`).
     private func readSlots(into opened: RelaySlotsState) async {
+        let wipes = relayWipes
         let read = UUID()
         relaySlots = opened
         (relaySlots.loading, relaySlots.read) = (true, read)
@@ -2041,6 +2036,7 @@ extension LinkingViewModel {
         } catch {
             answer.noAnswer = RelayNoAnswer(error)
             Self.logger.notice("slots screen: account unread, \(answer.noAnswer?.line ?? "", privacy: .public)")
+            if RelayAccountDeletion.meansDeleted(error) { wipeDeletedAccount(askedAt: wipes) }
         }
         if relaySlots.read == read { relaySlots = answer }
     }
