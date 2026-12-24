@@ -3,8 +3,9 @@ package opencode
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,327 +13,354 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/harness/opencode/opencodetest"
 	"watchtower/internal/sessionfeed"
 )
 
-// mergeCase is one true chat seen through a log and an export that each miss
-// a part of it.
-type mergeCase struct {
-	before, after []string // log lines before the export ended, and later
-	export        []string
+// trueChat is one chat as it really went, and what each source could show of
+// it at every step. The oracles know its ids and nothing of the merge.
+type trueChat struct {
+	steps []chatStep
+	order []string          // the entries' ids
+	text  map[string]string // what each says at last
+	turn  map[string]string // an answer's text or marker: the prompt that opened its turn
 }
 
-// randomCase: prompts are logged when they are sent, often in the middle of
-// an answer, and stand in the export where they were delivered. Each source
-// loses records of its own; a prompt may have another id in the export.
-func randomCase(r *rand.Rand) mergeCase {
-	short := []string{"yes", "go on", "ok"}
-	word := func(n int) string {
-		if r.IntN(3) > 0 {
-			return short[r.IntN(len(short))]
-		}
-		return fmt.Sprint("text ", n)
+type chatStep struct {
+	line   string        // logged at this step, "" none
+	id     string        // the entry the line gives, "" none
+	export []chatMessage // the export at this step, whole
+}
+
+type chatMessage struct {
+	id, body   string   // body has one %s, for the items
+	ids, items []string // of an answer; "" is the id of what shows nothing
+	done       bool
+}
+
+func (m chatMessage) String() string {
+	if len(m.ids) == 0 {
+		return m.body
 	}
-	type message struct {
-		id, exportID string
-		sent, start  int64
-		user, open   bool
-		texts        []string
-		ends         []int64
-	}
-	var chat []message
-	now := int64(20)
-	tick := func() int64 {
-		now += r.Int64N(3)
-		if r.IntN(8) == 0 {
+	return fmt.Sprintf(m.body, strings.Join(m.items, ","))
+}
+
+const oddText = `{"type":"text","body":"changed"}`
+
+// randomChat has prompts sent in the middle of an answer and delivered after
+// it, short texts that repeat, pauses, subagents, and answers of a few texts.
+// The recorded exports have no time on an item; timed is the other shape.
+func randomChat(r *rand.Rand, timed bool) *trueChat {
+	c := &trueChat{text: map[string]string{}, turn: map[string]string{}}
+	var export []chatMessage
+	var queue []string
+	seq, now, n := int64(-1), int64(1000), 0
+	stamp := func() string { return fmt.Sprint(1_797_275_000_000 + now*1000) }
+	tick := func() {
+		if now += 1 + r.Int64N(4); r.IntN(10) == 0 {
 			now += 90
 		}
-		return now
 	}
-	for i := range 3 + r.IntN(8) {
-		m := message{id: fmt.Sprintf("msg_%d", i), user: i == 0 || r.IntN(2) == 0, start: tick()}
-		m.exportID = m.id
-		if m.user {
-			if r.IntN(4) == 0 {
-				m.exportID = fmt.Sprintf("msg_x%d", i)
-			}
-			m.texts, m.sent = []string{word(i)}, m.start
-			if r.IntN(2) == 0 {
-				m.sent = max(16, m.start-r.Int64N(12)) // queued
-			}
-		} else {
-			for n := range 1 + r.IntN(3) {
-				m.texts, m.ends = append(m.texts, word(10*i+n)), append(m.ends, tick())
-			}
+	next := func() string { n++; return fmt.Sprintf("msg_%d", n) }
+	words := func() string { return []string{"yes", "go on", "ok", fmt.Sprint("text ", n)}[r.IntN(4)] }
+	add := func(id, line string) {
+		snap := slices.Clone(export)
+		for i := range snap {
+			snap[i].ids, snap[i].items = slices.Clone(snap[i].ids), slices.Clone(snap[i].items)
 		}
-		chat = append(chat, m)
+		c.steps = append(c.steps, chatStep{line: line, id: id, export: snap})
 	}
-	if last := &chat[len(chat)-1]; !last.user {
-		last.open = r.IntN(2) == 0
+	log := func(id, kind, data string) {
+		seq++
+		add(id, strings.Replace(ev(seq, kind, data), fmt.Sprint(1_797_275_000_000+seq*1000), stamp(), 1))
 	}
-
-	type line struct {
-		at   int64
-		body string
+	send := func() string {
+		tick()
+		id := next()
+		c.text[id] = words()
+		log(id, "session.inbox.enqueued", fmt.Sprintf(`{"inboxID":%q,"item":{"type":"user","payload":{"text":%q,"files":[],"agents":[]}}}`, id, c.text[id]))
+		queue = append(queue, id)
+		return id
 	}
-	var lines []line
-	lossy := r.IntN(4) // some logs are whole
-	for _, m := range chat {
-		if m.user {
-			lines = append(lines, line{m.sent, typed(m.sent, m.id, m.texts[0])})
-			continue
+	deliver := func() {
+		for _, id := range queue {
+			tick()
+			export = append(export, chatMessage{id: id, body: strings.ReplaceAll(exportTyped(id, c.text[id]), "1797275000000", stamp())})
+			c.order = append(c.order, id)
 		}
-		lines = append(lines, line{m.start, step(m.start, m.id)})
-		for n, text := range m.texts {
-			lines = append(lines, line{m.ends[n], strings.Replace(said(m.ends[n], m.id, text), `"ordinal":0`, fmt.Sprintf(`"ordinal":%d`, n), 1)})
-		}
+		queue = nil
 	}
-	slices.SortStableFunc(lines, func(a, b line) int { return int(a.at - b.at) })
-	var c mergeCase
-	cut := now + 1
-	if r.IntN(2) == 0 {
-		cut = 16 + r.Int64N(now-14)
-	}
-	var late []string
-	for _, l := range lines {
-		switch {
-		case r.IntN(8) < lossy:
-			if r.IntN(4) == 0 { // written by a newer OpenCode
-				l.body = strings.Replace(l.body, `"version":1`, `"version":99`, 1)
-				if l.at > cut {
-					c.after = append(c.after, l.body)
-				} else {
-					c.before = append(c.before, l.body)
+	for range 2 + r.IntN(3) {
+		opening := send()
+		deliver()
+		log("", "session.execution.started", `{}`)
+		for left := 1 + r.IntN(2); left > 0 || len(queue) > 0; left-- {
+			deliver()
+			tick()
+			id := next()
+			at := len(export)
+			export = append(export, chatMessage{id: id, body: fmt.Sprintf(`{"id":%q,"type":"assistant","time":{"created":%s},"content":[%%s]}`, id, stamp()), ids: []string{""}, items: []string{`{"type":"reasoning"}`}})
+			m := &export[at]
+			put := func(id, format string, args ...any) {
+				item := fmt.Sprintf(format, args...)
+				if timed {
+					item = item[:len(item)-1] + `,"time":{"created":` + stamp() + `}}`
 				}
+				m.ids, m.items = append(m.ids, id), append(m.items, item)
 			}
-		case l.at > cut:
-			c.after = append(c.after, l.body)
-		case r.IntN(10) == 0: // read only after the export
-			late = append(late, l.body)
-		default:
-			c.before = append(c.before, l.body)
-		}
-	}
-	c.after = append(late, c.after...)
-	for _, m := range chat {
-		if m.start > cut {
-			break
-		}
-		if r.IntN(10) == 0 {
-			continue // the export leaves it out
-		}
-		stamp := func(at int64) int64 { return 1_797_275_000_000 + at*1000 }
-		if m.user {
-			c.export = append(c.export, strings.Replace(exportTyped(m.exportID, m.texts[0]), "1797275000000", fmt.Sprint(stamp(m.start)), 1))
-			continue
-		}
-		var items []string
-		for n, text := range m.texts {
-			switch {
-			case m.ends[n] > cut:
-			case r.IntN(12) == 0:
-				items = append(items, `{"type":"text","body":"changed"}`)
-			default:
-				items = append(items, fmt.Sprintf(`{"type":"text","text":%q,"time":{"created":%d}}`, text, stamp(m.ends[n])))
+			log("", "session.step.started", fmt.Sprintf(`{"assistantMessageID":%q}`, id))
+			for ordinal := range 1 + r.IntN(3) {
+				tick()
+				if r.IntN(5) == 0 { // a subagent between two texts
+					child := fmt.Sprintf("ses_%d", n*10+ordinal)
+					marker, meta := markerPrefix+child, fmt.Sprintf(`{"sessionID":%q,"status":"completed"}`, child)
+					put(marker, `{"type":"tool","id":"call_%s","name":"subagent","state":{"status":"completed","input":{"description":"look"},"metadata":%s}}`, child, meta)
+					c.order, c.turn[marker], c.text[marker] = append(c.order, marker), opening, ""
+					log("", "session.tool.input.started", fmt.Sprintf(`{"id":"call_%s","name":"subagent"}`, child))
+					log(marker, "session.tool.success", fmt.Sprintf(`{"id":"call_%s","metadata":%s}`, child, meta))
+				}
+				text := textID(id, ordinal)
+				c.order, c.turn[text], c.text[text] = append(c.order, text), opening, words()
+				put(text, `{"type":"text","text":%q}`, c.text[text][:1])
+				add("", "")
+				if r.IntN(3) == 0 {
+					send()
+				}
+				tick()
+				last := len(m.items) - 1
+				m.ids, m.items = m.ids[:last], m.items[:last]
+				put(text, `{"type":"text","text":%q}`, c.text[text])
+				log(text, "session.text.ended", fmt.Sprintf(`{"assistantMessageID":%q,"ordinal":%d,"text":%q}`, id, ordinal, c.text[text]))
 			}
+			m.done = true
+			m.body = strings.Replace(m.body, `},"content"`, `,"completed":1},"content"`, 1)
+			log("", "session.step.ended", fmt.Sprintf(`{"assistantMessageID":%q}`, id))
 		}
-		done := `,"completed":1`
-		if m.open || m.ends[len(m.ends)-1] > cut {
-			done = ""
-		}
-		content := "[" + strings.Join(items, ",") + "]"
-		if r.IntN(12) == 0 {
-			content = `"changed"`
-		}
-		c.export = append(c.export, fmt.Sprintf(`{"id":%q,"type":"assistant","time":{"created":%d%s},"content":%s}`, m.exportID, stamp(m.start), done, content))
+		log("", "session.execution.succeeded", `{}`)
 	}
 	return c
 }
 
-func logged(t *testing.T, m *mapper, lines []string) {
-	t.Helper()
-	for _, s := range lines {
-		var l logLine
-		require.NoError(t, json.Unmarshal([]byte(s), &l))
-		m.event(l)
-	}
-}
-
 func ids(es []sessionfeed.Entry) []string {
-	out := make([]string, len(es))
-	for i, e := range es {
-		out[i] = e.ID
+	out := make([]string, 0, len(es))
+	for _, e := range es {
+		if !strings.Contains(e.ID, ":feed-") { // a notice is no part of the chat
+			out = append(out, e.ID)
+		}
 	}
 	return out
 }
 
-// only is ids without those keep refuses.
-func only(ids []string, keep func(string) bool) []string {
-	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !keep(id) })
-}
-
-// mayStandFor is the rule for one prompt under two ids, said the slow way:
-// a, of the log before the export ended, and x, of the export, are the only
-// pair of their text within a minute, no answer both sources have stands on
-// different sides of them, and none came between x and a.
-func mayStandFor(exp, log *mapper, a, x sessionfeed.Entry) bool {
-	pair := func(a, x sessionfeed.Entry) bool {
-		return a.Kind == sessionfeed.KindOwner && a.Kind == x.Kind && a.Text == x.Text && a.At.Sub(x.At).Abs() <= time.Minute
-	}
-	n := 0
-	for _, b := range log.entries[:log.known] {
-		if _, shared := exp.idx[b.ID]; !shared && pair(b, x) {
-			n++
-		}
-	}
-	for _, y := range exp.entries {
-		if i, logged := log.idx[y.ID]; (!logged || i >= log.known) && pair(a, y) {
-			n++
-		}
-	}
-	if n != 2 || !pair(a, x) || log.idx[a.ID] >= log.known {
-		return false
-	}
-	for i, s := range log.entries[:log.known] {
-		if j, shared := exp.idx[s.ID]; shared && s.Kind == sessionfeed.KindAgent && (i < log.idx[a.ID]) != (j < exp.idx[x.ID]) {
-			return false
-		}
-	}
-	// Nor was a sent after an answer to x.
-	return !slices.ContainsFunc(log.entries[:log.idx[a.ID]], func(e sessionfeed.Entry) bool {
-		return e.Kind == sessionfeed.KindAgent && e.At.After(x.At)
-	}) && !slices.ContainsFunc(exp.entries[exp.idx[x.ID]:], func(e sessionfeed.Entry) bool {
-		return e.Kind == sessionfeed.KindAgent && e.At.Before(a.At)
-	})
-}
-
-// checkMerge: paired are the ids of prompts that have been shown as one; they
-// keep that place whatever is logged later.
-func checkMerge(t *testing.T, exp, log *mapper, got []sessionfeed.Entry, paired map[string]bool) {
+// check: got is the chat with exactly the ids want, each once and with its
+// own words, texts and markers in their true order, and none above the prompt
+// that opened its turn.
+func (c *trueChat) check(t *testing.T, want map[string]bool, got []sessionfeed.Entry) {
 	t.Helper()
 	at := map[string]int{}
 	for i, e := range got {
-		require.NotContains(t, at, e.ID, "an id twice")
+		if strings.Contains(e.ID, ":feed-") {
+			continue
+		}
+		if _, twice := at[e.ID]; twice || !want[e.ID] || c.text[e.ID] != e.Text {
+			t.Fatalf("%s %q: shown twice %v, a source has it %v, it says %q", e.ID, e.Text, twice, want[e.ID], c.text[e.ID])
+		}
 		at[e.ID] = i
 	}
-	want := map[string]bool{}
-	for _, e := range log.entries {
-		if _, newer := log.touched[e.ID]; e.ID == feedConv+formatSuffix && !newer {
-			require.NotContains(t, at, e.ID, "the export has read it")
+	for id := range want {
+		if _, shown := at[id]; !shown {
+			t.Fatalf("%s is lost", id)
+		}
+	}
+	last := map[string]int{} // of each answer
+	for _, id := range c.order {
+		i, shown := at[id]
+		if !shown || c.turn[id] == "" {
 			continue
 		}
-		want[e.ID] = true
-	}
-	place := map[string]string{} // an export's id: the one it is shown under
-	for _, x := range exp.entries {
-		place[x.ID] = x.ID
-		if _, ok := at[x.ID]; ok {
-			continue
+		if p, ok := at[c.turn[id]]; ok && i < p {
+			t.Fatalf("%s is above %s, which opened its turn", id, c.turn[id])
 		}
-		i := slices.IndexFunc(log.entries, func(a sessionfeed.Entry) bool {
-			_, shared := exp.idx[a.ID]
-			return !shared && mayStandFor(exp, log, a, x)
-		})
-		require.GreaterOrEqual(t, i, 0, "the export has %s %q", x.ID, x.Text)
-		place[x.ID] = log.entries[i].ID
-	}
-	stands := map[string]bool{}
-	for x, id := range place {
-		want[id], stands[id] = true, true
-		if x != id {
-			paired[id], paired[x] = true, true
-		}
-	}
-	require.ElementsMatch(t, slices.Collect(maps.Keys(want)), ids(got), "all of both, and nothing else")
-	last := -1
-	for _, x := range exp.entries {
-		require.Greater(t, at[place[x.ID]], last, "the export's order")
-		last = at[place[x.ID]]
-	}
-	alone := func(id string) bool { return want[id] && !stands[id] && !paired[id] }
-	require.Equal(t, only(ids(log.entries), alone), only(ids(got), alone), "the log's order")
-	// What the export alone has from before an entry stands above it.
-	for i, e := range got {
-		if !alone(e.ID) {
-			continue
-		}
-		next := slices.IndexFunc(got[i:], func(x sessionfeed.Entry) bool { return exp.has(x.ID) || paired[x.ID] })
-		if next < 0 || log.knew(got[i+next].ID) || paired[got[i+next].ID] {
-			continue
-		}
-		x := exp.entries[exp.idx[got[i+next].ID]]
-		require.True(t, x.At.After(e.At), "%s is above the older %s", e.ID, x.ID)
-	}
-	// What the log has after an entry of both stands after it.
-	after := -1
-	for _, e := range log.entries {
-		if alone(e.ID) {
-			require.Greater(t, at[e.ID], after, "%s is above what came before it", e.ID)
-		}
-		if want[e.ID] {
-			after = max(after, at[e.ID])
+		if answer, _, isText := strings.Cut(id, ":"); isText && !strings.HasPrefix(id, markerPrefix) {
+			if before, ok := last[answer]; ok && i < before {
+				t.Fatalf("%s is above a text before it", id)
+			}
+			last[answer] = i
 		}
 	}
 }
 
-// Whatever two sources of one chat miss, their merge loses nothing, shows
-// nothing twice, keeps both orders and never moves what it has placed.
+// Whatever two sources of one chat miss, their merge shows every entry either
+// can give once and in its place, and what is logged later moves nothing.
 func TestOpenCodeFeedMergeProperties(t *testing.T) {
-	var twins, alone, open int
-	for seed := range uint64(4000) {
-		c := randomCase(rand.New(rand.NewPCG(seed, 3395)))
+	const newer = `"version":99`
+	var alone, lost, late int
+	for seed := range uint64(1500) {
+		r := rand.New(rand.NewPCG(seed, 3395))
+		c := randomChat(r, seed%3 == 0)
+		cut := 1 + r.IntN(len(c.steps))
+		// The export leaves out a message, or has one of another shape.
+		var messages []string
+		exported, half := map[string]bool{}, map[string]bool{}
+		for _, m := range c.steps[cut-1].export {
+			if r.IntN(10) == 0 {
+				continue
+			}
+			for i, id := range m.ids {
+				switch {
+				case strings.HasPrefix(id, m.id) && !m.done && i == len(m.ids)-1:
+					half[id] = true // or all of it: an export cannot say
+				case strings.HasPrefix(id, m.id) && r.IntN(10) == 0:
+					m.items[i] = oddText
+				case id != "":
+					exported[id] = true
+				}
+			}
+			if len(m.ids) == 0 {
+				exported[m.id] = true
+			}
+			messages = append(messages, m.String())
+		}
+		// The log has holes and lines of a newer OpenCode. One the export has
+		// too can be logged late, or a second time.
+		var before, after []chatStep
+		lossy := r.IntN(4)
+		for i, s := range c.steps {
+			if s.line == "" {
+				continue
+			}
+			to := &before
+			if i >= cut {
+				to = &after
+			}
+			switch {
+			case r.IntN(10) < lossy:
+				if r.IntN(3) == 0 && s.id != "" {
+					s.id, s.line = "", strings.Replace(strings.Replace(s.line, `"version":1`, newer, 1), `"version":2`, newer, 1)
+					*to = append(*to, s)
+				}
+			case exported[s.id] && r.IntN(12) == 0:
+				late++
+				after = append(after, s)
+			default:
+				*to = append(*to, s)
+				if exported[s.id] && r.IntN(12) == 0 {
+					after = append(after, s)
+				}
+			}
+		}
+		for i := len(before) - 1; i >= 0; i-- { // or only after its next lines
+			if s := before[i]; exported[s.id] && r.IntN(12) == 0 {
+				late++
+				before = slices.Insert(slices.Delete(before, i, i+1), i+r.IntN(min(4, len(before)-i)), s)
+			}
+		}
+		want := map[string]bool{}
+		exp, log := newMapper(feedConv), newMapper(feedConv)
+		scan := func(steps ...chatStep) {
+			for _, s := range steps {
+				var l logLine
+				require.NoError(t, json.Unmarshal([]byte(s.line), &l))
+				log.event(l)
+				if s.id != "" {
+					want[s.id] = true
+				}
+			}
+		}
 		if !t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			defer func() {
 				if t.Failed() {
-					t.Logf("log\n%s\nexport\n%s\nlater\n%s", strings.Join(c.before, "\n"), strings.Join(c.export, "\n"), strings.Join(c.after, "\n"))
+					t.Log("log")
+					for _, s := range before {
+						t.Log(s.line)
+					}
+					t.Logf("export\n%s\nlater", strings.Join(messages, "\n"))
+					for _, s := range after {
+						t.Log(s.line)
+					}
 				}
 			}()
-			exp, log := newMapper(feedConv), newMapper(feedConv)
-			require.NoError(t, decodeMessages(json.NewDecoder(strings.NewReader("["+strings.Join(c.export, ",")+"]")), exp))
-			logged(t, log, c.before)
+			require.NoError(t, decodeMessages(json.NewDecoder(strings.NewReader("["+strings.Join(messages, ",")+"]")), exp))
+			scan(before...)
 			log.exportEnded()
-			readable := slices.Clone(exp.entries)
 			exp.settle(log)
-			for _, e := range readable {
-				if _, kept := exp.idx[e.ID]; !kept {
-					open++
-					_, changing := exp.flux[e.ID]
-					_, named := log.said[exp.open]
-					require.True(t, changing && named, "%s is no text being written", e.ID)
+			for id := range exported {
+				if !want[id] {
+					lost++
 				}
+				want[id] = true
 			}
-			got := merge(exp, log)
-			paired := map[string]bool{}
-			checkMerge(t, exp, log, got.entries, paired)
-			require.Equal(t, got, merge(exp, log), "the same input")
-			for _, x := range exp.entries {
-				if !slices.Contains(ids(got.entries), x.ID) {
-					twins++
-				}
+			alone += len(want) - len(exported)
+			show := func() []sessionfeed.Entry {
+				es := merge(exp, log).entries
+				require.Equal(t, es, merge(exp, log).entries, "the same input")
+				// Half a text is no entry yet: either answer is right.
+				c.check(t, want, slices.DeleteFunc(slices.Clone(es), func(e sessionfeed.Entry) bool { return half[e.ID] && !want[e.ID] }))
+				return es
 			}
-			alone += len(got.entries) - len(exp.entries)
-
-			again := newMapper(feedConv)
-			for _, e := range got.entries {
-				again.put(e)
-			}
-			require.Equal(t, got.entries, merge(again, log).entries, "merged again")
-
-			placed := ids(got.entries)
-			for _, line := range c.after {
-				logged(t, log, []string{line})
-				next := merge(exp, log).entries
-				checkMerge(t, exp, log, next, paired)
-				now := ids(next)
-				require.Equal(t, only(placed, func(id string) bool { return slices.Contains(now, id) }),
-					only(now, func(id string) bool { return slices.Contains(placed, id) }), "a line moved an entry")
+			placed := ids(show())
+			for _, s := range after {
+				scan(s)
+				now := ids(show())
+				require.Equal(t, placed, slices.DeleteFunc(slices.Clone(now), func(id string) bool { return !slices.Contains(placed, id) }), "a line moved an entry")
 				placed = now
 			}
 		}) {
 			return
 		}
 	}
-	require.Greater(t, twins, 50, "the seeds pair prompts")
-	require.Greater(t, alone, 1000, "and leave the log entries of its own")
-	require.Greater(t, open, 50, "and stop in the middle of answers")
+	require.Greater(t, alone, 500, "the log has entries of its own")
+	require.Greater(t, lost, 500, "and the export")
+	require.Greater(t, late, 250, "and lines come late")
+}
+
+// The same through the reader: a log and an export that grow while the chat
+// is read, with holes, a plugin that dies, a pane that is opened again and
+// another process. In the end each caller has the whole chat.
+func TestOpenCodeFeedReadsARandomChat(t *testing.T) {
+	for seed := range uint64(12) {
+		for _, name := range []string{"a process per read", "one reader with a cursor", "a host's whole reads"} {
+			t.Run(fmt.Sprint(seed, " ", name), func(t *testing.T) {
+				t.Parallel()
+				r := rand.New(rand.NewPCG(seed, 99))
+				c := randomChat(r, seed%3 == 0)
+				lossy, dies := r.IntN(3), len(c.steps)
+				if seed%4 == 0 {
+					dies = r.IntN(dies)
+				}
+				g := newFeedRig(t, opencodetest.Script{exportCall: {Stdout: exportOf()}})
+				g.write(t)
+				by, out := callers(g)[name], filepath.Join(filepath.Dir(g.bin), "1.out")
+				for i := 0; i < len(c.steps); {
+					for range 1 + r.IntN(6) {
+						if i == len(c.steps) {
+							break
+						}
+						if i < dies && r.IntN(12) >= lossy {
+							g.add(t, c.steps[i].line)
+						}
+						messages := make([]string, len(c.steps[i].export))
+						for n, m := range c.steps[i].export {
+							messages[n] = m.String()
+						}
+						require.NoError(t, os.WriteFile(out, []byte(exportOf(messages...)), 0o600))
+						i++
+					}
+					g.at = g.at.Add([]time.Duration{pollEvery, pollEvery, pollEvery, midwayEvery + pollEvery}[r.IntN(4)])
+					by.read(t)
+				}
+				g.at = g.at.Add(2 * reopened)
+				g.idle()
+				by.read(t)
+				g.restart()
+				by.poll(t, 4*pollEvery)
+				want := map[string]bool{}
+				for _, id := range c.order {
+					want[id] = true
+				}
+				c.check(t, want, by.shown)
+				g.read(t, nil) // the first read of a chat is not held up by an export
+				c.check(t, want, g.read(t, nil).Entries)
+			})
+		}
+	}
 }

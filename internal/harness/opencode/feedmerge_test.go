@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -183,29 +184,6 @@ func TestOpenCodeFeedReopenIsChecked(t *testing.T) {
 	})
 }
 
-// A cursor written before the mark had its last parts goes on, and is
-// checked once more.
-func TestOpenCodeFeedCursorOfTheOldFormat(t *testing.T) {
-	g := newFeedRig(t, nil)
-	first := typed(16, "msg_1", "go")
-	g.write(t, first, said(17, "msg_2", "one"))
-	old := &sessionfeed.Cursor{Conv: feedConv, Offset: int64(len(first)), Mark: fmt.Sprintf("17.%d.%d.0", len(first), g.at.Unix()-3600)}
-	env := g.c.Env
-	g.c.Env = nil
-	res := g.read(t, old)
-	assert.Equal(t, []string{"agent: one"}, texts(res), "read on, not from the start")
-	assert.False(t, res.Replaced)
-	g.c.Env = env
-	bin := g.exports(t, exportTyped("msg_1", "go"), exportSaid("msg_2", "one"), exportSaid("msg_3", "after it died"))
-	res = g.read(t, old)
-	assert.Equal(t, []string{"owner: go", "agent: one", "agent: after it died"}, texts(res))
-	assert.True(t, res.Replaced)
-	assert.Len(t, opencodetest.Calls(t, bin), 1)
-	cur, err := sessionfeed.ParseCursor(cursorOf(res).String())
-	require.NoError(t, err)
-	assert.Equal(t, *cursorOf(res), cur)
-}
-
 // An export takes nothing away that the log gave.
 func TestOpenCodeFeedExportIsMerged(t *testing.T) {
 	const unsupported = "event: This OpenCode writes a chat format Watchtower does not know"
@@ -264,49 +242,6 @@ func TestOpenCodeFeedExportIsMerged(t *testing.T) {
 		res := g.read(t, nil)
 		assert.Equal(t, 1, res.Skipped, "the log has the other")
 		assert.True(t, res.Partial)
-	})
-}
-
-// The same prompt under one id in the log and another in the export is one
-// turn; said twice it is two.
-func TestOpenCodeFeedPromptUnderTwoIDs(t *testing.T) {
-	export := func(id, text string, seq int64) string { return sentAt(seq, exportTyped(id, text)) }
-	g := newFeedRig(t, nil)
-	g.exports(t, export("msg_a", "go", 16), sentAt(17, exportSaid("msg_2", "one")), export("msg_b", "on", 19), sentAt(20, exportSaid("msg_9", "more")))
-	g.write(t, typed(16, "msg_1", "go"), said(17, "msg_2", "one"), typed(18, "msg_3", "on"))
-	g.read(t, nil)
-	res := g.read(t, nil)
-	assert.Equal(t, []string{"owner: go", "agent: one", "owner: on", "agent: more"}, texts(res))
-	assert.Equal(t, "msg_1", res.Entries[0].ID, "the id the readers know")
-
-	// Two that it may be: neither is dropped.
-	g = newFeedRig(t, nil)
-	g.exports(t, export("msg_a", "go", 16), sentAt(17, exportSaid("msg_2", "one")))
-	g.write(t, typed(16, "msg_1", "go"), said(17, "msg_2", "one"), typed(18, "msg_3", "go"))
-	g.read(t, nil)
-	assert.Equal(t, []string{"owner: go", "owner: go", "agent: one", "owner: go"}, texts(g.read(t, nil)))
-
-	// More than a minute apart nothing says that they are one.
-	g = newFeedRig(t, nil)
-	g.exports(t, export("msg_a", "go", 16+90), sentAt(17, exportSaid("msg_2", "one")))
-	g.write(t, typed(16, "msg_1", "go"), said(17, "msg_2", "one"))
-	g.read(t, nil)
-	assert.Equal(t, []string{"owner: go", "owner: go", "agent: one"}, texts(g.read(t, nil)))
-}
-
-// A prompt that stands for the export's last one is no proof that the log goes
-// that far: the chat is still followed.
-func TestOpenCodeFeedTwinIsStillBehind(t *testing.T) {
-	eachCaller(t, func(t *testing.T, g *feedRig, c *caller) {
-		g.write(t, typed(16, "msg_0", "hi"), said(17, "msg_1", "hello"), typed(18, "msg_2", "go"))
-		before := []string{sentAt(16, exportTyped("msg_0", "hi")), sentAt(17, exportSaid("msg_1", "hello")), sentAt(18, exportTyped("msg_a", "go"))}
-		g.exports(t, before...)
-		c.read(t)
-		c.poll(t, pollEvery)
-		assert.Equal(t, []string{"owner: hi", "agent: hello", "owner: go"}, c.texts())
-		g.exports(t, append(before, sentAt(19, exportSaid("msg_3", "done")))...)
-		c.poll(t, rereadEvery)
-		assert.Equal(t, []string{"owner: hi", "agent: hello", "owner: go", "agent: done"}, c.texts())
 	})
 }
 
@@ -408,66 +343,6 @@ func TestOpenCodeFeedOrderAfterAQueuedPrompt(t *testing.T) {
 	})
 }
 
-// The same short prompt twice within a minute, one lost by the log and one
-// the export has not yet: both are shown.
-func TestOpenCodeFeedSameWordsAreTwoPrompts(t *testing.T) {
-	for name, late := range map[string]bool{"logged before the export": false, "logged after it": true} {
-		t.Run(name, func(t *testing.T) {
-			eachCaller(t, func(t *testing.T, g *feedRig, c *caller) {
-				g.write(t, typed(16, "msg_1", "go"), said(17, "msg_2", "sure?"), said(19, "msg_4", "really?"))
-				if !late {
-					g.add(t, typed(20, "msg_5", "yes"))
-				}
-				g.exports(t, sentAt(16, exportTyped("msg_1", "go")), sentAt(17, exportSaid("msg_2", "sure?")), sentAt(18, exportTyped("msg_3", "yes")), sentAt(19, exportSaid("msg_4", "really?")))
-				c.read(t)
-				c.poll(t, pollEvery)
-				if late {
-					g.add(t, typed(20, "msg_5", "yes"))
-				}
-				c.poll(t, pollEvery)
-				var shown []string
-				for _, s := range c.texts() {
-					if s != readable {
-						shown = append(shown, s)
-					}
-				}
-				assert.Equal(t, []string{"owner: go", "agent: sure?", "owner: yes", "agent: really?", "owner: yes"}, shown)
-			})
-		})
-	}
-}
-
-// Only one source has the answer to the first of two equal prompts, so no
-// answer of both stands between them: that the other was sent after it still
-// says that they are two.
-func TestOpenCodeFeedSameWordsAfterAnAnswer(t *testing.T) {
-	unread := sentAt(19, `{"id":"msg_4","type":"assistant","time":{"created":1797275000000,"completed":1},"content":"changed"}`)
-	for name, c := range map[string]struct{ log, export string }{
-		"only in the export": {"", sentAt(19, exportSaid("msg_4", "really?"))},
-		"only in the log":    {said(19, "msg_4", "really?"), unread},
-	} {
-		t.Run(name, func(t *testing.T) {
-			eachCaller(t, func(t *testing.T, g *feedRig, by *caller) {
-				g.write(t, typed(16, "msg_1", "go"), said(17, "msg_2", "sure?"))
-				if c.log != "" {
-					g.add(t, c.log)
-				}
-				g.add(t, typed(20, "msg_5", "yes"))
-				g.exports(t, sentAt(16, exportTyped("msg_1", "go")), sentAt(17, exportSaid("msg_2", "sure?")), sentAt(18, exportTyped("msg_3", "yes")), c.export)
-				by.read(t)
-				by.poll(t, pollEvery)
-				var shown []string
-				for _, s := range by.texts() {
-					if s != readable {
-						shown = append(shown, s)
-					}
-				}
-				assert.Equal(t, []string{"owner: go", "agent: sure?", "owner: yes", "agent: really?", "owner: yes"}, shown)
-			})
-		})
-	}
-}
-
 // A line that says nothing of the answer leaves its check pending: it only
 // starts the wait again. Its end in the log makes the check needless.
 func TestOpenCodeFeedMidwayCheckStays(t *testing.T) {
@@ -528,4 +403,152 @@ func TestOpenCodeFeedMarkFits(t *testing.T) {
 	got, ok := positionOf(sessionfeed.Cursor{Offset: p.off, Mark: p.mark()})
 	assert.True(t, ok)
 	assert.Equal(t, p, got)
+}
+
+// An entry is known by its id alone: the same words are two prompts, whatever
+// their times and whichever source has them.
+func TestOpenCodeFeedSameWordsAreTwoPrompts(t *testing.T) {
+	eachCaller(t, func(t *testing.T, g *feedRig, c *caller) {
+		g.write(t, typed(16, "msg_1", "go"), said(17, "msg_2", "one"), typed(18, "msg_3", "yes"))
+		g.exports(t, sentAt(16, exportTyped("msg_1", "go")), sentAt(17, exportSaid("msg_2", "one")), sentAt(18, exportTyped("msg_4", "yes")))
+		c.read(t)
+		c.poll(t, pollEvery)
+		assert.Equal(t, []string{"owner: go", "agent: one", "owner: yes", "owner: yes"}, c.texts())
+	})
+}
+
+// The plugin died in the middle of an answer whose text so far it had logged.
+// Nothing but the answer's own end calls off the check for the rest.
+func TestOpenCodeFeedMidwayCheckWaitsForTheEnd(t *testing.T) {
+	half := []string{exportTyped("msg_1", "go"), exportSaying("msg_2", "first")}
+	empty := []string{half[0], strings.Replace(half[1], `{"type":"text","text":"first"}`, "", 1)}
+	begun := []string{step(17, "msg_2"), said(18, "msg_2", "first")}
+	for name, c := range map[string]struct {
+		log   []string
+		lines []string // its last ones, before the plugin died
+		first []string // what an export says, and the retry
+		retry []string
+	}{
+		"still being written":   {begun, nil, half, half},
+		"not in the export":     {begun, nil, half, half[:1]},
+		"another answer's end":  {begun, []string{ended(19, "msg_0")}, half, half},
+		"an earlier turn's end": {[]string{step(17, "msg_0")}, []string{ev(18, "session.execution.succeeded", `{}`)}, empty, empty},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachCaller(t, func(t *testing.T, g *feedRig, by *caller) {
+				g.write(t, append([]string{typed(16, "msg_1", "go")}, c.log...)...)
+				g.exports(t, c.first...)
+				by.read(t)
+				by.poll(t, pollEvery)
+				g.add(t, c.lines...)
+				bin := g.exports(t, c.retry...)
+				by.poll(t, midwayEvery+2*pollEvery)
+				assert.Len(t, opencodetest.Calls(t, bin), 1)
+				g.exports(t, half[0], strings.Replace(exportSaid("msg_2", "first"), `}]}`, `},{"type":"text","text":"the rest"}]}`, 1))
+				by.poll(t, midwayEvery+2*pollEvery)
+				assert.Equal(t, []string{"owner: go", "agent: first", "agent: the rest"}, by.texts())
+			})
+		})
+	}
+}
+
+// The texts of one answer stand in their order, whatever their times say: the
+// export has one time for all of them.
+func TestOpenCodeFeedTextsKeepTheirOrdinal(t *testing.T) {
+	const odd = `{"type":"text","body":"changed"}`
+	text := func(s string) string { return fmt.Sprintf(`{"type":"text","text":%q}`, s) }
+	nth := func(seq int64, n int, s string) string {
+		return strings.Replace(said(seq, "msg_2", s), `"ordinal":0`, fmt.Sprintf(`"ordinal":%d`, n), 1)
+	}
+	for name, c := range map[string]struct{ log, items []string }{
+		"the first only in the log":      {[]string{nth(20, 0, "a")}, []string{odd, text("b"), text("c")}},
+		"the last only in the log":       {[]string{nth(17, 2, "c")}, []string{text("a"), text("b"), odd}},
+		"the middle one logged too late": {[]string{nth(20, 2, "c"), nth(21, 1, "b")}, []string{text("a"), odd, odd}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newFeedRig(t, nil)
+			g.write(t, append(append([]string{typed(16, "msg_1", "go"), step(17, "msg_2")}, c.log...), typed(30, "msg_3", "next"))...)
+			g.exports(t, sentAt(16, exportTyped("msg_1", "go")),
+				sentAt(17, `{"id":"msg_2","type":"assistant","time":{"created":1797275000000,"completed":1},"content":[`+strings.Join(c.items, ",")+`]}`),
+				sentAt(30, exportTyped("msg_3", "next")))
+			g.read(t, nil)
+			assert.Equal(t, []string{"owner: go", "agent: a", "agent: b", "agent: c", "owner: next"}, texts(g.read(t, nil)))
+		})
+	}
+}
+
+// What only the log has stands after all the log has before it, also when
+// the clock gave both the same time.
+func TestOpenCodeFeedLogOrderAtOneTime(t *testing.T) {
+	g := newFeedRig(t, nil)
+	at := func(line string) string {
+		return regexp.MustCompile(`"created":\d+`).ReplaceAllString(line, `"created":1797275017000`)
+	}
+	g.write(t, typed(16, "msg_1", "go"), at(said(17, "msg_2", "one")), at(typed(18, "msg_3", "queued")))
+	g.exports(t, exportTyped("msg_1", "go"), exportSaid("msg_2", "one"))
+	g.read(t, nil)
+	assert.Equal(t, []string{"owner: go", "agent: one", "owner: queued"}, texts(g.read(t, nil)))
+}
+
+// A cursor whose mark is of another form is answered with the whole chat.
+func TestOpenCodeFeedCursorOfAnotherForm(t *testing.T) {
+	g := newFeedRig(t, nil)
+	first := typed(16, "msg_1", "go")
+	g.write(t, first, said(17, "msg_2", "one"))
+	for _, mark := range []string{"%d.%d.%d.0", "%d.%d.%d.0.0.0", "%d.%d.%d.0.0.0.0.0.0"} {
+		g.restart()
+		bin := g.exports(t, exportTyped("msg_1", "go"), exportSaid("msg_2", "one"))
+		res := g.read(t, &sessionfeed.Cursor{Conv: feedConv, Offset: int64(len(first)), Mark: fmt.Sprintf(mark, 17, len(first), g.at.Unix()-3600)})
+		assert.Equal(t, []string{"owner: go", "agent: one"}, texts(res), mark)
+		assert.True(t, res.Replaced)
+		assert.Len(t, opencodetest.Calls(t, bin), 1)
+		res = g.read(t, cursorOf(res))
+		assert.Empty(t, res.Entries)
+		assert.False(t, res.Replaced)
+	}
+}
+
+// A line that comes with the poll at which the wait ends starts it again: the
+// plugin is alive.
+func TestOpenCodeFeedMidwayWaitSeesTheNewLine(t *testing.T) {
+	eachCaller(t, func(t *testing.T, g *feedRig, c *caller) {
+		g.write(t, typed(16, "msg_1", "go"), step(17, "msg_2"))
+		bin := g.exports(t, exportTyped("msg_1", "go"), exportSaying("msg_2", "half"))
+		c.read(t)
+		c.poll(t, midwayEvery) // the first of these polls exports
+		assert.Len(t, opencodetest.Calls(t, bin), 1)
+		g.add(t, said(18, "msg_2", "half of it"))
+		c.poll(t, 2*pollEvery)
+		assert.Len(t, opencodetest.Calls(t, bin), 1)
+		assert.Equal(t, []string{"owner: go", "agent: half of it"}, c.texts())
+	})
+}
+
+// An answer that one of the sources has seen end is not waited for, though the
+// export gives it no completion time.
+func TestOpenCodeFeedMidwayEndOfAnAnswer(t *testing.T) {
+	const idle = `{"id":"msg_3","type":"idle","time":{"created":1797275000000}}`
+	for name, c := range map[string]struct {
+		lines []string // the end in the log
+		later []string // what a second export has more
+		calls int      // of the second export
+	}{
+		"its own end in the log":    {lines: []string{ended(19, "msg_2")}},
+		"its turn's end in the log": {lines: []string{ev(19, "session.execution.interrupted", `{}`)}},
+		"idle in the export":        {later: []string{idle}, calls: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachCaller(t, func(t *testing.T, g *feedRig, by *caller) {
+				half := []string{exportTyped("msg_1", "go"), exportSaying("msg_2", "cut off")}
+				g.write(t, append([]string{typed(16, "msg_1", "go"), step(17, "msg_2"), said(18, "msg_2", "cut off")}, c.lines...)...)
+				first := g.exports(t, half...)
+				by.read(t)
+				by.poll(t, pollEvery)
+				require.Len(t, opencodetest.Calls(t, first), 1)
+				bin := g.exports(t, append(half, c.later...)...)
+				by.poll(t, 3*midwayEvery)
+				assert.Len(t, opencodetest.Calls(t, bin), c.calls)
+			})
+		})
+	}
 }

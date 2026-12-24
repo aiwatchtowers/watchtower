@@ -125,7 +125,7 @@ func (m *mapper) size() int64 {
 	if m == nil {
 		return 0
 	}
-	n := sizeOf(m.entries) + int64(64*len(m.said))
+	n := sizeOf(m.entries) + int64(64*(len(m.said)+len(m.done)))
 	for _, c := range m.calls {
 		n += entryBytes + int64(len(c.input))
 	}

@@ -54,9 +54,9 @@ type logPos struct {
 	// behind: an export had more after the last entry of the log, which is
 	// followed through the export until it has caught up.
 	behind bool
-	// midway names the answer an export had more of than the log while it was
-	// being written (answerKey), until the log has its end; 0 none. stirred
-	// is when the log last went on since.
+	// midway names the answer an export showed unfinished (answerKey), until
+	// either source has its end; 0 none. stirred is when the log last went on
+	// since.
 	midway, stirred int64
 	digest          int64 // what the last export had over the log (view.digest)
 	seen            int64 // when the cursor was given out (Unix seconds)
@@ -99,21 +99,6 @@ func answerKey(id string) int64 {
 	return max(1, int64(h.Sum32()))
 }
 
-// ends reports that nothing more comes of the answer: its own end, or the
-// turn's.
-func (l logLine) ends(answer int64) bool {
-	switch l.Type {
-	case "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted":
-		return true
-	case "session.step.ended", "session.step.failed":
-		var d struct {
-			Message string `json:"assistantMessageID"`
-		}
-		return json.Unmarshal(l.Data, &d) == nil && answerKey(d.Message) == answer
-	}
-	return false
-}
-
 // again asks for a check where one export was not the last word: nobody read
 // the chat for a while, so it is opened again, or the log stands still in the
 // middle of an answer.
@@ -122,11 +107,10 @@ func (p *logPos) again(now time.Time) {
 		p.midway != 0 && now.Sub(time.Unix(max(p.exported, p.stirred), 0)) >= midwayEvery
 }
 
-// positionOf reads a cursor back; false when its mark is not mark's. A mark
-// of four parts is an older Watchtower's: it goes on, with a check.
+// positionOf reads a cursor back; false when its mark is not mark's.
 func positionOf(c sessionfeed.Cursor) (logPos, bool) {
 	parts := strings.Split(c.Mark, ".")
-	if len(parts) != 8 && len(parts) != 4 || c.Offset < 0 {
+	if len(parts) != 8 || c.Offset < 0 {
 		return start(), false
 	}
 	var n [8]int64
@@ -141,7 +125,7 @@ func positionOf(c sessionfeed.Cursor) (logPos, bool) {
 		return start(), false
 	}
 	return logPos{off: c.Offset, seq: n[0] - 1, back: n[1], exported: n[2],
-		owed: n[3]&1 != 0, failed: n[3]&2 != 0, truncated: n[3]&4 != 0, unchecked: n[3]&8 != 0 || len(parts) == 4,
+		owed: n[3]&1 != 0, failed: n[3]&2 != 0, truncated: n[3]&4 != 0, unchecked: n[3]&8 != 0,
 		behind: n[3]&16 != 0, digest: n[4], seen: n[5], midway: n[6], stirred: n[7]}, true
 }
 
@@ -255,10 +239,10 @@ func (p *logPos) scan(ctx context.Context, f *os.File, m *mapper, lines *atomic.
 		if seq > p.seq {
 			p.seq, p.back = seq, p.off-lineStart
 		}
-		if p.midway != 0 && l.ends(p.midway) {
+		m.event(l)
+		if m.done[p.midway] {
 			p.midway, p.stirred = 0, 0
 		}
-		m.event(l)
 	}
 }
 

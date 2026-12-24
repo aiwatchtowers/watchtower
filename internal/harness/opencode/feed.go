@@ -96,17 +96,17 @@ func (r *reader) read(ctx context.Context, c sessionfeed.Conversation, after *se
 	fits := ok && p.fits(f, c.AgentSessionID)
 	m := newMapper(c.AgentSessionID)
 	if fits {
-		p.again(r.now())
 		m.earlier = earlierIn(f, c.AgentSessionID, p.off)
 		if err := p.scanAt(ctx, r.now(), f, m, &r.lines); err != nil {
 			return nil, err
 		}
+		p.again(r.now())
 	}
 	var o outcome
 	switch {
 	case !fits, (p.wants() || p.unchecked) && c.Env != nil && r.due(p.exported):
 		var err error
-		if o, err = r.whole(ctx, request{c: c, follow: true, known: !fits || p.seq >= 0, owed: !fits || p.owed, check: p.unchecked, exported: p.exported}); err != nil {
+		if o, err = r.whole(ctx, request{c: c, follow: true, known: !fits || p.seq >= 0, owed: !fits || p.owed, check: p.unchecked, exported: p.exported, midway: p.midway}); err != nil {
 			return nil, err
 		}
 		if !fits || o.exported && o.p.digest != 0 && o.p.digest != p.digest {
@@ -187,6 +187,7 @@ type request struct {
 	owed     bool  // what the caller has misses something, or its cursor did not fit
 	check    bool  // nothing has said yet that it has everything
 	exported int64 // when the caller's cursor knows of an export
+	midway   int64 // the answer whose end it waits for (logPos.midway)
 }
 
 // outcome is a chat as one read left it.
@@ -244,6 +245,7 @@ func (r *reader) whole(ctx context.Context, req request) (outcome, error) {
 	req.owed = req.owed || f.req.owed
 	req.check = req.check || f.req.check
 	req.exported = max(req.exported, f.req.exported)
+	req.midway = max(req.midway, f.req.midway)
 	if req.c.Env == nil {
 		req.c.Env = f.req.c.Env // one that may ask the CLI asks for all
 	}
@@ -326,6 +328,9 @@ func (r *reader) run(ctx context.Context, ch *chat, req request) (outcome, error
 	if now := r.now().Unix(); req.exported > ch.p.exported && req.exported <= now {
 		ch.p.exported = req.exported
 	}
+	if ch.exp == nil && !ch.log.done[req.midway] {
+		ch.p.midway = max(ch.p.midway, req.midway)
+	}
 	ch.p.again(r.now())
 	ch.p.unchecked = ch.p.unchecked || req.check && r.due(ch.p.exported)
 	switch {
@@ -382,10 +387,12 @@ func (r *reader) rebuild(ctx context.Context, ch *chat, f *os.File, req request)
 			return err
 		}
 		ch.exp = m
-		midway, lost := m.settle(ch.log)
-		ch.lost, ch.p.midway, ch.p.stirred = lost, 0, 0
-		if midway {
+		ch.lost, ch.p.stirred = m.settle(ch.log), 0
+		if m.open != "" {
 			ch.p.midway = answerKey(m.open)
+		}
+		if m.done[ch.p.midway] || ch.log.done[ch.p.midway] {
+			ch.p.midway = 0
 		}
 		v := merge(ch.exp, ch.log)
 		ch.p.behind, ch.p.digest = v.behind, v.digest

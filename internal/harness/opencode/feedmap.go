@@ -135,6 +135,10 @@ type mapper struct {
 	flux map[string]struct{}
 	// said are the answers the log named, true once it had a text of one.
 	said map[string]bool
+	// done are the answers that ended (answerKey), last is the latest one the
+	// log named.
+	done map[int64]bool
+	last string
 	// touched are the entries put since it was last emptied; nil keeps none.
 	touched map[string]struct{}
 	// known is how many entries it had when the last export ended.
@@ -148,7 +152,7 @@ type mapper struct {
 }
 
 func newMapper(conv string) *mapper {
-	return &mapper{conv: conv, idx: map[string]int{}, calls: map[string]call{}, unknown: map[string]int{}, said: map[string]bool{}}
+	return &mapper{conv: conv, idx: map[string]int{}, calls: map[string]call{}, unknown: map[string]int{}, said: map[string]bool{}, done: map[int64]bool{}}
 }
 
 func (m *mapper) put(e sessionfeed.Entry) {
@@ -238,12 +242,24 @@ func (m *mapper) marker(child string) (sessionfeed.Entry, bool) {
 // event maps one event of the conversation.
 func (m *mapper) event(l logLine) {
 	newest, known := eventVersions[l.Type]
-	if l.Type == stepStarted {
+	switch l.Type {
+	case stepStarted, "session.step.ended", "session.step.failed":
 		var d struct {
 			Message string `json:"assistantMessageID"`
 		}
-		if json.Unmarshal(l.Data, &d) == nil && feedID.MatchString(d.Message) && !m.said[d.Message] {
-			m.said[d.Message] = false
+		switch {
+		case json.Unmarshal(l.Data, &d) != nil || !feedID.MatchString(d.Message):
+		case l.Type != stepStarted:
+			m.done[answerKey(d.Message)] = true
+		default:
+			m.last = d.Message
+			if !m.said[d.Message] {
+				m.said[d.Message] = false // named, without a text yet
+			}
+		}
+	case "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted":
+		if m.last != "" { // the turn's end is its last answer's too
+			m.done[answerKey(m.last)] = true
 		}
 	}
 	if !known {
@@ -482,7 +498,9 @@ type exportItem struct {
 // give the same text.
 func (m *mapper) exported(e exportMessage) {
 	if e.Type == "idle" {
-		m.open = "" // the turn is over, however its last answer ended
+		if m.open != "" { // the turn is over, however its last answer ended
+			m.done[answerKey(m.open)], m.open = true, ""
+		}
 		return
 	}
 	m.total++
@@ -497,6 +515,8 @@ func (m *mapper) exported(e exportMessage) {
 		m.open, m.flux = "", map[string]struct{}{}
 		if e.Time.Completed == 0 {
 			m.open = e.ID
+		} else {
+			m.done[answerKey(e.ID)] = true
 		}
 		if ok {
 			if e.Content == nil {
