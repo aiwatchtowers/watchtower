@@ -67,6 +67,18 @@ package struct TranscriptSaveResult: Decodable, Equatable {
         recapSkippedPrivate || (!recapOK && recapError == "recording \(transcriptID) is private")
     }
 
+    /// `recapError` of a waiting recap when it says more than why it waits
+    /// (the database refused the recap, the local model ran out of time).
+    package var recapErrorBesideWait: String? {
+        recapWaiting && !CLIRunnerError.localWaitTexts.contains(recapError) ? recapError : nil
+    }
+
+    /// The chapters wait for the local model. The envelope has no key for it:
+    /// their error is then a reason to wait.
+    package var chaptersWaiting: Bool {
+        chapters == .failed && CLIRunnerError.localWaitTexts.contains(chaptersError ?? "")
+    }
+
     package init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         transcriptID = try container.decode(Int64.self, forKey: .transcriptID)
