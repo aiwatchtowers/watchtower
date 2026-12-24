@@ -54,6 +54,9 @@ func MigrateModelBuckets(v *viper.Viper) error {
 func RoutingRevision(cfg *config.Config) string {
 	type models struct{ Light, Strong string }
 	buckets := map[string]models{}
+	// AgentPaths are the pinned binaries of such providers; the others' have
+	// fields of their own.
+	var paths map[string]string
 	for _, p := range All() {
 		l, s := ResolveModelsFor(cfg, p.ID)
 		// A provider added after revisions were stored counts only in a config
@@ -63,6 +66,12 @@ func RoutingRevision(cfg *config.Config) string {
 			continue
 		}
 		buckets[p.ID] = models{l, s}
+		if path := cfg.AgentPath(p.ID); p.RevisionWhenUsed && path != "" {
+			if paths == nil {
+				paths = map[string]string{}
+			}
+			paths[p.ID] = path
+		}
 	}
 	preferred := cfg.AI.ConfiguredProviderID()
 	if preferred == "" {
@@ -80,8 +89,9 @@ func RoutingRevision(cfg *config.Config) string {
 		Models                           map[string]models
 		ClaudePath, CodexPath, OllamaURL string
 		ContextBudget, Workers           int
-		FallbackPeers                    []string `json:",omitempty"`
-	}{preferred, cfg.AI.Fallback, buckets, cfg.ClaudePath, cfg.CodexPath, cfg.AI.OllamaURL, cfg.AI.ContextBudget, cfg.AI.Workers, peers}
+		FallbackPeers                    []string          `json:",omitempty"`
+		AgentPaths                       map[string]string `json:",omitempty"`
+	}{preferred, cfg.AI.Fallback, buckets, cfg.ClaudePath, cfg.CodexPath, cfg.AI.OllamaURL, cfg.AI.ContextBudget, cfg.AI.Workers, peers, paths}
 	data, _ := json.Marshal(payload)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])

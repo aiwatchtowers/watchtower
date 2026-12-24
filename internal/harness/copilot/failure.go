@@ -41,6 +41,10 @@ func tokenVarHint(env []string) string {
 const authRequired = -32000
 
 // textRules type what Copilot says about a failure, the first match wins.
+// The specific phrases of a dead connection come first, since the URL in them
+// can have any word; "proxied request failed" alone comes last, since a
+// server's refusal can follow it. Both are Copilot's words, captured offline
+// (capture 0.5), but of `sessions list`: ACP's own were never seen.
 // UNVERIFIED: C0 met no signed-out state and no limit (captures 0.5, 0.6 and
 // 0.8), so these are the phrases of GitHub's docs and of the other CLIs. A
 // text that matches none is Unknown, never a guess.
@@ -49,6 +53,11 @@ var textRules = []struct {
 	any      []string
 	also     string // the text must have this too
 }{
+	{category: providers.Transport, any: []string{
+		"error sending request for url", "connection refused", "connection reset", "connection timed out", "econnrefused",
+		"econnreset", "etimedout", "enotfound", "eai_again", "dns error", "failed to lookup address", "no such host",
+		"could not resolve host", "network is unreachable", "no route to host",
+	}},
 	// Copilot tells no confirmed plan quota (Caps.Quota is false), so a used-up
 	// allowance is a rate limit too, with no reset time but its own words.
 	{category: providers.RateLimit, any: []string{
@@ -68,6 +77,7 @@ var textRules = []struct {
 	{category: providers.Model, any: []string{
 		"not available", "not supported", "unsupported model", "not found", "unknown model", "does not exist", "not enabled", "invalid model",
 	}, also: "model"},
+	{category: providers.Transport, any: []string{"proxied request failed"}},
 }
 
 func categoryOf(text string) providers.ErrorCategory {
@@ -81,6 +91,24 @@ func categoryOf(text string) providers.ErrorCategory {
 				return r.category
 			}
 		}
+	}
+	return providers.Unknown
+}
+
+// saidCategory is the category of Copilot's own words in err: its JSON-RPC
+// error or, of a process that died, its stderr.
+func saidCategory(err error) providers.ErrorCategory {
+	var rpc *acpkit.RPCError
+	switch {
+	case errors.As(err, &rpc):
+		category := categoryOf(rpc.Message + " " + string(rpc.Data))
+		if category == providers.Unknown && rpc.Code == authRequired {
+			category = providers.Auth
+		}
+		return category
+	case errors.Is(err, acpkit.ErrCrashed):
+		_, stderr, _ := strings.Cut(err.Error(), "; stderr: ")
+		return categoryOf(stderr)
 	}
 	return providers.Unknown
 }
@@ -117,15 +145,10 @@ func typeFailure(err error, tokenVar string) error {
 	var rpc *acpkit.RPCError
 	switch {
 	case errors.As(err, &rpc):
-		category := categoryOf(rpc.Message + " " + string(rpc.Data))
-		if category == providers.Unknown && rpc.Code == authRequired {
-			category = providers.Auth
-		}
-		return described(category, rpc.Error()+dataText(rpc.Data), tokenVar)
+		return described(saidCategory(err), rpc.Error()+dataText(rpc.Data), tokenVar)
 	case errors.Is(err, acpkit.ErrCrashed):
 		text := err.Error()
-		_, stderr, _ := strings.Cut(text, "; stderr: ")
-		if category := categoryOf(stderr); category != providers.Unknown {
+		if category := saidCategory(err); category != providers.Unknown {
 			return described(category, text, tokenVar)
 		}
 		// The kit tells how the process ended only in its text. A clean exit

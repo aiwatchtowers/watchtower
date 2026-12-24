@@ -64,7 +64,6 @@ type turnRequest struct {
 
 // turnResult is what is known of a call, also of a failed one.
 type turnResult struct {
-	ran      bool // a process was started: the call counts
 	prompted bool // the prompt was sent
 	tokens   *llmusage.Tokens
 }
@@ -101,7 +100,7 @@ func turn(ctx context.Context, r turnRequest, out chan<- ai.StreamChunk) (turnRe
 	defer remove()
 
 	fail := func(err error) (turnResult, error) {
-		if r.private && !res.prompted {
+		if r.private && !res.prompted && saidCategory(err) == providers.Unknown {
 			if cause, ok := homeRefused(err, env); ok {
 				return res, isolationError(cause)
 			}
@@ -125,11 +124,8 @@ func turn(ctx context.Context, r turnRequest, out chan<- ai.StreamChunk) (turnRe
 	}
 	conn, err := acpkit.Start(ctx, acpkit.Spec{Argv: launchArgs(bin, r.model), Env: env, Dir: dir, MCPServers: r.mcp})
 	if err != nil {
-		// ctx was fine, so all that keeps a process from starting is this.
-		res.ran = !strings.HasPrefix(err.Error(), "starting the acp agent: ")
 		return fail(err)
 	}
-	res.ran = true
 	defer func() { _ = conn.Close() }()
 	session, err := conn.NewSession(ctx, dir, nil, sessionOptions)
 	if err != nil {
@@ -267,15 +263,15 @@ func stream(ctx context.Context, r turnRequest, each func(ai.StreamChunk)) (turn
 }
 
 // finish notes how the call went for the host's status, then writes its
-// ledger row if a process ran. The order keeps a slow write past the call's
-// deadline from making a refusal look cut.
+// ledger row, whichever way it ended. The order keeps a slow write past the
+// call's deadline from making a refusal look cut.
 func finish(ctx context.Context, r turnRequest, start time.Time, res turnResult, output string, err error) llmusage.Tokens {
 	if err == nil {
 		providers.NoteHostOutcome(string(ID), nil)
 	} else {
 		providers.NoteHostCall(ctx, string(ID), err)
 	}
-	return recordCall(ctx, r.model, start, res, r.system+r.user, output, err == nil && res.ran)
+	return recordCall(ctx, r.model, start, res, r.system+r.user, output, err == nil)
 }
 
 // Generator is Copilot for the background pipelines: no tools of ours, no

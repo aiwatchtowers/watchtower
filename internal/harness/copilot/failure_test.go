@@ -75,6 +75,35 @@ func TestCopilotClassifyFailure(t *testing.T) {
 	}
 }
 
+// Offline is a transport failure, which the backfill holds. The one captured
+// text is of `sessions list`; ACP's own was never seen.
+func TestCopilotClassifyOffline(t *testing.T) {
+	captured, err := os.ReadFile("testdata/capture-1.0.125/probe/sessions-list-remote-offline.stderr.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for text, want := range map[string]providers.ErrorCategory{
+		string(captured): providers.Transport,
+		"error sending request for url (https://example.com/login/models)": providers.Transport,
+		"connect ECONNREFUSED 127.0.0.1:9":                                 providers.Transport,
+		"getaddrinfo ENOTFOUND api.example.com":                            providers.Transport,
+		"dns error: failed to lookup address information":                  providers.Transport,
+		"Connection reset by peer":                                         providers.Transport,
+		"Network is unreachable":                                           providers.Transport,
+		"proxied request failed: 401 Unauthorized":                         providers.Auth,
+		"proxied request failed: 429 Too Many Requests":                    providers.RateLimit,
+	} {
+		for from, err := range map[string]error{
+			"rpc":   &acpkit.RPCError{Code: -32603, Message: text},
+			"crash": fmt.Errorf("%w; stderr: %s", acpkit.ErrCrashed, text),
+		} {
+			if got := (Module{}).ClassifyFailure(err); got.Category != want {
+				t.Errorf("%s %q: %s, want %s", from, text, got.Category, want)
+			}
+		}
+	}
+}
+
 func TestCopilotClassifyRateLimit(t *testing.T) {
 	n := 0
 	for _, m := range messages(t) {

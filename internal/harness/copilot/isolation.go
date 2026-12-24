@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"watchtower/internal/aiconsent"
+	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/harness"
 	"watchtower/internal/logredact"
@@ -24,9 +25,9 @@ const homeVar = "COPILOT_HOME"
 
 // isolationError types cause as a background call that could not be isolated.
 func isolationError(cause string) error {
-	return providers.WithFailure(string(ID), providers.Capability, logredact.Errorf(
+	return providers.WithFailure(string(ID), providers.Capability, digest.WithCause(logredact.Errorf(
 		"Copilot is not available for background tasks: its private folder cannot be used (%w): %s",
-		ErrIsolationUnavailable, logredact.Text(cause)))
+		ErrIsolationUnavailable, logredact.Text(cause)), digest.ErrAICall))
 }
 
 // backgroundHome is the Copilot home of the background roles,

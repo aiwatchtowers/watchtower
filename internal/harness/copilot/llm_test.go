@@ -269,6 +269,23 @@ func TestCopilotIsolatedHomeRequired(t *testing.T) {
 	})
 }
 
+// What Copilot says of the sign-in or the model wins over a file of the
+// private home that its text cites.
+func TestCopilotHomeInTheTextIsNotIsolation(t *testing.T) {
+	for text, want := range map[string]providers.ErrorCategory{
+		"Not logged in: no token in $COPILOT_HOME/config.json": providers.Auth,
+		"Model x is not available, see $COPILOT_HOME/logs":     providers.Model,
+	} {
+		t.Run(string(want), func(t *testing.T) {
+			f := installFake(t, []string{"/bin/sh", "-c", `echo "Error: ` + text + `" >&2; exit 1`})
+			_, err := generateOn(t, f)
+			if got := failureOf(t, err); got.Category != want || errors.Is(err, ErrIsolationUnavailable) {
+				t.Errorf("%q: %s", text, got.Category)
+			}
+		})
+	}
+}
+
 func TestCopilotBackgroundClassicTokenNamesVar(t *testing.T) {
 	f, _ := scripted(t, map[string]string{"session/new": rpcError("Classic personal access tokens are not supported")})
 	t.Setenv("GH_TOKEN", "fake-value")

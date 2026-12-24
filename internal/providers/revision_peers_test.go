@@ -51,6 +51,10 @@ func TestRoutingRevisionLateProvider(t *testing.T) {
 			"models": func(c *config.Config) {
 				c.AI.Providers = map[string]config.AIProviderConfig{p.ID: {Models: config.AIModels{Light: "m1"}}}
 			},
+			"path": func(c *config.Config) {
+				c.AI.Provider = p.ID
+				c.Agents = map[string]config.AgentConfig{p.ID: {Path: "/opt/pinned"}}
+			},
 		} {
 			cfg := revisionConfig(nil)
 			set(cfg)
@@ -59,6 +63,12 @@ func TestRoutingRevisionLateProvider(t *testing.T) {
 				t.Errorf("%s: %s has the revision of %s", p.ID, name, was)
 			}
 			seen[got] = name
+		}
+		// The path of a provider nobody uses changes nothing.
+		idle := revisionConfig(nil)
+		idle.Agents = map[string]config.AgentConfig{p.ID: {Path: "/opt/pinned"}}
+		if got := RoutingRevision(idle); got != goldenDefaultRevision {
+			t.Errorf("%s: the path of an unused provider changed the revision", p.ID)
 		}
 	}
 }
