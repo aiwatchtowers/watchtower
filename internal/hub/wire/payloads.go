@@ -147,11 +147,30 @@ type HeartbeatAccount struct {
 }
 
 // HeartbeatStamp is the heartbeat's copy in a relay phone's mailbox (#2771,
-// record and kind "heartbeat", sealed hub → phone): only the stamp of the
-// data zone's Heartbeat, so a phone that reads its mailbox's tail first learns
-// the Mac is alive before it catches the data tail up.
+// record and kind "heartbeat", sealed hub → phone): the stamp of the data
+// zone's Heartbeat, so a phone that reads its mailbox's tail first learns the
+// Mac is alive before it catches the data tail up, and the first-load hint.
 type HeartbeatStamp struct {
 	UpdatedAt Time `json:"updated_at"`
+	// FirstLoad is absent from an older hub (HeartbeatCapabilities.FirstLoad),
+	// and when the hub could not tell.
+	FirstLoad *FirstLoad `json:"first_load,omitempty"`
+}
+
+// FirstLoad tells a newly linked phone how much the data zone will hold and
+// when all of it is there (#3549).
+type FirstLoad struct {
+	// Link is the phone's link nonce: a hint of an earlier link is not this one's.
+	Link string `json:"link"`
+	// Epoch is the hub's key epoch the hint is about; a rotation starts anew.
+	Epoch uint32 `json:"epoch"`
+	// Ready: every record is in the zone, but for the kinds in Missing.
+	Ready bool `json:"ready"`
+	// Kinds is the number of records to expect per kind; absent before the
+	// hub counted them.
+	Kinds map[string]int `json:"kinds,omitempty"`
+	// Missing names the kinds Ready did not wait for.
+	Missing []string `json:"missing,omitempty"`
 }
 
 // Heartbeat is the hub's liveness record (record name "heartbeat").
