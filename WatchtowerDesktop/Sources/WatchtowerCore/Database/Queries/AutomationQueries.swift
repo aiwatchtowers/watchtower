@@ -313,15 +313,14 @@ package enum AutomationQueries {
     }
 
     /// What the run read before a waiting session step (Go's
-    /// `sessionRawReads`): none for an empty summary, every source for one that
-    /// does not say.
+    /// `sessionRawReads`): every source for a summary that does not say, an
+    /// empty one (a step from before Go wrote the reads) included.
     private static func scriptReads(_ summary: String) -> [LocalOnlySettings.ScriptRead] {
         struct Summary: Decodable {
             let reads: [LocalOnlySettings.ScriptRead]
 
             enum CodingKeys: String, CodingKey { case reads = "raw_reads" }
         }
-        guard !summary.isEmpty else { return [] }
         guard let decoded = try? JSONDecoder().decode(Summary.self, from: Data(summary.utf8)) else {
             return LocalOnlySettings.Source.allCases.map { .init(source: $0, by: "an earlier step") }
         }

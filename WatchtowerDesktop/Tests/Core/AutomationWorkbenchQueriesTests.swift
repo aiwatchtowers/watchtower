@@ -28,7 +28,8 @@ final class AutomationWorkbenchQueriesTests: XCTestCase {
             let run = try TestDatabase.insertAutomationRun(db, automationID: a, status: "waiting", waitingReason: "app")
             let wanted = try TestDatabase.insertAutomationStep(
                 db, runID: run, seq: 1, kind: "session",
-                argsJSON: args(prompt: "-Review PR 7", agent: "codex", title: "⚙ Nightly · run #\(run)"), status: "waiting"
+                argsJSON: args(prompt: "-Review PR 7", agent: "codex", title: "⚙ Nightly · run #\(run)"),
+                resultSummary: #"{"raw_reads":[]}"#, status: "waiting"
             )
             // Attached already.
             let other = try TestDatabase.insertAutomationRun(db, automationID: a, status: "waiting", waitingReason: "app")
@@ -87,7 +88,8 @@ final class AutomationWorkbenchQueriesTests: XCTestCase {
     /// that does not say counts as every source.
     func testPendingRequestCarriesTheRunsReads() throws {
         for (summary, sources) in [
-            ("", []),
+            ("", LocalOnlySettings.Source.allCases), // a step from before the reads were stored
+            (#"{"raw_reads":[]}"#, []),
             (#"{"raw_reads":[{"source":"email","by":"list_emails"}]}"#, [.email]),
             (#"{"raw_reads":[{"source":"new","by":"list_new"}]}"#, LocalOnlySettings.Source.allCases),
             (#"{"other":1}"#, LocalOnlySettings.Source.allCases),
