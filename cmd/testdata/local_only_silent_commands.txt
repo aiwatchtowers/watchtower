@@ -1,0 +1,407 @@
+# Commands that print no text taken or made from synced data: settings, counts,
+# names, states, the owner's boards and the agents' own sessions. See
+# localOnlyDecisions in cmd/local_only_guard_test.go before adding a line.
+accounts purges
+actions tools
+actions trust
+agents disable
+agents enable
+agents history
+agents report
+agents scan
+agents stats
+ai background allow
+ai background pause
+ai background status
+ai connect-guard
+ai models
+ai routing-status
+ai test
+ai which
+aoh accept
+aoh accounts
+aoh link
+aoh llm set-key
+aoh signin
+aoh status
+aoh unlink
+auth check-cert
+auth login
+auth logout
+auth trust-cert
+automations auto
+automations cancel
+automations confirm
+automations delete
+automations disable
+automations enable
+automations install-template
+automations list
+automations reply
+automations rescan
+automations reset
+automations run
+automations save
+automations session-ended
+automations session-launched
+automations show
+automations templates
+automations upgrade-builtins
+automations validate
+automations wake
+backfill status
+browser act
+browser disable
+browser enable
+browser eval
+browser log
+browser login
+browser open
+browser read
+browser screenshot
+browser status
+caldav add
+caldav add-ics
+caldav list
+caldav remove
+caldav rename
+calendar list
+calendar login
+calendar logout
+calendar select
+calendar status
+calendar sync
+catchup ack
+channels
+channels exclude
+channels include
+chat shutdown
+chat title
+chat-rules list
+chat-rules remove
+coach accept
+coach decline
+coach proposals
+coach rollback
+coach run
+coach status
+coach sync-prs
+code index
+code search
+company check
+company confirm
+company connect
+company discover
+company draft discard
+company draft save
+company draft show
+company inspect
+company list
+company profile
+company publish
+company share
+config init
+config set
+config show
+confluence access
+confluence select
+confluence spaces
+confluence status
+confluence sync
+confluence unselect
+connections add
+connections disable
+connections enable
+connections import
+connections list
+connections oauth
+connections remove
+connections tools
+day-plan check-conflicts
+day-plan reset
+db compact
+db encrypt
+db key recovery create
+db key recovery forget
+db key recovery unlock
+db key status
+db lockstats
+db migrate
+db plaintext-copies
+db start-fresh
+db wipe-llm
+diagnostics
+digest reset-context
+digest stats
+extract-pdf-text
+features disable
+features enable
+features list
+feedback
+feedback stats
+gmail login
+gmail logout
+gmail purge
+gmail status
+gmail sync
+google accounts
+google add
+google login
+google remove
+google rename
+guide learn
+hub adopt
+hub allow
+hub desktop heartbeat
+hub diagnostics
+hub disable
+hub enable
+hub keychain-probe
+hub name
+hub pair
+hub phones
+hub recording claim
+hub recording discard
+hub recording finish
+hub recording list
+hub recording progress
+hub recordings
+hub status
+hub unlink
+ideas mine
+imap add
+imap list
+imap remove
+imap rename
+inbox approvals changed
+inbox backfill-mentions
+inbox dismiss
+inbox folders create
+inbox folders delete
+inbox folders list
+inbox folders move
+inbox folders route
+inbox folders update
+inbox generate
+inbox resolve
+inbox snooze
+instructions forget
+instructions preview
+instructions remember
+instructions set
+instructions show
+instructions suggestion add
+instructions suggestion dismiss
+integrate claude-code
+integrate codex
+integrate remove
+integrate status
+jira
+jira accounts
+jira add
+jira boards
+jira boards analyze
+jira boards deselect
+jira boards override
+jira boards select
+jira create
+jira disable
+jira enable
+jira features
+jira features disable
+jira features enable
+jira features reset
+jira fields
+jira fields discover
+jira fields map
+jira login
+jira logout
+jira remove
+jira rename
+jira status
+jira sync
+jira users map
+jira users resolve
+kb reindex
+kb status
+linear
+linear accounts
+linear add
+linear disable
+linear enable
+linear login
+linear remove
+linear status
+linear sync
+linear teams
+linear teams deselect
+linear teams select
+meeting-prep transcript private
+memory consolidate
+memory migrate-slack-ids
+memory reindex
+memory reset-to
+memory status
+outlook login
+outlook logout
+outlook rename
+people exclude
+people generate
+people include
+policy keys
+policy show
+project
+prompts history
+prompts list
+prompts reset
+prompts rollback
+prompts show
+reaction-commands poll
+remind
+service install
+service status
+service uninstall
+session-host
+slack accounts
+slack add
+slack app adopt
+slack app create
+slack app link
+slack app pending
+slack app status
+slack backfill
+slack connect
+slack connect serve
+slack disable
+slack enable
+slack live probe
+slack login
+slack remove
+slack rename
+status
+sync
+sync stop
+targets create
+targets delete
+targets dismiss
+targets done
+targets link
+targets note add
+targets promote-subitem
+targets snooze
+targets unlink
+targets update
+terminal title
+tools describe
+tools list
+tracks disable
+tracks dismiss
+tracks enable
+tracks generate
+tracks instruction
+tracks read
+tracks restore
+tracks start
+tune
+usage llm
+usage plan
+usage plans
+version
+watch add
+watch list
+watch remove
+watchman arm
+watchman backtest
+watchman disarm
+watchman goal draft
+watchman goal get
+watchman goal set
+watchman instruct
+watchman learn
+watchman limits add
+watchman limits list
+watchman limits remove
+watchman merged
+watchman profile
+watchman profile set
+watchman profile unpin
+watchman progress
+watchman settings get
+watchman settings set
+watchman status
+workbench ask-guard
+workbench asks
+workbench board
+workbench channel post
+workbench channel read
+workbench check
+workbench claim list
+workbench claim release
+workbench claim take
+workbench cleanup
+workbench codex-run
+workbench columns
+workbench create
+workbench delete
+workbench escalate-question
+workbench folder add
+workbench folder automations
+workbench folder decline
+workbench folder list
+workbench folder locate
+workbench folder quiet
+workbench folder remove
+workbench git branches
+workbench git checkout
+workbench git create
+workbench git fetch
+workbench git status
+workbench git switch
+workbench launch-args
+workbench list
+workbench merge
+workbench message dismiss
+workbench message send
+workbench methodology
+workbench outside-touch
+workbench permission-wait
+workbench resync
+workbench review approve
+workbench review context
+workbench review diff
+workbench review file
+workbench review lessons accept
+workbench review lessons dismiss
+workbench review lessons propose
+workbench review map
+workbench review overview
+workbench review revert-hunk
+workbench review send
+workbench review start
+workbench session ensure-install
+workbench session finish
+workbench session resume
+workbench session start
+workbench session stop
+workbench session-feed
+workbench session-probe
+workbench session-report
+workbench session-state
+workbench session-target
+workbench show
+workbench spec-review add-finding
+workbench spec-review question
+workbench spec-review reveal
+workbench spec-review run
+workbench spec-review start
+workbench target add
+workbench wakes list
+workbench wakes off
+workbench wakes on
+workbench watchman-guard
+workbench worktree create
+workbench worktree ensure
+workbench worktree forget
+workbench worktree spare
+workbench worktree-cleanup
+workspace init

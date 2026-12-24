@@ -113,7 +113,7 @@ func init() {
 }
 
 func runInbox(cmd *cobra.Command, _ []string) error {
-	database, err := openDBFromConfig()
+	database, err := openInboxForReader()
 	if err != nil {
 		return err
 	}
@@ -198,7 +198,7 @@ func runInboxShow(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("invalid inbox item ID %q: must be a positive integer", args[0])
 	}
 
-	database, err := openDBFromConfig()
+	database, err := openInboxForReader()
 	if err != nil {
 		return err
 	}
@@ -525,7 +525,8 @@ func runInboxTask(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("invalid inbox item ID %q: must be a positive integer", args[0])
 	}
 
-	database, err := openDBFromConfig()
+	// The item's snippet becomes the text of a target, which an agent may read.
+	database, err := openInboxForReader()
 	if err != nil {
 		return err
 	}

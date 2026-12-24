@@ -3,6 +3,7 @@ package aiconsent
 import (
 	"context"
 	"errors"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -207,6 +208,21 @@ const TerminalSessionEnv = "WATCHTOWER_TERMINAL_SESSION_ID"
 // them (WithoutAgentMarkers). The Desktop keeps the same list
 // (Constants.agentEnvMarkers).
 var AgentEnvMarkers = []string{"CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", TerminalSessionEnv, RunMarkerEnv}
+
+// AgentMarker returns the name of the first AgentEnvMarkers entry set in this
+// process's environment, "" when none is.
+func AgentMarker() string {
+	for _, name := range AgentEnvMarkers {
+		if os.Getenv(name) != "" {
+			return name
+		}
+	}
+	return ""
+}
+
+// UnderAgent reports whether an AI agent runs this process. It recognises an
+// agent acting normally, not one that removes the marker on purpose.
+func UnderAgent() bool { return AgentMarker() != "" }
 
 // WithoutAgentMarkers returns env without AgentEnvMarkers, for a spawn that
 // serves the owner's own turn even when the host was started from an agent's
