@@ -21,6 +21,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/ideas"
+	"watchtower/internal/localonly"
 	"watchtower/internal/prompts"
 
 	"github.com/spf13/cobra"
@@ -347,8 +348,10 @@ func runIdeasMineIncremental(ctx context.Context, cfg *config.Config, pipe *idea
 // runIdeasMineWith is runIdeasMineIncremental with its stage-2
 // consolidation given: pipe.Run, or the Idea finder's run (runIdeaFinderNow).
 func runIdeasMineWith(ctx context.Context, cfg *config.Config, pipe *ideas.Pipeline, out io.Writer, logger *log.Logger, consolidate func() (int, error)) error {
+	var digestWait *localonly.Waiting
 	if cfg.Streams.Enabled {
 		if err := pipe.RunStreamDigests(ctx); err != nil {
+			digestWait = localonly.AsWait(err)
 			logger.Printf("stream-digests error: %v", err)
 		}
 	}
@@ -363,6 +366,9 @@ func runIdeasMineWith(ctx context.Context, cfg *config.Config, pipe *ideas.Pipel
 		proposed, slackDropped, refsRejected, inTok, outTok, totalAPI)
 	if !cfg.Ideas.Enabled {
 		fmt.Fprintln(out, "ideas registry disabled (ideas.enabled = false); consolidation skipped, ran stream digests only")
+	}
+	if digestWait != nil {
+		return digestWait // the ideas proposed from the rest stay
 	}
 	return nil
 }

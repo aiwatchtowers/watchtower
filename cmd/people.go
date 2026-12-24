@@ -449,6 +449,9 @@ func runPeopleGenerate(cmd *cobra.Command, args []string) error {
 			}
 		}
 		n, err := pipe.Run(cmd.Context())
+		if wait := pipe.LocalWait(); wait != nil {
+			err = wait // the cards that were made stay
+		}
 		inTok, outTok, cost, totalAPI := pipe.AccumulatedUsage()
 		final := pj{Pipeline: "people", Finished: true, ItemsFound: n, InputTokens: inTok, OutputTokens: outTok, TotalAPITokens: totalAPI}
 		if pipe.LastStepMessageCount > 0 {
@@ -457,7 +460,7 @@ func runPeopleGenerate(cmd *cobra.Command, args []string) error {
 			final.PeriodTo = pipe.LastStepPeriodTo.Format(time.RFC3339)
 		}
 		if err != nil {
-			final.Error = logredact.Full(err)
+			final.Error = ownerError(err)
 		}
 		emit(final)
 
@@ -502,6 +505,9 @@ func runPeopleGenerate(cmd *cobra.Command, args []string) error {
 	runID, _ := database.CreatePipelineRun("people", "cli", "auto")
 
 	n, err := pipe.Run(cmd.Context())
+	if wait := pipe.LocalWait(); wait != nil {
+		err = wait // the cards that were made stay
+	}
 	fmt.Fprintln(out)
 	if err != nil {
 		if runID > 0 {

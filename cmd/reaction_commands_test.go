@@ -30,6 +30,14 @@ func (l *pollLister) ListUserReactions(context.Context, string) ([]slack.Reacted
 func newPollCLI(t *testing.T) *c3CLI {
 	t.Helper()
 	c := newC3CLI(t, `{"text":"Handle the deploy","reason":"owner flagged it"}`)
+	pollReaction(t, c)
+	return c
+}
+
+// pollReaction puts the owner's ✅ on one message into the reactions.list of
+// c's Slack account.
+func pollReaction(t *testing.T, c *c3CLI) {
+	t.Helper()
 	require.NoError(t, c.d.MarkReactionCommandsSeeded(1))
 	m := &slack.Message{}
 	m.Timestamp, m.User, m.Text = "111.1", "U002", "please handle the deploy"
@@ -44,7 +52,6 @@ func newPollCLI(t *testing.T) *c3CLI {
 		}
 	}
 	t.Cleanup(func() { reactionCommandsAccounts = orig })
-	return c
 }
 
 func (c *c3CLI) reactionLedger(t *testing.T) []string {
