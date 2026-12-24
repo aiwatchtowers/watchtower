@@ -1,12 +1,18 @@
 package copilot
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"watchtower/internal/harness"
+	"watchtower/internal/harness/harnesstest"
 )
 
 // isolateLookup points the lookup at a fresh home folder, no system
@@ -115,6 +121,13 @@ func TestCopilotFindBinaryRichPATH(t *testing.T) {
 // readLoginPATH answers the login shell's PATH; a shell that fails, prints
 // nothing or prints the inherited PATH answers "" (the caller keeps it).
 func TestCopilotReadLoginPATH(t *testing.T) {
+	child := filepath.Join(t.TempDir(), "child")
+	t.Cleanup(func() {
+		b, _ := os.ReadFile(child)
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pid > 1 {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
 	shell := func(body string) string {
 		p := filepath.Join(t.TempDir(), "sh")
 		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
@@ -128,10 +141,55 @@ func TestCopilotReadLoginPATH(t *testing.T) {
 		"same as ours":   {`echo /usr/bin:/bin`, ""},
 		"fails":          {`exit 1`, ""},
 		"prints nothing": {`:`, ""},
+		// A process the profile left on stdout does not cost the answer.
+		"background child": {"/bin/sleep 600 &\necho $! > '" + child + "'\necho /opt/acme/bin:/usr/bin", "/opt/acme/bin:/usr/bin"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := readLoginPATH(shell(c.body)); got != c.want {
 				t.Fatalf("readLoginPATH = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// Under Env.LoginShell the lookup's shell ends with that limit, by its timeout
+// or its context, not after Copilot's own harness.LoginShellTimeout; the
+// binary is then the one in a well-known folder.
+func TestCopilotBinaryKeepsTheCallersLimit(t *testing.T) {
+	for name, timeout := range map[string]time.Duration{"timeout": 200 * time.Millisecond, "cancel": time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			isolateLookup(t, "")
+			// The default lookup's shell, without its once-per-process answer.
+			loginPATH = func() string { return readLoginPATH(loginShell()) }
+			hung := harnesstest.SetHungLoginShell(t)
+			want := executable(t, filepath.Join(hung.Dir, ".local", "bin"))
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var got string
+			start := time.Now()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				got, _ = setup{}.Binary(harness.Env{LoginShell: &harness.LoginShellLimit{Ctx: ctx, Timeout: timeout}})
+			}()
+			if name == "cancel" {
+				if err := hung.Started(); err != nil {
+					t.Error(err)
+				}
+				start = time.Now()
+				cancel()
+			}
+			if err := hung.Join(done); err != nil {
+				t.Fatal(err)
+			}
+			if d := time.Since(start); d >= harness.LoginShellTimeout/2 {
+				t.Errorf("the lookup ended after %v, not at its limit", d)
+			}
+			if got != want {
+				t.Errorf("Binary = %q, want the fallback %q", got, want)
+			}
+			if err := hung.Gone(); err != nil {
+				t.Error(err)
 			}
 		})
 	}

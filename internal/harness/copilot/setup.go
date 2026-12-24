@@ -30,6 +30,9 @@ func (setup) Binary(e harness.Env) (string, string) {
 		}
 	}
 	find := func() (string, error) { return findBinary(), nil }
+	if e.LoginShell != nil {
+		find = func() (string, error) { return findBinaryIn(e.LoginShell), nil }
+	}
 	if o, ok := e.Overrides[ID]; ok && o.Binary != nil {
 		find = o.Binary
 	}

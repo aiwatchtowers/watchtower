@@ -1420,11 +1420,12 @@ final class WorkbenchesViewModel {
     /// not in the folder (its CLI missing, or its setup failed: Codex's
     /// `integrate codex`) — then the primary agent (Claude Code), whose
     /// install (`integrate`) just succeeded; never the failed default again.
-    /// An id no row has is returned as is: the start refuses it by name
-    /// (spec P1), it is never swapped for the primary agent.
+    /// An id no row has, or an agent that cannot start yet, is returned as is:
+    /// the start refuses it by name (spec P1), it is never swapped for the
+    /// primary agent.
     private func setupAgent(projectID: Int64) -> AgentKind {
         let agent = currentDefaultAgent()
-        guard agent.isKnown else { return agent }
+        guard agent.isKnown, agent.launchRefusal == nil else { return agent }
         let part = installStatus[projectID]?.agentParts[agent]
         return part?.found == true && part?.skill == true ? agent : .primary
     }

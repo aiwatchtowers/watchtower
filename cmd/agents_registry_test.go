@@ -8,13 +8,16 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/config"
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/agentsjson"
+	"watchtower/internal/harness/harnesstest"
 )
 
 // runAgentsRegistryCmd runs `watchtower agents <args>` with no binary of any module
@@ -115,6 +118,48 @@ func TestAgentsJSONProbeContextEndsWithCommand(t *testing.T) {
 	case <-done:
 	default:
 		t.Fatal("the probe context is still live after the command returned")
+	}
+}
+
+// A login shell of a binary lookup leads its own process group, which a
+// terminal's Ctrl-C does not reach: ending the command's context kills it, in
+// the plain list and in --json, and prints no list that says "not found".
+func TestAgentsCancelKillsAHungLoginShell(t *testing.T) {
+	for name, asJSON := range map[string]bool{"plain": false, "json": true} {
+		t.Run(name, func(t *testing.T) {
+			hung := harnesstest.SetHungLoginShell(t)
+			origEnv, origJSON, origCfg := agentsEnv, flagAgentsListJSON, flagConfig
+			t.Cleanup(func() { agentsEnv, flagAgentsListJSON, flagConfig = origEnv, origJSON, origCfg })
+			flagAgentsListJSON, flagConfig = asJSON, filepath.Join(hung.Dir, "none.yaml")
+			// Only Claude Code's own lookup runs: no other module's CLI is
+			// looked for on this machine.
+			agentsEnv = func(cfg *config.Config) harness.Env {
+				e := harness.Env{Config: cfg, Overrides: map[harness.ID]harness.Override{}}
+				for _, h := range harness.All() {
+					if h.ID() != harness.DefaultID {
+						e.Overrides[h.ID()] = harness.Override{Binary: func() (string, error) { return "", errors.New("none") }}
+					}
+				}
+				return e
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var out bytes.Buffer
+			c := &cobra.Command{}
+			c.SetContext(ctx)
+			c.SetOut(&out)
+			var err error
+			done := make(chan struct{})
+			go func() { defer close(done); err = runAgentsList(c, nil) }()
+			assert.NoError(t, hung.Started())
+			cancelled := time.Now()
+			cancel()
+			require.NoError(t, hung.Join(done))
+			assert.Less(t, time.Since(cancelled), harness.LoginShellTimeout/2, "the cancel ended the shell, not its cap")
+			require.ErrorIs(t, err, context.Canceled)
+			assert.Empty(t, out.String())
+			require.NoError(t, hung.Gone())
+		})
 	}
 }
 

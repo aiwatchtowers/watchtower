@@ -257,6 +257,7 @@ enum AgentRegistryBundled {
           ".local/share/claude/"
         ]
       },
+      "launch_pending": "",
       "launch": {
         "binary": "claude",
         "args": [
@@ -435,6 +436,7 @@ enum AgentRegistryBundled {
           ".codex/packages/standalone/"
         ]
       },
+      "launch_pending": "",
       "plan_usage": {
         "has_usage": true,
         "title": "Codex",
@@ -508,6 +510,7 @@ enum AgentRegistryBundled {
           "argv": null
         }
       },
+      "launch_pending": "",
       "plan_usage": {
         "has_usage": false,
         "notify": false,
@@ -641,6 +644,7 @@ enum AgentRegistryBundled {
           ".local/bin/"
         ]
       },
+      "launch_pending": "its terminal launch is not built yet",
       "plan_usage": {
         "has_usage": false,
         "notify": false,

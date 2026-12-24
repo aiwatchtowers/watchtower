@@ -59,7 +59,7 @@ func childEnv(ctx context.Context, base []string) []string {
 		env = append(env, kv)
 	}
 	env = append(env, aiconsent.ChildEnv(ctx)...)
-	return append(env, "PATH="+richPATH())
+	return append(env, "PATH="+richPATH(loginPATH()))
 }
 
 // envValue is the value of name in env, the last one when it is there twice.

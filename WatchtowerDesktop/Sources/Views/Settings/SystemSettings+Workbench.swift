@@ -9,7 +9,8 @@ extension SystemSettings {
     var workbenchSection: some View {
         Section("Workbench") {
             Picker("Default Agent", selection: $config.workbenchDefaultAgent) {
-                // An unknown configured id stays listed as "unknown agent <id>".
+                // An unknown configured id stays listed as "unknown agent <id>",
+                // one that cannot start yet by its name, the reason below.
                 ForEach(AgentChoicePresentation.defaultAgentChoices(current: config.workbenchDefaultAgent),
                         id: \.self) { agent in
                     Text(agent.displayName).tag(agent)
@@ -17,6 +18,9 @@ extension SystemSettings {
             }
             .help("The agent a new workbench session, Work on It and a start from the phone run. "
                 + "The New session and Work on It menus can still start the other one.")
+            if let refusal = config.workbenchDefaultAgent.launchRefusal {
+                Text(refusal).font(.caption).foregroundStyle(Tone.warning)
+            }
             // Cloud AI settings show the CLI paths; a local AI server does
             // not, so a default agent other than the primary shows its own.
             if let field = config.workbenchPathField(catalog: appState.aiModelCatalog) {

@@ -4,15 +4,14 @@ import (
 	"cmp"
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
-	"time"
+
+	"watchtower/internal/harness"
 )
 
 // The binary lookup mirrors the codex module's (codex/resolve.go): a GUI or
@@ -27,16 +26,22 @@ var (
 	// systemBinDirs are the absolute install roots added after the home
 	// ones (Homebrew on Apple silicon and Intel). Tests replace it.
 	systemBinDirs = []string{"/opt/homebrew/bin", "/usr/local/bin"}
-	// loginShellTimeout bounds the login shell a slow profile would hang.
-	loginShellTimeout = 5 * time.Second
 )
 
 // findBinary is the copilot binary on richPATH; "" when none is found.
 // Only absolute directories count: a relative PATH entry would resolve
 // against whatever folder the caller runs in (the auth probe runs from
 // os.TempDir()), so the path found would not name the same file later.
-func findBinary() string {
-	for dir := range strings.SplitSeq(richPATH(), ":") {
+func findBinary() string { return findBinaryOn(loginPATH()) }
+
+// findBinaryIn is findBinary with a login shell of its own, ended at l; the
+// answer is not kept.
+func findBinaryIn(l *harness.LoginShellLimit) string {
+	return findBinaryOn(readLoginPATHIn(l, loginShell()))
+}
+
+func findBinaryOn(login string) string {
+	for dir := range strings.SplitSeq(richPATH(login), ":") {
 		if !filepath.IsAbs(dir) {
 			continue
 		}
@@ -50,9 +55,9 @@ func findBinary() string {
 
 // richPATH is the version-manager and install-script directories under the
 // home folder (nvm newest first, volta, fnm, ~/.local/bin), then
-// systemBinDirs, then the login shell's PATH, then the inherited PATH, each
+// systemBinDirs, then login (the login shell's PATH), then the inherited PATH, each
 // directory once.
-func richPATH() string {
+func richPATH(login string) string {
 	var extra []string
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		nvm := filepath.Join(home, ".nvm", "versions", "node")
@@ -75,7 +80,7 @@ func richPATH() string {
 	extra = append(extra, systemBinDirs...)
 	seen := map[string]bool{}
 	var parts []string
-	extra = append(extra, strings.Split(loginPATH(), ":")...)
+	extra = append(extra, strings.Split(login, ":")...)
 	for _, p := range append(extra, strings.Split(os.Getenv("PATH"), ":")...) {
 		if p == "" {
 			continue
@@ -126,21 +131,19 @@ func loginShell() string {
 	return "/bin/bash"
 }
 
-// readLoginPATH runs `<shell> -l -c 'echo $PATH'` in its own process group,
-// killed whole after loginShellTimeout; "" on any failure or when it adds
-// nothing to the inherited PATH.
+// readLoginPATH is the login shell's PATH, the shell ended after
+// harness.LoginShellTimeout; "" on any failure or when it adds nothing to
+// the inherited PATH.
 func readLoginPATH(shell string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), loginShellTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, shell, "-l", "-c", "echo $PATH")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
+	return readLoginPATHIn(&harness.LoginShellLimit{Ctx: context.Background(), Timeout: harness.LoginShellTimeout}, shell)
+}
+
+func readLoginPATHIn(l *harness.LoginShellLimit, shell string) string {
+	out, err := harness.LoginShellOutput(l, shell, "echo $PATH")
 	if err != nil {
 		return ""
 	}
-	p := strings.TrimSpace(string(out))
+	p := strings.TrimSpace(out)
 	if p == "" || p == os.Getenv("PATH") {
 		return ""
 	}

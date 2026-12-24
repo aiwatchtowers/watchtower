@@ -41,6 +41,7 @@
 - `internal/harness/registry_test.go::TestHARNESS02_EmptyIDWithoutConfiguredDefault`
 - `internal/providers/transport/unwired_test.go::TestHARNESS02_TransportRefusesUnwiredModule`
 - `cmd/unwired_provider_test.go::TestHARNESS02_UnwiredProviderRefusedByEveryDispatch`
+- `internal/automations/launch_gate_test.go::TestHARNESS02_SessionUnknownDefaultRefused`
 
 **Locked since:** 2026-12-13
 
@@ -78,3 +79,4 @@
 - 2026-12-20 — HARNESS-03 gains its Swift half, `HarnessNameGuardTests`, with the phase-0 baseline `harness_allow_swift.txt` (187 lines, `baselineCeiling` 409) (plan 2026-12-13-harness-modules-phase0, Task 10). `LLMTransportGuardTests` keeps its assertions, names and baseline; only two of its helpers lose `private` so the new guard can compare against them.
 - 2026-12-21 — HARNESS-03's Swift half in Task 10's review round: merge-base comparison (`testHARNESS03BaselineNoWiderThanBase`, Go's base refs), literals compared by value (escapes, multi-line indentation, line continuations), each fixed part of an interpolated literal checked, `#/…/#` regex literals skipped, a line comment ends at "\r\n" and "\r", the generated-file exemption an explicit list pinned to generator headers, a byte-level lexer (the repository scan from ~105 s to a few seconds); the baseline is unchanged (187 lines, `baselineCeiling` 409).
 - 2026-12-24 — HARNESS-03's baselines raised once, on merging main (4405d9d7f1) into the umbrella, by owner decision (ask #3002): only the sites main's own code brought in, at their exact counts. Go: `baselineCeiling` 2055 → 2098 (45 hits added in `internal/agentlog/claude.go` and `internal/chat/{asked_by,claude_backend,claude_forward,claude_helpers,claude_translate}.go`, 2 lowered in `cmd/integrate.go`). Swift: 381 → 389 (`WatchtowerDesktop/Sources/Services/AgentBrowser/BrowserIdentity.swift`). `TestHARNESS03_BaselineNoWiderThanBase` and `testHARNESS03BaselineNoWiderThanBase` stay red for these sites on this one merge. Target #3536 moves this code into the modules before the umbrella's PR into main and brings the ceilings back.
+- 2026-12-24 — HARNESS-02 strengthened (#3578): an automation's `session()` refuses an unknown non-empty `workbench.default_agent` by its id instead of running Claude Code (`TestHARNESS02_SessionUnknownDefaultRefused`); only an empty setting is Claude's.

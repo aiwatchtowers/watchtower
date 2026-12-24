@@ -33,6 +33,11 @@ package struct AgentRow: Decodable, Equatable, Sendable {
     /// carry `assistant_connectors`.
     package var connectors: AssistantConnectorsCopy?
 
+    /// Why a session of this agent cannot be started yet (Go's
+    /// `harness.LaunchPending`); "" for one that can, and for a row without
+    /// the key.
+    package var launchPending: String
+
     /// The row's agent kind.
     package var kind: AgentKind { AgentKind(registryID: id) }
 
@@ -281,6 +286,7 @@ package struct AgentRow: Decodable, Equatable, Sendable {
         tint = c.value("tint", "")
         docsURL = c.value("docs_url", "")
         wireAgent = c.value("wire_agent", "")
+        launchPending = c.value("launch_pending", "")
         roles = c.optional("roles") ?? Roles()
         caps = c.optional("caps") ?? Caps()
         setup = c.optional("setup") ?? Setup()

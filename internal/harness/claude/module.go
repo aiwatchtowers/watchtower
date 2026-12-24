@@ -129,6 +129,9 @@ func (setup) Binary(e harness.Env) (string, string) {
 		override = e.Config.AgentPath(string(ID))
 	}
 	find := func() string { return FindBinary("") }
+	if e.LoginShell != nil {
+		find = func() string { return findBinaryIn(e.LoginShell) }
+	}
 	if o, ok := e.Overrides[ID]; ok && o.Binary != nil {
 		find = func() string {
 			p, err := o.Binary()

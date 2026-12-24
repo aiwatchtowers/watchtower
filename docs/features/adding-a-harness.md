@@ -190,14 +190,27 @@ primary_agent, primary_provider, harnesses[]}` built from the registered modules
 `primary_agent`/`primary_provider` are the registry's first session agent and first LLM
 provider, whatever is configured — what the Desktop reads where it once named Claude Code
 (`AgentKind.primary`, `AgentRegistry.primaryProvider`). Each row: descriptive row, roles, caps,
-`setup`, session profile, launch recipe, plan-usage row, copy and `tool_classes`
+`setup`, session profile, `launch_pending`, launch recipe, plan-usage row, copy and `tool_classes`
 (tool name → neutral class). The bare `agents` command skips the root's schema check
 and opens no database. `setup` is `{found, path, version, install {brew_cask, npm,
 native}, login {argv}, auth {state, detail}}`: `install` comes from `Setup.InstallRecipe`
 (null for a way the module does not offer), `login.argv` is `Setup.LoginArgv` as the
 module declares it, command name first, with no binary lookup; `version` and
 `auth.detail` are null (nothing probes them yet). `found`, `path` and `auth` are the
-live document's only: one `Setup.Binary` and one `AuthStatus` per module. The same
+live document's only: every module's `Setup.Binary` first, then one `AuthStatus` each under
+one shared 10 s budget (`authBudget`), which the lookups spend nothing of: a probe past it
+reads `unknown` and the other rows stay. The `agents` command alone caps the login shells of
+its lookups, through `Env.LoginShell`: a module whose lookup runs one passes that limit to
+`harness.LoginShellOutput`, which kills the shell with its process group after
+`harness.LoginShellTimeout` (5 s) or when the command's context ends; it then reads as a failed
+lookup, and the module keeps no answer of a limited lookup. Without a limit (the daemon, every
+start) Claude Code's and Codex's lookups wait for the shell however slow the profile is;
+Copilot's has the 5 s everywhere. All lookups of one document take at most `lookupLimit` (24 s:
+four login shells); a module that adds a login shell raises it, and the Desktop's
+`AgentRegistryLoader.timeout` (40 s) stays above both sums. `launch_pending` is the reason of
+`harness.LaunchPending`, `""` for an agent that can start: the Desktop's choice lists offer
+only `AgentKind.launchable`, and a configured default that is pending is refused with the
+reason, never run as another agent. The same
 document without them is bundled as `agent_capabilities.json`
 (`make gen-agents`; `TestGenAgentsUpToDate` and `make gen-interface-check` fail on a
 stale copy).

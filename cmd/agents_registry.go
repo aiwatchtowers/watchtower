@@ -46,18 +46,26 @@ func runAgentsList(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		cfg = nil // the defaults: the Desktop must get a list even with a broken config
 	}
-	if !flagAgentsListJSON {
-		// The plain list shows no sign-in state: no module's probe runs.
-		return printAgentsList(cmd, agentsjson.LivePaths(agentsEnv(cfg)))
-	}
-	// A sign-in probe (copilot's) leads its own process group, so a
-	// SIGINT/SIGTERM to this CLI (the Desktop's runner cancelling the call)
-	// reaches it only through the context. The first signal cancels it, a
-	// second one ends this CLI even if a lookup stalls. A local context, not
-	// cmd.SetContext: the command keeps no cancelled one.
+	// A login shell of a binary lookup and a sign-in probe (copilot's) lead
+	// their own process groups, so a SIGINT/SIGTERM to this CLI (Ctrl-C, the
+	// Desktop's runner cancelling the call) reaches them only through the
+	// context. The first signal cancels it, a second one ends this CLI. A
+	// local context, not cmd.SetContext: the command keeps no cancelled one.
 	ctx, stop := notifyShutdownContext(cmd.Context(), silentShutdownLogf)
 	defer stop()
-	b, err := agentsjson.Marshal(agentsLive(ctx, agentsEnv(cfg)))
+	if !flagAgentsListJSON {
+		// The plain list shows no sign-in state: no module's probe runs.
+		doc := agentsjson.LivePaths(ctx, agentsEnv(cfg))
+		if err := ctx.Err(); err != nil {
+			return err // lookups cut short read as "not found"
+		}
+		return printAgentsList(cmd, doc)
+	}
+	doc := agentsLive(ctx, agentsEnv(cfg))
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	b, err := agentsjson.Marshal(doc)
 	if err != nil {
 		return err
 	}

@@ -33,7 +33,7 @@ struct OnboardingAgentSection: View {
             }
             if choice.showsTiles {
                 HStack(spacing: Spacing.medium) {
-                    ForEach(OnboardingAgentChoice.Agent.allCases, id: \.self) { agent in
+                    ForEach(OnboardingAgentChoice.Agent.launchable, id: \.self) { agent in
                         tile(choice.tile(agent))
                     }
                 }

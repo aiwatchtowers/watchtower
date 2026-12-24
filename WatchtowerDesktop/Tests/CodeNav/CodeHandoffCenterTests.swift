@@ -587,6 +587,37 @@ final class CodeHandoffCenterTests: XCTestCase {
         XCTAssertTrue(vm.terminalSessions[project.id]?.isEmpty ?? true, "no session row")
     }
 
+    /// A pending or unknown default has no row in the sheet: the sheet opens
+    /// with its refusal and Send off, preselects no other agent, and lets the
+    /// owner's own pick through (#3578).
+    func testADefaultAgentTheSheetDoesNotListIsRefusedUntilTheOwnerPicks() async throws {
+        let saved = AgentRegistry.shared.snapshot
+        defer { AgentRegistry.shared.replace(saved) }
+        AgentRegistry.shared.replace(.bundled(adding: "sample-agent", displayName: "Sample", launchPending: "not built yet"))
+        let (handoff, vm, project) = try await makeHandoffFixture()
+        let unknown = AgentKind(registryID: "no-such-agent")
+        let cases: [(AgentKind, String)] = [
+            (AgentKind(registryID: "sample-agent"), "Sample sessions are not available yet in this version: not built yet"),
+            (unknown, AgentChoicePresentation.unknownDefaultAgentRefusal(unknown))
+        ]
+        for (agent, refusal) in cases {
+            vm.readDefaultAgent = { agent }
+            await vm.reload()
+            handoff.handQuery("why", project: project, origin: CodeQuestionOrigin(path: "", line: 0, selection: nil))
+            let preselected = handoff.defaultTarget(workbenchID: project.id)
+            XCTAssertEqual(preselected, .newSession(agent), "never another agent")
+            XCTAssertEqual(handoff.unlistedRefusal(preselected, workbenchID: project.id), refusal)
+            XCTAssertNil(handoff.unlistedRefusal(.newSession(.codex), workbenchID: project.id), "the owner's pick")
+        }
+        // A session that ended while it was picked has no row either.
+        XCTAssertEqual(handoff.unlistedRefusal(.session(999), workbenchID: project.id),
+                       "That session is no longer running. Pick another or start a new one.")
+        // A running session is listed, whatever the default is.
+        await vm.newSession(projectID: project.id, agent: .claude)
+        let running = try XCTUnwrap(vm.terminalSessions[project.id]?.first)
+        XCTAssertNil(handoff.unlistedRefusal(.session(running.id), workbenchID: project.id))
+    }
+
     /// A start the organization's policy refuses (#608) keeps the sheet with
     /// the policy's refusal: the request closes only when the start produced
     /// a session (#2850).

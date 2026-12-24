@@ -121,8 +121,16 @@ func lookup(s string) (Descriptor, bool) {
 	return Descriptor{}, false
 }
 
+// NotLaunchableError is LaunchError's answer for a kind whose launch is not
+// built yet: Reason is its Descriptor.NotLaunchable.
+type NotLaunchableError struct{ DisplayName, Reason string }
+
+func (e *NotLaunchableError) Error() string {
+	return e.DisplayName + " sessions are not available yet in this version: " + e.Reason
+}
+
 // LaunchError is nil when a session of k can be started, else why not:
-// Unsupported for no agent kind, "not available yet" for a kind whose
+// Unsupported for no agent kind, *NotLaunchableError for a kind whose
 // launch is not built (Descriptor.NotLaunchable).
 func (k Kind) LaunchError() error {
 	d, ok := lookup(string(k))
@@ -130,7 +138,7 @@ func (k Kind) LaunchError() error {
 		return Unsupported(string(k))
 	}
 	if d.NotLaunchable != "" {
-		return fmt.Errorf("%s sessions are not available yet in this version: %s", d.DisplayName, d.NotLaunchable)
+		return &NotLaunchableError{DisplayName: d.DisplayName, Reason: d.NotLaunchable}
 	}
 	return nil
 }

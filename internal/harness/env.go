@@ -10,6 +10,11 @@ import "watchtower/internal/config"
 type Env struct {
 	Config    *config.Config
 	Overrides map[ID]Override
+	// LoginShell limits the login shells a binary lookup runs, for a caller
+	// that must answer in time (`watchtower agents`). A limited lookup keeps
+	// no answer: a timeout never becomes the process's. nil is the module's
+	// own lookup, read once per process.
+	LoginShell *LoginShellLimit
 }
 
 // Override replaces a harness's binary lookup or home directory; a nil
