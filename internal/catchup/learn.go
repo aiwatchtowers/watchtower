@@ -31,20 +31,33 @@ func (p *Pipeline) SubmitTopicFeedback(ctx context.Context, recapID int64, topic
 		return 0, err
 	}
 
-	// The raw signal is always recorded. entity_type stays 'catchup_theme': a
+	// The raw signal is always recorded, a repeat of the newest one once. entity_type stays 'catchup_theme': a
 	// topic is the renamed theme, and the feedback CHECK is kept as is.
-	if _, err := p.db.AddFeedback(db.Feedback{
+	added, err := p.db.AddFeedbackOnce(db.Feedback{
 		EntityType: "catchup_theme",
 		EntityID:   fmt.Sprintf("%d:%d", recapID, topicIdx),
 		Rating:     rating,
 		Comment:    comment,
-	}); err != nil {
+	})
+	if err != nil {
 		return 0, err
 	}
 
 	// Bare like/dislike: signal only, no rule, no AI call.
 	if strings.TrimSpace(comment) == "" {
 		return 0, nil
+	}
+
+	// Sent again after its rebuild failed: the rules are stored, only the
+	// rebuild is left.
+	if !added {
+		failed, err := p.regenFailed(recapID, comment)
+		if err != nil {
+			return 0, err
+		}
+		if failed {
+			return p.regenerate(ctx, recapID, comment)
+		}
 	}
 
 	// Enrich each ref with the real Slack ids the interpreter builds scope keys
@@ -87,7 +100,27 @@ func (p *Pipeline) SubmitTopicFeedback(ctx context.Context, recapID int64, topic
 	if !parsed.Regenerate {
 		return 0, nil
 	}
-	res, err := p.Run(ctx, RunOptions{RegenOfID: recapID, Correction: comment})
+	return p.regenerate(ctx, recapID, comment)
+}
+
+// regenFailed reports whether the newest rebuild of the recap was to apply
+// correction and failed.
+func (p *Pipeline) regenFailed(recapID int64, correction string) (bool, error) {
+	r, err := p.db.LatestCatchupRegen(recapID)
+	if err != nil || r == nil || r.Status != statusFailed {
+		return false, err
+	}
+	var cov Coverage
+	if err := json.Unmarshal([]byte(r.CoverageJSON), &cov); err != nil {
+		p.logf("catchup: decoding recap %d coverage: %v", r.ID, err)
+		return false, nil
+	}
+	return cov.Correction == correction, nil
+}
+
+// regenerate rebuilds the recap with the correction applied.
+func (p *Pipeline) regenerate(ctx context.Context, recapID int64, correction string) (int64, error) {
+	res, err := p.Run(ctx, RunOptions{RegenOfID: recapID, Correction: correction})
 	if err == nil && res.Wait != nil {
 		return res.RecapID, res.Wait
 	}

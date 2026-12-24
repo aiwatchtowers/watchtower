@@ -290,7 +290,7 @@ final class CatchUpViewModel {
     /// an authoritative reload once the child process is done, and the
     /// badge-refresh hook — the child's writes are invisible to this process'
     /// observations.
-    private func run(_ spec: CLIRun) {
+    private func run(_ spec: CLIRun, onSuccess: @escaping @MainActor () -> Void = {}) {
         guard let cliPath = Constants.findCLIPath() else {
             error = "Watchtower CLI not found"
             return
@@ -322,6 +322,7 @@ final class CatchUpViewModel {
                 self.error = Self.failureMessage(
                     result, label: spec.failureLabel, parseEnvelope: spec.parseEnvelope
                 )
+                if self.error == nil { onSuccess() }
                 // Authoritative load once the CLI has finished writing.
                 Task {
                     await self.reload()
@@ -339,11 +340,14 @@ final class CatchUpViewModel {
     /// recap row. It therefore takes the same lifecycle as a build rather than
     /// running unattended. Its output is plain text, not the run envelope, so
     /// nothing is parsed out of stdout.
-    func submitFeedback(topicIndex: Int, rating: Int, comment: String) {
+    ///
+    /// `onSuccess` runs once the command succeeded, so the comment can stay in
+    /// its field until then: sending the same one again finishes it.
+    func submitFeedback(topicIndex: Int, rating: Int, comment: String, onSuccess: @escaping @MainActor () -> Void) {
         guard let recap = selected else { return }
         run(Self.feedbackRun(
             recapID: recap.id, topicIndex: topicIndex, rating: rating, comment: comment
-        ))
+        ), onSuccess: onSuccess)
     }
 
     /// `catchup run` exits non-zero only on a Go-level error (an invalid window,

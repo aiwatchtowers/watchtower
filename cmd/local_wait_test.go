@@ -266,7 +266,7 @@ var localWaitCases = []localWaitCase{
 			"{}", "", 0, 0, 0))
 		w.cloudSays(t, `{"rules":[],"regenerate":true}`)
 		return []string{fmt.Sprint(id), "--topic", "0", "--rating", "down", "--comment", "the title is misleading"}
-	}, cloudCalls: 1, stores: []string{"feedback"}},
+	}, says: []string{"Recorded feedback on recap 1, topic 0."}, cloudCalls: 1, stores: []string{"feedback"}},
 	{command: "catchup run", prepare: func(t *testing.T, w *waitCLI) []string {
 		seedTracksDigest(t, w.d)
 		return []string{"--preset", "today", "--json"}
