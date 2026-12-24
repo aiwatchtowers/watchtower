@@ -1,9 +1,13 @@
 package ollama
 
 import (
+	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"time"
+
+	"watchtower/internal/netsec"
 )
 
 // responseHeaderTimeout bounds how long a request waits for the server's
@@ -23,11 +27,26 @@ var dialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.S
 
 // NewHTTPClient returns the client for an OpenAI-compatible server: bounded
 // dial, TLS handshake and wait for response headers, and no total timeout, so
-// a legitimately long generation or stream is never cut short.
+// a legitimately long generation or stream is never cut short. A server on
+// this Mac cannot redirect a request to another one (keepOnLocalServer).
 func NewHTTPClient() *http.Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.DialContext = dialContext
 	t.TLSHandshakeTimeout = 10 * time.Second
 	t.ResponseHeaderTimeout = responseHeaderTimeout
-	return &http.Client{Transport: t}
+	return &http.Client{Transport: t, CheckRedirect: keepOnLocalServer}
+}
+
+// keepOnLocalServer refuses a redirect from a loopback server to any other
+// host or port: a 307 repeats the POST body, so following it would send the
+// prompt somewhere CheckLocal never looked at. Go's default 10-hop cap is kept
+// (a CheckRedirect replaces it).
+func keepOnLocalServer(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("stopped after %d redirects", len(via))
+	}
+	if from := via[0].URL; netsec.IsLoopbackHost(from.Hostname()) && !strings.EqualFold(req.URL.Host, from.Host) {
+		return fmt.Errorf("redirect refused: the local model server at %s pointed to %s", from.Host, req.URL.Host)
+	}
+	return nil
 }

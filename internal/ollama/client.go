@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
+
 	"watchtower/internal/ai"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/logredact"
@@ -59,6 +61,22 @@ type chatRequest struct {
 	Messages      []chatMessage  `json:"messages"`
 	Stream        bool           `json:"stream"`
 	StreamOptions *streamOptions `json:"stream_options,omitempty"`
+
+	// Set from CallOptions only; without them the body stays as it was.
+	ResponseFormat  *responseFormat `json:"response_format,omitempty"`
+	ReasoningEffort string          `json:"reasoning_effort,omitempty"`
+}
+
+// responseFormat asks the server to hold the reply to a JSON schema.
+type responseFormat struct {
+	Type       string      `json:"type"`
+	JSONSchema replySchema `json:"json_schema"`
+}
+
+type replySchema struct {
+	Name   string             `json:"name"`
+	Strict bool               `json:"strict"`
+	Schema *jsonschema.Schema `json:"schema"`
 }
 
 // streamOptions asks a streaming server for a final chunk with the call's
