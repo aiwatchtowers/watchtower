@@ -341,7 +341,7 @@ func (db *DB) ParkWatchmanRefusal(ctx context.Context, r WatchmanRefusal, now ti
 	switch {
 	case !wanted:
 	case over != "":
-		_, err = endWatchmanHandoverStartTx(ctx, tx, r.ItemID, r.TargetID, WatchmanStartPending, string(over))
+		err = endOverWatchmanStartTx(ctx, tx, r.ItemID, r.TargetID, over, now)
 	case r.ParkItem:
 		carded, err = parkWatchmanItemTx(ctx, tx, r.ItemID, r.Reason, now)
 	default:
@@ -400,8 +400,8 @@ func watchmanStartPendingTx(ctx context.Context, tx *sql.Tx, id int64) (owed boo
 	return owed, nil
 }
 
-// WatchmanStartOver is why a refused handover's owed start is not to be made
-// any more ("" = it still is): the visible reason its item ends with.
+// WatchmanStartOver is why a handover's owed start is not to be made any more
+// ("" = it still is): the reason its item ends with.
 type WatchmanStartOver string
 
 const (
@@ -409,23 +409,27 @@ const (
 	WatchmanOverTargetGone   WatchmanStartOver = "Next session not started: its target is gone from the workbench"
 	WatchmanOverTargetClosed WatchmanStartOver = "Next session not started: its target is closed"
 	WatchmanOverCardClosed   WatchmanStartOver = "Next session not started: its card was marked done"
+	WatchmanOverOwnerSession WatchmanStartOver = "Next session not started: the owner started a session on the target"
 	WatchmanOverOtherSession WatchmanStartOver = "Next session not started: another session was started on the target"
 )
 
 // watchmanStartOverTx reads whether handover item id was ever refused for an
 // unguarded agent (it has a refusal card, open or not) and why its start is
-// over, which counts only for such a one: its ask deleted; its target closed
+// over: its ask deleted; or, which counts only for a refused one, its target closed
 // (an archived one is always closed, PROJ-15), deleted or moved off the
 // workbench; a refusal card of it marked done by the owner; or an agent
 // session, not the handover's own, created on the target itself since it was
 // decided. That session counts running, starting or finished, but not while
 // it is being deleted, nor as the row of a launch that failed (the last
 // report is the failure and no hook ever reported a folder or a transcript):
-// the handover's own failed tries leave such rows.
+// the handover's own failed tries leave such rows. It is the owner's unless
+// Watchman, an automation or another session started it; one that another
+// refused handover of the target may have started is not taken for his.
 func watchmanStartOverTx(ctx context.Context, tx *sql.Tx, id int64) (over WatchmanStartOver, refused bool, err error) {
 	var target int64
 	var status sql.NullString
-	var asked, closed, started bool
+	var asked, closed bool
+	var started int // 1 = a session, 2 = the owner's
 	// Whole seconds: a session made in the very second of the decision counts
 	// as made after it (accepted, its reason is on the item).
 	err = tx.QueryRowContext(ctx, `SELECT COALESCE(wi.target_id, 0), t.status,
@@ -434,13 +438,18 @@ func watchmanStartOverTx(ctx context.Context, tx *sql.Tx, id int64) (over Watchm
 				AND substr(c.delivery, 1, length(?2)) = ?2),
 			EXISTS (SELECT 1 FROM watchman_items c WHERE c.ref_kind = 'start' AND c.kind = 'drive'
 				AND substr(c.delivery, 1, length(?2)) = ?2 AND c.owner_done_at IS NOT NULL),
-			EXISTS (SELECT 1 FROM terminal_sessions ts
+			COALESCE((SELECT MAX(CASE WHEN ts.parent_session_id IS NULL AND ts.automation_run_id IS NULL
+					AND NOT EXISTS (SELECT 1 FROM watchman_starts st WHERE st.session_id = ts.id)
+					AND NOT EXISTS (SELECT 1 FROM watchman_items o JOIN watchman_items c ON c.ref_kind = 'start' AND c.kind = 'drive'
+						AND substr(c.delivery, 1, length(?3 || o.id || ':')) = ?3 || o.id || ':'
+						WHERE o.kind = 'handover' AND o.target_id = wi.target_id AND o.id <> wi.id AND o.error = '')
+				THEN 2 ELSE 1 END) FROM terminal_sessions ts
 				WHERE ts.target_id = wi.target_id AND ts.id <> COALESCE(wi.session_id, 0) AND ts.kind <> 'shell'
 				AND ts.`+NotDeletingSQL+` AND unixepoch(ts.created_at) >= unixepoch(COALESCE(wi.decided_at, wi.created_at))
 				AND NOT (ts.agent_failed_at IS NOT NULL AND ts.agent_failed_at = ts.agent_state_at
-					AND ts.agent_cwd IS NULL AND ts.agent_transcript_path IS NULL))
+					AND ts.agent_cwd IS NULL AND ts.agent_transcript_path IS NULL)), 0)
 		FROM watchman_items wi LEFT JOIN targets t ON t.id = wi.target_id AND t.project_id = wi.workbench_id
-		WHERE wi.id = ?1`, id, watchmanRefusalKey(WatchmanRefusedHandover, id, "")).
+		WHERE wi.id = ?1`, id, watchmanRefusalKey(WatchmanRefusedHandover, id, ""), "refused:"+WatchmanRefusedHandover+":").
 		Scan(&target, &status, &asked, &refused, &closed, &started)
 	switch {
 	case err != nil:
@@ -454,17 +463,20 @@ func watchmanStartOverTx(ctx context.Context, tx *sql.Tx, id int64) (over Watchm
 		over = WatchmanOverTargetClosed
 	case closed:
 		over = WatchmanOverCardClosed
-	case started:
+	case started == 2:
+		over = WatchmanOverOwnerSession
+	case started == 1:
 		over = WatchmanOverOtherSession
 	}
 	return over, refused, nil
 }
 
 // EndWatchmanStartIfOver ends handover item id's owed start, its refusal
-// cards with it, when it was refused for an unguarded agent and is over
-// (watchmanStartOverTx): read and written in one transaction, the reason
-// left as the item's error. over is "" when nothing was ended.
-func (db *DB) EndWatchmanStartIfOver(ctx context.Context, id, targetID int64) (over WatchmanStartOver, err error) {
+// cards with it, when it is over (watchmanStartOverTx) and either was refused
+// for an unguarded agent or lost its ask, without which nothing could start
+// it: read and written in one transaction, the reason left as the item's
+// error. over is "" when nothing was ended.
+func (db *DB) EndWatchmanStartIfOver(ctx context.Context, id, targetID int64, now time.Time) (over WatchmanStartOver, err error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", fmt.Errorf("reading whether watchman item %d's start is over: %w", id, err)
@@ -474,10 +486,10 @@ func (db *DB) EndWatchmanStartIfOver(ctx context.Context, id, targetID int64) (o
 		return "", err
 	}
 	over, refused, err := watchmanStartOverTx(ctx, tx, id)
-	if err != nil || !refused || over == "" {
+	if err != nil || over == "" || (!refused && over != WatchmanOverHandoverGone) {
 		return "", err
 	}
-	if _, err := endWatchmanHandoverStartTx(ctx, tx, id, targetID, WatchmanStartPending, string(over)); err != nil {
+	if err := endOverWatchmanStartTx(ctx, tx, id, targetID, over, now); err != nil {
 		return "", err
 	}
 	if err := tx.Commit(); err != nil {
@@ -486,26 +498,18 @@ func (db *DB) EndWatchmanStartIfOver(ctx context.Context, id, targetID int64) (o
 	return over, nil
 }
 
-// WatchmanRefusedStartRivals are the unfinished agent sessions on the own
-// target of handover item id, other than its own, by id; none for a handover
-// never refused for an unguarded agent.
-func (db *DB) WatchmanRefusedStartRivals(ctx context.Context, id int64) (out []int64, err error) {
-	rows, err := db.QueryContext(ctx, `SELECT ts.id FROM watchman_items wi JOIN terminal_sessions ts ON ts.target_id = wi.target_id
-		WHERE wi.id = ?1 AND ts.id <> COALESCE(wi.session_id, 0) AND ts.finished_at IS NULL AND ts.kind <> 'shell' AND ts.`+NotDeletingSQL+`
-		  AND EXISTS (SELECT 1 FROM watchman_items c WHERE c.ref_kind = 'start' AND c.kind = 'drive'
-			AND substr(c.delivery, 1, length(?2)) = ?2) ORDER BY ts.id`, id, watchmanRefusalKey(WatchmanRefusedHandover, id, ""))
-	if err != nil {
-		return nil, fmt.Errorf("reading the sessions beside watchman item %d's start: %w", id, err)
+// endOverWatchmanStartTx ends handover item id's owed start with over as its
+// reason. What the owner himself resolved is marked done by him: it does not
+// come back under Waiting for you.
+func endOverWatchmanStartTx(ctx context.Context, tx *sql.Tx, id, targetID int64, over WatchmanStartOver, now time.Time) error {
+	ended, err := endWatchmanHandoverStartTx(ctx, tx, id, targetID, WatchmanStartPending, string(over))
+	if err != nil || !ended || (over != WatchmanOverCardClosed && over != WatchmanOverOwnerSession) {
+		return err
 	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var s int64
-		if err := rows.Scan(&s); err != nil {
-			return nil, fmt.Errorf("reading the sessions beside watchman item %d's start: %w", id, err)
-		}
-		out = append(out, s)
+	if _, err := tx.ExecContext(ctx, `UPDATE watchman_items SET owner_done_at = ? WHERE id = ?`, wmTime(now), id); err != nil {
+		return fmt.Errorf("ending watchman item %d's start: %w", id, err)
 	}
-	return out, rows.Err()
+	return nil
 }
 
 // EndWatchmanHandoverStart ends handover item id's owed start in one
@@ -541,11 +545,13 @@ func endWatchmanHandoverStartTx(ctx context.Context, tx *sql.Tx, id, targetID in
 // RestartWatchmanFixDeadline ends the refusals of a leased merge item's
 // default-agent fix once another default agent is set: the cards are
 // superseded and fix_requested_at is now, so its deadline counts from here.
-// ok is false, and nothing written, when the lease is stale.
+// ok is false, and nothing written, when the lease is stale or no card is open
+// any more (the owner marked it done meanwhile).
 func (db *DB) RestartWatchmanFixDeadline(ctx context.Context, id, targetID int64, lease, now time.Time) (ok bool, err error) {
 	err = db.WithTx(func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE watchman_items SET fix_requested_at = ?
-			WHERE id = ? AND state = 'deciding' AND lease_until = ?`, wmTime(now), id, wmTime(lease))
+		res, err := tx.ExecContext(ctx, `UPDATE watchman_items SET fix_requested_at = ?2
+			WHERE id = ?3 AND state = 'deciding' AND lease_until = ?4 AND `+watchmanFixRefusalOpenSQL,
+			watchmanRefusalKey(WatchmanStartFix, id, ""), wmTime(now), id, wmTime(lease))
 		if err != nil {
 			return err
 		}
@@ -561,13 +567,17 @@ func (db *DB) RestartWatchmanFixDeadline(ctx context.Context, id, targetID int64
 	return ok, nil
 }
 
+// watchmanFixRefusalOpenSQL: a refusal card of the key ?1 is open and the
+// owner has not closed it.
+const watchmanFixRefusalOpenSQL = `EXISTS (SELECT 1 FROM watchman_items c
+	WHERE c.ref_kind = 'start' AND c.kind = 'drive' AND c.outcome = 'parked' AND c.owner_done_at IS NULL
+	  AND substr(c.delivery, 1, length(?1)) = ?1)`
+
 // WatchmanFixRefusalOpen reports whether merge item id's fix waits for the
 // owner to set another default agent: its refusal card is there and he has
 // not closed it.
 func (db *DB) WatchmanFixRefusalOpen(ctx context.Context, id int64) (open bool, err error) {
-	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_items
-		WHERE ref_kind = 'start' AND kind = 'drive' AND outcome = 'parked' AND owner_done_at IS NULL
-		  AND substr(delivery, 1, length(?1)) = ?1)`, watchmanRefusalKey(WatchmanStartFix, id, "")).Scan(&open); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT `+watchmanFixRefusalOpenSQL, watchmanRefusalKey(WatchmanStartFix, id, "")).Scan(&open); err != nil {
 		return false, fmt.Errorf("reading the refusal card of watchman item %d: %w", id, err)
 	}
 	return open, nil
@@ -577,9 +587,10 @@ func (db *DB) WatchmanFixRefusalOpen(ctx context.Context, id int64) (open bool, 
 // asks for any more: the merge item finished, whoever finished it, is gone,
 // was left to the owner (owner_merge_since), or its target was taken back (no
 // pass leases it any more). A card the owner marked done stays as it is: it
-// keeps the same refusal from being told again. It is run at every pass instead of by each writer
-// that ends an item, so a card outlives its item by a pass at most, also over
-// a restart.
+// keeps the same refusal from being told again until the item's next request
+// cycle ends it (QueueWatchmanFinalMerge, NoteWatchmanOwnerMerge). It is run
+// at every pass instead of by each writer that ends an item, so a card
+// outlives its item by a pass at most, also over a restart.
 func (db *DB) CloseEndedWatchmanFixCards(ctx context.Context) error {
 	if _, err := db.ExecContext(ctx, `UPDATE watchman_items SET outcome = 'superseded'
 		WHERE ref_kind = 'start' AND kind = 'drive' AND outcome = 'parked' AND owner_done_at IS NULL AND substr(delivery, 1, length(?1)) = ?1

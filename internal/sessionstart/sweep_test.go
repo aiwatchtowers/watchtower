@@ -179,6 +179,9 @@ func TestSweepSessionDirs_SwappedUnderTheLock(t *testing.T) {
 
 // A folder that cannot be checked under the lock stays, and that is told.
 func TestSweepSessionDirs_CheckUnderTheLockFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root searches any folder")
+	}
 	w := newWorld(t)
 	sessions := filepath.Join(filepath.Dir(w.dbPath), "sessions")
 	dir := filepath.Join(sessions, "9001")

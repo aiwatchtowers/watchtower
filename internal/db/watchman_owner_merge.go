@@ -166,8 +166,9 @@ func (db *DB) NoteWatchmanMergeCall(item int64, lease time.Time, mark string, al
 func (db *DB) NoteWatchmanOwnerMerge(item int64, lease time.Time, card OwnerMergeCard, served OwnerMergeAsk, notBefore, now time.Time) (first, ok bool, err error) {
 	err = db.WithTx(func(tx *sql.Tx) error {
 		var since, stored sql.NullString
-		switch err := tx.QueryRow(`SELECT owner_merge_since, owner_merge_card FROM watchman_items WHERE `+watchmanLeaseHeld,
-			item, wmTime(lease)).Scan(&since, &stored); {
+		var target int64
+		switch err := tx.QueryRow(`SELECT owner_merge_since, owner_merge_card, COALESCE(target_id, 0) FROM watchman_items WHERE `+watchmanLeaseHeld,
+			item, wmTime(lease)).Scan(&since, &stored, &target); {
 		case errors.Is(err, sql.ErrNoRows):
 			return nil
 		case err != nil:
@@ -213,7 +214,11 @@ func (db *DB) NoteWatchmanOwnerMerge(item int64, lease time.Time, card OwnerMerg
 			return err
 		}
 		first, ok = !since.Valid, n > 0
-		return nil
+		if !ok {
+			return nil
+		}
+		// The fix request ended: a refusal the owner dismissed in it is told again in the next.
+		return closeWatchmanRefusalCardsTx(context.Background(), tx, target, WatchmanStartFix, item, "")
 	})
 	if err != nil {
 		return false, false, fmt.Errorf("noting the owner merge of watchman item %d: %w", item, err)

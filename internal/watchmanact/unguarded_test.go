@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -257,6 +258,13 @@ func (e *twinEnv) busy() bool {
 	return busy
 }
 
+// waits reports whether the item is under Waiting for you.
+func (e *twinEnv) waits(id int64) (yes bool) {
+	e.t.Helper()
+	e.must(e.db.QueryRow(`SELECT `+db.WatchmanWaitingClause+` FROM watchman_items WHERE id = ?`, id).Scan(&yes))
+	return yes
+}
+
 func (e *twinEnv) exec(q string, args ...any) {
 	e.t.Helper()
 	_, err := e.db.Exec(q, args...)
@@ -290,14 +298,14 @@ func TestTwin_OwedStartEndsWithItsReason(t *testing.T) {
 		act  func(e *twinEnv)
 		want db.WatchmanStartOver
 	}{
-		"his session is starting": {func(e *twinEnv) { e.ownerSession(e.target, 0, "") }, db.WatchmanOverOtherSession},
-		"his session is live":     {func(e *twinEnv) { e.ownerSession(e.target, 0, stateNow) }, db.WatchmanOverOtherSession},
+		"his session is starting": {func(e *twinEnv) { e.ownerSession(e.target, 0, "") }, db.WatchmanOverOwnerSession},
+		"his session is live":     {func(e *twinEnv) { e.ownerSession(e.target, 0, stateNow) }, db.WatchmanOverOwnerSession},
 		"his session finished": {func(e *twinEnv) {
 			e.ownerSession(e.target, 0, stateNow+", finished_at = '2099-01-01T00:00:00.000000Z'")
-		}, db.WatchmanOverOtherSession},
+		}, db.WatchmanOverOwnerSession},
 		"his session failed after it worked": {func(e *twinEnv) {
 			e.ownerSession(e.target, 0, failedNow+", agent_cwd = '/tmp/acme'")
-		}, db.WatchmanOverOtherSession},
+		}, db.WatchmanOverOwnerSession},
 		"card marked done": {func(e *twinEnv) {
 			e.exec(`UPDATE watchman_items SET owner_done_at = '2099-01-01T00:00:00Z' WHERE ref_kind = 'start'`)
 		}, db.WatchmanOverCardClosed},
@@ -312,6 +320,13 @@ func TestTwin_OwedStartEndsWithItsReason(t *testing.T) {
 			e.must(err)
 			e.exec(`UPDATE targets SET project_id = ? WHERE id = ?`, other, e.target)
 		}, db.WatchmanOverTargetGone},
+		"Watchman's session": {func(e *twinEnv) {
+			e.exec(`INSERT INTO watchman_starts (target_id, cause, session_id, started_at, ok) VALUES (?, 'fix', ?, '2099-01-01T00:00:00Z', 1)`,
+				e.target, e.ownerSession(e.target, 0, stateNow))
+		}, db.WatchmanOverOtherSession},
+		"another session's": {func(e *twinEnv) {
+			e.ownerSession(e.target, 0, fmt.Sprintf("parent_session_id = %d", e.session))
+		}, db.WatchmanOverOtherSession},
 	} {
 		for _, restart := range []bool{false, true} {
 			t.Run(name+map[bool]string{true: ", after a restart"}[restart], func(t *testing.T) {
@@ -327,6 +342,8 @@ func TestTwin_OwedStartEndsWithItsReason(t *testing.T) {
 				assert.False(t, e.busy())
 				assert.Equal(t, string(c.want), e.item(itemID).Error)
 				assert.Equal(t, "superseded", e.startCards()[0].outcome)
+				own := c.want == db.WatchmanOverCardClosed || c.want == db.WatchmanOverOwnerSession
+				assert.Equal(t, !own, e.waits(itemID), "waits for the owner")
 			})
 		}
 	}
@@ -339,7 +356,7 @@ func TestTwin_OwedStartEndsWithoutASwitch(t *testing.T) {
 	e.ownerSession(e.target, 0, "")
 	e.run()
 	assert.False(t, e.busy())
-	assert.Equal(t, string(db.WatchmanOverOtherSession), e.item(itemID).Error)
+	assert.Equal(t, string(db.WatchmanOverOwnerSession), e.item(itemID).Error)
 	require.Len(t, e.startCards(), 1)
 	assert.Equal(t, "superseded", e.startCards()[0].outcome)
 }
@@ -351,7 +368,8 @@ func (e *twinEnv) subSession(set string) int64 {
 }
 
 // What is not an owner's start on the target itself leaves the start owed,
-// and the pass after the switch makes it: the session was there before the
+// and the pass after the switch makes it, beside that session when it is
+// live: it was there before the
 // handover, is being deleted, is a plain shell, never launched, is the
 // handover's own, or is on another target, a sub-target included.
 func TestTwin_OwedStartOutlivesOtherSessions(t *testing.T) {
@@ -378,10 +396,7 @@ func TestTwin_OwedStartOutlivesOtherSessions(t *testing.T) {
 			e, itemID, def := owedStart(t)
 			act(e)
 			e.twin.d.LiveForTarget = func(context.Context, int64, int64) (int64, bool, error) { return 9, true, nil }
-			e.twin.d.Live = func(_ context.Context, id int64) (run askanswer.LiveRun, live bool, err error) {
-				err = e.db.QueryRow(`SELECT target_id <> ? FROM terminal_sessions WHERE id = ?`, e.target, id).Scan(&live)
-				return run, live, err
-			}
+			e.twin.d.Live = func(context.Context, int64) (askanswer.LiveRun, bool, error) { return askanswer.LiveRun{}, true, nil }
 			e.run()
 			assert.True(t, e.busy(), "still owed before the switch")
 			*def = "claude"
@@ -427,29 +442,6 @@ func TestTwin_GuardedStartIsNeverHeldBack(t *testing.T) {
 	}
 }
 
-// Another live session on the target that is no reason to end the start (it
-// was there before the handover) holds it back; the pass after that session
-// ended starts it. A liveness that cannot be read holds it back as well.
-func TestTwin_OwedStartWaitsForALiveSession(t *testing.T) {
-	e, itemID, def := owedStart(t)
-	older := e.ownerSession(e.target, -time.Hour, stateNow)
-	live, liveErr := true, error(nil)
-	e.twin.d.Live = func(_ context.Context, id int64) (askanswer.LiveRun, bool, error) {
-		assert.Equal(t, older, id)
-		return askanswer.LiveRun{}, live, liveErr
-	}
-	*def = "claude"
-	e.run()
-	liveErr = context.DeadlineExceeded
-	e.run()
-	assert.Zero(t, e.startCount())
-	assert.Equal(t, pendingStart, e.item(itemID).Error)
-	assert.True(t, e.busy())
-	live, liveErr = false, nil
-	e.run()
-	assert.Equal(t, 1, e.startCount())
-}
-
 // The owner acts between the checks and the claim: he wins. After the claim
 // the start wins: it goes on beside his session.
 func TestTwin_OwedStartAgainstTheOwnersStart(t *testing.T) {
@@ -462,7 +454,7 @@ func TestTwin_OwedStartAgainstTheOwnersStart(t *testing.T) {
 		assert.Zero(t, e.startCount())
 		assert.Zero(t, e.attempts(itemID))
 		assert.False(t, e.busy())
-		assert.Equal(t, string(db.WatchmanOverOtherSession), e.item(itemID).Error)
+		assert.Equal(t, string(db.WatchmanOverOwnerSession), e.item(itemID).Error)
 	})
 	t.Run("after the claim", func(t *testing.T) {
 		e, itemID, def := owedStart(t)
@@ -528,6 +520,19 @@ func TestTwin_OwedStartWithoutItsHandover(t *testing.T) {
 		assert.False(t, e.busy())
 		assert.Equal(t, "superseded", e.startCards()[0].outcome)
 	})
+	t.Run("ask, never refused", func(t *testing.T) {
+		e, itemID := continueEnv(t, func() error { return errors.New("host busy") })
+		def := "claude"
+		e.twin.d.CheckAgent = checkAgents(&def, "acme")
+		e.run()
+		require.Equal(t, pendingStart, e.item(itemID).Error)
+		require.True(t, e.busy())
+		e.exec(`DELETE FROM owner_asks`)
+		e.run()
+		assert.Equal(t, 1, e.startCount())
+		assert.Equal(t, string(db.WatchmanOverHandoverGone), e.item(itemID).Error)
+		assert.False(t, e.busy())
+	})
 	t.Run("workbench", func(t *testing.T) {
 		e, _, def := owedStart(t)
 		e.exec(`DELETE FROM projects WHERE id = ?`, e.wb)
@@ -559,6 +564,7 @@ func TestTwin_SecondOwedHandoverOnTheTarget(t *testing.T) {
 	assert.Contains(t, e.started[0].brief, "CSV")
 	assert.Empty(t, e.item(first).Error)
 	assert.Equal(t, string(db.WatchmanOverOtherSession), e.item(second).Error)
+	assert.True(t, e.waits(second), "the owner did not start that session")
 	assert.False(t, e.busy())
 	for _, c := range e.startCards() {
 		assert.Equal(t, "superseded", c.outcome)
@@ -848,6 +854,73 @@ func TestMerge_ClosedFixCardOutlivesATakeBack(t *testing.T) {
 	e.advance(StartRetryAfter)
 	e.run()
 	assert.Equal(t, "queued", e.full(e.itemID).State)
+	assert.Equal(t, refusedFix, e.startCards())
+}
+
+// A card the owner marked done speaks of that request only. The same final
+// item queued again for a new head, or an item he took over and gave back, is
+// a new one: refused again it has a new card, and the deadline waits for him.
+func TestMerge_ClosedFixCardIsOfItsCycle(t *testing.T) {
+	for name, next := range map[string]func(e *fixStartEnv){
+		"final item, new head": func(e *fixStartEnv) {
+			e.advance(fixWaitMax)
+			e.run()
+			require.Equal(e.t, "done", e.full(e.itemID).State)
+			id, res, err := e.db.QueueWatchmanFinalMerge(context.Background(), db.WatchmanItem{WorkbenchID: e.wb, TargetID: e.target, ApprovedHead: "h1"},
+				e.now(), func(db.WatchmanItem) bool { return true })
+			e.must(err)
+			require.Equal(e.t, db.WatchmanFinalQueued, res)
+			require.Equal(e.t, e.itemID, id)
+			e.exec(`UPDATE watchman_items SET round_id = ? WHERE id = ?`, e.round, id)
+			e.advance(mergeGrace)
+		},
+		"given back by the owner": func(e *fixStartEnv) {
+			e.autoMerge("off")
+			e.advance(StartRetryAfter)
+			e.run()
+			e.wantAtGate()
+			e.autoMerge("all")
+			e.advance(StartRetryAfter)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newFixStartEnv(t)
+			if strings.HasPrefix(name, "final item") {
+				e.finalItem()
+			} else {
+				e.task()
+				e.exec(`UPDATE terminal_sessions SET kind = 'gone-agent' WHERE id = ?`, e.session)
+			}
+			e.refuse()
+			e.run()
+			e.exec(`UPDATE watchman_items SET owner_done_at = '2099-01-01T00:00:00Z' WHERE ref_kind = 'start'`)
+			next(e)
+			e.run()
+			require.Equal(t, []startCard{{"superseded", refusedFix[0].reason}, refusedFix[0]}, e.startCards())
+			e.advance(2 * fixWaitMax)
+			e.run()
+			assert.Equal(t, "queued", e.full(e.itemID).State)
+			assert.Len(t, e.startCards(), 2)
+		})
+	}
+}
+
+// The owner marks the card done while the pass checks the switched agent: his
+// mark stays and the deadline is not restarted.
+func TestMerge_CardClosedDuringTheSwitchCheck(t *testing.T) {
+	e := newFixStartEnv(t)
+	e.exec(`UPDATE terminal_sessions SET kind = 'gone-agent' WHERE id = ?`, e.session)
+	e.refuse()
+	e.run()
+	asked := e.full(e.itemID).FixRequestedAt
+	e.gh.makeErr = errors.New("disk full")
+	e.twin.d.CheckAgent = func(context.Context, string) error {
+		e.exec(`UPDATE watchman_items SET owner_done_at = '2099-01-01T00:00:00Z' WHERE ref_kind = 'start'`)
+		return nil
+	}
+	e.advance(StartRetryAfter)
+	e.run()
+	assert.Equal(t, asked, e.full(e.itemID).FixRequestedAt)
 	assert.Equal(t, refusedFix, e.startCards())
 }
 

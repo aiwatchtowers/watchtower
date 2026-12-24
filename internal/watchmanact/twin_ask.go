@@ -527,8 +527,7 @@ func (j *job) answerText(ctx context.Context, p asks.Payload, text string, o db.
 // nothing guards the default agent the start stays owed: no try is spent, one
 // card tells the owner, and the first pass after he sets another agent starts
 // it. Only a start refused that way ends unmade once nobody needs it
-// (overStart), and waits while another live session is on its own target
-// (rivalLive). One start per item at a time in this process.
+// (overStart). One start per item at a time in this process.
 //
 // The owner may start a session on the target of a refused start himself
 // meanwhile. Its row is there before the claim: he wins, the claim re-reads
@@ -558,12 +557,6 @@ func (t *Twin) startNext(ctx context.Context, it db.WatchmanItem, ask *db.OwnerA
 	if !armed {
 		t.endStart(ctx, it, pendingStart, startTakenBack)
 		return
-	}
-	if live, err := t.rivalLive(ctx, it.ID); err != nil || live {
-		if err != nil {
-			log.Printf("watchman twin: item %d: %v", it.ID, err)
-		}
-		return // still owed
 	}
 	if t.d.CheckAgent != nil {
 		if refusal := unguardedRefusal(t.d.CheckAgent(ctx, "")); refusal != nil {
@@ -637,29 +630,11 @@ func (t *Twin) endStart(ctx context.Context, it db.WatchmanItem, was, errText st
 	}
 }
 
-// rivalLive reports whether another session on the own target of the refused
-// handover item runs now; never for a handover not refused.
-func (t *Twin) rivalLive(ctx context.Context, itemID int64) (bool, error) {
-	if t.d.Live == nil {
-		return false, nil
-	}
-	ids, err := t.d.DB.WatchmanRefusedStartRivals(ctx, itemID)
-	if err != nil {
-		return false, err
-	}
-	for _, id := range ids {
-		if run, ok, err := t.d.Live(ctx, id); err != nil || (ok && !run.Exited) {
-			return err == nil, err
-		}
-	}
-	return false, nil
-}
-
-// overStart ends it's owed start when it was refused and nobody needs it any more
-// (db.EndWatchmanStartIfOver) and reports that nothing is to be started now:
+// overStart ends it's owed start when it was refused and nobody needs it any
+// more, or its ask is gone (db.EndWatchmanStartIfOver) and reports that nothing is to be started now:
 // it ended, or that could not be read (still owed).
 func (t *Twin) overStart(ctx context.Context, it db.WatchmanItem) bool {
-	over, err := t.d.DB.EndWatchmanStartIfOver(context.WithoutCancel(ctx), it.ID, it.TargetID)
+	over, err := t.d.DB.EndWatchmanStartIfOver(context.WithoutCancel(ctx), it.ID, it.TargetID, t.d.Clock())
 	if err != nil {
 		log.Printf("watchman twin: item %d: %v", it.ID, err)
 		return true
