@@ -209,6 +209,7 @@ func (p *Pipeline) countLocalFailure(c candidate, cause error) Outcome {
 		p.logf("reaction-commands: the local model failed at :%s: (attempt %d), will retry: %v", c.Emoji, attempts, cause)
 		return Outcome{Step: StepRelease}
 	}
+	p.logf("reaction-commands: the local model failed at :%s: (attempt %d), giving up: %v", c.Emoji, attempts, cause)
 	return Outcome{Status: "failed", Step: StepFinalize,
 		Detail: fmt.Sprintf("compose: the local model failed %d times: %v", attempts, cause)}
 }

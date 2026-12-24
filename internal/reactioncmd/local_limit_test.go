@@ -1,8 +1,10 @@
 package reactioncmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,13 +31,19 @@ func ledgerOutcome(t *testing.T, d *db.DB) (status, detail string) {
 func TestReact03_ThirdLocalItemFailureIsFinal(t *testing.T) {
 	d := seededPipelineDB(t, 1)
 	gen := &mockGenerator{err: errBadItem}
-	p := newTestPipeline(t, d, gen, dictionaryReactions("C1", 1))
+	var logs bytes.Buffer
+	p := newLoggingTestPipeline(t, d, gen, dictionaryReactions("C1", 1), &logs)
 	for range 2 {
 		_, err := p.Run(context.Background(), nil)
 		require.NoError(t, err)
 		status, _ := ledgerOutcome(t, d)
 		assert.Empty(t, status, "released: tried again next poll")
 	}
+	assert.NotContains(t, logs.String(), "giving up")
+	defer func() {
+		assert.Equal(t, 1, strings.Count(logs.String(), "giving up"), "%s", logs.String())
+		assert.NotContains(t, logs.String(), "handle this", "never the message")
+	}()
 	for range 2 {
 		_, err := p.Run(context.Background(), nil)
 		require.NoError(t, err)
