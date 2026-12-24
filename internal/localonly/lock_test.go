@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/ollama"
 )
 
 // recorder collects strings from several goroutines.
@@ -100,6 +101,36 @@ func TestLock_TenMinutesStartWhenTheLockIsTaken(t *testing.T) {
 		time.AfterFunc(20*time.Minute, unlock)
 		_, err = call(background("digest.channel"), g)
 		assert.NoError(t, err, "background work waits longer than ten minutes, and the wait does not count")
+	})
+}
+
+func TestLock_WithoutQueueABusyModelIsNotWaitedFor(t *testing.T) {
+	r := newRig(t, config.LocalOnlyMeetings)
+	g := r.wrap()
+	synctest.Test(t, func(t *testing.T) {
+		ctx := WithoutQueue(button("meeting.recap"))
+		unlock, err := fsutil.LockFile(context.Background(), r.lockPath(lockFile))
+		require.NoError(t, err)
+		start := time.Now()
+		_, err = call(ctx, g)
+		requireWaiting(t, r, err, Busy)
+		assert.Zero(t, time.Since(start))
+		assert.Empty(t, r.checks.all(), "a busy server would answer the check late too")
+		assert.Empty(t, r.local.tags())
+		unlock()
+
+		// Taken between the first look and the call.
+		r.d.CheckLocal = func(context.Context, string, string) (ollama.State, error) {
+			unlock, err = fsutil.LockFile(context.Background(), r.lockPath(lockFile))
+			return r.state, err
+		}
+		_, err = call(ctx, r.wrap())
+		requireWaiting(t, r, err, Busy)
+		assert.Zero(t, time.Since(start))
+		unlock()
+
+		_, err = call(ctx, g)
+		assert.NoError(t, err)
 	})
 }
 
