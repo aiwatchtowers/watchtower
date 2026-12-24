@@ -177,23 +177,6 @@ func (c Call) HideRaw(text *string, source string) {
 	}
 }
 
-// mentionSource is the local source an idea mention quotes. ok is false for a
-// mention that quotes none (Jira, Linear, the owner); a chat's words may come
-// from anywhere, so it is an unknown origin ("").
-func mentionSource(source string) (local string, ok bool) {
-	switch source {
-	case "slack":
-		return config.LocalOnlySlack, true
-	case "gmail", "imap":
-		return config.LocalOnlyEmail, true
-	case "meeting":
-		return config.LocalOnlyMeetings, true
-	case "chat":
-		return "", true
-	}
-	return "", false
-}
-
 // inboxTriggerSource is the local source an inbox item's snippet quotes, by
 // its trigger type; ok is false for the triggers whose snippet comes from
 // Jira, Linear, the calendar or Watchtower itself. A type not listed is an

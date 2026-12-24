@@ -19,6 +19,7 @@ const (
 	mailMarker    = "zebrafinch-mail"
 	meetingMarker = "zebrafinch-meeting"
 	chatMarker    = "zebrafinch-chat"
+	imapMarker    = "zebrafinch-imap"
 )
 
 // rawFixture is a database where every kept source holds its marker, and a
@@ -52,7 +53,7 @@ func newRawFixture(t *testing.T) *rawFixture {
 	run(`INSERT INTO issue_slack_links (tracker, issue_key, channel_id, message_ts, link_type)
 		VALUES ('jira', 'PROJ-1', '1:C1', '1750000000.000100', 'mention')`)
 	run(`INSERT INTO ideas (id, kind, title, essence, status) VALUES (9, 'idea', 'idea words', 'essence', 'active')`)
-	for source, quote := range map[string]string{"slack": slackMarker, "gmail": mailMarker, "meeting": meetingMarker, "chat": chatMarker, "jira": "jira words"} {
+	for source, quote := range map[string]string{"slack": slackMarker, "gmail": mailMarker, "meeting": meetingMarker, "chat": chatMarker, "imap": imapMarker, "jira": "jira words"} {
 		run(`INSERT INTO idea_mentions (idea_id, source, quote, author) VALUES (9, ?, ?, 'Anna')`, source, quote)
 	}
 	for trigger, snippet := range map[string]string{"dm": slackMarker, "email_received": mailMarker, "stream": chatMarker, "jira_assigned": "jira words"} {
@@ -112,7 +113,7 @@ func rawCases() []rawCase {
 		{tool: "list_transcripts", args: `{"query":"zebrafinch"}`, markers: map[string]string{meetingMarker: meetings}, stays: "Release sync"},
 		{tool: "get_meeting_recap", args: `{"id":3}`, markers: map[string]string{meetingMarker: meetings}, stays: "recap words"},
 		{tool: "get_task_context", args: `{"key":"PROJ-1"}`, markers: map[string]string{slackMarker: slack, meetingMarker: meetings}, stays: "issue words"},
-		{tool: "get_idea", args: `{"id":9}`, markers: map[string]string{slackMarker: slack, mailMarker: email, meetingMarker: meetings, chatMarker: ""}, stays: "jira words"},
+		{tool: "get_idea", args: `{"id":9}`, markers: map[string]string{slackMarker: slack, mailMarker: email, imapMarker: email, meetingMarker: meetings, chatMarker: ""}, stays: "jira words"},
 		{tool: "list_inbox", args: `{}`, markers: map[string]string{slackMarker: slack, mailMarker: email, chatMarker: ""}, stays: "jira words"},
 		{tool: "get_track", args: `{"id":5}`, markers: map[string]string{slackMarker: slack}, stays: "track words"},
 		{tool: "list_tracks", args: `{}`, markers: map[string]string{slackMarker: slack}, stays: "1750000000.000100"},
@@ -167,6 +168,38 @@ func contains(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// Every trigger the Inbox can hold is classified; an unknown one is hidden while
+// anything is.
+func TestInboxTriggerSource(t *testing.T) {
+	for trigger, want := range map[string]string{
+		"mention": "slack", "dm": "slack", "thread_reply": "slack", "reaction": "slack",
+		"email_received": "email", "email_cc": "email", "stream": "", "teams_message": "",
+	} {
+		local, raw := inboxTriggerSource(trigger)
+		assert.True(t, raw, trigger)
+		assert.Equal(t, want, local, trigger)
+	}
+	for _, trigger := range []string{"jira_assigned", "linear_assigned", "calendar_invite", "decision_made", "briefing_ready", "target_due"} {
+		_, raw := inboxTriggerSource(trigger)
+		assert.False(t, raw, trigger)
+	}
+}
+
+// The refusal and the note name only the kept sources that were asked for.
+func TestSearchKnowledge_NamesOnlyTheSourcesAskedFor(t *testing.T) {
+	f := newRawFixture(t)
+	f.ticked = AllLocalSources()
+	out, err := f.read("search_knowledge", `{"queries":["quokka"],"sources":["jira"]}`, Binding{})
+	require.NoError(t, err)
+	assert.NotContains(t, out, "hidden_note")
+	out, err = f.read("search_knowledge", `{"queries":["quokka"],"sources":["jira","gmail"]}`, Binding{})
+	require.NoError(t, err)
+	assert.Contains(t, out, KeptOnThisMac("email"))
+	out, err = f.read("search_knowledge", `{"queries":["quokka"],"sources":["gmail"]}`, Binding{})
+	require.ErrorIs(t, err, ErrKeptOnThisMac)
+	assert.Equal(t, KeptOnThisMac("email"), out)
 }
 
 // The Linear dossier takes its threads and meetings from the same helpers with

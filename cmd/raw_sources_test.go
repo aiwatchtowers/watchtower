@@ -124,6 +124,7 @@ func TestWorkbenchBrief_RecentLeavesOutKeptSources(t *testing.T) {
 	section := func() string {
 		return briefRecentSection(readBriefRecent(context.Background(), database, pid, now), briefRecentChars)
 	}
+	assert.Contains(t, section(), tools.KeptOnThisMac("slack")+"\n- [jira ", "the list says what it leaves out")
 	_, err = database.Exec(`DELETE FROM kb_documents WHERE id = 'jira:1'`)
 	require.NoError(t, err)
 	assert.Equal(t, title+" "+tools.KeptOnThisMac("slack"), section(), "not \"none\": there are recent documents")
@@ -250,7 +251,6 @@ func TestMCPProcess_TickHoldsForTheNextCall(t *testing.T) {
 	assert.Contains(t, call(), "Meetings is kept on this Mac")
 }
 
-// `watchtower tools call` answers as the MCP server does.
 // A cloud agent runs this command as easily as it calls the tool; the owner's
 // own terminal and the Desktop see everything (cmd/local_only_guard.go).
 func TestToolsCall_HidesKeptSourcesFromAnAgent(t *testing.T) {

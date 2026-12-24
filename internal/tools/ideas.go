@@ -9,6 +9,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 
 	"watchtower/internal/db"
+	"watchtower/internal/kb"
 )
 
 type listIdeasArgs struct {
@@ -95,7 +96,7 @@ func NewGetIdea() *Tool {
 				return nil, fmt.Errorf("listing idea mentions: %w", err)
 			}
 			for i := range mentions {
-				if source, ok := mentionSource(mentions[i].Source); ok {
+				if source, raw := kb.RawOrigin(mentions[i].Source); raw {
 					call.HideRaw(&mentions[i].Quote, source)
 				}
 			}

@@ -184,7 +184,7 @@ func actionsForReader(cmd *cobra.Command, rows []db.AgentAction) error {
 // A request for hidden sources only is refused.
 func searchKBForReader(ctx context.Context, database *db.DB, req kb.Request, hidden []string) (kb.Result, int, error) {
 	if kb.OnlyHiddenSources(req.Sources, hidden) {
-		return kb.Result{}, 0, rawRefusal(hidden)
+		return kb.Result{}, 0, rawRefusal(kb.HiddenIn(req.Sources, hidden))
 	}
 	req.Hidden = hidden
 	res, err := kb.Search(ctx, database, req)

@@ -105,6 +105,18 @@ func TestLocalModel_StopsWhenTheModelLeavesThisMac(t *testing.T) {
 	assert.NotContains(t, srv.chats[0], "raw words")
 }
 
+// An untick in the middle of a turn does not open the text already read.
+func TestLocalModel_KeepsCheckingAfterAnUntick(t *testing.T) {
+	srv := &localOllama{}
+	hidden := []string{"meetings"}
+	srv.onChat = func() { hidden, srv.remote = nil, "https://cloud.example.com" }
+	c, _ := localLoop(srv.start(t, toolCallResp("get_transcript", `{"id":1}`), finalResp("done")))
+	c.SetHiddenSources(func() []string { return hidden })
+	_, _, err := c.QuerySync(context.Background(), "", "hi", "")
+	require.ErrorIs(t, err, errModelLeftThisMac)
+	assert.Len(t, srv.chats, 1)
+}
+
 // A user message that may carry a kept source's raw text goes only to a model
 // confirmed to run on this Mac, on every request of the turn.
 func TestRawInput_GoesOnlyToAModelOnThisMac(t *testing.T) {

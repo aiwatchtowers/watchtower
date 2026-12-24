@@ -292,8 +292,45 @@ func retrieveQuery(match string, req Request, scoped bool) (string, []any) {
 // documents when scoped. Each candidate says whether it is in req.Scope. All
 // rows are read before returning (single connection).
 func retrieve(ctx context.Context, d *db.DB, match string, req Request, scoped bool) ([]candidate, error) {
+	var out []candidate
+	err := readIndex(ctx, d, req.Hidden, func(q Queryer) error {
+		var err error
+		if out, err = queryCandidates(ctx, q, match, req, scoped); err != nil || len(req.Hidden) == 0 {
+			return err
+		}
+		out, err = dropStaleIdeas(ctx, q, out)
+		return err
+	})
+	return out, err
+}
+
+// dropStaleIdeas leaves out the ideas whose indexed text the live quotes do not
+// vouch for (ideaTextIsCurrent).
+func dropStaleIdeas(ctx context.Context, q Queryer, list []candidate) ([]candidate, error) {
+	current := map[string]bool{}
+	out := list[:0]
+	for _, c := range list {
+		if c.source == "idea" {
+			ok, known := current[c.docID]
+			if !known {
+				var err error
+				if ok, err = ideaTextIsCurrent(ctx, q, c.docID); err != nil {
+					return nil, err
+				}
+				current[c.docID] = ok
+			}
+			if !ok {
+				continue
+			}
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+func queryCandidates(ctx context.Context, q Queryer, match string, req Request, scoped bool) ([]candidate, error) {
 	query, args := retrieveQuery(match, req, scoped)
-	rows, err := d.QueryContext(ctx, query, args...)
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		// match is built only from quoted letter/digit terms, so an FTS
 		// syntax error here is a bug in BuildMatch, not bad user input.
@@ -476,6 +513,16 @@ func documentQuery(ref string, opts DocOptions) (string, []any) {
 // order and capped at opts.MaxChars runes. A FromChunk outside the document
 // is a RequestError.
 func GetDocument(ctx context.Context, d *db.DB, ref string, opts DocOptions) (DocView, error) {
+	var v DocView
+	err := readIndex(ctx, d, opts.Hidden, func(q Queryer) error {
+		var err error
+		v, err = getDocument(ctx, q, ref, opts)
+		return err
+	})
+	return v, err
+}
+
+func getDocument(ctx context.Context, q Queryer, ref string, opts DocOptions) (DocView, error) {
 	maxChars := opts.MaxChars
 	if maxChars <= 0 {
 		maxChars = DefaultDocChars
@@ -484,19 +531,28 @@ func GetDocument(ctx context.Context, d *db.DB, ref string, opts DocOptions) (Do
 	v := DocView{Ref: ref, FromChunk: opts.FromChunk}
 	var anchorJS string
 	query, args := documentQuery(ref, opts)
-	err := d.QueryRowContext(ctx, query, args...).
+	err := q.QueryRowContext(ctx, query, args...).
 		Scan(&v.Source, &v.Title, &v.When, &v.Link, &anchorJS, &v.ChunkCount)
 	if errors.Is(err, sql.ErrNoRows) {
-		return DocView{}, missingDocument(ctx, d, ref, opts)
+		return DocView{}, missingDocument(ctx, q, ref, opts)
 	}
 	if err != nil {
 		return DocView{}, fmt.Errorf("kb: reading %s: %w", ref, err)
+	}
+	if v.Source == "idea" && len(opts.Hidden) > 0 {
+		current, err := ideaTextIsCurrent(ctx, q, ref)
+		if err != nil {
+			return DocView{}, err
+		}
+		if !current {
+			return DocView{}, &HiddenError{Sources: opts.Hidden}
+		}
 	}
 	if v.Anchor, err = parseAnchor(anchorJS); err != nil {
 		return DocView{}, fmt.Errorf("kb: anchor of %s: %w", ref, err)
 	}
 	if v.Source == WorkbenchDocSource {
-		names, err := workbenchDocNames(ctx, d, opts.WorkbenchID)
+		names, err := workbenchDocNames(ctx, q, opts.WorkbenchID)
 		if err != nil {
 			return DocView{}, err
 		}
@@ -505,7 +561,7 @@ func GetDocument(ctx context.Context, d *db.DB, ref string, opts DocOptions) (Do
 	if opts.FromChunk < 0 || opts.FromChunk >= v.ChunkCount {
 		return DocView{}, &RequestError{Msg: fmt.Sprintf("from_chunk %d is outside the document (chunks 0–%d)", opts.FromChunk, v.ChunkCount-1)}
 	}
-	bodies, err := queryStrings(ctx, d, `SELECT body FROM kb_chunks WHERE doc_id = ? AND idx >= ? ORDER BY idx`, ref, opts.FromChunk)
+	bodies, err := queryStrings(ctx, q, `SELECT body FROM kb_chunks WHERE doc_id = ? AND idx >= ? ORDER BY idx`, ref, opts.FromChunk)
 	if err != nil {
 		return DocView{}, fmt.Errorf("kb: reading chunks of %s: %w", ref, err)
 	}

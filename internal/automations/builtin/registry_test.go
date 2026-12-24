@@ -354,7 +354,7 @@ func TestBuiltin_EveryPrimitiveDeclaresRawSources(t *testing.T) {
 	}
 }
 
-// TestBuiltin_EveryPrimitiveDeclaresAI:every engine primitive a built-in
+// TestBuiltin_EveryPrimitiveDeclaresAI: every engine primitive a built-in
 // calls, a builtin: entry may name or a capability maps declares whether it
 // calls a model (spec §4.2), so a new primitive cannot slip past the
 // background-AI pause undeclared.

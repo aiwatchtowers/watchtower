@@ -2,7 +2,9 @@ package kb
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"regexp"
 	"testing"
 	"time"
 
@@ -15,35 +17,38 @@ import (
 
 var everyLocalSource = []string{config.LocalOnlySlack, config.LocalOnlyEmail, config.LocalOnlyMeetings}
 
-// seedHidden writes one document per source that all match "кэш", and four
-// ideas: quoted from Slack (1), from mail (2), from a chat (3) and one whose
-// mail mention has no quote (4).
+// seedHidden writes one document per source that all match "кэш", and the ideas:
+// quoted from Slack (1), Gmail (2), a chat (3), IMAP mail (5), a meeting (6) and
+// Jira (7), and one whose mail mention has no quote (4). The ideas are indexed as
+// the daemon does it.
 func seedHidden(t *testing.T, d *db.DB) {
 	t.Helper()
 	now := testNow()
 	for _, s := range []string{"slack", "gmail", "imap", "transcript", "recap", "digest", "stream_digest", "jira"} {
 		writeScopedDoc(t, d, s+":doc", s, map[string]string{"channel_id": "1:C1", "key": "PROJ-1"}, "кэш "+s, now)
 	}
-	for id, m := range map[string][2]string{"1": {"slack", "кэш"}, "2": {"gmail", "кэш"}, "3": {"chat", "кэш"}, "4": {"imap", " "}} {
+	for id, m := range map[string][2]string{"1": {"slack", "кэш"}, "2": {"gmail", "кэш"}, "3": {"chat", "кэш"}, "4": {"imap", " "},
+		"5": {"imap", "кэш"}, "6": {"meeting", "кэш"}, "7": {"jira", "кэш"}} {
 		exec(t, d, `INSERT INTO ideas (id, kind, title, essence, status) VALUES (?, 'idea', 'Кэш', 'кэш', 'active')`, id)
 		exec(t, d, `INSERT INTO idea_mentions (idea_id, source, quote, author) VALUES (?, ?, ?, 'Anna')`, id, m[0], m[1])
-		writeScopedDoc(t, d, "idea:"+id, "idea", map[string]string{"idea_id": id}, "кэш", now)
 	}
+	_, err := Reindex(context.Background(), d, []string{"idea"}, now)
+	require.NoError(t, err)
 }
 
 func TestHidden_SearchLeavesOutRawDocuments(t *testing.T) {
 	d := db.OpenTestDB(t)
 	seedHidden(t, d)
-	processed := []string{"recap:doc", "digest:doc", "stream_digest:doc", "jira:doc", "idea:4"}
+	processed := []string{"recap:doc", "digest:doc", "stream_digest:doc", "jira:doc", "idea:4", "idea:7"}
 	for _, tc := range []struct {
 		name   string
 		hidden []string
 		want   []string
 	}{
-		{"nothing", nil, []string{"slack:doc", "gmail:doc", "imap:doc", "transcript:doc", "idea:1", "idea:2", "idea:3"}},
-		{"slack", []string{config.LocalOnlySlack}, []string{"gmail:doc", "imap:doc", "transcript:doc", "idea:2"}},
-		{"email", []string{config.LocalOnlyEmail}, []string{"slack:doc", "transcript:doc", "idea:1"}},
-		{"meetings", []string{config.LocalOnlyMeetings}, []string{"slack:doc", "gmail:doc", "imap:doc", "idea:1", "idea:2"}},
+		{"nothing", nil, []string{"slack:doc", "gmail:doc", "imap:doc", "transcript:doc", "idea:1", "idea:2", "idea:3", "idea:5", "idea:6"}},
+		{"slack", []string{config.LocalOnlySlack}, []string{"gmail:doc", "imap:doc", "transcript:doc", "idea:2", "idea:5", "idea:6"}},
+		{"email", []string{config.LocalOnlyEmail}, []string{"slack:doc", "transcript:doc", "idea:1", "idea:6"}},
+		{"meetings", []string{config.LocalOnlyMeetings}, []string{"slack:doc", "gmail:doc", "imap:doc", "idea:1", "idea:2", "idea:5"}},
 		{"all", everyLocalSource, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -83,17 +88,101 @@ func TestHidden_GetDocument(t *testing.T) {
 		require.True(t, errors.As(err, &hidden), "%s: %v", ref, err)
 		assert.Equal(t, sources, hidden.Sources, ref)
 		assert.Equal(t, DocView{}, v, ref)
-		assert.NotContains(t, err.Error(), "doc "+ref, "the title stays out of the error")
-
-		_, err = GetDocument(ctx, d, ref, DocOptions{})
-		require.NoError(t, err, ref)
+		open, openErr := GetDocument(ctx, d, ref, DocOptions{})
+		require.NoError(t, openErr, ref)
+		require.NotEmpty(t, open.Title)
+		assert.NotContains(t, err.Error(), open.Title, "the title stays out of the error")
 	}
-	for _, ref := range []string{"recap:doc", "digest:doc", "jira:doc", "idea:4"} {
+	for _, ref := range []string{"recap:doc", "digest:doc", "jira:doc", "idea:4", "idea:7"} {
 		_, err := GetDocument(ctx, d, ref, DocOptions{Hidden: everyLocalSource})
 		require.NoError(t, err, ref)
 	}
 	_, err := GetDocument(ctx, d, "slack:none", DocOptions{Hidden: everyLocalSource})
 	assert.ErrorIs(t, err, ErrNotFound)
+}
+
+// The index keeps an idea's old quotes until its next run, or for good while
+// knowledge search is off. A change of the live rows must not open that text.
+func TestHidden_StaleIdeaDocumentStaysHidden(t *testing.T) {
+	ctx := context.Background()
+	inTx := func(fn func(tx *sql.Tx) error) func(*testing.T, *db.DB) {
+		return func(t *testing.T, d *db.DB) { require.NoError(t, withTx(ctx, d, fn)) }
+	}
+	run := func(query string) func(*testing.T, *db.DB) {
+		return func(t *testing.T, d *db.DB) { exec(t, d, query) }
+	}
+	for name, change := range map[string]func(*testing.T, *db.DB){
+		"merged": inTx(func(tx *sql.Tx) error { _, err := db.MergeIdeaTx(tx, 1, 7); return err }),
+		"merged twice": inTx(func(tx *sql.Tx) error {
+			if _, err := db.MergeIdeaTx(tx, 1, 7); err != nil {
+				return err
+			}
+			_, err := db.MergeIdeaTx(tx, 7, 4)
+			return err
+		}),
+		"deleted":           inTx(func(tx *sql.Tx) error { _, _, err := db.DeleteIdeaTx(tx, 1); return err }),
+		"mention dropped":   run(`DELETE FROM idea_mentions WHERE idea_id = 1`),
+		"mention moved":     run(`UPDATE idea_mentions SET idea_id = 7 WHERE idea_id = 1`),
+		"quote blanked":     run(`UPDATE idea_mentions SET quote = '' WHERE idea_id = 1`),
+		"quote re-sourced":  run(`UPDATE idea_mentions SET source = 'owner', quote = 'other' WHERE idea_id = 1`),
+		"mention forgotten": run(`UPDATE idea_mentions SET source = 'chat', author = 'assistant' WHERE idea_id = 1`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := db.OpenTestDB(t)
+			seedHidden(t, d)
+			exec(t, d, `UPDATE idea_mentions SET quote = 'zebrafinch' WHERE idea_id = 1`)
+			_, err := Reindex(ctx, d, []string{"idea"}, testNow())
+			require.NoError(t, err)
+			change(t, d)
+
+			find := func(hidden []string) []string {
+				res, err := Search(ctx, d, Request{Queries: []string{"zebrafinch"}, Now: testNow(), Hidden: hidden})
+				require.NoError(t, err)
+				return hitRefs(res)
+			}
+			require.Equal(t, []string{"idea:1"}, find(nil), "the index still holds the quote")
+			for _, hidden := range [][]string{{config.LocalOnlySlack}, everyLocalSource} {
+				assert.Empty(t, find(hidden))
+				v, err := GetDocument(ctx, d, "idea:1", DocOptions{Hidden: hidden})
+				var kept *HiddenError
+				require.ErrorAs(t, err, &kept)
+				assert.Equal(t, hidden, kept.Sources)
+				assert.Equal(t, DocView{}, v)
+			}
+		})
+	}
+}
+
+// Every index source and every source an idea can quote is classified, so a new
+// one cannot be added without deciding whose raw text it holds. Until then it
+// counts as raw text of any source.
+func TestRawOrigin_EverySourceIsClassified(t *testing.T) {
+	d := db.OpenTestDB(t)
+	var ddl string
+	require.NoError(t, d.QueryRow(`SELECT sql FROM sqlite_master WHERE name = 'idea_mentions'`).Scan(&ddl))
+	check := regexp.MustCompile(`source IN \(([^)]*)\)`).FindStringSubmatch(ddl)
+	require.Len(t, check, 2, ddl)
+	var quoted []string
+	for _, m := range regexp.MustCompile(`'(\w+)'`).FindAllStringSubmatch(check[1], -1) {
+		quoted = append(quoted, m[1])
+	}
+	require.Contains(t, quoted, "slack")
+	for _, s := range append(quoted, SourceNames()...) {
+		assert.Contains(t, rawOrigins, s)
+	}
+
+	for name, want := range map[string]string{"slack": "slack", "gmail": "email", "imap": "email", "meeting": "meetings", "transcript": "meetings", "chat": "", "teams": ""} {
+		local, raw := RawOrigin(name)
+		assert.True(t, raw, name)
+		assert.Equal(t, want, local, name)
+	}
+	_, raw := RawOrigin("jira")
+	assert.False(t, raw)
+
+	writeScopedDoc(t, d, "teams:1", "teams", nil, "кэш", testNow())
+	res, err := Search(context.Background(), d, Request{Queries: []string{"кэш"}, Now: testNow(), Hidden: []string{config.LocalOnlyEmail}})
+	require.NoError(t, err)
+	assert.Empty(t, res.Hits, "an unknown index source is hidden while anything is")
 }
 
 func TestHidden_Recent(t *testing.T) {
@@ -144,4 +233,13 @@ func TestOnlyHiddenSources(t *testing.T) {
 	assert.False(t, OnlyHiddenSources([]string{"idea"}, email), "an idea without a mail quote is still found")
 	assert.False(t, OnlyHiddenSources(nil, email))
 	assert.False(t, OnlyHiddenSources([]string{"gmail"}, nil))
+}
+
+func TestHiddenIn(t *testing.T) {
+	two := []string{config.LocalOnlySlack, config.LocalOnlyEmail}
+	assert.Equal(t, two, HiddenIn(nil, two), "no filter searches everything")
+	assert.Equal(t, two, HiddenIn([]string{"idea", "jira"}, two), "an idea can quote any source")
+	assert.Equal(t, []string{"email"}, HiddenIn([]string{"jira", "gmail"}, two))
+	assert.Empty(t, HiddenIn([]string{"jira", "transcript"}, two))
+	assert.Empty(t, HiddenIn(nil, nil))
 }

@@ -63,7 +63,7 @@ func NewSearchKnowledge() *Tool {
 				return nil, &ValidationError{Msg: projectDocRefusal(call.Binding)}
 			}
 			if kb.OnlyHiddenSources(a.Sources, call.HiddenSources()) {
-				return nil, keptOnThisMacError(call.HiddenSources()...)
+				return nil, keptOnThisMacError(kb.HiddenIn(a.Sources, call.HiddenSources())...)
 			}
 			req := kb.Request{Queries: a.Queries, Sources: a.Sources, Limit: a.Limit, WorkbenchID: call.Binding.WorkbenchID, Hidden: call.HiddenSources()}
 			var err error
@@ -86,8 +86,8 @@ func NewSearchKnowledge() *Tool {
 				return nil, fmt.Errorf("searching knowledge: %w", err)
 			}
 			res.ScopeNote = scopeNote
-			if len(call.HiddenSources()) > 0 {
-				res.HiddenNote = KeptOnThisMac(call.HiddenSources()...)
+			if left := kb.HiddenIn(a.Sources, call.HiddenSources()); len(left) > 0 {
+				res.HiddenNote = KeptOnThisMac(left...)
 			}
 			return res, nil
 		},

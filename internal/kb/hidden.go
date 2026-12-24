@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,58 +14,127 @@ import (
 	"watchtower/internal/db"
 )
 
-// rawDocSources are the index sources whose documents hold the raw text of a
-// source the owner can keep on this Mac (config ai.local_only.sources). An
-// idea is not here: whether it holds raw text depends on its quotes.
-var rawDocSources = map[string][]string{
-	config.LocalOnlySlack:    {"slack"},
-	config.LocalOnlyEmail:    {"gmail", "imap"},
-	config.LocalOnlyMeetings: {"transcript"},
+// rawOrigins says whose raw text a name stands for: an index source
+// (SourceNames) or a source an idea quotes (idea_mentions.source). The value is
+// the source the owner can keep on this Mac, anyOrigin or notRaw.
+// TestRawOrigin_EverySourceIsClassified holds it to both lists.
+var rawOrigins = map[string]string{
+	"slack":      config.LocalOnlySlack,
+	"gmail":      config.LocalOnlyEmail,
+	"imap":       config.LocalOnlyEmail,
+	"transcript": config.LocalOnlyMeetings,
+	"meeting":    config.LocalOnlyMeetings,
+	"chat":       anyOrigin, // a chat's words may come from anywhere
+
+	// Written by Watchtower's AI or by the owner, or read from a source that
+	// cannot be kept. An idea is judged by its quotes (HiddenSources).
+	"idea": notRaw, "digest": notRaw, "stream_digest": notRaw, "recap": notRaw,
+	"chat_artifact": notRaw, "owner": notRaw, WorkbenchDocSource: notRaw, GuideSource: notRaw,
+	"calendar": notRaw, "jira": notRaw, "linear": notRaw, "confluence": notRaw,
 }
 
-// rawMentionSources are the idea_mentions.source values quoting each source.
-var rawMentionSources = map[string][]string{
-	config.LocalOnlySlack:    {"slack"},
-	config.LocalOnlyEmail:    {"gmail", "imap"},
-	config.LocalOnlyMeetings: {"meeting"},
+const (
+	anyOrigin = ""
+	notRaw    = "-"
+)
+
+// RawOrigin is the source that can be kept on this Mac whose raw text name
+// stands for (rawOrigins); raw is false when it stands for none. local is ""
+// for text of unknown origin, a name not classified included: hidden while
+// anything is.
+func RawOrigin(name string) (local string, raw bool) {
+	local = rawOrigins[name] // a missing name reads as anyOrigin
+	if local == notRaw {
+		return "", false
+	}
+	return local, true
+}
+
+// HiddenIn returns those of the hidden sources that a search over filter can
+// have left documents out of; an empty filter searches every source.
+func HiddenIn(filter, hidden []string) []string {
+	if len(filter) == 0 {
+		return hidden
+	}
+	var out []string
+	for _, h := range hidden {
+		if slices.ContainsFunc(filter, func(name string) bool {
+			local, raw := RawOrigin(name)
+			return name == "idea" || raw && (local == h || local == anyOrigin)
+		}) {
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 // HiddenSources is the SQL condition (over kb_documents aliased alias) that
 // leaves out every document holding raw text of sources, with its arguments:
 // the sources' own documents, and an idea with a quote from one of them or
-// from a chat, whose text may come from anywhere. It is empty when nothing is
-// hidden. alias is a constant at every call site, never input.
+// from a chat. A name that is not classified is left out too. It is empty when
+// nothing is hidden. alias is a constant at every call site, never input.
+//
+// For an idea it reads the live quotes, while the indexed text can be older:
+// an idea that is merged or gone is left out here, and a reader of indexed text
+// also asks ideaTextIsCurrent.
 func HiddenSources(alias string, sources []string) (string, []any) {
-	docs, mentions := hiddenNames(sources)
-	if len(docs) == 0 {
+	if len(sources) == 0 {
 		return "", nil
 	}
-	mentions = append(mentions, "chat")
-	args := make([]any, 0, len(docs)+len(mentions))
-	for _, s := range slices.Concat(docs, mentions) {
-		args = append(args, s)
+	var open []any
+	for _, name := range slices.Sorted(maps.Keys(rawOrigins)) {
+		if local, raw := RawOrigin(name); !raw || local != anyOrigin && !slices.Contains(sources, local) {
+			open = append(open, name)
+		}
 	}
-	return `(` + alias + `.source NOT IN (?` + strings.Repeat(`, ?`, len(docs)-1) + `) AND NOT (` +
-		alias + `.source = 'idea' AND EXISTS (SELECT 1 FROM idea_mentions hm
-			WHERE hm.idea_id = CAST(substr(` + alias + `.id, length('idea:') + 1) AS INTEGER)
-			AND trim(hm.quote) <> '' AND hm.source IN (?` + strings.Repeat(`, ?`, len(mentions)-1) + `))))`, args
+	in := ` IN (?` + strings.Repeat(`, ?`, len(open)-1) + `)`
+	return `(` + alias + `.source` + in + ` AND (` + alias + `.source <> 'idea' OR EXISTS (SELECT 1 FROM ideas hi
+			WHERE hi.id = CAST(substr(` + alias + `.id, length('idea:') + 1) AS INTEGER) AND hi.status <> 'merged'
+			AND NOT EXISTS (SELECT 1 FROM idea_mentions hm
+				WHERE hm.idea_id = hi.id AND trim(hm.quote) <> '' AND NOT hm.source` + in + `))))`,
+		slices.Concat(open, open)
 }
 
-func hiddenNames(sources []string) (docs, mentions []string) {
-	for _, s := range sources {
-		docs = append(docs, rawDocSources[s]...)
-		mentions = append(mentions, rawMentionSources[s]...)
+// ideaTextIsCurrent reports whether the indexed text of idea document ref is
+// what its live rows render now. Only then do the live quotes say what the text
+// holds: a merge, a delete or an edited quote leaves the old text in the index
+// until the next run, or for good while knowledge search is off.
+func ideaTextIsCurrent(ctx context.Context, q Queryer, ref string) (bool, error) {
+	doc, err := ideaSource{}.Build(ctx, q, ref)
+	if err != nil {
+		return false, err
 	}
-	return docs, mentions
+	if doc == nil || isBlank(doc) {
+		return false, nil
+	}
+	var indexed string
+	if err := q.QueryRowContext(ctx, `SELECT content_hash FROM kb_documents WHERE id = ?`, ref).Scan(&indexed); err != nil {
+		return false, fmt.Errorf("kb: reading hash of %s: %w", ref, err)
+	}
+	return prepareDoc(doc).hash == indexed, nil
+}
+
+// readIndex runs fn over d. While something is hidden it does so in one read
+// transaction: an index run between reading a text and judging it would
+// otherwise have the new text vouch for the old one.
+func readIndex(ctx context.Context, d *db.DB, hidden []string, fn func(q Queryer) error) error {
+	if len(hidden) == 0 {
+		return fn(d)
+	}
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("kb: begin read: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	return fn(tx)
 }
 
 // OnlyHiddenSources reports whether a sources filter names nothing but
 // sources whose every document is hidden, so a search over it can only come
 // back empty.
 func OnlyHiddenSources(filter, hidden []string) bool {
-	docs, _ := hiddenNames(hidden)
 	for _, s := range filter {
-		if !slices.Contains(docs, s) {
+		if local, raw := RawOrigin(s); !raw || !slices.Contains(hidden, local) {
 			return false
 		}
 	}
@@ -82,13 +152,13 @@ func (e *HiddenError) Error() string {
 
 // missingDocument tells a hidden document from an unknown one, for a ref the
 // filtered read did not find.
-func missingDocument(ctx context.Context, d *db.DB, ref string, opts DocOptions) error {
+func missingDocument(ctx context.Context, q Queryer, ref string, opts DocOptions) error {
 	notFound := fmt.Errorf("%w: %s", ErrNotFound, ref)
 	if len(opts.Hidden) == 0 {
 		return notFound
 	}
 	var source string
-	err := d.QueryRowContext(ctx, `SELECT d.source FROM kb_documents d WHERE d.id = ? AND `+workbenchDocVisible,
+	err := q.QueryRowContext(ctx, `SELECT d.source FROM kb_documents d WHERE d.id = ? AND `+workbenchDocVisible,
 		ref, strconv.FormatInt(opts.WorkbenchID, 10)).Scan(&source)
 	if errors.Is(err, sql.ErrNoRows) {
 		return notFound
@@ -96,10 +166,8 @@ func missingDocument(ctx context.Context, d *db.DB, ref string, opts DocOptions)
 	if err != nil {
 		return fmt.Errorf("kb: reading %s: %w", ref, err)
 	}
-	for _, s := range opts.Hidden {
-		if slices.Contains(rawDocSources[s], source) {
-			return &HiddenError{Sources: []string{s}}
-		}
+	if local, raw := RawOrigin(source); raw && slices.Contains(opts.Hidden, local) {
+		return &HiddenError{Sources: []string{local}}
 	}
 	return &HiddenError{Sources: opts.Hidden}
 }
