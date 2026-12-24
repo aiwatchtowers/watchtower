@@ -2,7 +2,6 @@ package memory
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -76,8 +75,7 @@ func (p *Pipeline) mailStaysLocal(ctx context.Context) bool {
 // note says how many there are, and the watermark covers them. None when err is
 // no failure of the local model or there is nothing smaller.
 func smallerMail(threads []gmailThread, idxs []int, err error) [][]int {
-	var item *localonly.ItemError
-	if !errors.As(err, &item) {
+	if !localonly.IsItemError(err) {
 		return nil
 	}
 	if mid := len(idxs) / 2; mid > 0 {
@@ -85,7 +83,7 @@ func smallerMail(threads []gmailThread, idxs []int, err error) [][]int {
 	}
 	t := &threads[idxs[0]]
 	older := len(t.messages) / 2
-	if item.Kind != localonly.TooLong || older == 0 {
+	if !tooLongForLocal(err) || older == 0 {
 		return nil
 	}
 	t.messages = t.messages[older:]
