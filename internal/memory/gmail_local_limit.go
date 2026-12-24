@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -50,7 +51,7 @@ func (p *Pipeline) localMailFailing() map[string]bool {
 // and the ones the model failed at. A cloud call has neither.
 func (p *Pipeline) planLocalMail(ctx context.Context, accountID int64, threads []gmailThread, failing map[string]bool) (skipped, alone []bool) {
 	skipped, alone = make([]bool, len(threads)), make([]bool, len(threads))
-	if !digest.StaysLocal(digest.WithSource(ctx, prompts.MemoryExtractEmailEpisodes), p.generator) {
+	if !p.mailStaysLocal(ctx) {
 		return skipped, alone
 	}
 	for i, t := range threads {
@@ -62,6 +63,35 @@ func (p *Pipeline) planLocalMail(ctx context.Context, accountID int64, threads [
 		alone[i] = skipped[i] || failing[item]
 	}
 	return skipped, alone
+}
+
+// mailStaysLocal reports whether a mail call would run on the local model now.
+func (p *Pipeline) mailStaysLocal(ctx context.Context) bool {
+	return digest.StaysLocal(digest.WithSource(ctx, prompts.MemoryExtractEmailEpisodes), p.generator)
+}
+
+// smallerMail returns what to ask the local model in place of the batch it
+// failed at with err: its halves, or a single thread that is too long without
+// the older half of its shown messages. Those never reach memory; the prompt's
+// note says how many there are, and the watermark covers them. None when err is
+// no failure of the local model or there is nothing smaller.
+func smallerMail(threads []gmailThread, idxs []int, err error) [][]int {
+	var item *localonly.ItemError
+	if !errors.As(err, &item) {
+		return nil
+	}
+	if mid := len(idxs) / 2; mid > 0 {
+		return [][]int{idxs[:mid], idxs[mid:]}
+	}
+	t := &threads[idxs[0]]
+	older := len(t.messages) / 2
+	if item.Kind != localonly.TooLong || older == 0 {
+		return nil
+	}
+	t.messages = t.messages[older:]
+	t.truncated += older
+	t.participants = distinctSenders(t.messages)
+	return [][]int{idxs}
 }
 
 // countLocalMailFailure counts err as an attempt at the thread when it is a

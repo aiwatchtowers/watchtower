@@ -22,7 +22,9 @@ type mailLimitGen struct {
 	fakeGen
 	bad   map[string]error // subject → error
 	on    func(n int) error
-	cloud bool // the calls do not stay on this Mac
+	wrong map[string]bool // subject → the answer cites a mail that was not shown
+	fit   int             // the most messages a prompt may show, 0 for any
+	cloud bool            // the calls do not stay on this Mac
 	seen  []string
 }
 
@@ -42,9 +44,15 @@ func (g *mailLimitGen) Generate(ctx context.Context, system, user, session strin
 				return "", err
 			}
 		}
+		if g.fit > 0 && strings.Count(user, "(mail:") > g.fit {
+			return "", &localonly.ItemError{Kind: localonly.TooLong}
+		}
 		for _, s := range subjects {
 			if err := g.bad[s]; err != nil {
 				return "", err
+			}
+			if g.wrong[s] {
+				return emailEpisodeJSON("Wrong", [2]string{"mail:not-shown", "1"}), nil
 			}
 		}
 		return "[]", nil
@@ -283,6 +291,89 @@ func TestMemory04_LeftoverMailCountCostsNoCloudCall(t *testing.T) {
 	r.run()
 	assert.Equal(t, []string{"poison alpha"}, r.gen.took())
 	assert.Empty(t, r.rows(), "the success clears it")
+}
+
+// A thread too long for the local model is read without its older half, as
+// often as it takes. The note names every message left out, and the watermark
+// covers them.
+func TestMemory04_LongMailThreadLosesItsOlderHalf(t *testing.T) {
+	r := newMailLimitRig(t)
+	for i := range 9 {
+		r.seed(1, "long", fmt.Sprintf("m%d", i), i*60)
+	}
+	r.p.cfg.MaxWindowMessages = 8
+	r.gen.fit = 3
+	stats := r.run()
+
+	require.Len(t, r.gen.calls, 3, "8, 4 and 2 messages")
+	last := r.gen.calls[2]
+	assert.Contains(t, last, "[note: 7 older message(s) omitted; showing the newest 2]")
+	assert.Contains(t, last, "(mail:m7)")
+	assert.Contains(t, last, "(mail:m8)")
+	assert.NotContains(t, last, "(mail:m6)")
+	assert.Empty(t, r.rows(), "a thread that fits in the end did not fail")
+	assert.Zero(t, stats.GmailThreadsFailed)
+	assert.Equal(t, []string{"1/1 done"}, r.steps())
+	assert.Equal(t, r.ts["long"], r.watermark(1))
+}
+
+func TestMemory04_MailTooLongByItselfCountsOnceARun(t *testing.T) {
+	r := newMailLimitRig(t)
+	for i := range 4 {
+		r.seed(1, "long", fmt.Sprintf("m%d", i), i*60)
+	}
+	r.gen.bad["long"] = &localonly.ItemError{Kind: localonly.TooLong}
+	r.run()
+	assert.Len(t, r.gen.calls, 3, "4, 2 and 1 messages")
+	assert.Equal(t, []string{"failing 1:thr-long@m3 1"}, r.rows())
+	r.run()
+	r.run()
+	assert.Equal(t, []string{"skipped 1:thr-long@m3 3"}, r.rows())
+	assert.Equal(t, r.ts["long"], r.watermark(1))
+}
+
+// Only a thread that is too long is cut.
+func TestMemory04_BadReplyDoesNotCutTheThread(t *testing.T) {
+	r := newMailLimitRig(t)
+	for i := range 4 {
+		r.seed(1, "long", fmt.Sprintf("m%d", i), i*60)
+	}
+	r.gen.bad["long"] = badReply()
+	r.run()
+	assert.Len(t, r.gen.calls, 1)
+	assert.Equal(t, []string{"failing 1:thr-long@m3 1"}, r.rows())
+}
+
+// A reply that cites a mail it was not shown is a failure of the local model
+// at the thread.
+func TestMemory04_WrongMailCitedByTheLocalModelCounts(t *testing.T) {
+	r := newMailLimitRig(t, "alpha", "poison")
+	r.gen.wrong = map[string]bool{"poison": true}
+	r.run()
+	assert.Equal(t, []string{"alpha poison", "alpha", "poison"}, r.gen.took())
+	r.run()
+	r.run()
+	assert.Equal(t, []string{"skipped 1:thr-poison@m-poison 3"}, r.rows())
+	assert.Equal(t, r.ts["poison"], r.watermark(1))
+}
+
+func TestMemory04_WrongMailCitedByTheCloudFreezes(t *testing.T) {
+	for name, changing := range map[string]bool{"cloud": false, "switched off during the call": true} {
+		t.Run(name, func(t *testing.T) {
+			r := newMailLimitRig(t, "poison")
+			r.gen.wrong = map[string]bool{"poison": true}
+			r.gen.on = func(int) error {
+				r.gen.cloud = true
+				return nil
+			}
+			for range 4 {
+				r.gen.cloud = !changing
+				assert.Equal(t, 1, r.run().GmailThreadsFailed)
+			}
+			assert.Empty(t, r.rows())
+			assert.Zero(t, r.watermark(1))
+		})
+	}
 }
 
 // Each call is a step; a batch that was never sent is none.

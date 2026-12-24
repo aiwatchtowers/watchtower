@@ -55,7 +55,7 @@ type gmailThread struct {
 	participants []string // distinct "name <email>" senders, first-seen order
 	messages     []gmailExtractMsg
 	tsUnix       []float64
-	truncated    int // count of older messages dropped by the poison-thread cap (0 = none)
+	truncated    int // count of older messages dropped by the poison-thread cap or for the local model (0 = none)
 }
 
 // groupGmailThreads groups the (globally ts-ordered) messages into per-thread
@@ -234,9 +234,10 @@ func (p *Pipeline) runGmailExtract(ctx context.Context, runID int64, stepOffset 
 // committed thread batches (MEM-04); a per-batch AI/lookup failure freezes
 // every thread in that batch and re-extracts next run, never failing the run
 // (batch isolation, the Slack extractor's contract). A batch the local model
-// failed at is halved instead, and a thread it failed at three times is passed
-// over (gmail_local_limit.go). Returns the number of Gmail batch
-// pipeline_steps rows recorded for this account.
+// failed at is halved instead, a thread too long for it loses older messages,
+// and one it failed at three times is passed over (gmail_local_limit.go).
+// Returns the number of Gmail batch pipeline_steps rows recorded for this
+// account.
 func (p *Pipeline) runGmailExtractAccount(ctx context.Context, runID int64, stepOffset int, mailReg *provenanceRegistry, accountID int64, acc *usageAccumulator, stats *RunStats) (int, error) {
 	wm, err := p.db.MemoryGmailWatermark(accountID)
 	if err != nil {
@@ -288,11 +289,10 @@ func (p *Pipeline) runGmailExtractAccount(ctx context.Context, runID int64, step
 			return recorded, fmt.Errorf("%d threads left for the next run: %w", remainingWindows(batches), werr)
 		}
 		batches = batches[1:]
-		halved := len(idxs) > 1 && localonly.IsItemError(werr)
-		if halved {
-			p.logf("memory: gmail extract batch [%s] account %d: %v; trying its halves", batchChannelNames(windows, idxs), accountID, werr)
-			mid := len(idxs) / 2
-			batches = slices.Insert(batches, 0, idxs[:mid], idxs[mid:])
+		smaller := smallerMail(threads, idxs, werr)
+		if len(smaller) > 0 {
+			p.logf("memory: gmail extract batch [%s] account %d: %v; trying less at once", batchChannelNames(windows, idxs), accountID, werr)
+			batches = slices.Insert(batches, 0, smaller...)
 			if localonly.NotSent(werr) {
 				continue // too long for the local model: no call was made
 			}
@@ -306,7 +306,7 @@ func (p *Pipeline) runGmailExtractAccount(ctx context.Context, runID int64, step
 			}
 			stats.GmailEpisodes += episodes
 			current = p.advanceGmailWatermark(accountID, windows, done, current)
-		case halved:
+		case len(smaller) > 0:
 			status = "error" // its threads are still to come
 		case len(idxs) == 1 && p.countLocalMailFailure(accountID, threads[idxs[0]], werr):
 			status = "skipped"
@@ -397,6 +397,7 @@ func (p *Pipeline) extractGmailBatch(ctx context.Context, runID int64, mailReg *
 // the batch, a positive miss drops the ref). usage is populated even on error,
 // so the caller's usage accounting is unaffected by where extraction failed.
 func (p *Pipeline) generateValidatedGmailEpisodes(ctx context.Context, mailReg *provenanceRegistry, batch []gmailThread, msgToThread map[string]string, label string) (kept []extractedEpisode, usage *digest.Usage, err error) {
+	local := p.mailStaysLocal(ctx)
 	system, user := buildEmailEpisodesPrompt(p.getPrompt(prompts.MemoryExtractEmailEpisodes), p.Language, batch, len(batch))
 	raw, usage, _, err := p.generator.Generate(digest.WithSource(ctx, prompts.MemoryExtractEmailEpisodes), system, user, "")
 	localonly.NoteCall(ctx, p.db, p.logf, prompts.MemoryExtractEmailEpisodes, err)
@@ -413,7 +414,14 @@ func (p *Pipeline) generateValidatedGmailEpisodes(ctx context.Context, mailReg *
 
 	valid, malformed := splitMalformedEmail(eps, msgToThread)
 	if malformed > 0 {
-		return nil, usage, fmt.Errorf("memory: gmail extract returned %d episode(s) with zero or cross-thread refs — schema-degenerate reply", malformed)
+		err := fmt.Errorf("memory: gmail extract returned %d episode(s) with zero or cross-thread refs — schema-degenerate reply", malformed)
+		// Nothing in the reply names who gave it. The setting is read on both
+		// sides of the call, so a change during it counts nothing.
+		if local && p.mailStaysLocal(ctx) {
+			p.logf("%v", err) // the ItemError does not show its cause
+			err = &localonly.ItemError{Kind: localonly.BadReply, Cause: err, Sent: true}
+		}
+		return nil, usage, err
 	}
 	// MEM-01/MEM-12: every mail: ref validates against gmail_messages through the
 	// mail resolver; a lookup error freezes the batch (re-extracted next run), a
