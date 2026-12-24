@@ -9,6 +9,44 @@ import WatchtowerTestSupport
 /// documented in `internal/db/watchman_learning_test.go`).
 extension WatchmanJournalQueriesTests {
     func testWaitingForLearningSharedCases() throws {
+        for item in try Self.sharedCases() {
+            let name = try XCTUnwrap(item["name"] as? String)
+            let want = try XCTUnwrap(item["want"] as? Int, name)
+            let (count, byWorkbench) = try Self.waiting(item)
+            XCTAssertEqual(count, want, name)
+            let workbench = try XCTUnwrap((item["workbench_id"] as? NSNumber)?.int64Value, name)
+            XCTAssertEqual(byWorkbench[workbench] ?? 0, want, "\(name) (by workbench)")
+            XCTAssertFalse(byWorkbench.values.contains(0), "\(name): a workbench with nothing waiting is left out")
+        }
+    }
+
+    /// Go's `armedSessionsFrom` leaves out a kind Watchman takes no session of, armed by its own row or its target.
+    func testAnUnguardedAgentsQuestionDoesNotWaitForLearning() throws {
+        let kinds = AgentKind.allCases.map(TerminalSession.Kind.init)
+        let unguarded = try XCTUnwrap(kinds.first { !$0.canBeHandedToWatchman }, "no unguarded agent left: drop this test")
+        for (scope, ref) in [("session", 10), ("target", 5)] {
+            var item: [String: Any] = [
+                "workbench_id": 1,
+                "projects": [["id": 1, "name": "acme", "folder_path": "/tmp/acme"]],
+                "targets": [["id": 5, "project_id": 1, "text": "Ship the export", "level": "custom", "custom_label": "project",
+                             "period_start": "2026-11-20", "period_end": "2026-11-20", "source_type": "chat"]],
+                "watchman_arming": [["scope": scope, "ref_id": ref, "armed_at": "2026-11-20T08:00:00Z", "armed_by": "cli"]],
+                "watchman_workbenches": [["workbench_id": 1, "enabled_at": "2026-11-20T08:00:00Z"]],
+                "owner_asks": [["id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Which store?", "status": "open"]],
+                "watchman_items": [["id": 1, "workbench_id": 1, "session_id": 10, "target_id": 5, "kind": "ask", "ref_kind": "ask",
+                                    "ref_id": 1, "state": "queued", "created_at": "2026-11-20T09:00:00Z"]]
+            ]
+            for (kind, want) in [(TerminalSession.Kind.claude, 1), (unguarded, 0)] {
+                item["terminal_sessions"] = [["id": 10, "project_id": 1, "kind": kind.rawValue, "agent_session_id": "uuid",
+                                              "title": "New session", "folder_path": "/tmp/acme", "target_id": 5]]
+                let (count, byWorkbench) = try Self.waiting(item)
+                XCTAssertEqual(count, want, "\(kind.rawValue) armed by its \(scope)")
+                XCTAssertEqual(byWorkbench[1] ?? 0, want, "\(kind.rawValue) armed by its \(scope), by workbench")
+            }
+        }
+    }
+
+    private static func sharedCases() throws -> [[String: Any]] {
         let url = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // Core
             .deletingLastPathComponent() // Tests
@@ -17,19 +55,17 @@ extension WatchmanJournalQueriesTests {
             .appendingPathComponent("internal/db/testdata/watchman_waiting_learning_cases.json")
         let cases = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
         XCTAssertFalse(cases.isEmpty)
-        for item in cases {
-            let name = try XCTUnwrap(item["name"] as? String)
-            let workbench = try XCTUnwrap((item["workbench_id"] as? NSNumber)?.int64Value, name)
-            let want = try XCTUnwrap(item["want"] as? Int, name)
-            let queue = try TestDatabase.create()
-            try queue.write { db in try Self.seed(db, item) }
-            let (count, byWorkbench) = try queue.read { db in
-                (try WatchmanJournalQueries.waitingForLearning(db, workbench: workbench),
-                 try WatchmanJournalQueries.waitingForLearningByWorkbench(db))
-            }
-            XCTAssertEqual(count, want, name)
-            XCTAssertEqual(byWorkbench[workbench] ?? 0, want, "\(name) (by workbench)")
-            XCTAssertFalse(byWorkbench.values.contains(0), "\(name): a workbench with nothing waiting is left out")
+        return cases
+    }
+
+    /// The case's count in its workbench, and in every one.
+    private static func waiting(_ item: [String: Any]) throws -> (Int, [Int64: Int]) {
+        let workbench = try XCTUnwrap((item["workbench_id"] as? NSNumber)?.int64Value)
+        let queue = try TestDatabase.create()
+        try queue.write { db in try seed(db, item) }
+        return try queue.read { db in
+            (try WatchmanJournalQueries.waitingForLearning(db, workbench: workbench),
+             try WatchmanJournalQueries.waitingForLearningByWorkbench(db))
         }
     }
 

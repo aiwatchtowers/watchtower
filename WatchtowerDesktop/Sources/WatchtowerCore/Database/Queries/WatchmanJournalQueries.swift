@@ -306,8 +306,8 @@ package enum WatchmanJournalQueries {
         ) SELECT id FROM sub
         """
 
-    /// Go's `armedSessionsFrom` (its ids): the live agent sessions armed
-    /// directly or under an armed target.
+    /// Go's `armedSessionsFrom` (its ids): the live sessions, of a kind
+    /// Watchman takes, armed directly or under an armed target.
     private static let armedSessions = """
         WITH RECURSIVE sub(id) AS (
             SELECT ref_id FROM watchman_arming WHERE scope = 'target'
@@ -315,7 +315,8 @@ package enum WatchmanJournalQueries {
             SELECT t.id FROM targets t JOIN sub ON t.parent_id = sub.id
         )
         SELECT ts.id FROM terminal_sessions ts JOIN projects p ON p.id = ts.project_id
-        WHERE ts.finished_at IS NULL AND ts.delete_requested_at IS NULL AND ts.kind <> 'shell'
+        WHERE ts.finished_at IS NULL AND ts.delete_requested_at IS NULL
+          AND ts.kind <> 'shell' AND ts.kind NOT IN \(AgentKind.sqlUnguardedKinds)
           AND (EXISTS (SELECT 1 FROM watchman_arming a WHERE a.scope = 'session' AND a.ref_id = ts.id)
                OR ts.target_id IN (SELECT id FROM sub))
         """
