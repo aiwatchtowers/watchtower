@@ -29,6 +29,7 @@ type limitGen struct {
 	on     func(call int) error // may fail a call, or change the generator
 	fit    int                  // the longest user message in bytes, 0 for any
 	invent bool                 // cite refs that were not shown
+	attach int64                // attach every unit to this idea in place of a new one
 	users  []string
 	seen   []string
 }
@@ -70,7 +71,9 @@ func (g *limitGen) Generate(ctx context.Context, _, user, _ string) (string, *di
 		if g.invent {
 			ref = "gmail:9:not-shown"
 		}
-		if consolidate {
+		if consolidate && g.attach > 0 {
+			items = append(items, fmt.Sprintf(`{"op":"attach_mention","idea_id":%d,"mention":{"ref":%q,"quote":"q","author":"Ann","said_at":""}}`, g.attach, ref))
+		} else if consolidate {
 			items = append(items, fmt.Sprintf(`{"op":"new_idea","title":%q,"essence":"e","mentions":[{"ref":%q,"quote":"q","author":"Ann","said_at":""}]}`, name, ref))
 		} else {
 			items = append(items, fmt.Sprintf(`{"title":%q,"summary":"s","ideas":[{"text":%q,"author":"Ann","ref":%q}],"decisions":[]}`, name, name, ref))
@@ -505,10 +508,12 @@ func TestIdeas01_BackfillCountsOneAttemptARun(t *testing.T) {
 		_, err := r.p.Backfill(context.Background(), from, to, nil)
 		require.Error(t, err)
 		assert.Equal(t, []string{fmt.Sprintf("failing gmail:%d:thr-poison@m-poison %d", r.acct, run)}, r.rows())
+		assert.Empty(t, r.digests(), "the next run starts at from again: a part stored now would be stored twice")
 	}
 	_, err := r.p.Backfill(context.Background(), from, to, nil)
 	require.NoError(t, err)
 	assert.Equal(t, 3, r.floor())
+	assert.Equal(t, []string{"alpha gamma"}, r.digests())
 
 	b := newMailRig(t, "alpha", "poison")
 	b.gen.bad["poison"] = badReply()

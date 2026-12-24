@@ -200,6 +200,7 @@ func (p *Pipeline) consolidate(ctx context.Context, from, to time.Time, mem *wor
 		return 0, 0, nil
 	}
 
+	p.countedTopics = nil
 	var run localRun
 	for {
 		in, err := p.gatherUnits(p.maxPromptChars(), from, to, mem, p.planUnits(ctx, run.limit))
@@ -214,11 +215,11 @@ func (p *Pipeline) consolidate(ctx context.Context, from, to time.Time, mem *wor
 			return proposed, mentionsDeduped, p.consumeWithoutOps(in)
 		}
 		run.begin(in)
-		created, deduped, registryShown, err := p.consolidateUnits(ctx, in, run.registryCap, prompt)
+		created, deduped, registrySize, err := p.consolidateUnits(ctx, in, run.registryStep, prompt)
 		proposed += created
 		mentionsDeduped += deduped
 		if err != nil {
-			again, err := p.afterUnitFailure(ctx, &run, in, registryShown, err)
+			again, err := p.afterUnitFailure(ctx, &run, in, registrySize, err)
 			if err != nil {
 				return proposed, mentionsDeduped, err
 			}
@@ -242,30 +243,32 @@ func (p *Pipeline) consumeWithoutOps(in *consolidateInput) error {
 }
 
 // consolidateUnits is one call: it asks the model about the gathered input and
-// applies its ops. registryCap limits the registry of a local prompt
-// (localRun.registryCap); registryShown is how many entries the prompt had.
-func (p *Pipeline) consolidateUnits(ctx context.Context, in *consolidateInput, registryCap int, prompt string) (proposed, mentionsDeduped, registryShown int, err error) {
+// applies its ops. registryStep cuts the registry of a local prompt
+// (localRun.registryStep); registrySize is how many entries it has uncut.
+func (p *Pipeline) consolidateUnits(ctx context.Context, in *consolidateInput, registryStep int, prompt string) (proposed, mentionsDeduped, registrySize int, err error) {
 	registry, err := p.db.ListIdeasForPrompt()
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("listing registry for prompt: %w", err)
 	}
 	local := p.staysLocal(ctx, prompts.IdeasConsolidate)
 	callCtx := digest.WithSource(ctx, prompts.IdeasConsolidate)
-	if limit := max(registryCap, 0); local && registryCap != 0 && len(registry) > limit {
-		registry = registry[:limit] // the newest: the listing starts with them
+	registrySize = len(registry)
+	section := registrySection(registry)
+	if local && registryStep > 0 {
+		registry = registry[:registryEntries(registrySize, registryStep)] // the newest: the listing starts with them
+		section = shortRegistrySection(registry)
 		callCtx = localonly.WithShortened(callCtx)
 	}
-	registryShown = len(registry)
 
 	tmpl := p.getPrompt(prompts.IdeasConsolidate, prompt)
 	system := fmt.Sprintf(tmpl, prompts.Directive(p.language()))
-	userMsg := buildConsolidateUserMessage(registry, buildPreferencesBlock(p.db), in.block)
+	userMsg := buildConsolidateUserMessage(section, buildPreferencesBlock(p.db), in.block)
 
 	reply, usage, _, err := p.generator.Generate(callCtx, system, userMsg, "")
 	localonly.NoteCall(ctx, p.db, p.logf, prompts.IdeasConsolidate, err)
 	p.accumulateUsage(usage)
 	if err != nil {
-		return 0, 0, registryShown, fmt.Errorf("consolidate AI call: %w", err)
+		return 0, 0, registrySize, fmt.Errorf("consolidate AI call: %w", err)
 	}
 
 	ops, err := parseConsolidateReply(reply)
@@ -273,19 +276,19 @@ func (p *Pipeline) consolidateUnits(ctx context.Context, in *consolidateInput, r
 		err = errNothingShownCited
 	}
 	if err != nil {
-		return 0, 0, registryShown, p.localBadReply(ctx, prompts.IdeasConsolidate, local, err)
+		return 0, 0, registrySize, p.localBadReply(ctx, prompts.IdeasConsolidate, local, err)
 	}
 
 	// Parsing succeeded — only now do we start mutating (compose.go:123
 	// parse-before-mutate precedent).
-	registryByID := make(map[int64]db.Idea, len(registry))
+	shownIDs := make(map[int64]bool, len(registry))
 	for _, idea := range registry {
-		registryByID[idea.ID] = idea
+		shownIDs[idea.ID] = true
 	}
 
-	proposed, refsRejected, mentionsDeduped, err := applyConsolidateOps(p.db, ops, registryByID, in)
+	proposed, refsRejected, mentionsDeduped, err := applyConsolidateOps(p.db, ops, shownIDs, in)
 	if err != nil {
-		return 0, 0, registryShown, err
+		return 0, 0, registrySize, err
 	}
 	in.commitMemFloors()
 	p.clearLocalUnits(in)
@@ -296,7 +299,7 @@ func (p *Pipeline) consolidateUnits(ctx context.Context, in *consolidateInput, r
 	if mentionsDeduped > 0 {
 		p.logf("ideas: consolidate deduped %d already-mined mention(s)", mentionsDeduped)
 	}
-	return proposed, mentionsDeduped, registryShown, nil
+	return proposed, mentionsDeduped, registrySize, nil
 }
 
 func parseConsolidateReply(reply string) ([]consolidateOp, error) {
@@ -767,7 +770,11 @@ func (p *Pipeline) renderTopicUnit(t db.DigestTopicForIdeas) (string, map[string
 		refs[ref] = "slack"
 		fmt.Fprintf(&b, "[#%s] decision: %q — %s ref=%s\n", label, c.Text, c.By, ref)
 	}
-	if dropped > 0 {
+	if dropped > 0 && !p.countedTopics[t.TopicID] {
+		if p.countedTopics == nil {
+			p.countedTopics = map[int64]bool{}
+		}
+		p.countedTopics[t.TopicID] = true
 		p.slackRefsDropped += dropped
 		p.logf("ideas: digest topic %d: dropped %d unverifiable slack ref(s)", t.TopicID, dropped)
 	}
@@ -862,12 +869,12 @@ func transcriptIsRecent(createdAt string) bool {
 }
 
 // buildConsolidateUserMessage assembles the consolidator's user message —
-// the registry, the owner's preferences, and the new material — in the
-// section shape defaultIdeasConsolidate's own prose describes.
-func buildConsolidateUserMessage(registry []db.Idea, prefsBlock, materialBlock string) string {
+// the registry (registrySection), the owner's preferences, and the new
+// material — in the section shape defaultIdeasConsolidate's own prose describes.
+func buildConsolidateUserMessage(registry, prefsBlock, materialBlock string) string {
 	var b strings.Builder
 	b.WriteString("=== REGISTRY ===\n")
-	b.WriteString(registrySection(registry))
+	b.WriteString(registry)
 
 	if prefsBlock != "" {
 		b.WriteString("\n\n=== OWNER PREFERENCES ===\n")
@@ -898,8 +905,9 @@ func registrySection(registry []db.Idea) string {
 // mentions, or the floors disagreeing with each other (IDEA-01). Returns the
 // number of ideas/decisions rows created, the number of invented refs
 // dropped (IDEA-02), and the number of mentions dropped because their ref
-// was already recorded — re-mining already-mined material (IDEA-05).
-func applyConsolidateOps(database *db.DB, ops []consolidateOp, registryByID map[int64]db.Idea, in *consolidateInput) (proposed, refsRejected, mentionsDeduped int, err error) {
+// was already recorded — re-mining already-mined material (IDEA-05). shownIDs
+// are the registry items the prompt listed: an op may name only those.
+func applyConsolidateOps(database *db.DB, ops []consolidateOp, shownIDs map[int64]bool, in *consolidateInput) (proposed, refsRejected, mentionsDeduped int, err error) {
 	tx, err := database.Begin()
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("beginning consolidate apply tx: %w", err)
@@ -914,7 +922,7 @@ func applyConsolidateOps(database *db.DB, ops []consolidateOp, registryByID map[
 	for _, op := range ops {
 		switch op.Op {
 		case "new_idea", "new_decision", "new_note":
-			created, rejected, deduped, aerr := applyNewIdeaOp(tx, database, op, registryByID, in, mintedThisTx)
+			created, rejected, deduped, aerr := applyNewIdeaOp(tx, database, op, shownIDs, in, mintedThisTx)
 			refsRejected += rejected
 			mentionsDeduped += deduped
 			if aerr != nil {
@@ -925,7 +933,7 @@ func applyConsolidateOps(database *db.DB, ops []consolidateOp, registryByID map[
 			}
 
 		case "attach_mention":
-			deduped, rejected, aerr := applyAttachMentionOp(tx, database, op, registryByID, in)
+			deduped, rejected, aerr := applyAttachMentionOp(tx, database, op, shownIDs, in)
 			refsRejected += rejected
 			mentionsDeduped += deduped
 			if aerr != nil {
@@ -961,7 +969,7 @@ func applyConsolidateOps(database *db.DB, ops []consolidateOp, registryByID map[
 // the idea/decision row plus one idea_mentions row per surviving mention.
 // Returns whether a row was created, the invented-ref count, the
 // already-mined count, and any error.
-func applyNewIdeaOp(tx *sql.Tx, database *db.DB, op consolidateOp, registryByID map[int64]db.Idea, in *consolidateInput, mintedThisTx map[string]map[string]struct{}) (created bool, refsRejected, mentionsDeduped int, err error) {
+func applyNewIdeaOp(tx *sql.Tx, database *db.DB, op consolidateOp, shownIDs map[int64]bool, in *consolidateInput, mintedThisTx map[string]map[string]struct{}) (created bool, refsRejected, mentionsDeduped int, err error) {
 	kind := "idea"
 	switch op.Op {
 	case "new_decision":
@@ -1044,10 +1052,8 @@ func applyNewIdeaOp(tx *sql.Tx, database *db.DB, op consolidateOp, registryByID 
 		// happened, so there is nothing to approve.
 		idea.Status = "active"
 	}
-	if op.SimilarTo > 0 {
-		if _, ok := registryByID[op.SimilarTo]; ok {
-			idea.SimilarToID = sql.NullInt64{Int64: op.SimilarTo, Valid: true}
-		}
+	if shownIDs[op.SimilarTo] {
+		idea.SimilarToID = sql.NullInt64{Int64: op.SimilarTo, Valid: true}
 	}
 	id, cerr := database.CreateIdeaTx(tx, idea)
 	if cerr != nil {
@@ -1078,7 +1084,8 @@ func allChat(ms []db.IdeaMention) bool {
 
 // applyAttachMentionOp applies one attach_mention op inside tx (split out of
 // applyConsolidateOps, the applyNewIdeaOp precedent): resolves the target
-// idea (following merged_into_id exactly one hop), validates the ref
+// idea (following merged_into_id exactly one hop, read from the database: the
+// prompt need not have shown the survivor, IDEA-03), validates the ref
 // against a real rendered candidate (IDEA-02), and — unless the ref is
 // already recorded on the TARGET specifically (IDEA-05, target-scoped by
 // design — GB5, [OWNER] confirmed: attach dedup stays target-scoped, via
@@ -1089,16 +1096,27 @@ func allChat(ms []db.IdeaMention) bool {
 // (IDEA-04). It never changes the target's status: in particular, evidence
 // from another source never approves a chat-born item. Returns the
 // already-mined count, the invented-ref count, and any error.
-func applyAttachMentionOp(tx *sql.Tx, database *db.DB, op consolidateOp, registryByID map[int64]db.Idea, in *consolidateInput) (mentionsDeduped, refsRejected int, err error) {
+func applyAttachMentionOp(tx *sql.Tx, database *db.DB, op consolidateOp, shownIDs map[int64]bool, in *consolidateInput) (mentionsDeduped, refsRejected int, err error) {
 	if op.Mention == nil {
 		return 0, 0, nil
 	}
-	target, ok := registryByID[op.IdeaID]
-	if !ok {
+	if !shownIDs[op.IdeaID] {
 		return 0, 0, nil // hallucinated idea id — skip (compose.go merge-op precedent)
 	}
+	target, err := database.GetIdeaTx(tx, op.IdeaID)
+	if err != nil {
+		return 0, 0, err
+	}
+	if target == nil {
+		// Deleted during the call: the whole pass rolls back and is asked again.
+		return 0, 0, fmt.Errorf("attaching mention: idea %d is gone", op.IdeaID)
+	}
 	if target.MergedIntoID.Valid {
-		if merged, ok2 := registryByID[target.MergedIntoID.Int64]; ok2 {
+		merged, err := database.GetIdeaTx(tx, target.MergedIntoID.Int64)
+		if err != nil {
+			return 0, 0, err
+		}
+		if merged != nil {
 			target = merged // follow merged_into_id exactly one hop
 		}
 	}
@@ -1107,7 +1125,7 @@ func applyAttachMentionOp(tx *sql.Tx, database *db.DB, op consolidateOp, registr
 		return 0, 1, nil
 	}
 	for _, src := range srcs {
-		deduped, aerr := attachMentionSource(tx, database, target, in.mentionRow(src, *op.Mention))
+		deduped, aerr := attachMentionSource(tx, database, *target, in.mentionRow(src, *op.Mention))
 		if aerr != nil {
 			return 0, 0, aerr
 		}

@@ -3,12 +3,14 @@ package ideas
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -188,24 +190,40 @@ func TestIdeas01_InventedRefsCountForTheLocalModelOnly(t *testing.T) {
 	assert.Equal(t, cloud.ids["a"], cloud.floor())
 }
 
+// know stores n proposed ideas, the last one the newest, and returns their ids.
+func (r *unitRig) know(n int, title, essence string) []int64 {
+	r.t.Helper()
+	start := time.Now().Add(-24 * time.Hour)
+	var ids []int64
+	for i := range n {
+		id := seedIdeaRow(r.t, r.d, db.Idea{Kind: "idea", Title: fmt.Sprintf("known-%02d %s", i, title), Essence: essence, Status: "proposed"})
+		r.touch(id, start.Add(time.Duration(i)*time.Second))
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func (r *unitRig) touch(id int64, at time.Time) {
+	r.t.Helper()
+	_, err := r.d.Exec(`UPDATE ideas SET updated_at = ? WHERE id = ?`, at.UTC().Format(time.RFC3339), id)
+	require.NoError(r.t, err)
+}
+
+func (r *unitRig) lastPrompt() string { return r.gen.users[len(r.gen.users)-1] }
+
 // The registry in the prompt is no fault of the unit: before a single unit
-// counts as too long, the older half of the registry is left out, as often as
-// it takes.
+// counts as too long, it is asked again with every entry, but only its title.
 func TestIdeas01_LongRegistryIsNoFailureOfTheUnit(t *testing.T) {
 	r := newUnitRig(t, "a", "b")
-	for i := range 16 {
-		id := seedIdeaRow(t, r.d, db.Idea{Kind: "idea", Title: fmt.Sprintf("known-%02d", i), Essence: strings.Repeat("x", 500), Status: "proposed"})
-		_, err := r.d.Exec(`UPDATE ideas SET updated_at = ? WHERE id = ?`, fmt.Sprintf("2026-01-%02dT00:00:00Z", i+1), id)
-		require.NoError(t, err)
-	}
+	r.know(16, "", strings.Repeat("x", 500))
 	r.gen.fit = 4000
 	proposed, err := r.run()
 	require.NoError(t, err)
 	assert.Equal(t, 2, proposed)
 	assert.Empty(t, r.rows())
-	last := r.gen.users[len(r.gen.users)-1]
-	assert.Contains(t, last, "known-15", "the newest entries stay")
-	assert.NotContains(t, last, "known-00")
+	assert.Contains(t, r.lastPrompt(), "known-15")
+	assert.Contains(t, r.lastPrompt(), "[idea/proposed] known-00", "no entry is left out")
+	assert.NotContains(t, r.lastPrompt(), "xxx")
 
 	// Once the prompt may leave this Mac, the registry is whole again.
 	r.gen.cloud, r.gen.fit = true, 0
@@ -213,7 +231,154 @@ func TestIdeas01_LongRegistryIsNoFailureOfTheUnit(t *testing.T) {
 		Ideas: []streamCandidate{{Text: "text c", Author: "Ann", Ref: "gmail:1:thr-c"}}}})
 	_, err = r.run()
 	require.NoError(t, err)
-	assert.Contains(t, r.gen.users[len(r.gen.users)-1], "known-00")
+	assert.Contains(t, r.lastPrompt(), "xxx")
+}
+
+// Only when the titles are too long as well do entries go, the oldest first,
+// and never all of them.
+func TestIdeas01_ShortRegistryLosesItsOlderHalfLast(t *testing.T) {
+	r := newUnitRig(t, "a")
+	r.know(16, strings.Repeat("t", 200), "essence")
+	r.gen.fit = 1500
+	_, err := r.run()
+	require.NoError(t, err)
+	assert.Len(t, r.gen.users, 4, "full, titles, half of them, a quarter")
+	assert.Contains(t, r.lastPrompt(), "known-12")
+	assert.NotContains(t, r.lastPrompt(), "known-11")
+
+	r = newUnitRig(t, "a")
+	r.know(16, strings.Repeat("t", 200), "essence")
+	r.gen.fit = 500
+	_, err = r.run()
+	require.ErrorIs(t, err, digest.ErrLocalRetry)
+	assert.Len(t, r.gen.users, 4)
+	assert.Contains(t, r.lastPrompt(), "known-12", "the registry is never empty")
+	assert.Len(t, r.rows(), 1)
+
+	r = newUnitRig(t, "a")
+	r.know(1, "", "essence")
+	r.gen.bad["a"] = tooLong()
+	_, err = r.run()
+	require.Error(t, err)
+	assert.Len(t, r.gen.users, 2, "one entry cannot be halved")
+}
+
+// What one unit needed is not done to the next.
+func TestIdeas01_EveryUnitStartsWithTheFullRegistry(t *testing.T) {
+	r := newUnitRig(t, "long", "b")
+	r.know(8, "", "essence")
+	r.gen.bad["long"] = tooLong()
+	for range 2 {
+		_, err := r.run()
+		require.Error(t, err)
+	}
+	_, err := r.run()
+	require.NoError(t, err)
+	assert.Equal(t, "b", r.gen.seen[len(r.gen.seen)-1])
+	assert.Equal(t, 8, strings.Count(r.lastPrompt(), "— essence"))
+}
+
+// A sighting of a merged idea lands on the survivor also when the prompt did not
+// show the survivor: past the 300 entries of any prompt, in a registry shortened
+// for the local model, or merged only while the model was at work.
+func TestIdeas03_MergedIdeaLandsOnASurvivorNotShown(t *testing.T) {
+	check := func(t *testing.T, r *unitRig, survivor, husk int64) {
+		t.Helper()
+		_, err := r.run()
+		require.NoError(t, err)
+		assert.NotContains(t, r.lastPrompt(), "[idea/rejected] The survivor")
+		mentions, err := r.d.ListIdeaMentions(survivor)
+		require.NoError(t, err)
+		assert.Len(t, mentions, 1)
+		mentions, err = r.d.ListIdeaMentions(husk)
+		require.NoError(t, err)
+		assert.Empty(t, mentions)
+		idea, err := r.d.GetIdea(survivor)
+		require.NoError(t, err)
+		assert.True(t, idea.NeedsReview, "IDEA-04: a rejected idea came up again")
+	}
+	// The survivor is the oldest idea, the merged one the newest.
+	seed := func(t *testing.T, known int, title string) (r *unitRig, survivor, husk int64) {
+		r = newUnitRig(t, "a")
+		survivor = seedIdeaRow(t, r.d, db.Idea{Kind: "idea", Title: "The survivor", Essence: "e", Status: "rejected"})
+		r.touch(survivor, time.Now().Add(-48*time.Hour))
+		r.know(known, title, "essence")
+		husk = seedIdeaRow(t, r.d, db.Idea{Kind: "idea", Title: "Merged away", Essence: "e", Status: "merged",
+			MergedIntoID: sql.NullInt64{Int64: survivor, Valid: true}})
+		r.gen.attach = husk
+		return r, survivor, husk
+	}
+	t.Run("past the limit, cloud", func(t *testing.T) {
+		r, survivor, husk := seed(t, 300, "")
+		r.gen.cloud = true
+		check(t, r, survivor, husk)
+	})
+	t.Run("shortened, local", func(t *testing.T) {
+		r, survivor, husk := seed(t, 14, strings.Repeat("t", 200))
+		r.gen.fit = 2500
+		check(t, r, survivor, husk)
+	})
+	t.Run("merged during the call", func(t *testing.T) {
+		r, survivor, husk := seed(t, 300, "")
+		_, err := r.d.Exec(`UPDATE ideas SET status = 'proposed', merged_into_id = NULL WHERE id = ?`, husk)
+		require.NoError(t, err)
+		r.gen.on = func(int) error {
+			_, err := r.d.Exec(`UPDATE ideas SET status = 'merged', merged_into_id = ? WHERE id = ?`, survivor, husk)
+			return err
+		}
+		check(t, r, survivor, husk)
+	})
+}
+
+// An id the prompt did not show can only be made up: nothing is attached to it.
+func TestIdeas01_AttachToAnIdeaNotShownIsDropped(t *testing.T) {
+	r := newUnitRig(t, "a")
+	ids := r.know(16, strings.Repeat("t", 200), "essence")
+	r.gen.fit, r.gen.attach = 1500, ids[0]
+	_, err := r.run()
+	require.NoError(t, err)
+	mentions, err := r.d.ListIdeaMentions(ids[0])
+	require.NoError(t, err)
+	assert.Empty(t, mentions)
+	assert.Equal(t, r.ids["a"], r.floor())
+}
+
+// What a registry of 300 entries takes of the 72,000 bytes a local prompt has at
+// the smallest context: short, it leaves room for the material.
+func TestIdeas01_ShortRegistryOf300EntriesFits(t *testing.T) {
+	for lang, text := range map[string][2]string{
+		"English": {"Move the weekly planning call to Tuesday morning for all teams",
+			"The team suggests moving the weekly planning call to Tuesday morning, because Monday is taken by releases and half of the people join late or not at all."},
+		"Cyrillic": {"Перенести еженедельное планирование на утро вторника для всех",
+			"Команда предлагает перенести еженедельное планирование на утро вторника, потому что понедельник занят релизами и половина людей опаздывает или не приходит."},
+	} {
+		var registry []db.Idea
+		for i := range 300 {
+			registry = append(registry, db.Idea{ID: int64(1000 + i), Kind: "decision", Status: "proposed", Title: text[0], Essence: text[1]})
+		}
+		full, short := len(registrySection(registry)), len(shortRegistrySection(registry))
+		t.Logf("%s: 300 entries take %d bytes, short %d", lang, full, short)
+		assert.Less(t, short, 72_000*2/3, lang)
+	}
+}
+
+// The local model takes several inputs in one run; a ref with no message behind
+// it is still counted once.
+func TestIdeas01_DroppedSlackRefsAreCountedOnce(t *testing.T) {
+	r := newUnitRig(t, "a", "b")
+	seedDigestTopicIdeas(t, r.d, "C1", "general", []digest.IdeaCandidate{{Text: "x", By: "Ann", MessageTS: "1.1"}}, nil)
+	_, err := r.d.Exec(`DELETE FROM messages`)
+	require.NoError(t, err)
+	r.gen.on = func(call int) error {
+		if call == 1 {
+			return tooLong()
+		}
+		return nil
+	}
+	_, err = r.run()
+	require.NoError(t, err)
+	dropped, _ := r.p.AccumulatedDrops()
+	assert.Equal(t, 1, dropped)
 }
 
 func TestIdeas01_UnitTooLongByItselfIsSkipped(t *testing.T) {

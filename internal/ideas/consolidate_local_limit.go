@@ -2,8 +2,11 @@ package ideas
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strings"
 
+	"watchtower/internal/db"
 	"watchtower/internal/localonly"
 	"watchtower/internal/prompts"
 )
@@ -33,9 +36,10 @@ func (p *Pipeline) planUnits(ctx context.Context, limit int) unitPlan {
 type localRun struct {
 	left  int // the units of the first input still to do
 	limit int // the most units the next call may hold, 0 for any
-	// registryCap is how many registry entries a local prompt may show, 0 for
-	// all, -1 for none.
-	registryCap int
+	// registryStep is how far the registry of a local prompt is cut for the
+	// unit at hand: 0 in full, 1 every entry by its title, each step more
+	// without the older half of what is left.
+	registryStep int
 }
 
 func (r *localRun) begin(in *consolidateInput) {
@@ -45,8 +49,10 @@ func (r *localRun) begin(in *consolidateInput) {
 }
 
 // finish notes that the input is done and reports whether the run is. It goes
-// on after a unit that had to go alone: that one cut the input short.
+// on after a unit that had to go alone: that one cut the input short. The next
+// input starts with the full registry.
 func (r *localRun) finish(in *consolidateInput) bool {
+	r.registryStep = 0
 	r.left -= in.included
 	r.limit = min(2*r.limit, r.left)
 	return r.left == 0 && !in.cutAtFailing
@@ -54,30 +60,54 @@ func (r *localRun) finish(in *consolidateInput) bool {
 
 // smaller sets up another try at the input the local model failed at with err,
 // false when there is nothing smaller: half the units, then, for one unit too
-// long, half the registry. The registry is no part of the unit, which must not
-// be given up on for its length.
-func (r *localRun) smaller(in *consolidateInput, registryShown int, err error) bool {
+// long, less of the registry. The registry is no part of the unit, which must
+// not be given up on for its length. registrySize is how many entries it has.
+func (r *localRun) smaller(in *consolidateInput, registrySize int, err error) bool {
 	switch {
 	case in.included > 1:
 		r.limit = in.included / 2
-	case tooLongForLocal(err) && registryShown > 0:
+	case tooLongForLocal(err) && canCutRegistry(registrySize, r.registryStep):
 		r.limit = 1
-		if r.registryCap = registryShown / 2; r.registryCap == 0 {
-			r.registryCap = -1
-		}
+		r.registryStep++
 	default:
 		return false
 	}
 	return true
 }
 
+// maxRegistryStep leaves the newest quarter of the entries.
+const maxRegistryStep = 3
+
+// registryEntries is how many of n entries a step shows, never none of some.
+func registryEntries(n, step int) int {
+	if step <= 1 || n == 0 {
+		return n
+	}
+	return max(1, n>>(step-1))
+}
+
+func canCutRegistry(n, step int) bool {
+	return n > 0 && step < maxRegistryStep &&
+		(step == 0 || registryEntries(n, step+1) < registryEntries(n, step))
+}
+
+// shortRegistrySection is registrySection with only what an entry is recognised
+// by: "#<id> [<kind>/<status>] <title>".
+func shortRegistrySection(registry []db.Idea) string {
+	var b strings.Builder
+	for _, idea := range registry {
+		fmt.Fprintf(&b, "#%d [%s/%s] %s\n", idea.ID, idea.Kind, idea.Status, idea.Title)
+	}
+	return b.String()
+}
+
 // afterUnitFailure decides how a run goes on after err: again with a smaller
 // input, past the unit when it is given up on (both nil), or not at all.
-func (p *Pipeline) afterUnitFailure(ctx context.Context, run *localRun, in *consolidateInput, registryShown int, err error) (again bool, _ error) {
+func (p *Pipeline) afterUnitFailure(ctx context.Context, run *localRun, in *consolidateInput, registrySize int, err error) (again bool, _ error) {
 	if !localonly.IsItemError(err) {
 		return false, err
 	}
-	if run.smaller(in, registryShown, err) {
+	if run.smaller(in, registrySize, err) {
 		p.logf("ideas: consolidate of %d unit(s): %v; trying less at once", in.included, err)
 		return true, nil
 	}

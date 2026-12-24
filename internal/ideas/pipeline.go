@@ -52,6 +52,9 @@ type Pipeline struct {
 	// unverifiable".
 	slackRefsDropped int
 	refsRejected     int
+	// countedTopics are the digest topics whose drops the current consolidate
+	// run has counted: a local run can render a topic for several inputs.
+	countedTopics map[int64]bool
 
 	// abandonedProjectLogged memoes the "no longer holding the ideas floor"
 	// line per (account, stalled sync stamp, UTC day), so a permanently broken

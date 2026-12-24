@@ -734,7 +734,7 @@ func (p *Pipeline) runEmailDigestAccount(ctx context.Context, mb mailbox, bound 
 	if floor == 0 {
 		return p.initEmailFloor(mb)
 	}
-	reached, passErr := p.emailDigestPass(ctx, mb, floor, bound)
+	reached, passErr := p.emailDigestPass(ctx, mb, floor, bound, true)
 	if reached == floor || digest.RoutingEnabled(p.generator, ctx) {
 		return passErr
 	}
@@ -751,9 +751,11 @@ func (p *Pipeline) runEmailDigestAccount(ctx context.Context, mb mailbox, bound 
 // to the caller. Historical drains never lower the live floor.
 //
 // A cloud pass is all or nothing. When the local model fails at a thread, or
-// goes away between two calls, the pass commits what was mined before that point
-// and returns the floor reached together with the error (minedPrefix).
-func (p *Pipeline) emailDigestPass(ctx context.Context, mb mailbox, floor float64, bound time.Time) (float64, error) {
+// goes away between two calls, a pass with keepPart commits what was mined
+// before that point and returns the floor reached together with the error
+// (minedPrefix). keepPart is for a caller whose next run goes on from that
+// floor; one that starts over would store the same part again.
+func (p *Pipeline) emailDigestPass(ctx context.Context, mb mailbox, floor float64, bound time.Time, keepPart bool) (float64, error) {
 	ctx, bound, window, err := p.prepareExtraction(ctx, mb.source, mb.id, fmt.Sprint(floor), bound)
 	if err != nil {
 		return floor, err
@@ -794,6 +796,9 @@ func (p *Pipeline) emailDigestPass(ctx context.Context, mb mailbox, floor float6
 	}
 	topics, done, mineErr := p.mineMail(ctx, mb, shown, passed)
 	if mineErr != nil {
+		if !keepPart {
+			return floor, mineErr
+		}
 		if topics, win = minedPrefix(mb, msgs, threads, done, topics); !win.ok {
 			return floor, mineErr
 		}

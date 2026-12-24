@@ -215,7 +215,8 @@ func (p *Pipeline) runStage1Passes(ctx context.Context, to time.Time, boxes []ma
 		}
 		var err error
 		if floor, ok := floors.email[mb]; ok {
-			floors.email[mb], err = p.emailDigestPass(ctx, mb, floor, to)
+			// No part of a failed pass: the next Backfill starts at `from` again.
+			floors.email[mb], err = p.emailDigestPass(ctx, mb, floor, to, false)
 		} else {
 			err = p.runEmailDigestAccount(ctx, mb, to)
 		}
