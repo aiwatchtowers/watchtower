@@ -59,19 +59,20 @@ func (w *world) preparedDeps() Deps {
 }
 
 // runStartedCLI is the watchtower binary of the prepared sessions: `workbench
-// run-started --row N --db PATH` marks the run in the test's database, over HTTP since
-// that database is this process's own. w.onRunStarted runs after the mark,
+// run-started --row N --session ID --db PATH` marks the run in the test's
+// database, over HTTP since that database is this process's own. w.onRunStarted runs after the mark,
 // before the agent starts, and may refuse.
 func (w *world) runStartedCLI() string {
 	w.t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		var row int64
-		_, err := fmt.Sscanf(r.FormValue("args"), "workbench run-started --row %d", &row)
+		var id string
+		_, err := fmt.Sscanf(r.FormValue("args"), "workbench run-started --row %d --session %s", &row, &id)
 		if want := " --db " + w.dbPath; err == nil && !strings.HasSuffix(r.FormValue("args"), want) {
 			err = fmt.Errorf("%q does not name the launcher's database%s", r.FormValue("args"), want)
 		}
 		if err == nil {
-			err = w.db.StartHookPluginRun(row, time.Now())
+			err = w.db.StartHookPluginRun(row, id, time.Now())
 		}
 		w.mu.Lock()
 		then := w.onRunStarted
@@ -207,7 +208,7 @@ func TestALostLaunchLeavesTheLiveRunAsItIs(t *testing.T) {
 					Cwd: w.folder, Cols: 80, Rows: 24, Scope: sessionhost.Scope(w.dbPath),
 				})
 				assert.NoError(t, err)
-				assert.NoError(t, w.db.StartHookPluginRun(row, time.Now()))
+				assert.NoError(t, w.db.StartHookPluginRun(row, r.claudeID, time.Now()))
 				assert.NoError(t, w.working(row))
 			}
 			beforeLaunch, beforeReopenLaunch = race, race
@@ -266,20 +267,48 @@ func TestARunThatCannotMarkItselfStartsNoAgent(t *testing.T) {
 	d.LaunchWatch = time.Hour // ends with the run
 	tid := w.target("Ship it")
 	w.setOnRunStarted(func(int64) error { return errors.New("database is locked") })
-	res, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
-	require.NoError(t, err)
-	run, ok := findRun(w.list(), sessionhost.Scope(w.dbPath), res.SessionID)
+	_, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
+	require.ErrorIs(t, err, ErrRunNotMarked)
+	var id int64
+	require.NoError(t, w.db.QueryRow(`SELECT id FROM terminal_sessions`).Scan(&id))
+	assert.Equal(t, RunNotMarkedReason, w.row(id).agentError)
+	run, ok := findRun(w.list(), sessionhost.Scope(w.dbPath), id)
 	require.True(t, ok)
 	require.True(t, run.Exited)
 	require.NotNil(t, run.Code)
-	assert.Equal(t, 1, *run.Code)
-	assert.NoFileExists(t, filepath.Join(w.stub, "argv."+strconv.FormatInt(res.SessionID, 10)))
+	assert.Equal(t, harness.RunNotMarkedExit, *run.Code)
+	assert.NoFileExists(t, filepath.Join(w.stub, "argv."+strconv.FormatInt(id, 10)))
+
+	// A reopen that fails the same way is a failed start too.
+	res, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true})
+	require.ErrorIs(t, err, ErrRunNotMarked)
+	assert.Equal(t, handlers.StartResult{SessionID: id, State: StateFailed}, res)
+	assert.Equal(t, RunNotMarkedReason, w.row(id).agentError)
 
 	w.setOnRunStarted(nil)
 	d.LaunchWatch = 0
 	_, err = Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true})
 	require.NoError(t, err)
-	w.launched(res.SessionID)
+	w.launched(id)
+	assert.Empty(t, w.row(id).agentError)
+}
+
+// The code means a failed mark only for an agent whose launch marks itself:
+// any other agent's own exit with it is the session's end.
+func TestWatchLaunchReadsTheMarkCodeOfPreparedAgentsOnly(t *testing.T) {
+	w := newWorld(t)
+	d := w.deps()
+	d.LaunchWatch = time.Hour // ends with the run
+	res, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it")), Agent: "claude", Place: "folder"})
+	require.NoError(t, err)
+	c := w.client()
+	_, err = c.Launch(context.Background(), sessionhost.LaunchReq{Row: res.SessionID, Run: "r", Executable: "/bin/sh",
+		Args: []string{"-c", "exit " + strconv.Itoa(harness.RunNotMarkedExit)}, Cwd: w.folder, Cols: 80, Rows: 24,
+		Scope: sessionhost.Scope(w.dbPath)})
+	require.NoError(t, err)
+	require.NoError(t, watchLaunch(context.Background(), d, c, res.SessionID, "r", "claude"))
+	assert.Empty(t, w.row(res.SessionID).agentError)
+	require.ErrorIs(t, watchLaunch(context.Background(), d, c, res.SessionID, "r", agentkind.Kind(opencode.ID)), ErrRunNotMarked)
 }
 
 // Files that cannot be written launch nothing: the row keeps its id and says
@@ -400,18 +429,17 @@ func TestStartWithoutOpenCodeMakesNothing(t *testing.T) {
 	w.launched(res.SessionID)
 }
 
-// Watchtower closes mid-session: OpenCode keeps running in its host, a hook
-// of its plugin still writes, and the next open finds the same run: nothing
-// is prepared, marked or started again.
-func TestOpenCodeRunSurvivesItsLauncher(t *testing.T) {
+// An open of a session that runs finds the same run: nothing is prepared,
+// marked or started again, and what the run's hooks wrote stays. (That a hook
+// of a run whose launcher ended is recorded is cmd's
+// TestARunOutlivesItsLauncher.)
+func TestOpenCodeReopenKeepsTheLiveRun(t *testing.T) {
 	w := newWorld(t)
 	d := w.preparedDeps()
 	tid := w.target("Ship it")
-	ctx, closed := context.WithCancel(context.Background())
-	res, err := Start(ctx, d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
+	res, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
 	require.NoError(t, err)
 	before := w.launched(res.SessionID)
-	closed()
 	id := w.row(res.SessionID).claudeID
 	at := time.Now().Add(time.Second)
 	require.NoError(t, w.db.RecordHookPluginHeartbeat(res.SessionID, w.wb, id, at, ""))

@@ -2,6 +2,7 @@ package sessionstart
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -28,7 +29,13 @@ const (
 	// {"error": AgentNotFoundClass, "agent": …} on stdout.
 	AgentNotFoundExit  = 3
 	AgentNotFoundClass = "agent_not_found"
+	// RunNotMarkedReason is agent_error when the run could not mark itself
+	// and ended with harness.RunNotMarkedExit before its agent started.
+	RunNotMarkedReason = "Watchtower could not record the session's launch"
 )
+
+// ErrRunNotMarked is the launcher's answer for that run.
+var ErrRunNotMarked = errors.New("the session did not start: Watchtower could not record its launch; start it again")
 
 // placementLockWait bounds the wait for another process's placement of the
 // same workbench (inside finishBudget); a test seam.

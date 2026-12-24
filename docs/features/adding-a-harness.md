@@ -109,18 +109,34 @@ change beyond its capability row.
    mapped (#3542). The state writes of such an agent order by time: the
    run marks itself before its agent starts (`workbench run-started` in
    `harness.LaunchExportsEnv`, `db.StartHookPluginRun`, which clears the
-   state; `--db` is the launcher's database, since the run's environment
-   does not name its config) and the launcher writes only for a start that
+   state and refuses a row that is gone, being deleted or on another
+   conversation than `--session`; `--db` is the launcher's database, since
+   the run's environment does not name its config) and the launcher writes only for a start that
    never ran
    (`db.SetTerminalSessionLaunchError`); a plugin's hook stamped before
    either loses to it, a later one wins. The launcher never marks the run:
    of two launchers of one row the session host starts one, and the refused
    one leaves the live run's state and files usable, since the plugin file
    holds no session id (it is in the run's environment). A run that cannot
-   mark itself says so and starts no agent, exit 1
+   mark itself says so and starts no agent, exit 119
+   (`harness.RunNotMarkedExit`). The launch watch of the Go launchers reads
+   that code: the start fails with `agent_error` "Watchtower could not record
+   the session's launch", a wake is failed. The Desktop reads it on the run's
+   exit: the pane says so, a Start fresh gives the replaced conversation back,
+   and the row can be started again. The mark waits at most 1.5 s for the
+   database, below the 3 s watch. Limit: a login profile slow enough to put
+   the failure after the watch leaves a Go start or a wake answered as
+   running; the session is then stopped, its pane ends with the reason, and
+   the next open or wake starts it again. The code counts only for an agent
+   whose module prepares its sessions (`harness.SessionPreparer`,
+   `caps.prepares_session` of `agents --json`), which is also what makes the
+   Desktop's Start fresh retry ask `launch-args` again
    (`TestALostLaunchLeavesTheLiveRunAsItIs`, `TestTheFirstHookOfARunIsKept`,
    `TestARunThatCannotMarkItselfStartsNoAgent`,
    `TestRunStartedMarksTheLaunchersDatabase`,
+   `TestStartHookPluginRunMarksItsOwnRowOnly`,
+   `TestAStartOverABusyDatabaseIsAFailedStart`, `TestARunOutlivesItsLauncher`,
+   `testAStartFreshWhoseRunIsNotRecordedUndoes`,
    `TestOpenCodeRelaunchStoresTheFirstState`,
    `TestOpenCodeLaunchErrorAndHooksOrderByTime`; among the hooks
    `TestOpenCodeLateStateHookLoses`).

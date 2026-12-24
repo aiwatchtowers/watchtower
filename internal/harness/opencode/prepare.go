@@ -80,11 +80,11 @@ func (module) PrepareSession(ctx context.Context, s harness.PrepareInput) ([]str
 	// either name itself. The run marks itself here, before OpenCode is there
 	// (harness.LaunchExportsEnv says why not the launcher); one that cannot
 	// does not start OpenCode, whose first hooks would be read against the
-	// run before. exit 1, never the shell's 127: that is "not installed".
+	// run before, and its RunNotMarkedExit tells the launcher.
 	env := []string{harness.LaunchExportsEnv + "=export " + configDirEnv + "=" + sessionagent.ShellQuote(dir) +
 		" " + sessionIDEnv + "=" + sessionagent.ShellQuote(s.SessionID) +
 		"; " + sessionagent.ShellQuote(s.HookBinary) + " workbench run-started --row " + strconv.FormatInt(s.Row, 10) +
-		" --db " + sessionagent.ShellQuote(s.DBPath) + " || exit 1"}
+		" --session " + sessionagent.ShellQuote(s.SessionID) + " --db " + sessionagent.ShellQuote(s.DBPath) + " || exit " + strconv.Itoa(harness.RunNotMarkedExit)}
 	if len(notices) > 0 {
 		env = append(env, harness.LaunchNoticeEnv+"="+strings.Join(notices, " "))
 	}

@@ -105,11 +105,16 @@ const LaunchNoticeEnv = "WATCHTOWER_LAUNCH_NOTICE"
 // NAME='value' …`, that the start command evaluates after the login profile
 // and then unsets: values a profile must not replace reach the agent under
 // their own names this way. A Caps.HookPlugin agent's text also marks the run,
-// `<HookBinary> workbench run-started --row N --db PATH || exit 1`. Only the process the
-// session host started evaluates it, so of two launchers of one row the one
-// the host refuses marks nothing, and the mark is always before the agent's
-// first hook.
+// `<HookBinary> workbench run-started --row N --session ID --db PATH ||
+// exit <RunNotMarkedExit>`. Only the process the session host started evaluates it,
+// so of two launchers of one row the one the host refuses marks nothing, and
+// the mark is always before the agent's first hook.
 const LaunchExportsEnv = "WATCHTOWER_LAUNCH_EXPORTS"
+
+// RunNotMarkedExit is the exit code of a run whose LaunchExportsEnv could not
+// mark it: no agent started. Its own code, so that a launcher that watches the
+// run answers a failed launch; never the shell's 127 (no agent binary).
+const RunNotMarkedExit = 119
 
 // PrepareInput is one session about to start.
 type PrepareInput struct {

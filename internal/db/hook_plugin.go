@@ -25,16 +25,26 @@ import (
 // back (the run mark, agent_turns' since). The state goes, stamp included
 // (MarkTerminalAgentRun's stamp would vouch for one nobody reports), so the
 // run's first state is a change with its own time, not a repeat of the last
-// run's. The folder path stays. Nothing for a kind without the plugin.
-func (db *DB) StartHookPluginRun(id int64, at time.Time) error {
-	if _, err := db.Exec(`UPDATE terminal_sessions SET agent_turns = json_object('since', ?), agent_cwd_at = NULL,
+// run's. The folder path stays. An error when no row was marked: it is gone or
+// being deleted, runs another conversation than sessionID now (Start fresh
+// replaced it), or its kind has no plugin of ours.
+func (db *DB) StartHookPluginRun(id int64, sessionID string, at time.Time) error {
+	res, err := db.Exec(`UPDATE terminal_sessions SET agent_turns = json_object('since', ?), agent_cwd_at = NULL,
 		agent_state = NULL, agent_state_at = NULL, agent_failed_at = NULL, agent_error = '',
 		agent_turn_end = NULL, agent_tool_run = 0,
 		agent_background = NULL, agent_background_at = NULL, agent_background_shells = NULL,
 		chat_question = NULL, chat_question_at = NULL
-		WHERE id = ? AND kind IN `+agentkind.SQLHookPlugins(),
-		at.UTC().Format(agentStateAtLayout), id); err != nil {
+		WHERE id = ? AND agent_session_id = ? AND `+NotDeletingSQL+` AND kind IN `+agentkind.SQLHookPlugins(),
+		at.UTC().Format(agentStateAtLayout), id, sessionID)
+	if err != nil {
 		return fmt.Errorf("marking the launch of terminal session %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("marking the launch of terminal session %d: %w", id, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("terminal session %d is gone or no longer runs this conversation", id)
 	}
 	return nil
 }

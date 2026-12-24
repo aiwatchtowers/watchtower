@@ -57,7 +57,7 @@ func prepare(t *testing.T, in harness.PrepareInput) (dir string, env []string) {
 func exportsFor(dir string, in harness.PrepareInput) string {
 	return harness.LaunchExportsEnv + "=export OPENCODE_CONFIG_DIR=" + sessionagent.ShellQuote(dir) +
 		" WATCHTOWER_SESSION_ID=" + sessionagent.ShellQuote(in.SessionID) + "; " + sessionagent.ShellQuote(in.HookBinary) +
-		" workbench run-started --row " + strconv.FormatInt(in.Row, 10) + " --db " + sessionagent.ShellQuote(in.DBPath) + " || exit 1"
+		" workbench run-started --row " + strconv.FormatInt(in.Row, 10) + " --session " + sessionagent.ShellQuote(in.SessionID) + " --db " + sessionagent.ShellQuote(in.DBPath) + " || exit 119"
 }
 
 // noticeOf is the line env has for the owner, "" for none.

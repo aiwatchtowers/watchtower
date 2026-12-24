@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"bytes"
+	"context"
+	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -9,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/sessionstart"
 )
 
 func runRunStarted(t *testing.T, args ...string) error {
@@ -19,7 +23,7 @@ func runRunStarted(t *testing.T, args ...string) error {
 	rootCmd.SetArgs(append([]string{"workbench", "run-started"}, args...))
 	err := rootCmd.Execute()
 	rootCmd.SetArgs(nil)
-	runStartedFlagRow, runStartedFlagDB = 0, ""
+	runStartedFlagRow, runStartedFlagSession, runStartedFlagDB = 0, "", ""
 	assert.Empty(t, out.String(), "it runs in the owner's terminal")
 	return err
 }
@@ -35,7 +39,7 @@ func TestRunStarted(t *testing.T) {
 	openCodeState(t, "session.execution.started", "working", ownEvent)
 	require.Equal(t, "working", storedAgentState(t, database, row))
 
-	require.NoError(t, runRunStarted(t, "--row", strconv.FormatInt(row, 10), "--db", testDBPath(t)))
+	require.NoError(t, runRunStarted(t, "--row", strconv.FormatInt(row, 10), "--session", openCodeSession, "--db", testDBPath(t)))
 	assert.Empty(t, storedAgentState(t, database, row))
 	assert.True(t, silentPlugin(t, database, row))
 	openCodeState(t, "session.execution.started", "working", ownEvent)
@@ -50,10 +54,17 @@ func TestRunStarted(t *testing.T) {
 // stops before the agent.
 func TestRunStartedFails(t *testing.T) {
 	require.ErrorContains(t, runRunStarted(t), "--row N is required")
-	require.ErrorContains(t, runRunStarted(t, "--row", "1"), "--db with an absolute path is required")
-	require.ErrorContains(t, runRunStarted(t, "--row", "1", "--db", "watchtower.db"), "--db with an absolute path is required")
+	require.ErrorContains(t, runRunStarted(t, "--row", "1"), "--session ID is required")
+	require.ErrorContains(t, runRunStarted(t, "--row", "1", "--session", "s"), "--db with an absolute path is required")
+	require.ErrorContains(t, runRunStarted(t, "--row", "1", "--session", "s", "--db", "watchtower.db"), "--db with an absolute path is required")
 	none := filepath.Join(t.TempDir(), "watchtower.db")
-	require.ErrorContains(t, runRunStarted(t, "--row", "1", "--db", none), "could not record its launch; start it again")
+	require.ErrorContains(t, runRunStarted(t, "--row", "1", "--session", "s", "--db", none), "could not record its launch; start it again")
+
+	database, _, row := openCodeRow(t)
+	openCodeState(t, "session.execution.started", "working", ownEvent)
+	require.ErrorContains(t, runRunStarted(t, "--row", strconv.FormatInt(row, 10), "--session", "ses_other", "--db", testDBPath(t)),
+		"no longer runs this conversation")
+	assert.Equal(t, "working", storedAgentState(t, database, row))
 }
 
 // testDBPath is the database of the test's config.
@@ -74,11 +85,34 @@ func TestRunStartedMarksTheLaunchersDatabase(t *testing.T) {
 	require.Equal(t, row, otherRow)
 	openCodeState(t, "session.execution.started", "working", ownEvent)
 
-	require.NoError(t, runRunStarted(t, "--row", strconv.FormatInt(row, 10), "--db", path))
+	require.NoError(t, runRunStarted(t, "--row", strconv.FormatInt(row, 10), "--session", openCodeSession, "--db", path))
 	assert.Empty(t, storedAgentState(t, launchers, row))
 	assert.Equal(t, "working", storedAgentState(t, other, otherRow))
 	assert.False(t, silentPlugin(t, other, otherRow))
 
 	flagConfig = filepath.Join(t.TempDir(), "none.yaml") // restored by openCodeRow's cleanup
-	require.NoError(t, runRunStarted(t, "--row", strconv.FormatInt(row, 10), "--db", path), "no config is needed")
+	require.NoError(t, runRunStarted(t, "--row", strconv.FormatInt(row, 10), "--session", openCodeSession, "--db", path), "no config is needed")
+
+	flagConfig = filepath.Join(t.TempDir(), "broken.yaml")
+	require.NoError(t, os.WriteFile(flagConfig, []byte("db: ["), 0o600))
+	require.NoError(t, runRunStarted(t, "--row", strconv.FormatInt(row, 10), "--session", openCodeSession, "--db", path), "nor read")
+}
+
+// The launchers watch a launch for a failed mark, so the mark gives up on a
+// busy database before the watch ends; the row keeps what it had.
+func TestRunStartedGivesUpBeforeTheLaunchWatch(t *testing.T) {
+	assert.Less(t, runStartedBusy, sessionstart.DefaultLaunchWatch)
+	assert.Less(t, runStartedBusy, finishLaunchWatch)
+
+	database, _, row := openCodeRow(t)
+	openCodeState(t, "session.execution.started", "working", ownEvent)
+	prev := runStartedBusy
+	runStartedBusy = 0
+	t.Cleanup(func() { runStartedBusy = prev })
+	tx, err := database.BeginTx(context.Background(), nil) // BEGIN IMMEDIATE: the write lock
+	require.NoError(t, err)
+	err = runRunStarted(t, "--row", strconv.FormatInt(row, 10), "--session", openCodeSession, "--db", testDBPath(t))
+	require.NoError(t, tx.Rollback())
+	require.ErrorContains(t, err, "could not record its launch; start it again")
+	assert.Equal(t, "working", storedAgentState(t, database, row))
 }

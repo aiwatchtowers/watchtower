@@ -40,7 +40,9 @@ func (module) Info() harness.Info {
 
 // Caps marks the sessions Unguarded: Normalize maps only the `shell` tool, so
 // the guard of an armed session would refuse every other tool as unread. The
-// plugin gate (HookPlugin) waits behind it.
+// plugin gate (HookPlugin) waits behind it. Before Unguarded goes, that gate
+// (db.SilentHookPlugin) must compare the heartbeat with the current run's
+// start: until a new run marks itself, the run before's heartbeat counts.
 func (module) Caps() harness.Caps {
 	return harness.Caps{LaunchViaCLI: true, Session: adapter{}.Caps(), Unsupported: maps.Clone(unsupported),
 		Unguarded: true, HookPlugin: true}

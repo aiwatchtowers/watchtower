@@ -333,7 +333,7 @@ func TestHandOver_RefusedForSilentPlugin(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "phone", armedBy(t, d, session))
 
-	require.NoError(t, d.StartHookPluginRun(session, testNow))
+	require.NoError(t, d.StartHookPluginRun(session, "ses_1", testNow))
 	r := request(session)
 	text := "be careful"
 	r.Instruction = &text

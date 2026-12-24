@@ -122,7 +122,8 @@ type Deps struct {
 	SkillKnowsGroups func(ctx context.Context, workbenchID int64, agent agentkind.Kind) bool
 	// LaunchWatch, when positive, watches a launch that long: an exit 127
 	// is *handlers.AgentNotFoundError (the phone's claude_not_found /
-	// codex_not_found), any other exit the session's own end.
+	// codex_not_found), a run that could not mark itself ErrRunNotMarked, any
+	// other exit the session's own end.
 	LaunchWatch time.Duration
 	// Hidden is the session ids waiting in the Desktop's Undo batch
 	// (PROJ-17): an open_existing start never reopens one and starts a new
@@ -437,7 +438,8 @@ func placementTurn(wb int64, fn func()) {
 //  4. the session-host Launch under the workspace's scope and the agent;
 //  5. the launch checked (launchCheck): a refused launch, an unreachable
 //     host or a failed placement is an error, never a started session; with
-//     d.LaunchWatch an exit 127 is *handlers.AgentNotFoundError.
+//     d.LaunchWatch an exit 127 is *handlers.AgentNotFoundError and a run that
+//     could not mark itself ErrRunNotMarked.
 //
 // Begin is steps 1 alone (the CLI's instant start, #942) and Finish steps
 // 2–5 for its row, in another process.
@@ -1120,8 +1122,9 @@ func (s *newStart) setNotice(ctx context.Context, notice string) {
 
 // watchLaunch is SessionStartStopHandlers.exitedNotFound: for d.LaunchWatch
 // the launch run is watched while it runs; an exit 127 within it is the
-// agent not found (recorded on the row too), any other exit the session's
-// own end.
+// agent not found and harness.RunNotMarkedExit of an agent whose launch marks
+// itself is ErrRunNotMarked (both recorded on the row too), any other exit the
+// session's own end.
 func watchLaunch(ctx context.Context, d Deps, c *sessionhost.Client, row int64, run string, agent agentkind.Kind) error {
 	if d.LaunchWatch <= 0 {
 		return nil
@@ -1142,9 +1145,18 @@ func watchLaunch(ctx context.Context, d Deps, c *sessionhost.Client, row int64, 
 			return nil
 		}
 		if info.Exited {
-			if info.Code != nil && *info.Code == 127 {
+			if info.Code == nil {
+				return nil
+			}
+			switch {
+			case *info.Code == 127:
 				_ = d.launchError(context.WithoutCancel(ctx), row, notFoundReason(agent))
 				return &handlers.AgentNotFoundError{Agent: string(agent)}
+			case *info.Code == harness.RunNotMarkedExit && preparesSession(agent):
+				if err := d.launchError(context.WithoutCancel(ctx), row, RunNotMarkedReason); err != nil {
+					log.Printf("sessionstart: session %d: the failed launch was not recorded (%s)", row, errClass(err))
+				}
+				return ErrRunNotMarked
 			}
 			return nil
 		}
@@ -1157,6 +1169,17 @@ func watchLaunch(ctx context.Context, d Deps, c *sessionhost.Client, row int64, 
 		case <-time.After(launchWatchStep):
 		}
 	}
+}
+
+// preparesSession reports an agent with session files of its own, the only
+// one whose start command evaluates harness.LaunchExportsEnv.
+func preparesSession(agent agentkind.Kind) bool {
+	h, err := harness.Lookup(harness.ID(agent))
+	if err != nil {
+		return false
+	}
+	_, ok := harness.As[harness.SessionPreparer](h)
+	return ok
 }
 
 // notFoundReason is agent_error's reason for a missing agent binary.
