@@ -68,6 +68,11 @@
 - **Only there.** The removal goes through an `os.Root` and follows no link. A link in the folder's place, or a private folder that is, holds or lies in the owner's own Copilot home, refuses the call (`isolation_unavailable`). The owner's home, which the terminal sessions use, keeps its sessions; Watchtower removes nothing there.
 - **Not on disk is not "nowhere".** Copilot sends the prompt to its service. `--sync-session=off` keeps the session out of the owner's session history on GitHub.
 
+## Launch files of Copilot terminal sessions (2026-12-25, #3084)
+
+- **`<workspace>/harness/launch/copilot-mcp-<session id>.json`**: the MCP server entry of one session: the watchtower CLI's path, the workbench id, the session's row id. No token and no prompt. Written whole (temp file, then rename) before each start and resume. `workbench cleanup --apply` and the daemon's cleanup pass remove the files whose session no row names; if the rows cannot be read, they remove nothing.
+- **`~/.copilot/hooks/watchtower.json`**: Watchtower's hooks for Copilot, one file for all workspaces, naming the CLI store's copy. Each Copilot start writes it. A file of that name Watchtower did not write is never changed or removed, and no other file there is touched. `integrate remove` and `integrate user-setup --agent copilot --remove` take it out. Outside a Watchtower session every command in it does nothing.
+
 ## Not in Stage A
 
 Stage B (spec §4; needs #603 Stage 2, the key, whose source now exists: Go `dbkey.Store.Existing(dir)` and Swift `DatabaseKeyStore.key(forDatabaseAt:)` return the workspace's raw key for FILES-02's derivation, see [db-encryption.md](db-encryption.md)): the sealed-file primitive and FILES-02, new recordings (S1, S2) and chat attachments (S8) sealed, `hubstate.db` keyed (S11), the memory vault in the database for new installs (G1, S10), and tokens and credentials into the encrypted database. Stage C (needs #603 Stage 3): the one-time step (spec §3) for existing installs, which also deletes the pre-redaction `watchtower.log*`/`daemon.log*` copies.

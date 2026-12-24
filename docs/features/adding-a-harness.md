@@ -60,7 +60,16 @@ change beyond its capability row.
    (guard WATCHMAN-05, the Desktop's install check and the Codex trust
    hashes read the exact lines).
 5. **Start**: a launch command, a not-found reason and message, and a wire
-   value for the phone.
+   value for the phone. An agent whose flags name a file of the one session
+   (its id is the app's choice, `AppSessionID`) also sets `LaunchViaCLI` and
+   implements `harness.CLILauncher`: `sessionstart` and `workbench
+   launch-args --session --row` then make its flags right before each start
+   and resume (`harness.PerSessionLaunch`), and call the module's
+   `WorkbenchSetup.InstallUser` for hooks that live in the agent's user
+   folder. `RemoveUser` is `integrate remove`'s, `CleanupFiles` is
+   `workbench cleanup`'s and the daemon's. Until the launch is built the
+   module implements `harness.LaunchPending` and every start refuses it.
+   `internal/harness/copilot/cli_launch.go` is the example.
 6. **Schema**: nothing. Since migration 00255 `terminal_sessions.kind`
    names no agent; the kind validator that `internal/harness/all` installs
    (`db.ValidateKind`) admits every registered module with a session and
