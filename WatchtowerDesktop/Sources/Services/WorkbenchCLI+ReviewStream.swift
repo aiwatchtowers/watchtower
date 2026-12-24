@@ -13,7 +13,7 @@ struct CLIStreamedRun: Sendable {
         var signaled = false
         /// When the child's own exit was noticed; nil when the runner does not say.
         var at: ContinuousClock.Instant?
-        /// The size of the kept end of stderr (at most its last 8 KB), as text.
+        /// The size of the kept end of stderr (its last 8 KB), measured as decoded text.
         var stderrTailBytes = 0
         /// The errno of a failed wait: `status` is then not to be trusted.
         var waitErrno: Int32?
@@ -33,7 +33,9 @@ extension CLIStreamedRun {
             exit: {
                 let exit = await process.exitStatus
                 return Exit(
-                    status: exit.status, signaled: exit.signaled, at: process.exitedAt,
+                    status: exit.status, signaled: exit.signaled,
+                    // After a failed wait `exitedAt` is when that failed: no exit was seen.
+                    at: exit.waitErrno == nil ? process.exitedAt : nil,
                     stderrTailBytes: exit.stderr.utf8.count, waitErrno: exit.waitErrno
                 )
             },
@@ -79,7 +81,7 @@ struct ReviewStreamEnded: Error, Equatable, CustomDebugStringConvertible {
     /// Lines that arrived with their newline, the unreadable ones included.
     let completeLines: Int
     let unreadableLines: Int
-    /// The size of the kept end of stderr (at most its last 8 KB), as text.
+    /// The size of the kept end of stderr (its last 8 KB), measured as decoded text.
     let stderrTailBytes: Int
     /// The child was spawned: the lookup and the spawn itself are behind it.
     let launched: Duration
