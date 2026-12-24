@@ -2183,7 +2183,8 @@ reply to a key it does not know (D9); a record that opens under a linked
 phone's key but names another `device_id` still fails
 `device_not_linked`; the guarantee is unchanged); (1) the device's `typing_allowed` is set in the hub's
 `devices` table, which the owner granted with Allow in Settings → Mobile on
-the Mac (the phone's own "Type into sessions" toggle only asks: the Mac
+the Mac or with its switch on the pairing sheet, saved by Link (added
+2026-12-24, approved in ask #3011) (the phone's own "Type into sessions" toggle only asks: the Mac
 stores `typing_requested`, shows the request on the phone's row and posts
 "Allow "<name>" to type into Claude Code sessions?" while the app is in the
 background; the toggle turned off revokes the grant) — otherwise
@@ -2250,7 +2251,8 @@ line at Needs approval).
 
 **Amended 2026-10-17 (board #565, owner approved, ask #305 q3):** a
 `session_start` needs the owner's start grant on the Mac
-(`start_sessions_granted`, Settings → Mobile) and `typing_allowed`; the
+(`start_sessions_granted`, Settings → Mobile, or with its switch on the
+pairing sheet, saved by Link — added 2026-12-24, approved in ask #3011) and `typing_allowed`; the
 phone's own "Start sessions" toggle is only its opt-out. A device not
 allowed to type therefore cannot start a session at all, so its edited
 brief never reaches one: `testProj16_AnEditedBriefFromAnUnallowedDeviceIsIgnored`
@@ -2687,7 +2689,11 @@ the device is linked (the relay's device gate, PROJ-16 condition 0) → the
 device's own `permissions_allowed` grant in `hubstate.db` (else
 `device_not_allowed`), which the owner gives with the phone row's own
 **Allow…** in Settings → Mobile after the confirmation "Allow "<name>" to
-approve commands in Claude Code sessions?" and takes back with **Revoke**
+approve commands in Claude Code sessions?", or with its own switch on the
+pairing sheet, saved by Link, with no separate confirmation: the switch says
+what it gives ("Approves commands, one at a time"), starts off for a new
+phone, and Link is the confirmation (added 2026-12-24, approved in ask
+#3011), and takes back with **Revoke**
 (the phone's "Answer permission prompts from this phone" toggle only stores
 `permissions_requested`; turning it from on to off revokes); the typing
 grant never implies it, and it never implies typing → the row is this

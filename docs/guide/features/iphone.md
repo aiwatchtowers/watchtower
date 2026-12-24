@@ -51,7 +51,7 @@ done_when: iphone.paired
 1. On the Mac, turn on **Mobile sync** in Settings → **Mobile**.
 2. Under **Phones**, press **Link a phone…**. A QR code shows for 10 minutes.
 3. On the iPhone, tap **Scan the code on your tower** (or scan with the Camera app) and aim it at the code.
-4. The phone shows a four-digit code. If it matches the Mac's, click **Link** (**Refuse** cancels); the Mac lists [its grants](../reference/settings.md#mobile).
+4. Check the phone's four-digit code matches the Mac's, choose [what it may do](../reference/settings.md#mobile), then click **Link** (or **Refuse**).
 5. The phone shows **Linked to <Mac name>**. **Continue** asks for notifications and opens **Inbox**.
 
 On the Mac's Apple ID, the phone syncs via private iCloud. With another, it joins the two folders the Mac shares. Failed phone recordings wait under **Recordings** (**Retry**, **Discard…**).
@@ -119,11 +119,13 @@ kind: feature
 since: 0.24.0
 -->
 
-Three switches under **Apps → Settings → Workbench** on the phone:
+Allow it on the Mac, when linking or later with **Allow…** on the phone's row. Either way, typing and permission prompts also need their iPhone switch, off at first.
 
-- **Start sessions from this phone** starts a session on the Mac's default agent: from a target, or from the Workbench's **New session** with **No target** and a task you type, which names it. The Mac decides: allow typing on its phone row, then **Allow…** on **Starting sessions off**. Until then **Start session** stays off and says why.
-- **Type into sessions from this phone** lets you send a line to a running session. The Mac approves too: the phone row on the Mac shows **Asks to type into sessions**, and **Allow…** grants it. **Revoke** takes it back.
-- **Answer permission prompts from this phone** answers them (off by default: approvals wait at the Mac). The Mac's row shows **Asks to answer permission prompts**, with its own **Allow…**.
+Three switches under **Apps → Settings → Workbench**:
+
+- **Start sessions from this phone** starts a session on the Mac's default agent: from a target, or from the Workbench's **New session** with **No target** and a task you type, which names it. The Mac must allow typing and **Starting sessions**; until then **Start session** stays off and says why.
+- **Type into sessions from this phone** sends a line to a running session. Until allowed, the Mac's row shows **Asks to type into sessions**. **Revoke** takes it back.
+- **Answer permission prompts from this phone** answers them; until then approvals wait at the Mac, whose row shows **Asks to answer permission prompts**.
 
 Without the typing switch, a running session's bottom bar says so, with **Turn On**. A server tower has no Settings window: the phone shows the `watchtower hub allow` command to run there.
 
