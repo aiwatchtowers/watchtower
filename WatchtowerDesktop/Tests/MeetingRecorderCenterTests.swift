@@ -174,6 +174,52 @@ final class MeetingRecorderCenterTests: MeetingRecorderTestCase {
         XCTAssertTrue(notifier.failedReasons.isEmpty)
     }
 
+    /// What waits for the local model is made later without the owner: the
+    /// notification asks for no retry, and the answer reaches the recap area.
+    func testAWaitingResultIsNotAnnouncedAsARetry() async throws {
+        let reason = "Local server isn't running"
+        let cases = [
+            (#""recap_ok":false,"recap_error":"\#(reason)","recap_waiting":true,"chapters_ok":false,"chapters_error":"\#(reason)""#,
+             "Ad hoc — transcript saved, recap is waiting for the local model"),
+            (#""recap_ok":true,"recap_error":"","chapters_ok":false,"chapters_error":"out of time","chapters_waiting":true"#,
+             "Ad hoc — transcript saved, chapters are waiting for the local model"),
+            (#""recap_ok":true,"recap_error":"","chapters_ok":false,"chapters_error":"boom""#,
+             "Ad hoc — transcript saved, chapters need retry"),
+            (#""recap_ok":false,"recap_error":"AI generation: The text is too long for the local model","chapters_ok":false"#,
+             "Ad hoc — transcript saved, the meeting is too long for the local model"),
+            (#""recap_ok":true,"recap_error":"","chapters_ok":false,"chapters_error":"The text is too long for the local model""#,
+             "Ad hoc — transcript saved, the meeting is too long for the local model")
+        ]
+        for (fields, title) in cases {
+            let audio = try makeDummyAudioFile()
+            defer {
+                try? FileManager.default.removeItem(at: audio)
+                removeSidecars(audio)
+            }
+            let recorder = FakeRecorder()
+            recorder.stopResult = RecordingResult(audioURL: audio, durationSec: 5)
+            let notifier = FakeNotifier()
+            let center = MeetingRecorderCenter(
+                pendingStore: pendingStore,
+                recorderFactory: { recorder },
+                engineFactory: { _ in TestTranscriber(ScriptedEngine(texts: ["some talk"])) },
+                decode: stubDecode(sampleCount: 1600),
+                runnerResolver: { FakeCLIRunner(stdout: Data(#"{"transcript_id":7,\#(fields)}"#.utf8)) },
+                notifier: notifier,
+                defaults: try isolatedDefaults(),
+                recordingsDirectory: recordingsDir
+            )
+            var saved: [Int64] = []
+            center.onSaved = { saved.append($0.transcriptID) }
+
+            await center.startRecording(eventID: nil, title: "Ad hoc")
+            await center.stopAndProcess(config: singleWindowConfig())
+
+            XCTAssertEqual(notifier.readyTitles, [title])
+            XCTAssertEqual(saved, [7])
+        }
+    }
+
     func testRecapSkippedStillCompletesWithFriendlierNotification() async throws {
         let audio = try makeDummyAudioFile()
         defer {

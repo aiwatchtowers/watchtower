@@ -42,6 +42,8 @@ package struct TranscriptSaveResult: Decodable, Equatable {
     package let segmentsError: String?
     package let chapters: ChaptersOutcome
     package let chaptersError: String?
+    /// The same as `recapWaiting` for the chapters.
+    package let chaptersWaiting: Bool
 
     enum CodingKeys: String, CodingKey {
         case transcriptID = "transcript_id"
@@ -54,6 +56,7 @@ package struct TranscriptSaveResult: Decodable, Equatable {
         case segmentsError = "segments_error"
         case chaptersOK = "chapters_ok"
         case chaptersError = "chapters_error"
+        case chaptersWaiting = "chapters_waiting"
     }
 
     /// `recap_skipped_reason` of a private save.
@@ -65,6 +68,27 @@ package struct TranscriptSaveResult: Decodable, Equatable {
     /// (internal/meeting/save_generations.go; keep the two in step).
     package var recapNotGeneratedPrivate: Bool {
         recapSkippedPrivate || (!recapOK && recapError == "recording \(transcriptID) is private")
+    }
+
+    /// `recapError` of a waiting recap when it says more than why it waits
+    /// (the database refused the recap, the local model ran out of time).
+    package var recapErrorBesideWait: String? {
+        recapWaiting && !CLIRunnerError.localWaitTexts.contains(recapError) ? recapError : nil
+    }
+
+    /// The same for the chapters. What holds up the recap is given as theirs
+    /// too, and is the recap's to show.
+    package var chaptersErrorBesideWait: String? {
+        guard chaptersWaiting, !recapWaiting, let chaptersError,
+              !CLIRunnerError.localWaitTexts.contains(chaptersError) else { return nil }
+        return chaptersError
+    }
+
+    /// The recap does not fit the local model: a retry ends the same way until
+    /// another model is chosen. Go's text may have others around it.
+    package var recapTooLong: Bool { !recapOK && recapError.contains(LocalItemText.tooLong) }
+    package var chaptersTooLong: Bool {
+        chapters == .failed && chaptersError?.contains(LocalItemText.tooLong) == true
     }
 
     package init(from decoder: Decoder) throws {
@@ -84,6 +108,7 @@ package struct TranscriptSaveResult: Decodable, Equatable {
             chapters = .notAttempted
         }
         chaptersError = try container.decodeIfPresent(String.self, forKey: .chaptersError)
+        chaptersWaiting = try container.decodeIfPresent(Bool.self, forKey: .chaptersWaiting) ?? false
     }
 }
 

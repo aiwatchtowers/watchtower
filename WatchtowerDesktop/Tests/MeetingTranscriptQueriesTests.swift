@@ -39,6 +39,8 @@ final class MeetingTranscriptQueriesTests: XCTestCase {
             let rows = try MeetingTranscriptQueries.fetchForEvent(db, eventID: "evt-1")
             XCTAssertEqual(rows.map(\.id), [2, 1])
             XCTAssertEqual(rows.map(\.title), ["newer", "older"])
+            XCTAssertEqual(rows.map(\.transcriptText), ["", ""], "a list reads no texts")
+            XCTAssertEqual(try MeetingTranscriptQueries.fetchText(db, id: 1), "text")
         }
     }
 
