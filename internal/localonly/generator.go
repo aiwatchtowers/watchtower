@@ -51,6 +51,9 @@ func (g guard) generateLocal(ctx context.Context, ai config.AIConfig, system, us
 	if err := g.available(ctx, ai.LocalOnly); err != nil {
 		return "", nil, err
 	}
+	if err := g.notBusy(ctx); err != nil {
+		return "", nil, err
+	}
 
 	run, stop := untilCancelled(ctx)
 	defer stop()
@@ -243,6 +246,9 @@ func (c *localCall) try(ctx context.Context) (string, *digest.Usage, error) {
 		return "", nil, &ItemError{Kind: TimedOut, Cause: ctx.Err()}
 	}
 	if err := c.ready(st, err); err != nil {
+		return "", nil, err
+	}
+	if err := digest.CheckSend(ctx); err != nil {
 		return "", nil, err
 	}
 	// The options, even empty, also keep the request on this Mac: no proxy, no

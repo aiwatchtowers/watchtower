@@ -145,10 +145,10 @@ func (p *Pipeline) GenerateTranscriptChapters(ctx context.Context, eventID strin
 	}
 	var raw ChaptersResult
 	if err := json.Unmarshal([]byte(cleanJSON(aiResponse)), &raw); err != nil {
-		return nil, nil, fmt.Errorf("parsing AI response: %w (%s)", err, logredact.Body([]byte(aiResponse)))
+		return nil, nil, unusableReply{fmt.Errorf("parsing AI response: %w (%s)", err, logredact.Body([]byte(aiResponse)))}
 	}
 	if err := normalizeChapters(&raw, durationSec); err != nil {
-		return nil, nil, err
+		return nil, nil, unusableReply{err}
 	}
 	return &raw, usage, nil
 }

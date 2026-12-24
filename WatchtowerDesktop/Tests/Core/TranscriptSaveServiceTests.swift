@@ -60,7 +60,7 @@ final class TranscriptSaveServiceTests: XCTestCase {
 
         // #604 S7: the transcript rides stdin (`--stdin`), never a temp file.
         XCTAssertEqual(fake.invocations.first, [
-            "meeting-prep", "transcript", "save", "--stdin",
+            "meeting-prep", "transcript", "save", "--stdin", "--auto",
             "--audio", "/tmp/a.wav", "--duration", "1800", "--event-id", "evt-1",
             "--title", "Weekly", "--lang-stats", "{\"ru\":0.8}"
         ])
@@ -84,7 +84,7 @@ final class TranscriptSaveServiceTests: XCTestCase {
         )
 
         XCTAssertEqual(fake.invocations.first, [
-            "meeting-prep", "transcript", "save", "--stdin",
+            "meeting-prep", "transcript", "save", "--stdin", "--auto",
             "--audio", "/tmp/a.wav", "--duration", "60", "--lang-stats", "{}"
         ])
     }
@@ -196,6 +196,26 @@ final class TranscriptSaveServiceTests: XCTestCase {
 
         XCTAssertFalse(result.recapOK)
         XCTAssertTrue(result.recapSkipped)
+        XCTAssertFalse(result.recapWaiting, "an envelope without recap_waiting must decode as not waiting")
+    }
+
+    func test_saveDecodesWaitingRecapEnvelope() async throws {
+        let payload = """
+        {"transcript_id":7,"event_id":"","title":"Ad hoc","recap_ok":false,\
+        "recap_error":"Local server isn't running","recap_waiting":true,\
+        "chapters_ok":false,"chapters_error":"Local server isn't running"}
+        """
+        let fake = FakeCLIRunner(stdout: Data(payload.utf8))
+
+        let result = try await TranscriptSaveService(runner: fake).save(
+            transcriptText: "t", audioPath: "/tmp/a.wav", durationSec: 10,
+            eventID: nil, title: "Ad hoc", langStatsJSON: "{}", isPrivate: false
+        )
+
+        XCTAssertTrue(result.recapWaiting)
+        XCTAssertFalse(result.recapOK)
+        XCTAssertEqual(result.recapError, "Local server isn't running")
+        XCTAssertFalse(result.recapSkipped)
     }
 
     func test_saveDecodesDroppedSegmentsEnvelope() async throws {

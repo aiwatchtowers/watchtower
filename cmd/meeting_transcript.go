@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 	"watchtower/internal/logredact"
 	"watchtower/internal/meeting"
 	"watchtower/internal/prompts"
@@ -36,6 +37,7 @@ var (
 	transcriptSaveFlagDuration  int
 	transcriptSaveFlagStdin     bool
 	transcriptSaveFlagPrivate   bool
+	transcriptSaveFlagAuto      bool
 	transcriptListFlagEventID   string
 	transcriptFollowupChapter   int
 	transcriptExportFlagFormat  string
@@ -168,6 +170,7 @@ func init() {
 	transcriptSaveCmd.Flags().StringVar(&transcriptSaveFlagTitle, "title", "", "transcript title (defaults to the event title or a timestamp)")
 	transcriptSaveCmd.Flags().StringVar(&transcriptSaveFlagLangStats, "lang-stats", "", "per-language duration stats JSON")
 	transcriptSaveCmd.Flags().BoolVar(&transcriptSaveFlagPrivate, "private", false, "save the recording as private: no recap or chapters are generated, now or later")
+	transcriptSaveCmd.Flags().BoolVar(&transcriptSaveFlagAuto, "auto", false, "the app's own save after a recording: a recap or chapters that must wait for the local model are made later by the daemon (recap_waiting in the envelope)")
 
 	transcriptListCmd.Flags().StringVar(&transcriptListFlagEventID, "event-id", "", "filter transcripts by calendar event id")
 }
@@ -302,7 +305,7 @@ func runTranscriptSave(cmd *cobra.Command, _ []string) error {
 		return printTranscriptEnvelope(cmd, database, id, errPrivateSkip, segmentsErr, speakersErr, &errPrivateChaptersSkip, saveSkipPrivate)
 	}
 	skip, chaptersOutcome, recapErr := runSaveGenerations(
-		cmd.Context(), database, cfg, id, text, tr.SegmentsJSON.Valid, cmd.ErrOrStderr())
+		transcriptContext(cmd), database, cfg, id, text, tr.SegmentsJSON.Valid, cmd.ErrOrStderr())
 	return printTranscriptEnvelope(cmd, database, id, recapErr, segmentsErr, speakersErr, chaptersOutcome, skip)
 }
 
@@ -360,6 +363,7 @@ const (
 	saveSkipNone saveSkip = iota
 	saveSkipTooShort
 	saveSkipPrivate
+	saveRecapWaits // for the local model; the daemon makes it later
 )
 
 // The envelope errors of a private save (MEETPRIV-01); the chapters one is a
@@ -369,49 +373,67 @@ var (
 	errPrivateChaptersSkip = errors.New("private recording: chapters skipped")
 )
 
-// errRecordingPrivate is the refusal of every AI command on a private
-// recording (MEETPRIV-01).
-func errRecordingPrivate(id int64) error { return fmt.Errorf("recording %d is private", id) }
-
-// loadTranscriptForAI loads a recording an AI command is about to send to a
-// provider: a missing row and a private one are both errors, returned before
-// anything runs or is written.
-func loadTranscriptForAI(database *db.DB, id int64) (*db.MeetingTranscript, error) {
-	tr, err := database.GetMeetingTranscript(id)
-	if err != nil {
-		return nil, err
-	}
-	if tr == nil {
-		return nil, fmt.Errorf("transcript %d not found", id)
-	}
-	if tr.Private {
-		return nil, errRecordingPrivate(id)
-	}
-	return tr, nil
+// transcriptPipeline makes recaps and chapters with the command's generator
+// and warns on its stderr.
+func transcriptPipeline(database *db.DB, cfg *config.Config, errOut io.Writer) *meeting.Pipeline {
+	pipe := meeting.New(database, cfg, transcriptGeneratorFactory(cfg), nil)
+	pipe.SetPromptStore(prompts.New(database, nil))
+	pipe.SetWarnings(errOut)
+	return pipe
 }
 
 // runSaveGenerations runs save's post-insert AI steps: the recap (unless the
 // transcript is under minRecapTranscriptChars — the too-short skip) and,
 // when segments were persisted and the recap wasn't skipped, the chapters
 // pass. Returned values feed printTranscriptEnvelope verbatim.
+//
+// With --auto the local model is not queued for, and what has to wait for it
+// is left to the daemon.
 func runSaveGenerations(ctx context.Context, database *db.DB, cfg *config.Config, id int64, text string, hasSegments bool, errOut io.Writer) (skip saveSkip, chaptersOutcome *error, recapErr error) {
-	recapSkipped := utf8.RuneCountInString(text) < minRecapTranscriptChars
-	if recapSkipped {
-		skip = saveSkipTooShort
-		recapErr = fmt.Errorf("transcript too short (<%d chars): recap skipped", minRecapTranscriptChars)
-	} else {
-		recapErr = generateAndStoreTranscriptRecap(ctx, database, cfg, id, errOut)
+	if utf8.RuneCountInString(text) < minRecapTranscriptChars {
+		// The same near-empty transcript has no chapters worth extracting either.
+		return saveSkipTooShort, nil, fmt.Errorf("transcript too short (<%d chars): recap skipped", minRecapTranscriptChars)
+	}
+	auto := transcriptSaveFlagAuto
+	if auto {
+		ctx = localonly.WithoutQueue(ctx)
+	}
+	pipe := transcriptPipeline(database, cfg, errOut)
+	if auto {
+		pipe.KeepUntilDone(ctx, prompts.MeetingRecap, id)
+		if hasSegments {
+			pipe.KeepUntilDone(ctx, prompts.MeetingChapters, id)
+		}
+	}
+	recapErr = pipe.GenerateAndStoreRecap(ctx, id, false)
+	if auto && pipe.KeepForLater(ctx, prompts.MeetingRecap, id, recapErr) {
+		skip = saveRecapWaits
 	}
 	// Chapters are generated automatically only when segments exist (they
-	// carry the timecodes the chapterizer needs) and the recap wasn't
-	// skipped for being too short (the same near-empty transcript has no
-	// chapters worth extracting either). A failure leaves chapters_json
-	// NULL; retry via `transcript chapters <id>`.
-	if !recapSkipped && hasSegments {
-		_, chaptersErr := generateAndStoreTranscriptChapters(ctx, database, cfg, id, errOut)
+	// carry the timecodes the chapterizer needs). A failure leaves
+	// chapters_json NULL; retry via `transcript chapters <id>`.
+	if hasSegments {
+		chaptersErr := recapErr
+		if skip == saveRecapWaits { // what the recap waits for holds up the chapters too
+			pipe.MarkWaiting(prompts.MeetingChapters, id)
+		} else {
+			chaptersErr = pipe.GenerateAndStoreChapters(ctx, id, false)
+			if auto {
+				pipe.KeepForLater(ctx, prompts.MeetingChapters, id, chaptersErr)
+			}
+		}
 		chaptersOutcome = &chaptersErr
 	}
 	return skip, chaptersOutcome, recapErr
+}
+
+// transcriptContext is the command's context; RunE invoked outside cobra's
+// Execute (tests) has none.
+func transcriptContext(cmd *cobra.Command) context.Context {
+	if ctx := cmd.Context(); ctx != nil {
+		return ctx
+	}
+	return context.Background()
 }
 
 // loadTranscriptSegments reads and validates the optional --segments-file for
@@ -523,121 +545,17 @@ func runTranscriptRecap(cmd *cobra.Command, args []string) error {
 	}
 	defer database.Close()
 
-	if _, err := loadTranscriptForAI(database, id); err != nil {
+	if _, err := meeting.TranscriptForAI(database, id); err != nil {
 		return err
 	}
 
 	// The recap retry is never gated by minRecapTranscriptChars — an explicit
 	// user request always generates, regardless of transcript length.
-	recapErr := generateAndStoreTranscriptRecap(cmd.Context(), database, cfg, id, cmd.ErrOrStderr())
+	recapErr := transcriptPipeline(database, cfg, cmd.ErrOrStderr()).GenerateAndStoreRecap(transcriptContext(cmd), id, false)
 	// The recap retry never touches segments or speakers — nothing attempted,
 	// nothing dropped, so segments_ok/speakers_ok are honestly true. Chapters
 	// are likewise not attempted here (nil ⇒ no chapters keys in the envelope).
 	return printTranscriptEnvelope(cmd, database, id, recapErr, nil, nil, nil, saveSkipNone)
-}
-
-// generateAndStoreTranscriptRecap runs the AI recap for a saved transcript and
-// stores it (see storeTranscriptRecap for where it lands). Shared by save
-// and the `recap <id>` retry command. Bookkeeping failures (pipeline_runs)
-// are logged to errOut and never affect the result.
-func generateAndStoreTranscriptRecap(ctx context.Context, database *db.DB, cfg *config.Config, id int64, errOut io.Writer) error {
-	if ctx == nil { // RunE invoked outside cobra's Execute (tests)
-		ctx = context.Background()
-	}
-	tr, err := loadTranscriptForAI(database, id)
-	if err != nil {
-		return err
-	}
-
-	runID, err := database.CreatePipelineRun("meeting_transcript", "cli", "auto")
-	if err != nil {
-		fmt.Fprintf(errOut, "warning: recording meeting_transcript pipeline run: %v\n", err)
-	}
-	completeRun := func(items, in, out, api int, errMsg string) {
-		if err := database.CompletePipelineRun(runID, items, in, out, 0, api, nil, nil, errMsg); err != nil {
-			fmt.Fprintf(errOut, "warning: completing meeting_transcript pipeline run %d: %v\n", runID, err)
-		}
-	}
-	pipe := meeting.New(database, cfg, transcriptGeneratorFactory(cfg), nil)
-	pipe.SetPromptStore(prompts.New(database, nil))
-
-	eventID := ""
-	if tr.EventID.Valid {
-		eventID = tr.EventID.String
-	}
-	res, usage, err := pipe.GenerateTranscriptRecap(ctx, eventID, tr.TranscriptText)
-	if err != nil {
-		completeRun(0, 0, 0, 0, logredact.Full(err))
-		return err
-	}
-
-	recapJSON, err := json.Marshal(res)
-	if err != nil {
-		completeRun(0, 0, 0, 0, logredact.Full(err))
-		return fmt.Errorf("marshalling recap: %w", err)
-	}
-	err = storeTranscriptRecap(database, tr, eventID, string(recapJSON), errOut)
-
-	in, out, api := 0, 0, 0
-	if usage != nil {
-		in, out, api = usage.InputTokens(), usage.OutputTokens(), usage.TotalAPITokens()
-	}
-	storeErrMsg := ""
-	if err != nil {
-		storeErrMsg = logredact.Full(err)
-	}
-	completeRun(1, in, out, api, storeErrMsg)
-	return err
-}
-
-// storeTranscriptRecap writes a generated recap where the recording's Recap
-// tab reads it (Swift RecordingDetailView resolves meeting_recaps by
-// transcript_id, then by event_id, then falls back to summary_json):
-//   - the recording's OWN meeting_recaps row (transcript_id = tr.ID, written by
-//     an earlier save or copied from summary_json by Swift linkToEvent) is
-//     refreshed in place. It is this recording's recap, never one the user
-//     pasted (a paste rewrites transcript_id to NULL), so an explicit
-//     `transcript recap <id>` — the recap-refresh hint's Regenerate — must
-//     replace what is shown rather than hide the result in summary_json;
-//   - otherwise the collision guard, mirroring Swift linkToEvent: a recap-less
-//     event gets a new meeting_recaps row, while an event that already has one
-//     (pasted, or another recording's) keeps it and the recap lands in
-//     summary_json. On save the row is brand new, so only this branch applies.
-//
-// When the recap lands in meeting_recaps and the recording also holds its own
-// summary_json copy, that copy (and its summary_updated_at stamp, which the
-// Swift hint reads for such a row) is refreshed in the same transaction
-// (db.WriteTranscriptRecap), so the two never diverge.
-// A failed lookup falls back to summary_json with a warning — never an
-// overwrite.
-func storeTranscriptRecap(database *db.DB, tr *db.MeetingTranscript, eventID, recapJSON string, errOut io.Writer) error {
-	own, err := database.GetMeetingRecapByTranscript(tr.ID)
-	if err != nil {
-		fmt.Fprintf(errOut, "warning: checking transcript %d's own recap (falling back to summary_json): %v\n", tr.ID, err)
-		return database.SetMeetingTranscriptSummary(tr.ID, recapJSON)
-	}
-	row := db.TranscriptRecapRow{
-		EventID: eventID, TranscriptID: tr.ID, SourceText: tr.TranscriptText,
-		RecapJSON: recapJSON, SyncSummary: tr.SummaryJSON.Valid,
-	}
-	if own != nil {
-		row.OwnRecapID = own.ID
-	} else if eventID == "" || !eventHasNoRecap(database, eventID, errOut) {
-		return database.SetMeetingTranscriptSummary(tr.ID, recapJSON)
-	}
-	return database.WriteTranscriptRecap(row)
-}
-
-// eventHasNoRecap reports whether the event has no meeting_recaps row yet. A
-// lookup error counts as "has one" (logged), so the guard errs toward
-// summary_json and never overwrites.
-func eventHasNoRecap(database *db.DB, eventID string, errOut io.Writer) bool {
-	existing, err := database.GetMeetingRecap(eventID)
-	if err != nil {
-		fmt.Fprintf(errOut, "warning: checking existing recap for %s (falling back to summary_json): %v\n", eventID, err)
-		return false
-	}
-	return existing == nil
 }
 
 // printTranscriptEnvelope emits the frozen stdout contract consumed by the
@@ -659,7 +577,9 @@ func eventHasNoRecap(database *db.DB, eventID string, errOut io.Writer) bool {
 // the `transcript recap <id>` retry (never gated) always passes
 // saveSkipNone, so the key never appears in that envelope. A private save
 // (MEETPRIV-01) reports recap_skipped and chapters_skipped true with
-// recap_skipped_reason and chapters_skipped_reason "private".
+// recap_skipped_reason and chapters_skipped_reason "private". An --auto save
+// whose recap the daemon makes later adds recap_waiting=true; recap_ok is
+// false and recap_error holds the reason of the wait.
 func printTranscriptEnvelope(cmd *cobra.Command, database *db.DB, id int64, recapErr, segmentsErr, speakersErr error, chaptersErr *error, skip saveSkip) error {
 	recapErrMsg := ""
 	if recapErr != nil {
@@ -691,6 +611,8 @@ func printTranscriptEnvelope(cmd *cobra.Command, database *db.DB, id int64, reca
 		envelope["recap_skipped_reason"] = "private"
 		envelope["chapters_skipped"] = true
 		envelope["chapters_skipped_reason"] = "private"
+	case saveRecapWaits:
+		envelope["recap_waiting"] = true
 	}
 	if chaptersErr != nil {
 		chaptersErrMsg := ""
@@ -829,7 +751,7 @@ func runTranscriptNotes(cmd *cobra.Command, args []string) error {
 	}
 	defer database.Close()
 
-	tr, err := loadTranscriptForAI(database, id)
+	tr, err := meeting.TranscriptForAI(database, id)
 	if err != nil {
 		return err
 	}
@@ -879,69 +801,6 @@ func runTranscriptNotes(cmd *cobra.Command, args []string) error {
 	})
 }
 
-func generateAndStoreTranscriptChapters(ctx context.Context, database *db.DB, cfg *config.Config, id int64, errOut io.Writer) (string, error) {
-	if ctx == nil { // RunE invoked outside cobra's Execute (tests)
-		ctx = context.Background()
-	}
-	tr, err := loadTranscriptForAI(database, id)
-	if err != nil {
-		return "", err
-	}
-	if !tr.SegmentsJSON.Valid {
-		return "", fmt.Errorf("transcript %d has no segments — chapters need per-utterance timecodes", id)
-	}
-	utterances, err := meeting.ParseTranscriptSegments([]byte(tr.SegmentsJSON.String))
-	if err != nil {
-		return "", err
-	}
-
-	runID, err := database.CreatePipelineRun("meeting_chapters", "cli", "auto")
-	if err != nil {
-		fmt.Fprintf(errOut, "warning: recording meeting_chapters pipeline run: %v\n", err)
-	}
-	completeRun := func(items, in, out, api int, errMsg string) {
-		if err := database.CompletePipelineRun(runID, items, in, out, 0, api, nil, nil, errMsg); err != nil {
-			fmt.Fprintf(errOut, "warning: completing meeting_chapters pipeline run %d: %v\n", runID, err)
-		}
-	}
-	pipe := meeting.New(database, cfg, transcriptGeneratorFactory(cfg), nil)
-	pipe.SetPromptStore(prompts.New(database, nil))
-
-	eventID := ""
-	if tr.EventID.Valid {
-		eventID = tr.EventID.String
-	}
-	res, usage, err := pipe.GenerateTranscriptChapters(ctx, eventID, utterances, tr.DurationSec)
-	if err != nil {
-		completeRun(0, 0, 0, 0, logredact.Full(err))
-		return "", err
-	}
-	// Regeneration must not silently wipe Action-item→Target links: stamps
-	// from the previous chapters are re-keyed onto matching items in the new
-	// ones (the Target rows themselves always survive).
-	if tr.ChaptersJSON.Valid {
-		if old, parseErr := meeting.ParseChapters([]byte(tr.ChaptersJSON.String)); parseErr == nil {
-			meeting.CarryConvertedTargets(old, res)
-		}
-	}
-	chaptersJSON, err := json.Marshal(res)
-	if err != nil {
-		completeRun(0, 0, 0, 0, logredact.Full(err))
-		return "", fmt.Errorf("marshalling chapters: %w", err)
-	}
-	if err := database.SetMeetingTranscriptChapters(id, string(chaptersJSON)); err != nil {
-		completeRun(0, 0, 0, 0, logredact.Full(err))
-		return "", err
-	}
-
-	in, out, api := 0, 0, 0
-	if usage != nil {
-		in, out, api = usage.InputTokens(), usage.OutputTokens(), usage.TotalAPITokens()
-	}
-	completeRun(1, in, out, api, "")
-	return string(chaptersJSON), nil
-}
-
 func runTranscriptChapters(cmd *cobra.Command, args []string) error {
 	id, err := strconv.ParseInt(args[0], 10, 64)
 	if err != nil {
@@ -954,16 +813,22 @@ func runTranscriptChapters(cmd *cobra.Command, args []string) error {
 	}
 	defer database.Close()
 
-	chaptersJSON, err := generateAndStoreTranscriptChapters(cmd.Context(), database, cfg, id, cmd.ErrOrStderr())
+	if err := transcriptPipeline(database, cfg, cmd.ErrOrStderr()).GenerateAndStoreChapters(transcriptContext(cmd), id, false); err != nil {
+		return err
+	}
+	tr, err := database.GetMeetingTranscript(id)
 	if err != nil {
 		return err
+	}
+	if tr == nil {
+		return fmt.Errorf("transcript %d not found", id)
 	}
 
 	enc := json.NewEncoder(cmd.OutOrStdout())
 	enc.SetIndent("", "  ")
 	return enc.Encode(map[string]any{
 		"transcript_id": id,
-		"chapters_json": chaptersJSON,
+		"chapters_json": tr.ChaptersJSON.String,
 	})
 }
 
@@ -984,7 +849,7 @@ func runTranscriptFollowup(cmd *cobra.Command, args []string) error {
 	}
 	defer database.Close()
 
-	tr, err := loadTranscriptForAI(database, id)
+	tr, err := meeting.TranscriptForAI(database, id)
 	if err != nil {
 		return err
 	}

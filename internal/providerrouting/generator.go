@@ -2,6 +2,7 @@ package providerrouting
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -117,6 +118,7 @@ func (g *generator) Generate(ctx context.Context, system, user, session string) 
 	if g.excluded(ctx) {
 		return g.legacy.Generate(ctx, system, user, session)
 	}
+	parent := ctx
 	if g.timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, g.timeout)
@@ -128,11 +130,18 @@ func (g *generator) Generate(ctx context.Context, system, user, session string) 
 	leaves := g.leaves()
 	req := g.request(ctx, providers.BatchText, leaves)
 	req.InputBytes = len(system) + len(user)
+	markCap := func(err error) error { return err }
 	result, err := g.router.Run(ctx, req, func(ctx context.Context, a Attempt) (Result, error) {
+		// Of the attempt that runs now: the reserve may still wait for a worker.
+		ctx, markCap = digest.WithCapMark(ctx)
 		// Isolated attempts never exchange provider-native session identifiers.
 		text, usage, id, err := leaves[a.Provider].Generate(ctx, system, user, "")
 		return Result{Text: text, Usage: usage, SessionID: id}, err
 	})
+	// Only the mark is added: callers see the bare deadline error as before.
+	if errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded) && parent.Err() == nil {
+		err = markCap(err)
+	}
 	return result.Text, result.Usage, result.SessionID, err
 }
 
