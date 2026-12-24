@@ -10,6 +10,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/localonly"
+	"watchtower/internal/tools"
 )
 
 // localOnlyFile is what config.yaml says about On This Mac Only, also when it
@@ -64,11 +65,7 @@ func readLocalOnlyFile(path string) (localOnlyFile, error) {
 
 // everythingHeld is what a guard keeps here while it cannot read the settings.
 func everythingHeld() config.LocalOnlyConfig {
-	held := config.LocalOnlyConfig{Enabled: true}
-	for _, s := range localOnlySources {
-		held.Sources = append(held.Sources, s.id)
-	}
-	return held
+	return config.LocalOnlyConfig{Enabled: true, Sources: tools.AllLocalSources()}
 }
 
 // heldBefore is what may be kept here before a change that says enabled (nil:

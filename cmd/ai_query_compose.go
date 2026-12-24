@@ -468,6 +468,7 @@ func beginCompose(ctx context.Context, cfg *config.Config, dbPath, text string) 
 		unlock()
 		return nil, err
 	}
+	decideQueryLocalTurns(ctx, cfg)
 	turn, err := composeLocked(ctx, database, kind, text)
 	if err != nil {
 		unlock()

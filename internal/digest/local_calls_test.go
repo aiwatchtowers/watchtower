@@ -143,6 +143,10 @@ func TestRawSourcesFor(t *testing.T) {
 		{"image with nothing raw", WithRawSources(WithSource(bg, "media.describe")), nil},
 		{"sources set before the tag", WithSource(WithRawSources(bg, RawEmail), "media.describe"), []RawSource{RawEmail}},
 		{"another call cannot be cleared", WithRawSources(WithSource(bg, "people.reduce")), []RawSource{RawSlack}},
+		{"carried text adds", WithSource(WithCarriedSources(bg, RawSlack, RawEmail), "people.reduce"), []RawSource{RawSlack, RawEmail}},
+		{"carried text in an empty row", WithSource(WithCarriedSources(bg, RawEmail), "people.batch"), []RawSource{RawEmail}},
+		{"carrying nothing clears nothing", WithSource(WithCarriedSources(bg), "people.reduce"), []RawSource{RawSlack}},
+		{"carried text beside an image's source", WithCarriedSources(WithRawSources(WithSource(bg, "media.describe"), RawEmail), RawSlack), []RawSource{RawEmail, RawSlack}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

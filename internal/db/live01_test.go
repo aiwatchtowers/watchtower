@@ -172,6 +172,10 @@ var displayOnlyReadersAt = map[string]string{
 	// A deleted workbench's session decision Discuss chats.
 	"db/session_decision_discuss.go:deleteWorkbenchSessionDecisionDiscussChats": "delete only",
 	// The Watchman chats' tree (#3014 D1b-D3b).
+	"db/local_turns.go:localTurnIDs":              "the ids of the turns the local model answered, which the readers above leave out while a source is kept on this Mac; ids, roles and providers, no text",
+	"db/local_turns.go:LocalChatReplies":          "which of a chat's messages the local model wrote, for its artifact tools and the owner's artifact edit; ids, roles and providers, no text",
+	"kb/source_chat_artifact.go:notLocalArtifact": "a condition that leaves out kept artifacts the local model wrote; over keptJoin, which skips Live Slack chats, and reads no text",
+
 	"db/chat_tree.go:LinkChatRowTx":      "links a just-inserted Watchman chat row under its parent (or the leaf) and moves the leaf; reads ids and context_type, no text",
 	"db/chat_tree.go:OnChatPathSQL":      "a constant path clause the Watchman replays add to their own reads; reads nothing itself",
 	"db/chat_tree.go:ChatPathFrom":       "the root-to-row walk ActiveChatPath reads: the chat engine's own history for its next turn",
@@ -337,16 +341,17 @@ var displayOnlyReadersAt = map[string]string{
 	"chatstore/resend.go:Resend":                    "the owner's own turn text, resent to that turn's own session (no lasting store)",
 	// The engine's Mac operations (unified chat #1822 T2): project and
 	// artifact panel writes.
-	"chatengine/artifacts.go:artifactWriteTx":        "keep reads the conversation's LIVE-01 mark to refuse a marked chat; no text",
-	"chatengine/projects.go:deleteProject":           "the deleted project's conversation ids, no text",
-	"chatengine/projects.go:dropSessionsTx":          "clears the session id of a project's chats",
-	"chatstore/attachments.go:SaveProjectAttachment": "inserts a project file row and clears the project chats' session ids, no text read",
-	"watchmangoal/conversation.go:ConversationFor":   "finds or inserts a goal's conversation row and returns its id, no chat text read",
-	"watchmanact/goal_reached.go:insertChatNote":     "inserts a decision line or a goal's report into the goal's chat under its leaf, no chat text read",
-	"watchmangoal/compose.go:ContextID":              "reads a Watchman chat's context_type and context_id (its target); no text",
-	"watchmangoal/detail.go:DecisionsTx":             "reads the ids and client_key of a goal's Watchman decision lines to join their items; no chat text",
-	"watchmangoal/compose.go:loadChat":               "reads a Watchman chat's context_type and context_id (its target); no text",
-	"watchmangoal/compose.go:chatHistory":            "a Watchman turn's own conversation rows (its active path) replayed into its next turn (the embedded replay), like tuneHistory",
+	"chatengine/artifacts.go:artifactWriteTx":           "keep reads the conversation's LIVE-01 mark to refuse a marked chat; no text",
+	"chatengine/projects.go:deleteProject":              "the deleted project's conversation ids, no text",
+	"chatengine/projects.go:dropSessionsTx":             "clears the session id of a project's chats",
+	"chatstore/attachments.go:SaveProjectAttachment":    "inserts a project file row and clears the project chats' session ids, no text read",
+	"watchmangoal/conversation.go:ConversationFor":      "finds or inserts a goal's conversation row and returns its id, no chat text read",
+	"watchmanact/goal_reached.go:insertChatNote":        "inserts a decision line or a goal's report into the goal's chat under its leaf, no chat text read",
+	"watchmangoal/compose.go:ContextID":                 "reads a Watchman chat's context_type and context_id (its target); no text",
+	"watchmangoal/detail.go:DecisionsTx":                "reads the ids and client_key of a goal's Watchman decision lines to join their items; no chat text",
+	"watchmangoal/compose.go:loadChat":                  "reads a Watchman chat's context_type and context_id (its target); no text",
+	"watchmangoal/compose.go:chatHistory":               "a Watchman turn's own conversation rows (its active path) replayed into its next turn (the embedded replay), like tuneHistory",
+	"watchmangoal/compose_proposals.go:latestProposals": "asks which model answered the turn a proposal came from; no chat text",
 }
 
 // TestLIVE01_ReaderList fails when a non-test function in internal/ mentions

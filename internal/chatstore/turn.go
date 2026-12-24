@@ -210,7 +210,7 @@ func (t *Turn) Apply(ev chat.Event) error {
 		}
 		f := &Failure{Code: ev.Code, Message: ev.Message, Reason: ev.Reason}
 		status := StatusError
-		if f.PersistenceCode() == codeQuotaExhausted && t.Text() != "" {
+		if f.PersistenceCode() == codeQuotaExhausted && chat.HasAnswer(t.Text()) {
 			status = StatusPartial
 		}
 		return t.finalize(status, f)

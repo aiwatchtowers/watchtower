@@ -102,6 +102,8 @@ type FakeRegistry struct {
 	// scripted receipt with ActionID 0 gets the proposal's number.
 	ProposeReceipts map[string]tools.Receipt
 	ProposeErrors   map[string]error
+	// Hidden is what HiddenFor answers for a cloud model.
+	Hidden []string
 
 	mu sync.Mutex
 }
@@ -174,6 +176,14 @@ func (r *FakeRegistry) Propose(_ context.Context, name string, args json.RawMess
 func (r *FakeRegistry) ReadExternal(_ tools.Binding, _ string, fn func() (int, error)) error {
 	_, err := fn()
 	return err
+}
+
+// HiddenFor returns Hidden, as the registry does for a model elsewhere.
+func (r *FakeRegistry) HiddenFor(b tools.Binding) []string {
+	if b.LocalModel {
+		return nil
+	}
+	return r.Hidden
 }
 
 // ReadCalls returns a copy of the reads received so far.

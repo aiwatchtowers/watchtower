@@ -924,12 +924,17 @@ func (db *DB) ListOwnerChatTurns(floor int64, contextTypes []string) ([]OwnerCha
 		return nil, nil
 	}
 	placeholders, args := inClause(contextTypes)
-	args = append(args, floor)
-	rows, err := db.Query(activeBranchCTE+`SELECT m.id, m.conversation_id, c.context_type, COALESCE(c.context_id, ''),
+	tx, local, err := db.beginCloudChatRead()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }() // read only
+	args = append(args, floor, local)
+	rows, err := tx.Query(activeBranchCTE+`SELECT m.id, m.conversation_id, c.context_type, COALESCE(c.context_id, ''),
 			CAST(m.created_at AS INTEGER), m.text
 		FROM chat_messages m
 		JOIN chat_conversations c ON c.id = m.conversation_id
-		WHERE m.role = 'user' AND c.context_type IN (`+placeholders+`) AND m.id > ? AND `+ChatNotLiveSlack+` AND `+onActiveBranch+`
+		WHERE m.role = 'user' AND c.context_type IN (`+placeholders+`) AND m.id > ? AND `+ChatNotLiveSlack+` AND `+onActiveBranch+` AND `+notLocalTurn+`
 		ORDER BY m.id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("listing owner chat turns: %w", err)

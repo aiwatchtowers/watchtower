@@ -7,7 +7,6 @@ package localonly
 import (
 	"context"
 	"log"
-	"slices"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -135,8 +134,9 @@ func (g routedGuard) RoutingPreflight(ctx context.Context) error {
 
 // staysHere reports whether the call on ctx may hold raw text of a source that
 // is ticked now, with the settings it read. Err is a Waiting: the settings
-// cannot be read, so nothing says that the call may leave. A call that holds
-// nothing raw does not depend on them and reads nothing.
+// cannot be read, so nothing says that the call may leave; or a CloudOnly: it
+// carries such text and has no local form. A call that holds nothing raw does
+// not depend on the settings and reads nothing.
 func (g guard) staysHere(ctx context.Context) (ai config.AIConfig, stays bool, err error) {
 	raw := digest.RawSourcesFor(ctx)
 	if len(raw) == 0 {
@@ -146,7 +146,22 @@ func (g guard) staysHere(ctx context.Context) (ai config.AIConfig, stays bool, e
 	if err != nil {
 		return ai, false, g.waiting(ctx, SettingsUnread, err)
 	}
-	return ai, slices.ContainsFunc(raw, func(s digest.RawSource) bool { return ai.LocalOnly.Covers(string(s)) }), nil
+	var kept []string
+	for _, s := range raw {
+		if ai.LocalOnly.Covers(string(s)) {
+			kept = append(kept, string(s))
+		}
+	}
+	if len(kept) == 0 {
+		return ai, false, nil
+	}
+	// Only carried text makes a call with an empty row stay: the table has no
+	// reply shape for it, so no local model can run it.
+	tag, _ := digest.SourceFromContext(ctx)
+	if row, ok := digest.LocalCallFor(tag); ok && len(row.Raw) == 0 {
+		return ai, false, &CloudOnly{Sources: kept}
+	}
+	return ai, true, nil
 }
 
 // StaysLocal lets pipelines plan their calls (digest.StaysLocal). Generate
@@ -156,6 +171,30 @@ func (g guard) StaysLocal(ctx context.Context) bool {
 	return err == nil && stays
 }
 
+type shortenedKey struct{}
+
+// WithShortened says that the prompt of the call on ctx leaves out text because
+// the local model could not take all of it. Such a call never goes to the
+// cloud, which could: when it may leave this Mac by now, it is deferred, and
+// its caller starts again with the whole text.
+func WithShortened(ctx context.Context) context.Context {
+	return context.WithValue(ctx, shortenedKey{}, true)
+}
+
+// shortenedError defers a shortened call that would go to the cloud. It is no
+// Waiting: the work does not wait for the local model any more.
+type shortenedError struct{}
+
+func (shortenedError) Error() string {
+	return "a text shortened for the local model does not go to the cloud"
+}
+
+// Unwrap implements errors.Unwrap.
+func (shortenedError) Unwrap() error { return digest.ErrAICall }
+
+// ProviderDeferred makes digest.ProviderDeferred true.
+func (shortenedError) ProviderDeferred() bool { return true }
+
 // Generate implements digest.Generator.
 func (g guard) Generate(ctx context.Context, system, user, session string) (string, *digest.Usage, string, error) {
 	ai, stays, err := g.staysHere(ctx)
@@ -163,6 +202,9 @@ func (g guard) Generate(ctx context.Context, system, user, session string) (stri
 		return "", nil, "", err
 	}
 	if !stays {
+		if shortened, _ := ctx.Value(shortenedKey{}).(bool); shortened {
+			return "", nil, "", shortenedError{}
+		}
 		// One that queues for a worker asks again (cmd's policyCheckedGenerator).
 		if err := digest.CheckSend(ctx); err != nil {
 			return "", nil, "", err

@@ -249,6 +249,27 @@ func TestGuard_SettingIsReadForEveryCall(t *testing.T) {
 	assert.Equal(t, "cloud", text)
 }
 
+// A text shortened for the local model is not the cloud's to read: the call
+// waits, and its caller starts again with the whole text.
+func TestGuard_ShortenedTextNeverGoesToTheCloud(t *testing.T) {
+	r := newRig(t, config.LocalOnlyEmail)
+	g := r.wrap()
+	ctx := WithShortened(background("memory.extract_email_episodes"))
+	text, err := call(ctx, g)
+	require.NoError(t, err)
+	assert.Equal(t, localReply, text)
+
+	r.setting.LocalOnly.Sources = nil
+	_, err = call(ctx, g)
+	assert.True(t, digest.ProviderDeferred(err), "%v", err)
+	assert.ErrorIs(t, err, digest.ErrAICall)
+	assert.Empty(t, r.cloud.tags())
+
+	text, err = call(background("memory.extract_email_episodes"), g)
+	require.NoError(t, err)
+	assert.Equal(t, "cloud", text, "a whole text goes as always")
+}
+
 func TestGuard_ChangeDuringACallDoesNotMoveIt(t *testing.T) {
 	r := newRig(t, config.LocalOnlySlack)
 	r.local.on = func(_ context.Context, n int, _ string) (string, error) {
@@ -293,4 +314,52 @@ func TestGuard_KeepsTheCloudsBoundAndIsolation(t *testing.T) {
 	require.True(t, ok)
 	s.SetIsolatedChild("MARKER")
 	assert.Equal(t, []string{"MARKER"}, inner.dropped)
+}
+
+// A recipe's prompt may carry text of a source its script read before. The call
+// then stays here also when its own row does not name the source; one that no
+// local model can run is refused, and nothing is sent.
+func TestGuard_CarriedText(t *testing.T) {
+	slack, email := digest.RawSlack, digest.RawEmail
+	for _, tc := range []struct {
+		name    string
+		ticked  []string
+		carried []digest.RawSource
+		tag     string
+		want    string // the reply; "" = refused
+	}{
+		{"the row does not name the source", []string{"email"}, []digest.RawSource{email}, "tracks.extract_batch", localReply},
+		{"the row names it", []string{"slack"}, []digest.RawSource{slack}, "tracks.extract_batch", localReply},
+		{"cloud-only call", []string{"slack"}, []digest.RawSource{slack, email}, "day_plan.generate", ""},
+		{"cloud-only call, another source ticked", []string{"meetings"}, []digest.RawSource{slack}, "day_plan.generate", "cloud"},
+		{"cloud-only call, nothing ticked", nil, []digest.RawSource{slack}, "day_plan.generate", "cloud"},
+		{"cloud-only call, nothing carried", []string{"slack"}, nil, "day_plan.generate", "cloud"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, tc.ticked...)
+			text, err := call(digest.WithCarriedSources(background(tc.tag), tc.carried...), r.wrap())
+			assert.Equal(t, tc.want, text)
+			if tc.want != "" {
+				require.NoError(t, err)
+				return
+			}
+			var refused *CloudOnly
+			require.ErrorAs(t, err, &refused)
+			assert.Equal(t, []string{"slack"}, refused.Sources)
+			assert.False(t, digest.ProviderDeferred(err), "waiting would not help")
+			assert.True(t, NotSent(err))
+			assert.Empty(t, r.cloud.tags())
+			assert.Empty(t, r.local.tags())
+		})
+	}
+}
+
+func TestGuard_CarriedTextWithAnUnreadableSetting(t *testing.T) {
+	r := newRig(t, "slack")
+	r.readErr = errors.New("cut")
+	_, err := call(digest.WithCarriedSources(background("day_plan.generate"), digest.RawSlack), r.wrap())
+	var wait *Waiting
+	require.ErrorAs(t, err, &wait)
+	assert.Equal(t, SettingsUnread, wait.Reason)
+	assert.Empty(t, r.cloud.tags())
 }

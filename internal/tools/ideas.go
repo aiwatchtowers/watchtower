@@ -9,6 +9,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 
 	"watchtower/internal/db"
+	"watchtower/internal/kb"
 )
 
 type listIdeasArgs struct {
@@ -43,6 +44,7 @@ func NewListIdeas() *Tool {
 		InputSchema: mustSchema[listIdeasArgs]("list_ideas"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			var a listIdeasArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {
@@ -75,6 +77,8 @@ func NewGetIdea() *Tool {
 		InputSchema: mustSchema[getIdeaArgs]("get_idea"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawFilter,
+		RawSources:  AllLocalSources(),
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			var a getIdeaArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {
@@ -90,6 +94,11 @@ func NewGetIdea() *Tool {
 			mentions, err := d.ListAgentVisibleIdeaMentions(a.ID)
 			if err != nil {
 				return nil, fmt.Errorf("listing idea mentions: %w", err)
+			}
+			for i := range mentions {
+				if source, raw := kb.RawOrigin(mentions[i].Source); raw {
+					call.HideRaw(&mentions[i].Quote, source)
+				}
 			}
 			return ideaWithMentions{Idea: *idea, Mentions: mentions}, nil
 		},

@@ -42,15 +42,20 @@ func (db *DB) ListRecentChatTurns(contextType, contextID string, limit int) ([]C
 		return nil, nil
 	}
 
+	tx, local, err := db.beginCloudChatRead()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }() // read only
 	// Newest first so LIMIT keeps the RECENT tail, then reversed below. Only
 	// the active branch counts (spec §2.2): an edited or regenerated message's
 	// abandoned sibling never reaches the next-step prompt.
-	rows, err := db.Query(activeBranchCTE+`SELECT m.id, m.role, m.text, CAST(m.created_at AS INTEGER)
+	rows, err := tx.Query(activeBranchCTE+`SELECT m.id, m.role, m.text, CAST(m.created_at AS INTEGER)
 		FROM chat_messages m
 		JOIN chat_conversations c ON c.id = m.conversation_id
-		WHERE c.context_type = ? AND c.context_id = ? AND `+ChatNotLiveSlack+` AND `+onActiveBranch+`
+		WHERE c.context_type = ? AND c.context_id = ? AND `+ChatNotLiveSlack+` AND `+onActiveBranch+` AND `+notLocalTurn+`
 		ORDER BY m.created_at DESC, m.id DESC
-		LIMIT ?`, contextType, contextID, limit)
+		LIMIT ?`, contextType, contextID, local, limit)
 	if err != nil {
 		return nil, fmt.Errorf("listing recent chat turns for %s/%s: %w", contextType, contextID, err)
 	}
@@ -99,11 +104,16 @@ func (db *DB) ListOwnerChatTurnsSince(since time.Time) ([]ChatOwnerTurn, error) 
 	if !present {
 		return nil, nil
 	}
-	rows, err := db.Query(activeBranchCTE+`SELECT m.conversation_id, m.text, m.created_at
+	tx, local, err := db.beginCloudChatRead()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }() // read only
+	rows, err := tx.Query(activeBranchCTE+`SELECT m.conversation_id, m.text, m.created_at
 		FROM chat_messages m
 		JOIN chat_conversations c ON c.id = m.conversation_id
-		WHERE m.role = 'user' AND m.created_at >= ? AND `+ChatNotLiveSlack+` AND `+NotWatchmanNoteSQL+` AND `+onActiveBranch+`
-		ORDER BY m.created_at, m.id`, float64(since.Unix()))
+		WHERE m.role = 'user' AND m.created_at >= ? AND `+ChatNotLiveSlack+` AND `+NotWatchmanNoteSQL+` AND `+onActiveBranch+` AND `+notLocalTurn+`
+		ORDER BY m.created_at, m.id`, float64(since.Unix()), local)
 	if err != nil {
 		return nil, fmt.Errorf("listing owner chat turns since: %w", err)
 	}

@@ -409,6 +409,7 @@ func NewGetConfluencePage(factory ConfluencePageClientFactory) *Tool {
 		InputSchema: mustSchema[getConfluencePageArgs]("get_confluence_page"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Surfaces:    AllChatSurfaces(),
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			var a getConfluencePageArgs

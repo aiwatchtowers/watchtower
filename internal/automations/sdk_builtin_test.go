@@ -8,9 +8,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"watchtower/internal/automations"
+	"watchtower/internal/automations/automationstest"
 	"watchtower/internal/db"
 )
 
@@ -707,6 +709,81 @@ func TestBuiltinSDK_ApprovalsListErrorAndDryRun(t *testing.T) {
 	if dry.Status != db.RunSucceeded || dry.Summary != "done" || p.count() != 2 {
 		t.Errorf("dry run = %s %q (%s), calls %d; want the read made", dry.Status, dry.Summary, dry.Error, p.count())
 	}
+}
+
+// agent() learns which sources' raw text the script read through a primitive
+// before it: its runner keeps the instruction off a cloud model.
+func TestBuiltinSDK_AgentKnowsRawTextRead(t *testing.T) {
+	all := []string{"slack", "email", "meetings"}
+	for _, tc := range []struct {
+		script string
+		want   []string
+	}{
+		{`agent("a"); attention.waiting(); return 1`, nil},
+		{`attention.waiting(); agent("a"); return 1`, all[:2]},
+		{`approvals.list(); llm("x"); agent("a"); return 1`, all},
+		{`attention.waiting(); approvals.list(); agent("a"); return 1`, all},
+	} {
+		agent := &automationstest.FakeAgent{}
+		p := &fakePrimitive{res: automations.PrimitiveResult{Status: "done"}}
+		f := builtinFixtureWithAgent(t, agent, p)
+		a := f.seedBuiltin(t, builtinRecipeText(tc.script, "",
+			"builtin:attention.waiting", "builtin:approvals.list", "agent:run", "llm:light"), true)
+		if r := f.runBuiltin(t, a, db.TriggerSync, ""); r.Status != db.RunSucceeded {
+			t.Fatalf("%s: run = %s (%s)", tc.script, r.Status, r.Error)
+		}
+		if reqs := agent.Requests(); len(reqs) != 1 || !slices.Equal(reqs[0].RawSources, tc.want) {
+			t.Errorf("%s: requests = %+v; want raw sources %v", tc.script, reqs, tc.want)
+		}
+	}
+}
+
+// builtinFixtureWithAgent answers both read primitives with p and agent() with agent.
+func builtinFixtureWithAgent(t *testing.T, agent automations.AgentRunner, p *fakePrimitive) *exFixture {
+	t.Helper()
+	return newExFixture(t, exOpts{backends: func(_ *exFixture, b *automations.Backends) { rawReadBackends(b, agent, p) }})
+}
+
+func rawReadBackends(b *automations.Backends, agent automations.AgentRunner, p *fakePrimitive) {
+	b.Agent = agent
+	b.Primitives = map[string]automations.PrimitiveFunc{
+		automations.PrimitiveAttentionWaiting: p.fn, automations.PrimitiveApprovalsList: p.fn,
+	}
+}
+
+// A run resumed after a restart gets the primitive's answer from its log,
+// without the read: agent() still knows of it.
+func TestAuto08_ResumedRunRemembersRawTextRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		agent := &automationstest.FakeAgent{}
+		p := &fakePrimitive{res: automations.PrimitiveResult{Status: "done"}}
+		w := newWriteFixtureOpts(t, exOpts{backends: func(_ *exFixture, b *automations.Backends) { rawReadBackends(b, agent, p) }})
+		a := w.seedBuiltin(t, builtinRecipeText(`attention.waiting();
+tool("create_target", {text: "Reply to acme", reason: "scheduled"}, {wait: true});
+agent("a"); return 1`, "", "builtin:attention.waiting", "tool:create_target", "agent:run", "llm:light"), true)
+		// Run by the queue, as Needs approval is, not at a sync slot.
+		if _, err := w.d.Exec(`UPDATE automations SET trigger_kind = 'event', enabled = 1 WHERE id = ?`, a.ID); err != nil {
+			t.Fatal(err)
+		}
+		id := w.enqueue(t, a, db.TriggerManual)
+		w.stopWhileWaiting(t, id)
+		action := w.onlyAction(t)
+		w.restart()
+		stop := runExecutor(t, w.exFixture)
+		defer stop()
+		w.waitStatus(t, id, db.RunWaiting)
+		w.approveAndApply(t, action.ID)
+		w.e.Wake()
+		if r := w.waitEnded(t, id); r.Status != db.RunSucceeded {
+			t.Fatalf("run = %s (%s)", r.Status, r.Error)
+		}
+		if p.count() != 1 {
+			t.Errorf("primitive calls = %d; want the one of the first life", p.count())
+		}
+		if reqs := agent.Requests(); len(reqs) != 1 || !slices.Equal(reqs[0].RawSources, []string{"slack", "email"}) {
+			t.Errorf("requests = %+v; want raw sources slack, email", reqs)
+		}
+	})
 }
 
 // approvals.list is one of the read primitives.

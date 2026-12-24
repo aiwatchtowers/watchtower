@@ -112,7 +112,7 @@ final class InboxReadingPaneTests: XCTestCase {
         try sut.inspect().find(button: "Backlog").tap()
 
         XCTAssertEqual(commands, [.agent(InboxCardSubject(shown), task: InboxCardTexts.agentActionTask(shown, task: "Fix it"),
-                                         workbench: .id(3)),
+                                         workbench: .id(3), byAutomation: true),
                                   .reply(outputID: 5, action: 2, contentHash: shown.contentHash)])
     }
 
@@ -526,7 +526,7 @@ final class InboxAgentPressTests: XCTestCase {
 
         XCTAssertEqual(commands, [
             .agent(InboxCardSubject(own), task: InboxCardTexts.handToAgentTask(own), workbench: .id(3)),
-            .agent(InboxCardSubject(own), task: InboxCardTexts.agentActionTask(own, task: "Fix"), workbench: .id(4))
+            .agent(InboxCardSubject(own), task: InboxCardTexts.agentActionTask(own, task: "Fix"), workbench: .id(4), byAutomation: true)
         ])
     }
 

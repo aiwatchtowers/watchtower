@@ -37,14 +37,65 @@ var unmarkedReadTools = map[string]string{
 	"inbox_presses":        "counts per automation and the owner's own recipe names; no card text",
 }
 
+// processedReadTools are the CompanyData tools marked RawProcessed, each with
+// the reason a cloud model may read it while its sources are kept on this Mac.
+var processedReadTools = map[string]string{
+	"get_agent_instructions":    "the owner's own agent files, no synced content",
+	"get_agent_report":          "usage numbers of coding agents, no synced content",
+	"get_agent_session":         "usage numbers of coding agents, no synced content",
+	"list_agent_sessions":       "usage numbers of coding agents, no synced content",
+	"get_llm_usage":             "spend per purpose, no synced content",
+	"get_prompt":                "Watchtower's own prompts",
+	"list_prompts":              "Watchtower's own prompts",
+	"get_skill":                 "skill files",
+	"list_skills":               "skill files",
+	"list_coach_proposals":      "the coach's own proposals",
+	"get_chat_history":          "the chat's own words; the turns of the local model are left out (leavesOutLocalTurns)",
+	"list_chat_artifacts":       "written by a chat; what the local model wrote is left out (leavesOutLocalTurns)",
+	"get_chat_artifact":         "written by a chat; what the local model wrote is left out (leavesOutLocalTurns)",
+	"get_writing_style":         "the owner's own sent messages; an exception named by the spec",
+	"get_confluence_page":       "Confluence is not a source that can be kept",
+	"list_calendar_events":      "the calendar is not a source that can be kept",
+	"list_upcoming_events":      "the calendar is not a source that can be kept",
+	"get_jira_issue":            "Jira is not a source that can be kept",
+	"list_jira_issues":          "Jira is not a source that can be kept",
+	"get_jira_status_history":   "Jira is not a source that can be kept",
+	"get_jira_time_in_status":   "Jira is not a source that can be kept",
+	"list_jira_sprints":         "Jira is not a source that can be kept",
+	"list_jira_releases":        "Jira is not a source that can be kept",
+	"get_linear_issue":          "Linear is not a source that can be kept",
+	"list_linear_issues":        "Linear is not a source that can be kept",
+	"get_linear_status_history": "Linear is not a source that can be kept",
+	"list_linear_cycles":        "Linear is not a source that can be kept",
+	"find_experts":              "names, counts, times and message refs; no message text",
+	"get_today_briefing":        "written by Watchtower's AI",
+	"list_day_plans":            "written by Watchtower's AI",
+	"get_day_plan":              "written by Watchtower's AI",
+	"list_digests":              "written by Watchtower's AI",
+	"get_digest":                "written by Watchtower's AI",
+	"list_people":               "written by Watchtower's AI, and message counts",
+	"get_person":                "written by Watchtower's AI, and message counts",
+	"memory_map":                "written by Watchtower's AI",
+	"memory_open":               "written by Watchtower's AI",
+	"memory_recall":             "written by Watchtower's AI",
+	"list_ideas":                "title and essence, written by Watchtower's AI or the owner; quotes are in get_idea",
+	"list_meeting_recaps":       "the meeting's title and times; the recap's source is in get_meeting_recap",
+	"list_meeting_notes":        "the owner's own questions and notes",
+	"list_reminders":            "a note the owner approved, and a message ref",
+}
+
 // UndecidedReadTools returns one problem per read tool in ts that is neither
-// CompanyData nor in the unmarked list, or is both, sorted — READ-01's guard,
+// CompanyData nor in the unmarked list, or is both, and per CompanyData tool
+// that does not say what it does with raw text, sorted — READ-01's guard,
 // run over the tools package's list and over cmd's full registry.
 func UndecidedReadTools(ts []*Tool) []string {
 	var out []string
 	for _, t := range ts {
 		if t.Access != AccessRead {
 			continue
+		}
+		if problem := rawMarkProblem(t); problem != "" {
+			out = append(out, t.Name+" "+problem)
 		}
 		_, unmarked := unmarkedReadTools[t.Name]
 		switch {
@@ -56,4 +107,31 @@ func UndecidedReadTools(ts []*Tool) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// rawMarkProblem says what is wrong with t's RawText mark, "" when nothing is.
+// An unmarked read may go without one: unmarkedReadTools says why it returns
+// no synced content.
+func rawMarkProblem(t *Tool) string {
+	_, reason := processedReadTools[t.Name]
+	if reason != (t.CompanyData && t.RawText == RawProcessed) {
+		return "must be CompanyData and RawProcessed exactly when processedReadTools has its reason"
+	}
+	switch t.RawText {
+	case RawUndecided:
+		if t.CompanyData {
+			return "is undecided: set RawText (what it does with the raw text of a source kept on this Mac)"
+		}
+	case RawRefuse, RawFilter:
+		if len(t.RawSources) == 0 {
+			return "returns raw text but names no RawSources"
+		}
+		for _, s := range t.RawSources {
+			if !slices.Contains(AllLocalSources(), s) {
+				return fmt.Sprintf("names %q in RawSources, which cannot be kept on this Mac", s)
+			}
+		}
+	case RawProcessed: // its reason is checked above
+	}
+	return ""
 }

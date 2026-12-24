@@ -74,7 +74,7 @@ func (g guard) generateLocal(ctx context.Context, ai config.AIConfig, system, us
 		return "", nil, err
 	}
 	if promptTokens(system, user) > c.promptLimit {
-		return "", nil, &ItemError{Kind: TooLong}
+		return "", nil, &ItemError{Kind: TooLong, Limit: c.promptLimit}
 	}
 	return c.generate()
 }

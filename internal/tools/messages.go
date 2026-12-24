@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 )
 
@@ -100,6 +101,8 @@ func NewListMessages() *Tool {
 		InputSchema: mustSchema[listMessagesArgs]("list_messages"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawRefuse,
+		RawSources:  []string{config.LocalOnlySlack},
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			var a listMessagesArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {

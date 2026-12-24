@@ -70,7 +70,7 @@ package struct ClaudeAIConnectorSwitches: Equatable, Sendable {
             .flatMap({ try mapping($0["claude_ai"], key: "ai.claude_ai") }) else { return Self() }
         var switches = Self()
         if let raw = claudeAI["connectors"], !(raw is NSNull) {
-            switches.connectors = try weakBool(raw)
+            switches.connectors = try weakBool(raw, key: "ai.claude_ai.connectors")
         }
         switch claudeAI["disabled_connectors"] {
         case nil, is NSNull:
@@ -97,18 +97,18 @@ package struct ClaudeAIConnectorSwitches: Equatable, Sendable {
     /// viper decodes weakly (`WeaklyTypedInput`): a number is true unless
     /// 0, "" is false, another string is read by Go's `strconv.ParseBool`;
     /// anything else fails Go's load.
-    private static func weakBool(_ value: Any) throws -> Bool {
+    static func weakBool(_ value: Any, key: String) throws -> Bool {
         switch value {
         case let bool as Bool: return bool
         case let int as Int: return int != 0
         case let double as Double: return double != 0
         case let text as String where ["1", "t", "T", "TRUE", "true", "True"].contains(text): return true
         case let text as String where ["", "0", "f", "F", "FALSE", "false", "False"].contains(text): return false
-        default: throw failure("ai.claude_ai.connectors in config.yaml is not true or false")
+        default: throw failure("\(key) in config.yaml is not true or false")
         }
     }
 
-    private static func scalarText(_ value: Any) -> String? {
+    static func scalarText(_ value: Any) -> String? {
         switch value {
         case is String, is Int, is Double, is Bool: return String(describing: value)
         default: return nil
