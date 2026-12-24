@@ -50,11 +50,14 @@ final class TerminalLaunchFixtureTests: XCTestCase {
         let codex: Codex?
         let setup: String
         let automationRunID: Int64
+        /// The config file of the starter; nil = none is set.
+        var configFile: String?
         var want: Want?
 
         enum CodingKeys: String, CodingKey {
             case name, shell, folder, row, mode, codex, setup, want
             case automationRunID = "automation_run_id"
+            case configFile = "config_file"
         }
     }
 
@@ -66,6 +69,7 @@ final class TerminalLaunchFixtureTests: XCTestCase {
         args: ["-c", "check_for_update_on_startup=false", "-c", "mcp_servers.w.args=['mcp']"]
     )
     private static let setup = "npm ci && echo 'ready'"
+    private static let configFile = "/data/it's my \"own\"/config.yaml"
 
     private static func input(
         _ name: String,
@@ -74,10 +78,11 @@ final class TerminalLaunchFixtureTests: XCTestCase {
         mode: Mode,
         codex: Codex? = nil,
         setup: String = "",
-        automationRunID: Int64 = 0
+        automationRunID: Int64 = 0,
+        configFile: String? = nil
     ) -> Case {
         Case(name: name, shell: shell, folder: "/work/acme", row: row, mode: mode, codex: codex,
-             setup: setup, automationRunID: automationRunID, want: nil)
+             setup: setup, automationRunID: automationRunID, configFile: configFile, want: nil)
     }
 
     private static func claude(_ prompt: String? = nil) -> Mode {
@@ -123,7 +128,13 @@ final class TerminalLaunchFixtureTests: XCTestCase {
         input("automation run on a new claude", mode: claude("go"), automationRunID: 41),
         input("automation run on a resume", mode: resumeClaude, automationRunID: 41),
         input("automation run on a codex start with setup", mode: codex(), codex: codexArgs, setup: setup,
-              automationRunID: 41)
+              automationRunID: 41),
+        input("config file on a new claude", mode: claude(), configFile: configFile),
+        input("config file on a new claude with a prompt and setup", mode: claude("hello"), setup: setup, configFile: configFile),
+        input("config file on a resume", mode: resumeClaude, configFile: configFile),
+        input("config file on a codex start with setup", mode: codex("go"), codex: codexArgs, setup: setup, configFile: configFile),
+        input("config file never on a shell", mode: shell, configFile: configFile),
+        input("config file needs codex launch args", mode: codex(), configFile: configFile)
     ]
 
     static func make(_ c: Case) throws -> Want {
@@ -147,7 +158,7 @@ final class TerminalLaunchFixtureTests: XCTestCase {
             codex: c.codex.map { CodexLaunchArgs(binary: $0.binary, pathPrepend: $0.pathPrepend, args: $0.args) },
             setup: c.setup.isEmpty ? nil : c.setup,
             automationRunID: c.automationRunID == 0 ? nil : c.automationRunID
-        )
+        ).withConfigFile(c.configFile ?? "")
         return Want(executable: launch.executable, args: launch.args, dir: launch.currentDirectory,
                     env: launch.environment, row: launch.rowID ?? 0)
     }

@@ -50,7 +50,7 @@ func TestLocalOnlyProof_ProcessedCallsHoldNoRawText(t *testing.T) {
 		VALUES (1, 'Agree the budget', 'day', '2026-01-02', '2026-01-02', 'todo', 'high', 'mine', 'manual'),
 		(2, 'Cut the budget', 'week', '2026-01-02', '2026-01-09', 'todo', 'high', 'mine', 'manual')`)
 	e.exec(t, `INSERT INTO catchup_recaps (id, period_from, period_to, status, body_json) VALUES (1, 1, 2, 'ready',
-		'{"topics":[{"title":"Budget","what_happened":"agreed","refs":[{"type":"inbox","id":1}]}]}')`)
+		'{"topics":[{"title":"Budget","narrative":"agreed","refs":[{"area":"inbox","id":1}]}]}')`)
 	e.exec(t, `INSERT INTO chat_conversations (id, title, created_at, updated_at) VALUES (1, 'Planning', 1, 1)`)
 	report := filepath.Join(t.TempDir(), "report.md")
 	for _, c := range processedCommands {

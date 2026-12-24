@@ -190,11 +190,13 @@ func (f *cloudFakes) reap(t *testing.T) {
 		if syscall.Kill(-pid, 0) != nil && !f.runs(pid) {
 			continue
 		}
-		if f.runs(pid) || syscall.Kill(pid, 0) != nil { // not a stranger that got the number since
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
-			_ = syscall.Kill(pid, syscall.SIGKILL)
+		if !f.runs(pid) && syscall.Kill(pid, 0) == nil {
+			continue // a stranger that got the number since
 		}
-		assert.Eventually(t, func() bool { return !f.runs(pid) }, 5*time.Second, 5*time.Millisecond, "the fake %d outlived the test", pid)
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		assert.Eventually(t, func() bool { return syscall.Kill(-pid, 0) != nil && !f.runs(pid) }, 5*time.Second, 5*time.Millisecond,
+			"the fake %d or a process of its group outlived the test", pid)
 	}
 }
 

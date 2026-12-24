@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -74,4 +75,35 @@ func TestServiceUnitCarriesTheConfigOfTheEnvironment(t *testing.T) {
 	unit, err := serviceUnit(serviceCmd)
 	require.NoError(t, err)
 	assert.Equal(t, flagConfig, argAfter(unit.Flags, "--config"))
+}
+
+// An empty --config counts as not given, as for every child
+// (configScopeArgs): never the folder the install ran in.
+func TestServiceInstallTakesAnEmptyConfigAsNotGiven(t *testing.T) {
+	serviceCLI(t, "linux", linuxProbe())
+	named := flagConfig
+	for _, tc := range []struct{ env, want string }{{"", builtinConfigPath()}, {named, named}} {
+		t.Setenv(configPathEnv, tc.env)
+		_, err := runService(t, "install", "--config", "")
+		require.NoError(t, err)
+		unit, err := os.ReadFile(systemdUnitFile(t))
+		require.NoError(t, err)
+		assert.Contains(t, string(unit), " --config "+tc.want+" sync --daemon\n")
+		assert.FileExists(t, tc.want)
+	}
+}
+
+// A workbench session starts in the owner's login shell, whose profile may
+// export another WATCHTOWER_CONFIG_PATH, so its launch always gets the file,
+// the built-in one too.
+func TestConfigScope_AWorkbenchSessionAlwaysGetsTheConfigFile(t *testing.T) {
+	pinConfigDefault(t)
+	got := func() string { return sessionStartDeps(&config.Config{ActiveWorkspace: "acme"}, nil).ConfigPath }
+	assert.Equal(t, builtinConfigPath(), got())
+	flagConfig = ""
+	assert.Equal(t, builtinConfigPath(), got(), "an empty --config counts as not given")
+	flagConfig = "other.yaml"
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(cwd, "other.yaml"), got())
 }

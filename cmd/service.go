@@ -132,6 +132,9 @@ func installService(cmd *cobra.Command, pairHint bool) error {
 	if err := refuseUnderAgent(serviceInstallVerb); err != nil {
 		return err
 	}
+	if flagConfig == "" {
+		flagConfig = defaultConfigPath() // an empty --config counts as not given
+	}
 	asJSON, _ := cmd.Flags().GetBool("json")
 	inst, err := newServiceInstaller(cmd, asJSON)
 	if err != nil {

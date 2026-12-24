@@ -1178,12 +1178,19 @@ func otherConfigPath() string {
 	if flagConfig == "" || flagConfig == builtinConfigPath() && flagConfig == defaultConfigPath() {
 		return ""
 	}
-	if !filepath.IsAbs(flagConfig) {
+	return ownConfigPath()
+}
+
+// ownConfigPath is this process's config file, absolute (localOnlyPath: an
+// empty --config counts as not given).
+func ownConfigPath() string {
+	path := localOnlyPath()
+	if path != "" && !filepath.IsAbs(path) {
 		if cwd, err := os.Getwd(); err == nil {
-			return filepath.Join(cwd, flagConfig)
+			return filepath.Join(cwd, path)
 		}
 	}
-	return flagConfig
+	return path
 }
 
 // isExecutableFile reports whether p is a regular file with an execute bit.

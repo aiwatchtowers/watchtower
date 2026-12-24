@@ -200,6 +200,24 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertFalse(launch.processEnvironment(app: [:]).contains { $0.hasPrefix(name) })
     }
 
+    /// The owner's profile may export another config file, so an agent's
+    /// command sets the app's one after it, the built-in one too. The owner's
+    /// own shell is left as it is.
+    func testAnAgentsCommandSetsTheAppsConfigFile() async throws {
+        let (session, transport) = try await startedSession(
+            .make(shell: "/bin/zsh", folder: "/tmp/acme", mode: .resumeClaude(uuid: "0e5c5d2a-1b3c-4d5e-8f90-a1b2c3d4e5f6"), rowID: 7)
+        )
+        let request = try transport.sent[1].decoded(SessionHostLaunchRequest.self)
+        XCTAssertTrue(request.env.contains("WATCHTOWER_SESSION_CONFIG_PATH=\(Constants.configPath)"))
+        let command = try XCTUnwrap(request.args.last)
+        XCTAssertTrue(command.contains("WATCHTOWER_CONFIG_PATH=\"$WATCHTOWER_SESSION_CONFIG_PATH\""), command)
+        XCTAssertTrue(command.hasSuffix(" claude --resume 0e5c5d2a-1b3c-4d5e-8f90-a1b2c3d4e5f6"), command)
+        withExtendedLifetime(session) {}
+
+        let shell = TerminalLaunch.make(shell: "/bin/zsh", folder: "/tmp/acme", mode: .shell, rowID: 7)
+        XCTAssertEqual(shell.withConfigFile("/data/other.yaml"), shell)
+    }
+
     func testARelaunchUsesANewRunOnANewConnection() async throws {
         let (session, first) = try await startedSession()
         let firstRun = try XCTUnwrap(session.key?.run)

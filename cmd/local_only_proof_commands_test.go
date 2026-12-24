@@ -168,8 +168,9 @@ var quietCommands = []quietCommand{
 	{path: "workbench spec-review show", args: "--json --ask", row: "spec", holds: processed + " gap"},
 	{path: "workbench spec-review thread-context", args: "--item bs:0123456789ab --ask", row: "spec", holds: processed + " gap"},
 	{path: "channels", holds: processed},
-	{path: "status", holds: "Messages"},
+	{path: "status", holds: processed},
 	{path: "automations list", holds: "reader"},
+	// These three refuse under an agent: the refusal is their whole answer.
 	{path: "actions approve", args: "1", holds: "owner"},
 	{path: "actions apply", args: "1", holds: "owner"},
 	{path: "actions dismiss", args: "1", holds: "owner"},

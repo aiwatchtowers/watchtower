@@ -53,7 +53,7 @@ var processedReadTools = map[string]string{
 	"get_chat_history":          "the chat's own words; the turns of the local model are left out (leavesOutLocalTurns)",
 	"list_chat_artifacts":       "written by a chat; what the local model wrote is left out (leavesOutLocalTurns)",
 	"get_chat_artifact":         "written by a chat; what the local model wrote is left out (leavesOutLocalTurns)",
-	"get_writing_style":         "phrases of the owner's own sent messages; kept readable by the plan (the spec names no such exception)",
+	"get_writing_style":         "an AI-made profile: processed data with its quotes (spec section 1)",
 	"get_confluence_page":       "Confluence is not a source that can be kept",
 	"list_calendar_events":      "the calendar is not a source that can be kept",
 	"list_upcoming_events":      "the calendar is not a source that can be kept",

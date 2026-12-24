@@ -460,7 +460,8 @@ func checkSessionCaller(database *db.DB, workbench int64) error {
 // binary for starting a host, and the seams only cmd has: codex's
 // launch-args, the worktree integration, the default agent.
 func sessionStartDeps(cfg *config.Config, database *db.DB) sessionstart.Deps {
-	d := sessionstart.Deps{DB: database, DBPath: cfg.DBPath(), Env: configScopeEnv(), Shell: workbenchSessionShell}
+	d := sessionstart.Deps{DB: database, DBPath: cfg.DBPath(), Env: configScopeEnv(), ConfigPath: ownConfigPath(),
+		Shell: workbenchSessionShell}
 	if bin, err := workbenchExecutable(); err == nil {
 		d.CLIPath = bin
 	}

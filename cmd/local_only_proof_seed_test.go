@@ -52,12 +52,14 @@ func seedProcessed(t *testing.T, e *proofEnv) int64 {
 	e.exec(t, `INSERT INTO day_plan_items (day_plan_id, kind, source_type, title) VALUES (?, 'backlog', 'manual', ?)`, plan, processed)
 	e.add(t, "catchup", `INSERT INTO catchup_recaps (period_from, period_to, status, tldr, body_json) VALUES (?, ?, 'ready', ?, ?)`,
 		now.Add(-time.Hour).Unix(), now.Unix(), processed,
-		`{"topics":[{"title":"`+processed+`","what_happened":"agreed","refs":[{"type":"inbox","id":`+e.id("inbox slack")+`}]}]}`)
+		`{"topics":[{"title":"`+processed+`","narrative":"agreed","refs":[{"area":"inbox","id":`+e.id("inbox slack")+`}]}]}`)
 	decisions := fmt.Sprintf(`[{"text":%q,"by":"@bob","message_ts":"1.1"}]`, processed)
 	e.exec(t, `UPDATE digests SET summary = ?, decisions = ?`, processed+" summary", decisions)
 	e.exec(t, `UPDATE digest_topics SET title = ?, decisions = ?`, processed+" topic", decisions)
 	e.exec(t, `UPDATE ideas SET title = title || ' ' || ?`, processed)
 	e.exec(t, `UPDATE tracks SET text = ?`, processed+" track")
+	require.NoError(t, e.d.SetStyleProfile(processed))
+	e.exec(t, `UPDATE slack_accounts SET team_name = ?`, processed)
 	e.exec(t, `INSERT INTO track_events (track_id, summary, source_type, source_id, source_refs) VALUES (?, ?, 'inbox', ?, '[{"kind":"inbox","id":1}]')`,
 		e.ids["track"], processed, e.id("inbox slack"))
 	require.NoError(t, e.d.SaveMeetingPrepCache(db.MeetingPrepCache{EventID: "evt",

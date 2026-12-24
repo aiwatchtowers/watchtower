@@ -371,7 +371,6 @@ func TestLocalOnlyProof_NoOtherToolReturnsRawText(t *testing.T) {
 
 // toolsNotSwept are left out, each with its reason.
 var toolsNotSwept = map[string]string{
-	"get_writing_style":   "phrases of the owner's own sent messages: kept readable by the plan, not by the design",
 	"browser_request":     "opens the app's browser, reads nothing",
 	"get_confluence_page": "reads the page from Confluence over the network; no source that can be ticked is asked",
 }
@@ -394,6 +393,7 @@ func quietTools(e *proofEnv) map[string][]quietCall {
 		"list_day_plans":            one(`{}`, `"plan_date"`),
 		"get_day_plan":              seeded,
 		"list_reminders":            seeded,
+		"get_writing_style":         seeded,
 		"list_automations":          seeded,
 		"get_automation":            one(`{"automation":"digest"}`, processed),
 		"list_inbox_folders":        seeded,
@@ -439,14 +439,15 @@ func quietTools(e *proofEnv) map[string][]quietCall {
 		"list_agent_sessions":       one(`{"days":7}`, processed),
 		"get_agent_session":         one(`{"session":"`+processed+`"}`, "model-x"),
 		"get_llm_usage":             one(`{"period":"7d"}`, processed),
-		"list_prompts":              one(`{}`, "Channel digest"),
-		"get_prompt":                one(`{"prompt_id":"digest.channel"}`, "You are analyzing"),
-		"list_skills":               seeded,
-		"get_skill":                 one(`{"agent":"claude","name":"`+processed+`"}`, "Budget."),
-		"get_agent_instructions":    seeded,
-		"list_coach_proposals":      seeded,
-		"memory_map":                one(`{}`, `"entity"`),
-		"memory_open":               one(`{"ref":"`+processed+`-team"}`, "Owns the"),
-		"memory_recall":             one(`{"query":"`+processed+`"}`, processed+" plan"),
+		// Watchtower's own prompts: the answer is built in, no row is read.
+		"list_prompts":           one(`{}`, "Channel digest"),
+		"get_prompt":             one(`{"prompt_id":"digest.channel"}`, "You are analyzing"),
+		"list_skills":            seeded,
+		"get_skill":              one(`{"agent":"claude","name":"`+processed+`"}`, "Budget."),
+		"get_agent_instructions": seeded,
+		"list_coach_proposals":   seeded,
+		"memory_map":             one(`{}`, `"entity"`),
+		"memory_open":            one(`{"ref":"`+processed+`-team"}`, "Owns the"),
+		"memory_recall":          one(`{"query":"`+processed+`"}`, processed+" plan"),
 	}
 }
