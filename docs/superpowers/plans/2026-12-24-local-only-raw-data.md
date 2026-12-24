@@ -17,10 +17,11 @@
 | F1 | Chapters also start by themselves after a recording (`runSaveGenerations`, `cmd/meeting_transcript.go`) | Automatic chapters wait and are retried like the recap; the button fails at once |
 | F2 | `media.summarize_link` is retired (KB-04) | No row for it |
 | F3 | The app starts the automatic recap with the same "owner" origin as a button | `transcript save` gets an `--auto` flag, which the Desktop passes |
-| F4 | Reaction commands retry a failed model call without a limit | Local calls: 3 attempts, then the existing `failed` state |
+| F4 | Reaction commands retry a failed model call without a limit | Local calls: 3 attempts, then the existing `failed` state. **This amends contract REACT-03 and needs the owner's approval with this plan**; if refused, reactions keep retrying and the rest of the plan stands |
 | F5 | Raw text also leaves through `get_meeting_recap` (`SourceText`), `list_transcripts` (search snippet), `get_track` and `list_tracks` (`SourceRefs`), `get_automation_run` (step results), and knowledge documents of ideas (quotes) | All are filtered, Task 12 |
 | F6 | A recap error on an opened recording appears not to be shown (`RecordingDetailView`) | Task 17 checks it and makes the message visible |
 | F7 | Ollama reports the context size only once the model is loaded, and the number may be lower than what it really reads | The model is loaded first; the number is used as a cautious limit |
+| F8 | The image pass picks its generator once per run, before any image's source is known | Images of ticked sources are left out of the pass, and the generator checks again at each call (Tasks 3 and 6) |
 
 ## Global Constraints
 
@@ -56,7 +57,7 @@
 - `config.LocalOnlyConfig{Enabled bool; Sources []string; Model string; OnBattery bool}` as `AIConfig.LocalOnly` (`mapstructure:"local_only"`)
 - `func (c LocalOnlyConfig) Covers(source string) bool` — true only when `Enabled` and ticked
 
-- [ ] Failing tests: `TestLocalOnly_Defaults` (all zero); `TestLocalOnly_CoversNeedsTheSwitch`; `TestValidate_LocalOnlyUnknownSourceIsRefused` (`InvalidValueError`); `TestValidate_LocalOnlyEnabledWithoutModelIsRefused`; `TestRoutingRevision_ChangesWithLocalOnly` for each of the four fields; `config set ai.local_only.enabled` takes only `true`/`false`.
+- [ ] Failing tests: `TestLocalOnly_Defaults` (all zero); `TestLocalOnly_CoversNeedsTheSwitch`; `TestValidate_LocalOnlyUnknownSourceIsRefused` (`InvalidValueError`); `TestValidate_LocalOnlyEnabledWithoutModelIsRefused`; `TestRoutingRevision_ChangesWithLocalOnly` for each of the four fields; `config set` refuses `ai.local_only`, every key under it and the parent `ai`, and names `watchtower ai local set` (as it does for `ai.background_runs`).
 - [ ] Implement; the published copy clones `Sources`.
 - [ ] `go test ./internal/config ./internal/providers` and `go test ./cmd -run 'Config|Routing'` pass. Commit.
 
@@ -80,7 +81,7 @@
 
 **Depends on:** none
 
-**Files:** Create `internal/digest/local_calls.go`, `internal/digest/local_calls_test.go`; extend `tier_scan_test.go`; modify `internal/media/pipeline.go` (sets the parent item's source on the context).
+**Files:** Create `internal/digest/local_calls.go`, `internal/digest/local_calls_test.go`; extend `tier_scan_test.go`; modify `internal/media/pipeline.go` (puts the image's source, from `kb_source`, on the context) and `internal/db/media.go`.
 
 **Interfaces — produces:**
 - `type RawSource string`; `RawSlack`, `RawEmail`, `RawMeetings`
@@ -88,6 +89,8 @@
 - `ReplyKind`: `ReplySchema`, `ReplyText`, `ReplyRecipe`; `LimitKind`: `LimitExisting`, `LimitThree`, `LimitOnce`
 - `func LocalCallFor(tag string) (LocalCall, bool)`; `func RawSourcesFor(ctx context.Context) []RawSource` — an untagged call or an unknown tag returns all three
 - `func WithRawSource(ctx context.Context, s RawSource) context.Context`
+
+Images: `ListPendingMedia` takes the hidden knowledge sources and leaves their rows out, so they keep their status, cost nothing, and are described once the source is unticked. `HasPending` uses the same list.
 
 Rows are the spec's section 2, without F2. Replies: free text for `inbox.style_sample`, `meeting.notes`, `meeting.followup`; the recipe's schema for `automation.llm*`; a schema for the rest. Limits left open by the spec:
 
@@ -97,8 +100,8 @@ Rows are the spec's section 2, without F2. Replies: free text for `inbox.style_s
 | three | `digest.channel*`, `memory.extract_email_episodes`, `ideas.digest_email`, `ideas.consolidate`, `reactioncmd.command` |
 | once | every `meeting.*`, `inbox.style_sample`, `customtrack.shortlist`, `catchup.compose`, `memory.render_channel_digest`, `automation.llm*` |
 
-- [ ] Failing tests: `TestLocalCalls_EveryGenerateTagHasARow` (same scan as the tier test, same floors on files and calls walked); `TestLocalCalls_EmptySetHasAReason`; `TestLocalCalls_RawRowHasReplyAndLimit`; `TestRawSourcesFor_UntaggedSeesEverything`; a table test pinning the spec's rows.
-- [ ] Implement, `go test ./internal/digest ./internal/media`. Commit.
+- [ ] Failing tests: `TestLocalCalls_EveryGenerateTagHasARow` (same scan as the tier test, same floors on files and calls walked); `TestLocalCalls_EmptySetHasAReason`; `TestLocalCalls_RawRowHasReplyAndLimit`; `TestRawSourcesFor_UntaggedSeesEverything`; a table test pinning the spec's rows; `TestMedia_TickedSourceIsLeftOut` (Slack ticked: a Slack image is not listed and keeps its status, a Confluence image is described; unticked: both are described).
+- [ ] Implement, `go test ./internal/digest ./internal/media ./internal/db`. Commit.
 
 ### Task 4: Ollama client — schema, reasoning, locality, context
 
@@ -145,14 +148,17 @@ Decisions: built with `jsonschema.For[T]` from the type the parser reads, then c
 
 Decisions:
 - `Wrap` sits on the result of `routedGenerator`, so a local call takes no cloud worker slot.
-- It exposes `GeneratorForContext`, never `RoutingPreflight` (having that method alone changes pipeline behaviour). For an untagged context `GeneratorForContext` returns the cloud generator, because pipelines ask it only about routing; `Generate` with no tag counts as "sees everything" and goes local.
+- While the switch is on, the bare cloud generator is never handed out. `GeneratorForContext` returns a guard around it, and the guard makes the choice again from the call's own context on **every** `Generate` and `GenerateWithImage`. A caller that resolved its generator early, or without a tag, is therefore still checked.
+- The guard has `RoutingPreflight` only when the generator inside has it (two types), because having that method alone changes pipeline behaviour.
+- `GenerateWithImage` for a ticked or unknown source returns `Waiting` and starts nothing: the local provider takes no images.
+- `Generate` with no tag counts as "sees everything" and goes local.
 - Order of checks: policy, battery, `CheckLocal`, context, lock, prompt estimate (`llmusage.EstimateTokens` plus an 8,000-token reply), call.
 - Locks in the workspace folder through `fsutil.LockFile`: `ai-local.lock` for the call; `ai-local-owner.lock` is held by a waiting button. Background work tries the owner lock before each call. A button waits at most 10 minutes, then `Busy`.
 - The caller's cancel stops the call; the caller's shorter deadline does not.
 - One second try on a bad or cut reply. After a timeout a one-word call decides between `ServerDown` and `TimedOut`.
 - An error is never wrapped with `digest.WithCause`: that hides the deferral.
 
-- [ ] Failing tests with fake cloud and local generators: each reason gives zero cloud calls and `digest.ProviderDeferred` = true; each item error is not deferred; switch off returns the very same cloud generator; not ticked → cloud; mixed tag → local; a settings change during a call does not move that call; two processes never overlap; a waiting button runs before the next background call; a caller deadline of 60 s does not cut a 90 s call (fake clock); no battery information counts as "on power".
+- [ ] Failing tests with fake cloud and local generators: `TestGuard_ImageResolvedWithoutTagIsStillRefused` (resolve through `digest.ImageCapable` with a bare context, then call with a Slack source: zero cloud calls); `TestGuard_ResolvedBeforeTheCallIsStillChecked`; `RoutingEnabled` is the same with and without the wrapper; each reason gives zero cloud calls and `digest.ProviderDeferred` = true; each item error is not deferred; switch off returns the very same cloud generator; not ticked → cloud; mixed tag → local; a settings change during a call does not move that call; two processes never overlap; a waiting button runs before the next background call; a caller deadline of 60 s does not cut a 90 s call (fake clock); no battery information counts as "on power".
 - [ ] Implement, `go test ./internal/localonly ./internal/powerstate`, `go test ./cmd -run Generator`. Commit.
 
 ### Task 7: Pipelines learn to wait
@@ -175,20 +181,35 @@ On `digest.ProviderDeferred(err)`:
 | Automations | `modelCallError` keeps the error detectable; the step fails with the reason text |
 | Catch-Up, meeting prep | owner action: fails at once with the reason text |
 
+Actions the owner presses never queue. Each returns the reason as its command's error, and the app shows it where that action shows errors today:
+
+| Action | Command | Shown in |
+|---|---|---|
+| Style sample | `profile style-sample` | the profile screen's error |
+| Target extraction (`light`) | `targets extract` | the extract sheet's error |
+| Meeting prep | `meeting-prep` | the prep block's error |
+| Notes, chapters, follow-up, Retry recap | `meeting-prep transcript …` | the recording page (Task 17) |
+| Catch-Up, Scan history | their own commands | the failed run; the scan's error |
+
+The implementer checks in the Desktop code that each place really shows the text, and fixes one that does not (as F6).
+
 Background waits call `MarkLocalWaiting(tag, "")`; the first success of that tag clears it.
 
-- [ ] One failing test per row, each also asserting that an ordinary error behaves as today.
+- [ ] One CLI test per action of the second table: local model unavailable → non-zero exit, the exact reason text, zero cloud calls, no `ai_local_state` row, stored data untouched.
+- [ ] One failing test per row of the first table, each also asserting that an ordinary error behaves as today.
 - [ ] Implement, run the touched packages. Commit per package.
 
 ### Task 8: A limit for channel digests and reactions
 
 **Depends on:** 6, 7
 
-**Files:** Modify `internal/digest/pipeline.go`, `internal/reactioncmd/{pipeline,dispatch}.go`.
+**Files:** Modify `internal/digest/pipeline.go`, `internal/reactioncmd/{pipeline,dispatch}.go`, `docs/inventory/reaction-commands.md`.
 
-Decisions: on `IsItemError` `processBatchEntry` recurses on halves, one entry goes to `processSingleEntry`; each entry is counted once. Item id: namespaced channel id + `since`. A skip calls `stampConsidered` with the entry's `consideredThrough`; in a backfill it does not call `markBackfillFailed`. A reaction's third failure uses the existing terminal `failed`.
+Decisions: on `IsItemError` `processBatchEntry` recurses on halves, one entry goes to `processSingleEntry`; each entry is counted once. Item id: namespaced channel id + `since`. A skip calls `stampConsidered` with the entry's `consideredThrough`; in a backfill it does not call `markBackfillFailed`. A reaction's third item error on a local call uses the existing terminal `failed`.
 
-- [ ] Failing tests: one bad channel among four → three digests, the bad one skipped and counted on the third run; the same failure on a cloud call never skips; a skipped channel is offered again when new messages arrive; a backfill chunk passes a skipped channel; a reaction fails after three local errors.
+**REACT-03 amendment (F4):** today a transient failure is always retried. The dated text adds one exception, for local calls. Unavailable still releases the row, and cloud calls do not change. The reaction part starts only if the owner approved F4.
+
+- [ ] Failing tests: one bad channel among four → three digests, the bad one skipped and counted on the third run; the same failure on a cloud call never skips; a skipped channel is offered again when new messages arrive; a backfill chunk passes a skipped channel; a reaction fails after three local item errors; `TestReact03_CloudFailureStillRetries`; `TestReact03_UnavailableNeverCounts`.
 - [ ] Implement, `go test ./internal/digest ./internal/reactioncmd`; existing guard tests unchanged. Commit.
 
 ### Task 9: A limit for mail in memory (MEM-04 amendment, D11)
@@ -242,12 +263,12 @@ Decisions: "done" means `GetMeetingRecapByTranscript` finds a row **or** `summar
 | Mark | Tools |
 |---|---|
 | refuse | `list_messages`, `list_emails`, `get_email`, `get_transcript` |
-| filter | `list_transcripts` (snippet), `get_meeting_recap` (`SourceText`), `get_task_context` and its Linear twin (thread text, meeting snippets), `get_idea` (quotes), `list_inbox` (snippet), `get_track`, `list_tracks` (`SourceRefs` text), `get_automation_run` (results, when anything is ticked), `search_knowledge`, `get_knowledge_document`, the inbox tuning overview (card titles) |
+| filter | `list_transcripts` (snippet), `get_meeting_recap` (`SourceText`), `get_task_context` and its Linear twin (thread text, meeting snippets), `get_idea` (quotes), `list_inbox` (snippet), `get_track`, `list_tracks` (`SourceRefs` text), `get_automation_run` (step results, output bodies and error text, when anything is ticked; status, step names and times stay), `search_knowledge`, `get_knowledge_document`, the inbox tuning overview (card titles) |
 | processed | every other `CompanyData` tool, each with a reason; `get_writing_style` and chat history are the exceptions of the spec's section 1 |
 
-Knowledge sources: Slack → `slack`; Email → `gmail`, `imap`; Meetings → `transcript`; any of them also hides `idea`, whose text embeds quotes. A hidden document answers with the refusal text, not "not found". The brief's recent list uses the same filter, because titles there are raw.
+Knowledge sources: Slack → `slack`; Email → `gmail`, `imap`; Meetings → `transcript`; an `idea` document is hidden only when that idea has a non-empty quote from a ticked source (`idea_mentions.source`: `slack`; `gmail`, `imap`; `meeting`) or from a chat, whose origin is unknown. Other ideas stay in search. A hidden document answers with the refusal text, not "not found". The brief's recent list uses the same filter, because titles there are raw.
 
-- [ ] Failing tests: the READ-01 guard fails on an unmarked tool; each tool with the source ticked, unticked, and with `LocalModel`; the three SQL paths; an empty hidden list leaves the SQL unchanged.
+- [ ] Failing tests: the READ-01 guard fails on an unmarked tool; each tool with the source ticked, unticked, and with `LocalModel`; the three SQL paths; with only Email ticked, an idea quoted from Slack is found and one quoted from mail is not; an empty hidden list leaves the SQL unchanged.
 - [ ] Implement, `go test ./internal/tools ./internal/kb ./internal/automations/...`, `go test ./cmd -run 'Tool|Brief'`. Commit.
 
 ### Task 13: Chat prompts, connectors, `ask`
@@ -280,7 +301,7 @@ Decisions: refuse `transcript show` and `export`, `inbox` and `inbox show`; filt
 
 **Files:** Create `cmd/local_only_proof_test.go`, `WatchtowerDesktop/Tests/LocalOnlyPromptProofTests.swift`.
 
-- [ ] Put a unique marker into a Slack message, a mail, a transcript, an inbox item, a track quote and an idea quote. Run every path in the spec's "Proof" paragraph, every tag of Task 3 with a non-empty set, and the paths of F5 against recording fakes of both cloud providers.
+- [ ] Put a unique marker into a Slack message, a mail, a transcript, an inbox item, a track quote and an idea quote. Run every path in the spec's "Proof" paragraph, every tag of Task 3 with a non-empty set, and the paths of F5 against recording fakes of both cloud providers. Add a Slack picture and a mail picture with known bytes: the fakes record image files too.
 - [ ] Assert: ticked → no payload holds the marker; unticked → every path's payload holds it (a path that does not is a broken test); server down → no cloud call at all.
 - [ ] `go test ./cmd -run LocalOnlyProof`, the Swift filter. Commit. A leak found here goes back to its task.
 
@@ -290,11 +311,11 @@ Decisions: refuse `transcript show` and `export`, `inbox` and `inbox show`; filt
 
 **Files:** Create `cmd/ai_local.go`; create `LocalOnlySettingsSection.swift` and `LocalOnlyStatus.swift` (WatchtowerCore); modify `ProviderSettings.swift`, `ConfigService.swift`; shots in `DesignShotFixtures+LocalOnly.swift`.
 
-**Interfaces — produces:** `watchtower ai local status --json` → `{state, text, waiting_since, skipped_week, models[]}`; `watchtower ai local test --json` (one short prompt plus the context size); `watchtower ai local set …`, which applies at once and checks both locks.
+**Interfaces — produces:** `watchtower ai local status --json` → `{state, text, waiting_since, skipped_week, models[]}`; `watchtower ai local test --json` (one short prompt plus the context size); `watchtower ai local set …`, which applies at once.
 
-Decisions: changes go through the CLI, as `ai.background_runs` does, so they never sit in the unsaved form. The server field moves out of `ollamaSection`. `models[]` leaves out cloud models. Checkboxes use SwiftUI's `.toggleStyle(.checkbox)`, the confirmation `.confirmationDialog`. Under a forbidding policy only turning off is possible.
+Decisions: `ai local set` is the only writer of `ai.local_only` and calls `refuseUnderAgent`, so an agent in the terminal cannot untick a source or turn the switch off. The Desktop strips the agent markers and is not affected. This stops the ordinary command, not an agent that edits the YAML file by hand. Changes go through the CLI, as `ai.background_runs` does, so they never sit in the unsaved form. The server field moves out of `ollamaSection`. `models[]` leaves out cloud models. Checkboxes use SwiftUI's `.toggleStyle(.checkbox)`, the confirmation `.confirmationDialog`. Under a forbidding policy only turning off is possible.
 
-- [ ] Failing tests: one per state of the mockup with its exact text; turning off while work waits asks first, Cancel changes nothing; the switch cannot go on without a model; a forbidden policy allows only off; a remote URL is refused on save.
+- [ ] Failing tests: one per state of the mockup with its exact text; turning off while work waits asks first, Cancel changes nothing; the switch cannot go on without a model; a forbidden policy allows only off; a remote URL is refused on save; `ai local set` under each agent marker is refused and the file is unchanged.
 - [ ] Implement; `make desktop-shots` for every state, light and dark, compared with the mockup. Commit.
 
 ### Task 17: Recap area
