@@ -409,27 +409,23 @@ const (
 	WatchmanOverTargetGone   WatchmanStartOver = "Next session not started: its target is gone from the workbench"
 	WatchmanOverTargetClosed WatchmanStartOver = "Next session not started: its target is closed"
 	WatchmanOverCardClosed   WatchmanStartOver = "Next session not started: its card was marked done"
-	WatchmanOverOwnerSession WatchmanStartOver = "Next session not started: the owner started a session on the target"
-	WatchmanOverOtherSession WatchmanStartOver = "Next session not started: another session was started on the target"
+	WatchmanOverOtherSession WatchmanStartOver = "Next session not started: a session was started on the target"
 )
 
 // watchmanStartOverTx reads whether handover item id was ever refused for an
 // unguarded agent (it has a refusal card, open or not) and why its start is
-// over: its ask deleted; or, which counts only for a refused one, its target closed
+// over: its ask deleted; or, which counts only for a refused one, a refusal
+// card of it marked done by the owner (whatever else holds); its target closed
 // (an archived one is always closed, PROJ-15), deleted or moved off the
-// workbench; a refusal card of it marked done by the owner; or an agent
-// session, not the handover's own, created on the target itself since it was
-// decided. That session counts running, starting or finished, but not while
+// workbench; or an agent session, not the handover's own, created on the
+// target itself since it was decided. That session counts running, starting or finished, but not while
 // it is being deleted, nor as the row of a launch that failed (the last
 // report is the failure and no hook ever reported a folder or a transcript):
-// the handover's own failed tries leave such rows. It is the owner's unless
-// Watchman, an automation or another session started it; one that another
-// refused handover of the target may have started is not taken for his.
+// the handover's own failed tries leave such rows.
 func watchmanStartOverTx(ctx context.Context, tx *sql.Tx, id int64) (over WatchmanStartOver, refused bool, err error) {
 	var target int64
 	var status sql.NullString
-	var asked, closed bool
-	var started int // 1 = a session, 2 = the owner's
+	var asked, closed, started bool
 	// Whole seconds: a session made in the very second of the decision counts
 	// as made after it (accepted, its reason is on the item).
 	err = tx.QueryRowContext(ctx, `SELECT COALESCE(wi.target_id, 0), t.status,
@@ -438,22 +434,19 @@ func watchmanStartOverTx(ctx context.Context, tx *sql.Tx, id int64) (over Watchm
 				AND substr(c.delivery, 1, length(?2)) = ?2),
 			EXISTS (SELECT 1 FROM watchman_items c WHERE c.ref_kind = 'start' AND c.kind = 'drive'
 				AND substr(c.delivery, 1, length(?2)) = ?2 AND c.owner_done_at IS NOT NULL),
-			COALESCE((SELECT MAX(CASE WHEN ts.parent_session_id IS NULL AND ts.automation_run_id IS NULL
-					AND NOT EXISTS (SELECT 1 FROM watchman_starts st WHERE st.session_id = ts.id)
-					AND NOT EXISTS (SELECT 1 FROM watchman_items o JOIN watchman_items c ON c.ref_kind = 'start' AND c.kind = 'drive'
-						AND substr(c.delivery, 1, length(?3 || o.id || ':')) = ?3 || o.id || ':'
-						WHERE o.kind = 'handover' AND o.target_id = wi.target_id AND o.id <> wi.id AND o.error = '')
-				THEN 2 ELSE 1 END) FROM terminal_sessions ts
+			EXISTS (SELECT 1 FROM terminal_sessions ts
 				WHERE ts.target_id = wi.target_id AND ts.id <> COALESCE(wi.session_id, 0) AND ts.kind <> 'shell'
 				AND ts.`+NotDeletingSQL+` AND unixepoch(ts.created_at) >= unixepoch(COALESCE(wi.decided_at, wi.created_at))
 				AND NOT (ts.agent_failed_at IS NOT NULL AND ts.agent_failed_at = ts.agent_state_at
-					AND ts.agent_cwd IS NULL AND ts.agent_transcript_path IS NULL)), 0)
+					AND ts.agent_cwd IS NULL AND ts.agent_transcript_path IS NULL))
 		FROM watchman_items wi LEFT JOIN targets t ON t.id = wi.target_id AND t.project_id = wi.workbench_id
-		WHERE wi.id = ?1`, id, watchmanRefusalKey(WatchmanRefusedHandover, id, ""), "refused:"+WatchmanRefusedHandover+":").
+		WHERE wi.id = ?1`, id, watchmanRefusalKey(WatchmanRefusedHandover, id, "")).
 		Scan(&target, &status, &asked, &refused, &closed, &started)
 	switch {
 	case err != nil:
 		return "", false, fmt.Errorf("reading whether watchman item %d's start is over: %w", id, err)
+	case closed:
+		over = WatchmanOverCardClosed
 	case !asked:
 		over = WatchmanOverHandoverGone
 	case target == 0:
@@ -461,11 +454,7 @@ func watchmanStartOverTx(ctx context.Context, tx *sql.Tx, id int64) (over Watchm
 		over = WatchmanOverTargetGone
 	case status.String == "done" || status.String == "dismissed":
 		over = WatchmanOverTargetClosed
-	case closed:
-		over = WatchmanOverCardClosed
-	case started == 2:
-		over = WatchmanOverOwnerSession
-	case started == 1:
+	case started:
 		over = WatchmanOverOtherSession
 	}
 	return over, refused, nil
@@ -499,11 +488,11 @@ func (db *DB) EndWatchmanStartIfOver(ctx context.Context, id, targetID int64, no
 }
 
 // endOverWatchmanStartTx ends handover item id's owed start with over as its
-// reason. What the owner himself resolved is marked done by him: it does not
-// come back under Waiting for you.
+// reason. After the owner marked its card done the item is marked done too: it
+// does not come back under Waiting for you.
 func endOverWatchmanStartTx(ctx context.Context, tx *sql.Tx, id, targetID int64, over WatchmanStartOver, now time.Time) error {
 	ended, err := endWatchmanHandoverStartTx(ctx, tx, id, targetID, WatchmanStartPending, string(over))
-	if err != nil || !ended || (over != WatchmanOverCardClosed && over != WatchmanOverOwnerSession) {
+	if err != nil || !ended || over != WatchmanOverCardClosed {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE watchman_items SET owner_done_at = ? WHERE id = ?`, wmTime(now), id); err != nil {

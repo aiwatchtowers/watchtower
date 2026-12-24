@@ -1505,8 +1505,9 @@ func (j *job) fixAwaitsAgent(ctx context.Context) bool {
 		now := j.now()
 		var ok bool
 		if ok, err = j.t.d.DB.RestartWatchmanFixDeadline(ctx, j.it.ID, j.it.TargetID, j.lease, now); ok {
-			j.it.FixRequestedAt, open = &now, false
+			j.it.FixRequestedAt = &now
 		}
+		open = false // else the owner closed the card since the read, or the lease is gone
 	}
 	if err != nil {
 		log.Printf("watchman twin: %v", err)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -298,19 +297,27 @@ func TestTwin_OwedStartEndsWithItsReason(t *testing.T) {
 		act  func(e *twinEnv)
 		want db.WatchmanStartOver
 	}{
-		"his session is starting": {func(e *twinEnv) { e.ownerSession(e.target, 0, "") }, db.WatchmanOverOwnerSession},
-		"his session is live":     {func(e *twinEnv) { e.ownerSession(e.target, 0, stateNow) }, db.WatchmanOverOwnerSession},
+		"his session is starting": {func(e *twinEnv) { e.ownerSession(e.target, 0, "") }, db.WatchmanOverOtherSession},
+		"his session is live":     {func(e *twinEnv) { e.ownerSession(e.target, 0, stateNow) }, db.WatchmanOverOtherSession},
 		"his session finished": {func(e *twinEnv) {
 			e.ownerSession(e.target, 0, stateNow+", finished_at = '2099-01-01T00:00:00.000000Z'")
-		}, db.WatchmanOverOwnerSession},
+		}, db.WatchmanOverOtherSession},
 		"his session failed after it worked": {func(e *twinEnv) {
 			e.ownerSession(e.target, 0, failedNow+", agent_cwd = '/tmp/acme'")
-		}, db.WatchmanOverOwnerSession},
+		}, db.WatchmanOverOtherSession},
 		"card marked done": {func(e *twinEnv) {
 			e.exec(`UPDATE watchman_items SET owner_done_at = '2099-01-01T00:00:00Z' WHERE ref_kind = 'start'`)
 		}, db.WatchmanOverCardClosed},
 		"card marked done, then superseded": {func(e *twinEnv) {
 			e.exec(`UPDATE watchman_items SET owner_done_at = '2099-01-01T00:00:00Z', outcome = 'superseded' WHERE ref_kind = 'start'`)
+		}, db.WatchmanOverCardClosed},
+		"card marked done, then the target": {func(e *twinEnv) {
+			e.exec(`UPDATE watchman_items SET owner_done_at = '2099-01-01T00:00:00Z' WHERE ref_kind = 'start'`)
+			e.exec(`UPDATE targets SET status = 'done' WHERE id = ?`, e.target)
+		}, db.WatchmanOverCardClosed},
+		"card marked done, then the ask deleted": {func(e *twinEnv) {
+			e.exec(`UPDATE watchman_items SET owner_done_at = '2099-01-01T00:00:00Z' WHERE ref_kind = 'start'`)
+			e.exec(`DELETE FROM owner_asks`)
 		}, db.WatchmanOverCardClosed},
 		"target done":      {func(e *twinEnv) { e.exec(`UPDATE targets SET status = 'done' WHERE id = ?`, e.target) }, db.WatchmanOverTargetClosed},
 		"target dismissed": {func(e *twinEnv) { e.exec(`UPDATE targets SET status = 'dismissed' WHERE id = ?`, e.target) }, db.WatchmanOverTargetClosed},
@@ -320,12 +327,9 @@ func TestTwin_OwedStartEndsWithItsReason(t *testing.T) {
 			e.must(err)
 			e.exec(`UPDATE targets SET project_id = ? WHERE id = ?`, other, e.target)
 		}, db.WatchmanOverTargetGone},
-		"Watchman's session": {func(e *twinEnv) {
-			e.exec(`INSERT INTO watchman_starts (target_id, cause, session_id, started_at, ok) VALUES (?, 'fix', ?, '2099-01-01T00:00:00Z', 1)`,
-				e.target, e.ownerSession(e.target, 0, stateNow))
-		}, db.WatchmanOverOtherSession},
-		"another session's": {func(e *twinEnv) {
-			e.ownerSession(e.target, 0, fmt.Sprintf("parent_session_id = %d", e.session))
+		"Watchman's fix session, its claim not linked yet": {func(e *twinEnv) {
+			e.exec(`INSERT INTO watchman_starts (target_id, cause, started_at) VALUES (?, 'fix', '2099-01-01T00:00:00Z')`, e.target)
+			e.ownerSession(e.target, 0, "")
 		}, db.WatchmanOverOtherSession},
 	} {
 		for _, restart := range []bool{false, true} {
@@ -342,8 +346,7 @@ func TestTwin_OwedStartEndsWithItsReason(t *testing.T) {
 				assert.False(t, e.busy())
 				assert.Equal(t, string(c.want), e.item(itemID).Error)
 				assert.Equal(t, "superseded", e.startCards()[0].outcome)
-				own := c.want == db.WatchmanOverCardClosed || c.want == db.WatchmanOverOwnerSession
-				assert.Equal(t, !own, e.waits(itemID), "waits for the owner")
+				assert.Equal(t, c.want != db.WatchmanOverCardClosed, e.waits(itemID), "waits for the owner")
 			})
 		}
 	}
@@ -356,7 +359,7 @@ func TestTwin_OwedStartEndsWithoutASwitch(t *testing.T) {
 	e.ownerSession(e.target, 0, "")
 	e.run()
 	assert.False(t, e.busy())
-	assert.Equal(t, string(db.WatchmanOverOwnerSession), e.item(itemID).Error)
+	assert.Equal(t, string(db.WatchmanOverOtherSession), e.item(itemID).Error)
 	require.Len(t, e.startCards(), 1)
 	assert.Equal(t, "superseded", e.startCards()[0].outcome)
 }
@@ -454,7 +457,7 @@ func TestTwin_OwedStartAgainstTheOwnersStart(t *testing.T) {
 		assert.Zero(t, e.startCount())
 		assert.Zero(t, e.attempts(itemID))
 		assert.False(t, e.busy())
-		assert.Equal(t, string(db.WatchmanOverOwnerSession), e.item(itemID).Error)
+		assert.Equal(t, string(db.WatchmanOverOtherSession), e.item(itemID).Error)
 	})
 	t.Run("after the claim", func(t *testing.T) {
 		e, itemID, def := owedStart(t)
@@ -533,6 +536,15 @@ func TestTwin_OwedStartWithoutItsHandover(t *testing.T) {
 		assert.Equal(t, string(db.WatchmanOverHandoverGone), e.item(itemID).Error)
 		assert.False(t, e.busy())
 	})
+	t.Run("ask, never refused, before the claim", func(t *testing.T) {
+		e, itemID := continueEnv(t, func() error { return nil })
+		beforeStartClaim = func() { e.exec(`DELETE FROM owner_asks`) }
+		t.Cleanup(func() { beforeStartClaim = func() {} })
+		e.run()
+		assert.Zero(t, e.startCount())
+		assert.Zero(t, e.attempts(itemID))
+		assert.Equal(t, string(db.WatchmanOverHandoverGone), e.item(itemID).Error)
+	})
 	t.Run("workbench", func(t *testing.T) {
 		e, _, def := owedStart(t)
 		e.exec(`DELETE FROM projects WHERE id = ?`, e.wb)
@@ -564,7 +576,7 @@ func TestTwin_SecondOwedHandoverOnTheTarget(t *testing.T) {
 	assert.Contains(t, e.started[0].brief, "CSV")
 	assert.Empty(t, e.item(first).Error)
 	assert.Equal(t, string(db.WatchmanOverOtherSession), e.item(second).Error)
-	assert.True(t, e.waits(second), "the owner did not start that session")
+	assert.True(t, e.waits(second))
 	assert.False(t, e.busy())
 	for _, c := range e.startCards() {
 		assert.Equal(t, "superseded", c.outcome)
@@ -922,6 +934,22 @@ func TestMerge_CardClosedDuringTheSwitchCheck(t *testing.T) {
 	e.run()
 	assert.Equal(t, asked, e.full(e.itemID).FixRequestedAt)
 	assert.Equal(t, refusedFix, e.startCards())
+}
+
+// The same past the deadline: that very pass ends the wait.
+func TestMerge_CardClosedDuringTheCheckPastTheDeadline(t *testing.T) {
+	e := newFixStartEnv(t)
+	e.exec(`UPDATE terminal_sessions SET kind = 'gone-agent' WHERE id = ?`, e.session)
+	e.refuse()
+	e.run()
+	e.twin.d.CheckAgent = func(context.Context, string) error {
+		e.exec(`UPDATE watchman_items SET owner_done_at = '2099-01-01T00:00:00Z' WHERE ref_kind = 'start'`)
+		return nil
+	}
+	e.advance(fixWaitMax)
+	e.run()
+	e.wantParked(fixParkPrefix + conflictLine("main"))
+	assert.Empty(t, e.places)
 }
 
 // Left to the owner, the merge needs no session: the card is closed while the

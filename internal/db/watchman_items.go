@@ -821,7 +821,8 @@ var errWatchmanStepOver = errors.New("the owed step is over")
 // count. The claim also requires the start's arming (watchmanStartArmed: the
 // session's row or an armed target covering the destination) in the same
 // statement; claimed false when the
-// error was no longer was or the item is no longer armed. A handover once
+// error was no longer was or the item is no longer armed. A handover whose ask
+// is gone is not claimed; one once
 // refused for an unguarded agent is also not claimed when its start is over
 // (watchmanStartOverTx) or another handover's start on its target is under way.
 func (db *DB) ClaimWatchmanItemStep(id int64, was, errText string) (tries int, claimed bool, err error) {
@@ -840,6 +841,9 @@ func (db *DB) ClaimWatchmanItemStep(id int64, was, errText string) (tries int, c
 		if err != nil {
 			return err
 		}
+		if over == WatchmanOverHandoverGone {
+			return errWatchmanStepOver // rolls the claim back
+		}
 		if refused {
 			var other bool
 			if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM watchman_items o JOIN watchman_items wi ON wi.id = ? AND o.target_id = wi.target_id
@@ -847,7 +851,7 @@ func (db *DB) ClaimWatchmanItemStep(id int64, was, errText string) (tries int, c
 				return err
 			}
 			if over != "" || other {
-				return errWatchmanStepOver // rolls the claim back
+				return errWatchmanStepOver
 			}
 		}
 		claimed = true
