@@ -80,7 +80,7 @@ checked), so the sidecar never has two writers. Refusals print classes only.
 | `hub allow <device> typing\|permissions\|start_sessions [--revoke]` | `device_id`, `grant`, `allowed` |
 | `hub name <name>` | `name` |
 | `hub enable` / `hub disable` | `enabled` |
-| `hub pair [--stream]` | JSON lines: `{event: qr, url, expires_at}`, `{event: waiting}`, `{event: sas, device_id, name, code, moves_to_relay, request, typing_requested}` (#2191: `moves_to_relay` always present; `request` names the waiting request), `{event: linked, device_id}`, `{event: refused, reason}`; the owner's `{confirm: true\|false, code?, moves_to_relay?, request?}` on stdin (a line without `confirm`, or not JSON, is a no, `readPairConfirm`; the contract is in "`hub pair --json --stream` and a replaced request" below) |
+| `hub pair [--stream]` | JSON lines: `{event: qr, url, expires_at}`, `{event: waiting}`, `{event: sas, device_id, name, code, moves_to_relay, request, typing_requested, grants, linked_before}` (#3547: `grants` and `linked_before`, see "Grants chosen before Link" below; #2191: `moves_to_relay` always present; `request` names the waiting request), `{event: linked, device_id}`, `{event: refused, reason}`; the owner's `{confirm: true\|false, code?, moves_to_relay?, request?, grants?}` on stdin (a line without `confirm`, or not JSON, is a no, `readPairConfirm`; the contract is in "`hub pair --json --stream` and a replaced request" below) |
 | `hub desktop heartbeat` (darwin only) | `desktop_at` (the socket op's answer also carries `phone_contact_at`, RFC 3339, when a hub runs and a phone was ever in touch: this run's last admitted phone contact (an action past the gates, or a linked phone's device record at its `seen_at`, never later than now; a refused action or an unlink is none), else `hub_meta.phone_contact_at` stored each daemon cycle — Desktop's keep-awake input, Task 23) |
 | `hub recordings on\|off` (owner; `on` refused "this host has no transcriber" before any Desktop heartbeat — with `--json` the refusal is exit 0 with `stored: false` and `error: no_transcriber`) | `recordings`, `stored`, `error` (refusals only) |
 | `hub recording claim --upload <id>` (a failed job claims again for the owner's Retry; `done` and `hub_moved` never) | `upload_id`, `audio_path`, `status` |
@@ -160,7 +160,7 @@ through the handlers' guarded writes. Migrations (`internal/hub/state/migrations
   `pending_devices.app_version`. Model and version are written at link (the pending row carries the hello's) and
   refreshed by the phone's device record (an empty value keeps the stored one); `Store.SavePhoneContacts(hubWide,
   devices)` writes each phone's `last_contact_at` (never moving it back) with `hub_meta`'s hub-wide contact each daemon
-  cycle, and `Config.Contact(device, at)` feeds it. A re-link keeps the phone's stored grants.
+  cycle, and `Config.Contact(device, at)` feeds it. A re-link keeps the phone's stored grants unless the confirm carries `grants` ("Grants chosen before Link" below).
 - `00022_device_notifications_off` (#2837) — `devices.notifications_off INTEGER NOT NULL DEFAULT 0`, written only from the
   phone's `device` record.
 
@@ -588,6 +588,38 @@ decisions asks #843, #851, #956; the plan's Global Constraints are the contract)
   The stream's end then retires only a CloudKit code it issued (`pairListener.ckNonce`, `hubRuntime.abandonCode`:
   its link closes, its waiting phones read `not_confirmed`); a relay code is not retired when its stream closes and
   stays valid until it expires or another code replaces it.
+- **Grants chosen before Link** (#3547; spec
+  `docs/superpowers/specs/2026-12-24-pairing-choose-grants-design.md`; local CLI and socket contract, not the phone
+  wire). The `sas` line, `hub.ControlAnswer` and the CLI's JSON, carries `grants`
+  (`{chat, typing, start_sessions, permissions}`, four bools) and `linked_before`. `Center.decideHello` reads them in
+  the transaction that saves the request (`startGrantsTx`): a new phone gets chat alone, `linked_before` false; a
+  stored one its columns, with `start_sessions` = `start_sessions_granted AND typing_allowed`. Grants on a `sas` that
+  cannot be used (a missing or null key, not an object) are read as absent (`ControlAnswer.UnmarshalJSON`). The CLI
+  prints the two keys only when the hub sent them.
+  - **The answer** (stdin and the socket's `confirm`) may carry `grants`. Absent or null: the defaults or the stored
+    grants stay, as for terminal pairing and `aoh link`. A yes needs all four keys. A no's grants are ignored, whatever
+    they hold. A yes with a missing key is refused by the hub as `bad_request` (`ControlRequest.UnmarshalJSON`); on the
+    CLI's stdin such a line is never a yes (`readPairConfirm` reads it as any malformed line, a no).
+    A yes with `grants` must also name the `request` they were chosen for: without it the hub answers `bad_request`
+    (`hubRuntime.confirm`), because its fallback to the stream's newest request could save the choice for a request that
+    replaced the one shown. The CLI fills `request` from its last `sas` line, or, after a replacement, sends
+    nothing for an answer that names none (`pairConfirmRequest`). A no, and a yes without `grants`, may still leave it out.
+    `start_sessions` without `typing` is `bad_request` too (`link.ErrStartNeedsTyping`). A refusal as `bad_request`
+    changes nothing; a socket client whose stream stays open may answer again. `hub pair --stream` does not: `pairStream` ends
+    with "the hub refused the request as malformed", and the closing stream retires a CloudKit code it issued
+    (`hubRuntime.abandonCode`: its waiting phones read `not_confirmed`), while a request under a relay code waits until
+    the code expires or another replaces it.
+  - **One transaction.** `Center.ConfirmRequest` writes the four grants and `decided_at` in the transaction that links
+    (`saveGrantsTx`): a failed write links nothing, and a refusal, `code_changed`, an expired or used code and a
+    repeated confirm write none. It also clears `permissions_requested`, which belongs to the old link, so a reset
+    phone's first record is not read as a withdrawal. A later `Allow`, or the phone's own withdrawal, wins.
+    Link writes what the switches show even if, after the code appeared, the phone withdrew a request or `hub allow`
+    changed a grant: neither is compared with the starting values on the `sas` line. An unlink in that time removes the
+    waiting request too, so the yes is `no_request` and creates no phone.
+  - **After the commit:** typing that went from on to off reaches the revoke seam; no typing ask is raised; the runtime
+    republishes `grantKinds` past the retry backoff.
+  - **Old hub:** a yes with `grants` to a `sas` line without them ends the CLI with `errPairHubTooOld` and sends
+    nothing; a no still goes through. The Mac's pairing sheet reads absent grants the same way and fails with that text.
 - **`moves_to_relay` on the `sas` line** (#2191, Q6; local CLI contract, not the phone wire). `link.PairEvent.OverRelay`:
   the hello came through a Relay pairing slot and proves the relay id it names (#2387). The runtime sets `MovesToRelay`
   (`hubRuntime.movesToRelay`, on the event goroutine, outside the supervisor's `pairMu`) when the phone paired over

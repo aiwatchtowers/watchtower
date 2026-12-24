@@ -154,6 +154,7 @@
 		410E27EFD2AA0AAFCF607AA3 /* TypeScale.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E07C17598ED48BD297EF162 /* TypeScale.swift */; };
 		41BDBFF7AD99C86AA591346E /* HubTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6990783A199C1F55186AEDA7 /* HubTransport.swift */; };
 		421203F712FB19D670FE8DC7 /* RelayPushRegistrarTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45C275AB902025EEFD3B1037 /* RelayPushRegistrarTests.swift */; };
+		425FAEED9DDFDBDB8B3496A8 /* RelaySlotsManagingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17460164E40A14399F8FB95E /* RelaySlotsManagingTests.swift */; };
 		429A9622F1F454472BC731E2 /* MeetingRecordButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AEA80B11CEC06CE8388F6F8 /* MeetingRecordButton.swift */; };
 		42B8D1239217EBA40449E711 /* CloudKitLinkAccessTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E536113D190B5A87FCE4F46 /* CloudKitLinkAccessTests.swift */; };
 		435FFB8059956A11F8DAE21B /* WatchtowerDesign in Frameworks */ = {isa = PBXBuildFile; productRef = FEDE721FD71CDBE4A5991A6F /* WatchtowerDesign */; };
@@ -626,6 +627,7 @@
 		1508284C80622A164AB320D1 /* NewBoardTargetSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NewBoardTargetSheet.swift; sourceTree = "<group>"; };
 		16BCC6A51FF4BA83D1B72DE9 /* DemoSeed+Outbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DemoSeed+Outbox.swift"; sourceTree = "<group>"; };
 		1722CC22DB10C2D479CC47DC /* PhoneArtifactView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneArtifactView.swift; sourceTree = "<group>"; };
+		17460164E40A14399F8FB95E /* RelaySlotsManagingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelaySlotsManagingTests.swift; sourceTree = "<group>"; };
 		17BEEA948099A76E0DAFF3F6 /* ChatsGateModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatsGateModelTests.swift; sourceTree = "<group>"; };
 		1A17988519653DE79413225B /* InboxCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxCenter.swift; sourceTree = "<group>"; };
 		1AD41B1E3AB91B5552C46EF2 /* OutboxBacklog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OutboxBacklog.swift; sourceTree = "<group>"; };
@@ -1379,6 +1381,7 @@
 				66361A693F9880F6761D3442 /* RelayLinkSubscribeTests.swift */,
 				C4F93BA61707A80DC7E1EBC7 /* RelayNoAnswerTests.swift */,
 				45C275AB902025EEFD3B1037 /* RelayPushRegistrarTests.swift */,
+				17460164E40A14399F8FB95E /* RelaySlotsManagingTests.swift */,
 				93764DAE658A0C920D2178FA /* RelaySlotsModelTests.swift */,
 				5CDDFF7559C9B425982A1ECC /* RelaySubscriptionModelTests.swift */,
 				36A10ADFD3A851E5F01D4BE3 /* RelayTermWiringTests.swift */,
@@ -2564,6 +2567,7 @@
 				A29814987A1F51AE9D324907 /* RelayLinkingTests.swift in Sources */,
 				D4383FA95C4AA2B8479AE968 /* RelayNoAnswerTests.swift in Sources */,
 				421203F712FB19D670FE8DC7 /* RelayPushRegistrarTests.swift in Sources */,
+				425FAEED9DDFDBDB8B3496A8 /* RelaySlotsManagingTests.swift in Sources */,
 				B878C59B26360A44499F022E /* RelaySlotsModelTests.swift in Sources */,
 				517133D8B559D38811A85FE0 /* RelayStandControl.swift in Sources */,
 				EBF8760486885428717A6A73 /* RelaySubscriptionModelTests.swift in Sources */,
