@@ -303,6 +303,8 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 			if err := stillArmed(tx, r.SessionID, armed); err != nil {
 				return err
 			}
+		} else if err := Enforced(ctx, tx, r.SessionID); err != nil {
+			return err
 		}
 		if res.TurnedOn, err = plan.WriteTx(tx, now); err != nil {
 			return err
@@ -665,6 +667,9 @@ func coveringTarget(ctx context.Context, tx *sql.Tx, sessionID int64) (int64, er
 func UndoTakeBack(ctx context.Context, deps Deps, sessionID int64, takenAt time.Time) (SyncResult, error) {
 	return deps.write(ctx, func(tx *sql.Tx) error {
 		if _, err := readSession(tx, sessionID); err != nil {
+			return err
+		}
+		if err := Enforced(ctx, tx, sessionID); err != nil {
 			return err
 		}
 		b, err := db.TakeWatchmanTakebackTx(tx, sessionID)

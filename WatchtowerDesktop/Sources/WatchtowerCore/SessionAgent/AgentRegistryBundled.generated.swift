@@ -88,7 +88,13 @@ enum AgentRegistryBundled {
       "claude_session_files": false
     },
     "opencode": {
-      "state_events": [],
+      "state_events": [
+        "UserPromptSubmit",
+        "PostToolUse",
+        "PermissionRequest",
+        "Interrupt",
+        "Stop"
+      ],
       "failure_signal": "none",
       "interrupt_signal": "none",
       "idle_signal": false,
@@ -100,7 +106,7 @@ enum AgentRegistryBundled {
       "compressed_transcript": false,
       "subagent_feed": false,
       "analytics": false,
-      "launch_hooks": false,
+      "launch_hooks": true,
       "background_tasks": false,
       "app_session_id": true,
       "analytics_context": false,
@@ -518,7 +524,13 @@ enum AgentRegistryBundled {
       },
       "caps": {
         "session": {
-          "state_events": [],
+          "state_events": [
+            "UserPromptSubmit",
+            "PostToolUse",
+            "PermissionRequest",
+            "Interrupt",
+            "Stop"
+          ],
           "failure_signal": "none",
           "interrupt_signal": "none",
           "idle_signal": false,
@@ -530,7 +542,7 @@ enum AgentRegistryBundled {
           "compressed_transcript": false,
           "subagent_feed": false,
           "analytics": false,
-          "launch_hooks": false,
+          "launch_hooks": true,
           "background_tasks": false,
           "app_session_id": true,
           "analytics_context": false,

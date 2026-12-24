@@ -74,6 +74,7 @@ const (
 	HookAskGuardPreToolUse = "ask-guard-pre-tool-use" // PreToolUse: the agent's own ask tool denied
 	HookWatchmanGuard      = "watchman-guard"         // PreToolUse: Watchman's hard limits
 	HookPermissionWait     = "permission-wait"        // PermissionRequest held for the phone's answer
+	HookPermissionEvaluate = "permission-evaluate"    // a permission question answered from Watchman's limits while armed
 	HookSessionState       = "session-state"          // the row's state from every state event
 	HookOutsideTouch       = "outside-touch"          // PostToolUse: repositories outside the bench
 )
@@ -81,7 +82,7 @@ const (
 // HookEvents is every generic hook, in a fixed order.
 func HookEvents() []string {
 	return []string{HookBrief, HookCheck, HookAskGuardStop, HookAskGuardPreToolUse, HookWatchmanGuard,
-		HookPermissionWait, HookSessionState, HookOutsideTouch}
+		HookPermissionWait, HookPermissionEvaluate, HookSessionState, HookOutsideTouch}
 }
 
 // SessionPreparer is a module whose sessions need files of their own on disk

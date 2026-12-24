@@ -3,6 +3,7 @@ package opencodetest
 import (
 	"testing"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/harness"
 	"watchtower/internal/providers/caps"
 )
@@ -44,4 +45,20 @@ func KnownProvider(t testing.TB) {
 			return registered.Row(id)
 		},
 	})
+}
+
+// Unguarded makes OpenCode, for the test, an agent whose tool calls nothing
+// checks (agentkind.Descriptor.Unguarded): the refusals of Watchman for such
+// an agent stay, and no shipped harness is one.
+func Unguarded(t testing.TB) {
+	t.Helper()
+	prev := agentkind.Registry()
+	t.Cleanup(func() { agentkind.SetView(func() []agentkind.Descriptor { return prev }) })
+	marked := append([]agentkind.Descriptor(nil), prev...)
+	for i := range marked {
+		if marked[i].Kind == "opencode" {
+			marked[i].Unguarded = true
+		}
+	}
+	agentkind.SetView(func() []agentkind.Descriptor { return marked })
 }

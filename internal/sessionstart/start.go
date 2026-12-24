@@ -1343,6 +1343,10 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row int64, d
 		return "", fmt.Errorf("session %d did not launch: %w", row, err)
 	}
 	spec.Env = append(spec.Env, env...)
+	if err := d.DB.StartHookPluginRun(row, d.now()); err != nil {
+		failed("the launch could not be recorded")
+		return "", fmt.Errorf("session %d did not launch: %w", row, err)
+	}
 	run = NewSessionID()
 	_, err = c.Launch(ctx, sessionhost.LaunchReq{
 		Row: row, Run: run, Executable: spec.Executable, Args: spec.Args,

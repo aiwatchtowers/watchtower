@@ -16,16 +16,18 @@ import (
 	"watchtower/internal/terminal"
 )
 
-// adapter is OpenCode as a workbench session agent. The hooks, the
-// transcript and the pull signals are not here yet: each answers that
-// there is none.
+// adapter is OpenCode as a workbench session agent. Its hooks
+// are the session plugin's (normalize.go). The transcript and the pull
+// signals are not here yet: each answers that there is none.
 type adapter struct{}
 
 func (adapter) Kind() sessionagent.Kind { return agentkind.Kind(ID) }
 
-func (adapter) HookSpecs() []sessionagent.HookSpec { return nil }
+func (adapter) HookSpecs() []sessionagent.HookSpec {
+	return append([]sessionagent.HookSpec(nil), hookSpecs...)
+}
 
-func (adapter) Normalize(raw []byte) (sessionagent.Event, error) { return harness.DecodeEvent(raw) }
+func (adapter) Normalize(raw []byte) (sessionagent.Event, error) { return normalize(raw) }
 
 // Home is OpenCode's data folder: the Env override, else
 // $XDG_DATA_HOME/opencode when absolute, else ~/.local/share/opencode.
@@ -65,11 +67,13 @@ func (adapter) Watch() (sessionagent.Puller, bool) { return nil, false }
 
 func (adapter) NewProgramStatus() sessionagent.ProgramStatus { return nil }
 
-// Caps is only what works today: the app chooses the session id. Every
-// signal and every phone input stays off until the task that brings it.
+// Caps is only what works today: the app chooses the session id, and the
+// plugin's hooks report the state. Every signal and every phone input stays
+// off until the task that brings it.
 func (adapter) Caps() sessionagent.Caps {
 	return sessionagent.Caps{
-		StateEvents:   []string{},
+		LaunchHooks:   true,
+		StateEvents:   []string{"UserPromptSubmit", "PostToolUse", "PermissionRequest", "Interrupt", "Stop"},
 		FailureSignal: sessionagent.SignalNone, InterruptSignal: sessionagent.SignalNone,
 		AppSessionID: true,
 	}

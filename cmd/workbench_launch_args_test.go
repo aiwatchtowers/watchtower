@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -204,7 +205,8 @@ func preparedLaunchRow(t *testing.T, kind string) (database *db.DB, workspace st
 const openCodeSession = "ses_0123456789ABCDEFGHIJKLMNOP"
 
 // --row writes the session's files for the id the row holds and answers its
-// environment; the row is only read. A second launch answers the same.
+// environment; on the row it only clears the plugin's heartbeat of the run
+// before. A second launch answers the same.
 func TestLaunchArgs_PrepareEnvForRow(t *testing.T) {
 	database, ws, row, args := preparedLaunchRow(t, string(opencode.ID))
 	before, err := database.GetTerminalSession(row)
@@ -221,8 +223,11 @@ func TestLaunchArgs_PrepareEnvForRow(t *testing.T) {
 	skills := filepath.Join(before.FolderPath, ".agents", "skills")
 	require.NoError(t, os.MkdirAll(skills, 0o755))
 	for range 2 {
+		require.NoError(t, database.RecordHookPluginHeartbeat(row, before.WorkbenchID.Int64, openCodeSession, time.Now(), ""))
+		require.False(t, silentPlugin(t, database, row))
 		out, code := runLaunchArgs(t, args...)
 		require.Equal(t, 0, code, out)
+		assert.True(t, silentPlugin(t, database, row), "the new run's plugin has not reported")
 		la := decodeLaunchArgs(t, out)
 		assert.Equal(t, []string{harness.LaunchExportsEnv + "=export OPENCODE_CONFIG_DIR='" + dir +
 			"' WATCHTOWER_SESSION_ID='" + openCodeSession + "'"}, la.Env)

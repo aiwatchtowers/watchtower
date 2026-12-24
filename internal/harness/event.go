@@ -23,6 +23,9 @@ type Event struct {
 	// ToolInput is the tool call's input; the PermissionRequest hook
 	// summarises it (permissionSummary).
 	ToolInput json.RawMessage `json:"tool_input"`
+	// UnreadTool is the agent's own name of a tool whose call the module
+	// cannot read (ToolName is then empty). It is only shown, never decided on.
+	UnreadTool string `json:"-"`
 	// ToolUseID with TranscriptPath places a PostToolUse against the last
 	// Stop (board #368).
 	ToolUseID string `json:"tool_use_id"`

@@ -118,6 +118,24 @@ func TestWATCHMAN01_HardLimitsDeniedWhileArmed(t *testing.T) {
 		deny, limit := watchmanGuardDecision(hookEvent{ToolName: ask.Tool}, true, ask, extra)
 		assert.False(t, deny, "%s %s: %s", ask.Tool, ask.Summary, limit)
 	}
+	// The same shell rows as OpenCode's plugin sends them.
+	t.Run("opencode", func(t *testing.T) {
+		for _, tc := range cases {
+			if tc.ask.Tool != "Bash" {
+				continue
+			}
+			in, err := readHookEvent(context.Background(), strings.NewReader(envelope(t, "tool.execute.before", "", shellCall(tc.ask.Summary))),
+				hookStdinLimit, hookModule(t, "opencode"))
+			require.NoError(t, err)
+			ask := tc.ask
+			ask.Tool, ask.Summary = in.ToolName, watchmanGuardSummary(in)
+			deny, limit := watchmanGuardDecision(in, true, ask, extra)
+			assert.True(t, deny, tc.ask.Summary)
+			assert.Equal(t, tc.limit, limit, tc.ask.Summary)
+			deny, _ = watchmanGuardDecision(in, false, ask, extra)
+			assert.False(t, deny, tc.ask.Summary)
+		}
+	})
 }
 
 // countingGuardStore records each store call the guard makes.

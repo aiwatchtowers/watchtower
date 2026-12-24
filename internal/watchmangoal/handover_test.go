@@ -259,6 +259,44 @@ func TestHandOver_RefusedForUnguardedAgent(t *testing.T) {
 	assert.Zero(t, *syncs)
 }
 
+// A session whose plugin has not reported since the launch is refused on both
+// ways back to armed, naming the agent; the Undo copy stays, so the undo goes
+// through once the plugin reported. A session already armed takes a new
+// instruction whatever its plugin does.
+func TestHandOver_RefusedForSilentPlugin(t *testing.T) {
+	prev := agentkind.Registry()
+	t.Cleanup(func() { agentkind.SetView(func() []agentkind.Descriptor { return prev }) })
+	agentkind.SetView(func() []agentkind.Descriptor {
+		return []agentkind.Descriptor{{Kind: "newagent", Label: "new-cli", DisplayName: "New", HookPlugin: true}}
+	})
+	refusedHandOver(t, "newagent", "", ErrSilentAgent)
+
+	ctx := context.Background()
+	d, wb := board(t)
+	session := newSession(t, d, wb, "newagent", 0)
+	exec(t, d, `UPDATE terminal_sessions SET agent_session_id = 'ses_1'`)
+	keepCopy(t, d, session, 0)
+	deps, syncs := fakeDeps(d)
+	_, err := UndoTakeBack(ctx, deps, session, time.Time{})
+	require.EqualError(t, err, "New can't enforce Watchman's limits in this session: its Watchtower plugin did not report. Restart the session, then hand it over")
+	assert.Empty(t, armedBy(t, d, session))
+	assert.Zero(t, *syncs)
+	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM watchman_takebacks`), "the copy stays")
+
+	require.NoError(t, d.RecordHookPluginHeartbeat(session, wb, "ses_1", testNow, ""))
+	_, err = UndoTakeBack(ctx, deps, session, time.Time{})
+	require.NoError(t, err)
+	assert.Equal(t, "phone", armedBy(t, d, session))
+
+	require.NoError(t, d.StartHookPluginRun(session, testNow))
+	r := request(session)
+	text := "be careful"
+	r.Instruction = &text
+	_, err = HandOver(ctx, deps, r)
+	require.NoError(t, err)
+	assert.Equal(t, 1, count(t, d, `SELECT COUNT(*) FROM watchman_instructions`))
+}
+
 func TestSyncArming_TxFailedNoEffects(t *testing.T) {
 	d, wb := board(t)
 	target := newTarget(t, d, wb, 0)

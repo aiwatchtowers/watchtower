@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/agentkind"
+	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/opencode"
@@ -95,8 +96,17 @@ func TestStartPreparesTheSession(t *testing.T) {
 
 	w.reapAll()
 	require.NoError(t, os.Remove(filepath.Join(w.stub, "pty."+strconv.FormatInt(res.SessionID, 10))))
+	// The plugin's report of the first run does not count for the second.
+	silent := func() bool {
+		_, silent, err := db.SilentHookPlugin(context.Background(), w.db, res.SessionID)
+		require.NoError(t, err)
+		return silent
+	}
+	require.NoError(t, w.db.RecordHookPluginHeartbeat(res.SessionID, w.wb, id, d.now(), ""))
+	require.False(t, silent())
 	again, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true})
 	require.NoError(t, err)
+	assert.True(t, silent())
 	assert.Equal(t, res.SessionID, again.SessionID)
 	assert.NotEqual(t, info.Launch, w.launched(res.SessionID).Launch)
 	assert.Equal(t, "--standalone\n-s\n"+id, w.stubFile("argv", res.SessionID))
@@ -197,6 +207,7 @@ func TestStartRefusesAnUnknownProvider(t *testing.T) {
 // other agent picked, whether it was asked for by name or is the default. The
 // same start by the owner runs.
 func TestWatchmanStartRefusesAnUnguardedAgent(t *testing.T) {
+	opencodetest.Unguarded(t)
 	w := newWorld(t)
 	d := w.preparedDeps()
 	watchman := WithWatchmanStart(context.Background())
@@ -226,6 +237,7 @@ func TestWatchmanStartRefusesAnUnguardedAgent(t *testing.T) {
 // The check follows the default agent as it is set now, and leaves every
 // other refusal to the start itself.
 func TestCheckWatchmanStart(t *testing.T) {
+	opencodetest.Unguarded(t)
 	def := opencode.ID
 	d := newWorld(t).preparedDeps()
 	d.DefaultAgent = func() agentkind.Kind { return agentkind.Kind(def) }

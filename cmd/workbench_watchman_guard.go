@@ -29,9 +29,6 @@ const (
 	watchmanGuardReadBudget = 500 * time.Millisecond
 	watchmanGuardBusy       = 500 * time.Millisecond
 	watchmanGuardGitWait    = 500 * time.Millisecond
-	// watchmanGuardLineRunes caps one denial's line in the journal, so a
-	// few fit the item's question.
-	watchmanGuardLineRunes = 400
 )
 
 var (
@@ -260,7 +257,7 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, h harness.Harne
 			fmt.Fprintf(stderr, "watchtower: watchman guard: the hook input: %v\n", inErr)
 		}
 		deny, limit = true, watchman.LimitUnreadable
-		ask.Tool, ask.Summary = cmp.Or(in.ToolName, "(unknown tool)"), "the hook input or the owner's limits could not be read"
+		ask.Tool, ask.Summary = cmp.Or(in.ToolName, in.UnreadTool, "(unknown tool)"), "the hook input or the owner's limits could not be read"
 	} else {
 		ask.Tool, ask.Summary = in.ToolName, watchmanGuardSummary(in)
 		if filepath.IsAbs(in.Cwd) {
@@ -280,12 +277,8 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, h harness.Harne
 	if read.err != nil {
 		return
 	}
-	line := fmt.Sprintf("%s — %s: %s", limit, ask.Tool, strings.Join(strings.Fields(watchman.Redact(ask.Summary)), " "))
-	err = read.store.ParkWatchmanGuard(db.WatchmanItem{
-		WorkbenchID: read.session.WorkbenchID, SessionID: rowID, TargetID: read.session.TargetID,
-		Question: watchman.Clip(line, watchmanGuardLineRunes), ParkReason: string(limit),
-	}, deps.now())
-	if err != nil {
+	item := watchmanact.GuardItem(read.session, limit, ask.Tool, ask.Summary)
+	if err := read.store.ParkWatchmanGuard(item, deps.now()); err != nil {
 		fmt.Fprintf(stderr, "watchtower: watchman guard: the denial was not journalled: %v\n", err)
 	}
 }

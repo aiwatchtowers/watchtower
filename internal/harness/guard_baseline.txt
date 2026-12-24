@@ -236,7 +236,6 @@ cmd/tuning_deps.go | ident CodexHome | 1
 cmd/tuning_deps.go | ident CodexHomeFromEnv | 1
 cmd/workbench_askguard.go | ident claudeID | 8
 cmd/workbench_askguard.go | ident codexAskGuardTool | 2
-cmd/workbench_askguard.go | ident readCodexHook | 1
 cmd/workbench_askguard.go | ident runCodexAskGuardHook | 1
 cmd/workbench_askguard_stop.go | ident claude | 2
 cmd/workbench_askguard_stop.go | ident claudeID | 9
@@ -255,7 +254,6 @@ cmd/workbench_brief_session.go | ident writeCodexSessionID | 2
 cmd/workbench_check.go | ident codexBackgroundCount | 2
 cmd/workbench_check.go | ident codexCombinedStopBlocked | 1
 cmd/workbench_check.go | ident noteForeignCodexSession | 1
-cmd/workbench_check.go | ident readCodexHook | 1
 cmd/workbench_check.go | ident recordCodexStopState | 2
 cmd/workbench_check.go | ident runCodexStopHook | 1
 cmd/workbench_cleanup.go | ident ClaudeProjects | 1
@@ -270,7 +268,6 @@ cmd/workbench_hook.go | ident runCodexSessionStateHook | 1
 cmd/workbench_hook.go | ident runCodexStopHook | 2
 cmd/workbench_hook_row.go | ident codexHookRow | 2
 cmd/workbench_hook_row.go | ident noteForeignCodexSession | 1
-cmd/workbench_hook_row.go | ident readCodexHook | 1
 cmd/workbench_hook_row.go | ident resolveCodexHookRow | 2
 cmd/workbench_launch_args.go | ident codex | 1
 cmd/workbench_launch_args.go | ident codexFindBinary | 1
@@ -312,7 +309,6 @@ cmd/workbench_session_state.go | ident RestampCodexPromptTurn | 1
 cmd/workbench_session_state.go | ident codexBackgroundCount | 1
 cmd/workbench_session_state.go | ident codexPermissionRequest | 3
 cmd/workbench_session_state.go | ident noteForeignCodexSession | 1
-cmd/workbench_session_state.go | ident readCodexHook | 1
 cmd/workbench_session_state.go | ident recordCodexHookState | 2
 cmd/workbench_session_state.go | ident recordCodexPrompt | 2
 cmd/workbench_session_state.go | ident recordCodexStopState | 1

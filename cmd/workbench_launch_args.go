@@ -86,7 +86,7 @@ var workbenchLaunchArgsCmd = &cobra.Command{
 	},
 }
 
-// launchArgsBusy is how long the row's read waits for another process's lock.
+// launchArgsBusy is how long the row's read or write waits for another process's lock.
 const launchArgsBusy = 5 * time.Second
 
 // cliLaunchArgs is agent id's launch as its module resolves it;
@@ -106,9 +106,9 @@ func cliLaunchArgs(id harness.ID, e harness.Env, bin string, workbenchID int64) 
 
 // prepareLaunchRow writes the files of terminal session rowID before the
 // Desktop starts it, with the session id the row holds: the Desktop stored
-// it before it asked. It only reads the row.
+// it before it asked. Its one write marks the new run (StartHookPluginRun).
 func prepareLaunchRow(ctx context.Context, cfg *config.Config, bin, agent string, workbenchID, rowID int64) ([]string, error) {
-	database, err := db.OpenExisting(cfg.DBPath(), launchArgsBusy)
+	database, err := db.OpenExistingRW(cfg.DBPath(), launchArgsBusy)
 	if err != nil {
 		return nil, fmt.Errorf("opening the database: %w", err)
 	}
@@ -120,8 +120,12 @@ func prepareLaunchRow(ctx context.Context, cfg *config.Config, bin, agent string
 	if row.Kind != agent || row.WorkbenchID.Int64 != workbenchID {
 		return nil, fmt.Errorf("terminal session %d is not a %s session of workbench %d", rowID, agent, workbenchID)
 	}
-	return sessionstart.PrepareSession(ctx, agent, row.FolderPath, harness.PrepareInput{Workspace: filepath.Dir(cfg.DBPath()), Row: rowID, //nolint:wrapcheck // says what failed
+	env, err := sessionstart.PrepareSession(ctx, agent, row.FolderPath, harness.PrepareInput{Workspace: filepath.Dir(cfg.DBPath()), Row: rowID,
 		SessionID: row.AgentSessionID.String, HookBinary: bin, LoginEnv: loginShellEnv}, workbenchID)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // says what failed
+	}
+	return env, database.StartHookPluginRun(rowID, time.Now()) //nolint:wrapcheck // says what failed
 }
 
 var (

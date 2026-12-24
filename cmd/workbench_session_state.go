@@ -323,7 +323,7 @@ func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writ
 		}
 	}()
 	at := hookNow()
-	row, in, ok := readCodexHook(h, stdin, stderr, "session state not recorded", sessionStateInputWait,
+	row, in, ok := readLaunchHook(h, stdin, stderr, "session state not recorded", sessionStateInputWait,
 		sessionStateStdinLimit, openHookDB)
 	if !ok {
 		return
@@ -331,7 +331,30 @@ func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writ
 	if launchStateEvent(h, in.Event) {
 		noteForeignCodexSession(stderr, row, in.SessionID, in.Event)
 	}
-	reportStateHookError(stderr, recordCodexHookState(h, stderr, row, in, at))
+	err := recordCodexHookState(h, stderr, row, in, at)
+	if h.Caps().HookPlugin {
+		err = errors.Join(err, recordHookPluginHeartbeat(row, in, at))
+	}
+	reportStateHookError(stderr, err)
+}
+
+// recordHookPluginHeartbeat records that the session's plugin is there
+// (db.RecordHookPluginHeartbeat), from any state hook of the row's own
+// session, its state-less hello included. A state write that carried the
+// folder has already set it. Another session's hook says nothing.
+func recordHookPluginHeartbeat(row db.TerminalSession, in hookEvent, at time.Time) error {
+	if in.SessionID == "" || in.SessionID != row.AgentSessionID.String {
+		return nil
+	}
+	_, database, err := openJiraCmdDB()
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	if err := database.SetBusyTimeout(sessionRecordBusyTimeout); err != nil {
+		return err
+	}
+	return database.RecordHookPluginHeartbeat(row.ID, row.WorkbenchID.Int64, in.SessionID, at, hookPath(in.Cwd))
 }
 
 // recordCodexHookState records a Codex state event of row's session (spec

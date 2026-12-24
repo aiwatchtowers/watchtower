@@ -368,6 +368,7 @@ func TestWorkbenchSessionStartRefusalJSON(t *testing.T) {
 // agent nothing guards is refused, the agent named, no row written. The
 // same start from an unarmed session is not refused for it.
 func TestWorkbenchSessionStartFromAWatchmanSessionRefusesAnUnguardedAgent(t *testing.T) {
+	opencodetest.Unguarded(t)
 	database := writeActionsConfig(t)
 	opencodetest.KnownProvider(t)
 	wb, err := database.CreateWorkbench("acme", t.TempDir())

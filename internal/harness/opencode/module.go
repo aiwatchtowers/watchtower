@@ -1,8 +1,8 @@
 // Package opencode is the OpenCode harness module: the OpenCode CLI (v2) as
 // a workbench session agent (spec 2026-12-13-opencode-harness-design). It
-// is found, installed, signed in to and launched so far; the live status,
-// the feed, analytics and the LLM transport arrive with their own tasks,
-// and until then their answers say "nothing here".
+// is found, installed, signed in to, launched and followed through its
+// plugin's hooks so far; the feed, analytics and the LLM transport arrive
+// with their own tasks, and until then their answers say "nothing here".
 package opencode
 
 import (
@@ -40,8 +40,7 @@ func (module) Info() harness.Info {
 
 func (module) Caps() harness.Caps {
 	return harness.Caps{LaunchViaCLI: true, Session: adapter{}.Caps(), Unsupported: maps.Clone(unsupported),
-		// Until Normalize maps the plugin's tool calls for the guard.
-		Unguarded: true}
+		HookPlugin: true}
 }
 
 func (module) Setup() harness.Setup { return setup{} }

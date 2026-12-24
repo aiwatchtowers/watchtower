@@ -603,6 +603,10 @@ func watchmanFailure(step string, err error, gone, msg string) actions.Outcome {
 			return conflict(c.code, c.err.Error())
 		}
 	}
+	var silent *watchmangoal.SilentAgentError
+	if errors.As(err, &silent) { // not_agent: the phone's code for a session Watchman can't take
+		return conflict("not_agent", silent.Error())
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return failed(reasonNotFound, gone)
 	}

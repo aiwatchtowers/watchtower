@@ -28,6 +28,7 @@ func (r *registry) sessionKinds() []agentkind.Descriptor {
 		if _, ok := As[SessionAgent](e.h); ok {
 			out = append(out, agentkind.Descriptor{
 				Kind: agentkind.Kind(e.h.ID()), Label: e.info.Label, DisplayName: e.info.DisplayName, Unguarded: e.caps.Unguarded,
+				HookPlugin: e.caps.HookPlugin,
 			})
 		}
 	}

@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"watchtower/internal/db"
+	"watchtower/internal/harness/opencode/opencodetest"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/wire"
@@ -354,6 +355,15 @@ func TestHubWatchmanHandOver_Refusals(t *testing.T) {
 	wantCode(t, e.act("watchman_hand_over", finished, goalOf(0, 0)), "finished")
 	out := e.act("watchman_hand_over", 9999, goalOf(0, 0))
 	wantOutcome(t, out, wire.StatusFailed, reasonNotFound)
+	// An agent whose plugin did not report since the launch (OpenCode).
+	opencodetest.KnownProvider(t)
+	silent := e.agentSession()
+	e.exec(`UPDATE terminal_sessions SET kind = 'opencode' WHERE id = ?`, silent)
+	out = e.act("watchman_hand_over", silent, goalOf(0, 0))
+	wantCode(t, out, "not_agent")
+	if !strings.HasPrefix(out.Message, "OpenCode can't enforce Watchman's limits") {
+		t.Errorf("message = %q", out.Message)
+	}
 	e.wantNothingWritten()
 
 	e.h.d.Watchman = nil

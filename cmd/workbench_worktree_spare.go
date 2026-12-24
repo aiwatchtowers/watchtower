@@ -769,7 +769,7 @@ func installWorktreeFiles(ctx context.Context, id int64, folder string, agent ag
 	}
 	o.NewFolder = true
 	_, err = devpack.InstallWorkbench(ctx, o)
-	if a, known := sessionagent.For(agent); !known || a.Caps().LaunchHooks {
+	if a, known := sessionagent.For(agent); !known || (a.Caps().LaunchHooks && !agent.HookPlugin()) {
 		noServer := func() (codex.AppServer, error) { return nil, devpack.ErrCodexNotFound }
 		_, codexErr := codex.InstallCodex(ctx, o, noServer)
 		err = errors.Join(err, codexErr)
