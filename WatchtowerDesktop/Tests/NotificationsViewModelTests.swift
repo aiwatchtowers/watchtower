@@ -470,11 +470,11 @@ private final class HoldFirstAnswerTower: TowerSending, @unchecked Sendable {
         key: String,
         params: (String) -> Params
     ) async -> TowerActOutcome<Resp> {
-        let outcome: TowerActOutcome<Resp> = await fake.act(command, key: key, params: params)
         let hold = command == self.command && seen.withLock { seen in
             defer { seen = true }
             return !seen
         }
+        let outcome: TowerActOutcome<Resp> = await fake.act(command, key: key, params: params)
         if hold { for await _ in gate {} }
         return outcome
     }
