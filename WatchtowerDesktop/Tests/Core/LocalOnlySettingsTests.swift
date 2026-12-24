@@ -117,12 +117,12 @@ final class LocalOnlySettingsTests: XCTestCase {
         }
     }
 
-    /// On without a tick: the list may be missing, the switch may not.
-    func testOnWithNothingTickedMayLeaveTheListOut() throws {
+    /// "sources: []" is nothing ticked; no list at all is a damaged file.
+    func testOnWithoutTheListIsDamaged() throws {
         try LocalOnlyConfigFile.with(LocalOnlyConfigFile.on("")) { path in
             XCTAssertEqual(LocalOnlySettings.current(), .off)
             try LocalOnlyConfigFile.write("ai:\n  local_only:\n    enabled: true\n    model: local-model\n", to: path)
-            XCTAssertEqual(LocalOnlySettings.current(), .off)
+            XCTAssertEqual(LocalOnlySettings.current(), .everything)
             try LocalOnlyConfigFile.write("", to: path)
             XCTAssertEqual(LocalOnlySettings.current(), .everything)
         }

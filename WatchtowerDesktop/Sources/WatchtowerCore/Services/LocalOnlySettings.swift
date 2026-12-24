@@ -104,49 +104,50 @@ package struct LocalOnlySettings: Equatable, Sendable {
     /// broken elsewhere holds nothing up. Once this process has read the switch
     /// as on, any file that does not say otherwise keeps them all too: a file
     /// caught while something writes it is missing, empty or cut, and reads as
-    /// the switch being off (Go: `readLocalOnly`).
+    /// the switch being off (Go: `readLocalOnly`). `LocalOnlyMarker` says the same
+    /// to an app that starts later.
     package static func current(configPath path: String) -> Self {
-        let before = seen.withLock { $0[path] ?? Seen() }
+        let wasOn = seenOn.withLock { $0.contains(path) } || LocalOnlyMarker.exists(for: path)
         guard let data = FileManager.default.contents(atPath: path) else {
             // A missing file is an install with the defaults.
-            return before.on || FileManager.default.fileExists(atPath: path) ? .everything : .off
+            return wasOn || FileManager.default.fileExists(atPath: path) ? .everything : .off
         }
         do {
             let file = try read(data)
-            if before.on && !file.saysEnabled || before.ticked && file.enabled && !file.saysSources { return .everything }
+            if wasOn && !file.saysEnabled { return .everything }
             if file.enabled {
-                let ticked = !file.settings.ticked.isEmpty
-                seen.withLock { $0[path] = Seen(on: true, ticked: $0[path]?.ticked == true || ticked) }
+                seenOn.withLock { _ = $0.insert(path) }
+                LocalOnlyMarker.keepOrLog(for: path)
             }
             return file.settings
         } catch {
-            if before.on { return .everything }
+            if wasOn { return .everything }
             // Latin-1 reads any bytes: a file that is not UTF-8 is judged too.
             let text = String(data: data, encoding: .isoLatin1) ?? "local_only"
             return text.lowercased().contains("local_only") ? .everything : .off
         }
     }
 
-    // MARK: - Reading
-
-    /// What this process has read in a file so far: the switch on, a source ticked.
-    private struct Seen {
-        var on = false
-        var ticked = false
+    /// The file says, right now, that the switch is on.
+    static func saysOn(configPath path: String) -> Bool {
+        guard let data = FileManager.default.contents(atPath: path) else { return false }
+        return (try? read(data))?.enabled ?? false
     }
 
-    /// By the file's path, so a test's own file starts anew.
-    private static let seen = OSAllocatedUnfairLock(initialState: [String: Seen]())
+    // MARK: - Reading
+
+    /// The files this process has read with the switch on. By path, so a test's
+    /// own file starts anew.
+    private static let seenOn = OSAllocatedUnfairLock(initialState: Set<String>())
 
     private struct Refused: Error {}
 
-    /// A file that decodes. `saysEnabled`, `saysSources`: it gives the key a
-    /// value (Go: `config.LocalOnlySpelled`).
+    /// A file that decodes. `saysEnabled`: it gives the key a value (Go:
+    /// `config.LocalOnlySpelled`).
     private struct File {
         var settings = LocalOnlySettings.off
         var enabled = false
         var saysEnabled = false
-        var saysSources = false
     }
 
     private static func read(_ data: Data) throws -> File {
@@ -156,17 +157,17 @@ package struct LocalOnlySettings: Equatable, Sendable {
         let resolver = try Resolver.default.replacing(.bool, with: "^(?:true|True|TRUE|false|False|FALSE)$")
         guard let section = try section(in: try mapping(try Yams.load(yaml: text, resolver))) else { return File() }
 
-        let enabled = try flag(section["enabled"])
+        let enabled = try mainSwitch(section["enabled"])
         _ = try flag(section["on_battery"])
         let sources = try names(section["sources"]).map { name in
             guard let source = Source(rawValue: name) else { throw Refused() }
             return source
         }
         let model = try scalar(section["model"]).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !enabled || !model.isEmpty else { throw Refused() }
         func says(_ key: String) -> Bool { section[key].map { !($0 is NSNull) } ?? false }
-        return File(settings: enabled ? Self(ticked: sources) : .off, enabled: enabled,
-                    saysEnabled: says("enabled"), saysSources: says("sources"))
+        // "sources: []" is nothing ticked; no list at all is a damaged file.
+        guard !enabled || (!model.isEmpty && says("sources")) else { throw Refused() }
+        return File(settings: enabled ? Self(ticked: sources) : .off, enabled: enabled, saysEnabled: says("enabled"))
     }
 
     /// The one `local_only:` section under the one `ai:`, its keys in lower
@@ -196,6 +197,17 @@ package struct LocalOnlySettings: Equatable, Sendable {
         if let list = value as? [Any] { return try list.map { try scalar($0) } }
         let text = try scalar(value)
         return text.isEmpty ? [] : text.components(separatedBy: ",")
+    }
+
+    /// `flag` takes "" for off and any number for on; for the main switch both
+    /// are damage (Go: `config.LoadBytes`).
+    private static func mainSwitch(_ value: Any?) throws -> Bool {
+        switch value {
+        case let text as String where text.isEmpty: throw Refused()
+        case let number as Int where number != 0 && number != 1: throw Refused()
+        case let number as Double where number != 0 && number != 1: throw Refused()
+        default: return try flag(value)
+        }
     }
 
     private static func flag(_ value: Any?) throws -> Bool {

@@ -84,9 +84,9 @@ func TestPeople_LocalWaitSkipsOnlyThatPerson(t *testing.T) {
 	assert.False(t, hasCard(t, database, "1:U2"), "not even an insufficient-data card")
 	assert.True(t, hasCard(t, database, "1:U3"))
 	assert.Equal(t, 1, strings.Count(buf.String(), "1 user(s) wait for the local model; no card"))
-	_, waiting, err := database.LocalWaitingSince()
+	waiting, err := database.LocalWaitingByTag()
 	require.NoError(t, err)
-	assert.False(t, waiting, "people keep no waiting row")
+	assert.Empty(t, waiting, "people keep no waiting row")
 }
 
 // No card at all: the run ends with the batch's own error, which is an

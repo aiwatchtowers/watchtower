@@ -17,10 +17,9 @@ import (
 	"watchtower/internal/ollama"
 )
 
-// A daemon that saw the switch on keeps holding work after the file lost the
-// setting. Waiting rows are the trace that tells such a file from one where
-// the feature was never used.
-func TestAILocal_ALostSectionWithWaitingWorkIsDamaged(t *testing.T) {
+// The file lost the setting. The marker is the trace that tells it from one
+// where the feature was never used.
+func TestAILocal_ALostSectionIsDamaged(t *testing.T) {
 	for name, ai := range map[string]string{
 		"no section": "", "section without enabled": "  local_only:\n    sources: [slack, meetings]\n    model: qwen\n",
 	} {
@@ -28,6 +27,7 @@ func TestAILocal_ALostSectionWithWaitingWorkIsDamaged(t *testing.T) {
 			d, _ := aiLocalFixture(t, ai)
 			localOllama(t, "OK")
 			require.NoError(t, d.MarkLocalWaiting("meeting.recap", "1", time.Now()))
+			markOn(t)
 			st := aiLocalStatus(t)
 			assert.Equal(t, "settings_unread", st.State)
 			assert.True(t, st.Enabled, "everything is held back")

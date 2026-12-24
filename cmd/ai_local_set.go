@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -167,7 +169,8 @@ func setLocalOnly(ctx context.Context, ch localOnlyChange, confirmed int) (aiLoc
 	path := localOnlyPath()
 	file, err := readLocalOnlyFile(path)
 	if err != nil {
-		return aiLocalSetJSON{}, err
+		stderrLogf("%v", err)
+		return aiLocalSetJSON{}, errLocalNotSaved
 	}
 	if file.unclear && ch.enabled == nil {
 		return aiLocalSetJSON{}, errors.New(file.refusal())
@@ -202,7 +205,7 @@ func setLocalOnly(ctx context.Context, ch localOnlyChange, confirmed int) (aiLoc
 	count, done := workLetGo(cfg, held, after)
 	defer done()
 	result := aiLocalSetJSON{}
-	err = config.ReplaceIfUnchanged(path, file.raw, next, func() error {
+	err = config.SaveLocalOnly(path, file.raw, next, func() error {
 		if result.Waiting = count(); result.Waiting > confirmed {
 			return errWaitingWork
 		}
@@ -212,11 +215,26 @@ func setLocalOnly(ctx context.Context, ch localOnlyChange, confirmed int) (aiLoc
 		result.NeedsConfirmation = true
 		return result, nil
 	}
-	if err != nil {
+	if errors.Is(err, config.ErrConfigChanged) {
 		return aiLocalSetJSON{}, err
+	}
+	if err != nil {
+		stderrLogf("%v", err)
+		notWritable := errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS)
+		turnsOn := after.Enabled && !kept.Enabled && !file.refused && !file.lost // a damaged setting shows as on
+		switch {
+		case notWritable && turnsOn:
+			return aiLocalSetJSON{}, errors.New("Couldn't turn this on: Watchtower can't write to its settings folder.") //nolint:staticcheck // ST1005: shown on the settings screen
+		case notWritable:
+			return aiLocalSetJSON{}, errors.New("Couldn't save this: Watchtower can't write to its settings folder.") //nolint:staticcheck // ST1005: shown on the settings screen
+		}
+		return aiLocalSetJSON{}, errLocalNotSaved
 	}
 	return aiLocalSetJSON{Saved: true}, nil
 }
+
+// errLocalNotSaved is a failed save whose cause is only in stderr.
+var errLocalNotSaved = errors.New("Couldn't save this setting.") //nolint:staticcheck // ST1005: shown on the settings screen
 
 // checkOnThisMac refuses a server or a model that is known to be elsewhere.
 // One that cannot be asked now is saved: the guard checks again before each

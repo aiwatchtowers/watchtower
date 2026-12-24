@@ -120,7 +120,7 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 	st := aiLocalStatusJSON{Models: []string{}, Allowed: providers.Allowed("ollama") == nil}
 	_, refused := localOnlySettings() // the guard's own reading
 	file, err := readLocalOnlyFile(localOnlyPath())
-	unread := refused != nil || file.lost || err != nil
+	unread := refused != nil || err != nil
 	ai := config.AIConfig{}
 	if file.cfg != nil {
 		ai = file.cfg.AI
@@ -142,21 +142,20 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 		st.Models = append(st.Models, seen.models...)
 	}
 
+	noModels := ""
+	if len(st.Models) == 0 {
+		noModels = noModelsText(ai.OllamaURL, seen)
+	}
 	if unread {
 		st.State = string(localonly.SettingsUnread)
-		st.Text = file.unreadText(st.Allowed)
-		if refused != nil {
-			// The guard of every process refuses the file too. One that is
-			// only lost reads as off in a process that never saw it on.
-			st.Text += " All sources stay on this Mac."
-		}
+		st.Text = file.unreadText(st.Allowed, noModels)
 		return st
 	}
 	st.State, st.Text = localStateOf(ctx, ai, st.Allowed, seen)
 	switch st.State {
 	case localOff:
-		if setting.Model == "" && len(st.Models) == 0 {
-			st.Text = noModelsText(ai.OllamaURL, seen)
+		if setting.Model == "" {
+			st.Text = noModels
 		}
 	case localManaged, localReady, localNoSource, localSlow:
 	default:
