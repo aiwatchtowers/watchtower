@@ -23,6 +23,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 const (
@@ -107,6 +108,7 @@ func newFake(t *testing.T, again bool) *Fake {
 			return
 		}
 		defer report.Close()
+		defer nudge(filepath.Join(dir, reportFile))()
 		r := bufio.NewReader(report)
 		for {
 			line, err := r.ReadString('\n')
@@ -131,6 +133,37 @@ func newFake(t *testing.T, again bool) *Fake {
 		}
 	})
 	return &Fake{Lines: lines, dir: dir}
+}
+
+// nudgeEvery is how often nudge opens the report.
+const nudgeEvery = 20 * time.Millisecond
+
+// nudge makes sure that the reader of the fifo at path sees its end. macOS loses
+// it now and then (about one run in 7 500) when the only writer opens the fifo
+// and closes it at once, and the reader waits for good. Another writer that
+// leaves brings the end back, and changes nothing while a fake holds the fifo.
+// Call it with the fifo open for reading; the func it returns ends it.
+func nudge(path string) (stop func()) {
+	ended, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(nudgeEvery)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ended:
+				return
+			case <-tick.C:
+				if w, err := os.OpenFile(path, os.O_RDWR, 0); err == nil {
+					_ = w.Close()
+				}
+			}
+		}
+	}()
+	return func() {
+		close(ended)
+		<-done
+	}
 }
 
 // Argv is the command line of the fake. The scenario goes by env(1), which

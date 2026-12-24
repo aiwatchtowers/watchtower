@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestMain(m *testing.M) {
@@ -179,6 +180,28 @@ func TestACPKitTestReportEndsWithoutALine(t *testing.T) {
 	_ = w.Close()
 	for line := range f.Lines {
 		t.Errorf("line %q", line)
+	}
+}
+
+// The nudges that bring a lost end back do not end the report of a fake that is
+// slow to write.
+func TestACPKitTestReportOutlivesTheNudges(t *testing.T) {
+	f := New(t)
+	w, err := os.OpenFile(filepath.Join(f.dir, reportFile), os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * nudgeEvery)
+	if _, err := io.WriteString(w, "late\n"); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	var got []string
+	for line := range f.Lines {
+		got = append(got, line)
+	}
+	if len(got) != 1 || got[0] != "late" {
+		t.Errorf("lines = %q, want the late one", got)
 	}
 }
 
