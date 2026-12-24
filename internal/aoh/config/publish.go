@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -51,6 +50,8 @@ type Publisher struct {
 	epoch     uint32
 	tooLarge  bool // the last build did not fit; logged once
 	published bool
+	buildErr  string // why the last build failed; logged once
+	unread    bool   // On This Mac Only could not be read; logged once
 }
 
 // Tick builds the record and saves it when it is not the one this
@@ -69,8 +70,18 @@ func (p *Publisher) Tick(ctx context.Context, t transport.Transport) error {
 	}
 	rec, err := Build(ctx, p.Env, p.AccountKeys)
 	if err != nil {
-		return err
+		if ctx.Err() == nil && err.Error() != p.buildErr {
+			p.buildErr = err.Error()
+			p.logf("%v; the zone keeps the last record (logged once until this changes)", err)
+		}
+		return ctx.Err()
 	}
+	p.buildErr = ""
+	unread := rec.LocalOnly != nil && rec.LocalOnly.State == wtconfig.LocalOnlyUnread
+	if unread && !p.unread {
+		p.logf("aoh config: the On This Mac Only setting can't be read; until it is repaired the always-on host sends nothing it is not sure of")
+	}
+	p.unread = unread
 	plain, sum, err := encode(rec)
 	if errors.Is(err, ErrRecordTooLarge) {
 		if !p.tooLarge {
@@ -112,20 +123,13 @@ func (p *Publisher) logf(format string, args ...any) {
 	}
 }
 
-// Build reads the primary's settings into a record. While On This Mac Only is
-// damaged or lost there is none: a record without it would leave an AOH that
-// has not had it yet sending raw text to the cloud. The zone keeps the last
-// one, and a new AOH does not start to work without a first one.
+// Build reads the primary's settings into a record.
 func Build(ctx context.Context, env Env, keys journal.AccountKeys) (Record, error) {
-	rec := Record{Format: Format, Tables: map[string][]map[string]any{}}
-	localOnly, err := wtconfig.LocalOnlyKeys(env.ConfigPath)
-	if err != nil {
-		return Record{}, fmt.Errorf("aoh config: %w", err)
-	}
+	rec := Record{Format: Format, LocalOnly: wtconfig.ReadLocalOnlyCopy(env.ConfigPath), Tables: map[string][]map[string]any{}}
+	var err error
 	if rec.Keys, err = wtconfig.ReadKeys(env.ConfigPath, RecordKeyPaths); err != nil {
 		return Record{}, fmt.Errorf("aoh config: %w", err)
 	}
-	maps.Copy(rec.Keys, localOnly)
 	if rec.Recipes, err = readRecipes(env.WorkspaceDir); err != nil {
 		return Record{}, err
 	}

@@ -68,59 +68,65 @@ func WriteKeys(configPath string, paths []string, keys map[string]string) (chang
 		values[k] = doc.Content[0]
 	}
 	err = WithWriteLock(configPath, func(lk *WriteLock) error {
-		root, doc, err := readConfigRoot(configPath)
-		if err != nil {
-			return err
-		}
-		if hasYAMLAlias(root) {
-			// An alias shares its anchor's node, so a set or delete through
-			// one would change every key sharing it: expand them first.
-			if root, err = materializeYAML(root); err != nil {
-				return err
-			}
-			doc.Content[0] = root
-		}
-		for _, p := range paths {
-			segs := strings.Split(p, ".")
-			cur := findYAMLPath(root, segs)
-			want, ok := values[p]
-			switch {
-			case !ok && cur == nil:
-				continue
-			case !ok:
-				deleteYAMLPath(root, segs)
-				pruneEmptyYAMLParents(root, segs)
-				changed = true
-				continue
-			case cur != nil:
-				a, aerr := yamlText(cur)
-				b, berr := yamlText(want)
-				if aerr == nil && berr == nil && a == b {
-					continue
-				}
-			}
-			setYAMLNode(root, segs, want)
-			changed = true
-		}
-		if !changed {
-			return nil
-		}
-		var buf strings.Builder
-		enc := yaml.NewEncoder(&buf)
-		enc.SetIndent(2)
-		if err := enc.Encode(doc); err != nil {
-			return fmt.Errorf("encoding config: %w", err)
-		}
-		if err := enc.Close(); err != nil {
-			return fmt.Errorf("encoding config: %w", err)
-		}
-		next := []byte(buf.String())
-		return withLocalOnlyMarker(configPath, next, func() error { return writeFeatureMigrationConfigBytes(lk, next, configPath) })
+		changed, err = writeKeysLocked(lk, configPath, paths, values)
+		return err
 	})
+	return changed, err
+}
+
+// writeKeysLocked is WriteKeys for parsed values, under the write lock.
+func writeKeysLocked(lk *WriteLock, configPath string, paths []string, values map[string]*yaml.Node) (changed bool, err error) {
+	root, doc, err := readConfigRoot(configPath)
 	if err != nil {
 		return false, err
 	}
-	return changed, nil
+	if hasYAMLAlias(root) {
+		// An alias shares its anchor's node, so a set or delete through
+		// one would change every key sharing it: expand them first.
+		if root, err = materializeYAML(root); err != nil {
+			return false, err
+		}
+		doc.Content[0] = root
+	}
+	for _, p := range paths {
+		segs := strings.Split(p, ".")
+		cur := findYAMLPath(root, segs)
+		want, ok := values[p]
+		switch {
+		case !ok && cur == nil:
+			continue
+		case !ok:
+			deleteYAMLPath(root, segs)
+			pruneEmptyYAMLParents(root, segs)
+			changed = true
+			continue
+		case cur != nil:
+			a, aerr := yamlText(cur)
+			b, berr := yamlText(want)
+			if aerr == nil && berr == nil && a == b {
+				continue
+			}
+		}
+		setYAMLNode(root, segs, want)
+		changed = true
+	}
+	if !changed {
+		return false, nil
+	}
+	var buf strings.Builder
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(doc); err != nil {
+		return false, fmt.Errorf("encoding config: %w", err)
+	}
+	if err := enc.Close(); err != nil {
+		return false, fmt.Errorf("encoding config: %w", err)
+	}
+	next := []byte(buf.String())
+	if err := withLocalOnlyMarker(configPath, next, func() error { return writeFeatureMigrationConfigBytes(lk, next, configPath) }); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // readConfigRoot parses config.yaml into its document and root mapping; a

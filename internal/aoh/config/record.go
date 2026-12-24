@@ -33,6 +33,7 @@ import (
 	"slices"
 
 	"watchtower/internal/aoh/journal"
+	wtconfig "watchtower/internal/config"
 	"watchtower/internal/hub/secure"
 )
 
@@ -55,10 +56,14 @@ var ErrRecordTooLarge = errors.New("aoh config: the settings do not fit the conf
 type Record struct {
 	Format int `json:"format"`
 	// Keys maps each RecordKeyPaths entry config.yaml sets to the YAML
-	// text of its value; an absent path is unset on the AOH. It also holds
-	// On This Mac Only (wtconfig.LocalOnlyKeyPaths) once the switch was used
-	// on the primary; without it the AOH keeps what it has.
+	// text of its value; an absent path is unset on the AOH.
 	Keys map[string]string `json:"keys"`
+	// LocalOnly is On This Mac Only (ai.local_only); nil when the switch was
+	// never used on the primary, and then the AOH keeps what it has. It is no
+	// key: it has a value for "cannot be read", so nothing else in the record
+	// waits for it, and an AOH of a build that does not know it skips the
+	// field where it would refuse the key.
+	LocalOnly *wtconfig.LocalOnlyCopy `json:"local_only,omitempty"`
 	// Tables holds every Config-class table's rows, column → value, in
 	// natural-key order. prompts holds only the customised prompts;
 	// inbox_folder_routes names its automation by built-in id or, for an
@@ -97,8 +102,8 @@ const (
 // workspaces and their Slack tokens, active_workspace, the hub, db,
 // privacy, transcripts and workbench sections, the CLI paths, the Ollama
 // URL, the chat's claude.ai switches, the sync loop's own cadence, the
-// Jira site binding, and the legacy features.* block. ai.local_only is not
-// here since its absence must not unset it: see Record.Keys.
+// Jira site binding, and the legacy features.* block. ai.local_only has a
+// field of its own: Record.LocalOnly.
 var RecordKeyPaths = []string{
 	"ai.provider", "ai.model", "ai.models", "ai.providers", "ai.fallback", "ai.context_budget", "ai.workers",
 	"sync.initial_history_days", "sync.backfill_days", "sync.sync_threads",

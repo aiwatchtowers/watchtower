@@ -65,6 +65,7 @@ type Applier struct {
 	// and Restart has not been called for it yet. In memory: a process that
 	// dies before the call starts again and reads the settings anyway.
 	restartDue bool
+	localErr   string // why On This Mac Only could not be written; logged once
 }
 
 // DefaultPartialRetry is how often a partially applied record is tried
@@ -130,11 +131,21 @@ func (a *Applier) Tick(ctx context.Context, t transport.Transport) error {
 	if err != nil {
 		return err
 	}
+	// First, so nothing below makes this host work without the protection, and
+	// on every tick, before the hashes: the primary owns this setting, and a
+	// build that did not know the field has stored the hash of a record whose
+	// setting it skipped.
+	localChanged, localErr := wtconfig.WriteLocalOnlyCopy(a.ConfigPath, rec.LocalOnly)
+	// The guard reads the file before each call; the restart is for what the
+	// daemon reads only at its start.
+	a.restartDue = a.restartDue || localChanged
+	a.logLocalOnly(localErr)
 	st, err := readState(a.HubDir)
 	if err != nil {
 		return err
 	}
 	if st.Sum == sum && !st.Partial {
+		a.restart()
 		return nil
 	}
 	now := a.now()
@@ -161,7 +172,7 @@ func (a *Applier) Tick(ctx context.Context, t transport.Transport) error {
 	if res.keysDone {
 		defer a.restart()
 	}
-	if err == nil {
+	if err = errors.Join(localErr, err); err == nil {
 		err = writeState(a.HubDir, appliedState{Sum: sum, Partial: res.Partial, Once: true})
 	}
 	if err != nil {
@@ -173,9 +184,22 @@ func (a *Applier) Tick(ctx context.Context, t transport.Transport) error {
 	}
 	if st.Sum != sum || !res.Partial {
 		a.logf("aoh config: applied the config record (config changed %t, built-ins changed %t, recipes %d written %d removed, accounts removed %d, partial %t)",
-			res.ConfigChanged, res.BuiltinsChanged, res.RecipesWritten, res.RecipesRemoved, res.AccountsRemoved, res.Partial)
+			res.ConfigChanged || localChanged, res.BuiltinsChanged, res.RecipesWritten, res.RecipesRemoved, res.AccountsRemoved, res.Partial)
 	}
 	return nil
+}
+
+// logLocalOnly logs a failed write of On This Mac Only once until it changes:
+// it is tried on every tick.
+func (a *Applier) logLocalOnly(err error) {
+	text := ""
+	if err != nil {
+		text = err.Error()
+	}
+	if text != "" && text != a.localErr {
+		a.logf("aoh config: %s (logged once until this changes)", text)
+	}
+	a.localErr = text
 }
 
 // restart asks for the restart an apply made due, once.
@@ -229,39 +253,17 @@ func (a *Applier) logf(format string, args ...any) {
 	}
 }
 
-// Apply applies rec here, each step atomic on its own: On This Mac Only (in
-// config.yaml), the recipe files (each by rename), the rest of config.yaml (under its write lock, by rename), the
-// owner's account removals (each its own idempotent removal), then every
-// table (one transaction). An error stops it; the caller has not recorded the
-// record as applied, so the next tick applies it again from the start and
-// the steps already done are no-ops. With an error it still returns what
-// the steps before it did.
+// Apply applies rec here, all but On This Mac Only, which Tick has written.
+// Each step is atomic on its own: the recipe files (each by rename),
+// config.yaml (under its write lock, by rename), the owner's account removals
+// (each its own idempotent removal), then every table (one transaction). An
+// error stops it, except that the removals never wait for the files. The
+// caller has not recorded the record as applied then, so the next tick applies
+// it again from the start and the steps already done are no-ops. With an error
+// it still returns what the steps before it did.
 func (a *Applier) Apply(ctx context.Context, rec Record) (Result, error) {
 	var res Result
-	localOnly, keys := map[string]string{}, map[string]string{}
-	for path, value := range rec.Keys {
-		if slices.Contains(wtconfig.LocalOnlyKeyPaths, path) {
-			localOnly[path] = value
-		} else {
-			keys[path] = value
-		}
-	}
-	// First, so no failure below leaves raw text going to the cloud. The guard
-	// reads the file before each call: this needs no restart.
-	localChanged, err := wtconfig.WriteLocalOnlyKeys(a.ConfigPath, localOnly)
-	if err != nil {
-		return res, fmt.Errorf("aoh config: %w", err)
-	}
-	res.ConfigChanged = localChanged
-	if res.RecipesWritten, res.RecipesRemoved, res.BuiltinsChanged, err = writeRecipes(a.WorkspaceDir, rec.Recipes); err != nil {
-		return res, err
-	}
-	keysChanged, err := wtconfig.WriteKeys(a.ConfigPath, RecordKeyPaths, keys)
-	if err != nil {
-		return res, fmt.Errorf("aoh config: %w", err)
-	}
-	res.ConfigChanged = localChanged || keysChanged
-	res.keysDone = true
+	filesErr := a.applyFiles(rec, &res)
 	// Removals before the tables: an account removed here resolves gone, so
 	// its rows are left out in this same apply rather than mapped onto it
 	// and dropped only by a later one. A removal that fails does not hold
@@ -269,12 +271,27 @@ func (a *Applier) Apply(ctx context.Context, rec Record) (Result, error) {
 	// not marked applied and the next tick tries the removal again.
 	var removeErr error
 	res.AccountsRemoved, removeErr = a.removeAccounts(ctx, rec.Removed)
+	if filesErr != nil {
+		return res, errors.Join(filesErr, removeErr)
+	}
 	partial, err := a.applyTables(ctx, rec)
 	if err != nil {
 		return res, errors.Join(err, removeErr)
 	}
 	res.Partial = partial
 	return res, removeErr
+}
+
+// applyFiles writes the recipe files, then config.yaml.
+func (a *Applier) applyFiles(rec Record, res *Result) (err error) {
+	if res.RecipesWritten, res.RecipesRemoved, res.BuiltinsChanged, err = writeRecipes(a.WorkspaceDir, rec.Recipes); err != nil {
+		return err
+	}
+	if res.ConfigChanged, err = wtconfig.WriteKeys(a.ConfigPath, RecordKeyPaths, rec.Keys); err != nil {
+		return fmt.Errorf("aoh config: %w", err)
+	}
+	res.keysDone = true
+	return nil
 }
 
 // removeAccounts removes this host's accounts the owner removed on the

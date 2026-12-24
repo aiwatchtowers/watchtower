@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,6 +27,14 @@ func aohKeeps(t *testing.T, w *world) wtconfig.LocalOnlyConfig {
 	ai, _, err := wtconfig.ReadLocalOnly(path, wtconfig.LocalOnlyMarked(path))
 	require.NoError(t, err)
 	return ai.LocalOnly
+}
+
+// aohHeld says that the AOH's guard cannot tell what may leave the host, so it
+// lets nothing out.
+func aohHeld(w *world) bool {
+	path := w.aoh.env.ConfigPath
+	_, _, err := wtconfig.ReadLocalOnly(path, wtconfig.LocalOnlyMarked(path))
+	return err != nil
 }
 
 func TestAOHConfigCarriesLocalOnly(t *testing.T) {
@@ -86,37 +95,144 @@ func TestAOHConfigSilenceDoesNotLowerTheProtection(t *testing.T) {
 	assert.True(t, aohKeeps(t, w).Covers("slack"))
 }
 
-// While the primary cannot read its setting it publishes no record: the AOH
-// stays as it is, and a new one gets no settings to start with.
-func TestAOHConfigDamagedLocalOnlyIsNotPublished(t *testing.T) {
+// While the primary cannot read its setting, all else still arrives, a removed
+// account above all. The AOH keeps an "on" it has and otherwise holds
+// everything, an "off" of its own included, until the setting is repaired.
+func TestAOHConfigDamagedLocalOnlyHoldsTheHostAndNothingElse(t *testing.T) {
 	for name, damaged := range map[string]string{
-		"section lost":     acme,
-		"no switch":        acme + "ai:\n  local_only: {model: qwen, sources: [slack]}\n",
-		"no sources":       acme + "ai:\n  local_only: {enabled: true, model: qwen}\n",
-		"not a boolean":    acme + "ai:\n  local_only: {enabled: perhaps, model: qwen, sources: [slack]}\n",
-		"written twice":    keepsSlack + "ai.local_only.enabled: false\n",
-		"broken elsewhere": keepsSlack + "inbox: [\n",
-		"file lost":        "",
+		"section lost":  acme,
+		"no switch":     acme + "ai:\n  local_only: {model: qwen, sources: [slack]}\n",
+		"no sources":    acme + "ai:\n  local_only: {enabled: true, model: qwen}\n",
+		"not a boolean": acme + "ai:\n  local_only: {enabled: perhaps, model: qwen, sources: [slack]}\n",
+		"written twice": keepsSlack + "ai.local_only.enabled: false\n",
+	} {
+		for before, file := range map[string]string{"on": keepsSlack, "off": keepsNone, "nothing": acme} {
+			t.Run(name+" over "+before, func(t *testing.T) {
+				w := newWorld(t)
+				slackSignIn(t, w.mac.d, 1)
+				slackSignIn(t, w.aoh.d, 4)
+				writeFile(t, w.aoh.env.ConfigPath, file)
+				writeFile(t, w.mac.env.ConfigPath, damaged+"digest:\n  min_messages: 7\n")
+				writeFile(t, w.mac.env.ConfigPath+markerFile, "")
+				exec(t, w.mac.d, `UPDATE slack_accounts SET status = 'removed' WHERE id = 1`)
+				w.sync(t)
+
+				assert.Equal(t, []string{"slack:4"}, w.removed)
+				cfg, err := wtconfig.Load(w.aoh.env.ConfigPath)
+				require.NoError(t, err, "the daemon can start")
+				assert.Equal(t, 7, cfg.Digest.MinMessages)
+				if before == "on" {
+					assert.True(t, aohKeeps(t, w).Covers("slack"))
+				} else {
+					assert.True(t, aohHeld(w))
+				}
+
+				writeFile(t, w.mac.env.ConfigPath, keepsSlack)
+				w.sync(t)
+				assert.True(t, aohKeeps(t, w).Covers("slack"), "the repaired setting arrives")
+				writeFile(t, w.mac.env.ConfigPath, keepsNone)
+				w.sync(t)
+				assert.False(t, aohKeeps(t, w).Enabled)
+				assert.NoFileExists(t, w.aoh.env.ConfigPath+markerFile)
+			})
+		}
+	}
+}
+
+// The primary says once that its setting is damaged, and once that its
+// config.yaml cannot be read at all, which no record can stand in for.
+func TestAOHConfigLocalOnlyTroubleIsLoggedOnce(t *testing.T) {
+	w := newWorld(t)
+	count := func(text string) (n int) {
+		for _, l := range w.logs {
+			if strings.Contains(l, text) {
+				n++
+			}
+		}
+		return n
+	}
+	writeFile(t, w.mac.env.ConfigPath, acme)
+	writeFile(t, w.mac.env.ConfigPath+markerFile, "")
+	for range 3 {
+		w.sync(t)
+	}
+	assert.Equal(t, 1, count("On This Mac Only"))
+
+	saves := w.saves(t)
+	writeFile(t, w.mac.env.ConfigPath, "inbox: [\n")
+	for range 3 {
+		w.sync(t)
+	}
+	assert.Equal(t, 1, count("parsing config"))
+	assert.Equal(t, saves, w.saves(t))
+}
+
+// The primary owns the setting: what the AOH's own file says is put right on
+// the next tick, though the record did not change.
+func TestAOHConfigLocalOnlyIsComparedOnEveryTick(t *testing.T) {
+	w := newWorld(t)
+	writeFile(t, w.mac.env.ConfigPath, keepsSlack)
+	w.sync(t)
+	writeFile(t, w.aoh.env.ConfigPath, keepsNone)
+	require.NoError(t, w.app.Tick(t.Context(), w.f))
+	assert.True(t, aohKeeps(t, w).Covers("slack"))
+}
+
+// A marker left beside a file that says off would hold everything once the
+// section is lost.
+func TestAOHConfigLocalOnlyOffTakesALeftMarkerAway(t *testing.T) {
+	w := newWorld(t)
+	writeFile(t, w.mac.env.ConfigPath, keepsNone)
+	w.sync(t)
+	writeFile(t, w.aoh.env.ConfigPath+markerFile, "")
+	require.NoError(t, w.app.Tick(t.Context(), w.f))
+	assert.NoFileExists(t, w.aoh.env.ConfigPath+markerFile)
+}
+
+// An "on" that cannot be written over an "off" holds everything in this
+// process, and holds no removal up.
+func TestAOHConfigLocalOnlyThatCannotBeWritten(t *testing.T) {
+	w := newWorld(t)
+	slackSignIn(t, w.mac.d, 1)
+	slackSignIn(t, w.aoh.d, 4)
+	writeFile(t, w.mac.env.ConfigPath, keepsNone)
+	w.sync(t)
+	require.False(t, aohKeeps(t, w).Enabled)
+
+	writeFile(t, w.mac.env.ConfigPath, keepsSlack)
+	exec(t, w.mac.d, `UPDATE slack_accounts SET status = 'removed' WHERE id = 1`)
+	require.NoError(t, w.pub.Tick(t.Context(), w.saved))
+	dir := filepath.Dir(w.aoh.env.ConfigPath)
+	require.NoError(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	require.Error(t, w.app.Tick(t.Context(), w.f))
+	assert.Equal(t, []string{"slack:4"}, w.removed)
+	assert.True(t, aohHeld(w))
+	st, err := readState(w.aoh.hub)
+	require.NoError(t, err)
+	assert.True(t, st.Partial, "not taken for applied")
+
+	require.NoError(t, os.Chmod(dir, 0o700))
+	require.NoError(t, w.app.Tick(t.Context(), w.f))
+	assert.True(t, aohKeeps(t, w).Covers("slack"), "it does not wait for the retry")
+}
+
+// What a newer primary may say and this build cannot write would leave a
+// config.yaml the daemon does not start with.
+func TestAOHConfigLocalOnlyFromANewerPrimaryHolds(t *testing.T) {
+	for name, c := range map[string]wtconfig.LocalOnlyCopy{
+		"a state":  {State: "sometimes", Model: "qwen"},
+		"a source": {State: wtconfig.LocalOnlyOn, Model: "qwen", Sources: []string{"slack", "calls"}},
+		"no model": {State: wtconfig.LocalOnlyOn, Sources: []string{"slack"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
-			writeFile(t, w.mac.env.ConfigPath, keepsSlack)
-			require.NoError(t, wtconfig.KeepLocalOnlyMarker(w.mac.env.ConfigPath))
-			w.sync(t)
-			saves := w.saves(t)
-
-			writeFile(t, w.mac.env.ConfigPath, damaged)
-			if damaged == "" {
-				require.NoError(t, os.Remove(w.mac.env.ConfigPath))
-			}
-			require.Error(t, w.pub.Tick(t.Context(), w.saved))
-			assert.Equal(t, saves, w.saves(t))
-			require.NoError(t, w.app.Tick(t.Context(), w.f))
-			assert.True(t, aohKeeps(t, w).Covers("slack"))
-
-			writeFile(t, w.mac.env.ConfigPath, keepsNone)
-			w.sync(t)
-			assert.False(t, aohKeeps(t, w).Enabled, "the repaired setting arrives")
+			writeFile(t, w.aoh.env.ConfigPath, keepsNone)
+			_, err := wtconfig.WriteLocalOnlyCopy(w.aoh.env.ConfigPath, &c)
+			require.NoError(t, err)
+			_, err = wtconfig.Load(w.aoh.env.ConfigPath)
+			require.NoError(t, err)
+			assert.True(t, aohHeld(w))
 		})
 	}
 }
@@ -139,8 +255,7 @@ func TestAOHConfigLocalOnlyOverABrokenFile(t *testing.T) {
 	writeFile(t, path, "inbox: [\n")
 	require.NoError(t, w.pub.Tick(t.Context(), w.saved))
 	require.Error(t, w.app.Tick(t.Context(), w.f))
-	_, _, err := wtconfig.ReadLocalOnly(path, wtconfig.LocalOnlyMarked(path))
-	require.Error(t, err, "held")
+	require.True(t, aohHeld(w))
 
 	writeFile(t, path, acme)
 	w.clock = w.clock.Add(DefaultPartialRetry)
@@ -152,14 +267,25 @@ func TestAOHConfigLocalOnlyOverABrokenFile(t *testing.T) {
 	assert.NoFileExists(t, path+markerFile)
 }
 
-// An AOH of a build from before the switch refuses the whole record. It has not
-// applied one then, so a new link does not start to work.
-func TestAOHConfigLocalOnlyIsRefusedByAnOlderBuild(t *testing.T) {
-	w := newWorld(t)
-	writeFile(t, w.mac.env.ConfigPath, keepsSlack)
-	rec, err := Build(t.Context(), w.mac.env, w.pub.AccountKeys)
-	require.NoError(t, err)
-	_, err = wtconfig.WriteKeys(w.aoh.env.ConfigPath, RecordKeyPaths, rec.Keys) // the older Apply
-	require.ErrorContains(t, err, "is not one the record carries")
-	assert.NoFileExists(t, w.aoh.env.ConfigPath)
+// An AOH of a build from before the switch still takes the record: the setting
+// is a field it does not know, not a key it refuses.
+func TestAOHConfigLocalOnlyDoesNotStopAnOlderBuild(t *testing.T) {
+	for name, setting := range map[string]string{"on": keepsSlack, "off": keepsNone, "unread": acme} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			writeFile(t, w.mac.env.ConfigPath, setting+"digest:\n  min_messages: 7\n")
+			if name == "unread" {
+				writeFile(t, w.mac.env.ConfigPath+markerFile, "")
+			}
+			rec, err := Build(t.Context(), w.mac.env, w.pub.AccountKeys)
+			require.NoError(t, err)
+			plain, _, err := encode(rec)
+			require.NoError(t, err)
+			got, _, err := decode(plain)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]string{"digest": "min_messages: 7"}, got.Keys)
+			_, err = wtconfig.WriteKeys(w.aoh.env.ConfigPath, RecordKeyPaths, got.Keys) // the older Apply
+			require.NoError(t, err)
+		})
+	}
 }
