@@ -94,10 +94,22 @@ change beyond its capability row.
    hook that recorded nothing exits non-zero, never 2, so the plugin can
    retry (every other agent's hook exits 0 as before); only such an agent
    may call `permission-evaluate`, whose silence means "ask the owner"; and
-   Watchman takes a session only after its plugin's `session-start` came in
-   since the launch (`db.SilentHookPlugin`). Its `Normalize` maps only the
-   tools a capture shows; an unknown one is `harness.UnreadTool`, which an
-   armed session is denied.
+   Watchman takes a session only after a `session-state` hook of its plugin
+   came in since the launch (`db.SilentHookPlugin`). That heartbeat counts
+   only with `harness.Event.ToolGuard`, the plugin's word that its hook
+   before a tool is registered; the state is recorded without it too. The
+   heartbeat is written once per run. Its `Normalize` maps only the tools a
+   capture shows; an unknown one sets `harness.Event.UnreadTool`, which an
+   armed session is denied. `Caps.Unguarded` stands beside `HookPlugin` until
+   the tools an agent needs are mapped, and its refusal comes first, since a
+   restart would not help. OpenCode is there today: only its `shell` tool is
+   mapped (#3542). The state writes of such an agent order by time: the host
+   writes only at a launch (`db.StartHookPluginRun` clears the state) and for
+   a start that never ran (`db.SetTerminalSessionLaunchError`), a plugin's
+   hook stamped before either loses to it, a later one wins
+   (`TestOpenCodeRelaunchStoresTheFirstState`,
+   `TestOpenCodeLaunchErrorAndHooksOrderByTime`; among the hooks
+   `TestOpenCodeLateStateHookLoses`).
 6. **Schema**: nothing. Since migration 00232 `terminal_sessions.kind`
    names no agent; the kind validator that `internal/harness/all` installs
    (`db.ValidateKind`) admits every registered module with a session and

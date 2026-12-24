@@ -56,6 +56,9 @@ package struct AgentRow: Decodable, Equatable, Sendable {
         package var launchViaCLI: Bool = false
         package var assistantConnectors: Bool = false
         package var quota: Bool = false
+        /// Nothing checks its tool calls against Watchman's limits yet:
+        /// Watchman takes no session of it (Go's `harness.Caps.Unguarded`).
+        package var unguarded: Bool = false
 
         init() {}
 
@@ -65,6 +68,7 @@ package struct AgentRow: Decodable, Equatable, Sendable {
             launchViaCLI = c.value("launch_via_cli", false)
             assistantConnectors = c.value("assistant_connectors", false)
             quota = c.value("quota", false)
+            unguarded = c.value("unguarded", false)
         }
     }
 

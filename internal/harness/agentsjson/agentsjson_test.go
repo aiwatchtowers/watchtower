@@ -57,6 +57,9 @@ func TestStaticRowsFromModules(t *testing.T) {
 		assert.Equal(t, r.Roles.Session, r.Session != nil, r.ID)
 		assert.Equal(t, r.Roles.Session, r.Caps.Session != nil, r.ID)
 		assert.Equal(t, r.Roles.LLM, r.Caps.LLM != nil, r.ID)
+		h, err := harness.Lookup(harness.ID(r.ID))
+		require.NoError(t, err)
+		assert.Equal(t, h.Caps().Unguarded, r.Caps.Unguarded, r.ID)
 		if r.Caps.LaunchViaCLI {
 			assert.Nil(t, r.Launch, r.ID)
 		}

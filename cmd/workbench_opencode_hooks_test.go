@@ -527,6 +527,25 @@ func TestOpenCodeRelaunchStoresTheFirstState(t *testing.T) {
 	assert.Equal(t, db.AgentStateStamp(base.Add(11*time.Second)), db.AgentStateStamp(stamp))
 }
 
+// The host's own write, a start that never ran, orders with the hooks by time
+// as they do among themselves: an older hook loses to it, a newer one wins.
+func TestOpenCodeLaunchErrorAndHooksOrderByTime(t *testing.T) {
+	database, _, row := openCodeRow(t)
+	base, at := hookClock(t)
+	at(0)
+	openCodeState(t, "session.execution.started", "working", ownEvent)
+	require.NoError(t, database.SetTerminalSessionLaunchError(context.Background(), row, "no binary", base.Add(10*time.Second)))
+	at(5)
+	openCodeState(t, "permission.asked", "approval", ownEvent)
+	assert.Equal(t, "waiting", storedAgentState(t, database, row))
+	at(11)
+	openCodeState(t, "session.execution.started", "working", ownEvent)
+	assert.Equal(t, "working", storedAgentState(t, database, row))
+	var reason string
+	require.NoError(t, database.QueryRow(`SELECT agent_error FROM terminal_sessions WHERE id = ?`, row).Scan(&reason))
+	assert.Empty(t, reason, "the newer hook clears the failure")
+}
+
 // No path arms an OpenCode session yet, whether or not its plugin reported,
 // and the reason given is the one a restart does not cure.
 func TestWatchmanDoesNotTakeOpenCodeYet(t *testing.T) {

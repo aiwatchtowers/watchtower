@@ -187,7 +187,8 @@ enum AgentRegistryBundled {
         },
         "launch_via_cli": false,
         "assistant_connectors": true,
-        "quota": true
+        "quota": true,
+        "unguarded": false
       },
       "setup": {
         "version": null,
@@ -365,7 +366,8 @@ enum AgentRegistryBundled {
         },
         "launch_via_cli": true,
         "assistant_connectors": false,
-        "quota": true
+        "quota": true,
+        "unguarded": false
       },
       "setup": {
         "version": null,
@@ -483,7 +485,8 @@ enum AgentRegistryBundled {
         },
         "launch_via_cli": false,
         "assistant_connectors": false,
-        "quota": false
+        "quota": false,
+        "unguarded": false
       },
       "setup": {
         "version": null,
@@ -550,7 +553,8 @@ enum AgentRegistryBundled {
         },
         "launch_via_cli": true,
         "assistant_connectors": false,
-        "quota": false
+        "quota": false,
+        "unguarded": true
       },
       "setup": {
         "version": null,

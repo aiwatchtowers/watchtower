@@ -57,6 +57,7 @@ package enum AgentFixtures {
             llm: true,
             launchViaCLI: false,
             assistantConnectors: true,
+            unguarded: false,
             sessionCaps: ["analytics": true, "analytics_context": true, "app_session_id": true, "background_tasks": true, "claude_session_files": true, "compressed_transcript": false, "elicitation": true, "idle_signal": true, "launch_hooks": false, "midturn_input": true, "permission_wait": true, "phone_input": true, "registry_probe": true, "subagent_feed": true],
             failureSignal: "hook",
             transcriptLookup: "session_file",
@@ -98,6 +99,7 @@ package enum AgentFixtures {
             llm: true,
             launchViaCLI: true,
             assistantConnectors: false,
+            unguarded: false,
             sessionCaps: ["analytics": true, "analytics_context": false, "app_session_id": false, "background_tasks": false, "claude_session_files": false, "compressed_transcript": true, "elicitation": false, "idle_signal": false, "launch_hooks": true, "midturn_input": true, "permission_wait": false, "phone_input": true, "registry_probe": true, "subagent_feed": true],
             failureSignal: "pull",
             transcriptLookup: "rollout",
@@ -139,6 +141,7 @@ package enum AgentFixtures {
             llm: true,
             launchViaCLI: false,
             assistantConnectors: false,
+            unguarded: false,
             sessionCaps: [:],
             failureSignal: "",
             transcriptLookup: "",
@@ -180,6 +183,7 @@ package enum AgentFixtures {
             llm: false,
             launchViaCLI: true,
             assistantConnectors: false,
+            unguarded: true,
             sessionCaps: ["analytics": false, "analytics_context": false, "app_session_id": true, "background_tasks": false, "claude_session_files": false, "compressed_transcript": false, "elicitation": false, "idle_signal": false, "launch_hooks": true, "midturn_input": false, "permission_wait": false, "phone_input": false, "registry_probe": false, "subagent_feed": false],
             failureSignal: "none",
             transcriptLookup: "none",
@@ -229,6 +233,7 @@ package struct AgentFixtureRow: Sendable {
     package let llm: Bool
     package let launchViaCLI: Bool
     package let assistantConnectors: Bool
+    package let unguarded: Bool
     /// The session capability row's boolean caps by their JSON key.
     package let sessionCaps: [String: Bool]
     package let failureSignal: String
