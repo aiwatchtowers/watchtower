@@ -108,6 +108,18 @@ final class HubContractFixtureTests: XCTestCase {
         }
     }
 
+    /// The exact cases, as the Go `TestHubContractFixture_RecordingSwitch` lists them: one added or renamed on one
+    /// side only fails here.
+    func testHeartbeatCaseNames() throws {
+        let cases = try XCTUnwrap(load()["heartbeat"])
+        XCTAssertEqual(cases.compactMap { $0["name"] as? String }.sorted(), [
+            "capabilities_on", "capabilities_off", "capabilities_absent", "capabilities_unknown_value",
+            "unknown_capability_key", "hub_kind_mac", "hub_kind_server", "hub_kind_unknown_value", "chat_on",
+            "chat_actions_retry_dismiss", "builtin_always_on", "first_load_on", "chat_off_runner_down", "inbox_on",
+            "inbox_policy_off", "stuck_since", "background_ai_organization", "aoh_link_and_reason"
+        ].sorted())
+    }
+
     /// The chat capability fixture cases are there, and an absent `capabilities` object is not a chat host.
     func testHeartbeatChatCapabilityIsAnExplicitOn() throws {
         let cases = try XCTUnwrap(load()["heartbeat"])

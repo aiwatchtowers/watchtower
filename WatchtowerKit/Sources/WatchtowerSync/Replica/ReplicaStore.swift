@@ -873,8 +873,8 @@ public final class ReplicaStore: Sendable {
     /// The hub moved to another transport (each route has its own transport store, whose tokens mean nothing to
     /// another): both change tokens go, so the next hydration and relay cycle read the new transport from its start,
     /// and the next complete data pull deletes the slice rows it did not return (the hub republishes its whole window
-    /// on the new transport). The outbox, the queued and handled controls, the keys, the seq ceiling and the alert
-    /// watermark stay.
+    /// on the new transport). The first-load hint goes too. The outbox, the queued and handled controls, the keys, the
+    /// seq ceiling, the first-load mark and the alert watermark stay.
     public func routeChanged() throws {
         try writer.write { db in try Self.changeRoute(db) }
     }
@@ -900,8 +900,11 @@ public final class ReplicaStore: Sendable {
     }
 
     private static func changeRoute(_ db: Database) throws {
+        // The first-load hint tells of the old transport's zone; the new one starts empty and is filled again (#3549).
+        // A session changes the route as it opens, before it reads, so no hint of the new transport is lost.
         try db.execute(
-            sql: "DELETE FROM replica_meta WHERE key IN (?, ?)", arguments: [Self.dataTokenKey, Self.relayTokenKey])
+            sql: "DELETE FROM replica_meta WHERE key IN (?, ?, ?)",
+            arguments: [Self.dataTokenKey, Self.relayTokenKey, Self.firstLoadHintKey])
         try upsertMeta(db, key: Self.sweepKey, value: "1")
         // An open timing spans one route only.
         try db.execute(sql: "DELETE FROM latency_pending")

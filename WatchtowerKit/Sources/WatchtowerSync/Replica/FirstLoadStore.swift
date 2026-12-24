@@ -53,10 +53,11 @@ public struct FirstLoadMark: Codable, Equatable, Sendable {
 ///
 /// Writers of the mark: a link (`beginFirstLoad`, the only one that creates it), the shown percent, Open now, the first
 /// hint (`sinceEpoch`) and the end (`endFirstLoad`). Removal wins: a late percent, flag or hint never brings it back.
-/// Writers of the hint: `RelayFeed`'s mid-pull peek and fetch end, both on the feed's actor (`noteFirstLoadHint`).
+/// Writers of the hint: `RelayFeed`'s mid-pull peek and fetch end, both on the feed's actor (`noteFirstLoadHint`). A
+/// route change drops it (`changeRoute`) and keeps the mark.
 extension ReplicaStore {
     private static let firstLoadMarkKey = "first_load_mark"
-    private static let firstLoadHintKey = "first_load_hint"
+    static let firstLoadHintKey = "first_load_hint"
 
     /// Marks the first load of `link` as pending. The same link keeps its mark; another link replaces it and drops a
     /// hint of any other link. A hint of this link that came first (the fetch that brings the keys may route it) stays.

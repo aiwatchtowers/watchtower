@@ -178,6 +178,27 @@ final class FirstLoadStoreTests: XCTestCase {
         XCTAssertEqual(try store.firstLoadMark(), replaced)
     }
 
+    /// The new transport's zone is empty and filled again: the old one's `ready` says nothing about it.
+    func testARouteChangeDropsTheHintAndKeepsTheMark() throws {
+        let store = try makeStore()
+        try store.adoptRoute("cloudkit")
+        try store.beginFirstLoad(link: linkA)
+        try store.noteFirstLoadHint(hint(linkA, epoch: 3, ready: true, kinds: ["workbench": 3]))
+        try store.raiseFirstLoadPercent(62, link: linkA)
+
+        XCTAssertFalse(try store.adoptRoute("cloudkit"))
+        XCTAssertNotNil(try store.firstLoadHint(link: linkA), "the same route keeps it")
+
+        XCTAssertTrue(try store.adoptRoute("relay"))
+        XCTAssertNil(try store.firstLoadHint(link: linkA))
+        XCTAssertEqual(
+            try store.firstLoadMark(), FirstLoadMark(link: linkA, sinceEpoch: 3, percent: 62, openedEarly: false))
+
+        let refill = hint(linkA, epoch: 3, ready: false)
+        try store.noteFirstLoadHint(refill)
+        XCTAssertEqual(try store.firstLoadHint(link: linkA), refill, "the new transport's not-ready hint is taken")
+    }
+
     func testTheMarkSurvivesReopening() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("first-load-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

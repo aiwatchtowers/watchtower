@@ -303,11 +303,19 @@ public actor RelayFeed {
     }
 
     /// Stores what the hub's heartbeat copy carries: the stamp and, during a first load, the hint (#3549). Apart: an
-    /// equal or refused stamp does not lose the hint, and neither one's failure stops the other's write. Throws the
-    /// first failure once both were tried, so the fetch end reads the copy again.
+    /// equal or refused stamp does not lose the hint, and neither one's failure stops the other's write. Throws a
+    /// failure once both were tried, so the fetch end reads the copy again: the stamp's when both failed, the hint's
+    /// then only logged.
     private func noteHeartbeatCopy(_ stamp: ReplicaStore.HeartbeatStamp) throws {
         let hintNoted = Result { try stamp.firstLoad.map(store.noteFirstLoadHint) }
-        try store.noteMailboxHeartbeat(updatedAt: stamp.updatedAt, now: now())
+        do {
+            try store.noteMailboxHeartbeat(updatedAt: stamp.updatedAt, now: now())
+        } catch {
+            if case .failure(let hintError) = hintNoted {
+                logger.warning("first-load hint not stored: \(String(describing: hintError), privacy: .public)")
+            }
+            throw error
+        }
         _ = try hintNoted.get()
     }
 
