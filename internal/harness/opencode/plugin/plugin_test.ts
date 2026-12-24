@@ -192,7 +192,8 @@ exit 0
     return fs.existsSync(path) ? fs.readFileSync(path, "utf8").split("\n").filter(Boolean) : []
   }
   // spawnModule stands in for node:child_process.
-  async start(binary = this.binary, file?: string, spawnModule = "node:child_process") {
+  async start(binary = this.binary, file?: string, spawnModule = "node:child_process", session = OWN) {
+    process.env.WATCHTOWER_SESSION_ID = session // the plugin reads it when it loads
     if (!file) {
       file = join(this.root, "index.ts")
       const source = fs.readFileSync(join(here, "watchtower", "index.ts"), "utf8")
@@ -200,7 +201,6 @@ exit 0
       fs.writeFileSync(file, source
         .replace('from "node:child_process"', () => `from ${JSON.stringify(spawnModule)}`)
         .replace('"__WATCHTOWER_BINARY__"', () => JSON.stringify(binary))
-        .replace('"__WATCHTOWER_SESSION_ID__"', () => JSON.stringify(OWN))
         .replace('"__WATCHTOWER_DIR__"', () => JSON.stringify(this.dir)))
     }
     this.clock.install()
@@ -1169,12 +1169,29 @@ test("restart after a half line: the next event starts on its own line", async (
   assert.equal(JSON.parse(lines[2]).durable.seq, 2)
 })
 
+// The file on disk is one for every launch of a session; which conversation a
+// run reports comes from its own environment, read when the plugin loads.
+test("the conversation is the environment's, not the file's", async () => {
+  await w.start(undefined, undefined, undefined, "ses_other")
+  process.env.WATCHTOWER_SESSION_ID = "ses_later"
+  assert.equal((await w.bell.nth("session-state")).input.session_id, "ses_other")
+  assert.ok(!fs.readFileSync(join(w.root, "index.ts"), "utf8").includes("ses_other"))
+})
+
+test("no session id in the environment: nothing is ours, the tool guard still asks", async () => {
+  await w.start(undefined, undefined, undefined, "")
+  assert.equal((await w.bell.nth("session-state")).input.session_id, "")
+  assert.match(w.lines("plugin.log").join(), /WATCHTOWER_SESSION_ID is not set/)
+  await w.before()
+  assert.equal((await w.bell.nth("watchman-guard")).input.payload.tool, "shell")
+})
+
 // Set by TestOpenCodePluginScript: the file renderPlugin made for a binary
 // whose path holds quotes, a backslash, "$&" and a newline.
 if (process.env.WATCHTOWER_RENDERED_PLUGIN) {
   test("the plugin rendered by Go starts the binary at an awkward path", async () => {
     fs.symlinkSync(w.binary, process.env.WATCHTOWER_RENDERED_BINARY!)
-    const plugin = await w.start("", process.env.WATCHTOWER_RENDERED_PLUGIN)
+    const plugin = await w.start("", process.env.WATCHTOWER_RENDERED_PLUGIN, undefined, process.env.WATCHTOWER_RENDERED_SESSION)
     assert.equal(plugin.id, "watchtower")
     const c = await w.bell.nth("session-state")
     assert.equal(c.input.session_id, process.env.WATCHTOWER_RENDERED_SESSION)

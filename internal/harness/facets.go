@@ -104,7 +104,11 @@ const LaunchNoticeEnv = "WATCHTOWER_LAUNCH_NOTICE"
 // LaunchExportsEnv is a PrepareSession entry of shell text, `export
 // NAME='value' …`, that the start command evaluates after the login profile
 // and then unsets: values a profile must not replace reach the agent under
-// their own names this way.
+// their own names this way. A Caps.HookPlugin agent's text also marks the run,
+// `<HookBinary> workbench run-started --row N || exit 1`. Only the process the
+// session host started evaluates it, so of two launchers of one row the one
+// the host refuses marks nothing, and the mark is always before the agent's
+// first hook.
 const LaunchExportsEnv = "WATCHTOWER_LAUNCH_EXPORTS"
 
 // PrepareInput is one session about to start.

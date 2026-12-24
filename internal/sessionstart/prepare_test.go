@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,6 +47,7 @@ func (w *world) preparedDeps() Deps {
 		"printf '%s\\n%s' \"$OPENCODE_CONFIG_DIR\" \"$WATCHTOWER_SESSION_ID\" > \"$out/env.$row\"\n"+
 		"stty raw -echo\nexec cat >> \"$out/pty.$row\"\n")
 	d := w.deps()
+	d.CLIPath = w.runStartedCLI()
 	d.DefaultAgent = func() agentkind.Kind { return agentkind.Kind(opencode.ID) }
 	d.LaunchArgs = func(_ context.Context, agent agentkind.Kind, _ int64) (devpack.LaunchArgs, error) {
 		if agent != agentkind.Kind(opencode.ID) {
@@ -52,6 +56,60 @@ func (w *world) preparedDeps() Deps {
 		return devpack.LaunchArgs{Binary: bin, Args: []string{"--standalone"}, SessionFlag: "-s", PromptFlag: "-p"}, nil
 	}
 	return d
+}
+
+// runStartedCLI is the watchtower binary of the prepared sessions: `workbench
+// run-started --row N` marks the run in the test's database, over HTTP since
+// that database is this process's own. w.onRunStarted runs after the mark,
+// before the agent starts, and may refuse.
+func (w *world) runStartedCLI() string {
+	w.t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		var row int64
+		_, err := fmt.Sscanf(r.FormValue("args"), "workbench run-started --row %d", &row)
+		if err == nil {
+			err = w.db.StartHookPluginRun(row, time.Now())
+		}
+		w.mu.Lock()
+		then := w.onRunStarted
+		w.mu.Unlock()
+		if err == nil && then != nil {
+			err = then(row)
+		}
+		if err != nil {
+			http.Error(rw, err.Error(), http.StatusInternalServerError)
+		}
+	}))
+	w.t.Cleanup(srv.Close)
+	path := filepath.Join(w.t.TempDir(), "watch tower's")
+	writeScript(w.t, path, "exec curl -fsS --noproxy '*' --data-urlencode \"args=$*\" "+srv.URL+"\n")
+	return path
+}
+
+func (w *world) setOnRunStarted(f func(row int64) error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.onRunStarted = f
+}
+
+// working is a hook of row's live run: OpenCode is at work.
+func (w *world) working(row int64) error {
+	id, at := w.row(row).claudeID, time.Now()
+	landed, err := w.db.SetTerminalAgentState(row, w.wb, id, "working", at, "", nil, true, db.AgentOrder{})
+	if err != nil {
+		return err
+	}
+	if !landed {
+		return errors.New("the hook was not recorded")
+	}
+	return w.db.RecordHookPluginHeartbeat(row, w.wb, id, at, "/tmp/acme")
+}
+
+func (w *world) silent(row int64) bool {
+	w.t.Helper()
+	_, silent, err := db.SilentHookPlugin(context.Background(), w.db, row)
+	require.NoError(w.t, err)
+	return silent
 }
 
 func (w *world) sessionDir(row int64) string {
@@ -108,10 +166,117 @@ func TestStartPreparesTheSession(t *testing.T) {
 	require.False(t, silent())
 	again, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true})
 	require.NoError(t, err)
-	assert.True(t, silent())
 	assert.Equal(t, res.SessionID, again.SessionID)
 	assert.NotEqual(t, info.Launch, w.launched(res.SessionID).Launch)
+	assert.True(t, silent())
 	assert.Equal(t, "--standalone\n-s\n"+id, w.stubFile("argv", res.SessionID))
+}
+
+// Two launches of one row, the other one first: the session host refuses
+// ours, and nothing of the live run changes: not its state, not its plugin's
+// heartbeat, not the plugin file it runs from. A first start and a reopen.
+func TestALostLaunchLeavesTheLiveRunAsItIs(t *testing.T) {
+	for name, reopened := range map[string]bool{"first start": false, "reopen": true} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			d := w.preparedDeps()
+			tid := w.target("Ship it")
+			res, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
+			require.NoError(t, err)
+			if reopened {
+				require.NoError(t, Finish(context.Background(), d, res.SessionID, "folder", "", false))
+				w.launched(res.SessionID)
+				w.reapAll()
+			}
+			plugin := filepath.Join(w.sessionDir(res.SessionID), "plugins", "watchtower", "index.ts")
+			var installed []byte
+			raced := false
+			race := func(row int64) {
+				raced = true
+				r := w.row(row)
+				in := harness.PrepareInput{Workspace: filepath.Dir(w.dbPath), Row: row, SessionID: r.claudeID, HookBinary: d.CLIPath}
+				_, err := PrepareSession(context.Background(), r.kind, r.folder, in, w.wb)
+				assert.NoError(t, err)
+				installed, err = os.ReadFile(plugin)
+				assert.NoError(t, err)
+				_, err = w.client().Launch(context.Background(), sessionhost.LaunchReq{
+					Row: row, Run: "desktop-run", Executable: "/bin/sh", Args: []string{"-c", "exec cat"},
+					Cwd: w.folder, Cols: 80, Rows: 24, Scope: sessionhost.Scope(w.dbPath),
+				})
+				assert.NoError(t, err)
+				assert.NoError(t, w.db.StartHookPluginRun(row, time.Now()))
+				assert.NoError(t, w.working(row))
+			}
+			beforeLaunch, beforeReopenLaunch = race, race
+			t.Cleanup(func() { beforeLaunch, beforeReopenLaunch = nil, nil })
+
+			if reopened {
+				_, err = Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true})
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, Finish(context.Background(), d, res.SessionID, "folder", "", false), ErrAlreadyLaunched)
+			}
+			require.True(t, raced)
+			run, ok := findRun(w.list(), sessionhost.Scope(w.dbPath), res.SessionID)
+			require.True(t, ok)
+			assert.Equal(t, "desktop-run", run.Run)
+			assert.Equal(t, "working", w.row(res.SessionID).agentState)
+			assert.False(t, w.silent(res.SessionID))
+			now, err := os.ReadFile(plugin)
+			require.NoError(t, err)
+			assert.Equal(t, string(installed), string(now))
+		})
+	}
+}
+
+// Our launch wins and its first hook writes before the host's answer is
+// handled here: the state of the run before is gone, the new one stays.
+func TestTheFirstHookOfARunIsKept(t *testing.T) {
+	w := newWorld(t)
+	d := w.preparedDeps()
+	tid := w.target("Ship it")
+	res, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
+	require.NoError(t, err)
+	w.launched(res.SessionID)
+	require.NoError(t, w.working(res.SessionID))
+	w.reapAll()
+	require.NoError(t, os.Remove(filepath.Join(w.stub, "pty."+strconv.FormatInt(res.SessionID, 10))))
+
+	var atMark string
+	w.setOnRunStarted(func(row int64) error {
+		atMark = w.row(row).agentState
+		return w.working(row)
+	})
+	_, err = Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true})
+	require.NoError(t, err)
+	w.launched(res.SessionID)
+	assert.Empty(t, atMark, "the run before left no state")
+	assert.Equal(t, "working", w.row(res.SessionID).agentState)
+	assert.False(t, w.silent(res.SessionID))
+}
+
+// A run that cannot mark itself does not start OpenCode, and is not taken for
+// a missing binary; the next open runs.
+func TestARunThatCannotMarkItselfStartsNoAgent(t *testing.T) {
+	w := newWorld(t)
+	d := w.preparedDeps()
+	d.LaunchWatch = time.Hour // ends with the run
+	tid := w.target("Ship it")
+	w.setOnRunStarted(func(int64) error { return errors.New("database is locked") })
+	res, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
+	require.NoError(t, err)
+	run, ok := findRun(w.list(), sessionhost.Scope(w.dbPath), res.SessionID)
+	require.True(t, ok)
+	require.True(t, run.Exited)
+	require.NotNil(t, run.Code)
+	assert.Equal(t, 1, *run.Code)
+	assert.NoFileExists(t, filepath.Join(w.stub, "argv."+strconv.FormatInt(res.SessionID, 10)))
+
+	w.setOnRunStarted(nil)
+	d.LaunchWatch = 0
+	_, err = Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true})
+	require.NoError(t, err)
+	w.launched(res.SessionID)
 }
 
 // Files that cannot be written launch nothing: the row keeps its id and says

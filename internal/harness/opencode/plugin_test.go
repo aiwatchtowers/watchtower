@@ -11,7 +11,7 @@ import (
 )
 
 // awkwardName is a file name every quoting mistake breaks on.
-const awkwardName = "it's \"q\" \\ $& ${x} `b`\n__WATCHTOWER_SESSION_ID__"
+const awkwardName = "it's \"q\" \\ $& ${x} `b`\n__WATCHTOWER_DIR__"
 
 // runPluginTests runs plugin/plugin_test.ts under bun or, without it, node;
 // only narrows the run to one test. No runtime skips the test, unless
@@ -79,7 +79,7 @@ func runPluginTests(t *testing.T, only string, env ...string) {
 func TestOpenCodePluginScript(t *testing.T) {
 	dir := t.TempDir()
 	binary := filepath.Join(dir, awkwardName)
-	src, err := renderPlugin(pluginParams{Binary: binary, SessionID: "ses_rendered", Dir: dir})
+	src, err := renderPlugin(pluginParams{Binary: binary, Dir: dir})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestOpenCodeAskGuardRepromptFails(t *testing.T) {
 }
 
 func TestOpenCodePluginSubstitution(t *testing.T) {
-	want := pluginParams{Binary: "/a/" + awkwardName + "\u2028", SessionID: "ses_x", Dir: "/d/__WATCHTOWER_BINARY__"}
+	want := pluginParams{Binary: "/a/" + awkwardName + "\u2028", Dir: "/d/__WATCHTOWER_BINARY__"}
 	src, err := renderPlugin(want)
 	if err != nil {
 		t.Fatal(err)
@@ -112,15 +112,14 @@ func TestOpenCodePluginSubstitution(t *testing.T) {
 		}
 		return got
 	}
-	got := pluginParams{Binary: value("BINARY"), SessionID: value("SESSION_ID"), Dir: value("DIR")}
+	got := pluginParams{Binary: value("BINARY"), Dir: value("DIR")}
 	if got != want {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 	for _, bad := range []pluginParams{
-		{SessionID: "ses_x", Dir: "/d"},
-		{Binary: "/b", Dir: "/d"},
-		{Binary: "/b", SessionID: "ses_x"},
-		{Binary: "/b\xff", SessionID: "ses_x", Dir: "/d"},
+		{Dir: "/d"},
+		{Binary: "/b"},
+		{Binary: "/b\xff", Dir: "/d"},
 	} {
 		if _, err := renderPlugin(bad); err == nil {
 			t.Errorf("%+v was rendered", bad)

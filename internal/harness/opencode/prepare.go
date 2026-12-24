@@ -76,10 +76,14 @@ func (module) PrepareSession(ctx context.Context, s harness.PrepareInput) ([]str
 	if err != nil {
 		return nil, fmt.Errorf("opencode session: %w", err)
 	}
-	// Exported by the start command after the login profile, which may set
-	// either name itself.
+	// Evaluated by the start command after the login profile, which may set
+	// either name itself. The run marks itself here, before OpenCode is there
+	// (harness.LaunchExportsEnv says why not the launcher); one that cannot
+	// does not start OpenCode, whose first hooks would be read against the
+	// run before. exit 1, never the shell's 127: that is "not installed".
 	env := []string{harness.LaunchExportsEnv + "=export " + configDirEnv + "=" + sessionagent.ShellQuote(dir) +
-		" " + sessionIDEnv + "=" + sessionagent.ShellQuote(s.SessionID)}
+		" " + sessionIDEnv + "=" + sessionagent.ShellQuote(s.SessionID) +
+		"; " + sessionagent.ShellQuote(s.HookBinary) + " workbench run-started --row " + strconv.FormatInt(s.Row, 10) + " || exit 1"}
 	if len(notices) > 0 {
 		env = append(env, harness.LaunchNoticeEnv+"="+strings.Join(notices, " "))
 	}
@@ -90,7 +94,7 @@ func (module) PrepareSession(ctx context.Context, s harness.PrepareInput) ([]str
 func writeSessionFiles(dir, owner string, s harness.PrepareInput) (notices []string, err error) {
 	plugins := filepath.Join(dir, pluginsDir)
 	own := filepath.Join(plugins, pluginName)
-	plugin, err := renderPlugin(pluginParams{Binary: s.HookBinary, SessionID: s.SessionID, Dir: dir})
+	plugin, err := renderPlugin(pluginParams{Binary: s.HookBinary, Dir: dir})
 	if err != nil {
 		return nil, errors.New("the plugin could not be made: no watchtower binary or a path that is not text")
 	}

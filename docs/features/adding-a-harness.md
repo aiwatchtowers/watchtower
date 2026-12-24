@@ -103,11 +103,19 @@ change beyond its capability row.
    armed session is denied. `Caps.Unguarded` stands beside `HookPlugin` until
    the tools an agent needs are mapped, and its refusal comes first, since a
    restart would not help. OpenCode is there today: only its `shell` tool is
-   mapped (#3542). The state writes of such an agent order by time: the host
-   writes only at a launch (`db.StartHookPluginRun` clears the state) and for
-   a start that never ran (`db.SetTerminalSessionLaunchError`), a plugin's
-   hook stamped before either loses to it, a later one wins
-   (`TestOpenCodeRelaunchStoresTheFirstState`,
+   mapped (#3542). The state writes of such an agent order by time: the
+   run marks itself before its agent starts (`workbench run-started` in
+   `harness.LaunchExportsEnv`, `db.StartHookPluginRun`, which clears the
+   state) and the launcher writes only for a start that never ran
+   (`db.SetTerminalSessionLaunchError`); a plugin's hook stamped before
+   either loses to it, a later one wins. The launcher never marks the run:
+   of two launchers of one row the session host starts one, and the refused
+   one leaves the live run's state and files usable, since the plugin file
+   holds no session id (it is in the run's environment). A run that cannot
+   mark itself says so and starts no agent, exit 1
+   (`TestALostLaunchLeavesTheLiveRunAsItIs`, `TestTheFirstHookOfARunIsKept`,
+   `TestARunThatCannotMarkItselfStartsNoAgent`,
+   `TestOpenCodeRelaunchStoresTheFirstState`,
    `TestOpenCodeLaunchErrorAndHooksOrderByTime`; among the hooks
    `TestOpenCodeLateStateHookLoses`).
 6. **Schema**: nothing. Since migration 00255 `terminal_sessions.kind`

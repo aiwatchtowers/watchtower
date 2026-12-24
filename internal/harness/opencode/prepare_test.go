@@ -46,15 +46,15 @@ func prepare(t *testing.T, in harness.PrepareInput) (dir string, env []string) {
 	env, err := module{}.PrepareSession(t.Context(), in)
 	require.NoError(t, err)
 	dir = filepath.Join(in.Workspace, "sessions", "12", "opencode")
-	require.Equal(t, exportsFor(dir, in.SessionID), env[0])
+	require.Equal(t, exportsFor(dir, in.SessionID, in.HookBinary), env[0])
 	return dir, env
 }
 
 // exportsFor is the environment entry that names the session's config
-// folder and id to the start command.
-func exportsFor(dir, id string) string {
+// folder and id to the start command and marks the run.
+func exportsFor(dir, id, hookBinary string) string {
 	return harness.LaunchExportsEnv + "=export OPENCODE_CONFIG_DIR=" + sessionagent.ShellQuote(dir) +
-		" WATCHTOWER_SESSION_ID=" + sessionagent.ShellQuote(id)
+		" WATCHTOWER_SESSION_ID=" + sessionagent.ShellQuote(id) + "; " + sessionagent.ShellQuote(hookBinary) + " workbench run-started --row " + filepath.Base(filepath.Dir(dir)) + " || exit 1"
 }
 
 // noticeOf is the line env has for the owner, "" for none.
@@ -529,7 +529,7 @@ func TestOpenCodePluginInstalled(t *testing.T) {
 	_, in := prepareHome(t)
 	dir, _ := prepare(t, in)
 	index := filepath.Join(dir, "plugins", "watchtower", "index.ts")
-	want, err := renderPlugin(pluginParams{Binary: in.HookBinary, SessionID: in.SessionID, Dir: dir})
+	want, err := renderPlugin(pluginParams{Binary: in.HookBinary, Dir: dir})
 	require.NoError(t, err)
 	got, err := os.ReadFile(index)
 	require.NoError(t, err)
@@ -652,7 +652,7 @@ func TestOpenCodeTwoSessionsSameFolder(t *testing.T) {
 	other.Row, other.SessionID = 13, "ses_"+strings.Repeat("Z", 26)
 	env, err := module{}.PrepareSession(t.Context(), other)
 	require.NoError(t, err)
-	assert.Equal(t, exportsFor(filepath.Join(in.Workspace, "sessions", "13", "opencode"), other.SessionID), env[0])
+	assert.Equal(t, exportsFor(filepath.Join(in.Workspace, "sessions", "13", "opencode"), other.SessionID, other.HookBinary), env[0])
 	assert.Equal(t, first, snapshot(t, a), "a second session of the folder leaves the first's files alone")
 }
 

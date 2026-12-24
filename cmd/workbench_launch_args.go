@@ -106,7 +106,8 @@ func cliLaunchArgs(id harness.ID, e harness.Env, bin string, workbenchID int64) 
 
 // prepareLaunchRow writes the files of terminal session rowID before the
 // Desktop starts it, with the session id the row holds: the Desktop stored
-// it before it asked. Its one write marks the new run (StartHookPluginRun).
+// it before it asked. The row is only read: whether this launch gets to run is
+// the session host's answer, and the run marks itself (workbench run-started).
 func prepareLaunchRow(ctx context.Context, cfg *config.Config, bin, agent string, workbenchID, rowID int64) ([]string, error) {
 	database, err := db.OpenExistingRW(cfg.DBPath(), launchArgsBusy)
 	if err != nil {
@@ -120,12 +121,8 @@ func prepareLaunchRow(ctx context.Context, cfg *config.Config, bin, agent string
 	if row.Kind != agent || row.WorkbenchID.Int64 != workbenchID {
 		return nil, fmt.Errorf("terminal session %d is not a %s session of workbench %d", rowID, agent, workbenchID)
 	}
-	env, err := sessionstart.PrepareSession(ctx, agent, row.FolderPath, harness.PrepareInput{Workspace: filepath.Dir(cfg.DBPath()), Row: rowID,
-		SessionID: row.AgentSessionID.String, HookBinary: bin, LoginEnv: loginShellEnv}, workbenchID)
-	if err != nil {
-		return nil, err //nolint:wrapcheck // says what failed
-	}
-	return env, database.StartHookPluginRun(rowID, time.Now()) //nolint:wrapcheck // says what failed
+	return sessionstart.PrepareSession(ctx, agent, row.FolderPath, harness.PrepareInput{Workspace: filepath.Dir(cfg.DBPath()), Row: rowID,
+		SessionID: row.AgentSessionID.String, HookBinary: bin, LoginEnv: loginShellEnv}, workbenchID) //nolint:wrapcheck // says what failed
 }
 
 var (

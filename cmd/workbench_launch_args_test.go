@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/opencode"
 	"watchtower/internal/harness/opencode/opencodetest"
+	"watchtower/internal/sessionagent"
 )
 
 const launchArgsTestBin = "/Users/example/Library/Application Support/Watchtower/bin/watchtower"
@@ -207,8 +208,9 @@ func preparedLaunchRow(t *testing.T, kind string) (database *db.DB, workspace st
 const openCodeSession = "ses_0123456789ABCDEFGHIJKLMNOP"
 
 // --row writes the session's files for the id the row holds and answers its
-// environment; on the row it only clears the plugin's heartbeat of the run
-// before. A second launch answers the same.
+// environment, which marks the run once the session host starts it. The row is
+// only read: the state of a run that is live, or wins the race, stays. A
+// second launch answers the same.
 func TestLaunchArgs_PrepareEnvForRow(t *testing.T) {
 	database, ws, row, args := preparedLaunchRow(t, string(opencode.ID))
 	before, err := database.GetTerminalSession(row)
@@ -229,10 +231,11 @@ func TestLaunchArgs_PrepareEnvForRow(t *testing.T) {
 		require.False(t, silentPlugin(t, database, row))
 		out, code := runLaunchArgs(t, args...)
 		require.Equal(t, 0, code, out)
-		assert.True(t, silentPlugin(t, database, row), "the new run's plugin has not reported")
+		assert.False(t, silentPlugin(t, database, row), "a launch that may be refused writes nothing")
 		la := decodeLaunchArgs(t, out)
 		assert.Equal(t, []string{harness.LaunchExportsEnv + "=export OPENCODE_CONFIG_DIR='" + dir +
-			"' WATCHTOWER_SESSION_ID='" + openCodeSession + "'"}, la.Env)
+			"' WATCHTOWER_SESSION_ID='" + openCodeSession + "'; " + sessionagent.ShellQuote(launchArgsTestBin) +
+			" workbench run-started --row " + strconv.FormatInt(row, 10) + " || exit 1"}, la.Env)
 		assert.Equal(t, "-s", la.SessionFlag)
 		assert.Equal(t, "-p", la.PromptFlag)
 	}

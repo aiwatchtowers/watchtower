@@ -1,5 +1,5 @@
 // Watchtower's per-session OpenCode plugin. Watchtower writes it into the
-// session's config folder with the three constants below filled in; it runs
+// session's config folder with BINARY and DIR below filled in; it runs
 // inside the owner's OpenCode process and turns the session's events into
 // `watchtower workbench hook --agent opencode <hook>` calls.
 //
@@ -12,8 +12,11 @@ import * as fs from "node:fs"
 import { join } from "node:path"
 
 const BINARY = "__WATCHTOWER_BINARY__"
-const SESSION_ID = "__WATCHTOWER_SESSION_ID__"
 const DIR = "__WATCHTOWER_DIR__"
+// The conversation of this run comes from the run's own environment, never
+// from this file: another launch of the session may write the file while this
+// OpenCode runs, and must not change whose events it reports.
+const SESSION_ID = process.env.WATCHTOWER_SESSION_ID ?? ""
 
 const HOOK_MS = 5_000
 const STOP_HOOK_MS = 30_000 // the board check and the ask guard's model call
@@ -52,6 +55,10 @@ export default {
         fs.appendFileSync(join(DIR, "plugin.log"), line, { mode: 0o600 })
       } catch {} // nowhere left to say it
     }
+
+    // Without it only the tool guard works: no event and no state is ours, so
+    // Watchtower counts this plugin as one that did not report.
+    if (!SESSION_ID) log("session", "WATCHTOWER_SESSION_ID is not set, the session's state is not reported")
 
     // ---- hook processes ----
 

@@ -9,14 +9,18 @@ import (
 )
 
 // The heartbeat of a session whose hooks a plugin of ours runs
-// (agentkind.Descriptor.HookPlugin): agent_cwd_at. A launch clears it and
-// marks the run; the first state hook of that run whose plugin has its
-// pre-tool guard (its hello, or the state that overtook it) sets it again.
+// (agentkind.Descriptor.HookPlugin): agent_cwd_at. A run clears it when it
+// starts and marks itself (`workbench run-started`, StartHookPluginRun); the
+// first state hook of that run whose plugin has its pre-tool guard (its hello,
+// or the state that overtook it) sets it again.
 // NULL is a plugin that did not load, did not get the guard registered, or
 // did not report yet: nothing would check the session's tool calls,
 // so Watchman does not take it (SilentHookPlugin).
 
-// StartHookPluginRun marks a launch of row id, at the time at: the previous
+// StartHookPluginRun marks a new run of row id, at the time at. Its one
+// caller is the run itself, before its agent starts: the session host keeps
+// one live run per row, so a launch it refused never gets here and the live
+// run's state stays, and the mark is before every hook of the run. The previous
 // run's heartbeat and state go, and a late hook of that run brings neither
 // back (the run mark, agent_turns' since). The state goes, stamp included
 // (MarkTerminalAgentRun's stamp would vouch for one nobody reports), so the

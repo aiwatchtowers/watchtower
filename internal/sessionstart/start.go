@@ -1400,10 +1400,10 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row int64, d
 		return "", fmt.Errorf("session %d did not launch: %w", row, err)
 	}
 	spec.Env = append(spec.Env, env...)
-	if err := d.DB.StartHookPluginRun(row, d.now()); err != nil {
-		failed("the launch could not be recorded")
-		return "", fmt.Errorf("session %d did not launch: %w", row, err)
-	}
+	// Nothing of the run is written here, neither before the host answers (a
+	// launch it refuses as row_running would wipe the state of the live run)
+	// nor after (the run's first hooks may already have written): the run
+	// marks itself, in env's LaunchExportsEnv.
 	run = NewSessionID()
 	_, err = c.Launch(ctx, sessionhost.LaunchReq{
 		Row: row, Run: run, Executable: spec.Executable, Args: spec.Args,
