@@ -16,6 +16,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/kb"
+	"watchtower/internal/meeting"
 	"watchtower/internal/memory"
 )
 
@@ -136,6 +137,11 @@ func command(args ...string) func(*testing.T, *proofEnv) {
 	return func(t *testing.T, e *proofEnv) { e.cli(t, args...) }
 }
 
+// onTranscript runs a `meeting-prep transcript` command on the recording.
+func onTranscript(verb string) func(*testing.T, *proofEnv) {
+	return func(t *testing.T, e *proofEnv) { e.cli(t, "meeting-prep", "transcript", verb, e.id("transcript")) }
+}
+
 // memoryLogLeak is finding 2 of the proof.
 const memoryLogLeak = "finding 2: a batch of mail that failed or waits logs the subjects of its threads (internal/memory/gmail_extract.go, " +
 	"batchChannelNames); `memory consolidate` prints that log and `logs` prints the daemon's, to an agent too"
@@ -239,6 +245,25 @@ var callPaths = []proofPath{
 		scanTrack(t, e, "--since", utc(time.Now().AddDate(0, 0, -20)))
 	}, answers: []answer{{has: "ACTIVITY TITLES", text: `{"refs":[{"kind":"inbox","id":1},{"kind":"inbox","id":3}]}`}},
 		tags: []string{"customtrack.shortlist", "customtrack.run"}, shows: []string{"email/snippet", "slack/snippet"}},
+	{name: "transcript save", run: func(t *testing.T, e *proofEnv) {
+		segments := []byte(`[{"start":0,"end":60,"speaker":"Bob","text":"budget ` + mark("meetings", "saved") +
+			strings.Repeat(" we agreed the budget.", 30) + `"}]`)
+		spoken, err := meeting.ParseTranscriptSegments(segments)
+		require.NoError(t, err)
+		payload, err := json.Marshal(map[string]any{"transcript": meeting.RenderTranscriptSegments(spoken), "segments": json.RawMessage(segments)})
+		require.NoError(t, err)
+		e.cliStdin(t, string(payload), "meeting-prep", "transcript", "save", "--stdin", "--title", "Second sync", "--duration", "60")
+	}, tags: []string{"meeting.recap", "meeting.chapters"}, shows: []string{"meetings/saved"}},
+	{name: "meeting-prep recap", run: func(t *testing.T, e *proofEnv) {
+		e.cliStdin(t, "budget "+mark("meetings", "pasted"), "meeting-prep", "recap", "--event-id", "evt", "--text-file", "-")
+	}, tags: []string{"meeting.recap"}, shows: []string{"meetings/pasted"}},
+	{name: "transcript recap", run: onTranscript("recap"), tags: []string{"meeting.recap"}, shows: []string{"meetings/transcript"}},
+	{name: "transcript notes", run: onTranscript("notes"), tags: []string{"meeting.notes"}, shows: []string{"meetings/transcript"}},
+	{name: "transcript chapters", run: onTranscript("chapters"), tags: []string{"meeting.chapters"}, shows: []string{"meetings/segment"}},
+	{name: "transcript followup", run: func(t *testing.T, e *proofEnv) { // a light model may quote the meeting in its chapters
+		e.exec(t, `UPDATE meeting_transcripts SET chapters_json = replace(chapters_json, 'the budget', ?)`, mark("meetings", "decision"))
+		onTranscript("followup")(t, e)
+	}, tags: []string{"meeting.followup"}, shows: []string{"meetings/decision"}},
 	{name: "meeting-prep", run: command("meeting-prep", "evt"), tags: []string{"meeting.prep"}, shows: []string{"slack/snippet"}},
 }
 
@@ -362,7 +387,7 @@ func TestLocalOnlyProof_CallsCodex(t *testing.T) {
 	}
 }
 
-// Every raw call of the table has a path, or a reason why none shows it.
+// Every raw call of the table has a path.
 func TestLocalOnlyProof_EveryRawCallHasAPath(t *testing.T) {
 	proved := map[string]bool{}
 	for _, p := range slices.Concat(callPaths, imagePaths, recipePaths) {
@@ -371,14 +396,6 @@ func TestLocalOnlyProof_EveryRawCallHasAPath(t *testing.T) {
 		}
 	}
 	for _, tag := range rawTags(proofSources...) {
-		assert.True(t, proved[tag] || callsWithoutAPath[tag] != "", "the call %q holds raw text and no path of the proof runs it", tag)
+		assert.True(t, proved[tag], "the call %q holds raw text and no path of the proof runs it", tag)
 	}
-	for tag := range callsWithoutAPath {
-		assert.False(t, proved[tag], "%q has a path now", tag)
-	}
-}
-
-// callsWithoutAPath are the raw calls no path shows, with the reason.
-var callsWithoutAPath = map[string]string{
-	"meeting.recap": "to be added", "meeting.notes": "to be added", "meeting.chapters": "to be added", "meeting.followup": "to be added",
 }
