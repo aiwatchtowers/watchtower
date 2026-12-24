@@ -207,7 +207,6 @@ func TestStartRefusesAnUnknownProvider(t *testing.T) {
 // other agent picked, whether it was asked for by name or is the default. The
 // same start by the owner runs.
 func TestWatchmanStartRefusesAnUnguardedAgent(t *testing.T) {
-	opencodetest.Unguarded(t)
 	w := newWorld(t)
 	d := w.preparedDeps()
 	watchman := WithWatchmanStart(context.Background())
@@ -237,7 +236,6 @@ func TestWatchmanStartRefusesAnUnguardedAgent(t *testing.T) {
 // The check follows the default agent as it is set now, and leaves every
 // other refusal to the start itself.
 func TestCheckWatchmanStart(t *testing.T) {
-	opencodetest.Unguarded(t)
 	def := opencode.ID
 	d := newWorld(t).preparedDeps()
 	d.DefaultAgent = func() agentkind.Kind { return agentkind.Kind(def) }

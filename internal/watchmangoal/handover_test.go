@@ -259,16 +259,61 @@ func TestHandOver_RefusedForUnguardedAgent(t *testing.T) {
 	assert.Zero(t, *syncs)
 }
 
+// fakePluginAgent registers "newagent", whose hooks a plugin of ours runs.
+func fakePluginAgent(t *testing.T, unguarded bool) {
+	t.Helper()
+	prev := agentkind.Registry()
+	t.Cleanup(func() { agentkind.SetView(func() []agentkind.Descriptor { return prev }) })
+	agentkind.SetView(func() []agentkind.Descriptor {
+		return []agentkind.Descriptor{{Kind: "newagent", Label: "new-cli", DisplayName: "New", HookPlugin: true, Unguarded: unguarded}}
+	})
+}
+
+// Both refusals apply: the unguarded one wins, as a restart would not help.
+func TestHandOver_UnguardedBeforeSilentPlugin(t *testing.T) {
+	fakePluginAgent(t, true)
+	refusedHandOver(t, "newagent", "", ErrUnguarded)
+	d, wb := board(t)
+	session := newSession(t, d, wb, "newagent", 0)
+	keepCopy(t, d, session, 0)
+	deps, _ := fakeDeps(d)
+	_, err := UndoTakeBack(context.Background(), deps, session, time.Time{})
+	require.ErrorIs(t, err, ErrUnguarded)
+	require.NotErrorIs(t, err, ErrSilentAgent)
+}
+
+// A hand-over of a session only an armed target covers writes the session's
+// own row: the plugin gate holds for it too. With the row there it stays.
+func TestHandOver_UnderAnArmedTargetRefusesASilentPlugin(t *testing.T) {
+	fakePluginAgent(t, false)
+	ctx := context.Background()
+	d, wb := board(t)
+	target := newTarget(t, d, wb, 0)
+	session := newSession(t, d, wb, "newagent", target)
+	exec(t, d, `UPDATE terminal_sessions SET agent_session_id = 'ses_1'`)
+	_, err := d.ArmWatchman(db.WatchmanArming{Scope: "target", RefID: target, ArmedAt: testNow, ArmedBy: "cli"})
+	require.NoError(t, err)
+	before := written(t, d)
+	deps, syncs := fakeDeps(d)
+	r := request(session)
+	r.TargetID = target
+	_, err = HandOver(ctx, deps, r)
+	require.ErrorIs(t, err, ErrSilentAgent)
+	assert.Equal(t, before, written(t, d))
+	assert.Zero(t, *syncs)
+
+	require.NoError(t, d.RecordHookPluginHeartbeat(session, wb, "ses_1", testNow, ""))
+	_, err = HandOver(ctx, deps, r)
+	require.NoError(t, err)
+	assert.Equal(t, "desktop", armedBy(t, d, session))
+}
+
 // A session whose plugin has not reported since the launch is refused on both
 // ways back to armed, naming the agent; the Undo copy stays, so the undo goes
 // through once the plugin reported. A session already armed takes a new
 // instruction whatever its plugin does.
 func TestHandOver_RefusedForSilentPlugin(t *testing.T) {
-	prev := agentkind.Registry()
-	t.Cleanup(func() { agentkind.SetView(func() []agentkind.Descriptor { return prev }) })
-	agentkind.SetView(func() []agentkind.Descriptor {
-		return []agentkind.Descriptor{{Kind: "newagent", Label: "new-cli", DisplayName: "New", HookPlugin: true}}
-	})
+	fakePluginAgent(t, false)
 	refusedHandOver(t, "newagent", "", ErrSilentAgent)
 
 	ctx := context.Background()

@@ -10,17 +10,24 @@ import (
 
 // The heartbeat of a session whose hooks a plugin of ours runs
 // (agentkind.Descriptor.HookPlugin): agent_cwd_at. A launch clears it and
-// marks the run; the plugin's first state hook of that run (its hello, or
-// the state that overtook it) sets it again. NULL is a plugin that did not
-// load, or did not report yet: nothing would check the session's tool calls,
+// marks the run; the first state hook of that run whose plugin has its
+// pre-tool guard (its hello, or the state that overtook it) sets it again.
+// NULL is a plugin that did not load, did not get the guard registered, or
+// did not report yet: nothing would check the session's tool calls,
 // so Watchman does not take it (SilentHookPlugin).
 
-// StartHookPluginRun marks a launch of row id, at the time at: the previous run's
-// heartbeat goes, and a late hook of that run brings none back (the run mark,
-// agent_turns' since). Nothing for a kind without the plugin. The state
-// stays: it is older than the run, so no reader trusts it.
+// StartHookPluginRun marks a launch of row id, at the time at: the previous
+// run's heartbeat and state go, and a late hook of that run brings neither
+// back (the run mark, agent_turns' since). The state goes, stamp included
+// (MarkTerminalAgentRun's stamp would vouch for one nobody reports), so the
+// run's first state is a change with its own time, not a repeat of the last
+// run's. The folder path stays. Nothing for a kind without the plugin.
 func (db *DB) StartHookPluginRun(id int64, at time.Time) error {
-	if _, err := db.Exec(`UPDATE terminal_sessions SET agent_turns = json_object('since', ?), agent_cwd_at = NULL
+	if _, err := db.Exec(`UPDATE terminal_sessions SET agent_turns = json_object('since', ?), agent_cwd_at = NULL,
+		agent_state = NULL, agent_state_at = NULL, agent_failed_at = NULL, agent_error = '',
+		agent_turn_end = NULL, agent_tool_run = 0,
+		agent_background = NULL, agent_background_at = NULL, agent_background_shells = NULL,
+		chat_question = NULL, chat_question_at = NULL
 		WHERE id = ? AND kind IN `+agentkind.SQLHookPlugins(),
 		at.UTC().Format(agentStateAtLayout), id); err != nil {
 		return fmt.Errorf("marking the launch of terminal session %d: %w", id, err)

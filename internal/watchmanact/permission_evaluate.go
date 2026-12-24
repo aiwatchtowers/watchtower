@@ -1,8 +1,10 @@
 package watchmanact
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -40,9 +42,10 @@ type PermissionQuestion struct {
 }
 
 // EvaluatePermission answers a permission question of a session handed to
-// Watchman by the hard limits: a call they cover is denied and parked, one
-// they clear is allowed (PermissionDeny, PermissionAllow); "" is no opinion,
-// and the owner answers. A session not armed gets no opinion, after one row
+// Watchman by the hard limits: a call they cover in whatever directory it
+// runs is denied and parked, one they clear in any is allowed
+// (PermissionDeny, PermissionAllow); "" is no opinion, and the owner answers:
+// the answer depends on the directory, which the question does not name. A session not armed gets no opinion, after one row
 // read; so does any failed read. An error beside PermissionDeny is a denial
 // that was not journalled. branch is the checked-out branch in a directory.
 func EvaluatePermission(ctx context.Context, store PermissionStore, sessionID int64, q PermissionQuestion,
@@ -72,18 +75,31 @@ func EvaluatePermission(ctx context.Context, store PermissionStore, sessionID in
 		ask.Cwd = dir
 	}
 	ask.Branch = &watchman.BranchInfo{Current: branch(ctx, dir)}
-	if limit, deny := watchman.CheckLimits(ask, extra); deny {
-		if err := store.ParkWatchmanGuard(GuardItem(session, limit, ask.Tool, ask.Summary), at); err != nil {
-			return PermissionDeny, limit, fmt.Errorf("the denial was not journalled: %w", err)
-		}
-		return PermissionDeny, limit, nil
-	}
+	limit, here := watchman.CheckLimits(ask, extra)
 	// The question does not say where the command runs. One that is safe only
 	// in the session's folder (it would not be in "/") or only on the branch
 	// read there is the owner's to answer.
-	ask.Cwd, ask.Branch = "/", &watchman.BranchInfo{}
-	if _, deny := watchman.CheckLimits(ask, extra); deny {
+	root := ask
+	root.Cwd, root.Branch = "/", &watchman.BranchInfo{}
+	_, inRoot := watchman.CheckLimits(root, extra)
+	switch {
+	case !here && !inRoot:
+		return PermissionAllow, "", nil
+	case !here || !inRoot || !deniedAnywhere(ask, cmp.Or(session.Folder, session.WorkbenchFolder), extra):
 		return "", "", nil
 	}
-	return PermissionAllow, "", nil
+	if err := store.ParkWatchmanGuard(GuardItem(session, limit, ask.Tool, ask.Summary), at); err != nil {
+		return PermissionDeny, limit, fmt.Errorf("the denial was not journalled: %w", err)
+	}
+	return PermissionDeny, limit, nil
+}
+
+// deniedAnywhere reports that the limits cover ask even where it does the
+// least harm: so deep in folder that no ".." of its command leaves it, on a
+// branch of its own. Otherwise the denial rests on a directory nobody named.
+func deniedAnywhere(ask watchman.PermissionAsk, folder string, extra []db.WatchmanExtraLimit) bool {
+	ask.Cwd = path.Join(folder, strings.Repeat("d/", strings.Count(ask.Summary, "..")+1))
+	ask.Branch = &watchman.BranchInfo{Current: "session-branch", Shared: []string{}} // known, and not shared
+	_, deny := watchman.CheckLimits(ask, extra)
+	return deny
 }

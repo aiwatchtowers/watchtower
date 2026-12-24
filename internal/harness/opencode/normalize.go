@@ -77,6 +77,9 @@ func normalize(raw []byte) (harness.Event, error) {
 			}
 		}
 	}
+	// Only a literal true: anything else is a plugin without its guard, and
+	// never an error, so the state is still recorded.
+	ev.ToolGuard = string(bytes.TrimSpace(in["tool_guard"])) == "true"
 	payload, _ := exactObject(in["payload"]) // nil when it is no object: each reader below refuses it
 
 	switch {

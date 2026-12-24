@@ -555,7 +555,7 @@ func recordCodexStopState(database *db.DB, row db.TerminalSession, in hookEvent,
 	if err != nil {
 		return err
 	}
-	turn := hookTurn{stop: true, cwd: hookCwd("Stop", "", in.Cwd)}
+	turn := hookTurn{stop: true, cwd: launchHookCwd(row, in, "Stop", "")}
 	if n := codexBackgroundCount(turns); n > 0 {
 		turn.background = sql.NullInt64{Int64: n, Valid: true}
 	}

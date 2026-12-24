@@ -137,6 +137,7 @@ class World {
   subscriptions = 0
   open = 0 // subscriptions being read now
   subscribeFails = false
+  refusedHook = "" // the host throws when the plugin registers this one
   wake: () => void = () => {}
 
   constructor() {
@@ -233,8 +234,8 @@ exit 0
           }
         },
       },
-      tool: { hook: async (name: string, fn: any) => void (world.hooks[name] = fn) },
-      permission: { hook: async (name: string, fn: any) => void (world.hooks[name] = fn) },
+      tool: { hook: (name: string, fn: any) => world.register(name, fn) },
+      permission: { hook: (name: string, fn: any) => world.register(name, fn) },
       session: {
         prompt: async (input: any) => {
           world.prompts.push(input)
@@ -245,6 +246,10 @@ exit 0
       },
     })
     return plugin
+  }
+  async register(name: string, fn: any) {
+    if (name === this.refusedHook) throw new Error("not here")
+    this.hooks[name] = fn
   }
   promptSeen: (input: any) => void = () => {}
   nextPrompt(): Promise<any> {
@@ -322,7 +327,24 @@ test("setup sends hello, the heartbeat", async () => {
   await w.start()
   const c = await w.bell.nth("session-state")
   assert.equal(c.argv, "workbench hook --agent opencode session-state")
-  assert.deepEqual(c.input, { event: "hello", session_id: OWN, cwd: "/work", payload: {} })
+  assert.deepEqual(c.input, { event: "hello", session_id: OWN, cwd: "/work", tool_guard: true, payload: {} })
+})
+
+test("the host refuses the hook before a tool: hello and the states go on, and say there is no guard", async () => {
+  w.refusedHook = "execute.before"
+  await w.start()
+  assert.equal((await w.bell.nth("session-state")).input.tool_guard, false)
+  await w.emit("session.execution.started", { sessionID: OWN }, 1)
+  const { input } = await w.bell.nth("session-state", 2)
+  assert.equal(input.state, "working")
+  assert.equal(input.tool_guard, false)
+  assert.match(w.lines("plugin.log")[0], /refused the execute.before hook: not here/)
+})
+
+test("the host refuses another hook: the guard before a tool stands", async () => {
+  w.refusedHook = "evaluate"
+  await w.start()
+  assert.equal((await w.bell.nth("session-state")).input.tool_guard, true)
 })
 
 test("the captured turn: hooks in order and every durable event logged as received", async () => {
@@ -876,7 +898,7 @@ test("child asks permission -> parent row shows the wait, reply -> working", asy
   await w.child()
   await w.emit("permission.asked", { id: "per_1", sessionID: CHILD, action: "shell", resources: ["ls"] })
   const wait = await w.bell.nth("session-state", 2)
-  assert.deepEqual(wait.input, { event: "permission.asked", session_id: OWN, cwd: "/work", state: "approval",
+  assert.deepEqual(wait.input, { event: "permission.asked", session_id: OWN, cwd: "/work", tool_guard: true, state: "approval",
     payload: { id: "per_1", sessionID: CHILD, action: "shell", resources: ["ls"] } })
   // The parent's end must not paint over the wait, and the wait has no limit.
   await w.clock.drained()

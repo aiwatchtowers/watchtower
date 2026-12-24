@@ -303,8 +303,15 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 			if err := stillArmed(tx, r.SessionID, armed); err != nil {
 				return err
 			}
-		} else if err := Enforced(ctx, tx, r.SessionID); err != nil {
+		}
+		// A session without a row of its own gets one below, under an armed
+		// target as well: Watchman's limits must hold in it.
+		if own, err := hasOwnArming(tx, r.SessionID); err != nil {
 			return err
+		} else if !own {
+			if err := Enforced(ctx, tx, r.SessionID); err != nil {
+				return err
+			}
 		}
 		if res.TurnedOn, err = plan.WriteTx(tx, now); err != nil {
 			return err
@@ -389,15 +396,19 @@ func SetSessionInstruction(deps Deps, sessionID int64, text string) error {
 // ownArming is ErrTakenBack when sessionID has no arming row of its own; an
 // armed target above it does not count.
 func ownArming(tx *sql.Tx, sessionID int64) error {
-	var own bool
-	err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'session' AND ref_id = ?)`, sessionID).Scan(&own)
-	if err != nil {
-		return fmt.Errorf("reading the arming of session %d: %w", sessionID, err)
-	}
-	if !own {
+	own, err := hasOwnArming(tx, sessionID)
+	if err == nil && !own {
 		return ErrTakenBack
 	}
-	return nil
+	return err
+}
+
+func hasOwnArming(tx *sql.Tx, sessionID int64) (own bool, err error) {
+	err = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM watchman_arming WHERE scope = 'session' AND ref_id = ?)`, sessionID).Scan(&own)
+	if err != nil {
+		return false, fmt.Errorf("reading the arming of session %d: %w", sessionID, err)
+	}
+	return own, nil
 }
 
 // ownArmedAt is the armed_at of sessionID's own arming row, read in tx.

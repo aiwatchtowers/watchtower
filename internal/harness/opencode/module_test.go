@@ -40,7 +40,7 @@ func TestOpenCodeModuleInfo(t *testing.T) {
 	assert.False(t, c.Quota)
 	assert.False(t, c.AssistantConnectors)
 	assert.True(t, c.LaunchViaCLI)
-	assert.False(t, c.Unguarded, "Normalize maps the tool calls for Watchman's guard")
+	assert.True(t, c.Unguarded, "Normalize maps only the shell tool: no path arms a session")
 	assert.True(t, c.HookPlugin)
 	assert.Equal(t, caps.Capabilities{}, c.LLM, "L1 and L2 bring the transport")
 	assert.True(t, c.Session.AppSessionID)

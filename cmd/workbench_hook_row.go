@@ -121,9 +121,19 @@ func openHookDB() (*db.DB, error) {
 // real failure is one stderr line prefixed with what.
 func readLaunchHook(h harness.Harness, stdin io.Reader, stderr io.Writer, what string, wait time.Duration, limit int64,
 	open func() (*db.DB, error)) (row db.TerminalSession, ev hookEvent, ok bool) {
+	return readLaunchHookLook(h, stdin, stderr, what, wait, limit, open, nil)
+}
+
+// readLaunchHookLook is readLaunchHook with one more read (look) on the
+// database it opened for the row, so the caller opens none of its own for it.
+func readLaunchHookLook(h harness.Harness, stdin io.Reader, stderr io.Writer, what string, wait time.Duration, limit int64,
+	open func() (*db.DB, error), look func(*db.DB, db.TerminalSession)) (row db.TerminalSession, ev hookEvent, ok bool) {
 	database, row, ok := codexHookRow(h, stderr, what, open)
 	if !ok {
 		return db.TerminalSession{}, hookEvent{}, false
+	}
+	if look != nil {
+		look(database, row)
 	}
 	_ = database.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), wait)

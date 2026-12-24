@@ -172,7 +172,11 @@ export default {
     }
 
     // payload is OpenCode's own object; everything the plugin adds is beside it.
-    const envelope = (event: string, payload: Obj, extra: Obj = {}): Obj => ({ event, session_id: SESSION_ID, cwd, ...extra, payload })
+    // tool_guard: OpenCode took the hook before a tool. Without it nothing
+    // checks this session's tool calls, and Watchtower must not think it does.
+    let toolGuard = false
+    const envelope = (event: string, payload: Obj, extra: Obj = {}): Obj =>
+      ({ event, session_id: SESSION_ID, cwd, tool_guard: toolGuard, ...extra, payload })
 
     // ---- calls that must reach the row in order ----
 
@@ -529,6 +533,7 @@ export default {
     for (const [host, name, fn] of [["tool", "execute.before", before], ["tool", "execute.after", after], ["permission", "evaluate", evaluate]] as const) {
       try {
         await ctx[host].hook(name, fn)
+        if (name === "execute.before") toolGuard = true
       } catch (e) {
         log(`hook:${name}`, `OpenCode refused the ${name} hook: ${errorText(e)}`)
       }

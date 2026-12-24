@@ -67,6 +67,22 @@ func TestOpenCodeNormalizeEvents(t *testing.T) {
 	}
 }
 
+// Only a literal true says the pre-tool guard is registered; anything else is
+// no error, so the state still counts.
+func TestOpenCodeNormalizeToolGuard(t *testing.T) {
+	for _, c := range []struct {
+		extra string
+		want  bool
+	}{
+		{`"tool_guard":true`, true}, {`"tool_guard": true `, true}, {``, false}, {`"tool_guard":false`, false}, {`"tool_guard":null`, false},
+		{`"tool_guard":1`, false}, {`"tool_guard":"true"`, false}, {`"tool_guard":[true]`, false}, {`"Tool_Guard":true`, false},
+	} {
+		ev := input(t, "permission.replied", strings.TrimSuffix(`"state":"working",`+c.extra, ","), `{}`)
+		assert.Equal(t, c.want, ev.ToolGuard, c.extra)
+		assert.Equal(t, "PostToolUse", ev.Event, c.extra)
+	}
+}
+
 func TestOpenCodeNormalizeToolCall(t *testing.T) {
 	call := func(t *testing.T, tool, in string) harness.Event {
 		ev := input(t, "tool.execute.before", "", `{"tool":"`+tool+`","sessionID":"`+childSession+`","id":"call_1","input":`+in+`}`)

@@ -186,7 +186,6 @@ func TestOrchestratorTurnOn_StdoutStaysClean(t *testing.T) {
 // guards is refused before anything else is read (the workbench named here
 // does not exist, so an unmarked start would fail on it instead).
 func TestOrchestratorStart_IsWatchmansStart(t *testing.T) {
-	opencodetest.Unguarded(t)
 	opencodetest.KnownProvider(t)
 	fx := newOrchestratorFx(t)
 	deps := orchestratorToolDeps(&config.Config{ActiveWorkspace: "test-ws"}, fx.d)
