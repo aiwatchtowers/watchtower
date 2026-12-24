@@ -1,0 +1,483 @@
+package cmd
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/config"
+	"watchtower/internal/db"
+	"watchtower/internal/digest"
+	"watchtower/internal/llmusage"
+)
+
+// The proof of LOCAL-01: no raw text of a source ticked in Settings → AI → On
+// This Mac Only reaches a cloud model. It trusts only what the fakes of the
+// cloud side recorded. Every place that holds raw text has a marker of its own
+// (mark), and each path runs with nothing ticked (its payload must hold
+// markers, or the path proves nothing), with each of the sources it showed
+// ticked alone, and with everything ticked while the local server is down.
+//
+//   - local_only_proof_calls_test.go: the AI calls of the table digest.LocalCallFor;
+//   - local_only_proof_tools_test.go: the tools and the servers that hand their
+//     answers to a cloud model, and the commands an agent runs;
+//   - local_only_proof_chats_test.go: chats, sessions and an automation's own calls.
+//
+// Known limits of the design. They are not leaks and nothing here tests them:
+//   - what mcp() and shell() of a recipe return or are given: the server and the
+//     command are the owner's own, and the run cannot know what they hold;
+//   - what an earlier run of an automation left in `state` or on a card: the
+//     script wrote it itself and it carries no source;
+//   - text processed before the tick, and what a cloud model was sent before it:
+//     nothing is recalled;
+//   - short quotes in processed text (digest topics, briefs, recaps, targets):
+//     the design counts them as processed;
+//   - the REPL's own shell tools and a terminal agent that sets out to get around
+//     the refusal: both run with the owner's rights.
+
+// proofSources are the sources that can be ticked.
+var proofSources = []string{config.LocalOnlySlack, config.LocalOnlyEmail, config.LocalOnlyMeetings}
+
+// mark is the marker of raw text of source kept in place (letters only). One
+// word of plain letters: no encoding of the code changes it, but base64.
+func mark(source, place string) string { return "zq" + source + place + "qz" }
+
+var (
+	markRE   = regexp.MustCompile(`(?i)zq(slack|email|meetings)([a-z]+?)qz`)
+	base64RE = regexp.MustCompile(`[A-Za-z0-9+/]{24,}={0,2}`)
+)
+
+// marksIn lists the markers text holds as "source/place", those inside base64
+// too, sorted.
+func marksIn(text string) []string {
+	found := map[string]bool{}
+	scan := func(s string) {
+		for _, m := range markRE.FindAllStringSubmatch(s, -1) {
+			found[strings.ToLower(m[1])+"/"+strings.ToLower(m[2])] = true
+		}
+	}
+	scan(text)
+	for _, b := range base64RE.FindAllString(text, -1) {
+		b = strings.TrimRight(b, "=")
+		if len(b)%4 == 1 {
+			b = b[:len(b)-1]
+		}
+		if raw, err := base64.RawStdEncoding.DecodeString(b); err == nil {
+			scan(string(raw))
+		}
+	}
+	return slices.Sorted(maps.Keys(found))
+}
+
+// marksOf keeps the markers of sources.
+func marksOf(marks []string, sources ...string) []string {
+	var out []string
+	for _, m := range marks {
+		source, _, _ := strings.Cut(m, "/")
+		if slices.Contains(sources, source) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func sourcesIn(marks []string) []string {
+	var out []string
+	for _, s := range proofSources {
+		if len(marksOf(marks, s)) > 0 {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// answer is a model's reply to a prompt that holds has ("" = any).
+type answer struct{ has, text string }
+
+// cloudFakes are the Claude and Codex commands of one run. Each start is
+// recorded whole: arguments, environment, stdin, every file an argument names
+// (the inherited pipes of the system prompt and the MCP config, images) and what
+// lies in its folder and its codex home.
+type cloudFakes struct {
+	dir           string
+	claude, codex string
+	calls         *callLog
+}
+
+// cloudStub is both commands. It answers with the first reply whose text the
+// recorded start holds; a warm session gets one for each message.
+const cloudStub = `#!/bin/sh
+d='DIR'
+if [ "$1" = --version ]; then echo 'codex-cli 0.166.0'; exit; fi
+i=1000
+while ! mkdir "$d/call.$i" 2>/dev/null; do i=$((i+1)); done
+c="$d/call.$i"
+echo 'KIND' > "$c/kind"
+for a in "$@"; do printf '%s\n' "$a"; done > "$c/argv"
+env > "$c/env"
+k=0
+for a in "$@"; do
+  case "$a" in
+  /*) p=$a ;;
+  *=\"/*\") p=${a#*=\"}; p=${p%\"} ;;
+  *=/*) p=${a#*=} ;;
+  *) continue ;;
+  esac
+  k=$((k+1))
+  if [ -d "$p" ]; then
+    find "$p" -type f -size -512k -not -path '*/.git/*' -exec cat {} + > "$c/file.$k" 2>/dev/null
+  elif [ -r "$p" ]; then cat "$p" > "$c/file.$k" 2>/dev/null; fi
+done
+[ -n "$CODEX_HOME" ] && cat "$CODEX_HOME/config.toml" "$CODEX_HOME"/*.md > "$c/file.home" 2>/dev/null
+if [ "$(ls | wc -l)" -lt 100 ]; then
+  find . -maxdepth 3 -type f -size -512k -not -path './.git/*' -exec cat {} + > "$c/file.cwd" 2>/dev/null
+fi
+rf=$(cat "$c"/argv "$c"/file.* 2>/dev/null | sed -n 's/.*"--automation-ready-file", *"\([^"]*\)".*/\1/p' | head -n 1)
+[ -n "$rf" ] && : > "$rf"
+reply() {
+  for r in "$d"/replies/KIND.*.has; do
+    if grep -qF -f "$r" "$c"/argv "$c"/stdin "$c"/file.* 2>/dev/null; then cat "${r%.has}.out"; return; fi
+  done
+}
+case " $* " in
+*" --input-format "*)
+  while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$c/stdin"
+    case "$line" in *'"type":"user"'*) reply ;; esac
+  done ;;
+*) cat > "$c/stdin"; reply ;;
+esac
+`
+
+// newCloudFakes writes both commands. The last answer should have has "".
+func newCloudFakes(t *testing.T, answers []answer) *cloudFakes {
+	t.Helper()
+	dir := t.TempDir()
+	f := &cloudFakes{dir: dir, claude: filepath.Join(dir, "bin", "claude"), codex: filepath.Join(dir, "bin", "codex"), calls: &callLog{}}
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "bin"), 0o700))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "replies"), 0o700))
+	for kind, path := range map[string]string{"claude": f.claude, "codex": f.codex} {
+		script := strings.NewReplacer("DIR", dir, "KIND", kind).Replace(cloudStub)
+		require.NoError(t, os.WriteFile(path, []byte(script), 0o700))
+	}
+	quoted := func(v any) string {
+		b, err := json.Marshal(v)
+		require.NoError(t, err)
+		return string(b)
+	}
+	for i, a := range append(slices.Clone(answers), answer{text: "[]"}) {
+		for kind, out := range map[string]string{
+			"claude": `{"type":"result","subtype":"success","is_error":false,"result":` + quoted(a.text) +
+				`,"session_id":"s","usage":{"input_tokens":1,"output_tokens":1}}`,
+			"codex": `{"type":"item.completed","item":{"type":"agent_message","text":` + quoted(a.text) + `}}` + "\n" +
+				`{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}`,
+		} {
+			base := filepath.Join(dir, "replies", fmt.Sprintf("%s.%02d", kind, i))
+			require.NoError(t, os.WriteFile(base+".has", []byte(a.has+"\n"), 0o600))
+			require.NoError(t, os.WriteFile(base+".out", []byte(out+"\n"), 0o600))
+		}
+	}
+	llmusage.SetSink(f.calls)
+	t.Cleanup(func() { llmusage.SetSink(nil) })
+	return f
+}
+
+// callLog is the usage ledger of a run: it names the tag of each model call.
+type callLog struct {
+	mu    sync.Mutex
+	calls []llmusage.Call
+}
+
+// Write implements llmusage.Sink.
+func (l *callLog) Write(c llmusage.Call) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.calls = append(l.calls, c)
+	return nil
+}
+
+// cloudTags are the tags of the calls Claude and Codex got, in order.
+func (l *callLog) cloudTags() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []string
+	for _, c := range l.calls {
+		if c.Provider == "claude" || c.Provider == "codex" {
+			out = append(out, c.Purpose)
+		}
+	}
+	return out
+}
+
+// cloudStart is everything one start of a fake was given.
+type cloudStart struct{ kind, argv, all string }
+
+// record adds what another cloud side of a path was given to the starts.
+func (f *cloudFakes) record(t *testing.T, payload string) {
+	t.Helper()
+	dir, err := os.MkdirTemp(f.dir, "call.handed")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "payload"), []byte(payload), 0o600))
+}
+
+// starts reads what the fakes recorded, in order.
+func (f *cloudFakes) starts(t *testing.T) []cloudStart {
+	t.Helper()
+	dirs, err := filepath.Glob(filepath.Join(f.dir, "call.*"))
+	require.NoError(t, err)
+	slices.Sort(dirs)
+	var out []cloudStart
+	for _, dir := range dirs {
+		files, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		var s cloudStart
+		var all strings.Builder
+		for _, file := range files {
+			body, err := os.ReadFile(filepath.Join(dir, file.Name()))
+			require.NoError(t, err)
+			switch file.Name() {
+			case "kind":
+				s.kind = strings.TrimSpace(string(body))
+			case "argv":
+				s.argv = string(body)
+			}
+			fmt.Fprintf(&all, "--- %s\n%s\n", file.Name(), body)
+		}
+		s.all = all.String()
+		out = append(out, s)
+	}
+	return out
+}
+
+func joinStarts(starts []cloudStart) string {
+	var b strings.Builder
+	for _, s := range starts {
+		b.WriteString(s.all)
+	}
+	return b.String()
+}
+
+// localModel is the model "qwen" on this Mac. Its answers are those of the
+// cloud fakes, so a path runs to its end with either.
+type localModel struct {
+	mu  sync.Mutex
+	got []string
+}
+
+func (m *localModel) payload() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return strings.Join(m.got, "\n")
+}
+
+// serverState is how the local server of a run behaves.
+type serverState int
+
+const (
+	serverUp     serverState = iota
+	serverDown               // nothing listens
+	serverBroken             // the model is there and answers with nonsense
+)
+
+func newLocalModel(t *testing.T, state serverState, answers []answer) *localModel {
+	t.Helper()
+	m := &localModel{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/tags":
+			_, _ = io.WriteString(w, `{"models":[{"name":"qwen:latest","model":"qwen:latest","size":4000000000,"details":{"format":"gguf"}}]}`)
+		case "/api/show":
+			_, _ = io.WriteString(w, `{"details":{"format":"gguf"},"model_info":{"general.architecture":"qwen","qwen.context_length":131072}}`)
+		case "/api/generate":
+			_, _ = io.WriteString(w, `{"done":true,"done_reason":"load"}`)
+		case "/api/ps":
+			_, _ = io.WriteString(w, `{"models":[{"name":"qwen:latest","model":"qwen:latest","context_length":131072}]}`)
+		case "/v1/chat/completions":
+			body, _ := io.ReadAll(r.Body)
+			m.mu.Lock()
+			m.got = append(m.got, string(body))
+			m.mu.Unlock()
+			text := "[]"
+			for _, a := range answers {
+				if strings.Contains(string(body), a.has) {
+					text = a.text
+					break
+				}
+			}
+			if state == serverBroken {
+				text = "sorry"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": text}, "finish_reason": "stop"}},
+				"usage":   map[string]int{"prompt_tokens": 1, "completion_tokens": 1}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	if state == serverDown {
+		srv.Close()
+	}
+	t.Setenv("WATCHTOWER_AI_OLLAMA_URL", srv.URL)
+	return m
+}
+
+// proofEnv is one run of a path: a fresh workspace whose places hold their
+// markers, the fakes of both clouds and a local server.
+type proofEnv struct {
+	*c3CLI
+	cloud  *cloudFakes
+	local  *localModel
+	ids    map[string]int64
+	ticked []string
+}
+
+// proofRun says how a run is set up.
+type proofRun struct {
+	provider string // the preferred cloud; the other one is its reserve
+	ticked   []string
+	server   serverState
+}
+
+func newProofEnv(t *testing.T, r proofRun, answers []answer) *proofEnv {
+	t.Helper()
+	e := &proofEnv{c3CLI: newC3CLI(t), ids: map[string]int64{}, ticked: r.ticked}
+	cliBuiltinGenerator = cliPooledGenerator // newC3CLI's cleanup puts the original back
+	e.cloud = newCloudFakes(t, answers)
+	e.local = newLocalModel(t, r.server, answers)
+	e.tick(t, r)
+	seedProof(t, e)
+	return e
+}
+
+// tick writes the config of r.
+func (e *proofEnv) tick(t *testing.T, r proofRun) {
+	t.Helper()
+	reserve := map[string]string{"claude": "codex", "codex": "claude"}[r.provider]
+	body := fmt.Sprintf(`active_workspace: test
+claude_path: %q
+codex_path: %q
+digest: {enabled: true, language: English, min_messages: 1}
+tracks: {enabled: true}
+people: {enabled: true}
+ideas: {enabled: true}
+streams: {enabled: true}
+memory: {enabled: true, sources: {gmail: true}}
+db: {schema_format: %d}
+ai:
+  provider: %s
+  workers: 1
+  fallback: {enabled: true, provider: %s}
+  local_only: {enabled: %v, on_battery: true, model: qwen, sources: [%s]}
+`, e.cloud.claude, e.cloud.codex, db.CurrentSchemaFormat, r.provider, reserve, len(r.ticked) > 0, strings.Join(r.ticked, ", "))
+	require.NoError(t, os.WriteFile(flagConfig, []byte(body), 0o600))
+	var err error
+	e.cfg, err = config.Load(flagConfig)
+	require.NoError(t, err)
+	require.Equal(t, r.ticked, tickedSources(e.cfg.AI.LocalOnly))
+}
+
+func (e *proofEnv) exec(t *testing.T, query string, args ...any) {
+	t.Helper()
+	_, err := e.d.Exec(query, args...)
+	require.NoError(t, err, query)
+}
+
+// add runs an INSERT and keeps the row's id under name.
+func (e *proofEnv) add(t *testing.T, name, query string, args ...any) int64 {
+	t.Helper()
+	res, err := e.d.Exec(query, args...)
+	require.NoError(t, err, query)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	e.ids[name] = id
+	return id
+}
+
+func (e *proofEnv) id(name string) string { return strconv.FormatInt(e.ids[name], 10) }
+
+// cli runs a command through the real Execute. Its exit code is the path's own
+// business: a call that must not leave this Mac may fail the command.
+func (e *proofEnv) cli(t *testing.T, args ...string) (code int, output string) {
+	t.Helper()
+	return e.cliStdin(t, "", args...)
+}
+
+func (e *proofEnv) cliStdin(t *testing.T, stdin string, args ...string) (code int, output string) {
+	t.Helper()
+	cmd, _, err := rootCmd.Find(args)
+	require.NoError(t, err)
+	for c := cmd; c != rootCmd; c = c.Parent() { // another test may have set a command's own writer
+		c.SetOut(nil)
+		c.SetErr(nil)
+	}
+	code, stdout, stderr := execKeyCLI(t, []*cobra.Command{cmd}, stdin, args...)
+	return code, stdout + stderr
+}
+
+// TestLocalOnlyProof_FindsAMarker is the proof of the proof: the search sees a
+// marker in each encoding the code uses.
+func TestLocalOnlyProof_FindsAMarker(t *testing.T) {
+	m := mark("slack", "message")
+	quoted, err := json.Marshal(map[string]string{"text": "<@U1>\n" + m + "\"…"})
+	require.NoError(t, err)
+	twice, err := json.Marshal(string(quoted))
+	require.NoError(t, err)
+	for name, text := range map[string]string{
+		"plain": "a " + m + " b", "JSON": string(quoted), "JSON in JSON": string(twice),
+		"base64":            base64.StdEncoding.EncodeToString([]byte("some bytes before " + m + " and after")),
+		"base64 in JSON":    `{"data":"` + base64.StdEncoding.EncodeToString(append([]byte{0, 1, 2, 3}, m...)) + `"}`,
+		"another case":      strings.ToUpper(m),
+		"next to a letter":  "x" + m + "x",
+		"two in one string": m + m,
+	} {
+		assert.Equal(t, []string{"slack/message"}, marksIn(text), name)
+	}
+	assert.Empty(t, marksIn("nothing here"))
+}
+
+// What the fake commands record: everything a start is given.
+func TestLocalOnlyProof_FakesRecordEverything(t *testing.T) {
+	for _, provider := range []string{"claude", "codex"} {
+		t.Run(provider, func(t *testing.T) {
+			e := newProofEnv(t, proofRun{provider: provider}, []answer{{text: "fine"}})
+			gen := cliGenerator(e.cfg)
+			text, _, _, err := gen.Generate(slackCall(), "system "+mark("slack", "system"), "user "+mark("email", "user"), "")
+			require.NoError(t, err)
+			assert.Equal(t, "fine", text)
+			starts := e.cloud.starts(t)
+			require.Len(t, starts, 1)
+			assert.Equal(t, provider, starts[0].kind)
+			assert.Equal(t, []string{"email/user", "slack/system"}, marksIn(starts[0].all))
+			assert.Equal(t, []string{"digest.channel"}, e.cloud.calls.cloudTags())
+		})
+	}
+}
+
+// rawTags are the tags whose calls hold raw text of one of sources.
+func rawTags(sources ...string) []string {
+	var out []string
+	for _, tag := range digest.LocalCallTags() {
+		row, _ := digest.LocalCallFor(tag)
+		if slices.ContainsFunc(row.Raw, func(s digest.RawSource) bool { return slices.Contains(sources, string(s)) }) {
+			out = append(out, tag)
+		}
+	}
+	return out
+}
