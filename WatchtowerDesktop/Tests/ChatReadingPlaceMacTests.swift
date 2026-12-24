@@ -104,7 +104,7 @@ final class ChatReadingPlaceMacTests: XCTestCase {
         let echo = HeldAnswer()
         let client = RecordingChatClient()
         client.beforeAnswer = { _ in await echo.wait() }
-        let vm = ChatViewModel(client: client, dbPool: pool)
+        let vm = ChatViewModel(client: client, dbPool: pool, provider: .claude)
         defer {
             vm.conversation.stop()
             echo.release()
@@ -787,7 +787,7 @@ final class ChatReadingPlaceMacTests: XCTestCase {
     }
 
     private func mainChat(messages: ClosedRange<Int>, hasMore: Bool = false, client: RecordingChatClient = .init()) -> ChatViewModel {
-        let vm = ChatViewModel(client: client, dbPool: pool)
+        let vm = ChatViewModel(client: client, dbPool: pool, provider: .claude)
         vm.select(conversationID: 7)
         vm.conversation.stop()
         vm.conversation.store.apply(.snapshot(Self.feed(messages, hasMore: hasMore)))

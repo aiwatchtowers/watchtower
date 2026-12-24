@@ -65,7 +65,7 @@ final class SessionChatViewTests: XCTestCase {
         let center = TerminalCenter { process }
         var row = session()
         let args = AgentLaunchArgs(binary: "/opt/bin/codex", pathPrepend: "", args: [])
-        XCTAssertNotNil(center.start(row, fresh: true, codex: args))
+        XCTAssertNotNil(center.start(row, fresh: true, launchArgs: args))
         let firstRun = try XCTUnwrap(center.runs[row.id])
         center.setWorkchatStartupTerminal(true, sessionID: row.id, run: firstRun)
         process.onOwnerInput?([0x0D])
@@ -92,7 +92,7 @@ final class SessionChatViewTests: XCTestCase {
         await center.close(sessionID: row.id)
         XCTAssertNil(reopen(nil), "an exited host does not advertise an inline terminal")
         XCTAssertNil(center.workchatStartupRuns[row.id])
-        XCTAssertNotNil(center.start(row, fresh: true, codex: args))
+        XCTAssertNotNil(center.start(row, fresh: true, launchArgs: args))
         XCTAssertNotEqual(center.runs[row.id], firstRun)
         center.setWorkchatStartupTerminal(true, sessionID: row.id, run: firstRun)
         XCTAssertEqual(reopen(nil), .loading, "an established row in a new run waits for its own status")

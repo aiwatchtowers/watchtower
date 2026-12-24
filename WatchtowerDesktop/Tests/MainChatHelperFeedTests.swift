@@ -24,7 +24,7 @@ final class MainChatHelperFeedTests: XCTestCase {
         (pool, path) = try TestDatabase.createPool()
         client = RecordingChatClient()
         answerHelpers(with: page())
-        vm = ChatViewModel(client: client, dbPool: pool)
+        vm = ChatViewModel(client: client, dbPool: pool, provider: .claude)
         vm.select(conversationID: 4)
     }
 
@@ -170,7 +170,7 @@ final class MainChatHelperFeedTests: XCTestCase {
         await openHelper()
         let (pool, other) = try TestDatabase.createPool()
         defer { TestDatabase.cleanup(path: other) }
-        let relaunched = ChatViewModel(client: client, dbPool: pool)
+        let relaunched = ChatViewModel(client: client, dbPool: pool, provider: .claude)
         defer { relaunched.conversation.stop() }
         relaunched.select(conversationID: 4)
         XCTAssertNil(relaunched.openHelperID)

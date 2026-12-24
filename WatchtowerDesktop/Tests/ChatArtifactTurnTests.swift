@@ -22,7 +22,7 @@ final class ChatArtifactTurnTests: XCTestCase {
 
     override func setUpWithError() throws {
         (pool, path) = try TestDatabase.createPool()
-        vm = ChatViewModel(client: RecordingChatClient(), dbPool: pool)
+        vm = ChatViewModel(client: RecordingChatClient(), dbPool: pool, provider: .claude)
         (chat, first, reply) = try pool.write { db in
             let chat = try TestDatabase.insertChatConversation(db)
             return (chat, try TestDatabase.insertChatMessage(db, conversationID: chat, role: "assistant", text: ""),

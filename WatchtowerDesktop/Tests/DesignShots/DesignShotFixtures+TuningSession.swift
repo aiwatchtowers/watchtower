@@ -68,7 +68,7 @@ enum TuningSessionShotFixtures {
                 VStack(alignment: .leading, spacing: Spacing.page) {
                     header(overview, tuneOn: true)
                     SectionHeader(title: "Statistics", systemImage: "chart.bar")
-                    AgentAnalyticsContextView(context: overview.context, codex: .some, actions: actions)
+                    AgentAnalyticsContextView(context: overview.context, unmeasured: .some, actions: actions)
                 }
                 .padding(Spacing.large)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -92,8 +92,8 @@ enum TuningSessionShotFixtures {
             return AnyView(VStack(alignment: .leading, spacing: Spacing.page) {
                 header(overview, tuneOn: false)
                 SectionHeader(title: "Statistics", systemImage: "chart.bar")
-                AgentAnalyticsContextView(context: overview.context, codex: .some, actions: actions)
-                AgentAnalyticsSkillsView(skills: overview.skills, codex: .some)
+                AgentAnalyticsContextView(context: overview.context, unmeasured: .some, actions: actions)
+                AgentAnalyticsSkillsView(skills: overview.skills, unmeasured: .some)
             }
             .frame(maxWidth: 900, alignment: .leading)
             .padding(Spacing.large)

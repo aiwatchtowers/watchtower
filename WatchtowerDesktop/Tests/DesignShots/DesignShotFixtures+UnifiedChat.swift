@@ -157,7 +157,7 @@ enum UnifiedChatShotFixtures {
         do {
             let (pool, path) = try TestDatabase.createPool()
             poolPaths.append(path)
-            let vm = ChatViewModel(client: ShotChatClient(), dbPool: pool)
+            let vm = ChatViewModel(client: ShotChatClient(), dbPool: pool, provider: .claude)
             chats.append(vm)
             let suite = "ChatPanelShots.\(UUID().uuidString)"
             let panel = ChatPanelModel(list: ChatListModel(client: ShotChatClient()), workspace: path,
@@ -378,7 +378,7 @@ extension UnifiedChatShotFixtures {
         do {
             let (pool, path) = try TestDatabase.createPool()
             poolPaths.append(path)
-            let vm = ChatViewModel(client: ShotChatClient(), dbPool: pool)
+            let vm = ChatViewModel(client: ShotChatClient(), dbPool: pool, provider: .claude)
             chats.append(vm)
             vm.select(conversationID: 7)
             vm.conversation.stop()

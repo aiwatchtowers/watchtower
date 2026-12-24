@@ -120,13 +120,13 @@ struct AgentAnalyticsOverviewView: View {
             if let first = overview.hints.first {
                 AgentAnalyticsMainThingCard(hint: first, actions: actions)
             }
-            let codex = AgentAnalyticsCodexShare.of(overview.sessions)
-            AgentAnalyticsContextView(context: overview.context, codex: codex, actions: actions)
+            let unmeasured = AgentAnalyticsUnmeasuredShare.of(overview.sessions)
+            AgentAnalyticsContextView(context: overview.context, unmeasured: unmeasured, actions: actions)
             let unpricedTokens = AgentAnalyticsSpendView.unpricedTokens(overview.totals)
             if let spend = overview.spend {
                 AgentAnalyticsSpendView(spend: spend, totalCost: overview.totals.costUSD, unpricedTokens: unpricedTokens)
             }
-            AgentAnalyticsSkillsView(skills: overview.skills, codex: codex)
+            AgentAnalyticsSkillsView(skills: overview.skills, unmeasured: unmeasured)
             AgentAnalyticsTroubleView(trouble: overview.trouble, actions: actions)
             if let watchtower = overview.spend?.watchtower {
                 AgentAnalyticsWatchtowerCostView(watchtower: watchtower, unpriced: unpricedTokens != nil)

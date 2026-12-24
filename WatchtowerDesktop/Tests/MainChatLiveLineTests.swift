@@ -19,7 +19,7 @@ final class MainChatLiveLineTests: XCTestCase {
     override func setUpWithError() throws {
         let pool: DatabasePool
         (pool, path) = try TestDatabase.createPool()
-        vm = ChatViewModel(client: RecordingChatClient(), dbPool: pool)
+        vm = ChatViewModel(client: RecordingChatClient(), dbPool: pool, provider: .claude)
         vm.select(conversationID: 4)
     }
 

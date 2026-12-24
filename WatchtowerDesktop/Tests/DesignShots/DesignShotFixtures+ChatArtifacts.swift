@@ -101,7 +101,7 @@ enum ChatArtifactsShotFixtures {
             return chat
         }
         let defaults = try XCTUnwrap(UserDefaults(suiteName: DesignShotFixtures.defaultsSuite))
-        let vm = ChatViewModel(client: RecordingChatClient(), dbPool: pool, cliRunner: FakeCLIRunner(), defaults: defaults)
+        let vm = ChatViewModel(client: RecordingChatClient(), dbPool: pool, provider: .claude, cliRunner: FakeCLIRunner(), defaults: defaults)
         chats.append(vm)
         vm.select(conversationID: id)
         vm.showArtifactsList()

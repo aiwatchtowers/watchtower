@@ -146,7 +146,7 @@ enum StatisticsShotFixtures {
             let overview = try JSONDecoder().decode(AgentReportOverview.self,
                                                     from: JSONSerialization.data(withJSONObject: json))
             return AnyView(AgentAnalyticsContextView(
-                context: overview.context, codex: .none,
+                context: overview.context, unmeasured: .none,
                 actions: AgentAnalyticsActions(turnOn: {}, openSession: { _ in }, openTarget: { _ in },
                                                openFile: { _ in }, openAsks: {}, tune: {}, asksWaiting: false),
                 unit: .cost,

@@ -89,16 +89,8 @@ WatchtowerDesktop/Sources/Views/Usage/ClaudePlanView.swift | ident ClaudePlanVie
 WatchtowerDesktop/Sources/Views/Usage/PlansMenuPanel.swift | ident claude | 2
 WatchtowerDesktop/Sources/Views/Usage/PlansMenuPanel.swift | ident codex | 2
 WatchtowerDesktop/Sources/Views/Usage/UsageView.swift | ident ClaudePlanView | 1
-WatchtowerDesktop/Sources/Views/Workbench/Analytics/AgentAnalyticsBlocks.swift | ident AgentAnalyticsCodexShare | 5
-WatchtowerDesktop/Sources/Views/Workbench/Analytics/AgentAnalyticsBlocks.swift | ident codex | 9
-WatchtowerDesktop/Sources/Views/Workbench/Analytics/AgentAnalyticsContextView.swift | ident AgentAnalyticsCodexShare | 1
 WatchtowerDesktop/Sources/Views/Workbench/Analytics/AgentAnalyticsContextView.swift | ident claudeMDBytes | 3
 WatchtowerDesktop/Sources/Views/Workbench/Analytics/AgentAnalyticsContextView.swift | ident claudeMDLines | 1
-WatchtowerDesktop/Sources/Views/Workbench/Analytics/AgentAnalyticsContextView.swift | ident codex | 3
-WatchtowerDesktop/Sources/Views/Workbench/Analytics/AgentAnalyticsOverviewView.swift | ident AgentAnalyticsCodexShare | 1
-WatchtowerDesktop/Sources/Views/Workbench/Analytics/AgentAnalyticsOverviewView.swift | ident codex | 5
-WatchtowerDesktop/Sources/Views/Workbench/Analytics/AgentAnalyticsSkillsView.swift | ident AgentAnalyticsCodexShare | 1
-WatchtowerDesktop/Sources/Views/Workbench/Analytics/AgentAnalyticsSkillsView.swift | ident codex | 3
 WatchtowerDesktop/Sources/Views/Workbench/CodeNav/CodeQuestionPopover.swift | ident handToClaude | 1
 WatchtowerDesktop/Sources/Views/Workbench/CodeNav/CodeQuestionPopover.swift | ident handToClaudeCode | 1
 WatchtowerDesktop/Sources/Views/Workbench/CodeNav/QuestionsView.swift | ident handToClaude | 1

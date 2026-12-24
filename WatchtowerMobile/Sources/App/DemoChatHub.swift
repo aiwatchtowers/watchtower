@@ -359,7 +359,7 @@ final class DemoChatHub {
     }
 
     static func feedPayload(_ conversation: Conversation) -> [String: Any] {
-        var head: [String: Any] = ["id": conversation.id, "title": conversation.title, "actual_provider": "claude"]
+        var head: [String: Any] = ["id": conversation.id, "title": conversation.title, "actual_provider": DemoSeed.Chat.Feeds.provider]
         if let project = conversation.project { head["project"] = projectPayload(project) }
         if let turnID = conversation.turnID { head["lease"] = ["owner": "hub", "turn_id": turnID] }
         return [
