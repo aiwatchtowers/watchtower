@@ -58,14 +58,14 @@ func (f *fakeOllama) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.bodies[r.URL.Path] = string(body)
 
 	if f.redirectTo != "" {
-		http.Redirect(w, r, f.redirectTo+r.URL.Path, http.StatusTemporaryRedirect)
+		http.Redirect(w, r, f.redirectTo, http.StatusTemporaryRedirect)
 		return
 	}
 	if code := f.status[r.URL.Path]; code != 0 {
 		http.Error(w, "boom", code)
 		return
 	}
-	answer := ""
+	var answer string
 	switch r.URL.Path {
 	case "/api/tags":
 		answer = f.tags
@@ -85,11 +85,6 @@ func (f *fakeOllama) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, answer)
 }
 
-var (
-	cheapChecks = []string{"GET /api/tags", "POST /api/show"}
-	allChecks   = []string{"GET /api/tags", "POST /api/show", "POST /api/generate", "GET /api/ps"}
-)
-
 func TestCheckLocal_LocalModelReportsContextAfterLoad(t *testing.T) {
 	for _, suffix := range []string{"", "/", "/v1", "/v1/"} {
 		t.Run("base url ending in "+suffix, func(t *testing.T) {
@@ -97,7 +92,7 @@ func TestCheckLocal_LocalModelReportsContextAfterLoad(t *testing.T) {
 			st, err := CheckLocal(context.Background(), f.start(t)+suffix, "acme")
 			require.NoError(t, err)
 			require.Equal(t, State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 65536}, st)
-			require.Equal(t, allChecks, f.seen())
+			require.Equal(t, []string{"GET /api/tags", "POST /api/show", "POST /api/generate", "GET /api/ps"}, f.seen())
 			require.JSONEq(t, `{"model":"acme","stream":false}`, f.bodies["/api/generate"], "an empty load call")
 		})
 	}
