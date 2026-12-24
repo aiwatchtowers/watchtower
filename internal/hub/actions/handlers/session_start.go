@@ -230,7 +230,10 @@ func (h *Handlers) launch(ctx context.Context, req StartRequest) (actions.Outcom
 // startFailed is the phone's answer to a start the port refused.
 func startFailed(err error) actions.Outcome {
 	var missing *AgentNotFoundError
+	var pending *agentkind.NotLaunchableError
 	switch {
+	case errors.As(err, &pending):
+		return failed(reasonNotSupported, pending.Error())
 	case errors.As(err, &missing):
 		// A value that is no agent kind of this version is refused as such,
 		// never read as another agent's.

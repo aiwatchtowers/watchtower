@@ -228,6 +228,10 @@ func runSession(env *Env, b Backends, step *Step, req sessionCall) (any, error) 
 		if err := json.Unmarshal([]byte(args), &started); err == nil && started.Agent != "" {
 			req.agent, req.title = started.Agent, started.Title
 		}
+	} else if err := agentkind.Kind(req.agent).LaunchError(); err != nil {
+		// The workbench's default agent: a kind the script names itself is
+		// refused in parseOptional. Never another agent in its place.
+		return nil, notAvailable(fmt.Sprintf("session(): workbench.default_agent: %v", err))
 	}
 	m, err := manifestOf(env)
 	if err != nil {

@@ -164,7 +164,7 @@ type WorkbenchInfo struct {
 	ID           int64
 	Folder       string
 	Protected    bool
-	DefaultAgent string // "claude" | "codex"
+	DefaultAgent string // an agent kind; it may be one that cannot launch yet
 }
 
 // WorkbenchResolver looks up a workbench (P5).

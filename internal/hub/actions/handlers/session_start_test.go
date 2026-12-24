@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/state"
@@ -361,6 +363,19 @@ func TestThePortsStartRefusalsAreAnswered(t *testing.T) {
 	for _, c := range cases {
 		le.lp.startErr = c.err
 		wantOutcome(t, le.startOutcome(&target, startParams(le.wb, "new", false, nil)), wire.StatusFailed, c.reason)
+	}
+}
+
+// The Mac's default agent cannot be started yet: the phone gets the reason,
+// not the generic failure.
+func TestANotLaunchableAgentFailsWithItsReason(t *testing.T) {
+	le := startEnv(t)
+	target := le.target(le.wb, 0, "Ship it")
+	refusal := &agentkind.NotLaunchableError{DisplayName: "New Agent", Reason: "not wired"}
+	le.lp.startErr = fmt.Errorf("starting: %w", refusal)
+	out := le.startOutcome(&target, startParams(le.wb, "new", false, nil))
+	if out.Status != wire.StatusFailed || out.Reason != reasonNotSupported || out.Message != refusal.Error() {
+		t.Fatalf("outcome = %+v; want not_supported with %q", out, refusal)
 	}
 }
 

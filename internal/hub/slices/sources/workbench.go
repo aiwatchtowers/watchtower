@@ -57,7 +57,8 @@ type GitSnapshot struct {
 // refresher's last good status; Sessions (nil = every count 0) the
 // terminal_session source whose published states the session counts are
 // over; DefaultAgent (nil = Claude) the `workbench.default_agent` a phone
-// start runs; Now (nil = time.Now) the clock of the archive window.
+// start runs, or is refused for when it cannot launch yet (sessionstart's
+// startAgent): published as itself either way; Now (nil = time.Now) the clock of the archive window.
 type WorkbenchOptions struct {
 	Home         string
 	GitStatus    func(workbenchID int64) (GitSnapshot, bool)
@@ -75,16 +76,8 @@ func Workbench(d *db.DB, o WorkbenchOptions) slices.Source {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	// A default no start can run yet (agentkind LaunchError) is Claude
-	// Code's, as the start path reads it.
-	setting := o.DefaultAgent
-	o.DefaultAgent = func() agentkind.Kind {
-		if setting != nil {
-			if k := setting(); k.LaunchError() == nil {
-				return k
-			}
-		}
-		return agentkind.Claude
+	if o.DefaultAgent == nil {
+		o.DefaultAgent = func() agentkind.Kind { return agentkind.Claude }
 	}
 	return &workbenchSource{d: d, o: o}
 }
