@@ -39,6 +39,7 @@ func NewGetTodayBriefing() *Tool {
 		InputSchema: mustSchema[getTodayBriefingArgs]("get_today_briefing"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Execute: func(_ context.Context, d *db.DB, _ Call) (any, error) {
 			// No owner is an error, not null: null means "not generated yet"
 			// (OWNER-02). Read-only either way (DEV-01).
@@ -66,6 +67,7 @@ func NewListDigests() *Tool {
 		InputSchema: mustSchema[listDigestsArgs]("list_digests"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			var a listDigestsArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {
@@ -110,6 +112,7 @@ func NewGetDigest() *Tool {
 		InputSchema: mustSchema[getDigestArgs]("get_digest"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			var a getDigestArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {

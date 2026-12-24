@@ -1,0 +1,223 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+
+	"watchtower/internal/config"
+	"watchtower/internal/db"
+)
+
+// The owner can keep a source on this Mac (Settings → AI → On This Mac Only,
+// config ai.local_only): its raw text then goes only to a model on this Mac.
+// Every chat and agent that calls a tool runs a cloud model unless its binding
+// says otherwise (Binding.LocalModel), so the registry refuses or cleans raw
+// text for it. What Watchtower's own AI wrote about a source stays readable.
+
+// RawMark says what a tool does with the raw text of a source kept on this Mac.
+type RawMark int
+
+const (
+	// RawUndecided is no decision: READ-01's guard fails a CompanyData tool
+	// left with it.
+	RawUndecided RawMark = iota
+	// RawRefuse marks a tool whose answer is the raw text itself: the registry
+	// refuses the call while one of its RawSources is hidden.
+	RawRefuse
+	// RawFilter marks a tool that answers without the raw text of its hidden
+	// RawSources; its Execute asks Call.Hides.
+	RawFilter
+	// RawProcessed marks a tool that returns no raw text of these sources;
+	// processedReadTools has the reason.
+	RawProcessed
+)
+
+// ErrKeptOnThisMac is behind the ValidationError of a read refused because the
+// source is kept on this Mac.
+var ErrKeptOnThisMac = errors.New("source kept on this Mac")
+
+// localSources are the sources that can be kept on this Mac, in display order,
+// under the names the settings screen gives them.
+var localSources = []struct{ id, name string }{
+	{config.LocalOnlySlack, "Slack"},
+	{config.LocalOnlyEmail, "Email"},
+	{config.LocalOnlyMeetings, "Meetings"},
+}
+
+// AllLocalSources returns every source that can be kept on this Mac: what a
+// process hides when it cannot read the setting.
+func AllLocalSources() []string {
+	out := make([]string, 0, len(localSources))
+	for _, s := range localSources {
+		out = append(out, s.id)
+	}
+	return out
+}
+
+// KeptOnThisMac is the text a model reads in place of the raw text of sources.
+func KeptOnThisMac(sources ...string) string {
+	var names []string
+	for _, s := range localSources {
+		if slices.Contains(sources, s.id) {
+			names = append(names, s.name)
+		}
+	}
+	switch len(names) {
+	case 0:
+		return "This source is kept on this Mac, so its raw content isn't available here. Summaries are."
+	case 1:
+		return names[0] + " is kept on this Mac, so its raw content isn't available here. Summaries are."
+	}
+	last := len(names) - 1
+	return strings.Join(names[:last], ", ") + " and " + names[last] +
+		" are kept on this Mac, so their raw content isn't available here. Summaries are."
+}
+
+// getTranscriptHint follows get_transcript's refusal.
+const getTranscriptHint = " Read the meeting's recap with list_transcripts, or with search_knowledge (sources: recap)."
+
+// keptOnThisMacError refuses a read with KeptOnThisMac's text.
+func keptOnThisMacError(sources ...string) error {
+	return &ValidationError{Msg: KeptOnThisMac(sources...), Err: ErrKeptOnThisMac}
+}
+
+// SetHiddenSources sets where the registry learns which sources are kept on
+// this Mac. fn runs once per read call, so a source ticked while a session or a
+// server is open is hidden from its next call. Without it nothing is hidden.
+func (r *Registry) SetHiddenSources(fn func() []string) { r.hiddenSources = fn }
+
+// hiddenFor returns the sources whose raw text a call bound to b may not read.
+func (r *Registry) hiddenFor(b Binding) []string {
+	if b.LocalModel || r.hiddenSources == nil {
+		return nil
+	}
+	return r.hiddenSources()
+}
+
+// executeRead runs a read tool's Execute with the hidden sources of this
+// call, and refuses a RawRefuse tool while one of its sources is among them.
+func (r *Registry) executeRead(ctx context.Context, t *Tool, args json.RawMessage, b Binding) (any, error) {
+	hidden := r.hiddenFor(b)
+	if t.RawText == RawRefuse {
+		var kept []string
+		for _, s := range t.RawSources {
+			if slices.Contains(hidden, s) {
+				kept = append(kept, s)
+			}
+		}
+		if len(kept) > 0 {
+			return nil, &ValidationError{Msg: KeptOnThisMac(kept...) + t.RawHint, Err: ErrKeptOnThisMac}
+		}
+	}
+	return t.Execute(ctx, r.db, Call{Args: args, Binding: b, hidden: hidden})
+}
+
+// Hides reports whether this call may not read source's raw text.
+func (c Call) Hides(source string) bool { return slices.Contains(c.hidden, source) }
+
+// HiddenSources lists every source this call may not read raw; empty for a
+// local model and when nothing is kept on this Mac.
+func (c Call) HiddenSources() []string { return c.hidden }
+
+// HideRaw replaces a non-empty text that came from source with the notice when
+// this call may not read it. source "" is an unknown origin: hidden while
+// anything is.
+func (c Call) HideRaw(text *string, source string) {
+	if *text == "" {
+		return
+	}
+	switch {
+	case source == "" && len(c.hidden) > 0:
+		*text = KeptOnThisMac(c.hidden...)
+	case c.Hides(source):
+		*text = KeptOnThisMac(source)
+	}
+}
+
+// mentionSource is the local source an idea mention quotes. ok is false for a
+// mention that quotes none (Jira, Linear, the owner); a chat's words may come
+// from anywhere, so it is an unknown origin ("").
+func mentionSource(source string) (local string, ok bool) {
+	switch source {
+	case "slack":
+		return config.LocalOnlySlack, true
+	case "gmail", "imap":
+		return config.LocalOnlyEmail, true
+	case "meeting":
+		return config.LocalOnlyMeetings, true
+	case "chat":
+		return "", true
+	}
+	return "", false
+}
+
+// inboxTriggerSource is the local source an inbox item's snippet quotes, by
+// its trigger type; ok is false for the triggers whose snippet comes from
+// Jira, Linear, the calendar or Watchtower itself. A type not listed is an
+// unknown origin ("").
+func inboxTriggerSource(trigger string) (local string, ok bool) {
+	switch trigger {
+	case "mention", "dm", "thread_reply", "reaction":
+		return config.LocalOnlySlack, true
+	case "email_received", "email_cc":
+		return config.LocalOnlyEmail, true
+	case "decision_made", "briefing_ready", "target_due":
+		return "", false
+	}
+	for _, prefix := range []string{"jira_", "linear_", "calendar_"} {
+		if strings.HasPrefix(trigger, prefix) {
+			return "", false
+		}
+	}
+	return "", true
+}
+
+// trackRefKeys are the fields of a track's source ref that point at a message
+// or a digest without quoting it.
+var trackRefKeys = []string{"ts", "thread_ts", "channel_id", "author", "digest_id", "topic_id"}
+
+// hideMeetingSnippets drops the transcript quotes of a task dossier's meetings.
+func hideMeetingSnippets(call Call, meetings []taskMeeting) {
+	for i := range meetings {
+		call.HideRaw(&meetings[i].Snippet, config.LocalOnlyMeetings)
+	}
+}
+
+// hideTrack drops a track's quotes from a call that may not read them. They
+// are Slack messages: tracks are extracted from Slack alone (tracks.extract_batch)
+// and a ref without a Slack ts is dropped there.
+func hideTrack(call Call, t *db.Track) {
+	if call.Hides(config.LocalOnlySlack) {
+		t.SourceRefs = hideTrackQuotes(t.SourceRefs)
+	}
+}
+
+// hideTrackQuotes drops the quoted text from a track's source refs, keeping
+// what they point at. Refs of any other shape are dropped whole.
+func hideTrackQuotes(refs string) string {
+	if refs == "" {
+		return refs
+	}
+	var in []map[string]json.RawMessage
+	if json.Unmarshal([]byte(refs), &in) != nil {
+		return "[]"
+	}
+	out := make([]map[string]json.RawMessage, 0, len(in))
+	for _, fields := range in {
+		kept := map[string]json.RawMessage{}
+		for _, k := range trackRefKeys {
+			if v, ok := fields[k]; ok {
+				kept[k] = v
+			}
+		}
+		out = append(out, kept)
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}

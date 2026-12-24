@@ -99,6 +99,7 @@ func NewMemoryMap(vaultPath string) *Tool {
 		InputSchema: mustSchema[memoryMapArgs]("memory_map"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Execute: func(_ context.Context, d *db.DB, _ Call) (any, error) {
 			if err := memoryUnavailable(vaultPath); err != nil {
 				return nil, err
@@ -149,6 +150,7 @@ func NewMemoryOpen(vaultPath string) *Tool {
 		InputSchema: mustSchema[memoryOpenArgs]("memory_open"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			if err := memoryUnavailable(vaultPath); err != nil {
 				return nil, err
@@ -212,6 +214,7 @@ func NewMemoryRecall(vaultPath string, shadowDB *db.DB) *Tool {
 		InputSchema: mustSchema[memoryRecallArgs]("memory_recall"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			if err := memoryUnavailable(vaultPath); err != nil {
 				return nil, err

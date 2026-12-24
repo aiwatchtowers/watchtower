@@ -438,11 +438,13 @@ func readBriefRecent(ctx context.Context, database *db.DB, workbenchID int64, no
 	if scope.Empty() {
 		return nil
 	}
-	hits, err := kb.Recent(ctx, database, scope, now.AddDate(0, 0, -briefRecentDays), briefRecentLimit)
+	kept := keptRawSources() // the brief goes into a cloud agent's context
+	hits, err := kb.Recent(ctx, database, scope, now.AddDate(0, 0, -briefRecentDays), briefRecentLimit, kept)
 	if err != nil || len(hits) > 0 {
 		return &briefRecent{hits: hits, indexed: len(hits) > 0, err: err}
 	}
-	older, err := kb.Recent(ctx, database, scope, time.Time{}, 1)
+	// Only whether anything is indexed: a hidden document counts.
+	older, err := kb.Recent(ctx, database, scope, time.Time{}, 1, nil)
 	return &briefRecent{indexed: len(older) > 0, err: err}
 }
 

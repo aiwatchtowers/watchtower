@@ -11,7 +11,7 @@ import (
 // key, registry decisions citing it (idea_mentions source 'linear'), and the
 // people involved. There is no Confluence section: Confluence links point at
 // Jira issues only. Mechanical, no AI (DEV-02).
-func linearTaskContext(d *db.DB, lin *db.LinearIssueDossier) taskContext {
+func linearTaskContext(d *db.DB, lin *db.LinearIssueDossier, call Call) taskContext {
 	out := taskContext{Issue: taskIssue{
 		Key: lin.Key, Summary: lin.Title, Description: lin.Description, Status: lin.Status,
 		Priority: lin.Priority, Assignee: lin.AssigneeName, Reporter: lin.ReporterName,
@@ -25,9 +25,10 @@ func linearTaskContext(d *db.DB, lin *db.LinearIssueDossier) taskContext {
 	if links, err := d.GetIssueSlackLinksByKeys("linear", lin.Keys()); err != nil {
 		out.Notes = append(out.Notes, "linked slack threads unavailable: "+err.Error())
 	} else {
-		out.Threads, out.Notes = threadsFromLinks(d, links, people, out.Notes)
+		out.Threads, out.Notes = threadsFromLinks(d, call, links, people, out.Notes)
 	}
 	out.Meetings, out.Notes = collectLinearTaskMeetings(d, lin.Keys(), out.Notes)
+	hideMeetingSnippets(call, out.Meetings)
 	out.Decisions, out.Notes = collectTaskDecisions(d, "linear", lin.Keys(), out.Notes)
 	out.People = people.list()
 	return out

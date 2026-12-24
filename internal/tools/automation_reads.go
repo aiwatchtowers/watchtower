@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 )
 
@@ -136,6 +137,8 @@ func NewListInbox() *Tool {
 		InputSchema: mustSchema[listInboxArgs]("list_inbox"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawFilter,
+		RawSources:  AllLocalSources(),
 		Surfaces:    editorAndAutomation(),
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			a, err := decodeAutomationArgs[listInboxArgs](call)
@@ -152,6 +155,9 @@ func NewListInbox() *Tool {
 			}
 			out := make([]inboxItemResult, 0, len(items))
 			for _, it := range items {
+				if source, ok := inboxTriggerSource(it.TriggerType); ok {
+					call.HideRaw(&it.Snippet, source)
+				}
 				out = append(out, inboxItemResult{
 					ID: it.ID, TriggerType: it.TriggerType, ItemClass: it.ItemClass, Status: it.Status, Priority: it.Priority,
 					Snippet: it.Snippet, WhyMatters: it.WhyMatters, Permalink: it.Permalink, ChannelID: it.ChannelID,
@@ -218,6 +224,7 @@ func NewListCalendarEvents() *Tool {
 		InputSchema: mustSchema[listCalendarEventsArgs]("list_calendar_events"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Surfaces:    editorAndAutomation(),
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			a, err := decodeAutomationArgs[listCalendarEventsArgs](call)
@@ -362,6 +369,7 @@ func NewListMeetingRecaps() *Tool {
 		InputSchema: mustSchema[listMeetingRecapsArgs]("list_meeting_recaps"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Surfaces:    editorAndAutomation(),
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			a, err := decodeAutomationArgs[listMeetingRecapsArgs](call)
@@ -399,6 +407,8 @@ func NewGetMeetingRecap() *Tool {
 		InputSchema: mustSchema[getMeetingRecapArgs]("get_meeting_recap"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawFilter,
+		RawSources:  []string{config.LocalOnlyMeetings},
 		Surfaces:    editorAndAutomation(),
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			a, err := decodeAutomationArgs[getMeetingRecapArgs](call)
@@ -410,6 +420,7 @@ func NewGetMeetingRecap() *Tool {
 				return nil, err
 			}
 			recap, recapTruncated := recapValue(r.RecapJSON)
+			call.HideRaw(&r.SourceText, config.LocalOnlyMeetings)
 			source, sourceTruncated := ClipUTF8Bytes(r.SourceText, maxMeetingRecapBytes)
 			return meetingRecapDetail{
 				meetingRecapSummary: summarizeMeetingRecap(*r), Recap: recap, RecapTruncated: recapTruncated,
@@ -482,6 +493,7 @@ func NewListMeetingNotes() *Tool {
 		InputSchema: mustSchema[listMeetingNotesArgs]("list_meeting_notes"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Surfaces:    editorAndAutomation(),
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			a, err := decodeAutomationArgs[listMeetingNotesArgs](call)
@@ -578,6 +590,7 @@ func NewListDayPlans() *Tool {
 		InputSchema: mustSchema[listDayPlansArgs]("list_day_plans"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Surfaces:    editorAndAutomation(),
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			a, err := decodeAutomationArgs[listDayPlansArgs](call)
@@ -615,6 +628,7 @@ func NewGetDayPlan() *Tool {
 		InputSchema: mustSchema[getDayPlanArgs]("get_day_plan"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Surfaces:    editorAndAutomation(),
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			a, err := decodeAutomationArgs[getDayPlanArgs](call)
@@ -734,6 +748,7 @@ func NewListReminders() *Tool {
 		InputSchema: mustSchema[listRemindersArgs]("list_reminders"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Surfaces:    editorAndAutomation(),
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			a, err := decodeAutomationArgs[listRemindersArgs](call)
@@ -793,6 +808,7 @@ func NewListJiraSprints() *Tool {
 		InputSchema: mustSchema[listJiraSprintsArgs]("list_jira_sprints"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Surfaces:    editorAndAutomation(),
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			a, err := decodeAutomationArgs[listJiraSprintsArgs](call)
@@ -846,6 +862,7 @@ func NewListJiraReleases() *Tool {
 		InputSchema: mustSchema[listJiraReleasesArgs]("list_jira_releases"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Surfaces:    editorAndAutomation(),
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			a, err := decodeAutomationArgs[listJiraReleasesArgs](call)
