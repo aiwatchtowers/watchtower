@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"watchtower/internal/harness"
 	"watchtower/internal/sessionfeed"
@@ -20,6 +21,9 @@ import (
 
 // unknownRecord is a record no transcript dialect knows.
 const unknownRecord = `{"type":"x-conformance-unknown","payload":{"note":"a record kind no reader knows"}}`
+
+// A module that reads its conversations itself (sessionfeed.PulledFeed) has
+// three more: pulledCells.
 
 // feedCells: cell feed/transcript (the transcript reads into the entries
 // feed/entries.golden.json pins, the cursor at its end),
@@ -37,13 +41,7 @@ func feedCells(h harness.Harness, fx Fixtures, tmp string) ([]cell, []golden) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return []cell{{id: "feed/transcript", status: err.Error()}}, nil
 	}
-	read := func(name string, body []byte, after *sessionfeed.Cursor) (*sessionfeed.Feed, error) {
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, body, 0o644); err != nil {
-			return nil, err
-		}
-		return sessionfeed.Build([]sessionfeed.Conversation{{AgentSessionID: "conformance", Path: path, Harness: h.ID()}}, after, nil)
-	}
+	read := readerIn(h, dir, nil)
 
 	whole, err := read("transcript.jsonl", raw, nil)
 	base := cell{id: "feed/transcript", status: statusPass}
@@ -65,9 +63,127 @@ func feedCells(h harness.Harness, fx Fixtures, tmp string) ([]cell, []golden) {
 	}
 	cells = append(cells,
 		truncatedCell(read, raw, want),
-		unknownRecordCell(read, raw, want),
-		formatVersionCell())
-	return cells, gs
+		unknownRecordCell(read, raw, want))
+	if _, ok := harness.As[sessionfeed.PulledFeed](h); ok {
+		return append(cells, pulledCells(h, fx, dir, read, raw, want)...), gs
+	}
+	return append(cells, formatVersionCell()), gs
+}
+
+// readerIn reads a transcript of h written under dir; env nil lets the
+// module start no program.
+func readerIn(h harness.Harness, dir string, env *harness.Env) feedReader {
+	return func(name string, body []byte, after *sessionfeed.Cursor) (*sessionfeed.Feed, error) {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, body, 0o644); err != nil {
+			return nil, err
+		}
+		return sessionfeed.Build([]sessionfeed.Conversation{{AgentSessionID: "conformance", Path: path, Harness: h.ID(), Env: env}}, after, nil)
+	}
+}
+
+// pulledCells are the cells of a module that reads its conversations itself:
+// feed/cursor-resume, feed/seq-gap (a lost record is fetched with the
+// module's CLI, which answers feed/export.json) and feed/format-version,
+// here a real check on feed/newer-format.jsonl.
+func pulledCells(h harness.Harness, fx Fixtures, dir string, read feedReader, raw []byte, want *sessionfeed.Feed) []cell {
+	resume, gap, version := cell{id: "feed/cursor-resume"}, cell{id: "feed/seq-gap"}, cell{id: "feed/format-version"}
+	if want == nil {
+		resume.status, gap.status, version.status = "feed/transcript does not pass", "feed/transcript does not pass", "feed/transcript does not pass"
+		return []cell{resume, gap, version}
+	}
+	resume.status = resumeStatus(read, raw, want)
+	if export, missing := readFixture(fx, "feed/export.json"); missing != "" {
+		gap.status = missing
+	} else if bin, err := printing(dir, export); err != nil {
+		gap.status = err.Error()
+	} else {
+		env := harness.Env{Overrides: map[harness.ID]harness.Override{h.ID(): {Binary: func() (string, error) { return bin, nil }}}}
+		gap.status = gapStatus(read, readerIn(h, dir, &env), raw, want)
+	}
+	if newer, missing := readFixture(fx, "feed/newer-format.jsonl"); missing != "" {
+		version.status = missing
+	} else {
+		version.status = versionStatus(read, newer)
+	}
+	return []cell{resume, gap, version}
+}
+
+// printing is a program that prints out, whatever it is asked.
+func printing(dir string, out []byte) (string, error) {
+	doc, bin := filepath.Join(dir, "export.out"), filepath.Join(dir, "cli")
+	if err := os.WriteFile(doc, out, 0o644); err != nil {
+		return "", err
+	}
+	return bin, os.WriteFile(bin, []byte("#!/bin/sh\nexec /bin/cat '"+strings.ReplaceAll(doc, "'", `'\''`)+"'\n"), 0o755)
+}
+
+// resumeStatus: at every record, a read up to it and one on from its cursor
+// give together what one read of the whole does.
+func resumeStatus(read feedReader, raw []byte, want *sessionfeed.Feed) string {
+	for i, b := range raw {
+		if b != '\n' || i+1 == len(raw) {
+			continue
+		}
+		f, err := read("resume.jsonl", raw[:i+1], nil)
+		if err != nil {
+			return fmt.Sprintf("the feed fails on the first %d bytes: %v", i+1, err)
+		}
+		cursor := f.Cursor
+		rest, err := read("resume.jsonl", raw, &cursor)
+		if err != nil {
+			return fmt.Sprintf("the feed fails reading on from byte %d: %v", i+1, err)
+		}
+		if !bytes.Equal(entriesJSON(&sessionfeed.Feed{Entries: append(f.Entries, rest.Entries...)}), entriesJSON(&sessionfeed.Feed{Entries: want.Entries})) {
+			return fmt.Sprintf("the entries read up to byte %d and on from it are not the whole transcript's", i+1)
+		}
+	}
+	return statusPass
+}
+
+// gapStatus: with a record lost the feed is whole again once the CLI may be
+// asked. Every record is tried whose loss costs an entry.
+func gapStatus(alone, asking feedReader, raw []byte, want *sessionfeed.Feed) string {
+	lines := bytes.SplitAfter(bytes.TrimRight(raw, "\n"), []byte("\n"))
+	tried := 0
+	for i := 1; i < len(lines)-1; i++ {
+		body := bytes.Join(slices.Concat(lines[:i:i], lines[i+1:]), nil)
+		body = append(body, '\n')
+		f, err := alone(fmt.Sprintf("gap-alone-%d.jsonl", i), body, nil)
+		if err != nil {
+			return fmt.Sprintf("the feed fails without record %d: %v", i+1, err)
+		}
+		if len(f.Entries) >= len(want.Entries) {
+			continue
+		}
+		tried++
+		f, err = asking(fmt.Sprintf("gap-%d.jsonl", i), body, nil)
+		switch {
+		case err != nil:
+			return fmt.Sprintf("the feed fails on the lost record %d: %v", i+1, err)
+		case !bytes.Equal(entriesJSON(f), entriesJSON(want)):
+			return fmt.Sprintf("the entry of the lost record %d is not fetched", i+1)
+		}
+	}
+	if tried == 0 {
+		return "no lost record costs the recorded transcript an entry"
+	}
+	return statusPass
+}
+
+// versionStatus: a transcript with a record in a format the reader cannot
+// read says so in the chat.
+func versionStatus(read feedReader, newer []byte) string {
+	f, err := read("newer.jsonl", newer, nil)
+	if err != nil {
+		return "the feed fails on a newer format: " + err.Error()
+	}
+	for _, e := range f.Entries {
+		if e.Kind == sessionfeed.KindEvent && strings.Contains(e.Title, "format") {
+			return statusPass
+		}
+	}
+	return "nothing in the feed says that the format is newer than the reader"
 }
 
 type feedReader func(name string, body []byte, after *sessionfeed.Cursor) (*sessionfeed.Feed, error)
@@ -146,7 +262,8 @@ func unknownRecordCell(read feedReader, raw []byte, want *sessionfeed.Feed) cell
 
 // formatVersionCell: a transcript written in a format version the reader
 // cannot read should be refused by name. The session feed has no format
-// version today, so the cell is a gap every module with a feed declares.
+// version of the transcripts it parses itself, so the cell is a gap every
+// module with such a feed declares.
 func formatVersionCell() cell {
 	return cell{id: "feed/format-version", status: "the session feed checks no transcript format version"}
 }

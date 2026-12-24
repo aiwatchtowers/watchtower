@@ -258,8 +258,12 @@ transport suite pins the golden. Around it the suite runs typed
 failures from recorded output (`failure/<kind>`, through the module's
 `ReplayFailure`), the session feed on a recorded transcript (`feed/…`:
 whole, cut mid-line, an unknown record; `feed/format-version` is a gap
-every module declares, since the feed has no transcript format version
-and an "unsupported format" entry would be a visible change outside phase 0), recorded plan usage
+every module whose transcript `internal/sessionfeed` parses declares, since
+that feed has no transcript format version and an "unsupported format"
+entry would be a visible change outside phase 0; a module that reads its
+chats itself, `sessionfeed.PulledFeed`, must pass it on
+`feed/newer-format.jsonl`, and has `feed/cursor-resume` and `feed/seq-gap`
+too, the lost record fetched from a CLI that prints `feed/export.json`), recorded plan usage
 (`planusage/buckets`, through `ReplayPlanUsage`) and setup (`setup/…`).
 A cell either passes or is named in `Caps.Unsupported` with a reason; an
 undeclared gap, a declared cell that passes and an unknown name all fail.

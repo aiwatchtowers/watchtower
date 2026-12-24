@@ -1,0 +1,229 @@
+package opencode
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
+
+	"watchtower/internal/agentfiles"
+	"watchtower/internal/sessionfeed"
+)
+
+const (
+	// logName is the plugin's log of the session's durable events.
+	logName = "events.jsonl"
+	// maxLog bounds what is read of the log: the plugin stops at 64 MiB, so
+	// a longer file is not its work alone.
+	maxLog = 80 << 20
+	// lookback is how far before a cursor a call or a marker is searched.
+	lookback = 4 << 20
+	// headSeq is the last seq a new conversation's first prompt was seen
+	// at: a log that starts later, or with another event, has lost its head.
+	headSeq = 16
+)
+
+// logPos is how far the log is read. Its mark travels in the feed's
+// cursor, so another process reads on from it.
+type logPos struct {
+	off int64 // the end of the last complete line read
+	// seq is the highest seq read, -1 for none; back is how far before off
+	// its line starts: that line is what a cursor is checked against.
+	seq, back int64
+	exported  int64 // when an export was last started (Unix seconds), 0 never
+	owed      bool  // the entries miss something only an export has
+	failed    bool  // and the reader said that it could not be read
+	truncated bool  // the plugin stopped writing the log
+	unlogged  bool  // the export has a chat of which the log has nothing
+}
+
+func start() logPos { return logPos{seq: -1} }
+
+func (p logPos) mark() string {
+	flags := 0
+	for i, f := range []bool{p.owed, p.failed, p.truncated, p.unlogged} {
+		if f {
+			flags |= 1 << i
+		}
+	}
+	var b strings.Builder
+	for i, n := range []int64{p.seq + 1, p.back, p.exported, int64(flags)} {
+		if i > 0 {
+			b.WriteByte('.')
+		}
+		b.WriteString(strconv.FormatInt(n, 10))
+	}
+	return b.String()
+}
+
+// positionOf reads a cursor back; false when its mark is not mark's.
+func positionOf(c sessionfeed.Cursor) (logPos, bool) {
+	parts := strings.Split(c.Mark, ".")
+	if len(parts) != 4 || c.Offset < 0 {
+		return start(), false
+	}
+	var n [4]int64
+	for i, s := range parts {
+		v, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || v < 0 {
+			return start(), false
+		}
+		n[i] = v
+	}
+	if n[0] > maxSeq+1 || n[1] > c.Offset || (n[0] == 0) != (n[1] == 0) || n[3] > 15 {
+		return start(), false
+	}
+	return logPos{off: c.Offset, seq: n[0] - 1, back: n[1], exported: n[2],
+		owed: n[3]&1 != 0, failed: n[3]&2 != 0, truncated: n[3]&4 != 0, unlogged: n[3]&8 != 0}, true
+}
+
+// openLog opens the log for reading. The agent can write beside it, so a
+// link or anything but a file is no log: nil, like a missing one.
+func openLog(path string) *os.File {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil
+	}
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		_ = f.Close()
+		return nil
+	}
+	return f
+}
+
+// fits reports that f still has what p was read from: the line p names is
+// there and carries its seq.
+func (p logPos) fits(f *os.File, conv string) bool {
+	if p.off == 0 {
+		return true
+	}
+	if f == nil {
+		return false
+	}
+	if st, err := f.Stat(); err != nil || st.Size() < p.off {
+		return false
+	}
+	if p.seq < 0 {
+		return true // no line of this conversation was read: any new one shows its head
+	}
+	br := bufio.NewReader(io.NewSectionReader(f, p.off-p.back, p.back))
+	raw, _, complete, err := agentfiles.NextLine(br, sessionfeed.MaxLineBytes)
+	if err != nil || !complete {
+		return false
+	}
+	var l logLine
+	if json.Unmarshal(raw, &l) != nil {
+		return false
+	}
+	seq, ok := l.of(conv)
+	return ok && seq == p.seq
+}
+
+// scan maps the complete lines of f after p into m and moves p past them. A
+// line it cannot read costs that line; a step in seq, a lost head and the
+// plugin's truncated marker are left in p. lines counts what it decoded.
+func (p *logPos) scan(ctx context.Context, f *os.File, m *mapper, lines *atomic.Int64) error {
+	if f == nil || p.off >= maxLog {
+		p.truncated = p.truncated || p.off >= maxLog
+		return nil
+	}
+	br := bufio.NewReaderSize(io.NewSectionReader(f, p.off, maxLog-p.off), 64<<10)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		raw, n, complete, err := agentfiles.NextLine(br, sessionfeed.MaxLineBytes)
+		if !complete {
+			if err != nil && !errors.Is(err, io.EOF) {
+				return err
+			}
+			// A cut line at the end is still being written. Past maxLog it
+			// is only cut by the reader.
+			if st, serr := f.Stat(); serr == nil && st.Size() > maxLog {
+				p.truncated = true
+			}
+			return nil
+		}
+		lineStart := p.off
+		p.off += n
+		p.back += n
+		if p.seq < 0 {
+			p.back = 0
+		}
+		if raw == nil {
+			m.skipped++
+			continue
+		}
+		lines.Add(1)
+		var l logLine
+		if json.Unmarshal(raw, &l) != nil {
+			m.skipped++
+			continue
+		}
+		if l.Truncated {
+			p.truncated = true
+			continue
+		}
+		seq, ok := l.of(m.conv)
+		switch {
+		case ok:
+		case l.Durable != nil && l.Durable.Seq != nil && l.Durable.AggregateID != m.conv:
+			continue // another conversation of the tab
+		case l.Durable == nil && l.Type != "":
+			m.unknownKind(l.Type)
+			continue
+		default:
+			m.skipped++
+			continue
+		}
+		switch {
+		case p.seq < 0:
+			p.owed = p.owed || (seq != 0 && (seq > headSeq || l.Type != "session.inbox.enqueued"))
+			p.unlogged = false
+		case seq > p.seq+1:
+			p.owed = true
+		}
+		// A relaunched plugin can log events again: they map onto the same
+		// ids, and the highest seq stays the measure of a gap.
+		if seq > p.seq {
+			p.seq, p.back = seq, p.off-lineStart
+		}
+		m.event(l)
+	}
+}
+
+// earlierIn maps the part of f just before off, for mapper.earlier.
+func earlierIn(f *os.File, conv string, off int64) func() *mapper {
+	return func() *mapper {
+		m := newMapper(conv)
+		if f == nil || off <= 0 {
+			return m
+		}
+		from := max(0, off-lookback)
+		br := bufio.NewReaderSize(io.NewSectionReader(f, from, off-from), 64<<10)
+		if from > 0 { // most likely inside a line
+			if _, _, _, err := agentfiles.NextLine(br, sessionfeed.MaxLineBytes); err != nil {
+				return m
+			}
+		}
+		for {
+			raw, _, complete, _ := agentfiles.NextLine(br, sessionfeed.MaxLineBytes)
+			if !complete {
+				return m
+			}
+			var l logLine
+			if json.Unmarshal(raw, &l) != nil {
+				continue
+			}
+			if _, ok := l.of(conv); ok {
+				m.event(l)
+			}
+		}
+	}
+}

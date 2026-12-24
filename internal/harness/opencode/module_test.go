@@ -53,7 +53,7 @@ func TestOpenCodeModuleInfo(t *testing.T) {
 
 	assert.True(t, has[harness.SessionAgent](h))
 	assert.False(t, has[harness.LLM](h))
-	assert.False(t, has[harness.Feed](h))
+	assert.True(t, has[harness.Feed](h))
 	assert.False(t, has[harness.PlanUsage](h))
 	assert.False(t, has[harness.Analytics](h))
 	assert.False(t, has[harness.Launcher](h))

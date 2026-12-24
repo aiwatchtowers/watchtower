@@ -106,6 +106,26 @@ The composer, the permission card and Stop make the pane a way to drive the sess
 - The in-flight CLI read is not cancelled when the pane goes away; the result is discarded.
 - The format of the transcripts is undocumented: a drift degrades to skipped/unknown counts, never a failure.
 
+## OpenCode: a module that reads its own chats (2026-12-24, #3395)
+
+A harness module that implements `sessionfeed.PulledFeed` (`ReadConversation`, `ReadSubagent`, `LiveLines`) reads its conversations itself; `Build`, `FindSubagent`, `LiveOf`, the owner-quote check and the Tune transcript find it through the registry. Claude Code and Codex are read as before. OpenCode is the first (`internal/harness/opencode/feed*.go`).
+
+**Source.** The session plugin appends OpenCode's durable events to `<workspace>/sessions/<row>/opencode/events.jsonl`. OpenCode's own database is never opened. When the log cannot have everything, the reader runs `opencode session export <id> --standalone` and rebuilds the chat from it. That is: a step in `durable.seq`, a log that starts mid-conversation, a cursor whose log is gone or another one, no log of a chat, and the plugin's `{"truncated":true}` marker (64 MiB), after which the chat is followed through the export only.
+
+**Who writes what.** The plugin is the log's one writer; the reader opens it read-only and refuses a link. The entries of one chat are changed by one flight at a time per process: callers that come while one runs share the next, and an export replaces the entries read before it. Events that arrived during an export are read again after it and upsert the same ids (`inboxID`, `assistantMessageID:ordinal`, `opencode:<child session id>`), so neither side loses. Two processes read apart; each result is whole in itself.
+
+**Cursor.** `<conversation>:<offset>@<seq+1>.<back>.<export time>.<flags>`. The line that carries the highest seq must still be where the cursor says. A half-written last line waits for its end, a line that is not JSON costs that line (`skipped`), an event type the reader does not know is counted (`unknown_records`), and a newer version of an event it maps is one entry, "This OpenCode writes a chat format Watchtower does not know".
+
+**The export is bounded.** 15 s, 128 MiB of output, its own process group killed at the end; at most one start a minute per chat whatever came of the last one (the cursor carries the time to another process). A failed export keeps the entries there are and adds one entry, "Couldn't read OpenCode's transcript", said once, and "OpenCode's transcript is readable again" when it ends. It runs with the login shell's environment and the session's `OPENCODE_CONFIG_DIR`, and without any `WATCHTOWER_*` name, so the plugin does not load as a second writer.
+
+**Subagents.** A child session is in no log: opening its marker runs an export of it, at most once in 10 s per session (`<workspace>/sessions/<row>/feed-export.stamp`, an empty file whose time counts), and only a child whose `parentID` is this chat is shown.
+
+**In memory.** A long-lived process (the hub) keeps up to 16 parsed OpenCode chats in memory so that a poll maps only new lines. Nothing of them is written anywhere (FEED-01).
+
+**Owner or not.** A prompt with neither `files` nor `agents` came through OpenCode's API (the plugin's own re-prompt), not from the keyboard: it is a `watchtower` line, never the owner's.
+
+Limits: no entry for a tool call (FEED-02) or for a failed turn; a subagent's own subagents cannot be opened; a background subagent of an OpenCode that was killed stays "running" until its result arrives; messages an agent sends to other sessions show no outgoing bubble; a session title is not taken from the first prompt; the test-output evidence counts an OpenCode chat as unread; a chat whose log is full is up to a minute behind, and its live card is unknown.
+
 ## Phase 3 — the chat on the iPhone (2026-10-18, board #486)
 
 Spec: `docs/superpowers/specs/2026-10-18-session-chat-iphone-design.md`. Contract: FEED-05; the mobile POC's I-4 is amended for this one exception (the chat crosses to the owner's iCloud, on request only). Transport: [mobile-companion.md](mobile-companion.md).

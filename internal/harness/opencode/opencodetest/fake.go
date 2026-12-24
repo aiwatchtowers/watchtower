@@ -33,6 +33,7 @@ type Step struct {
 
 const (
 	callsFile = "calls"
+	envFile   = "env"
 	aliveFile = "alive"
 	pidFile   = "hang-pid"
 )
@@ -48,7 +49,7 @@ func FakeBinary(t testing.TB, script Script) string {
 	}
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\ndir=" + quote(dir) + "\n" +
-		`printf '%s\n' "$*" >> "$dir/` + callsFile + "\"\ncase \"$*\" in\n")
+		`printf '%s\n' "$*" >> "$dir/` + callsFile + "\"\n/usr/bin/env > \"$dir/" + envFile + "\"\ncase \"$*\" in\n")
 	n := 0
 	for argv, step := range script {
 		n++
@@ -89,6 +90,16 @@ func Calls(t testing.TB, bin string) []string {
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
+	if err != nil {
+		t.Fatalf("fake opencode: %v", err)
+	}
+	return strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+}
+
+// Environ is the environment of the last call of the fake at bin.
+func Environ(t testing.TB, bin string) []string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(bin), envFile))
 	if err != nil {
 		t.Fatalf("fake opencode: %v", err)
 	}

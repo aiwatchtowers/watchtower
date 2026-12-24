@@ -1,8 +1,9 @@
 // Package opencode is the OpenCode harness module: the OpenCode CLI (v2) as
 // a workbench session agent (spec 2026-12-13-opencode-harness-design). It
 // is found, installed, signed in to, launched and followed through its
-// plugin's hooks so far; the feed, analytics and the LLM transport arrive
-// with their own tasks, and until then their answers say "nothing here".
+// plugin's hooks, and its chat is read from the plugin's event log (feed.go);
+// analytics and the LLM transport arrive with their own tasks, and until
+// then their answers say "nothing here".
 package opencode
 
 import (
@@ -10,6 +11,7 @@ import (
 
 	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
+	"watchtower/internal/sessionfeed"
 )
 
 // ID is the OpenCode harness's id: the agent kind and the provider id.
@@ -66,4 +68,12 @@ func (module) StoresTranscriptPath() bool                  { return adapter{}.St
 // LegacyHookCommands: OpenCode never had a per-verb hook line.
 func (module) LegacyHookCommands() []harness.LegacyHook { return nil }
 
-var _ harness.SessionAgent = module{}
+// TranscriptDir is OpenCode's data folder, where its own copy of every chat
+// is. Watchtower never opens it: the feed reads the session's event log.
+func (module) TranscriptDir(e harness.Env) string { return adapter{}.Home(e) }
+
+var (
+	_ harness.SessionAgent   = module{}
+	_ harness.Feed           = module{}
+	_ sessionfeed.PulledFeed = module{}
+)
