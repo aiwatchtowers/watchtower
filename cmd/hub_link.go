@@ -162,8 +162,9 @@ type (
 		MovesToRelay *bool  `json:"moves_to_relay,omitempty"`
 		Request      string `json:"request,omitempty"`
 		// Grants (optional, all four keys) is what the owner lets the
-		// phone do, passed to the hub with a yes (#3547).
-		Grants *link.PhoneGrants `json:"grants,omitempty"`
+		// phone do, passed to the hub with a yes (#3547). Raw: only a
+		// yes decodes it, a no ignores it whatever it holds.
+		Grants json.RawMessage `json:"grants,omitempty"`
 	}
 )
 
@@ -643,11 +644,11 @@ type pairRead struct {
 // request moved on. A yes may carry the owner's grants ({"grants":{…}}),
 // passed to the hub as they are (#3547). Only while a single request was
 // printed may a yes leave the line's keys out (that line stands in); after a
-// replacement an answer, a yes or a no, without request is ambiguous. Either way the current sas
-// line is printed again and the owner answers again. A request that moved
-// to another pairing stream, or is gone from the hub, ends this one
-// (no_request: refused expired_code); stdin closing without an answer ends
-// it with no answer sent (errPairNoAnswer).
+// replacement an answer, a yes or a no, without request is ambiguous. Either
+// way the current sas line is printed again and the owner answers again. A
+// request that moved to another pairing stream, or is gone from the hub,
+// ends this one (no_request: refused expired_code); stdin closing without an
+// answer ends it with no answer sent (errPairNoAnswer).
 func pairStream(cmd *cobra.Command, c *hub.ControlClient) error {
 	done := make(chan struct{})
 	defer close(done)
@@ -869,8 +870,9 @@ type pairAnswer struct {
 
 // readPairConfirm reads the owner's
 // {"confirm":true|false,"code":…,"moves_to_relay":…,"request":…,"grants":…}
-// line (all but confirm optional; grants with all four keys); anything else
-// is a no, and stdin closing first is eof (no answer).
+// line (all but confirm optional). grants count on a yes alone, and need all
+// four keys there; null or absent is none chosen. Anything else is a no, and
+// stdin closing first is eof (no answer).
 func readPairConfirm(in *bufio.Scanner) pairAnswer {
 	for in.Scan() {
 		line := strings.TrimSpace(in.Text())
@@ -881,7 +883,11 @@ func readPairConfirm(in *bufio.Scanner) pairAnswer {
 		if json.Unmarshal([]byte(line), &c) != nil || c.Confirm == nil {
 			return pairAnswer{}
 		}
-		return pairAnswer{confirm: *c.Confirm, code: c.Code, movesToRelay: c.MovesToRelay, request: c.Request, grants: c.Grants}
+		ans := pairAnswer{confirm: *c.Confirm, code: c.Code, movesToRelay: c.MovesToRelay, request: c.Request}
+		if ans.confirm && len(c.Grants) > 0 && json.Unmarshal(c.Grants, &ans.grants) != nil {
+			return pairAnswer{} // a yes that cannot be read is never a yes
+		}
+		return ans
 	}
 	return pairAnswer{eof: true}
 }

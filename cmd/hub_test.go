@@ -1421,6 +1421,36 @@ func TestHubPairRefusalSendsNoGrants(t *testing.T) {
 	assert.NotContains(t, <-f.raw, "grants")
 }
 
+// A no ignores its grants, unusable ones too: it keeps the request it names,
+// which after a replacement is the only way it reaches the hub.
+func TestHubPairANoWithUnusableGrantsStillRefuses(t *testing.T) {
+	for name, grants := range map[string]string{
+		"partial":    `{"chat":true}`,
+		"wrong type": `"all"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, p, lines, _ := startScriptedPair(t)
+			replaced := scriptedSAS()
+			replaced.Request = "r2"
+			pairSend(t, p, f, replaced)
+			assert.Equal(t, "r2", pairLine(t, lines, f)["request"])
+			p.answer(`{"confirm":false,"request":"r2","grants":` + grants + `}`)
+			assert.Equal(t, hub.ControlRequest{Op: hub.OpConfirm, Device: fakePairDevice, Request: "r2"}, scriptedGot(t, f, lines))
+			assert.NotContains(t, <-f.raw, "grants")
+		})
+	}
+}
+
+// The hub answers a request it cannot decode with no op: the stream ends
+// with that error instead of waiting for linked or refused.
+func TestHubPairStreamEndsOnABadRequestWithoutOp(t *testing.T) {
+	f, p, lines, _ := startScriptedPair(t)
+	p.answer(`{"confirm":true}`)
+	scriptedGot(t, f, lines)
+	pairSend(t, p, f, hub.ControlAnswer{Error: hub.ErrClassBadRequest})
+	require.EqualError(t, p.wait(t), "the hub refused the request as malformed")
+}
+
 // A yes whose grants lack a key is a line the CLI cannot read: a no.
 func TestHubPairPartialGrantsIsANo(t *testing.T) {
 	for _, missing := range []string{"chat", "typing", "start_sessions", "permissions"} {
