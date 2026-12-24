@@ -43,8 +43,13 @@ type OwnerLine struct {
 }
 
 // FeedReader returns the chat entries of one session (a test seam; see
-// NewFeedReader).
+// NewFeedReader). With ErrPartialFeed the entries are what could be read.
 type FeedReader func(s db.RecentWorkbenchSession) ([]sessionfeed.Entry, error)
+
+// ErrPartialFeed comes with a session's entries when a part of its chat could
+// not be read: any of them may be missing, and one that stands next to
+// another may not have in the chat.
+var ErrPartialFeed = errors.New("a part of the chat could not be read")
 
 // NewFeedReader reads a session's conversations from the agents' transcripts
 // (each under its home in e), the way `workbench session-feed` does.
@@ -58,9 +63,12 @@ func NewFeedReader(ctx context.Context, d *db.DB, e harness.Env) FeedReader {
 		if err != nil {
 			return nil, fmt.Errorf("session %d conversations: %w", s.ID, err)
 		}
-		feed, err := sessionfeed.Build(convs, nil, nil)
+		feed, err := sessionfeed.BuildContext(ctx, convs, nil, nil)
 		if err != nil {
 			return nil, fmt.Errorf("session %d feed: %w", s.ID, err)
+		}
+		if feed.Partial {
+			return feed.Entries, fmt.Errorf("session %d: %w", s.ID, ErrPartialFeed)
 		}
 		return feed.Entries, nil
 	}
@@ -145,7 +153,9 @@ func (l OwnerLine) At() time.Time { return l.at }
 // active since the given time, cleaned, and keeps the newest within
 // maxOwnerTextRunes (sessions and chats together). A chat turn that is a
 // "remember:" message is dropped: it already wrote its line. An unreadable
-// session is logged (its id and error, never text) and left out.
+// session is logged (its id and error, never text) and left out; one read in
+// part gives the lines there are: each stands alone, and the next run reads
+// the whole window again.
 func CollectOwnerLines(d *db.DB, read FeedReader, since time.Time) ([]OwnerLine, error) {
 	return collectOwnerLines(d, read, since, log.Default().Printf)
 }
@@ -162,7 +172,7 @@ func collectOwnerLines(d *db.DB, read FeedReader, since time.Time, logf func(str
 	var lines []OwnerLine
 	for _, s := range sessions {
 		entries, err := read(s)
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrPartialFeed) {
 			logf("instruction suggestions: skipping session %d: %v", s.ID, err)
 			continue
 		}

@@ -5,10 +5,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"watchtower/internal/agentkind"
+	"watchtower/internal/chatdir"
 	"watchtower/internal/db"
 	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
@@ -17,8 +19,9 @@ import (
 )
 
 // adapter is OpenCode as a workbench session agent. Its hooks
-// are the session plugin's (normalize.go). The transcript and the pull
-// signals are not here yet: each answers that there is none.
+// are the session plugin's (normalize.go), its conversations the event log
+// the plugin writes (feed.go). There is no transcript file to import or take
+// a title from, and no pull signal.
 type adapter struct{}
 
 func (adapter) Kind() sessionagent.Kind { return agentkind.Kind(ID) }
@@ -47,16 +50,55 @@ func (adapter) Home(e harness.Env) string {
 
 func (adapter) Transcript(sessionagent.Row) sessionagent.Transcript { return noTranscript{} }
 
-func (adapter) Conversations(context.Context, *db.DB, int64, string, string, harness.Env) ([]sessionfeed.Conversation, error) {
-	return nil, nil
+// Conversations are the row's OpenCode sessions, all in the one event log
+// its config folder holds. The folder is enough: a log that is not there yet
+// is the reader's to judge.
+func (adapter) Conversations(_ context.Context, d *db.DB, rowID int64, _, _ string, e harness.Env) ([]sessionfeed.Conversation, error) {
+	return conversations(d, rowID, e, false)
 }
 
-func (adapter) AllConversations(context.Context, *db.DB, int64, string, string, harness.Env) ([]sessionfeed.Conversation, error) {
-	return nil, nil
+func (adapter) AllConversations(_ context.Context, d *db.DB, rowID int64, _, _ string, e harness.Env) ([]sessionfeed.Conversation, error) {
+	return conversations(d, rowID, e, true)
 }
 
-func (adapter) SessionModel(context.Context, *db.DB, *db.TerminalSession, harness.Env) (string, error) {
-	return "", nil
+func conversations(d *db.DB, rowID int64, e harness.Env, all bool) ([]sessionfeed.Conversation, error) {
+	path, err := logPath(d, rowID)
+	if err != nil || (path == "" && !all) {
+		return nil, err
+	}
+	ledger, err := d.ListTerminalAgentSessions(rowID)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // names the read
+	}
+	var out []sessionfeed.Conversation
+	for _, l := range ledger {
+		out = append(out, sessionfeed.Conversation{AgentSessionID: l.AgentSessionID, Path: path, Harness: ID, Env: &e})
+	}
+	return out, nil
+}
+
+// logPath is where the plugin writes row rowID's events, "" when the row was
+// never prepared (PrepareSession makes the folder).
+func logPath(d *db.DB, rowID int64) (string, error) {
+	file, err := chatdir.DatabaseFile(d)
+	if err != nil || file == "" {
+		return "", err //nolint:wrapcheck // names the read
+	}
+	dir := filepath.Join(filepath.Dir(file), "sessions", strconv.FormatInt(rowID, 10), bareName)
+	if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
+		return "", nil //nolint:nilerr // no folder: no chat yet
+	}
+	return filepath.Join(dir, logName), nil
+}
+
+// SessionModel is the model of the current conversation's last step, as
+// provider/model; "" before its first one.
+func (adapter) SessionModel(ctx context.Context, d *db.DB, s *db.TerminalSession, _ harness.Env) (string, error) {
+	path, err := logPath(d, s.ID)
+	if err != nil || path == "" || !s.AgentSessionID.Valid {
+		return "", err
+	}
+	return logModel(ctx, path, s.AgentSessionID.String)
 }
 
 func (adapter) Probe(sessionagent.Row, sessionagent.ProcInfo, time.Time) (outcome, raw string, err error) {

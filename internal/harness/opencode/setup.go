@@ -354,7 +354,7 @@ func loginShellPATH(ctx context.Context, shell string) string {
 // findBinary is the installed `opencode`; "" when there is none.
 func findBinary(ctx context.Context) string {
 	home, _ := os.UserHomeDir()
-	return lookup(ctx, searchDirs(os.Getenv("PATH"), home), loginPATH)
+	return lookup(ctx, searchDirs(os.Getenv("PATH"), home), func() string { return within(ctx, loginPATH) })
 }
 
 // lookup is the first executable `opencode` in dirs that is not OpenCode 1,

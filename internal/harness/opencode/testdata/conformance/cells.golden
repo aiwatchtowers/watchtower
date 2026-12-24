@@ -3,6 +3,12 @@
 # The transport suite's matrix rows of this harness, byte for byte
 # (internal/transporttest/testdata/matrix.golden):
 # Cells: pass, or unsupported with the module's reason.
+feed/cursor-resume pass
+feed/format-version pass
+feed/seq-gap pass
+feed/transcript pass
+feed/truncated-last-line pass
+feed/unknown-record pass
 session/session-analytics unsupported: the module has no session row in the transport suite until its launch, hooks and feed land
 session/session-compressed-transcript unsupported: the module has no session row in the transport suite until its launch, hooks and feed land
 session/session-failure unsupported: the module has no session row in the transport suite until its launch, hooks and feed land

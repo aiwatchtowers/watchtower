@@ -1,6 +1,7 @@
 package sessionfeed
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -59,7 +60,19 @@ func renderRefusal(err error) string {
 // one-off drill-in: it parses every subagent on the way, correctness over
 // speed.
 func FindSubagent(convs []Conversation, toolUseID string) (*Result, string, error) {
+	return FindSubagentContext(context.Background(), convs, toolUseID)
+}
+
+// FindSubagentContext is FindSubagent under ctx, as BuildContext. The path is
+// "" for a PulledFeed's subagent: it has no transcript file.
+func FindSubagentContext(ctx context.Context, convs []Conversation, toolUseID string) (*Result, string, error) {
 	for _, c := range convs {
+		if p, ok := pulledOf(c); ok {
+			if res, err := p.ReadSubagent(ctx, c, toolUseID); err != nil || res != nil {
+				return res, "", err
+			}
+			continue
+		}
 		if err := c.known(); err != nil {
 			return nil, "", err
 		}
@@ -74,7 +87,7 @@ func FindSubagent(convs []Conversation, toolUseID string) (*Result, string, erro
 			continue
 		}
 		// Only the subagent list is used: no task results to read.
-		feed, _, err := build([]Conversation{c}, nil, nil)
+		feed, _, err := build(ctx, []Conversation{c}, nil, nil)
 		if err != nil {
 			return nil, "", err
 		}

@@ -46,6 +46,7 @@ import (
 	"watchtower/internal/fsutil"
 	"watchtower/internal/gmail"
 	"watchtower/internal/guide"
+	"watchtower/internal/harness"
 	"watchtower/internal/hub"
 	"watchtower/internal/hub/actions/handlers"
 	hubplatform "watchtower/internal/hub/platform"
@@ -1931,6 +1932,7 @@ func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *to
 	}
 	o.Watchman = phoneWatchmanDeps(cfg, database, logger)
 	o.Activity = sessionActivity(database, logger.Writer())
+	o.AgentEnv = harness.Env{Config: cfg}
 	o.PlanUsageEnabled = planUsageEnabled
 	// The spend runs inside the publisher's cycle: three report reads over
 	// the ledger (~0.1 s for 30k calls, measured), at most once per the
