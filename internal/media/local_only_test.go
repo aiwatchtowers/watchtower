@@ -1,11 +1,15 @@
 package media
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"io"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -86,13 +90,70 @@ func TestMedia_TickDuringThePassSkipsOnlyThatImage(t *testing.T) {
 
 	assert.Equal(t, "ok", c.row(first).Status, "a call already running finishes")
 	assert.Equal(t, before, c.row(second))
-	var nextTry string
-	require.NoError(t, c.d.QueryRow(`SELECT next_try_at FROM media_items WHERE id = ?`, second).Scan(&nextTry))
-	assert.Empty(t, nextTry, "the skipped image is not deferred")
+	assert.Empty(t, c.nextTry(second), "the skipped image is not deferred")
 	assert.Equal(t, "ok", c.row(page).Status, "the pass goes on with the next image")
 	calls, _ := c.gen.calls()
 	assert.Equal(t, 2, calls)
 	assert.Empty(t, c.tempEntries())
+}
+
+// nextTry is when a deferred row is listed again ("" = not deferred).
+func (e *env) nextTry(id int64) string {
+	e.t.Helper()
+	var s string
+	require.NoError(e.t, e.d.QueryRow(`SELECT next_try_at FROM media_items WHERE id = ?`, id).Scan(&s))
+	return s
+}
+
+func TestMedia_TickBeforeAnImageKeepsItsRow(t *testing.T) {
+	c := newConfEnv(t)
+	first := c.image("1:C1", "1758000000.000100", "F1", noisePNG(t, 64, 64, 1))
+	second := c.image("1:C1", "1758000001.000100", "F2", nil)
+	c.op.errs["F2"] = errors.New("connection reset")
+	before := c.row(second)
+	var hidden []string
+	c.p.HiddenParentKinds = func() []string { return hidden }
+	c.gen.afterCall = func() { hidden = []string{"slack"} }
+
+	st := c.run()
+
+	assert.Equal(t, "ok", c.row(first).Status)
+	assert.Equal(t, before, c.row(second), "no attempt is spent on an image ticked before its turn")
+	assert.Empty(t, c.nextTry(second))
+	assert.Equal(t, 1, c.op.count(), "it is not even opened")
+	assert.Zero(t, st.Failed)
+}
+
+func TestMedia_TickDuringTheDownloadKeepsTheRow(t *testing.T) {
+	img := noisePNG(t, 64, 64, 1)
+	for name, second := range map[string]func() io.Reader{
+		"the download fails":      func() io.Reader { return iotest.ErrReader(errors.New("connection reset")) },
+		"the image is junk":       func() io.Reader { return bytes.NewReader(solidPNG(t, 8, 8)) },
+		"the type is unsupported": func() io.Reader { return strings.NewReader("not an image") },
+		"the bytes are known":     func() io.Reader { return bytes.NewReader(img) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			var hidden []string
+			e.p.HiddenParentKinds = func() []string { return hidden }
+			first := e.image("1:C1", "1758000000.000100", "F1", img)
+			id := e.image("1:C1", "1758000001.000100", "F2", nil)
+			e.op.read["F2"] = func() io.Reader {
+				hidden = []string{"slack"}
+				return second()
+			}
+			before := e.row(id)
+
+			st := e.run()
+
+			require.Equal(t, "ok", e.row(first).Status)
+			require.Equal(t, 2, e.op.count(), "the tick arrives while the second image is downloaded")
+			assert.Equal(t, before, e.row(id))
+			assert.Empty(t, e.nextTry(id))
+			assert.Equal(t, Stats{Described: 1, InTok: 10, OutTok: 5}, st)
+			assert.Empty(t, e.tempEntries())
+		})
+	}
 }
 
 // Every value the parent_kind column accepts must say what raw data its

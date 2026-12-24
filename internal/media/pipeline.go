@@ -72,7 +72,8 @@ type Pipeline struct {
 	AfterDescribed []func(ctx context.Context, it db.MediaItem) error
 	// HiddenParentKinds are the parent kinds whose images no cloud model may
 	// see now: their rows are left as they are and wait. It is asked again
-	// before every image call, so a change during a pass counts. nil = none.
+	// before each item, before its image call and before a result that came
+	// without the model is stored, so a change during a pass counts. nil = none.
 	HiddenParentKinds func() []string
 	WorkspaceDir      string
 	Now               func() time.Time
@@ -100,6 +101,10 @@ func (p *Pipeline) hidden() []string {
 		return nil
 	}
 	return p.HiddenParentKinds()
+}
+
+func (p *Pipeline) isHidden(parentKind string) bool {
+	return slices.Contains(p.hidden(), parentKind)
 }
 
 func (p *Pipeline) logf(format string, args ...any) {
@@ -198,9 +203,12 @@ type outcome struct {
 	// soon: the row waits for a row the pass lists now (a reference's
 	// target), so it is not deferred; it is worked again next cycle.
 	soon bool
-	// held: the item's source was hidden after the row was listed. The row is
+	// held: the item's kind was hidden just before its model call. The row is
 	// left untouched; the next listing leaves it out.
 	held bool
+	// asked: the model was called for the item, so its result is stored even
+	// when the kind was hidden meanwhile.
+	asked bool
 }
 
 func failed(err error) outcome { return outcome{fail: err} }
@@ -209,9 +217,16 @@ func terminal(status, class string) outcome {
 	return outcome{res: &db.MediaResult{Status: status, ErrorClass: class}}
 }
 
-// item works one row and stores its result.
+// item works one row and stores its result. A row whose kind is hidden, before
+// the work or during it, is left untouched unless the model already saw it.
 func (r *run) item(ctx context.Context, it db.MediaItem) {
+	if r.p.isHidden(it.ParentKind) {
+		return
+	}
 	o := r.work(ctx, it)
+	if o.held || (!o.asked && r.p.isHidden(it.ParentKind)) {
+		return
+	}
 	if o.usage != nil {
 		r.st.InTok += o.usage.InputTokens()
 		r.st.OutTok += o.usage.OutputTokens()
@@ -238,7 +253,7 @@ func (r *run) item(ctx context.Context, it db.MediaItem) {
 		return
 	}
 	if o.res == nil {
-		if o.soon || o.held {
+		if o.soon {
 			return
 		}
 		// The row waits as it is, no attempt spent; it is not listed again
@@ -423,16 +438,16 @@ func (r *run) describeBody(ctx context.Context, it db.MediaItem, body io.Reader)
 		}
 		return o
 	}
-	if slices.Contains(r.p.hidden(), it.ParentKind) {
+	if r.p.isHidden(it.ParentKind) {
 		return outcome{held: true}
 	}
 	d, usage, err := callModel(withItemSource(ctx, it.ParentKind), describeTimeout, func(ctx context.Context) (Description, *digest.Usage, error) {
 		return DescribeImage(digest.WithWorkDir(ctx, r.dir), r.ig, r.p.Prompts, send, mt)
 	})
 	if err != nil {
-		return outcome{fail: err, usage: usage}
+		return outcome{asked: true, fail: err, usage: usage}
 	}
-	return outcome{usage: usage, res: &db.MediaResult{Status: "ok", ContentKey: key,
+	return outcome{asked: true, usage: usage, res: &db.MediaResult{Status: "ok", ContentKey: key,
 		Title: d.Title, Body: d.Body, ImageText: d.Text, Keys: d.Keys}}
 }
 

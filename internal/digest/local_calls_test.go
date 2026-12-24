@@ -61,15 +61,17 @@ func TestLocalCalls_PinnedRows(t *testing.T) {
 // Every tag a Generate call can carry has a row, and no row outlives its call.
 func TestLocalCalls_EveryGenerateTagHasARow(t *testing.T) {
 	scan := scanGenerateCalls(t)
+	for _, f := range scan.failures {
+		t.Error(f) // an untagged call has no tag to look up below
+	}
 	for tag, loc := range scan.tags {
 		if _, ok := localCalls[tag]; !ok {
 			t.Errorf("%s calls Generate tagged %q, which has no row in localCalls: read its prompt builder and add one", loc, tag)
 		}
 	}
-	// Tagged calls that do not go through Generate, so the scan has no site.
-	outside := []string{"ask", mediaDescribeSource}
 	for tag := range localCalls {
-		if _, ok := scan.tags[tag]; !ok && !slices.Contains(outside, tag) {
+		// "ask" does not go through a Generator, so the scan has no site for it.
+		if _, ok := scan.tags[tag]; !ok && tag != "ask" {
 			t.Errorf("row %q matches no Generate call", tag)
 		}
 	}
@@ -80,6 +82,22 @@ func TestLocalCalls_EmptySetHasAReason(t *testing.T) {
 		if len(c.Raw) == 0 && strings.TrimSpace(c.Why) == "" {
 			t.Errorf("row %q says nothing raw is sent but gives no reason", tag)
 		}
+	}
+}
+
+// A row that reads chats or agent sessions says that their older text may hold
+// raw content.
+func TestLocalCalls_OldTextExceptionIsNamed(t *testing.T) {
+	for _, tag := range []string{
+		"chat.title", "targets.next_step", "instructions.suggest", "coach.propose",
+		"workbench.spec_review", "workbench.ask_guard", "watchman.judge", "watchman.draft",
+	} {
+		if !strings.Contains(localCalls[tag].Why, "may quote raw content, an exception the design states openly") {
+			t.Errorf("row %q does not name the exception: %q", tag, localCalls[tag].Why)
+		}
+	}
+	if why := localCalls["coach.propose"].Why; !strings.Contains(why, "the owner's lines in sessions and chats") {
+		t.Errorf("coach.propose does not say the owner's chat lines go in: %q", why)
 	}
 }
 

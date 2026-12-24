@@ -69,6 +69,7 @@ var allowedStrongSources = []allowedStrongSource{
 	{"watchman.decide", "Watchman twin: predicts the owner's decision on a workbench item from his precedents, profile and instructions; a judgment call the backtest measures against him (spec 2026-11-16-watchman-design §4: strong tier)"},
 	{"watchman.judge", "Watchman backtest judge: grades the twin's decision same, acceptable or bad against the situation's instructions and constraints; the go/stop gate rests on its bad grades (ask #1423: strong tier)"},
 	{"watchman.profile", "Watchman profile: distils a category's past owner decisions into the rules the twin decides by; a weekly judgment call over free text (spec 2026-11-16-watchman-design §8.3: strong tier)"},
+	{"media.describe", "image descriptions: the owner chose the strong model so diagrams are read well (spec 2026-10-25-media-knowledge-design, decision 5); listed since the scan covers GenerateWithImage, its tier did not change"},
 
 	// Newly tagged by fix-wave-4 task 6 (previously untagged, logged
 	// source:"unknown"): tag-only per decision 9 — attribution fixed, tier
@@ -440,11 +441,21 @@ func extractTagExpr(ctxArg ast.Expr, pkg string, localVars map[string]ast.Expr) 
 	return nil, false
 }
 
-// scanFile walks every FuncDecl in f (and any nested func literals) looking
-// for Generate(ctx, systemPrompt, userMessage, sessionID) calls (exactly the
+// scanFile walks every declaration in f (functions, and func literals inside
+// them or inside package variables) looking for
+// Generate(ctx, systemPrompt, userMessage, sessionID) calls (exactly the
 // digest.Generator signature — verified against the concrete Generate
 // implementations, no other 4-arg "Generate" method exists in the repo) and
-// classifying each one. Returns human-readable failure strings (empty means
+// GenerateWithImage calls (digest.ImageGenerator), and classifying each one.
+//
+// Two shapes stay uncaught, because this scan reads syntax, not types: a call
+// through a method value (`f := g.Generate; f(ctx, ...)`) is not seen, and a
+// parameter or local that shadows a package constant resolves to the
+// constant's value. Neither opens a hole in the local-only sources by itself:
+// at run time an untagged call or a tag with no row counts as holding all of
+// them (RawSourcesFor).
+//
+// Returns human-readable failure strings (empty means
 // every call in this file passed) plus the number of Generate calls found in
 // this file, whether or not they passed — the caller uses that count for the
 // coverage floor (see minGenerateCallsClassified). Per-call classification
@@ -455,13 +466,12 @@ func (sc *sourceScanner) scanFile(f scannedFile) ([]string, int) {
 	var failures []string
 	found := 0
 	for _, decl := range f.file.Decls {
-		fd, ok := decl.(*ast.FuncDecl)
-		if !ok || fd.Body == nil {
-			continue
-		}
 		localVars := map[string]ast.Expr{}
-		funcName := fd.Name.Name
-		ast.Inspect(fd.Body, func(n ast.Node) bool {
+		funcName := ""
+		if fd, ok := decl.(*ast.FuncDecl); ok {
+			funcName = fd.Name.Name
+		}
+		ast.Inspect(decl, func(n ast.Node) bool {
 			switch stmt := n.(type) {
 			case *ast.AssignStmt:
 				recordWithSourceBinding(stmt, f.pkg, localVars)
@@ -478,12 +488,55 @@ func (sc *sourceScanner) scanFile(f scannedFile) ([]string, int) {
 	return failures, found
 }
 
+func TestTierScan_FindsEveryCallShape(t *testing.T) {
+	tests := []struct {
+		name, decl string
+		tag        string // the tag the scan must record; "" = one failure
+	}{
+		{"function", `func f() { g.Generate(digest.WithSource(ctx, "probe"), "s", "u", "") }`, "probe"},
+		{"function in a package variable", `var f = func() { g.Generate(digest.WithSource(ctx, "probe"), "s", "u", "") }`, "probe"},
+		{"context bound in a package variable's function", `var f = func() { c := digest.WithSource(ctx, "probe"); g.Generate(c, "s", "u", "") }`, "probe"},
+		{"untagged in a package variable", `var f = func() { g.Generate(ctx, "s", "u", "") }`, ""},
+		{"image call", `func f() { g.GenerateWithImage(digest.WithSource(ctx, "media.describe"), "s", "u", "p", "image/png") }`, "media.describe"},
+		{"untagged image call", `func f() { g.GenerateWithImage(ctx, "s", "u", "p", "image/png") }`, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fset := token.NewFileSet()
+			file, err := parser.ParseFile(fset, "x.go", "package x\n"+tt.decl, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sc := newSourceScanner()
+			failures, found := sc.scanFile(scannedFile{relPath: "x.go", file: file, fset: fset, pkg: "x"})
+			if found != 1 {
+				t.Fatalf("found %d calls, want 1", found)
+			}
+			if tt.tag == "" {
+				if len(failures) != 1 {
+					t.Errorf("failures = %q, want one", failures)
+				}
+				return
+			}
+			if _, ok := sc.tags[tt.tag]; !ok || len(failures) != 0 {
+				t.Errorf("tags = %v, failures = %q, want tag %q and no failure", sc.tags, failures, tt.tag)
+			}
+		})
+	}
+}
+
 // isGenerateCall reports whether stmt is a `Generate(ctx, systemPrompt,
 // userMessage, sessionID)` call — a method named Generate with exactly 4
-// arguments, matching the digest.Generator signature.
+// arguments, matching the digest.Generator signature — or a
+// `GenerateWithImage(ctx, systemPrompt, userMessage, imagePath, mediaType)`
+// call, matching digest.ImageGenerator.
 func isGenerateCall(stmt *ast.CallExpr) bool {
 	sel, ok := stmt.Fun.(*ast.SelectorExpr)
-	return ok && sel.Sel.Name == "Generate" && len(stmt.Args) == 4
+	if !ok {
+		return false
+	}
+	return (sel.Sel.Name == "Generate" && len(stmt.Args) == 4) ||
+		(sel.Sel.Name == "GenerateWithImage" && len(stmt.Args) == 5)
 }
 
 // recordWithSourceBinding notes `x := digest.WithSource(_, tagExpr)` (or
