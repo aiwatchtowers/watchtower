@@ -137,9 +137,32 @@ package enum CLIRunnerError: LocalizedError {
         return false
     }
 
+    /// Go's reasons (`localonly.Reason`) why work kept on this Mac cannot run
+    /// now, as the CLI prints them.
+    package static let localWaitTexts = [
+        "Local AI is turned off by your organization",
+        "Local model's context is too small",
+        "Local server isn't running",
+        "Model isn't installed",
+        "Server or model isn't on this Mac",
+        "The local model is busy",
+        "The local model takes no images",
+        "Waiting for power",
+        "Watchtower's settings can't be read"
+    ]
+
+    /// The reason a command that needs the local model failed with: its last
+    /// line, after any log lines, so an excerpt of stderr can miss it.
+    package var localWaitReason: String? {
+        guard case let .nonZeroExit(_, stderr) = self,
+              let last = stderr.split(whereSeparator: \.isNewline).last.map(String.init) else { return nil }
+        return Self.localWaitTexts.contains(last) ? last : nil
+    }
+
     /// One line for an error line on screen: the first line the CLI wrote,
     /// else its exit code; for any other error, its description's first line.
     package static func line(_ error: Error) -> String {
+        if let reason = (error as? Self)?.localWaitReason { return reason }
         guard case let Self.nonZeroExit(code, stderr) = error else {
             let text = error.localizedDescription
             return text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
@@ -154,6 +177,7 @@ package enum CLIRunnerError: LocalizedError {
     }
 
     package var errorDescription: String? {
+        if let localWaitReason { return localWaitReason }
         switch self {
         case .binaryNotFound:
             return "watchtower binary not found. Make sure it is installed and in your PATH."
