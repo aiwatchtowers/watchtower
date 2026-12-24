@@ -40,6 +40,8 @@ type localRun struct {
 	// unit at hand: 0 in full, 1 every entry by its title, each step more
 	// without the older half of what is left.
 	registryStep int
+	registrySize int  // the entries of the uncut registry at the last call
+	titlesOnly   bool // the uncut registry cannot fit even without material
 }
 
 func (r *localRun) begin(in *consolidateInput) {
@@ -50,23 +52,30 @@ func (r *localRun) begin(in *consolidateInput) {
 
 // finish notes that the input is done and reports whether the run is. It goes
 // on after a unit that had to go alone: that one cut the input short. The next
-// input starts with the full registry.
+// input starts with the full registry, or with all its titles if it cannot fit
+// in full; entries left out are always back.
 func (r *localRun) finish(in *consolidateInput) bool {
 	r.registryStep = 0
+	if r.titlesOnly {
+		r.registryStep = 1
+	}
 	r.left -= in.included
 	r.limit = min(2*r.limit, r.left)
 	return r.left == 0 && !in.cutAtFailing
 }
 
 // smaller sets up another try at the input the local model failed at with err,
-// false when there is nothing smaller: half the units, then, for one unit too
-// long, less of the registry. The registry is no part of the unit, which must
-// not be given up on for its length. registrySize is how many entries it has.
-func (r *localRun) smaller(in *consolidateInput, registrySize int, err error) bool {
+// false when there is nothing smaller: for a prompt too long the registry by its
+// titles, then half the units, then, for one unit too long, less of the registry.
+// The registry is no part of the unit, which must not be given up on for its
+// length.
+func (r *localRun) smaller(in *consolidateInput, err error) bool {
 	switch {
+	case tooLongForLocal(err) && r.registrySize > 0 && r.registryStep == 0:
+		r.registryStep = 1
 	case in.included > 1:
 		r.limit = in.included / 2
-	case tooLongForLocal(err) && canCutRegistry(registrySize, r.registryStep):
+	case tooLongForLocal(err) && canCutRegistry(r.registrySize, r.registryStep):
 		r.limit = 1
 		r.registryStep++
 	default:
@@ -86,9 +95,9 @@ func registryEntries(n, step int) int {
 	return max(1, n>>(step-1))
 }
 
+// canCutRegistry reports whether the step after this one shows fewer entries.
 func canCutRegistry(n, step int) bool {
-	return n > 0 && step < maxRegistryStep &&
-		(step == 0 || registryEntries(n, step+1) < registryEntries(n, step))
+	return step < maxRegistryStep && registryEntries(n, step+1) < registryEntries(n, step)
 }
 
 // shortRegistrySection is registrySection with only what an entry is recognised
@@ -103,11 +112,11 @@ func shortRegistrySection(registry []db.Idea) string {
 
 // afterUnitFailure decides how a run goes on after err: again with a smaller
 // input, past the unit when it is given up on (both nil), or not at all.
-func (p *Pipeline) afterUnitFailure(ctx context.Context, run *localRun, in *consolidateInput, registrySize int, err error) (again bool, _ error) {
+func (p *Pipeline) afterUnitFailure(ctx context.Context, run *localRun, in *consolidateInput, err error) (again bool, _ error) {
 	if !localonly.IsItemError(err) {
 		return false, err
 	}
-	if run.smaller(in, registrySize, err) {
+	if run.smaller(in, err) {
 		p.logf("ideas: consolidate of %d unit(s): %v; trying less at once", in.included, err)
 		return true, nil
 	}

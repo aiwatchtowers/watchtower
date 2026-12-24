@@ -40,7 +40,7 @@ func (g *limitGen) StaysLocal(ctx context.Context) bool {
 	return !g.cloud && len(digest.RawSourcesFor(ctx)) > 0
 }
 
-func (g *limitGen) Generate(ctx context.Context, _, user, _ string) (string, *digest.Usage, string, error) {
+func (g *limitGen) Generate(ctx context.Context, system, user, _ string) (string, *digest.Usage, string, error) {
 	g.users = append(g.users, user)
 	_, material, consolidate := strings.Cut(user, "=== NEW MATERIAL ===\n")
 	if !consolidate {
@@ -60,7 +60,7 @@ func (g *limitGen) Generate(ctx context.Context, _, user, _ string) (string, *di
 		}
 	}
 	if g.fit > 0 && len(user) > g.fit {
-		return "", nil, "", &localonly.ItemError{Kind: localonly.TooLong}
+		return "", nil, "", &localonly.ItemError{Kind: localonly.TooLong, Limit: int64(len(system)+g.fit) / 3}
 	}
 	var items []string
 	for i, name := range names {

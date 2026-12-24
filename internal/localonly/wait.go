@@ -87,6 +87,9 @@ type ItemError struct {
 	Kind  ItemKind
 	Cause error
 	Sent  bool // the local model was given the prompt
+	// Limit is the tokens a prompt may have (promptTokens), set when one was
+	// not sent for its length.
+	Limit int64
 }
 
 func (e *ItemError) Error() string { return itemTexts[e.Kind] }
@@ -94,6 +97,13 @@ func (e *ItemError) Error() string { return itemTexts[e.Kind] }
 // LocalItemFailure lets package digest, which this one builds on, know the
 // error: whether the prompt was too long, and whether the model was given it.
 func (e *ItemError) LocalItemFailure() (tooLong, sent bool) { return e.Kind == TooLong, e.Sent }
+
+// OverLimit reports whether a prompt is too long for the model whose limit err,
+// a call's refusal of another prompt for its length, holds.
+func OverLimit(err error, system, user string) bool {
+	var item *ItemError
+	return errors.As(err, &item) && item.Limit > 0 && promptTokens(system, user) > item.Limit
+}
 
 // NotSent reports whether err says that no model was given the prompt, so the
 // call used no tokens.

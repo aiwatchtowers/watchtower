@@ -234,6 +234,58 @@ func TestIdeas01_LongRegistryIsNoFailureOfTheUnit(t *testing.T) {
 	assert.Contains(t, r.lastPrompt(), "xxx")
 }
 
+// A registry that cannot fit even without material is asked for in full once a
+// run: 300 entries, and units that fit together beside their titles.
+func TestIdeas01_FullRegistryThatCannotFitIsTriedOnce(t *testing.T) {
+	r := newUnitRig(t, "a", "b", "slow", "c", "d")
+	r.know(300, "", strings.Repeat("x", 220))
+	r.gen.fit = 40_000
+	// A unit that failed before goes alone, so the run takes three rounds.
+	_, _, err := r.d.RecordLocalFailure("ideas.consolidate", fmt.Sprintf("stream digest %d", r.ids["slow"]), time.Now())
+	require.NoError(t, err)
+	proposed, err := r.run()
+	require.NoError(t, err)
+	assert.Equal(t, 5, proposed)
+	assert.Equal(t, []string{"a b", "a b", "slow", "c d"}, r.gen.took(), "two calls in the first round, one in the next")
+	for i, short := range []bool{false, true, true, true} {
+		assert.Equal(t, !short, strings.Contains(r.gen.users[i], "xxx"), "call %d", i+1)
+	}
+	assert.Contains(t, r.lastPrompt(), "[idea/proposed] known-10", "no entry is left out")
+}
+
+// One that fits beside less material is asked for in full in the next round.
+func TestIdeas01_FullRegistryThatFitsComesBack(t *testing.T) {
+	r := newUnitRig(t, "a", "b", "slow")
+	ids := r.know(8, "", strings.Repeat("x", 500))
+	r.gen.attach = ids[0] // the registry does not grow
+	registry, err := r.d.ListIdeasForPrompt()
+	require.NoError(t, err)
+	r.gen.fit = len(buildConsolidateUserMessage(registrySection(registry), "", "")) + 80
+	_, _, err = r.d.RecordLocalFailure("ideas.consolidate", fmt.Sprintf("stream digest %d", r.ids["slow"]), time.Now())
+	require.NoError(t, err)
+	_, err = r.run()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a b", "a b", "slow"}, r.gen.took())
+	assert.NotContains(t, r.gen.users[1], "xxx")
+	assert.Contains(t, r.gen.users[2], "xxx")
+}
+
+// Units are halved beside the short registry, and entries go only for one unit.
+func TestIdeas01_UnitsAreHalvedBeforeEntriesGo(t *testing.T) {
+	r := newUnitRig(t, "a", "b")
+	ids := r.know(16, strings.Repeat("t", 200), "essence")
+	r.gen.attach = ids[15]
+	registry, err := r.d.ListIdeasForPrompt()
+	require.NoError(t, err)
+	r.gen.fit = len(buildConsolidateUserMessage(shortRegistrySection(registry), "", "")) + 80
+	_, err = r.run()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a b", "a b", "a", "b"}, r.gen.took(), "full, titles, then one by one")
+	for _, prompt := range r.gen.users {
+		assert.Contains(t, prompt, "known-00")
+	}
+}
+
 // Only when the titles are too long as well do entries go, the oldest first,
 // and never all of them.
 func TestIdeas01_ShortRegistryLosesItsOlderHalfLast(t *testing.T) {

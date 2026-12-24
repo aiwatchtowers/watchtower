@@ -215,11 +215,11 @@ func (p *Pipeline) consolidate(ctx context.Context, from, to time.Time, mem *wor
 			return proposed, mentionsDeduped, p.consumeWithoutOps(in)
 		}
 		run.begin(in)
-		created, deduped, registrySize, err := p.consolidateUnits(ctx, in, run.registryStep, prompt)
+		created, deduped, err := p.consolidateUnits(ctx, in, &run, prompt)
 		proposed += created
 		mentionsDeduped += deduped
 		if err != nil {
-			again, err := p.afterUnitFailure(ctx, &run, in, registrySize, err)
+			again, err := p.afterUnitFailure(ctx, &run, in, err)
 			if err != nil {
 				return proposed, mentionsDeduped, err
 			}
@@ -243,32 +243,37 @@ func (p *Pipeline) consumeWithoutOps(in *consolidateInput) error {
 }
 
 // consolidateUnits is one call: it asks the model about the gathered input and
-// applies its ops. registryStep cuts the registry of a local prompt
-// (localRun.registryStep); registrySize is how many entries it has uncut.
-func (p *Pipeline) consolidateUnits(ctx context.Context, in *consolidateInput, registryStep int, prompt string) (proposed, mentionsDeduped, registrySize int, err error) {
+// applies its ops. run says how far the registry of a local prompt is cut, and
+// learns its size and whether it could fit uncut.
+func (p *Pipeline) consolidateUnits(ctx context.Context, in *consolidateInput, run *localRun, prompt string) (proposed, mentionsDeduped int, err error) {
 	registry, err := p.db.ListIdeasForPrompt()
 	if err != nil {
-		return 0, 0, 0, fmt.Errorf("listing registry for prompt: %w", err)
+		return 0, 0, fmt.Errorf("listing registry for prompt: %w", err)
 	}
 	local := p.staysLocal(ctx, prompts.IdeasConsolidate)
 	callCtx := digest.WithSource(ctx, prompts.IdeasConsolidate)
-	registrySize = len(registry)
-	section := registrySection(registry)
-	if local && registryStep > 0 {
-		registry = registry[:registryEntries(registrySize, registryStep)] // the newest: the listing starts with them
+	run.registrySize = len(registry)
+	fullSection := registrySection(registry)
+	section := fullSection
+	if local && run.registryStep > 0 {
+		registry = registry[:registryEntries(len(registry), run.registryStep)] // the newest: the listing starts with them
 		section = shortRegistrySection(registry)
 		callCtx = localonly.WithShortened(callCtx)
 	}
 
 	tmpl := p.getPrompt(prompts.IdeasConsolidate, prompt)
 	system := fmt.Sprintf(tmpl, prompts.Directive(p.language()))
-	userMsg := buildConsolidateUserMessage(section, buildPreferencesBlock(p.db), in.block)
+	prefs := buildPreferencesBlock(p.db)
+	userMsg := buildConsolidateUserMessage(section, prefs, in.block)
 
 	reply, usage, _, err := p.generator.Generate(callCtx, system, userMsg, "")
 	localonly.NoteCall(ctx, p.db, p.logf, prompts.IdeasConsolidate, err)
 	p.accumulateUsage(usage)
 	if err != nil {
-		return 0, 0, registrySize, fmt.Errorf("consolidate AI call: %w", err)
+		if localonly.OverLimit(err, system, buildConsolidateUserMessage(fullSection, prefs, "")) {
+			run.titlesOnly = true
+		}
+		return 0, 0, fmt.Errorf("consolidate AI call: %w", err)
 	}
 
 	ops, err := parseConsolidateReply(reply)
@@ -276,7 +281,7 @@ func (p *Pipeline) consolidateUnits(ctx context.Context, in *consolidateInput, r
 		err = errNothingShownCited
 	}
 	if err != nil {
-		return 0, 0, registrySize, p.localBadReply(ctx, prompts.IdeasConsolidate, local, err)
+		return 0, 0, p.localBadReply(ctx, prompts.IdeasConsolidate, local, err)
 	}
 
 	// Parsing succeeded — only now do we start mutating (compose.go:123
@@ -288,7 +293,7 @@ func (p *Pipeline) consolidateUnits(ctx context.Context, in *consolidateInput, r
 
 	proposed, refsRejected, mentionsDeduped, err := applyConsolidateOps(p.db, ops, shownIDs, in)
 	if err != nil {
-		return 0, 0, registrySize, err
+		return 0, 0, err
 	}
 	in.commitMemFloors()
 	p.clearLocalUnits(in)
@@ -299,7 +304,7 @@ func (p *Pipeline) consolidateUnits(ctx context.Context, in *consolidateInput, r
 	if mentionsDeduped > 0 {
 		p.logf("ideas: consolidate deduped %d already-mined mention(s)", mentionsDeduped)
 	}
-	return proposed, mentionsDeduped, registrySize, nil
+	return proposed, mentionsDeduped, nil
 }
 
 func parseConsolidateReply(reply string) ([]consolidateOp, error) {
