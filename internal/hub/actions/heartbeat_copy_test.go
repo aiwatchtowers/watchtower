@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -48,6 +50,12 @@ func (s *saveLog) Save(ctx context.Context, items []transport.SaveItem) ([]trans
 	return s.Fake.Save(ctx, items)
 }
 
+// copyAll is a copy without a hint to every phone, its counts and error.
+func copyAll(ctx context.Context, w *world, at time.Time) (written, failed int, err error) {
+	res, err := w.proc.CopyHeartbeat(ctx, at, nil, nil)
+	return res.Written, len(res.Failed), err
+}
+
 // heartbeatCopies opens the heartbeat copies in ph's mailbox.
 func heartbeatCopies(t *testing.T, w *world, ph *hubtest.Phone) []wire.HeartbeatStamp {
 	t.Helper()
@@ -76,7 +84,7 @@ func TestCopyHeartbeat_SealsOneUpsertPerRelayMailbox(t *testing.T) {
 	log := &saveLog{Fake: w.fake}
 	w.use(log)
 	at := time.Date(2026, 12, 9, 8, 30, 0, 0, time.UTC)
-	written, failed, err := w.proc.CopyHeartbeat(w.ctx, at)
+	written, failed, err := copyAll(w.ctx, w, at)
 	if err != nil || written != 2 || failed != 0 {
 		t.Fatalf("copy: written %d failed %d err %v", written, failed, err)
 	}
@@ -100,7 +108,7 @@ func TestCopyHeartbeat_SealsOneUpsertPerRelayMailbox(t *testing.T) {
 	}
 	// The next restamp overwrites the copy: still one record per mailbox.
 	later := at.Add(15 * time.Minute)
-	if _, _, err := w.proc.CopyHeartbeat(w.ctx, later); err != nil {
+	if _, _, err := copyAll(w.ctx, w, later); err != nil {
 		t.Fatal(err)
 	}
 	if got := heartbeatCopies(t, w, w.phone); len(got) != 1 || !got[0].UpdatedAt.Equal(later) {
@@ -115,7 +123,7 @@ func TestCopyHeartbeat_SkipsCloudKitAndShared(t *testing.T) {
 			w.addPhone()
 			log := &saveLog{Fake: w.fake}
 			w.use(log)
-			written, failed, err := w.proc.CopyHeartbeat(w.ctx, time.Now())
+			written, failed, err := copyAll(w.ctx, w, time.Now())
 			if err != nil || written != 0 || failed != 0 || len(log.saves) != 0 {
 				t.Fatalf("on %s: written %d failed %d err %v, %d saves", k, written, failed, err, len(log.saves))
 			}
@@ -129,7 +137,7 @@ func TestHeartbeatCopy_OnePhoneFailsOthersWritten(t *testing.T) {
 	log := &saveLog{Fake: w.fake, failZone: other.Zone()}
 	w.use(log)
 	at := time.Date(2026, 12, 9, 8, 30, 0, 0, time.UTC)
-	written, failed, err := w.proc.CopyHeartbeat(w.ctx, at)
+	written, failed, err := copyAll(w.ctx, w, at)
 	if written != 1 || failed != 1 {
 		t.Fatalf("written %d failed %d, want 1 and 1", written, failed)
 	}
@@ -151,7 +159,7 @@ func TestCopyHeartbeat_PausedWritesNothing(t *testing.T) {
 	log := &saveLog{Fake: w.fake}
 	w.use(log)
 	w.proc.SetPaused(true)
-	written, failed, err := w.proc.CopyHeartbeat(w.ctx, time.Now())
+	written, failed, err := copyAll(w.ctx, w, time.Now())
 	if err != nil || written != 0 || failed != 0 || len(log.saves) != 0 {
 		t.Fatalf("paused: written %d failed %d err %v, %d saves", written, failed, err, len(log.saves))
 	}
@@ -164,7 +172,7 @@ func TestCopyHeartbeat_StandbyWritesNothing(t *testing.T) {
 	w := switchedWorld(t, transport.KindRelay, transport.KindCloudKit, "")
 	log := &saveLog{Fake: w.fake}
 	w.use(log)
-	written, failed, err := w.proc.CopyHeartbeat(w.ctx, time.Now())
+	written, failed, err := copyAll(w.ctx, w, time.Now())
 	if err != nil || written != 0 || failed != 0 || len(log.saves) != 0 {
 		t.Fatalf("on standby: written %d failed %d err %v, %d saves", written, failed, err, len(log.saves))
 	}
@@ -178,7 +186,7 @@ func TestCopyHeartbeat_EntitlementRefusalGoesToTheSwitcher(t *testing.T) {
 	other := w.addPhone()
 	log := &saveLog{Fake: w.fake, failZone: other.Zone(), failErr: transport.ErrEntitlementInactive}
 	w.use(log)
-	written, failed, err := w.proc.CopyHeartbeat(w.ctx, time.Now())
+	written, failed, err := copyAll(w.ctx, w, time.Now())
 	if written != 1 || failed != 1 || !errors.Is(err, transport.ErrEntitlementInactive) {
 		t.Fatalf("written %d failed %d err %v", written, failed, err)
 	}
@@ -198,7 +206,7 @@ func TestCopyHeartbeat_PauseMidBatchStopsTheBatch(t *testing.T) {
 	// PauseFor's first step; its wait on the pass lock would block here.
 	log.after = func() { w.proc.paused.Store(true) }
 	w.use(log)
-	written, failed, err := w.proc.CopyHeartbeat(w.ctx, time.Now())
+	written, failed, err := copyAll(w.ctx, w, time.Now())
 	if err != nil || written != 1 || failed != 0 || len(log.saves) != 1 {
 		t.Fatalf("paused mid-batch: written %d failed %d err %v, %d saves", written, failed, err, len(log.saves))
 	}
@@ -220,12 +228,12 @@ func TestCopyHeartbeat_SkipsAPhoneNotKnownToHoldTheEpoch(t *testing.T) {
 	}
 	log := &saveLog{Fake: w.fake}
 	w.use(log)
-	if written, failed, err := w.proc.CopyHeartbeat(w.ctx, time.Now()); err != nil || written != 1 || failed != 0 {
+	if written, failed, err := copyAll(w.ctx, w, time.Now()); err != nil || written != 1 || failed != 0 {
 		t.Fatalf("acked epoch retained: written %d failed %d err %v", written, failed, err)
 	}
 	w.advance(identity.PreviousEpochGrace)
 	log.saves = nil
-	written, failed, err := w.proc.CopyHeartbeat(w.ctx, time.Now())
+	written, failed, err := copyAll(w.ctx, w, time.Now())
 	if err != nil || written != 0 || failed != 0 || len(log.saves) != 0 {
 		t.Fatalf("acked epoch gone: written %d failed %d err %v, %d saves", written, failed, err, len(log.saves))
 	}
@@ -244,7 +252,7 @@ func TestCopyHeartbeat_SkipsAPhoneNotKnownToHoldTheEpoch(t *testing.T) {
 	if d := w.device(w.phone); d.AckedEpoch != 2 {
 		t.Fatalf("acked %d, want 2", d.AckedEpoch)
 	}
-	if written, failed, err := w.proc.CopyHeartbeat(w.ctx, time.Now()); err != nil || written != 1 || failed != 0 {
+	if written, failed, err := copyAll(w.ctx, w, time.Now()); err != nil || written != 1 || failed != 0 {
 		t.Fatalf("acked the current epoch: written %d failed %d err %v", written, failed, err)
 	}
 }
@@ -276,7 +284,7 @@ func TestCopyHeartbeat_SealsInTheApprovedEpochOnly(t *testing.T) {
 	w.proc.cfg.HeldEpoch = func(string) (uint32, bool, error) { return 1, true, nil }
 	log := &saveLog{Fake: w.fake}
 	w.use(log)
-	if written, failed, err := w.proc.CopyHeartbeat(w.ctx, time.Now()); err != nil || written != 1 || failed != 0 {
+	if written, failed, err := copyAll(w.ctx, w, time.Now()); err != nil || written != 1 || failed != 0 {
 		t.Fatalf("approved epoch retained: written %d failed %d err %v", written, failed, err)
 	}
 	if len(log.saves) != 1 || sealedEpoch(t, log.saves[0]) != 1 {
@@ -284,7 +292,7 @@ func TestCopyHeartbeat_SealsInTheApprovedEpochOnly(t *testing.T) {
 	}
 	w.advance(identity.PreviousEpochGrace) // epoch 1 leaves retention after the approval
 	log.saves = nil
-	written, failed, err := w.proc.CopyHeartbeat(w.ctx, time.Now())
+	written, failed, err := copyAll(w.ctx, w, time.Now())
 	if err != nil || written != 0 || failed != 0 || len(log.saves) != 0 {
 		t.Fatalf("approved epoch gone: written %d failed %d err %v, %d saves", written, failed, err, len(log.saves))
 	}
@@ -298,7 +306,7 @@ func TestCopyHeartbeat_SaveIsCutAtTheWriteTimeout(t *testing.T) {
 		w := relayWorld(t)
 		w.use(&saveLog{Fake: w.fake, block: true})
 		start := time.Now()
-		written, failed, err := w.proc.CopyHeartbeat(context.Background(), start)
+		written, failed, err := copyAll(context.Background(), w, start)
 		if !errors.Is(err, context.DeadlineExceeded) || written != 0 || failed != 1 {
 			t.Fatalf("written %d failed %d err %v, want the deadline", written, failed, err)
 		}
@@ -306,4 +314,69 @@ func TestCopyHeartbeat_SaveIsCutAtTheWriteTimeout(t *testing.T) {
 			t.Fatalf("returned after %v, want %v", took, HeartbeatCopyWriteTimeout)
 		}
 	})
+}
+
+// Each phone's copy names that phone's own link, whatever link the hint
+// carries: a phone that linked again must not take the hint of its old link.
+func TestCopyHeartbeat_HintCarriesEachPhonesLink(t *testing.T) {
+	w := newWorld(t, transport.KindRelay)
+	other := w.addPhone()
+	hint := &wire.FirstLoad{Link: "ignored", Epoch: 1, Kinds: map[string]int{"workbench": 3}, Missing: []string{"calendar_event"}}
+	res, err := w.proc.CopyHeartbeat(w.ctx, time.Unix(1_800_000_000, 0), hint, nil)
+	if err != nil || res.Written != 2 || res.NoHint {
+		t.Fatalf("copy: %+v, %v", res, err)
+	}
+	for _, ph := range []*hubtest.Phone{w.phone, other} {
+		got := heartbeatCopies(t, w, ph)
+		if len(got) != 1 || got[0].FirstLoad == nil {
+			t.Fatalf("phone %s holds %+v, want one copy with a hint", ph.ID(), got)
+		}
+		want := *hint
+		want.Link = w.device(ph).LinkNonce
+		if want.Link == "" || !reflect.DeepEqual(*got[0].FirstLoad, want) {
+			t.Fatalf("phone %s: hint %+v, want %+v", ph.ID(), *got[0].FirstLoad, want)
+		}
+	}
+	if hint.Link != "ignored" {
+		t.Fatalf("the caller's hint was changed: %+v", hint)
+	}
+	// A mailbox with no link nonce gets the stamp alone. (Checked on the stamp:
+	// the keyring seals no record for a phone without a link nonce.)
+	if st := copyStamp(mailbox{}, time.Unix(1_800_000_000, 0), hint); st.FirstLoad != nil {
+		t.Fatalf("stamp without a link nonce carries %+v", *st.FirstLoad)
+	}
+}
+
+// A phone whose epoch is not confirmed is named in Skipped, so the copier
+// can try it again; it is no failure.
+func TestCopyHeartbeat_CountsASkippedPhone(t *testing.T) {
+	w := relayWorld(t)
+	other := w.addPhone()
+	w.proc.cfg.HeldEpoch = func(id string) (uint32, bool, error) { return 1, id != other.ID().String(), nil }
+	res, err := w.proc.CopyHeartbeat(w.ctx, time.Now(), nil, nil)
+	if err != nil || res.Written != 1 || len(res.Failed) != 0 || !slices.Equal(res.Skipped, []string{other.ID().String()}) {
+		t.Fatalf("copy: %+v, %v, want one written and %s skipped", res, err, other.ID())
+	}
+}
+
+// only names the phones to copy to; one that is no longer linked is neither
+// written, skipped nor failed.
+func TestCopyHeartbeat_OnlyTheNamedPhones(t *testing.T) {
+	w := newWorld(t, transport.KindRelay)
+	other := w.addPhone()
+	log := &saveLog{Fake: w.fake, failZone: other.Zone()}
+	w.use(log)
+	res, err := w.proc.CopyHeartbeat(w.ctx, time.Now(), nil, []string{other.ID().String(), "unlinked"})
+	if !errors.Is(err, transport.ErrUnavailable) || res.Written != 0 || len(res.Skipped) != 0 ||
+		!slices.Equal(res.Failed, []string{other.ID().String()}) {
+		t.Fatalf("copy: %+v, %v, want only %s failed", res, err, other.ID())
+	}
+	if len(log.saves) != 1 || log.saves[0].Record.Zone() != other.Zone() {
+		t.Fatalf("%d saves, want one into the named phone's mailbox", len(log.saves))
+	}
+	log.failZone = ""
+	if res, err := w.proc.CopyHeartbeat(w.ctx, time.Now(), nil, []string{"unlinked"}); err != nil ||
+		res.Written != 0 || len(res.Skipped) != 0 || len(res.Failed) != 0 || len(log.saves) != 1 {
+		t.Fatalf("only an unlinked phone: %+v, %v, %d saves", res, err, len(log.saves))
+	}
 }

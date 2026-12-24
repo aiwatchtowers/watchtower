@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -666,4 +667,28 @@ func TestHubContractFixture_ActionControl(t *testing.T) {
 			require.JSONEq(t, string(c.Expect), string(out))
 		})
 	}
+}
+
+// The heartbeat copy's first_load (#3549) is the record the phone's decoder
+// reads: the fixture is shared with the Kit. Without a hint the stamp is what
+// an older hub sends.
+func TestFirstLoadStamp_MatchesTheSharedFixture(t *testing.T) {
+	want, err := os.ReadFile("../../../WatchtowerKit/Tests/Fixtures/link/first_load_stamp.json")
+	require.NoError(t, err)
+	stamp := wire.HeartbeatStamp{
+		UpdatedAt: wire.Time{Time: time.Unix(1_798_106_400, 0)},
+		FirstLoad: &wire.FirstLoad{
+			Link: "bGluay1ub25jZQ", Epoch: 3, Ready: true,
+			Kinds:   map[string]int{"inbox_card": 240, "workbench": 3},
+			Missing: []string{"calendar_event"},
+		},
+	}
+	got, err := wire.Marshal(stamp)
+	require.NoError(t, err)
+	require.JSONEq(t, string(want), string(got))
+
+	stamp.FirstLoad = nil
+	got, err = wire.Marshal(stamp)
+	require.NoError(t, err)
+	require.Equal(t, `{"updated_at":1798106400}`, string(got))
 }

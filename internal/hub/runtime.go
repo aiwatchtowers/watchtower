@@ -458,7 +458,10 @@ func newHubRuntime(ctx context.Context, s *supervisor, mode, name string) (*hubR
 	}
 	// The heartbeat's copy in each relay phone's mailbox (#2771).
 	copier := NewHeartbeatCopier(h.copyHeartbeat)
-	pc.OnSaved = onSavedWith(chatSaved, hb.(slices.HeartbeatStamper).Stamped, copier.Notify)
+	pc.OnSaved = onSavedWith(chatSaved, hb.(slices.HeartbeatStamper).Stamped, copier.Notify, copier.Refresh)
+	// The copy also carries the first-load hint (#3549): one more goes out when
+	// the hint moves.
+	pc.OnFirstLoad = copier.Refresh
 	pub = slices.NewPublisher(pc)
 	h.pub = pub
 	if h.sw != nil {
@@ -585,7 +588,7 @@ func hubKindOf(d *Desktop) string {
 func (h *hubRuntime) heartbeat(st *state.Store, name string) slices.HeartbeatFacts {
 	f := slices.HeartbeatFacts{
 		HubID: h.kr.HubIDText(), MacName: name, AppVersion: guide.Version, Flavor: wire.FlavorOf(BuildFlavor),
-		HubKind: hubKindOf(h.sup.o.Desktop), Clock: h.sup.o.Clock,
+		HubKind: hubKindOf(h.sup.o.Desktop), Clock: h.sup.o.Clock, FirstLoad: true,
 		LastPublishAt: func() (time.Time, bool) {
 			if h.pub == nil {
 				return time.Time{}, false
