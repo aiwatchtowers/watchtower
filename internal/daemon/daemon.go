@@ -1671,7 +1671,9 @@ func (d *Daemon) phaseChannelDigests(ctx context.Context) {
 	d.trackedPipelineRun("digests", func() pipelineRunStats {
 		n, usage, err := d.digestPipe.RunChannelDigestsOnly(ctx)
 		// Here and not in the pipeline: localonly builds on package digest.
-		localonly.NoteCall(ctx, d.db, d.logger.Printf, "digest.channel", err)
+		if d.db != nil {
+			localonly.NoteCall(ctx, d.db, d.logger.Printf, "digest.channel", err)
+		}
 		switch {
 		case err != nil:
 			d.logger.Printf("digest error: %v", err)

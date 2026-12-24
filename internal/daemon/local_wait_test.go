@@ -127,7 +127,7 @@ func TestBriefing_LocalWaitRecordsNoAttempt(t *testing.T) {
 			require.Equal(t, 1, gen.calls)
 			assert.Equal(t, tc.attempts, d.briefingAttempts)
 			assert.True(t, d.lastBriefing.IsZero())
-			assert.Equal(t, tc.err == errServerDown, localWaits(t, database, "briefing.daily"))
+			assert.Equal(t, errors.Is(tc.err, errServerDown), localWaits(t, database, "briefing.daily"))
 		})
 		t.Run("built-in/"+name, func(t *testing.T) {
 			f := newMBFixture(t, nil)
