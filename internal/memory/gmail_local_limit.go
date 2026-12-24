@@ -130,10 +130,11 @@ func sentMail(windows []runWindow, threads []gmailThread, idxs []int) []runWindo
 
 // countLocalMailFailure counts err as an attempt at the thread when it is a
 // failure of the local model, and reports whether it was the last one. The
-// thread's mail stays stored and searchable. A thread that is too long and was
-// not shortened to one message has not failed: it is on its way to the cloud.
-func (p *Pipeline) countLocalMailFailure(accountID int64, t gmailThread, err error) (skipped bool) {
-	if !localonly.IsItemError(err) || (tooLongForLocal(err) && len(t.messages) > 1) {
+// thread's mail stays stored and searchable. Nothing counts once mail may leave
+// this Mac: the cloud gets the thread in the next run. Nor has a thread failed
+// that is too long and was not shortened to one message.
+func (p *Pipeline) countLocalMailFailure(ctx context.Context, accountID int64, t gmailThread, err error) (skipped bool) {
+	if !localonly.IsItemError(err) || !p.mailStaysLocal(ctx) || (tooLongForLocal(err) && len(t.messages) > 1) {
 		return false
 	}
 	attempts, skipped, recordErr := p.db.RecordLocalFailure(prompts.MemoryExtractEmailEpisodes, localMailItem(accountID, t), time.Now())

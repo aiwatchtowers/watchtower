@@ -42,6 +42,29 @@ func TestMemory04_SwitchOffDuringALongThreadCutsNothing(t *testing.T) {
 	assert.Equal(t, r.ts["long"], r.watermark(1))
 }
 
+// The switch goes off during the third failed call: the thread is not passed
+// over, the cloud gets it.
+func TestMemory04_SwitchOffDuringTheThirdFailureSkipsNothing(t *testing.T) {
+	r := newMailLimitRig(t, "poison")
+	r.gen.bad["poison"] = badReply()
+	r.run()
+	r.run()
+	r.gen.on = func(int) error {
+		r.gen.cloud = true
+		return nil
+	}
+	r.run()
+	assert.Equal(t, []string{"failing 1:thr-poison@m-poison 2"}, r.rows())
+	assert.Zero(t, r.watermark(1))
+
+	delete(r.gen.bad, "poison")
+	r.gen.took()
+	r.run()
+	assert.Equal(t, []string{"poison"}, r.gen.took())
+	assert.Empty(t, r.rows())
+	assert.Equal(t, r.ts["poison"], r.watermark(1))
+}
+
 // switchRig is mail behind the real guard, with a local model that takes two
 // of the thread's four mails. The switch goes off right after the setting was
 // read offAfter times.

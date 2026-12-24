@@ -311,7 +311,7 @@ func (p *Pipeline) runGmailExtractAccount(ctx context.Context, runID int64, step
 			current = p.advanceGmailWatermark(accountID, windows, done, current)
 		case len(smaller) > 0:
 			status = "error" // its threads are still to come
-		case len(idxs) == 1 && p.countLocalMailFailure(accountID, threads[idxs[0]], werr):
+		case len(idxs) == 1 && p.countLocalMailFailure(ctx, accountID, threads[idxs[0]], werr):
 			status = "skipped"
 			done[idxs[0]] = true
 			current = p.advanceGmailWatermark(accountID, windows, done, current)
