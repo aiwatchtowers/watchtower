@@ -322,7 +322,7 @@ func TestCopyHeartbeat_HintCarriesEachPhonesLink(t *testing.T) {
 	w := newWorld(t, transport.KindRelay)
 	other := w.addPhone()
 	hint := &wire.FirstLoad{Link: "ignored", Epoch: 1, Kinds: map[string]int{"workbench": 3}, Missing: []string{"calendar_event"}}
-	res, err := w.proc.CopyHeartbeat(w.ctx, time.Unix(1_800_000_000, 0), hint, nil)
+	res, err := w.proc.CopyHeartbeat(w.ctx, time.Unix(1_800_000_000, 0), func() (*wire.FirstLoad, error) { return hint, nil }, nil)
 	if err != nil || res.Written != 2 || res.NoHint {
 		t.Fatalf("copy: %+v, %v", res, err)
 	}
@@ -378,5 +378,34 @@ func TestCopyHeartbeat_OnlyTheNamedPhones(t *testing.T) {
 	if res, err := w.proc.CopyHeartbeat(w.ctx, time.Now(), nil, []string{"unlinked"}); err != nil ||
 		res.Written != 0 || len(res.Skipped) != 0 || len(res.Failed) != 0 || len(log.saves) != 1 {
 		t.Fatalf("only an unlinked phone: %+v, %v, %d saves", res, err, len(log.saves))
+	}
+}
+
+// The hint is read once, for every phone, and not at all by a copy that does
+// nothing.
+func TestCopyHeartbeat_ReadsTheHintOnlyWhenItCopies(t *testing.T) {
+	relay := func(t *testing.T) *world { return newWorld(t, transport.KindRelay) }
+	for _, c := range []struct {
+		name  string
+		world func(t *testing.T) *world
+		reads int
+	}{
+		{"two phones", func(t *testing.T) *world { w := relay(t); w.addPhone(); return w }, 1},
+		{"paused", func(t *testing.T) *world { w := relay(t); w.proc.SetPaused(true); return w }, 0},
+		{"standby", func(t *testing.T) *world {
+			return switchedWorld(t, transport.KindRelay, transport.KindCloudKit, "")
+		}, 0},
+		{"cloudkit", func(t *testing.T) *world { return newWorld(t, transport.KindCloudKit) }, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w, reads := c.world(t), 0
+			_, err := w.proc.CopyHeartbeat(w.ctx, time.Now(), func() (*wire.FirstLoad, error) {
+				reads++
+				return nil, nil
+			}, nil)
+			if err != nil || reads != c.reads {
+				t.Fatalf("%d reads of the hint, %v; want %d", reads, err, c.reads)
+			}
+		})
 	}
 }

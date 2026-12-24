@@ -133,7 +133,8 @@ type hubRuntime struct {
 	// Written by the worker, read by the pair's relay-code fallback too.
 	relDown atomic.Bool
 	pub     *slices.Publisher
-	wiring  *wiring // nil without a database
+	copier  *HeartbeatCopier // set before the first hold or release (refreshCopy)
+	wiring  *wiring          // nil without a database
 	// chatPush sends the chat_answer pushes (chat_turn_watch.go); set once
 	// the wiring is built, read by the chat runner's OnTurnEnd.
 	chatPush atomic.Pointer[chatPushWatch]
@@ -458,6 +459,7 @@ func newHubRuntime(ctx context.Context, s *supervisor, mode, name string) (*hubR
 	}
 	// The heartbeat's copy in each relay phone's mailbox (#2771).
 	copier := NewHeartbeatCopier(h.copyHeartbeat)
+	h.copier = copier
 	pc.OnSaved = onSavedWith(chatSaved, hb.(slices.HeartbeatStamper).Stamped, copier.Notify, copier.Refresh)
 	// The copy also carries the first-load hint (#3549): one more goes out when
 	// the hint moves.

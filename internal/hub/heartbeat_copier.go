@@ -2,7 +2,6 @@ package hub
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -34,7 +33,9 @@ var heartbeatCopyRetries = []time.Duration{5 * time.Second, 30 * time.Second, 2 
 // without its hint is tried again for every phone. A new notify or refresh
 // wins over a waiting retry: it copies to every phone at once and starts the
 // schedule again. Failures are logged once per streak. Nothing is kept across
-// a restart: a new copier copies at its first notify.
+// a restart: a new copier copies at its first notify. A copy that meets a held
+// processor writes nothing and says so to no one; whoever releases the
+// processor calls Refresh.
 type HeartbeatCopier struct {
 	copy  func(ctx context.Context, at time.Time, only []string) (actions.HeartbeatCopyResult, error)
 	ch    chan struct{}
@@ -199,9 +200,10 @@ func onSavedWith(chat func(slices.Kind, string, time.Time, bool), stamp func() t
 // to CloudKit stops (the switcher keeps the relay processor while relay is
 // configured).
 //
-// The hint is read here, as the copy runs, never kept: nothing is said when a
-// rotation or a new link starts the fill again. An unreadable one sends the
-// stamp alone and is returned as an error, so the copier tries again.
+// The hint is read as the copy runs, never kept: nothing is said when a
+// rotation or a new link starts the fill again. FirstLoad runs under the
+// processor's pass lock: it takes the publisher's field lock, the switcher's
+// and the store, and none of their holders waits for a pass.
 func (h *hubRuntime) copyHeartbeat(ctx context.Context, at time.Time, only []string) (actions.HeartbeatCopyResult, error) {
 	if !h.onRelay() {
 		return actions.HeartbeatCopyResult{}, nil
@@ -210,13 +212,23 @@ func (h *hubRuntime) copyHeartbeat(ctx context.Context, at time.Time, only []str
 	if p == nil {
 		return actions.HeartbeatCopyResult{}, nil
 	}
-	fill, hintErr := h.pub.FirstLoad()
-	if hintErr != nil {
-		res, err := p.CopyHeartbeat(ctx, at, nil, only)
-		res.NoHint = true
-		return res, errors.Join(fmt.Errorf("hub: reading the first load: %w", hintErr), err)
+	return p.CopyHeartbeat(ctx, at, func() (*wire.FirstLoad, error) {
+		fill, err := h.pub.FirstLoad()
+		if err != nil {
+			return nil, fmt.Errorf("hub: reading the first load: %w", err)
+		}
+		return firstLoadHint(fill), nil
+	}, only)
+}
+
+// refreshCopy asks for a heartbeat copy after the processor was released: one
+// that ran meanwhile wrote nothing, and no restamp may come for long. A hub
+// that is still held otherwise copies nothing now and asks again at that
+// release. It never blocks.
+func (h *hubRuntime) refreshCopy() {
+	if h.copier != nil {
+		h.copier.Refresh()
 	}
-	return p.CopyHeartbeat(ctx, at, firstLoadHint(fill), only)
 }
 
 // firstLoadHint is fill as the phone reads it; each mailbox adds its own link.

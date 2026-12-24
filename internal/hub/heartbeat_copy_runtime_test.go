@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/hubtest"
 	"watchtower/internal/hub/identity"
 	"watchtower/internal/hub/secure"
@@ -34,6 +36,13 @@ const copyWait = time.Minute
 // stamp and record seq (ok false when there is none).
 func heartbeatCopy(t *testing.T, fake *memfake.Fake, ph *hubtest.Phone) (at time.Time, seq uint64, ok bool) {
 	t.Helper()
+	hb, seq, ok := copiedStamp(t, fake, ph)
+	return hb.UpdatedAt.Time, seq, ok
+}
+
+// copiedStamp is heartbeatCopy with the whole payload.
+func copiedStamp(t *testing.T, fake *memfake.Fake, ph *hubtest.Phone) (hb wire.HeartbeatStamp, seq uint64, ok bool) {
+	t.Helper()
 	b, err := fake.Changes(context.Background(), ph.Zone(), 0)
 	if err != nil {
 		t.Fatal(err)
@@ -43,13 +52,12 @@ func heartbeatCopy(t *testing.T, fake *memfake.Fake, ph *hubtest.Phone) (at time
 		if err != nil || f.Kind != "heartbeat" {
 			continue
 		}
-		var hb wire.HeartbeatStamp
 		if err := json.Unmarshal(f.Payload, &hb); err != nil {
 			t.Fatal(err)
 		}
-		return hb.UpdatedAt.Time, rec.RecordSeq, true
+		return hb, rec.RecordSeq, true
 	}
-	return time.Time{}, 0, false
+	return wire.HeartbeatStamp{}, 0, false
 }
 
 // waitCopy waits (on the bubble's clock, at most copyWait) for a heartbeat
@@ -534,4 +542,202 @@ func TestRuntime_CopyWithAnUnreadableHintSendsTheStamp(t *testing.T) {
 	if got, _, ok := heartbeatCopy(t, w.tr, ph); !ok || !got.Equal(at) {
 		t.Fatalf("the phone's copy: %v (found: %v), want %v", got, ok, at)
 	}
+}
+
+// A rotation and a new link that land once the copy has begun: the hint of the
+// zone as it was must not tell the new phone that its zone is full.
+func TestRuntime_CopyReadsTheHintAfterThePhones(t *testing.T) {
+	w := newRotWorld(t)
+	w.link(false)
+	w.cycle()
+	tr := &hookedRelay{Fake: w.tr}
+	h := &hubRuntime{st: w.st, kr: w.kr, tr: w.tr, pub: w.pub, proc: w.processorOn(tr, nil)}
+	fill, err := w.pub.FirstLoad()
+	if err != nil || !fill.Ready {
+		t.Fatalf("the zone is not full: %+v, %v", fill, err)
+	}
+	var late *hubtest.Phone
+	tr.onKind = func() { // the copy's transport check, before it lists the phones
+		if err := w.kr.Rotate(identity.ReasonManual); err != nil {
+			t.Error(err)
+		}
+		late = w.link(false)
+	}
+	if res, err := h.copyHeartbeat(context.Background(), time.Unix(1_800_000_000, 0), nil); err != nil || res.Written == 0 || late == nil {
+		t.Fatalf("copy: %+v, %v (linked: %v)", res, err, late != nil)
+	}
+	hb, _, ok := copiedStamp(t, w.tr, late)
+	if !ok || hb.FirstLoad == nil || hb.FirstLoad.Ready || hb.FirstLoad.Epoch != fill.Epoch+1 {
+		t.Fatalf("the new phone's hint %+v (copied: %v), want ready false in epoch %d", hb.FirstLoad, ok, fill.Epoch+1)
+	}
+}
+
+// processorOn is newProcessor's on tr, with held as its Config.HeldEpoch.
+func (w *rotWorld) processorOn(tr transport.Transport, held func(string) (uint32, bool, error)) *actions.Processor {
+	h := &hubRuntime{st: w.st, kr: w.kr}
+	return actions.NewProcessor(actions.Config{
+		Store: w.st, Transport: tr, Sealer: secure.NewSealer(w.kr), Opener: secure.NewOpener(w.kr, w.kr),
+		Keys: w.kr, Dispatcher: w.disp, HubRelayID: rotHubRelay, Clock: w.clock, EpochFor: h.phoneEpoch, HeldEpoch: held,
+	})
+}
+
+// hookedRelay is the memfake with a hook run once, inside the next Kind or
+// before the next Save, and a zone whose saves fail.
+type hookedRelay struct {
+	*memfake.Fake
+	onKind, onSave func()
+	failZone       string
+	saves          int
+}
+
+func (r *hookedRelay) Kind() transport.Kind {
+	if f := r.onKind; f != nil {
+		r.onKind = nil
+		f()
+	}
+	return r.Fake.Kind()
+}
+
+func (r *hookedRelay) Save(ctx context.Context, items []transport.SaveItem) ([]transport.Outcome, error) {
+	r.saves++
+	if f := r.onSave; f != nil {
+		r.onSave = nil
+		f()
+	}
+	if items[0].Record.Zone() == r.failZone {
+		return nil, transport.ErrUnavailable
+	}
+	return r.Fake.Save(ctx, items)
+}
+
+// gateRig is a relay hub with two phones, its copier running on the test's
+// retry timer, and the admission gate the test holds and releases.
+type gateRig struct {
+	*rotWorld
+	h     *hubRuntime
+	tr    *hookedRelay
+	a, b  *hubtest.Phone
+	unack atomic.Bool // b's epoch is not confirmed
+	timer *copyRig
+}
+
+func newGateRig(t *testing.T) *gateRig {
+	g := &gateRig{rotWorld: newRotWorld(t), timer: newCopyRig()}
+	g.tr = &hookedRelay{Fake: g.rotWorld.tr}
+	g.a, g.b = g.link(false), g.link(false)
+	g.h = &hubRuntime{sup: &supervisor{}, st: g.st, kr: g.kr, tr: g.tr, pub: g.pub}
+	g.h.proc = g.processorOn(g.tr, func(id string) (uint32, bool, error) {
+		return g.epoch(), !g.unack.Load() || !strings.EqualFold(id, g.b.ID().String()), nil
+	})
+	g.h.copier = NewHeartbeatCopier(g.h.copyHeartbeat)
+	g.h.copier.after = g.timer.after
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		g.h.copier.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	return g
+}
+
+// wantCopies checks that both phones hold a copy with stamp at and the hint
+// as it is now.
+func (g *gateRig) wantCopies(t *testing.T, at time.Time) {
+	t.Helper()
+	fill, err := g.pub.FirstLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ph := range []*hubtest.Phone{g.a, g.b} {
+		hb, _, ok := copiedStamp(t, g.rotWorld.tr, ph)
+		if !ok || !hb.UpdatedAt.Equal(at) || hb.FirstLoad == nil || hb.FirstLoad.Ready != fill.Ready ||
+			!maps.Equal(hb.FirstLoad.Kinds, firstLoadHint(fill).Kinds) {
+			t.Fatalf("phone %s: copy %+v (found: %v, hint %+v), want stamp %v and the hint %+v", ph.ID(), hb, ok, hb.FirstLoad, at, fill)
+		}
+	}
+}
+
+// A phone's retry falls into a hold of the gate and writes nothing; the
+// release asks for one copy to every phone.
+func TestRuntime_GateReleaseCopiesWhatTheHoldSwallowed(t *testing.T) {
+	for _, missed := range []string{"skipped", "failed"} {
+		t.Run(missed, func(t *testing.T) {
+			bubble(t, func(t *testing.T) {
+				g := newGateRig(t)
+				if missed == "skipped" {
+					g.unack.Store(true)
+				} else {
+					g.tr.failZone = g.b.Zone()
+				}
+				at := time.Unix(1_800_000_000, 0)
+				g.h.copier.Notify(at)
+				synctest.Wait()
+				if !g.timer.waiting() {
+					t.Fatal("no retry is waiting for the phone that missed its copy")
+				}
+				g.cycle() // the zone is full now: the hint moved
+				g.h.setPaying(false)
+				g.unack.Store(false)
+				g.tr.failZone = ""
+				before := g.tr.saves
+				g.timer.fire(t)
+				if g.tr.saves != before {
+					t.Fatal("a copy was written while the gate held")
+				}
+				g.h.setPaying(true)
+				synctest.Wait()
+				if n := g.tr.saves - before; n != 2 {
+					t.Fatalf("%d copies after the release, want one to each phone", n)
+				}
+				g.wantCopies(t, at)
+			})
+		})
+	}
+}
+
+// The gate holds while a copy to two phones is at the first: the second gets
+// its copy after the release.
+func TestRuntime_GateHeldMidCopyThenReleased(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		g := newGateRig(t)
+		held := make(chan struct{})
+		g.tr.onSave = func() {
+			go func() {
+				defer close(held)
+				g.h.setPaying(false)
+			}()
+			// The hold is asked for and waits for this copy (a mutex wait, which
+			// synctest.Wait does not see).
+			for buf := make([]byte, 1<<20); !strings.Contains(string(buf[:runtime.Stack(buf, true)]), "(*Processor).PauseFor("); {
+				runtime.Gosched()
+			}
+		}
+		at := time.Unix(1_800_000_000, 0)
+		g.h.copier.Notify(at)
+		<-held
+		synctest.Wait()
+		if g.tr.saves != 1 {
+			t.Fatalf("%d copies before the hold, want 1: the test proves nothing", g.tr.saves)
+		}
+		g.h.setPaying(true)
+		synctest.Wait()
+		g.wantCopies(t, at)
+	})
+}
+
+// A release with no heartbeat saved yet has nothing to copy.
+func TestRuntime_GateReleaseWithNothingSavedCopiesNothing(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		g := newGateRig(t)
+		g.h.setPaying(false)
+		g.h.setPaying(true)
+		synctest.Wait()
+		if g.tr.saves != 0 {
+			t.Fatalf("%d copies with no heartbeat saved", g.tr.saves)
+		}
+	})
 }
