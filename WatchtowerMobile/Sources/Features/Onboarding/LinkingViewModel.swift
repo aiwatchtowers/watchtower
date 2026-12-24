@@ -1639,21 +1639,6 @@ struct RelayCode {
     let hubKeys: ScannedHubKeys
 }
 
-/// The slots screen's state (`LinkingViewModel.relaySlots`): the Macs in slots, which one is being removed, and
-/// which removal failed. `finishing` names the confirmed link the screen was opened for from Settings → Macs
-/// (Manage Macs); nil while it shows on the link screen, before the owner confirmed.
-struct RelaySlotsState: Equatable {
-    var macs: [String] = []
-    var removing: String?
-    var failed: String?
-    /// The removed Mac's row as it read when Remove was pressed: an unlink ends its registry row before
-    /// `remove_slot` answers, and the row keeps its name and kind while removing and after a failure.
-    var pinned: [String: RelaySlotsModel.Pinned] = [:]
-    var finishing: String?
-    /// The account state is being read (Manage Macs).
-    var loading = false
-}
-
 extension LinkingViewModel {
     /// A code clearly past its expiry on this clock.
     private func isExpired(_ payload: LinkPayload) -> Bool {
@@ -2004,6 +1989,8 @@ extension LinkingViewModel {
         } else {
             freed = await removeRelaySlot(mac, keepOnFailure: false)
         }
+        // The screen went meanwhile (its host view left with the last Mac): no screen takes this answer.
+        guard relaySlots.removing == mac else { return }
         relaySlots.removing = nil
         guard freed else {
             relaySlots.failed = mac
@@ -2029,12 +2016,31 @@ extension LinkingViewModel {
 
     /// Settings → Macs → Manage Macs on a `.slotsFull` link: the slots screen with the account's Macs.
     func manageSlots(for hubID: String) async {
-        relaySlots = RelaySlotsState(finishing: hubID, loading: true)
-        do {
-            relaySlots.macs = try await relay.accountState().macs
-        } catch {
-            Self.logger.notice("relay account state unread for the slots screen")
-        }
+        await readSlots(into: RelaySlotsState(finishing: hubID))
+    }
+
+    /// The Relay card's towers row (#3548): the slots screen at any count. A removal still running keeps its screen.
+    func manageAccountSlots() async {
+        guard relaySlots.removing == nil else { return }
+        await readSlots(into: RelaySlotsState(managing: true))
+    }
+
+    /// Try Again after the slots could not be read.
+    func reloadSlots() async {
+        guard relaySlots.unread else { return }
+        await readSlots(into: RelaySlotsState(finishing: relaySlots.finishing, managing: relaySlots.managing))
+    }
+
+    private func readSlots(into opened: RelaySlotsState) async {
+        let read = UUID()
+        relaySlots = opened
+        relaySlots.loading = true
+        relaySlots.read = read
+        let macs = try? await relay.accountState().macs
+        if macs == nil { Self.logger.notice("relay account state unread for the slots screen") }
+        guard relaySlots.read == read else { return }
+        relaySlots.macs = macs ?? []
+        relaySlots.unread = macs == nil
         relaySlots.loading = false
     }
 
