@@ -19,7 +19,7 @@ import (
 // the agent-run commands: local_only_guard.go.
 
 // currentLocalOnly is the setting as the file has it now, for processes that
-// outlive a change of it. Where the file does not say (readLocalOnly's rule),
+// outlive a change of it. Where the file does not say (config.ReadLocalOnly's rule),
 // every source is kept on this Mac.
 func currentLocalOnly() config.LocalOnlyConfig {
 	ai, err := localOnlySettings()
