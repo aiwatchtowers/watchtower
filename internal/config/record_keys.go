@@ -44,7 +44,8 @@ func ReadKeys(configPath string, paths []string) (map[string]string, error) {
 // file is rewritten, under the write lock and atomically, only when a value
 // differs; changed says whether it was. A missing file is created (0600).
 // A key in keys that is not one of paths is refused, so a record can never
-// set a key its reader does not publish.
+// set a key its reader does not publish. The On This Mac Only marker follows
+// what the written file says (withLocalOnlyMarker).
 func WriteKeys(configPath string, paths []string, keys map[string]string) (changed bool, err error) {
 	allowed := make(map[string]bool, len(paths))
 	for _, p := range paths {
@@ -113,7 +114,8 @@ func WriteKeys(configPath string, paths []string, keys map[string]string) (chang
 		if err := enc.Close(); err != nil {
 			return fmt.Errorf("encoding config: %w", err)
 		}
-		return writeFeatureMigrationConfigBytes(lk, []byte(buf.String()), configPath)
+		next := []byte(buf.String())
+		return withLocalOnlyMarker(configPath, next, func() error { return writeFeatureMigrationConfigBytes(lk, next, configPath) })
 	})
 	if err != nil {
 		return false, err
