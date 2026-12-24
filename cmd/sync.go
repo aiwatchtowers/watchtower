@@ -1479,7 +1479,7 @@ func startChatEngine(ctx context.Context, cfg *config.Config, writer func() bool
 	// Sessions run detached on their sockets (Workspace): a restart leaves
 	// the turns running and the next engine reattaches (D23).
 	eng := chatengine.New(chatengine.Config{Exe: exe, DBPath: dbPath, Dir: filepath.Join(ws, "chatengine"),
-		Workspace: ws, TempDir: tmp,
+		Workspace: ws, TempDir: tmp, Flags: configScopeArgs(),
 		DB: write, Read: read, FilesDir: filepath.Join(ws, chatstore.FilesDirName), SkillsDir: skills.Dir(ws),
 		// The AI title after a chat's first complete answer, `watchtower chat
 		// title`'s code; the automatic routing's preferred provider is the

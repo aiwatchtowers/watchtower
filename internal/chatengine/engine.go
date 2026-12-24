@@ -58,6 +58,9 @@ type Config struct {
 	// open (--db-path); Dir the engine's folder (<workspace>/chatengine): the
 	// sessions' process-group files live in <Dir>/sessions ("" = none).
 	Exe, DBPath, Dir string
+	// Flags go to every session besides its own: the config file and the
+	// workspace of the process the engine runs in, when not the default ones.
+	Flags []string
 	// DB is the database the engine writes; Read the one it reads feeds,
 	// lists and searches from (nil = DB).
 	DB, Read *db.DB

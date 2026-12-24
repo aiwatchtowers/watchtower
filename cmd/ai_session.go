@@ -186,7 +186,8 @@ func loadSessionProject(database *db.DB, projectID int64) (*db.ChatProjectContex
 // sessionMCPArgs are the chat-mode MCP server's arguments: the running turn
 // is read from turnFile at propose time (spec §1.2); a project chat passes
 // its chat project on so search_knowledge prefers the pinned sources, and
-// --chat-workbench its workbench hint.
+// --chat-workbench its workbench hint. The server reads this process's config
+// file (configScopeArgs).
 func sessionMCPArgs(surface string, conv *db.ChatConversation, turnFile string, chatProjectID int64) []string {
 	args := []string{"--chat", "--surface", surface,
 		"--conversation", strconv.FormatInt(conv.ID, 10), "--turn-file", turnFile}
@@ -199,7 +200,7 @@ func sessionMCPArgs(surface string, conv *db.ChatConversation, turnFile string, 
 	if aiSessionFlagChatWorkbench > 0 {
 		args = append(args, "--"+chatWorkbenchFlag, strconv.FormatInt(aiSessionFlagChatWorkbench, 10))
 	}
-	return args
+	return append(args, configScopeArgs()...)
 }
 
 // sessionPromptOptions selects the session's system-prompt blocks. The memory

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -164,6 +165,62 @@ func TestLocalReplySchemas_RealServer(t *testing.T) {
 			if err != nil {
 				t.Errorf("%v\nserver: %s\nreply: %s", err, refusal(), reply)
 			}
+		})
+	}
+}
+
+// bytesPerTokenSamples are about 6 KB each of the text a prompt is made of.
+func bytesPerTokenSamples() map[string]string {
+	lines := func(line func(i int) string) string {
+		var b strings.Builder
+		for i := 0; b.Len() < 6000; i++ {
+			b.WriteString(line(i))
+		}
+		return b.String()
+	}
+	english := []string{"We moved the queue to the new cluster", "Please review the plan before the call",
+		"The release waits for one more test", "Nobody has answered the customer yet"}
+	russian := []string{"Мы перенесли очередь на новый кластер", "Посмотрите план до созвона, пожалуйста",
+		"Релиз ждёт ещё одного теста", "Клиенту пока никто не ответил"}
+	return map[string]string{
+		"english": lines(func(i int) string { return fmt.Sprintf("%s, part %d.\n", english[i%len(english)], i) }),
+		"russian": lines(func(i int) string { return fmt.Sprintf("%s, часть %d.\n", russian[i%len(russian)], i) }),
+		"ids": lines(func(i int) string {
+			return fmt.Sprintf("[ts=17%08d.%06d] C%09d U%09d ENG-%d https://example.com/archives/p%016d\n",
+				i*7919, i*104729%1000000, i*15485863%1000000000, i*32452843%1000000000, i*37, i*49979687)
+		}),
+	}
+}
+
+// TestLocalBytesPerToken_RealServer measures what the prompt limit assumes
+// (promptTokens in internal/localonly counts three bytes per token): a server
+// may cut a prompt with fewer bytes per token without a word. Opt-in, as
+// TestLocalReplySchemas_RealServer.
+func TestLocalBytesPerToken_RealServer(t *testing.T) {
+	base, model := os.Getenv("WATCHTOWER_TEST_OLLAMA_URL"), os.Getenv("WATCHTOWER_TEST_OLLAMA_MODEL")
+	if base == "" || model == "" {
+		t.Skip("set WATCHTOWER_TEST_OLLAMA_URL and WATCHTOWER_TEST_OLLAMA_MODEL to run")
+	}
+	gen := ollama.NewGenerator(model, model, base)
+	tokens := func(t *testing.T, text string) int64 {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+		defer cancel()
+		ctx = ollama.WithCallOptions(ctx, ollama.CallOptions{Reasoning: "none"})
+		_, usage, _, err := gen.Generate(ctx, "Answer with the word ok.", text, "")
+		require.NoError(t, err)
+		require.NotNil(t, usage, "the server reports no usage")
+		return usage.AllInput()
+	}
+	// The system prompt and the chat template, left out of the measurement.
+	frame := tokens(t, ".")
+	for name, text := range bytesPerTokenSamples() {
+		t.Run(name, func(t *testing.T) {
+			n := tokens(t, text) - frame
+			require.Positive(t, n)
+			ratio := float64(len(text)) / float64(n)
+			t.Logf("%s: %d bytes, %d tokens, %.2f bytes per token", name, len(text), n, ratio)
+			assert.GreaterOrEqual(t, ratio, 3.0, "the prompt limit counts fewer tokens than the model reads")
 		})
 	}
 }

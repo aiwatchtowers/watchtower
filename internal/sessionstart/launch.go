@@ -10,6 +10,7 @@ package sessionstart
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -30,6 +31,9 @@ const (
 	FirstPromptEnv = sessionagent.FirstPromptEnv
 	// SetupCommandEnv carries the owner's worktree setup command verbatim.
 	SetupCommandEnv = "WATCHTOWER_WORKTREE_SETUP"
+	// ConfigFileEnv carries the starter's config file past the profile; the
+	// command moves it into WATCHTOWER_CONFIG_PATH (configFilePrefix).
+	ConfigFileEnv = "WATCHTOWER_SESSION_CONFIG_PATH"
 )
 
 // FallbackShell is the login shell when none (or a relative one) is given.
@@ -47,6 +51,15 @@ const SetupPrefix = "/bin/sh -c '" +
 	`( eval "$` + SetupCommandEnv + `" ); s=$?; ` +
 	`[ "$s" -eq 0 ] || echo "watchtower: the worktree setup command failed (exit $s); starting the agent anyway."` +
 	"'; "
+
+// configFilePrefix takes the place of the leading `exec ` of an agent's
+// command. Like SetupPrefix it is a fixed literal every login shell hands to
+// /bin/sh as is, so no shell ever parses the path; the agent's own words
+// follow as arguments ("sh" is $0).
+const configFilePrefix = "exec /bin/sh -c '" +
+	`WATCHTOWER_CONFIG_PATH="$` + ConfigFileEnv + `"; export WATCHTOWER_CONFIG_PATH; ` +
+	`unset ` + ConfigFileEnv + `; exec "$@"` +
+	"' sh "
 
 // Mode is how a session starts: a new agent (Resume false), a resumed agent
 // (Resume true), or the owner's plain login shell (Agent "").
@@ -127,6 +140,29 @@ func Launch(m Mode, row int64, dir, shell string, codex *devpack.LaunchArgs, set
 	}
 	spec.Env = append(spec.Env, m.OriginEnv...)
 	return spec, nil
+}
+
+// WithConfigFile is the launch with its agent, and all the agent starts,
+// reading the config file at path (TerminalLaunch.withConfigFile's twin). It
+// is set in the command, after the owner's profile has run: an `export` there
+// wins over the environment the launch starts with. A shell, an agent
+// with no binary and an empty path leave the launch as it is.
+func (s Spec) WithConfigFile(path string) Spec {
+	if path == "" || len(s.Args) == 0 {
+		return s
+	}
+	last := len(s.Args) - 1
+	setup, command := "", s.Args[last]
+	if rest, ok := strings.CutPrefix(command, SetupPrefix); ok {
+		setup, command = SetupPrefix, rest
+	}
+	agent, ok := strings.CutPrefix(command, "exec ")
+	if !ok {
+		return s
+	}
+	s.Args = append(slices.Clone(s.Args[:last]), setup+configFilePrefix+agent)
+	s.Env = append(slices.Clone(s.Env), ConfigFileEnv+"="+path)
+	return s
 }
 
 // validate checks m and returns its agent's adapter, nil for a shell.

@@ -17,6 +17,7 @@ import (
 	"watchtower/internal/inbox"
 	"watchtower/internal/logredact"
 	"watchtower/internal/prompts"
+	"watchtower/internal/tools"
 
 	"github.com/spf13/cobra"
 )
@@ -537,8 +538,14 @@ func runInboxTask(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("inbox item #%d not found: %w", id, err)
 	}
 
+	// A task goes to its chat and an agent's brief, so a message kept on this
+	// Mac is named, not quoted (Desktop: TargetPrefillBuilder.fromInbox).
+	text := item.Snippet
+	if tools.InboxSnippetKept(item.TriggerType, keptRawSources()) {
+		text = fmt.Sprintf("Inbox message #%d", item.ID)
+	}
 	target := db.Target{
-		Text:       item.Snippet,
+		Text:       text,
 		Status:     "todo",
 		Priority:   item.Priority,
 		Ownership:  "mine",

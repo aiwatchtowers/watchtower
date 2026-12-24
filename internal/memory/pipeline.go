@@ -804,9 +804,10 @@ func groupWindowsIntoBatches(windows []runWindow, maxChannels, maxMessages int) 
 	return batches
 }
 
-// batchChannelNames renders a batch's channel names for logging and the
+// batchChannelNames renders the channel names of a batch for logging and the
 // pipeline_steps channel_name column, capped so a large batch cannot blow up
-// a log line or DB column.
+// a log line or DB column. A window of mail is named by its subject, which
+// belongs in the column only: never log the names of a mail batch.
 func batchChannelNames(windows []runWindow, idxs []int) string {
 	names := make([]string, len(idxs))
 	for i, idx := range idxs {
@@ -1087,16 +1088,18 @@ func (p *Pipeline) buildEpisodeNodes(label string, kept []extractedEpisode) (nod
 			if link(hint, linkLine) {
 				continue
 			}
-			// Unresolved hint: no entity page matches it yet. Log as before
-			// and persist it for concept-entity promotion once it recurs
+			// Unresolved hint: no entity page matches it yet. Persist
+			// it for concept-entity promotion once it recurs
 			// across enough distinct episodes (spec goal 6). Keyed on the
 			// episode id, so re-extracting the same episode never
 			// double-counts. Normalized the same way conceptAlias expects.
-			p.logf("memory: extract [%s]: entity hint %q unresolved", label, hint)
 			if norm := strings.ToLower(strings.TrimSpace(hint)); norm != "" {
 				unresolved = append(unresolved, db.EntityHint{Hint: norm, EpisodeID: n.ID})
 			}
 		}
+	}
+	if n := len(unresolved); n > 0 {
+		p.logf("memory: extract [%s]: %d entity hint(s) unresolved", label, n)
 	}
 	// Accumulation runs whenever memory is enabled (harmless when the semantic
 	// tier is off): promotion reads it later, gated separately. A record

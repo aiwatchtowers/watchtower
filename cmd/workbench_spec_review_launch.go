@@ -46,7 +46,7 @@ func processOriginEnv() []string { return aiconsent.ChildEnv(context.Background(
 // LaunchSpecReview starts `workbench spec-review run --ask N` detached in its
 // own session, its output appended to <logDir>/spec-review.log. It does not
 // wait for the reviewer, which outlives the call that started it. The child
-// gets this process's environment less the agent markers and any inherited
+// gets this process's config file (configScopeArgs) and its environment less the agent markers and any inherited
 // AI origin, plus originEnv: aiconsent.ChildEnv of a background launch (the
 // daemon sweep's relaunch), nil for the owner's.
 func LaunchSpecReview(exe string, askID int64, logDir string, originEnv []string) error {
@@ -58,7 +58,8 @@ func LaunchSpecReview(exe string, askID int64, logDir string, originEnv []string
 		return fmt.Errorf("opening spec-review log: %w", err)
 	}
 	defer logFile.Close()
-	c := exec.Command(exe, "workbench", "spec-review", "run", "--ask", strconv.FormatInt(askID, 10))
+	args := append([]string{"workbench", "spec-review", "run", "--ask", strconv.FormatInt(askID, 10)}, configScopeArgs()...)
+	c := exec.Command(exe, args...)
 	c.Stdout, c.Stderr = logFile, logFile
 	c.Env = append(envWithoutAgentMarkers(aiconsent.OwnerEnv(os.Environ())), originEnv...)
 	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

@@ -826,5 +826,186 @@
       "executable" : "/bin/zsh",
       "row" : 7
     }
+  },
+  {
+    "automation_run_id" : 0,
+    "config_file" : "/data/it's my \"own\"/config.yaml",
+    "folder" : "/work/acme",
+    "mode" : {
+      "agent" : "claude",
+      "resume" : false,
+      "session_id" : "0e5c5d2a-1b3c-4d5e-8f90-a1b2c3d4e5f6"
+    },
+    "name" : "config file on a new claude",
+    "row" : 7,
+    "setup" : "",
+    "shell" : "/bin/zsh",
+    "want" : {
+      "args" : [
+        "-l",
+        "-c",
+        "exec /bin/sh -c 'WATCHTOWER_CONFIG_PATH=\"$WATCHTOWER_SESSION_CONFIG_PATH\"; export WATCHTOWER_CONFIG_PATH; unset WATCHTOWER_SESSION_CONFIG_PATH; exec \"$@\"' sh claude --session-id 0e5c5d2a-1b3c-4d5e-8f90-a1b2c3d4e5f6"
+      ],
+      "dir" : "/work/acme",
+      "env" : [
+        "WATCHTOWER_TERMINAL_SESSION_ID=7",
+        "WATCHTOWER_SESSION_CONFIG_PATH=/data/it's my \"own\"/config.yaml"
+      ],
+      "executable" : "/bin/zsh",
+      "row" : 7
+    }
+  },
+  {
+    "automation_run_id" : 0,
+    "config_file" : "/data/it's my \"own\"/config.yaml",
+    "folder" : "/work/acme",
+    "mode" : {
+      "agent" : "claude",
+      "prompt" : "hello",
+      "resume" : false,
+      "session_id" : "0e5c5d2a-1b3c-4d5e-8f90-a1b2c3d4e5f6"
+    },
+    "name" : "config file on a new claude with a prompt and setup",
+    "row" : 7,
+    "setup" : "npm ci && echo 'ready'",
+    "shell" : "/bin/zsh",
+    "want" : {
+      "args" : [
+        "-l",
+        "-c",
+        "/bin/sh -c 'echo \"watchtower: running the worktree setup command…\"; ( eval \"$WATCHTOWER_WORKTREE_SETUP\" ); s=$?; [ \"$s\" -eq 0 ] || echo \"watchtower: the worktree setup command failed (exit $s); starting the agent anyway.\"'; exec /bin/sh -c 'WATCHTOWER_CONFIG_PATH=\"$WATCHTOWER_SESSION_CONFIG_PATH\"; export WATCHTOWER_CONFIG_PATH; unset WATCHTOWER_SESSION_CONFIG_PATH; exec \"$@\"' sh /bin/sh -c 'exec env -u WATCHTOWER_FIRST_PROMPT claude --session-id 0e5c5d2a-1b3c-4d5e-8f90-a1b2c3d4e5f6 \"$WATCHTOWER_FIRST_PROMPT\"'"
+      ],
+      "dir" : "/work/acme",
+      "env" : [
+        "WATCHTOWER_TERMINAL_SESSION_ID=7",
+        "WATCHTOWER_FIRST_PROMPT=hello",
+        "WATCHTOWER_WORKTREE_SETUP=npm ci && echo 'ready'",
+        "WATCHTOWER_SESSION_CONFIG_PATH=/data/it's my \"own\"/config.yaml"
+      ],
+      "executable" : "/bin/zsh",
+      "row" : 7
+    }
+  },
+  {
+    "automation_run_id" : 0,
+    "config_file" : "/data/it's my \"own\"/config.yaml",
+    "folder" : "/work/acme",
+    "mode" : {
+      "agent" : "claude",
+      "resume" : true,
+      "session_id" : "0e5c5d2a-1b3c-4d5e-8f90-a1b2c3d4e5f6"
+    },
+    "name" : "config file on a resume",
+    "row" : 7,
+    "setup" : "",
+    "shell" : "/bin/zsh",
+    "want" : {
+      "args" : [
+        "-l",
+        "-c",
+        "exec /bin/sh -c 'WATCHTOWER_CONFIG_PATH=\"$WATCHTOWER_SESSION_CONFIG_PATH\"; export WATCHTOWER_CONFIG_PATH; unset WATCHTOWER_SESSION_CONFIG_PATH; exec \"$@\"' sh claude --resume 0e5c5d2a-1b3c-4d5e-8f90-a1b2c3d4e5f6"
+      ],
+      "dir" : "/work/acme",
+      "env" : [
+        "WATCHTOWER_TERMINAL_SESSION_ID=7",
+        "WATCHTOWER_SESSION_CONFIG_PATH=/data/it's my \"own\"/config.yaml"
+      ],
+      "executable" : "/bin/zsh",
+      "row" : 7
+    }
+  },
+  {
+    "automation_run_id" : 0,
+    "codex" : {
+      "args" : [
+        "-c",
+        "check_for_update_on_startup=false",
+        "-c",
+        "mcp_servers.w.args=['mcp']"
+      ],
+      "binary" : "/opt/co'dex/bin/codex",
+      "path_prepend" : "/opt/co'dex/bin"
+    },
+    "config_file" : "/data/it's my \"own\"/config.yaml",
+    "folder" : "/work/acme",
+    "mode" : {
+      "agent" : "codex",
+      "prompt" : "go",
+      "resume" : false,
+      "session_id" : ""
+    },
+    "name" : "config file on a codex start with setup",
+    "row" : 7,
+    "setup" : "npm ci && echo 'ready'",
+    "shell" : "/bin/zsh",
+    "want" : {
+      "args" : [
+        "-l",
+        "-c",
+        "/bin/sh -c 'echo \"watchtower: running the worktree setup command…\"; ( eval \"$WATCHTOWER_WORKTREE_SETUP\" ); s=$?; [ \"$s\" -eq 0 ] || echo \"watchtower: the worktree setup command failed (exit $s); starting the agent anyway.\"'; exec /bin/sh -c 'WATCHTOWER_CONFIG_PATH=\"$WATCHTOWER_SESSION_CONFIG_PATH\"; export WATCHTOWER_CONFIG_PATH; unset WATCHTOWER_SESSION_CONFIG_PATH; exec \"$@\"' sh /bin/sh -c 'eval \"$WATCHTOWER_CODEX_COMMAND\"'"
+      ],
+      "dir" : "/work/acme",
+      "env" : [
+        "WATCHTOWER_TERMINAL_SESSION_ID=7",
+        "WATCHTOWER_CODEX_COMMAND=PATH='/opt/co'\\''dex/bin':\"$PATH\" exec env -u WATCHTOWER_FIRST_PROMPT -u WATCHTOWER_CODEX_COMMAND '/opt/co'\\''dex/bin/codex' '-c' 'check_for_update_on_startup=false' '-c' 'mcp_servers.w.args=['\\''mcp'\\'']' -- \"$WATCHTOWER_FIRST_PROMPT\"",
+        "WATCHTOWER_FIRST_PROMPT=go",
+        "WATCHTOWER_WORKTREE_SETUP=npm ci && echo 'ready'",
+        "WATCHTOWER_SESSION_CONFIG_PATH=/data/it's my \"own\"/config.yaml"
+      ],
+      "executable" : "/bin/zsh",
+      "row" : 7
+    }
+  },
+  {
+    "automation_run_id" : 0,
+    "config_file" : "/data/it's my \"own\"/config.yaml",
+    "folder" : "/work/acme",
+    "mode" : {
+      "agent" : "",
+      "resume" : false,
+      "session_id" : ""
+    },
+    "name" : "config file never on a shell",
+    "row" : 7,
+    "setup" : "",
+    "shell" : "/bin/zsh",
+    "want" : {
+      "args" : [
+        "-l"
+      ],
+      "dir" : "/work/acme",
+      "env" : [
+
+      ],
+      "executable" : "/bin/zsh",
+      "row" : 7
+    }
+  },
+  {
+    "automation_run_id" : 0,
+    "config_file" : "/data/it's my \"own\"/config.yaml",
+    "folder" : "/work/acme",
+    "mode" : {
+      "agent" : "codex",
+      "resume" : false,
+      "session_id" : ""
+    },
+    "name" : "config file needs codex launch args",
+    "row" : 7,
+    "setup" : "",
+    "shell" : "/bin/zsh",
+    "want" : {
+      "args" : [
+        "-l",
+        "-c",
+        "exit 127"
+      ],
+      "dir" : "/work/acme",
+      "env" : [
+        "WATCHTOWER_TERMINAL_SESSION_ID=7"
+      ],
+      "executable" : "/bin/zsh",
+      "row" : 7
+    }
   }
 ]

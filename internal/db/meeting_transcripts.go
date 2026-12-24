@@ -71,7 +71,7 @@ func (db *DB) InsertMeetingTranscript(t MeetingTranscript) (int64, error) {
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, t.EventID, t.Title, t.AudioPath, t.DurationSec, t.LangStats, t.TranscriptText, t.SummaryJSON, t.SegmentsJSON, t.SpeakersJSON, t.Private)
 	if err != nil {
-		return 0, fmt.Errorf("inserting meeting transcript %q: %w", t.Title, err)
+		return 0, fmt.Errorf("inserting meeting transcript: %w", err)
 	}
 	id, err := res.LastInsertId()
 	if err != nil {

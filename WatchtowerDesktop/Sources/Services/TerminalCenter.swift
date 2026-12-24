@@ -1943,10 +1943,13 @@ extension TerminalLaunch {
     /// The environment the launch's process starts with in the session
     /// host: SwiftTerm's terminal basics (`TERM=xterm-256color`,
     /// the locale, the owner's `USER`/`HOME`), `SHELL`, then the launch's
-    /// own entries.
-    var processEnvironment: [String] {
+    /// own entries. A config file the app was pointed at goes along (Go:
+    /// `configScopeEnv`): the session's hooks and MCP server judge by it what
+    /// stays on this Mac.
+    func processEnvironment(app: [String: String] = Constants.appEnvironment()) -> [String] {
         var processEnvironment = Terminal.getEnvironmentVariables(termName: "xterm-256color")
         processEnvironment.append("SHELL=\(executable)")
+        if let path = app[Constants.configPathEnv] { processEnvironment.append("\(Constants.configPathEnv)=\(path)") }
         processEnvironment.append(contentsOf: environment)
         return processEnvironment
     }

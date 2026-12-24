@@ -73,7 +73,7 @@ package struct TerminalLaunch: Equatable, Sendable {
     package static let fallbackShell = "/bin/zsh"
 
     package let executable: String
-    package let args: [String]
+    package private(set) var args: [String]
     package let currentDirectory: String
     /// `NAME=value` entries added to the terminal's environment.
     package var environment: [String] = []
@@ -158,6 +158,36 @@ package struct TerminalLaunch: Equatable, Sendable {
         + "( eval \"$\(setupCommandEnv)\" ); s=$?; "
         + "[ \"$s\" -eq 0 ] || echo \"watchtower: the worktree setup command failed (exit $s); starting the agent anyway.\""
         + "'; "
+
+    /// Carries the app's config file past the owner's profile; the command
+    /// moves it into `WATCHTOWER_CONFIG_PATH` (Go `ConfigFileEnv`).
+    package static let configFileEnv = "WATCHTOWER_SESSION_CONFIG_PATH"
+
+    /// Takes the place of the leading `exec ` of an agent's command. Like
+    /// `setupPrefix` it is a fixed literal every login shell hands to
+    /// `/bin/sh` as is, so no shell ever parses the path; the agent's own
+    /// words follow as arguments ("sh" is `$0`).
+    private static let configFilePrefix = "exec /bin/sh -c '"
+        + "\(Constants.configPathEnv)=\"$\(configFileEnv)\"; export \(Constants.configPathEnv); "
+        + "unset \(configFileEnv); exec \"$@\""
+        + "' sh "
+
+    /// The launch with its agent, and all the agent starts, reading the
+    /// config file at `path` (Go `Spec.WithConfigFile`, a dual path). It is
+    /// set in the command, after the owner's profile has run: an `export`
+    /// there wins over the environment the launch starts with. A shell and
+    /// an agent with no binary are left as they are.
+    package func withConfigFile(_ path: String) -> Self {
+        guard !path.isEmpty, var command = args.last else { return self }
+        let setup = command.hasPrefix(Self.setupPrefix) ? Self.setupPrefix : ""
+        command.removeFirst(setup.count)
+        let exec = "exec "
+        guard command.hasPrefix(exec) else { return self }
+        var launch = self
+        launch.args[args.count - 1] = setup + Self.configFilePrefix + command.dropFirst(exec.count)
+        launch.environment.append("\(Self.configFileEnv)=\(path)")
+        return launch
+    }
 
     /// The `/bin/sh` script a Codex launch runs, carried in the environment.
     package static let codexCommandEnv = "WATCHTOWER_CODEX_COMMAND"
