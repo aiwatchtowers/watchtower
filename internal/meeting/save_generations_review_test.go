@@ -19,7 +19,6 @@ import (
 	"watchtower/internal/localonly"
 	"watchtower/internal/ollama"
 	"watchtower/internal/prompts"
-	"watchtower/internal/providers"
 )
 
 // The owner's edits of a recording, each done behind the generation's back.
@@ -233,21 +232,20 @@ func TestRetryWaiting_ALocalTimeoutIsNeverFinal(t *testing.T) {
 }
 
 func TestRetryWaiting_ATimeoutOfAClosedRecordingLeavesNoRow(t *testing.T) {
-	for name, tc := range map[string]struct {
-		local bool
-		err   error
-	}{
-		"local": {true, &localonly.ItemError{Kind: localonly.TimedOut, Sent: true}},
-		"cloud": {false, providers.WithFailure("", providers.Timeout, context.DeadlineExceeded)},
-	} {
-		t.Run(name, func(t *testing.T) {
+	for _, local := range []bool{true, false} {
+		t.Run(fmt.Sprintf("local=%v", local), func(t *testing.T) {
 			forBothTags(t, func(t *testing.T, r *savedRig, tag string) {
-				r.gen.local = tc.local
+				pipe := r.pipe
+				timeOut := func() error { return &localonly.ItemError{Kind: localonly.TimedOut, Sent: true} }
+				if !local {
+					pipe = r.slowCloud()
+					timeOut = r.gen.on
+				}
 				r.gen.on = func() error {
 					require.NoError(t, turnPrivate(r))
-					return tc.err
+					return timeOut()
 				}
-				require.Error(t, r.pipe.RetryWaiting(daemonCtx, tag, r.id))
+				require.Error(t, pipe.RetryWaiting(daemonCtx, tag, r.id))
 				var rows int
 				require.NoError(t, r.db.QueryRow(`SELECT COUNT(*) FROM ai_local_state`).Scan(&rows))
 				assert.Zero(t, rows)

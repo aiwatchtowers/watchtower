@@ -46,15 +46,10 @@ func (db *DB) LocalWaiting(tag string) ([]LocalStateRow, error) {
 		return nil, fmt.Errorf("listing work waiting for the local model: %w", err)
 	}
 	defer rows.Close()
-	return scanLocalWaiting(rows)
-}
-
-func scanLocalWaiting(rows *sql.Rows) ([]LocalStateRow, error) {
 	var out []LocalStateRow
 	for rows.Next() {
 		var r LocalStateRow
 		var at string
-		var err error
 		if err := rows.Scan(&r.Tag, &r.Item, &at); err != nil {
 			return nil, fmt.Errorf("scanning work waiting for the local model: %w", err)
 		}

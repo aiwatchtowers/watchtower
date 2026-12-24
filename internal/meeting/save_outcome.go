@@ -48,11 +48,12 @@ func (p *Pipeline) staysLocal(ctx context.Context, tag string) bool {
 // takes the row with it.
 func (p *Pipeline) KeepUntilDone(ctx context.Context, tag string, transcriptID int64) {
 	if p.staysLocal(ctx, tag) {
-		p.markWaiting(tag, transcriptID)
+		p.MarkWaiting(tag, transcriptID)
 	}
 }
 
-func (p *Pipeline) markWaiting(tag string, id int64) {
+// MarkWaiting writes the waiting row of tag for a result that was not tried.
+func (p *Pipeline) MarkWaiting(tag string, id int64) {
 	if _, err := p.db.MarkTranscriptWaiting(tag, id, time.Now()); err != nil {
 		p.warnf("%v", err)
 	}
@@ -66,7 +67,7 @@ func (p *Pipeline) KeepForLater(ctx context.Context, tag string, transcriptID in
 		return false
 	}
 	if localonly.AsWait(err) != nil || localTimedOut(err) {
-		p.markWaiting(tag, transcriptID)
+		p.MarkWaiting(tag, transcriptID)
 	}
 	if err := p.settle(ctx, tag, transcriptID, err); err != nil {
 		p.warnf("%v", err)
@@ -112,10 +113,13 @@ func (p *Pipeline) settle(ctx context.Context, tag string, id int64, err error) 
 	switch {
 	case ctx.Err() != nil:
 		return nil //nolint:nilerr // err is the outcome to record, and a call cut short is none
-	case cloudTimedOut(err):
+	case digest.HitCallCap(err):
 		return p.db.TranscriptTimedOut(tag, id, time.Now())
 	case localTimedOut(err):
 		return p.db.TranscriptTried(tag, id, time.Now())
+	case localBrokeOff(err):
+		// Behind the others, but as if rested already.
+		return p.db.TranscriptTried(tag, id, time.Now().Add(-localRest))
 	case !recordingFailed(err):
 		return nil // the row stays
 	case errors.As(err, &item) && item.Kind == localonly.TooLong:
@@ -126,24 +130,40 @@ func (p *Pipeline) settle(ctx context.Context, tag string, id int64, err error) 
 	return p.db.ClearLocalState(tag, strconv.FormatInt(id, 10))
 }
 
-// cloudTimedOut reports a cloud call that ran into the cap on daemon calls
-// (digest.WithCallTimeout, the only source of this category). A connection
-// that timed out is an outage and has another one.
-func cloudTimedOut(err error) bool {
-	var call callError
-	var failure *providers.Failure
-	return errors.As(err, &call) && errors.As(err, &failure) && failure.Category == providers.Timeout
+// localRest is how long the daemon leaves a recording alone that the local
+// model gave no answer for in time: each try keeps the model busy for as long
+// as a whole pass.
+const localRest = 24 * time.Hour
+
+// WaitingResults returns the waiting recaps and chapters the daemon can make
+// now, in the order to make them. One the local model timed out on rests for
+// localRest, only while its call would stay on this Mac.
+func (p *Pipeline) WaitingResults(ctx context.Context) ([]db.WaitingTranscript, error) {
+	rows, err := p.db.WaitingTranscripts()
+	if err != nil {
+		return nil, err
+	}
+	rested := time.Now().Add(-localRest)
+	return slices.DeleteFunc(rows, func(w db.WaitingTranscript) bool {
+		return w.LocalTry.After(rested) && p.staysLocal(ctx, w.Tag)
+	}), nil
 }
 
 // localTimedOut reports a prompt the local model was given and did not answer
-// in time, or, when the server did not answer the check after it, any wait
-// that came up once the prompt was sent: the recording may be the cause.
+// in time, also when the server did not answer the check after it either.
 func localTimedOut(err error) bool {
 	if wait := localonly.AsWait(err); wait != nil {
-		return wait.Sent
+		return wait.Sent && errors.Is(wait.Cause, context.DeadlineExceeded)
 	}
 	var item *localonly.ItemError
 	return errors.As(err, &item) && item.Kind == localonly.TimedOut
+}
+
+// localBrokeOff reports a server that went away during the call. Mostly it was
+// restarted, but the recording may be the cause.
+func localBrokeOff(err error) bool {
+	wait := localonly.AsWait(err)
+	return wait != nil && wait.Sent
 }
 
 // StopsPass reports whether err, of RetryWaiting, would meet the next

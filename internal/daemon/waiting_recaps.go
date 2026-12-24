@@ -22,14 +22,15 @@ func (d *Daemon) SetMeetingPipeline(p *meeting.Pipeline) { d.meetingPipe = p }
 
 // phaseWaitingRecaps makes the recaps, then the chapters, that waited for the
 // local model when their recordings were saved, the longest waiting first and
-// those that timed out before last (db.WaitingTranscripts). With Meetings no longer ticked the cloud model makes them. Without rows it
-// calls no model and writes nothing.
+// those that timed out before last (meeting.Pipeline.WaitingResults). With
+// Meetings no longer ticked the cloud model makes them. Without rows it calls
+// no model and writes nothing.
 func (d *Daemon) phaseWaitingRecaps(ctx context.Context) {
 	if d.meetingPipe == nil || d.db == nil {
 		return
 	}
 	end := time.Now().Add(waitingRecapsBudget)
-	rows, err := d.db.WaitingTranscripts()
+	rows, err := d.meetingPipe.WaitingResults(ctx)
 	if err != nil {
 		d.logger.Printf("waiting recaps: %v", err)
 		return

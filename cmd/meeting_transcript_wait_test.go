@@ -165,6 +165,26 @@ func TestTranscriptSave_AutoTellsAWaitFromAFailure(t *testing.T) {
 	}
 }
 
+// The chapters were not tried, so they do not rest for a day with the recap.
+func TestTranscriptSave_AutoARecapsTimeoutIsNotTheChapters(t *testing.T) {
+	cleanup := setupWatchTestEnv(t)
+	defer cleanup()
+	stubTranscriptGenerator(t, localGen{func(string) (string, error) {
+		return "", &localonly.ItemError{Kind: localonly.TimedOut, Sent: true}
+	}})
+	env := saveRecording(t, longMeeting, "--auto")
+	assert.Equal(t, true, env["recap_waiting"])
+	d, err := openDBFromConfig()
+	require.NoError(t, err)
+	defer d.Close()
+	assert.Len(t, waitingItems(t, d, prompts.MeetingChapters), 1)
+	for tag, tried := range map[string]int{prompts.MeetingRecap: 1, prompts.MeetingChapters: 0} {
+		items, err := d.LocalFailing(tag)
+		require.NoError(t, err)
+		assert.Len(t, items, tried, tag)
+	}
+}
+
 // genFunc answers a call by its tag.
 type genFunc func(tag string) (string, error)
 

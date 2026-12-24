@@ -116,8 +116,15 @@ func (g *timeoutGenerator) timedOut(parent, ctx context.Context, err error) bool
 }
 
 func (g *timeoutGenerator) deadlineError(err error) error {
-	return providers.WithFailure("", providers.Timeout, WithCause(fmt.Errorf("ai call exceeded %s (%v): %w", g.timeout, err, context.DeadlineExceeded), errors.Join(err, ErrAICall)))
+	return providers.WithFailure("", providers.Timeout, WithCause(fmt.Errorf("ai call exceeded %s (%v): %w", g.timeout, err, context.DeadlineExceeded), errors.Join(err, ErrAICall, errCallCap)))
 }
+
+var errCallCap = errors.New("the call ran into its cap")
+
+// HitCallCap reports whether err is a call that WithCallTimeout ended. The
+// category providers.Timeout does not say so: a provider reports timeouts of
+// its own with it.
+func HitCallCap(err error) bool { return errors.Is(err, errCallCap) }
 
 // ErrAICall marks a failure of an AI call that says nothing about the
 // request: the call timed out, its process could not start or was killed,

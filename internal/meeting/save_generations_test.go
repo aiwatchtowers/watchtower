@@ -230,6 +230,8 @@ func TestRetryWaiting_AnUnusableProviderKeepsTheRow(t *testing.T) {
 		"policy":      providers.WithFailure("claude", providers.Policy, errors.New("no")),
 		// A connection that timed out matches context.DeadlineExceeded too.
 		"no connection in time": digest.WithCause(fmt.Errorf("dial: %w", context.DeadlineExceeded), digest.ErrAICall),
+		// Only the cap on daemon calls counts, not a timeout the provider reports.
+		"provider's own timeout": digest.WithCause(providers.WithFailure("claude", providers.Timeout, errors.New("timeout_error")), digest.ErrAICall),
 	} {
 		t.Run(name, func(t *testing.T) {
 			forBothTags(t, func(t *testing.T, r *savedRig, tag string) {
@@ -446,7 +448,9 @@ func TestKeepForLater(t *testing.T) {
 	})
 	t.Run("a cloud timeout is not counted: the daemon makes no call for it", func(t *testing.T) {
 		r := fresh(t)
-		assert.False(t, keep(r, callError{providers.WithFailure("", providers.Timeout, context.DeadlineExceeded)}))
+		err := r.slowCloud().GenerateAndStoreRecap(buttonCtx, r.id, false)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.False(t, keep(r, err))
 		var rows int
 		require.NoError(t, r.db.QueryRow(`SELECT COUNT(*) FROM ai_local_state`).Scan(&rows))
 		assert.Zero(t, rows)

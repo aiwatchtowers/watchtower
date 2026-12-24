@@ -49,30 +49,60 @@ func (db *DB) IsTranscriptWaiting(tag string, id int64) (waits bool, err error) 
 	return waits, nil
 }
 
+// WaitingTranscript is a waiting recap or chapters (Tag) of recording Item.
+type WaitingTranscript struct {
+	Tag  string
+	Item string
+	// LocalTry is when the local model was last tried in vain; zero when never,
+	// or when the last try was a counted one of the cloud model.
+	LocalTry time.Time
+}
+
 // WaitingTranscripts returns the waiting recaps and chapters in the order to
 // make them. Those not tried yet come first, recaps before chapters and the
 // longest waiting before the others; then the one tried longest ago, so that
 // one that uses up its pass each time does not hold up the rest.
-func (db *DB) WaitingTranscripts() ([]LocalStateRow, error) {
-	rows, err := db.Query(`SELECT w.tag, w.item, w.at FROM ai_local_state w
+func (db *DB) WaitingTranscripts() ([]WaitingTranscript, error) {
+	fail := func(err error) ([]WaitingTranscript, error) {
+		return nil, fmt.Errorf("listing the waiting recaps and chapters: %w", err)
+	}
+	rows, err := db.Query(`SELECT w.tag, w.item, CASE WHEN tried.attempts = 0 THEN tried.at END FROM ai_local_state w
 		LEFT JOIN ai_local_state tried ON tried.kind = 'failing' AND tried.tag = w.tag AND tried.item = w.item
 		WHERE w.kind = 'waiting' AND w.tag IN ('meeting.recap', 'meeting.chapters')
 		ORDER BY COALESCE(tried.at, ''), w.tag = 'meeting.chapters', w.at, w.item`)
 	if err != nil {
-		return nil, fmt.Errorf("listing the waiting recaps and chapters: %w", err)
+		return fail(err)
 	}
 	defer rows.Close()
-	return scanLocalWaiting(rows)
+	var out []WaitingTranscript
+	for rows.Next() {
+		var w WaitingTranscript
+		var tried sql.NullString
+		if err := rows.Scan(&w.Tag, &w.Item, &tried); err != nil {
+			return fail(err)
+		}
+		if tried.Valid {
+			if w.LocalTry, err = time.Parse(time.RFC3339, tried.String); err != nil {
+				return fail(err)
+			}
+		}
+		out = append(out, w)
+	}
+	if err := rows.Err(); err != nil {
+		return fail(err)
+	}
+	return out, nil
 }
 
-// TranscriptTried notes that a waiting recap or chapters used up a call, for
-// the order of WaitingTranscripts: its failing row gets the time and counts
-// nothing. Without a waiting row it does nothing.
+// TranscriptTried notes that a waiting recap or chapters used up a call of the
+// local model, for WaitingTranscripts: its failing row gets the time and
+// attempts 0. Timeouts of the cloud model counted before a source was ticked
+// again are forgotten. Without a waiting row it does nothing.
 func (db *DB) TranscriptTried(tag string, id int64, at time.Time) error {
 	if _, err := db.Exec(`INSERT INTO ai_local_state (kind, tag, item, attempts, at)
 		SELECT 'failing', tag, item, 0, ?3 FROM ai_local_state
 		WHERE kind = 'waiting' AND tag = ?1 AND item = CAST(?2 AS TEXT)
-		ON CONFLICT(kind, tag, item) DO UPDATE SET at = excluded.at`, tag, id, localStateTime(at)); err != nil {
+		ON CONFLICT(kind, tag, item) DO UPDATE SET attempts = 0, at = excluded.at`, tag, id, localStateTime(at)); err != nil {
 		return fmt.Errorf("noting a try of %s of recording %d: %w", tag, id, err)
 	}
 	return nil

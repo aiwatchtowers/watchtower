@@ -413,12 +413,14 @@ func runSaveGenerations(ctx context.Context, database *db.DB, cfg *config.Config
 	// carry the timecodes the chapterizer needs). A failure leaves
 	// chapters_json NULL; retry via `transcript chapters <id>`.
 	if hasSegments {
-		chaptersErr := recapErr // what the recap waits for holds up the chapters too
-		if skip != saveRecapWaits {
+		chaptersErr := recapErr
+		if skip == saveRecapWaits { // what the recap waits for holds up the chapters too
+			pipe.MarkWaiting(prompts.MeetingChapters, id)
+		} else {
 			chaptersErr = pipe.GenerateAndStoreChapters(ctx, id, false)
-		}
-		if auto {
-			pipe.KeepForLater(ctx, prompts.MeetingChapters, id, chaptersErr)
+			if auto {
+				pipe.KeepForLater(ctx, prompts.MeetingChapters, id, chaptersErr)
+			}
 		}
 		chaptersOutcome = &chaptersErr
 	}

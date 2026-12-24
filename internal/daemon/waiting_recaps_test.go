@@ -17,7 +17,6 @@ import (
 	"watchtower/internal/localonly"
 	"watchtower/internal/meeting"
 	"watchtower/internal/prompts"
-	"watchtower/internal/providers"
 )
 
 var waitingMeetingTags = []string{prompts.MeetingRecap, prompts.MeetingChapters}
@@ -147,66 +146,113 @@ func TestWaitingRecaps_AnUnreachableProviderKeepsEveryRow(t *testing.T) {
 }
 
 // slowOnce times out on the one recording whose text holds "endless", after
-// more time than a pass has.
+// more time than a pass has: on the local model with err, in the cloud at the
+// cap on its calls.
 type slowOnce struct {
 	tagGenerator
-	timeout error
-	slow    int
+	local bool
+	err   error
+	slow  int
 }
 
+func (g *slowOnce) StaysLocal(context.Context) bool { return g.local }
+
 func (g *slowOnce) Generate(ctx context.Context, system, user, session string) (string, *digest.Usage, string, error) {
-	if strings.Contains(user, "endless") {
-		g.slow++
-		time.Sleep(2 * waitingRecapsBudget)
-		return "", nil, "", g.timeout
+	if !strings.Contains(user, "endless") {
+		return g.tagGenerator.Generate(ctx, system, user, session)
 	}
-	return g.tagGenerator.Generate(ctx, system, user, session)
+	g.slow++
+	if !g.local {
+		<-ctx.Done()
+		return "", nil, "", ctx.Err()
+	}
+	time.Sleep(2 * waitingRecapsBudget)
+	return "", nil, "", g.err
+}
+
+// slowDaemon has one recording that times out, waiting longest, and a good
+// one. A pass has time for one timeout.
+func slowDaemon(t *testing.T, gen *slowOnce) (d *Daemon, database *db.DB, good int64) {
+	t.Helper()
+	old := waitingRecapsBudget
+	waitingRecapsBudget = 20 * time.Millisecond
+	t.Cleanup(func() { waitingRecapsBudget = old })
+	gen.reply = waitingReplies
+	d, database = waitingRecapsDaemon(t, newFakeConsent(consentAllowed), nil)
+	// The cap is far above a good call's time, also on a loaded machine.
+	d.SetMeetingPipeline(meeting.New(database, d.config, digest.WithCallTimeout(gen, 500*time.Millisecond), d.logger))
+	slow := seedWaitingRecording(t, database, time.Now().Add(-time.Hour))
+	_, err := database.Exec(`UPDATE meeting_transcripts SET transcript_text = 'endless',
+		segments_json = replace(segments_json, 'we agreed the budget', 'endless') WHERE id = ?`, slow)
+	require.NoError(t, err)
+	return d, database, seedWaitingRecording(t, database, time.Now())
+}
+
+func passes(d *Daemon, n int) {
+	for range n {
+		d.phaseWaitingRecaps(asBackground())
+	}
+}
+
+func requireMade(t *testing.T, database *db.DB, id int64) {
+	t.Helper()
+	tr, err := database.GetMeetingTranscript(id)
+	require.NoError(t, err)
+	require.Contains(t, tr.SummaryJSON.String, "agreed")
+	require.Contains(t, tr.ChaptersJSON.String, "Budget")
 }
 
 // A recording that times out each time uses up a whole pass, so the next pass
 // begins with another one.
-func TestWaitingRecaps_ATimeoutDoesNotBlockTheQueue(t *testing.T) {
-	for name, tc := range map[string]struct {
-		timeout   error
-		slow      int
-		stillWait int
-	}{
-		"local model": {&localonly.ItemError{Kind: localonly.TimedOut, Sent: true}, 8, 2},
-		// The probe after the timeout got no answer in time either.
-		"local model, hung": {&localonly.Waiting{Reason: localonly.ServerDown, Sent: true}, 8, 2},
-		"cloud model":       {providers.WithFailure("", providers.Timeout, digest.WithCause(context.DeadlineExceeded, digest.ErrAICall)), 6, 0},
+func TestWaitingRecaps_ACloudTimeoutDoesNotBlockTheQueue(t *testing.T) {
+	gen := &slowOnce{}
+	d, database, good := slowDaemon(t, gen)
+	passes(d, 4)
+	requireMade(t, database, good)
+	passes(d, 5)
+	assert.Equal(t, 6, gen.slow, "three paid calls for each result")
+	assert.Zero(t, meetingWaits(t, database))
+}
+
+// The local model would be busy for ten minutes of every cycle, for good, so
+// such a recording is tried once a day.
+func TestWaitingRecaps_ALocalTimeoutRestsForADay(t *testing.T) {
+	for name, err := range map[string]error{
+		"timed out": &localonly.ItemError{Kind: localonly.TimedOut, Sent: true},
+		// The check after the timeout got no answer either.
+		"hung": &localonly.Waiting{Reason: localonly.ServerDown, Sent: true, Cause: context.DeadlineExceeded},
 	} {
 		t.Run(name, func(t *testing.T) {
-			gen := &slowOnce{tagGenerator: tagGenerator{reply: waitingReplies}, timeout: tc.timeout}
-			d, database := waitingRecapsDaemon(t, newFakeConsent(consentAllowed), nil)
-			d.SetMeetingPipeline(meeting.New(database, d.config, gen, d.logger))
-			slow := seedWaitingRecording(t, database, time.Now().Add(-time.Hour))
-			_, err := database.Exec(`UPDATE meeting_transcripts SET transcript_text = 'endless',
-				segments_json = replace(segments_json, 'we agreed the budget', 'endless') WHERE id = ?`, slow)
-			require.NoError(t, err)
-			good := seedWaitingRecording(t, database, time.Now())
-			old := waitingRecapsBudget
-			waitingRecapsBudget = 20 * time.Millisecond
-			t.Cleanup(func() { waitingRecapsBudget = old })
+			gen := &slowOnce{local: true, err: err}
+			d, database, good := slowDaemon(t, gen)
+			passes(d, 6)
+			requireMade(t, database, good)
+			assert.Equal(t, 2, gen.slow, "its recap and its chapters, once each")
+			assert.Equal(t, 2, meetingWaits(t, database))
 
-			for range 4 {
-				d.phaseWaitingRecaps(asBackground())
-			}
-			tr, err := database.GetMeetingTranscript(good)
+			_, err := database.Exec(`UPDATE ai_local_state SET at = ? WHERE kind = 'failing'`,
+				time.Now().Add(-25*time.Hour).UTC().Format(time.RFC3339))
 			require.NoError(t, err)
-			assert.Contains(t, tr.SummaryJSON.String, "agreed")
-			assert.Contains(t, tr.ChaptersJSON.String, "Budget")
+			passes(d, 3)
+			assert.Equal(t, 4, gen.slow, "a day later it is tried again")
 
-			for gen.slow < tc.slow {
-				before := gen.slow
-				d.phaseWaitingRecaps(asBackground())
-				require.Greater(t, gen.slow, before, "it is tried again")
-			}
-			d.phaseWaitingRecaps(asBackground())
-			assert.Equal(t, tc.stillWait, meetingWaits(t, database))
-			if tc.stillWait == 0 {
-				assert.Equal(t, tc.slow, gen.slow, "three paid calls for each result")
-			}
+			gen.local = false
+			passes(d, 1)
+			assert.Equal(t, 5, gen.slow, "with Meetings unticked it goes to the cloud at once")
 		})
 	}
+}
+
+// A connection dropped during the call is mostly a restart of the server. It
+// costs the recording no day, but the next pass begins with another one: the
+// recording may be what brings the server down.
+func TestWaitingRecaps_ADroppedConnectionOnlyGoesLast(t *testing.T) {
+	gen := &slowOnce{local: true, err: &localonly.Waiting{Reason: localonly.ServerDown, Sent: true, Cause: errors.New("EOF")}}
+	d, database, good := slowDaemon(t, gen)
+	passes(d, 4)
+	requireMade(t, database, good)
+	before := gen.slow
+	passes(d, 2)
+	assert.Equal(t, before+2, gen.slow)
+	assert.Equal(t, 2, meetingWaits(t, database))
 }

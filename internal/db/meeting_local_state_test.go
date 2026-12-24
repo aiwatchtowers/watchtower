@@ -130,11 +130,21 @@ func TestLocalState_OnlyTimeoutsOfWaitingTranscriptsCount(t *testing.T) {
 
 	_, err = d.MarkTranscriptWaiting("meeting.recap", id, localStateNow)
 	require.NoError(t, err)
+	localTry := func() time.Time {
+		rows, err := d.WaitingTranscripts()
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		return rows[0].LocalTry
+	}
+	assert.Zero(t, localTry())
+	require.NoError(t, d.TranscriptTimedOut("meeting.recap", id, localStateNow))
+	assert.Zero(t, localTry(), "a counted timeout is the cloud model's")
+	for range localFailureLimit + 1 {
+		require.NoError(t, d.TranscriptTried("meeting.recap", id, localStateNow))
+		assert.Equal(t, localStateNow, localTry())
+	}
 	for range localFailureLimit {
 		assert.Contains(t, localStateKinds(t, d, "meeting.recap", item), "waiting")
-		for range 2 {
-			require.NoError(t, d.TranscriptTried("meeting.recap", id, localStateNow))
-		}
 		require.NoError(t, d.TranscriptTimedOut("meeting.recap", id, localStateNow))
 	}
 	assert.Equal(t, []string{"skipped"}, localStateKinds(t, d, "meeting.recap", item))
