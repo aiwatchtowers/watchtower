@@ -16,9 +16,11 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/harness/opencode"
 	"watchtower/internal/harness/opencode/opencodetest"
 	"watchtower/internal/sessionstate"
+	"watchtower/internal/watchmanact"
 	"watchtower/internal/watchmangoal"
 )
 
@@ -255,6 +257,60 @@ func TestOpenCodeWatchmanGuardHook(t *testing.T) {
 	items := guardItems(t)
 	require.Len(t, items, 2)
 	assert.True(t, strings.HasPrefix(items[1].Question, "unreadable — a_tool"), items[1].Question)
+}
+
+// unknownKindHarness speaks as another module under an id the registry does not know: the
+// guard cannot read its calls either.
+type unknownKindHarness struct{ harness.Harness }
+
+func (unknownKindHarness) ID() harness.ID { return "newer" }
+
+// Without the database an armed target, or a sidecar that cannot be read,
+// arms every session but one of a kind Watchman takes none of; a session the
+// sidecar names is armed whatever the kind of the agent calling.
+func TestWatchmanGuard_SidecarArmsNoUnguardedKind(t *testing.T) {
+	_, _, row := openCodeRow(t)
+	module := func(id harness.ID) harness.Harness {
+		h, err := harness.Lookup(id)
+		require.NoError(t, err)
+		return h
+	}
+	push := guardInput(t, "Bash", map[string]string{"command": "git push origin main"}, "/tmp/acme")
+	openCodeOther := envelope(t, "tool.execute.before", "", `{"tool":"a_tool","sessionID":"`+openCodeSession+`","id":"c","input":{}}`)
+	const mainRef = "Parked for the owner: main_ref — continue with other work"
+	const unreadable = "Parked for the owner: unreadable — continue with other work"
+	listed := watchmanact.Sidecar{Sessions: []int64{row}}
+	target := watchmanact.Sidecar{TargetsArmed: true}
+	cases := []struct {
+		name  string
+		h     harness.Harness
+		input string
+		// want by the sidecar: a target armed, unreadable, the session listed.
+		target, broken, listed string
+	}{
+		{"opencode", module(opencode.ID), openCodeOther, "", "", unreadable},
+		{"claude", module(harness.ID(agentkind.Claude)), push, mainRef, unreadable, mainRef},
+		{"codex", module(harness.ID(agentkind.Codex)), push, mainRef, unreadable, mainRef},
+		{"unknown kind", unknownKindHarness{module(harness.ID(agentkind.Claude))}, push, unreadable, unreadable, unreadable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			run := func(sc watchmanact.Sidecar, scErr error) string {
+				t.Helper()
+				deps := defaultWatchmanGuardDeps()
+				deps.open = func() (watchmanGuardStore, error) { return nil, errors.New("unable to open database file") }
+				deps.sidecar = func() (watchmanact.Sidecar, error) { return sc, scErr }
+				deps.branch = func(context.Context, string) string { return "feature/x" }
+				var out, errOut bytes.Buffer
+				runWatchmanGuard(strings.NewReader(tc.input), &out, &errOut, tc.h, deps)
+				assert.Contains(t, errOut.String(), "the arm sidecar decides")
+				return guardDenial(t, out.String())
+			}
+			assert.Equal(t, tc.target, run(target, nil))
+			assert.Equal(t, tc.broken, run(watchmanact.Sidecar{}, errors.New("not a readable file")))
+			assert.Equal(t, tc.listed, run(listed, nil))
+		})
+	}
 }
 
 // The question tool's name is not in the captures, so the ask guard of a tool
