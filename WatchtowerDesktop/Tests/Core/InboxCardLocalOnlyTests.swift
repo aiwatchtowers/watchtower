@@ -72,8 +72,8 @@ final class InboxCardLocalOnlyTests: XCTestCase {
         XCTAssertTrue(subject.body.hasSuffix("- Bo (Slack): slack words\n- Bo (Jira): jira words\n- Bo (Meeting): spoken words"))
     }
 
-    /// An automation's output and a proposal may quote any source.
-    func testAutomationOutputLosesItsBodyWhileAnythingIsTicked() {
+    /// An automation's output and a proposal may quote any source, their titles too.
+    func testAutomationOutputLosesItsTitleAndBodyWhileAnythingIsTicked() {
         let card = AutomationOutputCard(id: 5, automationID: 1, automationName: "Mail summary", runID: 42,
                                         title: "Two threads need you", body: "raw words", priority: "medium",
                                         createdAt: Date(), link: "https://example.com/t/1")
@@ -85,8 +85,15 @@ final class InboxCardLocalOnlyTests: XCTestCase {
             InboxCardTexts.agentActionTask(card, task: "Fix it", localOnly: ticked)
         ] {
             XCTAssertFalse(text.contains("raw words"), text)
+            XCTAssertFalse(text.contains("Two threads") || text.contains("Reply to Ann"), text)
+            XCTAssertTrue(text.contains("Inbox card #5") || text.contains("Inbox proposal #3"), text)
             XCTAssertTrue(text.contains(LocalOnlySettings.notice([.meetings])), text)
         }
+        XCTAssertTrue(InboxCardTexts.handToAgentTask(card, localOnly: ticked).hasPrefix("Inbox card #5\n"), "the target's title")
+        XCTAssertEqual(InboxCardTexts.discussMessage(card, localOnly: ticked),
+                       "Let's discuss the Inbox card \"Inbox card #5\" from Mail summary.")
+        XCTAssertEqual(InboxCardTexts.discussMessage(proposal, localOnly: ticked), "Let's discuss the Inbox card \"Inbox proposal #3\".")
+        XCTAssertTrue(InboxCardTexts.handToAgentTask(card, localOnly: .off).hasPrefix("Two threads need you\n"))
         XCTAssertTrue(InboxCardTexts.attachmentMarkdown(card, localOnly: .off).hasSuffix("\n\nraw words"))
         XCTAssertTrue(InboxCardTexts.agentActionTask(card, task: "Fix it", localOnly: .off).contains("raw words"))
     }

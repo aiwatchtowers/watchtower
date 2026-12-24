@@ -71,7 +71,7 @@ enum AutomationEditorChatSurface {
         provider: String?,
         conversationID: Int64,
         dbPool: DatabasePool,
-        outcomes: @escaping @MainActor (Date?) -> String? = { _ in nil },
+        outcomes: @escaping @MainActor (ChatTurnInput) -> String? = { _ in nil },
         panelDraft: @escaping @MainActor () -> String? = { nil },
         skillsDir: String? = SkillsCatalog.defaultDir()
     ) -> ChatSurfaceSpec {
@@ -87,7 +87,7 @@ enum AutomationEditorChatSurface {
             turnPrompt: { input in
                 let recipe = currentRecipeBlock(automationID: automation.id, dbPool: dbPool)
                 let panel = panelDraftBlock(panelDraft(), conversationID: conversationID, dbPool: dbPool)
-                return compose(outcomes(input.previousOwnerMessageAt), recipe, panel, input.text)
+                return compose(outcomes(input), recipe, panel, input.text)
             },
             emptyHint: "Say what to change — the assistant drafts it and dry-runs it; you save it with the "
                 + "Save buttons in the draft column.",
@@ -108,7 +108,7 @@ enum AutomationEditorChatSurface {
         workbench: NewWorkbench?,
         conversationID: Int64,
         dbPool: DatabasePool,
-        outcomes: @escaping @MainActor (Date?) -> String? = { _ in nil },
+        outcomes: @escaping @MainActor (ChatTurnInput) -> String? = { _ in nil },
         panelDraft: @escaping @MainActor () -> String? = { nil },
         skillsDir: String? = SkillsCatalog.defaultDir()
     ) -> ChatSurfaceSpec {
@@ -122,7 +122,7 @@ enum AutomationEditorChatSurface {
             systemPrompt: { systemPrompt(context: context, tools: tools, skillsDir: skillsDir) },
             turnPrompt: { input in
                 let panel = panelDraftBlock(panelDraft(), conversationID: conversationID, dbPool: dbPool)
-                return compose(outcomes(input.previousOwnerMessageAt), panel, input.text)
+                return compose(outcomes(input), panel, input.text)
             },
             emptyHint: "Describe the recurring work in your own words — when it runs, what it reads and where "
                 + "the result goes. The assistant drafts it and dry-runs it without writing anything."
@@ -317,7 +317,7 @@ final class AutomationEditorChat {
         cliRunner: CLIRunnerProtocol? = nil,
         panelDraftBox: PanelDraftBox = PanelDraftBox(),
         onSaved: @escaping (Int64?) -> Void,
-        makeSpec: @escaping (_ outcomes: @escaping @MainActor (Date?) -> String?) -> ChatSurfaceSpec
+        makeSpec: @escaping (_ outcomes: @escaping @MainActor (ChatTurnInput) -> String?) -> ChatSurfaceSpec
     ) {
         let feed = AgentActionFeed(dbPool: dbPool, cliRunner: cliRunner)
         self.actionFeed = feed
@@ -328,7 +328,7 @@ final class AutomationEditorChat {
         self.center = center
         self.onSaved = onSaved
         self.panelDraftBox = panelDraftBox
-        let spec = makeSpec { [weak feed] floor in feed?.outcomesBlock(after: floor) }
+        let spec = makeSpec { [weak feed] input in feed?.outcomesBlock(for: input) }
         engine = center.engine(for: spec)
         draft = AutomationDraftPanelModel.load(dbPool, conversationID: conversationID)
         center.markShown(spec.key)
@@ -336,7 +336,7 @@ final class AutomationEditorChat {
         feed.onDecision = { [weak self] _, row in self?.decided(row) }
         feed.start(conversationID: conversationID)
         guard decideTools != nil else { return }
-        rebuildSpec = { [weak feed] in makeSpec { floor in feed?.outcomesBlock(after: floor) } }
+        rebuildSpec = { [weak feed] in makeSpec { input in feed?.outcomesBlock(for: input) } }
         catalogObserver = NotificationCenter.default.addObserver(
             forName: AIModelCatalog.didLoadNotification, object: AIModelCatalog.shared, queue: .main
         ) { [weak self] _ in

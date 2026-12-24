@@ -68,8 +68,8 @@ package enum InboxCardTexts {
     /// names the card by its title only: the body travels in the chat
     /// attachment (`attachmentMarkdown`), which the chat treats as data.
     /// The title's whitespace runs (line breaks too) are one space there.
-    package static func discussMessage(_ card: AutomationOutputCard) -> String {
-        "Let's discuss the Inbox card \"\(flattened(card.title))\" from \(card.automationName)."
+    package static func discussMessage(_ card: AutomationOutputCard, localOnly: LocalOnlySettings = .current()) -> String {
+        "Let's discuss the Inbox card \"\(flattened(InboxCardSubject(card).title(under: localOnly)))\" from \(card.automationName)."
     }
 
     /// Hand to Agent…'s task. The title, its whitespace runs (line breaks
@@ -88,7 +88,7 @@ package enum InboxCardTexts {
     /// provenance, the kind's data notice and the fenced title, body and
     /// source. The title appears only inside the fence on every other kind.
     package static func handToAgentTask(_ subject: InboxCardSubject, localOnly: LocalOnlySettings = .current()) -> String {
-        fencedTask(lead: subject.taskLead, subject: subject, localOnly: localOnly)
+        fencedTask(lead: subject.taskLead(under: localOnly), subject: subject, localOnly: localOnly)
     }
 
     /// Discuss in Chat's first message for a card of any kind.
@@ -161,7 +161,7 @@ package enum InboxCardTexts {
 
     /// The card as a chat attachment.
     package static func attachmentMarkdown(_ card: AutomationOutputCard, localOnly: LocalOnlySettings = .current()) -> String {
-        var parts = ["# \(card.title)", "ϟ \(card.automationName) · run #\(card.runID)"]
+        var parts = ["# \(InboxCardSubject(card).title(under: localOnly))", "ϟ \(card.automationName) · run #\(card.runID)"]
         if !card.link.isEmpty { parts.append("Source: \(card.link)") }
         let body = InboxCardSubject(card).body(under: localOnly)
         if !body.isEmpty { parts.append(body) }

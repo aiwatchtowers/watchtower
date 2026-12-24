@@ -32,7 +32,8 @@ package struct InboxCardSubject: Equatable, Sendable {
         var separator = "\n\n"
     }
 
-    /// An automation's output and a proposal may quote any source.
+    /// An automation's output and a proposal may quote any source, in the title
+    /// as well as in the body.
     package init(
         selection: InboxSelection,
         title: String,
@@ -42,11 +43,14 @@ package struct InboxCardSubject: Equatable, Sendable {
         priority: String = "medium",
         workbenchID: Int64? = nil
     ) {
-        let raw: LocalOnlySettings.Origin? = switch selection {
-        case .output, .proposal: .anySource
+        let label: String? = switch selection {
+        case let .output(id): "Inbox card #\(id)"
+        case let .proposal(id): "Inbox proposal #\(id)"
         case .day, .track, .idea, .message, .reminder, .builtinNotice: nil
         }
-        self.init(selection: selection, title: title, provenance: provenance, pieces: [Piece(text: body, raw: raw)],
+        let raw: LocalOnlySettings.Origin? = label == nil ? nil : .anySource
+        self.init(selection: selection, title: title, titleWithoutRaw: label.map { Piece(text: $0, raw: raw) },
+                  provenance: provenance, pieces: [Piece(text: body, raw: raw)],
                   link: link, priority: priority, workbenchID: workbenchID)
     }
 
@@ -123,9 +127,9 @@ package struct InboxCardSubject: Equatable, Sendable {
     /// leads with its title (spec B2); every other kind with fixed text that
     /// names the kind and id, so a mail subject, a channel or an AI summary
     /// of colleagues' messages never becomes the first line of a task.
-    package var taskLead: String {
+    package func taskLead(under localOnly: LocalOnlySettings) -> String {
         switch selection {
-        case .output: title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        case .output: title(under: localOnly).split(whereSeparator: \.isWhitespace).joined(separator: " ")
         case let .message(id): "Inbox message #\(id)"
         case let .track(id): "Track #\(id)"
         case let .idea(id): "Idea #\(id)"

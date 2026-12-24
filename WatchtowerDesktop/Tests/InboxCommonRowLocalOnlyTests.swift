@@ -51,6 +51,35 @@ final class InboxCommonRowLocalOnlyTests: XCTestCase {
         }
     }
 
+    /// An automation card's own Discuss text names it by its title, which may quote any source.
+    func testAPressOnAnAutomationCardReadsTheSettingAnew() throws {
+        let card = AutomationOutputCard(id: 5, automationID: 1, automationName: "Mail summary", runID: 42, title: "Raw subject",
+                                        body: "raw words", priority: "medium", createdAt: Date(), link: "")
+        try LocalOnlyConfigFile.with("ai:\n  provider: claude\n") { path in
+            var texts: [String] = []
+            let targets = InboxTargetButtonSource { _ in TestInboxFeeds.artifact(card.id, actions: []) }
+            let pane = InboxReadingPane(item: .output(card), navScreens: [], targets: targets) { command in
+                switch command {
+                case let .chat(_, message): texts.append(message)
+                case let .agent(_, task, _): texts.append(task)
+                default: XCTFail("\(command)")
+                }
+            }
+            let discuss = try pane.inspect().find(button: "Discuss in Chat")
+            let hand = try pane.inspect().find(button: "Hand to Agent…")
+            try discuss.tap()
+            XCTAssertEqual(texts, ["Let's discuss the Inbox card \"Raw subject\" from Mail summary."])
+            try LocalOnlyConfigFile.write(LocalOnlyConfigFile.on("email"), to: path)
+            try discuss.tap()
+            try hand.tap()
+            XCTAssertEqual(texts.count, 3)
+            for text in texts.dropFirst() {
+                XCTAssertTrue(text.contains("Inbox card #5"), text)
+                XCTAssertFalse(text.contains("Raw subject") || text.contains("raw words"), text)
+            }
+        }
+    }
+
     func testAFileThatWentMissingStillKeepsTheText() throws {
         try LocalOnlyConfigFile.afterTheSwitchWasOn("email") { state in
             for text in try pressedTexts(atPress: {}) {

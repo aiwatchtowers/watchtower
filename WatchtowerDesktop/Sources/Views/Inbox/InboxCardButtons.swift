@@ -142,7 +142,7 @@ struct InboxCardButtons: View {
         InboxCommonRow(
             subject: InboxCardSubject(card),
             link: card.link.isEmpty ? nil : URL(string: card.link),
-            discussMessage: InboxCardTexts.discussMessage(card),
+            discussMessage: discussMessage,
             navScreens: navScreens,
             workbenches: workbenches,
             isWriting: isWriting,
@@ -154,6 +154,8 @@ struct InboxCardButtons: View {
             }
         }
     }
+
+    private func discussMessage() -> String { InboxCardTexts.discussMessage(card) }
 }
 
 // MARK: - The workbench picker

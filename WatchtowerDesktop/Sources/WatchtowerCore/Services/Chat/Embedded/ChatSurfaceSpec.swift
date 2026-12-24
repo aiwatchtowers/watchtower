@@ -65,17 +65,22 @@ package struct ChatTurnInput: Sendable {
     /// Set on a Retry only: what the failed attempt had already applied
     /// before its reply could not be saved. Empty on every other turn.
     package let alreadyApplied: [ChatAppliedChange]
+    /// The turn goes to a model elsewhere while a source is kept on this Mac:
+    /// the prompt says no more than the status of earlier actions.
+    package let leavesOutLocalText: Bool
 
     package init(
         text: String,
         previousOwnerMessageAt: Date?,
         turnID: String,
-        alreadyApplied: [ChatAppliedChange] = []
+        alreadyApplied: [ChatAppliedChange] = [],
+        leavesOutLocalText: Bool = false
     ) {
         self.text = text
         self.previousOwnerMessageAt = previousOwnerMessageAt
         self.turnID = turnID
         self.alreadyApplied = alreadyApplied
+        self.leavesOutLocalText = leavesOutLocalText
     }
 }
 

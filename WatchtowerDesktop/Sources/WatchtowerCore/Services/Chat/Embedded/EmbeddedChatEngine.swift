@@ -1048,10 +1048,11 @@ package final class EmbeddedChatEngine {
     private func makeStream(
         _ request: TurnRequest, turnID: String, options: ChatRunOptions, persist: ChatQueryPersist?
     ) -> StreamCursor {
+        let provider = options.provider ?? currentProvider()
         let input = ChatTurnInput(text: request.promptText,
                                   previousOwnerMessageAt: request.previousOwnerMessageAt, turnID: turnID,
-                                  alreadyApplied: request.alreadyApplied)
-        let provider = options.provider ?? currentProvider()
+                                  alreadyApplied: request.alreadyApplied,
+                                  leavesOutLocalText: leavesOutLocalTurns(provider))
         if let connectArgs = spec.toolAccess.connectArgs {
             let replay = spec.historyInPrompt ? replayBlock(before: turnID, prompt: request.promptText, provider: provider, toolMode: nil) : nil
             let prompt = (replay ?? "") + spec.turnPrompt(input)
