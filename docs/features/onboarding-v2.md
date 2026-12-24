@@ -230,8 +230,10 @@ here."; every recheck shows Checking… with the buttons that would start
 another run disabled); a CLI too old
 for its login command is updated first, by the way it was installed, and
 never in a loop. With no agent the setup panel shows the curl installers
-and **Other ways to install**; a provider set elsewhere (Ollama / Local)
-shows one line and is tested as before.
+and **Other ways to install**; a provider set elsewhere (Ollama / Local, or
+a known agent whose sessions cannot start yet, `launch_pending`) shows one
+line and is tested as before. When the test of such a pending agent fails, the
+tiles come back with nothing preselected, so only the owner's pick replaces it.
 
 **People load.** A Slack account connected during onboarding (or one
 already there on a relaunch mid-onboarding) starts `watchtower sync --users-only --progress-json

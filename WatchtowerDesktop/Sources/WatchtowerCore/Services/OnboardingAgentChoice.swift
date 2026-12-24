@@ -145,8 +145,8 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
     package private(set) var selected: Agent?
     /// The owner tapped a tile: later checks never move the selection.
     package private(set) var picked = false
-    /// The config's `ai.provider` when it is neither claude nor codex (an
-    /// owner who set up Ollama in Settings): no tiles, one line.
+    /// The config's `ai.provider` when it is none of the `launchable` agents
+    /// (Ollama, or an agent that cannot start yet): no tiles, one line.
     package var otherProvider: String?
     /// That provider's test failed: the tiles come back so the owner can
     /// pick Claude Code or Codex instead.
@@ -172,9 +172,15 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
 
     /// Picks the agent a fresh check lands on, unless the owner already
     /// picked one: the configured agent, else the first ready, else the
-    /// first installed, else the first one the policy allows.
+    /// first installed, else the first one the policy allows. A configured
+    /// agent that cannot start yet has no tile: nothing is preselected, so
+    /// only the owner's pick can replace it.
     package mutating func applyDefault(configured: String?) {
         guard !picked else { return }
+        guard !Self.isPendingAgent(configured) else {
+            selected = nil
+            return
+        }
         let allowed = Agent.launchable.filter { status($0) != .forbidden }
         if let configured, let agent = Agent(rawValue: configured), allowed.contains(agent) {
             selected = agent
@@ -183,6 +189,12 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
         selected = allowed.first { status($0) == .ready }
             ?? allowed.first { status($0) != .notInstalled && status($0) != .checking }
             ?? allowed.first
+    }
+
+    /// A known agent, valid as `ai.provider`, whose sessions cannot start yet.
+    private static func isPendingAgent(_ configured: String?) -> Bool {
+        let id = configured?.trimmingCharacters(in: .whitespaces) ?? ""
+        return Agent(rawValue: id)?.launchRefusal != nil
     }
 
     package mutating func pick(_ agent: Agent) {
@@ -464,6 +476,8 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
     /// The `ai.provider` to write on Continue, nil when nothing changes.
     package func providerToSave(configured: String?) -> String? {
         guard showsTiles, let selected, canContinue else { return nil }
+        // Set in Settings after the check preselected another agent.
+        guard picked || !Self.isPendingAgent(configured) else { return nil }
         // An unset provider is written too: the choice is explicit from now on.
         let current = configured?.trimmingCharacters(in: .whitespaces) ?? ""
         return current == selected.rawValue ? nil : selected.rawValue

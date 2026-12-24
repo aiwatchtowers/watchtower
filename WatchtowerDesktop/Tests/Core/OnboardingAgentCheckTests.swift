@@ -1,5 +1,6 @@
 import XCTest
 @testable import WatchtowerCore
+import WatchtowerTestSupport
 
 private actor Calls {
     var located: [String] = []
@@ -180,5 +181,50 @@ final class OnboardingAgentCheckTests: XCTestCase {
         XCTAssertEqual(result.otherProviderFailure, "Couldn’t reach it.")
         XCTAssertEqual(result.statuses[.claude], .ready)
         XCTAssertEqual(result.statuses[.codex], .ready)
+    }
+
+    // MARK: A known agent that cannot start yet, configured as the provider
+
+    /// Registers `sample-agent`, launch-pending unless told otherwise; the
+    /// registry is put back after the test.
+    @MainActor
+    private func registerSample(launchPending: String = "not built yet") {
+        let saved = AgentRegistry.shared.snapshot
+        addTeardownBlock { @MainActor in AgentRegistry.shared.replace(saved) }
+        AgentRegistry.shared.replace(.bundled(adding: "sample-agent", displayName: "Sample", launchPending: launchPending))
+    }
+
+    func testPendingAgentProviderWorkingIsTheOtherProvider() async {
+        await registerSample()
+        let calls = Calls()
+        let result = await OnboardingAgentCheck.run(probes(configured: "sample-agent", calls: calls) { _, _ in Result(ok: true) })
+        XCTAssertEqual(result.otherProvider, "Sample")
+        XCTAssertNil(result.otherProviderFailure)
+        let located = await calls.located
+        let tested = await calls.tested
+        XCTAssertTrue(located.isEmpty)
+        XCTAssertEqual(tested, ["<configured>"])
+    }
+
+    func testPendingAgentProviderFailingChecksTheAgents() async {
+        await registerSample()
+        let result = await OnboardingAgentCheck.run(probes(configured: "sample-agent", calls: Calls()) { provider, _ in
+            provider == nil ? Result(ok: false, errorCode: "transport") : Result(ok: true)
+        })
+        XCTAssertEqual(result.otherProvider, "Sample")
+        XCTAssertEqual(result.otherProviderFailure, "Couldn’t reach it.")
+        XCTAssertEqual(result.statuses[.claude], .ready)
+        XCTAssertNil(result.statuses[Agent(registryID: "sample-agent")])
+    }
+
+    /// Once it can start, the same agent is one of the tiles.
+    func testLaunchableConfiguredAgentIsNoOtherProvider() async {
+        await registerSample(launchPending: "")
+        let calls = Calls()
+        let result = await OnboardingAgentCheck.run(probes(configured: "sample-agent", located: [:], calls: calls) { _, _ in Result(ok: true) })
+        XCTAssertNil(result.otherProvider)
+        XCTAssertEqual(result.statuses[Agent(registryID: "sample-agent")], .notInstalled)
+        let tested = await calls.tested
+        XCTAssertEqual(tested, [])
     }
 }
