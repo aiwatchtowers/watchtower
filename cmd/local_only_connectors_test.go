@@ -68,8 +68,8 @@ func TestCurrentLocalOnly_UnreadableMeansEverySource(t *testing.T) {
 		"two spellings":  tickedYAML(false, "slack") + "ai.local_only.enabled: true\n",
 	} {
 		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
-		for _, s := range localOnlySources {
-			assert.True(t, currentLocalOnly().Covers(s.id), "%s: %s", name, s.id)
+		for _, s := range tools.AllLocalSources() {
+			assert.True(t, currentLocalOnly().Covers(s), "%s: %s", name, s)
 		}
 	}
 
@@ -147,7 +147,7 @@ func TestLocalOnly_GateRefusesTickedConnectors(t *testing.T) {
 		t.Run(tc.server+"/"+tc.tool, func(t *testing.T) {
 			got := connectorVerdict(t, tickedConfig(tc.source), tc.server, tc.tool)
 			assert.Equal(t, connectorpolicy.Deny, got.Verdict)
-			assert.Equal(t, rawKeptNotice([]string{tc.source}), got.Reason)
+			assert.Equal(t, tools.KeptOnThisMac(tc.source), got.Reason)
 
 			other := config.LocalOnlyMeetings
 			assert.Equal(t, connectorpolicy.Allow, connectorVerdict(t, tickedConfig(other), tc.server, tc.tool).Verdict)
@@ -427,9 +427,9 @@ func TestLocalOnly_AskAndREPLRefuse(t *testing.T) {
 	off := tickedConfig(config.LocalOnlySlack)
 	off.AI.LocalOnly.Enabled = false
 	require.NoError(t, refused(off))
-	for _, s := range localOnlySources {
-		err := refused(tickedConfig(s.id))
-		require.ErrorContains(t, err, s.name+" is kept on this Mac")
+	for _, s := range tools.AllLocalSources() {
+		err := refused(tickedConfig(s))
+		require.ErrorContains(t, err, tools.KeptOnThisMac(s))
 		require.ErrorContains(t, err, "chat")
 	}
 

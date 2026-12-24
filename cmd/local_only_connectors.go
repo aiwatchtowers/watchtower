@@ -10,6 +10,7 @@ import (
 	"watchtower/internal/ai"
 	"watchtower/internal/chat"
 	"watchtower/internal/config"
+	"watchtower/internal/tools"
 )
 
 // On This Mac Only (ai.local_only) for the chats and `ask`: they run on cloud
@@ -23,11 +24,7 @@ import (
 func currentLocalOnly() config.LocalOnlyConfig {
 	ai, err := localOnlySettings()
 	if err != nil {
-		all := config.LocalOnlyConfig{Enabled: true}
-		for _, s := range localOnlySources {
-			all.Sources = append(all.Sources, s.id)
-		}
-		return all
+		return config.LocalOnlyConfig{Enabled: true, Sources: tools.AllLocalSources()}
 	}
 	return ai.LocalOnly
 }
@@ -35,9 +32,9 @@ func currentLocalOnly() config.LocalOnlyConfig {
 // tickedSources are the sources rule keeps on this Mac, in display order.
 func tickedSources(rule config.LocalOnlyConfig) []string {
 	var ticked []string
-	for _, s := range localOnlySources {
-		if rule.Covers(s.id) {
-			ticked = append(ticked, s.id)
+	for _, s := range tools.AllLocalSources() {
+		if rule.Covers(s) {
+			ticked = append(ticked, s)
 		}
 	}
 	return ticked
@@ -114,7 +111,7 @@ func effectiveDisabledConnectors(cfg *config.Config, known ...chat.MCPServerStat
 func keptConnectorRefusal(rule config.LocalOnlyConfig) func(server, tool string) string {
 	return func(server, tool string) string {
 		if source := keptConnectorSource(rule, server, tool); source != "" {
-			return rawKeptNotice([]string{source})
+			return tools.KeptOnThisMac(source)
 		}
 		return ""
 	}
@@ -253,7 +250,7 @@ func refuseWholeDatabaseAI(rule config.LocalOnlyConfig) error {
 	if len(ticked) == 0 {
 		return nil
 	}
-	return errors.New(rawKeptNotice(ticked) + " Ask in the chat in the Watchtower app instead.")
+	return errors.New(tools.KeptOnThisMac(ticked...) + " Ask in the chat in the Watchtower app instead.")
 }
 
 // wholeDatabaseProvider asks refuseWholeDatabaseAI before every call: the REPL
