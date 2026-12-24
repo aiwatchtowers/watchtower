@@ -18,6 +18,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/automations"
+	"watchtower/internal/automations/automationstest"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/kb"
@@ -280,8 +282,12 @@ func newRawFixture(t *testing.T) *rawFixture {
 }
 
 // tick writes ai.local_only with sources ticked; enabled is the main switch.
+// The commands that follow run as new processes would, which have not seen the
+// earlier settings.
 func (f *rawFixture) tick(t *testing.T, enabled bool, sources ...string) {
 	t.Helper()
+	localOnlySeenOn.Delete(f.config)
+	localOnlySeenTicked.Delete(f.config)
 	body := fmt.Sprintf("active_workspace: test\ndb:\n  schema_format: %d\n", db.CurrentSchemaFormat)
 	if len(sources) > 0 {
 		body += fmt.Sprintf("ai:\n  local_only:\n    enabled: %v\n    model: qwen\n    sources: [%s]\n", enabled, strings.Join(sources, ", "))
@@ -412,7 +418,7 @@ func TestLocalOnly_PrintingCommandsUnderAgent(t *testing.T) {
 				f.tick(t, true, c.source)
 				code, out, errOut := f.run(t, c.args...)
 				assert.NotContains(t, out+errOut, c.raw)
-				assert.Contains(t, errOut, rawKeptNotice([]string{c.source}))
+				assert.Contains(t, errOut, tools.KeptOnThisMac(c.source))
 				if c.keep == "" {
 					assert.NotZero(t, code)
 					assert.Empty(t, out)
@@ -561,11 +567,45 @@ func TestLocalOnly_AgentsOwnProposalsStayReadable(t *testing.T) {
 	}
 }
 
+// A recipe's shell() starts its command with the run's marker, so `watchtower`
+// refuses there too and the script gets no raw text to pass on.
+func TestLocalOnly_ShellStepGetsNoRawText(t *testing.T) {
+	f := newRawFixture(t)
+	folder, err := filepath.EvalSymlinks(t.TempDir()) // shell() refuses a symlinked folder
+	require.NoError(t, err)
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(folder, "read.sh"), fmt.Appendf(nil,
+		"%s=1 GORACE=atexit_sleep_ms=0 exec '%s' inbox --config '%s'\n", runCLIEnv, exe, f.config), 0o600))
+	wb, err := f.c.d.CreateWorkbench("acme", folder)
+	require.NoError(t, err)
+	a := automationstest.SeedAutomation(t, f.c.d, "---\nname: Read\ntrigger:\n  manual: true\npermissions:\n"+
+		"  - 'shell:\"sh read.sh\"'\noutputs: [inbox]\n---\nRuns a command.\n\n```js\nreturn JSON.stringify(shell(\"sh read.sh\"));\n```\n",
+		automationstest.SeedOptions{Slug: "read", Scope: automations.Scope{Kind: automations.ScopeWorkbench, WorkbenchID: wb}})
+	shell := func() string {
+		cfg, err := config.Load(f.config)
+		require.NoError(t, err)
+		id, _, err := f.c.d.EnqueueAutomationRun(db.EnqueueRequest{AutomationID: a.ID, Trigger: db.TriggerManual, Now: time.Now()})
+		require.NoError(t, err)
+		run, err := automations.NewExecutor(f.c.d, automationBackends(cfg, f.c.d, f.c.gen), automations.ExecutorOptions{}).
+			ExecuteInline(context.Background(), id)
+		require.NoError(t, err)
+		require.Equal(t, db.RunSucceeded, run.Status, run.Error)
+		return run.Summary
+	}
+	f.tick(t, true)
+	assert.Contains(t, shell(), rawSlack, "the command must print raw text, or the test proves nothing")
+	f.tick(t, true, config.LocalOnlySlack)
+	out := shell()
+	assert.NotContains(t, out, rawSlack)
+	assert.Contains(t, out, "Slack is kept on this Mac")
+}
+
 func TestLocalOnly_NoticeNamesEverySource(t *testing.T) {
 	assert.Equal(t, "Email is kept on this Mac, so its raw content isn't available here. Summaries are.",
-		rawKeptNotice([]string{"email"}))
+		tools.KeptOnThisMac("email"))
 	assert.Equal(t, "Slack, Email and Meetings are kept on this Mac, so their raw content isn't available here. Summaries are.",
-		rawKeptNotice([]string{"meetings", "email", "slack"}))
+		tools.KeptOnThisMac("meetings", "email", "slack"))
 	var buf bytes.Buffer
 	cmd := &cobra.Command{}
 	cmd.SetErr(&buf)

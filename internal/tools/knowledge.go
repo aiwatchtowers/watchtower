@@ -47,6 +47,8 @@ func NewSearchKnowledge() *Tool {
 		Access:            AccessRead,
 		seesChatWorkbench: true,
 		CompanyData:       true,
+		RawText:           RawFilter,
+		RawSources:        AllLocalSources(),
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			var a searchKnowledgeArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {
@@ -60,7 +62,10 @@ func NewSearchKnowledge() *Tool {
 			if call.Binding.WorkbenchID == 0 && slices.Contains(a.Sources, kb.WorkbenchDocSource) {
 				return nil, &ValidationError{Msg: projectDocRefusal(call.Binding)}
 			}
-			req := kb.Request{Queries: a.Queries, Sources: a.Sources, Limit: a.Limit, WorkbenchID: call.Binding.WorkbenchID}
+			if kb.OnlyHiddenSources(a.Sources, call.HiddenSources()) {
+				return nil, keptOnThisMacError(kb.HiddenIn(a.Sources, call.HiddenSources())...)
+			}
+			req := kb.Request{Queries: a.Queries, Sources: a.Sources, Limit: a.Limit, WorkbenchID: call.Binding.WorkbenchID, Hidden: call.HiddenSources()}
 			var err error
 			if req.From, err = parseDay(a.From, false); err != nil {
 				return nil, &ValidationError{Msg: "from must be YYYY-MM-DD"}
@@ -81,6 +86,9 @@ func NewSearchKnowledge() *Tool {
 				return nil, fmt.Errorf("searching knowledge: %w", err)
 			}
 			res.ScopeNote = scopeNote
+			if left := kb.HiddenIn(a.Sources, call.HiddenSources()); len(left) > 0 {
+				res.HiddenNote = KeptOnThisMac(left...)
+			}
 			return res, nil
 		},
 	}
@@ -185,14 +193,21 @@ func NewGetKnowledgeDocument() *Tool {
 		Access:            AccessRead,
 		seesChatWorkbench: true,
 		CompanyData:       true,
+		RawText:           RawFilter,
+		RawSources:        AllLocalSources(),
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			var a getKnowledgeDocumentArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil || strings.TrimSpace(a.Ref) == "" {
 				return nil, &ValidationError{Msg: "ref is required"}
 			}
-			doc, err := kb.GetDocument(ctx, d, a.Ref, kb.DocOptions{FromChunk: a.FromChunk, MaxChars: a.MaxChars, WorkbenchID: call.Binding.WorkbenchID})
+			doc, err := kb.GetDocument(ctx, d, a.Ref, kb.DocOptions{FromChunk: a.FromChunk, MaxChars: a.MaxChars, WorkbenchID: call.Binding.WorkbenchID,
+				Hidden: call.HiddenSources()})
 			if errors.Is(err, kb.ErrNotFound) {
 				return nil, &ValidationError{Msg: "no document with that ref — search again"}
+			}
+			var hidden *kb.HiddenError
+			if errors.As(err, &hidden) {
+				return nil, keptOnThisMacError(hidden.Sources...)
 			}
 			var re *kb.RequestError
 			if errors.As(err, &re) {

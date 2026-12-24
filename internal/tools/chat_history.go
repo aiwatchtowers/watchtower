@@ -139,6 +139,7 @@ func NewGetChatHistory() *Tool {
 		InputSchema: mustSchema[getChatHistoryArgs]("get_chat_history"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Surfaces:    chatHistorySurfaces(),
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			var a getChatHistoryArgs
@@ -216,6 +217,7 @@ func NewListChatArtifacts() *Tool {
 		InputSchema: mustSchema[listChatArtifactsArgs]("list_chat_artifacts"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Surfaces:    chatHistorySurfaces(),
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			var a listChatArtifactsArgs
@@ -312,6 +314,7 @@ func NewGetChatArtifact() *Tool {
 		InputSchema: mustSchema[getChatArtifactArgs]("get_chat_artifact"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Surfaces:    chatHistorySurfaces(),
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			var a getChatArtifactArgs

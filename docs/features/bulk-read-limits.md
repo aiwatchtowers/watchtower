@@ -22,6 +22,23 @@ package's list (`TestRead01_EveryReadToolDecided`) and over the registries
 cmd really mounts (`TestRead01_BuildRegistryReadToolsDecided`), so a new read
 tool must be decided.
 
+The same guard asks each `CompanyData` tool for its raw-text mark
+(`Tool.RawText`, `internal/tools/rawtext.go`): what it does while the owner
+keeps Slack, Email or Meetings on this Mac (`ai.local_only`). `RawRefuse`
+refuses the call, `RawFilter` leaves the raw text out (`Call.Hides`,
+`kb.Request.Hidden`), `RawProcessed` returns no raw text and gives its reason in
+`processedReadTools`. cmd's `keptRawSources` reads the setting for every call,
+so a tick reaches running servers and chats. The rule is `localOnlySettings`
+(`cmd/local_only.go`), shared with the model guard: once the process saw the
+switch on (`hiddenSourcesFor` counts the config it started from), only an
+explicit off turns it off, and a missing, empty, cut or broken file keeps every
+source. A process that never saw it on is held up only by a file that names
+`local_only` and cannot be read. The in-process Ollama loop checks its model before each request
+(`internal/agentloop/local.go`) and reads raw text only from this Mac.
+`watchtower mcp` always filters; `watchtower tools call` filters under an AI
+agent's marker only, as the printing commands do (`cmd/local_only_guard.go`).
+`get_action` and `watchtower actions` share `tools.HideActionText`.
+
 ## The gate
 
 `Registry.CallRead` sends a `CompanyData` tool through `callCompanyRead`

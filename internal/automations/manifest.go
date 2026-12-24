@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"watchtower/internal/agentkind"
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/tools"
 )
@@ -114,6 +115,35 @@ var PrimitiveUsesAI = map[string]bool{
 	"brief.compose": true, "plan.compose": true, "tracks.extract": true, "ideas.consolidate": true,
 	"reaction.compose": true, "track.scan": true,
 	PrimitiveAttentionWaiting: false, PrimitiveApprovalsList: false,
+}
+
+// PrimitiveRawSources declares, for every engine primitive, the sources whose
+// raw text it hands to the script (ids of config ai.local_only.sources; nil =
+// none: it returns ids, counts and statuses). The script needs the text for its
+// own artifact, so the primitive returns it even for a source kept on this Mac;
+// an agent() step of the same run is then refused on a cloud model
+// (AgentRequest.RawSources). An approval can quote any source.
+// TestBuiltin_EveryPrimitiveDeclaresRawSources fails on a primitive missing here.
+var PrimitiveRawSources = map[string][]string{
+	"brief.compose": nil, "plan.compose": nil, "tracks.extract": nil, "ideas.consolidate": nil,
+	"reaction.compose": nil, "track.scan": nil,
+	PrimitiveAttentionWaiting: {config.LocalOnlySlack, config.LocalOnlyEmail},
+	PrimitiveApprovalsList:    tools.AllLocalSources(),
+}
+
+// rawSourcesRead lists the sources whose raw text the run's script received
+// from a primitive. It reads the journal, which holds a resumed run's stored
+// steps too, so a restart does not forget it.
+func rawSourcesRead(j *Journal) []string {
+	var out []string
+	for _, s := range j.Steps() {
+		for _, src := range PrimitiveRawSources[s.Name] {
+			if !slices.Contains(out, src) {
+				out = append(out, src)
+			}
+		}
+	}
+	return out
 }
 
 // ReadPrimitiveNames are the built-in primitives that only read: they take

@@ -76,6 +76,11 @@ type AgentRequest struct {
 	Manifest        *Manifest
 	BeforeModelCall func() error
 	AfterModelCall  func(in, out int)
+	// RawSources are the sources whose raw text the script read through a
+	// primitive, so Instruction may carry it (PrimitiveRawSources). While the
+	// owner keeps one of them on this Mac, a runner sends the instruction to a
+	// model on this Mac or refuses the call before anything starts.
+	RawSources []string
 	// SlackLive is the manifest's slack:live: the runner may let the agent
 	// read Slack through the owner's own connector (Claude's claude.ai
 	// Slack, Codex's Slack app), read tools only (#1709 spec §4).

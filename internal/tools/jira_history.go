@@ -199,6 +199,7 @@ func NewGetJiraStatusHistory() *Tool {
 		InputSchema: mustSchema[getJiraStatusHistoryArgs]("get_jira_status_history"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			var a getJiraStatusHistoryArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {
@@ -371,6 +372,7 @@ func NewGetJiraTimeInStatus() *Tool {
 		InputSchema: mustSchema[jiraTimeInStatusArgs]("get_jira_time_in_status"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			var a jiraTimeInStatusArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {

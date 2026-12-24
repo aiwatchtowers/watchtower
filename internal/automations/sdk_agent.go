@@ -251,7 +251,8 @@ func runAgent(env *Env, b Backends, step *Step, req agentCall) (any, error) {
 	ar := AgentRequest{
 		Instruction: req.instruction, Tools: req.effective, DryRun: env.DryRun, Tier: req.tier,
 		Budget: req.budget, Deadline: req.deadline, Binding: binding, RunID: binding.AutomationRunID, Manifest: m,
-		SlackLive: m.SlackLive(),
+		RawSources: rawSourcesRead(env.Journal),
+		SlackLive:  m.SlackLive(),
 		BeforeModelCall: func() error {
 			if spent.in+spent.out >= int64(req.budget.Tokens) {
 				return &SDKError{Name: ErrNameBudget, Message: "agent(): its token budget is spent"}

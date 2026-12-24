@@ -246,9 +246,7 @@ func runActionsList(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	if err := actionsForReader(cmd, rows); err != nil {
-		return err
-	}
+	actionsForReader(cmd, rows)
 	if actionsFlagJSON {
 		out := make([]actionJSON, 0, len(rows))
 		for _, r := range rows {
@@ -279,10 +277,7 @@ func runActionsShow(cmd *cobra.Command, args []string) error {
 	if row == nil {
 		return fmt.Errorf("no action #%d", id)
 	}
-	shown, err := actionForReader(cmd, *row)
-	if err != nil {
-		return err
-	}
+	shown := actionForReader(cmd, *row)
 	if actionsFlagJSON {
 		return writeJSON(cmd.OutOrStdout(), toActionJSON(shown))
 	}
@@ -464,10 +459,7 @@ func decideAndMaybeApply(cmd *cobra.Command, idArg, to string, execute bool) err
 	}
 	// Of the verbs that come here an agent may run only reject, which leaves
 	// env.Error empty: the row is all there is to hide.
-	shown, err := actionForReader(cmd, *row)
-	if err != nil {
-		return err
-	}
+	shown := actionForReader(cmd, *row)
 	env.Action = toActionJSON(shown)
 	if actionsFlagJSON {
 		return writeJSON(cmd.OutOrStdout(), env)

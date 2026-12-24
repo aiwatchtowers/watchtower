@@ -180,7 +180,12 @@ func registerGetAction(s *mcpsdk.Server, database *db.DB, reg *tools.Registry, b
 		if row == nil || !actionVisible(*row, binding) {
 			return errResult(fmt.Sprintf("no action #%d", args.ID)), nil, nil
 		}
+		note := ""
+		if hidden := reg.HiddenFor(binding); len(hidden) > 0 && tools.HideActionText(row) {
+			note = tools.KeptOnThisMac(hidden...)
+		}
 		view := newActionView(*row)
+		view.Note = note
 		// A row recorded before the Workbench rename reads under the
 		// tool's current name, the one this session lists.
 		view.Tool = tools.CanonicalToolName(row.Tool)
@@ -284,6 +289,8 @@ type actionView struct {
 	CreatedAt string          `json:"created_at"`
 	DecidedAt string          `json:"decided_at,omitempty"`
 	AppliedAt string          `json:"applied_at,omitempty"`
+	// Note says why the texts read "hidden" (tools.HideActionText).
+	Note string `json:"note,omitempty"`
 }
 
 // maxViewStringBytes caps one string value of the args get_action echoes.
