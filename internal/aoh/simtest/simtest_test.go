@@ -13,9 +13,11 @@ import (
 	"watchtower/internal/aoh/peer"
 	"watchtower/internal/aoh/simtest"
 	"watchtower/internal/db"
+	"watchtower/internal/gittest"
 )
 
 func TestMain(m *testing.M) {
+	gittest.DisableBackgroundGit() // the memory vault is a repository
 	if err := db.InitTestTemplate(); err != nil {
 		fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
 		os.Exit(1)
