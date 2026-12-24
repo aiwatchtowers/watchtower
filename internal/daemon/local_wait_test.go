@@ -153,6 +153,29 @@ func TestMorningBrief_LocalWaitTriesAgain(t *testing.T) {
 	assert.False(t, localWaits(t, f.db, "briefing.daily"))
 }
 
+// Channel digests that wait store nothing and are due again next cycle.
+func TestDigests_LocalWaitIsDueAgain(t *testing.T) {
+	f := newSlotFixture(t, nil)
+	require.NoError(t, f.db.UpsertChannel(db.Channel{ID: "C2", Name: "frontend", Type: "public"}))
+	ts := func(i int) string { return fmt.Sprintf("%d.000100", time.Now().Add(-time.Hour).Unix()+int64(i)) }
+	for i := range f.cfg.Digest.MinMessages + 1 {
+		require.NoError(t, f.db.UpsertMessage(db.Message{ChannelID: "C2", TS: ts(i), UserID: "U2", Text: "a message"}))
+	}
+	gen := &tagGenerator{err: map[string]error{"digest.channel": errServerDown}}
+	f.d.SetDigestPipeline(digest.New(f.db, f.cfg, gen, f.d.logger))
+	before := countRows(t, f.db, `SELECT COUNT(*) FROM digests`)
+	f.d.phaseChannelDigests(asBackground())
+	f.d.phaseChannelDigests(asBackground())
+	assert.Equal(t, 2, gen.calls["digest.channel"])
+	assert.Equal(t, before, countRows(t, f.db, `SELECT COUNT(*) FROM digests`))
+	assert.True(t, localWaits(t, f.db, "digest.channel"))
+
+	gen.err, gen.reply = nil, map[string]string{"digest.channel": `{"summary":"s","topics":[]}`}
+	f.d.phaseChannelDigests(asBackground())
+	assert.Equal(t, before+1, countRows(t, f.db, `SELECT COUNT(*) FROM digests`))
+	assert.False(t, localWaits(t, f.db, "digest.channel"))
+}
+
 // Ideas that wait leave the throttle alone, in the legacy phase and in the
 // Idea finder's slot, so the next cycle tries again.
 func TestIdeas_LocalWaitDoesNotStampTheThrottle(t *testing.T) {

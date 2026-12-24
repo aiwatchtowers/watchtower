@@ -7,6 +7,7 @@ import (
 
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/db"
+	"watchtower/internal/digest"
 )
 
 type backgroundWaitKey struct{}
@@ -27,18 +28,33 @@ func WithBackgroundWait(ctx context.Context) context.Context {
 // The write does not depend on ctx: a local call may end after the caller's
 // deadline. A row that cannot be written is only logged, since it is there to
 // be shown and decides nothing.
+//
+// err may join the errors of a whole run: with one wait among them, work waits.
 func NoteCall(ctx context.Context, d *db.DB, logf func(format string, args ...any), tag string, err error) {
 	var wait *Waiting
 	var noteErr error
 	switch {
+	case errors.As(err, &wait):
+		if waitsInBackground(ctx) {
+			noteErr = d.MarkLocalWaiting(tag, "", time.Now())
+		}
 	case err == nil || IsItemError(err):
 		noteErr = clearWaiting(d, tag)
-	case errors.As(err, &wait) && waitsInBackground(ctx):
-		noteErr = d.MarkLocalWaiting(tag, "", time.Now())
 	}
 	if noteErr != nil {
 		logf("local-only: %v", noteErr)
 	}
+}
+
+// AsWait returns the wait err comes down to, nil when it holds none or another
+// failure beside it. The owner is shown the wait's reason and not the errors
+// around it.
+func AsWait(err error) *Waiting {
+	var wait *Waiting
+	if digest.ProviderDeferred(err) && errors.As(err, &wait) {
+		return wait
+	}
+	return nil
 }
 
 func waitsInBackground(ctx context.Context) bool {

@@ -15,6 +15,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestAsWait(t *testing.T) {
+	wait := &Waiting{Reason: ServerDown}
+	assert.Same(t, wait, AsWait(fmt.Errorf("digest pipeline: %w", errors.Join(wait, wait))))
+	assert.Nil(t, AsWait(errors.Join(wait, errors.New("boom"))), "the other failure must show")
+	assert.Nil(t, AsWait(&ItemError{Kind: BadReply}))
+	assert.Nil(t, AsWait(nil))
+}
+
 func TestNoteCall(t *testing.T) {
 	const tag = "tracks.extract_batch"
 	wait := fmt.Errorf("batch AI generation failed: %w", &Waiting{Reason: ServerDown})
@@ -38,6 +46,7 @@ func TestNoteCall(t *testing.T) {
 		"a success after the caller's context ended":  {ended, true, nil, false},
 		"a failure at one item clears it":             {background, true, item, false},
 		"an owner's success clears it":                {owner, true, nil, false},
+		"a run with one wait keeps it":                {background, true, errors.Join(item, wait), true},
 		"an ordinary error leaves it":                 {background, true, errors.New("boom"), true},
 		"an ordinary error writes none":               {background, false, errors.New("boom"), false},
 		"an owner's wait leaves the background one's": {owner, true, wait, true},
