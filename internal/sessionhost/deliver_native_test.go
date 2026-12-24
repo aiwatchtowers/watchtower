@@ -475,7 +475,13 @@ func TestNativeCodexWritesTheCheckedThread(t *testing.T) {
 		out, err := hub.Deliver(ctxT(t), req, okCheck)
 		done <- delivered{out, err}
 	}()
-	<-asked // Send is past every look; go test's -timeout bounds a missing one
+	select {
+	case <-asked: // Send is past every look
+	case d := <-done:
+		t.Fatalf("the delivery ended before initialize: %+v, %v", d.out, d.err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the route sent no initialize")
+	}
 	register("thread-b")
 	release()
 	d := <-done

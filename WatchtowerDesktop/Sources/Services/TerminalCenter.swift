@@ -334,7 +334,6 @@ final class TerminalCenter {
         let undo: @MainActor () async -> Void
     }
     /// `launch_via_cli` launches waiting for their `launch-args`, by row; a close
-
     /// meanwhile drops the entry, and the launch then starts nothing.
     @ObservationIgnored private var pendingLaunches: [Int64: Int] = [:]
     /// Sessions whose last launch found no binary for their agent

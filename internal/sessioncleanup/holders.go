@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -478,10 +479,14 @@ func partOfApp(p Proc) bool {
 	return watchtowerApp(p.Name) || strings.HasPrefix(procLabel(p), "Watchtower")
 }
 
+// versionName is a file named by a version: 2.1.296, v1.4, 2.0.0-beta.1.
+var versionName = regexp.MustCompile(`^v?\d+(\.\d+)+([-+][0-9A-Za-z.+-]+)?$`)
+
 // holderName is procLabel, but the program's folder name for an install whose
-// executable is named by its version (`…/<program>/versions/<version>`).
+// executable is named by its version (`…/<program>/versions/<version>`). A
+// file of any other name in a folder called versions keeps its own.
 func holderName(p Proc) string {
-	if dir := filepath.Dir(p.Exe); filepath.Base(dir) == "versions" {
+	if dir := filepath.Dir(p.Exe); filepath.Base(dir) == "versions" && versionName.MatchString(filepath.Base(p.Exe)) {
 		return filepath.Base(filepath.Dir(dir))
 	}
 	return procLabel(p)

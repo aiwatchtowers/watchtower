@@ -161,7 +161,7 @@ func TestCodexOnAHostWithoutRouteThreadRegistersNothing(t *testing.T) {
 	t.Run("relay", func(t *testing.T) {
 		setRouteEnv(t)
 		fakeRouteHost(t, nativeOnly(t))
-		register := relayRegister(os.Getenv)
+		register := relayRegister(os.Getenv, sessionagent.RouteAppServer)
 		require.NotNil(t, register)
 		for _, thread := range []string{"", codexTUISession} {
 			assert.NoError(t, register(t.Context(), "/s/cx-00000001-n", thread, 1), "nothing to retry: the host takes no address")
@@ -312,7 +312,7 @@ func TestCodexRunRegistersTheRelaysThread(t *testing.T) {
 		setRouteEnv(t)
 		h := newRelayHost("")
 		fakeRouteHost(t, h.serve)
-		register := relayRegister(os.Getenv)
+		register := relayRegister(os.Getenv, sessionagent.RouteAppServer)
 		require.NotNil(t, register)
 		require.NoError(t, register(t.Context(), "/s/cx-00000001", "", 1))
 		require.NoError(t, register(t.Context(), "/s/cx-00000001", codexTUISession, 2))
@@ -335,7 +335,7 @@ func TestCodexRunRegistersTheRelaysThread(t *testing.T) {
 			h := newRelayHost("")
 			h.refuse = code
 			fakeRouteHost(t, h.serve)
-			err := relayRegister(os.Getenv)(t.Context(), "/s/cx-00000001", "", 1)
+			err := relayRegister(os.Getenv, sessionagent.RouteAppServer)(t.Context(), "/s/cx-00000001", "", 1)
 			if want == nil {
 				assert.NoError(t, err)
 				return
@@ -353,14 +353,14 @@ func TestCodexRunRegistersTheRelaysThread(t *testing.T) {
 				}
 			}
 		})
-		assert.NoError(t, relayRegister(os.Getenv)(t.Context(), "/s/cx-00000001", codexTUISession, 1))
+		assert.NoError(t, relayRegister(os.Getenv, sessionagent.RouteAppServer)(t.Context(), "/s/cx-00000001", codexTUISession, 1))
 	})
 	for _, missing := range []string{sessionhost.RunTokenEnv, sessionhost.RunHostSocketEnv} {
 		t.Run("without "+missing, func(t *testing.T) {
 			setRouteEnv(t)
 			fakeRouteHost(t, nil)
 			t.Setenv(missing, "")
-			assert.Nil(t, relayRegister(os.Getenv))
+			assert.Nil(t, relayRegister(os.Getenv, sessionagent.RouteAppServer))
 		})
 	}
 }

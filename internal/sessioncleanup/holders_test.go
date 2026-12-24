@@ -365,6 +365,21 @@ func TestProj18_HoldersThatAreNeverStopped(t *testing.T) {
 	}
 }
 
+// Only a file named by a version takes its program's folder name.
+func TestHolderNameOfAVersionedInstall(t *testing.T) {
+	for exe, want := range map[string]string{
+		"/home/x/.local/share/claude/versions/2.1.296":     "claude",
+		"/home/x/.local/share/claude/versions/v2.1.0-rc.1": "claude",
+		"/worktree/build/versions/worker":                  "worker",
+		"/worktree/build/versions/7zip":                    "7zip",
+		"/worktree/build/versions/2.1.296/worker":          "worker",
+	} {
+		if got := holderName(Proc{Exe: exe}); got != want {
+			t.Errorf("holderName(%s) = %q, want %q", exe, got, want)
+		}
+	}
+}
+
 func TestProj18_NothingStoppableInAKeptWorktree(t *testing.T) {
 	f, root := holderFixture(t)
 	other := f.ownWorktree(otherWT)

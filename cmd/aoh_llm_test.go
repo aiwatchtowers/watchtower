@@ -111,7 +111,7 @@ func TestAOHSetKeyRefuses(t *testing.T) {
 // a stale exported one), an ordinary child of this process does not get it
 // at all, and the daemon's start check names the variable, never the key. A
 // key file with the wrong mode is refused with a chmod hint. The provider
-// spawn sites' own tests (internal/ai, internal/digest, internal/codex,
+// spawn sites' own tests (internal/ai, internal/digest, internal/harness/codex,
 // internal/chat) pin that each of them appends providers.ChildAPIKeyEnv.
 func TestAOHKeyPassedToChildEnvNeverLogged(t *testing.T) {
 	dir := aohTestDir(t)

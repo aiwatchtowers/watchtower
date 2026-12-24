@@ -14,7 +14,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/harness"
-	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionstart"
 )
@@ -23,8 +22,9 @@ import (
 var relaySocketDir = sessionhost.OwnSocketDir
 
 // newRelayRunCmd is `workbench <verb> -- <launch line>` of a harness whose
-// session screen runs behind a relay (harness.ScreenRelay).
-func newRelayRunCmd(spec harness.ScreenRelaySpec) *cobra.Command {
+// session screen runs behind a relay (harness.ScreenRelay); route is that
+// harness's Caps.Session.NativeRoute, the kind the relay registers.
+func newRelayRunCmd(spec harness.ScreenRelaySpec, route string) *cobra.Command {
 	// The hidden guard mode's process: the relay starts itself as `workbench
 	// <verb> --<guard flag> <pid>` with its pipe on fd 3.
 	var guardPid int
@@ -45,7 +45,7 @@ func newRelayRunCmd(spec harness.ScreenRelaySpec) *cobra.Command {
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err) // the relay runs the plain line then
 			}
-			opts := harness.ScreenRelayOptions{SocketDir: dir, Register: relayRegister(os.Getenv), Log: relayLog(spec.Verb, dir)}
+			opts := harness.ScreenRelayOptions{SocketDir: dir, Register: relayRegister(os.Getenv, route), Log: relayLog(spec.Verb, dir)}
 			if code := spec.Run(cmd.Context(), args, opts); code != 0 {
 				return &exitCodeError{code: code, err: errQuietExit}
 			}
@@ -87,12 +87,12 @@ func relayLog(verb, dir string) func(string) {
 
 // relayRegister is a relay's registration: the conversation the screen
 // shows ("" while it switches) at socket, for the run the session host
-// launched, with the relay's revision. nil outside such a run. The relay
+// launched, with the relay's revision and route kind. nil outside such a run. The relay
 // sends a failed one again; a host that has no such channel (no
 // FeatureRouteThread) or no longer knows the run takes none, so that is no
 // failure: nothing is native there. Any other refusal of the host is for
 // good (harness.ErrRelayRefused): sent again, it is refused again.
-func relayRegister(getenv func(string) string) func(ctx context.Context, socket, thread string, revision uint64) error {
+func relayRegister(getenv func(string) string, route string) func(ctx context.Context, socket, thread string, revision uint64) error {
 	token, host := getenv(sessionhost.RunTokenEnv), getenv(sessionhost.RunHostSocketEnv)
 	if token == "" || host == "" {
 		return nil
@@ -100,7 +100,7 @@ func relayRegister(getenv func(string) string) func(ctx context.Context, socket,
 	d := sessionstart.Dialer(dialSessionHost)
 	return func(ctx context.Context, socket, thread string, revision uint64) error {
 		err := d.RegisterRoute(ctx, sessionhost.RegisterRouteMsg{
-			RunToken: token, Kind: sessionagent.RouteAppServer, Socket: socket, Conversation: thread,
+			RunToken: token, Kind: route, Socket: socket, Conversation: thread,
 			Revision: revision,
 		}, host, registerRouteWait)
 		var refused *sessionhost.HostError
@@ -140,7 +140,7 @@ func addRelayRunCmds() {
 		if slices.ContainsFunc(workbenchCmd.Commands(), func(c *cobra.Command) bool { return c.Name() == spec.Verb }) {
 			continue
 		}
-		workbenchCmd.AddCommand(newRelayRunCmd(spec))
+		workbenchCmd.AddCommand(newRelayRunCmd(spec, h.Caps().Session.NativeRoute))
 	}
 }
 

@@ -308,7 +308,7 @@ type aohRouteProbe struct {
 	routing func() (primary, fallback, cliPath string)
 	logger  *log.Logger
 	problem string
-	// primary, fallback and claudePath are what the last now read, from
+	// primary, fallback and cliPath are what the last now read, from
 	// one routing; reason uses the providers, so one tick's route and
 	// reason never mix two routings.
 	primary, fallback, cliPath string
