@@ -75,6 +75,7 @@ func TestTranscriptSave_AutoWaitsForTheLocalModel(t *testing.T) {
 	assert.Equal(t, true, env["recap_waiting"])
 	assert.Equal(t, false, env["chapters_ok"])
 	assert.Equal(t, localDown, env["chapters_error"])
+	assert.Equal(t, true, env["chapters_waiting"])
 	assert.NotContains(t, env, "recap_skipped")
 	id := int64(env["transcript_id"].(float64))
 	tr, err := w.d.GetMeetingTranscript(id)
@@ -91,6 +92,7 @@ func TestTranscriptSave_WithoutAutoLeavesNoRow(t *testing.T) {
 	assert.Equal(t, localDown, env["recap_error"])
 	assert.Equal(t, localDown, env["chapters_error"])
 	assert.NotContains(t, env, "recap_waiting")
+	assert.NotContains(t, env, "chapters_waiting")
 	assert.Zero(t, allTableCounts(t, w.d)["ai_local_state"])
 	assert.Zero(t, w.cloudCalls(t))
 }
@@ -105,6 +107,7 @@ func TestTranscriptSave_AutoPrivateOrShortLeavesNoRow(t *testing.T) {
 			env := save(t)
 			assert.Equal(t, true, env["recap_skipped"])
 			assert.NotContains(t, env, "recap_waiting")
+			assert.NotContains(t, env, "chapters_waiting")
 			assert.Zero(t, allTableCounts(t, w.d)["ai_local_state"])
 		})
 	}
@@ -150,6 +153,12 @@ func TestTranscriptSave_AutoTellsAWaitFromAFailure(t *testing.T) {
 			}
 			return transcriptMockRecapJSON, nil
 		}, recap: []string{}, chapters: []string{"1"}, ok: true},
+		"the chapters ran out of time": {gen: func(tag string) (string, error) {
+			if tag == prompts.MeetingChapters {
+				return "", &localonly.ItemError{Kind: localonly.TimedOut, Sent: true}
+			}
+			return transcriptMockRecapJSON, nil
+		}, recap: []string{}, chapters: []string{"1"}, ok: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cleanup := setupWatchTestEnv(t)
@@ -163,6 +172,7 @@ func TestTranscriptSave_AutoTellsAWaitFromAFailure(t *testing.T) {
 			defer d.Close()
 			assert.Equal(t, tc.recap, waitingItems(t, d, prompts.MeetingRecap))
 			assert.Equal(t, tc.chapters, waitingItems(t, d, prompts.MeetingChapters))
+			assert.Equal(t, len(tc.chapters) > 0, env["chapters_waiting"] == true, "the key follows the row")
 		})
 	}
 }
@@ -176,6 +186,7 @@ func TestTranscriptSave_AutoARecapsTimeoutIsNotTheChapters(t *testing.T) {
 	}})
 	env := saveRecording(t, longMeeting, "--auto")
 	assert.Equal(t, true, env["recap_waiting"])
+	assert.Equal(t, true, env["chapters_waiting"])
 	d, err := openDBFromConfig()
 	require.NoError(t, err)
 	defer d.Close()
@@ -226,6 +237,7 @@ func TestTranscriptSave_AutoWritesTheRowsBeforeTheCall(t *testing.T) {
 		assert.Equal(t, true, env["recap_ok"])
 		assert.Equal(t, true, env["chapters_ok"])
 		assert.NotContains(t, env, "recap_waiting")
+		assert.NotContains(t, env, "chapters_waiting")
 		d, err := openDBFromConfig()
 		require.NoError(t, err)
 		assert.Zero(t, allTableCounts(t, d)["ai_local_state"], "the results took the rows with them")

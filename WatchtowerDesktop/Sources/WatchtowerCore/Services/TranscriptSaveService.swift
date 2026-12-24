@@ -42,6 +42,8 @@ package struct TranscriptSaveResult: Decodable, Equatable {
     package let segmentsError: String?
     package let chapters: ChaptersOutcome
     package let chaptersError: String?
+    /// The same as `recapWaiting` for the chapters.
+    package let chaptersWaiting: Bool
 
     enum CodingKeys: String, CodingKey {
         case transcriptID = "transcript_id"
@@ -54,6 +56,7 @@ package struct TranscriptSaveResult: Decodable, Equatable {
         case segmentsError = "segments_error"
         case chaptersOK = "chapters_ok"
         case chaptersError = "chapters_error"
+        case chaptersWaiting = "chapters_waiting"
     }
 
     /// `recap_skipped_reason` of a private save.
@@ -73,12 +76,6 @@ package struct TranscriptSaveResult: Decodable, Equatable {
         recapWaiting && !CLIRunnerError.localWaitTexts.contains(recapError) ? recapError : nil
     }
 
-    /// The chapters wait for the local model. The envelope has no key for it:
-    /// their error is then a reason to wait.
-    package var chaptersWaiting: Bool {
-        chapters == .failed && CLIRunnerError.localWaitTexts.contains(chaptersError ?? "")
-    }
-
     package init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         transcriptID = try container.decode(Int64.self, forKey: .transcriptID)
@@ -96,6 +93,7 @@ package struct TranscriptSaveResult: Decodable, Equatable {
             chapters = .notAttempted
         }
         chaptersError = try container.decodeIfPresent(String.self, forKey: .chaptersError)
+        chaptersWaiting = try container.decodeIfPresent(Bool.self, forKey: .chaptersWaiting) ?? false
     }
 }
 

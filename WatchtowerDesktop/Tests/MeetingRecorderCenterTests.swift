@@ -181,7 +181,7 @@ final class MeetingRecorderCenterTests: MeetingRecorderTestCase {
         let cases = [
             (#""recap_ok":false,"recap_error":"\#(reason)","recap_waiting":true,"chapters_ok":false,"chapters_error":"\#(reason)""#,
              "Ad hoc — transcript saved, recap is waiting for the local model"),
-            (#""recap_ok":true,"recap_error":"","chapters_ok":false,"chapters_error":"\#(reason)""#,
+            (#""recap_ok":true,"recap_error":"","chapters_ok":false,"chapters_error":"out of time","chapters_waiting":true"#,
              "Ad hoc — transcript saved, chapters are waiting for the local model"),
             (#""recap_ok":true,"recap_error":"","chapters_ok":false,"chapters_error":"boom""#,
              "Ad hoc — transcript saved, chapters need retry")

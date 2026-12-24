@@ -97,11 +97,4 @@ final class TranscriptRecapCenterTests: XCTestCase {
         center.saved(try saved(#""recap_ok":false,"recap_error":"boom""#))
         XCTAssertNil(center.error(5, state: waiting))
     }
-
-    func testChaptersWaitWhenTheirErrorIsAWaitReason() throws {
-        let made = #""recap_ok":true,"recap_error":"""#
-        XCTAssertTrue(try saved(made + #","chapters_ok":false,"chapters_error":"Waiting for power""#).chaptersWaiting)
-        XCTAssertFalse(try saved(made + #","chapters_ok":false,"chapters_error":"boom""#).chaptersWaiting)
-        XCTAssertFalse(try saved(made + #","chapters_ok":true,"chapters_error":"""#).chaptersWaiting)
-    }
 }
