@@ -419,7 +419,10 @@ func TestLocalOnly_AskAndREPLRefuse(t *testing.T) {
 		require.ErrorContains(t, err, "chat")
 	}
 
-	// Through the commands: refused before the database is even opened.
+	// Through the commands: refused before the database is even opened. A home
+	// of its own: the last call creates a workspace, which a later test's load
+	// without a config would find.
+	t.Setenv("HOME", t.TempDir())
 	localOnlyConfigFile(t, "active_workspace: acme\n"+tickedYAML(true, "meetings"))
 	require.ErrorContains(t, askCmd.RunE(askCmd, []string{"what happened"}), "Meetings is kept on this Mac")
 	require.ErrorContains(t, runREPL(rootCmd, nil), "Meetings is kept on this Mac")
