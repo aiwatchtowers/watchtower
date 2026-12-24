@@ -9,13 +9,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -39,9 +42,13 @@ import (
 //   - local_only_proof_tools_test.go: the read tools, in this program's own loop
 //     and through the servers an agent is given;
 //   - local_only_proof_commands_test.go: the commands an agent runs;
+//   - local_only_proof_daemon_test.go: the log of a daemon cycle;
 //   - local_only_proof_chats_test.go: chats, ask, the session brief;
 //   - local_only_proof_processed_test.go: the calls that say they hold nothing
 //     raw, agent() and the owner's own connectors.
+//
+// What says it returns nothing raw answers from the rows of
+// local_only_proof_seed_test.go, so an empty answer proves nothing and fails.
 //
 // No case is skipped: a new leak is fixed, not marked. The app's own prompts are
 // in LocalOnlyPromptProofTests.
@@ -132,51 +139,6 @@ type cloudFakes struct {
 	calls         *callLog
 }
 
-// cloudStub is both commands. It answers with the first reply whose text the
-// recorded start holds; a warm session gets one for each message.
-const cloudStub = `#!/bin/sh
-d='DIR'
-if [ "$1" = --version ]; then echo 'codex-cli 0.166.0'; exit; fi
-i=1000
-while ! mkdir "$d/call.$i" 2>/dev/null; do i=$((i+1)); done
-c="$d/call.$i"
-echo 'KIND' > "$c/kind"
-for a in "$@"; do printf '%s\n' "$a"; done > "$c/argv"
-env > "$c/env"
-k=0
-for a in "$@"; do
-  case "$a" in
-  /*) p=$a ;;
-  *=\"/*\") p=${a#*=\"}; p=${p%\"} ;;
-  *=/*) p=${a#*=} ;;
-  *) continue ;;
-  esac
-  k=$((k+1))
-  if [ -d "$p" ]; then
-    find "$p" -type f -size -512k -not -path '*/.git/*' -exec cat {} + > "$c/file.$k" 2>/dev/null
-  elif [ -r "$p" ]; then cat "$p" > "$c/file.$k" 2>/dev/null; fi
-done
-[ -n "$CODEX_HOME" ] && cat "$CODEX_HOME/config.toml" "$CODEX_HOME"/*.md > "$c/file.home" 2>/dev/null
-if ! [ . -ef "TEMP" ]; then # the machine's own temp folder is no part of the run
-  find . -maxdepth 3 -type f -size -512k -not -path './.git/*' -exec cat {} + > "$c/file.cwd" 2>/dev/null
-fi
-rf=$(cat "$c"/argv "$c"/file.* 2>/dev/null | sed -n 's/.*"--automation-ready-file", *"\([^"]*\)".*/\1/p' | head -n 1)
-[ -n "$rf" ] && : > "$rf"
-reply() {
-  for r in "$d"/replies/KIND.*.has; do
-    if grep -qF -f "$r" "$c"/argv "$c"/stdin "$c"/file.* 2>/dev/null; then cat "${r%.has}.out"; return; fi
-  done
-}
-case " $* " in
-*" --input-format "*)
-  while IFS= read -r line; do
-    printf '%s\n' "$line" >> "$c/stdin"
-    case "$line" in *'"type":"user"'*) reply ;; esac
-  done ;;
-*) cat > "$c/stdin"; reply ;;
-esac
-`
-
 // newCloudFakes writes both commands. The last answer should have has "".
 func newCloudFakes(t *testing.T, answers []answer) *cloudFakes {
 	t.Helper()
@@ -184,9 +146,11 @@ func newCloudFakes(t *testing.T, answers []answer) *cloudFakes {
 	f := &cloudFakes{dir: dir, claude: filepath.Join(dir, "bin", "claude"), codex: filepath.Join(dir, "bin", "codex"), calls: &callLog{}}
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "bin"), 0o700))
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "replies"), 0o700))
-	for kind, path := range map[string]string{"claude": f.claude, "codex": f.codex} {
-		script := strings.NewReplacer("DIR", dir, "KIND", kind, "TEMP", os.TempDir()).Replace(cloudStub)
-		require.NoError(t, os.WriteFile(path, []byte(script), 0o700))
+	require.NoError(t, os.Symlink(os.TempDir(), filepath.Join(dir, "temp")))
+	stub, err := filepath.Abs(filepath.Join("testdata", "local_only_cloud_stub.sh"))
+	require.NoError(t, err)
+	for _, path := range []string{f.claude, f.codex} {
+		require.NoError(t, os.Symlink(stub, path))
 	}
 	quoted := func(v any) string {
 		b, err := json.Marshal(v)
@@ -207,7 +171,40 @@ func newCloudFakes(t *testing.T, answers []answer) *cloudFakes {
 	}
 	llmusage.SetSink(f.calls)
 	t.Cleanup(func() { llmusage.SetSink(nil) })
+	t.Cleanup(func() { f.reap(t) })
 	return f
+}
+
+// reap ends the fakes still running, each with its process group when it leads
+// one, and waits until they are gone. The program started them, so the test is
+// not their parent and cannot wait for them itself.
+func (f *cloudFakes) reap(t *testing.T) {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(f.dir, "call.*", "pid"))
+	require.NoError(t, err)
+	for _, file := range files {
+		body, err := os.ReadFile(file)
+		require.NoError(t, err)
+		pid, err := strconv.Atoi(strings.TrimSpace(string(body)))
+		require.NoError(t, err)
+		if syscall.Kill(-pid, 0) != nil && !f.runs(pid) {
+			continue
+		}
+		if f.runs(pid) || syscall.Kill(pid, 0) != nil { // not a stranger that got the number since
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+		assert.Eventually(t, func() bool { return !f.runs(pid) }, 5*time.Second, 5*time.Millisecond, "the fake %d outlived the test", pid)
+	}
+}
+
+// runs: process pid is one of these fakes and is alive.
+func (f *cloudFakes) runs(pid int) bool {
+	if syscall.Kill(pid, 0) != nil {
+		return false
+	}
+	command, _ := exec.Command("ps", "-o", "command=", "-p", strconv.Itoa(pid)).Output()
+	return strings.Contains(string(command), f.dir)
 }
 
 // callLog is the usage ledger of a run: it names the tag of each model call.
@@ -268,6 +265,8 @@ func (f *cloudFakes) starts(t *testing.T) []cloudStart {
 				s.kind = strings.TrimSpace(string(body))
 			case "argv":
 				s.argv = string(body)
+			case "skipped":
+				assert.Empty(t, string(body), "files a start was given and the fake did not record")
 			}
 			fmt.Fprintf(&all, "--- %s\n%s\n", file.Name(), body)
 		}
@@ -290,6 +289,8 @@ func joinStarts(starts []cloudStart) string {
 type localModel struct {
 	mu  sync.Mutex
 	got []string
+	// reply, when set, makes the answer to a request in place of the answers.
+	reply func(request string) string
 }
 
 func (m *localModel) payload() string {
@@ -331,6 +332,9 @@ func newLocalModel(t *testing.T, state serverState, answers []answer) *localMode
 					text = a.text
 					break
 				}
+			}
+			if m.reply != nil {
+				text = m.reply(string(body))
 			}
 			if state == serverBroken {
 				text = "sorry"

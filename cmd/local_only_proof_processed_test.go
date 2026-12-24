@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -34,6 +35,9 @@ var processedCommands = []string{
 	"tune digest.channel --instructions shorter",
 	"ideas mine",
 	"catchup feedback 1 --topic 0 --rating down --comment less",
+	"tracks watch 1 --text budget",
+	"memory seed",
+	"memory retrieve-compare --out OUT",
 }
 
 // Every call that says it holds nothing raw, over a workspace whose raw places
@@ -48,11 +52,13 @@ func TestLocalOnlyProof_ProcessedCallsHoldNoRawText(t *testing.T) {
 	e.exec(t, `INSERT INTO catchup_recaps (id, period_from, period_to, status, body_json) VALUES (1, 1, 2, 'ready',
 		'{"topics":[{"title":"Budget","what_happened":"agreed","refs":[{"type":"inbox","id":1}]}]}')`)
 	e.exec(t, `INSERT INTO chat_conversations (id, title, created_at, updated_at) VALUES (1, 'Planning', 1, 1)`)
+	report := filepath.Join(t.TempDir(), "report.md")
 	for _, c := range processedCommands {
-		_, out := e.cli(t, strings.Fields(c)...)
+		_, out := e.cli(t, strings.Fields(strings.Replace(c, "OUT", report, 1))...)
 		t.Logf("%s: %.150q", c, out)
 	}
 	assert.Empty(t, marksIn(joinStarts(e.cloud.starts(t))))
+	assert.Empty(t, marksIn(e.printed.String()), "a command printed raw text")
 	called := e.cloud.calls.cloudTags()
 	for _, tag := range digest.LocalCallTags() {
 		call, _ := digest.LocalCallFor(tag)
@@ -65,12 +71,12 @@ func TestLocalOnlyProof_ProcessedCallsHoldNoRawText(t *testing.T) {
 }
 
 // processedElsewhere are the calls without raw text that the test above does
-// not make, each with what proves it or why nothing raw can be in it.
+// not make, each with the path that proves it or why nothing raw can be in it.
 var processedElsewhere = map[string]string{
-	"chat.title":            "chatPaths",
-	"targets.next_step":     "chatPaths",
-	"ask":                   "chatPaths",
-	"instructions.suggest":  "ownerLinePaths",
+	"chat.title":            "path: chat title",
+	"targets.next_step":     "path: next step of a target",
+	"ask":                   "path: ask",
+	"instructions.suggest":  "path: instruction suggestions",
 	"coach.propose":         "reads the owner's chat lines through the function ownerLinePaths proves (instructions.CollectOwnerLines)",
 	"terminal.title":        "the owner's own messages in a terminal session",
 	"people.batch":          "message counts and what digests wrote; people.reduce, in callPaths, runs beside it",

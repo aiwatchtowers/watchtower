@@ -225,7 +225,7 @@ var chatPaths = []proofPath{
 		proofChat(t, e, "target", fmt.Sprint(id))
 		e.cli(t, "targets", "next-step", fmt.Sprint(id))
 	}},
-	{name: "ask", noLocal: true, shows: readByServer, run: func(t *testing.T, e *proofEnv) {
+	{name: "ask", noLocal: true, tags: []string{"ask"}, shows: readByServer, run: func(t *testing.T, e *proofEnv) {
 		code, out := e.cli(t, "ask", "what about the budget?")
 		if len(e.ticked) > 0 {
 			require.NotZero(t, code, "ask reads the whole database: it refuses while a source is ticked")

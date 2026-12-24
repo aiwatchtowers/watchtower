@@ -327,24 +327,23 @@ var unseenSources = map[string]string{
 }
 
 // The other read tools say they return no raw text. With everything ticked
-// none of them gives a marker to a cloud model.
+// none of them gives a marker to a cloud model, each answering from seeded rows.
 func TestLocalOnlyProof_NoOtherToolReturnsRawText(t *testing.T) {
 	e := newProofEnv(t, proofRun{provider: "claude", ticked: proofSources}, nil)
 	seedTools(t, e)
-	workbench := proofWorkbench(t, e)
-	e.exec(t, `INSERT INTO chat_conversations (id, title, created_at, updated_at) VALUES (1, 'Planning', 1, 1)`)
-	e.exec(t, `INSERT INTO chat_messages (id, conversation_id, role, text, provider, created_at) VALUES (1, 1, 'user', 'budget?', '', 1), (2, 1, 'assistant', ?, 'ollama', 1)`,
-		"budget "+mark("slack", "localturn"))
-	e.exec(t, `INSERT INTO chat_artifacts (conversation_id, message_id, artifact_key, version, kind, title, content, created_at)
-		VALUES (1, 2, 'plan', 1, 'document', 'Plan', ?, 1)`, mark("slack", "localartifact"))
-	args := otherToolArgs(workbench)
+	workbench := seedProcessed(t, e)
+	calls := quietTools(e)
 	reg := buildToolRegistry(e.cfg, e.d)
 	automation := buildAutomationRegistry(e.cfg, e.d)
 	for _, tool := range readTools(e) {
+		rows, swept := calls[tool.Name]
+		delete(calls, tool.Name)
 		if len(tool.RawSources) > 0 || toolsNotSwept[tool.Name] != "" {
+			assert.False(t, swept, "%s: a row of quietTools and a reason not to have one", tool.Name)
 			continue
 		}
-		b := tools.Binding{Surface: "main", ConversationID: 1}
+		assert.True(t, swept, "%s says it returns no raw text: add a row to quietTools", tool.Name)
+		b := tools.Binding{Surface: "main", ConversationID: e.ids["conversation"]}
 		if len(tool.Surfaces) > 0 {
 			b.Surface = tool.Surfaces[0]
 		}
@@ -355,59 +354,99 @@ func TestLocalOnlyProof_NoOtherToolReturnsRawText(t *testing.T) {
 		if _, ok := reg.Get(tool.Name); !ok {
 			from = automation
 		}
-		input := args[tool.Name]
-		if input == "" {
-			input = `{}`
+		for _, row := range rows {
+			res, err := from.CallRead(t.Context(), tool.Name, json.RawMessage(row.args), b)
+			raw, jsonErr := json.Marshal(res)
+			require.NoError(t, jsonErr)
+			text := string(raw)
+			if err != nil {
+				text = err.Error()
+			}
+			assert.Contains(t, text, row.holds, "%s %s has to answer from a seeded row", tool.Name, row.args)
+			assert.Empty(t, marksIn(text), "%s returned raw text and is not marked", tool.Name)
 		}
-		res, err := from.CallRead(t.Context(), tool.Name, json.RawMessage(input), b)
-		raw, jsonErr := json.Marshal(res)
-		require.NoError(t, jsonErr)
-		text := string(raw)
-		if err != nil {
-			text = err.Error()
-			assert.NotErrorIs(t, err, tools.ErrUnknownTool)
-			assert.NotContains(t, text, "validating", "%s: give it arguments", tool.Name)
-			t.Logf("%s %s: %s", tool.Name, input, text)
-		}
-		assert.Empty(t, marksIn(text), "%s returned raw text and is not marked", tool.Name)
 	}
+	assert.Empty(t, calls, "rows of quietTools for tools that are gone")
 }
 
 // toolsNotSwept are left out, each with its reason.
 var toolsNotSwept = map[string]string{
-	"get_writing_style": "samples of the owner's own sent messages: an exception the design names",
-	"browser_request":   "opens the app's browser, reads nothing",
+	"get_writing_style":   "phrases of the owner's own sent messages: kept readable by the plan, not by the design",
+	"browser_request":     "opens the app's browser, reads nothing",
+	"get_confluence_page": "reads the page from Confluence over the network; no source that can be ticked is asked",
 }
 
-// otherToolArgs are the arguments of the tools that need some.
-func otherToolArgs(workbench int64) map[string]string {
+// quietCall is a call of a tool that returns no raw text; its answer holds
+// holds, which is in the row it reads.
+type quietCall struct{ args, holds string }
+
+// quietTools are the calls of the sweep, by tool.
+func quietTools(e *proofEnv) map[string][]quietCall {
+	one := func(args, holds string) []quietCall { return []quietCall{{args, holds}} }
+	row := func(format, name string) []quietCall { return one(fmt.Sprintf(format, e.ids[name]), processed) }
+	seeded := one(`{}`, processed)
 	today, day := utc(time.Now()), utc(time.Now().AddDate(0, 0, -3))
-	return map[string]string{
-		"get_confluence_page":       `{"page":"1"}`,
-		"list_calendar_events":      fmt.Sprintf(`{"from":%q,"to":%q}`, day, today),
-		"list_meeting_notes":        `{"event_id":"evt"}`,
-		"list_linear_cycles":        `{"team":"ACME"}`,
-		"workbench_skills":          fmt.Sprintf(`{"workbench_id":%d}`, workbench),
-		"get_automation":            `{"automation":"digest"}`,
-		"get_chat_artifact":         `{"key":"plan"}`,
-		"get_ask":                   `{"ask_id":1}`,
-		"get_review":                `{"round_id":1}`,
-		"get_spec_review":           `{"ask_id":1}`,
-		"get_digest":                `{"id":1}`,
-		"get_target":                `{"id":1}`,
-		"get_jira_issue":            `{"key":"PROJ-1"}`,
-		"get_jira_status_history":   `{"keys":["PROJ-1"]}`,
-		"get_linear_issue":          `{"key":"ACME-1"}`,
-		"get_linear_status_history": `{"keys":["ACME-1"]}`,
-		"get_person":                `{"query":"bob"}`,
-		"find_experts":              `{"topic":"budget"}`,
-		"get_agent_report":          `{"days":7}`,
-		"list_agent_sessions":       `{"days":7}`,
-		"get_agent_session":         `{"session":"1"}`,
-		"get_llm_usage":             `{"period":"7d"}`,
-		"get_prompt":                `{"prompt_id":"digest.channel"}`,
-		"get_skill":                 `{"agent":"claude","name":"acme"}`,
-		"memory_open":               `{"ref":"index"}`,
-		"memory_recall":             `{"query":"budget"}`,
+	return map[string][]quietCall{
+		"list_calendar_events":      one(fmt.Sprintf(`{"from":%q,"to":%q}`, day, today), processed),
+		"list_upcoming_events":      seeded,
+		"list_meeting_recaps":       seeded, // the title of the event
+		"list_meeting_notes":        one(`{"event_id":"evt"}`, processed),
+		"list_day_plans":            one(`{}`, `"plan_date"`),
+		"get_day_plan":              seeded,
+		"list_reminders":            seeded,
+		"list_automations":          seeded,
+		"get_automation":            one(`{"automation":"digest"}`, processed),
+		"list_inbox_folders":        seeded,
+		"inbox_presses":             seeded,
+		"list_slack_channels":       seeded,
+		"list_jira_sprints":         seeded,
+		"list_jira_releases":        seeded,
+		"list_jira_issues":          seeded,
+		"list_jira_projects":        one(`{}`, "PROJ"),
+		"get_jira_issue":            one(`{"key":"PROJ-1"}`, processed),
+		"get_jira_status_history":   one(`{"keys":["PROJ-1"]}`, processed),
+		"get_jira_time_in_status":   one(`{"issue_keys":["PROJ-1"]}`, processed),
+		"list_linear_teams":         seeded,
+		"list_linear_cycles":        one(`{"team":"ACME"}`, processed),
+		"list_linear_issues":        seeded,
+		"get_linear_issue":          one(`{"key":"ACME-1"}`, processed),
+		"get_linear_status_history": one(`{"keys":["ACME-1"]}`, processed),
+		"workbench_skills":          row(`{"workbench_id":%d}`, "workbench"),
+		"workbench_info":            one(`{}`, "Budget"),
+		"list_workbenches":          one(`{}`, "Budget"),
+		"workbench_board":           seeded,
+		"list_comments":             seeded,
+		"list_asks":                 seeded,
+		"get_ask":                   append(row(`{"ask_id":%d}`, "question"), row(`{"ask_id":%d}`, "spec")...),
+		"get_spec_review":           row(`{"ask_id":%d}`, "spec"),
+		"get_review":                row(`{"round_id":%d}`, "round"),
+		"list_sessions":             one(`{"include_stopped":true}`, processed),
+		"read_channel":              one(`{"channel":"bench"}`, processed),
+		"get_chat_history":          seeded,
+		"list_chat_artifacts":       one(`{}`, `"note"`),
+		"get_chat_artifact":         {{`{"key":"note"}`, processed}, {`{"key":"plan"}`, "stays on this Mac"}},
+		"get_today_briefing":        seeded,
+		"list_digests":              seeded,
+		"get_digest":                one(`{"id":1}`, processed),
+		"list_ideas":                seeded,
+		"list_targets":              seeded,
+		"get_target":                row(`{"id":%d}`, "target"),
+		"get_track_counts":          seeded,
+		"list_people":               seeded,
+		"get_person":                one(`{"query":"bob"}`, processed),
+		"find_experts":              one(`{"topic":"budget"}`, "messages matching"),
+		"get_agent_report":          one(`{"days":7}`, "model-x"),
+		"list_agent_sessions":       one(`{"days":7}`, processed),
+		"get_agent_session":         one(`{"session":"`+processed+`"}`, "model-x"),
+		"get_llm_usage":             one(`{"period":"7d"}`, processed),
+		"list_prompts":              one(`{}`, "Channel digest"),
+		"get_prompt":                one(`{"prompt_id":"digest.channel"}`, "You are analyzing"),
+		"list_skills":               seeded,
+		"get_skill":                 one(`{"agent":"claude","name":"`+processed+`"}`, "Budget."),
+		"get_agent_instructions":    seeded,
+		"list_coach_proposals":      seeded,
+		"memory_map":                one(`{}`, `"entity"`),
+		"memory_open":               one(`{"ref":"`+processed+`-team"}`, "Owns the"),
+		"memory_recall":             one(`{"query":"`+processed+`"}`, processed+" plan"),
 	}
 }

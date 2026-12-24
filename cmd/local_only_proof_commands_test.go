@@ -1,6 +1,10 @@
 package cmd
 
 import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -106,22 +110,150 @@ func TestLocalOnlyProof_EveryPrintingCommandHasAPath(t *testing.T) {
 }
 
 // The commands that say they print none, over a workspace full of markers and
-// with everything ticked.
+// with everything ticked, each printing a seeded row.
 func TestLocalOnlyProof_NoOtherCommandPrintsRawText(t *testing.T) {
 	e := newProofEnv(t, proofRun{provider: "claude", ticked: proofSources}, nil)
 	seedCommands(t, e)
+	seedProcessed(t, e)
 	t.Setenv(agentEnvMarkers[0], "1")
-	for _, args := range quietCommands {
-		_, out := e.cli(t, strings.Fields(args)...)
-		assert.Empty(t, marksIn(out), "`watchtower %s` printed raw text", args)
-		t.Logf("%s: %.120q", args, out)
+	for _, c := range quietCommands {
+		args := strings.Fields(c.path + " " + c.args)
+		if c.row != "" {
+			args = append(args, e.id(c.row))
+		}
+		_, out := e.cli(t, args...)
+		assert.Contains(t, out, c.holds, "`watchtower %s` has to print a seeded row", strings.Join(args, " "))
+		assert.Empty(t, marksIn(out), "`watchtower %s` printed raw text", strings.Join(args, " "))
 	}
 	assert.Empty(t, marksIn(joinStarts(e.cloud.starts(t))))
 }
 
-// quietCommands print what the AI made or no text at all.
-var quietCommands = []string{
-	"briefing", "briefing list", "calendar", "calendar events", "catchup list", "catchup show 1", "day-plan", "day-plan show", "day-plan list",
-	"decisions", "digest", "ideas list", "jira users", "meeting-prep", "people", "profile", "reaction-commands list", "targets",
-	"tracks", "trends", "users", "channels", "status", "actions approve 1", "actions apply 1", "actions dismiss 1", "automations list",
+// quietCommand is a command that prints what the AI made or no text at all.
+type quietCommand struct {
+	path  string // its key in localOnlyDecisions, when it is there
+	args  string
+	row   string // the seeded row whose id is the last argument
+	holds string // what its output holds, from the row it reads
+}
+
+var quietCommands = []quietCommand{
+	{path: "briefing", holds: processed},
+	{path: "briefing list", holds: "1 attention item"},
+	{path: "calendar", holds: processed},
+	{path: "calendar events", holds: processed},
+	{path: "catchup list", holds: "ready"},
+	{path: "catchup list", args: "--json", holds: processed},
+	{path: "catchup show", row: "catchup", holds: processed},
+	{path: "day-plan", holds: processed},
+	{path: "day-plan show", holds: processed},
+	{path: "day-plan list", holds: "0/1"},
+	{path: "decisions", holds: processed},
+	{path: "digest", holds: processed},
+	{path: "ideas list", holds: processed},
+	{path: "jira users", holds: processed},
+	{path: "meeting-prep", args: "evt", holds: processed},
+	{path: "meeting-prep transcript recap", row: "transcript", holds: "recap"},
+	{path: "memory open", args: processed + "-team", holds: "Owns the"},
+	{path: "memory recall", args: processed, holds: processed + " plan"},
+	{path: "people", holds: processed},
+	{path: "profile", holds: processed},
+	{path: "reaction-commands list", holds: processed},
+	{path: "targets", holds: processed},
+	{path: "targets show", row: "target", holds: processed},
+	{path: "targets note list", row: "target", holds: processed + " note"},
+	{path: "tracks", holds: processed},
+	{path: "tracks events", row: "track", holds: processed},
+	{path: "trends", holds: processed},
+	{path: "users", holds: processed},
+	{path: "workbench spec-review show", args: "--json --ask", row: "spec", holds: processed + " gap"},
+	{path: "workbench spec-review thread-context", args: "--item bs:0123456789ab --ask", row: "spec", holds: processed + " gap"},
+	{path: "channels", holds: processed},
+	{path: "status", holds: "Messages"},
+	{path: "automations list", holds: "reader"},
+	{path: "actions approve", args: "1", holds: "owner"},
+	{path: "actions apply", args: "1", holds: "owner"},
+	{path: "actions dismiss", args: "1", holds: "owner"},
+}
+
+// quietElsewhere are the commands a path of another table runs: prove looks at
+// what each command of a path printed.
+var quietElsewhere = map[string]string{
+	"briefing generate":                "briefing generate",
+	"catchup run":                      "catchup run",
+	"chat title":                       "chat title",
+	"meeting-prep recap":               "meeting-prep recap",
+	"meeting-prep transcript chapters": "transcript chapters",
+	"meeting-prep transcript followup": "transcript followup",
+	"meeting-prep transcript notes":    "transcript notes",
+	"meeting-prep transcript save":     "transcript save",
+	"memory digest-compare":            "memory digest-compare",
+	"profile style-sample":             "profile style-sample",
+	"targets extract":                  "targets extract from a Slack item",
+	"targets next-step":                "next step of a target",
+	"tracks scan":                      "tracks scan",
+}
+
+// quietNotRun are the commands no table runs, each with its reason.
+var quietNotRun = map[string]string{
+	"logs":         "TestLocalOnlyProof_DaemonLog runs it on the log of a real cycle",
+	"tasks":        "prints one line that the command is gone and exits the program",
+	"memory index": "as logs: a consolidation writes the index",
+}
+
+// Every command that says it prints no raw text is run somewhere.
+func TestLocalOnlyProof_EveryQuietCommandIsRun(t *testing.T) {
+	for path, d := range localOnlyDecisions {
+		if d.how != rawProcessed {
+			continue
+		}
+		run := slices.ContainsFunc(quietCommands, func(c quietCommand) bool { return c.path == path }) ||
+			slices.ContainsFunc(processedCommands, func(c string) bool { return c == path || strings.HasPrefix(c, path+" ") })
+		elsewhere, named := quietElsewhere[path]
+		if named {
+			assert.True(t, isProofPath(elsewhere), "%s: no path is called %q", path, elsewhere)
+		}
+		assert.True(t, run || named || quietNotRun[path] != "", "`watchtower %s` says it prints no raw text: add a row to quietCommands", path)
+		assert.False(t, run && quietNotRun[path] != "", "`watchtower %s` is run: the reason is out of date", path)
+	}
+	for _, listed := range []map[string]string{quietElsewhere, quietNotRun} {
+		for path := range listed {
+			assert.Equal(t, rawProcessed, localOnlyDecisions[path].how, "%s is no such command", path)
+		}
+	}
+}
+
+// allProofPaths are the paths prove runs.
+func allProofPaths() []proofPath {
+	return slices.Concat(callPaths, imagePaths, recipePaths, chatPaths, ownerLinePaths)
+}
+
+// isProofPath: a path of that name is proved.
+func isProofPath(name string) bool {
+	return slices.ContainsFunc(allProofPaths(), func(p proofPath) bool { return p.name == name })
+}
+
+// A reason that leans on a path or on another test names one that is there.
+func TestLocalOnlyProof_ReasonsNameWhatIsThere(t *testing.T) {
+	for tag, why := range processedElsewhere {
+		if name, ok := strings.CutPrefix(why, "path: "); ok {
+			assert.True(t, slices.ContainsFunc(allProofPaths(), func(p proofPath) bool { return p.name == name && slices.Contains(p.tags, tag) }),
+				"%s: no path %q makes that call", tag, name)
+		}
+	}
+	files, err := filepath.Glob("*_test.go")
+	require.NoError(t, err)
+	var source strings.Builder
+	for _, file := range files {
+		body, err := os.ReadFile(file)
+		require.NoError(t, err)
+		source.Write(body)
+	}
+	testName := regexp.MustCompile(`Test[A-Z]\w+`)
+	for _, reasons := range []map[string]string{processedElsewhere, printsApart, quietNotRun, toolsNotSwept, unseenSources} {
+		for what, why := range reasons {
+			for _, name := range testName.FindAllString(why, -1) {
+				assert.Contains(t, source.String(), "\nfunc "+name+"(", "%s: its reason names a test that is gone", what)
+			}
+		}
+	}
 }
