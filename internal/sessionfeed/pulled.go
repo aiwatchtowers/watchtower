@@ -15,7 +15,9 @@ import (
 type PulledFeed interface {
 	// ReadConversation is c's entries: all of them with a nil after, else
 	// those that changed since after, which this method returned (Offset and
-	// Mark) or an old caller kept; one it cannot use reads everything again.
+	// Mark) or an old caller kept. One it cannot use, or a chat that turned
+	// out to differ from what the caller was given, reads everything again and
+	// says so (Result.Replaced).
 	// A conversation with nothing yet is an empty Result, never nil. On an
 	// error the caller keeps the cursor it has.
 	ReadConversation(ctx context.Context, c Conversation, after *Cursor) (*Result, error)

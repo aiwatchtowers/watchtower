@@ -29,7 +29,7 @@ func (pulledTestModule) Caps() harness.Caps   { return harness.Caps{} }
 func (pulledTestModule) Setup() harness.Setup { return nil }
 
 func (pulledTestModule) ReadConversation(ctx context.Context, c sessionfeed.Conversation, _ *sessionfeed.Cursor) (*sessionfeed.Result, error) {
-	return &sessionfeed.Result{Entries: []sessionfeed.Entry{{ID: "e", Kind: sessionfeed.KindAgent, Text: "hi"}}, Offset: 3, Mark: "1.2"}, ctx.Err()
+	return &sessionfeed.Result{Entries: []sessionfeed.Entry{{ID: "e", Kind: sessionfeed.KindAgent, Text: "hi"}}, Offset: 3, Mark: "1.2", Replaced: true}, ctx.Err()
 }
 
 func (pulledTestModule) ReadSubagent(context.Context, sessionfeed.Conversation, string) (*sessionfeed.Result, error) {
@@ -55,6 +55,15 @@ func TestSessionFeedOutputOfAPulledFeed(t *testing.T) {
 	assert.Equal(t, "go test", out.Activity.Summary, "the activity line is the live card's open call")
 	assert.True(t, out.LiveOK)
 	assert.Empty(t, out.TranscriptDirs)
+
+	raw, err := json.Marshal(out)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "replaced", "a first read replaces nothing")
+	out, err = buildSessionFeedOutput(context.Background(), 1, convs, &sessionfeed.Cursor{Conv: "A", Offset: 1, Mark: "1"}, nil, "", 0, "")
+	require.NoError(t, err)
+	raw, err = json.Marshal(out)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"replaced":["A"]`)
 
 	out, err = buildSessionFeedOutput(context.Background(), 1, convs, nil, nil, "m:c", 0, "")
 	require.NoError(t, err)

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"watchtower/internal/peerorigin"
@@ -93,6 +94,26 @@ type liveReader struct {
 	cut        bool
 }
 
+// openRegular opens path for reading when it is a regular file. What is
+// checked is what was opened: a link is not followed and a pipe put in the
+// file's place does not block.
+func openRegular(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, syscall.ELOOP) {
+		return nil, errNotRegular
+	}
+	if err != nil {
+		return nil, err
+	}
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, errNotRegular
+	}
+	return f, nil
+}
+
+var errNotRegular = errors.New("live transcript is not a regular file")
+
 // LiveOf reads a bounded tail independently of the dialog cursor. A truncated
 // lifecycle is explicitly unknown. It never writes a transcript or database.
 func LiveOf(c Conversation, sidechain bool, now time.Time) (*Live, error) {
@@ -102,14 +123,11 @@ func LiveOf(c Conversation, sidechain bool, now time.Time) (*Live, error) {
 			return nil, err
 		}
 	}
-	st, err := os.Lstat(c.Path)
+	f, err := openRegular(c.Path)
 	if err != nil {
 		return nil, err
 	}
-	if !st.Mode().IsRegular() {
-		return nil, fmt.Errorf("live transcript is not a regular file")
-	}
-	tail, cut, err := readTailCut(c.Path, liveWindow)
+	tail, cut, err := fileTail(f, liveWindow)
 	if err != nil {
 		return nil, err
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -174,4 +175,69 @@ func TestPulledFeedSubagentAndTestOutput(t *testing.T) {
 	ev, err = TestOutput(context.Background(), []Conversation{c}, nil, 10)
 	require.NoError(t, err)
 	assert.False(t, ev.Unread.IsZero())
+}
+
+// A conversation the module rebuilt under the caller's cursor is named, so
+// the caller replaces it; a first read and any other read name none.
+func TestPulledFeedNamesAReplacedConversation(t *testing.T) {
+	registerPulled(t, fakePulled{read: func(_ context.Context, c Conversation) (*Result, error) {
+		return &Result{Entries: []Entry{{ID: "e", Kind: KindAgent, Conversation: c.AgentSessionID}}, Offset: 4, Mark: "1", Replaced: true, Partial: c.AgentSessionID == "B"}, nil
+	}})
+	convs := []Conversation{{AgentSessionID: "A", Path: "/x", Harness: fakePulledID}, {AgentSessionID: "B", Path: "/x", Harness: fakePulledID}}
+	f, err := BuildContext(t.Context(), convs, nil, nil)
+	require.NoError(t, err)
+	assert.Empty(t, f.Replaced, "the caller has nothing to replace")
+	assert.True(t, f.Partial)
+	f, err = BuildContext(t.Context(), convs, &Cursor{Conv: "A", Offset: 1, Mark: "1"}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"A"}, f.Replaced, "B is new to the caller")
+	f, err = BuildContext(t.Context(), convs[:1], nil, nil)
+	require.NoError(t, err)
+	assert.False(t, f.Partial)
+}
+
+// An earlier page tells the module so (Conversation.FollowUp), and an id that
+// is missing from an incomplete read is no final answer.
+func TestPulledFeedEarlierPage(t *testing.T) {
+	partial := true
+	var follow []bool
+	registerPulled(t, fakePulled{read: func(_ context.Context, c Conversation) (*Result, error) {
+		follow = append(follow, c.FollowUp)
+		return &Result{Entries: []Entry{{ID: "a", Kind: KindAgent}, {ID: "b", Kind: KindAgent}}, Partial: partial}, nil
+	}})
+	convs := []Conversation{{AgentSessionID: "A", Path: "/x", Harness: fakePulledID}}
+	_, _, err := BuildTailContext(t.Context(), convs, nil, nil, "", 1)
+	require.NoError(t, err)
+	_, _, err = BuildTailContext(t.Context(), convs, nil, nil, "b", 1)
+	require.NoError(t, err)
+	assert.Equal(t, []bool{false, true}, follow)
+	assert.False(t, convs[0].FollowUp, "the caller's own list is not changed")
+
+	_, _, err = BuildTailContext(t.Context(), convs, nil, nil, "gone", 1)
+	require.ErrorIs(t, err, ErrPartialPage)
+	assert.NotContains(t, err.Error(), "no such entry", "the app ends its paging for good on that text")
+	partial = false
+	_, _, err = BuildTailContext(t.Context(), convs, nil, nil, "gone", 1)
+	assert.ErrorContains(t, err, "no such entry")
+}
+
+// The live read checks the file it opened, so nothing put in the
+// transcript's place between a check and the open is read or blocks.
+func TestLiveOpensOnlyARegularFile(t *testing.T) {
+	dir := t.TempDir()
+	file, link, pipe := filepath.Join(dir, "f"), filepath.Join(dir, "l"), filepath.Join(dir, "p")
+	require.NoError(t, os.WriteFile(file, []byte("{}\n"), 0o600))
+	require.NoError(t, os.Symlink(file, link))
+	require.NoError(t, syscall.Mkfifo(pipe, 0o600))
+	f, err := openRegular(file)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	for _, p := range []string{link, pipe, dir} {
+		_, err := openRegular(p)
+		assert.ErrorIs(t, err, errNotRegular, p)
+		_, err = LiveOf(Conversation{AgentSessionID: "A", Path: p}, false, time.Now())
+		assert.ErrorIs(t, err, errNotRegular, p)
+	}
+	_, err = openRegular(filepath.Join(dir, "none"))
+	assert.ErrorIs(t, err, os.ErrNotExist)
 }

@@ -85,6 +85,10 @@ type sessionFeedJSON struct {
 	// conversations are absent; omitted when there are none and on a
 	// --subagent read.
 	TranscriptDirs map[string]string `json:"transcript_dirs,omitempty"`
+	// Replaced lists the conversations (with --after) whose entries here are
+	// all there are: the reader replaces what it holds of them instead of
+	// adding to it. Omitted when there are none; only a PulledFeed sets it.
+	Replaced []string `json:"replaced,omitempty"`
 }
 
 type sessionFeedEntryJSON struct {
@@ -300,7 +304,7 @@ func buildSessionFeedOutput(ctx context.Context, id int64, convs []sessionfeed.C
 		}
 	}
 	out.Entries, out.Subagents = toSessionFeedEntries(feed.Entries), toSessionFeedSubagentItems(feed.Subagents)
-	out.Skipped = feed.Skipped
+	out.Skipped, out.Replaced = feed.Skipped, feed.Replaced
 	maps.Copy(out.UnknownRecords, feed.Unknown)
 	return out, nil
 }

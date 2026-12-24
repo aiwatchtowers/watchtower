@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +34,9 @@ type Conversation struct {
 	// Env is where a PulledFeed finds its CLI, set by the module's adapter;
 	// nil when no program may be started for this conversation.
 	Env *harness.Env
+	// FollowUp tells a PulledFeed that the caller reads on in a chat it has
+	// shown already (an earlier page).
+	FollowUp bool
 }
 
 // Rollout reports that c is read with a harness module's rollout dialect
@@ -99,7 +103,16 @@ type Feed struct {
 	Cursor    Cursor
 	Skipped   int
 	Unknown   map[string]int
+	// Replaced lists the conversations of which Entries holds everything
+	// though after pointed into them: the caller drops what it has of them.
+	Replaced []string
+	// Partial: a PulledFeed could not read all of a conversation.
+	Partial bool
 }
+
+// ErrPartialPage: the entry an earlier page ends at is not in what could be
+// read of the chat just now. Asking again can answer.
+var ErrPartialPage = errors.New("the chat could not be read in full, so its earlier page is not known now")
 
 // Build assembles the chat of the conversations in ledger order. With after,
 // conversations before after.Conv are not read, that one is read from
@@ -130,12 +143,21 @@ func BuildTail(convs []Conversation, after *Cursor, asks AskLookup, before strin
 
 // BuildTailContext is BuildTail under ctx, as BuildContext.
 func BuildTailContext(ctx context.Context, convs []Conversation, after *Cursor, asks AskLookup, before string, n int) (*Feed, string, error) {
+	if before != "" {
+		convs = slices.Clone(convs)
+		for i := range convs {
+			convs[i].FollowUp = true
+		}
+	}
 	feed, dirs, err := build(ctx, convs, after, asks)
 	if err != nil {
 		return nil, "", err
 	}
 	start, end, err := tailBounds(feed.Entries, before, n)
 	if err != nil {
+		if feed.Partial && errors.Is(err, errNoEntry) {
+			err = ErrPartialPage
+		}
 		return nil, "", err
 	}
 	nextBefore := ""
@@ -214,6 +236,10 @@ func build(ctx context.Context, convs []Conversation, after *Cursor, asks AskLoo
 			dirs = append(dirs, dir)
 		}
 		feed.Cursor = Cursor{Conv: c.AgentSessionID, Offset: res.Offset, Mark: res.Mark}
+		if from != nil && res.Replaced {
+			feed.Replaced = append(feed.Replaced, c.AgentSessionID)
+		}
+		feed.Partial = feed.Partial || res.Partial
 		feed.Skipped += res.Skipped
 		addCounts(feed.Unknown, res.Unknown)
 	}
@@ -563,6 +589,8 @@ func TailPage(entries []Entry, before string, n int) (page []Entry, nextBefore s
 	return entries[start:end], nextBefore, nil
 }
 
+var errNoEntry = errors.New("no such entry")
+
 // tailBounds is the [start, end) range of entries TailPage returns.
 func tailBounds(entries []Entry, before string, n int) (start, end int, err error) {
 	if n < 1 {
@@ -581,7 +609,7 @@ func tailBounds(entries []Entry, before string, n int) (start, end int, err erro
 			}
 		}
 		if end < 0 {
-			return 0, 0, fmt.Errorf("before %q: no such entry", before)
+			return 0, 0, fmt.Errorf("before %q: %w", before, errNoEntry)
 		}
 		if matches > 1 {
 			// legacy Codex ids ("L<offset>") can repeat across conversations
