@@ -52,6 +52,7 @@ final class AppState {
     let managedPolicy: ManagedPolicyCenter
     @ObservationIgnored private(set) lazy var backgroundAIRefresher = makeBackgroundAIRefresher() // #1886, started with the policy
     var backgroundAIConsentSheet = BackgroundAIConsentSheet() // #1886, AppState+BackgroundAI
+    @ObservationIgnored private(set) lazy var localOnlySettings = makeLocalOnlySettings() // a write or a test outlives the Settings window
     var isDBAvailable: Bool { databaseManager != nil }
 
     /// Live per-feature readiness behind the tabs' empty states, here so a

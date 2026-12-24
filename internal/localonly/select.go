@@ -33,8 +33,10 @@ type Deps struct {
 	Consent   func(ctx context.Context) error // background-AI consent
 	Allowed   func() error                    // the organization's policy on local AI
 	OnBattery func() (bool, error)
-	// CheckLocal and CheckOnThisMac are ollama's functions of these names.
+	// CheckLocal, CheckLoaded and CheckOnThisMac are ollama's functions of
+	// these names.
 	CheckLocal     func(ctx context.Context, baseURL, model string) (ollama.State, error)
+	CheckLoaded    func(ctx context.Context, baseURL, model string) (ollama.State, error)
 	CheckOnThisMac func(ctx context.Context, baseURL, model string) (ollama.State, error)
 	NewLocal       func(baseURL, model string) digest.Generator
 	Logf           func(format string, args ...any)
@@ -52,6 +54,9 @@ func (d Deps) withDefaults() Deps {
 	}
 	if d.CheckLocal == nil {
 		d.CheckLocal = ollama.CheckLocal
+	}
+	if d.CheckLoaded == nil {
+		d.CheckLoaded = ollama.CheckLoaded
 	}
 	if d.CheckOnThisMac == nil {
 		d.CheckOnThisMac = ollama.CheckOnThisMac
@@ -159,6 +164,37 @@ func (g guard) staysHere(ctx context.Context) (ai config.AIConfig, stays bool, e
 	return ai, true, nil
 }
 
+// StaysLocal lets pipelines plan their calls (digest.StaysLocal). Generate
+// decides anew.
+func (g guard) StaysLocal(ctx context.Context) bool {
+	_, stays, err := g.staysHere(ctx)
+	return err == nil && stays
+}
+
+type shortenedKey struct{}
+
+// WithShortened says that the prompt of the call on ctx leaves out text because
+// the local model could not take all of it. Such a call never goes to the
+// cloud, which could: when it may leave this Mac by now, it is deferred, and
+// its caller starts again with the whole text.
+func WithShortened(ctx context.Context) context.Context {
+	return context.WithValue(ctx, shortenedKey{}, true)
+}
+
+// shortenedError defers a shortened call that would go to the cloud. It is no
+// Waiting: the work does not wait for the local model any more.
+type shortenedError struct{}
+
+func (shortenedError) Error() string {
+	return "a text shortened for the local model does not go to the cloud"
+}
+
+// Unwrap implements errors.Unwrap.
+func (shortenedError) Unwrap() error { return digest.ErrAICall }
+
+// ProviderDeferred makes digest.ProviderDeferred true.
+func (shortenedError) ProviderDeferred() bool { return true }
+
 // Generate implements digest.Generator.
 func (g guard) Generate(ctx context.Context, system, user, session string) (string, *digest.Usage, string, error) {
 	ai, stays, err := g.staysHere(ctx)
@@ -166,6 +202,9 @@ func (g guard) Generate(ctx context.Context, system, user, session string) (stri
 		return "", nil, "", err
 	}
 	if !stays {
+		if shortened, _ := ctx.Value(shortenedKey{}).(bool); shortened {
+			return "", nil, "", shortenedError{}
+		}
 		return g.cloud.Generate(ctx, system, user, session)
 	}
 	text, usage, err := g.generateLocal(ctx, ai, system, user)

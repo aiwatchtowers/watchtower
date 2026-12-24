@@ -277,6 +277,11 @@ func slackSteps(s *purgeSteps, id int64) {
 	s.del("people card exclusions", "people_card_exclusions", inRange("user_id"), lo, hi)
 	s.del("user interactions", "user_interactions", `(user_a >= ? AND user_a < ?) OR (user_b >= ? AND user_b < ?)`, lo, hi, lo, hi)
 
+	// Channel digests and reactions the local model failed at: their items
+	// start with the namespaced channel id.
+	s.del("local model state", "ai_local_state",
+		`tag IN ('digest.channel', 'reactioncmd.command') AND item >= ? AND item < ?`, lo, hi)
+
 	// Account-keyed ledgers and links.
 	s.del("issue links", "issue_slack_links", inRange("channel_id"), lo, hi)
 	s.del("reaction commands", "reaction_commands", `account_id = ?`, id)
@@ -328,6 +333,12 @@ func googleSteps(s *purgeSteps, id int64, digests []int64) {
 		Count: `SELECT count(*) FROM calendar_calendars WHERE account_id = ?`,
 		Args:  []any{id},
 	})
+
+	// Mail threads the local model failed at in memory: their items start with
+	// the account's id.
+	lo, hi := prefixRange(fmt.Sprintf("%d:", id))
+	s.del("local model state", "ai_local_state",
+		`tag = 'memory.extract_email_episodes' AND item >= ? AND item < ?`, lo, hi)
 
 	s.streamDigests("gmail", id, digests)
 	s.knowledge("gmail", gmailPrefix)

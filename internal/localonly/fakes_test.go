@@ -118,6 +118,7 @@ func newRig(t *testing.T, ticked ...string) *rig {
 		Allowed:        func() error { return nil },
 		OnBattery:      func() (bool, error) { return false, nil },
 		CheckLocal:     check("load"),
+		CheckLoaded:    check("look"),
 		CheckOnThisMac: check("light"),
 		NewLocal:       func(string, string) digest.Generator { return r.local },
 		Logf:           t.Logf,

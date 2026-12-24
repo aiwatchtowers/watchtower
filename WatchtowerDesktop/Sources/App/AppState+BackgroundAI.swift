@@ -39,6 +39,19 @@ extension AppState {
         )
     }
 
+    /// Settings' On This Mac Only section, over the same config.yaml as the
+    /// rest of Settings, which re-reads the server address the CLI wrote.
+    func makeLocalOnlySettings() -> LocalOnlySettingsModel {
+        LocalOnlySettingsModel(
+            makeRunner: {
+                let runner: any CLIRunnerProtocol = ProcessCLIRunner.makeDefault() ?? UnresolvedCLIRunner()
+                return runner
+            },
+            configPath: { [sharedConfig] in sharedConfig.connectionConfigPath },
+            onSaved: { [weak self] in self?.sharedConfig.reloadOllamaURL() }
+        )
+    }
+
     func makeBackgroundAIRefresher() -> BackgroundAIConsentRefresher {
         BackgroundAIConsentRefresher(center: .default, activation: NSApplication.didBecomeActiveNotification) { [weak self] in
             self?.reloadBackgroundAI()

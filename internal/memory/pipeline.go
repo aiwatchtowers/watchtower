@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -627,18 +628,32 @@ func (p *Pipeline) runExtract(ctx context.Context, runID int64, stepOffset int, 
 	var failed []failedBatch
 	lastCommitted := -1
 	recorded := 0
-	for bi, idxs := range batches {
+	for bi := 0; len(batches) > 0; bi++ {
 		if ctx.Err() != nil {
-			p.logf("memory: extraction interrupted, %d windows left for the next run", remainingWindows(batches[bi:]))
+			p.logf("memory: extraction interrupted, %d windows left for the next run", remainingWindows(batches))
 			break
 		}
+		idxs := batches[0]
 		start := time.Now()
 		episodes, rejected, malformed, usage, werr := p.extractBatch(ctx, runID, windows, idxs)
 		acc.add(usage)
 		if stats.waits(werr) {
 			// The batch never ran: no failure of its windows, no step row.
-			p.logf("memory: extraction waits (%v), %d windows left for the next run", werr, remainingWindows(batches[bi:]))
+			p.logf("memory: extraction waits (%v), %d windows left for the next run", werr, remainingWindows(batches))
 			break
+		}
+		batches = batches[1:]
+		if grown, smaller := smallerExtract(windows, idxs, werr); len(smaller) > 0 {
+			p.logf("memory: extraction of %d window(s): %v; trying less at once", len(idxs), werr)
+			batches = slices.Insert(batches, 0, smaller...)
+			if !localonly.NotSent(werr) { // a call was made for nothing: show what it used
+				recorded++
+				p.recordBatchStep(runID, stepOffset+recorded, stepOffset+recorded+len(batches), "error", windows, idxs, usage, start)
+			}
+			windows = grown
+			done = slices.Concat(done, make([]bool, len(windows)-len(done)))
+			stats.Windows = len(windows)
+			continue
 		}
 		stats.Malformed += malformed
 		status := "done"
@@ -665,9 +680,10 @@ func (p *Pipeline) runExtract(ctx context.Context, runID int64, stepOffset int, 
 			stats.RefsRejected += rejected
 			current = p.advanceWatermark(windows, done, current)
 		}
-		p.recordBatchStep(runID, stepOffset+bi+1, stepOffset+len(batches), status, windows, idxs, usage, start)
 		recorded++
+		p.recordBatchStep(runID, stepOffset+recorded, stepOffset+recorded+len(batches), status, windows, idxs, usage, start)
 	}
+	stepsPlanned := stepOffset + recorded + len(batches)
 
 	quarantined := p.countFailures(budget, windows, failed, lastCommitted)
 	if len(quarantined) > 0 {
@@ -676,9 +692,9 @@ func (p *Pipeline) runExtract(ctx context.Context, runID int64, stepOffset int, 
 		}
 		stats.WindowsQuarantined += len(quarantined)
 		p.advanceWatermark(windows, done, current)
-		total := stepOffset + len(batches) + len(quarantined)
+		total := stepsPlanned + len(quarantined)
 		for qi, i := range quarantined {
-			p.recordBatchStep(runID, stepOffset+len(batches)+qi+1, total, "quarantined", windows, []int{i}, nil, time.Now())
+			p.recordBatchStep(runID, stepsPlanned+qi+1, total, "quarantined", windows, []int{i}, nil, time.Now())
 			recorded++
 		}
 	}

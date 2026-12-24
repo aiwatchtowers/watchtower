@@ -35,6 +35,34 @@ func skipLocalItem(t *testing.T, d *DB, tag, item string, at time.Time) {
 	}
 }
 
+func TestLocalFailing_ListsOneTagsFailingItems(t *testing.T) {
+	d := openTestDB(t)
+	for _, item := range []string{"b", "a"} {
+		_, _, err := d.RecordLocalFailure("digest.channel", item, localStateNow)
+		require.NoError(t, err)
+	}
+	_, _, err := d.RecordLocalFailure("other", "c", localStateNow)
+	require.NoError(t, err)
+	skipLocalItem(t, d, "digest.channel", "skipped", localStateNow)
+	require.NoError(t, d.MarkLocalWaiting("digest.channel", "", localStateNow))
+	items, err := d.LocalFailing("digest.channel")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a", "b"}, items)
+}
+
+func TestLocalState_WaitingByTag(t *testing.T) {
+	d := openTestDB(t)
+	require.NoError(t, d.MarkLocalWaiting("meeting.recap", "1", localStateNow))
+	require.NoError(t, d.MarkLocalWaiting("meeting.recap", "2", localStateNow.Add(-time.Hour)))
+	require.NoError(t, d.MarkLocalWaiting("briefing.daily", "", localStateNow))
+	skipLocalItem(t, d, "ideas.consolidate", "7", localStateNow)
+	got, err := d.LocalWaitingByTag()
+	require.NoError(t, err)
+	assert.Equal(t, map[string]LocalWaitingTag{
+		"meeting.recap": {Rows: 2, Since: localStateNow.Add(-time.Hour)}, "briefing.daily": {Rows: 1, Since: localStateNow},
+	}, got)
+}
+
 func TestLocalState_ThirdFailureSkipsAndFourthChangesNothing(t *testing.T) {
 	d := openTestDB(t)
 	for want := 1; want <= 2; want++ {
