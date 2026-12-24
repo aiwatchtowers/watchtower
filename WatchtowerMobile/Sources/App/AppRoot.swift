@@ -1122,6 +1122,13 @@ extension AppRoot: LinkHost {
         let settings = session.deviceSettings
         settings.adoptUnlinkedChoices()
         settings.linkResetTheHubsCopy()
+        // Before the device: from here on whatever arrives belongs to this link's first load.
+        do {
+            try session.beginFirstLoad(link: record.nonce)
+        } catch {
+            // The link goes on; the owner only sees no first-load screen.
+            Self.logger.error("first load not marked: \(error.localizedDescription, privacy: .public)")
+        }
         // The held recordings of this hub are in its replica before the
         // device goes on: the upload of the waiting ones starts at once.
         _ = await session.adoption?.value

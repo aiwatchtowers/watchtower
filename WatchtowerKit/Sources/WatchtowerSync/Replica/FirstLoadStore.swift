@@ -48,6 +48,15 @@ public struct FirstLoadMark: Codable, Equatable, Sendable {
     }
 }
 
+/// A pending first load as the replica held it at one moment (`firstLoadSnapshot`).
+public struct FirstLoadSnapshot: Equatable, Sendable {
+    public let mark: FirstLoadMark
+    /// The hint of the mark's link.
+    public let hint: FirstLoadHint?
+    /// Stored records by kind, of those sealed at the mark's `sinceEpoch` or later (all while it is nil).
+    public let counts: [String: Int]
+}
+
 /// The first load's mark and hint, one JSON value each in `replica_meta`. Every change reads and writes in one write
 /// transaction, so concurrent writers never work from an old value.
 ///
@@ -93,9 +102,17 @@ extension ReplicaStore {
 
     /// The hub's latest word on the first load of `link`; nil when there is none or it is for another link.
     public func firstLoadHint(link: String) throws -> FirstLoadHint? {
+        try writer.read { db in try firstLoadHint(link: link, from: db) }
+    }
+
+    /// The mark, its hint and its counts from one read; nil without a mark. The first hint and the mark's `sinceEpoch`
+    /// commit together, so separate reads could count an earlier link's rows against the new hint's total.
+    public func firstLoadSnapshot() throws -> FirstLoadSnapshot? {
         try writer.read { db in
-            let hint = try storedFirstLoadHint(from: db)
-            return hint?.link == link ? hint : nil
+            guard let mark = try firstLoadMark(from: db) else { return nil }
+            return FirstLoadSnapshot(
+                mark: mark, hint: try firstLoadHint(link: mark.link, from: db),
+                counts: try Self.sliceCounts(sinceEpoch: mark.sinceEpoch ?? 0, in: db))
         }
     }
 
@@ -127,13 +144,15 @@ extension ReplicaStore {
     /// Stored records by kind, of those sealed at `sinceEpoch` or later (0 = all). A record not opened yet has no kind
     /// and is left out.
     public func sliceCounts(sinceEpoch: UInt32) throws -> [String: Int] {
-        try writer.read { db in
-            let rows = try Row.fetchAll(
-                db,
-                sql: "SELECT kind, COUNT(*) AS n FROM slice_records WHERE kind IS NOT NULL AND epoch >= ? GROUP BY kind",
-                arguments: [Int64(sinceEpoch)])
-            return rows.reduce(into: [:]) { counts, row in counts[row["kind"]] = row["n"] }
-        }
+        try writer.read { db in try Self.sliceCounts(sinceEpoch: sinceEpoch, in: db) }
+    }
+
+    private static func sliceCounts(sinceEpoch: UInt32, in db: Database) throws -> [String: Int] {
+        let rows = try Row.fetchAll(
+            db,
+            sql: "SELECT kind, COUNT(*) AS n FROM slice_records WHERE kind IS NOT NULL AND epoch >= ? GROUP BY kind",
+            arguments: [Int64(sinceEpoch)])
+        return rows.reduce(into: [:]) { counts, row in counts[row["kind"]] = row["n"] }
     }
 
     private func updateFirstLoadMark(link: String, _ change: (inout FirstLoadMark) -> Void) throws {
@@ -147,6 +166,11 @@ extension ReplicaStore {
 
     private func firstLoadMark(from db: Database) throws -> FirstLoadMark? {
         try decodedMeta(FirstLoadMark.self, key: Self.firstLoadMarkKey, from: db)
+    }
+
+    private func firstLoadHint(link: String, from db: Database) throws -> FirstLoadHint? {
+        let hint = try storedFirstLoadHint(from: db)
+        return hint?.link == link ? hint : nil
     }
 
     private func storedFirstLoadHint(from db: Database) throws -> FirstLoadHint? {

@@ -19,7 +19,7 @@ import XCTest
 final class AppRootWiringTests: XCTestCase {
     /// The test pairing's phone (`TestE2E`): the hub seals its grant to
     /// this device id.
-    private let device = LinkedDevice(
+    let device = LinkedDevice(
         deviceID: TestPhone.deviceID(),
         name: "Colleague A's iPhone",
         model: "iPhone",
@@ -81,7 +81,7 @@ final class AppRootWiringTests: XCTestCase {
     }
 
     /// A saved link of this phone (`device`), granted at `linkedAt`.
-    private func linkRecord(
+    func linkRecord(
         _ hubID: String = TestHub.acme,
         macName: String = "Acme Mac",
         scope: DeviceScope = .private,
@@ -158,7 +158,7 @@ final class AppRootWiringTests: XCTestCase {
     /// A live-kind root over a registry holding `links` (in order; `frozen`
     /// ones in `unlinked_by_mac`), `active` on screen (else the first).
     /// `linkClock` runs the flow's grant wait.
-    private func makeRoot(
+    func makeRoot(
         links: [LinkRecord] = [],
         active: String? = nil,
         frozen: Set<String> = [],
@@ -243,7 +243,7 @@ final class AppRootWiringTests: XCTestCase {
         try XCTUnwrap(built.last { $0.hubID == hubID }?.transport, "no session of \(hubID)")
     }
 
-    private func session(_ root: AppRoot, _ hubID: String) throws -> HubSession {
+    func session(_ root: AppRoot, _ hubID: String) throws -> HubSession {
         try XCTUnwrap(root.env.session(hubID), "no session of \(hubID)")
     }
 
