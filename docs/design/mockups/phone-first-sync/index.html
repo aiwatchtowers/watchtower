@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>First sync on the iPhone</title>
+<meta name="claude:search" content="A UI mockup of the iPhone screen shown right after a phone is linked to a tower. It shows a progress bar and the parts already loaded, the version without a percent, the slow and offline states, and the thin progress strip at the top of the Inbox. Drawn as iPhone frames in light and dark.">
+<style>
+:root{color-scheme:light dark;--page:light-dark(#fff,#161618);--bg:light-dark(#fff,#000);--ink:light-dark(#000,#f2f2f7);--sub:light-dark(#6c6c70,#98989f);--ter:light-dark(#aeaeb2,#5a5a5e);--fill:light-dark(#0000000f,#ffffff1c);--line:light-dark(#d1d1d6,#38383a);--blue:light-dark(#007aff,#0a84ff);--green:light-dark(#34c759,#30d158);--orange:light-dark(#c93400,#ff9f0a);--edge:light-dark(#1d1d1f,#48484a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--page);color:var(--ink);font:16px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:0 auto;padding:28px 16px 56px}
+h1{font-size:34px;line-height:1.05;margin:0 0 8px}
+.lead{margin:0 0 28px;max-width:68ch;color:var(--sub)}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:40px 28px}
+figure{margin:0;max-width:340px;width:100%;justify-self:center}
+figcaption{min-height:104px;margin-bottom:12px;font-size:14px;color:var(--sub)}
+figcaption b{display:block;font-size:17px;color:var(--ink)}
+.ph{height:660px;background:var(--bg);border:7px solid var(--edge);border-radius:46px;padding:14px 18px 20px;display:flex;flex-direction:column;overflow:hidden}
+.st{display:flex;justify-content:space-between;font-size:13px;font-weight:600;padding:0 12px 8px}
+.mid{flex:1;display:flex;flex-direction:column;justify-content:center;gap:20px}
+.mid>*{flex:none}
+.c{text-align:center}
+.ic{width:48px;height:48px;margin:0 auto;display:block}
+.t{font-size:20px;font-weight:600;line-height:1.25}
+.d{font-size:15px;color:var(--sub);margin-top:6px}
+.bar{height:4px;border-radius:2px;background:var(--fill);overflow:hidden}
+.bar i{display:block;height:100%;border-radius:2px;background:var(--blue)}
+.bar.run i{width:34%;animation:r 1.6s ease-in-out infinite alternate}
+@keyframes r{to{transform:translateX(194%)}}
+@media(prefers-reduced-motion:reduce){.bar.run i{animation:none;transform:translateX(97%)}}
+.n{display:flex;justify-content:space-between;font-size:13px;color:var(--sub);font-variant-numeric:tabular-nums;margin-top:8px}
+.s{display:flex;align-items:center;gap:12px;min-height:44px;font-size:17px}
+.s svg{width:22px;height:22px;flex:none}.s.todo{color:var(--sub)}
+.f{font-size:13px;color:var(--sub);text-align:center}
+.b{min-height:46px;border-radius:10px;display:grid;place-items:center;font-weight:600;font-size:17px;margin-top:8px;background:var(--fill);border:.5px solid var(--line)}
+.b.p{background:var(--blue);color:#fff;border:0}
+.w{color:var(--orange)}
+.big{font-size:32px;font-weight:700}
+.chip{align-self:flex-start;background:var(--fill);border-radius:14px;padding:4px 11px;font-size:13px;margin:4px 0 14px}
+.chip::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--green);margin-right:6px}
+.sec{font-size:20px;font-weight:700;margin:22px 0 8px}
+.card{background:var(--fill);border-radius:10px;padding:11px 13px;font-size:16px}
+.card small{display:block;font-size:13px;color:var(--sub)}
+.wait{margin:46px auto 0;text-align:center;color:var(--sub)}
+.wait svg{width:22px;height:22px;display:block;margin:0 auto 8px}
+.tabs{margin-top:auto;border-top:.5px solid var(--line);padding-top:9px;display:flex;justify-content:space-around;font-size:13px;color:var(--sub)}.tabs b{color:var(--blue)}
+.foot{margin:36px 0 0;font-size:14px;color:var(--sub);max-width:80ch}
+</style></head><body><main>
+<h1>First sync on the iPhone</h1>
+<p class="lead">After the phone is linked, one screen says what is loading and how much is left. It replaces today's "Linked" screen with its Continue button. Names and numbers are samples.</p>
+<div id="grid"></div>
+<p class="foot">Built from the app's own parts: the outcome icon and title, the thin progress bar, step rows, the primary and secondary buttons. New: the count line, the moving bar and the strip in the Inbox.</p>
+</main><script>{
+const ring='<circle cx="12" cy="12" r="9" fill="none" stroke="var(--ter)" stroke-width="1.8"/>';
+const ico={
+done:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="var(--green)"/><path d="M7.5 12.3l3 3 6-6.4" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+now:'<svg viewBox="0 0 24 24"><g stroke="var(--sub)" stroke-width="2" stroke-linecap="round">'+[0,45,90,135,180,225,270,315].map((a,i)=>`<path d="M12 3.5v4" opacity="${(i+2)/9}" transform="rotate(${a} 12 12)"/>`).join('')+'</g></svg>',
+todo:`<svg viewBox="0 0 24 24">${ring}</svg>`,
+off:'<svg viewBox="0 0 24 24"><g fill="none" stroke="var(--orange)" stroke-width="1.8" stroke-linecap="round"><path d="M3 9.5a13 13 0 0118 0M6.2 13a8.4 8.4 0 0111.6 0M9.3 16.3a4 4 0 015.4 0M4 3.5l16 17"/></g></svg>'};
+const names=['Workbenches and sessions','Inbox','Calendar and recordings'];
+const steps=s=>'<div>'+names.map((n,i)=>`<div class="s ${s[i]}">${ico[s[i]]}${n}</div>`).join('')+'</div>';
+const head=(i,t,d)=>`<div class="c">${ico[i].replace('<svg','<svg class="ic"')}<div class="t" style="margin-top:18px">${t}</div><div class="d">${d}</div></div>`;
+const bar=(p,a,b)=>`<div><div class="bar"><i style="width:${p}%"></i></div><div class="n"><span>${a}</span><span>${b}</span></div></div>`;
+const linked='Linked to Acme Mac',sub='Getting your data from the tower',keep='<div class="f">Keep Watchtower open. This happens only once.</div>',open='<div class="b">Open now</div>';
+const F=[
+['Loading','The normal case. The percent is real: the tower says how many records it has. At 100% the Inbox opens by itself.',head('done',linked,sub)+bar(62,'1,240 of 2,000','62%')+steps(['done','now','todo']),keep+open],
+['No percent known','An older tower, or a phone linked through iCloud. The bar only moves; no number is made up.',head('done',linked,sub)+'<div class="bar run"><i></i></div>'+steps(['done','now','todo']),keep+open],
+['Slow','No new data for 30 seconds. Loading goes on, and the line goes away when data moves again.',head('done',linked,sub)+bar(62,'1,240 of 2,000','62%')+steps(['done','now','todo']),'<div class="f w">Taking longer than usual. Check that Acme Mac is awake.</div>'+open],
+['Stopped','No network. What has loaded stays, and Try again goes on from the same place. So does opening the app again.',head('off','No internet connection','Loading stopped at 62%. It will go on from here.')+bar(62,'1,240 of 2,000','62%')+steps(['done','todo','todo']),'<div class="b p">Try again</div>'+open],
+['After Open now','The app is usable at once. A strip on the Inbox shows the rest; a tap opens the full screen again. It goes away at 100%.',null]];
+const inbox=`<div class="big">Inbox</div><div class="chip">Acme Mac</div><div>${bar(74,'Getting your data','74%')}</div><div class="sec">Working</div><div class="card">Release notes for 2.0<small>acme-app · 4 min</small></div><div class="wait">${ico.now}Getting your Inbox from Acme Mac…</div><div class="tabs"><b>Inbox</b><span>Workbench</span><span>Chats</span><span>Apps</span></div>`;
+document.getElementById('grid').innerHTML=F.map(([t,d,m,b])=>`<figure><figcaption><b>${t}</b>${d}</figcaption><div class="ph"><div class="st"><span>9:41</span><span>${t==='Stopped'?'No service':'5G'}</span></div>${m?`<div class="mid">${m}</div>${b}`:inbox}</div></figure>`).join('');
+}</script></body></html>
