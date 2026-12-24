@@ -9,7 +9,7 @@ from …". Nothing says how much is left, whether it still moves, or whether it 
 
 ## What the owner sees
 
-The five frames of the mockup. The new screen takes the place of "Linked" + Continue.
+The six frames of the mockup (the gap frame was added during the spec review). The new screen takes the place of "Linked" + Continue.
 
 | State | Screen |
 |---|---|
@@ -17,7 +17,7 @@ The five frames of the mockup. The new screen takes the place of "Linked" + Cont
 | Total not known | the same rows and a moving bar, with no number and no percent |
 | Slow | after 30 s with no new data: "Taking longer than usual. Check that Acme Mac is awake."; goes away when data moves |
 | Stopped | "Loading stopped at 62%. It will go on from here.", **Try again**, **Open now**. The title is "No internet connection" only when iOS reports no network; for any other failure it is "Couldn't load your data" |
-| Ended with a gap | a source on the Mac is broken: its row says "Not loaded yet. Acme Mac will keep trying." with no tick, and the screen waits for **Open Inbox** |
+| Ended with a gap | a source on the Mac is broken: title "Linked to Acme Mac", "Almost everything is here", no bar and no percent; an orange mark on its row, "Calendar and recordings: not loaded yet. Acme Mac will keep trying.", and the screen waits for **Open Inbox** |
 | After Open now | the Inbox with a thin strip (label, percent) under the tower chip; a tap reopens the screen; gone when loading ends |
 
 - When loading ends the Inbox opens by itself, except after a gap.
@@ -67,8 +67,9 @@ records to expect, and that the fill is complete.
 - `missing`: kinds that `ready` did not wait for (below). Absent when there are none.
 
 **Count.** In a `newlyLinked` cycle, after `UrgentKinds` are published (the link confirmation must not wait), the
-publisher reads the sources of the remaining kinds once and counts the items, then publishes as today. The urgent
-kinds are counted from `slice_state`, so the pass never builds a keybox payload. `Items` is already read by each
+publisher publishes the heartbeat, reads the sources of the remaining kinds once and counts the items, then publishes
+as today. The urgent kinds and the heartbeat are counted from `slice_state`, so the pass builds neither a keybox
+payload nor a new heartbeat. `Items` is already read by each
 60 s full diff, so one more read is safe. A source whose read fails is left out of the count. Once ready, `kinds`
 comes from `slice_state` instead.
 
@@ -84,8 +85,9 @@ linked, every kind has gone through since the fill began. What holds it, and for
 A kind leaves `missing` when it goes through later.
 
 **When it is sent.** With every heartbeat copy, plus an extra copy when: the count is taken, `ready` turns true, `missing` changes, or a
-`device_grant` is saved (a second phone was linked). The extra copies carry the last built heartbeat stamp, not a
-new one. A failed copy is now retried after 5 s, 30 s and 2 min; after that it waits for the next restamp (at most
+`device_grant` is saved (a second phone was linked). The extra copies carry the stamp of the last
+**saved** heartbeat, which the copier keeps: a stamp that was built but not saved is never copied, as today. With no
+saved heartbeat yet (its save failed) nothing is sent; the count goes with the first saved one. A failed copy is now retried after 5 s, 30 s and 2 min; after that it waits for the next restamp (at most
 15 min).
 
 **Capability.** The heartbeat's `capabilities` gets `first_load: "on"`, so the phone can tell a hub whose hint is
@@ -108,7 +110,10 @@ percent waits. The two numbers beside it are always the real ones.
 - With a count: a row is done when its received count reaches the hint's.
 - Without a count: a row is done when it has data and a later page with data brought none for it. If more comes, it
   goes back to loading. The tick then means "arrived so far".
-- At the end every row is done except those with a kind in `missing`.
+- At the end a row is done when it has data, except when one of its kinds is in `missing`. A row with no data and
+  not in `missing` gets no tick and says "Nothing here yet". This is all the phone can say over iCloud or with an
+  older hub, which send no `missing`: a broken source and an empty one look the same there. The Inbox still opens by
+  itself.
 
 **The end.** The last fetch succeeded, `dataLoadComplete()` is true, the data is applied, and:
 
@@ -135,6 +140,7 @@ clears it. iOS network state comes from `NWPathMonitor` behind a protocol, only 
 |---|---|---|
 | Mac sleeps or the hub closes mid-fill | the count stops, Slow after 30 s; the hub goes on after wake | T4, T7 |
 | Hub restarts mid-fill | `ready` is false again; the first full diff publishes the rest and sets it. That hub sends no count until ready, and the phone keeps the one it has | T1, T7 |
+| Hub restarts while a source is still broken | its copies are ignored until it is ready again, so the gap stays | T3, T5 |
 | One source or one record's build is broken | `ready` after 2 minutes, the kind in `missing`, the gap on screen | T1, T5 |
 | One record is refused for good | skipped, the load ends | T1, T7 |
 | The whole relay refuses (quota, lapsed entitlement) | not ready until it accepts again: Slow or Stopped, Open now works | T1, T4 |
@@ -152,7 +158,7 @@ clears it. iOS network state comes from `NWPathMonitor` behind a protocol, only 
 |---|---|---|
 | Hub's count and `ready` | the publisher's cycle only, under its cycle lock | the last cycle; the copier reads a snapshot |
 | The mailbox copy | the copier only, one copy at a time | the newest; pending requests merge into one |
-| Phone's hint | mid-load peek and the fetch-end route, both on the feed's actor | `ready: true` is final for this link; `kinds` and `missing` from the later read. An older not-ready copy cannot undo ready |
+| Phone's hint | mid-load peek and the fetch-end route, both on the feed's actor | `ready: true` is final for this link. After it, a not-ready copy (an older one, or a restarted hub's) is ignored whole, so it cannot empty `missing`; between two ready copies the later read wins |
 | The pending mark | link (creates), Open now (flag), the end, Open Inbox or an unlink (removes) | removal: a late hint or flag never creates a mark |
 | `mailbox_heartbeat_at` | unchanged | unchanged: the hint is stored separately, so an equal or refused stamp does not lose it |
 
@@ -186,11 +192,11 @@ Found by grep; none has been run against this change yet.
 
 | # | Promise | Task | Test |
 |---|---|---|---|
-| 1 | The count is sent before the bulk of a first fill, and the link confirmation does not wait for it | T1 publisher | a newly linked cycle: urgent saves, then count, then the rest |
+| 1 | The count is sent before the bulk of a first fill, and the link confirmation does not wait for it | T1 publisher | a newly linked cycle: urgent saves, then the heartbeat, count, the rest; the copy carries the saved stamp; none when the heartbeat's save failed |
 | 2 | Ready follows the table of outcomes; `missing` names what it did not wait for | T1 | one test per row of the table, plus restart; fake clock |
 | 3 | Hint reaches each phone with its own link nonce; a second phone gets it at once; lost copy retried | T2 copy, copier, capability | two phones; `device_grant` save triggers a copy; retry times on a fake timer |
-| 4 | Hint kept apart from the stamp; ready is final; a foreign nonce is ignored | T3 Kit | reordered copies, equal stamp, stamp refused for skew, old nonce |
-| 5 | Percent never goes back, at most 99 before the end; end rules per link type; row ticks with and without a count | T4 phone state | table test over the end rules; growing total; zone read again; a row that goes back to loading |
+| 4 | Hint kept apart from the stamp; ready is final; a foreign nonce is ignored | T3 Kit | reordered copies, a not-ready copy after ready with `missing`, equal stamp, stamp refused for skew, old nonce |
+| 5 | Percent never goes back, at most 99 before the end; end rules per link type; row ticks with and without a count | T4 phone state | table test over the end rules; a section with no data at the end; growing total; zone read again; a row that goes back to loading |
 | 6 | Restart brings back the screen or the strip with the same percent | T4 | rebuild the session over the same replica |
 | 7 | Slow at 30 s, Stopped on failure, both clear by themselves | T4 | test clock, fake network state |
 | 8 | Screen, auto-open, prompt first, Open now, re-scan with nothing to load | T5 screen | hosted view and linking model tests |
@@ -198,7 +204,7 @@ Found by grep; none has been run against this change yet.
 | 10 | The gap: no tick, no auto-open, Open Inbox | T5 | hosted view with `missing` |
 | 11 | No auto-lock while loading, restored on close, stop and background | T5 | fake idle timer |
 | 12 | Strip in the Inbox, tap reopens, gone at the end or after unlink; right tower with two loads | T6 strip | hosted Inbox tests, two towers |
-| 13 | Whole path: empty hub, first phone, fill during the pull, end | T7 | end-to-end over the fake relay; screenshots of the five frames |
+| 13 | Whole path: empty hub, first phone, fill during the pull, end | T7 | end-to-end over the fake relay; screenshots of the six frames |
 | 14 | Notes and the user guide describe it | T8 docs | `go test ./docs/guide` |
 
 Order: T1 → T2; T3 → T4 → T5 and T6; T2, T5 and T6 → T7 → T8. T3 needs only the wire shape above, so it can run beside T1.
@@ -220,6 +226,9 @@ My calls, not in the mockup, to check while reading:
 
 - "Stopped" says "No internet connection" only when that is true; other failures get "Couldn't load your data".
 - A source broken for 2 minutes ends the load with a visible gap instead of holding it.
+- With an older version on the Mac, or over iCloud, the phone cannot name a broken source: the row says "Nothing here
+  yet" and the Inbox opens by itself.
+- A re-scan of a tower already linked shows "Linked to Acme Mac" for a second and opens the Inbox.
 - With an older version on the Mac the screen can close before everything has arrived.
 - The Inbox row is hidden when policy turns the Inbox off.
 - The iPhone does not lock by itself while the screen loads.

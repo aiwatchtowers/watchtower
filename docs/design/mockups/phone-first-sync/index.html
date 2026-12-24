@@ -55,6 +55,7 @@ const ico={
 done:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="var(--green)"/><path d="M7.5 12.3l3 3 6-6.4" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 now:'<svg viewBox="0 0 24 24"><g stroke="var(--sub)" stroke-width="2" stroke-linecap="round">'+[0,45,90,135,180,225,270,315].map((a,i)=>`<path d="M12 3.5v4" opacity="${(i+2)/9}" transform="rotate(${a} 12 12)"/>`).join('')+'</g></svg>',
 todo:`<svg viewBox="0 0 24 24">${ring}</svg>`,
+gap:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="var(--orange)" stroke-width="1.8"/><path d="M12 7.5v5.5M12 16.2v.1" stroke="var(--orange)" stroke-width="2" stroke-linecap="round"/></svg>',
 off:'<svg viewBox="0 0 24 24"><g fill="none" stroke="var(--orange)" stroke-width="1.8" stroke-linecap="round"><path d="M3 9.5a13 13 0 0118 0M6.2 13a8.4 8.4 0 0111.6 0M9.3 16.3a4 4 0 015.4 0M4 3.5l16 17"/></g></svg>'};
 const names=['Workbenches and sessions','Inbox','Calendar and recordings'];
 const steps=s=>'<div>'+names.map((n,i)=>`<div class="s ${s[i]}">${ico[s[i]]}${n}</div>`).join('')+'</div>';
@@ -66,6 +67,7 @@ const F=[
 ['No percent known','An older tower, or a phone linked through iCloud. The bar only moves; no number is made up.',head('done',linked,sub)+'<div class="bar run"><i></i></div>'+steps(['done','now','todo']),keep+open],
 ['Slow','No new data for 30 seconds. Loading goes on, and the line goes away when data moves again.',head('done',linked,sub)+bar(62,'1,240 of 2,000','62%')+steps(['done','now','todo']),'<div class="f w">Taking longer than usual. Check that Acme Mac is awake.</div>'+open],
 ['Stopped','No network. What has loaded stays, and Try again goes on from the same place. So does opening the app again.',head('off','No internet connection','Loading stopped at 62%. It will go on from here.')+bar(62,'1,240 of 2,000','62%')+steps(['done','todo','todo']),'<div class="b p">Try again</div>'+open],
+['Ended with a gap','One source on the Mac is broken. The rest is here; the bar and the percent are gone. The Inbox waits for a tap.',head('done',linked,'Almost everything is here')+steps(['done','done','gap']),'<div class="f w">Calendar and recordings: not loaded yet. Acme Mac will keep trying.</div><div class="b p">Open Inbox</div>'],
 ['After Open now','The app is usable at once. A strip on the Inbox shows the rest; a tap opens the full screen again. It goes away at 100%.',null]];
 const inbox=`<div class="big">Inbox</div><div class="chip">Acme Mac</div><div>${bar(74,'Getting your data','74%')}</div><div class="sec">Working</div><div class="card">Release notes for 2.0<small>acme-app · 4 min</small></div><div class="wait">${ico.now}Getting your Inbox from Acme Mac…</div><div class="tabs"><b>Inbox</b><span>Workbench</span><span>Chats</span><span>Apps</span></div>`;
 document.getElementById('grid').innerHTML=F.map(([t,d,m,b])=>`<figure><figcaption><b>${t}</b>${d}</figcaption><div class="ph"><div class="st"><span>9:41</span><span>${t==='Stopped'?'No service':'5G'}</span></div>${m?`<div class="mid">${m}</div>${b}`:inbox}</div></figure>`).join('');
