@@ -51,6 +51,24 @@ final class EmbeddedChatLocalTurnsTests: XCTestCase {
         XCTAssertEqual(try notices(store), 1, "said once per switch")
     }
 
+    /// Once the switch was on, a config file that is missing or cut keeps the
+    /// local model's turns out of the replay too.
+    func testABadConfigFileKeepsTheTurnsOut() async throws {
+        for (state, yaml) in LocalOnlyConfigFile.notAnAnswer {
+            localOnly = try LocalOnlyConfigFile.with(LocalOnlyConfigFile.on("slack")) { path in
+                _ = LocalOnlySettings.current()
+                try LocalOnlyConfigFile.write(yaml, to: path)
+                return .current()
+            }
+            provider = "ollama"
+            let engine = makeEngine(MemoryEmbeddedChatStore())
+            _ = try await send("LOCAL-QUESTION", to: engine)
+            provider = "claude"
+            let prompt = try await send("cloud question", to: engine)
+            XCTAssertFalse(prompt.contains("LOCAL-QUESTION"), state)
+        }
+    }
+
     func testNothingTickedReplaysEverything() async throws {
         localOnly = .off
         let store = MemoryEmbeddedChatStore()

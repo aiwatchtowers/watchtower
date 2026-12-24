@@ -1,4 +1,5 @@
 import GRDB
+import WatchtowerTestSupport
 import XCTest
 @testable import WatchtowerCore
 
@@ -95,6 +96,46 @@ final class LocalOnlySettingsTests: XCTestCase {
     func testAFileBrokenElsewhereIsAsBefore() throws {
         for body in ["ai: [", "- ai\n", "ai: text\n"] {
             XCTAssertEqual(LocalOnlySettings.current(configPath: try file(body)), .off, body)
+        }
+    }
+
+    /// The app runs for days: once it has read the switch as on, only a file
+    /// that says off opens the text again (Go: `readLocalOnly`).
+    func testOnceOnOnlyAnExplicitOffTurnsItOff() throws {
+        try LocalOnlyConfigFile.afterTheSwitchWasOn("slack") { state in
+            XCTAssertEqual(LocalOnlySettings.current(), .everything, state)
+        }
+        let off = LocalOnlyConfigFile.on("slack").replacingOccurrences(of: "true", with: "false")
+        try LocalOnlyConfigFile.with(LocalOnlyConfigFile.on("slack")) { path in
+            XCTAssertEqual(LocalOnlySettings.current().ticked, [.slack])
+            try LocalOnlyConfigFile.write(off, to: path)
+            XCTAssertEqual(LocalOnlySettings.current(), .off)
+            try LocalOnlyConfigFile.write(nil, to: path)
+            XCTAssertEqual(LocalOnlySettings.current(), .everything, "it was on once in this process")
+            try LocalOnlyConfigFile.write(LocalOnlyConfigFile.on(""), to: path)
+            XCTAssertEqual(LocalOnlySettings.current(), .off, "on, and every box cleared by the file itself")
+        }
+    }
+
+    /// On without a tick: the list may be missing, the switch may not.
+    func testOnWithNothingTickedMayLeaveTheListOut() throws {
+        try LocalOnlyConfigFile.with(LocalOnlyConfigFile.on("")) { path in
+            XCTAssertEqual(LocalOnlySettings.current(), .off)
+            try LocalOnlyConfigFile.write("ai:\n  local_only:\n    enabled: true\n    model: local-model\n", to: path)
+            XCTAssertEqual(LocalOnlySettings.current(), .off)
+            try LocalOnlyConfigFile.write("", to: path)
+            XCTAssertEqual(LocalOnlySettings.current(), .everything)
+        }
+    }
+
+    /// Someone who never turned the switch on loses nothing over such a file.
+    func testNeverOnGoesOnAsBefore() throws {
+        for body in [nil, "", "ai:\n  local_only:\n", "ai: [broken\n"] as [String?] {
+            try LocalOnlyConfigFile.with("ai:\n  provider: claude\n") { path in
+                XCTAssertEqual(LocalOnlySettings.current(), .off)
+                try LocalOnlyConfigFile.write(body, to: path)
+                XCTAssertEqual(LocalOnlySettings.current(), .off, body ?? "missing")
+            }
         }
     }
 

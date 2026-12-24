@@ -299,6 +299,19 @@ final class IdeaChatSurfaceTests: XCTestCase {
         return try XCTUnwrap(mention)
     }
 
+    /// Once the switch was on, a config file that is missing or cut keeps the
+    /// quotes out too.
+    func testLocalOnlyOutlivesABadConfigFile() throws {
+        let idea = try makeIdea(essence: "Ship on Monday")
+        let mention = IdeaMention(row: Row(["id": 1, "idea_id": idea.id, "source": "slack", "quote": "slack words", "author": "Ann"]
+            as [String: (any DatabaseValueConvertible)?]))
+        try LocalOnlyConfigFile.afterTheSwitchWasOn("slack") { state in
+            let prompt = IdeaChatSurface.buildSystemPrompt(idea: idea, mentions: [mention], dbPool: dbManager.dbPool)
+            XCTAssertTrue(prompt.contains("Ship on Monday"), state)
+            XCTAssertFalse(prompt.contains("slack words") || prompt.contains("list_messages"), state)
+        }
+    }
+
     /// The question card is taught on this surface too (spec 2026-10-02).
     func testSystemPromptTeachesTheQuestionCard() async throws {
         let idea = try makeIdea()

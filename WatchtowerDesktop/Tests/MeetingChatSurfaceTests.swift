@@ -299,6 +299,16 @@ final class MeetingChatSurfaceTests: XCTestCase {
     }
 
     /// The question card is taught on this surface too (spec 2026-10-02).
+    func testLocalOnlyOutlivesABadConfigFile() throws {
+        let transcript = try loadTranscript()
+        try LocalOnlyConfigFile.afterTheSwitchWasOn("meetings") { state in
+            let prompt = MeetingChatSurface.buildSystemPrompt(
+                transcript: transcript, recapContent: nil, dbPool: dbManager.dbPool,
+                memoryChatEnabled: false, memoryVaultDir: nil, skillsDir: nil)
+            XCTAssertFalse(prompt.contains("we agreed to ship v2 on friday") || prompt.contains("get_transcript"), state)
+        }
+    }
+
     func testSystemPromptTeachesTheQuestionCard() async throws {
         let transcript = try loadTranscript()
         let prompt = MeetingChatSurface.buildSystemPrompt(

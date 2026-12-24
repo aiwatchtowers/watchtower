@@ -88,6 +88,17 @@ final class TrackChatSurfaceTests: XCTestCase {
         """), off)
     }
 
+    /// Once the switch was on, a config file that is missing or cut keeps the
+    /// messages out too.
+    func testLocalOnlyOutlivesABadConfigFile() throws {
+        let track = try makeTrack()
+        try LocalOnlyConfigFile.afterTheSwitchWasOn("slack") { state in
+            let prompt = TrackChatSurface.buildSystemPrompt(track: track, dbPool: dbManager.dbPool, memoryChatEnabled: false,
+                                                            memoryVaultDir: nil, skillsDir: nil)
+            XCTAssertFalse(prompt.contains("list_messages"), state)
+        }
+    }
+
     /// The question card is taught on this surface too (spec 2026-10-02).
     func testSystemPromptTeachesTheQuestionCard() async throws {
         let track = try makeTrack()

@@ -1,4 +1,5 @@
 import GRDB
+import WatchtowerTestSupport
 import XCTest
 @testable import WatchtowerCore
 
@@ -88,6 +89,22 @@ final class InboxCardLocalOnlyTests: XCTestCase {
         }
         XCTAssertTrue(InboxCardTexts.attachmentMarkdown(card, localOnly: .off).hasSuffix("\n\nraw words"))
         XCTAssertTrue(InboxCardTexts.agentActionTask(card, task: "Fix it", localOnly: .off).contains("raw words"))
+    }
+
+    /// Once the switch was on, a config file that is missing or cut keeps the
+    /// raw text out of every text a card sends.
+    func testABadConfigFileKeepsTheTextToo() throws {
+        let mail = message(trigger: "email_received", snippet: "Raw subject — raw words", place: "Raw subject")
+        let card = AutomationOutputCard(id: 5, automationID: 1, automationName: "Mail summary", runID: 42,
+                                        title: "Two threads need you", body: "raw words", priority: "medium",
+                                        createdAt: Date(), link: "")
+        try LocalOnlyConfigFile.afterTheSwitchWasOn("email") { state in
+            for text in [InboxCardTexts.attachmentMarkdown(mail), InboxCardTexts.handToAgentTask(mail),
+                         InboxCardTexts.discussMessage(mail), InboxCardTexts.attachmentMarkdown(card),
+                         InboxCardTexts.handToAgentTask(card), InboxCardTexts.agentActionTask(card, task: "Fix it")] {
+                XCTAssertFalse(text.contains("raw words") || text.contains("Raw subject"), "\(state): \(text)")
+            }
+        }
     }
 
     /// The day and a track hold AI summaries only: they stay whole.

@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Yams
 
 /// `ai.local_only` in config.yaml (Go: `config.LocalOnlyConfig`): the raw text
@@ -55,9 +56,13 @@ package struct LocalOnlySettings: Equatable, Sendable {
             + " and \(last) are kept on this Mac, so their raw content isn't available here. Summaries are."
     }
 
+    /// The file `current()` reads inside a test's `$testConfigPath.withValue`.
+    @TaskLocal package static var testConfigPath: String?
+
     /// The setting as the app's config file has it now. Nothing is ticked under
     /// XCTest, so no test depends on this Mac's own file.
     package static func current() -> Self {
+        if let testConfigPath { return current(configPath: testConfigPath) }
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
             || NSClassFromString("XCTestCase") != nil {
             return .off
@@ -67,16 +72,26 @@ package struct LocalOnlySettings: Equatable, Sendable {
 
     /// The setting as the file at `path` has it now. A file that cannot be read,
     /// or is broken and names `local_only`, keeps every source on this Mac; one
-    /// broken elsewhere holds nothing up. Go's `readLocalOnly` also remembers
-    /// that the switch was on; this reader does not.
+    /// broken elsewhere holds nothing up. Once this process has read the switch
+    /// as on, any file that does not say otherwise keeps them all too: a file
+    /// caught while something writes it is missing, empty or cut, and reads as
+    /// the switch being off (Go: `readLocalOnly`).
     package static func current(configPath path: String) -> Self {
+        let before = seen.withLock { $0[path] ?? Seen() }
         guard let data = FileManager.default.contents(atPath: path) else {
             // A missing file is an install with the defaults.
-            return FileManager.default.fileExists(atPath: path) ? .everything : .off
+            return before.on || FileManager.default.fileExists(atPath: path) ? .everything : .off
         }
         do {
-            return try read(data)
+            let file = try read(data)
+            if before.on && !file.saysEnabled || before.ticked && file.enabled && !file.saysSources { return .everything }
+            if file.enabled {
+                let ticked = !file.settings.ticked.isEmpty
+                seen.withLock { $0[path] = Seen(on: true, ticked: $0[path]?.ticked == true || ticked) }
+            }
+            return file.settings
         } catch {
+            if before.on { return .everything }
             // Latin-1 reads any bytes: a file that is not UTF-8 is judged too.
             let text = String(data: data, encoding: .isoLatin1) ?? "local_only"
             return text.lowercased().contains("local_only") ? .everything : .off
@@ -85,14 +100,32 @@ package struct LocalOnlySettings: Equatable, Sendable {
 
     // MARK: - Reading
 
+    /// What this process has read in a file so far: the switch on, a source ticked.
+    private struct Seen {
+        var on = false
+        var ticked = false
+    }
+
+    /// By the file's path, so a test's own file starts anew.
+    private static let seen = OSAllocatedUnfairLock(initialState: [String: Seen]())
+
     private struct Refused: Error {}
 
-    private static func read(_ data: Data) throws -> Self {
+    /// A file that decodes. `saysEnabled`, `saysSources`: it gives the key a
+    /// value (Go: `config.LocalOnlySpelled`).
+    private struct File {
+        var settings = LocalOnlySettings.off
+        var enabled = false
+        var saysEnabled = false
+        var saysSources = false
+    }
+
+    private static func read(_ data: Data) throws -> File {
         guard let text = String(data: data, encoding: .utf8) else { throw Refused() }
         // Go's YAML 1.2 reads only true and false as a bool: "no" is a word
         // there, which its loader refuses for the switch.
         let resolver = try Resolver.default.replacing(.bool, with: "^(?:true|True|TRUE|false|False|FALSE)$")
-        guard let section = try section(in: try mapping(try Yams.load(yaml: text, resolver))) else { return .off }
+        guard let section = try section(in: try mapping(try Yams.load(yaml: text, resolver))) else { return File() }
 
         let enabled = try flag(section["enabled"])
         _ = try flag(section["on_battery"])
@@ -101,9 +134,10 @@ package struct LocalOnlySettings: Equatable, Sendable {
             return source
         }
         let model = try scalar(section["model"]).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard enabled else { return .off }
-        guard !model.isEmpty else { throw Refused() }
-        return Self(ticked: sources)
+        guard !enabled || !model.isEmpty else { throw Refused() }
+        func says(_ key: String) -> Bool { section[key].map { !($0 is NSNull) } ?? false }
+        return File(settings: enabled ? Self(ticked: sources) : .off, enabled: enabled,
+                    saysEnabled: says("enabled"), saysSources: says("sources"))
     }
 
     /// The one `local_only:` section under the one `ai:`, its keys in lower
