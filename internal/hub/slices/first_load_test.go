@@ -776,3 +776,129 @@ func TestAllKindsHaveNoHyphen(t *testing.T) {
 		}
 	}
 }
+
+// heldTransport is refusingTransport that counts the saves of each record,
+// the refused ones too.
+type heldTransport struct {
+	*refusingTransport
+	tries map[string]int // guarded by refusingTransport.mu
+}
+
+func (t *heldTransport) Save(ctx context.Context, items []transport.SaveItem) ([]transport.Outcome, error) {
+	t.mu.Lock()
+	for _, it := range items {
+		t.tries[it.Record.WireName()]++
+	}
+	t.mu.Unlock()
+	return t.refusingTransport.Save(ctx, items)
+}
+
+func (t *heldTransport) triesOf(wire string) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.tries[wire]
+}
+
+// firstLinkRefusing is a hub whose first phone was linked during a hold and
+// whose transport refuses record name with err; the first cycle has run.
+func firstLinkRefusing(t *testing.T, name string, err error) (f *fillRig, ru *runner, tr *heldTransport, wire string, order *[]string) {
+	t.Helper()
+	r := newRig(t, transport.KindRelay)
+	wire = r.wireName(name)
+	tr = &heldTransport{tries: map[string]int{},
+		refusingTransport: &refusingTransport{Fake: r.tr, refuse: map[string]error{wire: err}}}
+	f = newFillRigOn(r, tr)
+	order = f.recorded(nil)
+	f.setLinked(false)
+	ru = f.runHeld()
+	f.setLinked(true)
+	ru.release()
+	if n := tr.triesOf(wire); n != 1 {
+		t.Fatalf("%s sent %d times in the first cycle, want 1", name, n)
+	}
+	return f, ru, tr, wire, order
+}
+
+// The newly linked cycle covers every kind but those that wait out a retry:
+// the relay's retry_after_s holds in the first fill too.
+func TestFirstLoad_NewlyLinkedCycleKeepsRetryHolds(t *testing.T) {
+	f, ru, tr, wire, order := firstLinkRefusing(t, "target-1", rateLimited(30))
+	ru.step(Debounce) // the heartbeat target's failure marked
+	ru.publishNow("owner_ask")
+	ru.step(20 * time.Second)
+	if n := tr.triesOf(wire); n != 1 {
+		t.Fatalf("target sent %d times before its retry time, want 1", n)
+	}
+	f.wantReady(false)
+	tr.allow(wire)
+	ru.step(10 * time.Second)
+	if n := tr.triesOf(wire); n != 2 {
+		t.Fatalf("target sent %d times once its hold ended, want 2", n)
+	}
+	want := []string{"owner_ask", "heartbeat", "count", "target", "digest", "workbench", "ready"}
+	if !slices.Equal(*order, want) {
+		t.Fatalf("order = %v, want %v", *order, want)
+	}
+	f.wantReady(true)
+
+	// The window went whole: the next nudge is a cycle of its own kind.
+	ru.step(3 * time.Second)
+	reads := len(f.workbench.readTimes())
+	ru.publishNow("digest")
+	if n := len(f.workbench.readTimes()); n != reads {
+		t.Fatal("a nudge of digest still covers every kind after the first diff completed")
+	}
+}
+
+// A kind left out for its hold keeps the cycle from counting as the new
+// phone's completed first diff.
+func TestFirstLoad_LeftOutKindKeepsTheCycleNewlyLinked(t *testing.T) {
+	f, ru, tr, wire, _ := firstLinkRefusing(t, "target-1", transport.ErrRecordTooLarge)
+	ru.publishNow("owner_ask")
+	if n := tr.triesOf(wire); n != 1 {
+		t.Fatalf("target sent %d times before its retry time, want 1", n)
+	}
+	f.p.cycleMu.Lock()
+	defer f.p.cycleMu.Unlock()
+	if !f.p.unlinkedSeen {
+		t.Fatal("a cycle without the held kind ended the new phone's first diff")
+	}
+}
+
+func TestFirstLoad_HeartbeatHeld(t *testing.T) {
+	// The relay refused the heartbeat, so every kind after it waits too:
+	// the count waits with them and follows the heartbeat's retry.
+	t.Run("by the relay's retry_after_s", func(t *testing.T) {
+		f, ru, tr, wire, order := firstLinkRefusing(t, string(KindHeartbeat), rateLimited(30))
+		ru.publishNow("owner_ask")
+		ru.step(20 * time.Second)
+		if n := tr.triesOf(wire); n != 1 || !slices.Equal(*order, []string{"owner_ask"}) {
+			t.Fatalf("heartbeat sent %d times, order %v before its retry time", n, *order)
+		}
+		tr.allow(wire)
+		ru.step(10 * time.Second)
+		want := []string{"owner_ask", "heartbeat", "count", "target", "digest", "workbench", "ready"}
+		if !slices.Equal(*order, want) {
+			t.Fatalf("order = %v, want %v", *order, want)
+		}
+		f.wantReady(true)
+	})
+	// A bulk kind may go before the held heartbeat (its hold was dropped):
+	// the count does not wait for the heartbeat, it still precedes the
+	// first bulk kind.
+	t.Run("while a bulk kind may go", func(t *testing.T) {
+		f, ru, tr, wire, order := firstLinkRefusing(t, string(KindHeartbeat), transport.ErrUnavailable)
+		n := ru.ft.armedCount()
+		f.p.PublishPastRetry("target")
+		ru.settle(n)
+		if got, want := *order, []string{"owner_ask", "count", "target"}; !slices.Equal(got, want) || tr.triesOf(wire) != 1 {
+			t.Fatalf("order = %v with the heartbeat sent %d times, want %v and 1", got, tr.triesOf(wire), want)
+		}
+		tr.allow(wire)
+		ru.step(RetryFirst)
+		if want := []string{"owner_ask", "count", "target", "heartbeat", "digest", "workbench", "ready"}; !slices.Equal(*order, want) {
+			t.Fatalf("order = %v, want %v", *order, want)
+		}
+		f.wantReady(true)
+	})
+}

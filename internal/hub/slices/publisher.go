@@ -262,7 +262,10 @@ type Publisher struct {
 	// runHeld is Run's held map (monotonic time each deferred or retried
 	// kind may go) while it runs a cycle: Cycle's mid-cycle take of a
 	// PublishNow honours it. Nil unless Run is in, or waiting for, a cycle.
-	runHeld     map[Kind]time.Time
+	runHeld map[Kind]time.Time
+	// runRetry is the kinds of runHeld that wait out a retry, not their
+	// spacing: a newly linked cycle leaves them out.
+	runRetry    map[Kind]bool
 	lastPublish time.Time
 	// stuck is each kind whose last attempt did not go through whole, from
 	// its first such attempt (stuck.go, the heartbeat's stuck_since).
@@ -438,6 +441,20 @@ func (p *Publisher) setHolds(held map[Kind]time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.runHeld = maps.Clone(held)
+}
+
+// setRetryHolds hands Cycle the kinds of held that wait out a retry
+// (retrying may name kinds whose hold is over); nil clears it.
+func (p *Publisher) setRetryHolds(held map[Kind]time.Time, retrying map[Kind]bool) {
+	out := map[Kind]bool{}
+	for k := range held {
+		if retrying[k] {
+			out[k] = true
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.runRetry = out
 }
 
 // poke wakes Run.
@@ -795,8 +812,10 @@ func (p *Publisher) Run(ctx context.Context) error {
 		}
 		if (full && kinds == nil) || len(kinds) > 0 {
 			p.setHolds(held)
+			p.setRetryHolds(held, retrying)
 			rep, err := p.Cycle(ctx, kinds)
 			p.setHolds(nil)
+			p.setRetryHolds(nil, nil)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -883,7 +902,9 @@ func (p *Publisher) Run(ctx context.Context) error {
 // phone linked after one that saw none diffs every kind, so the new phone
 // gets the whole window, and repeats that until such a cycle completes; it
 // publishes the heartbeat right after the urgent kinds and counts the rest
-// before publishing it (FirstLoad). A
+// before publishing it (FirstLoad). It leaves out the kinds that wait out a
+// retry (the relay's retry_after_s too), and then it is not that completed
+// cycle; the count does not wait for a heartbeat left out this way. A
 // kind written less than the spacing ago is not read and comes back in
 // Deferred. A record that cannot be sealed or is refused is skipped (logged
 // once per payload); a source error skips its kind. A kind whose save or
@@ -903,7 +924,7 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 	defer func() { p.stampCycleDone(handled) }()
 	rep := CycleReport{Deferred: map[Kind]time.Time{}}
 	p.mu.Lock()
-	paused := p.paused
+	paused, retryHeld := p.paused, p.runRetry // the map is replaced, never written
 	p.mu.Unlock()
 	if paused {
 		// Paused after Run chose to cycle: nothing is read or written.
@@ -930,11 +951,15 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 		p.unlinkedSeen = true
 	}
 	p.beginFill(linked)
+	// Run asks for a held kind itself once its hold ends.
+	leftOut := func(k Kind) bool { return newlyLinked && retryHeld[k] && kinds != nil && !slices.Contains(kinds, k) }
 	in := func(k Kind) bool {
 		switch {
 		case !linked:
 			return slices.Contains(UnlinkedKinds, k) && (kinds == nil || slices.Contains(kinds, k))
-		case newlyLinked, kinds == nil:
+		case newlyLinked:
+			return !leftOut(k)
+		case kinds == nil:
 			return true
 		default:
 			return slices.Contains(kinds, k)
@@ -963,7 +988,7 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 		tried, published int
 	)
 	for i := 0; i < len(todo); i++ {
-		// A newly linked cycle first tries every kind of firstOfFill, then
+		// A newly linked cycle first tries its kinds of firstOfFill, then
 		// counts the others (once per fill), then publishes them.
 		beforeCount := newlyLinked && slices.ContainsFunc(todo[i:], func(k Kind) bool { return slices.Contains(firstOfFill, k) })
 		if newlyLinked && !beforeCount {
@@ -1047,7 +1072,7 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 			return rep, errors.Join(errs...)
 		}
 	}
-	if newlyLinked && len(errs) == 0 {
+	if newlyLinked && len(errs) == 0 && !slices.ContainsFunc(p.sourceKinds(), leftOut) {
 		p.unlinkedSeen = false
 	}
 	p.endFill()
