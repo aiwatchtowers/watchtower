@@ -31,6 +31,9 @@ refuses the call, `RawFilter` leaves the raw text out (`Call.Hides`,
 so a tick reaches running servers and chats; an unreadable config keeps every
 source. The in-process Ollama loop checks its model before each request
 (`internal/agentloop/local.go`) and reads raw text only from this Mac.
+`watchtower mcp` always filters; `watchtower tools call` filters under an AI
+agent's marker only, as the printing commands do (`cmd/local_only_guard.go`).
+`get_action` and `watchtower actions` share `tools.HideActionText`.
 
 ## The gate
 
