@@ -154,7 +154,11 @@ change beyond its capability row.
    executable, the installer's folders and the update per install kind),
    so onboarding's AI agent section offers the kind without naming it
    (LLMTRANSPORT-01); `AgentKindRegistryTests.testEveryKindHasSetup` fails
-   until it is filled.
+   until it is filled. `session.transcript_lookup` names the lookup the
+   Desktop has for the agent's conversations; `"none"` means "not known",
+   never "no conversation": after a session host restart such a row is
+   relaunched with its valid stored id (`TerminalCenter.hasConversation`,
+   `testAnAgentWithoutATranscriptLookupIsRelaunched`).
 
 ## An LLM transport
 

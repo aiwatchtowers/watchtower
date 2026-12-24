@@ -106,7 +106,8 @@ const ToolClassConnectorCall = "connector_call"
 type SessionProfile struct {
 	Input InputProfile `json:"input"`
 	// TranscriptLookup names the transcript reader the Desktop uses
-	// (a neutral value, never an id).
+	// (a neutral value, never an id). "none": it has no reader, so it does
+	// not know whether a conversation exists and never says there is none.
 	TranscriptLookup string `json:"transcript_lookup"`
 	// WorktreeDir is where the agent keeps its worktrees, relative to the
 	// folder; "" when it keeps none there.
