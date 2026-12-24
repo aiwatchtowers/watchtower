@@ -89,6 +89,15 @@ change beyond its capability row.
    known, its row is gone, or an umbrella's final merge item) runs the
    default one: it waits with one card and starts after the switch
    (`docs/features/watchman.md`, "One start path").
+   An agent whose hooks run in a plugin of ours, loaded into each session,
+   sets `Caps.HookPlugin` (with `LaunchHooks`). Three things follow: a stop
+   hook that recorded nothing exits non-zero, never 2, so the plugin can
+   retry (every other agent's hook exits 0 as before); only such an agent
+   may call `permission-evaluate`, whose silence means "ask the owner"; and
+   Watchman takes a session only after its plugin's `session-start` came in
+   since the launch (`db.SilentHookPlugin`). Its `Normalize` maps only the
+   tools a capture shows; an unknown one is `harness.UnreadTool`, which an
+   armed session is denied.
 6. **Schema**: nothing. Since migration 00232 `terminal_sessions.kind`
    names no agent; the kind validator that `internal/harness/all` installs
    (`db.ValidateKind`) admits every registered module with a session and
