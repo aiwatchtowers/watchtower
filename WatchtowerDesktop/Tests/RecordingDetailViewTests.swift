@@ -90,12 +90,15 @@ final class RecordingDetailViewTests: XCTestCase {
             XCTAssertEqual(try XCTUnwrap(button()).accessibilityPerformPress?(), true)
         }
 
-        /// Whether a button can be pressed; nil when it is not on screen.
-        func isEnabled(_ label: String) -> Bool? {
+        enum ButtonState { case absent, disabled, enabled }
+
+        func button(_ label: String) -> ButtonState {
             setAssistiveClient(true)
             defer { setAssistiveClient(false) }
-            return element { $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == label }?
-                .isAccessibilityEnabled?()
+            guard let button = element(where: {
+                $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == label
+            }) else { return .absent }
+            return button.isAccessibilityEnabled?() == true ? .enabled : .disabled
         }
 
         /// Whether a text is on screen, read as `press` finds a button.
@@ -384,6 +387,7 @@ final class RecordingDetailViewTests: XCTestCase {
     }
 
     private let waitingLine = "Recap is waiting for the local model"
+    private let recapJSON = #"{"summary":"Agreed on dates","key_decisions":[],"action_items":[],"open_questions":[]}"#
 
     private func markWaiting(_ pane: Pane, _ tag: String = "meeting.recap") async throws {
         try await pane.manager.dbPool.write {
@@ -410,7 +414,7 @@ final class RecordingDetailViewTests: XCTestCase {
 
         try await pane.manager.dbPool.write {
             try $0.execute(sql: "DELETE FROM ai_local_state")
-            try $0.execute(sql: #"UPDATE meeting_transcripts SET summary_json = '{"summary":"Agreed on dates","key_decisions":[],"action_items":[],"open_questions":[]}' WHERE id = 1"#)
+            try $0.execute(sql: "UPDATE meeting_transcripts SET summary_json = ? WHERE id = 1", arguments: [recapJSON])
         }
         tick.yield()
         await pane.until("the recap is shown") { pane.shows("Agreed on dates") }
@@ -431,11 +435,11 @@ final class RecordingDetailViewTests: XCTestCase {
         pane.leaveMeeting()
 
         pane.show(1)
-        await pane.until("the button is back") { pane.isEnabled("Generate recap") != nil }
-        XCTAssertEqual(pane.isEnabled("Generate recap"), false)
+        await pane.until("the button is back") { pane.button("Generate recap") != .absent }
+        XCTAssertEqual(pane.button("Generate recap"), .disabled)
         open.yield()
         await pane.until("the reason is shown") { pane.shows("Waiting for power") }
-        XCTAssertEqual(pane.isEnabled("Generate recap"), true)
+        XCTAssertEqual(pane.button("Generate recap"), .enabled)
         XCTAssertEqual(runner.invocations.count, 1)
     }
 
@@ -455,10 +459,10 @@ final class RecordingDetailViewTests: XCTestCase {
         defer { pane.close() }
         try await pane.manager.dbPool.write {
             try $0.execute(sql: """
-                UPDATE meeting_transcripts SET summary_json = '{"summary":"Agreed on dates","key_decisions":[],"action_items":[],"open_questions":[]}',
+                UPDATE meeting_transcripts SET summary_json = ?,
                     segments_json = '[{"idx":0,"start_sec":0,"end_sec":1,"speaker":"Speaker 1","text":"text","deleted":false}]'
                 WHERE id = 1
-                """)
+                """, arguments: [recapJSON])
         }
         try await markWaiting(pane, "meeting.chapters")
         let refusal = "2026/12/24 10:00:00 a log line\nLocal server isn't running\n"

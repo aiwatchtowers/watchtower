@@ -237,18 +237,25 @@ struct RecordingRecapTab: View {
             // Recap regeneration must stay reachable once chapters exist —
             // the chapters view replaces the flat recap (with its retry
             // button), and for ad-hoc recordings this is the only path.
-            if recapLine == nil {
-                Button {
-                    onRetryRecap()
-                } label: {
-                    Label(recapContent == nil ? "Generate recap" : "Re-generate recap",
-                          systemImage: isRetrying ? "hourglass" : "arrow.triangle.2.circlepath")
-                        .font(.caption)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(isRetrying)
+            recapButton(again: "Re-generate recap")
+        }
+    }
+
+    /// Not beside the recap's card, which has its own. `again` is the title
+    /// over a recap that is there.
+    @ViewBuilder
+    private func recapButton(again: String) -> some View {
+        if recapLine == nil {
+            Button {
+                onRetryRecap()
+            } label: {
+                Label(recapContent == nil ? "Generate recap" : again,
+                      systemImage: isRetrying ? "hourglass" : "arrow.triangle.2.circlepath")
+                    .font(.caption)
             }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(isRetrying)
         }
     }
 
@@ -303,18 +310,7 @@ struct RecordingRecapTab: View {
                           action: onGenerateChapters)
         }
         HStack(spacing: 8) {
-            if recapLine == nil {
-                Button {
-                    onRetryRecap()
-                } label: {
-                    Label(recapContent == nil ? "Generate recap" : "Re-generate",
-                          systemImage: isRetrying ? "hourglass" : "arrow.triangle.2.circlepath")
-                        .font(.caption)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(isRetrying)
-            }
+            recapButton(again: "Re-generate")
 
             // Chapters need per-utterance timecodes — the button only shows
             // when segments exist (legacy rows re-transcribe first).
