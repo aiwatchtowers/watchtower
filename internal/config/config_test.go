@@ -261,22 +261,42 @@ func TestLoad_LocalOnlyIgnoresTheEnvironment(t *testing.T) {
 
 func TestLoad_AmbiguousLocalOnlyIsRefused(t *testing.T) {
 	const on = "ai:\n  local_only:\n    enabled: true\n    sources: [slack]\n    model: local-model\n"
-	for name, body := range map[string]string{
-		"key":           on + "    Enabled: false\n",
-		"section":       on + "  Local_Only:\n    enabled: false\n",
-		"ai section":    on + "AI:\n  local_only:\n    enabled: false\n",
-		"no exact case": "ai:\n  local_only:\n    Model: a\n    MODEL: b\n",
+	for name, tc := range map[string]struct{ body, key string }{
+		"key":           {on + "    Enabled: false\n", "ai.local_only.enabled"},
+		"section":       {on + "  Local_Only:\n    enabled: false\n", "ai.local_only"},
+		"ai section":    {on + "AI:\n  local_only:\n    enabled: false\n", "ai"},
+		"no exact case": {"ai:\n  local_only:\n    Model: a\n    MODEL: b\n", "ai.local_only.model"},
+
+		"second ai, section in the first":  {on + "AI:\n  workers: 2\n", "ai"},
+		"second ai, section in the second": {"AI:\n  provider: claude\n" + on, "ai"},
+
+		"dotted section beside the nested one":  {on + "ai.local_only:\n  enabled: false\n", "ai.local_only"},
+		"dotted root key beside the nested one": {on + "AI.Local_Only.Enabled: false\n", "AI.Local_Only.Enabled"},
+		"dotted ai key beside the nested one":   {on + "  Local_Only.enabled: false\n", "ai.Local_Only.enabled"},
+		"dotted root key alone":                 {"ai.local_only.enabled: true\n", "ai.local_only.enabled"},
+		"dotted ai key alone":                   {"ai:\n  local_only.enabled: true\n", "ai.local_only.enabled"},
+
+		"key beside a non-string key":     {on + "    1: x\n    Enabled: false\n", "ai.local_only.enabled"},
+		"section beside a non-string key": {on + "  1: x\n  Local_Only:\n    enabled: false\n", "ai.local_only"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := Load(writeTestConfig(t, body))
+			_, err := Load(writeTestConfig(t, tc.body))
 			var invalid *InvalidValueError
 			require.ErrorAs(t, err, &invalid)
-			assert.Contains(t, err.Error(), "more than once")
+			assert.Contains(t, err.Error(), `"`+tc.key+`"`)
+			assert.Contains(t, err.Error(), "write it once")
 		})
 	}
+}
+
+func TestLoad_UnambiguousLocalOnlyLoads(t *testing.T) {
 	cfg, err := Load(writeTestConfig(t, "AI:\n  Local_Only:\n    Enabled: true\n    Model: local-model\n"))
-	require.NoError(t, err, "one spelling, whatever its case, is not ambiguous")
+	require.NoError(t, err, "one spelling, whatever its case")
 	assert.True(t, cfg.AI.LocalOnly.Enabled)
+
+	cfg, err = Load(writeTestConfig(t, "AI:\n  provider: claude\nai:\n  workers: 2\n"))
+	require.NoError(t, err, "two ai sections without local_only load as before the setting")
+	assert.Equal(t, LocalOnlyConfig{}, cfg.AI.LocalOnly)
 }
 
 func TestValidate_Valid(t *testing.T) {

@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"gopkg.in/yaml.v3"
-
 	"watchtower/internal/providers/caps"
 )
 
@@ -67,44 +65,6 @@ func (c LocalOnlyConfig) validate() error {
 	}
 	if c.Enabled && strings.TrimSpace(c.Model) == "" {
 		return invalidValue("enabled ai.local_only requires a model")
-	}
-	return nil
-}
-
-// CheckLocalOnlyUnambiguous refuses a config.yaml's bytes that hold `ai`,
-// `ai.local_only` or a key inside it more than once without regard to case.
-// Viper folds such keys into one, so a second spelling could switch the
-// protection off without a word. aiconsent.CheckUnambiguous is the same rule
-// for ai.background_runs; it is not shared, because this package would then
-// depend on aiconsent's Slack and policy imports.
-func CheckLocalOnlyUnambiguous(data []byte) error {
-	var root map[string]any
-	if err := yaml.Unmarshal(data, &root); err != nil {
-		return fmt.Errorf("parsing config: %w", err)
-	}
-	section := root
-	for _, key := range []string{"ai", "local_only"} {
-		var found []any
-		for k, v := range section {
-			if strings.EqualFold(k, key) {
-				found = append(found, v)
-			}
-		}
-		if len(found) > 1 {
-			return invalidValue("config.yaml sets %s more than once in different case: remove the duplicate", key)
-		}
-		if len(found) == 0 {
-			return nil
-		}
-		section, _ = found[0].(map[string]any)
-	}
-	seen := map[string]bool{}
-	for k := range section {
-		k = strings.ToLower(k)
-		if seen[k] {
-			return invalidValue("config.yaml sets ai.local_only.%s more than once in different case: remove the duplicate", k)
-		}
-		seen[k] = true
 	}
 	return nil
 }

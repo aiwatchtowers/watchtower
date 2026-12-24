@@ -457,6 +457,9 @@ func TestSetConfigKey_RefusesAmbiguousLocalOnly(t *testing.T) {
 	for name, body := range map[string]string{
 		"key":     on + "    Enabled: false\n",
 		"section": on + "  Local_Only:\n    enabled: false\n",
+
+		"dotted root key": on + "ai.local_only.enabled: false\n",
+		"dotted ai key":   on + "  local_only.enabled: false\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.yaml")
