@@ -12,7 +12,7 @@ extension ScreenshotTourTests {
     /// The screen's states by slug; `narrow` also draws the largest accessibility text size.
     private static let firstSyncStates: [(slug: String, progress: FirstLoadProgress, narrow: Bool)] = [
         ("loading", .sample(.loading), true),
-        ("no-count", .sample(.loading, received: 0, total: nil, percent: nil, rows: [.loading, .loading, .loading]), false),
+        ("no-count", .sample(.loading, received: 240, total: nil, percent: nil, rows: [.done, .loading, .loading]), false),
         ("slow", .sample(.slow), false),
         ("stopped", .sample(.stopped(offline: true)), true),
         ("gap", .sample(.gap, rows: [.done, .done, .missing]), true),
@@ -21,7 +21,7 @@ extension ScreenshotTourTests {
         ("stopped-no-count", .sample(
             .stopped(offline: true), received: 0, total: nil, percent: nil, rows: [.loading, .loading, .loading]
         ), false),
-        ("row-empty", .sample(.loading, rows: [.done, .loading, .empty]), false),
+        ("row-empty", .sample(.gap, rows: [.done, .missing, .empty]), false),
         ("gap-other", .sample(.gap, rows: [.done, .done, .done]), false)
     ]
 
@@ -54,7 +54,10 @@ extension ScreenshotTourTests {
 
         let written = try FileManager.default.contentsOfDirectory(atPath: path)
             .filter { $0.hasPrefix("first-sync-") && $0.hasSuffix(".png") }
-        let narrow = Self.firstSyncStates.filter(\.narrow).count + 1
-        XCTAssertEqual(written.count, 2 * (Self.firstSyncStates.count + 2) + narrow)
+        let states = Self.firstSyncStates.map { ($0.slug, $0.narrow) } + [("strip", true), ("strip-gap", false)]
+        let expected = states.flatMap { slug, narrow in
+            (["light", "dark"] + (narrow ? ["narrow"] : [])).map { "first-sync-\(slug)-\($0).png" }
+        }
+        XCTAssertEqual(written.sorted(), expected.sorted())
     }
 }

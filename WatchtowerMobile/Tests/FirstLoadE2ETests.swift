@@ -13,6 +13,8 @@ import XCTest
 final class FirstLoadE2ETests: XCTestCase {
     /// What the Mac expects to publish, and the two batches it comes in.
     private static let kinds: [SliceKind: Int] = [.workbench: 4, .inboxCard: 3, .calendarEvent: 1]
+    /// The same in the hub's own form: its count also has its heartbeat and the phone's grant, in the zone before the rest.
+    private static let hubKinds = kinds.merging([.heartbeat: 1, .deviceGrant: 1]) { count, _ in count }
     private static let firstBatch: [SliceKind: Int] = [.workbench: 4]
     private static let secondBatch: [SliceKind: Int] = [.inboxCard: 3, .calendarEvent: 1]
 
@@ -48,8 +50,10 @@ final class FirstLoadE2ETests: XCTestCase {
         }
 
         /// The Mac writes its heartbeat copy with the count, and `ready` once the zone is full.
-        func publishCopy(ready: Bool = false, _ link: Link) async throws {
-            let hint = FirstLoadRecords.hint(link: link.nonce, epoch: link.epoch, ready: ready, kinds: FirstLoadE2ETests.kinds)
+        func publishCopy(
+            ready: Bool = false, kinds: [SliceKind: Int] = FirstLoadE2ETests.kinds, _ link: Link
+        ) async throws {
+            let hint = FirstLoadRecords.hint(link: link.nonce, epoch: link.epoch, ready: ready, kinds: kinds)
             let nonce = try XCTUnwrap(WireBytes.fromBase64URL(link.nonce))
             let copy = try await FirstLoadRecords.heartbeatCopy(hint, linkNonce: nonce, sealedAt: link.epoch)
             try await bed.save(in: bed.mailbox, sealed: [copy])
@@ -84,13 +88,14 @@ final class FirstLoadE2ETests: XCTestCase {
 
     private func makeStage() async throws -> Stage {
         let (poll, slow, path, gate) = (TickSleeper(), ManualTestClock(), FakeNetworkPath(), DataPageGate())
-        addTeardownBlock { gate.release() }
         var seams = RelayLinkBedSeams()
         seams.http = { gate.wrap(path.wrap($0)) }
         seams.sockets = { _ in NoSocketDialer() }
         seams.sleep = FirstLoadRecords.sleep(poll: poll, slow: slow)
         seams.makeNetworkPath = { path }
         let bed = try await makeRelayLinkBed(seams: seams)
+        // After the bed's own blocks, so it runs before them: a held page would keep the session from shutting down.
+        addTeardownBlock { gate.release() }
         bed.root.promptForNotifications = {}
         return Stage(bed: bed, poll: poll, slow: slow, path: path, gate: gate)
     }
@@ -105,8 +110,17 @@ final class FirstLoadE2ETests: XCTestCase {
         let grant = try bed.grant(epoch: epoch, previous: previous)
         try await bed.save(in: "pair/\(slot)", grant, epoch: epoch)
         bed.linkClock.release()
+        do {
+            try await pollBounded(
+                { stage.root.linking.phase == .linked(macName: "Acme Mac") },
+                "not linked by the Mac's grant: \(stage.root.linking.phase)")
+        } catch {
+            // The flow may wait for the Mac again: it ends with the test.
+            flow.cancel()
+            bed.linkClock.release()
+            throw error
+        }
         try await flow.value
-        XCTAssertEqual(stage.root.linking.phase, .linked(macName: "Acme Mac"))
         // The link vouched for the Mac: now it may name the phone a reader and write its data.
         try await bed.nameThePhoneAReader()
         try await bed.save(in: bed.dataZone, grant, epoch: epoch)
@@ -135,8 +149,9 @@ final class FirstLoadE2ETests: XCTestCase {
 
     /// The screen closed itself onto the Inbox, with every record of `link` in the replica.
     private func assertOver(_ stage: Stage, _ host: HostedStack, _ link: Link, line: UInt = #line) async throws {
+        let session = try stage.session()
+        try await pollBounded({ session.firstLoad == nil }, "the load did not end", line: line)
         try await host.settle({ stage.root.linking.phase == .idle }, line: line)
-        XCTAssertNil(try stage.session().firstLoad, line: line)
         XCTAssertNil(try stage.session().store.firstLoadMark(), line: line)
         XCTAssertEqual(stage.tab, .inbox, line: line)
         XCTAssertEqual(try stage.epochs(), Array(repeating: link.epoch, count: 8), line: line)
@@ -158,31 +173,33 @@ final class FirstLoadE2ETests: XCTestCase {
     func testFirstPhoneFillDuringThePull() async throws {
         let stage = try await makeStage()
         let link = try await link(stage)
+        let session = try stage.session()
         let host = hostScreen(stage)
         defer { host.close() }
-        try await stage.publishCopy(link)
+        try await stage.publishCopy(kinds: Self.hubKinds, link)
         try await stage.pull()
-        XCTAssertEqual(try stage.load().received, 0)
-        XCTAssertEqual(try stage.load().total, 8)
-        try await host.settle { shows(host, "0 of 8") && shows(host, "0%") }
+        XCTAssertEqual(try stage.load().received, 2, "the heartbeat and the grant")
+        XCTAssertEqual(try stage.load().total, 10)
+        try await host.settle { shows(host, "2 of 10") && shows(host, "20%") }
 
         try await stage.publish(Self.firstBatch, link)
         stage.bed.fake.limits.changesPageBytes = 1
         stage.gate.holdSecondPage()
         let pull = Task { try await stage.pull() }
         try await pollBounded({ stage.gate.isHolding }, "the pull read no second page")
-        try await host.settle { shows(host, "1 of 8") && shows(host, "12%") }
+        try await pollBounded({ session.firstLoad?.received == 3 }, "page one is not in the replica")
+        try await host.settle { shows(host, "3 of 10") && shows(host, "30%") }
         assertNotOver(stage)
 
         try await stage.publish(Self.secondBatch, link)
         stage.gate.release()
         try await pull.value
-        XCTAssertEqual(try stage.load().received, 8)
+        XCTAssertEqual(try stage.load().received, 10)
         XCTAssertEqual(try stage.load().percent, 99, "not over before the Mac's ready")
         try await host.settle { shows(host, "99%") }
         assertNotOver(stage)
 
-        try await stage.publishCopy(ready: true, link)
+        try await stage.publishCopy(ready: true, kinds: Self.hubKinds, link)
         try await stage.pull()
         try await assertOver(stage, host, link)
     }
@@ -191,6 +208,7 @@ final class FirstLoadE2ETests: XCTestCase {
     func testNetworkLossMidFillGoesOn() async throws {
         let stage = try await makeStage()
         let link = try await makeHalfLoaded(stage)
+        let session = try stage.session()
         let host = hostScreen(stage)
         defer { host.close() }
         try await stage.publish(Self.secondBatch, link)
@@ -198,6 +216,9 @@ final class FirstLoadE2ETests: XCTestCase {
         stage.gate.holdSecondPage()
         let pull = Task { try await stage.pull() }
         try await pollBounded({ stage.gate.isHolding }, "the pull read no second page")
+        // Asked for is not stored: page one reaches the replica on a task of its own, which the pull does not join.
+        try await pollBounded({ session.firstLoad?.received == 5 }, "page one is not in the replica")
+        try await host.settle { shows(host, "5 of 8") && shows(host, "62%") }
         stage.path.set(offline: true)
         stage.gate.release()
         try await pull.value
@@ -210,8 +231,9 @@ final class FirstLoadE2ETests: XCTestCase {
         XCTAssertEqual(try stage.load().received, 5)
         XCTAssertEqual(try stage.load().percent, 62, "from the same number")
         XCTAssertTrue(WorkbenchHostedDemo.activate("Try again"))
+        try await pollBounded({ session.firstLoad?.received == 8 }, "Try again did not bring the rest")
+        await session.waitForFetches()
         try await host.settle { shows(host, "99%") }
-        await (try stage.session()).waitForFetches()
         XCTAssertEqual(try stage.load().phase, .loading)
         XCTAssertEqual(try stage.load().received, 8)
         assertNotOver(stage)
@@ -269,6 +291,7 @@ final class FirstLoadE2ETests: XCTestCase {
     func testMacSilentMidFill() async throws {
         let stage = try await makeStage()
         let link = try await makeHalfLoaded(stage)
+        let session = try stage.session()
         let host = hostScreen(stage)
         defer { host.close() }
         try await pollBounded({ stage.slow.hasSleeper(within: .seconds(30)) }, "the slow count does not run")
@@ -276,8 +299,8 @@ final class FirstLoadE2ETests: XCTestCase {
         XCTAssertTrue(stage.slow.hasSleeper(within: .seconds(1)), "one second left")
         XCTAssertEqual(try stage.load().phase, .loading)
         stage.slow.advance(by: .seconds(1))
+        try await pollBounded({ session.firstLoad?.phase == .slow }, "not slow after 30 s")
         try await host.settle { shows(host, "Taking longer than usual. Check that Acme Mac is awake.") }
-        XCTAssertEqual(try stage.load().phase, .slow)
         XCTAssertEqual(try stage.load().percent, 50)
         assertNotOver(stage)
 
@@ -285,8 +308,6 @@ final class FirstLoadE2ETests: XCTestCase {
         try await stage.publishCopy(ready: true, link)
         try await pollBounded({ stage.poll.waitingCount > 0 }, "the safety poll does not wait")
         stage.poll.tick()
-        let session = try stage.session()
-        try await pollBounded({ session.firstLoad == nil }, "the poll did not end the load")
         try await assertOver(stage, host, link)
     }
 }

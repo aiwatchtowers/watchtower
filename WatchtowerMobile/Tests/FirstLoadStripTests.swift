@@ -102,6 +102,20 @@ final class FirstLoadStripTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(size.height, PhoneMetrics.minTouch)
     }
 
+    /// The header above ends right at the strip: at the accessibility sizes the bar would read as its underline.
+    func testOnlyTheAccessibilitySizesAddATopInset() {
+        func height(_ size: DynamicTypeSize) -> CGFloat {
+            let strip = FirstLoadStrip(progress: load(.loading)) {}.dynamicTypeSize(size)
+            return UIHostingController(rootView: strip).sizeThatFits(in: CGSize(width: 2_000, height: 2_000)).height
+        }
+
+        XCTAssertEqual(height(.large), PhoneMetrics.minTouch)
+        let text = UIHostingController(rootView: Text("Getting your data").font(TypeScale.meta).dynamicTypeSize(.accessibility5))
+            .sizeThatFits(in: CGSize(width: 2_000, height: 2_000)).height
+        XCTAssertEqual(
+            height(.accessibility5), text + Spacing.regular + PhoneMetrics.progressBar + Spacing.regular, accuracy: 1)
+    }
+
     func testTapReopensTheScreen() async throws {
         let stage = try await makeStage()
         stage.session.firstLoad = load(.loading, openedEarly: true)
