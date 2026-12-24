@@ -147,6 +147,11 @@ type Config struct {
 	// line. It runs on the publisher's cycle, under cycleMu, so it must not
 	// block nor call back into the publisher.
 	OnSaved func(kind Kind, id string, at time.Time, unchanged bool)
+	// OnFirstLoad (nil = none) is called when the first load's count is
+	// taken, its Ready turns true or its Missing changes (FirstLoad has
+	// them). It runs on the publisher's cycle, under cycleMu, so it must not
+	// block nor call back into the publisher (FirstLoad alone is safe).
+	OnFirstLoad func()
 	// Away is the work-alert policy's owner-away input Resignal re-checks
 	// (nil = always away; an error reads as away).
 	Away platform.Away
@@ -230,6 +235,7 @@ type Publisher struct {
 	warned map[string]string
 	// unlinkedSeen: a cycle saw no phone linked and no cycle has completed
 	// since one is.
+	// It is set while Run is held too (noteLinkWhileHeld).
 	unlinkedSeen bool
 	// kindRead and kindTransport are the latency stamp of the kind being
 	// published: when its source read began and the transport its first
@@ -256,7 +262,10 @@ type Publisher struct {
 	// runHeld is Run's held map (monotonic time each deferred or retried
 	// kind may go) while it runs a cycle: Cycle's mid-cycle take of a
 	// PublishNow honours it. Nil unless Run is in, or waiting for, a cycle.
-	runHeld     map[Kind]time.Time
+	runHeld map[Kind]time.Time
+	// runRetry is the kinds of runHeld that wait out a retry, not their
+	// spacing: a newly linked cycle leaves them out.
+	runRetry    map[Kind]bool
 	lastPublish time.Time
 	// stuck is each kind whose last attempt did not go through whole, from
 	// its first such attempt (stuck.go, the heartbeat's stuck_since).
@@ -266,6 +275,8 @@ type Publisher struct {
 	// resignal holds the alert keys Resignal asked to signal on CloudKit,
 	// kept until a cycle saved the alert with its signal or found it gone.
 	resignal map[string]bool
+	// fill is the first load's state; Cycle alone writes it (first_load.go).
+	fill fillState
 
 	// repEpoch is the epoch the last publish read (0 before the first) and
 	// rep the rotation republish being counted (nil for none); both under
@@ -430,6 +441,20 @@ func (p *Publisher) setHolds(held map[Kind]time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.runHeld = maps.Clone(held)
+}
+
+// setRetryHolds hands Cycle the kinds of held that wait out a retry
+// (retrying may name kinds whose hold is over); nil clears it.
+func (p *Publisher) setRetryHolds(held map[Kind]time.Time, retrying map[Kind]bool) {
+	out := map[Kind]bool{}
+	for k := range held {
+		if retrying[k] {
+			out[k] = true
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.runRetry = out
 }
 
 // poke wakes Run.
@@ -698,7 +723,9 @@ func (p *Publisher) Run(ctx context.Context) error {
 		paused, resumed := p.pauseState()
 		if paused {
 			// Nothing goes out; a PublishSoon's or a Resume's wake, or the
-			// full-diff period, brings Run back here.
+			// full-diff period, brings Run back here. No cycle runs, so the
+			// link state is looked at here.
+			p.noteLinkWhileHeld()
 			fired, stop := p.timer(FullDiffEvery)
 			select {
 			case <-ctx.Done():
@@ -785,8 +812,10 @@ func (p *Publisher) Run(ctx context.Context) error {
 		}
 		if (full && kinds == nil) || len(kinds) > 0 {
 			p.setHolds(held)
+			p.setRetryHolds(held, retrying)
 			rep, err := p.Cycle(ctx, kinds)
 			p.setHolds(nil)
+			p.setRetryHolds(nil, nil)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -871,7 +900,11 @@ func (p *Publisher) Run(ctx context.Context) error {
 // its wire name, and each record gone from its source deleted. Without a
 // linked phone only UnlinkedKinds are diffed; the first cycle that sees a
 // phone linked after one that saw none diffs every kind, so the new phone
-// gets the whole window, and repeats that until such a cycle completes. A
+// gets the whole window, and repeats that until such a cycle completes; it
+// publishes the heartbeat right after the urgent kinds and counts the rest
+// before publishing it (FirstLoad). It leaves out the kinds that wait out a
+// retry (the relay's retry_after_s too), and then it is not that completed
+// cycle; the count does not wait for a heartbeat left out this way. A
 // kind written less than the spacing ago is not read and comes back in
 // Deferred. A record that cannot be sealed or is refused is skipped (logged
 // once per payload); a source error skips its kind. A kind whose save or
@@ -891,7 +924,7 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 	defer func() { p.stampCycleDone(handled) }()
 	rep := CycleReport{Deferred: map[Kind]time.Time{}}
 	p.mu.Lock()
-	paused := p.paused
+	paused, retryHeld := p.paused, p.runRetry // the map is replaced, never written
 	p.mu.Unlock()
 	if paused {
 		// Paused after Run chose to cycle: nothing is read or written.
@@ -917,18 +950,27 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 	if !linked {
 		p.unlinkedSeen = true
 	}
+	p.beginFill(linked)
+	// Run asks for a held kind itself once its hold ends.
+	leftOut := func(k Kind) bool { return newlyLinked && retryHeld[k] && kinds != nil && !slices.Contains(kinds, k) }
 	in := func(k Kind) bool {
 		switch {
 		case !linked:
 			return slices.Contains(UnlinkedKinds, k) && (kinds == nil || slices.Contains(kinds, k))
-		case newlyLinked, kinds == nil:
+		case newlyLinked:
+			return !leftOut(k)
+		case kinds == nil:
 			return true
 		default:
 			return slices.Contains(kinds, k)
 		}
 	}
+	order := publishOrder
+	if newlyLinked {
+		order = fillOrder
+	}
 	var todo []Kind
-	for _, k := range publishOrder {
+	for _, k := range order {
 		if in(k) && len(p.sourcesOf(k)) > 0 {
 			todo = append(todo, k)
 		}
@@ -946,13 +988,22 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 		tried, published int
 	)
 	for i := 0; i < len(todo); i++ {
+		// A newly linked cycle first tries its kinds of firstOfFill, then
+		// counts the others (once per fill), then publishes them.
+		beforeCount := newlyLinked && slices.ContainsFunc(todo[i:], func(k Kind) bool { return slices.Contains(firstOfFill, k) })
+		if newlyLinked && !beforeCount {
+			p.countFill(ctx)
+		}
 		k := todo[i]
 		// A PublishNow that came in while the earlier kinds were saved goes
 		// next, ahead of the kinds still waiting (an applied action's
 		// answer is not held to the end of a full diff); a kind already
-		// tried this cycle waits for Run.
+		// tried this cycle waits for Run. Before the count only firstOfFill
+		// kinds join; another keeps its mark and joins right after it.
 		if i > 0 {
-			if extra := p.takeNowDuring(todo[:i], func(k Kind) bool { return joinable(linked, k) }); len(extra) > 0 {
+			if extra := p.takeNowDuring(todo[:i], func(k Kind) bool {
+				return joinable(linked, k) && (!beforeCount || slices.Contains(firstOfFill, k))
+			}); len(extra) > 0 {
 				rep.Joined = append(rep.Joined, extra...)
 				rest := slices.DeleteFunc(slices.Clone(todo[i:]), func(k Kind) bool { return slices.Contains(extra, k) })
 				todo = append(append(todo[:i:i], extra...), rest...)
@@ -979,6 +1030,7 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 		if !errors.Is(err, errEpochMoved) {
 			p.noteKindOutcome(k, err == nil && !slices.Contains(rep.Failed, k) && len(rep.Skipped) == skipped, now)
 		}
+		p.noteFill(ctx, k, slices.Contains(rep.Failed, k), err)
 		if wrote {
 			p.lastWrite[k] = now
 			if err == nil {
@@ -1011,15 +1063,19 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 		rep.Errors[k] = err
 		errs = append(errs, err)
 		if ctx.Err() != nil || cycleWide(err) {
+			if ctx.Err() == nil {
+				p.voidFailures(todo[i:])
+			}
 			rep.Unfinished = append(rep.Unfinished, todo[i+1:]...)
 			rep.Stop = err
 			p.notePublished(tried, published)
 			return rep, errors.Join(errs...)
 		}
 	}
-	if newlyLinked && len(errs) == 0 {
+	if newlyLinked && len(errs) == 0 && !slices.ContainsFunc(p.sourceKinds(), leftOut) {
 		p.unlinkedSeen = false
 	}
+	p.endFill()
 	p.notePublished(tried, published)
 	return rep, errors.Join(errs...)
 }
@@ -1091,6 +1147,7 @@ func (p *Publisher) publishKind(ctx context.Context, k Kind, srcs []Source, rep 
 		return false, err
 	}
 	p.trackEpoch(epoch)
+	p.fillEpoch(epoch)
 	known, err := p.c.Store.SliceHashes(string(k))
 	if err != nil {
 		return false, err
