@@ -105,7 +105,7 @@ const LaunchNoticeEnv = "WATCHTOWER_LAUNCH_NOTICE"
 // NAME='value' …`, that the start command evaluates after the login profile
 // and then unsets: values a profile must not replace reach the agent under
 // their own names this way. A Caps.HookPlugin agent's text also marks the run,
-// `<HookBinary> workbench run-started --row N || exit 1`. Only the process the
+// `<HookBinary> workbench run-started --row N --db PATH || exit 1`. Only the process the
 // session host started evaluates it, so of two launchers of one row the one
 // the host refuses marks nothing, and the mark is always before the agent's
 // first hook.
@@ -116,7 +116,10 @@ type PrepareInput struct {
 	// Workspace is the folder the session folders live under: the one that
 	// holds the database.
 	Workspace string
-	Row       int64
+	// DBPath is the launcher's database, absolute: the run marks its row in
+	// this one, whatever config its own environment would find.
+	DBPath string
+	Row    int64
 	// SessionID is the row's agent session id (ValidSessionID).
 	SessionID string
 	// HookBinary is the watchtower binary the agent's hooks and its workbench

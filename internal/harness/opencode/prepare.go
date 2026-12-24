@@ -45,8 +45,8 @@ var writeFile = fsutil.WriteFileAtomic
 // repaired by the next. The plugin's events.jsonl and plugin.log are never
 // touched, nor is anything in the owner's folder.
 func (module) PrepareSession(ctx context.Context, s harness.PrepareInput) ([]string, error) {
-	if !filepath.IsAbs(s.Workspace) || s.Row <= 0 {
-		return nil, errors.New("opencode session: no workspace or session row")
+	if !filepath.IsAbs(s.Workspace) || !filepath.IsAbs(s.DBPath) || s.Row <= 0 {
+		return nil, errors.New("opencode session: no workspace, database or session row")
 	}
 	if !sessionIDFormat.Valid(s.SessionID) {
 		return nil, errors.New("opencode session: the session id is not an OpenCode one")
@@ -83,7 +83,8 @@ func (module) PrepareSession(ctx context.Context, s harness.PrepareInput) ([]str
 	// run before. exit 1, never the shell's 127: that is "not installed".
 	env := []string{harness.LaunchExportsEnv + "=export " + configDirEnv + "=" + sessionagent.ShellQuote(dir) +
 		" " + sessionIDEnv + "=" + sessionagent.ShellQuote(s.SessionID) +
-		"; " + sessionagent.ShellQuote(s.HookBinary) + " workbench run-started --row " + strconv.FormatInt(s.Row, 10) + " || exit 1"}
+		"; " + sessionagent.ShellQuote(s.HookBinary) + " workbench run-started --row " + strconv.FormatInt(s.Row, 10) +
+		" --db " + sessionagent.ShellQuote(s.DBPath) + " || exit 1"}
 	if len(notices) > 0 {
 		env = append(env, harness.LaunchNoticeEnv+"="+strings.Join(notices, " "))
 	}

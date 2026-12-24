@@ -1393,7 +1393,7 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row int64, d
 		failed("the launch could not be built")
 		return "", err
 	}
-	env, err := PrepareSession(ctx, m.Agent, dir, harness.PrepareInput{Workspace: filepath.Dir(d.DBPath), Row: row,
+	env, err := PrepareSession(ctx, m.Agent, dir, harness.PrepareInput{Workspace: filepath.Dir(d.DBPath), DBPath: d.DBPath, Row: row,
 		SessionID: m.SessionID, HookBinary: d.CLIPath, LoginEnv: d.LoginEnv}, wb)
 	if err != nil {
 		failed("the session's files could not be prepared: " + err.Error())

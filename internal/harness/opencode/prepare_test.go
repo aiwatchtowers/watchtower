@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -30,8 +31,9 @@ func prepareHome(t *testing.T) (owner string, in harness.PrepareInput) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("OPENCODE_CONFIG_DIR", "")
+	ws := t.TempDir()
 	return filepath.Join(home, ".config", "opencode"), harness.PrepareInput{
-		Workspace: t.TempDir(), Row: 12, SessionID: testSession, HookBinary: "/bin/watchtower",
+		Workspace: ws, DBPath: filepath.Join(ws, "it's acme.db"), Row: 12, SessionID: testSession, HookBinary: "/bin/watchtower",
 		MCPArgs: []string{"mcp", "--workbench", "7", "--agent", "opencode"}}
 }
 
@@ -46,15 +48,16 @@ func prepare(t *testing.T, in harness.PrepareInput) (dir string, env []string) {
 	env, err := module{}.PrepareSession(t.Context(), in)
 	require.NoError(t, err)
 	dir = filepath.Join(in.Workspace, "sessions", "12", "opencode")
-	require.Equal(t, exportsFor(dir, in.SessionID, in.HookBinary), env[0])
+	require.Equal(t, exportsFor(dir, in), env[0])
 	return dir, env
 }
 
 // exportsFor is the environment entry that names the session's config
 // folder and id to the start command and marks the run.
-func exportsFor(dir, id, hookBinary string) string {
+func exportsFor(dir string, in harness.PrepareInput) string {
 	return harness.LaunchExportsEnv + "=export OPENCODE_CONFIG_DIR=" + sessionagent.ShellQuote(dir) +
-		" WATCHTOWER_SESSION_ID=" + sessionagent.ShellQuote(id) + "; " + sessionagent.ShellQuote(hookBinary) + " workbench run-started --row " + filepath.Base(filepath.Dir(dir)) + " || exit 1"
+		" WATCHTOWER_SESSION_ID=" + sessionagent.ShellQuote(in.SessionID) + "; " + sessionagent.ShellQuote(in.HookBinary) +
+		" workbench run-started --row " + strconv.FormatInt(in.Row, 10) + " --db " + sessionagent.ShellQuote(in.DBPath) + " || exit 1"
 }
 
 // noticeOf is the line env has for the owner, "" for none.
@@ -652,7 +655,7 @@ func TestOpenCodeTwoSessionsSameFolder(t *testing.T) {
 	other.Row, other.SessionID = 13, "ses_"+strings.Repeat("Z", 26)
 	env, err := module{}.PrepareSession(t.Context(), other)
 	require.NoError(t, err)
-	assert.Equal(t, exportsFor(filepath.Join(in.Workspace, "sessions", "13", "opencode"), other.SessionID, other.HookBinary), env[0])
+	assert.Equal(t, exportsFor(filepath.Join(in.Workspace, "sessions", "13", "opencode"), other), env[0])
 	assert.Equal(t, first, snapshot(t, a), "a second session of the folder leaves the first's files alone")
 }
 
@@ -700,6 +703,7 @@ func TestOpenCodePrepareRefusesBadInput(t *testing.T) {
 	for name, change := range map[string]func(*harness.PrepareInput){
 		"row":       func(in *harness.PrepareInput) { in.Row = 0 },
 		"workspace": func(in *harness.PrepareInput) { in.Workspace = "." },
+		"database":  func(in *harness.PrepareInput) { in.DBPath = "acme.db" },
 		"id":        func(in *harness.PrepareInput) { in.SessionID = "7d3c1e8a-0000-4000-8000-000000000001" },
 	} {
 		in := good

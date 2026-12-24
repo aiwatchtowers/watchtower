@@ -235,7 +235,8 @@ func TestLaunchArgs_PrepareEnvForRow(t *testing.T) {
 		la := decodeLaunchArgs(t, out)
 		assert.Equal(t, []string{harness.LaunchExportsEnv + "=export OPENCODE_CONFIG_DIR='" + dir +
 			"' WATCHTOWER_SESSION_ID='" + openCodeSession + "'; " + sessionagent.ShellQuote(launchArgsTestBin) +
-			" workbench run-started --row " + strconv.FormatInt(row, 10) + " || exit 1"}, la.Env)
+			" workbench run-started --row " + strconv.FormatInt(row, 10) + " --db " +
+			sessionagent.ShellQuote(filepath.Join(ws, "watchtower.db")) + " || exit 1"}, la.Env)
 		assert.Equal(t, "-s", la.SessionFlag)
 		assert.Equal(t, "-p", la.PromptFlag)
 	}

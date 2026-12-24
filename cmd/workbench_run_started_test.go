@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -18,7 +19,7 @@ func runRunStarted(t *testing.T, args ...string) error {
 	rootCmd.SetArgs(append([]string{"workbench", "run-started"}, args...))
 	err := rootCmd.Execute()
 	rootCmd.SetArgs(nil)
-	runStartedFlagRow = 0
+	runStartedFlagRow, runStartedFlagDB = 0, ""
 	assert.Empty(t, out.String(), "it runs in the owner's terminal")
 	return err
 }
@@ -34,7 +35,7 @@ func TestRunStarted(t *testing.T) {
 	openCodeState(t, "session.execution.started", "working", ownEvent)
 	require.Equal(t, "working", storedAgentState(t, database, row))
 
-	require.NoError(t, runRunStarted(t, "--row", strconv.FormatInt(row, 10)))
+	require.NoError(t, runRunStarted(t, "--row", strconv.FormatInt(row, 10), "--db", testDBPath(t)))
 	assert.Empty(t, storedAgentState(t, database, row))
 	assert.True(t, silentPlugin(t, database, row))
 	openCodeState(t, "session.execution.started", "working", ownEvent)
@@ -49,6 +50,35 @@ func TestRunStarted(t *testing.T) {
 // stops before the agent.
 func TestRunStartedFails(t *testing.T) {
 	require.ErrorContains(t, runRunStarted(t), "--row N is required")
-	setupLaunchArgs(t, "", noFind(t)) // a workspace with no database
-	require.ErrorContains(t, runRunStarted(t, "--row", "1"), "could not record its launch; start it again")
+	require.ErrorContains(t, runRunStarted(t, "--row", "1"), "--db with an absolute path is required")
+	require.ErrorContains(t, runRunStarted(t, "--row", "1", "--db", "watchtower.db"), "--db with an absolute path is required")
+	none := filepath.Join(t.TempDir(), "watchtower.db")
+	require.ErrorContains(t, runRunStarted(t, "--row", "1", "--db", none), "could not record its launch; start it again")
+}
+
+// testDBPath is the database of the test's config.
+func testDBPath(t *testing.T) string {
+	t.Helper()
+	cfg, err := workspaceConfigFromFlags()
+	require.NoError(t, err)
+	return cfg.DBPath()
+}
+
+// The mark goes to the launcher's database, never to the one this process's
+// config names: there the row with the same number is another live session.
+func TestRunStartedMarksTheLaunchersDatabase(t *testing.T) {
+	launchers, _, row := openCodeRow(t)
+	path := testDBPath(t)
+	openCodeState(t, "session.execution.started", "working", ownEvent)
+	other, _, otherRow := openCodeRow(t) // the config names this one now
+	require.Equal(t, row, otherRow)
+	openCodeState(t, "session.execution.started", "working", ownEvent)
+
+	require.NoError(t, runRunStarted(t, "--row", strconv.FormatInt(row, 10), "--db", path))
+	assert.Empty(t, storedAgentState(t, launchers, row))
+	assert.Equal(t, "working", storedAgentState(t, other, otherRow))
+	assert.False(t, silentPlugin(t, other, otherRow))
+
+	flagConfig = filepath.Join(t.TempDir(), "none.yaml") // restored by openCodeRow's cleanup
+	require.NoError(t, runRunStarted(t, "--row", strconv.FormatInt(row, 10), "--db", path), "no config is needed")
 }

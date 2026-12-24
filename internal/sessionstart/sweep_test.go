@@ -35,7 +35,7 @@ func TestOpenCodeSessionConfigCleanup(t *testing.T) {
 	const gone, half, held = 9001, 9002, 9003
 	for _, row := range []int64{live, gone, held} {
 		_, err := PrepareSession(context.Background(), string(opencode.ID), "", harness.PrepareInput{
-			Workspace: ws, Row: row, SessionID: harness.SessionIDFormatOf(opencode.ID).New(), HookBinary: "/opt/watchtower",
+			Workspace: ws, DBPath: filepath.Join(ws, "watchtower.db"), Row: row, SessionID: harness.SessionIDFormatOf(opencode.ID).New(), HookBinary: "/opt/watchtower",
 		}, w.wb)
 		require.NoError(t, err)
 	}
@@ -263,7 +263,7 @@ func TestRemoveSessionDirs_OnlyTheDeletedRows(t *testing.T) {
 	live := w.existingSession(w.target("Live"))
 	for _, row := range []int64{live, 9001, 9002} {
 		_, err := PrepareSession(context.Background(), string(opencode.ID), "", harness.PrepareInput{
-			Workspace: ws, Row: row, SessionID: harness.SessionIDFormatOf(opencode.ID).New(), HookBinary: "/opt/watchtower",
+			Workspace: ws, DBPath: filepath.Join(ws, "watchtower.db"), Row: row, SessionID: harness.SessionIDFormatOf(opencode.ID).New(), HookBinary: "/opt/watchtower",
 		}, w.wb)
 		require.NoError(t, err)
 	}

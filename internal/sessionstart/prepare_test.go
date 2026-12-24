@@ -59,7 +59,7 @@ func (w *world) preparedDeps() Deps {
 }
 
 // runStartedCLI is the watchtower binary of the prepared sessions: `workbench
-// run-started --row N` marks the run in the test's database, over HTTP since
+// run-started --row N --db PATH` marks the run in the test's database, over HTTP since
 // that database is this process's own. w.onRunStarted runs after the mark,
 // before the agent starts, and may refuse.
 func (w *world) runStartedCLI() string {
@@ -67,6 +67,9 @@ func (w *world) runStartedCLI() string {
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		var row int64
 		_, err := fmt.Sscanf(r.FormValue("args"), "workbench run-started --row %d", &row)
+		if want := " --db " + w.dbPath; err == nil && !strings.HasSuffix(r.FormValue("args"), want) {
+			err = fmt.Errorf("%q does not name the launcher's database%s", r.FormValue("args"), want)
+		}
 		if err == nil {
 			err = w.db.StartHookPluginRun(row, time.Now())
 		}
@@ -194,7 +197,7 @@ func TestALostLaunchLeavesTheLiveRunAsItIs(t *testing.T) {
 			race := func(row int64) {
 				raced = true
 				r := w.row(row)
-				in := harness.PrepareInput{Workspace: filepath.Dir(w.dbPath), Row: row, SessionID: r.claudeID, HookBinary: d.CLIPath}
+				in := harness.PrepareInput{Workspace: filepath.Dir(w.dbPath), DBPath: w.dbPath, Row: row, SessionID: r.claudeID, HookBinary: d.CLIPath}
 				_, err := PrepareSession(context.Background(), r.kind, r.folder, in, w.wb)
 				assert.NoError(t, err)
 				installed, err = os.ReadFile(plugin)
@@ -318,7 +321,7 @@ func TestPrepareSessionBesideAStart(t *testing.T) {
 	res, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it")), Place: "folder"})
 	require.NoError(t, err)
 	r := w.row(res.SessionID)
-	in := harness.PrepareInput{Workspace: filepath.Dir(w.dbPath), Row: res.SessionID, SessionID: r.claudeID, HookBinary: d.CLIPath}
+	in := harness.PrepareInput{Workspace: filepath.Dir(w.dbPath), DBPath: w.dbPath, Row: res.SessionID, SessionID: r.claudeID, HookBinary: d.CLIPath}
 	var wg sync.WaitGroup
 	errs := make([]error, 4)
 	for i := range errs {

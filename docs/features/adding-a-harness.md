@@ -109,7 +109,9 @@ change beyond its capability row.
    mapped (#3542). The state writes of such an agent order by time: the
    run marks itself before its agent starts (`workbench run-started` in
    `harness.LaunchExportsEnv`, `db.StartHookPluginRun`, which clears the
-   state) and the launcher writes only for a start that never ran
+   state; `--db` is the launcher's database, since the run's environment
+   does not name its config) and the launcher writes only for a start that
+   never ran
    (`db.SetTerminalSessionLaunchError`); a plugin's hook stamped before
    either loses to it, a later one wins. The launcher never marks the run:
    of two launchers of one row the session host starts one, and the refused
@@ -118,6 +120,7 @@ change beyond its capability row.
    mark itself says so and starts no agent, exit 1
    (`TestALostLaunchLeavesTheLiveRunAsItIs`, `TestTheFirstHookOfARunIsKept`,
    `TestARunThatCannotMarkItselfStartsNoAgent`,
+   `TestRunStartedMarksTheLaunchersDatabase`,
    `TestOpenCodeRelaunchStoresTheFirstState`,
    `TestOpenCodeLaunchErrorAndHooksOrderByTime`; among the hooks
    `TestOpenCodeLateStateHookLoses`).
