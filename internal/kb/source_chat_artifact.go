@@ -39,6 +39,17 @@ const keptJoin = `FROM chat_knowledge_artifacts k
 		AND ` + db.ChatNotPrivateMeeting + `
 		AND c.live_slack_since IS NULL`
 
+// notLocalArtifact is the SQL condition (over kb_documents aliased alias) that
+// an artifact's indexed text was not written by the local model, whose answer
+// may quote raw text of a source kept on this Mac. The kept version says who
+// wrote it; the index may still hold the version kept before, so its time must
+// be the current keep's.
+func notLocalArtifact(alias string) string {
+	return `EXISTS (SELECT 1 ` + keptJoin + ` JOIN chat_messages m ON m.id = a.message_id
+		WHERE 'chat_artifact:' || k.conversation_id || ':' || k.artifact_key = ` + alias + `.id
+		AND unixepoch(k.kept_at) = ` + alias + `.doc_time_unix AND ` + db.NotLocalChatReply + `)`
+}
+
 func (chatArtifactSource) Changed(ctx context.Context, q Queryer, cursor string, _ time.Time) ([]string, string, bool, error) {
 	keys, next, err := changedByColumn(ctx, q, cursor,
 		`SELECT 'chat_artifact:' || k.conversation_id || ':' || k.artifact_key, k.kept_at `+keptJoin+` WHERE k.kept_at >= ?`,

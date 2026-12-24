@@ -369,6 +369,39 @@ final class AutomationSessionCenterTests: XCTestCase {
         ]])
     }
 
+    /// A source ticked while the step waited: the session would send what the
+    /// run read to a cloud model, so it does not start, and the run gets the
+    /// refusal. So it is while the setting cannot be read; any other tick
+    /// holds nothing up.
+    func testSourceTickedWhileWaitingRefusesTheLaunch() async throws {
+        for (yaml, refused) in [
+            (LocalOnlyConfigFile.on("email"), true),
+            ("ai: [broken\nlocal_only: x\n", true),
+            (LocalOnlyConfigFile.on("slack"), false),
+            ("ai:\n  provider: claude\n", false)
+        ] {
+            let r = try await request()
+            try await pool.write { db in
+                try db.execute(sql: "UPDATE automation_run_steps SET result_summary = ? WHERE id = ?",
+                               arguments: [#"{"raw_reads":[{"source":"email","by":"list_emails"}]}"#, r.step])
+            }
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("center-\(UUID().uuidString).yaml")
+            try LocalOnlyConfigFile.write(yaml, to: file.path)
+            defer { try? FileManager.default.removeItem(at: file) }
+            let center = makeCenter()
+
+            await LocalOnlySettings.$testConfigPath.withValue(file.path) { await center.tick() }
+
+            XCTAssertEqual(starter.calls.contains { $0.stepID == r.step }, !refused, yaml)
+            let answer = try XCTUnwrap(go.invocations.last)
+            XCTAssertEqual(answer[1], refused ? "session-ended" : "session-launched", yaml)
+            if refused {
+                XCTAssertTrue(answer.contains("launch_failed"), yaml)
+                XCTAssertTrue(answer.contains { $0.hasPrefix("session(): Email is kept on this Mac") }, "\(answer)")
+            }
+        }
+    }
+
     /// The refused launch's row stays in SESSIONS, but it is no longer the
     /// run's: a report that did not go through is retried, never turned
     /// into an adoption, and the run's next `session()` launches anew.

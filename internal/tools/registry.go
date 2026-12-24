@@ -144,6 +144,14 @@ type Binding struct {
 	// Agent is `mcp --agent`: the agent a workbench session runs, when no
 	// terminal session row names it (agentLabelFor). Empty = not given.
 	Agent agentkind.Kind
+	// LocalModel says the model reading the answer runs on this Mac, so a
+	// source kept on this Mac is not hidden from it. False means a cloud
+	// model. Set only by the in-process runtime-B loops, for one turn, after
+	// ollama.CheckOnThisMac passed for that turn's model (agentloop), and by a
+	// recipe script's own tool() read, which no model sees (automations'
+	// readTool; the run's later cloud calls are refused); never from a flag.
+	// Not persisted.
+	LocalModel bool
 	// AutomationRunID is the automation run a call is made for. Set only by
 	// the automations executor (with Surface AutomationSurface), never with
 	// DirectApply (admitProposal refuses the pair). A proposal records it as
@@ -257,6 +265,9 @@ type Call struct {
 	Args     json.RawMessage
 	Binding  Binding
 	Retry    bool
+	// hidden lists the sources whose raw text this call may not read, set by
+	// CallRead; ask it through Hides.
+	hidden []string
 }
 
 // Tool is one registry entry.
@@ -275,6 +286,18 @@ type Tool struct {
 	// a call by the session's read budget and writes one audit line for it
 	// (READ-01..02). The owner's own board, asks and skills stay unmarked.
 	CompanyData bool
+	// RawText says what the tool does with the raw text of a source the owner
+	// keeps on this Mac, and RawSources which of those sources it can return
+	// (config.LocalOnlySlack and the others; set with RawRefuse and
+	// RawFilter). Every CompanyData tool sets it (READ-01); an unmarked read
+	// sets it when its answer can carry such text all the same.
+	RawText    RawMark
+	RawSources []string
+	// rawSourcesIn narrows RawSources to what a call with args can return, for
+	// a tool whose arguments prove it; RawSourcesOf asks it.
+	rawSourcesIn func(args json.RawMessage) []string
+	// RawHint follows the refusal of a RawRefuse tool: where the summary is.
+	RawHint string
 	// AlwaysAsk marks a local write too broad to ever run without the
 	// owner's per-call Approve (dismiss_tracks: hundreds of rows at once).
 	// Like External it can never be granted execute trust and is never
@@ -534,6 +557,9 @@ type Registry struct {
 	// every decision write (propose's insert, approve, reject, dismiss and
 	// Apply's claim), never Apply's end; nil on New's registry.
 	fence func() error
+	// hiddenSources lists the sources kept on this Mac (SetHiddenSources);
+	// nil hides nothing.
+	hiddenSources func() []string
 }
 
 // Fenced returns a copy of the registry whose decision writes ask fence
@@ -1497,7 +1523,9 @@ func (r *Registry) applyTrusted(ctx context.Context, id int64, live Binding) (Re
 // bypassed by calling a write through the read path. b reaches Execute as
 // Call.Binding, so a read can scope itself (list_targets in a workbench session).
 // A CompanyData tool also passes the session's read budget and writes one
-// audit line (callCompanyRead, READ-01..02). A narrow surface reads only
+// audit line (callCompanyRead, READ-01..02). A source the owner keeps on this
+// Mac is hidden from the call unless b.LocalModel: a RawRefuse tool is refused,
+// a RawFilter one leaves the text out (rawtext.go). A narrow surface reads only
 // through the tools its row names; the other surfaces check at the listing.
 func (r *Registry) CallRead(ctx context.Context, name string, args json.RawMessage, b Binding) (any, error) {
 	t, ok := r.Get(name)
@@ -1537,7 +1565,7 @@ func (r *Registry) CallRead(ctx context.Context, name string, args json.RawMessa
 	if err := t.validateSchema(args); err != nil {
 		return nil, err
 	}
-	return t.Execute(ctx, r.db, Call{Args: args, Binding: b})
+	return r.executeRead(ctx, t, args, b)
 }
 
 // Apply executes an approved (or previously failed) row exactly once and

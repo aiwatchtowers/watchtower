@@ -51,19 +51,31 @@ func (s Scope) predicate() (string, []any) {
 	return "(" + strings.Join(parts, " OR ") + ")", args
 }
 
+// recentQuery is Recent's SQL with its arguments.
+func recentQuery(scope Scope, since time.Time, limit int, hidden []string) (string, []any) {
+	where, args := scope.predicate()
+	// A scope never names project documents; the visibility condition (no
+	// project: none visible) keeps it that way should one ever be added.
+	where += ` AND ` + workbenchDocVisible
+	args = append(args, "0")
+	if cond, condArgs := HiddenSources("d", hidden); cond != "" {
+		where += ` AND ` + cond
+		args = append(args, condArgs...)
+	}
+	return `SELECT d.id, d.source, d.title, d.doc_time, d.link, d.anchor_json
+		FROM kb_documents d WHERE ` + where + ` AND d.doc_time_unix >= ?
+		ORDER BY d.doc_time_unix DESC, d.id LIMIT ?`, append(args, float64(since.Unix()), limit)
+}
+
 // Recent lists the scope's documents active on or after since, newest
-// first, at most limit. Hits carry no snippets (nothing was searched).
-func Recent(ctx context.Context, d *db.DB, scope Scope, since time.Time, limit int) ([]Hit, error) {
+// first, at most limit. Hits carry no snippets (nothing was searched), but a
+// title can be raw text: hidden (Request.Hidden) leaves such documents out.
+func Recent(ctx context.Context, d *db.DB, scope Scope, since time.Time, limit int, hidden []string) ([]Hit, error) {
 	if scope.Empty() || limit <= 0 {
 		return nil, nil
 	}
-	pred, args := scope.predicate()
-	// A scope never names project documents; the visibility condition (no
-	// project: none visible) keeps it that way should one ever be added.
-	args = append(args, "0", float64(since.Unix()), limit)
-	rows, err := d.QueryContext(ctx, `SELECT d.id, d.source, d.title, d.doc_time, d.link, d.anchor_json
-		FROM kb_documents d WHERE `+pred+` AND `+workbenchDocVisible+` AND d.doc_time_unix >= ?
-		ORDER BY d.doc_time_unix DESC, d.id LIMIT ?`, args...)
+	query, args := recentQuery(scope, since, limit, hidden)
+	rows, err := d.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("kb: recent in scope: %w", err)
 	}

@@ -765,6 +765,31 @@ func TestCapabilityForPrimitive_DefaultsToBuiltinPrefix(t *testing.T) {
 	}
 }
 
+// session() hands its prompt to a cloud agent: no recipe can hold both it and a
+// primitive that returns raw text. A tool() read can be with it, so session()
+// also refuses by itself (TestSession_RefusedAfterAToolReadKeptText).
+func TestRawPrimitive_NeverTogetherWithSession(t *testing.T) {
+	for name, sources := range PrimitiveRawSources {
+		if len(sources) == 0 {
+			continue
+		}
+		entry := CapabilityForPrimitive(name)
+		admitted := false
+		for _, s := range []Scope{personalScope, workbenchScope, builtinScope} {
+			if _, err := ParseManifest([]string{entry}, nil, s); err != nil {
+				continue
+			}
+			admitted = true
+			if _, err := ParseManifest([]string{entry, "session:start"}, nil, s); err == nil {
+				t.Errorf("%s and session:start are both admitted in scope %+v", entry, s)
+			}
+		}
+		if !admitted {
+			t.Errorf("%s is admitted in no scope: the test proves nothing", entry)
+		}
+	}
+}
+
 func TestCapabilityForPrimitive_TrackScanIsPersonal(t *testing.T) {
 	if got := CapabilityForPrimitive("track.scan"); got != "track:scan" {
 		t.Errorf("CapabilityForPrimitive(track.scan) = %q", got)

@@ -207,6 +207,18 @@ func editChatArtifact(ctx context.Context, tx *sql.Tx, conv int64, turn string, 
 	if current == nil {
 		return nil, fmt.Errorf("no saved artifact %q in this chat. An artifact written in this answer can be edited only in the next one.", a.Key) //nolint:revive,staticcheck // a message for the model
 	}
+	// The new version belongs to this answer, so an edit by any but the local
+	// model would open the local model's text to cloud models. Judged by the
+	// stored answer: an edit the owner approves later runs without its caller.
+	if db.LeavesOutLocalTurns() {
+		local, err := db.LocalChatReplies(ctx, tx, conv)
+		if err != nil {
+			return nil, err
+		}
+		if local[current.MessageID] && !local[answer.MessageID] {
+			return nil, localArtifactError(current.Version, a.Key)
+		}
+	}
 	if current.MessageID == answer.MessageID && current.EditRequest != nil && *current.EditRequest == request {
 		return nil, fmt.Errorf("already applied as v%d", current.Version)
 	}

@@ -250,10 +250,14 @@ type Started struct {
 	// SendText is the turn command's text: the actions-outcome block (a new
 	// message only) and the owner's text. The stored row holds only the
 	// owner's text.
-	SendText    string
-	Attachments []chat.Attachment
-	Routing     Routing // the session config the turn runs with
-	ProjectID   *int64  // the conversation's chat project at start
+	SendText string
+	// LocalSendText is SendText with what the actions answered, for a model on
+	// this Mac: while a source is kept on this Mac, SendText says their status
+	// only. "" = the same as SendText.
+	LocalSendText string
+	Attachments   []chat.Attachment
+	Routing       Routing // the session config the turn runs with
+	ProjectID     *int64  // the conversation's chat project at start
 	// The prefix commands' results (send and edit only): the remember
 	// outcome ("" = not a remember message), the chat-born idea written by a
 	// knowledge prefix (0 = none) and the first failure of either.
@@ -372,9 +376,16 @@ func (s *Store) Start(ctx context.Context, r StartRequest) (Started, error) {
 	st.Routing = routing
 	st.ProjectID = nullable(conv.projectID)
 	st.Replay = (r.Mode != ModeSend && r.Mode != ModeContinue) || !sameID(pl.historyTip, r.ContinuousLeafID)
-	st.SendText = composeTurnText(pl.userText, pl.outcomes)
+	prefix := ""
 	if r.ProviderPrefix != "" {
-		st.SendText = r.ProviderPrefix + "\n\n" + st.SendText
+		prefix = r.ProviderPrefix + "\n\n"
+	}
+	withResults := prefix + composeTurnText(pl.userText, OutcomesText(pl.outcomes, nil, false))
+	st.SendText = withResults
+	if len(pl.outcomes) > 0 && db.LeavesOutLocalTurns() {
+		// Which model answers is known for certain only to the session.
+		st.SendText = prefix + composeTurnText(pl.userText, OutcomesText(pl.outcomes, nil, true))
+		st.LocalSendText = withResults
 	}
 	if wroteUser {
 		// Remember and the knowledge prefixes get the owner's own words,
@@ -402,7 +413,7 @@ type startInput struct {
 type turnPlan struct {
 	userText, titleText string
 	historyTip          *int64
-	outcomes            string
+	outcomes            []ActionOutcome
 }
 
 // prepareTx is a start's per-mode step: it checks the named message and
@@ -433,7 +444,7 @@ func prepareSendTx(ctx context.Context, tx *sql.Tx, in startInput, st *Started) 
 	}
 	// The floor is the previous owner message, and it alone.
 	if floor, ok := lastOwnerCreatedAt(path); ok {
-		pl.outcomes, _ = outcomesBlockTx(tx, r.ConversationID, floor) // a failed read sends no block, as on the Mac
+		pl.outcomes, _ = outcomesTx(tx, r.ConversationID, floor) // a failed read sends no block, as on the Mac
 	}
 	atts, err := pendingAttachmentsTx(tx, r.ConversationID, r.AttachmentIDs)
 	if err != nil {

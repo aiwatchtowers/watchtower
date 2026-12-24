@@ -206,7 +206,7 @@ func runAutomationsSteps(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if hidden := rawHiddenFromAgent(cfg); len(hidden) > 0 {
-		noteRawHidden(cmd, hideStepText(steps), hidden)
+		noteRawHidden(cmd, hideStepText(steps, buildAutomationRegistry(cfg, database)), hidden)
 	}
 	if autoFlags.JSON {
 		return writeJSON(cmd.OutOrStdout(), newAutomationStepsJSON(steps))

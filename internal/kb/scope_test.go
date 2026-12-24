@@ -143,7 +143,7 @@ func TestRecent(t *testing.T) {
 	writeScopedDoc(t, d, "s:other", "slack", map[string]string{"channel_id": "1:C2", "thread_ts": "4.1"}, "d", now)
 	scope := Scope{SlackChannels: []string{"1:C1"}, JiraProjects: []string{"PROJ"}, ConfluenceSpaces: []string{"eng"}}
 
-	got, err := Recent(ctx, d, scope, now.AddDate(0, 0, -14), 10)
+	got, err := Recent(ctx, d, scope, now.AddDate(0, 0, -14), 10, nil)
 	require.NoError(t, err)
 	require.Len(t, got, 2, "older than since is left out, another channel never appears")
 	assert.Equal(t, "s:new", got[0].Ref)
@@ -152,11 +152,11 @@ func TestRecent(t *testing.T) {
 	assert.Equal(t, map[string]string{"channel_id": "1:C1", "thread_ts": "3.1"}, got[0].Anchor)
 	assert.True(t, got[0].InScope)
 
-	got, err = Recent(ctx, d, scope, time.Time{}, 1)
+	got, err = Recent(ctx, d, scope, time.Time{}, 1, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"s:new"}, []string{got[0].Ref})
 
-	got, err = Recent(ctx, d, Scope{}, time.Time{}, 10)
+	got, err = Recent(ctx, d, Scope{}, time.Time{}, 10, nil)
 	require.NoError(t, err)
 	assert.Empty(t, got)
 }

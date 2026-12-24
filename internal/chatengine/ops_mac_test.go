@@ -520,6 +520,56 @@ func TestEditArtifact_BaseLeftTheBranch(t *testing.T) {
 	}
 }
 
+// TestEditArtifact_LocalBaseKeepsItsAnswer: while a source is kept on this Mac,
+// the owner's version of the local model's text never moves to a cloud answer,
+// which would open it to cloud models; the save then lands on the base's branch.
+func TestEditArtifact_LocalBaseKeepsItsAnswer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ticked      bool
+		base, shown string // providers of the base's answer and the visible one
+		want        string
+	}{
+		"local base, cloud shown":     {true, "ollama", "claude", "base"},
+		"local base, local shown":     {true, "ollama", "ollama", "shown"},
+		"cloud base, local shown":     {true, "claude", "ollama", "shown"},
+		"nothing ticked, cloud shown": {false, "ollama", "claude", "shown"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db.LeaveOutLocalTurns = func() bool { return tc.ticked }
+			t.Cleanup(func() { db.LeaveOutLocalTurns = nil })
+			synctest.Test(t, func(t *testing.T) {
+				g := newRig(t, fakeOpts{})
+				c := newConversation(t, g.d)
+				st := finishedTurn(t, g, c, "draft")
+				res, err := g.d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, status, provider, created_at, parent_id)
+					VALUES (?, 'assistant', 'other', 'complete', ?, 1, ?)`, c, tc.shown, st.UserMessageID)
+				require.NoError(t, err)
+				shown, err := res.LastInsertId()
+				require.NoError(t, err)
+				answers := map[string]int64{"base": st.AssistantMessageID, "shown": shown}
+				_, err = g.d.Exec(`UPDATE chat_messages SET provider = ? WHERE id = ?`, tc.base, st.AssistantMessageID)
+				require.NoError(t, err)
+				for i, message := range []int64{st.AssistantMessageID, shown} {
+					_, err := g.d.Exec(`INSERT INTO chat_artifacts (conversation_id, message_id, artifact_key, version, kind, title, content, created_at)
+						VALUES (?, ?, 'plan', ?, 'document', 'Plan', 'Text', 1)`, c, message, i+1)
+					require.NoError(t, err)
+				}
+				_, err = g.d.Exec(`UPDATE chat_conversations SET active_leaf_message_id = ? WHERE id = ?`, shown, c)
+				require.NoError(t, err)
+
+				v, err := g.r.ManageArtifact(context.Background(), ArtifactRequest{Op: ArtifactEdit, Conversation: c, Key: "plan", Version: 1, Content: "Text, edited"})
+				require.NoError(t, err)
+				var message int64
+				var content string
+				require.NoError(t, g.d.QueryRow(`SELECT message_id, content FROM chat_artifacts WHERE conversation_id = ? AND version = ?`, c, v).
+					Scan(&message, &content))
+				assert.Equal(t, answers[tc.want], message)
+				assert.Equal(t, "Text, edited", content)
+			})
+		})
+	}
+}
+
 // TestEditArtifact_SameText: a save of the base's own text writes nothing only
 // while the base is the latest version the owner sees. Over a newer version,
 // or with the base off the visible branch, the owner chose that text: it is

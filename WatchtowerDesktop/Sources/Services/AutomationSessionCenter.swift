@@ -21,6 +21,8 @@ private let sessionsLog = Logger(subsystem: Constants.bundleID, category: "autom
 ///   A launch `stop()` cancelled is not a failure: nothing is reported, and
 ///   the next `start()` picks the request up again (adopting the row the
 ///   cancelled launch may have left, or launching one).
+/// - A request whose run read a source that is kept on this Mac by now is
+///   reported `launch_failed` too, with the refusal, and starts nothing.
 /// - `attached: false` (the run was cancelled or expired meanwhile) leaves
 ///   the session as it is (§7.6).
 /// - A session whose process ends while its step waits, unfinished, is
@@ -143,6 +145,13 @@ final class AutomationSessionCenter {
             if let orphan = try await dbPool.read({ try AutomationQueries.unattachedSession($0, runID: runID) }) {
                 session = orphan
             } else {
+                // Go asked at the call; the wait since may have been days.
+                if let refusal = LocalOnlySettings.current().refusal(after: request.reads) {
+                    let message = "session(): \(refusal)"
+                    failedLaunches[request.stepID] = message
+                    await reportLaunchFailed(request, message)
+                    return
+                }
                 do {
                     session = try await startSession(request)
                 } catch {

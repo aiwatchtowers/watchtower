@@ -607,6 +607,7 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	}
 
 	var persisted *queryPersist
+	var notice string
 	if aiFlagPersist {
 		// The owner's row and the reply's placeholder are on disk before the
 		// provider runs; a failed write sends nothing.
@@ -619,6 +620,7 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 			return failQueryStart(enc, err)
 		}
 		defer persisted.close()
+		notice = queryLocalTurnsNotice(ctx, cfg, dbPath)
 	}
 
 	// The owner's files go to the provider as it takes them (claude: content
@@ -627,6 +629,7 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	// files, or a routed attempt's leaf, can still fail the written turn.
 	textCh, errCh, sidCh, releaseFiles := turnStream(ctx, aiClient, systemPrompt, prompt, aiFlagSessionID, persisted.files())
 	defer releaseFiles()
+	textCh = opensWith(ctx, notice, textCh)
 
 	if aiFlagEvents == "v2" {
 		streamQueryV2Observed(os.Stdout, v2TurnID(), textCh, errCh, sidCh, persisted.observer(ctx))

@@ -862,6 +862,8 @@ final class AppState {
         Constants.prewarmResolvedEnvironment()
         // Before anything a key decides starts (the mobile hub, the pickers).
         startPolicyAndConsentRefresh()
+        // The setting at launch counts as read: the file may be bad at the first chat.
+        _ = LocalOnlySettings.current()
         // Text older versions handed the CLI through temp files (now stdin).
         Task.detached(priority: .utility) {
             StaleTempSweep.run(in: FileManager.default.temporaryDirectory)

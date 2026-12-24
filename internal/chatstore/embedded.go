@@ -1107,7 +1107,7 @@ func (et *EmbeddedTurn) Apply(ev chat.Event) error {
 	case chat.EventError:
 		f := &Failure{Code: ev.Code, Message: ev.Message, Reason: ev.Reason}
 		status := StatusError
-		if f.PersistenceCode() == codeQuotaExhausted && et.text.Len() > 0 {
+		if f.PersistenceCode() == codeQuotaExhausted && chat.HasAnswer(et.text.String()) {
 			status = StatusPartial
 		}
 		return et.Finalize(status, f)

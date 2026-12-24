@@ -19,8 +19,11 @@ type ActionOutcome struct {
 
 // OutcomesText is AgentToolsContract.actionsSinceLastTurnBlock: one line per
 // row, its status word (said; nil = the stored status, the Swift default),
-// then the applied result or the error. "" for no rows.
-func OutcomesText(rows []ActionOutcome, said func(ActionOutcome) string) string {
+// then the applied result or the error. "" for no rows. statusOnly leaves the
+// result and the error out: either may quote raw text of a source kept on this
+// Mac (a connector call stores the messages it read), and the block is part of
+// the turn, so what filters a replay never sees it.
+func OutcomesText(rows []ActionOutcome, said func(ActionOutcome) string, statusOnly bool) string {
 	if len(rows) == 0 {
 		return ""
 	}
@@ -31,6 +34,10 @@ func OutcomesText(rows []ActionOutcome, said func(ActionOutcome) string) string 
 			status = said(r)
 		}
 		line := "- #" + strconv.FormatInt(r.ID, 10) + " " + r.Tool + ": " + status
+		if statusOnly {
+			lines = append(lines, line)
+			continue
+		}
 		if r.Tool == builtinToolCallTool {
 			// The call's output already went back to the model in its own turn, and a row's error can carry it:
 			// the block says only the gate's fixed lifecycle words and what the owner's Allow always did.
@@ -139,33 +146,33 @@ func rawString(raw json.RawMessage) string {
 	return s
 }
 
-// outcomesBlockTx is AgentActionFeed.outcomesBlock(after:): the conversation's
+// outcomesTx is what fills AgentActionFeed.outcomesBlock(after:): the conversation's
 // proposals decided or applied at or after the previous owner message
 // (after, Unix seconds, truncated to the second as the Mac's formatter
-// writes it), rendered for the model; "" when nothing changed. The shared
+// writes it), for OutcomesText; none when nothing changed. The shared
 // fixture testdata/outcomes_block_cases.json pins it against
 // AgentActionQueries.fetchDecidedAfter + AgentToolsContract.actionsSinceLastTurnBlock.
-func outcomesBlockTx(tx *sql.Tx, conv int64, after float64) (string, error) {
+func outcomesTx(tx *sql.Tx, conv int64, after float64) ([]ActionOutcome, error) {
 	floor := OutcomesFloor(after)
 	rows, err := tx.Query(`SELECT id, tool, status, result_json, error FROM agent_actions
 		WHERE conversation_id = ? AND (decided_at >= ? OR applied_at >= ?)
 		ORDER BY created_at ASC, id ASC`, conv, floor, floor)
 	if err != nil {
-		return "", fmt.Errorf("reading action outcomes: %w", err)
+		return nil, fmt.Errorf("reading action outcomes: %w", err)
 	}
 	defer rows.Close()
 	var out []ActionOutcome
 	for rows.Next() {
 		var r ActionOutcome
 		if err := rows.Scan(&r.ID, &r.Tool, &r.Status, &r.Result, &r.Error); err != nil {
-			return "", fmt.Errorf("reading action outcomes: %w", err)
+			return nil, fmt.Errorf("reading action outcomes: %w", err)
 		}
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {
-		return "", fmt.Errorf("reading action outcomes: %w", err)
+		return nil, fmt.Errorf("reading action outcomes: %w", err)
 	}
-	return OutcomesText(out, nil), nil
+	return out, nil
 }
 
 // OutcomesFloor is AgentActionFeed.timestampString: UTC, whole seconds.

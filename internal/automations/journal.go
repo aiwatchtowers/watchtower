@@ -378,7 +378,8 @@ func (s *Step) dropHold() {
 func (s *Step) SetPermission(entry string) { s.permission = entry }
 
 // Mark is the one non-final update (a call that waits): it sets status and,
-// from link, only the non-zero ActionID/AskID/SessionID; the step stays open.
+// from link, only the non-zero ActionID/AskID/SessionID and a non-empty
+// ResultSummary (Finish replaces it); the step stays open.
 func (s *Step) Mark(status string, link db.StepFinish) error {
 	j := s.j
 	j.mu.Lock()
@@ -397,6 +398,9 @@ func (s *Step) Mark(status string, link db.StepFinish) error {
 		j.waitRecorded = link.Replay != nil
 	}
 	row.Status = status
+	if link.ResultSummary != "" {
+		row.ResultSummary = link.ResultSummary
+	}
 	applyStepLinks(row, link)
 	return nil
 }
