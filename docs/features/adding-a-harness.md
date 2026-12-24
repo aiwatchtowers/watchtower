@@ -69,7 +69,10 @@ change beyond its capability row.
    --row N` (the Desktop's starts) both call it for a start and a resume,
    under the row's lock (`<workspace>/sessions/<row>/prepare.lock`), and the
    entries it returns join the process's environment, never its command
-   line. A refused prepare starts nothing: the row keeps its id and gets
+   line. The Desktop's Start fresh that the session host refused asks
+   `launch-args` again after it took the row back, so the retry runs with
+   files made for the id it launches
+   (`testAStartFreshRetryAsksForItsLaunchArgsAgain`). A refused prepare starts nothing: the row keeps its id and gets
    the refusal as its `agent_error`. A Go path that deletes a row removes
    its folder right after the delete commits
    (`sessionstart.RemoveSessionDirs`); the daemon sweeps the folders of

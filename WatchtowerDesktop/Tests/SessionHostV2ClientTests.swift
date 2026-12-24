@@ -581,6 +581,43 @@ final class SessionHostV2ClientTests: XCTestCase {
         XCTAssertEqual(shellLaunch.agent, "")
     }
 
+    /// Start fresh of an agent the CLI prepares, refused as `row_running`:
+    /// the center asks `launch-args` for the row again, and the retry runs
+    /// with that answer's environment, not the refused launch's.
+    func testAStartFreshRetryAsksForItsLaunchArgsAgain() async throws {
+        let client = makeClient()
+        let running = await client.ensureRunning()
+        XCTAssertTrue(running)
+        let center = TerminalCenter(signaller: Self.inertSignaller)
+        center.shell = { "/bin/zsh" }
+        center.sessionHost = client
+        let s = try row(kind: .codex)
+        var asked: [Int64] = []
+        center.agentLaunchArgs = { _, _, rowID in
+            asked.append(rowID)
+            return AgentLaunchArgs(binary: "/Users/example/bin/agent", pathPrepend: "", args: [], env: ["PREPARED=\(asked.count)"])
+        }
+        var undos = 0
+        center.freshStartHooks[s.id] = .init(stillOwns: { true }, reclaim: { true }, undo: { undos += 1 })
+        await center.launch(s, fresh: true)
+        let hosted = try XCTUnwrap(center.process(for: s.id) as? HostedTerminalSession)
+        await hosted.connecting?.value
+        let first = try XCTUnwrap(transports.last)
+        XCTAssertTrue(try XCTUnwrap(first.sent(.launch).first).decoded(SessionHostLaunchRequest.self).env.contains("PREPARED=1"))
+
+        first.push(.json(.error, SessionHostErrorMessage(
+            message: "launch: session row already running", code: SessionHostErrorMessage.rowRunning, run: "wake-run"
+        )))
+        await waitUntil { self.transports.last !== first && self.transports.last?.sent(.launch).isEmpty == false }
+
+        let retry = try XCTUnwrap(transports.last?.sent(.launch).first).decoded(SessionHostLaunchRequest.self)
+        XCTAssertTrue(retry.env.contains("PREPARED=2"), "\(retry.env)")
+        XCTAssertFalse(retry.env.contains("PREPARED=1"))
+        XCTAssertEqual(asked, [s.id, s.id])
+        XCTAssertEqual(undos, 0)
+        hosted.detachFromHost()
+    }
+
     // MARK: - Input that is not the owner's (#1743)
 
     /// The app's input (the Interrupt's Esc) and the terminal's own replies

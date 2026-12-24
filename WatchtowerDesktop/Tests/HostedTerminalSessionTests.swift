@@ -901,13 +901,17 @@ final class HostedTerminalSessionTests: XCTestCase {
     /// answer (nil: the winner stopped); `owns` is the row's answer to
     /// `stillOwns` (false: launched since Start fresh).
     private func freshSession(
-        holdStop: Bool = false, reclaimed: Bool = true, stopFailure: String? = nil, owns: Bool = true
+        holdStop: Bool = false,
+        reclaimed: Bool = true,
+        stopFailure: String? = nil,
+        owns: Bool = true,
+        prepare: (@MainActor (FreshCalls) async throws -> TerminalLaunch)? = nil
     ) async throws -> (HostedTerminalSession, FakeSessionHostTransport, FreshCalls) {
         let calls = FreshCalls()
         let session = HostedTerminalSession(client: await connectedClient())
         clock.drive(session)
         session.freshStart = .init(
-            stillOwns: { owns },
+            stillOwns: { owns && !calls.launchedByAnother },
             stopLive: { run in
                 calls.stops += 1
                 calls.stoppedRuns.append(run)
@@ -922,6 +926,7 @@ final class HostedTerminalSessionTests: XCTestCase {
             },
             undo: { calls.undos += 1 }
         )
+        if let prepare { session.freshStart?.prepare = { try await prepare(calls) } }
         session.start(TerminalLaunch(executable: "/bin/zsh", args: ["-l"], currentDirectory: "/tmp/acme",
                                      environment: ["WATCHTOWER_TERMINAL_SESSION_ID=7"], rowID: 7))
         await session.connecting?.value
@@ -957,6 +962,86 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertEqual(calls.undos, 0)
         XCTAssertFalse(try paneText(session).contains("[Watchtower]"))
         session.detachFromHost()
+    }
+
+    private func preparedLaunch(_ id: String) -> TerminalLaunch {
+        TerminalLaunch(executable: "/bin/zsh", args: ["-l"], currentDirectory: "/tmp/acme",
+                       environment: ["WATCHTOWER_TERMINAL_SESSION_ID=7", "PREPARED_FOR=\(id)"], rowID: 7)
+    }
+
+    /// The winner's launch may have had the session's files prepared for its
+    /// own conversation: the retry runs what is prepared again once the row
+    /// is taken back, never the launch the host refused.
+    func testAStartFreshRetryRunsWhatIsPreparedAgain() async throws {
+        let (session, first, calls) = try await freshSession { [self] calls in
+            calls.reclaimsAtPrepare.append(calls.transportsAtReclaim.count)
+            return preparedLaunch("fresh")
+        }
+        XCTAssertTrue(calls.reclaimsAtPrepare.isEmpty, "the first launch was prepared by its caller")
+        first.push(rowRunning("wake-run"))
+        await waitBounded { transports.count == 3 }
+        await session.connecting?.value
+
+        XCTAssertEqual(calls.reclaimsAtPrepare, [1], "once, after the row is taken back")
+        let sent = try XCTUnwrap(transports.last?.sent(.launch).first).decoded(SessionHostLaunchRequest.self)
+        XCTAssertTrue(sent.env.contains("PREPARED_FOR=fresh"), "\(sent.env)")
+        XCTAssertEqual(calls.undos, 0)
+        session.detachFromHost()
+    }
+
+    /// The retry's files could not be prepared: nothing launches, the
+    /// replaced conversation comes back and the pane says why.
+    func testAStartFreshRetryThatCannotBePreparedUndoes() async throws {
+        let (session, first, calls) = try await freshSession { _ in
+            throw WorkbenchCLIError.refused("the plugin could not be made")
+        }
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        first.push(rowRunning("wake-run"))
+        await waitBounded { !exits.isEmpty && calls.undos == 1 }
+
+        XCTAssertEqual(exits, [nil])
+        XCTAssertEqual(transports.count, 2, "no relaunch")
+        let text = try paneText(session)
+        XCTAssertTrue(text.contains("Start fresh did not happen: the plugin could not be made"), text)
+        XCTAssertFalse(text.contains(HostedTerminalSession.freshRefusedLine), "one reason, the true one")
+    }
+
+    /// The pane closed while the retry's files are prepared: nothing
+    /// launches, and the replaced conversation comes back.
+    func testAStartFreshClosedWhileTheRetryIsPreparedLaunchesNothing() async throws {
+        let (session, first, calls) = try await freshSession { [self] calls in
+            await withCheckedContinuation { calls.prepareGate = $0 }
+            return preparedLaunch("fresh")
+        }
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        first.push(rowRunning("wake-run"))
+        await waitBounded { calls.prepareGate != nil }
+        session.detach()
+        calls.prepareGate?.resume()
+        await waitBounded { !exits.isEmpty && calls.undos == 1 }
+
+        XCTAssertEqual(exits, [nil])
+        XCTAssertEqual(transports.count, 2, "no relaunch")
+    }
+
+    /// Another launch of the row while the retry's files are prepared: they
+    /// may be prepared for its conversation. It has the row: nothing is
+    /// launched, nothing undone.
+    func testAStartFreshRetryLosesToALaunchDuringItsPrepare() async throws {
+        let (session, first, calls) = try await freshSession { [self] calls in
+            calls.launchedByAnother = true
+            return preparedLaunch("another")
+        }
+        var exits: [Int32?] = []
+        session.onExit = { exits.append($0) }
+        first.push(rowRunning("wake-run"))
+        await waitBounded { !exits.isEmpty }
+
+        XCTAssertEqual(transports.count, 2, "no relaunch")
+        XCTAssertEqual(calls.undos, 0, "the newer launch decides the conversation")
+        XCTAssertTrue(try paneText(session).contains(HostedTerminalSession.freshRefusedLine))
     }
 
     /// #2965 round 5: the row was launched since Start fresh (a Go wake's
@@ -1346,6 +1431,11 @@ private final class FreshCalls {
     /// The transport count at each reclaim (the retry opens the next one).
     var transportsAtReclaim: [Int] = []
     var stopGate: CheckedContinuation<Void, Never>?
+    /// The reclaims seen at each `prepare`: it comes after the reclaim.
+    var reclaimsAtPrepare: [Int] = []
+    var prepareGate: CheckedContinuation<Void, Never>?
+    /// Another launch bumped the row's generation: `stillOwns` says no.
+    var launchedByAnother = false
     var stopDone = false
     var stopCancelled = false
 }

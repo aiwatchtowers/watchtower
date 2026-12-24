@@ -969,15 +969,38 @@ final class TerminalCenter {
         wire(process, session: session, startedAt: now())
         if let hooks = freshStartHooks.removeValue(forKey: session.id), let hosted = process as? HostedTerminalSession {
             let id = session.id
+            var prepare: (@MainActor () async throws -> TerminalLaunch)?
+            if launchArgs != nil {
+                prepare = { [weak self] in
+                    guard let self else { throw CancellationError() }
+                    let again = try await self.launchArgsAgain(session)
+                    return self.terminalLaunch(session, mode: mode, launchArgs: again, setup: setup)
+                }
+            }
             hosted.freshStart = .init(stillOwns: hooks.stillOwns, stopLive: { [weak self] run in
                 guard let self else { return Self.stopCancelledReason }
                 return await stopLiveHostRuns(of: id, only: run)
-            }, reclaim: hooks.reclaim, undo: hooks.undo)
+            }, reclaim: hooks.reclaim, prepare: prepare, undo: hooks.undo)
         }
+        process.start(terminalLaunch(session, mode: mode, launchArgs: launchArgs, setup: setup))
+    }
+
+    private func terminalLaunch(
+        _ session: TerminalSession, mode: TerminalLaunch.Mode, launchArgs: AgentLaunchArgs?, setup: String?
+    ) -> TerminalLaunch {
         let runMarked = !droppedRunMarkers.contains(session.id)
-        process.start(.make(shell: shell(), folder: session.folderPath, mode: mode, rowID: session.id, launchArgs: launchArgs, setup: setup,
-                            automationRunID: runMarked ? session.automationRunID : nil,
-                            originEnvironment: runMarked ? session.agentOriginEnvironment : []))
+        return .make(shell: shell(), folder: session.folderPath, mode: mode, rowID: session.id, launchArgs: launchArgs, setup: setup,
+                     automationRunID: runMarked ? session.automationRunID : nil,
+                     originEnvironment: runMarked ? session.agentOriginEnvironment : [])
+    }
+
+    /// `launch-args` once more for the row of a running launch (a Start fresh
+    /// retry): the CLI prepares the files for the id the row holds now.
+    private func launchArgsAgain(_ session: TerminalSession) async throws -> AgentLaunchArgs {
+        guard let agent = session.kind.agent, let workbenchID = session.projectID, let agentLaunchArgs else {
+            throw WorkbenchCLIError.refused("the watchtower CLI is not available")
+        }
+        return try await agentLaunchArgs(agent, workbenchID, session.id)
     }
 
     /// Registers `process` as the row's current run, `.running` from

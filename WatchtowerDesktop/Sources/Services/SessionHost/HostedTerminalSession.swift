@@ -56,7 +56,11 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// (only the one the refusal named) and waits for its exit or its
     /// forget (nil), or says why it could not; `reclaim` then writes
     /// Start fresh's conversation back over the id the winner's hook
-    /// stored, and the launch goes again once. A second refusal, a stop
+    /// stored, `prepare` makes the launch anew for that conversation, and it
+    /// goes again once, if the row is still Start fresh's (`stillOwns`
+    /// again: a launch of the row meanwhile ends the retry with the line and
+    /// no `undo`; files that could not be prepared end it with their reason
+    /// and the `undo`). A second refusal, a stop
     /// that could not be confirmed, and any failure of the retry before its
     /// child starts (a launch error, a connection lost before the launch
     /// went out) show `freshRefusedLine` or the error, run `undo` (the
@@ -96,6 +100,12 @@ final class HostedTerminalSession: TerminalSessionProcess {
         let stillOwns: @MainActor () async -> Bool
         let stopLive: @MainActor (_ run: String) async -> String?
         let reclaim: @MainActor () async -> Bool
+        /// Makes the retry's launch anew once the row is taken back: the
+        /// files and environment an agent's launch had prepared
+        /// (`launch-args --row`) may since have been prepared for the
+        /// winner's conversation. nil for a launch with nothing prepared: it
+        /// goes again as it is. Throws why it could not.
+        var prepare: (@MainActor () async throws -> TerminalLaunch)?
         let undo: @MainActor () async -> Void
     }
 
@@ -333,9 +343,44 @@ final class HostedTerminalSession: TerminalSessionProcess {
             guard waitsForRetry(refusedKey) else { return }
             if hangUpOnBind { return endFresh(attempt.start, line: false, undo: true) }
             guard reclaimed else { return endFresh(attempt.start, line: true, undo: false) }
+            guard let launch = await preparedAgain(attempt, refusedKey: refusedKey) else { return }
             freshRetry = nil
-            launchRun(attempt.launch)
+            fresh = (attempt.start, launch, true)
+            launchRun(launch)
         }
+    }
+
+    /// The retry's launch, prepared again for the conversation `reclaim` put
+    /// on the row; nil when the retry ended meanwhile, or ends here: the
+    /// pane closed, the files not prepared, or the row launched by another.
+    private func preparedAgain(
+        _ attempt: (start: FreshStart, launch: TerminalLaunch, retried: Bool), refusedKey: SessionHostAttachRequest?
+    ) async -> TerminalLaunch? {
+        guard let prepare = attempt.start.prepare else { return attempt.launch }
+        let launch: TerminalLaunch
+        do {
+            launch = try await prepare()
+        } catch {
+            guard waitsForRetry(refusedKey) else { return nil }
+            if !hangUpOnBind {
+                terminal.feed(text: "\r\n[Watchtower] Start fresh did not happen: \(error.localizedDescription)\r\n")
+            }
+            endFresh(attempt.start, line: false, undo: true)
+            return nil
+        }
+        // A launch of the row while the files were prepared may have had them
+        // prepared for its own conversation: that launch has the row.
+        let owns = await attempt.start.stillOwns()
+        guard waitsForRetry(refusedKey) else { return nil }
+        if hangUpOnBind {
+            endFresh(attempt.start, line: false, undo: true)
+            return nil
+        }
+        guard owns else {
+            endFresh(attempt.start, line: true, undo: false)
+            return nil
+        }
+        return launch
     }
 
     /// The refused Start fresh launch `refusedKey` still waits for its retry.
