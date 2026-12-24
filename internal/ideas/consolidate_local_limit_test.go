@@ -224,6 +224,8 @@ func TestIdeas01_LongRegistryIsNoFailureOfTheUnit(t *testing.T) {
 	assert.Contains(t, r.lastPrompt(), "known-15")
 	assert.Contains(t, r.lastPrompt(), "[idea/proposed] known-00", "no entry is left out")
 	assert.NotContains(t, r.lastPrompt(), "xxx")
+	assert.Contains(t, r.lastPrompt(), titlesOnlyNote)
+	assert.NotContains(t, r.gen.users[0], titlesOnlyNote)
 
 	// Once the prompt may leave this Mac, the registry is whole again.
 	r.gen.cloud, r.gen.fit = true, 0
@@ -268,6 +270,31 @@ func TestIdeas01_FullRegistryThatFitsComesBack(t *testing.T) {
 	assert.Equal(t, []string{"a b", "a b", "slow"}, r.gen.took())
 	assert.NotContains(t, r.gen.users[1], "xxx")
 	assert.Contains(t, r.gen.users[2], "xxx")
+}
+
+// New topics come before each run and have to be halved. The unit that failed
+// behind them still gets its attempt in every run, and is passed after three.
+func TestIdeas01_FailedUnitBehindHalvedTopicsIsReached(t *testing.T) {
+	r := newUnitRig(t, "slow", "z")
+	r.gen.most = 1
+	r.gen.bad["slow"] = badReply()
+	for run := 1; run <= 3; run++ {
+		for _, topic := range []int{2 * run, 2*run + 1} {
+			seedDigestTopicIdeas(t, r.d, fmt.Sprintf("C%d", topic), "general",
+				[]digest.IdeaCandidate{{Text: "x", By: "Ann", MessageTS: fmt.Sprintf("%d.1", topic)}}, nil)
+		}
+		_, err := r.run()
+		calls := r.gen.took()
+		assert.Contains(t, calls, "slow", "run %d", run)
+		if run < 3 {
+			require.ErrorIs(t, err, digest.ErrLocalRetry, "run %d", run)
+			continue
+		}
+		require.NoError(t, err)
+		assert.Equal(t, []string{"6 7", "6", "7", "slow", "z"}, calls)
+	}
+	assert.Equal(t, []string{fmt.Sprintf("skipped stream digest %d 3", r.ids["slow"])}, r.rows())
+	assert.Equal(t, r.ids["z"], r.floor())
 }
 
 // Units are halved beside the short registry, and entries go only for one unit.

@@ -30,11 +30,12 @@ type limitGen struct {
 	fit    int                  // the longest user message in bytes, 0 for any
 	invent bool                 // cite refs that were not shown
 	attach int64                // attach every unit to this idea in place of a new one
+	most   int                  // the most threads or units it can do at once, 0 for any
 	users  []string
 	seen   []string
 }
 
-var shownRef = regexp.MustCompile(`(?:gmail|imap):\d+:thr-(\w+)|imap:\d+:1-(\d+)`)
+var shownRef = regexp.MustCompile(`(?:gmail|imap):\d+:thr-(\w+)|imap:\d+:1-(\d+)|C\d+\|(\d+)\.1`)
 
 func (g *limitGen) StaysLocal(ctx context.Context) bool {
 	return !g.cloud && len(digest.RawSourcesFor(ctx)) > 0
@@ -48,7 +49,7 @@ func (g *limitGen) Generate(ctx context.Context, system, user, _ string) (string
 	}
 	var names, refs []string
 	for _, m := range shownRef.FindAllStringSubmatch(material, -1) {
-		names, refs = append(names, m[1]+m[2]), append(refs, m[0])
+		names, refs = append(names, m[1]+m[2]+m[3]), append(refs, m[0])
 	}
 	g.seen = append(g.seen, strings.Join(names, " "))
 	if err := ctx.Err(); err != nil {
@@ -61,6 +62,9 @@ func (g *limitGen) Generate(ctx context.Context, system, user, _ string) (string
 	}
 	if g.fit > 0 && len(user) > g.fit {
 		return "", nil, "", &localonly.ItemError{Kind: localonly.TooLong, Limit: int64(len(system)+g.fit) / 3}
+	}
+	if g.most > 0 && len(names) > g.most {
+		return "", nil, "", badReply()
 	}
 	var items []string
 	for i, name := range names {

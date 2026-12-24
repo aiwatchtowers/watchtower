@@ -36,6 +36,9 @@ func (p *Pipeline) planUnits(ctx context.Context, limit int) unitPlan {
 type localRun struct {
 	left  int // the units of the first input still to do
 	limit int // the most units the next call may hold, 0 for any
+	// more: that first input was cut at a unit that has to go alone, so the run
+	// goes on after it. Its halves end at their limit and do not tell.
+	more bool
 	// registryStep is how far the registry of a local prompt is cut for the
 	// unit at hand: 0 in full, 1 every entry by its title, each step more
 	// without the older half of what is left.
@@ -46,12 +49,11 @@ type localRun struct {
 
 func (r *localRun) begin(in *consolidateInput) {
 	if r.left == 0 {
-		r.left = in.included
+		r.left, r.more = in.included, in.cutAtFailing
 	}
 }
 
-// finish notes that the input is done and reports whether the run is. It goes
-// on after a unit that had to go alone: that one cut the input short. The next
+// finish notes that the input is done and reports whether the run is. The next
 // input starts with the full registry, or with all its titles if it cannot fit
 // in full; entries left out are always back.
 func (r *localRun) finish(in *consolidateInput) bool {
@@ -61,7 +63,7 @@ func (r *localRun) finish(in *consolidateInput) bool {
 	}
 	r.left -= in.included
 	r.limit = min(2*r.limit, r.left)
-	return r.left == 0 && !in.cutAtFailing
+	return r.left == 0 && !r.more
 }
 
 // smaller sets up another try at the input the local model failed at with err,
@@ -100,10 +102,15 @@ func canCutRegistry(n, step int) bool {
 	return step < maxRegistryStep && registryEntries(n, step+1) < registryEntries(n, step)
 }
 
+// titlesOnlyNote says what the lines under it lack: the template describes them
+// as "title — essence".
+const titlesOnlyNote = "(titles only: the essence of every item is left out)\n"
+
 // shortRegistrySection is registrySection with only what an entry is recognised
 // by: "#<id> [<kind>/<status>] <title>".
 func shortRegistrySection(registry []db.Idea) string {
 	var b strings.Builder
+	b.WriteString(titlesOnlyNote)
 	for _, idea := range registry {
 		fmt.Fprintf(&b, "#%d [%s/%s] %s\n", idea.ID, idea.Kind, idea.Status, idea.Title)
 	}
