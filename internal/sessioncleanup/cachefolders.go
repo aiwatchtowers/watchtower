@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 )
 
 // Cache folders of a workbench (#2987, spec §3.2): the kinds of
@@ -287,7 +288,22 @@ func protectedName(name string) bool {
 	case ".git", ".superpowers", ".watchtower", ".claude", ".codex":
 		return true
 	}
-	return strings.HasPrefix(name, ".env")
+	return strings.HasPrefix(name, ".env") || agentSettingsDir(name)
+}
+
+// agentSettingsDir: name (lower case) is a registered session agent's
+// per-folder settings directory.
+func agentSettingsDir(name string) bool {
+	for _, h := range harness.With[harness.Presenter]() {
+		p, ok := harness.As[harness.Presenter](h)
+		if !ok {
+			continue
+		}
+		if s := p.Presentation().Session; s != nil && slices.Contains(s.SettingsDirs, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // CleanCacheFolderPath is raw as an added cache folder: a path from the
