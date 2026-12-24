@@ -350,5 +350,5 @@ func TestAutomationAgentEnv_CarriesOrigin(t *testing.T) {
 // Codex starts its MCP servers with a filtered environment: the agent's
 // watchtower server gets the origin only when codex is told to pass it.
 func TestCodexAgentServerEnv_NamesOrigin(t *testing.T) {
-	assert.Equal(t, []string{automations.RunEnvMarker, aiconsent.EnvOrigin, aiconsent.EnvAdmitted}, codexAgentServerEnv)
+	assert.Equal(t, []string{automations.RunEnvMarker, aiconsent.EnvOrigin, aiconsent.EnvAdmitted}, automationAgentServerEnv)
 }

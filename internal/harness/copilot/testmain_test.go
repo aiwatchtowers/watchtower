@@ -6,14 +6,19 @@ import (
 	"testing"
 
 	"watchtower/internal/db"
+	"watchtower/internal/harness/acpkit/acpkittest"
+	"watchtower/internal/llmusage"
 )
 
 // TestMain installs the db schema template cache before running tests, so
-// the in-memory databases the conversation tests open skip the migrations.
+// the in-memory databases the conversation tests open skip the migrations. A
+// binary started as the kit's fake agent plays that instead.
 func TestMain(m *testing.M) {
+	acpkittest.Main(os.Getenv(acpkittest.EnvScenario))
 	if err := db.InitTestTemplate(); err != nil {
 		fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
 		os.Exit(1)
 	}
+	llmusage.SetSink(&ledgerSink{}) // else each call complains it has no ledger
 	os.Exit(m.Run())
 }

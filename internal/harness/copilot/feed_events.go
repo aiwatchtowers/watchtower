@@ -2,6 +2,8 @@ package copilot
 
 import (
 	"bufio"
+	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -295,14 +297,63 @@ func sessionEvents(path, sessionID string) (string, bool) {
 	if err != nil || filepath.Base(p) != eventsFile || filepath.Base(filepath.Dir(p)) != sessionID {
 		return "", false
 	}
-	if st, err := os.Stat(p); err != nil || !st.Mode().IsRegular() {
+	if st, err := os.Stat(p); err != nil || !st.Mode().IsRegular() || compressed(p) {
 		return "", false
 	}
 	return p, true
 }
 
+// compressed says a file starts as zstd does. Copilot writes plain lines
+// only, so such a file is not its transcript.
+func compressed(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false // the reader reports it
+	}
+	defer f.Close()
+	magic := make([]byte, 4)
+	_, err = io.ReadFull(f, magic)
+	return err == nil && bytes.Equal(magic, []byte{0x28, 0xb5, 0x2f, 0xfd})
+}
+
 // The feed (sessionfeed.Rollouts): the session feed reads a conversation
 // whose Harness is Copilot through these.
+
+// LiveStep implements sessionfeed.LiveRollouts. assistant.turn_end ends one
+// model step; when more follow, the next line sets the turn working again.
+func (Module) LiveStep(line []byte) (sessionfeed.LiveStep, bool) {
+	var l eventLine
+	if json.Unmarshal(line, &l) != nil {
+		return sessionfeed.LiveStep{}, false
+	}
+	step := sessionfeed.LiveStep{At: stampOf(l.Timestamp)}
+	switch l.Type {
+	case "user.message":
+		step.Prompt = true
+	case "assistant.turn_start", "assistant.message":
+		step.Working = true
+	case "assistant.turn_end", "abort":
+		step.Ended = true
+	case "tool.execution_start", "tool.execution_complete":
+		var d struct {
+			ID   string          `json:"toolCallId"`
+			Tool string          `json:"toolName"`
+			Args json.RawMessage `json:"arguments"`
+		}
+		if json.Unmarshal(l.Data, &d) != nil || d.ID == "" {
+			return sessionfeed.LiveStep{}, false
+		}
+		if l.Type == "tool.execution_complete" {
+			step.Done = d.ID
+			break
+		}
+		step.Start = &sessionfeed.LiveAction{ID: d.ID, Tool: d.Tool,
+			Summary: cmp.Or(argString(d.Args, "command"), argString(d.Args, "path"), d.Tool)}
+	default:
+		return sessionfeed.LiveStep{}, false
+	}
+	return step, true
+}
 
 // ParseRollout implements sessionfeed.Rollouts.
 func (Module) ParseRollout(r io.Reader, startOffset int64, conv string) (*sessionfeed.Result, error) {
@@ -321,6 +372,7 @@ func (Module) LocateRollout(home, sessionID, storedPath string) (string, bool) {
 func (Module) TranscriptDir(e harness.Env) string { return homeDir(e) }
 
 var (
-	_ harness.Feed         = Module{}
-	_ sessionfeed.Rollouts = Module{}
+	_ harness.Feed             = Module{}
+	_ sessionfeed.Rollouts     = Module{}
+	_ sessionfeed.LiveRollouts = Module{}
 )

@@ -13,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/providers"
 )
 
 // pointOllamaAt appends an ai.ollama_url override to the test config so
@@ -65,7 +67,7 @@ func TestAIModels_JSONShape(t *testing.T) {
 	require.NoError(t, json.Unmarshal(buf.Bytes(), &parsed), "output: %s", buf.String())
 
 	assert.Equal(t, "claude", parsed.ActiveProvider)
-	require.Len(t, parsed.Providers, 3)
+	require.Len(t, parsed.Providers, len(providers.All()))
 
 	byID := map[string]int{}
 	for i, p := range parsed.Providers {
@@ -182,7 +184,7 @@ func TestAIModels_JSONCarriesCapabilities(t *testing.T) {
 		} `json:"providers"`
 	}
 	require.NoError(t, json.Unmarshal(buf.Bytes(), &parsed), "output: %s", buf.String())
-	require.Len(t, parsed.Providers, 3)
+	require.Len(t, parsed.Providers, len(providers.All()))
 	type row struct {
 		ID           string          `json:"id"`
 		DisplayName  string          `json:"display_name"`

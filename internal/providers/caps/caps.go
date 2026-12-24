@@ -15,6 +15,8 @@ import (
 // Values of the string fields.
 const (
 	ToolsNone = "none"
+	// ToolsWatchtower is the watchtower tools alone.
+	ToolsWatchtower = "watchtower"
 	// ToolsWithConnections is the watchtower tools plus the owner's Quick
 	// Connections.
 	ToolsWithConnections = "watchtower+quick_connections"
@@ -98,6 +100,12 @@ var table = map[string]Capabilities{
 	// the watchtower tools and the Quick Connections.
 	"ollama": {Tools: ToolsWithConnections, ToolEvents: true, TextStream: "token", Usage: "totals",
 		ReadFolder: ReadFolderNone, TurnCap: "native", Interrupt: "kill_turn", Connect: ConnectNone},
+	// No Quick Connections: an ACP agent takes a server whole, so its tools
+	// cannot be narrowed to the owner's list. No ReservePeer: never a default
+	// fallback. No Connect: that Copilot runs our MCP tools without asking
+	// for a permission is not proven, and a request is refused.
+	"copilot": {Tools: ToolsWatchtower, ToolEvents: true, TextStream: "token", Usage: "split",
+		Images: true, ReadFolder: ReadFolderNone, TurnCap: "none", Interrupt: "kill_turn", Connect: ConnectNone},
 }
 
 // For is id's row; false for an unknown id.

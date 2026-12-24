@@ -56,6 +56,12 @@ func RoutingRevision(cfg *config.Config) string {
 	buckets := map[string]models{}
 	for _, p := range All() {
 		l, s := ResolveModelsFor(cfg, p.ID)
+		// A provider added after revisions were stored counts only in a config
+		// that uses it, so every other config keeps its revision.
+		if p.RevisionWhenUsed && l == p.DefaultLight && s == p.DefaultStrong &&
+			!slices.Contains(append([]string{cfg.AI.ConfiguredProviderID(), cfg.AI.Fallback.Provider}, cfg.AI.Fallback.PeerList()...), p.ID) {
+			continue
+		}
 		buckets[p.ID] = models{l, s}
 	}
 	preferred := cfg.AI.ConfiguredProviderID()

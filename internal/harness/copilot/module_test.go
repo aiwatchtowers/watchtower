@@ -8,8 +8,7 @@ import (
 )
 
 // TestCopilotModuleFacets: the module registers under copilot with Setup and
-// the session agent (Task C2; no LLM facet until Task C7), the install
-// recipe and sign-in argv of the spec, and no plan usage (P6).
+// the session agent, the LLM transport, the install recipe and sign-in argv of the spec, and no plan usage (P6).
 func TestCopilotModuleFacets(t *testing.T) {
 	h, err := harness.Lookup(ID)
 	if err != nil {
@@ -21,8 +20,8 @@ func TestCopilotModuleFacets(t *testing.T) {
 	if _, ok := harness.As[harness.WorkbenchSetup](h); !ok {
 		t.Error("copilot declares no workbench setup")
 	}
-	if _, ok := harness.As[harness.LLM](h); ok {
-		t.Error("copilot declares an LLM transport before Task C7")
+	if _, ok := harness.As[harness.LLM](h); !ok {
+		t.Error("copilot declares no LLM transport")
 	}
 	c := h.Caps()
 	if c.Quota || c.LaunchViaCLI || c.AssistantConnectors {

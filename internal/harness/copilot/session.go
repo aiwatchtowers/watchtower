@@ -1,9 +1,11 @@
 package copilot
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -162,8 +164,8 @@ func toolCancelled(raw json.RawMessage) bool {
 
 func (adapter) Home(e harness.Env) string { return homeDir(e) }
 
-func (adapter) Transcript(sessionagent.Row) sessionagent.Transcript {
-	return copilotTranscript{}
+func (adapter) Transcript(row sessionagent.Row) sessionagent.Transcript {
+	return copilotTranscript{row}
 }
 
 // Conversations are the row's sessions' events.jsonl files, found under
@@ -243,10 +245,34 @@ func (adapter) Binary(e harness.Env) (string, string) { return setup{}.Binary(e)
 // LegacyHookCommands: Copilot only ever installed the generic command.
 func (adapter) LegacyHookCommands() []harness.LegacyHook { return nil }
 
-// copilotTranscript reads nothing until the feed reader (Task C3).
-type copilotTranscript struct{}
+// copilotTranscript is one session's events.jsonl. Analytics finds its own
+// files (SessionLogs), so there is no import file here.
+type copilotTranscript struct{ row sessionagent.Row }
 
-func (copilotTranscript) OwnerText(int) (string, error) { return "", terminal.ErrNoTranscript }
+// OwnerText is the owner's prompts as the feed shows them: without the
+// workbench brief and the notices the feed tells apart from typed text.
+func (t copilotTranscript) OwnerText(capChars int) (string, error) {
+	path, ok := LocateEvents(t.row.Home, t.row.SessionID, t.row.TranscriptPath)
+	if !ok {
+		return "", fmt.Errorf("%w %s", terminal.ErrNoTranscript, t.row.SessionID)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", fmt.Errorf("opening copilot events: %w", err)
+	}
+	defer f.Close()
+	var stats ParseStats
+	return terminal.ScanOwnerText(bufio.NewReader(f), capChars, func(line []byte) string {
+		var l eventLine
+		if json.Unmarshal(line, &l) != nil {
+			return ""
+		}
+		if e, ok, _ := eventEntry(l, &stats); ok && e.Kind == sessionfeed.KindOwner {
+			return e.Text
+		}
+		return ""
+	})
+}
 
 func (copilotTranscript) ImportFile() (string, bool) { return "", false }
 

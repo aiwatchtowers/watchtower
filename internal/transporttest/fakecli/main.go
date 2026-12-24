@@ -1,6 +1,6 @@
 // Command fakecli is the one fake CLI of the transport contract suite
 // (internal/transporttest). The suite builds it once and installs it under
-// the names `claude` and `codex`; a fixture file named by the environment
+// the names `claude`, `codex` and `copilot`; a fixture file named by the environment
 // tells it what to do.
 //
 // Environment:

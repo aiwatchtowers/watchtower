@@ -95,7 +95,8 @@ type liveReader struct {
 // LiveOf reads a bounded tail independently of the dialog cursor. A truncated
 // lifecycle is explicitly unknown. It never writes a transcript or database.
 func LiveOf(c Conversation, sidechain bool, now time.Time) (*Live, error) {
-	if err := c.known(); err != nil {
+	dialect := liveDialect(c)
+	if err := c.known(); dialect == nil && err != nil {
 		return nil, err
 	}
 	st, err := os.Lstat(c.Path)
@@ -124,8 +125,15 @@ func LiveOf(c Conversation, sidechain bool, now time.Time) (*Live, error) {
 	} else {
 		tail = nil
 	}
+	if dialect != nil {
+		live.AgentsState = "unknown" // no dialect tells of sub-agents
+	}
 	for _, line := range bytes.Split(tail, []byte{'\n'}) {
-		if c.Rollout() {
+		if dialect != nil {
+			if step, ok := dialect.LiveStep(line); ok {
+				r.step(step)
+			}
+		} else if c.Rollout() {
 			r.codexLine(line)
 		} else {
 			r.claudeLine(line)
@@ -162,6 +170,41 @@ func LiveOf(c Conversation, sidechain bool, now time.Time) (*Live, error) {
 	r.reconcileAgents()
 	return live, nil
 }
+
+// liveDialect is the module's own reader of the live activity; nil for
+// Claude Code, Codex and a module without one.
+func liveDialect(c Conversation) LiveRollouts {
+	if !c.Rollout() {
+		return nil
+	}
+	d, err := rolloutsOf(c.Harness)
+	if err != nil {
+		return nil
+	}
+	l, _ := d.(LiveRollouts)
+	return l
+}
+
+func (r *liveReader) step(s LiveStep) {
+	r.recognized = true
+	switch {
+	case s.Prompt:
+		r.reset(s.At)
+	case s.Ended:
+		r.live.TurnActive = false
+		r.open = nil
+		r.live.Latest = nil
+	case s.Working:
+		r.live.TurnActive = true
+	case s.Start != nil:
+		a := *s.Start
+		a.Summary, a.StartedAt = clipSummary(firstLine(a.Summary)), s.At
+		r.start(a)
+	case s.Done != "":
+		r.complete(s.Done, s.At)
+	}
+}
+
 func (r *liveReader) reset(at time.Time) {
 	r.live.TurnAt = at
 	r.live.TurnActive = true

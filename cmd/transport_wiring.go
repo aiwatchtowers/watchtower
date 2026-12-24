@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/digest"
 	"watchtower/internal/harness/claude"
 	"watchtower/internal/harness/codex"
+	"watchtower/internal/harness/copilot"
 	"watchtower/internal/providers"
 	"watchtower/internal/providers/transport"
 	"watchtower/internal/slacklive"
@@ -90,8 +91,9 @@ var (
 var wirings = map[string]transportWiring{
 	"claude": {newChatBackend: newClaudeChatBackend, newAgentClient: newClaudeAgentClient, slackLive: claudeSlackLiveWiring,
 		queryChatGate: newClaudeQueryChatGate, readFolderSandbox: sandboxClaudeReadFolder},
-	"codex":  {newChatBackend: newCodexChatBackend, newAgentClient: newCodexAgentClient, slackLive: codexSlackLiveWiring},
-	"ollama": {newChatBackend: newRuntimeBChatBackend},
+	"codex":   {newChatBackend: newCodexChatBackend, newAgentClient: newCodexAgentClient, slackLive: codexSlackLiveWiring},
+	"copilot": {newChatBackend: newACPChatBackend, newAgentClient: newACPAgentClient},
+	"ollama":  {newChatBackend: newRuntimeBChatBackend},
 }
 
 // wiringFor is provider id's wiring. An empty id, or one nothing knows, is
@@ -291,6 +293,18 @@ func newCodexChatBackend(w sessionWiring) (chat.Backend, error) {
 	return chat.NewTurnBackend(c, w.database, w.conv.ID, chat.WithSystemPrompt(w.prompt)), nil
 }
 
+// newACPChatBackend is stateless per turn, as codex's: each turn is a new
+// copilot process with the watchtower server on the session's open database.
+func newACPChatBackend(w sessionWiring) (chat.Backend, error) {
+	file, err := chat.DatabaseFile(w.database)
+	if err != nil {
+		return nil, err
+	}
+	c := copilot.NewClient(w.model, cmp.Or(file, w.dbPath), w.cfg)
+	c.SetMCPArgs(w.mcpArgs)
+	return chat.NewTurnBackend(c, w.database, w.conv.ID, chat.WithSystemPrompt(w.prompt)), nil
+}
+
 // newRuntimeBChatBackend is the ollama session's loop. Ollama ships no
 // default model: without one every turn would fail as a retryable internal
 // error, so the session refuses to start (provider_unavailable) with the
@@ -419,7 +433,7 @@ func newCodexAgentClient(a agentClientWiring) (ai.Provider, func(), error) {
 	}
 	c := codex.NewClient(a.model, a.dbPath, a.cfg.CodexPath)
 	c.SetMCPArgs(a.mcpArgs)
-	c.SetMCPEnvVars(codexAgentServerEnv)
+	c.SetMCPEnvVars(automationAgentServerEnv)
 	c.SetChildEnv(a.env)
 	c.SetRunHome(home)
 	c.SetServersFromHome()
@@ -435,6 +449,21 @@ func newCodexAgentClient(a agentClientWiring) (ai.Provider, func(), error) {
 		}
 	}
 	return c, removeHome, nil
+}
+
+// newACPAgentClient runs copilot in Watchtower's own Copilot home, also
+// for a run the owner started: an automation's agent is a background role.
+// Copilot has no turn cap; the run's time and token limits bound it (AUTO-08).
+func newACPAgentClient(a agentClientWiring) (ai.Provider, func(), error) {
+	c := copilot.NewClient(a.model, a.dbPath, a.cfg)
+	c.SetBackground()
+	c.SetMCPArgs(a.mcpArgs)
+	c.SetMCPEnvVars(automationAgentServerEnv)
+	c.SetChildEnv(a.env)
+	if a.live != nil {
+		a.live.off("GitHub Copilot has no Slack connector")
+	}
+	return c, func() {}, nil
 }
 
 // specReviewReadFolder runs the reviewer as a read-folder child of the

@@ -20,6 +20,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
 	"watchtower/internal/harness/codex"
+	"watchtower/internal/harness/copilot"
 	"watchtower/internal/harness/ollama"
 	"watchtower/internal/providers"
 	"watchtower/internal/providers/caps"
@@ -90,9 +91,10 @@ type constructor struct {
 // the registry exactly (CheckConstructors, TestLLMTRANSPORT01_*), so For
 // never meets a registered provider it cannot build.
 var constructors = map[string]constructor{
-	"claude": {newClaudeGenerator, newClaudeQuerier},
-	"codex":  {newCodexGenerator, newCodexQuerier},
-	"ollama": {newOllamaGenerator, newOllamaQuerier},
+	"claude":  {newClaudeGenerator, newClaudeQuerier},
+	"codex":   {newCodexGenerator, newCodexQuerier},
+	"copilot": {newACPGenerator, newACPQuerier},
+	"ollama":  {newOllamaGenerator, newOllamaQuerier},
 }
 
 // CheckConstructors reports every registered provider without constructors
@@ -193,6 +195,13 @@ func newCodexGenerator(o Options) digest.Generator {
 	return g
 }
 
+// newACPGenerator: a call's process group always goes with the call, so
+// there is no IsolatedChild to turn on.
+func newACPGenerator(o Options) digest.Generator {
+	light, strong := o.models("copilot")
+	return copilot.NewGenerator(light, strong, o.Config)
+}
+
 // newOllamaGenerator: an HTTP call has no child to isolate.
 func newOllamaGenerator(o Options) digest.Generator {
 	light, strong := o.models("ollama")
@@ -240,6 +249,24 @@ func newCodexQuerier(o Options) ai.Provider {
 	}
 	if o.ReadFolder != "" {
 		c.SetReadFolder(o.ReadFolder)
+	}
+	if o.ToolEvents {
+		c.EmitToolEvents()
+	}
+	return c
+}
+
+// newACPQuerier leaves out ExternalMCP and ReadFolder: the caps row has
+// neither.
+func newACPQuerier(o Options) ai.Provider {
+	c := copilot.NewClient(o.model("copilot"), o.DBPath, o.Config)
+	if o.NoMCP {
+		c.SetNoMCPServers()
+	}
+	c.SetMCPArgs(o.MCPArgs)
+	c.SetMCPEnvVars(o.MCPEnvVars)
+	if o.ChildEnv != nil {
+		c.SetChildEnv(o.ChildEnv)
 	}
 	if o.ToolEvents {
 		c.EmitToolEvents()

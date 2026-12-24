@@ -21,6 +21,7 @@ extension AIProvider {
     package static let claude = AIProvider(registryID: "claude")
     package static let codex = AIProvider(registryID: "codex")
     package static let ollama = AIProvider(registryID: "ollama")
+    package static let copilot = AIProvider(registryID: "copilot")
 }
 
 extension PlanUsageProvider {
@@ -37,7 +38,7 @@ package enum AgentFixtures {
     /// The session rows' ids, in the registry's order.
     package static let sessionKinds: [String] = ["claude", "codex", "copilot"]
     /// The LLM rows' ids (the chat's providers), in the registry's order.
-    package static let llmProviders: [String] = ["claude", "codex", "ollama"]
+    package static let llmProviders: [String] = ["claude", "codex", "ollama", "copilot"]
     /// The rows with plan usage, in the registry's order.
     package static let planUsageProviders: [String] = ["claude", "codex"]
     /// Every stored tool name of the connector_call class.
@@ -177,7 +178,7 @@ package enum AgentFixtures {
             docsURL: "https://github.com/github/copilot-cli",
             wireAgent: "copilot",
             session: true,
-            llm: false,
+            llm: true,
             launchViaCLI: false,
             assistantConnectors: false,
             sessionCaps: ["analytics": true, "analytics_context": false, "app_session_id": true, "background_tasks": false, "claude_session_files": false, "compressed_transcript": false, "elicitation": false, "idle_signal": false, "launch_hooks": true, "midturn_input": false, "permission_wait": false, "phone_input": false, "registry_probe": false, "subagent_feed": false, "wake": false],

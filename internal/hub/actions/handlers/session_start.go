@@ -236,7 +236,11 @@ func startFailed(err error) actions.Outcome {
 		// never read as another agent's.
 		agent, ok := sessionagent.Of(missing.Agent)
 		if !ok {
-			return failed(reasonNotSupported, agentkind.Unsupported(missing.Agent).Error())
+			err := agentkind.Unsupported(missing.Agent)
+			if _, launchErr := agentkind.ParseLaunchable(missing.Agent); launchErr != nil {
+				err = launchErr // names only the agents a start can run
+			}
+			return failed(reasonNotSupported, err.Error())
 		}
 		return failed(agent.NotFoundReason(), agent.NotFoundMessage())
 	case errors.Is(err, ErrStartNotOnBoard):

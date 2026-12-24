@@ -49,6 +49,10 @@ type Provider struct {
 	// AI consent text of `watchtower ai background allow` (spec
 	// 2026-11-17-background-ai-consent-design.md §5.1).
 	Subscription Subscription `json:"-"`
+	// RevisionWhenUsed keeps the provider out of RoutingRevision until the
+	// config names it or its models. Set it on every provider added from now
+	// on: without it, each stored revision would change with the release.
+	RevisionWhenUsed bool `json:"-"`
 }
 
 // Subscription is how the consent text names a provider that runs on the
@@ -115,6 +119,25 @@ var registry = []Provider{
 		LiveModels:   true,
 		ReportName:   "Ollama",
 		ReportOption: "Ollama (or another local server)",
+	},
+	{
+		ID:          "copilot",
+		DisplayName: "GitHub Copilot",
+		Kind:        "cli",
+		// "auto" lets Copilot pick: the models depend on the owner's plan and
+		// organization, and the CLI has no command that lists them.
+		DefaultLight:  "auto",
+		DefaultStrong: "auto",
+		ReportName:    "GitHub Copilot",
+		ReportOption:  "GitHub Copilot",
+		Subscription: Subscription{
+			AgentName: "GitHub Copilot",
+			Plan:      "your GitHub Copilot plan",
+			Usage: "your own GitHub Copilot plan and count toward its usage limits, " +
+				"the same as when you use GitHub Copilot yourself",
+			Limit: "GitHub Copilot's",
+		},
+		RevisionWhenUsed: true,
 	},
 }
 
