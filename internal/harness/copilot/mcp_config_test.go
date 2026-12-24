@@ -59,7 +59,9 @@ func TestCopilotMCPConfigRemovedOnDelete(t *testing.T) {
 	require.NoError(t, err)
 	gone, err := writeMCPConfig(dir, otherSID, []byte(`{}`))
 	require.NoError(t, err)
-	assert.Equal(t, []string{gone}, Module{}.CleanupFiles(dir, map[string]bool{sid: true}))
+	removed, err := Module{}.CleanupFiles(dir, liveIDs(sid))
+	require.NoError(t, err)
+	assert.Equal(t, []string{gone}, removed)
 	assert.FileExists(t, live)
 	assert.NoFileExists(t, gone)
 }
@@ -75,10 +77,52 @@ func TestCopilotMCPConfigOrphanCleanup(t *testing.T) {
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "copilot-mcp-"+sid+".json"), 0o700))
 	orphan, err := writeMCPConfig(dir, otherSID, []byte(`{}`))
 	require.NoError(t, err)
-	assert.Equal(t, []string{orphan}, Module{}.CleanupFiles(dir, nil))
+	removed, err := Module{}.CleanupFiles(dir, liveIDs())
+	require.NoError(t, err)
+	assert.Equal(t, []string{orphan}, removed)
 	for _, n := range keep {
 		assert.FileExists(t, filepath.Join(dir, n))
 	}
 	assert.DirExists(t, filepath.Join(dir, "copilot-mcp-"+sid+".json"))
-	assert.Nil(t, Module{}.CleanupFiles(filepath.Join(dir, "missing"), nil))
+	removed, err = Module{}.CleanupFiles(filepath.Join(dir, "missing"), liveIDs())
+	require.NoError(t, err)
+	assert.Nil(t, removed)
+}
+
+// A start that commits its row and writes its file while a cleanup runs
+// keeps the file: the folder is listed before the live ids are read, so a
+// listed file's row is in them.
+func TestCopilotMCPConfigCleanupVersusStart(t *testing.T) {
+	dir := t.TempDir()
+	orphan, err := writeMCPConfig(dir, otherSID, []byte(`{}`))
+	require.NoError(t, err)
+	var started string
+	removed, err := Module{}.CleanupFiles(dir, func() (map[string]bool, error) {
+		// Read before the start committed: its id is not in the answer.
+		started, err = writeMCPConfig(dir, sid, []byte(`{}`))
+		return map[string]bool{}, err
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{orphan}, removed)
+	assert.FileExists(t, started)
+}
+
+// Live ids that cannot be read remove nothing: an unread database is never
+// "no session is live".
+func TestCopilotMCPConfigCleanupUnreadLiveIDs(t *testing.T) {
+	dir := t.TempDir()
+	path, err := writeMCPConfig(dir, sid, []byte(`{}`))
+	require.NoError(t, err)
+	removed, err := Module{}.CleanupFiles(dir, func() (map[string]bool, error) { return nil, errors.New("database is locked") })
+	require.ErrorContains(t, err, "database is locked")
+	assert.Empty(t, removed)
+	assert.FileExists(t, path)
+}
+
+func liveIDs(ids ...string) func() (map[string]bool, error) {
+	live := map[string]bool{}
+	for _, id := range ids {
+		live[id] = true
+	}
+	return func() (map[string]bool, error) { return live, nil }
 }

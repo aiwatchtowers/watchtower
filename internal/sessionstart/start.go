@@ -93,6 +93,10 @@ type Deps struct {
 	// devpack.ErrCodexNotFound when there is no codex binary. nil = Codex
 	// cannot be launched (not found).
 	CodexArgs func(ctx context.Context, workbenchID int64) (devpack.LaunchArgs, error)
+	// LaunchHost is what a launch whose flags are made per session needs
+	// (harness.PerSessionLaunch, session_args.go); nil = such an agent
+	// cannot be launched (not found).
+	LaunchHost func() (LaunchHost, error)
 	// Integrate installs the workbench integration in a worktree a start
 	// just made (`workbench worktree create`'s install: the skill, the
 	// hooks and its own `claude mcp add`); nil installs nothing.
@@ -571,7 +575,7 @@ func Finish(ctx context.Context, d Deps, sessionID int64, place, brief string, p
 			st.target = &t
 		}
 	}
-	if st.codex, err = codexArgs(ctx, d, agent, st.wb.id); err != nil {
+	if st.launch, err = planLaunch(ctx, d, agent, st.wb.id); err != nil {
 		st.markFailed(ctx, notFoundReason(agent))
 		return err
 	}
@@ -724,7 +728,7 @@ func begin(ctx context.Context, d Deps, r handlers.StartRequest) (st *newStart, 
 	}
 	st = &newStart{d: d, wb: wb, target: target, agent: agent, choice: choice, title: strings.TrimSpace(r.Title),
 		automationRun: r.AutomationRunID, parent: r.ParentSessionID, dir: r.Dir}
-	if st.codex, err = codexArgs(ctx, d, agent, wb.id); err != nil {
+	if st.launch, err = planLaunch(ctx, d, agent, wb.id); err != nil {
 		release()
 		return nil, nil, res, err
 	}
@@ -769,10 +773,11 @@ func startAgent(d Deps, name string) (agentkind.Kind, error) {
 	return agent, nil
 }
 
-// codexArgs is `launch-args` for the launch of an agent whose hooks arrive
-// with its launch flags (sessionagent.Caps.LaunchHooks: Codex; nil for
-// Claude); a missing binary is *handlers.AgentNotFoundError.
-func codexArgs(ctx context.Context, d Deps, agent agentkind.Kind, wb int64) (*devpack.LaunchArgs, error) {
+// sharedLaunchArgs is `launch-args` for the launch of an agent whose flags are the
+// same for every session of a workbench (sessionagent.Caps.LaunchHooks:
+// Codex; nil for Claude; planLaunch sends a harness.PerSessionLaunch agent
+// elsewhere); a missing binary is *handlers.AgentNotFoundError.
+func sharedLaunchArgs(ctx context.Context, d Deps, agent agentkind.Kind, wb int64) (*devpack.LaunchArgs, error) {
 	if a, ok := sessionagent.For(agent); !ok || !a.Caps().LaunchHooks {
 		return nil, nil
 	}
@@ -796,7 +801,7 @@ type newStart struct {
 	target   *targetRow
 	agent    agentkind.Kind
 	choice   Choice
-	codex    *devpack.LaunchArgs
+	launch   launchPlan
 	prompt   string
 	claudeID string
 	id       int64
@@ -1013,7 +1018,11 @@ func (s *newStart) finish(ctx context.Context) error {
 		p := s.prompt
 		m.Prompt = &p
 	}
-	run, err := launch(ctx, s.d, c, s.id, dir, m, s.codex, setup, setupNotice)
+	flags, err := s.launch.forSession(ctx, s.d, s.wb.id, s.id, m, notice, setupNotice)
+	if err != nil {
+		return err
+	}
+	run, err := launch(ctx, s.d, c, s.id, dir, m, flags, setup, setupNotice)
 	release()
 	if errors.Is(err, sessionhost.ErrRowRunning) {
 		// Another client (the Desktop) launched the row between the list
@@ -1334,13 +1343,7 @@ func (s *newStart) markFailed(ctx context.Context, reason string) {
 func launch(ctx context.Context, d Deps, c *sessionhost.Client, row int64, dir string, m Mode,
 	codex *devpack.LaunchArgs, setup, failNotice string,
 ) (run string, err error) {
-	failed := func(reason string) {
-		bg := context.WithoutCancel(ctx)
-		if failNotice != "" {
-			_ = d.DB.SetTerminalSessionStartNotice(bg, row, failNotice)
-		}
-		_ = d.launchError(bg, row, reason)
-	}
+	failed := func(reason string) { d.failLaunch(ctx, row, failNotice, reason) }
 	shell := d.Shell
 	if shell == "" {
 		shell = os.Getenv("SHELL")
@@ -1502,7 +1505,7 @@ func latestTargetSession(ctx context.Context, q *db.DB, target, wb int64, agent 
 func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, error) {
 	agent := agentkind.Kind(r.kind)
 	_, known := agentkind.Parse(r.kind)
-	var codex *devpack.LaunchArgs
+	var plan launchPlan
 	if known {
 		if err := agent.LaunchError(); err != nil {
 			return handlers.StartResult{}, fmt.Errorf("reopening terminal session %d: %w", r.id, err)
@@ -1511,7 +1514,7 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 			return handlers.StartResult{}, err //nolint:wrapcheck // the policy's own sentence is the message
 		}
 		var err error
-		if codex, err = codexArgs(ctx, d, agent, r.workbench); err != nil {
+		if plan, err = planLaunch(ctx, d, agent, r.workbench); err != nil {
 			return handlers.StartResult{}, err
 		}
 	}
@@ -1643,7 +1646,11 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 	if beforeReopenLaunch != nil {
 		beforeReopenLaunch(r.id)
 	}
-	run, err := launch(ctx, d, c, r.id, r.folder, m, codex, "", "")
+	flags, err := plan.forSession(ctx, d, r.workbench, r.id, m, "", "")
+	if err != nil {
+		return handlers.StartResult{}, err
+	}
+	run, err := launch(ctx, d, c, r.id, r.folder, m, flags, "", "")
 	release()
 	if errors.Is(err, sessionhost.ErrRowRunning) {
 		// A launch path outside the reopen lock (the Desktop's click or

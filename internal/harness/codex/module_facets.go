@@ -85,7 +85,9 @@ func (module) InstallUser(harness.Env, string) error { return nil }
 func (module) RemoveUser(harness.Env) error          { return nil }
 
 // CleanupFiles: Codex keeps no per-session files.
-func (module) CleanupFiles(string, map[string]bool) []string { return nil }
+func (module) CleanupFiles(string, func() (map[string]bool, error)) ([]string, error) {
+	return nil, nil
+}
 
 // SlackLiveBinary is the codex CLI the Slack Live probe runs ("" when none).
 func (module) SlackLiveBinary(e harness.Env) string {

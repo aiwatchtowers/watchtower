@@ -183,10 +183,36 @@ type Launcher interface {
 // CLILauncher is a module with Caps.LaunchViaCLI: `workbench launch-args
 // --agent <id>` prints its per-start argv.
 type CLILauncher interface {
-	// CLILaunchArgs resolves the agent's binary and launch flags for a
-	// session of workbenchID; bin is the watchtower binary its hooks call.
-	// No agent binary is ErrBinaryNotFound.
-	CLILaunchArgs(e Env, bin string, workbenchID int64) (LaunchArgs, error)
+	// CLILaunchArgs resolves the agent's binary and launch flags for one
+	// start of a session. No agent binary is ErrBinaryNotFound. A module
+	// whose session id the app chooses (Caps.Session.AppSessionID) answers
+	// per session: it needs s.SessionID, may write that session's files
+	// into s.RuntimeDir, and refuses the start when it cannot.
+	CLILaunchArgs(e Env, s SessionLaunch) (LaunchArgs, error)
+}
+
+// SessionLaunch is the start a CLILauncher answers for.
+type SessionLaunch struct {
+	// CLI is the watchtower binary the agent's hooks and MCP server run.
+	CLI         string
+	WorkbenchID int64
+	// SessionID is the id the app chose, "" for an agent that mints its own.
+	SessionID string
+	// RuntimeDir holds per-session launch files (WorkbenchSetup.CleanupFiles
+	// removes the ended sessions'); it may not exist yet.
+	RuntimeDir string
+	// Env are the NAME=value entries the session's watchtower MCP server
+	// must see (the row id, the run, the background AI origin), for an
+	// agent not known to pass its own environment on.
+	Env []string
+}
+
+// PerSessionLaunch reports a module whose launch flags are made for one
+// session: `workbench launch-args` answers them and the app chooses the
+// session id, so they can be asked for only once the row has its id.
+func PerSessionLaunch(h Harness) bool {
+	c := h.Caps()
+	return c.LaunchViaCLI && c.Session.AppSessionID
 }
 
 // LaunchArgs is a CLILauncher's answer: the binary, its directory to put

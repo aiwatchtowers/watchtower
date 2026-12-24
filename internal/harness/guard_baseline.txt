@@ -318,7 +318,6 @@ cmd/workbench_spec_review.go | ident ownerCodexHome | 1
 cmd/workbench_spec_review.go | ident specReviewCodexHome | 1
 cmd/workbench_spec_review_model.go | ident codex | 4
 cmd/workbench_spec_review_model.go | literal "claude" | 1
-cmd/workbench_worktree.go | ident CodexFound | 1
 cmd/workbench_worktree.go | ident InstallCodex | 1
 cmd/workbench_worktree.go | ident claudeErr | 5
 cmd/workbench_worktree.go | ident codex | 2
@@ -327,11 +326,9 @@ cmd/workbench_worktree.go | ident codexErr | 5
 cmd/workbench_worktree.go | ident codexFindBinary | 1
 cmd/workbench_worktree.go | ident codexShutdownContext | 1
 cmd/workbench_worktree.go | import watchtower/internal/harness/codex | 1
-cmd/workbench_worktree_spare.go | ident ErrCodexNotFound | 1
-cmd/workbench_worktree_spare.go | ident InstallCodex | 1
 cmd/workbench_worktree_spare.go | ident claudeErr | 6
-cmd/workbench_worktree_spare.go | ident codex | 2
-cmd/workbench_worktree_spare.go | ident codexErr | 10
+cmd/workbench_worktree_spare.go | ident codex | 1
+cmd/workbench_worktree_spare.go | ident codexErr | 8
 cmd/workbench_worktree_spare.go | import watchtower/internal/harness/codex | 1
 internal/agentkind/kind.go | ident Claude | 2
 internal/agentkind/kind.go | ident Codex | 2
@@ -928,8 +925,7 @@ internal/sessionstart/start.go | ident Claude | 1
 internal/sessionstart/start.go | ident CodexArgs | 3
 internal/sessionstart/start.go | ident ErrCodexNotFound | 1
 internal/sessionstart/start.go | ident claudeID | 8
-internal/sessionstart/start.go | ident codex | 9
-internal/sessionstart/start.go | ident codexArgs | 4
+internal/sessionstart/start.go | ident codex | 2
 internal/slackconnector/slackconnector.go | ident ClaudeServer | 3
 internal/slackconnector/slackconnector.go | ident ClaudeStepPrefix | 1
 internal/slackconnector/slackconnector.go | ident ClaudeToolPrefix | 1

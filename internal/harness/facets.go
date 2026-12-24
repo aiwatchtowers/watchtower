@@ -194,9 +194,13 @@ type WorkbenchSetup interface {
 	// module with none.
 	InstallUser(e Env, cli string) error
 	RemoveUser(e Env) error
-	// CleanupFiles removes the per-session files in runtimeDir of sessions
-	// whose agent session id is not in liveIDs and returns their paths.
-	CleanupFiles(runtimeDir string, liveIDs map[string]bool) []string
+	// CleanupFiles removes the per-session files in runtimeDir (the folder a
+	// CLILauncher gets as SessionLaunch.RuntimeDir) of sessions whose agent
+	// session id is not in live's answer, and returns the removed paths. It
+	// lists the folder first and calls live after, so a start whose row was
+	// committed before it wrote its file is never taken for an ended one; a
+	// live that fails removes nothing.
+	CleanupFiles(runtimeDir string, live func() (map[string]bool, error)) ([]string, error)
 }
 
 // SlackLive is the harness's half of Slack Live: the owner's own Slack

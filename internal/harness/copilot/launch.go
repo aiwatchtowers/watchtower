@@ -33,6 +33,13 @@ func launchArgv(s launchSpec) []string {
 	} else {
 		argv = append(argv, "--session-id", s.SessionID)
 	}
+	return append(argv, launchFlags(s)...)
+}
+
+// launchFlags is launchArgv after the session id: what CLILaunchArgs
+// answers, since LaunchCommand writes the id flag itself.
+func launchFlags(s launchSpec) []string {
+	var argv []string
 	if s.MCPConfig != "" {
 		argv = append(argv, "--additional-mcp-config", "@"+s.MCPConfig)
 	}

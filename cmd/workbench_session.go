@@ -459,7 +459,8 @@ func checkSessionCaller(database *db.DB, workbench int64) error {
 // the CLI's and the Go hub's: the database and its file (the host scope),
 // the host socket (WATCHTOWER_SESSION_HOST_SOCKET or the shared one), this
 // binary for starting a host, and the seams only cmd has: codex's
-// launch-args, the worktree integration, the default agent.
+// launch-args, the per-session launch's host, the worktree integration, the
+// default agent.
 func sessionStartDeps(cfg *config.Config, database *db.DB) sessionstart.Deps {
 	d := sessionstart.Deps{DB: database, DBPath: cfg.DBPath(), Shell: workbenchSessionShell}
 	if bin, err := workbenchExecutable(); err == nil {
@@ -473,6 +474,7 @@ func sessionStartDeps(cfg *config.Config, database *db.DB) sessionstart.Deps {
 		}
 		return codex.CodexLaunchArgs(cfg, bin, workbenchID, codexFindBinary) //nolint:wrapcheck // devpack's own errors (ErrCodexNotFound) are matched
 	}
+	d.LaunchHost = func() (sessionstart.LaunchHost, error) { return sessionLaunchHost(cfg) }
 	d.Integrate = installWorktreeIntegration
 	d.InstallFiles = installWorktreeFiles
 	d.PrepareSpare = func(workbenchID int64) { requestSpare(cfg.DBPath(), workbenchID, cfg.ActiveWorkspace) }

@@ -52,7 +52,7 @@ var llmCaps = caps.Capabilities{Tools: caps.ToolsWatchtower, ToolEvents: true, T
 
 // Caps implements harness.Harness.
 func (Module) Caps() harness.Caps {
-	return harness.Caps{LLM: llmCaps, Session: adapter{}.Caps(), Unsupported: maps.Clone(unsupported)}
+	return harness.Caps{LLM: llmCaps, Session: adapter{}.Caps(), LaunchViaCLI: true, Unsupported: maps.Clone(unsupported)}
 }
 
 // ProviderRow implements harness.ProviderRow; run `make gen-agents` after a

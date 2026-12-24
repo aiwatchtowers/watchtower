@@ -1,9 +1,13 @@
 package copilot
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"watchtower/internal/terminal"
@@ -37,29 +41,48 @@ func writeMCPConfig(runtimeDir, sessionID string, cfg []byte) (string, error) {
 }
 
 // CleanupFiles removes the MCP file of every session in runtimeDir whose id
-// is not in liveIDs (a row deleted while the app was closed) and returns the
-// removed paths. Only copilot-mcp-<uuid>.json names are touched; a folder
-// that cannot be read removes nothing.
-func (Module) CleanupFiles(runtimeDir string, liveIDs map[string]bool) []string {
+// is not in live's answer (a row deleted by the app, or while it was closed;
+// an id a row no longer holds) and returns the removed paths. Only
+// copilot-mcp-<uuid>.json names are touched; a missing folder has none. The
+// folder is listed before live is read: a launch commits its row, then
+// writes its file, so a file seen here has its row in live's answer.
+func (Module) CleanupFiles(runtimeDir string, live func() (map[string]bool, error)) ([]string, error) {
 	entries, err := os.ReadDir(runtimeDir)
-	if err != nil {
-		return nil
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
 	}
-	var removed []string
+	if err != nil {
+		return nil, fmt.Errorf("copilot: reading the session files: %w", err)
+	}
+	ids := map[string]string{} // file name -> session id
 	for _, e := range entries {
-		name := e.Name()
-		id, ok := strings.CutPrefix(name, mcpPrefix)
+		id, ok := strings.CutPrefix(e.Name(), mcpPrefix)
 		if !ok || e.IsDir() {
 			continue
 		}
-		id, ok = strings.CutSuffix(id, mcpSuffix)
-		if !ok || !terminal.IsSessionID(id) || liveIDs[id] {
+		if id, ok = strings.CutSuffix(id, mcpSuffix); ok && terminal.IsSessionID(id) {
+			ids[e.Name()] = id
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	liveIDs, err := live()
+	if err != nil {
+		return nil, fmt.Errorf("copilot: session files kept, the live sessions were not read: %w", err)
+	}
+	var removed []string
+	var errs []error
+	for _, name := range slices.Sorted(maps.Keys(ids)) {
+		if liveIDs[ids[name]] {
 			continue
 		}
 		path := filepath.Join(runtimeDir, name)
-		if removeFile(path) == nil {
-			removed = append(removed, path)
+		if err := removeFile(path); err != nil {
+			errs = append(errs, err)
+			continue
 		}
+		removed = append(removed, path)
 	}
-	return removed
+	return removed, errors.Join(errs...)
 }

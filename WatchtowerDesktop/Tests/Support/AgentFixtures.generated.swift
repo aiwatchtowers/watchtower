@@ -179,7 +179,7 @@ package enum AgentFixtures {
             wireAgent: "copilot",
             session: true,
             llm: true,
-            launchViaCLI: false,
+            launchViaCLI: true,
             assistantConnectors: false,
             sessionCaps: ["analytics": true, "analytics_context": false, "app_session_id": true, "background_tasks": false, "claude_session_files": false, "compressed_transcript": false, "elicitation": false, "idle_signal": false, "launch_hooks": true, "midturn_input": false, "permission_wait": false, "phone_input": false, "registry_probe": false, "subagent_feed": false, "wake": false],
             failureSignal: "none",

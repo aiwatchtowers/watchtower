@@ -587,7 +587,7 @@ enum AgentRegistryBundled {
           "chat_gate": false,
           "assistant_connectors": false
         },
-        "launch_via_cli": false,
+        "launch_via_cli": true,
         "assistant_connectors": false,
         "quota": false
       },

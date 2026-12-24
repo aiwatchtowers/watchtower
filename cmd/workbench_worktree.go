@@ -13,7 +13,6 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/harness/codex"
-	"watchtower/internal/sessionagent"
 	"watchtower/internal/workbenchgit"
 )
 
@@ -50,7 +49,7 @@ func init() {
 	ensure.Flags().StringVar(&workbenchWorktreeFlagBranch, "branch", "", "its wt/… branch")
 	for _, c := range []*cobra.Command{create, ensure} {
 		c.Flags().StringVar(&workbenchWorktreeFlagAgent, "agent", "",
-			"the agent the worktree is for ("+agentkind.LaunchChoices("or")+"): one without launch hooks (claude) skips codex's install; empty installs both")
+			"the agent the worktree is for ("+agentkind.LaunchChoices("or")+"): codex's part (its skill and hook trust) is installed for codex and for an empty value, claude's always")
 	}
 	workbenchCmd.AddCommand(workbenchWorktreeCmd)
 }
@@ -184,8 +183,8 @@ func runWorkbenchWorktreeForget(cmd *cobra.Command, _ []string) error {
 }
 
 // installWorktreeIntegration is `integrate claude-code` (and codex's skill
-// and hook trust, when codex is found and the worktree is not for claude —
-// that step starts codex's app-server) for the worktree folder, under the
+// and hook trust, when codex is found and the worktree is for codex or no
+// named agent — that step starts codex's app-server) for the worktree folder, under the
 // same workbench id.
 func installWorktreeIntegration(ctx context.Context, id int64, folder string, agent agentkind.Kind) error {
 	// Only a worktree git just made (create, or ensure re-adding it) gets
@@ -215,10 +214,9 @@ func installIntegrationParts(ctx context.Context, id int64, folder string, agent
 		cfg = &config.Config{}
 	}
 	// Codex's launch hooks need their trust step in the new folder; a
-	// Claude-only worktree skips it, any other (or no) agent gets it.
-	a, known := sessionagent.For(agent)
-	needsLaunchHookTrust := !known || a.Caps().LaunchHooks
-	if needsLaunchHookTrust && codex.CodexFound(cfg, codexFindBinary) {
+	// worktree for another agent skips it (that agent's own setup is its
+	// start's, sessionstart.LaunchHost), one for no named agent gets it.
+	if codex.FoundFor(string(agent), cfg, codexFindBinary) {
 		ctx, cancel := codexShutdownContext(ctx)
 		defer cancel()
 		_, codexErr = codex.InstallCodex(ctx, o, codexAppServerFor(ctx, cfg, o))

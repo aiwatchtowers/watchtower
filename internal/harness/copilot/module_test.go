@@ -24,8 +24,8 @@ func TestCopilotModuleFacets(t *testing.T) {
 		t.Error("copilot declares no LLM transport")
 	}
 	c := h.Caps()
-	if c.Quota || c.LaunchViaCLI || c.AssistantConnectors {
-		t.Errorf("caps = %+v, want no quota, CLI launch or connectors", c)
+	if c.Quota || !c.LaunchViaCLI || c.AssistantConnectors {
+		t.Errorf("caps = %+v, want the CLI launch, no quota or connectors", c)
 	}
 	s := h.Setup()
 	if got := s.InstallRecipe(); got != (harness.Install{BrewCask: "copilot-cli", NPM: "@github/copilot"}) {
