@@ -1196,7 +1196,7 @@ never shown.
     of the kinds it stopped.
   - **A held hub.** A fresh hub is held until its first phone vouches for it; `noteLinkWhileHeld` remembers that it saw
     no phone, so the first cycle after the hold is a newly linked one.
-  - **Limit.** That memory does not survive a restart. A hub restarted between the link and the release of the fill
+  - **Limit.** The count and that memory do not survive a restart. A hub restarted before `ready`
     sends no count until `ready`, and its heartbeat does not go ahead of the rest; the full diff still publishes
     everything and sets `ready`, so the load ends.
   - Tests: `internal/hub/slices/first_load_test.go`, plus the copy tests above.
