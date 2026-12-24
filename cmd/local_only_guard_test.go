@@ -257,6 +257,14 @@ func newRawFixture(t *testing.T) *rawFixture {
 	idea("Idea from mail", "gmail", "budget "+rawEmail)
 	idea("Idea of the owner", "owner", "")
 
+	exec(`INSERT INTO chat_conversations (id, title, created_at, updated_at) VALUES (1, 'Planning', 1, 1)`)
+	for i, a := range [][3]string{{"claude", "Cloud plan", "roadmap"}, {"ollama", "Local plan", "roadmap " + rawSlack}} {
+		exec(`INSERT INTO chat_messages (id, conversation_id, role, text, provider, created_at) VALUES (?, 1, 'assistant', 'x', ?, 1)`, i+1, a[0])
+		exec(`INSERT INTO chat_artifacts (conversation_id, message_id, artifact_key, version, kind, title, content, created_at)
+			VALUES (1, ?, ?, 1, 'document', ?, ?, 1)`, i+1, a[0], a[1], a[2])
+		exec(`INSERT INTO chat_knowledge_artifacts (conversation_id, artifact_key, version, kept_at) VALUES (1, ?, 1, '2026-01-02T03:04:05Z')`, a[0])
+	}
+
 	c.gen.Replies = []string{rawSlack}
 	a := c.confirmedRecipe(t, "digest", autoCLIRecipeText(`llm("x"); return 1`))
 	f.ids["automation"] = idArg(a.ID)
@@ -333,6 +341,7 @@ func (f *rawFixture) cases() []rawCase {
 		{args: []string{"kb", "search", "budget"}, source: slack, raw: rawSlack, keep: "Idea from mail", hidden: 2},
 		{args: []string{"kb", "search", "budget", "--json"}, source: email, raw: rawEmail, keep: "Idea from chat", hidden: 2},
 		{args: []string{"kb", "search", "budget"}, source: meetings, raw: rawMeeting, keep: "Idea of the owner", hidden: 1},
+		{args: []string{"kb", "search", "roadmap"}, source: meetings, raw: rawSlack, keep: "Cloud plan", hidden: 1},
 		{args: []string{"meeting-prep", "transcript", "list"}, source: meetings, raw: rawMeeting, keep: "Budget call", hidden: 1},
 		{args: []string{"tracks", "show", id["track"]}, source: slack, raw: rawSlack, keep: "Agree the budget", hidden: 1},
 		{args: []string{"actions", "list"}, source: slack, raw: rawSlack, keep: "claude_ai_connector_call", hidden: 1},

@@ -36,6 +36,26 @@ func leavesOutLocalTurns(id int64) bool {
 	return ok
 }
 
+// LeavesOutLocalTurns reports what LeaveOutLocalTurns set for conversation id:
+// true = its next turn goes to a model elsewhere while a source is kept on this
+// Mac, so what is joined to the turn may hold no raw text either.
+func LeavesOutLocalTurns(id int64) bool { return leavesOutLocalTurns(id) }
+
+// OnThisMac is c for a model on this Mac: with its LocalText.
+func (c Command) OnThisMac() Command {
+	if c.LocalText != "" {
+		c.Text = c.LocalText
+	}
+	return c
+}
+
+// HasAnswer reports whether a reply's text holds a word of the model: the
+// notice about turns left out comes before the model runs.
+func HasAnswer(text string) bool {
+	text = strings.TrimSpace(text)
+	return text != "" && text != localTurnsNotice
+}
+
 func messageAuthor(m db.ChatMessage) (role, provider string) { return m.Role, m.Provider }
 
 // replayable is hist as conversation id's replays show it.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -429,6 +430,15 @@ func replayArtifactsOf(d *db.DB, conv int64, ids []int64) (replayArtifacts, erro
 	}
 	if len(current) == 0 || len(ids) == 0 {
 		return replayArtifacts{}, nil
+	}
+	if leavesOutLocalTurns(conv) {
+		// The artifact tools refuse a version the local model made, and its
+		// title may be raw text.
+		local, err := db.LocalChatReplies(context.Background(), d, conv)
+		if err != nil {
+			return replayArtifacts{}, err
+		}
+		current = slices.DeleteFunc(current, func(h db.ChatArtifactHead) bool { return local[h.MessageID] })
 	}
 	ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
 	args := make([]any, 0, len(ids)+1)

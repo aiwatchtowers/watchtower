@@ -556,8 +556,9 @@ func TestOutcomesBlock_SharedCases(t *testing.T) {
 			got := ""
 			if tc.After != nil {
 				require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
-					var err error
-					got, err = outcomesBlockTx(tx, tc.ConversationID, *tc.After)
+
+					rows, err := outcomesTx(tx, tc.ConversationID, *tc.After)
+					got = OutcomesText(rows, nil, false)
 					return err
 				}))
 			}
@@ -672,7 +673,8 @@ func TestOutcomesBlock_ReportsASettledApprovedRow(t *testing.T) {
 	var got string
 	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
 		var err error
-		got, err = outcomesBlockTx(tx, 3, after)
+		rows, err := outcomesTx(tx, 3, after)
+		got = OutcomesText(rows, nil, false)
 		return err
 	}))
 	assert.Contains(t, got, "#7 update_target")

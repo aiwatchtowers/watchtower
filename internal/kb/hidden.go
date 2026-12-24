@@ -72,8 +72,9 @@ func HiddenIn(filter, hidden []string) []string {
 // HiddenSources is the SQL condition (over kb_documents aliased alias) that
 // leaves out every document holding raw text of sources, with its arguments:
 // the sources' own documents, an idea with a quote from one of them or from a
-// chat, and an artifact the local model wrote (notLocalArtifact). A name that is not classified is left out too. It is empty when
-// nothing is hidden. alias is a constant at every call site, never input.
+// chat, and an artifact the local model wrote (notLocalArtifact). A name that
+// is not classified is left out too. It is empty when nothing is hidden. alias
+// is a constant at every call site, never input.
 //
 // For an idea it reads the live quotes, while the indexed text can be older:
 // an idea that is merged or gone is left out here, and a reader of indexed text

@@ -124,7 +124,7 @@ func TestLocalOnly_SessionLeavesOutLocalTurns(t *testing.T) {
 				turn := func(id string) (prompt, reply string) {
 					_ = os.Remove(sent)
 					var evs []chat.Event
-					require.NoError(t, b.Turn(context.Background(), chat.Command{TurnID: id, Text: "next question"}, func(e chat.Event) { evs = append(evs, e) }))
+					require.NoError(t, b.Turn(context.Background(), chat.Command{TurnID: id, Text: "next question", LocalText: "TEXT-FOR-THIS-MAC"}, func(e chat.Event) { evs = append(evs, e) }))
 					got, err := os.ReadFile(sent)
 					require.NoError(t, err)
 					return string(got), eventsText(evs)
@@ -133,12 +133,15 @@ func TestLocalOnly_SessionLeavesOutLocalTurns(t *testing.T) {
 				prompt, reply := turn("c")
 				assert.Contains(t, prompt, "cloud answer")
 				assert.Contains(t, prompt, "RAW-MARKER", "nothing is ticked")
+				assert.Contains(t, prompt, "TEXT-FOR-THIS-MAC", "nothing is ticked")
 				assert.NotContains(t, reply, localTurnsLine)
 
 				tick(true)
 				prompt, reply = turn("d")
 				assert.Contains(t, prompt, "cloud answer")
 				assert.NotContains(t, prompt, "RAW-MARKER")
+				assert.Contains(t, prompt, "next question")
+				assert.NotContains(t, prompt, "TEXT-FOR-THIS-MAC")
 				assert.Equal(t, 1, strings.Count(reply, localTurnsLine), reply)
 			})
 		}

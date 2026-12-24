@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -99,4 +100,28 @@ func TestWithoutLocalRows(t *testing.T) {
 	assert.Equal(t, rows, WithoutLocalRows(9, rows))
 	LeaveOutLocalTurns(9, true)
 	assert.Equal(t, []EmbeddedReplayRow{rows[0], rows[2], rows[5], rows[6]}, WithoutLocalRows(9, rows))
+}
+
+// The replay names no version get_chat_artifact would refuse, and no title of it.
+func TestReplayFromDB_NamesNoLocalArtifactVersion(t *testing.T) {
+	d, conv := switchedChat(t)
+	long := strings.Repeat("k", 201)
+	for _, a := range []struct {
+		message, version int
+		key, title       string
+	}{{2, 1, "plan", "Plan"}, {4, 2, "plan", "RAW-MARKER title"}, {2, 1, long, "Long"}, {4, 2, long, "RAW-MARKER title"}} {
+		_, err := d.Exec(`INSERT INTO chat_artifacts (conversation_id, message_id, artifact_key, version, kind, title, content, created_at)
+			VALUES (?, ?, ?, ?, 'document', ?, 'x', 1)`, conv, a.message, a.key, a.version, a.title)
+		require.NoError(t, err)
+	}
+	all, err := ReplayFromDB(d, conv, "t4", nil)
+	require.NoError(t, err)
+	assert.Contains(t, all, "RAW-MARKER quoted")
+
+	LeaveOutLocalTurns(conv, true)
+	out, err := ReplayFromDB(d, conv, "t4", nil)
+	require.NoError(t, err)
+	assert.Contains(t, out, "cloud answer")
+	assert.NotContains(t, out, "is now at v2")
+	assert.NotContains(t, out, "RAW-MARKER")
 }
