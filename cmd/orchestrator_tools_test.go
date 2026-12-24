@@ -62,7 +62,7 @@ func TestOrchestratorStart_IsWatchmansStart(t *testing.T) {
 // process's session port: with no host there is no run to keep it for.
 func TestOrchestratorRemoveFolder_TakesTheDeletedSessionsFolder(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv(sessionhost.SocketEnv, filepath.Join(t.TempDir(), "none.sock"))
+	t.Setenv(sessionhost.SocketEnv, filepath.Join(shortTempDir(t), "none.sock"))
 	fx := newOrchestratorFx(t)
 	cfg := &config.Config{ActiveWorkspace: "test-ws"}
 	folder := filepath.Join(filepath.Dir(cfg.DBPath()), "sessions", "9001")

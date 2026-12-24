@@ -500,21 +500,6 @@ func buildWatchtower(t *testing.T, dir string) string {
 	return bin
 }
 
-// shortTempDir is a temp dir short enough for unix socket paths (darwin's
-// t.TempDir is too long), symlinks resolved, removed at the end.
-func shortTempDir(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "wt-smoke-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if dir, err = filepath.EvalSymlinks(dir); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
-}
-
 // reapGroup kills cmd's process group and waits for cmd.
 func reapGroup(cmd *exec.Cmd) {
 	if cmd.Process == nil {
