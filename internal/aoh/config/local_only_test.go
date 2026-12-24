@@ -266,3 +266,26 @@ func TestAOHConfigLocalOnlyOverABrokenFile(t *testing.T) {
 	assert.False(t, aohKeeps(t, w).Enabled)
 	assert.NoFileExists(t, path+markerFile)
 }
+
+// An AOH of a build from before the switch still takes the record: the setting
+// is a field it does not know, not a key it refuses.
+func TestAOHConfigLocalOnlyDoesNotStopAnOlderBuild(t *testing.T) {
+	for name, setting := range map[string]string{"on": keepsSlack, "off": keepsNone, "unread": acme} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			writeFile(t, w.mac.env.ConfigPath, setting+"digest:\n  min_messages: 7\n")
+			if name == "unread" {
+				writeFile(t, w.mac.env.ConfigPath+markerFile, "")
+			}
+			rec, err := Build(t.Context(), w.mac.env, w.pub.AccountKeys)
+			require.NoError(t, err)
+			plain, _, err := encode(rec)
+			require.NoError(t, err)
+			got, _, err := decode(plain)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]string{"digest": "min_messages: 7"}, got.Keys)
+			_, err = wtconfig.WriteKeys(w.aoh.env.ConfigPath, RecordKeyPaths, got.Keys) // the older Apply
+			require.NoError(t, err)
+		})
+	}
+}
