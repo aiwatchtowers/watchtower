@@ -17,13 +17,18 @@ The five frames of the mockup. The new screen takes the place of "Linked" + Cont
 | Total not known | the same rows and a moving bar, with no number and no percent |
 | Slow | after 30 s with no new data: "Taking longer than usual. Check that Acme Mac is awake."; goes away when data moves |
 | Stopped | "Loading stopped at 62%. It will go on from here.", **Try again**, **Open now**. The title is "No internet connection" only when iOS reports no network; for any other failure it is "Couldn't load your data" |
+| Ended with a gap | a source on the Mac is broken: its row says "Not loaded yet. Acme Mac will keep trying." with no tick, and the screen waits for **Open Inbox** |
 | After Open now | the Inbox with a thin strip (label, percent) under the tower chip; a tap reopens the screen; gone when loading ends |
 
-- When loading ends the Inbox opens by itself.
+- When loading ends the Inbox opens by itself, except after a gap.
 - The notification prompt comes when the screen appears, before the owner starts to watch the bar.
-- Shown when a tower is linked that the phone did not have: the first link, or a link after an unlink. A re-scan of a
-  tower the phone still has keeps today's "Linked" screen, since its data is already there.
-- An Inbox the organization's policy turns off has no Inbox row.
+- Shown after every link: the first one, a link after an unlink, and a new link of a tower the phone still has. When
+  there is nothing to load (a re-scan of a tower already linked) it shows "Linked to Acme Mac" for a second and opens
+  the Inbox. The old screen with Continue is removed.
+- The iPhone does not lock by itself while the screen is open and loading. Auto-lock is back when the screen closes,
+  loading stops, or the app leaves the foreground.
+- When the organization's policy turns the Inbox off, there is no Inbox row. The same tab opens at the end and shows
+  its own policy text, as today.
 
 ## Finding that shapes the design
 
@@ -53,23 +58,32 @@ records to expect, and that the fill is complete.
 `wire.HeartbeatStamp` gets an optional `first_load`:
 
 ```json
-{"updated_at": "…", "first_load": {"link": "<link nonce>", "ready": false, "kinds": {"workbench": 3, "inbox_card": 240}}}
+{"updated_at": "…", "first_load": {"link": "<link nonce>", "ready": false, "kinds": {"workbench": 3, "inbox_card": 240}, "missing": []}}
 ```
 
 - `link`: the nonce of this phone's link, so a copy left from an earlier link is ignored.
 - `kinds`: records per kind to expect. The total is their sum. Absent while the hub has no count.
 - `ready`: the zone is filled.
+- `missing`: kinds that `ready` did not wait for (below). Absent when there are none.
 
 **Count.** In a `newlyLinked` cycle, after `UrgentKinds` are published (the link confirmation must not wait), the
-publisher reads every source once and counts the items, then publishes as today. `Items` is already read by each
+publisher reads the sources of the remaining kinds once and counts the items, then publishes as today. The urgent
+kinds are counted from `slice_state`, so the pass never builds a keybox payload. `Items` is already read by each
 60 s full diff, so one more read is safe. A source whose read fails is left out of the count. Once ready, `kinds`
 comes from `slice_state` instead.
 
-**Ready.** In memory, false at start. Set when a cycle over all kinds, with a phone linked, leaves nothing unsaved.
-A kind whose *source read* keeps failing stops blocking 2 minutes after the fill began, so one broken source cannot
-hold the phone; a failed *save* always blocks. A cycle that sees no phone linked clears it.
+**Ready.** In memory, false at start; a cycle that sees no phone linked clears it. It is set when, with a phone
+linked, every kind has gone through since the fill began. What holds it, and for how long:
 
-**When it is sent.** With every heartbeat copy, plus an extra copy when: the count is taken, `ready` turns true, or a
+| Outcome of a kind | Holds `ready` |
+|---|---|
+| Published. Single records skipped or refused for good (too large, bad id) do not matter: the hub skips them today and goes on | no |
+| Source read failed, a record could not be built (`Item.Keep`), or the save failed for this kind only | up to 2 minutes from the start of the fill, then the kind goes into `missing` |
+| The whole relay refuses (`cycleWide`: quota, entitlement, unreachable), or a pause or key rotation cut the cycle | until a cycle gets through |
+
+A kind leaves `missing` when it goes through later.
+
+**When it is sent.** With every heartbeat copy, plus an extra copy when: the count is taken, `ready` turns true, `missing` changes, or a
 `device_grant` is saved (a second phone was linked). The extra copies carry the last built heartbeat stamp, not a
 new one. A failed copy is now retried after 5 s, 30 s and 2 min; after that it waits for the next restamp (at most
 15 min).
@@ -79,8 +93,8 @@ late from an older hub that never sends one.
 
 ### Phone
 
-**Pending mark.** `AppRoot.linked` writes a mark with the link nonce into the tower's replica (`replica_meta`) when
-the tower was not in the registry before. It holds also: the hint, the highest percent shown, and whether Open now
+**Pending mark.** `AppRoot.linked` writes a mark with the link nonce into the tower's replica (`replica_meta`) at
+every new link. It holds also: the hint, the highest percent shown, and whether Open now
 was tapped. The mark is what brings the screen or the strip back after a restart.
 
 **Received** is the row count of `slice_records` by kind. Rows are applied page by page during a first load, and they
@@ -89,8 +103,12 @@ survive a restart, so the bar goes on from the same place.
 **Percent** is received / total, at most 99 until the load ends, and never goes back: when the total grows, the
 percent waits. The two numbers beside it are always the real ones.
 
-**Rows.** Kinds are grouped into the three sections on the phone; kinds outside them count only in the total. A row
-is done when its received count reaches the hint's; all are done at the end. Without a hint no row is ticked early.
+**Rows.** Kinds are grouped into the three sections on the phone; kinds outside them count only in the total.
+
+- With a count: a row is done when its received count reaches the hint's.
+- Without a count: a row is done when it has data and a later page with data brought none for it. If more comes, it
+  goes back to loading. The tick then means "arrived so far".
+- At the end every row is done except those with a kind in `missing`.
 
 **The end.** The last fetch succeeded, `dataLoadComplete()` is true, the data is applied, and:
 
@@ -101,7 +119,11 @@ is done when its received count reaches the hint's; all are done at the end. Wit
 | iCloud | the heartbeat is in the replica (no copy exists there, so the capability is ignored) |
 
 With no heartbeat in the replica yet, the load is never over. With an older hub the end can come early for the first
-phone; that is today's behaviour and is accepted.
+phone, because that hub cannot say it is still writing; the rest arrives in the open Inbox, as today.
+
+When the end comes with `missing`, the screen stays with the gap. After Open now the strip says "Some data is not
+loaded yet"; a tap opens the screen. The mark is removed, and the strip with it, when `missing` becomes empty or the
+owner taps **Open Inbox**.
 
 **Slow** counts 30 s from the last movement: a page, an attachment (`loadProgressAt`) or a new applied row.
 **Stopped** is a failed last fetch with none running. Try again starts a fetch; the normal background retry also
@@ -109,18 +131,20 @@ clears it. iOS network state comes from `NWPathMonitor` behind a protocol, only 
 
 ## Failures
 
-| What happens | Result |
-|---|---|
-| Mac sleeps or the hub closes mid-fill | the count stops, Slow after 30 s; the hub goes on after wake |
-| Hub restarts mid-fill | `ready` is false again; the first full diff publishes the rest and sets it. That hub sends no count until ready, and the phone keeps the one it has |
-| One source is broken | `ready` after 2 minutes, without it |
-| Saves are refused (quota, lapsed entitlement) | never ready: Slow or Stopped, Open now works |
-| Copy lost, or skipped because the phone's key epoch is not confirmed | retries, then the next restamp. Until then a moving bar, or 99% |
-| Phone loses network, or a fetch fails | Stopped; goes on from the same place |
-| App killed or restarted mid-load | screen, or strip after Open now, with the same percent |
-| Relay token expired, zone read again from the start | applied rows stay, the percent does not drop |
-| Link ended from either side mid-load | the mark goes with the replica or is cleared; screen and strip close |
-| Second tower linked while the first loads | each tower has its own mark; the screen is for the newly linked one, the strip for the tower on screen |
+| What happens | Result | Test in |
+|---|---|---|
+| Mac sleeps or the hub closes mid-fill | the count stops, Slow after 30 s; the hub goes on after wake | T4, T7 |
+| Hub restarts mid-fill | `ready` is false again; the first full diff publishes the rest and sets it. That hub sends no count until ready, and the phone keeps the one it has | T1, T7 |
+| One source or one record's build is broken | `ready` after 2 minutes, the kind in `missing`, the gap on screen | T1, T5 |
+| One record is refused for good | skipped, the load ends | T1, T7 |
+| The whole relay refuses (quota, lapsed entitlement) | not ready until it accepts again: Slow or Stopped, Open now works | T1, T4 |
+| Copy lost, or skipped because the phone's key epoch is not confirmed | retries, then the next restamp. Until then a moving bar, or 99% | T2 |
+| Phone loses network, or a fetch fails | Stopped; goes on from the same place | T4, T7 |
+| App killed or restarted mid-load | screen, or strip after Open now, with the same percent | T4 |
+| iPhone locked by hand, app in the background | iOS may stop the load; it goes on when the app is opened | T4 |
+| Relay token expired, zone read again from the start | applied rows stay, the percent does not drop | T4 |
+| Link ended from either side mid-load | the mark goes with the replica or is cleared; screen and strip close | T4, T6 |
+| Second tower linked while the first loads | each tower has its own mark; the screen is for the newly linked one, the strip for the tower on screen | T6 |
 
 ## Writers and races
 
@@ -128,8 +152,8 @@ clears it. iOS network state comes from `NWPathMonitor` behind a protocol, only 
 |---|---|---|
 | Hub's count and `ready` | the publisher's cycle only, under its cycle lock | the last cycle; the copier reads a snapshot |
 | The mailbox copy | the copier only, one copy at a time | the newest; pending requests merge into one |
-| Phone's hint | mid-load peek and the fetch-end route, both on the feed's actor | `ready: true` is final for this link; otherwise the later read. An older not-ready copy cannot undo ready |
-| The pending mark | link (creates), Open now (flag), the end or an unlink (removes) | removal: a late hint or flag never creates a mark |
+| Phone's hint | mid-load peek and the fetch-end route, both on the feed's actor | `ready: true` is final for this link; `kinds` and `missing` from the later read. An older not-ready copy cannot undo ready |
+| The pending mark | link (creates), Open now (flag), the end, Open Inbox or an unlink (removes) | removal: a late hint or flag never creates a mark |
 | `mailbox_heartbeat_at` | unchanged | unchanged: the hint is stored separately, so an equal or refused stamp does not lose it |
 
 ## Compatibility
@@ -154,7 +178,7 @@ Found by grep; none has been run against this change yet.
 | `LinkingViewModelTests`, `LinkingRotationTests`, `RelayLinkingTests`, `RelayLinkingE2ETests`, `AppRootWiringTests` | stay: the `.linked` phase and `finish()` keep their meaning |
 | `InboxRootLayoutTests.testSectionOrder` | stays: the strip is part of the header, not a new section |
 | `HubSessionLoadProgressTests`, `ReplicaFreshnessTests` | stay |
-| `ScreenshotTourTests` | the "Linked" shot stays, new shots are added |
+| `ScreenshotTourTests` | the "Linked" shot is replaced by the new ones |
 
 `docs/inventory/` has no contract for this area.
 
@@ -163,30 +187,42 @@ Found by grep; none has been run against this change yet.
 | # | Promise | Task | Test |
 |---|---|---|---|
 | 1 | The count is sent before the bulk of a first fill, and the link confirmation does not wait for it | T1 publisher | a newly linked cycle: urgent saves, then count, then the rest |
-| 2 | Ready only when the zone is filled; survives restart, pause, failed save, broken source | T1 | one test per case, fake clock |
+| 2 | Ready follows the table of outcomes; `missing` names what it did not wait for | T1 | one test per row of the table, plus restart; fake clock |
 | 3 | Hint reaches each phone with its own link nonce; a second phone gets it at once; lost copy retried | T2 copy, copier, capability | two phones; `device_grant` save triggers a copy; retry times on a fake timer |
 | 4 | Hint kept apart from the stamp; ready is final; a foreign nonce is ignored | T3 Kit | reordered copies, equal stamp, stamp refused for skew, old nonce |
-| 5 | Percent never goes back, at most 99 before the end; end rules per link type | T4 phone state | table test over the end rules; growing total; zone read again |
+| 5 | Percent never goes back, at most 99 before the end; end rules per link type; row ticks with and without a count | T4 phone state | table test over the end rules; growing total; zone read again; a row that goes back to loading |
 | 6 | Restart brings back the screen or the strip with the same percent | T4 | rebuild the session over the same replica |
 | 7 | Slow at 30 s, Stopped on failure, both clear by themselves | T4 | test clock, fake network state |
-| 8 | Screen, auto-open, prompt first, Open now, re-scan keeps "Linked" | T5 screen | hosted view and linking model tests |
-| 9 | Strip in the Inbox, tap reopens, gone at the end or after unlink | T6 strip | hosted Inbox tests |
-| 10 | Whole path: empty hub, first phone, fill during the pull, end | T7 | end-to-end over the fake relay; screenshots of the five frames |
-| 11 | Notes and the user guide describe it | T8 docs | `go test ./docs/guide` |
+| 8 | Screen, auto-open, prompt first, Open now, re-scan with nothing to load | T5 screen | hosted view and linking model tests |
+| 9 | No Inbox row under the policy; the tab opens with its policy text | T5 | hosted view with `inbox: policy_off` |
+| 10 | The gap: no tick, no auto-open, Open Inbox | T5 | hosted view with `missing` |
+| 11 | No auto-lock while loading, restored on close, stop and background | T5 | fake idle timer |
+| 12 | Strip in the Inbox, tap reopens, gone at the end or after unlink; right tower with two loads | T6 strip | hosted Inbox tests, two towers |
+| 13 | Whole path: empty hub, first phone, fill during the pull, end | T7 | end-to-end over the fake relay; screenshots of the five frames |
+| 14 | Notes and the user guide describe it | T8 docs | `go test ./docs/guide` |
 
-T1 → T2 and T3 → T4 → T5, T6 → T7. T3 needs only the wire shape above, so it can run beside T1.
+Order: T1 → T2; T3 → T4 → T5 and T6; T2, T5 and T6 → T7 → T8. T3 needs only the wire shape above, so it can run beside T1.
 
 ## Decisions
 
 - A screen during the first sync, with a progress bar if possible: conversation.
-- The approach and the look, all five frames: conversation, ask #3012 (approved, no comments).
+- The Mac tells the phone how much to expect; no Relay change: conversation.
+- A percent, two numbers and three section rows: ask #3012.
+- No percent known: a moving bar and the same rows with ticks: ask #3012.
+- After 30 s without data, the "Taking longer than usual" line: ask #3012.
+- Stopped, with Try again, going on from the same place: ask #3012.
+- Open now at any time, then a strip in the Inbox that reopens the screen: ask #3012.
+- The Inbox opens by itself at 100%: ask #3012.
+- The notification prompt comes before loading: ask #3012.
+- Shown after a link and a re-link, not on ordinary launches: ask #3012.
 
-My calls, to check while reading:
+My calls, not in the mockup, to check while reading:
 
 - "Stopped" says "No internet connection" only when that is true; other failures get "Couldn't load your data".
-- A re-scan of a tower the phone still has keeps today's screen.
+- A source broken for 2 minutes ends the load with a visible gap instead of holding it.
+- With an older version on the Mac the screen can close before everything has arrived.
 - The Inbox row is hidden when policy turns the Inbox off.
-- A source that stays broken for 2 minutes does not hold the screen.
+- The iPhone does not lock by itself while the screen loads.
 
 ## Not in this work
 
