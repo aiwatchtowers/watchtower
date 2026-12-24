@@ -317,6 +317,12 @@ final class HubSession {
     var heartbeat: HeartbeatPayload?
     /// When the current load last moved (#2771); its writers and their order are in `HubSession+LoadProgress`.
     var loadProgressAt: Date?
+    /// The pending first load of a tower just linked (#3549); this and the next two: written by `HubSession+FirstLoad` only.
+    var firstLoad: FirstLoadProgress?
+    @ObservationIgnored var firstLoadTracker: FirstLoadTracker?
+    /// Whether the phone has a network, watched only while a first load is pending.
+    @ObservationIgnored var networkPath: (any NetworkPathReading)?
+    @ObservationIgnored let makeNetworkPath: @Sendable () -> any NetworkPathReading
     /// Why the last fetch failed (multi-hub spec §6.3: the hub's row shows
     /// it); a successful fetch clears it.
     private(set) var lastFetchError: String?
@@ -337,7 +343,7 @@ final class HubSession {
     /// Fetch cycles the loop has begun (a cancelled loop begins none).
     @ObservationIgnored private(set) var fetchCycles = 0
 
-    @ObservationIgnored private let transport: any CloudSyncTransport & Sendable
+    @ObservationIgnored let transport: any CloudSyncTransport & Sendable
     /// The demo hub's sealing transport over the in-memory one (nil off the demo): the launch seed and the demo chat
     /// hub write through it, so one seq allocator orders both.
     @ObservationIgnored private let demoSealing: SecureTransport?
@@ -393,11 +399,13 @@ final class HubSession {
     @ObservationIgnored private var foregroundFetch: Int?
     @ObservationIgnored private var loopTask: Task<Void, Never>?
     /// The safety poll's wait; tests step it by hand.
-    @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
+    @ObservationIgnored let sleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored let now: @Sendable () -> Date
     /// Fetches begun so far: a push is served by any fetch begun after it.
-    @ObservationIgnored private var fetchSerial = 0
-    @ObservationIgnored private var runningFetch: (serial: Int, task: Task<FetchOutcome, Never>)?
+    @ObservationIgnored private(set) var fetchSerial = 0
+    /// Which fetches read every zone to its end, and since when (`HubSession+FirstLoad`).
+    @ObservationIgnored var fullReads = FullReads()
+    @ObservationIgnored private(set) var runningFetch: (serial: Int, task: Task<FetchOutcome, Never>)?
     @ObservationIgnored private var lastFinishedFetch: (serial: Int, outcome: FetchOutcome)?
     /// The one follow-up fetch for pushes that arrived while a fetch ran,
     /// and the latest of those pushes.
@@ -544,7 +552,8 @@ final class HubSession {
         wake: (@Sendable () async -> RelayWakeVerdict?)? = nil,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         energy: EnergyCounter? = nil,
-        startWork: BackgroundWork.Starter? = nil
+        startWork: BackgroundWork.Starter? = nil,
+        makeNetworkPath: @escaping @Sendable () -> any NetworkPathReading = { SystemNetworkPath() }
     ) throws {
         // The demo kind picks the fixed demo keys: never over CloudKit.
         precondition(
@@ -552,7 +561,7 @@ final class HubSession {
             "a live transport must not run under the demo kind"
         )
         let hubLink = try Self.ownHubLink(keys, hubID: hubID, kind: backend, transportStore: transportStore)
-        self.sleep = sleep
+        (self.sleep, self.makeNetworkPath) = (sleep, makeNetworkPath)
         self.now = now
         self.energy = energy
         self.alertCleaner = alertCleaner ?? .live
@@ -860,6 +869,8 @@ final class HubSession {
             deviceSettings.sendAfterWrite = { [weak self] in await self?.sendNow() }
         }
         endBootWork = startWork?("app-boot")
+        // A first load cut by the end of the app is on screen before any fetch.
+        refreshFirstLoad()
         adoption = Task { await adoptHeld() }
         unlockObserver = NotificationToken(
             center: notifications, name: UIApplication.protectedDataDidBecomeAvailableNotification
@@ -1047,6 +1058,7 @@ final class HubSession {
         // served it, and its numbers would say `running` until it left.
         let unserved = isActive && chatRequests.timings.activation?.wakeRead == .running
         restartLoop(firstCycle: fullFetchOwed || unserved ? .foreground : nil)
+        refreshFirstLoad()
     }
 
     /// The device recorder: the microphone, recordings in Application
@@ -1171,7 +1183,7 @@ final class HubSession {
     /// Begins one fetch now and tracks it as the running one. A push
     /// fetch takes the light CloudKit reach, any other the full one unless
     /// `depth` says otherwise.
-    private func startFetch(
+    func startFetch(
         _ trigger: FetchTrigger, push: PushArrival? = nil, depth: RemoteFetchDepth? = nil
     ) -> Task<FetchOutcome, Never> {
         fetchSerial += 1
@@ -1183,24 +1195,27 @@ final class HubSession {
         }
         let task = Task { [weak self] () -> FetchOutcome in
             guard let self else { return .failed }
-            let outcome = await self.performFetch(trigger, depth: depth)
+            let outcome = await self.performFetch(trigger, depth: depth, serial: serial)
             if serial > (self.lastFinishedFetch?.serial ?? 0) {
                 self.lastFinishedFetch = (serial, outcome)
             }
             if self.runningFetch?.serial == serial {
                 self.runningFetch = nil
             }
+            await self.settleFirstLoad()
             return outcome
         }
         runningFetch = (serial, task)
+        noteFirstLoadFetchBegan(serial, depth: depth)
         return task
     }
 
-    private func performFetch(_ trigger: FetchTrigger, depth: RemoteFetchDepth) async -> FetchOutcome {
+    private func performFetch(_ trigger: FetchTrigger, depth: RemoteFetchDepth, serial: Int) async -> FetchOutcome {
         energy?.record(trigger.energyEvent)
         noteLoadStarted()
         let hydrated: (applied: Int, deleted: Int)
         var remoteError: (any Error)?
+        var reach = PullReach.read
         fetchesAwaitingRemote += 1
         let pageAppliedBefore = pageApplied
         // The return this fetch reads for: its wake's verdict and read go to it, never to a later one.
@@ -1212,7 +1227,7 @@ final class HubSession {
         do {
             // The app left during the wake (`setActive(false)` cancelled this fetch): nothing is read.
             try Task.checkCancellation()
-            let reach = try await remoteFetch?(depth) ?? .read
+            reach = try await remoteFetch?(depth) ?? .read
             activation = activation ?? launchActivation(trigger, depth)
             if trigger == .foreground || activation != nil {
                 recordWake(activation, reach: reach, trigger: trigger)
@@ -1223,6 +1238,7 @@ final class HubSession {
             if let activation, !(error is CancellationError) { chatRequests.timings.noteWakeFailed(activation) }
         }
         fetchesAwaitingRemote -= 1
+        let readSince = fullReads.ended(serial)
         // The last fetch off CloudKit settles a skipped engine-run apply:
         // its own hydrate covers it, a failure applies it here.
         let owed = applyOwed && fetchesAwaitingRemote == 0
@@ -1258,6 +1274,7 @@ final class HubSession {
         let fetchedAt = now()
         lastSyncAt = fetchedAt
         lastFetchError = nil
+        noteFirstLoadRead(reach, depth: depth, since: readSince)
         loadProgressAt = nil
         sweepDeliveredAlerts(fetchedAt: fetchedAt)
         await postSharedAlerts()
@@ -1323,6 +1340,7 @@ final class HubSession {
         startOutboxWork(sweep: false)
         readHeartbeat()
         onFetched?()
+        await settleFirstLoad()
     }
 
     /// Scene phase: the safety poll pauses while the app is not active. On
@@ -1352,6 +1370,7 @@ final class HubSession {
                 fullFetchOwed = true
             }
             restartLoop(firstCycle: nil)
+            restartFirstLoadSlowCount()
             return
         }
         activatedAt = now()
@@ -1362,7 +1381,7 @@ final class HubSession {
         feedResumeOwed = true
         // Review Focus 1: rows a locked background hydrate stored open now (the unlock signal may have passed
         // while the app was suspended), before the return's fetch.
-        indexStoredRows()
+        openStoredRows()
         startOutboxWork(sweep: false)
         Task { [deviceSettings] in await deviceSettings.touchIfStale() }
         // A subscription save or delete that failed earlier is retried; one already applied costs no CloudKit call.
@@ -1371,6 +1390,8 @@ final class HubSession {
         }
         let recent = !fullFetchOwed && (lastSyncAt.map { now().timeIntervalSince($0) < SessionCadence.foregroundRefetchAfter(role: role) } ?? false)
         restartLoop(firstCycle: recent ? nil : .foreground)
+        // Behind the return's fetch: it serves the first load too.
+        refreshFirstLoad()
         // No fetch, so no read for the chat opens' numbers: marked, never left looking like one still running.
         if recent { chatRequests.timings.noteWakeSkipped(activation) }
         if recent, isBootstrapped {
@@ -1556,6 +1577,12 @@ final class HubSession {
     /// by a fetch does. Rows that still cannot open stay for the next pass. Also run once new epoch keys joined
     /// the Keychain (`keysMerged`).
     func indexStoredRows() {
+        openStoredRows()
+        // They count for a first load too, with no fetch behind them.
+        refreshFirstLoad()
+    }
+
+    private func openStoredRows() {
         do {
             // A frozen hub still opens its rows (the replica stays readable); its store keeps no chat copy (FEED-06).
             let indexed = try store.indexPending()
@@ -1937,6 +1964,7 @@ final class HubSession {
     /// Stops the loop for good (tests' teardown; the app never stops).
     func stop() {
         stopped = true
+        stopFirstLoadWatch()
         chats.closeFiles()
         inbox.stop()
         unlockObserver = nil
@@ -2019,6 +2047,8 @@ final class HubSession {
     /// the Mac removed takes, live (its own device) or booted from its
     /// registry row (built with none, so nothing can send before this).
     func freeze(as device: LinkedDevice?) async {
+        // No load is pending for a link that is over.
+        finishFirstLoad()
         await shutDown()
         await setLinkedDevice(device, writesAllowed: false)
         // FEED-06: the kept chats leave with the hub's data; the Mac removed this phone, so none stays readable. The

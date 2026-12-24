@@ -500,7 +500,7 @@ struct RecordingNotesTab: View {
                     .disabled(isGenerating)
 
                     Button {
-                        ComposedText.commit { copyNotes() }
+                        ComposedText.commit(keepsDictation: true) { copyNotes() }
                     } label: {
                         Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
                             .font(.caption)

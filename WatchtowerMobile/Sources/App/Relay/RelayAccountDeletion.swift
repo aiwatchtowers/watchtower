@@ -148,9 +148,9 @@ final class RelayAccountDeletion {
         }
     }
 
-    /// Whether `error` is the relay's word that this phone's account was deleted.
+    /// Whether `error` is the relay's word that this phone's account was deleted, to a registration too.
     nonisolated static func meansDeleted(_ error: any Error) -> Bool {
-        if case HostedRelayError.server(code: .accountDeleted, _) = error { return true }
+        if case HostedRelayError.server(code: .accountDeleted, _) = (error as? RelayRegistrationFailed)?.cause ?? error { return true }
         return false
     }
 

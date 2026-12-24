@@ -52,14 +52,11 @@ struct CommentTextEditor: View {
                             onFocus: onFocus, onCancel: onCancel, onEndEditing: onEndEditing, focusRequest: focusRequest)
             .frame(height: min(max(contentHeight, minHeight), maxHeight))
             .overlay(alignment: .topLeading) {
-                if text.isEmpty, !placeholder.isEmpty {
-                    Text(placeholder)
-                        .foregroundStyle(.tertiary)
-                        .padding(.leading, CommentNSTextEditor.inset.width + CommentNSTextEditor.linePadding)
-                        .padding(.top, CommentNSTextEditor.inset.height)
-                        .padding(.trailing, DictationMicMetrics.room)
-                        .allowsHitTesting(false)
-                }
+                EditorPlaceholder(placeholder, isEmpty: text.isEmpty)
+                    .foregroundStyle(.tertiary)
+                    .padding(.leading, CommentNSTextEditor.inset.width + CommentNSTextEditor.linePadding)
+                    .padding(.top, CommentNSTextEditor.inset.height)
+                    .padding(.trailing, DictationMicMetrics.room)
             }
             .background(RoundedRectangle(cornerRadius: cornerRadius).fill(wellColor))
             .overlay(
@@ -306,6 +303,7 @@ private final class SubmittingTextView: NSTextView, DictationMicRoom {
     /// A held key's auto-repeat is taken and dropped: one press sends once.
     private func submit(_ event: NSEvent) {
         guard !event.isARepeat else { return }
+        DictationSession.shared.stop()
         let shift = event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(.shift)
         if shift, let onShiftSubmit { onShiftSubmit() } else { onSubmit?() }
         if leavesOnSubmit { window?.makeFirstResponder(nil) }
