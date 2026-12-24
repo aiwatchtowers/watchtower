@@ -13,6 +13,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/instructions"
+	"watchtower/internal/localonly"
 	"watchtower/internal/prompts"
 	"watchtower/internal/textutil"
 )
@@ -217,6 +218,7 @@ func (p *Pipeline) consolidate(ctx context.Context, from, to time.Time, mem *wor
 	userMsg := buildConsolidateUserMessage(registry, buildPreferencesBlock(p.db), in.block)
 
 	reply, usage, _, err := p.generator.Generate(digest.WithSource(ctx, "ideas.consolidate"), system, userMsg, "")
+	localonly.NoteCall(ctx, p.db, p.logf, "ideas.consolidate", err)
 	p.accumulateUsage(usage)
 	if err != nil {
 		return 0, 0, fmt.Errorf("consolidate AI call: %w", err)
