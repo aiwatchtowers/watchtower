@@ -340,6 +340,59 @@ final class LocalOnlySettingsModelTests: XCTestCase {
         XCTAssertNil(model.errorLine)
     }
 
+    /// With the real runner and a child that would never end by itself. That
+    /// the CLI ends on this signal: `TestAILocalTest_ProcessEndsWhenTheSettingsClose`
+    /// in Go.
+    func testClosingEndsTheTestsRealProcess() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("local-only-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let started = directory.appendingPathComponent("started").path
+        let never = directory.appendingPathComponent("never").path
+        XCTAssertEqual(mkfifo(started, 0o600), 0)
+        XCTAssertEqual(mkfifo(never, 0o600), 0)
+        // $5 is the verb. Only shell builtins run, so the child has no children.
+        let stub = directory.appendingPathComponent("watchtower").path
+        let script = """
+        #!/bin/sh
+        if [ "$5" = test ]; then echo $$ > '\(started)'; read -r line < '\(never)'; exit; fi
+        printf '%s' '\(status())'
+        """
+        XCTAssertTrue(FileManager.default.createFile(atPath: stub, contents: Data(script.utf8), attributes: [.posixPermissions: 0o700]))
+
+        let model = LocalOnlySettingsModel(makeRunner: { ProcessCLIRunner(binaryPath: stub) }, configPath: { "/c.yaml" })
+        await model.opened()
+        XCTAssertEqual(model.status?.text, "Ready")
+        // Open for both, so neither side waits for the other to open.
+        let reader = open(started, O_RDWR | O_CLOEXEC)
+        defer { close(reader) }
+        let test = Task { await model.test() }
+        let line = await ProcessPipes.offPool { () -> String in
+            var ready = pollfd(fd: reader, events: Int16(POLLIN), revents: 0)
+            var bytes = [UInt8](repeating: 0, count: 32)
+            guard poll(&ready, 1, 30_000) == 1 else { return "" }
+            let count = read(reader, &bytes, bytes.count)
+            return String(bytes: bytes.prefix(max(0, count)), encoding: .utf8) ?? ""
+        }
+        let child = Int32(line.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        defer { if child > 0, kill(child, 0) == 0 { kill(child, SIGKILL) } }
+        XCTAssertGreaterThan(child, 0, "the test's process did not start")
+        XCTAssertTrue(model.isTesting)
+        // Without it a child that is not ended would run until the test's limit.
+        let overdue = Task { () -> Bool in
+            try await Task.sleep(for: .seconds(10))
+            if child > 0 { kill(child, SIGKILL) }
+            return true
+        }
+        model.closed()
+        await test.value
+        overdue.cancel()
+        let wasKilled = (try? await overdue.value) ?? false
+        XCTAssertFalse(wasKilled, "closing did not end the process")
+        XCTAssertFalse(model.isTesting)
+        if child > 0 { XCTAssertEqual(kill(child, 0), -1, "the process is gone") }
+    }
+
     // MARK: Closing with a question open
 
     func testClosingDropsTheQuestion() async {
