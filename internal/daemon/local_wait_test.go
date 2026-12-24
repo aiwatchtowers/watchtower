@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -120,6 +123,46 @@ func TestPeople_NoCardAndLocalWaitSpendsAnAttempt(t *testing.T) {
 	assert.True(t, d.lastPeople.IsZero())
 }
 
+// The one-time run after the Slack backfill spends the same attempts, so a
+// batch that fails does not go to the cloud on every Step.
+func TestPeople_BackfillRunSharesTheAttempts(t *testing.T) {
+	gen := &tagGenerator{err: map[string]error{"people.batch": errors.New("overloaded"), "people.reduce": errServerDown}}
+	d, _ := peopleWaitSetup(t, gen)
+	floor := time.Now().AddDate(0, 0, -30)
+	require.Error(t, d.onSlackBackfillDone(asBackground(), floor))
+	assert.Equal(t, 1, d.peopleAttempts)
+	for range maxDailyAIAttempts + 3 {
+		_ = d.onSlackBackfillDone(asBackground(), floor)
+	}
+	d.phasePeopleCards(asBackground())
+	assert.Equal(t, maxDailyAIAttempts, gen.calls["people.batch"])
+	assert.False(t, d.historyBackfillHooksDone(), "still due tomorrow")
+
+	d.peopleAttemptDate = time.Now().AddDate(0, 0, -1).Format(time.DateOnly)
+	gen.err = nil
+	gen.reply = map[string]string{"people.batch": `[{"user_id":"1:U1","summary":"s","communication_style":"driver","decision_role":"contributor"},` +
+		`{"user_id":"1:U3","summary":"s","communication_style":"driver","decision_role":"contributor"}]`,
+		"people.reduce": `{"summary":"s","communication_style":"driver","decision_role":"contributor"}`,
+		"people.team":   `{"summary":"team","tips":[]}`}
+	require.NoError(t, d.onSlackBackfillDone(asBackground(), floor))
+	assert.True(t, d.historyBackfillHooksDone())
+}
+
+func TestPeople_BackfillRunThatWaitsSpendsNoAttempt(t *testing.T) {
+	for name, tc := range deferrals {
+		t.Run(name, func(t *testing.T) {
+			gen := &tagGenerator{err: map[string]error{"people.batch": tc.wait}}
+			d, _ := peopleWaitSetup(t, gen)
+			for range maxDailyAIAttempts + 1 {
+				require.Error(t, d.onSlackBackfillDone(asBackground(), time.Now().AddDate(0, 0, -30)))
+			}
+			assert.Zero(t, d.peopleAttempts)
+			assert.Equal(t, maxDailyAIAttempts+1, gen.calls["people.batch"], "due again on the next Step")
+			assert.False(t, d.historyBackfillHooksDone())
+		})
+	}
+}
+
 func TestPeople_DeferredBatchStillStopsTheRun(t *testing.T) {
 	gen := &tagGenerator{err: map[string]error{"people.batch": errServerDown}}
 	d, _ := peopleWaitSetup(t, gen)
@@ -187,6 +230,24 @@ func TestDigests_RunWithoutACallKeepsTheWaitingRow(t *testing.T) {
 	assert.True(t, localWaits(t, f.db, "digest.channel"))
 }
 
+// Nor does one that found another process at the digests.
+func TestDigests_RunBehindTheLockKeepsTheWaitingRow(t *testing.T) {
+	f := newSlotFixture(t, nil)
+	seedDigestMessages(t, f)
+	require.NoError(t, f.db.MarkLocalWaiting("digest.channel", "", time.Now()))
+	path := filepath.Join(f.cfg.WorkspaceDir(), "digest.lock")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	lock, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	require.NoError(t, err)
+	defer lock.Close()
+	require.NoError(t, syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB))
+	gen := &tagGenerator{}
+	f.d.SetDigestPipeline(digest.New(f.db, f.cfg, gen, f.d.logger))
+	f.d.phaseChannelDigests(asBackground())
+	require.Empty(t, gen.calls)
+	assert.True(t, localWaits(t, f.db, "digest.channel"))
+}
+
 // Channel digests that wait store nothing and are due again next cycle.
 func TestDigests_WaitIsDueAgain(t *testing.T) {
 	for name, tc := range deferrals {
@@ -194,13 +255,20 @@ func TestDigests_WaitIsDueAgain(t *testing.T) {
 	}
 }
 
+// seedDigestMessages gives a channel enough messages for a digest.
+func seedDigestMessages(t *testing.T, f *slotFixture) {
+	t.Helper()
+	require.NoError(t, f.db.UpsertChannel(db.Channel{ID: "C2", Name: "frontend", Type: "public"}))
+	base := time.Now().Add(-time.Hour).Unix()
+	for i := range f.cfg.Digest.MinMessages + 1 {
+		require.NoError(t, f.db.UpsertMessage(db.Message{ChannelID: "C2", UserID: "U2", Text: "a message",
+			TS: fmt.Sprintf("%d.000100", base+int64(i))}))
+	}
+}
+
 func testDigestsWait(t *testing.T, wait error, row bool) {
 	f := newSlotFixture(t, nil)
-	require.NoError(t, f.db.UpsertChannel(db.Channel{ID: "C2", Name: "frontend", Type: "public"}))
-	ts := func(i int) string { return fmt.Sprintf("%d.000100", time.Now().Add(-time.Hour).Unix()+int64(i)) }
-	for i := range f.cfg.Digest.MinMessages + 1 {
-		require.NoError(t, f.db.UpsertMessage(db.Message{ChannelID: "C2", TS: ts(i), UserID: "U2", Text: "a message"}))
-	}
+	seedDigestMessages(t, f)
 	gen := &tagGenerator{err: map[string]error{"digest.channel": wait}}
 	f.d.SetDigestPipeline(digest.New(f.db, f.cfg, gen, f.d.logger))
 	before := countRows(t, f.db, `SELECT COUNT(*) FROM digests`)
