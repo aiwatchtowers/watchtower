@@ -73,7 +73,7 @@ struct RelaySlotsView: View {
             presenting: asking
         ) { ask in
             Button(ask.confirm, role: .destructive) {
-                remove(ask.mac)
+                remove(ask.mac, confirmed: ask.kind)
             }
             Button(ask.keep, role: .cancel) {}
         } message: { ask in
@@ -83,9 +83,9 @@ struct RelaySlotsView: View {
         }
     }
 
-    private func remove(_ mac: String) {
+    private func remove(_ mac: String, confirmed: RelaySlotsModel.Kind) {
         Task {
-            await linking.removeFromSlots(mac)
+            await linking.removeFromSlots(mac, confirmed: confirmed)
             await onRemoved()
         }
     }
@@ -128,7 +128,7 @@ struct RelaySlotsView: View {
                 if let ask = RelaySlotsModel.ask(for: row, managing: linking.relaySlots.managing) {
                     asking = ask
                 } else {
-                    remove(row.id)
+                    remove(row.id, confirmed: row.kind)
                 }
             }
             .buttonStyle(BannerButtonStyle())

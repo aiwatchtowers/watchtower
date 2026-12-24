@@ -45,6 +45,22 @@ final class RelaySlotsModelTests: XCTestCase {
         XCTAssertFalse(screen.isLoading)
     }
 
+    /// #3550: an iCloud link on its way to Relay holds the slot under its upgrade's Mac id, its route names none yet.
+    func testATowerMovingToRelayKeepsItsName() {
+        var row = linkedRow()
+        var record = LinkRecord(
+            hubID: "hub-work", macName: "Work Mac", scope: .private, ownerName: "", userRecordName: "", nonce: "n",
+            dataShareURL: nil, relayShareURL: nil
+        )
+        for refusal in [nil, RelayUpgradeRefusal.readerNotConfirmed] {
+            record.relayUpgrade = RelayUpgradeRecord(step: .addingSlot, refusal: refusal, macDeviceID: linkedMac)
+            row.link = record
+            let screen = RelaySlotsModel(state: RelaySlotsState(macs: [linkedMac, unknownMac]), links: [row], promoted: [])
+            XCTAssertEqual(screen.rows.map(\.name), ["Work Mac", "A tower not on this iPhone"])
+            XCTAssertEqual(screen.rows.map(\.kind), [.linkedHere(hubID: "hub-work"), .unknown])
+        }
+    }
+
     func testEachRemoveAsksItsOwnQuestion() throws {
         let rows = model(RelaySlotsState(macs: [linkedMac, unknownMac, finishingMac])).rows
         let unlink = try XCTUnwrap(RelaySlotsModel.ask(for: rows[0]))

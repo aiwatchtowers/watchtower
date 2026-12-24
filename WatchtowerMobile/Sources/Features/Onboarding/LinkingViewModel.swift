@@ -100,9 +100,9 @@ final class LinkingViewModel {
     @ObservationIgnored weak var host: (any LinkHost)? {
         didSet { refreshLinks() }
     }
-    /// `ACCOUNT_DELETED` from a slot removal: the relay account deletion's wipe (`RelayAccountDeletion.accountWasDeleted`).
+    /// `ACCOUNT_DELETED` from a slot removal or the slots list's read: the relay account deletion's wipe (`RelayAccountDeletion.accountWasDeleted`).
     @ObservationIgnored var onRelayAccountDeleted: (@MainActor () async -> Void)?
-    /// The account wipes seen (`dropRelayLinksInProgress`): a removal's late answer from before one wipes nothing.
+    /// The account wipes seen (`dropRelayLinksInProgress`): a late answer from before one wipes nothing.
     @ObservationIgnored var relayWipes = 0
     @ObservationIgnored private let access: any LinkAccess
     @ObservationIgnored let store: LinkStore
@@ -1934,13 +1934,6 @@ extension LinkingViewModel {
         }
     }
 
-    /// A local link record names the relay Mac `mac`: a registry row, a promoted link in any state, or the pending one.
-    func localLinkNames(_ mac: String) -> Bool {
-        (host?.linkedHubs() ?? []).contains { $0.link.relayMacDeviceID == mac }
-            || store.promoted.values.contains { $0.macDeviceID == mac }
-            || store.pending?.link.relayMacDeviceID == mac
-    }
-
     // MARK: - A Mac on Relay over iCloud (R4)
 
     /// Whether this phone may use the relay: off → no; else the paying check, where only a definite "no" says no.
@@ -1973,9 +1966,11 @@ extension LinkingViewModel {
     /// Remove on the slots screen (after its confirmation): a Mac linked on this iPhone is unlinked (farewell,
     /// then `remove_slot`); a Mac still finishing its link is cancelled; a Mac not on this iPhone only frees its
     /// slot. After a removal the link goes on: on the link screen with the same code while it is valid, from
-    /// Settings → Macs the confirmed link (vouch, promote); from the Relay card nothing does.
-    func removeFromSlots(_ mac: String) async {
+    /// Settings → Macs the confirmed link (vouch, promote); from the Relay card nothing does. `confirmed`: the row's kind
+    /// when the owner pressed; a Mac linked here since is not unlinked on it (`stillConfirmed`).
+    func removeFromSlots(_ mac: String, confirmed: RelaySlotsModel.Kind? = nil) async {
         guard relaySlots.removing == nil, !relaySlots.managing || relaySlots.macs.contains(mac) else { return }
+        guard confirmed.map({ stillConfirmed($0, for: mac) }) ?? true else { return }
         if relaySlots.pinned[mac] == nil,
            let row = RelaySlotsModel(state: relaySlots, links: links, promoted: promotedLinks).rows.first(where: { $0.id == mac }) {
             relaySlots.pinned[mac] = RelaySlotsModel.Pinned(name: row.name, sub: row.sub, kind: row.kind)
@@ -1983,7 +1978,7 @@ extension LinkingViewModel {
         relaySlots.removing = mac
         relaySlots.failed = nil
         let freed: Bool
-        if let row = links.first(where: { $0.link.relayMacDeviceID == mac }) {
+        if let row = links.first(where: { $0.link.names(relayMac: mac) }) {
             freed = await unlinkRow(row, slot: mac)
         } else if let promoted = store.promoted.values.first(where: { $0.macDeviceID == mac }) {
             freed = await cancelPromoted(promoted.hubID)
@@ -2031,7 +2026,9 @@ extension LinkingViewModel {
         await readSlots(into: RelaySlotsState(finishing: relaySlots.finishing, managing: relaySlots.managing))
     }
 
+    /// `ACCOUNT_DELETED` here is the deletion's wipe, as on a slot's removal (`removeRelaySlot`).
     private func readSlots(into opened: RelaySlotsState) async {
+        let wipes = relayWipes
         let read = UUID()
         relaySlots = opened
         (relaySlots.loading, relaySlots.read) = (true, read)
@@ -2041,6 +2038,7 @@ extension LinkingViewModel {
         } catch {
             answer.noAnswer = RelayNoAnswer(error)
             Self.logger.notice("slots screen: account unread, \(answer.noAnswer?.line ?? "", privacy: .public)")
+            if RelayAccountDeletion.meansDeleted(error) { wipeDeletedAccount(askedAt: wipes) }
         }
         if relaySlots.read == read { relaySlots = answer }
     }

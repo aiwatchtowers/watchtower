@@ -104,6 +104,10 @@ struct MacsView: View {
             RelaySlotsView { managing = nil; linking.closeSlots() }
                 .task { await linking.manageSlots(for: row.id) }
         }
+        // The link's slots screen ended by itself: a removal let the link go on, or the account's wipe took it.
+        .onChange(of: linking.relaySlots.finishing) { _, finishing in
+            if finishing == nil { managing = nil }
+        }
     }
 
     private func list(_ items: [HubListItem]) -> some View {
