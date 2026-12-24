@@ -13,20 +13,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// neutralSessionsPrev is the goose version before 00232_terminal_sessions_agent_neutral.
-const neutralSessionsPrev = 231
+// neutralSessionsPrev is the goose version before 00255_terminal_sessions_agent_neutral.
+const neutralSessionsPrev = 254
 
 // neutralSessionCols is every terminal_sessions column but the session id,
-// the same on both sides of 00232.
+// the same on both sides of 00255.
 const neutralSessionCols = `id, project_id, kind, title, title_source, target_id, folder_path, created_at,
 	last_active_at, agent_state, agent_state_at, finish_summary, agent_error, agent_tool_run,
-	worktree_branch, workbench_folder_id, parent_session_id`
+	worktree_branch, workbench_folder_id, parent_session_id, launch_gen`
 
-// seedSessionsV231 plants the pre-00232 shape: a workbench with a claude, a
+// seedSessionsV254 plants the pre-00255 shape: a workbench with a claude, a
 // codex (no id yet) and a shell row, a sub-session, a target link and an ask
 // pointing at them, one ledger switch, and a deleted row above them all so
 // the AUTOINCREMENT mark is past the highest live id.
-func seedSessionsV231(t *testing.T, raw *sql.DB) {
+func seedSessionsV254(t *testing.T, raw *sql.DB) {
 	t.Helper()
 	for _, q := range []string{
 		`INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme', '/tmp/code/app')`,
@@ -89,7 +89,7 @@ func dumpSQLRows(t *testing.T, raw *sql.DB, q string) []string {
 	return out
 }
 
-// TestTerminalSessionsCompat: 00232 keeps every row, id, link and the
+// TestTerminalSessionsCompat: 00255 keeps every row, id, link and the
 // AUTOINCREMENT mark; the session id moves to agent_session_id; the CHECKs
 // that named the agents are gone (the kind is Go's to check); the ledger and
 // tombstone triggers follow the renamed column; Down and Up again round-trip
@@ -97,7 +97,7 @@ func dumpSQLRows(t *testing.T, raw *sql.DB, q string) []string {
 func TestTerminalSessionsCompat(t *testing.T) {
 	t.Parallel()
 	raw := openRawDBAtVersion(t, neutralSessionsPrev)
-	seedSessionsV231(t, raw)
+	seedSessionsV254(t, raw)
 	before := dumpSessions(t, raw, "claude_session_id")
 	ledger := dumpSQLRows(t, raw, `SELECT terminal_session_id, agent_session_id FROM terminal_session_agent_sessions ORDER BY 1, 2`)
 	tombs := dumpSQLRows(t, raw, `SELECT agent_session_id FROM agent_session_tombstones ORDER BY 1`)
@@ -158,12 +158,12 @@ func TestTerminalSessionsCompat(t *testing.T) {
 	assertNoFKViolations(t, raw)
 }
 
-// TestMigration00232_FailsWhole: the rebuild's last statement fails after
+// TestMigration00255_FailsWhole: the rebuild's last statement fails after
 // the copy, the drop and the rename ran (a trigger name planted on another
 // table collides). Open returns the error and no handle, the file keeps the
 // old table with every row, and once the plant is gone the next Open — the
 // restart — runs the migration to the end.
-func TestMigration00232_FailsWhole(t *testing.T) {
+func TestMigration00255_FailsWhole(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "w.db")
 	raw, err := sql.Open("sqlite3", path)
@@ -171,7 +171,7 @@ func TestMigration00232_FailsWhole(t *testing.T) {
 	raw.SetMaxOpenConns(1)
 	tcExec(t, raw, "PRAGMA foreign_keys=ON")
 	require.NoError(t, gooseUpTo(raw, "migrations", neutralSessionsPrev))
-	seedSessionsV231(t, raw)
+	seedSessionsV254(t, raw)
 	before := dumpSessions(t, raw, "claude_session_id")
 	tcExec(t, raw, `DROP TRIGGER agent_session_tombstones_bd`)
 	tcExec(t, raw, `CREATE TABLE planted(a)`)
@@ -244,21 +244,21 @@ func TestCreateTerminalSessionRejectsUnknownKind(t *testing.T) {
 	assert.NotZero(t, id)
 }
 
-// TestTerminalSessionsOldBinarySQL: a process built before 00232 — the
+// TestTerminalSessionsOldBinarySQL: a process built before 00255 — the
 // session host an updated app adopts, with its rollout watch — keeps
 // working on the migrated table. Its SQL, frozen here as it was, reads and
-// filters on claude_session_id, which 00232 keeps as a read-only alias of
+// filters on claude_session_id, which 00255 keeps as a read-only alias of
 // agent_session_id. Writing the alias is refused, so an old binary can never
 // store a session id the current code would not see; table_info does not
 // list it, so column checks see the neutral table.
 func TestTerminalSessionsOldBinarySQL(t *testing.T) {
 	t.Parallel()
 	raw := openRawDBAtVersion(t, neutralSessionsPrev)
-	seedSessionsV231(t, raw)
+	seedSessionsV254(t, raw)
 	applyNextMigration(t, raw)
 	assert.False(t, tcHasColumn(t, raw, "terminal_sessions", "claude_session_id"), "table_info hides the alias")
 
-	// The watch's row read (GetCodexWatchRow before 00232).
+	// The watch's row read (GetCodexWatchRow before 00255).
 	var sid sql.NullString
 	require.NoError(t, raw.QueryRow(`SELECT project_id, kind, agent_state, agent_state_at, finished_at IS NOT NULL,
 		agent_failed_at IS NOT NULL, claude_session_id, agent_transcript_path, agent_watch_issue
@@ -267,7 +267,7 @@ func TestTerminalSessionsOldBinarySQL(t *testing.T) {
 	assert.Equal(t, "u-10b", sid.String)
 
 	// The watch's guarded writes filter on the alias (SetAgentWatchIssue and
-	// the failed-turn write before 00232).
+	// the failed-turn write before 00255).
 	tcExec(t, raw, `UPDATE terminal_sessions SET agent_state = 'working' WHERE id = 10`)
 	res, err := raw.Exec(`UPDATE terminal_sessions SET agent_watch_issue = 'missing', agent_watch_issue_at = '2026-12-01T00:00:00.000Z'
 		WHERE id = 10 AND kind IN ('claude', 'codex') AND agent_state = 'working' AND finished_at IS NULL
@@ -294,7 +294,7 @@ func TestTerminalSessionsOldBinarySQL(t *testing.T) {
 	assert.Equal(t, "u-10b", sid.String)
 }
 
-// seedNeutralDoomed plants, on the 00232 table, the rows the 00231 CHECKs
+// seedNeutralDoomed plants, on the 00255 table, the rows the 00254 CHECKs
 // refuse — 50 (a kind the old table did not know, with a ledger entry) and
 // 51 (a claude row with no id) — and a link of every action kind to them:
 // a CASCADE child (a target link), SET NULL children (an ask, a message)
@@ -310,6 +310,11 @@ func seedNeutralDoomed(t *testing.T, raw *sql.DB) {
 		`INSERT INTO terminal_session_targets (session_id, target_id, first_at, last_at) VALUES (50, 20, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')`,
 		`INSERT INTO owner_asks (id, project_id, session_id, kind, title) VALUES (31, 1, 51, 'question', 'Gone?')`,
 		`INSERT INTO session_messages (id, workbench_id, from_session_id, to_session_id, kind, text) VALUES (1, 1, 50, 10, 'message', 'hi')`,
+		// The agent bus (00236): a post SET NULLs, a cursor, a claim and a wake CASCADE.
+		`INSERT INTO channel_posts (id, workbench_id, channel, from_session_id, text) VALUES (1, 1, 'c', 50, 'p'), (2, 1, 'c', 10, 'q')`,
+		`INSERT INTO channel_cursors (session_id, channel, last_id) VALUES (50, 'c', 1), (10, 'c', 2)`,
+		`INSERT INTO session_claims (workbench_id, key, session_id) VALUES (1, 'gone', 51), (1, 'kept', 10)`,
+		`INSERT INTO session_wakes (id, session_id, workbench_id, state) VALUES (1, 50, 1, 'waking'), (2, 10, 1, 'waking')`,
 	} {
 		tcExec(t, raw, q)
 	}
@@ -326,6 +331,10 @@ func neutralDownLinks(t *testing.T, raw *sql.DB) []string {
 		`SELECT 'message', id, from_session_id, to_session_id FROM session_messages ORDER BY 2`,
 		`SELECT 'parent', id, parent_session_id FROM terminal_sessions ORDER BY 2`,
 		`SELECT 'ledger', terminal_session_id, agent_session_id FROM terminal_session_agent_sessions ORDER BY 2, 3`,
+		`SELECT 'post', id, from_session_id FROM channel_posts ORDER BY 2`,
+		`SELECT 'cursor', session_id FROM channel_cursors ORDER BY 2`,
+		`SELECT 'claim', key, session_id FROM session_claims ORDER BY 2`,
+		`SELECT 'wake', id, session_id FROM session_wakes ORDER BY 2`,
 		`SELECT 'tomb', agent_session_id FROM agent_session_tombstones ORDER BY 2`,
 	} {
 		out = append(out, dumpSQLRows(t, raw, q)...)
@@ -333,15 +342,15 @@ func neutralDownLinks(t *testing.T, raw *sql.DB) []string {
 	return out
 }
 
-// TestMigration00232DownDropsWithActions: the Down deletes the rows the old
+// TestMigration00255DownDropsWithActions: the Down deletes the rows the old
 // CHECKs refuse inside its transaction, with foreign keys off, and does by
 // hand what ON DELETE would: a CASCADE child goes, a SET NULL reference and
 // a sub-session's parent are cleared, the ledger entry goes and its id is
 // tombstoned. Every other row and link is kept.
-func TestMigration00232DownDropsWithActions(t *testing.T) {
+func TestMigration00255DownDropsWithActions(t *testing.T) {
 	t.Parallel()
 	raw := openRawDBAtVersion(t, neutralSessionsPrev)
-	seedSessionsV231(t, raw)
+	seedSessionsV254(t, raw)
 	applyNextMigration(t, raw)
 	seedNeutralDoomed(t, raw)
 
@@ -358,16 +367,24 @@ func TestMigration00232DownDropsWithActions(t *testing.T) {
 	assert.Contains(t, links, "parent|52|NULL", "a sub-session loses its deleted parent")
 	assert.Contains(t, links, "parent|13|10")
 	assert.NotContains(t, links, "ledger|50|g-1")
+	assert.Contains(t, links, "post|1|NULL")
+	assert.Contains(t, links, "post|2|10")
+	assert.Contains(t, links, "cursor|10")
+	assert.NotContains(t, links, "cursor|50")
+	assert.Contains(t, links, "claim|kept|10")
+	assert.NotContains(t, links, "claim|gone|51")
+	assert.Contains(t, links, "wake|2|10")
+	assert.NotContains(t, links, "wake|1|50")
 	assert.Contains(t, links, "tomb|g-1", "a deleted row's id is tombstoned")
 	assertNoFKViolations(t, raw)
 	assert.False(t, tcObjectExists(t, raw, "table", "terminal_sessions_old"))
 }
 
-// TestMigration00232DownFailsWhole: the Down's rename fails after the
+// TestMigration00255DownFailsWhole: the Down's rename fails after the
 // doomed rows were deleted (a planted view names agent_session_id, which the
 // old table lacks). Every row and link survives, the doomed ones included;
 // once the plant is gone the Down — the restart — runs to the end.
-func TestMigration00232DownFailsWhole(t *testing.T) {
+func TestMigration00255DownFailsWhole(t *testing.T) {
 	t.Parallel()
 	// A file, not :memory: — the driver drops a connection a failed
 	// migration leaves inside its transaction, and with it an in-memory
@@ -378,7 +395,7 @@ func TestMigration00232DownFailsWhole(t *testing.T) {
 	raw.SetMaxOpenConns(1)
 	tcExec(t, raw, "PRAGMA foreign_keys=ON")
 	require.NoError(t, gooseUpTo(raw, "migrations", neutralSessionsPrev))
-	seedSessionsV231(t, raw)
+	seedSessionsV254(t, raw)
 	applyNextMigration(t, raw)
 	seedNeutralDoomed(t, raw)
 	rows := dumpSessions(t, raw, "agent_session_id")
@@ -387,7 +404,7 @@ func TestMigration00232DownFailsWhole(t *testing.T) {
 
 	require.Error(t, gooseDownTo(raw, "migrations", neutralSessionsPrev))
 
-	assert.True(t, tcHasColumn(t, raw, "terminal_sessions", "agent_session_id"), "the 00232 table is kept")
+	assert.True(t, tcHasColumn(t, raw, "terminal_sessions", "agent_session_id"), "the 00255 table is kept")
 	assert.Equal(t, rows, dumpSessions(t, raw, "agent_session_id"), "every row kept")
 	assert.Equal(t, links, neutralDownLinks(t, raw), "every link kept")
 	assert.False(t, tcObjectExists(t, raw, "table", "terminal_sessions_old"))
@@ -399,13 +416,13 @@ func TestMigration00232DownFailsWhole(t *testing.T) {
 	assertNoFKViolations(t, raw)
 }
 
-// TestMigration00232DownLegacyAgentLog: agent_log_sessions (a 00116
+// TestMigration00255DownLegacyAgentLog: agent_log_sessions (a 00116
 // leftover, analytics moved to agentlog.db in #849) may hold a row pointing
 // at a session the Down deletes, or the table may be gone. Neither aborts
 // the Down: the legacy row keeps its dangling id (dead data the Down cannot
 // clear without naming a table that may not exist), and every other link is
 // still checked.
-func TestMigration00232DownLegacyAgentLog(t *testing.T) {
+func TestMigration00255DownLegacyAgentLog(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -418,7 +435,7 @@ func TestMigration00232DownLegacyAgentLog(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			raw := openRawDBAtVersion(t, neutralSessionsPrev)
-			seedSessionsV231(t, raw)
+			seedSessionsV254(t, raw)
 			applyNextMigration(t, raw)
 			seedNeutralDoomed(t, raw)
 			tcExec(t, raw, tc.setup)
@@ -438,7 +455,7 @@ func TestMigration00232DownLegacyAgentLog(t *testing.T) {
 
 // TestCreateTerminalSessionPassesTheSessionID: the validator sees the row's
 // agent session id ("" when none), so a harness whose id the app chooses
-// can refuse a row without it — the rule 00231's CHECK held for claude —
+// can refuse a row without it — the rule the old CHECK held for claude —
 // and nothing is written.
 func TestCreateTerminalSessionPassesTheSessionID(t *testing.T) {
 	d := openTestDB(t)

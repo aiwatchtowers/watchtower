@@ -1,0 +1,4 @@
+{"cmd":"navigate","url":"https://github.com/microsoft/playwright"}
+{"cmd":"outline"}
+{"cmd":"click","ref":"o15"}
+{"cmd":"eval","js":"await new Promise(r => setTimeout(r, 2500)); return location.href;"}

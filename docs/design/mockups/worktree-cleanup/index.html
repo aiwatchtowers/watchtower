@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Worktree cleanup in Project setup</title>
+<meta name="claude:search" content="Mockups of a per-workbench worktree cleanup setting in a macOS app's project setup page: when to clean up after a session, which build cache folders to delete (detected from project files, plus ones added by hand or by an agent), and a disk usage line with a Clean Up button.">
+<style>
+/* VOICE: the shipped app, light, compact — DesignKit SettingsSection / SettingRow (docs/design/shots/catalog-settings.png)
+   PICTURE: Project setup (Views/Workbench/ProjectSetupScreen.swift), a new "Worktrees" heading after Board's columns, before Watchman
+   LAYOUT: one page column per state, max width 680 like the screen */
+:root{color-scheme:light dark;--bg:#ffffff;--ink:#1d1d1f;--mut:#6e6e73;--ter:#a1a1a6;--card:#f2f2f4;--hair:rgba(0,0,0,.08);--acc:#0a7aff;--err:#d70015;--warn:#b25000;--field:#fff;--chip:#e4e4e8}
+:root[data-theme=dark]{color-scheme:dark;--bg:#1e1e20;--ink:#e6e6e8;--mut:#98989d;--ter:#636366;--card:rgba(255,255,255,.06);--hair:rgba(255,255,255,.09);--acc:#3b8cff;--err:#ff453a;--warn:#ff9f0a;--field:rgba(255,255,255,.08);--chip:rgba(255,255,255,.1)}
+.sw{color:var(--acc);font-weight:600;width:28px;text-align:center}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#1e1e20;--ink:#e6e6e8;--mut:#98989d;--ter:#636366;--card:rgba(255,255,255,.06);--hair:rgba(255,255,255,.09);--acc:#3b8cff;--err:#ff453a;--warn:#ff9f0a;--field:rgba(255,255,255,.08);--chip:rgba(255,255,255,.1)}}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.45 -apple-system,system-ui,sans-serif;padding:24px max(3vw,12px)}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:36px 0 6px}
+.note{color:var(--mut);max-width:900px;margin:0 0 12px}
+.page{max-width:680px;border:1px solid var(--hair);border-radius:10px;padding:18px 22px 22px}
+.strip{display:flex;align-items:center;gap:8px;margin:-6px -8px 14px;padding:0 8px 10px;border-bottom:1px solid var(--hair);font-weight:600}
+.strip .x{margin-left:auto;color:var(--mut);font-weight:400;font-size:12px}
+.ghost{color:var(--ter);font-size:12px;margin:0 0 14px}
+.h3{font-size:17px;font-weight:600;margin:8px 0 2px}
+.sub{color:var(--mut);font-size:11.5px;margin:0 0 14px}
+.st{font-weight:600;font-size:12px;color:var(--mut);margin:16px 0 6px}
+.sc{background:var(--card);border-radius:10px;padding:6px 12px}
+.row{display:flex;align-items:center;gap:12px;padding:6px 0}
+.row .l{flex:1}.row .l small{display:block;color:var(--mut);font-size:11px}
+.pop{background:var(--chip);border-radius:6px;padding:2px 8px;font-size:12px;white-space:nowrap}.pop::after{content:"  ⌃⌄";font-size:9px;color:var(--mut)}
+.mono{font-family:ui-monospace,Menlo,monospace;font-size:12px}
+.src{color:var(--mut);font-size:11px}
+.tag{font-size:10.5px;border-radius:5px;padding:1px 6px;background:var(--chip);color:var(--mut);white-space:nowrap}
+.rm{color:var(--mut);font-size:13px;padding:0 4px}
+.add{display:flex;gap:8px;align-items:center;padding:8px 0 4px}
+.fld{flex:1;background:var(--field);border:1px solid var(--hair);border-radius:6px;padding:3px 8px;color:var(--ter)}.fld.v{color:var(--ink)}
+.btn{font-size:12px;padding:3px 11px;border-radius:6px;background:var(--chip);white-space:nowrap}.btn.p{background:var(--acc);color:#fff}
+.foot{color:var(--mut);font-size:11px;margin:6px 2px 0}
+.err{color:var(--err);font-size:11.5px;margin:2px 0 4px}
+.warn{color:var(--warn);font-size:11.5px}
+.menu{border:1px solid var(--hair);border-radius:8px;background:var(--bg);box-shadow:0 6px 20px rgba(0,0,0,.18);padding:4px;width:330px;margin:6px 0 0 auto}
+.menu div{padding:4px 8px;border-radius:5px}.menu .on{background:var(--acc);color:#fff}.menu small{display:block;font-size:10.5px;opacity:.8}
+.empty{color:var(--mut);font-size:12px;padding:6px 0}
+.sep{height:1px;background:var(--hair);margin:4px 0}
+</style></head><body>
+<h1>Worktree cleanup: a Project setup setting</h1>
+<p class="note">Target #2987. Today the hourly cleanup knows a fixed set of cache folders (<span class="mono">.build</span>, <span class="mono">node_modules</span>, <span class="mono">DerivedData</span>, <span class="mono">Pods</span>, <span class="mono">build/</span>). A Rust, Python or Gradle project keeps <span class="mono">target</span>, <span class="mono">.venv</span>, <span class="mono">.gradle</span> forever. This adds one section to <b>Project setup</b> (workbench header ⋯ → Project setup): when to clean up, and which folders are caches. Detected caches come from the project's files and need no setup. You or an agent can add more. Sample data (acme).</p>
+
+<h2>1 · Default: a Swift + Node project, one folder an agent added</h2>
+<p class="note">The section sits under its own heading <b>Worktrees</b>, after Board and before Watchman. "Detected" rows come from marker files found in the folder. They cannot be removed, only switched off, so a wrong guess never deletes your work and is easy to undo. The size line counts this workbench's worktrees. <b>Clean Up…</b> opens the existing Clean Up screen.</p>
+<div class="page">
+<div class="strip">Project setup<span class="x">✕ Back to the feed</span></div>
+<div class="ghost">Workflow · Board …</div>
+<div class="h3">Worktrees</div>
+<div class="sub">What happens to a session's worktree after it ends. Only folders git ignores are ever deleted.</div>
+
+<div class="st">After a session ends</div>
+<div class="sc">
+ <div class="row"><div class="l">Clean up<small>Merged work: the worktree goes. Unmerged: only its caches go, once it has been idle 3 days.</small></div><span class="pop">Remove merged, drop caches</span></div>
+</div>
+
+<div class="st">Cache folders</div>
+<div class="sc">
+ <div class="row"><span class="mono">.build</span><span class="l src">Swift package · Package.swift</span><span class="tag">detected</span><span class="sw">✓</span></div>
+ <div class="row"><span class="mono">node_modules</span><span class="l src">Node · package.json</span><span class="tag">detected</span><span class="sw">✓</span></div>
+ <div class="row"><span class="mono">DerivedData</span><span class="l src">Xcode build · found by its contents, any name</span><span class="tag">detected</span><span class="sw">✓</span></div>
+ <div class="sep"></div>
+ <div class="row"><span class="mono">.derived-mobile</span><span class="l src">Added by an agent · session “Phone tabs” · Dec 12</span><span class="rm">⊖</span></div>
+ <div class="add"><span class="fld">Folder inside the worktree, e.g. .cache</span><span class="btn">Add</span></div>
+</div>
+<div class="foot">Agents can add or remove folders here through the workbench tool. Each change shows who made it.</div>
+
+<div class="st">On disk</div>
+<div class="sc">
+ <div class="row"><div class="l">Worktrees of this workbench<small>14 worktrees · 9 idle · caches 31 GB of 47 GB</small></div><span class="btn">Clean Up…</span></div>
+</div>
+</div>
+
+<h2>2 · The "Clean up" menu</h2>
+<p class="note">Three choices. The first is today's behaviour and the default for every workbench.</p>
+<div class="page" style="padding-bottom:14px">
+<div class="sc">
+ <div class="row"><div class="l">Clean up</div><span class="pop">Remove merged, drop caches</span></div>
+</div>
+<div class="menu">
+ <div class="on">Remove merged, drop caches<small>Merged worktree goes; an idle unmerged one loses its caches</small></div>
+ <div>Drop caches only<small>Worktrees stay; idle ones lose their caches</small></div>
+ <div>Leave everything<small>Nothing is removed on its own; use Clean Up…</small></div>
+</div>
+</div>
+
+<h2>3 · Adding a folder git does not ignore</h2>
+<p class="note">Refused on the spot, nothing saved. The same check refuses the agent's change (its tool call gets this text back).</p>
+<div class="page" style="padding-bottom:14px">
+<div class="st" style="margin-top:0">Cache folders</div>
+<div class="sc">
+ <div class="row"><span class="mono">target</span><span class="l src">Rust · Cargo.toml</span><span class="tag">detected</span><span class="sw">✓</span></div>
+ <div class="add"><span class="fld v">src/generated</span><span class="btn">Add</span></div>
+ <div class="err">git tracks files in src/generated. Only folders git ignores can be caches.</div>
+</div>
+</div>
+
+<h2>4 · Nothing detected, and a detected folder switched off</h2>
+<p class="note">A project with no known marker files. Below that: a Python project where you switched <span class="mono">.venv</span> off because it holds a hand-built environment.</p>
+<div class="page" style="padding-bottom:14px">
+<div class="st" style="margin-top:0">Cache folders</div>
+<div class="sc">
+ <div class="empty">No cache folders found in this project's files. Add one if your build leaves one.</div>
+ <div class="add"><span class="fld">Folder inside the worktree, e.g. .cache</span><span class="btn">Add</span></div>
+</div>
+<div class="st">Cache folders</div>
+<div class="sc">
+ <div class="row"><span class="mono">.venv</span><span class="l src">Python · pyproject.toml</span><span class="tag">detected</span><span class="sw" style="color:var(--ter)">off</span></div>
+ <div class="row"><span class="mono">.pytest_cache</span><span class="l src">Python · pyproject.toml</span><span class="tag">detected</span><span class="sw">✓</span></div>
+</div>
+</div>
+</body></html>

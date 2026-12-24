@@ -77,6 +77,7 @@ private final class OrderedDelivery: SpecReviewLineDelivering, SpecReviewQuestio
     }
 
     func forgetSpecReviewLine(askID: Int64) { order.forget(.specReview(askID)) }
+    func specReviewSessionGone(sessionID: Int64) -> Bool { false }
     func forgetSpecReviewQuestion(questionID: Int64) { order.forget(.specReviewQuestion(questionID)) }
 }
 

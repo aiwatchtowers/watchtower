@@ -153,6 +153,12 @@ struct RelayRegistrationFailed: Error {
     let refusal: HostedRelayPairing.Refusal
 }
 
+/// StoreKit's word on this device's Relay subscription (#3349): held, definitely none, or no answer (a read that timed
+/// out or was cut short).
+enum StoreKitSubscription: Equatable, Sendable {
+    case active, inactive, unknown
+}
+
 /// The device's Relay entitlement read (StoreKit), shared by every scan while it runs. Each caller waits under its
 /// own bound and leaves when it times out or is cancelled; a caller never cancels the read. A read older than
 /// `maxAge` (on `clock`'s uptime) is abandoned when the next caller joins: its task is cancelled (StoreKit may ignore
@@ -165,7 +171,7 @@ final class SharedEntitlementRead: @unchecked Sendable {
     static let maxAge: TimeInterval = 60
 
     private struct Waiter {
-        let continuation: CheckedContinuation<Bool, Never>
+        let continuation: CheckedContinuation<StoreKitSubscription, Never>
         var timeout: Task<Void, Never>?
     }
 
@@ -204,6 +210,14 @@ final class SharedEntitlementRead: @unchecked Sendable {
     /// The read's answer; false once `timeout` returns first or the caller is cancelled. A caller already cancelled
     /// starts nothing.
     func callAsFunction(timeout: @escaping @Sendable () async -> Void = { try? await Task.sleep(for: bound) }) async -> Bool {
+        await answer(timeout: timeout) == .active
+    }
+
+    /// StoreKit's answer, `.unknown` when none came: `timeout` returned first or the caller was cancelled (#3349: the
+    /// Deleted card offers **Manage Subscription** unless StoreKit definitely reports none).
+    func answer(
+        timeout: @escaping @Sendable () async -> Void = { try? await Task.sleep(for: bound) }
+    ) async -> StoreKitSubscription {
         let id = lock.withLock {
             lastWaiter += 1
             return lastWaiter
@@ -211,7 +225,7 @@ final class SharedEntitlementRead: @unchecked Sendable {
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 guard join(id, continuation) else {
-                    continuation.resume(returning: false)
+                    continuation.resume(returning: .unknown)
                     return
                 }
                 attach(Task {
@@ -227,7 +241,7 @@ final class SharedEntitlementRead: @unchecked Sendable {
     /// One locked step: the caller becomes a waiter and joins the read in flight, or a new read starts for it when
     /// none runs or the one running is past `maxAge` (that one is cancelled and its answer dropped). A cancelled
     /// caller joins nothing: checked under the lock, so a cancel after the check finds the waiter in `leave`.
-    private func join(_ id: UInt64, _ continuation: CheckedContinuation<Bool, Never>) -> Bool {
+    private func join(_ id: UInt64, _ continuation: CheckedContinuation<StoreKitSubscription, Never>) -> Bool {
         let (joined, superseded): (Bool, Task<Void, Never>?) = lock.withLock {
             guard !Task.isCancelled else { return (false, nil) }
             waiters[id] = Waiter(continuation: continuation)
@@ -255,11 +269,11 @@ final class SharedEntitlementRead: @unchecked Sendable {
         if answered { timeout.cancel() }
     }
 
-    /// The caller `id` stops waiting: "not entitled".
+    /// The caller `id` stops waiting: no answer.
     private func leave(_ id: UInt64) {
         let waiter = lock.withLock { waiters.removeValue(forKey: id) }
         waiter?.timeout?.cancel()
-        waiter?.continuation.resume(returning: false)
+        waiter?.continuation.resume(returning: .unknown)
     }
 
     /// The read `id` answered: every caller waiting gets `value`, unless a newer read replaced it.
@@ -272,7 +286,7 @@ final class SharedEntitlementRead: @unchecked Sendable {
         }
         for waiter in answered {
             waiter.timeout?.cancel()
-            waiter.continuation.resume(returning: value)
+            waiter.continuation.resume(returning: value ? .active : .inactive)
         }
     }
 }

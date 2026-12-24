@@ -43,6 +43,22 @@ final class InboxTabHostedTests: XCTestCase {
         return root
     }
 
+    /// One board move on `session`'s ordered outbox, listed as Not delivered: the demo hub answers no action, so the
+    /// row stays queued or sent until it is listed, and nothing takes it off the list during the test. The screenshot
+    /// tour seeds the same way in `DemoSeed+Outbox.swift` (`loadOutboxDemo`): keep the two in step.
+    private func listOneUndelivered(_ session: HubSession) async throws {
+        try await session.outbox.enableOrderedActions()
+        _ = try await session.outbox.enqueue(
+            kind: .boardTargetStatus, entityRecordName: SliceKind.workbenchTarget.recordName(id: "416"),
+            params: try BoardTargetStatusParams(workbenchID: DemoSeed.acmeID, status: .done, fromStatus: .todo).wireParams())
+        let listed = try await session.outbox.listUnechoedAsUndelivered(reason: .noAnswer)
+        guard listed == 1 else {
+            XCTFail("the move is listed: \(listed)")
+            throw CancellationError()
+        }
+        try await pollBounded({ !OutboxItem.rows(session.workbenchReplica.snapshot.pending, .undelivered).isEmpty }, "Not delivered lists it")
+    }
+
     /// Every route Now's stack pushed (`NowStackScreen`) and the Not delivered list push their own screen (the
     /// drawn view's `ScreenID`) on the live Inbox stack and pop back to its root.
     func testInboxStackCarriesNowsDestinations() async throws {
@@ -66,6 +82,11 @@ final class InboxTabHostedTests: XCTestCase {
                 && labels.contains { $0.contains(filter) }
         }, "Now's Waiting for you counts \(nowCount) and the header shows \(filter): \(labels)")
 
+        // Not delivered pops itself when its list is empty (Now shows its row only then), and the demo lists nothing:
+        // pushed empty, its dismiss lands a turn later as an animated pop that cut into the next route's push (#3178).
+        // One move the demo hub never echoes, listed as Not delivered, keeps the screen up as the app would.
+        try await listOneUndelivered(env.activeSession)
+
         let routes: [(route: any Hashable, screen: String)] = [
             (InboxRoute.notDelivered, "screen.notDelivered"),
             ("demo-evt-roadmap", "screen.event"),
@@ -76,28 +97,37 @@ final class InboxTabHostedTests: XCTestCase {
             (SessionChatRoute(sessionID: 10, agentID: nil), "screen.sessionChat"),
             (BoardTargetRoute(id: 400), "screen.boardTarget")
         ]
+        host.close()
+        // Each route on a fresh stack: a push set right after a pop can meet UIKit's deferred pop, which starts at the
+        // next display-driven layout (after `pump`'s turns, which never wait), and SwiftUI's willShow(root) then
+        // writes the path back to empty — the push is dropped and the stack stays mid-transition.
         for (route, screen) in routes {
+            root.env.navigation.inboxPath = NavigationPath()
+            let stack = HostedStack(InboxTabView(), env: root.env, linking: root.linking)
+            defer { stack.close() }
+            XCTAssertTrue(
+                stack.pump { stack.navigationController?.viewControllers.count == 1 }, "\(route): the Inbox root")
             var path = NavigationPath()
             path.append(route)
             root.env.navigation.inboxPath = path
             // A value with no destination still pushes a screen (SwiftUI's "Warning" placeholder), and a wrong
             // destination pushes the wrong one: the pushed root's identifier names the screen drawn.
             var pushed: [String] = []
-            XCTAssertTrue(host.pump {
-                guard host.navigationController?.viewControllers.count == 2,
-                      let top = host.navigationController?.topViewController?.viewIfLoaded else { return false }
+            XCTAssertTrue(stack.pump {
+                guard stack.navigationController?.viewControllers.count == 2,
+                      let top = stack.navigationController?.topViewController?.viewIfLoaded else { return false }
                 pushed = HostedStack.accessibilityIdentifiers(in: top)
                 return pushed.contains(screen)
-            }, "\(route) did not push \(screen): \(Set(pushed)); \(host.navigationState); labels "
-                + "\(host.navigationController?.topViewController?.viewIfLoaded.map(HostedStack.accessibilityLabels) ?? [])")
+            }, "\(route) did not push \(screen): \(Set(pushed)); \(stack.navigationState); labels "
+                + "\(stack.navigationController?.topViewController?.viewIfLoaded.map(HostedStack.accessibilityLabels) ?? [])")
             root.env.navigation.inboxPath = NavigationPath()
-            // `viewControllers` drops the screen when the pop starts: wait for the transition to end too, so the next
-            // route's push never meets a pop still running.
-            XCTAssertTrue(host.pump {
-                host.navigationController?.viewControllers.count == 1
-                    && host.navigationController?.transitionCoordinator == nil
-            }, "\(route) popped: \(host.navigationState)")
+            XCTAssertTrue(
+                stack.pump { stack.navigationController?.viewControllers.count == 1 },
+                "\(route) popped: \(stack.navigationState)")
         }
+        // Otherwise Not delivered dismisses itself (its list is empty) and the old "depth 1, transition true" flake returns.
+        XCTAssertFalse(OutboxItem.rows(env.workbenchReplica.snapshot.pending, .undelivered).isEmpty,
+                       "the seeded move is still listed as Not delivered after the route loop")
     }
 
     /// The second demo Mac is an older hub with no Inbox: the state message replaces only the Inbox's part, Waiting

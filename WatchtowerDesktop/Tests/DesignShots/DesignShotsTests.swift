@@ -57,6 +57,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(DesignShotCatalog.all)
     }
 
+    /// The Quick Capture window alone (#3483).
+    func testQuickCaptureShotsRender() throws {
+        try renderShots(QuickCaptureShotFixtures.shots)
+    }
+
     /// Inbox builder A's shots alone (mockups a-01 … a-11).
     func testInboxBuilderAShotsRender() throws {
         try renderShots(InboxBuilderAShotFixtures.shots)
@@ -72,11 +77,6 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(InboxListShotFixtures.shots)
     }
 
-    /// The project console's feed alone (#2731 Task 12).
-    func testOrchestratorConsoleShotsRender() throws {
-        try renderShots(OrchestratorConsoleShotFixtures.shots)
-    }
-
     /// Jira board search and filters alone (spec 2026-12-01 §2).
     func testJiraBoardSearchShotsRender() throws {
         try renderShots(JiraBoardSearchShotFixtures.shots)
@@ -85,6 +85,16 @@ final class DesignShotsTests: XCTestCase {
     /// Chat action cards as compact rows alone (spec 2026-12-06-chat-compact-action-cards).
     func testCompactActionCardsShotsRender() throws {
         try renderShots(CompactActionCardsShotFixtures.shots)
+    }
+
+    /// The card of an artifact changed in passages and the editor's warning alone (spec 2026-12-19-chat-finish).
+    func testEditedArtifactShotsRender() throws {
+        try renderShots(EditedArtifactShotFixtures.shots)
+    }
+
+    /// The chat's live line and its helpers alone (spec 2026-12-19-chat-finish §6).
+    func testChatHelperShotsRender() throws {
+        try renderShots(ChatHelperShotFixtures.shots)
     }
 
     /// The hand-over sheet with its goal alone (mockup watchman-mode §3).
@@ -110,6 +120,11 @@ final class DesignShotsTests: XCTestCase {
         })
     }
 
+    /// The Notifications rail item's states (notifications plan Task 11).
+    func testNotificationsShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("notifications-") })
+    }
+
     /// Home's shots alone (H2, Inbox redesign Task 15).
     func testHomeShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("home-") })
@@ -120,12 +135,14 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("tuning-session-") })
     }
 
-    /// The journal's autofinish cards: a merge, a task check with Undo, a
-    /// target's start-cap park, an Undo that found nothing to undo.
+    /// The journal's autofinish cards: a merge (and the owner's merge card
+    /// first under Waiting for you, #3058), a task check with Undo, a target's
+    /// start-cap park, an Undo that found nothing to undo; Home's merges part
+    /// and a goal-less session's Journal ›.
     func testWatchmanAutofinishShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter {
             ["watchman-journal-merge", "watchman-journal-relevance", "watchman-journal-drive-park",
-             "watchman-journal-undo-nothing"].contains($0.name)
+             "watchman-journal-undo-nothing", "watchman-home-merges", "watchman-legacy-journal"].contains($0.name)
         })
     }
 
@@ -212,6 +229,10 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("chat-markdown-") })
     }
 
+    func testDictationShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("dictation-") })
+    }
+
     func testClosedAsksShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("closed-asks-") })
     }
@@ -219,6 +240,38 @@ final class DesignShotsTests: XCTestCase {
     /// A review with questions: Send answer in Approve's place (#1260, mockups M1/M2).
     func testReviewQuestionsShotsRender() throws {
         try renderShots(ReviewQuestionsShotFixtures.shots)
+    }
+
+    /// The agent browser's panel, strip and switches (#3215, mockups webkit-agent-browser).
+    func testAgentBrowserShotsRender() throws {
+        try renderShots(AgentBrowserShotFixtures.shots)
+    }
+
+    /// The right panel of the Chats tab: the list, the empty list, one artifact (chat finish §9).
+    func testChatArtifactsShotsRender() throws {
+        try renderShots(ChatArtifactsShotFixtures.shots)
+    }
+
+    func testDatabaseKeyShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("launch-database-key-") })
+    }
+
+    /// The one-time encryption at launch: splash, notices, the key screen's
+    /// R9 variants (db encryption Stage 3, mockup §1, §2, §4, §4b).
+    func testDatabaseEncryptionShotsRender() throws {
+        try renderShots(DatabaseEncryptionShotFixtures.shots)
+    }
+
+    /// Settings → System → Database and the Prepare to move sheet (Task 15).
+    func testDatabaseSettingsShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter {
+            $0.name.hasPrefix("settings-database-") || $0.name == "prepare-sheet-cli-error"
+        })
+    }
+
+    /// Home's one-time recovery phrase card (Task 15b).
+    func testRecoveryPhraseHomeCardShotRenders() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name == "home-recovery-phrase-card" })
     }
 
     func testReportProblemShotsRender() throws {
@@ -420,9 +473,29 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(CompanySetupShotFixtures.shots.filter { hints.contains($0.name) })
     }
 
+    /// The automation key launcher's shots alone (#2683 T6).
+    func testKeyLauncherShotsRender() throws {
+        try renderShots(KeyLauncherShotFixtures.shots)
+    }
+
+    /// The automation start form panel's states (#2683 T5).
+    func testStartFormShotsRender() throws {
+        try renderShots(StartFormShotFixtures.shots)
+    }
+
     /// The session's Watchman view (#2732): chat, Progress, goal reached.
     func testWatchmanSessionShotsRender() throws {
         try renderShots(WatchmanSessionShotFixtures.shots)
+    }
+
+    /// The Targets tab's Move to… sheet (spec 2026-12-20).
+    func testTargetMoveSheetShotsRender() throws {
+        try renderShots(TargetMoveSheetShotFixtures.shots)
+    }
+
+    /// Needs approval's Approve all header (spec 2026-12-20).
+    func testApprovalGroupHeaderShotsRender() throws {
+        try renderShots(ApprovalGroupHeaderShotFixtures.shots)
     }
 
     /// `DESKTOP_SHOTS_DIR`, made; the test is skipped without it.
@@ -612,6 +685,11 @@ extension DesignShotsTests {
     /// The Clean Up screen's states only (#1107, leftovers #2404).
     func testCleanupShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("workbench-cleanup-") })
+    }
+
+    /// The launch screens and Home only: the host screens of db encryption Stage 2's mockups (#1277).
+    func testLaunchShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("launch-") || $0.name == "home-wide" })
     }
 
     /// The auto-cleanup states only (board #1716), for iterating on them.

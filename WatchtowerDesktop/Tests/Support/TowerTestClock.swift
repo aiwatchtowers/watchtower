@@ -36,6 +36,11 @@ package final class TowerTestClock: Clock, @unchecked Sendable {
     /// How many tasks sleep on this clock now.
     package var sleeperCount: Int { lock.withLock { sleepers.count } }
 
+    /// Whether a task sleeps until `offset`.
+    package func hasSleeper(at offset: Duration) -> Bool {
+        lock.withLock { sleepers.contains { $0.deadline.offset == offset } }
+    }
+
     package func sleep(until deadline: Instant, tolerance: Duration? = nil) async throws {
         let id = lock.withLock {
             nextID += 1

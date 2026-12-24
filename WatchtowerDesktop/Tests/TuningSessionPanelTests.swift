@@ -483,7 +483,7 @@ final class TuningSessionPanelTests: XCTestCase {
         let live = try await row()
         center.start(live, fresh: true)
         let states = SessionAgentStateCenter(dbPool: pool, terminalCenter: center, interval: .seconds(3600),
-                                             notifier: RecordingSessionNotifier(), defaults: defaults,
+                                             notifier: RecordingSessionNotifier(),
                                              notificationCenter: NotificationCenter())
         let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: runner), defaults: defaults,
                                       terminalCenter: center, agentStates: states)

@@ -1,0 +1,84 @@
+{
+  "workbench_id": 1,
+  "mode": "caches_only",
+  "mode_is_default": false,
+  "folders": [
+    {
+      "path": ".build",
+      "source": "detected",
+      "label": "Swift package",
+      "marker": "Package.swift",
+      "by_content": false,
+      "enabled": true,
+      "added_by": "",
+      "session": "",
+      "added_at": "",
+      "detected": true
+    },
+    {
+      "path": "DerivedData",
+      "source": "detected",
+      "label": "Xcode build",
+      "marker": "Package.swift",
+      "by_content": true,
+      "enabled": true,
+      "added_by": "",
+      "session": "",
+      "added_at": "",
+      "detected": true
+    },
+    {
+      "path": "node_modules",
+      "source": "detected",
+      "label": "Node",
+      "marker": "package.json",
+      "by_content": false,
+      "enabled": true,
+      "added_by": "",
+      "session": "",
+      "added_at": "",
+      "detected": true
+    },
+    {
+      "path": "target",
+      "source": "detected",
+      "label": "Rust or Maven",
+      "marker": "",
+      "by_content": false,
+      "enabled": false,
+      "added_by": "",
+      "session": "",
+      "added_at": "",
+      "detected": false
+    },
+    {
+      "path": ".cache",
+      "source": "added",
+      "label": "",
+      "marker": "",
+      "by_content": false,
+      "enabled": true,
+      "added_by": "owner",
+      "session": "",
+      "added_at": "2026-12-11T09:00:00Z",
+      "detected": false
+    },
+    {
+      "path": ".derived-mobile",
+      "source": "added",
+      "label": "",
+      "marker": "",
+      "by_content": false,
+      "enabled": true,
+      "added_by": "agent",
+      "session": "Phone tabs",
+      "added_at": "2026-12-12T10:00:00Z",
+      "detected": false
+    }
+  ],
+  "detect_errors": [],
+  "refused": {
+    "code": "not_ignored",
+    "message": "git does not ignore .scratch. Only folders git ignores can be caches."
+  }
+}

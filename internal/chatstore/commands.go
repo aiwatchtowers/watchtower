@@ -107,6 +107,13 @@ func requireEmbeddedTx(tx *sql.Tx, conv int64) error {
 	return nil
 }
 
+func sentenceNoToolRuntime(p string) string {
+	return fmt.Sprintf("A Watchman chat runs tools, which the AI provider %q cannot run here.", p)
+}
+
+// sentenceModelTooLong refuses a model id past MaxModelIDBytes.
+var sentenceModelTooLong = fmt.Sprintf("A model name is at most %d bytes.", MaxModelIDBytes)
+
 func sentenceUnknownProvider(p string) string {
 	return fmt.Sprintf("Watchtower doesn't know the AI provider %q.", p)
 }
@@ -128,6 +135,7 @@ func RegisterCommands(r *tower.Registry) {
 	register(r, "chat.set_title", tConversations, chatSetTitle)
 	register(r, "chat.delete", []string{"chat_conversations", "chat_messages", "chat_attachments"}, chatDelete)
 	register(r, "chat.set_model", tConversations, chatSetModel)
+	register(r, "chat.select_branch", tConversations, chatSelectBranch)
 	register(r, "chat.context", tConversations, chatContext)
 	register(r, "chat.reviewer_thread", []string{"chat_conversations", "review_reviewer_threads"}, chatReviewerThread)
 	register(r, "chat.code_question.delete_empty", tConversations, chatDeleteEmptyCodeQuestions)
@@ -207,7 +215,9 @@ func refusal(err error, gone string) error {
 }
 
 func chatNew(ctx context.Context, c *tower.Ctx, q api.ChatNewRequest) (api.ChatNewResponse, error) {
-	if q.Routing != nil && !q.Routing.Automatic && !knownProvider(q.Routing.Provider) {
+	pinned := q.Routing != nil && !q.Routing.Automatic
+	switch {
+	case pinned && !knownProvider(q.Routing.Provider):
 		return api.ChatNewResponse{}, tower.Refuse(api.CodeUnsupported, sentenceUnknownProvider(q.Routing.Provider))
 	}
 	if q.Context == nil {
@@ -217,6 +227,14 @@ func chatNew(ctx context.Context, c *tower.Ctx, q api.ChatNewRequest) (api.ChatN
 	x := q.Context
 	if x.Type == "" || x.ID == "" {
 		return api.ChatNewResponse{}, tower.Refuse(api.CodeUnsupported, sentenceBadRequest)
+	}
+	if pinned && PicksModel(x.Type) && !OffersPick(q.Routing.Provider) {
+		// The third writer of a Watchman chat's pick checks it as
+		// chat.set_model does (#3014 D-M1).
+		return api.ChatNewResponse{}, tower.Refuse(api.CodeUnsupported, sentenceNoToolRuntime(q.Routing.Provider))
+	}
+	if pinned && PicksModel(x.Type) && ModelIDTooLong(q.Routing.Model) {
+		return api.ChatNewResponse{}, tower.Refuse(api.CodeUnsupported, sentenceModelTooLong)
 	}
 	// A "Not clear?" chat on an ask and a "Discuss" chat on a decision both
 	// belong to the workbench named in their context id.
@@ -234,7 +252,8 @@ func chatNew(ctx context.Context, c *tower.Ctx, q api.ChatNewRequest) (api.ChatN
 		return api.ChatNewResponse{}, tower.Refuse(api.CodeUnsupported, sentenceBadRequest)
 	}
 	if x.Type == db.OrchestratorContextType {
-		return orchestratorChatNew(ctx, c, x.ID)
+		// The project console went (#3058): no new console chat.
+		return api.ChatNewResponse{}, tower.Refuse(api.CodeUnsupported, sentenceBadRequest)
 	}
 	return write(ctx, c, "This project no longer exists.", func(tx *sql.Tx) (api.ChatNewResponse, error) {
 		if explain {
@@ -262,53 +281,13 @@ func chatNew(ctx context.Context, c *tower.Ctx, q api.ChatNewRequest) (api.ChatN
 			}
 		}
 		id, err := insertContextChatTx(tx, x.Title, x.Type, x.ID, q.ProjectID, seconds(c.Now()))
-		if err != nil || q.Routing == nil || q.Routing.Automatic {
+		if err != nil || !pinned {
 			return api.ChatNewResponse{ConversationID: id}, err
 		}
-		// The code question's pick: provider and model only.
-		_, err = tx.Exec(`UPDATE chat_conversations SET provider = ?, model = ? WHERE id = ?`,
-			q.Routing.Provider, nullString(q.Routing.Model), id)
-		return api.ChatNewResponse{ConversationID: id}, err
+		// A code question's or a Watchman chat's pick: provider and model
+		// only, through the one store function of the pick.
+		return api.ChatNewResponse{ConversationID: id}, SetEmbeddedModel(tx, id, q.Routing.Provider, q.Routing.Model)
 	})
-}
-
-// orchestratorChatNew is chat.new for a workbench's console chat: always the
-// one chat of the workbench (EnsureOrchestratorChatTx), whatever Reuse says,
-// and only for a live workbench.
-func orchestratorChatNew(ctx context.Context, c *tower.Ctx, rawID string) (api.ChatNewResponse, error) {
-	wb, err := strconv.ParseInt(rawID, 10, 64)
-	if err != nil || wb <= 0 || strconv.FormatInt(wb, 10) != rawID {
-		return api.ChatNewResponse{}, tower.Refuse(api.CodeUnsupported, sentenceBadRequest)
-	}
-	return write(ctx, c, "This project no longer exists.", func(tx *sql.Tx) (api.ChatNewResponse, error) {
-		live, err := db.WorkbenchExistsTx(tx, wb)
-		if err != nil {
-			return api.ChatNewResponse{}, err
-		}
-		if !live {
-			return api.ChatNewResponse{}, errWorkbenchGone
-		}
-		id, err := EnsureOrchestratorChatTx(tx, wb, seconds(c.Now()))
-		return api.ChatNewResponse{ConversationID: id}, err
-	})
-}
-
-// EnsureOrchestratorChatTx is workbench wb's console chat, created on first
-// use: one per workbench (the unique partial index of 00225 makes a second
-// insert a no-op, so two first uses at once still share one chat). Its
-// project_id stays NULL: that column points at AI Chat projects.
-func EnsureOrchestratorChatTx(tx *sql.Tx, wb int64, now float64) (int64, error) {
-	ctxID := strconv.FormatInt(wb, 10)
-	if _, err := tx.Exec(`INSERT OR IGNORE INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
-		VALUES ('', ?, ?, ?, ?)`, db.OrchestratorContextType, ctxID, now, now); err != nil {
-		return 0, fmt.Errorf("creating the console chat of workbench %d: %w", wb, err)
-	}
-	var id int64
-	if err := tx.QueryRow(`SELECT id FROM chat_conversations WHERE context_type = ? AND context_id = ?`,
-		db.OrchestratorContextType, ctxID).Scan(&id); err != nil {
-		return 0, fmt.Errorf("reading the console chat of workbench %d: %w", wb, err)
-	}
-	return id, nil
 }
 
 // insertContextChatTx is ChatConversationQueries.create.
@@ -357,16 +336,51 @@ func chatDelete(ctx context.Context, c *tower.Ctx, q api.ChatDeleteRequest) (api
 	return out, nil
 }
 
+// chatSetModel is the Mac's model pick of an embedded chat. A Watchman goal
+// chat (PicksModel) takes "" as Auto (provider and model NULL) and only a
+// provider that runs a child (OffersPick); any other embedded chat keeps a
+// registered provider, "" refused. The write is SetEmbeddedModel, the same
+// one the hub's tune_turn `routing` runs: the last write wins.
 func chatSetModel(ctx context.Context, c *tower.Ctx, q api.ChatSetModelRequest) (api.ChatDone, error) {
-	if !knownProvider(q.Provider) {
+	switch {
+	case q.Provider != "" && !knownProvider(q.Provider):
 		return api.ChatDone{}, tower.Refuse(api.CodeUnsupported, sentenceUnknownProvider(q.Provider))
 	}
+	return write(ctx, c, "", func(tx *sql.Tx) (api.ChatDone, error) {
+		var contextType sql.NullString
+		err := tx.QueryRow(`SELECT context_type FROM chat_conversations WHERE id = ?`, q.ConversationID).Scan(&contextType)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return api.ChatDone{}, ErrConversationGone
+		case err != nil:
+			return api.ChatDone{}, fmt.Errorf("reading chat conversation %d: %w", q.ConversationID, err)
+		case !contextType.Valid:
+			return api.ChatDone{}, errMainChat
+		case PicksModel(contextType.String):
+			// The bound keeps a Watchman pick fit for the tune feed's line;
+			// other chats take any registered model id.
+			if q.Provider != "" && !OffersPick(q.Provider) {
+				return api.ChatDone{}, tower.Refuse(api.CodeUnsupported, sentenceNoToolRuntime(q.Provider))
+			}
+			if ModelIDTooLong(q.Model) {
+				return api.ChatDone{}, tower.Refuse(api.CodeUnsupported, sentenceModelTooLong)
+			}
+		case q.Provider == "":
+			return api.ChatDone{}, tower.Refuse(api.CodeUnsupported, sentenceUnknownProvider(q.Provider))
+		}
+		return api.ChatDone{}, SetEmbeddedModel(tx, q.ConversationID, q.Provider, q.Model)
+	})
+}
+
+// chatSelectBranch is the Mac's branch switch of a Watchman goal chat
+// (SelectEmbeddedBranch); a main chat is refused not_permitted, as
+// chat.set_model refuses it, any other chat or message not_found.
+func chatSelectBranch(ctx context.Context, c *tower.Ctx, q api.ChatSelectBranchRequest) (api.ChatDone, error) {
 	return write(ctx, c, "", func(tx *sql.Tx) (api.ChatDone, error) {
 		if err := refuseMainChatTx(tx, q.ConversationID); err != nil {
 			return api.ChatDone{}, err
 		}
-		return api.ChatDone{}, requireConversation(tx.Exec(`UPDATE chat_conversations SET provider = ?, model = ? WHERE id = ?`,
-			q.Provider, nullString(q.Model), q.ConversationID))
+		return api.ChatDone{}, selectEmbeddedBranchTx(ctx, tx, q.ConversationID, q.MessageID)
 	})
 }
 
@@ -589,7 +603,7 @@ const TuneContextType = "inbox_tuning"
 // ComposedContextTypes are the chats whose turns `ai query --compose` builds
 // (cmd's composeKinds): the hub's tune_turn, tune_cancel and tune_feed act on
 // these and on no other chat.
-var ComposedContextTypes = []string{TuneContextType, db.WatchmanGoalContextType, db.OrchestratorContextType}
+var ComposedContextTypes = []string{TuneContextType, db.WatchmanGoalContextType}
 
 // removeTurnLock removes a deleted composed chat's turn lock file, after the
 // delete committed: a composed turn started later is refused by
@@ -647,7 +661,14 @@ func chatMessageAppend(ctx context.Context, c *tower.Ctx, q api.ChatMessageAppen
 			return api.ChatMessageAppendResponse{}, fmt.Errorf("appending a chat message: %w", err)
 		}
 		id, err := res.LastInsertId()
-		return api.ChatMessageAppendResponse{MessageID: id}, err
+		if err != nil {
+			return api.ChatMessageAppendResponse{}, err
+		}
+		// A Watchman chat's note joins its tree under the leaf (#3014 D1b).
+		if err := db.LinkChatRowTx(tx, q.ConversationID, id, nil); err != nil {
+			return api.ChatMessageAppendResponse{}, err
+		}
+		return api.ChatMessageAppendResponse{MessageID: id}, nil
 	})
 }
 

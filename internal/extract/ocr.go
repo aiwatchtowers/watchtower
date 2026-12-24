@@ -165,6 +165,9 @@ func resolveHelperPath(getenv func(string) string, executable func() (string, er
 	candidates := []string{filepath.Join(filepath.Dir(exe), helperName)}
 	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
 		candidates = append(candidates, filepath.Join(filepath.Dir(resolved), helperName))
+		if macOS := outerAppMacOS(filepath.Dir(resolved)); macOS != "" {
+			candidates = append(candidates, filepath.Join(macOS, helperName))
+		}
 	}
 	for _, c := range candidates {
 		if isExecutableFile(c) {
@@ -172,6 +175,22 @@ func resolveHelperPath(getenv func(string) string, executable func() (string, er
 		}
 	}
 	return ""
+}
+
+// outerAppMacOS is X.app/Contents/MacOS when dir is a helper bundle's
+// executable directory inside it (X.app/Contents/Helpers/<helper>.app/
+// Contents/MacOS), else "".
+func outerAppMacOS(dir string) string {
+	contents := filepath.Dir(dir)
+	helperApp := filepath.Dir(contents)
+	helpers := filepath.Dir(helperApp)
+	outerContents := filepath.Dir(helpers)
+	if filepath.Base(dir) != "MacOS" || filepath.Base(contents) != "Contents" ||
+		filepath.Ext(helperApp) != ".app" || filepath.Base(helpers) != "Helpers" ||
+		filepath.Base(outerContents) != "Contents" || filepath.Ext(filepath.Dir(outerContents)) != ".app" {
+		return ""
+	}
+	return filepath.Join(outerContents, "MacOS")
 }
 
 func isExecutableFile(path string) bool {

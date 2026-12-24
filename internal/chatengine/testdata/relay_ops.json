@@ -17,6 +17,7 @@
   "not_on_relay": [
     "artifact_manage",
     "attach_discard",
+    "chat_helper",
     "chat_sessions_retire",
     "chat_shutdown",
     "chat_warm",

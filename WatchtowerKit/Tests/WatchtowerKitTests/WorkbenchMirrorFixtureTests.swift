@@ -54,10 +54,13 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         XCTAssertEqual(SessionTimeline.sliceKind, .sessionTimeline)
     }
 
-    func testWorkbenchActionKindsAreFrozen() {
+    func testWorkbenchActionKindsAreFrozen() throws {
+        // Anchored at ask_answer, so a kind appended after the chat kinds
+        // (the Tune and Watchman ones) does not shift the slice.
+        let start = try XCTUnwrap(ActionKind.allCases.firstIndex(of: .askAnswer))
         XCTAssertEqual(
             // 28 kinds plus session_close
-            ActionKind.allCases.dropLast(15).suffix(29).map(\.rawValue),
+            ActionKind.allCases[start...].prefix(29).map(\.rawValue),
             [
                 "ask_answer", "board_target_status", "board_target_priority", "board_comment_add",
                 "board_comment_reply", "board_target_create", "session_start", "session_input",
@@ -124,7 +127,7 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         XCTAssertEqual(WorkbenchAutomation.Kind.knownValues.map(\.rawValue), ["manual", "button", "scheduled"])
         XCTAssertEqual(
             WorkbenchAutomation.State.knownValues.map(\.rawValue),
-            ["runnable", "running", "needs_confirmation", "disabled", "parse_error"]
+            ["runnable", "running", "needs_confirmation", "disabled", "parse_error", "form_on_mac"]
         )
     }
 
@@ -146,9 +149,12 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
             [
                 WorkbenchAutomation(
                     id: 3, name: "Release notes", kind: .button, asksFirst: true, state: .runnable,
-                    lastRunStatus: "succeeded", lastRunAt: t0
+                    lastRunStatus: "succeeded", lastRunAt: t0,
+                    inputs: [StartFormField(key: "project", label: "Project", type: .select, options: ["OPS", "WT"],
+                                            defaultValue: .string("WT"), required: true)]
                 ),
-                WorkbenchAutomation(id: 4, name: "Nightly triage", kind: .scheduled, asksFirst: false, state: .needsConfirmation)
+                WorkbenchAutomation(id: 4, name: "Nightly triage", kind: .scheduled, asksFirst: false, state: .needsConfirmation),
+                WorkbenchAutomation(id: 5, name: "Quarterly review", kind: .manual, asksFirst: false, state: .formOnMac)
             ]
         )
         XCTAssertEqual(workbench.openAsks, 2)
@@ -176,6 +182,74 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         let workbench = try Workbench.decode(payload: try data(json))
         XCTAssertNil(workbench.boardColumns)
         XCTAssertEqual(workbench.id, 7)
+    }
+
+    /// #2683: an automation's start form arrives as `inputs` (`[]` without one).
+    func testAutomationInputsDecoded() throws {
+        let automations = try XCTUnwrap(try Workbench.decode(payload: try fixture("workbench")).automations)
+        XCTAssertEqual(automations.map(\.id), [3, 4, 5])
+        XCTAssertEqual(automations[0].inputs, [
+            StartFormField(key: "project", label: "Project", type: .select, options: ["OPS", "WT"], defaultValue: .string("WT"), required: true)
+        ])
+        XCTAssertFalse(automations[0].inputsUnreadable)
+        XCTAssertEqual(automations[1].inputs, [])
+        // A form that did not fit the record: `inputs` null, run from the Mac.
+        XCTAssertEqual(automations[2].state, .formOnMac)
+        XCTAssertEqual(automations[2].inputs, [])
+        XCTAssertFalse(automations[2].inputsUnreadable)
+    }
+
+    /// A hub older than the start form sends no `inputs`: no form. A field type this build does not know makes
+    /// the form unreadable, never "no form", and the workbench still decodes.
+    func testAutomationWithoutInputsDecodes() throws {
+        var json = try object("workbench")
+        var automations = try XCTUnwrap(json["automations"] as? [[String: Any]])
+        automations[0]["inputs"] = nil
+        automations[1]["inputs"] = [["key": "when", "label": "When", "type": "date"]]
+        json["automations"] = automations
+        let decoded = try XCTUnwrap(try Workbench.decode(payload: try data(json)).automations)
+        XCTAssertEqual(decoded[0].inputs, [])
+        XCTAssertFalse(decoded[0].inputsUnreadable)
+        XCTAssertEqual(decoded[1].inputs, [])
+        XCTAssertTrue(decoded[1].inputsUnreadable)
+    }
+
+    /// An unreadable form stays unreadable through encode → decode: its payload is written back as it came, and a
+    /// record built as unreadable writes a marker that never reads as a form.
+    func testUnreadableFormSurvivesARoundTrip() throws {
+        var json = try object("workbench")
+        var automations = try XCTUnwrap(json["automations"] as? [[String: Any]])
+        automations[1]["inputs"] = [["key": "when", "label": "When", "type": "date"]]
+        json["automations"] = automations
+        let unreadable = try XCTUnwrap(try Workbench.decode(payload: try data(json)).automations?[1])
+        let built = WorkbenchAutomation(id: 9, name: "B", kind: .manual, asksFirst: false, state: .runnable, inputsUnreadable: true)
+        for automation in [unreadable, built] {
+            let again = try RelayCoder.makeDecoder().decode(
+                WorkbenchAutomation.self, from: try RelayCoder.makeEncoder().encode(automation))
+            XCTAssertTrue(again.inputsUnreadable, automation.name)
+            XCTAssertEqual(again.inputs, [])
+        }
+        let readable = try XCTUnwrap(try Workbench.decode(payload: try fixture("workbench")).automations?.first)
+        let again = try RelayCoder.makeDecoder().decode(WorkbenchAutomation.self, from: try RelayCoder.makeEncoder().encode(readable))
+        XCTAssertEqual(again, readable)
+    }
+
+    /// The hub contract's `automation_run` case with `input` reads back as the phone's params, its value keys
+    /// verbatim (the coder's key strategy never rewrites dictionary keys).
+    func testAutomationRunContractCaseDecodes() throws {
+        let url = Self.kitTests.appendingPathComponent("Fixtures/link/hub_contract_cases.json")
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let cases = try XCTUnwrap(root["action"] as? [[String: Any]])
+        let run = try XCTUnwrap(cases.first { $0["name"] as? String == "automation_run_with_input" })
+        let payload = try RelayCoder.makeDecoder().decode(
+            ActionRequestPayload.self, from: JSONSerialization.data(withJSONObject: try XCTUnwrap(run["json"])))
+        XCTAssertEqual(
+            try AutomationRunParams(wireParams: payload.params),
+            AutomationRunParams(workbenchID: 7, confirmed: true, input: [
+                "project": .string("OPS"), "days_back": .integer(7), "ratio": .double(7.5), "dry": .bool(true),
+                "note": .string("line one\nline two")
+            ])
+        )
     }
 
     /// A hub older than Codex support sends no `default_agent` (board #399):
@@ -404,9 +478,9 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         XCTAssertNil(request.summaryClipped)
         XCTAssertEqual(request.createdAt, t0)
         XCTAssertEqual(
-            ActionReason.allCases.suffix(8).map(\.rawValue),
+            ActionReason.allCases.suffix(9).map(\.rawValue),
             ["not_pending", "not_working", "answer_on_mac", "not_supported",
-             "conversation_busy", "attachment_missing", "changed", "upload_pending"]
+             "conversation_busy", "attachment_missing", "changed", "upload_pending", "attachment_unsupported"]
         )
     }
 
@@ -442,6 +516,11 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
             wire("automation_run", entity: "3", params: #"{"confirmed":true,"workbench_id":7}"#)
         )
         try assertParams(
+            AutomationRunParams(workbenchID: 7, confirmed: true, input: ["project": .string("OPS")]),
+            entityID: "3",
+            wire("automation_run", entity: "3", params: #"{"confirmed":true,"input":{"project":"OPS"},"workbench_id":7}"#)
+        )
+        try assertParams(
             SessionInterruptParams(),
             entityID: "31",
             wire("session_interrupt", entity: "31", params: "{}")
@@ -474,6 +553,34 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
             .object(["abandoned_ms": .integer(50), "source": .string("kept")])
         )
         XCTAssertEqual(try SessionChatRequestParams(wireParams: partial.wireParams()), partial)
+    }
+
+    /// The #3119 fields of `last_open` (the Go test decodes this same file); the older fixture above stays as an
+    /// older phone's request.
+    func testSessionChatRequestLastOpenRelaunchFixture() throws {
+        let timing = SessionChatOpenTiming(
+            tapToRecordMs: 32074, firstFrameMs: 32100, source: .kept, processAgeMs: 1800, launchAgeMs: 1700,
+            carriedOver: true, requestsSkipped: 1, sinceActiveMs: 1500, wakeRead: .running, wakeSocket: .retired
+        )
+        let params = SessionChatRequestParams(sessionID: 7, lastOpen: timing)
+        let data = try fixture("session_chat_request_last_open_relaunch")
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let encoded = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(params.wireParams())) as? [String: Any]
+        XCTAssertEqual(NSDictionary(dictionary: try XCTUnwrap(encoded)), NSDictionary(dictionary: wire))
+        XCTAssertEqual(try RelayCoder.makeDecoder().decode(SessionChatRequestParams.self, from: data), params)
+        XCTAssertEqual(timing.carriedOverByLaterProcess(), timing, "already carried over")
+
+        let older = try RelayCoder.makeDecoder().decode(SessionChatRequestParams.self, from: try fixture("session_chat_request_last_open"))
+        let carried = try XCTUnwrap(older.lastOpen?.carriedOverByLaterProcess())
+        XCTAssertEqual(carried.carriedOver, true)
+        XCTAssertEqual(carried.tapToRecordMs, 640)
+        XCTAssertNil(older.lastOpen?.processAgeMs, "an older phone's request has none of the new keys")
+        XCTAssertEqual(
+            try SessionChatRequestParams(
+                sessionID: 7, lastOpen: SessionChatOpenTiming(source: .replica, wakeRead: .skippedRecent, wakeSocket: .noSocket)
+            ).wireParams()["last_open"],
+            .object(["source": .string("replica"), "wake_read": .string("skipped_recent"), "wake_socket": .string("no_socket")])
+        )
     }
 
     func testOpenQuestionAskFixture() throws {
@@ -545,6 +652,14 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
     func testAnAskWithoutVerdictOptionalDecodesNil() throws {
         let ask = try OwnerAsk.decode(payload: try fixture("owner_ask_review"))
         XCTAssertNil(ask.verdictOptional)
+    }
+
+    /// P25: `line_unknown` rides on an answered ask; absent on every other.
+    func testAnAskDecodesLineUnknown() throws {
+        var answered = try object("owner_ask_review")
+        answered["line_unknown"] = true
+        XCTAssertEqual(try OwnerAsk.decode(payload: try data(answered)).lineUnknown, true)
+        XCTAssertNil(try OwnerAsk.decode(payload: try fixture("owner_ask_review")).lineUnknown)
     }
 
     func testClosedCheckAskFixture() throws {
@@ -685,6 +800,35 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         XCTAssertFalse(sub.live)
         XCTAssertFalse(sub.partial, "absent: the full chat")
         XCTAssertEqual(sub.entries.count, 2)
+    }
+
+    /// The live line (#2936): unix-seconds times, as every other `wire.Time`.
+    func testSessionChatDecodesActivity() throws {
+        let activity = try XCTUnwrap(SessionChat.decode(payload: try fixture("session_chat")).activity)
+        XCTAssertTrue(activity.turnActive)
+        XCTAssertEqual(activity.turnAt, Date(timeIntervalSince1970: 1_700_000_045))
+        XCTAssertEqual(
+            activity.current,
+            .init(tool: "Bash", summary: "go test ./internal/hub", startedAt: Date(timeIntervalSince1970: 1_700_000_060))
+        )
+        XCTAssertEqual(
+            activity.latest,
+            .init(
+                tool: "Read", summary: "session_chat.go",
+                startedAt: Date(timeIntervalSince1970: 1_700_000_055), completedAt: Date(timeIntervalSince1970: 1_700_000_058)
+            )
+        )
+    }
+
+    /// Absent in a subagent's payload and an older Mac's: nil, "unknown".
+    func testSessionChatDecodesWithoutActivity() throws {
+        XCTAssertNil(try SessionChat.decode(payload: try fixture("session_chat_subagent")).activity)
+        var json = try object("session_chat")
+        json["activity"] = nil
+        XCTAssertNil(try SessionChat.decode(payload: try data(json)).activity)
+        json["activity"] = ["turn_active": false]
+        let idle = try XCTUnwrap(SessionChat.decode(payload: try data(json)).activity)
+        XCTAssertEqual(idle, .init(turnActive: false))
     }
 
     func testSessionChatRecordName() {

@@ -625,3 +625,44 @@ func TestSetCoachVerdict_NotMeasuredAccepted(t *testing.T) {
 	id2 := acceptedCoachRow(t, d, "fp-bad-verdict", now)
 	assert.Error(t, d.SetCoachVerdict(id2, "maybe", nil, nil, now))
 }
+
+// History markers (spec §5): the accepted and rolled-back proposals of one
+// workbench and the global ones, by decided_at; workbench 0 = the global
+// ones only.
+func TestCoachDecisions_WorkbenchAndGlobal(t *testing.T) {
+	d := openTestDB(t)
+	now := time.Date(2026, 10, 26, 9, 0, 0, 0, time.UTC)
+	wb := newTestWorkbench(t, d)
+	other := newTestWorkbench(t, d)
+	insert := func(fp string, workbench int64) int64 {
+		p := coachFixture(fp)
+		p.WorkbenchID, p.Title = workbench, "title "+fp
+		id, err := d.InsertCoachProposal(p, now)
+		require.NoError(t, err)
+		return id
+	}
+	mine, global, theirs := insert("mine", wb), insert("global", 0), insert("theirs", other)
+	rolled := insert("rolled", wb)
+	insert("open", wb)
+	require.NoError(t, d.MarkCoachAccepted(mine, "x", "", "", CoachBaseline{}, now.Add(3*time.Hour)))
+	require.NoError(t, d.MarkCoachAccepted(global, "x", "", "", CoachBaseline{}, now.Add(time.Hour)))
+	require.NoError(t, d.MarkCoachAccepted(theirs, "x", "", "", CoachBaseline{}, now.Add(time.Hour)))
+	require.NoError(t, d.MarkCoachAccepted(rolled, "x", "", "", CoachBaseline{}, now.Add(time.Hour)))
+	require.NoError(t, d.MarkCoachRolledBack(rolled, "", now.Add(2*time.Hour)))
+
+	got, err := d.CoachDecisions(wb)
+	require.NoError(t, err)
+	var titles []string
+	for _, c := range got {
+		titles = append(titles, c.Title)
+	}
+	assert.Equal(t, []string{"title global", "title rolled", "title mine"}, titles, "by decided_at; open and another workbench's left out")
+	assert.Equal(t, int64(0), got[0].WorkbenchID)
+	assert.Equal(t, "rolled_back", got[1].Status)
+	assert.True(t, got[1].DecidedAt.Equal(now.Add(2*time.Hour)))
+
+	globals, err := d.CoachDecisions(0)
+	require.NoError(t, err)
+	require.Len(t, globals, 1)
+	assert.Equal(t, "title global", globals[0].Title)
+}

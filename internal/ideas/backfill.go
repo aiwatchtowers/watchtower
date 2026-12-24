@@ -74,6 +74,13 @@ func (p *Pipeline) BackfillWith(ctx context.Context, from, to time.Time, progres
 		to = time.Now()
 	}
 
+	// The floors live on the workspace singleton, which a fresh install has
+	// not got yet; the floor writes below keep their strict "no workspace
+	// row" error (IDEA-01), so the row is made here.
+	if err := p.db.EnsureWorkspaceRow(); err != nil {
+		return BackfillResult{}, fmt.Errorf("backfill: %w", err)
+	}
+
 	var saved workspaceFloors
 	saved.topic, saved.stream, saved.transcript, err = p.db.GetIdeasFloors()
 	if err != nil {

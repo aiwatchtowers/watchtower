@@ -19,6 +19,34 @@ The `watchtower` binary does everything the app does and a bit more. Add `--help
 | `watchtower features list\|enable\|disable <id>` | [Feature switches](../concepts/features-on-and-off.md) |
 | `watchtower config` | Read and change configuration |
 
+## Database and its key
+<!-- learn
+id: cli-db-shell
+title: Look inside the database
+text: Run `watchtower db shell` to query the encrypted database read-only; `sqlite3` can't open it.
+area: development
+level: power
+kind: tip
+since: 0.35.0
+-->
+
+The database is encrypted with a key bound to this Mac ([Privacy](../concepts/privacy.md#your-database-is-locked-to-this-mac)), so `sqlite3` cannot read it. These commands work on it.
+
+| Command | What it does |
+|---|---|
+| `watchtower db shell [-c SQL] [--json\|--tsv] [--file PATH] [--write]` | Run SQL on the workspace database, read-only unless `--write`. Statements end with `;`; dot-commands `.tables`, `.schema [table]`, `.mode table\|tsv\|json`, `.timer on\|off`, `.quit`. It never changes the key or writes an unencrypted copy, and `ATTACH` and `VACUUM` need `--write`. `--file` opens another Watchtower database that has its `dbkey.json` beside it |
+| `watchtower db key status [--json]` | Whether the database is encrypted and with which kind of key, the key's id and date, whether this Mac's Keychain gives it now, the recovery phrase's state, and **Other Watchtower keys in this Mac's Keychain**: keys of databases set aside or of other workspaces. Watchtower doesn't delete them, and no command does. Never shows key bytes |
+| `watchtower db key recovery create [--json]` | Make a recovery phrase for moving to a new Mac and show it once. Creating again replaces it: the old phrase stops working with this file |
+| `watchtower db key recovery unlock [--phrase-stdin] [--json]` | On the new Mac, unlock the database with the phrase, typed without echo or read from one line of stdin, never taken as an argument. The recovery file stays: make a new phrase or forget it afterwards |
+| `watchtower db key recovery forget [--json]` | Delete the recovery file. Copies of the folder made earlier keep theirs and still open with the old phrase |
+| `watchtower db encrypt [--check \| --if-due] [--force] [--json]` | Encrypt a database an earlier version made, once; the app does it at its first launch after the update, so you need this only on a Mac without the app. Stop the background sync first (`watchtower sync stop`): it refuses while the sync runs. `--check` only says whether it is due, `--if-due` runs only then, `--force` runs anyway (while the sync runs, or after 3 failed attempts under this version). Exit codes: 0 done or nothing to do, 1 error, 2 not enough disk space, 3 the background sync is running, 4 interrupted, 5 another process has the database open, 6 another encryption is running, 7 the disk can't swap files safely |
+| `watchtower db encrypt --restore-plaintext [--json]` | Go back to the unencrypted copy when an encryption stopped half-way and its key is gone for good. The encrypted file is kept as `<name>.unreadable-<time>`, and encryption is not tried again until the next update. Refused while the background sync runs and while the key may still come back |
+| `watchtower db plaintext-copies [--json]` | List older unencrypted copies of the database in its folder, such as a `watchtower.db.bak-…`, with their sizes |
+| `watchtower db plaintext-copies --delete <name>… [--json]` | Delete the named copies with their `-wal`, `-shm` and `-journal` files. If any name is not a plaintext copy, nothing is deleted |
+| `watchtower db start-fresh [--json]` | Set aside a database this Mac can't unlock: its files are renamed `<name>.unreadable-<time>`, nothing is deleted, and Watchtower starts empty. Refused while the background sync runs, and for a database whose key isn't lost (one that opens, or waits for your login after a restart) |
+
+`db shell --write`, `db key recovery create|unlock|forget`, `db start-fresh`, `db encrypt --restore-plaintext` and `db plaintext-copies --delete` are yours alone: a coding agent's shell is refused. `db shell` without `--write`, `db key status`, `db encrypt` and the `db plaintext-copies` list work there.
+
 ## Accounts and sources
 
 | Command | What it does |
@@ -68,6 +96,7 @@ Account groups differ: Slack, Google, Jira and Linear list with `accounts`, the 
 | `watchtower automations run morning-brief` | A [built-in automation](../features/automations-built-in.md) runs at the next sync, which starts at once; on a watch, `--since <date>` sets where the scan starts; `enable`, `disable`, `delete` and `auto` refuse a built-in and say what to use instead |
 | `watchtower automations reset <id>` | Put a built-in back on its shipped version, deleting your edited copy (asks you to confirm) |
 | `watchtower automations upgrade-builtins` | Retry moving your old settings and prompt edits into the built-ins and watches (the Inbox's **Retry**); refused in a coding agent's shell. Restart the daemon after "moved" |
+| `watchtower automations run <id> --input <json>` | Runs with [start form](../features/automations-start-form.md) values, a JSON object such as `{"project":"OPS"}`; omitted fields take their defaults. `dry-run` takes it too |
 | `watchtower automations reply --output <id> --action <n>` | An Inbox card's Reply press: records it and queues one run; [Buttons on automation cards](../features/automations-inbox-buttons.md) |
 | `watchtower actions` | Proposed assistant actions: list, approve, reject, tool trust; `propose --approve` is the Inbox's own Apply press on a track's change; a row's **Reply…** proposes without it, into Needs approval |
 | `watchtower reaction-commands` | Slack emoji reactions that drive the assistant |
@@ -92,11 +121,16 @@ This keeps an agent that was talked into running such a command from going ahead
 | `watchtower workbench folder automations --workbench <id> --folder <name> [--set git\|local] [--untrack]` | Whether a folder's recipes go to git or stay [only on this Mac](../features/workbench/folders.md#keep-automations-out-of-git); `--untrack` stages their removal from git and commits nothing. A coding agent's shell can only read it |
 | `watchtower integrate claude-code\|codex\|status\|remove` | Wire Watchtower into [Claude Code or Codex](../features/claude-code-integration.md) |
 | `watchtower mcp` | Run the MCP server over stdio |
+| `watchtower mcp --targets` | The MCP server for an agent that [manages your targets](../features/claude-code-integration.md#let-your-agent-organise-your-targets): read tools plus target changes that wait for your **Approve**; runs alone (no other mode flag) |
 | `watchtower mcp --connect <service>` | The [connect assistant](../features/connect-with-an-agent.md)'s tools for one service; runs only inside a connect run the app started, and alone (no other `mcp` flag) |
 | `watchtower tools` | Call the read-only data tools from the console |
-| `watchtower agents enable\|disable\|scan\|stats\|report` | [Agent analytics](../features/agent-analytics.md) |
+| `watchtower agents enable\|disable\|scan\|stats\|history\|report` | [Agent analytics](../features/agent-analytics.md) |
 | `watchtower coach status\|proposals\|accept\|decline\|rollback\|run` | [Agent coach](../features/agent-coach.md) |
 | `watchtower code index\|search` | Symbol index and text search for a workbench folder |
+| `watchtower browser enable\|disable --workbench <id>` or `--chats` | The [agent browser](../features/workbench/agent-browser.md) switch of one workbench, or of the main chat. Yours alone: a coding agent's shell is refused |
+| `watchtower browser status [--workbench <id>] [--json]` | The switches, whether Watchtower runs, and the live grants |
+| `watchtower browser log --session <id>` or `--chat <id>` | The browser calls of one terminal session or chat: time, site, bytes, result. Never page text |
+| `watchtower browser open <url>`, `read`, `act <ref> click\|type\|press\|select [text]`, `eval <js>`, `screenshot`, `login <host>` | The agent's own steps, run inside a workbench session or the main chat on the sites you allowed; each takes `--json`. `read` takes `--mode outline\|aria\|text\|tables\|links`, `--find`, `--offset` and `--max-chars`. Exit codes: 1 error, 2 the agent can fix it (for example ask for the site), 3 Watchtower is not running |
 
 ## Headless host
 
@@ -105,7 +139,7 @@ Commands for a [headless host](../features/headless-host.md): a Linux box or a M
 | Command | What it does |
 |---|---|
 | `watchtower workspace init --headless` | Create the workspace with every non-core feature off, so only the workbenches run. An existing config keeps its features (**Kept your feature settings.**) |
-| `watchtower service install` | Create the workspace (as `--headless`), turn the hub on and install and start the daemon as a systemd user unit (`watchtower.service`) or a LaunchAgent; prints the linger hint when needed. Safe to run again |
+| `watchtower service install` | Create the workspace (as `--headless`), turn the hub on and install and start the daemon as a systemd user unit (`watchtower.service`) or a LaunchAgent; prints the linger hint when needed. Safe to run again: on Linux it restarts a running service, so a replaced binary runs |
 | `watchtower service uninstall` | Stop and remove the service; your data and running sessions stay |
 | `watchtower service status` | Whether the service is installed and running, and on Linux whether linger is on |
 | `watchtower hub status` | The hub's state and reason, its host kind and mode, and the number of phones |
@@ -120,6 +154,20 @@ Commands for a [headless host](../features/headless-host.md): a Linux box or a M
 | `watchtower config set hub.relay_origin <origin>` | Point the hub at another relay (`https://host[:port]`); empty goes back to the build's own |
 
 `service install|uninstall` and the `hub` commands that change something are yours alone: a coding agent's shell is refused, and the terminal is the confirmation. The Desktop's **Confirm in Watchtower** commands above stay refused on Linux, where there is no app to confirm them.
+
+## Always-on host
+
+Commands for an [always-on host](../start/always-on-host.md). Add `--json` to `status`, `accounts`, `accept`, `signin` and `unlink` for scripts.
+
+| Command | What it does |
+|---|---|
+| `watchtower aoh link` | On the Pi: install the service, pair a phone and print the link code; `--no-pair` skips the phone |
+| `watchtower aoh accept` | On the Mac: link the host whose code you type; `--resume` finishes an interrupted link |
+| `watchtower aoh status` | Who holds the work and why the host is stuck; works with the hub off |
+| `watchtower aoh accounts` | Each account and Quick Connection with its id and its state on the host |
+| `watchtower aoh signin --provider google --account <id>` | Sign a Google account in on the host from the Mac; `--connection <id>` for a Quick Connection, `--ics [--label <name>]` for a calendar feed, `--no-open` to open the URL yourself |
+| `watchtower aoh llm set-key --provider claude\|codex` | On the host: store an API key for its AI runs |
+| `watchtower aoh unlink` | Remove the host; `--gone-for-good` deletes its copy on the relay at once |
 
 ## AI and usage
 
@@ -138,7 +186,7 @@ Commands for a [headless host](../features/headless-host.md): a Linux box or a M
 | `watchtower prompts`, `tune` | Prompt templates and feedback-based tuning |
 | `--provider claude\|codex\|ollama` | Per-command provider override |
 
-`terminal`, `dictate` and `chat` are helpers the Desktop app calls; `ai` is too, apart from `ai models` and `ai background`.
+`terminal` and `chat` are helpers the Desktop app calls; `ai` is too, apart from `ai models` and `ai background`.
 
 A daemon started without the app (a [headless host](../features/headless-host.md) included) keeps background AI paused until you run `watchtower ai background allow`; `watchtower status` prints a **Background AI:** line. `config set ai.background_runs` is refused: use `ai background`.
 

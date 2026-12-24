@@ -152,6 +152,22 @@ final class IdeasViewModelTests: XCTestCase {
         XCTAssertNil(vm.errorMessage)
     }
 
+    /// Queued for the always-on hub (`pending_action`): accepted
+    /// (`queuedID`), nothing selected, no error.
+    func testCreateManualQueuedForTheHubSelectsNothing() async throws {
+        let tower = FakeScreenTower()
+        tower.next(.ideasCreate, .ok(#"{"id":0,"pending_action":4}"#))
+        let vm = IdeasViewModel(dbManager: dbManager, tower: tower)
+        vm.load()
+
+        let newID = await vm.createManual(kind: "note", title: "A note", essence: "typed by the owner")
+
+        XCTAssertEqual(newID, IdeasViewModel.queuedID)
+        XCTAssertNil(vm.selectedID)
+        XCTAssertEqual(vm.kindMode, "idea")
+        XCTAssertNil(vm.errorMessage)
+    }
+
     func testCreateManual_SwitchesSegmentAndSelects() async throws {
         let vm = IdeasViewModel(dbManager: dbManager, tower: dbManager.fakeTower)
         vm.load()

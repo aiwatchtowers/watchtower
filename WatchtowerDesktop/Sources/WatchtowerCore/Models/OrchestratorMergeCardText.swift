@@ -4,8 +4,8 @@ import WatchtowerInterface
 /// What a "Merge is yours" card says and offers (spec 2026-12-09 §4.2, the
 /// texts #2730's): the PR form, the umbrella task form with its command, the
 /// "not landed" form, and the "Checking…" state while `watchman.merged`'s
-/// check runs. One copy for the Mac's feed; the phone draws its own from the
-/// same card fields.
+/// check runs. One copy for the Mac's journal (`WatchmanMergeCard`, #3058);
+/// the phone draws its own from the same card fields.
 package struct OrchestratorMergeCardText: Equatable, Sendable {
     package enum Button: Equatable, Sendable {
         /// Opens PR #n in the browser.
@@ -27,21 +27,23 @@ package struct OrchestratorMergeCardText: Equatable, Sendable {
     package let buttons: [Button]
 
     /// The PR's own address from the card (https only); nil sends Open PR to the checkout's origin.
-    package static func prURL(_ card: OrchestratorMergeCard) -> URL? {
-        guard let text = card.prurl, let url = URL(string: text), url.scheme?.lowercased() == "https",
+    package static func prURL(_ card: WatchmanOwnerMerge.Card?) -> URL? {
+        guard let text = card?.prURL, let url = URL(string: text), url.scheme?.lowercased() == "https",
               url.host?.isEmpty == false else { return nil }
         return url
     }
 
-    package init(_ entry: OrchestratorMergeEntry) {
-        let card = entry.card
-        if !entry.ask.isEmpty {
+    /// A card whose JSON did not decode is the placeholder: `pr = -1`, no base.
+    package init(_ merge: WatchmanOwnerMerge) {
+        let card = merge.card
+            ?? WatchmanOwnerMerge.Card(pr: -1, prURL: nil, base: "", branch: "", title: "", hasCI: false, notLandedAt: nil)
+        if !merge.ask.isEmpty {
             self.init(line: "Checking…", command: nil, buttons: [])
             return
         }
         let base = card.base.isEmpty ? "the base branch" : card.base
         let approved = card.hasCI ? "approved" : "approved (this repo has no CI)"
-        if let notLanded = card.notLandedAt, !notLanded.isEmpty {
+        if card.notLandedAt != nil {
             let line = "Not in \(base) yet. Watchman could not see this merge. Settle it on your word?"
             switch card.pr {
             case 0: self.init(line: line, command: nil, buttons: [.settleAnyway, .checkAgain])

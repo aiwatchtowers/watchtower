@@ -45,7 +45,14 @@ const (
 	maintCompactedAt            = "compacted_at"
 	maintCompactFailures        = "compact_failures"
 	maintCompactFailuresVersion = "compact_failures_version"
+	// The one-time encryption's failure counter (Stage 3, O12 (a)).
+	maintEncryptFailures        = "encrypt_failures"
+	maintEncryptFailuresVersion = "encrypt_failures_version"
 )
+
+// EncryptMaxFailures counted failures of the one-time encryption under one
+// CLI version stop it until the version changes (O12 (a)).
+const EncryptMaxFailures = 3
 
 // CompactCheck is the outcome of CheckCompaction, printed by
 // `db compact --check --json`. Reason is "fts_rebuild", "migration:<v>",
@@ -79,6 +86,11 @@ func SetFreeDiskBytesForTest(fn func(dir string) (int64, error)) (restore func()
 	freeDiskBytes = fn
 	return func() { freeDiskBytes = prev }
 }
+
+// FreeDiskBytes returns the bytes available to an unprivileged writer on the
+// volume holding dir: the figure compaction's disk rule reads, so
+// SetFreeDiskBytesForTest reaches the encryption step's rule too.
+func FreeDiskBytes(dir string) (int64, error) { return freeDiskBytes(dir) }
 
 // CheckCompaction reports whether the database at dbPath is due for a
 // compaction, by reads only: it opens with OpenExisting, so it never creates
@@ -189,7 +201,7 @@ func freelistDue(freelist, pageCount, pageSize int64) bool {
 
 // gaveUp reports whether limit consecutive failures were counted in countKey
 // under this CLI version (versionKey).
-func gaveUp(q queryRower, countKey, versionKey, version string, limit int64) (bool, error) {
+func gaveUp(q queryRower, countKey, versionKey, version string, limit int64) (bool, error) { //nolint:unparam // each caller names its own cap; they are equal today, not by contract
 	failedVersion, ok, err := readMaintenance(q, versionKey)
 	if err != nil || !ok || failedVersion != version {
 		return false, err
@@ -532,4 +544,66 @@ func writeMaintenance(tx *sql.Tx, key, value string) error {
 		return fmt.Errorf("writing db_maintenance %s: %w", key, err)
 	}
 	return nil
+}
+
+// WriteCopyRecord records, on c (the encrypted copy of watchtower.db before
+// it takes the database's name), what a compaction records: the export is a
+// fresh copy, so no compaction is due straight after it. In one transaction
+// it writes last_compacted_version (the copy's highest applied goose
+// version) and compacted_at — except while the messages search fill is
+// pending, as recordCompaction — and deletes the encryption failure counter.
+// A copy without db_maintenance is an error.
+func WriteCopyRecord(ctx context.Context, c *sql.Conn) error {
+	tx, err := c.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("recording the copy: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var hasTable bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'db_maintenance')`).Scan(&hasTable); err != nil {
+		return fmt.Errorf("recording the copy: looking up db_maintenance: %w", err)
+	}
+	if !hasTable {
+		return errors.New("recording the copy: the copy has no db_maintenance table")
+	}
+	ftsPending, _, err := messagesSearchPending(tx)
+	if err != nil {
+		return fmt.Errorf("recording the copy: %w", err)
+	}
+	if !ftsPending {
+		if err := writeCompactionRecord(tx); err != nil {
+			return fmt.Errorf("recording the copy: %w", err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM db_maintenance WHERE key IN (?, ?)`, maintEncryptFailures, maintEncryptFailuresVersion); err != nil {
+		return fmt.Errorf("recording the copy: clearing the encryption failure counter: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("recording the copy: %w", err)
+	}
+	return nil
+}
+
+// CountEncryptFailure adds one failure of the one-time encryption under
+// version and returns the count, restarting at 1 when the counter belongs to
+// another version.
+func CountEncryptFailure(d *DB, version string) (int, error) {
+	return countFailure(d, maintEncryptFailures, maintEncryptFailuresVersion, version)
+}
+
+// EncryptGaveUp reports whether EncryptMaxFailures failures of the one-time
+// encryption were counted under version.
+func EncryptGaveUp(q queryRower, version string) (bool, error) {
+	return gaveUp(q, maintEncryptFailures, maintEncryptFailuresVersion, version, EncryptMaxFailures)
+}
+
+// EncryptFailures is the count of encryption failures under version; a
+// counter of another version (or none) reads 0.
+func EncryptFailures(q queryRower, version string) (int, error) {
+	failedVersion, ok, err := readMaintenance(q, maintEncryptFailuresVersion)
+	if err != nil || !ok || failedVersion != version {
+		return 0, err
+	}
+	n, err := readMaintenanceInt(q, maintEncryptFailures)
+	return int(n), err
 }

@@ -786,3 +786,112 @@ func TestScan_SubagentSessionIDMismatch(t *testing.T) {
 	require.NoError(t, f.al.QueryRow(`SELECT COUNT(*) FROM agent_log_subagents WHERE session_uuid = 's1'`).Scan(&n))
 	assert.Equal(t, 1, n)
 }
+
+// #3171: a call's request and inserts can be read by one scan and its
+// response by the next (the response is still streaming), or fall in two
+// slices of one read. The carry stored with the offset hands both over, so
+// the call keeps its thinking mark and inserts; a restart reads it back from
+// agentlog.db.
+func TestScan_CarryAcrossReadsAndSlices(t *testing.T) {
+	keepAll := []map[string]any{{"type": "clear_thinking_20251015", "keep": "all"}}
+	check := func(t *testing.T, f *fixture, wantCarry string) {
+		t.Helper()
+		var kept int
+		var inserts string
+		require.NoError(t, f.al.QueryRow(`SELECT thinking_kept, inserts FROM agent_log_events WHERE kind = 'api_call' AND output_tokens = 7`).Scan(&kept, &inserts))
+		assert.Equal(t, 1, kept)
+		assert.Equal(t, map[string]int64{"agents": 4, "notifications": 45}, agentlogdb.DecodeInserts(inserts))
+		var carry string
+		require.NoError(t, f.al.QueryRow(`SELECT carry FROM agent_log_files`).Scan(&carry))
+		assert.JSONEq(t, wantCarry, carry, "the last call's key and the next gap wait")
+	}
+	notification := line(t, map[string]any{"type": "user", "sessionId": "s1", "uuid": "n1", "cwd": "",
+		"message": map[string]any{"role": "user", "content": "<task-notification>done..</task-notification>"}})
+
+	t.Run("two reads", func(t *testing.T) {
+		f := newFixture(t)
+		f.write(f.folder, "s1.jsonl", call(t, "s1", f.folder, "u1", "m1", "r1", 5)+
+			requestLine(t, "s1", keepAll)+attachLine(t, "s1", "agent_listing_delta", nil, "aaaa")+notification)
+		f.scan()
+		var carry string
+		require.NoError(t, f.al.QueryRow(`SELECT carry FROM agent_log_files`).Scan(&carry))
+		assert.NotEmpty(t, carry, "the first read leaves the waiting state with its offset")
+		f.write(f.folder, "s1.jsonl", call(t, "s1", f.folder, "u2", "m2", "r2", 7))
+		f.scan() // a fresh Scan: what it carries comes from agentlog.db, as after a restart
+		check(t, f, `{"s1":{"last":"m2:r2"}}`)
+	})
+	t.Run("a streaming copy in the next read", func(t *testing.T) {
+		f := newFixture(t)
+		f.write(f.folder, "s1.jsonl", call(t, "s1", f.folder, "u1", "m1", "r1", 5)+
+			requestLine(t, "s1", keepAll)+attachLine(t, "s1", "agent_listing_delta", nil, "aaaa")+notification+
+			call(t, "s1", f.folder, "u2", "m2", "r2", 3))
+		f.scan()
+		f.write(f.folder, "s1.jsonl", attachLine(t, "s1", "agent_listing_delta", nil, "bbbbbbbb")+ // the next gap's insert
+			call(t, "s1", f.folder, "u3", "m2", "r2", 7)) // the same call's last streaming copy
+		f.scan()
+		check(t, f, `{"s1":{"last":"m2:r2","pending":{"agents":8}}}`)
+		f.write(f.folder, "s1.jsonl", call(t, "s1", f.folder, "u4", "m3", "r3", 9))
+		f.scan()
+		var inserts string
+		require.NoError(t, f.al.QueryRow(`SELECT inserts FROM agent_log_events WHERE kind = 'api_call' AND output_tokens = 9`).Scan(&inserts))
+		assert.Equal(t, map[string]int64{"agents": 8}, agentlogdb.DecodeInserts(inserts), "the copy left the next gap's insert waiting")
+	})
+	t.Run("two slices", func(t *testing.T) {
+		old := batchRows
+		batchRows = 2
+		t.Cleanup(func() { batchRows = old })
+		f := newFixture(t)
+		f.write(f.folder, "s1.jsonl", call(t, "s1", f.folder, "u1", "m1", "r1", 5)+
+			requestLine(t, "s1", keepAll)+attachLine(t, "s1", "agent_listing_delta", nil, "aaaa")+notification+ // the slice ends here
+			call(t, "s1", f.folder, "u2", "m2", "r2", 7))
+		f.scan()
+		check(t, f, `{"s1":{"last":"m2:r2"}}`)
+	})
+}
+
+// A file an older build read stored a peer user record as the owner's turn:
+// the parser version bump rereads it and the same key now says notification.
+func TestScan_ReparseTurnsAPeerRecordFromOwnerToNotification(t *testing.T) {
+	f := newFixture(t)
+	peer := map[string]any{"kind": "peer", "from": "unknown", "verifiedPeerPid": 4242}
+	a := assistant("s1", "u1", "m1", "r1", 5)
+	a["cwd"] = f.folder
+	f.write(f.folder, "s1.jsonl", line(t, a)+line(t, map[string]any{"type": "user", "sessionId": "s1", "uuid": "p1", "cwd": f.folder,
+		"timestamp": "2026-10-01T10:00:09.000Z", "isMeta": true, "origin": peer,
+		"message": map[string]any{"role": "user", "content": "Another Claude session sent a message:\nnative line\n\nThis came from another Claude session."}}))
+	f.scan()
+	_, err := f.al.Exec(`UPDATE agent_log_files SET parser_version = 5`) // the last version before the peer turn
+	require.NoError(t, err)
+	_, err = f.al.Exec(`UPDATE agent_log_events SET trigger = 'owner' WHERE kind = 'owner_turn'`) // what the old build stored
+	require.NoError(t, err)
+	f.scan()
+	var n int
+	var trig string
+	require.NoError(t, f.al.QueryRow(`SELECT COUNT(*), MAX(trigger) FROM agent_log_events WHERE kind = 'owner_turn'`).Scan(&n, &trig))
+	assert.Equal(t, 1, n, "the same key: replaced, not added")
+	assert.Equal(t, "notification", trig)
+}
+
+// The common real case: a file fully read at version 5 stored its isMeta peer
+// record as an insert only (no turn row). The unchanged file is reread under
+// version 6 and gains exactly one notification turn.
+func TestScan_RescanAddsTheTurnRowOfAPeerRecordReadAtV5(t *testing.T) {
+	f := newFixture(t)
+	peer := map[string]any{"kind": "peer", "from": "unknown", "verifiedPeerPid": 4242}
+	a := assistant("s1", "u1", "m1", "r1", 5)
+	a["cwd"] = f.folder
+	f.write(f.folder, "s1.jsonl", line(t, a)+line(t, map[string]any{"type": "user", "sessionId": "s1", "uuid": "p1", "cwd": f.folder,
+		"timestamp": "2026-10-01T10:00:09.000Z", "isMeta": true, "origin": peer,
+		"message": map[string]any{"role": "user", "content": "Another Claude session sent a message:\nnative line\n\nThis came from another Claude session."}}))
+	f.scan()
+	_, err := f.al.Exec(`UPDATE agent_log_files SET parser_version = 5`)
+	require.NoError(t, err)
+	_, err = f.al.Exec(`DELETE FROM agent_log_events WHERE kind = 'owner_turn'`) // what v5 stored: none
+	require.NoError(t, err)
+	f.scan()
+	var n int
+	var trig string
+	require.NoError(t, f.al.QueryRow(`SELECT COUNT(*), MAX(trigger) FROM agent_log_events WHERE kind = 'owner_turn'`).Scan(&n, &trig))
+	assert.Equal(t, 1, n)
+	assert.Equal(t, "notification", trig)
+}

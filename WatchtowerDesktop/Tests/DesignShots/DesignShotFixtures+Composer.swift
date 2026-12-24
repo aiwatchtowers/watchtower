@@ -99,7 +99,6 @@ enum ComposerShotFixtures {
                 }
             },
             DesignShot(name: "composer-main-editing", size: wide) { main { $0.beginEditingLast() } },
-            DesignShot(name: "composer-main-dictation-active", size: wide) { dictating() },
             DesignShot(name: "composer-embedded-queued", size: NSSize(width: 460, height: 0)) {
                 embedded(status: .queued, text: "Draft a comment for the owner of the session store", busy: true)
             },
@@ -112,7 +111,13 @@ enum ComposerShotFixtures {
             DesignShot(name: "composer-help-panel", size: NSSize(width: 420, height: 0)) { helpPanel() },
             DesignShot(name: "composer-target-brief", size: NSSize(width: 560, height: 0)) { targetBrief() },
             DesignShot(name: "composer-workchat-attachments", size: wide) { workchatAttachments() },
-            DesignShot(name: "composer-workchat-paste-tokens", size: wide) { workchatPasteTokens() }
+            DesignShot(name: "composer-workchat-paste-tokens", size: wide) { workchatPasteTokens() },
+            DesignShot(name: "composer-list-items", size: wide) { composerListItems() },
+            DesignShot(name: "composer-link-chip", size: wide) { composerLinkChip() },
+            DesignShot(name: "composer-paste-chip-popover", size: NSSize(width: 460, height: 0)) {
+                composerPasteChipPopover()
+            },
+            DesignShot(name: "composer-over-limit", size: wide) { composerOverLimit() }
         ]
     }
 
@@ -182,27 +187,6 @@ enum ComposerShotFixtures {
         }
     }
 
-    /// The main composer while dictation writes into it: the field's highlight and the mic's recording state.
-    private static func dictating() -> AnyView {
-        do {
-            let defaults = try XCTUnwrap(UserDefaults(suiteName: "ComposerShotFixtures-\(UUID().uuidString)"))
-            defaults.set("small", forKey: DictationEngineChoice.defaultsKey)
-            let center = DictationCenter(
-                recorderFactory: { FakeMicRecorder() },
-                engineFactory: { _ in TestTranscriber(ScriptedEngine(texts: []), supportsLive: true) },
-                runnerResolver: { nil },
-                defaults: defaults,
-                engineIdleTTL: .seconds(900)
-            )
-            held.append(center)
-            center.start(targetID: "chat.workspace", mode: .chat, onLiveText: { _ in }, onResult: { _ in })
-            return AnyView(main { $0.composer.draft = "Compare the Q3 roadmap" }
-                .environment(\.dictationCenter, center))
-        } catch {
-            return DesignShotFixtures.failure(error)
-        }
-    }
-
     /// A text file, an image and a PDF under a scratch folder, so each chip draws its own icon.
     private static func sampleFiles() -> [URL] {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("composer-shots-\(UUID().uuidString)")
@@ -234,7 +218,7 @@ enum ComposerShotFixtures {
                 isStreaming: busy,
                 config: ChatComposerFieldConfig(placeholder: "Ask about this task",
                                                 maxHeight: ChatDensity.regular.composerMaxHeight,
-                                                dictationTargetID: "chat.embedded.shot"),
+                                                chipsKey: "chat.embedded.shot"),
                 onSend: {},
                 onStop: status == .finishing ? nil : {}
             )
@@ -291,7 +275,7 @@ enum ComposerShotFixtures {
                 text: Binding(get: { stored }, set: { stored = $0 }),
                 isStreaming: false,
                 config: ChatComposerFieldConfig(placeholder: "Ask the assistant about this target…",
-                                                dictationTargetID: "chat.target-assistant.1")
+                                                chipsKey: "chat.target-assistant.1")
             ) {})
             .macComposerStyle()
         }
@@ -368,7 +352,8 @@ private final class ShotWorkchatControl: WorkchatControl {
 }
 
 /// The composer shots' engine: attaches files, answers the pickers, and holds or refuses what a shot asks.
-private final class ComposerShotClient: ChatClient, @unchecked Sendable {
+/// The Watchman chat's files shot attaches through it too.
+final class ComposerShotClient: ChatClient, @unchecked Sendable {
     private let holdsAttach: Bool
     private let refusesTurns: Bool
     private let lock = NSLock()

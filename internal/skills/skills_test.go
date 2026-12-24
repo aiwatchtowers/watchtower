@@ -350,10 +350,11 @@ func TestLoadTraversalNeverEscapes(t *testing.T) {
 func TestShippedPack(t *testing.T) {
 	pack := Shipped()
 	want := map[string]bool{
-		"thread-untangle":   true,
-		"status-update":     true,
-		"target-breakdown":  true,
-		"create-automation": true,
+		"thread-untangle":    true,
+		"status-update":      true,
+		"target-breakdown":   true,
+		"create-automation":  true,
+		"watchtower-browser": true,
 	}
 	if len(pack) != len(want) {
 		t.Fatalf("expected %d shipped skills, got %d", len(want), len(pack))
@@ -396,5 +397,61 @@ func TestShippedSkills_CreateAutomationHasWatchSection(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("create-automation lacks %q", want)
 		}
+	}
+}
+
+// TestShippedSkills_CreateAutomationHasStartFormSection: the authoring skill
+// teaches the start form (`inputs:`), how the script reads it and the default
+// a scheduled recipe needs (#2683, spec §5). The limits and refusal texts are
+// pinned against the parser in authoring's TestCreateAutomationSkill_StartFormMatchesParser.
+func TestShippedSkills_CreateAutomationHasStartFormSection(t *testing.T) {
+	var body string
+	for _, s := range Shipped() {
+		if s.Name == "create-automation" {
+			body = s.Content
+		}
+	}
+	_, section, ok := strings.Cut(body, "\n## Start form\n")
+	if !ok {
+		t.Fatal(`create-automation lacks "## Start form"`)
+	}
+	section, _, _ = strings.Cut(section, "\n## ")
+	for _, want := range []string{
+		"inputs:", "trigger.input", "give it a default",
+		"`text`", "`textarea`", "`select`", "`toggle`", "`number`", `["7", "14"]`,
+	} {
+		if !strings.Contains(section, want) {
+			t.Errorf("create-automation's Start form section lacks %q", want)
+		}
+	}
+}
+
+// TestBrowserSkill_ShippedEqualsWorkbenchCopy: the chat copy of the browser
+// skill (a shipped skill in its own folder, as Task 11 of the agent browser
+// lays it out) and the copy the workbench install writes are the same bytes.
+func TestBrowserSkill_ShippedEqualsWorkbenchCopy(t *testing.T) {
+	want, err := os.ReadFile(filepath.Join("..", "devpack", "workbenchskill", "watchtower-browser", "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got *ShippedSkill
+	for _, s := range Shipped() {
+		if s.Name == "watchtower-browser" {
+			s := s
+			got = &s
+		}
+	}
+	if got == nil {
+		t.Fatalf("watchtower-browser is not shipped")
+	}
+	if got.Content != string(want) {
+		t.Fatalf("the shipped copy differs from the workbench copy")
+	}
+	skill, err := Parse(got.Name, got.Content)
+	if err != nil || !skill.Enabled || !skill.Shipped {
+		t.Fatalf("shipped copy must parse enabled and shipped: %+v %v", skill, err)
+	}
+	if !strings.HasPrefix(skill.Description, "Use when a task needs a web page") {
+		t.Fatalf("description: %q", skill.Description)
 	}
 }

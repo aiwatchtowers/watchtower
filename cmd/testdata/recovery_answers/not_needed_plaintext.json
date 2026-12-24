@@ -1,0 +1,1 @@
+{"ok":false,"error":"not_needed","message":"This database doesn't need a recovery phrase: it isn't encrypted, so Migration Assistant carries it as it is."}

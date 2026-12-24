@@ -49,7 +49,7 @@ func (e *Engine) tempDir() string {
 	if e.c.TempDir != "" {
 		return e.c.TempDir
 	}
-	return os.TempDir()
+	return platform.SocketTempDir()
 }
 
 // sessionSocket is conv's session socket.
@@ -57,19 +57,56 @@ func (e *Engine) sessionSocket(conv int64) string {
 	return SessionSocketPath(e.c.Workspace, e.tempDir(), conv)
 }
 
+// boundSockets are the paths a still-starting session of conv may bind:
+// its session socket, and the legacy /tmp one when that folder is listed
+// (an engine before #3059 started it without TMPDIR).
+func (e *Engine) boundSockets(conv int64) []string {
+	paths := []string{e.sessionSocket(conv)}
+	if dirs := sessionSocketDirs(e.c.Workspace, e.tempDir()); len(dirs) == 3 {
+		paths = append(paths, filepath.Join(dirs[2], strconv.FormatInt(conv, 10)+".sock"))
+	}
+	return paths
+}
+
+// legacyTempDir is where an engine before #3059 put the fallback when it
+// ran without TMPDIR (os.TempDir() said /tmp; the Desktop never looked
+// there). Its session sockets are still listed, so a turn such an engine
+// started is reattached or reaped after the upgrade; nothing new is put there.
+const legacyTempDir = "/tmp"
+
 // sessionSocketDirs are the folders session sockets live in: the
 // workspace's, and the temp fallback's (the rule is decided per path, so a
-// workspace may use both).
+// workspace may use both), plus the legacy /tmp fallback when it differs
+// and is this user's private folder (/tmp is shared: a folder another user
+// made there, or a symlink, never decides which sockets are removed).
 func sessionSocketDirs(workspaceDir, tempDir string) []string {
-	return []string{
+	dirs := []string{
 		filepath.Join(workspaceDir, "chatengine", "sessions"),
 		filepath.Join(fallbackDir(workspaceDir, tempDir), "sessions"),
 	}
+	base := fallbackDir(workspaceDir, legacyTempDir)
+	if legacy := filepath.Join(base, "sessions"); legacy != dirs[1] && privateDir(base) && privateDir(legacy) {
+		dirs = append(dirs, legacy)
+	}
+	return dirs
 }
 
-// listSessionSockets is every <conv>.sock in the session socket folders.
-func listSessionSockets(workspaceDir, tempDir string) map[int64]string {
-	out := map[int64]string{}
+// privateDir: dir is a real folder (no symlink) of this user that no one
+// else may enter, as Listen and the session start make it (0700).
+func privateDir(dir string) bool {
+	fi, err := os.Lstat(dir)
+	if err != nil || !fi.IsDir() || fi.Mode().Perm()&0o077 != 0 {
+		return false
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == os.Getuid()
+}
+
+// listSessionSockets is every <conv>.sock in the session socket folders,
+// each conversation's in folder order (the legacy one last): one found in
+// two (a stale socket left in one) keeps both, so the live one is dialled.
+func listSessionSockets(workspaceDir, tempDir string) map[int64][]string {
+	out := map[int64][]string{}
 	for _, dir := range sessionSocketDirs(workspaceDir, tempDir) {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
@@ -81,7 +118,7 @@ func listSessionSockets(workspaceDir, tempDir string) map[int64]string {
 			if !strings.HasSuffix(name, ".sock") || err != nil || conv <= 0 {
 				continue
 			}
-			out[conv] = filepath.Join(dir, name)
+			out[conv] = append(out[conv], filepath.Join(dir, name))
 		}
 	}
 	return out
@@ -98,13 +135,9 @@ func (e *Engine) reattach(ctx context.Context) map[int64]bool {
 	if !e.listening() {
 		return adopted
 	}
-	sockets := listSessionSockets(e.c.Workspace, e.tempDir())
-	for conv, path := range sockets {
-		p, err := e.c.dialSession(ctx, path)
+	for conv, paths := range listSessionSockets(e.c.Workspace, e.tempDir()) {
+		p, err := e.dialFirst(ctx, paths, true)
 		if err != nil {
-			if errors.Is(err, errStaleSocket) {
-				_ = os.Remove(path)
-			}
 			continue
 		}
 		if err := e.adopt(conv, p); err != nil {
@@ -140,11 +173,11 @@ func (e *Engine) reattach(ctx context.Context) map[int64]bool {
 // listens is killed and its turn ends session_lost.
 func (e *Engine) adoptWhenBound(g sessionGroup) {
 	defer e.wg.Done()
-	path := e.sessionSocket(g.conv)
 	deadline := time.NewTimer(bindTimeout)
 	defer deadline.Stop()
 	for {
-		p, err := e.c.dialSession(e.stopCtx, path)
+		// Read each poll: the session makes its socket's folder as it binds.
+		p, err := e.dialFirst(e.stopCtx, e.boundSockets(g.conv), false)
 		if err == nil {
 			if err := e.adopt(g.conv, p); err == nil {
 				return
@@ -175,6 +208,28 @@ func (e *Engine) adoptWhenBound(g sessionGroup) {
 	}
 }
 
+// dialFirst dials paths in order and returns the first session that
+// answers; removeStale removes each socket nobody serves. The error is
+// errStaleSocket only when every path was stale (a session may still bind).
+func (e *Engine) dialFirst(ctx context.Context, paths []string, removeStale bool) (Process, error) {
+	var failed error
+	for _, path := range paths {
+		p, err := e.c.dialSession(ctx, path)
+		switch {
+		case err == nil:
+			return p, nil
+		case !errors.Is(err, errStaleSocket):
+			failed = err
+		case removeStale:
+			_ = os.Remove(path)
+		}
+	}
+	if failed != nil {
+		return nil, failed
+	}
+	return nil, errStaleSocket
+}
+
 // loseLease ends conv's turn the engine's lease holds as session_lost (its
 // reply keeps its text `partial`) and releases the lease.
 func (e *Engine) loseLease(conv int64) error {
@@ -182,7 +237,7 @@ func (e *Engine) loseLease(conv int64) error {
 	if err != nil || l == nil || l.Owner != db.ChatLeaseHub || l.OwnerID != LeaseOwnerID {
 		return err
 	}
-	if _, err := e.c.DB.MarkChatTurnSessionLost(conv, l.TurnID); err != nil {
+	if _, err := e.c.DB.MarkChatTurnSessionLost(conv, l.TurnID, e.c.Clock()); err != nil {
 		return err
 	}
 	return e.c.DB.WithTx(func(tx *sql.Tx) error { return db.ReleaseChatLeaseTx(tx, conv, l.TurnID) })

@@ -1,3 +1,7 @@
+workbench
+codex-run
+--
+<codex>
 -c
 check_for_update_on_startup=false
 -c

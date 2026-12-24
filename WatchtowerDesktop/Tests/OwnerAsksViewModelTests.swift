@@ -1374,7 +1374,7 @@ final class OwnerAsksViewModelTests: XCTestCase {
                 """, arguments: [agentState, background, reported, s.id])
         }
         let states = SessionAgentStateCenter(
-            dbPool: pool, terminalCenter: center, notifier: RecordingSessionNotifier(), defaults: defaults
+            dbPool: pool, terminalCenter: center, notifier: RecordingSessionNotifier()
         )
         let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults,
                                       terminalCenter: center, agentStates: states)

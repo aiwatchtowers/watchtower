@@ -10,6 +10,9 @@ package enum WatchmanProjectSettingsQueries {
         let autoMerge = try String.fetchOne(
             db, sql: "SELECT value FROM watchman_project_settings WHERE workbench_id = ? AND key = 'auto_merge'",
             arguments: [workbenchID])
+        let checkinEvery = try String.fetchOne(
+            db, sql: "SELECT value FROM watchman_project_settings WHERE workbench_id = ? AND key = 'checkin_every'",
+            arguments: [workbenchID])
         let reviewRows = try Row.fetchAll(
             db, sql: """
                 SELECT key, value FROM watchman_project_settings
@@ -31,6 +34,6 @@ package enum WatchmanProjectSettingsQueries {
         return WatchmanProjectRows(
             name: name, autoMerge: autoMerge,
             goal: try WatchmanInstructionQueries.workbenchText(db, workbenchID: workbenchID), limits: limits,
-            reviews: reviews)
+            reviews: reviews, checkinEvery: checkinEvery)
     }
 }

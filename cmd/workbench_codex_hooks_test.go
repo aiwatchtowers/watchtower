@@ -16,6 +16,7 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	"watchtower/internal/dbkey"
 	"watchtower/internal/sessionagent"
 )
 
@@ -251,10 +252,10 @@ func TestCodexSessionStart_PlanTable(t *testing.T) {
 		{other, "resume", sessionStartMove}, {other, "clear", sessionStartMove},
 		{other, "compact", sessionStartMove}, {other, "fork", sessionStartMove},
 	} {
-		got := planCodexSessionStart(tc.stored, hookEvent{SessionID: codexTUISession, Source: tc.source})
+		got := planCodexSessionStart(tc.stored, hookEvent{SessionID: codexTUISession, Source: tc.source}, "")
 		assert.Equal(t, tc.want, got, "%v %s", tc.stored, tc.source)
 	}
-	assert.Equal(t, sessionStartNone, planCodexSessionStart(null, hookEvent{SessionID: "x", Source: "startup"}))
+	assert.Equal(t, sessionStartNone, planCodexSessionStart(null, hookEvent{SessionID: "x", Source: "startup"}, ""))
 }
 
 // Controller ruling: a nested claude run from a codex row's shell inherits
@@ -821,6 +822,45 @@ func TestProj13_CodexPreToolUseForeignSessionIsAway(t *testing.T) {
 	out, _ := runCodexAskTool(t, string(codexHookFixture(t, "pre_tool_use_request_user_input")))
 
 	assert.Equal(t, denialWith(t, askToolDenialReasonAway), out)
+}
+
+// TestProj13_CodexPreToolUseSilentOnFailure: the Codex PreToolUse ask guard,
+// on a row whose database is missing, locked or unreadable, or fed input it
+// cannot read, prints nothing on stdout or stderr and exits 0: the tool runs
+// (PROJ-13).
+func TestProj13_CodexPreToolUseSilentOnFailure(t *testing.T) {
+	ask := string(codexHookFixture(t, "pre_tool_use_request_user_input"))
+	argv := []string{"workbench", "ask-guard", "--agent", "codex", "--pre-tool-use"}
+	for _, c := range []struct {
+		name  string
+		setup func(t *testing.T, w keyWorkspace)
+	}{
+		{"missing database", func(*testing.T, keyWorkspace) {}},
+		{"locked", func(t *testing.T, w keyWorkspace) {
+			kc := w.macWorkspace(t)
+			kc.Fail("GetWrapped", dbkey.ErrLocked)
+			withTestKeyStore(t, dbkey.NewStore(kc))
+		}},
+		{"unreadable database", func(t *testing.T, w keyWorkspace) {
+			require.NoError(t, os.WriteFile(w.dbPath, []byte("not a database, just bytes long enough to have a header"), 0o600))
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newKeyWorkspace(t)
+			c.setup(t, w)
+			t.Setenv(terminalSessionEnv, "1")
+			code, stdout, stderr := execKeyCLI(t, keyHookCmds, ask, argv...)
+			assert.Equal(t, 0, code)
+			assert.Empty(t, stdout, "PROJ-13: the tool runs")
+			assert.Empty(t, stderr, "PROJ-13: nothing on stderr")
+		})
+	}
+	t.Run("unreadable input", func(t *testing.T) {
+		codexRowFixture(t, codexTUISession)
+		stdout, stderr := runCodexAskTool(t, `{"hook_event_name":"PreToolUse",`)
+		assert.Empty(t, stdout, "PROJ-13: the tool runs")
+		assert.Empty(t, stderr, "PROJ-13: nothing on stderr")
+	})
 }
 
 // --- Session probe (§6.3) ---

@@ -40,9 +40,15 @@ func TestInstallCodex_SkillBytesEqualClaudeCopy(t *testing.T) {
 	folder := fakeRepo(t)
 	_, err := InstallCodexForTest(context.Background(), codexOpts(folder))
 	require.NoError(t, err)
-	_, err = installSkill(filepath.Join(folder, ".claude", "skills"), workbenchSkill())
+	_, err = InstallSkill(filepath.Join(folder, ".claude", "skills"), workbenchSkill())
 	require.NoError(t, err)
 	_, body := WorkbenchSkill()
 	assert.Equal(t, string(body), readTestFile(t, codexSkillFile(folder)))
 	assert.Equal(t, readTestFile(t, workbenchSkillFile(folder)), readTestFile(t, codexSkillFile(folder)), "I7")
+	// The third skill: the same bytes in both copies.
+	_, err = InstallSkill(filepath.Join(folder, ".claude", "skills"), BrowserPackSkill())
+	require.NoError(t, err)
+	_, browser := BrowserSkill()
+	assert.Equal(t, string(browser), readTestFile(t, codexBrowserSkillFile(folder)))
+	assert.Equal(t, readTestFile(t, browserSkillFile(folder)), readTestFile(t, codexBrowserSkillFile(folder)), "I7")
 }

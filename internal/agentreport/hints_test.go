@@ -304,6 +304,333 @@ func TestHintH7_TopModelOnSubagents(t *testing.T) {
 	assert.Empty(t, hintsOf(Hints(eventsInput(low)), "H7"))
 }
 
+// weekInput is a period of days ending at Now with spend per session.
+func weekInput(days int, spend map[string]*DaySpend) HintInput {
+	return HintInput{Since: t0, Now: t0.Add(time.Duration(days) * 24 * time.Hour), Spend: spend}
+}
+
+func TestHintsC4_BashReads(t *testing.T) {
+	spend := map[string]*DaySpend{}
+	for i, usd := range []float64{1, 6, 2, 4, 1.5, 3, 2.5} { // $20 in all
+		spend[string(rune('a'+i))] = &DaySpend{Tags: SpendTags{BashRead: usd, BashOther: 50}, period: periodSpend{bashRead: usd}}
+	}
+	spend["z"] = &DaySpend{Tags: SpendTags{BashOther: 50}} // no code read: not cited
+	hs := hintsOf(Hints(weekInput(7, spend)), "C4")
+	require.Len(t, hs, 1)
+	h := hs[0]
+	assert.InDelta(t, 10.0, h.EstimateUSD, 1e-9)
+	assert.Equal(t, []string{"b", "d", "f", "g", "c"}, evidence(h, "session"), "the most bash_read first")
+	assert.Equal(t, 2, h.MoreEvidence)
+	for _, e := range h.Evidence {
+		assert.Equal(t, "session", e.Kind)
+	}
+	assert.Equal(t, "$6.00", h.Evidence[0].Label)
+	assert.Equal(t, "Code read through Bash (cat, grep, sed and the like) cost $20.00 in the period, $20.00 a week; "+
+		"Read, Grep and Glob would save about $10.00 a week", h.Finding)
+	assert.NotEmpty(t, h.Action)
+
+	// Estimates are a week's: $20 over 14 days is $10 a week, $5 saved.
+	hs = hintsOf(Hints(weekInput(14, spend)), "C4")
+	require.Len(t, hs, 1)
+	assert.InDelta(t, 5.0, hs[0].EstimateUSD, 1e-9)
+
+	assert.Empty(t, hintsOf(Hints(weekInput(7, map[string]*DaySpend{"a": {period: periodSpend{bashRead: 4}}})), "C4"), "$4 a week")
+	assert.Empty(t, hintsOf(Hints(weekInput(7, nil)), "C4"))
+}
+
+// rewriteSession is a session whose cache is written again after a 10-minute
+// pause (w5), a 2-hour pause (w1, 1-hour TTL) and a compaction (wc).
+func rewriteSession(s evset, sid string, w5, w1, wc int64) {
+	s.add(sid, 0, pcall("", 0, 0, 1000, 0, 0)) // session_start
+	s.add(sid, 10*mn, pcall("", 0, 0, w5, 0, 0))
+	if w1 > 0 {
+		s.add(sid, 10*mn+2*time.Hour, pcall("", 0, 0, 0, w1, 0))
+	}
+	if wc > 0 {
+		s.add(sid, 11*mn+2*time.Hour, compaction(1000))
+		s.add(sid, 12*mn+2*time.Hour, pcall("", 0, 0, wc, 0, 0))
+	}
+}
+
+func TestHintsC5_Rewrites(t *testing.T) {
+	r := spendRates(t)
+	s := evset{}
+	rewriteSession(s, "a", 600_000, 200_000, 200_000)
+	rewriteSession(s, "b", 100_000, 0, 0)
+	spend := SpendBySession(factsOf(s), s, nil, nil)
+	hs := hintsOf(Hints(weekInput(7, spend)), "C5")
+	require.Len(t, hs, 1)
+	h := hs[0]
+	want := 900_000*(r.CacheWrite5m-r.CacheRead) + 200_000*(r.CacheWrite1h-r.CacheRead)
+	assert.InDelta(t, want, h.EstimateUSD, 1e-9)
+	assert.Equal(t, []string{"a", "b"}, evidence(h, "session"), "the most re-writes first")
+	cost := 900_000*r.CacheWrite5m + 200_000*r.CacheWrite1h
+	assert.Equal(t, "The cache was written again after pauses and compactions for "+fmtUSD(cost)+" in the period, "+fmtUSD(cost)+
+		" a week; reading it from the cache would have cost about "+fmtUSD(want)+" a week less", h.Finding)
+
+	// Over two weeks the same writes are under $5 a week.
+	require.Less(t, cost/2, RewriteUSDMin)
+	assert.Empty(t, hintsOf(Hints(weekInput(14, spend)), "C5"))
+
+	// Session starts and new content are not re-writes.
+	fresh := evset{}
+	fresh.add("a", 0, pcall("", 0, 0, 2_000_000, 0, 0))
+	fresh.add("a", sec, pcall("", 0, 2_000_000, 2_000_000, 0, 0))
+	assert.Empty(t, hintsOf(Hints(weekInput(7, SpendBySession(factsOf(fresh), fresh, nil, nil))), "C5"))
+}
+
+// Money ranks first (D17): a $5 hint goes above a 2-hour time hint, and
+// time-only hints keep their time order.
+func TestHints_RankMoneyFirst(t *testing.T) {
+	in := weekInput(7, map[string]*DaySpend{"m": {period: periodSpend{bashRead: 10}}}) // C4: $5 a week
+	in.Sessions = map[string]SessionView{
+		"long":  {UUID: "long", Time: TimeSplit{OwnerMS: ms(2 * time.Hour), ActiveMS: ms(3 * time.Hour)}},
+		"short": {UUID: "short", Time: TimeSplit{OwnerMS: ms(40 * mn), ActiveMS: ms(60 * mn)}},
+	}
+	s := evset{}
+	for i := range 3 {
+		s.add("fail", time.Duration(i)*mn, tl("Bash", "make build", 30*mn, "error")) // H5: 1h 30m
+	}
+	in.Events = s
+	var ids []string
+	for _, h := range Hints(in) {
+		ids = append(ids, h.ID)
+	}
+	assert.Equal(t, []string{"C4", "H4", "H5", "H1"}, ids, "money first, then by time: H4 2h 40m, H5 1h 30m, H1 1h")
+}
+
+// Money ranks in the period's unit: on a 30-day view a $10-a-week C4 (about
+// $43 over the period) goes above a $12 H6 over the period.
+func TestHints_RankMoneyInPeriodUnit(t *testing.T) {
+	spend := map[string]*DaySpend{"m": {period: periodSpend{bashRead: 2 * 10 * 30 / 7.0}}} // saves $10 a week
+	got := Hints(weekInput(30, spend))
+	require.Len(t, hintsOf(got, "C4"), 1)
+	assert.InDelta(t, 10.0, hintsOf(got, "C4")[0].EstimateUSD, 1e-9, "shown a week")
+	all := append([]Hint{{ID: "H6", EstimateUSD: 12}}, got...)
+	rankHints(all)
+	assert.Equal(t, []string{"C4", "H6"}, []string{all[0].ID, all[1].ID})
+}
+
+// A session drill-down (no Since) scales C4–C5 over the session's own span,
+// first to last event: the same session gives the same hints whenever it is
+// opened.
+func TestHintsC_SessionSpanScale(t *testing.T) {
+	s := evset{}
+	rewriteSession(s, "a", 600_000, 200_000, 200_000)
+	s.add("a", 13*mn+2*time.Hour, result("", "Bash", "cat a.go", 400_000))
+	s.add("a", 14*mn+2*time.Hour, pcall("", 0, 1000, 100_000, 0, 0))
+	_, _, by := walkSpend(factsOf(s), s, nil, nil, time.Time{}, time.Time{})
+	at := func(now time.Time) []Hint {
+		hs := Hints(HintInput{Now: now, Events: s, Spend: by, WholeSession: true})
+		return slices.DeleteFunc(hs, func(h Hint) bool { return h.ID != "C4" && h.ID != "C5" })
+	}
+	day1 := at(t0.Add(24 * time.Hour))
+	require.NotEmpty(t, hintsOf(day1, "C5"))
+	assert.Equal(t, day1, at(t0.Add(30*24*time.Hour)))
+	assert.InDelta(t, 7.0, weekScale(HintInput{Now: t0.Add(30 * 24 * time.Hour), Events: s, WholeSession: true}), 1e-9,
+		"a 2-hour session counts as a day")
+}
+
+// With no Since, an overview's span stops at Now, as its spend does; a
+// session drill-down keeps the whole session (decision #243).
+func TestHintsC_OverviewSpanStopsAtNow(t *testing.T) {
+	s := evset{}
+	s.add("a", 0, pcall("", 0, 0, 1000, 0, 0))
+	s.add("a", 10*24*time.Hour, pcall("", 0, 1000, 0, 0, 0))
+	now := t0.Add(3 * 24 * time.Hour)
+	assert.InDelta(t, 7.0/3, weekScale(HintInput{Now: now, Events: s}), 1e-9, "t0 to Now")
+	assert.InDelta(t, 7.0/10, weekScale(HintInput{Now: now, Events: s, WholeSession: true}), 1e-9, "first to last event")
+}
+
+// Only calls inside [Since, Now] count toward C4–C5: a rewrite two days
+// before a 1-day view only rebuilds the context.
+func TestHintsC_OnlyThePeriodCounts(t *testing.T) {
+	r := spendRates(t)
+	s := evset{}
+	rewriteSession(s, "a", 2_100_000, 0, 0) // at t0
+	require.GreaterOrEqual(t, 2_100_000*r.CacheWrite5m, 10.0)
+	s.add("a", 2*24*time.Hour+mn, pcall("", 0, 1000, 0, 0, 10)) // in the view, no write
+	since, now := t0.Add(2*24*time.Hour), t0.Add(3*24*time.Hour)
+	in := HintInput{Since: since, Now: now, Events: s}
+	_, _, in.Spend = walkSpend(factsOf(s), s, nil, nil, since, now)
+	assert.Empty(t, hintsOf(Hints(in), "C5"))
+	_, _, in.Spend = walkSpend(factsOf(s), s, nil, nil, time.Time{}, time.Time{})
+	assert.Len(t, hintsOf(Hints(in), "C5"), 1, "the same writes, not windowed")
+}
+
+// codexCall is a priced Codex call on codexModel.
+const codexModel = "gpt-6-astra"
+
+func codexCall(in, read, write int64) agentlogdb.AgentReportEvent {
+	e := agentlogdb.AgentReportEvent{Kind: "api_call", Name: codexModel, Model: codexModel,
+		InputTokens: in, CacheReadTokens: read, CacheWrite5mTokens: write, OutputTokens: 10}
+	e.CostUSD, _ = agentlog.CostFor(agentlog.AgentCodex, codexModel, "", in, 10, read, write, 0)
+	return e
+}
+
+// A Codex session reaches C4 and C5 (its Bash results and cache writes are
+// in its events) while its context stays Not measured (D15): the context
+// block's total leaves it out.
+func TestHintsC_CodexSessions(t *testing.T) {
+	s := evset{}
+	s.add("x", 0, codexCall(0, 0, 10_000))
+	s.add("x", sec, result("", "Bash", "cat a.go", 800_000))
+	s.add("x", 2*sec, codexCall(0, 10_000, 200_000))
+	s.add("x", 2*sec+10*mn, codexCall(0, 0, 210_000)) // a pause: rewritten
+	sessions := []agentlogdb.AgentReportSession{{SessionUUID: "x", Agent: agentlog.AgentCodex, Facts: true}}
+	require.False(t, contextMeasured(sessions[0]))
+	total, _, by := walkSpend(sessions, s, nil, nil, time.Time{}, time.Time{})
+	assert.Nil(t, total, "no measured session: the context block prices nothing")
+	hs := Hints(HintInput{Now: t0.Add(24 * time.Hour), Events: s, Spend: by})
+	require.Len(t, hintsOf(hs, "C4"), 1)
+	assert.Equal(t, []string{"x"}, evidence(hintsOf(hs, "C4")[0], "session"))
+	assert.Equal(t, English.f("c4.action.codex"), hintsOf(hs, "C4")[0].Action, "Codex's advice, not Claude Code's")
+	assert.Empty(t, hintsOf(hs, "C5"), "Codex's cache does not expire on the 5-minute rule: a pause is no re-write")
+}
+
+// A Codex session's writes after pauses are not re-writes; after a
+// compaction they are, with the compaction advice.
+func TestHintsC5_CodexPauses(t *testing.T) {
+	s := evset{}
+	s.add("x", 0, codexCall(0, 0, 10_000))
+	s.add("x", 10*mn, codexCall(0, 0, 1_000_000))
+	s.add("x", 3*time.Hour, codexCall(0, 0, 1_000_000))
+	codex := []agentlogdb.AgentReportSession{{SessionUUID: "x", Agent: agentlog.AgentCodex, Facts: true}}
+	_, _, by := walkSpend(codex, s, nil, nil, time.Time{}, time.Time{})
+	assert.Empty(t, hintsOf(Hints(weekInput(7, by)), "C5"))
+
+	s.add("x", 3*time.Hour+mn, compaction(1000))
+	s.add("x", 3*time.Hour+2*mn, codexCall(0, 0, 1_000_000))
+	_, _, by = walkSpend(codex, s, nil, nil, time.Time{}, time.Time{})
+	hs := hintsOf(Hints(weekInput(7, by)), "C5")
+	require.Len(t, hs, 1)
+	assert.Equal(t, English.f("c5.action.compaction"), hs[0].Action)
+	assert.Contains(t, hs[0].Finding, "after compactions")
+	assert.NotContains(t, hs[0].Finding, "pause", "compactions only: the finding names no pauses")
+}
+
+// C4's advice is the harness's with the larger share of the code read.
+func TestHintsC4_ActionByProvider(t *testing.T) {
+	mixed := func(codex, claude float64) Hint {
+		spend := map[string]*DaySpend{"x": {period: periodSpend{agent: agentlog.AgentCodex, bashRead: codex}}, "y": {period: periodSpend{bashRead: claude}}}
+		hs := hintsOf(Hints(weekInput(7, spend)), "C4")
+		require.Len(t, hs, 1)
+		return hs[0]
+	}
+	assert.Equal(t, English.f("c4.action.codex"), mixed(10, 3).Action)
+	assert.Equal(t, English.f("c4.action"), mixed(3, 10).Action)
+	// One provider: the finding follows the same harness.
+	cx := mixed(10, 0)
+	assert.Equal(t, English.f("c4.action.codex"), cx.Action)
+	assert.Contains(t, cx.Finding, "rg and capped output", "the finding follows the same harness")
+	assert.NotContains(t, cx.Finding, "Glob")
+	cl := mixed(0, 10)
+	assert.Equal(t, English.f("c4.action"), cl.Action)
+	assert.Contains(t, cl.Finding, "Read, Grep and Glob")
+	assert.NotEqual(t, English.f("c4.action"), English.f("c4.action.codex"))
+	ru := hintsOf(Hints(func() HintInput {
+		in := weekInput(7, map[string]*DaySpend{"x": {period: periodSpend{agent: agentlog.AgentCodex, bashRead: 10}}})
+		in.Lang = Russian
+		return in
+	}()), "C4")
+	require.Len(t, ru, 1)
+	assert.Contains(t, ru[0].Finding, "rg и ограниченный вывод")
+	assert.NotContains(t, ru[0].Finding, "Claude", "one provider: no split")
+
+	// Both harnesses read through the shell: the saving (the total) names each
+	// one's part, so the figure is not credited to one harness alone.
+	both := mixed(20, 18) // a week: total $19.00 saved, Codex $10.00, Claude $9.00
+	assert.InDelta(t, 19.0, both.EstimateUSD, 1e-9, "the estimate stays the total")
+	assert.Equal(t, English.f("c4.action.codex"), both.Action, "the action stays the larger share's")
+	assert.Equal(t, "Code read through the shell (cat, grep, sed and the like) cost $38.00 in the period, $38.00 a week; "+
+		"each harness's own way of reading code would save about $19.00 a week: Codex $10.00, Claude $9.00", both.Finding)
+	assert.NotContains(t, both.Finding, "rg and capped output", "no one harness's tool is the saver")
+	bothRu := hintsOf(Hints(func() HintInput {
+		in := weekInput(7, map[string]*DaySpend{"x": {period: periodSpend{agent: agentlog.AgentCodex, bashRead: 20}}, "y": {period: periodSpend{bashRead: 18}}})
+		in.Lang = Russian
+		return in
+	}()), "C4")
+	require.Len(t, bothRu, 1)
+	assert.Contains(t, bothRu[0].Finding, "собственный способ чтения кода у каждой среды сэкономил бы около $19.00 в неделю: Codex $10.00, Claude $9.00")
+	assert.NotContains(t, bothRu[0].Finding, "rg и ограниченный вывод")
+	// The Claude-larger split names Claude first, as its advice is shown.
+	clBoth := mixed(18, 20)
+	assert.Equal(t, English.f("c4.action"), clBoth.Action)
+	assert.Contains(t, clBoth.Finding, "about $19.00 a week: Claude $10.00, Codex $9.00")
+	assert.NotContains(t, clBoth.Finding, "Read, Grep and Glob")
+	// One provider only: today's wording, no split.
+	solo := hintsOf(Hints(weekInput(7, map[string]*DaySpend{"y": {period: periodSpend{bashRead: 20}}})), "C4")
+	require.Len(t, solo, 1)
+	assert.Equal(t, English.f("c4.finding", "$20.00", "$20.00", "$10.00"), solo[0].Finding)
+}
+
+// An old-format session (parser v1) is left out of the hints' spend.
+func TestWalkSpend_OldFormatLeftOutOfHints(t *testing.T) {
+	s := evset{}
+	rewriteSession(s, "old", 2_000_000, 0, 0)
+	sessions := []agentlogdb.AgentReportSession{{SessionUUID: "old", Agent: agentlog.AgentClaude, OldFormat: true}}
+	_, _, by := walkSpend(sessions, s, nil, nil, time.Time{}, time.Time{})
+	assert.NotContains(t, by, "old")
+	assert.Empty(t, hintsOf(Hints(weekInput(7, by)), "C5"))
+}
+
+// A money hint stays above the time hints even when none of its money fell
+// in the window (H6 over a session spent before Since).
+func TestHints_MoneyAboveTimeAtZeroInWindow(t *testing.T) {
+	in := weekInput(7, nil)
+	in.Sessions = map[string]SessionView{"h": {UUID: "h", CostUSD: 50, Compactions: CompactionsMax}}
+	s := evset{}
+	s.add("h", -24*time.Hour, apiEv("", spendModel, 50, 0, 0, 0, 0))
+	in.Events = s
+	h6 := hintsOf(Hints(in), "H6")
+	require.Len(t, h6, 1)
+	require.Zero(t, periodUSD(h6[0]))
+	hs := []Hint{{ID: "H1", EstimateMS: 60_000}, h6[0]}
+	rankHints(hs)
+	assert.Equal(t, "H6", hs[0].ID)
+}
+
+// H6 counts whole sessions; it ranks by their part in the window, so a
+// session mostly spent before Since goes below a C4 with more in it.
+func TestHints_RankH6ByWindow(t *testing.T) {
+	in := weekInput(7, map[string]*DaySpend{"m": {period: periodSpend{bashRead: 10}}}) // C4: $5 in the period
+	in.Sessions = map[string]SessionView{"h": {UUID: "h", CostUSD: 50, Compactions: CompactionsMax}}
+	s := evset{}
+	s.add("h", -24*time.Hour, apiEv("", spendModel, 48, 0, 0, 0, 0)) // before Since
+	s.add("h", time.Hour, apiEv("", spendModel, 2, 0, 0, 0, 0))
+	in.Events = s
+	var ids []string
+	for _, h := range Hints(in) {
+		if h.ID == "C4" || h.ID == "H6" {
+			ids = append(ids, h.ID)
+		}
+	}
+	assert.Equal(t, []string{"C4", "H6"}, ids)
+	assert.InDelta(t, 50.0, hintsOf(Hints(in), "H6")[0].EstimateUSD, 1e-9, "the text keeps the whole sessions")
+}
+
+// C5's advice follows the reasons that wrote: pauses, compactions or both.
+func TestHintsC5_ActionByReason(t *testing.T) {
+	l := English
+	cases := []struct {
+		name       string
+		w5, wc     int64
+		wantAction string
+	}{
+		{"pauses", 1_500_000, 0, l.f("c5.action.pause")},
+		{"compactions", 0, 1_500_000, l.f("c5.action.compaction")},
+		{"both", 1_000_000, 1_000_000, l.f("c5.action")},
+	}
+	for _, c := range cases {
+		s := evset{}
+		rewriteSession(s, "a", c.w5, 0, c.wc)
+		hs := hintsOf(Hints(weekInput(7, SpendBySession(factsOf(s), s, nil, nil))), "C5")
+		require.Len(t, hs, 1, c.name)
+		assert.Equal(t, c.wantAction, hs[0].Action, c.name)
+	}
+	assert.NotEqual(t, l.f("c5.action.pause"), l.f("c5.action.compaction"))
+}
+
 // AGENTLOG-07 guard: every hint cites at least one evidence item that resolves
 // to a session, target or command of the input; the list is ranked.
 func TestHints_CiteEvidence(t *testing.T) {
@@ -349,7 +676,7 @@ func TestHints_CiteEvidence(t *testing.T) {
 	}
 	for i := 1; i < len(hs); i++ {
 		a, b := hs[i-1], hs[i]
-		assert.True(t, a.EstimateMS > b.EstimateMS || a.EstimateMS == b.EstimateMS && a.EstimateUSD >= b.EstimateUSD,
+		assert.True(t, a.EstimateUSD > b.EstimateUSD || a.EstimateUSD == b.EstimateUSD && a.EstimateMS >= b.EstimateMS,
 			"not ranked: %s before %s", a.ID, b.ID)
 	}
 }

@@ -14,12 +14,18 @@ on:
     - cron: "17 2 * * *"
 
 # One live run per branch and event: rapid successive pushes (or PR syncs)
-# cancel their stale predecessors. Cross-event dedupe (push vs pull_request
+# cancel their stale predecessors. A push to main is the exception: its run
+# goes to the end, and only the newest push waits behind it (GitHub keeps one
+# pending run per group); otherwise merges more often than a run's length
+# never let main finish one. The cost: a main run whose self-hosted job is
+# left queued (the Mac slept or went offline after the gate's pick) holds the
+# group until it is cancelled by hand; the pending push then runs and picks
+# again (scripts/ci-runner/README.md, "Keep the Mac awake"). Cross-event dedupe (push vs pull_request
 # firing together on a PR branch) is handled by the `gate` job below —
 # skipping shows neutral in the PR, unlike a cancelled run's red X.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.event.pull_request.head.ref || github.ref_name }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' || github.ref_name != 'main' }}
 
 env:
   GOFLAGS: -trimpath
@@ -55,16 +61,15 @@ jobs:
   # A push (main included) and workflow_dispatch always run everything; the
   # nightly schedule runs only the race pass and Swift UI Tests (go, swift,
   # mobile and guide false).
-  # It also picks where the jobs run (scripts/ci-pick-runner.sh): the
-  # owner's Mac when its self-hosted runners are online (set up by
-  # scripts/ci-runner/setup-mac-runner.sh), else the GitHub-hosted runners —
-  # always for a fork PR, without the RUNNER_STATUS_TOKEN secret, and on any
-  # API error. Its `linux`, `macos` and `swifttest` outputs are each job's
-  # runs-on; a job's steps branch on runner.environment where the Mac differs.
-  # Mobile App needs a window server, which the Mac's runners lack, and the
-  # race pass is too heavy to share the Mac with the owner's own work: those
-  # always run in the cloud (Swift Test skips its four window-server classes
-  # on the Mac; Swift UI Tests runs them in the cloud after a main push).
+  # It also picks where Swift Test runs (scripts/ci-pick-runner.sh): the
+  # owner's Mac when its self-hosted runner is online (set up by
+  # scripts/ci-runner/setup-mac-runner.sh), else macos-26 — always for a fork
+  # PR, without the RUNNER_STATUS_TOKEN secret, and on any API error. Its
+  # `swifttest` output is that job's runs-on; its steps branch on
+  # runner.environment where the Mac differs. Every other job runs on
+  # GitHub's runners (#3439): on the Mac they shared its cores and disk with
+  # the owner's own work and failed far more often. Swift Test skips its
+  # window-server classes on the Mac; Swift UI Tests runs them in the cloud.
   gate:
     name: Dedupe gate
     runs-on: ubuntu-24.04
@@ -78,8 +83,6 @@ jobs:
       swift: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || steps.scope.outputs.swift == 'true') }}
       mobile: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || steps.filter.outputs.mobile == 'true') }}
       guide: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || steps.filter.outputs.guide == 'true') }}
-      linux: ${{ steps.pick.outputs.linux || '"ubuntu-24.04"' }}
-      macos: ${{ steps.pick.outputs.macos || '"macos-26"' }}
       swifttest: ${{ steps.pick.outputs.swifttest || '"macos-26"' }}
     steps:
       # every: a file counts for a filter only when it matches all of its
@@ -152,10 +155,13 @@ jobs:
               - 'docs/guide/reference/keyboard-shortcuts.md'
               - 'docs/mdm/site.json'
               - 'cmd/testdata/**'
-              - 'internal/{agentreport,aiconsent,asks,automations,automations/blocks,automations/builtin,chat,chatengine,chatstore,coach,codewalk,companybundle,config,connectwire,db,ideas,inbox,inboxfeed,instructions,jira,orchestrator,planusage,policy,purge,reviewdiff,sessionhost,sessionstart,sessionstate,skills,slackapp,slackconnect,slackmode,specreview,tools,watchman,watchmangoal}/testdata/**'
+              - 'internal/{agentreport,aiconsent,asks,automations,automations/blocks,automations/builtin,chat,chatengine,chatstore,coach,codewalk,companybundle,config,connectwire,db,dbkey,ideas,inbox,inboxfeed,instructions,jira,notify,orchestrator,planusage,policy,purge,reviewdiff,sessionhost,sessionstart,sessionstate,skills,slackapp,slackconnect,slackmode,specreview,tools,watchman,watchmangoal}/testdata/**'
               - 'internal/hub/{identity,secure,slices/sources,transport/cloudkit}/testdata/**'
               - 'internal/harness/codex/testdata/**'
+              - 'internal/{agentbrowser,browserwire}/testdata/**'
               - 'internal/tower/api/testdata/**'
+              - 'internal/tower/api/envelope.go'
+              - 'internal/aoh/{lease,peer}/testdata/**'
               - 'internal/db/schema.sql'
               - 'internal/chat/{artifacts_examples,questions_contract}.md'
               - 'internal/features/registry.go'
@@ -180,6 +186,10 @@ jobs:
               # the only PR-time compile of the darwin-only files.
               - '**/*_darwin.go'
               - 'internal/{codeindex,codesearch,codewalk,gitbin,sqlcipher}/**'
+              # The interop helper GoInteropHelper builds for the Swift
+              # interop tests (internal/sqlcipher/cmd/interop) and the
+              # packages it links.
+              - 'internal/{agentkind,asks,db,dbfile,dbkey,fsutil,gitdir,llmusage,netsec,oauthclient,pricing,providers/caps,slack}/**'
 
       # Only the gate scripts: the job stays a few seconds long.
       - uses: actions/checkout@v4
@@ -192,13 +202,15 @@ jobs:
       # scripts/ci-pick-runner.sh, tested by scripts/tests/test-ci-pick-runner.sh.
       # Never fails the gate: anything unexpected — the script's own error
       # included (continue-on-error, then the outputs' cloud defaults above) —
-      # keeps every job in the cloud.
+      # keeps Swift Test in the cloud. Skipped when a PR runs no Swift Test.
       - id: pick
+        if: github.event_name != 'pull_request' || steps.scope.outputs.swift == 'true'
         continue-on-error: true
         env:
           EVENT: ${{ github.event_name }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+          REPO_VISIBILITY: ${{ github.event.repository.visibility }}
         run: bash scripts/ci-pick-runner.sh
 
       # scripts/ci-dedupe-gate.sh, tested by scripts/tests/test-ci-dedupe-gate.sh.
@@ -215,22 +227,18 @@ jobs:
     name: Guide Check
     needs: gate
     if: needs.gate.outputs.run == 'true' && needs.gate.outputs.guide == 'true'
-    runs-on: ${{ fromJSON(needs.gate.outputs.linux) }}
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26.9"
-          # The Mac's ci user keeps its GOCACHE between jobs; the action's
-          # cache would only add a restore and a save to every job there.
-          cache: ${{ runner.environment == 'github-hosted' }}
 
       # internal/sqlcipher links OpenSSL's libcrypto on Linux (the shipped
       # macOS build uses CommonCrypto); install it explicitly so a runner
       # image change cannot break the cgo build quietly.
       - name: Install libssl-dev
-        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev
 
       - name: Guide check
@@ -246,48 +254,35 @@ jobs:
     name: Go Lint
     needs: gate
     if: needs.gate.outputs.run == 'true' && needs.gate.outputs.go == 'true'
-    runs-on: ${{ fromJSON(needs.gate.outputs.linux) }}
+    runs-on: ubuntu-24.04
+    # A hang must fail the job, not run to GitHub's 6 h default.
+    timeout-minutes: 20
     env:
       # No -trimpath for golangci-lint: cgo files cached by another checkout keep //line paths into it (#2403).
       GOFLAGS: -trimpath=false
+      # Less garbage collection within a memory limit, as in scripts/lint-go.sh.
+      GOGC: 400
+      GOMEMLIMIT: 6GiB
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26.9"
-          # The Mac's ci user keeps its GOCACHE between jobs; the action's
-          # cache would only add a restore and a save to every job there.
-          cache: ${{ runner.environment == 'github-hosted' }}
 
       # internal/sqlcipher links OpenSSL's libcrypto on Linux (the shipped
       # macOS build uses CommonCrypto); install it explicitly so a runner
       # image change cannot break the cgo build quietly.
       - name: Install libssl-dev
-        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev
-
-      # The runner clears RUNNER_TEMP between jobs. Without -trimpath, Go
-      # otherwise retains a separate set of lint archives per runner checkout.
-      - name: Isolate the self-hosted lint build cache
-        if: runner.environment == 'self-hosted'
-        run: |
-          lint_cache=$(mktemp -d "$RUNNER_TEMP/watchtower-go-lint.XXXXXXXX")
-          printf 'GOCACHE=%s\n' "$lint_cache" >> "$GITHUB_ENV"
 
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v7
         with:
           version: "v2.11.4"
-          # 10m on both: the Mac's cores are shared with the other jobs and
-          # the owner's own work, and a hosted runner's full lint takes
-          # 4.5–6 min (5m timed out with 0 issues, #2584) — a slow lint is
-          # not a broken one. The Mac's general runners share the ci user's
-          # lint lock, so a second lint there would fail at once ("parallel
-          # golangci-lint is running").
-          args: --timeout=10m${{ runner.environment == 'self-hosted' && ' --allow-parallel-runners' || '' }}
-          # The Mac keeps golangci-lint's own cache in the ci user's home.
-          skip-cache: ${{ runner.environment == 'self-hosted' }}
+          # A slow lint is not a broken one: 5m timed out with 0 issues
+          # (#2584).
+          args: --timeout=10m
 
   # Blocks live-install data (real Slack/Google/Jira ids, corp domains,
   # personal emails) in the lines this change adds. The private denylist
@@ -297,7 +292,7 @@ jobs:
     name: Leak Check
     needs: gate
     if: needs.gate.outputs.run == 'true' && github.event_name != 'schedule'
-    runs-on: ${{ fromJSON(needs.gate.outputs.linux) }}
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -347,8 +342,7 @@ jobs:
           fi
           bash scripts/leak-check.sh "$range"
 
-  # Always on ubuntu, also while the owner's Mac takes every other job: the
-  # only per-run check of the Linux build (internal/sqlcipher on OpenSSL,
+  # `go build` and `go vet` of the Linux build (internal/sqlcipher on OpenSSL,
   # Linux-only Go files). A few minutes, off the critical path.
   go-build-linux:
     name: Go Build (Linux)
@@ -379,7 +373,7 @@ jobs:
     name: Go Test (${{ matrix.shard }}/3)
     needs: gate
     if: needs.gate.outputs.run == 'true' && needs.gate.outputs.go == 'true'
-    runs-on: ${{ fromJSON(needs.gate.outputs.linux) }}
+    runs-on: ubuntu-24.04
     strategy:
       # Every shard reports: one shard's failure must not hide another's.
       fail-fast: false
@@ -388,31 +382,17 @@ jobs:
     # A hang must fail the job, not run to GitHub's 6 h default; the race
     # pass runs in go-test-race.
     timeout-minutes: 60
-    # On the Mac the three shards share its 16 cores, so 4 each instead of
-    # the unsharded job's 8. GOMAXPROCS is per process: shard 1 runs cmd's 4
-    # slices (serial tests, about a core each) and a db slice; shards 2 and 3
-    # run up to 4 test binaries at once (go test's -p follows GOMAXPROCS)
-    # and a db slice — about 5 busy cores a shard. All three at 8 beside
-    # other work pushed the load past 200 in a local trial (2026-11-19) and
-    # git- and hook-timing tests failed. Empty in the cloud, where the
-    # runtime ignores it.
-    env:
-      GOMAXPROCS: ${{ contains(needs.gate.outputs.linux, 'self-hosted') && '4' || '' }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26.9"
-          # The Mac's ci user keeps its GOCACHE between jobs; the action's
-          # cache would only add a restore and a save to every job there.
-          cache: ${{ runner.environment == 'github-hosted' }}
 
       # internal/sqlcipher links OpenSSL's libcrypto on Linux (the shipped
       # macOS build uses CommonCrypto); install it explicitly so a runner
       # image change cannot break the cgo build quietly.
       - name: Install libssl-dev
-        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev
 
       - name: Build
@@ -464,12 +444,9 @@ jobs:
   go-coverage:
     name: Go Coverage (merged)
     needs: [gate, go-test]
-    runs-on: ${{ fromJSON(needs.gate.outputs.linux) }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      # A full checkout, not a sparse one: the Mac's runners reuse their
-      # workspace, and the next job's checkout there came out without go.mod
-      # after a sparse one (2026-11-19).
       - uses: actions/checkout@v4
 
       - uses: actions/download-artifact@v4
@@ -505,8 +482,47 @@ jobs:
       - name: Build
         run: go build ./...
 
-      - name: Test (hub, session host)
-        run: go test ./internal/hub/... ./internal/sessionhost/... ./internal/sessionstart/...
+      # The always-on hub runs the daemon on linux/arm64 (a Raspberry Pi):
+      # its host runner, the gated pipelines (Inbox, automations) and the
+      # source syncs are tested here next to the hub and the session host.
+      - name: Test (hub, session host, always-on hub pipelines)
+        run: >-
+          go test
+          ./internal/hub/... ./internal/sessionhost/... ./internal/sessionstart/...
+          ./internal/aoh/... ./internal/daemon/... ./internal/inbox/... ./internal/automations/...
+          ./internal/sync/... ./internal/slack/... ./internal/gmail/... ./internal/calendar/...
+          ./internal/caldav/... ./internal/imap/... ./internal/jira/... ./internal/linear/...
+          ./internal/extsync/... ./internal/historybackfill/...
+
+      # The Stage 3 encryption step swaps the two database files with
+      # renameat2(RENAME_EXCHANGE) on Linux. Without it on the temp dir the
+      # tests use (os.TempDir: $TMPDIR, else /tmp), every Run test would
+      # end unsupported_fs. This runner is a VM whose /tmp sits on its ext4
+      # root disk (no container overlay), so TMPDIR is left alone; this step
+      # proves the exchange works there and names the filesystem, so a
+      # runner change fails here and not as a pile of Run failures.
+      - name: Atomic swap on this runner's temp dir
+        run: |
+          df -T "${TMPDIR:-/tmp}"
+          scripts/ci-go-test-run.sh '^TestSwapFiles_Exchanges$' ./internal/fsutil
+
+      # The off-darwin database-key tests (spec §5.6) and the Stage 3
+      # engine on the one job always on Linux, where internal/dbkey has no
+      # Keychain. One step per line, so one failure does not hide the next.
+      # scripts/ci-go-test-run.sh fails when a package, or an alternative of
+      # the regex, runs no test, so a renamed test cannot drop out silently.
+      - name: Test (database key off darwin)
+        run: scripts/ci-go-test-run.sh 'OffDarwin|TestClassify|TestAttrs_|TestECIESFixture_ItemNames|TestReadSidecar|TestForNew_NoKeychain|TestExisting_MacSidecarWithoutKeychain' ./internal/dbfile ./internal/db ./internal/dbkey
+
+      # Stage 3: the swap, the crash-state reader, Run, restore, the copies.
+      - name: Test (database encryption off darwin)
+        if: ${{ !cancelled() }}
+        run: scripts/ci-go-test-run.sh 'TestSwapFiles|TestInspect|TestDue|TestReadRestore|TestRun_|TestCheckDir|TestFindCopies|TestDeleteCopies|TestRestore|TestClassifyRestoreKey|TestLockSHMDeadMan|TestCheck_' ./internal/fsutil ./internal/dbencrypt
+
+      # Pins Capability() off darwin: a store with no Keychain is no_keychain.
+      - name: Test (no_keychain off darwin)
+        if: ${{ !cancelled() }}
+        run: scripts/ci-go-test-run.sh 'TestRun_KeyOrigin/unsupported' ./internal/dbencrypt
 
       # The headless hub smoke test, live mode on linux/arm64.
       - name: Hub smoke test
@@ -567,7 +583,7 @@ jobs:
     name: Code index changes
     needs: gate
     if: needs.gate.outputs.run == 'true' && needs.gate.outputs.go == 'true'
-    runs-on: ${{ fromJSON(needs.gate.outputs.linux) }}
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       pull-requests: read
@@ -593,14 +609,13 @@ jobs:
   # build's); Go Test above stays untagged and compiles only the Go, Swift and
   # Python grammars. Skipped — neutral, not failed — when the change leaves the
   # index, its walk, go.mod/go.sum, the Makefile and this workflow alone (a
-  # docs-only PR). ubuntu ships gcc and the Mac clang, so cgo works; setup-go
-  # (in the cloud) or the ci user's GOCACHE (on the Mac) keeps the grammar
-  # builds after the first cold run.
+  # docs-only PR). ubuntu ships gcc, so cgo works; setup-go's
+  # cache keeps the grammar builds after the first cold run.
   codeindex-full:
     name: Code Index (full grammars)
     needs: [gate, codeindex-changes]
     if: needs.gate.outputs.run == 'true' && needs.codeindex-changes.outputs.codeindex == 'true'
-    runs-on: ${{ fromJSON(needs.gate.outputs.linux) }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -608,15 +623,11 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26.9"
-          # The Mac's ci user keeps its GOCACHE between jobs; the action's
-          # cache would only add a restore and a save to every job there.
-          cache: ${{ runner.environment == 'github-hosted' }}
 
       # internal/sqlcipher links OpenSSL's libcrypto on Linux (the shipped
       # macOS build uses CommonCrypto); install it explicitly so a runner
       # image change cannot break the cgo build quietly.
       - name: Install libssl-dev
-        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev
 
       - name: Test (full grammar set)
@@ -629,9 +640,7 @@ jobs:
     name: Swift Lint + Kit Test
     needs: gate
     if: needs.gate.outputs.run == 'true' && needs.gate.outputs.swift == 'true'
-    # macos-26 + Xcode 26.4.1 in the cloud, the Mac's Xcode (DEVELOPER_DIR in
-    # its runners' .env) there: the Kit tests run on Swift Test's toolchain.
-    runs-on: ${{ fromJSON(needs.gate.outputs.macos) }}
+    runs-on: macos-26
     timeout-minutes: 30
     defaults:
       run:
@@ -639,14 +648,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # On the Mac the runner's .env sets DEVELOPER_DIR (the action needs sudo).
       - uses: maxim-lobanov/setup-xcode@v1
-        if: runner.environment == 'github-hosted'
         with:
           xcode-version: "26.4.1"
 
-      # The Mac's ci user cannot write to Homebrew; its setup script puts
-      # swiftlint on the runners' PATH.
       - name: Install SwiftLint
         run: command -v swiftlint >/dev/null || brew install swiftlint
 
@@ -725,14 +730,17 @@ jobs:
     # cache restore or save, a checkout that keeps ignored files, 6 lanes.
     runs-on: ${{ fromJSON(needs.gate.outputs.swifttest) }}
     # A hang must fail the job, not run to GitHub's 6 h default (seen
-    # 2026-10-02: a pool-starved test run sat 45+ min). Measured ~8 min, up to
-    # ~12; the margin is for a cold SPM cache.
-    timeout-minutes: 45
+    # 2026-10-02: a pool-starved test run sat 45+ min). In the cloud it takes
+    # 23-39 min (a cold Build alone 20); with the steps' own caps (Go cache 10
+    # + Test 30 + strict pool 10 + editor bridge 10) that is ~85 min at worst,
+    # so 90, as in release.yml, never cuts a step short (#3235).
+    timeout-minutes: 90
     # The key a main push saves its build under; prune-spm-cache keeps it.
     outputs:
       spm-key: ${{ steps.spm-key.outputs.key }}
-    # The Mac's runners have no window server: the five classes that need
-    # one skip there (WindowServerTestGate) and run in Swift UI Tests.
+    # The Mac's runners have no window server: every test that needs one skips
+    # there (WindowServerTestGate), and its class runs in Swift UI Tests. A new
+    # user of the gate goes into that job's filter and into its loop.
     env:
       WATCHTOWER_CI_NO_WINDOW_SERVER: ${{ contains(needs.gate.outputs.swifttest, 'self-hosted') && '1' || '' }}
     defaults:
@@ -827,16 +835,34 @@ jobs:
           path: WatchtowerDesktop/.build
           key: ${{ steps.spm-key.outputs.key }}
 
+      # Two tests build Go programs from this checkout (CodeNavRealCLITests:
+      # `go build .`; SQLCipherInteropTests: `./internal/sqlcipher/cmd/interop`
+      # with CGO_ENABLED=1). Cold, they compile the CLI and the SQLCipher
+      # amalgamation inside the test shard: 108-173 s and 55-62 s on the
+      # cloud runner, enough to push shard 1 past its watchdog (#3235).
+      # Same packages, directory and cgo setting as the tests, so Go's build
+      # cache is warm when they run. Two packages in one command: go compiles
+      # both and links neither, so no binary is left. On the Mac GOCACHE
+      # persists and this is nearly free.
+      - name: Warm Go build cache
+        timeout-minutes: 10
+        working-directory: .
+        env:
+          CGO_ENABLED: "1"
+        run: go build . ./internal/sqlcipher/cmd/interop
+
       # Three concurrent xctest processes (six on the Mac's 16 cores) over
       # round-robin slices of the test classes (see the script): serially the
       # suite took ~5 min (2026-10-13).
-      # The watchdog stops an over-budget lane and prints its log. GitHub's
-      # three lanes were still finishing tests at the 600s cutoff (#2737).
-      # Give them 15 minutes within the 25-minute step. Six local lanes keep 10.
+      # The watchdog stops an over-budget lane and prints its log; it must
+      # fire before the step's own timeout. Since the agent browser the tests add
+      # up to ~2530 s: 773-959 s per lane on GitHub's three lanes (2026-12-20),
+      # and the Mac's six lanes hit 600 s in every run. Both get 20 minutes
+      # within the 30-minute step.
       - name: Test
-        timeout-minutes: 25
+        timeout-minutes: 30
         env:
-          LANE_TIMEOUT: ${{ runner.environment == 'self-hosted' && '600' || '900' }}
+          LANE_TIMEOUT: '1200'
           # SQLCipherInteropTests fail instead of skipping without Go (#603).
           WATCHTOWER_REQUIRE_GO: "1"
         run: ../scripts/swift-test-sharded.sh ${{ runner.environment == 'self-hosted' && 6 || 3 }}
@@ -865,7 +891,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.run == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 75
     outputs:
       spm-key: ${{ steps.save.outcome == 'success' && steps.spm-key.outputs.key || '' }}
     defaults:
@@ -906,12 +932,13 @@ jobs:
           key: ${{ steps.spm-key.outputs.key }}
 
       # A filter that matches nothing passes: each class must have run.
+      # They take 12 minutes on a busy Mac.
       - name: Test
-        timeout-minutes: 10
+        timeout-minutes: 30
         run: |
           set -o pipefail
-          swift test --skip-build --filter 'OwnerAskKeysTests|SessionsPanelKeyViewTests|SessionsPanelListKeyboardTests|WorkbenchBackSwipeTests|ChatSelectionQuoteTrackerTests' 2>&1 | tee "$RUNNER_TEMP/ui-tests.log"
-          for class in OwnerAskKeysTests SessionsPanelKeyViewTests SessionsPanelListKeyboardTests WorkbenchBackSwipeTests ChatSelectionQuoteTrackerTests; do
+          swift test --skip-build --filter 'OwnerAskKeysTests|SessionsPanelKeyViewTests|SessionsPanelListKeyboardTests|WorkbenchBackSwipeTests|ChatSelectionQuoteTrackerTests|WelcomeTourKeyboardTests|BrowserCommandTests|BrowserCommandFailureTests|BrowserCommandGuardTests|BrowserPanelModelTests|BrowserPlacementTests|BrowserWheelTests|BrowserWheelRaceTests|CommentTextEditorHostedTests|ChatComposerFieldViewTests' 2>&1 | tee "$RUNNER_TEMP/ui-tests.log"
+          for class in OwnerAskKeysTests SessionsPanelKeyViewTests SessionsPanelListKeyboardTests WorkbenchBackSwipeTests ChatSelectionQuoteTrackerTests WelcomeTourKeyboardTests BrowserCommandTests BrowserCommandFailureTests BrowserCommandGuardTests BrowserPanelModelTests BrowserPlacementTests BrowserWheelTests BrowserWheelRaceTests CommentTextEditorHostedTests ChatComposerFieldViewTests; do
             grep -q "Test Suite '$class' passed" "$RUNNER_TEMP/ui-tests.log" ||
               { echo "::error::$class did not run"; exit 1; }
           done
@@ -987,4 +1014,36 @@ jobs:
       - name: Test
         timeout-minutes: 30
         run: make mobile-test SIM="$SIM"
+
+      # A StoreKit purchase sometimes answers after minutes (seen on four runs),
+      # and the job's log does not say who waited for what. The result bundle
+      # holds the spindump XCTest takes when a test runs over its limit.
+      - name: Keep the test result bundle
+        if: failure()
+        timeout-minutes: 5
+        run: |
+          mkdir -p mobile-diagnostics
+          for bundle in WatchtowerMobile/DerivedData/Logs/Test/*.xcresult; do
+            [ -e "$bundle" ] && ditto -c -k --keepParent "$bundle" "mobile-diagnostics/$(basename "$bundle").zip"
+          done
+          ls -l mobile-diagnostics
+
+      # Its own step after the bundle: a simulator that hangs here must not cost the bundle.
+      - name: Keep storekitd's log
+        if: failure()
+        timeout-minutes: 5
+        run: |
+          mkdir -p mobile-diagnostics
+          xcrun simctl spawn "$SIM" log show --last 45m --info --debug --style compact \
+            --predicate 'process == "storekitd" OR subsystem CONTAINS[c] "storekit"' \
+            > mobile-diagnostics/storekit.log 2>&1
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: mobile-diagnostics
+          path: mobile-diagnostics/
+          if-no-files-found: warn
+          retention-days: 14
+          overwrite: true
 

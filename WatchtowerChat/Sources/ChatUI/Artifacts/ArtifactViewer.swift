@@ -69,9 +69,11 @@ public struct ArtifactViewer: View {
 
     @ViewBuilder private var content: some View {
         switch artifact.kind {
-        case "html":
+        case "html" where Self.rendersPage(artifact):
             ChatArtifactHTMLView(html: artifact.content)
                 .frame(minHeight: PaneWidth.narrowPage)
+        case "html":
+            writingPlaceholder
         case "table":
             ArtifactTable(rows: CSVTable.parse(artifact.content))
         default:
@@ -88,6 +90,24 @@ public struct ArtifactViewer: View {
                 }
             }
         }
+    }
+}
+
+extension ArtifactViewer {
+    /// A page renders only once its block is whole: half a page is never shown, the viewer says it is being written.
+    static func rendersPage(_ artifact: ChatArtifactContent) -> Bool {
+        artifact.kind == "html" && artifact.isComplete
+    }
+
+    /// An html artifact still being written.
+    var writingPlaceholder: some View {
+        VStack(spacing: Spacing.regular) {
+            ProgressView()
+            Text("Writing \(artifact.title)…").font(.callout.weight(.medium))
+            Text("The page shows once it is written.").font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, minHeight: PaneWidth.narrowPage)
+        .accessibilityIdentifier("chat.artifactViewer.writing")
     }
 }
 

@@ -3,6 +3,7 @@ package watchmanact
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -17,8 +18,9 @@ func (e *twinEnv) grantQuestion() (askID, itemID int64) {
 	e.t.Helper()
 	askID, itemID = e.question("Open a browser on example.com?")
 	e.must(e.db.WithTx(func(tx *sql.Tx) error {
-		return e.db.InsertBrowserGrantTx(tx, db.BrowserGrant{AskID: askID, SessionID: e.session, ServerInstance: "inst-a",
-			Domains: []string{"example.com"}, CreatedAt: time.Now()})
+		_, err := e.db.InsertBrowserGrantTx(tx, db.BrowserGrant{AskID: askID, InstanceKey: fmt.Sprintf("session:%d", e.session), InstanceID: "inst-a",
+			Domains: []string{"example.com"}, CreatedAt: db.BrowserStamp(time.Now())})
+		return err
 	}))
 	return askID, itemID
 }
@@ -157,8 +159,9 @@ func TestBROWSER04_HandoverBesideTwinAnswerParks(t *testing.T) {
 	wantOutcome(t, e.item(itemID), OutcomeAnswered)
 	_, before := e.askAnswer(askID)
 	e.must(e.db.WithTx(func(tx *sql.Tx) error {
-		return e.db.InsertBrowserGrantTx(tx, db.BrowserGrant{AskID: askID, SessionID: e.session, ServerInstance: "inst-a",
-			Domains: []string{"example.com"}, CreatedAt: time.Now()})
+		_, err := e.db.InsertBrowserGrantTx(tx, db.BrowserGrant{AskID: askID, InstanceKey: fmt.Sprintf("session:%d", e.session), InstanceID: "inst-a",
+			Domains: []string{"example.com"}, CreatedAt: db.BrowserStamp(time.Now())})
+		return err
 	}))
 	calls := e.decideCalls()
 	e.promoteHandover(askID, false)

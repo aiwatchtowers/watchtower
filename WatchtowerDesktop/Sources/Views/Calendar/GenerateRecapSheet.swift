@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -69,7 +70,7 @@ struct GenerateRecapSheet: View {
         HStack {
             Spacer()
             Button {
-                Task { await runGenerate() }
+                ComposedText.commit { Task { await runGenerate() } }
             } label: {
                 if isGenerating {
                     HStack(spacing: 6) {

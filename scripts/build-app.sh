@@ -66,6 +66,9 @@ ENTITLEMENTS="$SCRIPT_DIR/Watchtower.entitlements"
 # Mobile hub (iCloud/CloudKit + push): restricted entitlements, used only on
 # the real-identity branch with an embedded provisioning profile (app-codesign).
 ENTITLEMENTS_CLOUD="$SCRIPT_DIR/Watchtower-cloud.entitlements"
+# The CLI helper bundle (cli-helper): only the app's keychain access group, a
+# placeholder that provision-profile-check fills from the profile.
+CLI_ENTITLEMENTS="$SCRIPT_DIR/WatchtowerCLI.entitlements"
 # CFBundleIdentifier of the app (Info.plist below). Every flavor shares it, so
 # one provisioning profile serves them all.
 BUNDLE_ID="com.watchtower.desktop"
@@ -79,8 +82,14 @@ BUNDLE_ID="com.watchtower.desktop"
 # com.apple.developer.team-identifier matching the profile (Xcode adds them;
 # codesign does not), so they are copied out of the profile into a temporary
 # copy of the cloud entitlements — the team id is never written in the repo.
-# Sets PROVISION_PROFILE and SIGNED_CLOUD_ENTITLEMENTS (both empty without a
-# profile); app-codesign embeds and uses them on the real-identity branch.
+# The database key lives in the app's default keychain access group, <app id>
+# (docs/features/db-encryption.md): the profile's keychain-access-groups must
+# cover it, and both the app's copy and the CLI helper's copy
+# (SIGNED_CLI_ENTITLEMENTS: application identifier, team identifier and
+# keychain-access-groups = [<app id>]) carry it.
+# Sets PROVISION_PROFILE, SIGNED_CLOUD_ENTITLEMENTS and SIGNED_CLI_ENTITLEMENTS
+# (all empty without a profile); app-codesign embeds and uses them on the
+# real-identity branch.
 #
 # WATCHTOWER_CLOUDKIT_ENV (Production by default, or Development) picks the
 # CloudKit environment the hub talks to. A Developer ID build is Production;
@@ -93,6 +102,7 @@ BUNDLE_ID="com.watchtower.desktop"
 HUB_CONTAINER="iCloud.com.aiwatchtowers.watchtower"
 PROVISION_PROFILE=""
 SIGNED_CLOUD_ENTITLEMENTS=""
+SIGNED_CLI_ENTITLEMENTS=""
 CLOUDKIT_ENV="${WATCHTOWER_CLOUDKIT_ENV:-Production}"
 case "$CLOUDKIT_ENV" in
     Production) APS_ENV="production" ;;
@@ -153,12 +163,32 @@ if [ -n "${WATCHTOWER_PROVISION_PROFILE:-}" ]; then
         echo "ERROR: WATCHTOWER_PROVISION_PROFILE '$PROVISION_PROFILE' has aps-environment '$PROFILE_APS_ENV'; WATCHTOWER_CLOUDKIT_ENV=$CLOUDKIT_ENV needs '$APS_ENV'" >&2
         exit 1
     fi
+    # keychain-access-groups is an array of patterns: a Developer ID profile
+    # grants "<TEAM>.*", an explicit one "<TEAM>.<bundle id>".
+    KEYCHAIN_GROUP_COVERED=false
+    while IFS= read -r group; do
+        # shellcheck disable=SC2254 # the profile's value is a glob on purpose
+        case "$PROFILE_APP_ID" in $group) KEYCHAIN_GROUP_COVERED=true ;; esac
+    done < <(profile_values keychain-access-groups | grep -vxE 'Array \{|\}')
+    if ! $KEYCHAIN_GROUP_COVERED; then
+        echo "ERROR: WATCHTOWER_PROVISION_PROFILE '$PROVISION_PROFILE' does not grant the keychain access group <TEAM>.$BUNDLE_ID (keychain-access-groups) — the database key lives there; download a profile for the App ID again" >&2
+        exit 1
+    fi
     SIGNED_CLOUD_ENTITLEMENTS="$PROFILE_WORK_DIR/Watchtower-cloud.entitlements"
     cp "$ENTITLEMENTS_CLOUD" "$SIGNED_CLOUD_ENTITLEMENTS"
     /usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string $PROFILE_APP_ID" "$SIGNED_CLOUD_ENTITLEMENTS"
     /usr/libexec/PlistBuddy -c "Add :com.apple.developer.team-identifier string $PROFILE_TEAM_ID" "$SIGNED_CLOUD_ENTITLEMENTS"
     /usr/libexec/PlistBuddy -c "Set :com.apple.developer.icloud-container-environment $CLOUDKIT_ENV" "$SIGNED_CLOUD_ENTITLEMENTS"
     /usr/libexec/PlistBuddy -c "Set :com.apple.developer.aps-environment $APS_ENV" "$SIGNED_CLOUD_ENTITLEMENTS"
+    /usr/libexec/PlistBuddy -c "Add :keychain-access-groups array" "$SIGNED_CLOUD_ENTITLEMENTS"
+    /usr/libexec/PlistBuddy -c "Add :keychain-access-groups:0 string $PROFILE_APP_ID" "$SIGNED_CLOUD_ENTITLEMENTS"
+    SIGNED_CLI_ENTITLEMENTS="$PROFILE_WORK_DIR/WatchtowerCLI.entitlements"
+    cp "$CLI_ENTITLEMENTS" "$SIGNED_CLI_ENTITLEMENTS"
+    /usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string $PROFILE_APP_ID" "$SIGNED_CLI_ENTITLEMENTS"
+    /usr/libexec/PlistBuddy -c "Add :com.apple.developer.team-identifier string $PROFILE_TEAM_ID" "$SIGNED_CLI_ENTITLEMENTS"
+    /usr/libexec/PlistBuddy -c "Delete :keychain-access-groups" "$SIGNED_CLI_ENTITLEMENTS"
+    /usr/libexec/PlistBuddy -c "Add :keychain-access-groups array" "$SIGNED_CLI_ENTITLEMENTS"
+    /usr/libexec/PlistBuddy -c "Add :keychain-access-groups:0 string $PROFILE_APP_ID" "$SIGNED_CLI_ENTITLEMENTS"
     echo "==> Provisioning profile OK: $PROFILE_APP_ID with $HUB_CONTAINER (CloudKit $CLOUDKIT_ENV)"
 fi
 # END provision-profile-check
@@ -454,7 +484,7 @@ for fw_name in $(otool -L "$APP_EXECUTABLE" | sed -n 's|^[[:space:]]*@rpath/\([^
         exit 1
     fi
 done
-if ! otool -l "$APP_EXECUTABLE" | grep -qF 'path @executable_path/../Frameworks '; then
+if ! grep -qF 'path @executable_path/../Frameworks ' <<<"$(otool -l "$APP_EXECUTABLE")"; then
     install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP_EXECUTABLE"
 fi
 # END embed-frameworks
@@ -511,9 +541,26 @@ cat > "$MLX_BUNDLE/Info.plist" << 'MLXPLIST'
 MLXPLIST
 echo "    Bundled default.metallib ($(du -h "$MLX_BUNDLE/default.metallib" | cut -f1))"
 
-# Copy Go CLI into bundle, and the OCR helper next to it (the CLI looks for
-# watchtower-ocr beside its own executable; CLIBinaryStore copies both).
-cp "$STAGE_DIR/watchtower" "$APP_BUNDLE/Contents/MacOS/watchtower"
+# BEGIN cli-helper (extracted verbatim by scripts/tests/test-build-app-cli-helper.sh)
+# The Go CLI ships as a helper bundle, Contents/Helpers/Watchtower CLI.app: a
+# bare Mach-O cannot embed the provisioning profile that authorizes the
+# keychain access group holding the database key (spec §5.3 of
+# docs/superpowers/specs/2026-10-21-db-encryption-design.md). Its Info.plist
+# comes from WatchtowerCLI-Info.plist.in with this build's version;
+# app-codesign embeds the app's profile and signs it. Contents/MacOS/watchtower
+# stays as a relative symlink into the helper, so existing links to it
+# (install.sh, Homebrew) keep working. CLIBinaryStore copies the bundle.
+CLI_HELPER_APP="$APP_BUNDLE/Contents/Helpers/Watchtower CLI.app"
+mkdir -p "$CLI_HELPER_APP/Contents/MacOS"
+cp "$STAGE_DIR/watchtower" "$CLI_HELPER_APP/Contents/MacOS/watchtower"
+CLI_HELPER_PLIST=$(cat "$SCRIPT_DIR/WatchtowerCLI-Info.plist.in")
+printf '%s\n' "${CLI_HELPER_PLIST//@VERSION@/${VERSION#v}}" > "$CLI_HELPER_APP/Contents/Info.plist"
+ln -s "../Helpers/Watchtower CLI.app/Contents/MacOS/watchtower" "$APP_BUNDLE/Contents/MacOS/watchtower"
+# END cli-helper
+
+# The OCR helper stays in Contents/MacOS (the CLI looks for watchtower-ocr
+# beside the path it was started as, the store's bin/watchtower included;
+# CLIBinaryStore copies it next to its symlink).
 cp "$OCR_HELPER" "$APP_BUNDLE/Contents/MacOS/watchtower-ocr"
 
 # BEGIN bridge-bundle (extracted verbatim by scripts/tests/test-build-app-bridge.sh)
@@ -534,7 +581,7 @@ if [ -n "$BRIDGE_PROFILE" ]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION#v}" "$BRIDGE_APP/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION#v}" "$BRIDGE_APP/Contents/Info.plist"
     cp "$BRIDGE_PROFILE" "$BRIDGE_APP/Contents/embedded.provisionprofile"
-    if ! otool -l "$BRIDGE_EXECUTABLE" | grep -qF 'path @executable_path/../../../../Frameworks '; then
+    if ! grep -qF 'path @executable_path/../../../../Frameworks ' <<<"$(otool -l "$BRIDGE_EXECUTABLE")"; then
         install_name_tool -add_rpath "@executable_path/../../../../Frameworks" "$BRIDGE_EXECUTABLE"
     fi
     echo "    Embedded helper: Contents/Helpers/WatchtowerCloudBridge.app"
@@ -615,7 +662,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << PLIST
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Watchtower uses the microphone to record your side of meetings and to take voice dictation, transcribed locally.</string>
+    <string>Watchtower uses the microphone to record your side of meetings, transcribed locally.</string>
     <key>NSAudioCaptureUsageDescription</key>
     <string>Watchtower records meeting audio (other participants) to transcribe it locally. Audio never leaves this Mac.</string>
     <key>LSUIElement</key>
@@ -628,6 +675,10 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << PLIST
     <dict>
         <key>NSAllowsArbitraryLoads</key>
         <false/>
+        <!-- Pages only, for the agent browser: the owner can allow a site that has no https (#3215).
+             The app's other web views load nothing from the network by their own rules. -->
+        <key>NSAllowsArbitraryLoadsInWebContent</key>
+        <true/>
     </dict>
     <!-- The in-process type an Inbox folder is dragged as (InboxFolderMenu.swift's
          UTType.inboxFolder); declared so LaunchServices knows the exported type. -->
@@ -792,7 +843,7 @@ if [ "$FIND_IDENTITY_RC" -ne 0 ]; then
         exit 1
     fi
     ADHOC_REASON="keychain identity lookup failed (security find-identity exit $FIND_IDENTITY_RC — locked or broken keychain?): $FIND_IDENTITY_OUTPUT"
-elif [ -n "${CODESIGN_IDENTITY:-}" ] && printf '%s\n' "$FIND_IDENTITY_OUTPUT" | grep -qF "$CODESIGN_IDENTITY"; then
+elif [ -n "${CODESIGN_IDENTITY:-}" ] && grep -qF -- "$CODESIGN_IDENTITY" <<<"$FIND_IDENTITY_OUTPUT"; then
     SIGN_IDENTITY="$CODESIGN_IDENTITY"
 else
     # Reaching this branch with CODESIGN_IDENTITY set means the lookup
@@ -856,15 +907,25 @@ sign_bridge() {
 # "Needs a signed build". Ad-hoc never gets them: amfid kills an ad-hoc app
 # that carries restricted entitlements. The block has no flavor logic on
 # purpose — every flavor uses the same container.
+#
+# The CLI helper bundle (cli-helper) gets the app's profile and
+# SIGNED_CLI_ENTITLEMENTS (the app's keychain access group) on the same
+# branch, and the code-signing identifier "watchtower" (CLIIdentifier in
+# internal/ownerconfirm), not its bundle id. Ad-hoc, or without a profile, it
+# is signed with no entitlements: such a build's CLI uses dev keys.
 if [ "$SIGN_IDENTITY" != "-" ]; then
     echo "==> Code signing with: $SIGN_IDENTITY"
     BUNDLE_ENTITLEMENTS="$ENTITLEMENTS"
+    CLI_HELPER_SIGN_ARGS=()
     if [ -n "$PROVISION_PROFILE" ]; then
         cp "$PROVISION_PROFILE" "$APP_BUNDLE/Contents/embedded.provisionprofile"
+        cp "$PROVISION_PROFILE" "$CLI_HELPER_APP/Contents/embedded.provisionprofile"
         BUNDLE_ENTITLEMENTS="$SIGNED_CLOUD_ENTITLEMENTS"
-        echo "    Embedded provisioning profile: $PROVISION_PROFILE (iCloud/CloudKit + push entitlements)"
+        CLI_HELPER_SIGN_ARGS=(--entitlements "$SIGNED_CLI_ENTITLEMENTS")
+        echo "    Embedded provisioning profile: $PROVISION_PROFILE (iCloud/CloudKit + push + keychain access group, app and CLI helper)"
     else
         echo "    WARNING: mobile hub disabled: no provisioning profile (set WATCHTOWER_PROVISION_PROFILE) — signing with the base entitlements."
+        echo "    WARNING: CLI helper signed without a keychain access group (no provisioning profile) — its database key is a dev key."
     fi
     # Inside out: the embedded frameworks (embed-frameworks) first, with our
     # identity — the hardened runtime's library validation loads only code
@@ -873,7 +934,9 @@ if [ "$SIGN_IDENTITY" != "-" ]; then
         [ -d "$fw" ] || continue
         codesign --force --options runtime ${TIMESTAMP_FLAG:+"$TIMESTAMP_FLAG"} --sign "$SIGN_IDENTITY" "$fw"
     done
-    codesign --force --options runtime ${TIMESTAMP_FLAG:+"$TIMESTAMP_FLAG"} --sign "$SIGN_IDENTITY" "$APP_BUNDLE/Contents/MacOS/watchtower"
+    codesign --force --options runtime ${TIMESTAMP_FLAG:+"$TIMESTAMP_FLAG"} --sign "$SIGN_IDENTITY" "$CLI_HELPER_APP/Contents/MacOS/watchtower"
+    codesign --force --options runtime ${TIMESTAMP_FLAG:+"$TIMESTAMP_FLAG"} --identifier watchtower \
+        ${CLI_HELPER_SIGN_ARGS[@]+"${CLI_HELPER_SIGN_ARGS[@]}"} --sign "$SIGN_IDENTITY" "$CLI_HELPER_APP"
     codesign --force --options runtime ${TIMESTAMP_FLAG:+"$TIMESTAMP_FLAG"} --sign "$SIGN_IDENTITY" "$APP_BUNDLE/Contents/MacOS/watchtower-ocr"
     # The CloudKit bridge helper (bridge-codesign), inside the outer bundle's seal.
     if [ -n "${BRIDGE_APP:-}" ]; then sign_bridge; fi
@@ -891,7 +954,10 @@ else
         [ -d "$fw" ] || continue
         codesign --force --sign - "$fw"
     done
-    codesign --force --sign - --entitlements "$ENTITLEMENTS" "$APP_BUNDLE/Contents/MacOS/watchtower"
+    # The CLI helper: no entitlements at all (amfid kills an ad-hoc binary
+    # that carries restricted ones, and the keychain group is one).
+    codesign --force --sign - "$CLI_HELPER_APP/Contents/MacOS/watchtower"
+    codesign --force --sign - --identifier watchtower "$CLI_HELPER_APP"
     # The OCR helper needs no entitlement at all: never give it the app's.
     codesign --force --sign - "$APP_BUNDLE/Contents/MacOS/watchtower-ocr"
     if [ -n "${BRIDGE_APP:-}" ]; then sign_bridge; fi
@@ -1015,16 +1081,25 @@ ZIP_SIZE=$(du -h "$ZIP_NAME" | cut -f1)
 DMG_SIZE=$(du -h "$DMG_PATH" | cut -f1) # after the staple
 
 # BEGIN cli-zip (extracted verbatim by scripts/tests/test-build-app-relay.sh)
-# The CLI-only Mac download (Go hub, a headless host): the bundle's signed
-# Contents/MacOS/watchtower alone. Only on the signed, notarized branch — its
-# cdhash was in the notarized DMG (inside the app), so Gatekeeper finds the
-# ticket online (a bare Mach-O cannot be stapled). The ad-hoc branch makes none.
+# The CLI-only Mac download (Go hub, a headless host): the app's signed CLI
+# helper bundle, "Watchtower CLI.app" (cli-helper), with its profile and
+# keychain access group. Only on the signed, notarized branch: the helper was
+# in the notarized DMG (inside the app), so its ticket exists, and a bundle,
+# unlike a bare Mach-O, can carry it stapled. A copy is stapled and zipped, so
+# the app keeps the exact bytes its own ZIP and DMG carry. The ad-hoc branch
+# makes none.
 CLI_ZIP_NAME=""
 if [ "$SIGN_IDENTITY" != "-" ] && [ -n "$NOTARIZE_PROFILE" ]; then
     CLI_ZIP_NAME="Watchtower-CLI-${VERSION}${FLAVOR_SUFFIX}-arm64.zip"
     echo "==> Creating CLI zip..."
-    rm -f "$CLI_ZIP_NAME"
-    ditto -c -k "$APP_BUNDLE/Contents/MacOS/watchtower" "$CLI_ZIP_NAME"
+    CLI_ZIP_STAGING="$STAGE_DIR/cli-zip-staging"
+    rm -rf "$CLI_ZIP_STAGING" "$CLI_ZIP_NAME"
+    mkdir -p "$CLI_ZIP_STAGING"
+    ditto "$CLI_HELPER_APP" "$CLI_ZIP_STAGING/Watchtower CLI.app"
+    xcrun stapler staple "$CLI_ZIP_STAGING/Watchtower CLI.app"
+    xcrun stapler validate "$CLI_ZIP_STAGING/Watchtower CLI.app"
+    ditto -c -k --keepParent "$CLI_ZIP_STAGING/Watchtower CLI.app" "$CLI_ZIP_NAME"
+    rm -rf "$CLI_ZIP_STAGING"
 fi
 # END cli-zip
 
@@ -1051,7 +1126,7 @@ fi
 echo ""
 echo "    Contents:"
 echo "      - WatchtowerDesktop (GUI app)"
-echo "      - watchtower (CLI — bundled)"
+echo "      - watchtower (CLI — Contents/Helpers/Watchtower CLI.app)"
 echo ""
 echo "    To install: open DMG → drag Watchtower to Applications"
 finish_exit

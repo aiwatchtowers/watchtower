@@ -24,6 +24,7 @@ extension HostedRelaySession {
         do {
             return try await connection.request(op)
         } catch HostedRelayConnection.SocketLoss.notSent {
+            Self.logger.info("relay \(name, privacy: .public): not sent on the socket, over HTTPS")
             return try await client.perform(op)
         } catch HostedRelayError.server(code: .unauthenticated, _) {
             Self.logger.info("relay \(name, privacy: .public): unauthenticated on the socket, over HTTPS")

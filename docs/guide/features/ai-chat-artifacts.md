@@ -14,6 +14,17 @@ Each change is a new version of the same artifact; the earlier ones stay. Drafts
 
 ### Artifacts
 <!-- learn
+id: artifacts-list
+title: Find every artifact of a chat
+text: Press **N artifacts** at the top of a chat to list its documents, tables, drafts and pages, newest first.
+area: assistant
+level: next
+kind: feature
+since: 0.35.1
+action: nav:chat
+-->
+
+<!-- learn
 id: artifacts-comment
 title: Comment on a draft to revise it
 text: Select a passage in an artifact, choose **Comment**, then **Send N comments** and the assistant writes a new version.
@@ -59,6 +70,16 @@ action: nav:chat
 
 A document, table, email or Slack draft, event, code or HTML page opens in the artifact panel instead of the chat. Each change is a new version; you can edit it, copy it, or export it to a file (the extension follows the kind, for example .md, .csv or a language's extension for code).
 
+The button at the top right of the Chats tab tells how many artifacts the chat has, such as **4 artifacts**. Press it for the list, newest first: each row names the artifact, its kind and version, and says when you edited it or the last answer changed it. Click a row to open it, and **‹ All 4** to go back. Press the button again while the list shows to close the panel.
+
+The panel has the tabs **Artifacts**, **Sources** (what an answer used) and, once the chat has an [agent's browser](workbench/agent-browser.md), **Browser**. It stays open or closed as you left it, also after a restart; each chat comes back to the artifact you had open there. An edit you did not save waits when you leave it for the list, another tab or another chat. If the browser opens while you edit, it opens behind its tab and leaves the editor in front.
+
+The list and the panel show the answers you see. Switch to another answer with **‹ ›**, and the list changes with it. If that answer does not have the artifact you were editing, the edit is kept with the other answer: a line in the list says so, until you go back to it.
+
+While the assistant writes an artifact, its card shows the size so far and a new version appears behind the one you see; [how a new version is written](ai-chat-artifact-edits.md#while-the-assistant-writes-an-artifact) has its own page, and so does **Show changes** under an artifact, which compares it with the version before.
+
+In the main chat the assistant also changes an artifact by passages, and a card under the answer says so; [edits by passages and their approvals](ai-chat-artifact-edits.md) are on that page too.
+
 Select a passage and choose **Comment** to leave a note. Notes stay drafts until you click **Send N comments**, which sends them together; the assistant answers with a new version.
 
 An HTML page, such as a slide deck, shows rendered in the panel once it is fully written. Click the page, then use the arrow keys to page through a deck. **Present** opens it full screen (Esc leaves), **Open in Window** opens a big window, and **Reload** starts it over. The page runs with no internet access at all, so ask for one self-contained file. Clicking a web link in it (such as a Jira or Confluence link) opens that link in your browser; the page itself cannot open anything on its own, and pressing Enter on a link does not open it. A page can still place a link anywhere, even under the whole page, so a click can open a link the page chose. It stays in Watchtower: there is no browser button, because a page written from your synced messages must not be able to send them anywhere. To keep or share it, use **Export…** to save the `.html` file. HTML pages take no passage comments.
@@ -77,11 +98,13 @@ since: 0.27.0
 action: nav:chat
 -->
 
-A document or HTML page has **Print…** in the panel's toolbar, and **⌘P** does the same while it is shown. It opens the standard macOS print panel; choose **Save as PDF** from its **PDF** menu to keep a PDF. A document prints as formatted text, an HTML page as it renders, still with no internet access. Both wait until the artifact is fully written.
+A document or HTML page has **Print…** in the panel's toolbar, and **⌘P** does the same while it is shown. It opens the standard macOS print panel; choose **Save as PDF** from its **PDF** menu to keep a PDF. A document prints as formatted text, an HTML page as it renders, still with no internet access. Both appear once the first version is written; while a newer one is being written, they print the version you see.
 
 A slide deck prints one slide per page. A deck made before this version may print only the slide on screen; ask the chat for the deck again to get one that prints whole.
 
-A document also has **Export as Word…**, which saves it as a `.docx` file with its headings and text. Tables come out as rows of plain paragraphs and lists as bullet lines; to keep a table as a table, export the table artifact as CSV. **Export…** still saves the Markdown.
+For a document, **Export** has two formats. **Word…** saves it as a `.docx` file with its headings and text. Tables come out as rows of plain paragraphs and lists as bullet lines; to keep a table as a table, export the table artifact as CSV. **Markdown…** saves the text as it is written.
+
+In a narrow panel the buttons under the artifact show icons; hover over one to read its name.
 
 ### Publishing to claude.ai
 <!-- learn
@@ -115,13 +138,14 @@ since: 0.25.0
 action: nav:chat
 -->
 
-A document, table, code or HTML page has **Add to Knowledge** in its header. It adds the version you see to [knowledge search](search-and-knowledge.md), so the assistant finds it later (HTML is indexed as its text). The version is pinned: when the assistant writes a newer one the button reads **Update in Knowledge**, which is a menu with **Remove from Knowledge**. Until you press it, the index keeps the older version. **Remove from Knowledge** takes it out, and deleting the chat does too. Drafts to send (email, Slack, event) have no button, and neither does a code question chat.
+A document, table, code or HTML page has **Add to Knowledge** in its header. It adds the version you see to [knowledge search](search-and-knowledge.md), so the assistant finds it later (HTML is indexed as its text). The version is pinned: when the assistant writes a newer one the button reads **Update in Knowledge**, which is a menu with **Remove from Knowledge**. Until you press it, the index keeps the older version. The button also reads **Update in Knowledge** when the pinned version comes from another answer of the chat (a branch you do not see). **Remove from Knowledge** takes it out, and deleting the chat does too. Drafts to send (email, Slack, event) have no button, and neither does a code question chat.
 
 ## When it's empty or wrong
 
+- **No artifacts in this chat.** Ask for a document, a table or a page, or switch to the answer that has one with **‹ ›**.
 - **An HTML page shows nothing yet.** It renders once it is fully written.
 - **A page loads no images or styles.** It runs with every network load blocked; ask for one self-contained file.
-- **Print… is greyed out.** The artifact is still being written, or it is empty.
+- **Print… is greyed out or missing.** Greyed out, the artifact is empty. Missing, its first version is still being written.
 - **No Add to Knowledge button.** Only documents, tables, code and HTML pages have it, and not in a code question chat.
 - **No passage comments on an HTML page.** HTML pages take none; ask for the change in the chat.
 

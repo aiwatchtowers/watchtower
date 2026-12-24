@@ -40,8 +40,11 @@ extension DemoSeed.Chat {
             )
         }
 
+        /// The provider that answers every demo chat.
+        static let provider = "claude"
+
         private static func conversation(_ id: Int64, _ title: String, lease: ChatFeed.Lease? = nil) -> ChatFeed.Conversation {
-            ChatFeed.Conversation(id: id, title: title, actualProvider: "claude", lease: lease)
+            ChatFeed.Conversation(id: id, title: title, actualProvider: provider, lease: lease)
         }
 
         /// The sources of the roadmap answer (mockup 3c): Slack threads and Jira issues.

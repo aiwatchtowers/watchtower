@@ -38,36 +38,60 @@ type DB struct {
 	// presentCols remembers the "table:cols" sets hasColumnsCached found
 	// (a pointer, shared by copies); nil = no caching.
 	presentCols *sync.Map
+	// writeFence is set on a copy by WithWriteFence (aoh_write_fence.go);
+	// nil on every handle Open returns.
+	writeFence func() error
 }
 
 // pragmaConnector opens each pool connection through base — the engine
 // runs the DSN's pragma params (_busy_timeout, _foreign_keys, …) on it —
-// and then re-runs the pragmas SetBusyTimeout and SetReadOnly set on the
-// handle. database/sql replaces a pool connection it found bad (or closed
+// and then re-runs the pragmas SetBusyTimeout, SetReadOnly and
+// SetCacheBudget set on the handle. database/sql replaces a pool connection it found bad (or closed
 // as idle) with a fresh one; a pragma run once with Exec would be lost there
 // for the rest of the process.
 type pragmaConnector struct {
 	base driver.Connector
+	// path is the database file, for CacheDaemon's size; "" in memory.
+	path string
+	// keyed is (*DB).Keyed's latch: set at a keyed open and by the first
+	// connection that opens keyed after a plaintext open, never cleared.
+	// Written from connection goroutines.
+	keyed atomic.Bool
 
 	mu    sync.Mutex
 	state connState
 }
 
-// connState is what SetBusyTimeout and SetReadOnly set on a handle.
+// connState is what SetBusyTimeout, SetReadOnly and SetCacheBudget set on a
+// handle.
 type connState struct {
 	busyTimeoutSet bool // false: the DSN's busy_timeout
 	busyTimeoutMS  int64
 	queryOnly      bool
+	// requestedCache is the budget SetCacheBudget (or Open) asked for, on
+	// every file handle; only a connection that opened keyed applies it.
+	requestedCache CacheBudget
 }
 
+// encryptedNowMessage is logged once per handle, when a connection of a
+// handle opened plaintext first opens keyed.
+const encryptedNowMessage = "The database is encrypted now; new connections use its key and the encrypted cache size."
+
 func (c *pragmaConnector) Connect(ctx context.Context) (driver.Conn, error) {
-	conn, err := c.base.Connect(ctx)
+	var opening connOpening
+	conn, err := c.base.Connect(context.WithValue(ctx, connOpeningKey{}, &opening))
 	if err != nil {
 		return nil, err
 	}
+	// The latch flips before the state is read: a SetCacheBudget that stores
+	// its budget after this read sees Keyed() and runs its Exec itself.
+	flipped := opening.keyed && c.keyed.CompareAndSwap(false, true)
 	c.mu.Lock()
 	st := c.state
 	c.mu.Unlock()
+	if flipped {
+		slog.Info(encryptedNowMessage, "path", c.path, "budget", st.requestedCache.String())
+	}
 	var pragmas []string
 	if st.busyTimeoutSet {
 		pragmas = append(pragmas, fmt.Sprintf("PRAGMA busy_timeout=%d", st.busyTimeoutMS))
@@ -75,18 +99,22 @@ func (c *pragmaConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if st.queryOnly {
 		pragmas = append(pragmas, "PRAGMA query_only=ON")
 	}
-	if len(pragmas) == 0 {
-		return conn, nil
+	// Per connection: a plaintext connection runs no cache pragma (plaintext
+	// keeps today's sizes), whatever the handle's latch says.
+	if opening.keyed && st.requestedCache != CacheDefault {
+		pragmas = append(pragmas, cachePragma(st.requestedCache, c.path))
 	}
-	ex, ok := conn.(driver.ExecerContext)
-	if !ok {
-		_ = conn.Close()
-		return nil, errors.New("sqlite connection cannot execute pragmas")
-	}
-	for _, p := range pragmas {
-		if _, err := ex.ExecContext(ctx, p, nil); err != nil {
+	if len(pragmas) > 0 {
+		ex, ok := conn.(driver.ExecerContext)
+		if !ok {
 			_ = conn.Close()
-			return nil, fmt.Errorf("executing %q: %w", p, err)
+			return nil, errors.New("sqlite connection cannot execute pragmas")
+		}
+		for _, p := range pragmas {
+			if _, err := ex.ExecContext(ctx, p, nil); err != nil {
+				_ = conn.Close()
+				return nil, fmt.Errorf("executing %q: %w", p, err)
+			}
 		}
 	}
 	return conn, nil
@@ -101,20 +129,15 @@ func engineConnector(dsn string) *sqlcipher.Connector {
 	return &sqlcipher.Connector{Path: path, Params: params}
 }
 
-// metricsConnector is dsn's engine connector wrapped by the lock metrics:
-// every watchtower.db handle opens through it.
-func metricsConnector(dsn string) driver.Connector {
-	return lockmetrics.Wrap(engineConnector(dsn), dsn)
+// metricsConnector is dsn's engine connector, keyed with key (nil: none),
+// wrapped by the lock metrics: every watchtower.db handle opens through it.
+func metricsConnector(dsn, path string, key func() ([]byte, error)) driver.Connector {
+	return lockmetrics.Wrap(withKey(engineConnector(dsn), path, key), dsn)
 }
 
-// openPool opens dsn as a one-connection pool through pragmaConnector and
-// the lock metrics. One connection: an in-memory database is private to its
-// connection, and SQLite serializes writes anyway.
-func openPool(dsn string) *DB {
-	return openPoolWith(metricsConnector(dsn))
-}
-
-// openPoolWith is openPool over base.
+// openPoolWith opens base as a one-connection pool through pragmaConnector.
+// One connection: an in-memory database is private to its connection, and
+// SQLite serializes writes anyway.
 func openPoolWith(base driver.Connector) *DB {
 	c := &pragmaConnector{base: base}
 	sqlDB := sql.OpenDB(c)
@@ -239,10 +262,27 @@ func Open(dbPath string) (*DB, error) {
 		}
 	}
 
-	db := openPool(sqliteDSN(dbPath, openDSN))
-	if dbPath != ":memory:" {
+	// After the seed, so a seeded test file classifies plaintext.
+	key, err := keyFor(dbPath, true)
+	if err != nil {
+		return nil, fmt.Errorf("opening database %s: %w", dbPath, err)
+	}
+	dsn := sqliteDSN(dbPath, openDSN)
+	var db *DB
+	if dbPath == ":memory:" {
+		db = openPoolWith(metricsConnector(dsn, dbPath, nil))
+	} else {
+		db = openPoolWith(lockmetrics.Wrap(headerConnector(engineConnector(dsn), dbPath, key != nil), dsn))
+		db.connector.path = dbPath
 		db.SetConnMaxIdleTime(idleCloseAfter)
 	}
+	if err := db.pingKeyed(key); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("opening database %s: %w", dbPath, err)
+	}
+	// watchtower mcp and one-off commands (spec §5.5); on a plaintext
+	// handle only recorded, for connections that open keyed later.
+	db.SetCacheBudget(CacheCommand)
 
 	if err := db.setupSchema(dbPath); err != nil {
 		db.Close()
@@ -262,6 +302,19 @@ func Open(dbPath string) (*DB, error) {
 	return db, nil
 }
 
+// sidecarOpts are OpenSidecar's options.
+type sidecarOpts struct{ keyed bool }
+
+// SidecarOption is an OpenSidecar option.
+type SidecarOption func(*sidecarOpts)
+
+// Keyed makes OpenSidecar open the file with the workspace's key: an
+// encrypted file with the key source's existing key, a new one with the key
+// a new database gets, except beside a plaintext watchtower.db, where it is
+// created plaintext. Without it a sidecar is opened as plaintext and the key
+// source is never asked (hubstate.db).
+func Keyed() SidecarOption { return func(o *sidecarOpts) { o.keyed = true } }
+
 // OpenSidecar opens a database file another package owns beside
 // watchtower.db (agentlog.db), creating it if needed: Open's DSN, pragmas
 // and one-connection pool, and that package's migrations (the SQL files at
@@ -270,12 +323,33 @@ func Open(dbPath string) (*DB, error) {
 // under <path>.migrate.lock as Open does; the file modes are tightened as
 // Open does. It does not go through the lock-metrics driver: dblock.jsonl
 // events carry no database field, so its holds would read as watchtower.db's.
-func OpenSidecar(path string, migrations fs.FS) (*sql.DB, error) {
+func OpenSidecar(path string, migrations fs.FS, opts ...SidecarOption) (*sql.DB, error) {
+	var o sidecarOpts
+	for _, opt := range opts {
+		opt(&o)
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("creating database directory: %w", err)
 	}
-	d := openPoolWith(engineConnector(sqliteDSN(path, openDSN)))
+	var key func() ([]byte, error)
+	if o.keyed {
+		var err error
+		if key, err = sidecarKeyFor(path); err != nil {
+			return nil, fmt.Errorf("opening database %s: %w", path, err)
+		}
+	}
+	engine := engineConnector(sqliteDSN(path, openDSN))
+	var base driver.Connector = engine
+	if o.keyed {
+		base = headerConnector(engine, path, key != nil)
+	}
+	d := openPoolWith(base)
+	d.connector.path = path
 	d.SetConnMaxIdleTime(idleCloseAfter)
+	if err := d.pingKeyed(key); err != nil {
+		d.Close()
+		return nil, fmt.Errorf("opening database %s: %w", path, err)
+	}
 	if err := d.setupSidecarSchema(path, migrations); err != nil {
 		d.Close()
 		return nil, err
@@ -346,7 +420,7 @@ func OpenExistingContext(ctx context.Context, dbPath string, busy time.Duration)
 	dsn := existingDSN(dbPath, busy, "_query_only=1")
 	c := engineConnector(dsn)
 	c.NoCheckpointOnClose = true
-	d, err := openExistingWith(ctx, dbPath, lockmetrics.Wrap(c, dsn))
+	d, err := openExistingWith(ctx, dbPath, c, dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -358,13 +432,33 @@ func OpenExistingContext(ctx context.Context, dbPath string, busy time.Duration)
 // never create) reaches SQLite, a busy timeout of busy, and params (each
 // "key=value"); the engine applies the pragma params on every connection.
 func existingDSN(dbPath string, busy time.Duration, params ...string) string {
-	q := append([]string{"mode=rw", fmt.Sprintf("_busy_timeout=%d", busy.Milliseconds())}, params...)
+	return uriDSN(dbPath, "rw", busy, params...)
+}
+
+// uriDSN is existingDSN with SQLite's open mode (rw, ro) given.
+func uriDSN(dbPath, mode string, busy time.Duration, params ...string) string {
+	q := append([]string{"mode=" + mode, fmt.Sprintf("_busy_timeout=%d", busy.Milliseconds())}, params...)
 	return "file:" + (&url.URL{Path: dbPath}).EscapedPath() + "?" + strings.Join(q, "&")
+}
+
+// OpenReadOnly opens the database at dbPath read-only at the SQLite level:
+// mode=ro plus query_only, with no checkpoint on close. Unlike
+// OpenExisting, no pager-level pragma (journal_mode, a re-key) can change
+// the file either. mode=ro binds this file only: the engine opens the
+// connection READWRITE|CREATE, which an ATTACH or VACUUM INTO still uses,
+// so a caller that takes arbitrary SQL refuses those itself. Like it, it never creates the file,
+// runs no migration and waits at most busy for a lock. For watchtower db
+// shell without --write.
+func OpenReadOnly(dbPath string, busy time.Duration) (*DB, error) {
+	dsn := uriDSN(dbPath, "ro", busy, "_query_only=1")
+	c := engineConnector(dsn)
+	c.NoCheckpointOnClose = true
+	return openExistingWith(context.Background(), dbPath, c, dsn)
 }
 
 // openExistingDSN opens dsn on one connection and checks the file is there.
 func openExistingDSN(ctx context.Context, dbPath, dsn string) (*DB, error) {
-	d, err := openExistingWith(ctx, dbPath, metricsConnector(dsn))
+	d, err := openExistingWith(ctx, dbPath, engineConnector(dsn), dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -373,9 +467,17 @@ func openExistingDSN(ctx context.Context, dbPath, dsn string) (*DB, error) {
 	return d, nil
 }
 
-// openExistingWith opens c as a one-connection pool and pings it under ctx.
-func openExistingWith(ctx context.Context, dbPath string, c driver.Connector) (*DB, error) {
-	d := openPoolWith(c)
+// openExistingWith keys c for dbPath (never asking for a new key), wraps it
+// in the lock metrics for dsn, opens it as a one-connection pool and pings
+// it under ctx.
+func openExistingWith(ctx context.Context, dbPath string, c *sqlcipher.Connector, dsn string) (*DB, error) {
+	key, err := keyFor(dbPath, false)
+	if err != nil {
+		return nil, fmt.Errorf("opening database %s: %w", dbPath, err)
+	}
+	d := openPoolWith(lockmetrics.Wrap(headerConnector(c, dbPath, key != nil), dsn))
+	d.connector.path = dbPath
+	d.connector.keyed.Store(key != nil)
 	d.SetConnMaxIdleTime(idleCloseAfter)
 	if err := d.PingContext(ctx); err != nil {
 		d.Close()
@@ -632,7 +734,9 @@ func (db *DB) schemaCurrentErr() (bool, error) {
 			return false, nil
 		}
 	}
-	return true, nil
+	// The always-on hub's own run (aoh_migrations.go) must be current too, so
+	// a file current for main but behind on it takes the lock.
+	return db.aohCurrent()
 }
 
 // gooseMu serializes goose's global-registry calls (Up, CollectMigrations)
@@ -650,6 +754,10 @@ func (db *DB) migrate() error {
 	gooseMu.Lock()
 	defer gooseMu.Unlock()
 	if err := goose.Up(db.DB, "migrations"); err != nil {
+		return err
+	}
+	// The always-on hub's own run, after main's and under the same lock.
+	if err := db.migrateAOH(context.Background()); err != nil {
 		return err
 	}
 	// After goose: the conditional half of 00147 (see

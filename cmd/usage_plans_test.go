@@ -147,7 +147,7 @@ func TestUsagePlans_ReadStatusSelectionAndLocalProvider(t *testing.T) {
 	after, err := os.ReadFile(flagConfig)
 	require.NoError(t, err)
 	require.Equal(t, before, after)
-	// One table holds every provider (00234): an unreadable codex row fails
+	// One table holds every provider (00257): an unreadable codex row fails
 	// codex alone.
 	_, err = d.Exec(`INSERT OR REPLACE INTO plan_usage_status (provider, state, updated_at) VALUES ('codex', 'ok', 'not a time')`)
 	require.NoError(t, err)

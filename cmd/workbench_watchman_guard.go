@@ -232,10 +232,10 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, h harness.Harne
 	}
 	dir := in.Cwd
 	if read.err != nil {
-		fmt.Fprintf(stderr, "watchtower: watchman guard: %v; the arm sidecar decides\n", read.err)
+		fmt.Fprintf(stderr, "watchtower: watchman guard: %s; the arm sidecar decides\n", hookErrorText(read.err))
 		sc, err := deps.sidecar()
 		if err != nil { // a sidecar that is there but cannot be read: armed, unreadable
-			fmt.Fprintf(stderr, "watchtower: watchman guard: %v\n", err)
+			fmt.Fprintf(stderr, "watchtower: watchman guard: %s\n", hookErrorText(err))
 			g.armed, unreadable = true, true
 		} else {
 			g.armed = slices.Contains(sc.Sessions, rowID) || sc.TargetsArmed

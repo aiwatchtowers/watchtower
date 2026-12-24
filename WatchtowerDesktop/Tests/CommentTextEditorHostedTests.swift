@@ -56,6 +56,112 @@ final class CommentTextEditorHostedTests: XCTestCase {
                                        isARepeat: false, keyCode: 0))
     }
 
+    /// The strip on the right, kept for the dictation mic, looks like part
+    /// of the field: a click there puts the caret at the end of its line.
+    func testAClickInTheMicsStripPutsTheCaretInTheText() throws {
+        try WindowServerTestGate.skipIfAbsent()
+        func click(_ window: NSWindow, _ host: NSView, onStrip: Bool = false) throws -> NSTextView {
+            let text = try XCTUnwrap(textView(in: host))
+            let scroll = try XCTUnwrap(text.enclosingScrollView)
+            let firstLine = NSPoint(x: scroll.bounds.maxX + 16, y: scroll.isFlipped ? 12 : scroll.bounds.maxY - 12)
+            let point = scroll.convert(firstLine, to: nil)
+            func event(_ type: NSEvent.EventType) throws -> NSEvent {
+                try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                 context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            }
+            let hit = try XCTUnwrap(onStrip ? strip(in: host) : host.hitTest(host.superview?.convert(point, from: nil) ?? point))
+            let up = try event(.leftMouseUp)
+            // The text view's tracking loop ends on this mouse-up.
+            NSApp.postEvent(up, atStart: false)
+            hit.mouseDown(with: try event(.leftMouseDown))
+            while NSApp.nextEvent(matching: .leftMouseUp, until: nil, inMode: .eventTracking, dequeue: true) != nil {}
+            return text
+        }
+        let box = Box()
+        box.text = "first\nsecond"
+        let (window, hosting) = host(box)
+        defer { window.close() }
+        let text = try click(window, hosting)
+        XCTAssertTrue(window.firstResponder === text)
+        XCTAssertEqual(text.selectedRange(), NSRange(location: 5, length: 0))
+
+        let (lockedWindow, lockedHost) = host(AnyView(Self.editor(box, onFocus: nil).disabled(true)))
+        defer { lockedWindow.close() }
+        let locked = try click(lockedWindow, lockedHost)
+        XCTAssertFalse(locked.isEditable)
+        XCTAssertFalse(lockedWindow.firstResponder === locked)
+        // SwiftUI keeps the click from a disabled strip; the strip refuses it too.
+        _ = try click(lockedWindow, lockedHost, onStrip: true)
+        XCTAssertFalse(lockedWindow.firstResponder === locked)
+    }
+
+    /// The strip shows the text's pointer, and only while the text takes a click.
+    func testTheMicsStripShowsTheTextPointer() throws {
+        try WindowServerTestGate.skipIfAbsent()
+        let before = NSCursor.current
+        defer { before.set() }
+        for isLocked in [false, true] {
+            let (window, hosting) = host(AnyView(Self.editor(Box(), onFocus: nil).disabled(isLocked)))
+            defer { window.close() }
+            let strip = try XCTUnwrap(strip(in: hosting))
+            strip.updateTrackingAreas()
+            strip.updateTrackingAreas()
+            let areas = strip.trackingAreas.filter { $0.options.contains(.cursorUpdate) }
+            XCTAssertEqual(areas.count, 1)
+            let event = try XCTUnwrap(NSEvent.enterExitEvent(
+                with: .cursorUpdate, location: strip.convert(NSPoint(x: 16, y: 10), to: nil), modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil
+            ))
+            NSCursor.arrow.set()
+            strip.cursorUpdate(with: event)
+            XCTAssertEqual(NSCursor.current == .iBeam, !isLocked)
+        }
+    }
+
+    func testTheWheelOverTheMicsStripScrollsTheText() throws {
+        try WindowServerTestGate.skipIfAbsent()
+        func wheel() throws -> NSEvent {
+            let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -40, wheel2: 0, wheel3: 0)
+            return try XCTUnwrap(NSEvent(cgEvent: XCTUnwrap(event)))
+        }
+        let box = Box()
+        box.text = String(repeating: "line\n", count: 40)
+        let (window, hosting) = host(box)
+        defer { window.close() }
+        let scroll = try XCTUnwrap(textView(in: hosting)?.enclosingScrollView)
+        try XCTUnwrap(strip(in: hosting)).scrollWheel(with: wheel())
+        spin()
+        XCTAssertEqual(scroll.contentView.bounds.minY, 40)
+
+        // A text with nothing to scroll treats the wheel as it does over the text.
+        box.text = "short"
+        let (shortWindow, shortHost) = host(box)
+        defer { shortWindow.close() }
+        let short = try XCTUnwrap(textView(in: shortHost)?.enclosingScrollView)
+        let page = WheelRecorder()
+        short.superview?.nextResponder = page
+        try XCTUnwrap(short.documentView).scrollWheel(with: wheel())
+        spin()
+        let (wheels, top) = (page.wheels, short.contentView.bounds.minY)
+        page.wheels = 0
+        try XCTUnwrap(strip(in: shortHost)).scrollWheel(with: wheel())
+        spin()
+        XCTAssertEqual(page.wheels, wheels)
+        XCTAssertEqual(short.contentView.bounds.minY, top)
+    }
+
+    private final class WheelRecorder: NSResponder {
+        var wheels = 0
+        override func scrollWheel(with event: NSEvent) { wheels += 1 }
+    }
+
+    /// The strip kept for the mic: the view right of the scrolled text.
+    private func strip(in host: NSView) -> NSView? {
+        guard let scroll = textView(in: host)?.enclosingScrollView else { return nil }
+        return scroll.superview?.subviews.first { $0.frame.minX >= scroll.frame.maxX }
+    }
+
     /// ⌘⇧↩ goes to `onShiftSubmit` when it is set (an ask's Request
     /// changes), ⌘↩ to `onSubmit`; without it ⌘⇧↩ is ⌘↩.
     func testCommandShiftReturnRunsOnShiftSubmit() throws {

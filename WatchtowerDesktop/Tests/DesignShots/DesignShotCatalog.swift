@@ -44,7 +44,7 @@ struct DesignShot {
 /// rendered over a transparent, white-looking page.
 enum DesignShotCatalog {
     @MainActor static var all: [DesignShot] {
-        PlansShotFixtures.shots + OrchestratorConsoleShotFixtures.shots + [
+        PlansShotFixtures.shots + WorktreeCleanupShotFixtures.shots + AgentBrowserShotFixtures.shots + [
             DesignShot(name: "workbench-header", size: NSSize(width: 760, height: 44)) {
                 AnyView(DesignShotFixtures.workbenchHeader().padding(8).shotFrame().detailBackground())
             },
@@ -137,9 +137,9 @@ enum DesignShotCatalog {
             DesignShot(name: "workchat-hold-caption", size: NSSize(width: 560, height: 0)) {
                 AnyView(SessionCapsShotFixtures.workchatHoldCaption().shotFrame().detailBackground())
             },
-            DesignShot(name: "settings-notifications-idle-caption", size: NSSize(width: 620, height: 240)) {
-                AnyView(SessionCapsShotFixtures.notificationSettings().shotFrame().panelBackground())
-            },
+            DesignShot(name: "settings-notifications-idle-caption", prepare: {
+                AnyView(await SessionCapsShotFixtures.notificationSettings().shotFrame().detailBackground())
+            }, size: NSSize(width: 620, height: 300)),
             DesignShot(name: "workchat-activity-busy", size: NSSize(width: 720, height: 400)) {
                 AnyView(WorkchatLiveProposalShot(model: .busy, narrow: false, agentsOpen: false))
             },
@@ -347,6 +347,11 @@ enum DesignShotCatalog {
             DesignShot(name: "settings-organization-policy", size: NSSize(width: 640, height: 760)) {
                 AnyView(HomeShotFixtures.organizationPolicy().shotFrame().detailBackground())
             },
+            // The launch screen the database key screen shares its place with (db encryption Stage 2, #1277).
+            DesignShot(name: "launch-ambiguous-workspace", size: NSSize(width: 900, height: 560)) {
+                AnyView(AmbiguousWorkspaceView(candidates: ["acme", "acme-labs"]) {}.detailBackground())
+            }
+        ] + DatabaseKeyShotFixtures.shots + DatabaseSettingsShotFixtures.shots + DatabaseEncryptionShotFixtures.shots + [
             DesignShot(name: "connections-blocked", size: NSSize(width: 900, height: 520)) {
                 AnyView(HomeShotFixtures.connectionsBlocked().shotFrame().detailBackground())
             },
@@ -444,7 +449,7 @@ enum DesignShotCatalog {
             DesignShot(name: "inbox-builtin-notice", prepare: {
                 await OneInboxShotFixtures.builtinNotice()
             }, size: NSSize(width: 1180, height: 720))
-        ] + InboxFeedStateShotFixtures.shots + [
+        ] + InboxFeedStateShotFixtures.shots + ChatArtifactsShotFixtures.shots + [
             // Built-in automations (C2): the Built in section and Morning brief's card.
             DesignShot(name: "automation-builtin-list", size: NSSize(width: 1280, height: 760)) {
                 BuiltinShotFixtures.list()
@@ -639,19 +644,39 @@ enum DesignShotCatalog {
                 ReviewShotFixtures.chapterRisks()
             },
             // Project setup as a page screen (#2731, Agent Settings before it, #1150).
-            DesignShot(name: "workbench-project-setup", size: NSSize(width: 1040, height: 2200)) {
+            DesignShot(name: "workbench-project-setup", size: NSSize(width: 1040, height: 2700)) {
                 AgentSettingsShotFixtures.screen()
-            },
-            // The project's Watchman tab (#2731 §4.2), its strip and the setup card.
-            DesignShot(name: "workbench-watchman-tab", size: NSSize(width: 1040, height: 520)) {
-                ConsoleShotFixtures.tab()
             },
             // The coach on the Analytics pane (#1120, Plan 2).
             DesignShot(name: "analytics-coach", size: NSSize(width: 900, height: 1700)) {
                 CoachShotFixtures.screen(.sections)
             },
-            DesignShot(name: "analytics-statistics", size: NSSize(width: 900, height: 1340)) {
+            DesignShot(name: "analytics-statistics", size: NSSize(width: 900, height: 2000)) {
                 StatisticsShotFixtures.screen()
+            },
+            // The agent token report on the Analytics pane (#3124).
+            DesignShot(name: "analytics-spend", size: NSSize(width: 900, height: 340)) {
+                StatisticsShotFixtures.spend()
+            },
+            DesignShot(name: "analytics-spend-narrow", size: NSSize(width: 560, height: 600)) {
+                StatisticsShotFixtures.spend()
+            },
+            DesignShot(name: "analytics-watchtower-cost", size: NSSize(width: 900, height: 200)) {
+                StatisticsShotFixtures.watchtowerCost()
+            },
+            DesignShot(name: "analytics-context-cost", size: NSSize(width: 900, height: 480)) {
+                StatisticsShotFixtures.contextCost()
+            },
+            // The History screen (#3124 Task 8): every workbench, then one.
+            DesignShot(name: "analytics-history-all", size: NSSize(width: 900, height: 1200)) {
+                StatisticsShotFixtures.historyAll()
+            },
+            DesignShot(name: "analytics-history-workbench", size: NSSize(width: 900, height: 1200)) {
+                StatisticsShotFixtures.historyWorkbench()
+            },
+            // A narrow split: the pickers wrap instead of clipping.
+            DesignShot(name: "analytics-history-narrow", size: NSSize(width: 520, height: 1400)) {
+                StatisticsShotFixtures.historyWorkbench()
             },
             // Codex sessions on the Analytics pane (U4, board #975).
             DesignShot(name: "analytics-codex-blocks", size: NSSize(width: 900, height: 1340)) {
@@ -759,6 +784,7 @@ enum DesignShotCatalog {
             }
         ] + ProviderFallbackShotFixtures.shots
         + SoftwareUpdateShotFixtures.shots // The Software Update window, required update included (#2096).
+        + QuickCaptureShotFixtures.shots // A plain text window over macOS dictation (#3483).
         + OnboardingAgentShotFixtures.shots
         + OnboardingStepLiveShotFixtures.shots
         + MobileSettingsShotFixtures.Frame.allCases.map { frame in
@@ -770,7 +796,9 @@ enum DesignShotCatalog {
         } + MobileDiagnosticsShotFixtures.Frame.allCases.map { frame in
             // Settings → Mobile → Diagnostics (go hub phase 4 Task 9), mockup §22–§23.
             DesignShot(name: frame.name, size: frame.size) { MobileDiagnosticsShotFixtures.screen(frame) }
-        } + CleanupShotFixtures.Frame.allCases.map { frame in
+        } + AOHPhase1MockShotFixtures.shots // Always-on host Phase 1 UI spec (#2903), design only.
+        + AlwaysOnHostShotFixtures.shots // The production Always-on host section (AOH Task 29).
+        + CleanupShotFixtures.Frame.allCases.map { frame in
             // The Clean Up screen (#1107), mockup frames A–G; leftovers (#2404) H–N.
             DesignShot(name: "workbench-cleanup-\(frame.rawValue)", size: NSSize(width: 1040, height: frame.height)) {
                 CleanupShotFixtures.screen(frame)
@@ -794,6 +822,8 @@ enum DesignShotCatalog {
             + SlackFullLiveShotFixtures.shots // Slack Full / Live screens spec (#1779), design only.
             + SlackAdaptiveSyncShotFixtures.shots // Adaptive Slack sync, Statistics → Channels (#1709).
             + JiraBoardSearchShotFixtures.shots // Jira board search and filters (spec 2026-12-01 §2).
+            + EditedArtifactShotFixtures.shots // Artifacts changed in passages (spec 2026-12-19-chat-finish).
+            + ChatHelperShotFixtures.shots // The chat's live line and its helpers (spec 2026-12-19-chat-finish §6).
             + CompactActionCardsShotFixtures.shots // Chat action cards as compact rows (spec 2026-12-06).
             + SlackPolicyShotFixtures.shots // Slack Developer Policy hygiene (#1769): People frames real, the rest design only.
             + PlanLimitsNoTokenShotFixtures.shots // Plan limits without a token spec (#1885), design only.
@@ -806,6 +836,7 @@ enum DesignShotCatalog {
             + CompanySetupShotFixtures.shots // Company setup screens spec (#1887), design only.
             + MultiFolderShotFixtures.shots // The multi-folder workbench spec's mockups (#2003), design only.
             + WorkbenchShellShotFixtures.shots // The workbench terminal session's states (spec 2026-11-27).
+            + DictationShotFixtures.shots // "Turn on Dictation" at the mic (#3483).
             + WorkbenchStripChipShotFixtures.shots // The compact session strip's popovers (spec 2026-12-09).
             + BackgroundAIConsentShotFixtures.shots // Background AI consent spec (#1886), design only.
             + WatchmanShotFixtures.shots // Watchman spec (#1824), design only.
@@ -830,6 +861,11 @@ enum DesignShotCatalog {
             + SignInWaitShotFixtures.shots // Cancel for a waiting browser sign-in (#2132), design only.
             + SignInWaitBuiltShots.shots // the same, as built (#2132 T8).
             + CompanyInviteShots.shots // Invite colleagues on a stored company (#2184).
+            + KeyLauncherShotFixtures.shots // The automation key launcher, Keys row and leader row (#2683 T6).
+            + StartFormShotFixtures.shots // The automation start form panel (#2683 T5), against its mockup.
+            + WelcomeTourShotFixtures.shots // The welcome tour screen: toolbar, Explore, fallback (spec 2026-12-10).
+            + NotificationsShotFixtures.shots // The Notifications rail item (notifications plan Task 11).
+            + TargetMoveSheetShotFixtures.shots // The Targets tab's Move to… sheet (spec 2026-12-20).
     }
 }
 
@@ -869,8 +905,8 @@ enum DesignShotFixtures {
         CleanupShotFixtures.cleanUp()
         AutoCleanupShotFixtures.cleanUp()
         AgentSettingsShotFixtures.cleanUp()
-        ConsoleShotFixtures.cleanUp()
-        OrchestratorConsoleShotFixtures.cleanUp()
+        WorktreeCleanupShotFixtures.cleanUp()
+        AgentBrowserShotFixtures.cleanUp()
         CoachShotFixtures.cleanUp()
         CoachRepoPRsShotFixtures.cleanUp()
         CoachSignalsShotFixtures.cleanUp()
@@ -881,6 +917,9 @@ enum DesignShotFixtures {
         ProjectPageShotFixtures.cleanUp()
         ReportProblemShotFixtures.cleanUp()
         ClosedAsksShotFixtures.cleanUp()
+        EditedArtifactShotFixtures.cleanUp()
+        ChatArtifactsShotFixtures.cleanUp()
+        ChatHelperShotFixtures.cleanUp()
         ReviewQuestionsShotFixtures.cleanUp()
         WatchmanArmingShotFixture.cleanUp()
         WatchmanSessionShotFixtures.cleanUp()
@@ -896,6 +935,7 @@ enum DesignShotFixtures {
         AskExplainBuiltShotFixtures.cleanUp()
         SessionDecisionsBuiltShotFixtures.cleanUp()
         RoutingPillShotFixtures.cleanUp()
+        NotificationsShotFixtures.cleanUp()
         if let newTaskPoolPath { TestDatabase.cleanup(path: newTaskPoolPath) }
         newTaskPoolPath = nil
         UserDefaults().removePersistentDomain(forName: defaultsSuite)

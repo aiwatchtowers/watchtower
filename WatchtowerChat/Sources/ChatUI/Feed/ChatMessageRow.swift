@@ -61,8 +61,16 @@ public struct ChatMessageRow: View {
                     ForEach(Array(zip(Self.partIDs(reply), reply)), id: \.0) { _, part in
                         ChatPartRegistry.view(for: part, context: context)
                     }
-                    if message.status == ChatMessageStatus.pending, parts.isEmpty {
-                        ProgressView().controlSize(.small)
+                    ForEach(Self.editedCards(of: message).map { (Self.editedCardID($0), $0) }, id: \.0) { _, artifact in
+                        EditedArtifactCard(artifact: artifact, stopped: isStopped, context: context)
+                    }
+                    if Self.showsThinking(status: message.status, parts: parts, isTurnRunning: context.isTurnRunning,
+                                          role: message.role) {
+                        HStack(spacing: Spacing.small) {
+                            ProgressView().controlSize(.small)
+                            Text("Thinking…").foregroundStyle(.secondary)
+                        }
+                        .accessibilityElement(children: .combine)
                     }
                 }
             }
@@ -72,6 +80,36 @@ public struct ChatMessageRow: View {
         .frame(maxWidth: .infinity, alignment: isOwner ? .trailing : .leading)
         .onHover { hovering = $0 }
         .accessibilityIdentifier("chat.message.\(message.id)")
+    }
+
+    /// A reply with no part yet shows "Thinking…": a `pending` one always, a `partial` one (the engine's running reply)
+    /// while its turn runs; a stopped empty reply shows nothing. Never an owner's message. Pure.
+    static func showsThinking(status: String, parts: [ChatPart], isTurnRunning: Bool, role: String = "assistant") -> Bool {
+        guard role != "user", parts.isEmpty else { return false }
+        return ChatConversationModel.isBeingWritten(status: status, isTurnRunning: isTurnRunning)
+    }
+
+    /// The artifacts this reply changed in passages, each a card after its parts. Never on an owner's message. Pure.
+    static func editedCards(of message: ChatFeed.Message) -> [ChatFeed.EditedArtifact] {
+        message.role == "user" ? [] : message.editedArtifacts
+    }
+
+    /// A card's identity in its message: the version it speaks of, not what is said of it (a further passage changes the
+    /// card in place).
+    static func editedCardID(_ artifact: ChatFeed.EditedArtifact) -> String {
+        "\(artifact.key)#\(artifact.version)"
+    }
+
+    private var isStopped: Bool {
+        Self.isStopped(status: message.status, isReplyRunning: context.isTurnRunning, isTurnRunning: isTurnRunning)
+    }
+
+    /// A reply that did not reach its end and that no running turn writes. `isReplyRunning`: this one is being written;
+    /// `isTurnRunning`: any turn runs, which a `pending` reply belongs to also where the screen draws its live line
+    /// outside the feed. Pure.
+    static func isStopped(status: String, isReplyRunning: Bool, isTurnRunning: Bool) -> Bool {
+        guard status != ChatMessageStatus.complete, !isReplyRunning else { return false }
+        return status != ChatMessageStatus.pending || !isTurnRunning
     }
 
     /// A stable identity per part, so a part keeps its view (and its state: a pending card's unsent edits) when an
@@ -119,9 +157,65 @@ public struct ChatMessageRow: View {
         return style.ownerBubble(AnyView(content))
     }
 
+    /// What a row's actions line shows.
+    enum ActionsShown: Equatable { case none, all, switcherOnly, rerun }
+
+    /// A row's actions show once it is no longer pending. A look that keeps the full line for complete replies
+    /// (`actionsOnCompleteRepliesOnly`, the Mac's embedded chats) gives a failed or stopped reply its rerun line: the
+    /// version switcher when it has siblings and Regenerate while no turn runs (a regenerate that failed is a version
+    /// too, and a failed reply on an older version has no Retry: only the chat's newest does, #3014 D7b); a look
+    /// without Regenerate, or a turn running, leaves it the switcher alone. A pending reply there shows only the
+    /// switcher. A look that shows actions on every reply is unchanged.
+    static func actionsShown(
+        status: String,
+        isOwner: Bool,
+        completeOnly: Bool,
+        hasSiblings: Bool,
+        canRegenerate: Bool = false
+    ) -> ActionsShown {
+        if status != ChatMessageStatus.pending, isOwner || !completeOnly || status == ChatMessageStatus.complete {
+            return .all
+        }
+        if canRegenerate, status == ChatMessageStatus.error || status == ChatMessageStatus.partial { return .rerun }
+        return completeOnly && hasSiblings ? .switcherOnly : .none
+    }
+
+    /// A turn stopped by the provider's quota is never rerun (Retry, Continue or Regenerate): a resend could run its
+    /// actions again on the reserve provider (provider-fallback's no-replay contract). Its switcher stays.
+    static func isQuotaStopped(_ errorCode: String?) -> Bool { errorCode == "quota_exhausted" }
+
+    /// What the row of `message` shows on its actions line: Regenerate only while no turn runs, the look allows it and
+    /// the reply was not stopped by the quota (`isQuotaStopped`).
+    static func actionsShown(
+        for message: ChatFeed.Message,
+        completeOnly: Bool,
+        isTurnRunning: Bool,
+        allowsRegenerate: Bool
+    ) -> ActionsShown {
+        actionsShown(status: message.status, isOwner: message.role == "user", completeOnly: completeOnly,
+                     hasSiblings: message.siblings.count > 1,
+                     canRegenerate: !isTurnRunning && allowsRegenerate && !isQuotaStopped(message.errorCode))
+    }
+
     @ViewBuilder private var actionsRow: some View {
-        if message.status != ChatMessageStatus.pending,
-           isOwner || !style.actionsOnCompleteRepliesOnly || message.status == ChatMessageStatus.complete {
+        switch Self.actionsShown(for: message, completeOnly: style.actionsOnCompleteRepliesOnly,
+                                 isTurnRunning: isTurnRunning, allowsRegenerate: rowActions.allowsRegenerate) {
+        case .none:
+            EmptyView()
+        case .switcherOnly:
+            branchSwitcher
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .rerun:
+            HStack(spacing: style.actionsSpacing) {
+                if message.siblings.count > 1 {
+                    branchSwitcher
+                }
+                style.secondaryButton(Self.regenerateLabel) { rowActions.regenerate(message.id) }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        case .all:
             HStack(spacing: style.actionsSpacing) {
                 if message.siblings.count > 1 {
                     branchSwitcher
@@ -133,9 +227,9 @@ public struct ChatMessageRow: View {
                     ChatQuoteRowAction(text: message.text, onQuote: quote)
                 }
                 if !isTurnRunning {
-                    if isOwner, rowActions.allowsEdit {
+                    if isOwner, rowActions.allowsEdit, rowActions.canEdit?(message) ?? true {
                         style.secondaryButton(Self.editLabel) { rowActions.edit(message) }
-                    } else if !isOwner, rowActions.allowsRegenerate {
+                    } else if !isOwner, rowActions.allowsRegenerate, rowActions.canRegenerate?(message) ?? true {
                         style.secondaryButton(Self.regenerateLabel) { rowActions.regenerate(message.id) }
                     }
                 }
@@ -150,21 +244,13 @@ public struct ChatMessageRow: View {
         }
     }
 
+    /// The siblings' ids map the switcher's index to the message to select; without them (an older Mac's page)
+    /// both arrows are off, as before.
     private var branchSwitcher: some View {
-        HStack(spacing: Spacing.small) {
-            Button { message.siblings.neighbour(-1).map(rowActions.selectBranch) } label: {
-                Image(systemName: "chevron.left")
-            }
-            .buttonStyle(.borderless)
-            .disabled(isTurnRunning || message.siblings.neighbour(-1) == nil)
-            .accessibilityLabel("Previous version")
-            Text("\(message.siblings.index)/\(message.siblings.count)").monospacedDigit()
-            Button { message.siblings.neighbour(1).map(rowActions.selectBranch) } label: {
-                Image(systemName: "chevron.right")
-            }
-            .buttonStyle(.borderless)
-            .disabled(isTurnRunning || message.siblings.neighbour(1) == nil)
-            .accessibilityLabel("Next version")
+        let siblings = message.siblings
+        let hasIDs = siblings.ids.count == siblings.count
+        return ChatBranchSwitcher(index: siblings.index, count: siblings.count, isDisabled: isTurnRunning || !hasIDs) {
+            rowActions.selectBranch(siblings.ids[$0 - 1])
         }
     }
 }

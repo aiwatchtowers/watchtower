@@ -183,3 +183,80 @@ func harnessOf(codex bool) harness.ID {
 	}
 	return claudeID
 }
+
+// LastCompleted keeps the turn's last completed action past its end, while
+// Latest (and the JSON) still drop it; a new turn clears both.
+func TestLiveLastCompletedSurvivesTurnEnd(t *testing.T) {
+	c := liveFile(t, false, assistantRec("a1", "m1", toolUse("t1", "Read", map[string]any{"file_path": "a.go"})), userBlocks("u1", toolResult("t1")), endTurnLine)
+	live, err := LiveOf(c, false, liveNow)
+	require.NoError(t, err)
+	assert.False(t, live.TurnActive)
+	assert.Nil(t, live.Latest)
+	require.NotNil(t, live.LastCompleted())
+	assert.Equal(t, "t1", live.LastCompleted().ID)
+	assert.False(t, live.LastCompleted().CompletedAt.IsZero())
+	raw, err := json.Marshal(live)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"latest":null`)
+
+	codex := codexLiveFixture(t, liveRec("event_msg", map[string]any{"type": "task_started"}), liveRec("response_item", map[string]any{"type": "custom_tool_call", "name": "functions.exec", "call_id": "c1", "input": `await tools.exec_command({cmd:"go test"})`}), liveRec("response_item", map[string]any{"type": "custom_tool_call_output", "call_id": "c1", "output": "ok"}), liveRec("event_msg", map[string]any{"type": "task_complete"}))
+	cl, err := LiveOf(codex, false, liveNow)
+	require.NoError(t, err)
+	assert.False(t, cl.TurnActive)
+	assert.Nil(t, cl.Latest)
+	require.NotNil(t, cl.LastCompleted())
+	assert.Equal(t, "go test", cl.LastCompleted().Summary)
+
+	next := liveFile(t, false, assistantRec("a1", "m1", toolUse("t1", "Read", map[string]any{"file_path": "a.go"})), userBlocks("u1", toolResult("t1")), endTurnLine,
+		`{"type":"user","timestamp":"2026-11-02T12:00:01Z","message":{"content":"next question"}}`)
+	nl, err := LiveOf(next, false, liveNow)
+	require.NoError(t, err)
+	assert.Nil(t, nl.LastCompleted())
+}
+
+func TestLiveTurnResetsOnAPeerRecord(t *testing.T) {
+	c := liveFile(t, false, assistantRec("a1", "m1", toolUse("t1", "Read", map[string]any{"file_path": "/repo/file.go"})), userBlocks("u1", toolResult("t1")))
+	live, err := LiveOf(c, false, liveNow)
+	require.NoError(t, err)
+	require.NotNil(t, live.Latest)
+	f, err := os.OpenFile(c.Path, os.O_APPEND|os.O_WRONLY, 0600)
+	require.NoError(t, err)
+	_, err = f.WriteString(`{"type":"user","isMeta":true,"promptSource":"system","origin":{"kind":"peer","from":"unknown","verifiedPeerPid":4242},"timestamp":"2026-11-02T12:00:01Z","message":{"role":"user","content":"Another Claude session sent a message:\nlook at the build\n\nThis came from another Claude session — not typed by your user."}}` + "\n")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	next, err := LiveOf(c, false, liveNow)
+	require.NoError(t, err)
+	assert.Nil(t, next.Latest)
+	assert.Nil(t, next.Current)
+}
+
+// An own subagent's hand-back wakes an idle session: its user record opens a
+// turn although the feed shows nothing for it; the queued attachment form
+// does not reset the live turn (ruling R7).
+func TestLiveTurnResetsOnAHandBackRecordNotOnItsAttachment(t *testing.T) {
+	const handBack = `{"kind":"peer","senderTaskId":"task-1","handback":true}`
+	for name, tc := range map[string]struct {
+		rec   string
+		reset bool
+	}{
+		"user record": {`{"type":"user","isMeta":true,"origin":` + handBack + `,"timestamp":"2026-11-02T12:00:01Z","message":{"role":"user","content":"Another Claude session sent a message:\n<agent-message from=\"helper\">done</agent-message>\n\nThis came from another Claude session — not typed by your user."}}`, true},
+		"attachment":  {`{"type":"attachment","timestamp":"2026-11-02T12:00:01Z","attachment":{"type":"queued_command","commandMode":"prompt","isMeta":true,"origin":` + handBack + `,"prompt":"<agent-message from=\"helper\">done</agent-message>"}}`, false},
+	} {
+		c := liveFile(t, false, assistantRec("a1", "m1", toolUse("t1", "Read", map[string]any{"file_path": "/repo/file.go"})), userBlocks("u1", toolResult("t1")))
+		live, err := LiveOf(c, false, liveNow)
+		require.NoError(t, err, name)
+		require.NotNil(t, live.Latest, name)
+		f, err := os.OpenFile(c.Path, os.O_APPEND|os.O_WRONLY, 0600)
+		require.NoError(t, err)
+		_, err = f.WriteString(tc.rec + "\n")
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		next, err := LiveOf(c, false, liveNow)
+		require.NoError(t, err, name)
+		if tc.reset {
+			assert.Nil(t, next.Latest, name)
+		} else {
+			assert.NotNil(t, next.Latest, name)
+		}
+	}
+}

@@ -158,10 +158,11 @@ struct RootTabView: View {
         tab.badge(waitingCount: env.workbenchReplica.waitingCount, inboxWaiting: inboxBadge)
     }
 
-    /// The Inbox's waiting count while the hub on screen publishes the Inbox.
+    /// The Inbox's waiting count while the hub the tab reads (the hub on screen, or the holder side of its
+    /// workspace) publishes the Inbox.
     private var inboxBadge: Int {
         if let inboxShot { return inboxShot.center.badge(capability: inboxShot.inputs.capability) }
-        let heartbeat = env.workbenchReplica.snapshot.heartbeat
+        let heartbeat = env.inboxSession.workbenchReplica.snapshot.heartbeat
         return env.inbox.badge(capability: heartbeat == nil ? InboxCapability.on : heartbeat?.capabilities?.inbox)
     }
 

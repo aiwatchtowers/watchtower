@@ -49,11 +49,11 @@ type SlackSender interface {
 type SlackSenderFactory func(account db.SlackAccount) (SlackSender, string, error)
 
 type sendSlackMessageArgs struct {
-	Channel   string `json:"channel,omitempty" jsonschema:"the channel: #name, a channel id, or a Slack link to a channel or a message (a message link replies in its thread)"`
+	Channel   string `json:"channel,omitempty" jsonschema:"#name, a channel id, or a Slack link to a channel or a message (a message link replies in its thread)"`
 	ThreadTS  string `json:"thread_ts,omitempty" jsonschema:"reply in this thread of the channel (the parent message ts)"`
 	User      string `json:"user,omitempty" jsonschema:"a person to DM instead of a channel: user id, @handle, display or real name, or email"`
 	AccountID int64  `json:"account_id,omitempty" jsonschema:"Slack account id, only to pick the workspace when the recipient exists in several"`
-	Text      string `json:"text" jsonschema:"the message, written in the owner's voice (get_writing_style); Slack mrkdwn, mention people as <@USER_ID>"`
+	Text      string `json:"text" jsonschema:"the message in Slack mrkdwn; mention people as <@USER_ID>"`
 	Reason    string `json:"reason" jsonschema:"one sentence: why you propose this, shown to the owner"`
 }
 
@@ -574,10 +574,10 @@ func findLandedSlackMessage(ctx context.Context, sender SlackSender, proposedAt,
 func NewSendSlackMessage(factory SlackSenderFactory) *Tool {
 	return &Tool{
 		Name: "send_slack_message",
-		Description: "Propose sending a Slack message as the owner — to a channel, a thread (pass a message link), or a " +
-			"person (DM). Call get_writing_style first and write the text in the owner's own voice: their language, " +
-			"their tone for this audience, short. Nothing is sent until the owner approves the card; they may edit the " +
-			"text first. When the recipient exists in several workspaces the owner picks one on the card.",
+		Description: "Propose sending a Slack message as the owner to a channel, a thread or a person (DM), in the " +
+			"owner's own voice (get_writing_style first): their language, their tone for this audience, short. " +
+			"Nothing is sent until the owner approves the card (they may edit the text, and pick the workspace " +
+			"when the recipient exists in several).",
 		InputSchema:             mustSchema[sendSlackMessageArgs]("send_slack_message"),
 		Access:                  AccessWrite,
 		External:                true,
@@ -617,7 +617,41 @@ func NewSendSlackMessage(factory SlackSenderFactory) *Tool {
 			}
 			return executeSlackSend(ctx, d, factory, call, s)
 		},
+		Settle: func(ctx context.Context, d *db.DB, call Call) (any, bool, error) {
+			return settleSlackSend(ctx, d, factory, call)
+		},
 	}
+}
+
+// settleSlackSend looks a stranded send's message up (AOH Task 20): the
+// owner's message with the same text since the proposal → landed, with the
+// result a send returns; none → not landed (yet). A lookup that cannot
+// complete is an error. Both leave the row to be settled outcome_unknown.
+func settleSlackSend(ctx context.Context, d *db.DB, factory SlackSenderFactory, call Call) (any, bool, error) {
+	s, err := decodeStoredSlackSend(call.Args)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := slackSendReady(call.Args); err != nil {
+		return nil, false, err
+	}
+	row, err := d.GetAgentAction(call.ActionID)
+	if err != nil {
+		return nil, false, err
+	}
+	if row == nil {
+		return nil, false, fmt.Errorf("action #%d not found", call.ActionID)
+	}
+	conn, err := prepareSlackSend(ctx, d, factory, s)
+	if err != nil {
+		return nil, false, err
+	}
+	_, ownerRaw, _ := slack.SplitAccountID(conn.account.CurrentUserID)
+	ts, err := findLandedSlackMessage(ctx, conn.sender, row.CreatedAt, ownerRaw, conn.channel, s.Target.ThreadTS, conn.text)
+	if err != nil || ts == "" {
+		return nil, false, err
+	}
+	return slackSendResult(conn, s.Target, ts, true), true, nil
 }
 
 func executeSlackSend(ctx context.Context, d *db.DB, factory SlackSenderFactory, call Call, s storedSlackSend) (any, error) {
@@ -660,6 +694,11 @@ func executeSlackSend(ctx context.Context, d *db.DB, factory SlackSenderFactory,
 			return nil, failed // a timeout or a lost answer may have posted it
 		}
 	}
+	return slackSendResult(conn, t, ts, reused), nil
+}
+
+// slackSendResult is a send's result: the posted (or found) message ts.
+func slackSendResult(conn slackConn, t *slackRecipient, ts string, reused bool) map[string]any {
 	result := map[string]any{"channel_id": conn.channel, "ts": ts, "workspace": slackWorkspaceName(conn.account),
 		"label": "Message to " + t.Label}
 	if conn.account.TeamDomain != "" {
@@ -668,12 +707,19 @@ func executeSlackSend(ctx context.Context, d *db.DB, factory SlackSenderFactory,
 	if reused {
 		result["reused"] = true
 	}
-	return result, nil
+	return result
 }
 
 // slackAttemptState reads whether any earlier attempt reached
 // chat.postMessage (only then can a message have landed, and only then does
-// a retry look for it first) and when the proposal was recorded.
+// a retry look for it first) and when the proposal was recorded. A row
+// failed before chat.postMessage by the send's own checks
+// (SlackNotSentPrefix) never reached it: that prefix is written only while
+// no attempt may have landed (notSent in executeSlackSend), so it speaks
+// for every attempt so far, as the barrier's EffectNeverMadePrefix (Task 20)
+// does. Its EffectNotMadePrefix speaks for the last attempt only — an
+// earlier one may have posted and timed out — so such a retry still looks
+// first.
 func slackAttemptState(d *db.DB, call Call) (bool, string, error) {
 	if !call.Retry {
 		return false, "", nil
@@ -685,7 +731,8 @@ func slackAttemptState(d *db.DB, call Call) (bool, string, error) {
 	if row == nil {
 		return false, "", fmt.Errorf("action #%d not found", call.ActionID)
 	}
-	return !strings.HasPrefix(row.Error, SlackNotSentPrefix), row.CreatedAt, nil
+	attempted := !strings.HasPrefix(row.Error, SlackNotSentPrefix) && !strings.HasPrefix(row.Error, EffectNeverMadePrefix)
+	return attempted, row.CreatedAt, nil
 }
 
 // slackConn is everything a send needs once the checks before

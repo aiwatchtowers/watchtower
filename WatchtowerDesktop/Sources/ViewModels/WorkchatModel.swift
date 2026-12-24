@@ -1,3 +1,4 @@
+import ChatUI
 import Foundation
 import Observation
 import UniformTypeIdentifiers
@@ -32,10 +33,24 @@ final class WorkchatModel {
 
     let sessionID: Int64
     /// Each change drops the paste payloads whose token left it (#2065 §6):
-    /// a deleted token never comes back live, even typed again by hand.
+    /// a deleted token never comes back live, even typed again by hand
+    /// (only the ⌘Z of a popover's Remove or Expand does, `restorePaste`).
     var draft = "" {
         didSet { prunePastes() }
     }
+    /// The draft as the text field binds it: a change through here is the reader's typing.
+    var typedDraft: String {
+        get { draft }
+        set {
+            if newValue != draft { edits += 1 }
+            draft = newValue
+        }
+    }
+    /// How many times the reader changed the text by hand, for the feed (`ChatReaderSignals`).
+    private(set) var edits = 0
+    /// Lines the reader put in the feed. One held for a busy agent counts here, at its press, not when it goes.
+    private(set) var ownSends = 0
+    var readerSignals: ChatReaderSignals { ChatReaderSignals(ownSends: ownSends) { self.edits } }
     /// Files and pasted images waiting to go with the next line, as the
     /// composer's chips; in memory only (negative ids, `path` absolute).
     private(set) var attachments: [ChatAttachment] = []
@@ -201,6 +216,7 @@ final class WorkchatModel {
         let id = UUID()
         sentAttachments[id] = sent
         self.sentPastes[id] = sentPastes
+        ownSends += 1
         outgoing.append(WorkchatOutgoing(
             id: id, text: text, sentAt: now(), state: .sending, typedText: typed, attachmentPaths: paths
         ))
@@ -332,6 +348,16 @@ final class WorkchatModel {
     /// lands, and the payload goes with it (the draft does not hold it).
     func pasteNotInserted(_ label: String) {
         pendingPastes.subtract(PasteTokens.numbers(in: label))
+        prunePastes()
+    }
+
+    /// ⌘Z of a popover's Remove or Expand on text token `number` gives its
+    /// text back (#2833 §4.6): kept when the draft holds the token live
+    /// again, dropped otherwise. The number is not given out again either way.
+    func restorePaste(_ text: String, as number: Int) {
+        guard pastes[number] == nil else { return }
+        lastPasteNumber = max(lastPasteNumber, number)
+        pastes[number] = .text(text)
         prunePastes()
     }
 
@@ -582,6 +608,9 @@ final class WorkchatModel {
         case .typed: .typed
         case .copied: .copied
         case .noSession: .notSent
+        // A Workchat line always pastes (`LineKey.goesNative`); were one ever unconfirmed, it may have
+        // arrived: never put back for a second send (P25).
+        case .unknown: .sent
         }
         outgoing[index].state = state
         if state == .sent || state == .typed, let attempt = togetherAttempts[id] {

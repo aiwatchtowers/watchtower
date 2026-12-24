@@ -126,6 +126,10 @@ final class AgentActionCardModelTests: XCTestCase {
         XCTAssertNil(ApproveAllRow.turn(of: [action(), action(status: "applied")]))
         XCTAssertNil(ApproveAllRow.turn(of: [action(), action(tool: SlackSendProposal.tool)]),
                      "a Slack send is approved on its own card, with the owner's edits")
+        for tool in ChatAgentAction.wholeTextTools {
+            XCTAssertNil(ApproveAllRow.turn(of: [action(), action(tool: tool)]), "\(tool) is approved as its card shows it")
+            XCTAssertEqual(ApproveAllRow.turn(of: [action(), action(tool: tool), action(tool: "create_jira_issue")]), "t1")
+        }
     }
 
     // MARK: - Moved from the part's own parsers (ChatPartRegistryTests)

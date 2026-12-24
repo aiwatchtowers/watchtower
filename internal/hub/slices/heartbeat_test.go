@@ -327,3 +327,79 @@ func TestHeartbeat_StampedIsTheLastBuiltUpdatedAt(t *testing.T) {
 		t.Fatalf("stamped %v, payload %v, want %v", st.Stamped(), hb.UpdatedAt.Time, built)
 	}
 }
+
+// TestAOHHeartbeatCarriesReason (AOH UI spec §2.2): the hub's AOHReason
+// fact is the heartbeat's aoh_reason, absent when empty or nil; a change
+// restamps at once, and clearing it drops the key.
+func TestAOHHeartbeatCarriesReason(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	clock := func() time.Time { return now }
+	if bare := onlyItem(t, HeartbeatSource(heartbeatFacts(clock, nil))); bytes.Contains(bare.Payload, []byte("aoh_reason")) {
+		t.Fatalf("nil facts carry the key: %s", bare.Payload)
+	}
+	reason := "llm_login_expired"
+	f := heartbeatFacts(clock, nil)
+	f.AOHReason = func() string { return reason }
+	src := HeartbeatSource(f)
+	if got := onlyItem(t, src).Payload; !bytes.Contains(got, []byte(`"aoh_reason":"llm_login_expired"`)) {
+		t.Fatalf("heartbeat = %s", got)
+	}
+	reason, now = "relay_unavailable", now.Add(time.Minute)
+	if got := onlyItem(t, src).Payload; !bytes.Contains(got, []byte(`"aoh_reason":"relay_unavailable"`)) {
+		t.Fatalf("a changed reason did not restamp: %s", got)
+	}
+	reason, now = "", now.Add(time.Minute)
+	if got := onlyItem(t, src).Payload; bytes.Contains(got, []byte("aoh_reason")) {
+		t.Fatalf("a cleared reason stayed: %s", got)
+	}
+}
+
+// TestAOHHeartbeatRestampsWithinAway: a linked always-on host restamps an
+// unchanged heartbeat every AOHHeartbeatInterval, inside the phone's 5 min
+// Away; any other hub keeps HeartbeatInterval.
+func TestAOHHeartbeatRestampsWithinAway(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	clock := func() time.Time { return now }
+	aoh := true
+	f := heartbeatFacts(clock, nil)
+	f.AOHHost = func() bool { return aoh }
+	src := HeartbeatSource(f)
+	first := onlyItem(t, src).Payload
+	now = now.Add(AOHHeartbeatInterval - time.Second)
+	if got := onlyItem(t, src).Payload; !bytes.Equal(got, first) {
+		t.Fatalf("restamped early: %s", got)
+	}
+	now = now.Add(time.Second)
+	second := onlyItem(t, src).Payload
+	if bytes.Equal(second, first) {
+		t.Fatal("not restamped after AOHHeartbeatInterval")
+	}
+	aoh = false
+	now = now.Add(AOHHeartbeatInterval)
+	if got := onlyItem(t, src).Payload; !bytes.Equal(got, second) {
+		t.Fatalf("a hub that is no always-on host restamped: %s", got)
+	}
+}
+
+// TestAOHHeartbeatCarriesLink (Task 31): the hub's AOHLink fact is the
+// heartbeat's aoh_link, absent when nil; a change (a link made, or the AOH
+// removed) restamps at once.
+func TestAOHHeartbeatCarriesLink(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	clock := func() time.Time { return now }
+	if bare := onlyItem(t, HeartbeatSource(heartbeatFacts(clock, nil))); bytes.Contains(bare.Payload, []byte("aoh_link")) {
+		t.Fatalf("nil facts carry the key: %s", bare.Payload)
+	}
+	link := &wire.HeartbeatAOHLink{WorkspaceLinkID: "link-1", Role: "primary", HostID: "host-a", PeerHostID: "host-b"}
+	f := heartbeatFacts(clock, nil)
+	f.AOHLink = func() *wire.HeartbeatAOHLink { return link }
+	src := HeartbeatSource(f)
+	want := `"aoh_link":{"host_id":"host-a","peer_host_id":"host-b","role":"primary","workspace_link_id":"link-1"}`
+	if got := onlyItem(t, src).Payload; !bytes.Contains(got, []byte(want)) {
+		t.Fatalf("heartbeat = %s", got)
+	}
+	link, now = nil, now.Add(time.Minute)
+	if got := onlyItem(t, src).Payload; bytes.Contains(got, []byte("aoh_link")) {
+		t.Fatalf("a dropped link did not restamp: %s", got)
+	}
+}

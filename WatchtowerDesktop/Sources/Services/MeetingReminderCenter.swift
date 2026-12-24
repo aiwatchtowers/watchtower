@@ -6,7 +6,7 @@ import WatchtowerCore
 /// unit-testable without `UNUserNotificationCenter` (which has no app-bundle
 /// context under `swift test` and crashes if invoked there). Same shape as
 /// `MeetingTranscriptNotifying`.
-protocol MeetingReminderNotifying {
+protocol MeetingReminderNotifying: NoticeEmitOnly {
     func sendMeetingReminderNotification(eventID: String, title: String, body: String, conferenceURL: String, dedupKey: String)
     func sendStopRecordingNotification(eventID: String, title: String, dedupKey: String)
 }
@@ -98,15 +98,9 @@ enum MeetingReminderLogic {
 @MainActor
 @Observable
 final class MeetingReminderCenter {
-    /// `@AppStorage("calendar.reminderMinutes")` in NotificationSettings;
-    /// absent = 5, 0 disables the pre-meeting surfaces (push + banner) only —
-    /// the stop-recording safety push is deliberately minutes-independent.
-    static let reminderMinutesKey = "calendar.reminderMinutes"
-    /// `@AppStorage("notifyMeetingReminders")`; absent = true. Gates the
-    /// pre-meeting push only — the in-app banner stays on while minutes > 0,
-    /// and the stop-recording push is always on (owner decision): it respects
-    /// only "Pause notifications" and the OS notification permission.
-    static let remindersEnabledKey = "notifyMeetingReminders"
+    /// The settings' default `reminder_minutes`; 0 disables the
+    /// pre-meeting surfaces (push + banner) only — the stop-recording safety
+    /// push is deliberately minutes-independent.
     static let defaultReminderMinutes = 5
 
     /// The event the global countdown banner shows, or nil to hide it.
@@ -120,7 +114,7 @@ final class MeetingReminderCenter {
     private let dbPool: DatabasePool
     private let recorderCenter: MeetingRecorderCenter
     private let notifier: MeetingReminderNotifying
-    private let defaults: UserDefaults
+    private let routes: NotificationRouting
     /// Injectable clock so tests drive the decision boundaries deterministically.
     private let clock: () -> Date
 
@@ -128,13 +122,13 @@ final class MeetingReminderCenter {
         dbPool: DatabasePool,
         recorderCenter: MeetingRecorderCenter,
         notifier: MeetingReminderNotifying = NotificationService.shared,
-        defaults: UserDefaults = .standard,
+        routes: NotificationRouting = NotificationRoutesStore.shared,
         now: @escaping () -> Date = Date.init
     ) {
         self.dbPool = dbPool
         self.recorderCenter = recorderCenter
         self.notifier = notifier
-        self.defaults = defaults
+        self.routes = routes
         self.clock = now
     }
 
@@ -163,25 +157,10 @@ final class MeetingReminderCenter {
         }
     }
 
+    /// The settings' `reminder_minutes` (0…60): the pre-meeting push and the
+    /// in-app banner both use it.
     var reminderMinutes: Int {
-        defaults.object(forKey: Self.reminderMinutesKey) as? Int ?? Self.defaultReminderMinutes
-    }
-
-    /// "Pause notifications" — the only user setting that also silences the
-    /// stop-recording safety push. `NotificationService` enforces it for
-    /// every push; checking it here also leaves a held reminder undelivered,
-    /// so one still due fires once the pause ends.
-    private var paused: Bool {
-        NotificationPreferences.isPaused(defaults)
-    }
-
-    /// The pre-meeting push respects the "Meeting reminders" toggle (absent =
-    /// enabled, the DigestWatcher convention) and the pause.
-    /// The in-app banner is exempt from both.
-    private var preMeetingPushesEnabled: Bool {
-        let enabled = defaults.object(forKey: Self.remindersEnabledKey) == nil
-            || defaults.bool(forKey: Self.remindersEnabledKey)
-        return enabled && !paused
+        routes.reminderMinutes
     }
 
     /// One decision tick — called every 30 s and directly from tests.
@@ -210,20 +189,26 @@ final class MeetingReminderCenter {
                     events: events, now: now, reminderMinutes: minutes, dismissed: dismissedBanners
                 )
 
-                if preMeetingPushesEnabled {
-                    for event in MeetingReminderLogic.preMeetingEvents(
-                        events: events, now: now, reminderMinutes: minutes, delivered: deliveredPre
-                    ) {
-                        let key = MeetingReminderLogic.preMeetingDedupKey(event)
-                        deliveredPre.insert(key)
-                        let minutesLeft = max(1, Int((event.startDate.timeIntervalSince(now) / 60).rounded(.up)))
+                // A Mac pause holds a due reminder back (undelivered, so it
+                // is posted if still due once the pause ends); any other
+                // refusal consumes it. Refused, it is emitted for the phone.
+                let gate = routes.decision(.meetingReminder, .mac, now: now)
+                for event in MeetingReminderLogic.preMeetingEvents(
+                    events: events, now: now, reminderMinutes: minutes, delivered: deliveredPre
+                ) {
+                    let key = MeetingReminderLogic.preMeetingDedupKey(event)
+                    let minutesLeft = max(1, Int((event.startDate.timeIntervalSince(now) / 60).rounded(.up)))
+                    let body = "Starts in \(minutesLeft) min · \(event.formattedTimeRange)"
+                    let conferenceURL = event.conferenceLink?.absoluteString ?? ""
+                    if gate.reason != .paused { deliveredPre.insert(key) }
+                    if gate.deliver {
                         notifier.sendMeetingReminderNotification(
-                            eventID: event.id,
-                            title: event.title,
-                            body: "Starts in \(minutesLeft) min · \(event.formattedTimeRange)",
-                            conferenceURL: event.conferenceLink?.absoluteString ?? "",
-                            dedupKey: key
-                        )
+                            eventID: event.id, title: event.title, body: body,
+                            conferenceURL: conferenceURL, dedupKey: key)
+                    } else {
+                        notifier.emitOnly(kind: .meetingReminder, request: NotificationService.meetingReminderRequest(
+                            eventID: event.id, title: event.title, body: body,
+                            conferenceURL: conferenceURL, dedupKey: key))
                     }
                 }
             } catch {
@@ -237,13 +222,10 @@ final class MeetingReminderCenter {
             bannerEvent = nil
         }
 
-        // Stop-recording push: ALWAYS ON (owner decision) — independent of
-        // the "Meeting reminders" toggle and the minutes stepper; it respects
-        // only the pause here and the OS notification permission inside
-        // NotificationService.
-        if !paused {
-            pollStopReminder(now: now)
-        }
+        // Stop-recording push: ALWAYS ON (owner decision) — locked on the
+        // Mac, independent of its route, quiet hours and the minutes; only a
+        // Mac pause holds it, and the OS notification permission.
+        pollStopReminder(now: now)
     }
 
     /// Stop-recording push: only for an event-linked recording still running
@@ -269,7 +251,13 @@ final class MeetingReminderCenter {
         guard let key = MeetingReminderLogic.stopRecordingDedupKey(
             eventID: eventID, eventEnd: event.endDate, now: now
         ), !deliveredStop.contains(key) else { return }
-        deliveredStop.insert(key)
-        notifier.sendStopRecordingNotification(eventID: eventID, title: event.title, dedupKey: key)
+        let gate = routes.decision(.meetingStillRecording, .mac, now: now)
+        if gate.reason != .paused { deliveredStop.insert(key) }
+        if gate.deliver {
+            notifier.sendStopRecordingNotification(eventID: eventID, title: event.title, dedupKey: key)
+        } else {
+            notifier.emitOnly(kind: .meetingStillRecording, request: NotificationService.stopRecordingRequest(
+                eventID: eventID, title: event.title, dedupKey: key))
+        }
     }
 }

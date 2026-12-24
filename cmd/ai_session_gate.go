@@ -153,7 +153,8 @@ func withChatBuiltins(opts chat.ClaudeOptions, database *db.DB, sink chat.Action
 		}
 	}
 	opts.Gate.Builtin, opts.Gate.LoadRules = place.builtin(), database.ListChatToolRules
-	opts.Gate.WorkDir = place.cwd // the child's cwd, recorded on every card
+	opts.Gate.Builtin.ConversationID = opts.ConversationID // the child's environment names it (claudeEnv)
+	opts.Gate.WorkDir = place.cwd                          // the child's cwd, recorded on every card
 	return opts
 }
 
@@ -213,6 +214,15 @@ func (s *registrySink) holdLease(dir string) (release func()) {
 
 var _ chat.ActionSink = (*registrySink)(nil)
 
+// reasonWithAsker is a row's reason with the helper that asked on a last line
+// of its own; askedBy "" is the chat itself.
+func reasonWithAsker(reason, askedBy string) string {
+	if askedBy == "" {
+		return reason
+	}
+	return strings.TrimSpace(strings.TrimSpace(reason) + "\n" + tools.AskedByPrefix + askedBy)
+}
+
 // connectorCallRecord is a connector-call row's args.
 type connectorCallRecord struct {
 	Server string          `json:"server"`
@@ -228,7 +238,8 @@ func (s *registrySink) ProposeConnectorCall(ctx context.Context, c chat.Connecto
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false) // the card shows the input as the model sent it
-	if err := enc.Encode(connectorCallRecord{Server: c.Server, Tool: c.Tool, Input: c.Input, Reason: c.Reason}); err != nil {
+	if err := enc.Encode(connectorCallRecord{Server: c.Server, Tool: c.Tool, Input: c.Input,
+		Reason: reasonWithAsker(c.Reason, c.AskedBy)}); err != nil {
 		return 0, fmt.Errorf("encoding the connector call: %w", err)
 	}
 	// The module that reaches assistant connectors owns this gate, so the row
@@ -247,8 +258,9 @@ func (s *registrySink) ProposeBuiltinCall(ctx context.Context, c chat.BuiltinCal
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false) // the card shows the input as the model sent it
 	if err := enc.Encode(tools.StoredBuiltinCall{Tool: c.Tool, Input: c.Input, Cwd: c.Cwd, TurnID: c.TurnID,
-		AlwaysKey: c.AlwaysKey, AlwaysLabel: c.AlwaysLabel, TouchesCredentials: c.TouchesCredentials,
-		Reason: c.Reason}); err != nil {
+		AlwaysKey: c.AlwaysKey, AlwaysKeys: c.AlwaysKeys, AlwaysLabel: c.AlwaysLabel,
+		TouchesCredentials: c.TouchesCredentials,
+		Reason:             reasonWithAsker(c.Reason, c.AskedBy)}); err != nil {
 		return 0, fmt.Errorf("encoding the built-in call: %w", err)
 	}
 	return s.proposePending(ctx, tools.BuiltinToolCallTool, buf.Bytes(), c.TurnID, "built-in call")

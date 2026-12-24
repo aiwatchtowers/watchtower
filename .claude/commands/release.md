@@ -204,7 +204,7 @@ Prerequisites on this machine (all live outside the repo — never commit them):
   (ask #1156); a missing file fails the upload. Never pass
   `RELAY_TESTFLIGHT_DARK=1` without the user's go-ahead.
 
-**A TestFlight build is never the App Store build.** It carries the staging relay origin, so never promote it to App Store review: a submission for review gets its own, dark `make mobile-archive` build.
+**A TestFlight build is never the App Store build.** It carries the staging relay origin, so never promote it to App Store review: a submission for review gets its own `make mobile-appstore VERSION=<version>` build (production relay origin from `~/.config/watchtower/relay-appstore-origin`, ask #2814), and only the build number it prints is submitted. Never run it without the user's go-ahead.
 
 If a prerequisite is missing, or `cloudkit-check` reports a schema gap (deploy it to Production by hand in the CloudKit Console) or a missing subscription-types stamp (only the user can confirm the deploy; never write the stamp yourself), tell the user exactly what is missing and go on with the Mac release — a TestFlight failure never holds or undoes it; once the user has fixed it, rerun Step 5's `make testflight … TESTFLIGHT_ARCHIVE_ONLY=1` if Step 8 has not run yet (the upload stays in Step 8), or `make testflight VERSION=<version> MOBILE_OUT=build-mobile` (archive and upload in one go) after it. Never pass `SKIP_CLOUDKIT_CHECK=1` without the user's go-ahead.
 

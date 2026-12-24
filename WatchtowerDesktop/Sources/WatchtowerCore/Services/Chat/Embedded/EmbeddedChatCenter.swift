@@ -9,7 +9,7 @@ import Observation
 /// An engine is released when it is idle and no view has shown it for
 /// `idleTTL` (5 minutes by default), when its context is deleted (`dropContext`), or explicitly
 /// (`release` — onboarding and the setup sheets on close). A busy engine is
-/// never released by the sweep, nor one holding follow-ups for a later turn.
+/// never released by the sweep, nor one holding follow-ups for a later turn or files attached for it.
 @MainActor
 @Observable
 package final class EmbeddedChatCenter {
@@ -94,7 +94,8 @@ package final class EmbeddedChatCenter {
     /// Releases idle engines no view has shown for `idleTTL`.
     package func sweep(now: Date? = nil) {
         let now = now ?? clock()
-        for (key, engine) in engines where shownCount[key] == nil && !engine.hasPendingWork {
+        for (key, engine) in engines where shownCount[key] == nil && !engine.hasPendingWork && !engine.holdsFiles
+                && engine.quotes.isEmpty {
             guard let since = hiddenSince[key], now.timeIntervalSince(since) >= idleTTL else { continue }
             remove(key, quietly: false)
         }

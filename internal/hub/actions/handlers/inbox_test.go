@@ -16,7 +16,6 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 
-	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/secure"
@@ -467,6 +466,52 @@ func TestInboxAct_AnUnreadableResultIsUnknown(t *testing.T) {
 	wantMessage(t, out, inboxUnknownMsg)
 }
 
+// #2683: a Run Now that carries start form values needs automation_run's
+// grants (typing and starting sessions); one without values needs none
+// (TestInboxAct_OtherVerbsNeedNoGrant).
+func TestInboxAct_RunNowWithInputNeedsTheStartGrant(t *testing.T) {
+	input := api.ActParams{Input: json.RawMessage(`{"project":"OPS"}`)}
+	f := &fakeAct{}
+	e := newInboxEnv(t, f.register)
+	e.linkGrants(true, true)
+	out := e.h.inboxAct(context.Background(), e.actRequest("o1", api.ActRunNow, input))
+	wantOutcome(t, out, wire.StatusFailed, reasonDeviceNotAllowed)
+	wantMessage(t, out, automationNotAllowedLead+macStartAllowStep)
+	if len(f.taken()) != 0 {
+		t.Fatalf("%d writer calls, want none", len(f.taken()))
+	}
+
+	f = &fakeAct{}
+	e = newInboxEnv(t, f.register)
+	e.linkDevice(true, true, true)
+	wantOutcome(t, e.h.inboxAct(context.Background(), e.actRequest("o1", api.ActRunNow, input)), wire.StatusApplied, "")
+	if calls := f.taken(); len(calls) != 1 || string(calls[0].req.Params.Input) != `{"project":"OPS"}` {
+		t.Fatalf("writer calls %+v, want the run with its input", calls)
+	}
+}
+
+// #2683: the phone's start form values reach the tower as sent — 3,000 &
+// in a textarea stay 3,000 bytes, never HTML-escaped to 18,000 (over the
+// 16 KiB values limit).
+func TestInboxAct_RunNowInputIsNotHTMLEscaped(t *testing.T) {
+	f := &fakeAct{}
+	e := newInboxEnv(t, f.register)
+	e.linkDevice(true, true, true)
+	input := `{"note":"` + strings.Repeat("&", 3000) + `<>"}`
+	r := e.request(inboxActKind, nil, map[string]any{})
+	r.Action.Params = map[string]json.RawMessage{
+		"request_id": json.RawMessage(fmt.Sprintf(`"00000000-0000-4000-8000-%012d"`, inboxRequestSeq.Add(1))),
+		"target":     json.RawMessage(`"o1"`),
+		"verb":       json.RawMessage(`"run_now"`),
+		"params":     json.RawMessage(`{"input":` + input + `}`),
+	}
+	wantOutcome(t, e.h.inboxAct(context.Background(), r), wire.StatusApplied, "")
+	calls := f.taken()
+	if len(calls) != 1 || string(calls[0].req.Params.Input) != input {
+		t.Fatalf("the tower got %d calls; want the %d bytes sent", len(calls), len(input))
+	}
+}
+
 // #2570: a tower refusal without a sentence is a plain refusal, not "update it".
 func TestInboxAct_ARefusalWithoutASentenceSaysRefused(t *testing.T) {
 	e := inboxEnvAnswering(t, func() (api.ActResult, error) { return api.ActResult{}, tower.Refuse(api.CodeNotPermitted, "") })
@@ -477,27 +522,24 @@ func TestInboxAct_ARefusalWithoutASentenceSaysRefused(t *testing.T) {
 
 // watchmanCards is an env over the real inbox.act with the Watchman chat's
 // three tools and two goal chats: conversation 74 on target 72 and 84 on
-// target 82, each with one session handed over (73, 83).
+// target 82, each with one session handed over (73, 83). The owner's trust
+// for the three tools is ask, so each call files a card (ask #2543 lets them
+// act at once otherwise); typed records the lines the sender queued.
 type watchmanCards struct {
 	*env
 	reg   *tools.Registry
-	ready bool
 	typed []string
 }
 
 func newWatchmanCards(t *testing.T) *watchmanCards {
 	t.Helper()
-	w := &watchmanCards{ready: true}
+	w := &watchmanCards{}
 	w.env = newInboxEnv(t, func(d *db.DB, r *tower.Registry) {
 		w.reg = tools.New(d)
-		for _, tool := range watchmangoal.ChatTools(&watchmangoal.LineDelivery{
-			Ready: func() bool { return w.ready },
-			Deliver: func(_ context.Context, _ int64, line string, still func() bool) (string, bool) {
-				if !still() {
-					return askanswer.DeliveryDropped, false
-				}
+		for _, tool := range watchmangoal.ChatTools(watchmangoal.ChatDeps{
+			SendLine: func(_ context.Context, _ *db.DB, _, _, _ int64, line string) (int64, error) {
 				w.typed = append(w.typed, line)
-				return askanswer.DeliverySubmitted, false
+				return int64(len(w.typed)), nil
 			},
 		}) {
 			if err := w.reg.Register(tool); err != nil {
@@ -506,6 +548,7 @@ func newWatchmanCards(t *testing.T) *watchmanCards {
 		}
 		inboxfeed.RegisterAct(r, inboxfeed.ActDeps{Registry: w.reg, Background: func(fn func()) { fn() }})
 	})
+	w.exec(`UPDATE tool_trust SET trust = 'ask' WHERE surface = 'watchman' AND tool LIKE 'watchman\_%' ESCAPE '\'`)
 	w.exec(`INSERT INTO projects (id, name, folder_path) VALUES (71, 'acme', '/tmp/acme')`)
 	for _, base := range []int{70, 80} {
 		w.exec(`INSERT INTO targets (id, text, level, period_start, period_end, project_id) VALUES (?, 'Ship', 'day', '2026-12-10', '2026-12-10', 71)`, base+2)
@@ -523,7 +566,8 @@ func newWatchmanCards(t *testing.T) *watchmanCards {
 func (w *watchmanCards) propose(conv int64, tool, args string) (card, sum string) {
 	w.t.Helper()
 	rc, err := w.reg.Propose(context.Background(), tool, json.RawMessage(args), tools.Binding{Surface: tools.SurfaceWatchman,
-		ConversationID: conv, TurnID: "t1", ContextType: db.WatchmanGoalContextType, ContextID: strconv.FormatInt(conv-2, 10)})
+		ConversationID: conv, TurnID: "t1", ContextType: db.WatchmanGoalContextType, ContextID: strconv.FormatInt(conv-2, 10),
+		TurnGate: func(string, json.RawMessage) error { return nil }})
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -611,25 +655,5 @@ func TestInboxAct_WatchmanChatApproveNeedsItsOwnDigest(t *testing.T) {
 	}
 	if len(w.typed) != 0 || w.count(`SELECT COUNT(*) FROM watchman_goals`) != 0 {
 		t.Fatalf("typed %v", w.typed)
-	}
-}
-
-// TestInboxAct_WatchmanLineNeedsDelivery: while the daemon's Watchman worker
-// does not run, the phone's approve of a line is refused with the sentence
-// that says so and the card stays; once it runs, the same card is approved.
-func TestInboxAct_WatchmanLineNeedsDelivery(t *testing.T) {
-	w := newWatchmanCards(t)
-	w.linkGrants(false, true)
-	w.ready = false
-	card, sum := w.propose(74, "watchman_agent_line", watchmanLineArgs)
-	out := w.h.inboxAct(context.Background(), w.approve(card, sum))
-	wantOutcome(t, out, wire.StatusFailed, reasonNotSupported)
-	if !strings.Contains(out.Message, "Watchman worker is not running. Nothing was typed.") || w.status(card) != "pending" || len(w.typed) != 0 {
-		t.Fatalf("message %q, row %s, typed %v", out.Message, w.status(card), w.typed)
-	}
-	w.ready = true
-	wantOutcome(t, w.h.inboxAct(context.Background(), w.approve(card, sum)), wire.StatusApplied, "")
-	if s := w.status(card); s != "applied" || len(w.typed) != 1 {
-		t.Fatalf("row %s, typed %v", s, w.typed)
 	}
 }

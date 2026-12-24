@@ -8,6 +8,8 @@ import WatchtowerDesign
 /// this is the editor slot's iOS side, drawn only if a screen ever takes edits.
 struct ConnectorInputEditor: View {
     @Binding var text: String
+    /// Only the Mac's editor needs it.
+    let draftKey: String
     let approval: ConnectorCallProposal.Approval?
 
     var body: some View {

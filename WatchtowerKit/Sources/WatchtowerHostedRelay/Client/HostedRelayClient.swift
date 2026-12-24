@@ -3,6 +3,12 @@ import os
 import SwiftProtobuf
 import WatchtowerRelayProto
 
+/// A register the app refused before sending it (`HostedRelayClient` `registrationBlocked`): a deletion of this
+/// phone's account is pending, or its identity was retired. Nothing went to the relay.
+public struct RelayRegistrationBlocked: Error, Equatable {
+    public init() {}
+}
+
 /// One device's view of the hosted relay over HTTPS: register and login with
 /// App Attest, then ops on a session (the Go client `internal/hub/transport/relay/client`,
 /// same retry numbers; relay `proto/README.md`). The session token lives in
@@ -27,6 +33,8 @@ public actor HostedRelayClient {
     let socketURL: URL
     private let signer: any RelaySigner
     private let kind: Relay_V1_DeviceKind
+    /// Asked before every register: true refuses it with `RelayRegistrationBlocked`, nothing sent.
+    private let registrationBlocked: (@Sendable () -> Bool)?
     /// Also `vouchHub`'s (`HostedRelayClient+Ops.swift`).
     let attestor: RelayAttestor
     /// Also the transport's blob uploads and downloads (`HostedRelayTransport+Attachments.swift`).
@@ -59,8 +67,10 @@ public actor HostedRelayClient {
         sockets: any RelaySocketDialer,
         clock: any RelayClock,
         backoff: @escaping @Sendable (Int) -> Duration = { HostedRelayClient.defaultBackoff($0) },
+        registrationBlocked: (@Sendable () -> Bool)? = nil,
         onGoingAway: (@Sendable () -> Void)? = nil
     ) {
+        self.registrationBlocked = registrationBlocked
         self.origin = origin
         self.opURL = origin.url.appendingPathComponent("v1/op")
         self.socketURL = Self.socketURL(origin.url)
@@ -101,6 +111,7 @@ public actor HostedRelayClient {
     /// `clientDataHash`, then `register`. Keeps the phone's account id. Concurrent callers share the register in
     /// flight (#2488).
     public func register() async throws -> String {
+        try refuseIfBlocked()
         if let registerTask {
             registerJoiners += 1
             defer { registerJoiners -= 1 }
@@ -127,8 +138,14 @@ public actor HostedRelayClient {
         register.signature = try signer.sign(hash)
 
         let response: Relay_V1_Response
+        let op = Relay_V1_Request.OneOf_Op.register(register)
         do {
-            response = try await perform(.register(register))
+            // Asked again before every POST: a deletion that started during the challenge, the attestation or an
+            // UNAVAILABLE wait sends no register.
+            response = try await Self.retryingUnavailable(op, clock: clock) {
+                try refuseIfBlocked()
+                return try await performOnce(op)
+            }
         } catch HostedRelayError.server(code: let code, _) where code == .attestationRequired || code == .attestationFailed {
             // A register always carries a fresh attestation: a refusal means "update the app".
             Self.logger.error("relay register: \(String(describing: code), privacy: .public)")
@@ -140,6 +157,11 @@ public actor HostedRelayClient {
         }
         accountID = registered.accountID
         return deviceID
+    }
+
+    /// Throws `RelayRegistrationBlocked` while the app blocks registration.
+    private func refuseIfBlocked() throws {
+        if registrationBlocked?() == true { throw RelayRegistrationBlocked() }
     }
 
     func observeRegisterJoiners(_ observer: @escaping @Sendable (Int) -> Void) { onRegisterJoiners = observer }

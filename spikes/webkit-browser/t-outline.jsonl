@@ -1,0 +1,12 @@
+# compact outline with own refs: size per page and a ref-driven flow on GitHub
+{"cmd":"navigate","url":"https://en.wikipedia.org/wiki/Web_browser"}
+{"cmd":"outline"}
+{"cmd":"navigate","url":"https://github.com/microsoft/playwright"}
+{"cmd":"outline"}
+{"cmd":"eval","js":"const i = __refs.findIndex(e => /Issues/.test(e.innerText||'') && e.tagName==='A'); return 'o' + (i + 1);"}
+{"cmd":"navigate","url":"https://the-internet.herokuapp.com/login"}
+{"cmd":"outline"}
+{"cmd":"type","ref":"o1","text":"tomsmith"}
+{"cmd":"type","ref":"o2","text":"SuperSecretPassword!"}
+{"cmd":"press","key":"Enter"}
+{"cmd":"url"}

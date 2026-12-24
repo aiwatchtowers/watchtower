@@ -51,7 +51,9 @@ enum AgentRegistryBundled {
       "background_tasks": true,
       "app_session_id": true,
       "analytics_context": true,
-      "claude_session_files": true
+      "claude_session_files": true,
+      "wake": true,
+      "native_route": "claude_socket"
     },
     "codex": {
       "state_events": [
@@ -79,7 +81,9 @@ enum AgentRegistryBundled {
       "background_tasks": false,
       "app_session_id": false,
       "analytics_context": false,
-      "claude_session_files": false
+      "claude_session_files": false,
+      "wake": false,
+      "native_route": "codex_appserver"
     }
   },
   "v": 1,
@@ -132,7 +136,9 @@ enum AgentRegistryBundled {
           "background_tasks": true,
           "app_session_id": true,
           "analytics_context": true,
-          "claude_session_files": true
+          "claude_session_files": true,
+          "wake": true,
+          "native_route": "claude_socket"
         },
         "llm": {
           "tools": "watchtower+quick_connections",
@@ -310,7 +316,9 @@ enum AgentRegistryBundled {
           "background_tasks": false,
           "app_session_id": false,
           "analytics_context": false,
-          "claude_session_files": false
+          "claude_session_files": false,
+          "wake": false,
+          "native_route": "codex_appserver"
         },
         "llm": {
           "tools": "watchtower+quick_connections",

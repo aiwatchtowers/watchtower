@@ -6,8 +6,8 @@ import Foundation
 /// feeds it statuses and posts what it returns. Each transition into needs
 /// approval, failed, stopped or finished — one `(session, kind,
 /// agent_state_at)` — is announced at most once; a transition seen while
-/// notices may not be posted (the app is active, notifications are off,
-/// notifications are paused) is consumed, never replayed. Waiting on an ask, ready to
+/// notices may not be posted (the app is active, or the routes refuse its
+/// kind on the Mac) is consumed, never replayed. Waiting on an ask, ready to
 /// check (#534), or working with asks, gets no state notice:
 /// `WorkbenchNotificationPolicy.askOpened` already announced the ask.
 /// Background shells alone never hold the turn end back (ask #1217, board
@@ -21,12 +21,17 @@ package struct SessionAgentNoticePolicy: Sendable {
         package let workbenchID: Int64
         package let title: String
         package let body: String
+        /// The notification kind the routes decide on: needs approval is
+        /// `agent.permission`, failed `agent.session_failed`, stopped and
+        /// finished `agent.session_stopped`.
+        package let kind: NotificationKind
 
-        package init(sessionID: Int64, workbenchID: Int64, title: String, body: String) {
+        package init(sessionID: Int64, workbenchID: Int64, title: String, body: String, kind: NotificationKind) {
             self.sessionID = sessionID
             self.workbenchID = workbenchID
             self.title = title
             self.body = body
+            self.kind = kind
         }
 
         /// One per session, so a newer state replaces its older banner.
@@ -58,8 +63,8 @@ package struct SessionAgentNoticePolicy: Sendable {
     package init() {}
 
     /// `statuses` is the whole map of one read, live or not; `canPost` is
-    /// false while the app is active, the workbench notifications toggle is
-    /// off or notifications are paused.
+    /// false while the app is active (PROJ-11); the routes decide on each
+    /// posted notice after it.
     package mutating func update(_ statuses: [Int64: SessionAgentStatus], canPost: Bool) -> [Action] {
         var actions: [Action] = []
         for id in seen.keys.sorted() where Self.transition(statuses[id]) == nil {
@@ -108,20 +113,21 @@ package struct SessionAgentNoticePolicy: Sendable {
     private static func notice(for status: SessionAgentStatus) -> Notice? {
         guard let workbenchID = status.workbenchID, let name = status.workbenchName,
               let kind = announcedKind(status) else { return nil }
-        let (title, body): (String, String)
+        let (title, body, notification): (String, String, NotificationKind)
         switch kind {
         case .needsApproval:
-            (title, body) = ("\(status.title) needs approval", name)
+            (title, body, notification) = ("\(status.title) needs approval", name, .agentPermission)
         case .failed:
-            (title, body) = ("\(status.title) hit an error", SessionStatePresentation.caption(for: status.state))
+            (title, body, notification) = (
+                "\(status.title) hit an error", SessionStatePresentation.caption(for: status.state), .agentSessionFailed)
         case .finished:
-            (title, body) = ("\(status.title) finished", finishedBody(status) ?? name)
+            (title, body, notification) = ("\(status.title) finished", finishedBody(status) ?? name, .agentSessionStopped)
         default:
             // `stopped`, the only other announced kind.
             // Caption Idle since board #1712; the kind id stays `stopped`.
-            (title, body) = ("\(status.title) is idle", name)
+            (title, body, notification) = ("\(status.title) is idle", name, .agentSessionStopped)
         }
-        return Notice(sessionID: status.sessionID, workbenchID: workbenchID, title: title, body: body)
+        return Notice(sessionID: status.sessionID, workbenchID: workbenchID, title: title, body: body, kind: notification)
     }
 
     /// "N asks waiting for you" while asks are open, else the summary's

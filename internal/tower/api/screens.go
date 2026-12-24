@@ -191,6 +191,12 @@ type UndoChatResult struct {
 type CreatedResult struct {
 	ID        int64  `json:"id"`
 	UpdatedAt string `json:"updated_at,omitempty"`
+	// PendingAction is this host's owner action number (AOH spec P4 (a))
+	// when it does not hold the always-on hub's writer lease: the insert
+	// went to the holder as an owner action and ID is 0; the row comes back
+	// with the holder's id through the journal (a CLI answering it by number
+	// is follow-up #3042). The Desktop shows the item queued.
+	PendingAction int64 `json:"pending_action,omitempty"`
 }
 
 // PlanItemStatusRequest checks a day plan item off (dayplan.done) or back
@@ -231,6 +237,14 @@ type TargetStatusRequest struct {
 	WriteParams
 	ID     int64  `json:"id"`
 	Status string `json:"status"`
+}
+
+// TargetMoveRequest nests personal target ID under ParentID, or moves it to
+// the top level when ParentID is nil (targets.move).
+type TargetMoveRequest struct {
+	WriteParams
+	ID       int64  `json:"id"`
+	ParentID *int64 `json:"parent_id,omitempty"`
 }
 
 // TargetColumnRequest moves a target's card to board column ColumnID of

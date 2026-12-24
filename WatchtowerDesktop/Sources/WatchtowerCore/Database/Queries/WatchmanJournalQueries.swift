@@ -249,17 +249,25 @@ package enum WatchmanJournalQueries {
     }
 
     /// Home's row: the newer of tonight and last night that decided or
-    /// parked anything; nil when neither did.
+    /// parked anything, with the merges that wait for the owner; nil when
+    /// neither night did and no merge waits.
     package static func homeNight(_ db: Database, now: Date, calendar: Calendar = .current) throws -> WatchmanNightCounts? {
         guard try db.tableExists("watchman_items") else { return nil }
         let tonight = WatchmanNight.start(of: now, calendar: calendar)
         let lastNight = WatchmanNight.start(of: tonight.addingTimeInterval(-1), calendar: calendar)
         // Only [last night, tonight]: an item stamped after tonight (a clock
         // that went back) never shows as Home's night.
-        return try nights(db, limit: 2, since: lastNight, before: WatchmanNight.end(of: tonight, calendar: calendar),
-                          calendar: calendar)
+        var counts = try nights(db, limit: 2, since: lastNight, before: WatchmanNight.end(of: tonight, calendar: calendar),
+                                calendar: calendar)
             .map(WatchmanNightCounts.init)
             .first { $0.decided + $0.waiting > 0 }
+        // The merges that wait for the owner, whatever night queued them (#3058):
+        // one of them alone still shows the row.
+        let merges = try ownerMerges(db, workbench: nil, session: nil).count
+        guard merges > 0 else { return counts }
+        if counts == nil { counts = WatchmanNightCounts(start: tonight, decided: 0, unsure: 0, waiting: 0) }
+        counts?.merges = merges
+        return counts
     }
 
     /// Whether Watchman is on for any workbench (a `watchman_workbenches`
@@ -267,6 +275,69 @@ package enum WatchmanJournalQueries {
     package static func isOn(_ db: Database) throws -> Bool {
         guard try db.tableExists("watchman_workbenches") else { return false }
         return try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM watchman_workbenches)") ?? false
+    }
+
+    // MARK: - Merges that wait for the owner
+
+    /// The merges that wait for the owner (#3058; the project console's read,
+    /// moved): queued or deciding merge items with `owner_merge_since` set,
+    /// on a session or target still armed (Go's `WatchmanItemArmed`; a
+    /// session taken back drops its card). `workbench` and `session` narrow
+    /// it; nil = every one. Oldest first. A card that is not JSON is nil.
+    package static func ownerMerges(_ db: Database, workbench: Int64?, session: Int64?) throws -> [WatchmanOwnerMerge] {
+        guard try db.tableExists("watchman_items") else { return [] }
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT w.id, w.workbench_id, COALESCE(p.name, '') AS workbench_name,
+                COALESCE(w.session_id, 0) AS session_id, COALESCE(w.target_id, 0) AS target_id,
+                w.owner_merge_since, w.owner_merge_card, COALESCE(w.owner_merge_ask, '') AS owner_ask,
+                COALESCE(CASE WHEN w.workbench_folder_id IS NULL THEN p.folder_path ELSE f.folder_path END, '') AS folder
+            FROM watchman_items w
+            JOIN projects p ON p.id = w.workbench_id
+            LEFT JOIN workbench_folders f ON f.id = w.workbench_folder_id
+            WHERE w.state IN ('queued', 'deciding') AND w.owner_merge_since IS NOT NULL
+              AND (?1 IS NULL OR w.workbench_id = ?1) AND (?2 IS NULL OR w.session_id = ?2)
+            ORDER BY w.owner_merge_since, w.id
+            """, arguments: [workbench, session])
+        return try rows.compactMap { row in
+            let session: Int64 = row["session_id"]
+            let target: Int64 = row["target_id"]
+            guard try isArmed(db, session: session, target: target) else { return nil }
+            let sinceText: String = row["owner_merge_since"]
+            guard let since = AutomationDates.parse(sinceText) else { throw MergeReadError.badStamp(sinceText) }
+            let card: String? = row["owner_merge_card"]
+            return WatchmanOwnerMerge(itemID: row["id"], sessionID: session, targetID: target,
+                                      workbenchID: row["workbench_id"], folder: row["folder"], since: since,
+                                      card: card.flatMap(WatchmanOwnerMerge.Card.parse), ask: row["owner_ask"],
+                                      workbenchName: row["workbench_name"])
+        }
+    }
+
+    /// Go's `WatchmanItemArmed`: the session's own arming row, or an armed
+    /// target over the item's target or the live session's target.
+    private static func isArmed(_ db: Database, session: Int64, target: Int64) throws -> Bool {
+        let count = try Int.fetchOne(db, sql: """
+            WITH RECURSIVE up(id) AS (
+                SELECT ? WHERE ? > 0
+                UNION
+                SELECT target_id FROM terminal_sessions WHERE id = ? AND target_id IS NOT NULL
+                    AND delete_requested_at IS NULL
+                UNION
+                SELECT t.parent_id FROM targets t JOIN up ON t.id = up.id WHERE t.parent_id IS NOT NULL
+            )
+            SELECT COUNT(*) FROM watchman_arming
+            WHERE (scope = 'session' AND ref_id = ?) OR (scope = 'target' AND ref_id IN (SELECT id FROM up))
+            """, arguments: [target, target, session, session]) ?? 0
+        return count > 0
+    }
+
+    private enum MergeReadError: LocalizedError {
+        case badStamp(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .badStamp(let text): "parsing owner_merge_since \"\(text)\""
+            }
+        }
     }
 
     // MARK: - Private
@@ -291,11 +362,11 @@ package enum WatchmanJournalQueries {
         state = 'done' AND kind != 'check' AND outcome NOT IN ('owner_first', 'superseded')
         AND NOT (outcome IN ('parked', 'handed') AND owner_done_at IS NOT NULL)
         AND NOT (owner_done_at IS NULL AND ((outcome IN ('parked', 'handed') AND feedback = '') OR \(WatchmanItem.failedStepSQL)))
-        AND NOT (outcome = 'merged' AND rationale IN (\(ownerMerges.map { "'\($0)'" }.joined(separator: ", "))))
+        AND NOT (outcome = 'merged' AND rationale IN (\(ownerMergeRationales.map { "'\($0)'" }.joined(separator: ", "))))
         """
 
     /// The rationale of a merge that is the owner's own (Go's `WatchmanOwnerMergeRationale`).
-    package static let ownerMerges = ["merged by someone else", "merged by the owner", "settled by the owner without a check"]
+    package static let ownerMergeRationales = ["merged by someone else", "merged by the owner", "settled by the owner without a check"]
 
     /// Go's `watchmanArmedTargets`: every target an armed target covers.
     private static let armedTargets = """

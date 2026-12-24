@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -86,7 +87,7 @@ func runAutomationsRun(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	q, err := queueRun(cfg, database, a, autoFlags.Since, autoFlags.RerunOf)
+	q, err := queueRun(cfg, database, a, autoFlags.Since, autoFlags.RerunOf, inputFlag(cmd))
 	if err != nil {
 		return err
 	}
@@ -111,15 +112,29 @@ type queuedRun struct {
 // checks, a watch recipe through queueWatchRun's, any other recipe while it
 // is runnable. A refusal before anything is queued is a
 // *inboxfeed.CannotRunError, whose text is the CLI's message (inbox.act's
-// Run Now refuses with it).
-func queueRun(cfg *config.Config, database *db.DB, a *db.Automation, since string, rerunOf int64) (queuedRun, error) {
+// Run Now refuses with it). input is the start form's values as JSON (nil =
+// not given): checked by automations.ValidateInput and stored normalised —
+// defaults filled — on every run of a recipe with a form (such a run is
+// never coalesced, D5); a rerun without input copies the rerun run's values
+// (D8). A required field nothing fills is refused with a CannotRunError
+// that wraps the *automations.MissingInputError (D12).
+func queueRun(cfg *config.Config, database *db.DB, a *db.Automation, since string, rerunOf int64, input json.RawMessage) (queuedRun, error) {
+	if err := aohRecipeRefusal(a); err != nil {
+		return queuedRun{}, cannotRun(err)
+	}
 	if a.IsBuiltin() {
 		if since != "" {
 			return queuedRun{}, cannotRun(errors.New(msgSinceOnlyForWatch))
 		}
+		if input != nil {
+			return queuedRun{}, cannotRun(noStartForm(a))
+		}
 		return queueBuiltinRun(cfg, database, a, rerunOf)
 	}
 	if isWatchRecipe(a) {
+		if input != nil {
+			return queuedRun{}, cannotRun(errors.New(automations.MsgWatchTakesNoInput))
+		}
 		return queueWatchRun(cfg, database, a, since, rerunOf)
 	}
 	if since != "" {
@@ -128,12 +143,16 @@ func queueRun(cfg *config.Config, database *db.DB, a *db.Automation, since strin
 	if reason := notRunnableReason(a); reason != "" {
 		return queuedRun{}, cannotRun(fmt.Errorf("automation %d cannot run: %s", a.ID, reason))
 	}
-	trigger, err := runTrigger(database, a, rerunOf)
+	trigger, prev, err := runTrigger(database, a, rerunOf)
+	if err != nil {
+		return queuedRun{}, cannotRun(err)
+	}
+	inputJSON, err := runInput(a, input, prev)
 	if err != nil {
 		return queuedRun{}, cannotRun(err)
 	}
 	runID, coalesced, err := database.EnqueueAutomationRun(db.EnqueueRequest{
-		AutomationID: a.ID, Trigger: trigger, RerunOf: rerunOf, Now: time.Now(),
+		AutomationID: a.ID, Trigger: trigger, RerunOf: rerunOf, Now: time.Now(), InputJSON: inputJSON,
 	})
 	if err != nil {
 		return queuedRun{}, err
@@ -142,7 +161,56 @@ func queueRun(cfg *config.Config, database *db.DB, a *db.Automation, since strin
 }
 
 // cannotRun marks err as queueRun's refusal: nothing was queued.
-func cannotRun(err error) error { return &inboxfeed.CannotRunError{Reason: err.Error()} }
+func cannotRun(err error) error { return &inboxfeed.CannotRunError{Reason: err.Error(), Err: err} }
+
+// noStartForm refuses start-form values for a, which has no form.
+func noStartForm(a *db.Automation) error { return fmt.Errorf("%s has no start form", a.Name) }
+
+// inputFlag is cmd's --input: nil when the flag was not given (an empty
+// value is given, and refused as not a JSON object).
+func inputFlag(cmd *cobra.Command) json.RawMessage {
+	if !cmd.Flags().Changed(inputFlagName) {
+		return nil
+	}
+	return json.RawMessage(autoFlags.Input)
+}
+
+// runInput is the input_json a run of a is queued with: nil for a recipe
+// without a form (a rerun of a run that had values included — the form was
+// dropped since); otherwise input, or without it the values of prev (the
+// run reruns, nil for none), validated and normalised. Copied values the
+// form no longer takes are refused with "the start form changed since run
+// <R>; pass --input" (D15); a required field nothing fills with
+// "<name> needs its start form: <label>", wrapping the
+// *automations.MissingInputError.
+func runInput(a *db.Automation, input json.RawMessage, prev *db.AutomationRun) (*string, error) {
+	schema, err := automations.ParseInputsJSON(a.InputsJSON)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", a.Name, err)
+	}
+	if len(schema) == 0 {
+		if input != nil {
+			return nil, noStartForm(a)
+		}
+		return nil, nil
+	}
+	copied := input == nil && prev != nil && prev.InputJSON != nil
+	if copied {
+		input = json.RawMessage(*prev.InputJSON)
+	}
+	values, err := automations.ValidateInput(schema, input)
+	var missing *automations.MissingInputError
+	switch {
+	case err != nil && copied:
+		return nil, fmt.Errorf("the start form changed since run %d; pass --input", prev.ID)
+	case errors.As(err, &missing):
+		return nil, fmt.Errorf("%s %w", a.Name, err)
+	case err != nil:
+		return nil, err
+	}
+	s := automations.InputValuesJSON(values)
+	return &s, nil
+}
 
 // reportQueuedPollRun wakes the executor (wakeAutomations, SIGUSR2) for a
 // run its poll takes — an owner recipe's, or a built-in's with no slot
@@ -171,24 +239,24 @@ func reportQueuedPollRun(cmd *cobra.Command, cfg *config.Config, runID int64, co
 	return nil
 }
 
-// runTrigger is the trigger of a CLI run of a (spec §7.1): a rerun of one of
-// its own runs is 'manual'; otherwise a button automation's run is 'button'
-// and any other's 'manual'.
-func runTrigger(database *db.DB, a *db.Automation, rerunOf int64) (string, error) {
+// runTrigger is the trigger of a CLI run of a (spec §7.1) and the run it
+// reruns (nil for none): a rerun of one of its own runs is 'manual';
+// otherwise a button automation's run is 'button' and any other's 'manual'.
+func runTrigger(database *db.DB, a *db.Automation, rerunOf int64) (string, *db.AutomationRun, error) {
 	if rerunOf == 0 {
 		if a.TriggerKind == string(automations.TriggerButton) {
-			return db.TriggerButton, nil
+			return db.TriggerButton, nil, nil
 		}
-		return db.TriggerManual, nil
+		return db.TriggerManual, nil, nil
 	}
 	prev, err := database.GetAutomationRun(rerunOf)
 	if err != nil {
-		return "", fmt.Errorf("--rerun-of: %w", err)
+		return "", nil, fmt.Errorf("--rerun-of: %w", err)
 	}
 	if prev.AutomationID != a.ID {
-		return "", fmt.Errorf("--rerun-of: run %d belongs to automation %d, not %d", rerunOf, prev.AutomationID, a.ID)
+		return "", nil, fmt.Errorf("--rerun-of: run %d belongs to automation %d, not %d", rerunOf, prev.AutomationID, a.ID)
 	}
-	return db.TriggerManual, nil
+	return db.TriggerManual, prev, nil
 }
 
 // runAutomationsDryRun executes a dry run in this process (spec §10): the run
@@ -211,22 +279,51 @@ func runAutomationsDryRun(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if !automationConfirmed(a) {
+	if err := aohRecipeRefusal(a); err != nil {
+		return err
+	}
+	// Under an agent marker an unconfirmed recipe is refused first (D16);
+	// then the values are checked (a pure check), so bad input never
+	// costs the owner a confirmation.
+	unconfirmed := !automationConfirmed(a)
+	if unconfirmed {
 		if err := refuseUnderAgent("dry-run a recipe that is not confirmed yet"); err != nil {
 			return fmt.Errorf("%w; %s", err, dryRunUnconfirmedHint)
 		}
+	}
+	input := inputFlag(cmd)
+	if input != nil && isWatchRecipe(a) {
+		return errors.New(automations.MsgWatchTakesNoInput)
+	}
+	inputJSON, err := runInput(a, input, nil)
+	if err != nil {
+		return err
+	}
+	if unconfirmed {
 		if err := confirmWithOwner("dry-run a recipe that is not confirmed yet", recipeConfirmDetail(a)); err != nil {
 			return fmt.Errorf("%w; %s", err, dryRunUnconfirmedHint)
 		}
 	}
-	runID, _, err := database.EnqueueAutomationRun(db.EnqueueRequest{AutomationID: a.ID, Trigger: db.TriggerDryRun, Now: time.Now()})
+	runID, _, err := database.EnqueueAutomationRun(db.EnqueueRequest{
+		AutomationID: a.ID, Trigger: db.TriggerDryRun, Now: time.Now(), InputJSON: inputJSON,
+	})
 	if err != nil {
 		return err
 	}
 	automationsBeforeDryRunClaim()
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	exec := automations.NewExecutor(database, automationBackends(cfg, database, automationsDryRunGenerator(cfg)), automations.ExecutorOptions{})
+	// The host's role, read once: on the always-on host the executor ends
+	// an mcp() call to a connection not signed in there
+	// connection_unavailable, as the daemon's runs do (Task 21). The lease
+	// is asked afresh on each check (aohCLILeaseProbe, pinned to this
+	// command's hub dir and workspace): a dry run's row and steps are
+	// journalled like any personal run's, so a lease that moves after
+	// aohRecipeRefusal's check fences the run's end here too.
+	lease := aohCLILeaseProbe(aohOnAlwaysOnHost())
+	started := lease()
+	exec := automations.NewExecutor(database, automationBackends(cfg, database, automationsDryRunGenerator(cfg)),
+		automations.ExecutorOptions{Lease: lease})
 	// Pinned to the hash the gate above checked: a rescan in between that
 	// changed the recipe cancels the run instead of running what nobody
 	// checked (D16).
@@ -234,11 +331,33 @@ func runAutomationsDryRun(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := dryRunLeftActive(run, started, lease()); err != nil {
+		return err
+	}
 	out := dryRunJSON{RunID: run.ID, Status: run.Status, Error: run.Error, InputTokens: run.InputTokens, OutputTokens: run.OutputTokens}
 	if autoFlags.JSON {
 		return writeJSON(cmd.OutOrStdout(), out)
 	}
 	return printDryRun(cmd, database, a, out)
+}
+
+// dryRunLeftActive is the dry run's failure when the executor returned
+// with run still active: its end was not written. When the lease moved
+// between before and after (lost, or another epoch), the fence left the
+// end to the holder (errAOHLeaseMoved); the row stays active until the
+// holder's stale dry-run sweep ends it past its budget (a limit: the
+// holder cannot tell an exited CLI's dry run from a live one sooner).
+// Otherwise the end failed to write for another reason, which the
+// executor logged.
+func dryRunLeftActive(run *db.AutomationRun, before, after automations.HostLease) error {
+	if run.Status != db.RunRunning && run.Status != db.RunWaiting && run.Status != db.RunQueued {
+		return nil
+	}
+	if !after.Held || after.Epoch != before.Epoch {
+		return fmt.Errorf("dry run #%d is still %s: %w", run.ID, run.Status, errAOHLeaseMoved)
+	}
+	return fmt.Errorf("dry run #%d is still %s: its end could not be written; the daemon ends it once its budget has passed",
+		run.ID, run.Status)
 }
 
 func printDryRun(cmd *cobra.Command, database *db.DB, a *db.Automation, out dryRunJSON) error {
@@ -276,6 +395,13 @@ func dryRunTarget(ctx context.Context, cfg *config.Config, database *db.DB, args
 		return nil, fmt.Errorf("%s is not a recipe in a recipe folder — save it first (`watchtower automations save --file %s`)",
 			autoFlags.File, autoFlags.File)
 	}
+	// Refused before the rescan below writes the index (a personal
+	// recipe's row is replicated; aohRecipeRefusal).
+	if scope.Kind != automations.ScopeWorkbench {
+		if err := aohWriterRefusal(); err != nil {
+			return nil, err
+		}
+	}
 	return indexedRecipeAt(ctx, cfg, database, scope, dir, path)
 }
 
@@ -289,7 +415,16 @@ func runAutomationsCancel(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	defer database.Close()
-	cancelled, err := database.CancelAutomationRun(runID, time.Now())
+	fence, err := aohCancelFence(database, runID)
+	if err != nil {
+		return err
+	}
+	if err := fence(); err != nil {
+		return err
+	}
+	// Asked again inside the cancel's transaction: the lease can move
+	// between the check above and the write lock.
+	cancelled, err := database.CancelAutomationRunFenced(runID, time.Now(), fence)
 	if err != nil {
 		return err
 	}
@@ -307,6 +442,34 @@ func runAutomationsCancel(cmd *cobra.Command, args []string) error {
 		}
 	}
 	return nil
+}
+
+// aohCancelFence is the writer-lease fence of the cancel of runID: on a
+// linked host without the writer lease (aohWriterRefusal) it refuses the
+// cancel of a run that is not a workbench recipe's, since that run's row
+// is replicated and only the holder writes it (Task 21). A workbench
+// recipe's run is local and stays cancellable on either host (a fence that
+// always passes). A run id that does not exist is left to the cancel,
+// which says so. The cancel asks the fence before it starts and again
+// inside its transaction (CancelAutomationRunFenced); the fence reads only
+// the hub dir, never the database.
+func aohCancelFence(database *db.DB, runID int64) (func() error, error) {
+	pass := func() error { return nil }
+	r, err := database.GetAutomationRun(runID)
+	if errors.Is(err, db.ErrAutomationRunNotFound) {
+		return pass, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	a, err := database.GetAutomation(r.AutomationID)
+	if err != nil && !errors.Is(err, db.ErrAutomationNotFound) {
+		return nil, err
+	}
+	if a != nil && a.Scope == string(automations.ScopeWorkbench) {
+		return pass, nil
+	}
+	return aohWriterRefusal, nil
 }
 
 // builtinDaemonNotRunningNote is run's note for a built-in when no daemon
