@@ -419,6 +419,25 @@ final class PairingSheetGrantsTests: XCTestCase {
         withExtendedLifetime(model) {}
     }
 
+    /// While the step is locked Esc still closes the sheet. ViewInspector does
+    /// not read a keyboard shortcut, so this reads the source of Done in
+    /// `codeButtons` alone: the waiting step's Done has the same shortcut.
+    func testTheLockedStepsDoneTakesEsc() throws {
+        let file = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/Views/Settings/MobileLinkSheet.swift")
+        let text = try String(contentsOf: file, encoding: .utf8)
+        let start = try XCTUnwrap(text.range(of: "private var codeButtons: some View {"))
+        let end = try XCTUnwrap(text.range(of: "\n    }\n", range: start.upperBound..<text.endIndex))
+        let codeButtons = text[start.upperBound..<end.lowerBound]
+        let locked = try XCTUnwrap(codeButtons.range(of: "if model.isLocked {"))
+        let unlocked = try XCTUnwrap(codeButtons.range(of: "} else {", range: locked.upperBound..<codeButtons.endIndex))
+        let done = codeButtons[locked.upperBound..<unlocked.lowerBound]
+        XCTAssertTrue(done.contains("Button(Copy.doneTitle, action: onDone)"), "Done closes the locked step")
+        XCTAssertTrue(done.contains(".keyboardShortcut(.cancelAction)"), "Esc is Done on the locked step")
+    }
+
     func testDismissClearsPendingAllows() async throws {
         let (model, _) = try await settings(phone(typing: false, permissions: false, startGranted: false, chat: true))
         let row = try XCTUnwrap(model.phoneRow(id: "AAAA0001"))
