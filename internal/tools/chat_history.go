@@ -120,7 +120,13 @@ FROM chat_conversations WHERE id = ?`, id).Scan(&isolated)
 // leavesOutLocalTurns reports whether call may not read what the local model
 // wrote in this chat: it may quote raw text of a source kept on this Mac, and
 // the caller runs elsewhere.
-func leavesOutLocalTurns(Call) bool { return db.LeavesOutLocalTurns() }
+func leavesOutLocalTurns(call Call) bool { return len(call.HiddenSources()) > 0 }
+
+// localArtifactError refuses a version the local model made.
+func localArtifactError(version int, key string) error {
+	return &ValidationError{Msg: fmt.Sprintf("version %d of artifact %q was made by the local model and stays on this Mac: "+
+		"it may quote what the owner keeps here", version, key)}
+}
 
 func chatTime(sec float64) string {
 	return time.Unix(int64(sec), 0).UTC().Format(time.RFC3339)
@@ -342,8 +348,7 @@ func NewGetChatArtifact() *Tool {
 					return nil, err
 				}
 				if local[r.MessageID] {
-					return nil, &ValidationError{Msg: fmt.Sprintf("version %d of artifact %q was made by the local model and stays on this Mac: "+
-						"it may quote what the owner keeps here", r.Version, key)}
+					return nil, localArtifactError(r.Version, key)
 				}
 			}
 			if a.FromChar > 0 && a.FromChar >= r.Chars {

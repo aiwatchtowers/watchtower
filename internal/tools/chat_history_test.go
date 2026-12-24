@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 )
 
@@ -109,9 +110,8 @@ func TestChatHistory_LocalTurnsStayOnThisMac(t *testing.T) {
 		return out.(map[string]any)["content"].(string), nil
 	}
 
-	ticked := false
-	db.LeaveOutLocalTurns = func() bool { return ticked }
-	t.Cleanup(func() { db.LeaveOutLocalTurns = nil })
+	var ticked []string
+	reg.SetHiddenSources(func() []string { return ticked })
 
 	assert.Equal(t, []string{"cloud question", "cloud answer", "local question", "local answer"},
 		messageTexts(callChatRead(t, reg, "get_chat_history", conv, `{}`)))
@@ -120,7 +120,7 @@ func TestChatHistory_LocalTurnsStayOnThisMac(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "both v3", content)
 
-	ticked = true
+	ticked = []string{config.LocalOnlyMeetings}
 	history := callChatRead(t, reg, "get_chat_history", conv, `{}`)
 	assert.Equal(t, []string{"cloud question", "cloud answer"}, messageTexts(history))
 	assert.EqualValues(t, 2, history["total"])
@@ -136,6 +136,25 @@ func TestChatHistory_LocalTurnsStayOnThisMac(t *testing.T) {
 		content, err := open(args)
 		require.NoError(t, err, args)
 		assert.Equal(t, want, content)
+	}
+
+	// A model on this Mac reads its own turns.
+	for tool, wants := range map[string][]string{
+		"get_chat_history":    {"cloud answer", "local question", "local answer"},
+		"list_chat_artifacts": {"cloud-doc", "local-doc", "both"},
+		"get_chat_artifact":   {"both v3"},
+	} {
+		args := `{}`
+		if tool == "get_chat_artifact" {
+			args = `{"key":"both"}`
+		}
+		out, err := reg.CallRead(context.Background(), tool, json.RawMessage(args), Binding{Surface: "main", ConversationID: conv, LocalModel: true})
+		require.NoError(t, err, tool)
+		raw, err := json.Marshal(out)
+		require.NoError(t, err)
+		for _, want := range wants {
+			assert.Contains(t, string(raw), want, tool)
+		}
 	}
 }
 

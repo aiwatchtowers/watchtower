@@ -168,7 +168,9 @@ func editArtifactTx(ctx context.Context, tx *sql.Tx, r ArtifactRequest, now floa
 
 // editMessageTx is the message an owner's edit of base belongs to: base's
 // while that is on the visible branch, the current version's when the branch
-// changed under the editor, base's again when the branch has no version.
+// changed under the editor, base's again when the branch has no version. While
+// a source is kept on this Mac, the local model's text stays with its answer: a
+// version under a cloud answer is open to cloud models.
 func editMessageTx(ctx context.Context, tx *sql.Tx, r ArtifactRequest, base artifactRow) (int64, error) {
 	visible, err := db.MessageOnVisibleBranch(ctx, tx, r.Conversation, base.messageID)
 	if err != nil {
@@ -183,6 +185,15 @@ func editMessageTx(ctx context.Context, tx *sql.Tx, r ArtifactRequest, base arti
 	}
 	if current == nil {
 		return base.messageID, nil
+	}
+	if db.LeavesOutLocalTurns() {
+		local, err := db.LocalChatReplies(ctx, tx, r.Conversation)
+		if err != nil {
+			return 0, wrapArtifact(err)
+		}
+		if local[base.messageID] && !local[current.MessageID] {
+			return base.messageID, nil
+		}
 	}
 	return current.MessageID, nil
 }

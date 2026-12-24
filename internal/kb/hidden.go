@@ -27,7 +27,8 @@ var rawOrigins = map[string]string{
 	"chat":       anyOrigin, // a chat's words may come from anywhere
 
 	// Written by Watchtower's AI or by the owner, or read from a source that
-	// cannot be kept. An idea is judged by its quotes (HiddenSources).
+	// cannot be kept. An idea is judged by its quotes, a chat artifact by the
+	// answer that made it (HiddenSources).
 	"idea": notRaw, "digest": notRaw, "stream_digest": notRaw, "recap": notRaw,
 	"chat_artifact": notRaw, "owner": notRaw, WorkbenchDocSource: notRaw, GuideSource: notRaw,
 	"calendar": notRaw, "jira": notRaw, "linear": notRaw, "confluence": notRaw,
@@ -60,7 +61,7 @@ func HiddenIn(filter, hidden []string) []string {
 	for _, h := range hidden {
 		if slices.ContainsFunc(filter, func(name string) bool {
 			local, raw := RawOrigin(name)
-			return name == "idea" || raw && (local == h || local == anyOrigin)
+			return name == "idea" || name == "chat_artifact" || raw && (local == h || local == anyOrigin)
 		}) {
 			out = append(out, h)
 		}
@@ -70,8 +71,8 @@ func HiddenIn(filter, hidden []string) []string {
 
 // HiddenSources is the SQL condition (over kb_documents aliased alias) that
 // leaves out every document holding raw text of sources, with its arguments:
-// the sources' own documents, and an idea with a quote from one of them or
-// from a chat. A name that is not classified is left out too. It is empty when
+// the sources' own documents, an idea with a quote from one of them or from a
+// chat, and an artifact the local model wrote (notLocalArtifact). A name that is not classified is left out too. It is empty when
 // nothing is hidden. alias is a constant at every call site, never input.
 //
 // For an idea it reads the live quotes, while the indexed text can be older:
@@ -91,7 +92,8 @@ func HiddenSources(alias string, sources []string) (string, []any) {
 	return `(` + alias + `.source` + in + ` AND (` + alias + `.source <> 'idea' OR EXISTS (SELECT 1 FROM ideas hi
 			WHERE hi.id = CAST(substr(` + alias + `.id, length('idea:') + 1) AS INTEGER) AND hi.status <> 'merged'
 			AND NOT EXISTS (SELECT 1 FROM idea_mentions hm
-				WHERE hm.idea_id = hi.id AND trim(hm.quote) <> '' AND NOT hm.source` + in + `))))`,
+				WHERE hm.idea_id = hi.id AND trim(hm.quote) <> '' AND NOT hm.source` + in + `)))
+			AND (` + alias + `.source <> 'chat_artifact' OR ` + notLocalArtifact(alias) + `))`,
 		slices.Concat(open, open)
 }
 
@@ -143,7 +145,8 @@ func OnlyHiddenSources(filter, hidden []string) bool {
 
 // HiddenError is GetDocument's answer for a document that exists but holds
 // raw text of a hidden source. It names no title. Sources are the config
-// names of the sources it may hold: its own, or every hidden one for an idea.
+// names of the sources it may hold: its own, or every hidden one for an idea or
+// a chat artifact.
 type HiddenError struct{ Sources []string }
 
 func (e *HiddenError) Error() string {

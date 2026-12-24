@@ -190,7 +190,7 @@ func countHiddenMatches(ctx context.Context, database *db.DB, req kb.Request) (i
 	}
 	req.Sources = nil
 	for _, s := range asked {
-		if s == "idea" || kb.OnlyHiddenSources([]string{s}, req.Hidden) {
+		if len(kb.HiddenIn([]string{s}, req.Hidden)) > 0 {
 			req.Sources = append(req.Sources, s)
 		}
 	}

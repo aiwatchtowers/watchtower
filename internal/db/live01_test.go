@@ -172,8 +172,9 @@ var displayOnlyReadersAt = map[string]string{
 	// A deleted workbench's session decision Discuss chats.
 	"db/session_decision_discuss.go:deleteWorkbenchSessionDecisionDiscussChats": "delete only",
 	// The Watchman chats' tree (#3014 D1b-D3b).
-	"db/local_turns.go:localTurnIDs":     "the ids of the turns the local model answered, which the readers above leave out while a source is kept on this Mac; ids, roles and providers, no text",
-	"db/local_turns.go:LocalChatReplies": "which of a chat's messages the local model wrote, for the chat's own artifact tools; ids, roles and providers, no text",
+	"db/local_turns.go:localTurnIDs":              "the ids of the turns the local model answered, which the readers above leave out while a source is kept on this Mac; ids, roles and providers, no text",
+	"db/local_turns.go:LocalChatReplies":          "which of a chat's messages the local model wrote, for its artifact tools and the owner's artifact edit; ids, roles and providers, no text",
+	"kb/source_chat_artifact.go:notLocalArtifact": "a condition that leaves out kept artifacts the local model wrote; over keptJoin, which skips Live Slack chats, and reads no text",
 
 	"db/chat_tree.go:LinkChatRowTx":      "links a just-inserted Watchman chat row under its parent (or the leaf) and moves the leaf; reads ids and context_type, no text",
 	"db/chat_tree.go:OnChatPathSQL":      "a constant path clause the Watchman replays add to their own reads; reads nothing itself",

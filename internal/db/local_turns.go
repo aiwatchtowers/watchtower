@@ -27,6 +27,9 @@ func LeavesOutLocalTurns() bool { return LeaveOutLocalTurns != nil && LeaveOutLo
 // Ollama model that ran elsewhere looks the same and counts too.
 func LocalChatReply(role, provider string) bool { return role == "assistant" && provider == "ollama" }
 
+// NotLocalChatReply is LocalChatReply's opposite as SQL, over chat_messages m.
+const NotLocalChatReply = `NOT (m.role = 'assistant' AND COALESCE(m.provider, '') = 'ollama')`
+
 // WithoutLocalTurns is rows of one chat, oldest first, without the answers of
 // the local model and the owner message each of them answers.
 func WithoutLocalTurns[T any](rows []T, of func(T) (role, provider string)) []T {
