@@ -109,6 +109,7 @@ type turnItem struct {
 // rebuilt is "<sid>:<idx>:<entry id>", and the id counts: after it nothing is
 // skipped or read twice when the indexes moved, and when the id is gone the
 // session is read again (a turn is stored once, by its entry id).
+// A turn that turns up before the marked entry later is not read.
 //
 // A session read in part never stops the others and never holds learning
 // up, and its mark never moves: it stays marked and is read again at the next
