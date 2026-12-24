@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-
-	"watchtower/internal/netsec"
 )
 
 // responseHeaderTimeout bounds how long a request waits for the server's
@@ -27,26 +25,28 @@ var dialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.S
 
 // NewHTTPClient returns the client for an OpenAI-compatible server: bounded
 // dial, TLS handshake and wait for response headers, and no total timeout, so
-// a legitimately long generation or stream is never cut short. A server on
-// this Mac cannot redirect a request to another one (keepOnLocalServer).
+// a legitimately long generation or stream is never cut short.
 func NewHTTPClient() *http.Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.DialContext = dialContext
 	t.TLSHandshakeTimeout = 10 * time.Second
 	t.ResponseHeaderTimeout = responseHeaderTimeout
-	return &http.Client{Transport: t, CheckRedirect: keepOnLocalServer}
+	return &http.Client{Transport: t, CheckRedirect: checkRedirect}
 }
 
-// keepOnLocalServer refuses a redirect from a loopback server to any other
-// host or port: a 307 repeats the POST body, so following it would send the
-// prompt somewhere CheckLocal never looked at. Go's default 10-hop cap is kept
-// (a CheckRedirect replaces it).
-func keepOnLocalServer(req *http.Request, via []*http.Request) error {
+// checkRedirect keeps a call made with CallOptions on the server it was sent
+// to: a 307 repeats the POST body, so following it would send the prompt
+// somewhere CheckLocal never looked at. Other calls follow redirects as Go
+// does by default, 10-hop cap included (a CheckRedirect replaces it).
+func checkRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return fmt.Errorf("stopped after %d redirects", len(via))
 	}
-	if from := via[0].URL; netsec.IsLoopbackHost(from.Hostname()) && !strings.EqualFold(req.URL.Host, from.Host) {
-		return fmt.Errorf("redirect refused: the local model server at %s pointed to %s", from.Host, req.URL.Host)
+	if _, ok := callOptionsFrom(req.Context()); !ok {
+		return nil
+	}
+	if from := via[0].URL; req.URL.Scheme != from.Scheme || !strings.EqualFold(req.URL.Host, from.Host) {
+		return fmt.Errorf("redirect refused: the model server at %s pointed to %s://%s", from.Host, req.URL.Scheme, req.URL.Host)
 	}
 	return nil
 }

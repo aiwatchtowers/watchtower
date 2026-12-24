@@ -23,7 +23,8 @@ const (
 type fakeOllama struct {
 	tags, show, ps string
 	status         map[string]int // path -> status, 200 when absent
-	redirectTo     string         // when set, every request is redirected there
+	redirectTo     string         // when set, redirectPath is redirected there
+	redirectPath   string
 
 	mu       sync.Mutex
 	requests []string
@@ -57,7 +58,7 @@ func (f *fakeOllama) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.requests = append(f.requests, r.Method+" "+r.URL.Path)
 	f.bodies[r.URL.Path] = string(body)
 
-	if f.redirectTo != "" {
+	if f.redirectTo != "" && r.URL.Path == f.redirectPath {
 		http.Redirect(w, r, f.redirectTo, http.StatusTemporaryRedirect)
 		return
 	}
@@ -86,7 +87,7 @@ func (f *fakeOllama) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestCheckLocal_LocalModelReportsContextAfterLoad(t *testing.T) {
-	for _, suffix := range []string{"", "/", "/v1", "/v1/"} {
+	for _, suffix := range []string{"", "/"} {
 		t.Run("base url ending in "+suffix, func(t *testing.T) {
 			f := newFakeOllama()
 			st, err := CheckLocal(context.Background(), f.start(t)+suffix, "acme")
@@ -95,6 +96,18 @@ func TestCheckLocal_LocalModelReportsContextAfterLoad(t *testing.T) {
 			require.Equal(t, []string{"GET /api/tags", "POST /api/show", "POST /api/generate", "GET /api/ps"}, f.seen())
 			require.JSONEq(t, `{"model":"acme","stream":false}`, f.bodies["/api/generate"], "an empty load call")
 		})
+	}
+}
+
+// The chat calls add /v1 themselves, so an address that already ends in it
+// serves neither them nor the check.
+func TestCheckLocal_AddressEndingInV1IsNotReachable(t *testing.T) {
+	for _, suffix := range []string{"/v1", "/v1/"} {
+		f := newFakeOllama()
+		st, err := CheckLocal(context.Background(), f.start(t)+suffix, "acme")
+		require.ErrorContains(t, err, "HTTP 404")
+		require.Equal(t, State{}, st)
+		require.Equal(t, []string{"GET /v1/api/tags"}, f.seen())
 	}
 }
 
@@ -152,8 +165,11 @@ func TestCheckLocal_UnexpectedAnswersFailClosed(t *testing.T) {
 			breakIt(f)
 			st, err := CheckLocal(context.Background(), f.start(t), "acme")
 			require.Error(t, err)
-			require.True(t, st.Reachable, "the server answered")
-			require.False(t, st.OnThisMac)
+			want := State{}
+			if strings.HasPrefix(name, "show") {
+				want = State{Reachable: true, Installed: true}
+			}
+			require.Equal(t, want, st)
 			require.NotContains(t, f.seen(), "POST /api/generate")
 		})
 	}
@@ -251,53 +267,91 @@ func TestCheckLocal_CallerContextStopsTheLoad(t *testing.T) {
 	require.Zero(t, st.ContextTokens)
 }
 
-func TestCheckLocal_DoesNotFollowRedirects(t *testing.T) {
-	other := newFakeOllama()
-	f := newFakeOllama()
-	f.redirectTo = other.start(t)
+func TestCheckLocal_NoCheckFollowsARedirect(t *testing.T) {
+	for _, path := range []string{"/api/tags", "/api/show", "/api/generate", "/api/ps"} {
+		t.Run(path, func(t *testing.T) {
+			other := newFakeOllama()
+			f := newFakeOllama()
+			f.redirectTo, f.redirectPath = other.start(t), path
 
-	st, err := CheckLocal(context.Background(), f.start(t), "acme")
-	require.ErrorContains(t, err, "HTTP 307")
-	require.Equal(t, State{Reachable: true}, st)
-	require.Empty(t, other.seen())
+			st, err := CheckLocal(context.Background(), f.start(t), "acme")
+			require.ErrorContains(t, err, path+" returned HTTP 307")
+			require.Zero(t, st.ContextTokens)
+			require.Empty(t, other.seen())
+		})
+	}
 }
 
-// A 307 repeats the POST body, so following one off a local server would hand
-// the prompt to whoever it names.
-func TestChatCalls_LocalServerCannotRedirectThePromptAway(t *testing.T) {
-	other := newFakeOllama()
-	f := newFakeOllama()
-	f.redirectTo = other.start(t)
-	base := f.start(t)
-
-	_, _, _, err := NewGenerator("m", "m", base).Generate(context.Background(), "", "raw text", "")
-	require.ErrorContains(t, err, "redirect refused")
-
-	_, _, err = NewClient("m", base).QuerySync(context.Background(), "", "raw text", "")
-	require.ErrorContains(t, err, "redirect refused")
-
-	textCh, errCh, _ := NewClient("m", base).Query(context.Background(), "", "raw text", "")
-	drain(textCh)
-	require.ErrorContains(t, <-errCh, "redirect refused")
-
-	require.Empty(t, other.seen())
+// chatCalls makes each kind of chat request and returns its error.
+var chatCalls = map[string]func(ctx context.Context, base string) error{
+	"Generate": func(ctx context.Context, base string) error {
+		_, _, _, err := NewGenerator("m", "m", base).Generate(ctx, "", "raw text", "")
+		return err
+	},
+	"QuerySync": func(ctx context.Context, base string) error {
+		_, _, err := NewClient("m", base).QuerySync(ctx, "", "raw text", "")
+		return err
+	},
+	"Query": func(ctx context.Context, base string) error {
+		textCh, errCh, _ := NewClient("m", base).Query(ctx, "", "raw text", "")
+		drain(textCh)
+		return <-errCh
+	},
 }
 
-func TestKeepOnLocalServer_OtherHopsAreFollowed(t *testing.T) {
-	hop := func(rawURL string) *http.Request {
-		r, err := http.NewRequest(http.MethodPost, rawURL, nil)
-		require.NoError(t, err)
-		return r
+// A 307 repeats the POST body, so following one would hand the prompt to
+// whoever it names.
+func TestChatCalls_RedirectIsRefusedOnlyWithOptions(t *testing.T) {
+	for name, call := range chatCalls {
+		t.Run(name, func(t *testing.T) {
+			answer := okReply
+			if name == "Query" {
+				answer = "data: [DONE]\n"
+			}
+			other, got := bodyServer(t, answer)
+			f := newFakeOllama()
+			f.redirectTo, f.redirectPath = other, "/v1/chat/completions"
+			base := f.start(t)
+
+			err := call(WithCallOptions(context.Background(), CallOptions{}), base)
+			require.ErrorContains(t, err, "redirect refused")
+			require.Empty(t, *got)
+
+			require.NoError(t, call(context.Background(), base))
+			require.Contains(t, *got, "raw text", "without options the redirect is followed as before")
+		})
 	}
-	via := func(rawURL string, n int) []*http.Request {
-		out := make([]*http.Request, n)
-		for i := range out {
-			out[i] = hop(rawURL)
-		}
-		return out
+}
+
+func TestCheckRedirect(t *testing.T) {
+	withOptions := WithCallOptions(context.Background(), CallOptions{})
+	const from = "http://localhost:11434/a"
+	cases := map[string]struct {
+		ctx     context.Context
+		to      string
+		hops    int
+		refused bool
+	}{
+		"same server":              {withOptions, "http://localhost:11434/b", 1, false},
+		"other host":               {withOptions, "http://example.com:11434/a", 1, true},
+		"other port":               {withOptions, "http://localhost:11435/a", 1, true},
+		"other scheme":             {withOptions, "https://localhost:11434/a", 1, true},
+		"without options":          {context.Background(), "https://example.com/a", 1, false},
+		"without options, 10 hops": {context.Background(), from, 10, true},
+		"with options, 10 hops":    {withOptions, from, 10, true},
 	}
-	require.NoError(t, keepOnLocalServer(hop("http://localhost:11434/b"), via("http://localhost:11434/a", 1)))
-	require.NoError(t, keepOnLocalServer(hop("https://b.example.com/"), via("https://a.example.com/", 1)), "a remote server keeps today's behaviour")
-	require.Error(t, keepOnLocalServer(hop("https://example.com/"), via("http://localhost:11434/", 1)))
-	require.Error(t, keepOnLocalServer(hop("https://a.example.com/"), via("https://a.example.com/", 10)), "Go's default cap is kept")
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			first, err := http.NewRequestWithContext(tc.ctx, http.MethodPost, from, nil)
+			require.NoError(t, err)
+			next, err := http.NewRequestWithContext(tc.ctx, http.MethodPost, tc.to, nil)
+			require.NoError(t, err)
+			via := make([]*http.Request, tc.hops)
+			for i := range via {
+				via[i] = first
+			}
+			err = checkRedirect(next, via)
+			require.Equal(t, tc.refused, err != nil, "err = %v", err)
+		})
+	}
 }

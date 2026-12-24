@@ -28,11 +28,18 @@ var ErrCutReply = errors.New("the reply was cut at the token limit")
 
 type callOptionsKey struct{}
 
-// WithCallOptions sets o for the Generator calls made with ctx. Even empty
-// options make a cut reply fail with ErrCutReply; without options its text is
-// returned as if it were whole.
+// WithCallOptions sets o for the Generator calls made with ctx. Options, even
+// empty ones, also mark the call as one that must stay on its server and come
+// back whole: a redirect elsewhere is refused, and a cut reply fails with
+// ErrCutReply. Without options the redirect is followed and the cut text is
+// returned.
 func WithCallOptions(ctx context.Context, o CallOptions) context.Context {
 	return context.WithValue(ctx, callOptionsKey{}, o)
+}
+
+func callOptionsFrom(ctx context.Context) (CallOptions, bool) {
+	o, ok := ctx.Value(callOptionsKey{}).(CallOptions)
+	return o, ok
 }
 
 // apply adds the options to a request.
@@ -82,7 +89,7 @@ func (g *Generator) Generate(ctx context.Context, systemPrompt, userMessage, _ s
 		Messages: buildMessages(systemPrompt, userMessage),
 		Stream:   false,
 	}
-	options, hasOptions := ctx.Value(callOptionsKey{}).(CallOptions)
+	options, hasOptions := callOptionsFrom(ctx)
 	options.apply(&chat)
 	body, err := json.Marshal(chat)
 	if err != nil {
