@@ -105,7 +105,7 @@ package enum OnboardingAgentCheck {
             if answer.ok { return result }
         }
         let outcomes = await withTaskGroup(of: AgentOutcome.self) { group in
-            for agent in Agent.allCases {
+            for agent in Agent.launchable {
                 group.addTask { await check(agent, probes) }
             }
             var all: [AgentOutcome] = []

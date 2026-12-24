@@ -5,7 +5,8 @@ import Foundation
 /// the view only lays it out. Spec:
 /// `docs/superpowers/specs/2026-11-10-onboarding-agent-choice-design.md`.
 package struct OnboardingAgentChoice: Equatable, Sendable {
-    /// The agent kinds the section offers; every per-agent value is the
+    /// The agent kinds; the section offers the `launchable` ones, since its
+    /// pick is also the workbench's default agent. Every per-agent value is the
     /// kind's adapter's `AgentSetup` (LLMTRANSPORT-01, ask #1211).
     package typealias Agent = AgentKind
 
@@ -152,7 +153,7 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
     package var otherProviderFailure: String?
 
     package init(
-        statuses: [Agent: Status] = Dictionary(uniqueKeysWithValues: Agent.allCases.map { ($0, Status.checking) }),
+        statuses: [Agent: Status] = Dictionary(uniqueKeysWithValues: Agent.launchable.map { ($0, Status.checking) }),
         otherProvider: String? = nil,
         otherProviderFailure: String? = nil
     ) {
@@ -174,7 +175,7 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
     /// first installed, else the first one the policy allows.
     package mutating func applyDefault(configured: String?) {
         guard !picked else { return }
-        let allowed = Agent.allCases.filter { status($0) != .forbidden }
+        let allowed = Agent.launchable.filter { status($0) != .forbidden }
         if let configured, let agent = Agent(rawValue: configured), allowed.contains(agent) {
             selected = agent
             return
@@ -276,13 +277,13 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
     }
 
     package var isChecking: Bool {
-        checkInFlight || Agent.allCases.contains { status($0) == .checking }
+        checkInFlight || Agent.launchable.contains { status($0) == .checking }
     }
 
     /// Neither CLI is on this Mac (the policy may leave one out).
     package var noneInstalled: Bool {
-        Agent.allCases.allSatisfy { status($0) == .notInstalled || status($0) == .forbidden }
-            && Agent.allCases.contains { status($0) == .notInstalled }
+        Agent.launchable.allSatisfy { status($0) == .notInstalled || status($0) == .forbidden }
+            && Agent.launchable.contains { status($0) == .notInstalled }
     }
 
     // MARK: Copy

@@ -13,13 +13,17 @@ extension AgentRegistry.Snapshot {
     }
 
     /// The bundled registry with one more session agent, `id`, a copy of
-    /// `like`'s row under its own id and name.
-    package static func bundled(adding id: String, displayName: String, like: String = "codex") -> Self {
+    /// `like`'s row under its own id and name; `launchPending` is the reason
+    /// its sessions cannot be started yet, "" for one that can.
+    package static func bundled(
+        adding id: String, displayName: String, like: String = "codex", launchPending: String = ""
+    ) -> Self {
         var snapshot = AgentRegistry.bundled
         guard var row = snapshot.rows.first(where: { $0.id == like }) else { return snapshot }
         row.id = id
         row.displayName = displayName
         row.tag = displayName
+        row.launchPending = launchPending
         snapshot.rows.append(row)
         return snapshot
     }

@@ -98,9 +98,9 @@ final class AgentPrimarySitesTests: XCTestCase {
     func testThePickerShowsAnUnknownDefaultAsItsOwnRow() {
         let unknown = AgentKind(registryID: "sample-agent")
         let choices = AgentChoicePresentation.defaultAgentChoices(current: unknown)
-        XCTAssertEqual(choices, AgentKind.allCases + [unknown])
+        XCTAssertEqual(choices, AgentKind.launchable + [unknown])
         XCTAssertEqual(choices.last?.displayName, "unknown agent sample-agent")
-        XCTAssertEqual(AgentChoicePresentation.defaultAgentChoices(current: .codex), AgentKind.allCases)
+        XCTAssertEqual(AgentChoicePresentation.defaultAgentChoices(current: .codex), AgentKind.launchable)
     }
 
     /// The refusal of a start whose default agent is unknown names the id

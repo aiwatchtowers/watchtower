@@ -1252,11 +1252,13 @@ extension WorkbenchesViewModel {
     /// Why a new session of `agent` is refused before anything is written,
     /// nil when it may start. An agent no registry row has (an unknown
     /// `workbench.default_agent`) is refused by name before the policy reads
-    /// it: never run as another (spec P1); then an agent the organization's
-    /// policy forbids (#608). `createAndActivate` checks every start with it;
+    /// it: never run as another (spec P1); then one whose launch is not built
+    /// yet, with its reason; then an agent the organization's policy forbids
+    /// (#608). `createAndActivate` checks every start with it;
     /// the hand-off sheet asks it before it closes.
     func newSessionRefusal(agent: AgentKind) -> String? {
         guard agent.isKnown else { return AgentChoicePresentation.unknownDefaultAgentRefusal(agent) }
+        if let refusal = agent.launchRefusal { return refusal }
         return ConnectionTest.policyRefusal(provider: agent.rawValue, policy: managedPolicy())
     }
 
