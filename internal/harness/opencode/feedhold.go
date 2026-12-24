@@ -108,8 +108,12 @@ func (r *reader) dropAll() {
 	clear(r.kids)
 }
 
-// noteBehind remembers that key's log misses something. r.mu is held.
-func (r *reader) noteBehind(key string) {
+// noteBehind remembers whether key's log misses something. r.mu is held.
+func (r *reader) noteBehind(key string, behind bool) {
+	if !behind {
+		delete(r.behind, key)
+		return
+	}
 	if len(r.behind) >= maxBehind {
 		clear(r.behind) // a first read of them is then the log's alone again
 	}
@@ -118,7 +122,10 @@ func (r *reader) noteBehind(key string) {
 
 // size is roughly what m's text takes.
 func (m *mapper) size() int64 {
-	n := sizeOf(m.entries)
+	if m == nil {
+		return 0
+	}
+	n := sizeOf(m.entries) + int64(64*len(m.said))
 	for _, c := range m.calls {
 		n += entryBytes + int64(len(c.input))
 	}

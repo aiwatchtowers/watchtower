@@ -19,6 +19,9 @@ const markerPrefix = "opencode:"
 // session, a word of the export's argv.
 var feedID = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
 
+// stepStarted names an answer before anything of it.
+const stepStarted = "session.step.started"
+
 // subagentTool starts a child session.
 const subagentTool = "subagent"
 
@@ -123,6 +126,14 @@ type mapper struct {
 	// total and bad count an export's messages: those whose fields the mapper
 	// needs are missing or of another shape are bad.
 	total, bad int
+	// lost are the entry or message ids each bad one of them stands for, open
+	// is its last answer when that is still being written.
+	lost [][]string
+	open string
+	// said are the answers the log named, true once it had a text of one.
+	said map[string]bool
+	// touched are the entries put since it was last emptied; nil keeps none.
+	touched map[string]struct{}
 	// earlier maps the part of the log before a cursor, asked once and only
 	// for a call or a marker the lines after it do not carry.
 	earlier func() *mapper
@@ -132,11 +143,14 @@ type mapper struct {
 }
 
 func newMapper(conv string) *mapper {
-	return &mapper{conv: conv, idx: map[string]int{}, calls: map[string]call{}, unknown: map[string]int{}}
+	return &mapper{conv: conv, idx: map[string]int{}, calls: map[string]call{}, unknown: map[string]int{}, said: map[string]bool{}}
 }
 
 func (m *mapper) put(e sessionfeed.Entry) {
 	e.Conversation = m.conv
+	if m.touched != nil {
+		m.touched[e.ID] = struct{}{}
+	}
 	if m.onMarker != nil && e.Subagent != nil {
 		m.onMarker(*e.Subagent)
 	}
@@ -161,10 +175,12 @@ func (m *mapper) unknownKind(kind string) {
 	m.unknown[kind]++
 }
 
+const formatSuffix = ":feed-format"
+
 // format says once that this OpenCode writes something newer than the reader.
 func (m *mapper) format(when time.Time) {
 	e := formatEntry()
-	e.ID, e.Kind, e.At = m.conv+":feed-format", sessionfeed.KindEvent, when
+	e.ID, e.Kind, e.At = m.conv+formatSuffix, sessionfeed.KindEvent, when
 	m.put(e)
 }
 
@@ -217,6 +233,14 @@ func (m *mapper) marker(child string) (sessionfeed.Entry, bool) {
 // event maps one event of the conversation.
 func (m *mapper) event(l logLine) {
 	newest, known := eventVersions[l.Type]
+	if l.Type == stepStarted {
+		var d struct {
+			Message string `json:"assistantMessageID"`
+		}
+		if json.Unmarshal(l.Data, &d) == nil && feedID.MatchString(d.Message) && !m.said[d.Message] {
+			m.said[d.Message] = false
+		}
+	}
 	if !known {
 		if !slices.Contains(plainEvents, l.Type) {
 			m.unknownKind(l.Type)
@@ -250,6 +274,7 @@ func (m *mapper) event(l logLine) {
 		}
 		if ok = json.Unmarshal(l.Data, &d) == nil && feedID.MatchString(d.Message) && d.Ordinal >= 0; ok {
 			m.text(d.Message, d.Ordinal, d.Text, when)
+			m.said[d.Message] = true
 		}
 	case "session.tool.input.started", "session.tool.called", "session.tool.success", "session.tool.failed":
 		ok = m.tool(l.Type, l.Data, when)
@@ -329,9 +354,11 @@ func runStatus(s string) string {
 	return sessionfeed.StatusFinished
 }
 
+func textID(id string, ordinal int) string { return id + ":" + strconv.Itoa(ordinal) }
+
 func (m *mapper) text(id string, ordinal int, text string, when time.Time) {
 	if text = strings.TrimSpace(text); text != "" {
-		m.put(sessionfeed.Entry{ID: id + ":" + strconv.Itoa(ordinal), Kind: sessionfeed.KindAgent, At: when, Text: text})
+		m.put(sessionfeed.Entry{ID: textID(id, ordinal), Kind: sessionfeed.KindAgent, At: when, Text: text})
 	}
 }
 
@@ -426,7 +453,8 @@ type exportMessage struct {
 	ID   string  `json:"id"`
 	Type string  `json:"type"`
 	Time struct {
-		Created int64 `json:"created"`
+		Created   int64 `json:"created"`
+		Completed int64 `json:"completed"`
 	} `json:"time"`
 	Content *[]json.RawMessage `json:"content"`
 }
@@ -449,6 +477,7 @@ type exportItem struct {
 // give the same text.
 func (m *mapper) exported(e exportMessage) {
 	if e.Type == "idle" {
+		m.open = "" // the turn is over, however its last answer ended
 		return
 	}
 	m.total++
@@ -457,29 +486,59 @@ func (m *mapper) exported(e exportMessage) {
 	case "user", "synthetic":
 		if ok = ok && e.Text != nil; ok {
 			e.message.Text = *e.Text
+			touched := m.touched
+			m.touched = nil // they are no part of an answer
 			m.message(e.ID, e.Type, e.message, when)
+			m.touched = touched
 		}
 	case "assistant":
-		ok = ok && e.Content != nil && m.answer(e.ID, *e.Content, when)
+		m.open, m.touched = "", map[string]struct{}{}
+		if e.Time.Completed == 0 {
+			m.open = e.ID
+		}
+		if ok {
+			if e.Content == nil {
+				ok = false
+			} else if lost := m.answer(e.ID, *e.Content, when); len(lost) > 0 {
+				m.odd(lost...)
+				return
+			}
+		}
 	default:
 		m.unknownKind("export:" + e.Type)
 		m.bad++
 		return
 	}
 	if !ok {
-		m.skipped++
-		m.bad++
+		m.odd(e.ID)
 	}
 }
 
-// answer maps an assistant message's items; false when their shape is not
-// the one the mapper knows.
-func (m *mapper) answer(id string, items []json.RawMessage, when time.Time) bool {
-	ordinal, known, odd := 0, 0, 0
+// odd counts one message of the export that has something the mapper cannot
+// read: the texts of ids, or a whole message.
+func (m *mapper) odd(ids ...string) {
+	m.skipped++
+	m.bad++
+	m.lost = append(m.lost, ids)
+}
+
+// answer maps an assistant message's items and returns the ids of what it
+// could not read: a text's own, else the message's.
+func (m *mapper) answer(id string, items []json.RawMessage, when time.Time) (lost []string) {
+	ordinal, known := 0, 0
 	for _, raw := range items {
 		var it exportItem
-		if json.Unmarshal(raw, &it) != nil || (it.Type == "text" && it.Text == nil) {
-			odd++
+		err := json.Unmarshal(raw, &it)
+		if it.Type == "text" && (err != nil || it.Text == nil) {
+			lost = append(lost, textID(id, ordinal))
+			ordinal++
+			continue
+		}
+		if err != nil {
+			lost = append(lost, id)
+			if it.Type == "" {
+				return lost // it may be a text: what follows has no sure id
+			}
 			continue
 		}
 		itemAt := at(it.Time.Created)
@@ -501,5 +560,8 @@ func (m *mapper) answer(id string, items []json.RawMessage, when time.Time) bool
 			m.unknownKind("export:" + it.Type)
 		}
 	}
-	return odd == 0 && (known > 0 || len(items) == 0)
+	if len(lost) == 0 && known == 0 && len(items) > 0 {
+		lost = append(lost, id)
+	}
+	return lost
 }

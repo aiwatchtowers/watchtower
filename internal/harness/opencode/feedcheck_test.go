@@ -32,14 +32,14 @@ func TestOpenCodeFeedOpenIsChecked(t *testing.T) {
 		res = g.read(t, cursorOf(res))
 		assert.Equal(t, all, texts(res))
 		assert.True(t, res.Replaced)
-		for range 3 {
+		for i := range 6 {
 			g.restart()
-			g.at = g.at.Add(time.Hour)
+			g.at = g.at.Add(rereadEvery / 2)
 			res = g.read(t, cursorOf(res))
 			assert.Empty(t, res.Entries)
 			assert.False(t, res.Replaced)
+			assert.Len(t, opencodetest.Calls(t, g.bin), 1+(i+1)/2, "a log that is behind is followed, once a minute")
 		}
-		assert.Len(t, opencodetest.Calls(t, g.bin), 1)
 	})
 	t.Run("a whole log is not sent again", func(t *testing.T) {
 		g := newFeedRig(t, opencodetest.Script{exportCall: {Stdout: exportOf(exportTyped("msg_1", "go"), exportSaid("msg_2", "one"), exportSaid("msg_3", "more"))}})
@@ -107,7 +107,7 @@ func TestOpenCodeFeedExportOfAnotherShape(t *testing.T) {
 		"another type name": {exportOf(exportTyped("msg_1", "go"), `{"id":"msg_2","type":"model","content":[]}`), []string{"agent: known", unsupported}},
 		"ids of another shape": {exportOf(`{"id":7,"type":"assistant","content":[]}`, exportSaid("0/1", "x")),
 			[]string{"agent: known", unsupported}},
-		"one odd message of three": {exportOf(exportTyped("msg_1", "go"), renamed("msg_2"), exportSaid("msg_3", "two")), []string{"owner: go", "agent: two"}},
+		"one odd message of three": {exportOf(exportTyped("msg_1", "go"), renamed("msg_2"), exportSaid("msg_3", "two")), []string{"owner: go", "agent: two", "agent: known", unsupported}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newFeedRig(t, opencodetest.Script{exportCall: {Stdout: tc.out}})

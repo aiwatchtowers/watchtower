@@ -177,6 +177,11 @@ func exportOf(messages ...string) string {
 }
 
 func exportSaid(id, text string) string {
+	return fmt.Sprintf(`{"id":%q,"type":"assistant","time":{"created":1797275000000,"completed":1797275000001},"content":[{"type":"text","text":%q}]}`, id, text)
+}
+
+// exportSaying is an answer that is still being written.
+func exportSaying(id, text string) string {
 	return fmt.Sprintf(`{"id":%q,"type":"assistant","time":{"created":1797275000000},"content":[{"type":"text","text":%q}]}`, id, text)
 }
 
@@ -260,10 +265,10 @@ func TestOpenCodeFeedOddLines(t *testing.T) {
 			res := g.read(t, nil)
 			_, err := json.Marshal(res.Entries)
 			require.NoError(t, err)
-			for range 3 {
+			for range 6 {
 				g.read(t, nil)
 				res = g.read(t, cursorOf(res))
-				g.at = g.at.Add(2 * time.Minute)
+				g.at = g.at.Add(rereadEvery / 2)
 			}
 			assert.Len(t, opencodetest.Calls(t, g.bin), 1)
 			assert.Equal(t, []string{"owner: go", "agent: done"}, texts(g.read(t, nil)))
@@ -282,13 +287,20 @@ func TestOpenCodeFeedSeqGapRereads(t *testing.T) {
 		res := g.read(t, nil)
 		g.add(t, said(20, "msg_3", "two"))
 		res = g.read(t, cursorOf(res))
-		assert.Equal(t, rebuilt, texts(res))
+		joined := append([]string{"owner: go"}, rebuilt...)
+		assert.Equal(t, joined, texts(res), "the export misses the prompt, the log has it")
 		assert.False(t, res.Partial)
 		assert.True(t, res.Replaced)
 		g.add(t, said(21, "msg_4", "three"))
-		g.at = g.at.Add(time.Hour)
-		assert.Equal(t, []string{"agent: three"}, texts(g.read(t, cursorOf(res))), "the log is read on from where the export left it")
-		assert.Equal(t, append(slices.Clone(rebuilt), "agent: three"), texts(g.read(t, nil)))
+		g.at = g.at.Add(rereadEvery / 2)
+		res = g.read(t, cursorOf(res))
+		assert.Equal(t, []string{"agent: three"}, texts(res), "the log is read on from where the export left it")
+		for range 10 {
+			g.at = g.at.Add(rereadEvery / 2)
+			res = g.read(t, cursorOf(res))
+			assert.Empty(t, res.Entries)
+		}
+		assert.Equal(t, append(slices.Clone(joined), "agent: three"), texts(g.read(t, nil)))
 		assert.Equal(t, []string{exportCall}, opencodetest.Calls(t, g.bin))
 	})
 	t.Run("the log starts mid-conversation", func(t *testing.T) {
@@ -313,7 +325,7 @@ func TestOpenCodeFeedSeqGapRereads(t *testing.T) {
 		g.write(t, whole[0])
 		g.restart()
 		res = g.read(t, cursorOf(res))
-		assert.Equal(t, rebuilt, texts(res))
+		assert.ElementsMatch(t, append([]string{"owner: go"}, rebuilt...), texts(res))
 		assert.True(t, res.Replaced)
 		assert.Len(t, opencodetest.Calls(t, g.bin), 1)
 	})
@@ -433,8 +445,8 @@ func TestOpenCodeFeedExportRecovers(t *testing.T) {
 	assert.Equal(t, id, last.ID)
 	assert.Equal(t, "OpenCode's transcript is readable again", last.Title)
 	assert.False(t, res.Partial)
-	assert.True(t, res.Replaced)
-	assert.Equal(t, []string{"agent: late"}, texts(g.read(t, nil)))
+	assert.False(t, res.Replaced, "the export has nothing the caller has not")
+	assert.Equal(t, []string{"owner: go", "agent: late"}, texts(g.read(t, nil)))
 }
 
 func TestOpenCodeFeedExportHangs(t *testing.T) {
@@ -472,7 +484,7 @@ func TestOpenCodeFeedExportHangs(t *testing.T) {
 		env := envFor(opencodetest.FakeBinary(t, opencodetest.Script{exportCall: {Stdout: exportOf(exportSaid("msg_2", "whole"))}}))
 		g.c.Env = &env
 		res := g.read(t, nil)
-		assert.Equal(t, []string{"agent: whole"}, texts(res))
+		assert.Equal(t, []string{"owner: go", "agent: whole"}, texts(res))
 		assert.False(t, res.Partial)
 	})
 	t.Run("the caller of an empty chat leaves", func(t *testing.T) {
@@ -558,7 +570,7 @@ func TestOpenCodeFeedLogTruncatedMarker(t *testing.T) {
 	res := g.read(t, nil)
 	g.add(t, `{"truncated":true}`+"\n")
 	res = g.read(t, cursorOf(res))
-	assert.Equal(t, []string{"agent: one", "agent: past the log"}, texts(res), "the session switches to the export")
+	assert.Equal(t, []string{"owner: go", "agent: one", "agent: past the log"}, texts(res), "the session switches to the export")
 	for range 3 {
 		res = g.read(t, cursorOf(res))
 		assert.Empty(t, res.Entries)
@@ -566,8 +578,14 @@ func TestOpenCodeFeedLogTruncatedMarker(t *testing.T) {
 	assert.Len(t, opencodetest.Calls(t, g.bin), 1)
 	g.at = g.at.Add(rereadEvery)
 	g.restart()
-	assert.Len(t, g.read(t, cursorOf(res)).Entries, 2, "a full log is followed through the export, once a minute")
-	assert.Len(t, opencodetest.Calls(t, g.bin), 2)
+	res = g.read(t, cursorOf(res))
+	assert.Empty(t, res.Entries, "nothing new, nothing sent")
+	assert.Len(t, opencodetest.Calls(t, g.bin), 2, "a full log is followed through the export, once a minute")
+	g.exports(t, exportSaid("msg_2", "one"), exportSaid("msg_3", "past the log"), exportSaid("msg_4", "further"))
+	g.at = g.at.Add(rereadEvery)
+	res = g.read(t, cursorOf(res))
+	assert.Equal(t, []string{"owner: go", "agent: one", "agent: past the log", "agent: further"}, texts(res))
+	assert.True(t, res.Replaced)
 
 	_, err := sessionfeed.LiveOf(g.c, false, g.at)
 	assert.Error(t, err, "a full log says nothing about now")
@@ -631,7 +649,8 @@ func TestOpenCodeFeedCursorResume(t *testing.T) {
 			}()
 			g.restart()
 			res = g.read(t, cursorOf(res))
-			assert.Equal(t, []string{"agent: rebuilt"}, texts(res))
+			assert.Contains(t, texts(res), "agent: rebuilt")
+			assert.Len(t, res.Entries, 1+min(len(body), 2), "with every entry of the log there is")
 			assert.True(t, res.Replaced)
 			assert.Empty(t, g.read(t, cursorOf(res)).Entries)
 			assert.Len(t, opencodetest.Calls(t, g.bin), 1)
@@ -642,7 +661,7 @@ func TestOpenCodeFeedCursorResume(t *testing.T) {
 			g := newFeedRig(t, export)
 			g.write(t, log...)
 			res := g.read(t, &sessionfeed.Cursor{Conv: feedConv, Offset: 30, Mark: mark})
-			assert.Equal(t, []string{"agent: rebuilt"}, texts(res))
+			assert.ElementsMatch(t, []string{"owner: go", "agent: one", "agent: rebuilt"}, texts(res))
 			for range 3 {
 				res = g.read(t, cursorOf(res))
 			}
@@ -652,7 +671,7 @@ func TestOpenCodeFeedCursorResume(t *testing.T) {
 }
 
 // One read runs at a time; every signal during it shares exactly one more;
-// what an export rebuilds stands over the tail read before it.
+// the export's copy stands over the tail read before it.
 func TestOpenCodeFeedSingleFlight(t *testing.T) {
 	g := newFeedRig(t, opencodetest.Script{exportCall: {Stdout: exportOf(exportSaid("msg_2", "rebuilt"))}})
 	g.write(t, typed(16, "msg_1", "go"), said(19, "msg_2", "tail"))
@@ -682,7 +701,7 @@ func TestOpenCodeFeedSingleFlight(t *testing.T) {
 	}
 	close(release)
 	for range 6 {
-		assert.Equal(t, []string{"agent: rebuilt"}, <-got)
+		assert.Equal(t, []string{"owner: go", "agent: rebuilt"}, <-got)
 	}
 	assert.Equal(t, 2, runs)
 	assert.Len(t, opencodetest.Calls(t, g.bin), 1)

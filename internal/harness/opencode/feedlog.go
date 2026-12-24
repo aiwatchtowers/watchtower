@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"watchtower/internal/agentfiles"
 	"watchtower/internal/sessionfeed"
@@ -27,6 +28,12 @@ const (
 	// headSeq is the last seq a new conversation's first prompt was seen
 	// at: a log that starts later, or with another event, has lost its head.
 	headSeq = 16
+	// reopened is how long nobody has read a chat when the next read counts
+	// as an open: a pane on screen asks every few seconds.
+	reopened = time.Minute
+	// midwayEvery is the wait for a log that stands still in the middle of
+	// an answer: most often only the model is slow.
+	midwayEvery = 5 * time.Minute
 )
 
 // logPos is how far the log is read. Its mark travels in the feed's
@@ -43,19 +50,27 @@ type logPos struct {
 	// unchecked: no export has said yet whether the log has everything. A
 	// plugin that died leaves a log that only looks whole.
 	unchecked bool
+	// behind: an export had more after the last entry of the log, which is
+	// followed through the export until it has caught up.
+	behind bool
+	// midway: an export had more of the answer being written, and the log
+	// has not gone on since.
+	midway bool
+	digest int64 // what the last export had over the log (view.digest)
+	seen   int64 // when the cursor was given out (Unix seconds)
 }
 
 func start() logPos { return logPos{seq: -1, unchecked: true} }
 
 func (p logPos) mark() string {
 	flags := 0
-	for i, f := range []bool{p.owed, p.failed, p.truncated, p.unchecked} {
+	for i, f := range []bool{p.owed, p.failed, p.truncated, p.unchecked, p.behind, p.midway} {
 		if f {
 			flags |= 1 << i
 		}
 	}
 	var b strings.Builder
-	for i, n := range []int64{p.seq + 1, p.back, p.exported, int64(flags)} {
+	for i, n := range []int64{p.seq + 1, p.back, p.exported, int64(flags), p.digest, p.seen} {
 		if i > 0 {
 			b.WriteByte('.')
 		}
@@ -64,13 +79,22 @@ func (p logPos) mark() string {
 	return b.String()
 }
 
-// positionOf reads a cursor back; false when its mark is not mark's.
+// again asks for a check where one export was not the last word: nobody read
+// the chat for a while, so it is opened again, or the log stands still in the
+// middle of an answer.
+func (p *logPos) again(now time.Time) {
+	p.unchecked = p.unchecked || p.seen > 0 && now.Sub(time.Unix(p.seen, 0)) >= reopened ||
+		p.midway && now.Sub(time.Unix(p.exported, 0)) >= midwayEvery
+}
+
+// positionOf reads a cursor back; false when its mark is not mark's. A mark
+// of four parts is an older Watchtower's: it goes on, with a check.
 func positionOf(c sessionfeed.Cursor) (logPos, bool) {
 	parts := strings.Split(c.Mark, ".")
-	if len(parts) != 4 || c.Offset < 0 {
+	if len(parts) != 6 && len(parts) != 4 || c.Offset < 0 {
 		return start(), false
 	}
-	var n [4]int64
+	var n [6]int64
 	for i, s := range parts {
 		v, err := strconv.ParseInt(s, 10, 64)
 		if err != nil || v < 0 {
@@ -78,11 +102,12 @@ func positionOf(c sessionfeed.Cursor) (logPos, bool) {
 		}
 		n[i] = v
 	}
-	if n[0] > maxSeq+1 || n[1] > c.Offset || (n[0] == 0) != (n[1] == 0) || n[3] > 15 {
+	if n[0] > maxSeq+1 || n[1] > c.Offset || (n[0] == 0) != (n[1] == 0) || n[3] > 63 {
 		return start(), false
 	}
 	return logPos{off: c.Offset, seq: n[0] - 1, back: n[1], exported: n[2],
-		owed: n[3]&1 != 0, failed: n[3]&2 != 0, truncated: n[3]&4 != 0, unchecked: n[3]&8 != 0}, true
+		owed: n[3]&1 != 0, failed: n[3]&2 != 0, truncated: n[3]&4 != 0, unchecked: n[3]&8 != 0 || len(parts) == 4,
+		behind: n[3]&16 != 0, midway: n[3]&32 != 0, digest: n[4], seen: n[5]}, true
 }
 
 // openLog opens the log for reading. The agent can write beside it, so a
@@ -195,6 +220,7 @@ func (p *logPos) scan(ctx context.Context, f *os.File, m *mapper, lines *atomic.
 		if seq > p.seq {
 			p.seq, p.back = seq, p.off-lineStart
 		}
+		p.midway = false
 		m.event(l)
 	}
 }

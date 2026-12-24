@@ -186,15 +186,22 @@ func decodeMessages(dec *json.Decoder, m *mapper) error {
 		return errFormat
 	}
 	for dec.More() {
-		var msg exportMessage
-		if err := dec.Decode(&msg); err != nil {
-			if errors.Is(shapeError(err), errFormat) {
-				m.skipped++ // the decoder is past it: one message lost
-				m.total++
-				m.bad++
-				continue
-			}
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err != nil {
 			return errExport
+		}
+		var msg exportMessage
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			// One message lost. What of it can be read names it.
+			var id string
+			var fields map[string]json.RawMessage
+			if json.Unmarshal(raw, &fields) == nil {
+				_ = json.Unmarshal(fields["id"], &id) // without an id no copy of it is found
+			}
+			m.total++
+			m.open = ""
+			m.odd(id)
+			continue
 		}
 		m.exported(msg)
 	}

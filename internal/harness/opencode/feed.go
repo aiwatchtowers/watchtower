@@ -10,7 +10,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -97,6 +96,7 @@ func (r *reader) read(ctx context.Context, c sessionfeed.Conversation, after *se
 	fits := ok && p.fits(f, c.AgentSessionID)
 	m := newMapper(c.AgentSessionID)
 	if fits {
+		p.again(r.now())
 		m.earlier = earlierIn(f, c.AgentSessionID, p.off)
 		if err := p.scan(ctx, f, m, &r.lines); err != nil {
 			return nil, err
@@ -106,16 +106,18 @@ func (r *reader) read(ctx context.Context, c sessionfeed.Conversation, after *se
 	switch {
 	case !fits, (p.wants() || p.unchecked) && c.Env != nil && r.due(p.exported):
 		var err error
-		if o, err = r.whole(ctx, request{c: c, follow: true, known: !fits || p.seq >= 0, owed: !fits || p.owed, exported: p.exported}); err != nil {
+		if o, err = r.whole(ctx, request{c: c, follow: true, known: !fits || p.seq >= 0, owed: !fits || p.owed, check: p.unchecked, exported: p.exported}); err != nil {
 			return nil, err
 		}
-		complete := !o.p.owed && len(o.m.entries) > 0
-		if !fits || complete && (p.wants() || o.behind) {
+		if !fits || o.exported && o.p.digest != 0 && o.p.digest != p.digest {
 			res := r.answer(c, o, p.failed)
-			res.Replaced = complete
+			res.Replaced = o.exported && len(o.m.entries) > 0
 			return res, nil
 		}
 		p.exported, p.unchecked, p.owed = o.p.exported, o.p.unchecked, o.p.owed
+		if o.exported {
+			p.behind, p.midway, p.digest = o.p.behind, o.p.midway, o.p.digest
+		}
 	case p.wants() && c.Env == nil && p.exported == 0:
 		p.owed = true
 	}
@@ -129,7 +131,7 @@ const problemSuffix = ":feed-error"
 // that was told is told of the end.
 func (r *reader) answer(c sessionfeed.Conversation, o outcome, told bool) *sessionfeed.Result {
 	p := o.p
-	p.failed = p.owed
+	p.failed, p.seen = p.owed, r.now().Unix()
 	res := copyOf(&sessionfeed.Result{Entries: o.m.entries, Offset: p.off, Mark: p.mark(), Skipped: o.m.skipped, Unknown: o.m.unknown, Partial: p.owed})
 	if p.owed == told {
 		return res
@@ -151,8 +153,8 @@ func (r *reader) answer(c sessionfeed.Conversation, o outcome, told bool) *sessi
 }
 
 // wants reports that only an export can complete what p's reader has: a hole
-// in the log, a log that ended, or a chat it has nothing of.
-func (p logPos) wants() bool { return p.owed || p.truncated || p.seq < 0 }
+// in the log, a log that ended or fell behind, or a chat it has nothing of.
+func (p logPos) wants() bool { return p.owed || p.truncated || p.behind || p.seq < 0 }
 
 // due reports that an export that last ended at exported may run again.
 func (r *reader) due(exported int64) bool {
@@ -183,16 +185,17 @@ type request struct {
 	follow   bool  // the caller reads on in a chat it has shown
 	known    bool  // the caller has seen entries of it: an export without any is wrong
 	owed     bool  // what the caller has misses something, or its cursor did not fit
+	check    bool  // nothing has said yet that it has everything
 	exported int64 // when the caller's cursor knows of an export
 }
 
 // outcome is a chat as one read left it.
 type outcome struct {
-	m      *mapper // entries, skipped and unknown only; never changed again
-	p      logPos
-	behind bool      // an export knew more than the log
-	since  time.Time // the chat has had a hole since
-	format bool      // because the export's format is unknown
+	m        *mapper // entries, skipped and unknown only; never changed again
+	p        logPos
+	exported bool      // an export is in it
+	since    time.Time // the chat has had a hole since
+	format   bool      // because the export's format is unknown
 }
 
 // chat is one conversation read so far. One flight at a time changes it.
@@ -200,10 +203,11 @@ type chat struct {
 	held
 	key           string
 	running, next *flight
-	m             *mapper
+	log           *mapper // what the log has said, whatever the export says
+	exp           *mapper // the last export that could be read, nil without one
+	lost          int     // its messages neither source can give
 	p             logPos
 	reads         int
-	behind        bool
 	since         time.Time
 	format        bool
 }
@@ -221,8 +225,7 @@ type flight struct {
 
 // whole reads the chat through its single flight: a caller that comes while
 // one runs shares the next, which starts when that one ends. An export and
-// the tail reads of a chat are thus never side by side, and the entries an
-// export rebuilt replace the ones read before it.
+// the tail reads of a chat are thus never side by side.
 func (r *reader) whole(ctx context.Context, req request) (outcome, error) {
 	r.mu.Lock()
 	ch := r.chatOf(req.c)
@@ -239,6 +242,7 @@ func (r *reader) whole(ctx context.Context, req request) (outcome, error) {
 	req.follow = req.follow || f.req.follow
 	req.known = req.known || f.req.known
 	req.owed = req.owed || f.req.owed
+	req.check = req.check || f.req.check
 	req.exported = max(req.exported, f.req.exported)
 	if req.c.Env == nil {
 		req.c.Env = f.req.c.Env // one that may ask the CLI asks for all
@@ -276,11 +280,11 @@ func (r *reader) fly(ch *chat, f *flight) {
 		r.mu.Lock()
 		ch.running, ch.next = ch.next, nil
 		f = ch.running
-		if ch.behind {
-			r.noteBehind(ch.key)
+		if ch.exp != nil {
+			r.noteBehind(ch.key, ch.p.digest != 0 || ch.lost > 0)
 		}
 		if f == nil && r.chats[ch.key] == ch {
-			r.hold(&ch.held, ch.m.size(), func() { delete(r.chats, ch.key) })
+			r.hold(&ch.held, ch.log.size()+ch.exp.size(), func() { delete(r.chats, ch.key) })
 		}
 		close(done)
 		r.mu.Unlock()
@@ -292,9 +296,8 @@ func (r *reader) chatOf(c sessionfeed.Conversation) *chat {
 	key := chatKey(c, c.AgentSessionID)
 	ch := r.chats[key]
 	if ch == nil {
-		ch = &chat{key: key, m: newMapper(c.AgentSessionID), p: start()}
-		_, ch.behind = r.behind[key]
-		ch.p.owed = ch.behind
+		ch = &chat{key: key, log: newMapper(c.AgentSessionID), p: start()}
+		_, ch.p.owed = r.behind[key]
 		r.chats[key] = ch
 	}
 	r.take(&ch.held)
@@ -313,17 +316,18 @@ func (r *reader) run(ctx context.Context, ch *chat, req request) (outcome, error
 		defer func() { _ = f.Close() }()
 	}
 	if !ch.p.fits(f, c.AgentSessionID) {
-		// Another log: it is read from its start over the entries there are,
-		// which stand until an export replaces them.
-		ch.p = logPos{seq: -1, exported: ch.p.exported, owed: true, unchecked: true}
+		// Another log: it is read from its start, over the entries there are.
+		ch.p = logPos{seq: -1, exported: ch.p.exported, digest: ch.p.digest, owed: true, unchecked: true}
 	}
-	if err := ch.p.scan(ctx, f, ch.m, &r.lines); err != nil {
+	if err := ch.p.scan(ctx, f, ch.log, &r.lines); err != nil {
 		return outcome{}, err
 	}
 	ch.p.owed = ch.p.owed || req.owed
 	if now := r.now().Unix(); req.exported > ch.p.exported && req.exported <= now {
 		ch.p.exported = req.exported
 	}
+	ch.p.again(r.now())
+	ch.p.unchecked = ch.p.unchecked || req.check && r.due(ch.p.exported)
 	switch {
 	case !ch.p.wants() && (!ch.p.unchecked || !req.follow && ch.reads == 0):
 	case c.Env == nil:
@@ -340,14 +344,20 @@ func (r *reader) run(ctx context.Context, ch *chat, req request) (outcome, error
 		ch.since = r.now().UTC()
 	}
 	ch.reads++
-	m := &mapper{entries: copyOf(&sessionfeed.Result{Entries: ch.m.entries}).Entries, skipped: ch.m.skipped, unknown: maps.Clone(ch.m.unknown)}
-	return outcome{m: m, p: ch.p, behind: ch.behind, since: ch.since, format: ch.format}, nil
+	m := &mapper{entries: copyOf(&sessionfeed.Result{Entries: merge(ch.exp, ch.log).entries}).Entries,
+		skipped: ch.log.skipped + ch.lost, unknown: maps.Clone(ch.log.unknown)}
+	if ch.exp != nil {
+		for kind, n := range ch.exp.unknown {
+			m.unknown[kind] += n
+		}
+	}
+	return outcome{m: m, p: ch.p, exported: ch.exp != nil, since: ch.since, format: ch.format}, nil
 }
 
-// rebuild replaces ch's entries with the export's; a failed export leaves
-// them, and one that was cancelled leaves ch as it was. What was logged
-// meanwhile is read on over both, onto the same ids: they differ only when
-// the log misses something. The error is ctx's.
+// rebuild puts an export beside the log; one that fails leaves the chat as it
+// is, and one that was cancelled leaves its time too. What was logged
+// meanwhile is read before the two are compared: they differ only when the
+// log misses something. The error is ctx's, or the log's.
 func (r *reader) rebuild(ctx context.Context, ch *chat, f *os.File, req request) error {
 	m := newMapper(req.c.AgentSessionID)
 	_, err := r.export(ctx, *req.c.Env, filepath.Dir(req.c.Path), req.c.AgentSessionID, m)
@@ -355,43 +365,38 @@ func (r *reader) rebuild(ctx context.Context, ch *chat, f *os.File, req request)
 		return ctx.Err()
 	}
 	ended := r.now().Unix()
-	if err == nil && len(m.entries) == 0 {
+	if err == nil && len(m.entries) == 0 && !ch.log.onlyPrompts() {
 		err = errNoSession
 	}
 	switch {
-	case errors.Is(err, errNoSession) && !req.known && ch.p.seq < 0 && len(ch.m.entries) == 0:
-		ch.p.owed, ch.behind = false, false // it has not started yet; the next export looks again
+	case errors.Is(err, errNoSession) && !req.known && ch.p.seq < 0 && len(ch.log.entries) == 0 && ch.exp == nil:
+		ch.p.owed = false // it has not started yet; the next export looks again
 	case err != nil:
 		ch.p.owed, ch.format = true, errors.Is(err, errFormat)
 	default:
-		m.calls = maps.Clone(ch.m.calls)
-		p, lines := ch.p, &atomic.Int64{}
-		p.owed, p.unchecked = false, false
-		tail := p
-		if err := p.scan(ctx, f, m, &r.lines); err != nil {
+		ch.p.owed, ch.p.unchecked = false, false
+		ch.log.skipped, ch.log.unknown, ch.log.touched = 0, map[string]int{}, map[string]struct{}{}
+		if err := ch.p.scan(context.WithoutCancel(ctx), f, ch.log, &r.lines); err != nil {
+			ch.p.owed = true // the export is lost with it: the next read asks again
 			return err
 		}
-		if err := tail.scan(ctx, f, ch.m, lines); err != nil {
-			return err
+		ch.exp = m
+		ch.p.midway, ch.lost = m.settle(ch.log)
+		v := merge(ch.exp, ch.log)
+		ch.p.behind, ch.p.digest = v.behind, v.digest
+		if ch.lost > 0 {
+			ch.p.owed, ch.format = true, true
 		}
-		ch.behind = ch.behind || ch.p.owed || !sameChat(ch.m.entries, m.entries)
-		ch.m, ch.p = m, p
 	}
 	ch.p.exported = ended
 	return nil
 }
 
-// sameChat reports that a and b show the same; their times come from other
-// events and may differ.
-func sameChat(a, b []sessionfeed.Entry) bool {
-	return slices.EqualFunc(a, b, func(x, y sessionfeed.Entry) bool {
-		x.At, y.At = time.Time{}, time.Time{}
-		if x.Subagent != nil && y.Subagent != nil {
-			sx, sy := *x.Subagent, *y.Subagent
-			sx.StartedAt, sy.StartedAt = time.Time{}, time.Time{}
-			x.Subagent, y.Subagent = &sx, &sy
-		}
-		return reflect.DeepEqual(x, y)
+// onlyPrompts reports that m has prompts and no answer to them yet: the CLI
+// may know the session and still have no message of it.
+func (m *mapper) onlyPrompts() bool {
+	return len(m.entries) > 0 && !slices.ContainsFunc(m.entries, func(e sessionfeed.Entry) bool {
+		return e.Kind == sessionfeed.KindAgent || e.Subagent != nil
 	})
 }
 
@@ -472,7 +477,6 @@ func logModel(ctx context.Context, path, conv string) (string, error) {
 		return "", nil
 	}
 	defer func() { _ = f.Close() }()
-	const step = "session.step.started"
 	model := ""
 	br := bufio.NewReaderSize(io.LimitReader(f, maxLog), 64<<10)
 	for {
@@ -486,11 +490,11 @@ func logModel(ctx context.Context, path, conv string) (string, error) {
 			}
 			return model, nil
 		}
-		if !bytes.Contains(raw, []byte(step)) {
+		if !bytes.Contains(raw, []byte(stepStarted)) {
 			continue
 		}
 		var l logLine
-		if json.Unmarshal(raw, &l) != nil || l.Type != step {
+		if json.Unmarshal(raw, &l) != nil || l.Type != stepStarted {
 			continue
 		}
 		var d struct {
