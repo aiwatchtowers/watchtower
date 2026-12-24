@@ -17,6 +17,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 	"watchtower/internal/logredact"
 	"watchtower/internal/prompts"
 	"watchtower/internal/providers"
@@ -397,8 +398,8 @@ func (p *Pipeline) RunForWindow(ctx context.Context, from, to float64) (int, err
 	// card fell back (batch error, user missing from the reply, store error) —
 	// so a run in which the AI produced nothing is not reported as a success.
 	var aiCards, aiFailures int
-	// skipped counts people excluded mid-run: no card, not a failure, and not
-	// counted as completed.
+	// skipped counts people who get no card in this run (excluded mid-run, or
+	// see localWaits): not a failure, and not counted as completed.
 	var skipped int
 	skip := func(userID string) {
 		skipped++
@@ -408,6 +409,25 @@ func (p *Pipeline) RunForWindow(ctx context.Context, from, to float64) (int, err
 		p.progress(int(completed.Load())+skipped, totalUsers, fmt.Sprintf("@%s skipped (excluded)", p.userName(userID)))
 	}
 	var materialErr error
+	// localWaits counts people whose own call has to wait for the local model:
+	// no card, not even a fallback one, and the run goes on. batchErr is why
+	// the first of them needed that call.
+	var localWaits int
+	var batchErr error
+	waits := func(userID string, ferr, cause error) bool {
+		var wait *localonly.Waiting
+		if !errors.As(ferr, &wait) {
+			return false
+		}
+		if localWaits == 0 {
+			batchErr = cause
+		}
+		localWaits++
+		skipped++
+		p.clearLastStep()
+		p.progress(int(completed.Load())+skipped, totalUsers, fmt.Sprintf("@%s skipped (%s)", p.userName(userID), wait.Reason.Text()))
+		return true
+	}
 
 	// Phase 1: Batch processing for low-data users (fast, cheap).
 	if len(batchEntries) > 0 {
@@ -468,7 +488,7 @@ func (p *Pipeline) RunForWindow(ctx context.Context, from, to float64) (int, err
 				}
 				if !ok {
 					aiFailures++
-					materialErr = errors.Join(materialErr, errors.New("people batch omitted a required user"))
+					materialErr = errors.Join(materialErr, errOmitted)
 					if serr != nil {
 						materialErr = errors.Join(materialErr, serr)
 						p.logger.Printf("people: batch missing user %s, fallback error: %v", entry.stats.UserID, serr)
@@ -536,6 +556,8 @@ func (p *Pipeline) RunForWindow(ctx context.Context, from, to float64) (int, err
 					if ferr := p.processUser(ctx, entry.stats, from, to, entry.situations); errors.Is(ferr, errCardSkipped) {
 						skip(entry.stats.UserID)
 						continue
+					} else if waits(entry.stats.UserID, ferr, err) {
+						continue
 					} else if ferr != nil {
 						if deferred := p.deferredCardError(ferr, materialErr, aiFailures, false); deferred != nil {
 							return int(completed.Load()), deferred
@@ -567,6 +589,9 @@ func (p *Pipeline) RunForWindow(ctx context.Context, from, to float64) (int, err
 				}
 				if errors.Is(serr, errCardSkipped) {
 					skip(entry.stats.UserID)
+					continue
+				}
+				if !ok && waits(entry.stats.UserID, serr, errOmitted) {
 					continue
 				}
 				if !ok {
@@ -608,11 +633,19 @@ func (p *Pipeline) RunForWindow(ctx context.Context, from, to float64) (int, err
 	if err := ctx.Err(); err != nil {
 		return total, fmt.Errorf("people cards interrupted after %d of %d user(s): %w", total, totalUsers, err)
 	}
+	if localWaits > 0 {
+		p.logger.Printf("people: %d user(s) wait for the local model; no card", localWaits)
+		if aiCards == 0 {
+			// Without a card the run is a failed attempt at the batch, not a
+			// wait: it would send the batch to the cloud again every cycle.
+			return total, fmt.Errorf("no people card was made: %w", batchErr)
+		}
+	}
 	if aiCards == 0 && aiFailures > 0 {
 		return total, fmt.Errorf("no people card produced by AI: all %d user(s) fell back", aiFailures)
 	}
-	if skipped > 0 {
-		p.logger.Printf("people: %d user(s) excluded during the run; no card", skipped)
+	if excluded := skipped - localWaits; excluded > 0 {
+		p.logger.Printf("people: %d user(s) excluded during the run; no card", excluded)
 	}
 	if total == 0 && skipped > 0 {
 		// Everyone left was excluded meanwhile: nothing was made, so the run
@@ -633,6 +666,9 @@ func (p *Pipeline) RunForWindow(ctx context.Context, from, to float64) (int, err
 
 	return total, nil
 }
+
+// errOmitted: the batch reply left a person out.
+var errOmitted = errors.New("people batch omitted a required user")
 
 // deferredCardError keeps one policy for required batch/individual work: stop
 // before quality fallback or completion progress, retaining earlier material
